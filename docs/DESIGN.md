@@ -456,7 +456,7 @@ Use `/api/info`, `/api/state`, `/api/settings`, and `/api/command` as the small 
 
 Keep all assets local. Forms need labels, visible connection/save results, and usable keyboard and touch controls. Firmware sends the current LED frame at most twice per second in the state message, so the UI can draw the bar. It does not stream every rendered frame.
 
-The chosen look is option A (Beacon) as the default. It adds option B's print lifecycle diagram and subtle option C color and type. The prototype is **`docs/mockups/panda-status.html`**. See **[mockups/README.md](mockups/README.md)** for its index. This document defines behavior, not visual design.
+The chosen look is option A (Beacon) as the default. It adds option B's print lifecycle diagram. The 2026-11-02 restyle replaced option C's warm color and serif type with a cool neutral system. The prototype is **`docs/mockups/panda-status.html`**. See **[mockups/README.md](mockups/README.md)** for its index. This document defines behavior, not visual design. The visual system, with its tokens, type, components, and copy rules, is in [`../.interface-design/system.md`](../.interface-design/system.md).
 
 ## 11. Risks and open questions
 
@@ -472,7 +472,7 @@ Ranked by their effect on implementation:
 
 1. **Printer-data approach: decided as C**, with Bambu LAN as the default and HA input available in Advanced. A and B stay as recorded alternatives.
 2. **Music mode: decided as next phase.** The first release omits music and keeps the hook in section 7.
-3. **UI: decided as option A (Beacon).** It is the default look. It adds option B's lifecycle diagram and subtle option C color and type.
+3. **UI: decided as option A (Beacon).** It is the default look. It adds option B's lifecycle diagram. Color and type follow [`../.interface-design/system.md`](../.interface-design/system.md) since 2026-11-02.
 4. **LED count: decided as 25**, counted by the owner. Channel order confirmed as GRB on 2026-11-01.
 5. **First boot: decided as this firmware's defaults.** No stock settings import. Stock `app_nvs` stays untouched.
 6. **Printer address: decided as automatic follow, default on.** SSDP on UDP 2021 tracks the bound printer's IP. Off means a fixed IP.

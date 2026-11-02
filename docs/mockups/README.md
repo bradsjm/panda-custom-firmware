@@ -31,13 +31,15 @@ Settings persist in `localStorage` with the `ps-` prefix. The printer address an
 
 ## Chosen direction
 
-A phone app that you use next to the printer. A drawn copy of the physical bar is at the top of every screen, and its glow spills onto the page in the color that the LEDs show. The page uses quiet, slightly warm workshop neutrals, so the LEDs stay the main source of color.
+Soft precision for a workshop light bar. The page is calm cool neutrals with one blue accent, so the LEDs and the drawn bar stay the main color. The system sans face, hairlines, and soft shadows keep the controls quiet and precise.
+
+The 2026-11-02 restyle replaced option C's warm palette and serif type with this system.
 
 | From | What the revised mockup uses |
 |---|---|
 | A, Beacon (base) | Layout, navigation (bottom tabs on a phone, header tabs on a desktop), the Beacon light bar and glow, the caption under the bar, the preview pill, the setup flow that fills the bar step by step, the light test, the four theme cards with mini strips, plain-language notes, and the Advanced switch |
 | B, Workbench | The print lifecycle diagram: Idle → Preparing → Printing → Finished, with Paused and Error as branches of Printing. It shows a NOW marker and a progress line, and it selects the state to edit |
-| C, Field guide (subtle) | Warmer neutral surfaces and text, one ember accent, a serif heading face from the system stack, calmer heading weights, and sentence-case group labels |
+| C, Field guide (subtle) | Calmer heading weights and sentence-case group labels. Its warm surfaces, ember accent and serif heading face were replaced on 2026-11-02 |
 
 Changes from option A:
 
@@ -59,7 +61,7 @@ Changes from option A:
 **The print lifecycle diagram.** It appears in these places:
 
 1. Status, Advanced on: a read-only list with a NOW marker on the current state and a progress line under Printing.
-2. Lights, Advanced on: each node is a button that selects the state for the editor below. The node that is being previewed gets a dashed ember outline.
+2. Lights, Advanced on: each node is a button that selects the state for the editor below. The node that is being previewed gets a dashed accent outline.
 
 The layout adapts to the width of its panel with a container query:
 
@@ -70,35 +72,9 @@ Paused and Error have dashed borders. Each has the hidden text ", can happen whi
 
 ## Design tokens
 
-### Palette
+The visual system lives in [`.interface-design/system.md`](../../.interface-design/system.md). That file holds the tokens, type, component patterns, and copy rules for every product UI.
 
-All colors use `light-dark()`. The warmth is low in chroma, so the page reads as neutral gray with a hint of warmth, not beige.
-
-| Token | Light | Dark | Use |
-|---|---|---|---|
-| `--chassis` | `#f6f4f1` | `#121110` | Page background |
-| `--panel` | `#fffefc` | `#1b1a18` | Panels, cards, nodes |
-| `--well` | `#efece7` | `#0c0b0a` | Inputs, tracks, selected rows |
-| `--ink` | `#1f1c19` | `#f2efea` | Primary text, selection ring |
-| `--ink-2` | `#4a453f` | `#cfc9c1` | Secondary text, labels |
-| `--ink-3` | `#655e56` | `#a59e95` | Hints, group labels, metadata |
-| `--ink-4` | `#958d83` | `#6c665f` | Decoration only, never text |
-| `--seam`, `--seam-2` | `rgb(60 44 30/.11)`, `/.22` | `rgb(255 240 225/.08)`, `/.17` | Borders and dividers |
-| `--ember` | `#b2461b` | `#ff9d66` | The one accent: primary buttons, switches, sliders, focus ring, step number, NOW marker, preview outline |
-| `--ember-soft` | `#fbece3` | `#2e1c13` | NOW tag background, current-node halo |
-| `--ok`, `--warn`, `--bad` | `#1c7646`, `#8a5300`, `#b42318` | `#64d394`, `#f2b84b`, `#ff8a80` | Status dots and notes, with matching `-bg` tints |
-| `--glow` | set at run time | set at run time | Average LED color for the bar glow and brand dot |
-
-### Type
-
-| Token | Stack | Use |
-|---|---|---|
-| `--face` | `system-ui`, `-apple-system`, `Segoe UI`, Roboto, Noto Sans, PingFang SC, Microsoft YaHei | Body 15/1.5, weight 400. Labels 13 px, weight 600 |
-| `--face-head` | `ui-serif`, New York, Iowan Old Style, Charter, Palatino Linotype, Noto Serif, Georgia, Songti SC | Brand, screen titles (26 px), the hero state word (30 px), setup titles (28 px), theme names, dialog titles. Weight 500 |
-| `--face-num` | `ui-rounded`, then `system-ui` | Big numbers: progress 54 px and facts 20 px, weight 600, tabular figures |
-| `--mono` | `ui-monospace`, SF Mono, Menlo, Consolas | Serial numbers, IP addresses, topics, the automation, the log |
-
-The letter spacing is 0 everywhere. Spacing uses a 4 px base (4, 8, 12, 16, 24). Panels have 8 px corners. Buttons, switches and segmented controls are pills. Depth is a 1 px seam ring plus a very soft lift in light mode.
+In short: `--canvas`, `--panel`, `--fill`, and `--fill-2` are the surfaces. `--text` to `--text-4` are the text levels. `--line` and `--line-strong` are the hairlines. `--accent` is the one accent. `--ok`, `--warn`, and `--bad` mark outcomes. Colors are `light-dark(<light>, <dark>)` values, except the accent and the status dot colors, which are the same in both themes. If the mockup CSS and the system file disagree, the mockup CSS wins.
 
 ## Music placeholder
 
@@ -173,7 +149,7 @@ The address appears in the Status printer row, the setup printer list, the Devic
 
 ## Screenshots
 
-All screenshots are in `screenshots/`. Each name has a `-375` and a `-1280` version. All 30 files were taken again on 2026-10-11, because the mockup controls box with the new button is in every screenshot. They were taken with reduced motion, so each one shows one still LED frame. For each screenshot, the viewport was made as tall as the page, so the phone tab bar is at the bottom of the image.
+All screenshots are in `screenshots/`. Each name has a `-375` and a `-1280` version. All 30 files were taken again on 2026-11-02 after the restyle. They were taken with reduced motion, so each one shows one still LED frame. For each screenshot, the viewport was made as tall as the page, so the phone tab bar is at the bottom of the image.
 
 | Name | Content |
 |---|---|
@@ -196,6 +172,15 @@ All screenshots are in `screenshots/`. Each name has a `-375` and a `-1280` vers
 ## Validation
 
 All results are from headless Chromium, served from `127.0.0.1`.
+
+### 2026-11-02 restyle
+
+The restyle changed only CSS, the token names in 17 inline `style` attributes, and the copy of `index.html`. `shared.js` and the inline scripts did not change.
+
+- **Console and network.** 102 page loads at 375 px and 1280 px (axe runs and screenshots). Result: 0 page errors, 0 console warnings or errors, and 0 requests other than the HTML document and inline `data:` URIs.
+- **Accessibility.** axe-core 4.14 in light and dark, at 375 px and 1280 px. Runs covered Status, Lights, Lights with the source None, Home Assistant and Device (all with Advanced on); setup step 3 with the direct source, the manual path, and the Home Assistant source with the automation open; Status offline and with the wrong access code; Lights with Paused selected and previewed; and Device with the reset dialog open. Result: 0 violations in 48 runs, plus 0 in 4 runs on `index.html`. The check includes WCAG AA color contrast.
+- **Keyboard focus.** 310 Tab stops on Status, Lights, Home Assistant and Device in both themes. Every stop showed the 2px accent outline on `:focus-visible`.
+- Not repeated: the full setup run and the 9 × 3 scenario sweep below. The script is unchanged, so behavior is expected to be the same.
 
 ### 2026-10-11 update
 
@@ -228,17 +213,16 @@ All results are from headless Chromium, served from `127.0.0.1`.
 
 | Part | Raw | gzip -9 |
 |---|---|---|
-| `panda-status.html` | 102,712 bytes | 29,632 bytes (about 28.9 KiB) |
-| Of that: CSS | 20,748 bytes | 5,886 bytes |
+| `panda-status.html` | 108,994 bytes | 31,388 bytes (about 30.7 KiB) |
+| Of that: CSS | 27,029 bytes | 7,716 bytes |
 | Of that: `shared.js` | 16,679 bytes | 6,426 bytes |
 | Of that: icon sprite (41 Lucide icons) | 7,837 bytes | 2,078 bytes |
 
-The file is about 7 KB gzip larger than option A (22.2 KB). The increase comes from the lifecycle diagram, the source choice, the Home Assistant automation help, the manual light and the printer-address switch. The 2026-10-11 update added 6,984 bytes raw and 2,118 bytes gzip. A firmware build drops the mock data, the scenario list and the mockup controls.
+The file is about 9 KB gzip larger than option A (22.2 KB). The increase comes from the lifecycle diagram, the source choice, the Home Assistant automation help, the manual light and the printer-address switch. The 2026-10-11 update added 6,984 bytes raw and 2,118 bytes gzip. The 2026-11-02 restyle added 6,282 bytes raw and 1,756 bytes gzip, mostly rule-group comments and new hover and selected states. A firmware build drops the mock data, the scenario list and the mockup controls.
 
 ## Known limits and risks
 
 - The screenshot machine has no CJK font, so "中文" shows as empty boxes in the screenshots. Phones and desktops with CJK fonts render it.
-- The serif heading face depends on the system. It is New York on Apple devices, Noto Serif or DejaVu Serif on Linux and Android, and Georgia or Palatino on Windows. The size and weight stay the same, but the letter shapes differ.
 - The CSS uses `light-dark()` (Baseline 2024), `:has()` (Baseline 2023) and container queries (Baseline 2023). Captive-portal web views that are not up to date, for example iOS before 17.5, may not support them. The firmware build should add a plain light palette before the `light-dark()` tokens and a vertical diagram as the default without container queries.
 - Native `<select>`, radio and `<input type="color">` controls are used on purpose. They are small, accessible, and work offline on phones.
 - The Copy button uses the Clipboard API. On a plain `http://` device address the browser can block it. The button then selects the text so the user can copy it with the keyboard.
