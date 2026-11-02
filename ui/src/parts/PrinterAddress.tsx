@@ -1,0 +1,53 @@
+/* The printer address switch and IP field, shared by Device and Setup. */
+import type { JSX } from 'preact';
+import { t } from '../i18n';
+import { IPV4 } from '../lib/format';
+
+/* Returns the address error: an empty string, ip_bad, or ip_need. */
+export function ipError(ip: string, auto: boolean): string {
+  /* v: the trimmed address. */
+  const v = ip.trim();
+  if (auto || IPV4.test(v)) return '';
+  return t(v ? 'ip_bad' : 'ip_need');
+}
+
+/* The automatic-address switch, the IP field, its hint, its error, and the optional Save button. */
+export function PrinterAddress({ id, auto, onAuto, ip, onIp, error, onSave }: {
+  id: 'dev' | 'b';
+  auto: boolean;
+  onAuto: (v: boolean) => void;
+  ip: string;
+  onIp: (v: string) => void;
+  error: string;
+  onSave?: () => void;
+}): JSX.Element {
+  return (
+    <>
+      <div class="row" style={{ 'border-top': '1px solid var(--line)' }}>
+        <div class="grow"><b id={`${id}AutoL`}>{t('auto_addr')}</b><small id={`${id}AutoH`}>{t('auto_addr_h')}</small></div>
+        <input type="checkbox" role="switch" id={`${id}Auto`} aria-labelledby={`${id}AutoL`} aria-describedby={`${id}AutoH`} checked={auto} onChange={e => onAuto(e.currentTarget.checked)} />
+      </div>
+      <label class="field" style={{ 'border-top': '1px solid var(--line)' }}>
+        <span>{t('pr_ip')}</span>
+        <span class="pw">
+          <input
+            type="text"
+            id={`${id}Ip`}
+            class="mono"
+            inputMode="decimal"
+            autoComplete="off"
+            aria-describedby={`${id}IpH ${id}IpE`}
+            readOnly={auto}
+            placeholder={auto ? (id === 'b' ? t('ip_auto_ph') : '') : '192.168.1.42'}
+            value={ip}
+            aria-invalid={error ? 'true' : undefined}
+            onInput={e => onIp(e.currentTarget.value)}
+          />
+          {id === 'dev' && !auto && onSave ? <button class="btn" type="button" id={`${id}IpSave`} onClick={onSave}>{t('save')}</button> : null}
+        </span>
+        <small class="hint" id={`${id}IpH`} style={{ 'margin-top': '6px' }}>{t(auto ? (id === 'b' ? 'ip_auto_b' : 'ip_auto') : 'ip_fixed')}</small>
+        <small class="msg bad" id={`${id}IpE`} role="alert">{error}</small>
+      </label>
+    </>
+  );
+}

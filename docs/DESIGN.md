@@ -183,7 +183,7 @@ Framework sizes below are **approximate gzip planning allowances**. They exclude
 | Stack | Framework allowance | Pros | Cons |
 |---|---:|---|---|
 | Vanilla JavaScript | 0 KiB | No framework dependency. Direct DOM control. Easy offline packaging. | Requires explicit state/render code. |
-| Preact + htm | 4–8 KiB | Small reusable components. JSX-like templates without a compiler. | More component/state machinery than this UI needs. |
+| Preact + Vite | 4–8 KiB | Small reusable components, typed state, and one inlined output file. | Requires a compiler and a host package install. |
 | petite-vue | About 6 KiB | Familiar declarative templates. No build requirement. | Upstream limits support and disables its issue list. Poor default for maintained firmware. |
 | Alpine | 10–18 KiB | Good for forms and small interactive sections. No required build step. | Larger allowance and logic spread through markup. |
 | Svelte | 10–25 KiB allowance | Clear components and compiled output. | Requires a compiler/build chain. Size depends on generated application code. |
@@ -191,7 +191,7 @@ Framework sizes below are **approximate gzip planning allowances**. They exclude
 
 These capabilities come from the projects' own documentation. ([Preact][preact], [htm][htm], [petite-vue][petite], [Alpine][alpine], [Svelte][svelte], [Lit][lit])
 
-**Recommend vanilla JavaScript**, divided into small page modules with one state store. A simple packaging step combines, minifies, and gzips the local files. No CDN, remote fonts, framework router, or service worker is needed.
+**Use Preact with Vite.** The page is typed TSX with one store of signals, and the screens are components. `vite-plugin-singlefile` inlines the script and the stylesheet into one HTML file, `ui/pack.cjs` gzips it into `components/pd_common/www/index.html.gz`, and the firmware embeds that file. The build needs Bun on the host for `bun install` and `bun run build`. No CDN, remote fonts, framework router, or service worker is needed.
 
 Target **80 KiB gzip**, with **100 KiB as the initial ceiling** for all HTML, JavaScript, CSS, icons, and text tables. Serve bytes from flash without expanding them into device RAM. The stock V2 UI is 62,952 bytes compressed, so this is a reasonable target, not a proven replacement size. ([hardware.md](hardware.md#web-ui))
 

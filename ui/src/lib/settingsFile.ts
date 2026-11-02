@@ -1,0 +1,99 @@
+/* The settings-file rules: the accepted fields and the checks for an imported document. */
+import { t } from '../i18n';
+import { FXS, ORDERS, STATES } from '../api/types';
+import { IPV4 } from './format';
+
+/* A spec that lists the allowed values or a numeric range. */
+type ListSpec = readonly (string | number)[];
+/* A spec of named settings fields. */
+type Fields = { readonly [k: string]: Spec };
+/* One settings-field rule: a type tag, a choice list, a number range, or named fields. */
+export type Spec = string | ListSpec | Fields;
+
+/* Tells a list spec from a fields spec. */
+const isList = (s: Spec): s is ListSpec => typeof s === 'object' && Array.isArray(s);
+
+/* Accepted settings fields. A string is a type, an array of strings is a choice list, an array of two numbers is a range. */
+export const SCHEMA: Fields = {
+  device: { hostname: 'host', lang: ['en', 'zh'], setup_done: 'b' },
+  wifi: { ssid: 's', password: 's', ap_mode: ['auto', 'always', 'off'], ap_ssid: 's', ap_password: 's', ap_ip: 'ip', password_set: 'x', ap_password_set: 'x' },
+  source: ['bambu', 'ha', 'none'],
+  printer: { name: 's', serial: 's', ip: 'ip0', access_code: 's', model: 's', auto_address: 'b', access_code_set: 'x' },
+  ha: { enabled: 'b', host: 's', port: [1, 65535], user: 's', password: 's', discovery: 'b', password_set: 'x' },
+  light: { power: 'b', mode: ['printer', 'manual'], brightness: [0, 100], reverse: 'b', standby_min: 'standby', finish_hold_min: [0, 240], led_count: [1, 100], color_order: ORDERS, current_ma: [100, 1200], manual: 'prof', states: 'states' },
+};
+
+/* Profile fields. */
+export const PROF: Fields = { effect: FXS, color: 'col', brightness: [0, 100], speed: [1, 100], fill: 'b', rest: 'col' };
+
+/* Checks one value against a spec. Returns the cleaned value, or undefined to drop it. Throws with the field path. */
+export function checkVal(path: string, spec: Spec, v: unknown): unknown {
+  /* Throws the error for this field. */
+  function bad(): never {
+    throw new Error(t('imp_field', path));
+  }
+  if (spec === 'x') return undefined;
+  if (isList(spec)) {
+    if (typeof spec[0] === 'number') {
+      /* lo, hi: the allowed range. */
+      const lo = spec[0], hi = Number(spec[1]);
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < lo || v > hi) bad();
+      return v;
+    }
+    if (!spec.some(x => x === v)) bad();
+    return v;
+  }
+  if (spec === 'b') {
+    if (typeof v !== 'boolean') bad();
+    return v;
+  }
+  if (spec === 's') {
+    if (typeof v !== 'string' || v.length > 64) bad();
+    return v;
+  }
+  if (spec === 'host') {
+    if (typeof v !== 'string' || !/^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$/i.test(v)) bad();
+    return v;
+  }
+  if (spec === 'ip' || spec === 'ip0') {
+    if (typeof v !== 'string' || !(IPV4.test(v) || (spec === 'ip0' && v === ''))) bad();
+    return v;
+  }
+  if (spec === 'col') {
+    if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw new Error(t('imp_field', path));
+    return v.toLowerCase();
+  }
+  if (spec === 'standby') {
+    if (typeof v !== 'number' || !Number.isInteger(v) || !(v === 0 || (v >= 5 && v <= 240))) bad();
+    return v;
+  }
+  if (spec === 'prof') return checkObj(path, PROF, v);
+  if (spec === 'states') {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(t('imp_field', path));
+    /* fields: the untyped state profiles; o: the cleaned states. */
+    const fields = v as Record<string, unknown>;
+    const o: Record<string, unknown> = {};
+    Object.keys(v).forEach(k => {
+      if (!STATES.some(s => s === k)) throw new Error(t('imp_field', path + '.' + k));
+      o[k] = checkObj(path + '.' + k, PROF, fields[k]);
+    });
+    return o;
+  }
+  return checkObj(path, spec, v);
+}
+
+/* Checks an object against a spec of fields. Unknown fields are errors. */
+export function checkObj(path: string, spec: Spec, v: unknown): Record<string, unknown> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(t('imp_field', path));
+  if (typeof spec !== 'object' || isList(spec)) throw new Error(t('imp_field', path));
+  /* fields: the untyped object's values; o: the cleaned object. */
+  const fields = v as Record<string, unknown>;
+  const o: Record<string, unknown> = {};
+  Object.keys(v).forEach(k => {
+    if (!(k in spec)) throw new Error(t('imp_field', path ? path + '.' + k : k));
+    /* c: the cleaned field value. */
+    const c = checkVal(path ? path + '.' + k : k, spec[k], fields[k]);
+    if (c !== undefined) o[k] = c;
+  });
+  return o;
+}

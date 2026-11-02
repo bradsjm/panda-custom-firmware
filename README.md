@@ -17,7 +17,7 @@ Not yet checked: a printer connection and Home Assistant.
 
 ## Build
 
-The build uses Docker and the official ESP-IDF v5.5.5 image. Nothing else is needed on the host.
+The build uses Docker and the official ESP-IDF v5.5.5 image, plus Bun on the host for the web UI.
 
 ```bash
 ./tools/build.sh status            # builds the UI, then the Panda Status firmware
@@ -57,7 +57,7 @@ The UI has a local mock server for browser testing: `python3 ui/devserver.py` (n
 | `components/pd_common/pd_ha.c` | Home Assistant MQTT discovery, state, and commands |
 | `components/pd_common/pd_web.c` | Web server, REST API, WebSocket, OTA upload, captive redirects |
 | `components/pd_common/pd_ota_check.c` | Project-name check of an uploaded app image |
-| `ui/` | Web UI source. `ui/build.py` writes `components/pd_common/www/index.html.gz`. |
+| `ui/` | Web UI source in Preact and TSX. `bun run build` writes `components/pd_common/www/index.html.gz`. |
 
 ## Flash layout
 

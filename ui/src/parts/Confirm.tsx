@@ -1,0 +1,56 @@
+/* The confirm dialog that ask() opens. */
+import type { ComponentChildren, JSX } from 'preact';
+import { signal } from '@preact/signals';
+import { useEffect, useRef } from 'preact/hooks';
+import { t } from '../i18n';
+
+/* One open question: its texts and the resolver of its answer. */
+interface Ask {
+  title: string;
+  body: ComponentChildren[];
+  yes: string;
+  danger: boolean;
+  resolve: (v: boolean) => void;
+}
+
+/* The question that the dialog shows, or null. */
+const pending = signal<Ask | null>(null);
+
+/* Opens the confirm dialog. Resolves true when the user confirms. */
+export function ask(title: string, body: ComponentChildren[], yes: string, danger?: boolean): Promise<boolean> {
+  return new Promise(res => {
+    pending.value = { title, body, yes, danger: !!danger, resolve: res };
+  });
+}
+
+/* The confirm dialog. A close, by Escape or by a button, answers false unless a button already answered. */
+export function Confirm(): JSX.Element {
+  /* a: the open question. */
+  const a = pending.value;
+  /* ref: the dialog element. */
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    /* d: the dialog element. */
+    const d = ref.current;
+    if (!d) return;
+    if (a && !d.open) d.showModal();
+    else if (!a && d.open) d.close();
+  }, [a]);
+  /* Closes the dialog and resolves with the answer. */
+  const done = (v: boolean): void => {
+    /* cur: the question that closes. */
+    const cur = pending.value;
+    pending.value = null;
+    cur?.resolve(v);
+  };
+  return (
+    <dialog id="dlg" ref={ref} aria-labelledby="dlgT" onClose={() => done(false)}>
+      <h2 id="dlgT">{a?.title}</h2>
+      <div id="dlgP">{a?.body.map(x => (typeof x === 'string' ? <p>{x}</p> : x))}</div>
+      <div class="btns">
+        <button class="btn" type="button" id="dlgNo" onClick={() => done(false)}>{t('cancel')}</button>
+        <button class={a?.danger ? 'btn danger' : 'btn primary'} type="button" id="dlgYes" onClick={() => done(true)}>{a?.yes}</button>
+      </div>
+    </dialog>
+  );
+}

@@ -9,6 +9,9 @@ components/pd_common/www/index.html.gz
 dist/
 # Host test output.
 test/host/out/
+# UI Node packages and Vite output.
+ui/node_modules/
+ui/dist/
 # Flash dumps can hold Wi-Fi and printer credentials.
 *backup*.bin
 nvs*.bin

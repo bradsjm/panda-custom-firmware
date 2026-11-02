@@ -3,7 +3,7 @@
 
 Usage: python3 ui/devserver.py [--port 8080] [--setup] [--no-ws] [--phase printing]
 
-It serves components/pd_common/www/index.html.gz (run build.py first) and fakes the HTTP API,
+It serves components/pd_common/www/index.html.gz (run `bun run build` in ui/ first) and fakes the HTTP API,
 the WebSocket /ws, and POST /ota from docs/API.md. It keeps all data in memory.
 It is a development tool only and is not part of the firmware image.
 

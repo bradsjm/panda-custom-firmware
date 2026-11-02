@@ -1,0 +1,106 @@
+/* LED preview engine for the drawn bar, theme cards, and lifecycle nodes. */
+import type { Profile } from '../api/types';
+
+/* One color as red, green, and blue, 0 to 255. */
+export type RGB = [number, number, number];
+
+/* Converts "#rrggbb" to [r, g, b]. */
+const hex = (h: string): RGB => [1, 3, 5].map(i => parseInt(String(h).slice(i, i + 2), 16) || 0) as RGB;
+
+/* Converts hue, saturation, and value (0 to 1) to [r, g, b]. */
+const hsv = (h: number, s = 1, v = 1): RGB => {
+  /* f: one channel at the hue offset n. */
+  const f = (n: number): number => {
+    const k = (n + h * 6) % 6;
+    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+  };
+  return [f(5) * 255, f(3) * 255, f(1) * 255];
+};
+
+/* Scales a color by a factor. */
+export const sc = (c: RGB, k: number): RGB => [Math.round(c[0] * k), Math.round(c[1] * k), Math.round(c[2] * k)];
+
+/* Returns a CSS rgb() color. */
+export const rgb = (c: RGB): string => `rgb(${c[0]} ${c[1]} ${c[2]})`;
+
+/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). */
+export function fxFrame(p: Profile, t: number, n: number, pct = -1): RGB[] {
+  /* out: the frame; base: the main color; b: brightness factor; f: speed factor; fill: progress fill on; lit: lit LED count. */
+  const out: RGB[] = [];
+  const base = hex(p.color || '#ffffff');
+  const b = p.brightness <= 0 ? 0 : 0.3 + 0.7 * p.brightness / 100;
+  const f = 0.15 + (p.speed || 1) / 100 * 0.9;
+  const fill = (p.fill || p.effect === 'progress') && pct >= 0;
+  const lit = Math.round(n * pct / 100);
+  for (let i = 0; i < n; i++) {
+    /* c: the color of LED i. */
+    let c: RGB;
+    switch (p.effect) {
+      case 'breathing': c = sc(base, 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t * f))); break;
+      case 'strobe': c = ((t * Math.min(3, f * 3)) % 1) < 0.5 ? base : [0, 0, 0]; break;
+      case 'wave': c = sc(base, 0.15 + 0.85 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n * 1.6 - t * f)))); break;
+      case 'marquee': c = Math.floor(i / 3 - t * f * 6) % 2 === 0 ? base : sc(base, 0.08); break;
+      case 'color_cycle': c = hsv((t * f * 0.2) % 1); break;
+      case 'rainbow': c = hsv(((i / n) + t * f * 0.25) % 1); break;
+      default: c = base;
+    }
+    if (fill && i >= lit) c = hex(p.rest || '#000000');
+    out.push(sc(c, b));
+  }
+  return out;
+}
+
+/* Converts the state frame (hex rrggbb per LED) to colors. */
+export function parseFrame(s: string | undefined): RGB[] {
+  /* out: the decoded colors; str: the frame text. */
+  const out: RGB[] = [];
+  const str = s || '';
+  for (let i = 0; i + 6 <= str.length; i += 6) out.push(hex('#' + str.slice(i, i + 6)));
+  return out;
+}
+
+/* Fills a strip element with n LED elements. */
+function mkStrip(el: HTMLElement, n: number): HTMLElement {
+  el.replaceChildren(...Array.from({ length: n }, () => document.createElement('i')));
+  return el;
+}
+
+/* Paints one frame onto a strip element. */
+export function paint(el: HTMLElement, frame: RGB[]): void {
+  /* k: the LED elements. */
+  const k = el.children;
+  if (k.length !== frame.length) mkStrip(el, frame.length);
+  for (let i = 0; i < frame.length; i++) (k[i] as HTMLElement).style.setProperty('--c', rgb(frame[i]));
+}
+
+/* Media query for reduced motion. With it, previews show one still frame. */
+const RM = matchMedia('(prefers-reduced-motion: reduce)');
+/* Functions that paint preview strips on each animation tick. */
+const painters: ((tm: number) => void)[] = [];
+/* Time of the last painted tick. */
+let lastT = 0;
+
+/* Paints all preview strips at about 30 frames per second. */
+function loop(ts: number): void {
+  if (ts - lastT > 33) {
+    lastT = ts;
+    /* tm: the time in seconds, or a still time with reduced motion. */
+    const tm = RM.matches ? 1.2 : ts / 1000;
+    painters.forEach(p => p(tm));
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+/* Registers a painter and returns a function that removes it again. */
+export function addPainter(fn: (tm: number) => void): () => void {
+  painters.push(fn);
+  return () => {
+    /* i: the index of the painter. */
+    const i = painters.indexOf(fn);
+    if (i >= 0) painters.splice(i, 1);
+  };
+}
+
+/* Returns true when an element is on screen in the layout. */
+export const visible = (el: HTMLElement): boolean => el.offsetParent !== null;

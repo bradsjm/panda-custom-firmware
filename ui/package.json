@@ -1,0 +1,20 @@
+{
+  "name": "panda-status-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "preact": "^11.1.1",
+    "@preact/signals": "^2.11.4"
+  },
+  "devDependencies": {
+    "vite": "^8.3.5",
+    "@preact/preset-vite": "^2.10.6",
+    "@babel/core": "^7.29.7",
+    "vite-plugin-singlefile": "^2.3.4",
+    "typescript": "^7.0.2"
+  }
+}

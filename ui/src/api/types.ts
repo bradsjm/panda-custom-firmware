@@ -1,0 +1,185 @@
+/* Types for the device API in docs/API.md, limited to the fields that the UI reads. */
+
+/* Light profile names in lifecycle order. */
+export const STATES = ['idle', 'preparing', 'printing', 'paused', 'finished', 'error'] as const;
+/* The printer state that one light profile belongs to. */
+export type LightState = typeof STATES[number];
+/* Effect names from API.md. */
+export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'progress'] as const;
+/* One light effect. */
+export type Fx = typeof FXS[number];
+/* LED channel orders from API.md. */
+export const ORDERS = ['GRB', 'RGB', 'BRG', 'RBG', 'GBR', 'BGR'] as const;
+/* One LED channel order. */
+export type ColorOrder = typeof ORDERS[number];
+/* Printer data sources. */
+export const SOURCES = ['bambu', 'ha', 'none'] as const;
+/* One printer data source. */
+export type Source = typeof SOURCES[number];
+/* Printer phases from API.md. */
+export const PHASES = ['unknown', 'idle', 'preparing', 'printing', 'paused', 'finished', 'failed'] as const;
+/* One printer phase. */
+export type Phase = typeof PHASES[number];
+/* Printer link states from API.md. */
+export const LINKS = ['off', 'connecting', 'live', 'stale', 'offline', 'auth_failed'] as const;
+/* One printer link state. */
+export type Link = typeof LINKS[number];
+/* Settings groups whose changes the device reports. */
+export const GROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'light'] as const;
+/* One settings group name. */
+export type Group = typeof GROUPS[number];
+/* Signal bar counts. */
+export type Signal = 1 | 2 | 3 | 4;
+
+/* One light profile: effect, main color, brightness, speed, and the progress fill. */
+export interface Profile {
+  effect: Fx;
+  color: string;
+  brightness: number;
+  speed: number;
+  fill: boolean;
+  rest: string;
+}
+
+/* The light part of the settings document. */
+export interface LightSettings {
+  power: boolean;
+  mode: 'printer' | 'manual';
+  brightness: number;
+  reverse: boolean;
+  standby_min: number;
+  finish_hold_min: number;
+  led_count: number;
+  color_order: ColorOrder;
+  current_ma: number;
+  manual: Profile;
+  states: Record<LightState, Profile>;
+}
+
+/* Settings document from GET /api/settings, without credentials. */
+export interface Settings {
+  version: number;
+  device: { hostname: string; lang: 'en' | 'zh'; setup_done: boolean };
+  wifi: {
+    ssid: string; ap_mode: 'auto' | 'always' | 'off'; ap_ssid: string; ap_ip: string;
+    password_set: boolean; ap_password_set: boolean;
+  };
+  source: Source;
+  printer: {
+    name: string; serial: string; ip: string; model: string; auto_address: boolean; access_code_set: boolean;
+  };
+  ha: { enabled: boolean; host: string; port: number; user: string; discovery: boolean; password_set: boolean };
+  light: LightSettings;
+}
+
+/* The printer part of the state document. */
+export interface PrinterState {
+  source: Source;
+  link: Link;
+  phase: Phase;
+  progress: number | null;
+  remaining_min: number | null;
+  layer: number | null;
+  total_layers: number | null;
+  nozzle: number | null;
+  nozzle_target: number | null;
+  bed: number | null;
+  bed_target: number | null;
+  stage: number;
+  stage_text: string;
+  error: boolean;
+  warning: boolean;
+  print_error: number;
+  job: string;
+  age_s: number | null;
+  name: string;
+  model: string;
+  serial: string;
+  ip: string;
+}
+
+/* State document from GET /api/state and the WebSocket state message. */
+export interface State {
+  uptime_s: number;
+  printer: PrinterState;
+  light: {
+    power: boolean;
+    standby: boolean;
+    state: LightState;
+    finish_hold: boolean;
+    preview: { state: LightState; left_s: number } | null;
+    color_test: boolean;
+    frame: string;
+  };
+  wifi: {
+    configured: boolean; connected: boolean; ssid: string; ip: string; rssi: number; since_s: number | null;
+    error: string; ap_on: boolean; ap_ip: string; ap_ssid: string;
+  };
+  ha: { enabled: boolean; connected: boolean; error: string; base: string };
+  setup_done: boolean;
+  log_seq: number;
+}
+
+/* One app slot beside the running one. */
+interface Slot {
+  label: string;
+  project: string;
+  version: string;
+  valid: boolean;
+  is_stock: boolean;
+}
+
+/* Firmware identity from GET /api/info. */
+export interface Info {
+  product: string;
+  version: string;
+  project: string;
+  build: string;
+  idf: string;
+  mac: string;
+  chip: string;
+  running: string;
+  inactive: Slot | null;
+}
+
+/* One event log entry. */
+export interface LogEvent {
+  t: number;
+  level: 'info' | 'warn' | 'error';
+  msg: string;
+}
+
+/* GET /api/log answer. */
+export interface LogDocument {
+  seq: number;
+  events: LogEvent[];
+}
+
+/* One Wi-Fi network from GET /api/wifi/scan. */
+export interface WifiNet {
+  ssid: string;
+  rssi: number;
+  secure: boolean;
+}
+/* GET /api/wifi/scan answer. */
+export interface WifiScan {
+  busy: boolean;
+  networks: WifiNet[];
+}
+/* One printer from GET /api/printers. */
+export interface FoundPrinter {
+  serial: string;
+  ip: string;
+  model: string;
+  name: string;
+}
+/* GET /api/printers answer. */
+export interface PrinterScan {
+  busy: boolean;
+  printers: FoundPrinter[];
+}
+/* The answer of POST /api/settings. */
+export interface SaveAnswer {
+  ok: boolean;
+  changed?: Group[];
+}

@@ -12,7 +12,7 @@ PDIR="$HERE/products/$PRODUCT"
 if [ -z "$PRODUCT" ] || [ ! -f "$PDIR/CMakeLists.txt" ]; then
     echo "ERROR: unknown product '$PRODUCT'. Known: $(ls "$HERE/products" | tr '\n' ' ')"; exit 1
 fi
-python3 "$HERE/ui/build.py"
+(cd "$HERE/ui" && bun install --frozen-lockfile && bun run build)
 # idf.py actions for this run.
 ARGS="build"
 if [ "${2:-}" = "fullclean" ]; then ARGS="fullclean build"; fi
