@@ -243,6 +243,7 @@ export function WifiPicker({ id, onDone }: { id: PickerKey; onDone: () => void }
             <p>
               {t('join_ok_p')} <a class="mono" href={`http://${W.ip}/`}>{`http://${W.ip}/`}</a> · <a class="mono" href={host}>{host}</a>
             </p>
+            {id === 'su' ? <p>{t('join_ok_p2')}</p> : null}
           </div>
         </div>
       );
@@ -274,7 +275,7 @@ export function WifiPicker({ id, onDone }: { id: PickerKey; onDone: () => void }
     return (
       <div class="note info" role="status">
         <Icon i={loaderCircle} spin />
-        <div><p><b>{t('joining', joining)}</b></p><p>{t('joining_p')} <a class="mono" href={ap}>{ap}</a></p></div>
+        <div><p><b>{t('joining', joining)}</b></p><p>{t('joining_p')} <a class="mono" href={ap}>{ap}</a></p>{id === 'su' ? <p>{t('joining_p2', host)}</p> : null}</div>
       </div>
     );
   })();
