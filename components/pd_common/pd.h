@@ -482,3 +482,14 @@ bool pd_web_ota_active(void);
 
 /** Restarts the chip after delay_ms, so an HTTP response can finish first. */
 void pd_restart_later(uint32_t delay_ms);
+
+/* ------------------------------------------------------------------------------------------
+ * Boot guard (pd_bootguard_esp.c, owner: core)
+ * ---------------------------------------------------------------------------------------- */
+
+/** Decides the slot fallback for this boot, saves an abnormal reset, and restarts after a switch. Call once after NVS init. */
+void pd_bootguard_start(void);
+/** Replays the saved boot history and the current restart reason in the event log. Call after pd_state_init(). */
+void pd_bootguard_log(void);
+/** Arms the one-shot healthy timer that clears the crash count 60 s after startup. Call at the end of pd_start(). */
+void pd_bootguard_arm(void);

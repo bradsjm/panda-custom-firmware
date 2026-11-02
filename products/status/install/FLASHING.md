@@ -78,5 +78,7 @@ esptool --chip esp32c3 --port /dev/cu.wchusbserial11320 --baud 460800 write-flas
 
 ## If it does not boot
 
-The stock bootloader has no automatic rollback. If the new firmware crashes at boot, use **Return to stock** above,
-then send the serial log from step 4.
+The stock bootloader has no automatic rollback. The firmware has its own fallback: after 3 crash resets in a row it boots the
+other app slot, when that slot holds a valid app. The event log on the Device page then shows what happened.
+A crash before the firmware starts is not covered. In that case use **Return to stock** above, or write the previous
+app to `app0` over USB, then send the serial log from step 4.

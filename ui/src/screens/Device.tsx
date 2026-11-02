@@ -349,15 +349,22 @@ export function Device(): JSX.Element | null {
       setResetMsg((e as Error).message);
     }
   };
-  /* Returns to the stock firmware after a confirmation. */
+  /* Restarts into the other app slot after a confirmation. */
   const stock = async (): Promise<void> => {
-    /* sl: the inactive app slot. */
+    /* sl: the inactive app slot; isStock: true when that slot holds the stock firmware; name: the project and version of that slot. */
     const sl = info.value?.inactive;
-    if (!sl) return;
-    if (!await ask(t('stock_t'), [t('stock_p', sl.version), t('stock_p2')], t('stock_yes'), true)) return;
+    if (!sl || !sl.valid) return;
+    const isStock = sl.is_stock;
+    const name = `${sl.project} ${sl.version}`;
+    if (!await ask(
+      t(isStock ? 'stock_t' : 'prev_t'),
+      isStock ? [t('stock_p', sl.version), t('stock_p2')] : [t('prev_p', name)],
+      t(isStock ? 'stock_yes' : 'prev_yes'),
+      isStock,
+    )) return;
     try {
       await cmd('boot_inactive');
-      setFwNote({ text: t('stock_done', sl.version), tone: 'ok' });
+      setFwNote({ text: isStock ? t('stock_done', sl.version) : t('prev_done', name), tone: 'ok' });
     } catch (e) {
       setFwNote({ text: (e as Error).message, tone: 'bad' });
     }
@@ -662,8 +669,8 @@ export function Device(): JSX.Element | null {
           <div class="row">
             <Icon i={history} />
             <div class="grow"><b>{t('fw_other')}</b><small id="slotMeta">{slotText}</small></div>
-            <button class="btn sm" type="button" id="stockBtn" hidden={!(slot && slot.is_stock && slot.valid)} onClick={() => { void stock(); }}>
-              <Icon i={history} /><span>{t('stock')}</span>
+            <button class="btn sm" type="button" id="stockBtn" hidden={!(slot && slot.valid)} onClick={() => { void stock(); }}>
+              <Icon i={history} /><span>{t(slot?.is_stock ? 'stock' : 'prev')}</span>
             </button>
           </div>
           <div class="upload">

@@ -36,6 +36,7 @@ bash test/host/fx/run.sh        # light effects, progress fill, gamma, current l
 bash test/host/printer/run.sh   # Bambu report merge, phases, HMS, HA input, SSDP parser
 bash test/host/settings/run.sh  # settings validation, secrets, NVS save, size limit
 bash test/host/ota/run.sh       # wrong-product check of the OTA image head
+bash test/host/bootguard/run.sh # crash-loop fallback rules
 ```
 
 The UI has a local mock server for browser testing: `python3 ui/devserver.py` (not part of the firmware image).
@@ -57,6 +58,7 @@ The UI has a local mock server for browser testing: `python3 ui/devserver.py` (n
 | `components/pd_common/pd_ha.c` | Home Assistant MQTT discovery, state, and commands |
 | `components/pd_common/pd_web.c` | Web server, REST API, WebSocket, OTA upload, captive redirects |
 | `components/pd_common/pd_ota_check.c` | Project-name check of an uploaded app image |
+| `components/pd_common/pd_bootguard.c`, `pd_bootguard_esp.c` | Crash-loop fallback: counts crash resets and boots the other slot after 3 |
 | `ui/` | Web UI source in Preact and TSX. `bun run build` writes `components/pd_common/www/index.html.gz`. |
 
 ## Flash layout

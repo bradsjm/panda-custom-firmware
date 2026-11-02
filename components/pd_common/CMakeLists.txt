@@ -14,6 +14,8 @@ idf_component_register(
         "pd_ha.c"
         "pd_web.c"
         "pd_app.c"
+        "pd_bootguard.c"
+        "pd_bootguard_esp.c"
         "pd_ota_check.c"
     INCLUDE_DIRS "."
     REQUIRES

@@ -54,6 +54,7 @@ void pd_start(const pd_product_t *product)
     } else if (err != ESP_OK) {
         ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(err));
     }
+    pd_bootguard_start();
     check_start("esp_netif", esp_netif_init());
     check_start("event loop", esp_event_loop_create_default());
 
@@ -62,6 +63,7 @@ void pd_start(const pd_product_t *product)
              esp_get_idf_version(), running != NULL ? running->label : "unknown");
 
     pd_state_init();
+    pd_bootguard_log();
     check_start("settings", pd_settings_init());
     check_start("light", pd_light_start());
     check_start("network", pd_net_start());
@@ -69,5 +71,6 @@ void pd_start(const pd_product_t *product)
     check_start("home assistant", pd_ha_start());
     check_start("web server", pd_web_start());
     check_start("button", pd_button_start());
+    pd_bootguard_arm();
     pd_log_event(PD_LOG_INFO, "Started %s %s", product->name, esp_app_get_description()->version);
 }

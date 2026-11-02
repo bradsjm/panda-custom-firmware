@@ -423,6 +423,14 @@ The first replacement self-update writes `app1` and overwrites stock. After that
 
 The stock bootloader very likely has app rollback off. Stock V1.0.0 wrote its new-image state as `0xFFFFFFFF`, which ESP-IDF v5.3.1 writes only without rollback. The bootloader was built in the same session. So a replacement that crashes at boot does not return to the other slot by itself. Recovery is then a USB write of the backup app. Calling the ESP-IDF "mark app valid" function stays harmless and is not required. ([hardware.md: Bootloader and app slots](hardware.md#bootloader-and-app-slots), [ESP-IDF OTA][idf-ota])
 
+### Boot guard
+
+The firmware adds its own fallback, because the bootloader has none. At the start of `pd_start()`, after the NVS init, `pd_bootguard_start()` reads the reset reason. A panic, interrupt watchdog, task watchdog, or other watchdog reset counts as a crash. The counter lives in RTC no-init memory, so it survives those resets and clears on power-on. After 3 crash resets in a row the firmware sets the other slot as the boot partition and restarts, but only when that slot holds a valid app, and only once until a power-on or a healthy run. A run counts as healthy after 60 s, which clears the counter.
+
+The firmware saves each crash reset and each switch in NVS namespace `psfw`, key `boots` (the last 5, written only on a bad boot), and replays them into the event log at start, for example `Earlier restart: panic in 0.1.9 (app1)`. Brownout resets are logged but do not count. The Device page shows **Boot the other version** for any valid inactive slot, and keeps **Return to stock** for the stock app.
+
+Limits: a crash before `pd_bootguard_start()` runs (early init, or a bad image that the bootloader cannot load) is not counted by this code. The bootloader already tries the other slot for an image it cannot load. A hang with no watchdog reset is not detected. The guard lives in the new build, so it protects against a new build that crashes after its own start, not against the previous build.
+
 ### Implementation order after review
 
 | Step | Work and verification | Rollback note |
