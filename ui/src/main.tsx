@@ -2,7 +2,7 @@
 import { render } from 'preact';
 import '../style.css';
 import { App, go } from './app';
-import { cfg, prefs, ready, reach, st } from './store';
+import { cfg, prefs, ready, reach, setupStep, st } from './store';
 import { setLang } from './i18n';
 import { get, loadCfg, loadInfo, loadLog } from './api/http';
 import { setReach, startLive } from './api/live';
@@ -33,7 +33,11 @@ async function boot(): Promise<void> {
   loadLog().catch(() => {
     /* the WebSocket sends the log on connect */
   });
-  if (!cfg.value!.device.setup_done) history.replaceState(null, '', '#setup');
+  if (!cfg.value!.device.setup_done) {
+    history.replaceState(null, '', '#setup');
+    /* A light bar that is already on Wi-Fi resumes at the printer step, for a phone that came back after the join. */
+    if (st.value!.wifi.connected) setupStep.value = 3;
+  }
   go(location.hash.slice(1) || 'status');
   startLive();
 }
