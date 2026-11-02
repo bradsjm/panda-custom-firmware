@@ -2,7 +2,7 @@
 
 `docs/mockups/panda-status.html` is the visual reference. Its source is `docs/mockups/src/`. The built mockup records the last verified tokens. If this file and the mockup CSS disagree, the CSS wins. Update this file to match the CSS.
 
-The device UI in `ui/style.css` still uses the earlier warm tokens (chassis, ink, seam, ember, serif headings). A later change must move it to the tokens in this file.
+The device UI in `ui/style.css` uses these tokens since version 0.1.7. It repeats the shared rules of the mockup CSS and adds the device-only rules at the end of the file. When a shared rule changes, change it in both files.
 
 This system applies to every product under `products/<name>/`.
 
@@ -22,7 +22,7 @@ Soft precision adapted to a workshop light bar. The page is calm, clear, and pre
 - **Assets:** no web fonts and no network requests. The page works offline, and the firmware image stays small.
 - **Native controls:** native `<select>`, radio, and color inputs stay.
 - **Breakpoints:** Panda Status uses 560px for the lifecycle container query, 640px for wider grids, and 900px for header tabs. These are reference patterns, not fixed values for every product.
-- **Older web views:** `ui/style.css` has the `@supports not (color: light-dark(#000, #fff))` fallback today, which gives a plain light palette. The mockup does not. A product UI that ships on a device must have it.
+- **Older web views:** `ui/style.css` has the `@supports not (color: light-dark(#000, #fff))` fallback, which gives a plain light palette with the same token names. The mockup does not. A product UI that ships on a device must have it.
 
 ## Products
 
@@ -50,8 +50,9 @@ Most colors are `light-dark(<light>, <dark>)` values. `--accent`, `--on-accent`,
 | `--line` | `rgb(17 24 39/.08)` | `rgb(255 255 255/.08)` | Hairlines |
 | `--line-strong` | `rgb(17 24 39/.14)` | `rgb(255 255 255/.14)` | Input and control borders, diagram spine |
 | `--accent` | `#1F63E6` | `#1F63E6` | Primary buttons, switch on, sliders (`accent-color`), meter, focus outline, selection border, preview outline |
-| `--accent-hover` | `#1A55C8` | `#3A78EE` | Primary button hover |
+| `--accent-hover` | `#1A55C8` | `#1A55C8` | Primary button and checked switch hover. It is darker than `--accent` in both themes, so white text keeps 4.5:1 (`#3A78EE` gave 4.1:1). |
 | `--on-accent` | `#FFFFFF` | `#FFFFFF` | Text on `--accent` |
+| `--thumb` | `#FFFFFF` | `#8D939C` | Off switch thumb. A token, so the plain light fallback covers it. |
 | `--accent-fill` | `#2F74F5` at 10% over `#FFFFFF` (opaque) | `#2F74F5` at 18% over `#1C1E22` (opaque) | Selected fills: active desktop tab, NOW tag, selected node, selected theme and language cards |
 | `--accent-soft` | `rgb(47 116 245/.10)` | `rgb(47 116 245/.18)` | Current-node halo and selected choice rows |
 | `--accent-text` | `#1F63E6` | `#7AA7F5` | Accent-colored text: step number, NOW tag, active tab label |
@@ -118,7 +119,7 @@ This is a deliberate deviation from the Shapeweaver 35% ring, because a pale rin
 - **Fields:** a 13px weight 600 `--text-2` label sits over the control. Inputs and selects use `--panel`, `--r-md`, 16px text, and a 44px minimum height. The border is 1px `--line-strong`. Hover changes the border to `--text-4`. Read-only fields are transparent with a dashed `--line-strong` border. An invalid field uses a `--bad` border. Password fields keep the eye button. Placeholders use `--text-3`, because they carry meaning and need 4.5:1. `--text-4` is not a placeholder color. The stepper frame is 44px high: 42px buttons inside a 1px border.
 - **Buttons:** primary uses `--accent`, `--on-accent` text, and `--accent-hover` on hover. Secondary uses `--panel`, a 1px `--line-strong` border, `--shadow-1`, and `--fill` on hover. Danger uses `--bad-text` and a `--bad` border at 35%. Minimum height is 44px. The small size is 36px. Buttons use `--r-md` and weight 600.
 - **Segmented control:** an `--fill-2` track with `--r-md` and 3px padding, 44px high in total. Segments are 38px high. Unpressed labels use `--text-2`. The pressed segment is `--panel` with `--shadow-1`, a `--line` ring, `--r-sm`, and `--text`.
-- **Switch:** a 48px by 28px pill. Off is an `--fill-2` track with a 1px `--line-strong` border and a thumb with a small shadow. The off thumb is `--panel` in light and `--text-3` in dark, so it does not look like a hole. On is an `--accent` track with a white thumb.
+- **Switch:** a 48px by 28px pill. Off is an `--fill-2` track with a 1px `--line-strong` border and a thumb with a small shadow. The off thumb is `--thumb`: white in light and gray in dark, so it does not look like a hole. On is an `--accent` track with a white thumb.
 - **Notes:** notes use the matching `-soft` background and `--r-lg`. A 1px inset ring uses the status color at 22%. The icon uses the base status color. Info notes use `--panel` with a normal panel ring and a `--text-3` icon. A dismiss button stays secondary and compact.
 - **Source choice rows:** a radio or a pressed button in a 56px row. The selected row gets `--accent-soft` and a 3px inset `--accent` bar. The note and the recommended tag turn to `--text-2`. The radio stays native at 20px. Rows at the panel edge follow the panel's outer corners.
 - **Lifecycle diagram:** below a 560px container it is a vertical spine: Idle, Preparing, Printing, Finished. Paused and Error sit to the right of Printing on a dashed branch. From 560px it is one row of four nodes, with Paused and Error under Printing on a dashed fork. Nodes use `--panel`, `--r-md`, and a hairline. Branch nodes have a dashed `--text-4` border. The NOW node keeps a `--panel` fill unless it is also selected. It has a 1.5px `--accent` border, a 3px `--accent-soft` halo, and a 12px weight 600 `--accent-text` Now tag on `--accent-fill`. A selected node has an `--accent-fill` fill and a 1.5px `--accent` border, with no halo. State precedence: NOW, then selected, then preview. A node can show the NOW and selected looks together. A previewed node adds a 2px dashed `--accent` outline at 4px offset. The Printing progress is a 3px `--text` line along the bottom edge.

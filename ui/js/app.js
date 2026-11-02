@@ -163,7 +163,7 @@ function renderHero(P, src, link, name) {
   const h = $('#hero');
   if (src === 'none') {
     h.className = 'panel hero';
-    setHTML(h, `<p class="file">${esc(t('h_manual_file'))}</p><div class="hero-row"><h2>${esc(t(ST.light.power ? 'h_manual_on' : 'h_manual_off'))}</h2></div><p style="color:var(--ink-2)">${esc(t('h_manual_p'))}</p><div class="btns" style="padding:16px 0 0"><a class="btn primary" href="#lights">${ic('lightbulb')}${esc(t('h_change_light'))}</a><a class="btn" href="#setup" data-setup-step="3">${ic('printer')}${esc(t('h_connect'))}</a></div>`);
+    setHTML(h, `<p class="file">${esc(t('h_manual_file'))}</p><div class="hero-row"><h2>${esc(t(ST.light.power ? 'h_manual_on' : 'h_manual_off'))}</h2></div><p style="color:var(--text-2)">${esc(t('h_manual_p'))}</p><div class="btns" style="padding:16px 0 0"><a class="btn primary" href="#lights">${ic('lightbulb')}${esc(t('h_change_light'))}</a><a class="btn" href="#setup" data-setup-step="3">${ic('printer')}${esc(t('h_connect'))}</a></div>`);
     return;
   }
   if (src === 'bambu' && !bound()) {

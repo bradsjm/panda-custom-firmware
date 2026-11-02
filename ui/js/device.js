@@ -9,8 +9,8 @@ function wifiPicker(p, root, done) {
   root.innerHTML = `<div class="panel" id="${p}Nets"></div>
    <form class="panel" id="${p}Join" style="margin-top:12px" novalidate hidden>
     <label class="field" id="${p}SsidF"><span>${esc(t('wifi_name'))}</span><input type="text" id="${p}Ssid" autocomplete="off" maxlength="32" aria-describedby="${p}SsidE"><small class="msg bad" id="${p}SsidE" role="alert"></small></label>
-    <label class="field" id="${p}PassF" style="border-top:1px solid var(--seam)"><span>${esc(t('wifi_pass'))} <b id="${p}Name"></b></span><span class="pw"><input type="password" id="${p}Pass" autocomplete="current-password" aria-describedby="${p}PassE"><button type="button" class="iconbtn" data-eye="${p}Pass" aria-label="${esc(t('pw_show'))}" title="${esc(t('pw_show'))}" aria-pressed="false">${ic('eye')}</button></span><small class="msg bad" id="${p}PassE" role="alert"></small></label>
-    <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn primary" type="submit" id="${p}Go">${ic('wifi')}<span>${esc(t('join'))}</span></button></div>
+    <label class="field" id="${p}PassF" style="border-top:1px solid var(--line)"><span>${esc(t('wifi_pass'))} <b id="${p}Name"></b></span><span class="pw"><input type="password" id="${p}Pass" autocomplete="current-password" aria-describedby="${p}PassE"><button type="button" class="iconbtn" data-eye="${p}Pass" aria-label="${esc(t('pw_show'))}" title="${esc(t('pw_show'))}" aria-pressed="false">${ic('eye')}</button></span><small class="msg bad" id="${p}PassE" role="alert"></small></label>
+    <div class="btns" style="border-top:1px solid var(--line)"><button class="btn primary" type="submit" id="${p}Go">${ic('wifi')}<span>${esc(t('join'))}</span></button></div>
    </form>
    <div class="joinbox" id="${p}Box"></div>`;
   bindEyes(root);
@@ -156,8 +156,8 @@ function renderDevPrinter() {
   const k = CFG.source; const pr = CFG.printer; const box = $('#devPrinter');
   if (k === 'bambu' && bound()) {
     box.innerHTML = `<div class="row">${ic('printer')}<div class="grow"><b>${esc(pr.name || t('your_printer'))}</b><small class="mono">${esc([pr.model, pr.serial].filter(Boolean).join(' · '))}</small></div></div>${addrHTML('dev')}
-     <label class="field" style="border-top:1px solid var(--seam)"><span>${esc(t('code'))}</span><span class="pw"><input type="text" id="devCode" class="mono" maxlength="8" autocomplete="off" placeholder="${esc(pr.access_code_set ? t('pw_keep') : t('code_ph'))}" aria-describedby="devCodeE"><button class="btn" type="button" id="devCodeSave">${esc(t('save'))}</button></span><small class="msg bad" id="devCodeE" role="alert"></small></label>
-     <div class="btns" style="border-top:1px solid var(--seam)"><a class="btn sm" href="#setup" data-setup-step="3">${ic('search')}${esc(t('pr_change'))}</a></div>`;
+     <label class="field" style="border-top:1px solid var(--line)"><span>${esc(t('code'))}</span><span class="pw"><input type="text" id="devCode" class="mono" maxlength="8" autocomplete="off" placeholder="${esc(pr.access_code_set ? t('pw_keep') : t('code_ph'))}" aria-describedby="devCodeE"><button class="btn" type="button" id="devCodeSave">${esc(t('save'))}</button></span><small class="msg bad" id="devCodeE" role="alert"></small></label>
+     <div class="btns" style="border-top:1px solid var(--line)"><a class="btn sm" href="#setup" data-setup-step="3">${ic('search')}${esc(t('pr_change'))}</a></div>`;
     bindDevAddr();
     $('#devCodeSave').addEventListener('click', async () => {
       /* v: the new access code. */
@@ -166,18 +166,18 @@ function renderDevPrinter() {
       try { await saveCfg({ printer: { access_code: v } }); toast(t('code_saved')); } catch (e) { toast(e.message); }
     });
   } else if (k === 'ha') {
-    box.innerHTML = `<div class="row">${ic('house')}<div class="grow"><b>${esc(t('pm_ha'))}</b><small class="mono" data-topic></small></div></div><div class="btns" style="border-top:1px solid var(--seam)"><a class="btn sm" href="#ha">${esc(t('nav_ha'))}</a><a class="btn sm" href="#setup" data-setup-step="3">${esc(t('change'))}</a></div>`;
+    box.innerHTML = `<div class="row">${ic('house')}<div class="grow"><b>${esc(t('pm_ha'))}</b><small class="mono" data-topic></small></div></div><div class="btns" style="border-top:1px solid var(--line)"><a class="btn sm" href="#ha">${esc(t('nav_ha'))}</a><a class="btn sm" href="#setup" data-setup-step="3">${esc(t('change'))}</a></div>`;
     $$('[data-topic]', box).forEach(x => { x.textContent = haTopic(); });
   } else {
-    box.innerHTML = `<div class="row">${ic('lightbulb')}<div class="grow"><b>${esc(t('no_printer'))}</b><small>${esc(t(k === 'none' ? 'pm_manual' : 'pm_setup'))}</small></div></div><div class="btns" style="border-top:1px solid var(--seam)"><a class="btn sm primary" href="#setup" data-setup-step="3">${ic('search')}${esc(t('h_connect'))}</a>${k === 'none' ? `<a class="btn sm" href="#lights">${esc(t('h_change_light'))}</a>` : ''}</div>`;
+    box.innerHTML = `<div class="row">${ic('lightbulb')}<div class="grow"><b>${esc(t('no_printer'))}</b><small>${esc(t(k === 'none' ? 'pm_manual' : 'pm_setup'))}</small></div></div><div class="btns" style="border-top:1px solid var(--line)"><a class="btn sm primary" href="#setup" data-setup-step="3">${ic('search')}${esc(t('h_connect'))}</a>${k === 'none' ? `<a class="btn sm" href="#lights">${esc(t('h_change_light'))}</a>` : ''}</div>`;
   }
   srcSet($('#devSrc'), k); $('#devSrcSave').parentElement.hidden = true;
   renderSrcDetail();
 }
 /* Returns the markup of the printer-address switch and IP field. */
 function addrHTML(p) {
-  return `<div class="row" style="border-top:1px solid var(--seam)"><div class="grow"><b id="${p}AutoL">${esc(t('auto_addr'))}</b><small id="${p}AutoH">${esc(t('auto_addr_h'))}</small></div><input type="checkbox" role="switch" id="${p}Auto" aria-labelledby="${p}AutoL" aria-describedby="${p}AutoH"></div>
-   <label class="field" style="border-top:1px solid var(--seam)"><span>${esc(t('pr_ip'))}</span><span class="pw"><input type="text" id="${p}Ip" class="mono" inputmode="decimal" autocomplete="off" aria-describedby="${p}IpH ${p}IpE">${p === 'dev' ? `<button class="btn" type="button" id="${p}IpSave">${esc(t('save'))}</button>` : ''}</span>
+  return `<div class="row" style="border-top:1px solid var(--line)"><div class="grow"><b id="${p}AutoL">${esc(t('auto_addr'))}</b><small id="${p}AutoH">${esc(t('auto_addr_h'))}</small></div><input type="checkbox" role="switch" id="${p}Auto" aria-labelledby="${p}AutoL" aria-describedby="${p}AutoH"></div>
+   <label class="field" style="border-top:1px solid var(--line)"><span>${esc(t('pr_ip'))}</span><span class="pw"><input type="text" id="${p}Ip" class="mono" inputmode="decimal" autocomplete="off" aria-describedby="${p}IpH ${p}IpE">${p === 'dev' ? `<button class="btn" type="button" id="${p}IpSave">${esc(t('save'))}</button>` : ''}</span>
    <small class="hint" id="${p}IpH" style="margin-top:6px"></small><small class="msg bad" id="${p}IpE" role="alert"></small></label>`;
 }
 /* Switches the address field between automatic (read-only) and fixed (editable). */
@@ -217,9 +217,9 @@ function renderSrcDetail() {
   if (!CFG || !ST) return;
   /* k: the source; P: the printer state; dd: the detail element. */
   const k = CFG.source; const P = ST.printer; const dd = $('#devSrcDetail');
-  setHTML(dd, k === 'bambu' ? `<div class="row" style="border-top:1px solid var(--seam)"><div class="grow"><b>${esc(t('connection'))}</b><small class="mono">${esc(t('conn_bambu', P.ip || CFG.printer.ip || '–'))}</small></div><span class="val">${esc(t('l_' + P.link))} · ${esc(fmtAgo(P.age_s))}</span></div>`
-    : k === 'ha' ? `<div class="row" style="border-top:1px solid var(--seam)"><div class="grow"><b>${esc(t('topic'))}</b><small class="mono">${esc(haTopic())}</small></div><span class="val">${esc(P.link === 'live' ? t('last_status', fmtAgo(P.age_s)) : t('lh_offline'))}</span></div><p class="hint" style="padding:0 16px 12px">${esc(t('ha_rule'))}</p>`
-      : `<p class="hint" style="padding:12px 16px;border-top:1px solid var(--seam)">${esc(t('src_none_detail'))}</p>`);
+  setHTML(dd, k === 'bambu' ? `<div class="row" style="border-top:1px solid var(--line)"><div class="grow"><b>${esc(t('connection'))}</b><small class="mono">${esc(t('conn_bambu', P.ip || CFG.printer.ip || '–'))}</small></div><span class="val">${esc(t('l_' + P.link))} · ${esc(fmtAgo(P.age_s))}</span></div>`
+    : k === 'ha' ? `<div class="row" style="border-top:1px solid var(--line)"><div class="grow"><b>${esc(t('topic'))}</b><small class="mono">${esc(haTopic())}</small></div><span class="val">${esc(P.link === 'live' ? t('last_status', fmtAgo(P.age_s)) : t('lh_offline'))}</span></div><p class="hint" style="padding:0 16px 12px">${esc(t('ha_rule'))}</p>`
+      : `<p class="hint" style="padding:12px 16px;border-top:1px solid var(--line)">${esc(t('src_none_detail'))}</p>`);
 }
 srcPicker($('#devSrc'), 'src-dev', v => { $('#devSrcSave').parentElement.hidden = v === CFG.source; });
 $('#devSrcSave').addEventListener('click', async () => {

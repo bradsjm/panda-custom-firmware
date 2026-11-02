@@ -213,12 +213,12 @@ The restyle changed only CSS, the token names in 17 inline `style` attributes, a
 
 | Part | Raw | gzip -9 |
 |---|---|---|
-| `panda-status.html` | 108,994 bytes | 31,388 bytes (about 30.7 KiB) |
-| Of that: CSS | 27,029 bytes | 7,716 bytes |
+| `panda-status.html` | 109,086 bytes | 31,424 bytes (about 30.7 KiB) |
+| Of that: CSS | 27,121 bytes | 7,751 bytes |
 | Of that: `shared.js` | 16,679 bytes | 6,426 bytes |
 | Of that: icon sprite (41 Lucide icons) | 7,837 bytes | 2,078 bytes |
 
-The file is about 9 KB gzip larger than option A (22.2 KB). The increase comes from the lifecycle diagram, the source choice, the Home Assistant automation help, the manual light and the printer-address switch. The 2026-10-11 update added 6,984 bytes raw and 2,118 bytes gzip. The 2026-11-02 restyle added 6,282 bytes raw and 1,756 bytes gzip, mostly rule-group comments and new hover and selected states. A firmware build drops the mock data, the scenario list and the mockup controls.
+The file is about 9 KB gzip larger than option A (22.2 KB). The increase comes from the lifecycle diagram, the source choice, the Home Assistant automation help, the manual light and the printer-address switch. The 2026-10-11 update added 6,984 bytes raw and 2,118 bytes gzip. The 2026-11-02 restyle added 6,374 bytes raw and 1,792 bytes gzip, mostly rule-group comments and new hover and selected states. A firmware build drops the mock data, the scenario list and the mockup controls.
 
 ## Known limits and risks
 
