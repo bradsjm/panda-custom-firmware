@@ -1,0 +1,4 @@
+NOTIFY * HTTP/1.1
+Location: 10.0.0.7
+DevModel.bambu.com: P1S
+

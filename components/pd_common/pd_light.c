@@ -1,0 +1,944 @@
+/**
+ * LED strip driver, render task, and the light state machine.
+ *
+ * See pd.h for the contract and docs/DESIGN.md section 7 for the behavior. Only the render
+ * task talks to the strip driver, so the strip calls never need a lock. The mutex protects the
+ * command block, the published status, and the published frame, which other tasks read and write.
+ */
+#include "pd.h"
+
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "led_strip.h"
+
+#include "pd_fx.h"
+
+/** Log tag for this module. */
+static const char *TAG = "ps_light";
+
+/** Render rate in frames per second. */
+#define PD_LIGHT_FPS 30
+/** Render period in milliseconds; 33 ms is close to 30 frames per second. */
+#define PD_LIGHT_FRAME_MS 33
+/** Crossfade duration in microseconds for an ordinary change. */
+#define PD_FADE_US 400000
+/** Duration in microseconds of the progress ease. */
+#define PD_PROGRESS_EASE_US 300000
+/** Duration in microseconds of the channel-order color test, 15 s. */
+#define PD_COLOR_TEST_US (15 * 1000000LL)
+/** Longest accepted preview in seconds. */
+#define PD_PREVIEW_MAX_S 60
+/** Intensity of the diagnostic patterns, 20 percent of full scale. */
+#define PD_DIAG_GAIN 51
+/** Largest progress jump that eases instead of snapping, in percent. */
+#define PD_PROGRESS_JUMP 25
+
+/** What one frame shows. */
+typedef enum {
+    PLAN_NONE = 0,   /**< No frame rendered yet. */
+    PLAN_BLACK,      /**< Light off: power off or standby. */
+    PLAN_OTA,        /**< OTA upload pattern. */
+    PLAN_COLOR_TEST, /**< Channel-order test pattern. */
+    PLAN_ERROR,      /**< Live printer error profile. */
+    PLAN_PROFILE,    /**< One light profile. */
+} plan_kind_t;
+
+/** One frame decision. */
+typedef struct {
+    plan_kind_t kind;            /**< What to render. */
+    const pd_profile_t *profile; /**< Profile to render, NULL for the fixed patterns. */
+    pd_state_id_t state;         /**< State reported in the light status. */
+    uint8_t brightness;          /**< Profile brightness 0..100. */
+    uint8_t gain;                /**< Extra intensity 0..255 applied after gamma. */
+    uint32_t cfg_ver;            /**< Settings version that produced the profile. */
+} plan_t;
+
+/** Commands that other tasks send to the render task. */
+typedef struct {
+    bool preview;                /**< A preview is running. */
+    pd_state_id_t preview_state; /**< State shown by the preview. */
+    int64_t preview_until_us;    /**< esp_timer time when the preview ends. */
+    bool color_test;             /**< The channel-order test is running. */
+    int64_t color_test_until_us; /**< esp_timer time when the color test ends. */
+    bool ota;                    /**< OTA upload mode is on. */
+} light_cmd_t;
+
+/** Serializes the command block, the published status, and the published frame. */
+static SemaphoreHandle_t s_lock;
+/** LED strip driver handle. Created once by pd_light_start(). */
+static led_strip_handle_t s_strip;
+/** Render task handle. */
+static TaskHandle_t s_task;
+/** Commands from other tasks. Protected by s_lock. */
+static light_cmd_t s_cmd;
+/** Status copy returned by pd_light_status(). Protected by s_lock. */
+static pd_light_status_t s_status;
+/** Frame returned by pd_light_frame(), before gamma and the channel order. Protected by s_lock. */
+static pd_fx_frame_t s_pub_frame;
+/** Set by pd_light_apply() to reload the settings on the next frame. Protected by s_lock. */
+static bool s_reload;
+
+/** Settings copy used for every frame. Only the render task reads and writes it. */
+static pd_settings_t s_cfg;
+/** Settings version that s_cfg reflects. */
+static uint32_t s_cfg_ver;
+/** Printer snapshot of the current frame. */
+static pd_printer_snapshot_t s_snap;
+/** Previous printer phase, used to spot the transition to finished. */
+static pd_phase_t s_prev_phase;
+/** True after an active job was observed. */
+static bool s_active_seen;
+/** Job generation of the last observed active job. */
+static uint32_t s_active_gen;
+/** True while the finished hold runs. */
+static bool s_hold;
+/** Job generation of the running finished hold. */
+static uint32_t s_hold_gen;
+/** esp_timer time in microseconds when the finished hold ends. */
+static int64_t s_hold_end_us;
+/** Job generation seen on the previous frame. */
+static uint32_t s_job_gen_seen;
+/** Job generation of the previous frame, used to cancel a preview when a new job starts. */
+static uint32_t s_pv_gen_seen;
+/** True when the previous frame showed a live printer error, used to cancel a preview when one appears. */
+static bool s_pv_error_seen;
+/** Master power value seen on the previous frame. */
+static bool s_prev_power;
+/** esp_timer time in microseconds of the last wake trigger: activity, job, or power change. */
+static int64_t s_awake_us;
+/** Eased progress value shown by fill effects, -1 when unknown. */
+static float s_prog_shown;
+/** Target progress of the running ease. */
+static float s_prog_target;
+/** Start value of the running ease. */
+static float s_prog_from;
+/** True while the progress ease runs. */
+static bool s_prog_ease;
+/** esp_timer time in microseconds when the progress ease started. */
+static int64_t s_prog_start_us;
+/** Job generation that the shown progress value belongs to. */
+static uint32_t s_prog_gen;
+/** Frame after the fade, before gamma. */
+static pd_fx_frame_t s_frame;
+/** Frame held during a crossfade. */
+static pd_fx_frame_t s_fade_from;
+/** True while a crossfade runs. */
+static bool s_fade_active;
+/** esp_timer time in microseconds when the crossfade started. */
+static int64_t s_fade_start_us;
+/** Plan of the previous frame, used to detect a change. */
+static plan_t s_prev_plan;
+/** Driver arguments last written to the strip. */
+static pd_rgb_t s_tx[PD_LED_MAX];
+/** Pixel count of s_tx, 0 when the next frame must refresh the strip. */
+static size_t s_tx_count;
+/** True when pixels past the configured count must be written dark once. */
+static bool s_clear_tail;
+
+/** Dim blue breathing shown in printer mode while the link or the phase is unknown. */
+static const pd_profile_t k_unknown_profile = {
+    .fx = PD_FX_BREATHING,
+    .color = {.r = 0x28, .g = 0x70, .b = 0xff},
+    .brightness = 20,
+    .speed = 25,
+    .fill = false,
+    .rest = {.r = 0, .g = 0, .b = 0},
+};
+
+/** Physical byte position of red, green, and blue for the six color orders. */
+static const uint8_t k_order_pos[6][3] = {
+    {1, 0, 2}, /**< GRB. */
+    {0, 1, 2}, /**< RGB. */
+    {1, 2, 0}, /**< BRG. */
+    {0, 2, 1}, /**< RBG. */
+    {2, 0, 1}, /**< GBR. */
+    {2, 1, 0}, /**< BGR. */
+};
+
+/** Keeps the light fields of a settings copy inside the hardware limits. */
+static void sanitize_settings(pd_settings_t *cfg)
+{
+    /* The strip driver holds PD_LED_MAX pixels. */
+    if (cfg->led_count < 1) {
+        cfg->led_count = 1;
+    }
+    if (cfg->led_count > PD_LED_MAX) {
+        cfg->led_count = PD_LED_MAX;
+    }
+    /* The percentage fields are 0..100. */
+    if (cfg->brightness > 100) {
+        cfg->brightness = 100;
+    }
+    /* The current budget range from the wire contract. */
+    if (cfg->current_ma < 100) {
+        cfg->current_ma = 100;
+    }
+    if (cfg->current_ma > 1200) {
+        cfg->current_ma = 1200;
+    }
+    /* An unknown channel order falls back to the stock order. */
+    if (cfg->color_order > PD_ORDER_BGR) {
+        cfg->color_order = PD_ORDER_GRB;
+    }
+}
+
+/** Compares two light status copies field by field. */
+static bool status_equal(const pd_light_status_t *a, const pd_light_status_t *b)
+{
+    return a->power == b->power && a->standby == b->standby && a->state == b->state &&
+           a->finish_hold == b->finish_hold && a->preview == b->preview &&
+           a->preview_state == b->preview_state && a->preview_left_s == b->preview_left_s &&
+           a->color_test == b->color_test;
+}
+
+/** Returns the whole seconds left until a deadline. */
+static uint16_t seconds_left(int64_t until_us, int64_t now_us)
+{
+    /* Time left in microseconds, or 0 when the deadline passed. */
+    int64_t left_us = until_us - now_us;
+    /* The result rounded up to whole seconds. */
+    uint16_t left;
+
+    if (left_us <= 0) {
+        return 0;
+    }
+    left = (uint16_t)((left_us + 999999) / 1000000);
+    if (left > PD_PREVIEW_MAX_S) {
+        left = PD_PREVIEW_MAX_S;
+    }
+    return left;
+}
+
+/** Reloads the settings copy when pd_light_apply() or a settings change asked for it. */
+static void reload_settings(void)
+{
+    /* The settings version that is current now. */
+    uint32_t ver = pd_settings_version();
+    /* True when the settings must be copied again. */
+    bool due;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    due = s_reload || ver != s_cfg_ver;
+    s_reload = false;
+    xSemaphoreGive(s_lock);
+    if (!due) {
+        return;
+    }
+
+    /* Copy the settings without the light lock; pd_settings_get takes its own lock. */
+    pd_settings_t cfg;
+    pd_settings_get(&cfg);
+    sanitize_settings(&cfg);
+
+    /* A different pixel count invalidates the frame that is on the strip. */
+    if (cfg.led_count != s_cfg.led_count) {
+        s_tx_count = 0;
+        /* The driver sends its whole buffer, so pixels past a smaller count must be cleared. */
+        s_clear_tail = true;
+    }
+    s_cfg = cfg;
+    s_cfg_ver = ver;
+    ESP_LOGD(TAG, "settings v%u: %u LEDs, brightness %u, %u mA", (unsigned)ver,
+             (unsigned)cfg.led_count, (unsigned)cfg.brightness, (unsigned)cfg.current_ma);
+}
+
+/** Returns true when the printer reports an error over a live link. A retained error of a dead link does not count. */
+static bool live_error(void)
+{
+    return s_snap.link == PD_LINK_LIVE && s_snap.error;
+}
+
+/**
+ * Resolves the state that the printer mode shows this frame. Only a live link shows an error, the
+ * finished hold, or a phase. Without a live link the unknown indication shows, which reports idle.
+ */
+static pd_state_id_t resolve_state(void)
+{
+    if (s_cfg.mode != PD_MODE_PRINTER || s_snap.link != PD_LINK_LIVE) {
+        return PD_ST_IDLE;
+    }
+    if (s_snap.error) {
+        return PD_ST_ERROR;
+    }
+    if (s_hold) {
+        return PD_ST_FINISHED;
+    }
+    if (s_snap.phase == PD_PHASE_PREPARING) {
+        return PD_ST_PREPARING;
+    }
+    if (s_snap.phase == PD_PHASE_PRINTING) {
+        return PD_ST_PRINTING;
+    }
+    if (s_snap.phase == PD_PHASE_PAUSED) {
+        return PD_ST_PAUSED;
+    }
+    return PD_ST_IDLE;
+}
+
+/** Tracks the observed active job and the finished hold. */
+static void update_hold(int64_t now_us)
+{
+    /* True while the printer reports an active job. */
+    bool active = s_snap.phase == PD_PHASE_PREPARING || s_snap.phase == PD_PHASE_PRINTING ||
+                  s_snap.phase == PD_PHASE_PAUSED;
+
+    if (active) {
+        s_active_seen = true;
+        s_active_gen = s_snap.job_gen;
+        /* A running job always ends a hold that belongs to an older job. */
+        s_hold = false;
+    }
+
+    /* An error, a new job, or the deadline ends the hold. */
+    if (s_hold && (live_error() || s_snap.job_gen != s_hold_gen || now_us >= s_hold_end_us)) {
+        s_hold = false;
+    }
+
+    /* A hold starts only on the change to finished after the same job was seen active. */
+    if (!s_hold && s_cfg.finish_hold_min > 0 && s_prev_phase != PD_PHASE_FINISHED &&
+        s_snap.phase == PD_PHASE_FINISHED && s_active_seen && s_snap.job_gen == s_active_gen &&
+        !live_error()) {
+        s_hold = true;
+        s_hold_gen = s_snap.job_gen;
+        s_hold_end_us = now_us + (int64_t)s_cfg.finish_hold_min * 60 * 1000000;
+        ESP_LOGI(TAG, "finished hold started for %u min", (unsigned)s_cfg.finish_hold_min);
+    }
+    s_prev_phase = s_snap.phase;
+}
+
+/**
+ * Updates the wake time and returns true when standby is active. Standby needs the resolved light
+ * state to be idle: no running job, no hold, no live error, and no preview.
+ */
+static bool update_standby(const light_cmd_t *cmd, int64_t now_us)
+{
+    /* The last user activity, in microseconds. */
+    int64_t act = pd_activity_time();
+
+    if (act > s_awake_us) {
+        s_awake_us = act;
+    }
+    /* A new job wakes the light. */
+    if (s_snap.job_gen != s_job_gen_seen) {
+        s_job_gen_seen = s_snap.job_gen;
+        s_awake_us = now_us;
+    }
+    /* A power change wakes the light. */
+    if (s_cfg.power != s_prev_power) {
+        s_prev_power = s_cfg.power;
+        s_awake_us = now_us;
+    }
+    /* A running job, a running hold, or a live error keeps the light awake. */
+    if (resolve_state() != PD_ST_IDLE) {
+        s_awake_us = now_us;
+    }
+
+    /* Standby is a printer-mode behavior with a bound printer. */
+    if (s_cfg.mode != PD_MODE_PRINTER || s_cfg.standby_min == 0 || s_snap.source == PD_SRC_NONE) {
+        return false;
+    }
+    /* Only an idle light without a preview sleeps. This includes a finished or failed printer after the hold. */
+    if (resolve_state() != PD_ST_IDLE || cmd->preview) {
+        return false;
+    }
+    return now_us - s_awake_us >= (int64_t)s_cfg.standby_min * 60 * 1000000;
+}
+
+/** Returns the eased progress of this frame, or -1 when the printer reports no progress. */
+static int update_progress(int target, int64_t now_us)
+{
+    /* The difference between the target and the shown value. */
+    int diff;
+
+    if (target > 100) {
+        target = 100;
+    }
+    if (target < 0) {
+        s_prog_shown = -1.0f;
+        s_prog_target = -1.0f;
+        s_prog_ease = false;
+        s_prog_gen = s_snap.job_gen;
+        return -1;
+    }
+
+    /* A new job, a first value, or a large jump snaps instead of easing. */
+    diff = target - (s_prog_shown < 0.0f ? target : (int)(s_prog_shown + 0.5f));
+    if (diff < 0) {
+        diff = -diff;
+    }
+    if (s_snap.job_gen != s_prog_gen || s_prog_shown < 0.0f || diff > PD_PROGRESS_JUMP) {
+        s_prog_shown = (float)target;
+        s_prog_target = (float)target;
+        s_prog_ease = false;
+        s_prog_gen = s_snap.job_gen;
+    } else if (target != (int)s_prog_target) {
+        /* A small change eases from the shown value over 300 ms. */
+        s_prog_from = s_prog_shown;
+        s_prog_target = (float)target;
+        s_prog_start_us = now_us;
+        s_prog_ease = true;
+    }
+
+    if (s_prog_ease) {
+        /* Position inside the ease, 0..1. */
+        float pos = (float)(now_us - s_prog_start_us) / (float)PD_PROGRESS_EASE_US;
+        if (pos >= 1.0f) {
+            s_prog_shown = s_prog_target;
+            s_prog_ease = false;
+        } else if (pos > 0.0f) {
+            s_prog_shown = s_prog_from + (s_prog_target - s_prog_from) * pos;
+        }
+    }
+    return (int)(s_prog_shown + 0.5f);
+}
+
+/** Resolves what the bar shows this frame, in the documented precedence order. */
+static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
+{
+    /* The state reported for the printer status. */
+    pd_state_id_t st = PD_ST_IDLE;
+    /* True in printer status mode. */
+    bool printer_mode = s_cfg.mode == PD_MODE_PRINTER;
+
+    memset(out, 0, sizeof(*out));
+    out->kind = PLAN_PROFILE;
+    out->brightness = 100;
+    out->gain = 255;
+    out->cfg_ver = s_cfg_ver;
+
+    /* The state follows the live error flag, the hold, and the phase. A dead link shows idle. */
+    st = resolve_state();
+    out->state = st;
+
+    /* Power off and standby win over every pattern. */
+    if (!s_cfg.power || standby) {
+        out->kind = PLAN_BLACK;
+        return;
+    }
+    /* OTA and the channel-order test are diagnostics. */
+    if (cmd->ota) {
+        out->kind = PLAN_OTA;
+        out->gain = PD_DIAG_GAIN;
+        return;
+    }
+    if (cmd->color_test) {
+        out->kind = PLAN_COLOR_TEST;
+        out->gain = PD_DIAG_GAIN;
+        return;
+    }
+    /* A live error wins over a preview and the finished hold. */
+    if (printer_mode && st == PD_ST_ERROR) {
+        out->kind = PLAN_ERROR;
+        out->profile = &s_cfg.state[PD_ST_ERROR];
+        out->brightness = s_cfg.state[PD_ST_ERROR].brightness;
+        out->state = PD_ST_ERROR;
+        return;
+    }
+    if (cmd->preview) {
+        out->profile = &s_cfg.state[cmd->preview_state];
+        out->brightness = out->profile->brightness;
+        out->state = cmd->preview_state;
+        return;
+    }
+    if (printer_mode && st == PD_ST_FINISHED) {
+        out->profile = &s_cfg.state[PD_ST_FINISHED];
+        out->brightness = out->profile->brightness;
+        out->state = PD_ST_FINISHED;
+        return;
+    }
+    /* Without a bound printer the bar shows the manual light. */
+    if (printer_mode && s_snap.source == PD_SRC_NONE) {
+        out->profile = &s_cfg.manual;
+        out->brightness = s_cfg.manual.brightness;
+        out->state = PD_ST_IDLE;
+        return;
+    }
+    /* A link that is not live, or an unknown phase, shows the dim blue breathing. */
+    if (printer_mode && (s_snap.link != PD_LINK_LIVE || s_snap.phase == PD_PHASE_UNKNOWN)) {
+        out->profile = &k_unknown_profile;
+        out->brightness = k_unknown_profile.brightness;
+        out->state = PD_ST_IDLE;
+        return;
+    }
+    /* A known printer phase uses its own profile; finished and failed fall back to idle. */
+    if (printer_mode) {
+        out->profile = &s_cfg.state[st];
+        out->brightness = out->profile->brightness;
+        return;
+    }
+    /* Manual mode uses the manual profile and ignores the printer. */
+    out->profile = &s_cfg.manual;
+    out->brightness = s_cfg.manual.brightness;
+    out->state = PD_ST_IDLE;
+}
+
+/** Renders the fixed patterns and the profile of one plan. */
+static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_fx_params_t *params)
+{
+    /* The pixel count from the settings. */
+    size_t n = s_cfg.led_count;
+    /* The first pixel of the green third of the color test. */
+    size_t green_start;
+    /* The first pixel of the blue third of the color test. */
+    size_t blue_start;
+
+    switch (plan->kind) {
+    case PLAN_BLACK:
+        out->count = n;
+        memset(out->px, 0, n * sizeof(out->px[0]));
+        break;
+    case PLAN_OTA:
+        /* A dim blue pixel on every other LED shows that an upload is running. */
+        out->count = n;
+        memset(out->px, 0, n * sizeof(out->px[0]));
+        /* The index walks the bar and lights every other pixel. */
+        for (size_t i = 0; i < n; i += 2) {
+            out->px[i].b = 255;
+        }
+        break;
+    case PLAN_COLOR_TEST:
+        /* Red, green, and blue thirds split the bar. */
+        out->count = n;
+        memset(out->px, 0, n * sizeof(out->px[0]));
+        green_start = n / 3;
+        blue_start = (n * 2) / 3;
+        /* The index walks the bar so each third gets its own channel. */
+        for (size_t i = 0; i < n; i++) {
+            if (i < green_start) {
+                out->px[i].r = 255;
+            } else if (i < blue_start) {
+                out->px[i].g = 255;
+            } else {
+                out->px[i].b = 255;
+            }
+        }
+        break;
+    case PLAN_ERROR:
+    case PLAN_PROFILE:
+    default:
+        pd_fx_render(out, plan->profile, params);
+        break;
+    }
+}
+
+/** Applies gamma, brightness, the current limit, the reverse flag, and the channel order. */
+static void write_strip(const plan_t *plan)
+{
+    /* The frame after gamma, brightness, and the current limit. */
+    pd_fx_frame_t lit;
+    /* Master brightness times profile brightness, 0..10000. */
+    uint32_t pct = (uint32_t)s_cfg.brightness * plan->brightness;
+    /* Channel multiplier, 0..255. */
+    uint32_t mul = pct * 255u / 10000u;
+    /* Driver arguments after the channel-order mapping. */
+    pd_rgb_t arg[PD_LED_MAX];
+    /* Byte position table of the selected color order. */
+    const uint8_t *pos = k_order_pos[s_cfg.color_order];
+
+    mul = mul * plan->gain / 255u;
+    /* A corrupt profile brightness must not wrap the 8-bit channel math. */
+    if (mul > 255u) {
+        mul = 255u;
+    }
+    lit.count = s_frame.count;
+    /* The index walks the frame for the gamma and brightness pass. */
+    for (size_t i = 0; i < lit.count; i++) {
+        lit.px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].r) * mul + 127u) / 255u);
+        lit.px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].g) * mul + 127u) / 255u);
+        lit.px[i].b = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].b) * mul + 127u) / 255u);
+    }
+    pd_fx_limit(&lit, s_cfg.current_ma);
+
+    /* The index walks the frame for the reverse and channel-order pass. */
+    for (size_t i = 0; i < lit.count; i++) {
+        /* The source pixel, mirrored when the strip is reversed. The color test is never
+         * mirrored, so its colors always read from the cable end. */
+        size_t src = (s_cfg.reverse && plan->kind != PLAN_COLOR_TEST) ? lit.count - 1 - i : i;
+        /* The wire bytes of the pixel before the driver layout. */
+        uint8_t wire[3];
+
+        wire[pos[0]] = lit.px[src].r;
+        wire[pos[1]] = lit.px[src].g;
+        wire[pos[2]] = lit.px[src].b;
+        /* The driver is configured for GRB, so byte 0 carries green and byte 1 red. */
+        arg[i].r = wire[1];
+        arg[i].g = wire[0];
+        arg[i].b = wire[2];
+    }
+
+    /* The strip already shows this frame. */
+    if (lit.count == s_tx_count && memcmp(arg, s_tx, lit.count * sizeof(arg[0])) == 0) {
+        return;
+    }
+    /* Pixels past the configured count go dark once after the count changes. */
+    if (s_clear_tail) {
+        /* True while every tail pixel write has succeeded. */
+        bool tail_ok = true;
+        /* The index walks the unused tail of the driver buffer. */
+        for (size_t i = lit.count; i < PD_LED_MAX; i++) {
+            /* Result of one tail pixel write. */
+            esp_err_t terr = led_strip_set_pixel(s_strip, i, 0, 0, 0);
+            if (terr != ESP_OK) {
+                ESP_LOGW(TAG, "tail pixel %u rejected: %s", (unsigned)i, esp_err_to_name(terr));
+                tail_ok = false;
+                break;
+            }
+        }
+        /* A failed tail write keeps the flag set, so the next frame tries the clear again. */
+        if (tail_ok) {
+            s_clear_tail = false;
+        }
+    }
+    /* The index walks the strip for the pixel writes. */
+    for (size_t i = 0; i < lit.count; i++) {
+        /* Result of one pixel write. */
+        esp_err_t err = led_strip_set_pixel(s_strip, i, arg[i].r, arg[i].g, arg[i].b);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "pixel %u rejected: %s", (unsigned)i, esp_err_to_name(err));
+            return;
+        }
+    }
+    /* Result of the strip refresh. */
+    esp_err_t err = led_strip_refresh(s_strip);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "refresh failed: %s", esp_err_to_name(err));
+        return;
+    }
+    memcpy(s_tx, arg, lit.count * sizeof(arg[0]));
+    /* A pending tail clear marks the cache empty, so the next frame writes the strip again. */
+    s_tx_count = s_clear_tail ? 0 : lit.count;
+}
+
+/** Stores the status of this frame and touches the state version when something changed. */
+static void publish_status(bool standby, pd_state_id_t state, int64_t now_us)
+{
+    /* The status built for this frame from the live command block. */
+    pd_light_status_t next;
+    /* True when the stored status differs from the new one. */
+    bool changed;
+
+    memset(&next, 0, sizeof(next));
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    next.power = s_cfg.power;
+    next.standby = standby;
+    next.state = state;
+    next.finish_hold = s_hold;
+    next.preview = s_cmd.preview;
+    next.preview_state = s_cmd.preview_state;
+    next.preview_left_s = s_cmd.preview ? seconds_left(s_cmd.preview_until_us, now_us) : 0;
+    next.color_test = s_cmd.color_test;
+    changed = !status_equal(&s_status, &next);
+    if (changed) {
+        s_status = next;
+    }
+    xSemaphoreGive(s_lock);
+    if (changed) {
+        pd_state_touch();
+    }
+}
+
+/** Renders, fades, and outputs one frame, then publishes the light status. */
+static void render_once(int64_t now_us)
+{
+    /* Commands copied for the frame decision. */
+    light_cmd_t cmd;
+    /* True when the frame source changed since the previous frame. */
+    bool changed;
+    /* The frame decision of this frame. */
+    plan_t plan;
+    /* Inputs of the effect engine for this frame. */
+    pd_fx_params_t params;
+    /* The freshly rendered frame before the fade. */
+    pd_fx_frame_t target;
+    /* True while standby is active. */
+    bool standby;
+    /* True when a running preview has to end because the job changed or a live error appeared. */
+    bool cancel_preview;
+    /* The eased job progress, -1 when unknown. */
+    int progress;
+
+    reload_settings();
+    pd_printer_get(&s_snap);
+
+    /* A new job or a live error in printer mode ends a running preview. */
+    cancel_preview = s_snap.job_gen != s_pv_gen_seen || (s_cfg.mode == PD_MODE_PRINTER && live_error() && !s_pv_error_seen);
+    s_pv_gen_seen = s_snap.job_gen;
+    s_pv_error_seen = live_error();
+
+    /* Drop an expired or cancelled preview and an expired color test before choosing the frame. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_cmd.preview && (cancel_preview || now_us >= s_cmd.preview_until_us)) {
+        /* The status follows from the command block when publish_status runs at the end of this frame. */
+        s_cmd.preview = false;
+    }
+    if (s_cmd.color_test && now_us >= s_cmd.color_test_until_us) {
+        s_cmd.color_test = false;
+    }
+    cmd = s_cmd;
+    xSemaphoreGive(s_lock);
+
+    update_hold(now_us);
+    standby = update_standby(&cmd, now_us);
+    progress = update_progress(s_snap.progress, now_us);
+    choose_plan(&cmd, standby, &plan);
+
+    /* A profile, state, or settings change starts a crossfade unless an error is involved. */
+    changed = plan.kind != s_prev_plan.kind || plan.state != s_prev_plan.state ||
+              plan.profile != s_prev_plan.profile || plan.cfg_ver != s_prev_plan.cfg_ver;
+    if (changed) {
+        if (plan.kind == PLAN_ERROR || s_prev_plan.kind == PLAN_ERROR ||
+            s_prev_plan.kind == PLAN_NONE || s_frame.count != s_cfg.led_count) {
+            s_fade_active = false;
+        } else {
+            s_fade_from = s_frame;
+            s_fade_start_us = now_us;
+            s_fade_active = true;
+        }
+    }
+    s_prev_plan = plan;
+
+    params.count = s_cfg.led_count;
+    params.time_ms = (uint32_t)(now_us / 1000);
+    params.progress = progress;
+    render_plan(&target, &plan, &params);
+
+    /* Blend the frozen frame with the new one for 400 ms. */
+    if (s_fade_active) {
+        /* Time since the crossfade started, in microseconds. */
+        uint32_t elapsed = (uint32_t)(now_us - s_fade_start_us);
+        if (elapsed >= PD_FADE_US || s_fade_from.count != target.count) {
+            s_fade_active = false;
+        } else {
+            /* Blend weight of the new frame, 0..255. */
+            uint8_t t = (uint8_t)(elapsed * 255u / PD_FADE_US);
+            pd_fx_crossfade(&s_frame, &s_fade_from, &target, t);
+        }
+    }
+    if (!s_fade_active) {
+        s_frame = target;
+    }
+
+    /* The UI draws the bar from this copy, before gamma and the channel order. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_pub_frame = s_frame;
+    xSemaphoreGive(s_lock);
+
+    write_strip(&plan);
+    publish_status(standby, plan.state, now_us);
+}
+
+/** Render task: draws one frame every 33 ms. */
+static void render_task(void *arg)
+{
+    /* Tick of the previous frame, used for a steady period. */
+    TickType_t last = xTaskGetTickCount();
+
+    (void)arg;
+    for (;;) {
+        render_once(esp_timer_get_time());
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(PD_LIGHT_FRAME_MS));
+    }
+}
+
+/** Initializes the strip driver and starts the render task. */
+esp_err_t pd_light_start(void)
+{
+    /* LED strip configuration: WS2812 on the product LED GPIO, GRB on the wire, PD_LED_MAX pixels. */
+    led_strip_config_t strip_cfg = {
+        .strip_gpio_num = pd_product()->led_gpio,
+        .max_leds = PD_LED_MAX,
+        .led_model = LED_MODEL_WS2812,
+        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
+        .flags = {.invert_out = 0},
+    };
+    /* RMT backend configuration: 10 MHz, 64 symbols, no DMA. */
+    led_strip_rmt_config_t rmt_cfg = {
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = 10 * 1000 * 1000,
+        .mem_block_symbols = 64,
+        .flags = {.with_dma = 0},
+    };
+    /* The settings copy loaded before the task starts. */
+    pd_settings_t cfg;
+    /* Result of the driver and task calls. */
+    esp_err_t err;
+
+    if (s_strip != NULL) {
+        return ESP_OK;
+    }
+    s_lock = xSemaphoreCreateMutex();
+    if (s_lock == NULL) {
+        ESP_LOGE(TAG, "no memory for the light lock");
+        return ESP_ERR_NO_MEM;
+    }
+    err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_strip);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "LED strip init failed: %s", esp_err_to_name(err));
+        vSemaphoreDelete(s_lock);
+        s_lock = NULL;
+        return err;
+    }
+
+    pd_settings_get(&cfg);
+    sanitize_settings(&cfg);
+    s_cfg = cfg;
+    s_cfg_ver = pd_settings_version();
+    s_prev_power = cfg.power;
+    s_awake_us = esp_timer_get_time();
+    s_prog_shown = -1.0f;
+    s_prog_target = -1.0f;
+    s_prog_gen = 0;
+    s_pub_frame.count = 0;
+    /* The first status is valid before the render task draws its first frame. */
+    s_status.power = cfg.power;
+    s_status.state = PD_ST_IDLE;
+
+    if (xTaskCreate(render_task, "ps_light", 4096, NULL, 4, &s_task) != pdPASS) {
+        ESP_LOGE(TAG, "render task create failed");
+        if (led_strip_del(s_strip) != ESP_OK) {
+            ESP_LOGW(TAG, "strip delete failed");
+        }
+        vSemaphoreDelete(s_lock);
+        s_strip = NULL;
+        s_lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "strip on GPIO%d, %u pixels, %u fps", pd_product()->led_gpio, (unsigned)cfg.led_count,
+             (unsigned)PD_LIGHT_FPS);
+    return ESP_OK;
+}
+
+/** Asks the render task to reload the settings. */
+void pd_light_apply(void)
+{
+    if (s_lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_reload = true;
+    xSemaphoreGive(s_lock);
+}
+
+/** Copies the light status. */
+void pd_light_status(pd_light_status_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    if (s_lock == NULL) {
+        memset(out, 0, sizeof(*out));
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_status;
+    xSemaphoreGive(s_lock);
+}
+
+/** Starts a one-state preview for 1..60 s. */
+esp_err_t pd_light_preview(pd_state_id_t st, uint16_t seconds)
+{
+    /* esp_timer time when the preview ends. */
+    int64_t until;
+
+    if (st >= PD_ST_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (seconds < 1 || seconds > PD_PREVIEW_MAX_S) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* A preview is a user action that wakes the light from standby. */
+    pd_activity();
+    until = esp_timer_get_time() + (int64_t)seconds * 1000000;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cmd.preview = true;
+    s_cmd.preview_state = st;
+    s_cmd.preview_until_us = until;
+    s_cmd.color_test = false;
+    /* Show the preview in the status at once, before the next frame runs. */
+    s_status.preview = true;
+    s_status.preview_state = st;
+    s_status.preview_left_s = seconds;
+    s_status.color_test = false;
+    xSemaphoreGive(s_lock);
+    pd_state_touch();
+    return ESP_OK;
+}
+
+/** Stops a running preview or color test. */
+void pd_light_preview_stop(void)
+{
+    if (s_lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cmd.preview = false;
+    s_cmd.color_test = false;
+    s_status.preview = false;
+    s_status.preview_left_s = 0;
+    s_status.color_test = false;
+    xSemaphoreGive(s_lock);
+    pd_state_touch();
+}
+
+/** Starts the 15 s red, green, and blue channel-order test. */
+esp_err_t pd_light_color_test(void)
+{
+    /* esp_timer time when the color test ends. */
+    int64_t until;
+
+    if (s_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* The test is a user action that wakes the light from standby. */
+    pd_activity();
+    until = esp_timer_get_time() + PD_COLOR_TEST_US;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cmd.preview = false;
+    s_cmd.color_test = true;
+    s_cmd.color_test_until_us = until;
+    s_status.preview = false;
+    s_status.preview_left_s = 0;
+    s_status.color_test = true;
+    xSemaphoreGive(s_lock);
+    pd_state_touch();
+    return ESP_OK;
+}
+
+/** Shows or hides the OTA upload pattern. */
+void pd_light_ota_mode(bool on)
+{
+    if (s_lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cmd.ota = on;
+    xSemaphoreGive(s_lock);
+}
+
+/** Copies the current effect frame, before gamma and the channel order. */
+size_t pd_light_frame(pd_rgb_t *out, size_t max)
+{
+    /* Number of valid pixels in the published frame. */
+    size_t count;
+
+    if (s_lock == NULL) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    count = s_pub_frame.count;
+    if (out != NULL && max > 0) {
+        /* Number of pixels the caller can receive. */
+        size_t n = count < max ? count : max;
+        memcpy(out, s_pub_frame.px, n * sizeof(out[0]));
+    }
+    xSemaphoreGive(s_lock);
+    return count;
+}

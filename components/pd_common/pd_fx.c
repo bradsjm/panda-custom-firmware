@@ -1,0 +1,362 @@
+/**
+ * Implementation of the pure effect engine. See pd_fx.h and docs/DESIGN.md section 7.
+ */
+#include "pd_fx.h"
+
+#include <string.h>
+
+/** Animation period in milliseconds for speeds 1..100: 8000 ms at 1 down to 500 ms at 100. */
+static const uint16_t k_period_ms[100] = {
+    8000, 7779, 7564, 7355, 7152, 6955, 6763, 6576, 6394, 6218, 6046, 5879,
+    5717, 5559, 5405, 5256, 5111, 4970, 4832, 4699, 4569, 4443, 4320, 4201,
+    4085, 3972, 3862, 3756, 3652, 3551, 3453, 3358, 3265, 3175, 3087, 3002,
+    2919, 2838, 2760, 2684, 2610, 2538, 2467, 2399, 2333, 2269, 2206, 2145,
+    2086, 2028, 1972, 1918, 1865, 1813, 1763, 1714, 1667, 1621, 1576, 1533,
+    1490, 1449, 1409, 1370, 1333, 1296, 1260, 1225, 1191, 1158, 1126, 1095,
+    1065, 1036, 1007, 979, 952, 926, 900, 875, 851, 828, 805, 783,
+    761, 740, 720, 700, 680, 662, 643, 626, 608, 591, 575, 559,
+    544, 529, 514, 500,
+};
+
+/** Full-cycle sine table: index is a 256-step phase, value is 127.5 + 127.5 * sin(2*pi*i/256). */
+static const uint8_t k_sine[256] = {
+    128, 131, 134, 137, 140, 143, 146, 149, 152, 155, 158, 162,
+    165, 167, 170, 173, 176, 179, 182, 185, 188, 190, 193, 196,
+    198, 201, 203, 206, 208, 211, 213, 215, 218, 220, 222, 224,
+    226, 228, 230, 232, 234, 235, 237, 238, 240, 241, 243, 244,
+    245, 246, 248, 249, 250, 250, 251, 252, 253, 253, 254, 254,
+    254, 255, 255, 255, 255, 255, 255, 255, 254, 254, 254, 253,
+    253, 252, 251, 250, 250, 249, 248, 246, 245, 244, 243, 241,
+    240, 238, 237, 235, 234, 232, 230, 228, 226, 224, 222, 220,
+    218, 215, 213, 211, 208, 206, 203, 201, 198, 196, 193, 190,
+    188, 185, 182, 179, 176, 173, 170, 167, 165, 162, 158, 155,
+    152, 149, 146, 143, 140, 137, 134, 131, 128, 124, 121, 118,
+    115, 112, 109, 106, 103, 100, 97, 93, 90, 88, 85, 82,
+    79, 76, 73, 70, 67, 65, 62, 59, 57, 54, 52, 49,
+    47, 44, 42, 40, 37, 35, 33, 31, 29, 27, 25, 23,
+    21, 20, 18, 17, 15, 14, 12, 11, 10, 9, 7, 6,
+    5, 5, 4, 3, 2, 2, 1, 1, 1, 0, 0, 0,
+    0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 5,
+    5, 6, 7, 9, 10, 11, 12, 14, 15, 17, 18, 20,
+    21, 23, 25, 27, 29, 31, 33, 35, 37, 40, 42, 44,
+    47, 49, 52, 54, 57, 59, 62, 65, 67, 70, 73, 76,
+    79, 82, 85, 88, 90, 93, 97, 100, 103, 106, 109, 112,
+    115, 118, 121, 124,
+};
+
+/** Gamma 2.2 table: index is the linear value, value is round(255 * (i/255)^2.2). */
+static const uint8_t k_gamma[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3,
+    3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6,
+    6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10,
+    11, 11, 11, 12, 12, 13, 13, 13, 14, 14, 15, 15,
+    16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 22,
+    22, 23, 23, 24, 25, 25, 26, 26, 27, 28, 28, 29,
+    30, 30, 31, 32, 33, 33, 34, 35, 35, 36, 37, 38,
+    39, 39, 40, 41, 42, 43, 43, 44, 45, 46, 47, 48,
+    49, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+    60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+    73, 74, 75, 76, 77, 78, 79, 81, 82, 83, 84, 85,
+    87, 88, 89, 90, 91, 93, 94, 95, 97, 98, 99, 100,
+    102, 103, 105, 106, 107, 109, 110, 111, 113, 114, 116, 117,
+    119, 120, 121, 123, 124, 126, 127, 129, 130, 132, 133, 135,
+    137, 138, 140, 141, 143, 145, 146, 148, 149, 151, 153, 154,
+    156, 158, 159, 161, 163, 165, 166, 168, 170, 172, 173, 175,
+    177, 179, 181, 182, 184, 186, 188, 190, 192, 194, 196, 197,
+    199, 201, 203, 205, 207, 209, 211, 213, 215, 217, 219, 221,
+    223, 225, 227, 229, 231, 234, 236, 238, 240, 242, 244, 246,
+    248, 251, 253, 255,
+};
+
+/** Clamps a pixel count to the supported range. */
+static size_t clamp_count(size_t count)
+{
+    /* The strip driver is allocated for PD_LED_MAX pixels, so larger requests are cut. */
+    if (count > PD_LED_MAX) {
+        return PD_LED_MAX;
+    }
+    return count;
+}
+
+/** Scales one channel by a 0..255 factor with rounding. */
+static uint8_t scale_u8(uint8_t value, uint8_t factor)
+{
+    /* The product fits in 24 bits because both operands are 8 bit. */
+    uint32_t product = (uint32_t)value * factor + 127u;
+
+    return (uint8_t)(product / 255u);
+}
+
+/** Fills every valid pixel of a frame with one color. */
+static void fill_color(pd_fx_frame_t *out, pd_rgb_t color)
+{
+    /* The index walks the valid pixels of the frame. */
+    for (size_t i = 0; i < out->count; i++) {
+        out->px[i] = color;
+    }
+}
+
+/** Returns the hue-wheel color for a hue 0..255 at full saturation and value. */
+static pd_rgb_t hue_rgb(uint8_t hue)
+{
+    /* The wheel has six sectors of 43 hue steps each. */
+    uint8_t sector = (uint8_t)(hue / 43u);
+    /* The rising ramp inside the sector, 0..255. */
+    uint8_t ramp = (uint8_t)(((uint32_t)(hue - sector * 43u) * 255u) / 43u);
+    /* The falling ramp inside the sector, 255..0. */
+    uint8_t down = (uint8_t)(255u - ramp);
+    /* The color of this hue. */
+    pd_rgb_t color = {0, 0, 0};
+
+    switch (sector) {
+    case 0:
+        color.r = 255;
+        color.g = ramp;
+        break;
+    case 1:
+        color.r = down;
+        color.g = 255;
+        break;
+    case 2:
+        color.g = 255;
+        color.b = ramp;
+        break;
+    case 3:
+        color.g = down;
+        color.b = 255;
+        break;
+    case 4:
+        color.r = ramp;
+        color.b = 255;
+        break;
+    default:
+        color.r = 255;
+        color.b = down;
+        break;
+    }
+    return color;
+}
+
+/** Returns the animation period of a speed value, clamped to 1..100. */
+uint32_t pd_fx_period_ms(uint8_t speed)
+{
+    /* A speed below 1 uses the slowest period, so the lookup stays in range. */
+    if (speed < 1u) {
+        speed = 1u;
+    }
+    /* A speed above 100 uses the fastest period. */
+    if (speed > 100u) {
+        speed = 100u;
+    }
+    return k_period_ms[speed - 1u];
+}
+
+/** Renders a progress bar with full pixels, one boundary pixel, and the rest color. */
+void pd_fx_fill(pd_fx_frame_t *out, size_t count, pd_rgb_t color, pd_rgb_t rest, int progress)
+{
+    /* The clamped pixel count. */
+    size_t n = clamp_count(count);
+    /* The clamped progress, with -1 kept for an unknown value. */
+    int p = progress;
+
+    if (out == NULL) {
+        return;
+    }
+    out->count = n;
+    if (n == 0) {
+        return;
+    }
+    if (p < 0) {
+        /* Unknown progress shows the plain color, the same as the static effect. */
+        fill_color(out, color);
+        return;
+    }
+    if (p > 100) {
+        p = 100;
+    }
+
+    /* Lit length in 1/256 pixel units, so the boundary fraction stays exact. */
+    uint32_t lit_q8 = ((uint32_t)n * (uint32_t)p * 256u) / 100u;
+    /* Number of fully lit pixels. */
+    size_t full = lit_q8 >> 8;
+    /* Lit fraction of the boundary pixel, 0..255. */
+    uint8_t frac = (uint8_t)(lit_q8 & 0xFFu);
+
+    /* Paint the fully lit part with the main color. */
+    for (size_t i = 0; i < full; i++) {
+        out->px[i] = color;
+    }
+    if (full < n) {
+        /* The boundary pixel blends the main color with the rest color by the fraction. */
+        out->px[full].r = (uint8_t)(((uint32_t)color.r * frac + (uint32_t)rest.r * (256u - frac)) >> 8);
+        out->px[full].g = (uint8_t)(((uint32_t)color.g * frac + (uint32_t)rest.g * (256u - frac)) >> 8);
+        out->px[full].b = (uint8_t)(((uint32_t)color.b * frac + (uint32_t)rest.b * (256u - frac)) >> 8);
+        /* Everything above the boundary uses the rest color. */
+        for (size_t i = full + 1; i < n; i++) {
+            out->px[i] = rest;
+        }
+    }
+}
+
+/** Renders one profile into a frame. */
+void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params)
+{
+    /* The clamped pixel count of this frame. */
+    size_t n;
+    /* The animation period of the profile speed. */
+    uint32_t period;
+    /* The position inside one animation period, 0..255. */
+    uint8_t phase;
+
+    if (out == NULL) {
+        return;
+    }
+    n = clamp_count(params != NULL ? params->count : 0);
+    out->count = n;
+    memset(out->px, 0, n * sizeof(out->px[0]));
+    if (profile == NULL || params == NULL || n == 0) {
+        return;
+    }
+
+    /* The progress effect and a fill profile both draw a progress bar. */
+    if (profile->fx == PD_FX_PROGRESS || (profile->fill && params->progress >= 0)) {
+        pd_fx_fill(out, n, profile->color, profile->rest, params->progress);
+        return;
+    }
+
+    period = pd_fx_period_ms(profile->speed);
+    phase = (uint8_t)(((uint32_t)(params->time_ms % period) * 256u) / period);
+
+    switch (profile->fx) {
+    case PD_FX_STATIC:
+        fill_color(out, profile->color);
+        break;
+    case PD_FX_BREATHING: {
+        /* The raised-sine level of this frame, 0..255. */
+        uint8_t level = k_sine[phase];
+        /* The index walks the valid pixels. */
+        for (size_t i = 0; i < n; i++) {
+            out->px[i].r = scale_u8(profile->color.r, level);
+            out->px[i].g = scale_u8(profile->color.g, level);
+            out->px[i].b = scale_u8(profile->color.b, level);
+        }
+        break;
+    }
+    case PD_FX_STROBE: {
+        /* One flash period, at least 334 ms so the bar never flashes faster than 3 Hz. */
+        uint32_t flash_ms = period / 6u;
+        if (flash_ms < 334u) {
+            flash_ms = 334u;
+        }
+        /* The lit part of each flash, 60 ms, is shorter than any flash period. */
+        if (params->time_ms % flash_ms < 60u) {
+            fill_color(out, profile->color);
+        }
+        break;
+    }
+    case PD_FX_WAVE: {
+        /* The index walks the valid pixels. */
+        for (size_t i = 0; i < n; i++) {
+            /* The phase offset of this pixel spreads one wave over the bar. */
+            uint8_t offset = (uint8_t)(phase + ((uint32_t)i * 256u) / n);
+            /* The wave level at this pixel, 0..255. */
+            uint8_t level = k_sine[offset];
+            out->px[i].r = scale_u8(profile->color.r, level);
+            out->px[i].g = scale_u8(profile->color.g, level);
+            out->px[i].b = scale_u8(profile->color.b, level);
+        }
+        break;
+    }
+    case PD_FX_MARQUEE: {
+        /* Pixels travelled since the start of the period, one bar length per period. */
+        uint32_t shift = ((params->time_ms % period) * (uint32_t)n) / period;
+        /* The position inside the six-pixel dash pattern. */
+        uint32_t offset = shift % 6u;
+        /* The index walks the valid pixels. */
+        for (size_t i = 0; i < n; i++) {
+            /* Three lit pixels follow three dark pixels, and the pattern moves along. */
+            if (((uint32_t)i + 6u - offset) % 6u < 3u) {
+                out->px[i] = profile->color;
+            }
+        }
+        break;
+    }
+    case PD_FX_COLOR_CYCLE:
+        /* The whole bar shares one hue that turns once per period. */
+        fill_color(out, hue_rgb(phase));
+        break;
+    case PD_FX_RAINBOW: {
+        /* The index walks the valid pixels. */
+        for (size_t i = 0; i < n; i++) {
+            /* The hue offset of this pixel spreads one full wheel over the bar. */
+            uint8_t hue = (uint8_t)(phase + ((uint32_t)i * 256u) / n);
+            out->px[i] = hue_rgb(hue);
+        }
+        break;
+    }
+    default:
+        /* An out-of-range effect value falls back to the plain color. */
+        fill_color(out, profile->color);
+        break;
+    }
+}
+
+/** Blends two frames with a weight of 0..255. */
+void pd_fx_crossfade(pd_fx_frame_t *out, const pd_fx_frame_t *a, const pd_fx_frame_t *b, uint8_t t)
+{
+    /* The pixel count both frames share. */
+    size_t n;
+    /* The weight of the old frame, 0..255. */
+    uint32_t inv;
+
+    if (out == NULL || a == NULL || b == NULL) {
+        if (out != NULL) {
+            out->count = 0;
+        }
+        return;
+    }
+    n = clamp_count(a->count < b->count ? a->count : b->count);
+    out->count = n;
+    inv = 255u - t;
+    /* The index walks the valid pixels. */
+    for (size_t i = 0; i < n; i++) {
+        out->px[i].r = (uint8_t)(((uint32_t)a->px[i].r * inv + (uint32_t)b->px[i].r * t + 127u) / 255u);
+        out->px[i].g = (uint8_t)(((uint32_t)a->px[i].g * inv + (uint32_t)b->px[i].g * t + 127u) / 255u);
+        out->px[i].b = (uint8_t)(((uint32_t)a->px[i].b * inv + (uint32_t)b->px[i].b * t + 127u) / 255u);
+    }
+}
+
+/** Returns the gamma 2.2 table value of one channel. */
+uint8_t pd_fx_gamma(uint8_t value)
+{
+    return k_gamma[value];
+}
+
+/** Scales a frame down to an estimated current budget. */
+void pd_fx_limit(pd_fx_frame_t *out, uint16_t budget_ma)
+{
+    /* Sum of every channel value of the frame, the basis of the current estimate. */
+    uint32_t units = 0;
+    /* Highest channel sum that fits the budget: 20 mA per 255 units in each channel. */
+    uint32_t limit_units;
+
+    if (out == NULL) {
+        return;
+    }
+    /* The index walks the valid pixels. */
+    for (size_t i = 0; i < out->count && i < PD_LED_MAX; i++) {
+        units += (uint32_t)out->px[i].r + out->px[i].g + out->px[i].b;
+    }
+    limit_units = ((uint32_t)budget_ma * 255u) / 20u;
+    if (units == 0 || units <= limit_units) {
+        return;
+    }
+    /* Scale every channel by the same factor so the color stays the same. */
+    for (size_t i = 0; i < out->count && i < PD_LED_MAX; i++) {
+        out->px[i].r = (uint8_t)(((uint32_t)out->px[i].r * limit_units) / units);
+        out->px[i].g = (uint8_t)(((uint32_t)out->px[i].g * limit_units) / units);
+        out->px[i].b = (uint8_t)(((uint32_t)out->px[i].b * limit_units) / units);
+    }
+}

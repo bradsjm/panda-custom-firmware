@@ -1,0 +1,14 @@
+NOTIFY * HTTP/1.1
+HOST: 239.255.255.250:1990
+Server: UPnP/1.0
+Location: 192.168.1.42
+NTS: ssdp:alive
+NT: urn:bambulab-com:device:3dprinter:1
+USN: 01P00A3B1234567
+Cache-Control: max-age=1800
+DevModel.bambu.com: C12
+DevName.bambu.com: Workshop P1S
+DevSignal.bambu.com: -50
+DevConnect.bambu.com: lan
+DevBind.bambu.com: free
+

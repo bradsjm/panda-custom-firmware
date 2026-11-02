@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Panda Status web UI · mockup</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f4f1,#121110);--card:light-dark(#fffefc,#1b1a18);--ink:light-dark(#1f1c19,#f2efea);--ink-2:light-dark(#4a453f,#cfc9c1);--rule:light-dark(rgb(60 44 30/.12),rgb(255 240 225/.1));--link:light-dark(#b2461b,#ff9d66);
+ font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink)}
+main{max-width:1100px;margin:0 auto;padding:32px 16px 48px}
+h1{font:500 28px/1.2 ui-serif,"New York","Iowan Old Style",Charter,Georgia,serif;margin:0 0 6px}
+.lead{color:var(--ink-2);margin:0 0 24px;max-width:70ch}
+.shots{display:grid;gap:16px;grid-template-columns:minmax(0,3fr) minmax(0,1fr);align-items:start}
+@media (max-width:700px){.shots{grid-template-columns:1fr}}
+figure{margin:0;background:var(--card);border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+figure img{display:block;width:100%;height:auto}
+figure.phone img{max-height:640px;object-fit:cover;object-position:top}
+figcaption{padding:10px 14px;color:var(--ink-2);font-size:14px;border-top:1px solid var(--rule)}
+.links{display:flex;flex-wrap:wrap;gap:8px 20px;margin:0 0 24px}
+a{color:var(--link)}
+a:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.go{font-weight:600;font-size:18px}
+</style>
+</head>
+<body>
+<main>
+ <h1>Panda Status web UI · revised mockup</h1>
+ <p class="lead">A static mockup of the page that the new firmware serves. It is based on option A (Beacon). It adds the print lifecycle diagram from option B and a quieter, warmer look inspired by option C. The file is self-contained and works offline. Use the dashed “Mockup controls” box at the bottom of the page to show printer, data-source and Home Assistant states. See <a href="README.md">README.md</a> for details.</p>
+ <p class="links"><a class="go" href="panda-status.html">Open the mockup</a> <a href="panda-status.html#setup">First-use setup</a> <a href="panda-status.html#lights">Lights</a> <a href="screenshots/">All screenshots</a></p>
+ <div class="shots">
+  <figure><a href="panda-status.html"><img src="screenshots/status-advanced-1280.png" alt="Status screen at 1280 px with the drawn light bar at the top, the print progress and the print lifecycle diagram" loading="lazy"></a><figcaption>Status with Advanced on, 1280 px</figcaption></figure>
+  <figure class="phone"><a href="panda-status.html#lights"><img src="screenshots/lights-advanced-375.png" alt="Lights screen at 375 px with the vertical print lifecycle diagram used to pick a state" loading="lazy"></a><figcaption>Lights with Advanced on, 375 px</figcaption></figure>
+ </div>
+</main>
+</body>
+</html>

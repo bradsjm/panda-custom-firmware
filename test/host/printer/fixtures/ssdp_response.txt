@@ -1,0 +1,8 @@
+HTTP/1.1 200 OK
+Server: UPnP/1.0
+location: http://192.168.1.63:80/
+st: urn:bambulab-com:device:3dprinter:1
+usn: uuid:03W00X1234567::urn:bambulab-com:device:3dprinter:1
+devmodel.bambu.com: BL-P001
+DEVNAME.BAMBU.COM:   X1C Lab  
+

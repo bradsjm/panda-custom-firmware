@@ -1,0 +1,83 @@
+# Panda Status replacement firmware
+
+Community firmware for the BIGTREETECH Panda Status V1 light bar (ESP32-C3-MINI-1, 4 MB flash).
+It shows Bambu Lab printer status on the 25-LED strip and works with Home Assistant over MQTT.
+
+- Install over USB and return to stock: [`products/status/install/FLASHING.md`](products/status/install/FLASHING.md)
+- Design: [`docs/DESIGN.md`](docs/DESIGN.md)
+- Wire contract (API, WebSocket, settings JSON, HA topics): [`docs/API.md`](docs/API.md)
+- C module contract: [`components/pd_common/pd.h`](components/pd_common/pd.h)
+- V1 hardware facts and stock firmware analysis: [`docs/hardware.md`](docs/hardware.md)
+- UI mockup: [`docs/mockups/`](docs/mockups/README.md)
+
+Status: version 0.1.6 runs on the owner's V1 unit (2026-11-01) from `app0` under the stock bootloader.
+Checked on hardware: setup over the hotspot, 25 LEDs, GRB channel order, joining Wi-Fi, rejoining Wi-Fi after a
+reboot, rejoining after a host-name change, and recovery from a wrong Wi-Fi password over the hotspot.
+Not yet checked: a printer connection and Home Assistant.
+
+## Build
+
+The build uses Docker and the official ESP-IDF v5.5.5 image. Nothing else is needed on the host.
+
+```bash
+./tools/build.sh status            # builds the UI, then the Panda Status firmware
+./tools/build.sh status fullclean  # clean build
+```
+
+The script writes `dist/status/panda_status_open.bin`, checks that it fits the 1984 KiB app slot, and assembles the
+install package `dist/status/panda_status_open-<version>.zip` with the files from `products/status/install/` and
+`SHA256SUMS.txt`. The version comes from `PROJECT_VER` in `products/status/CMakeLists.txt`. It is the only version.
+A new product needs only a new `products/<name>/` directory with the same layout.
+
+## Host tests
+
+```bash
+bash test/host/fx/run.sh        # light effects, progress fill, gamma, current limit
+bash test/host/printer/run.sh   # Bambu report merge, phases, HMS, HA input, SSDP parser
+bash test/host/settings/run.sh  # settings validation, secrets, NVS save, size limit
+bash test/host/ota/run.sh       # wrong-product check of the OTA image head
+```
+
+The UI has a local mock server for browser testing: `python3 ui/devserver.py` (not part of the firmware image).
+
+## Source layout
+
+| File | Owner and purpose |
+|---|---|
+| `products/status/main/app_main.c` | Panda Status V1 product descriptor and the call into the shared firmware |
+| `components/pd_common/pd_app.c` | Boot order and settings-change routing |
+| `components/pd_common/pd_state.c` | Name tables, state version, event log, restart helper |
+| `components/pd_common/pd_settings.c` | Settings JSON in NVS namespace `psfw` (stock `app_nvs` is never touched) |
+| `components/pd_common/pd_net.c` | Wi-Fi station and hotspot, captive DNS, mDNS, Wi-Fi scan |
+| `components/pd_common/pd_button.c` | BOOT button: short press toggles light, 5 s hold opens the hotspot |
+| `components/pd_common/pd_fx.c`, `pd_light.c` | Effect engine and 30 fps LED renderer on GPIO5 |
+| `components/pd_common/pd_printer.c` | Printer snapshot, source selection, stale rule, HA printer input |
+| `components/pd_common/pd_bambu.c`, `pd_bambu_parse.c` | Bambu LAN MQTT client and report parser |
+| `components/pd_common/pd_ssdp.c` | Printer discovery and printer address follow (UDP 2021) |
+| `components/pd_common/pd_ha.c` | Home Assistant MQTT discovery, state, and commands |
+| `components/pd_common/pd_web.c` | Web server, REST API, WebSocket, OTA upload, captive redirects |
+| `components/pd_common/pd_ota_check.c` | Project-name check of an uploaded app image |
+| `ui/` | Web UI source. `ui/build.py` writes `components/pd_common/www/index.html.gz`. |
+
+## Flash layout
+
+The firmware uses the stock V1 partition table without changes. Installs write only an app slot
+and, for USB installs, the OTA selection data. The bootloader, partition table, and NVS stay stock.
+
+| Partition | Offset | Size | Use |
+|---|---|---|---|
+| `nvs` | `0x9000` | 12 KiB | Stock records plus this firmware's `psfw` record |
+| `otadata` | `0xC000` | 8 KiB | Which app slot boots |
+| `app0` | `0x10000` | 1984 KiB | First USB install target |
+| `app1` | `0x200000` | 1984 KiB | Stock V2.0.0 on the owner's unit |
+
+The stock bootloader has app rollback off. A build that crashes at boot does not switch back by itself.
+Recovery is a USB write (see `products/status/install/FLASHING.md`).
+
+Do not use the `idf.py flash` command that the build prints. It writes the bootloader and partition table.
+
+## History
+
+This project started as an analysis of the stock firmware in the BIGTREETECH repository
+[bigtreetech/Panda_Status](https://github.com/bigtreetech/Panda_Status). The stock release images and the
+controller housing STL files stay there. `products/status/install/stock_otadata.bin` is the only stock-derived file here.

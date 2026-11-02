@@ -1,0 +1,533 @@
+# Panda Status V1 replacement firmware
+
+**Initial design for review.** This document proposes behavior and interfaces. It does not authorize installation or contain firmware code.
+**Decisions (2026-10-10).** Approach C is chosen: selectable source, Bambu LAN default, HA optional, None manual. Music moves to the next phase. UI default is option A (Beacon) with option B's lifecycle diagram and subtle option C color and type.
+**Decisions (2026-10-11).** The V1 bar has 25 LEDs (owner count). Channel order was later confirmed as GRB (2026-11-01). First boot uses this firmware's defaults, with no stock settings import. Printer address follow defaults on.
+**Device backup (2026-11-01).** The owner's full flash backup confirms the V1 partition table, both app slots, and the bootloader. Sections 9 and 11 use these facts. ([hardware.md: Owner device backup](hardware.md#owner-device-backup))
+
+## 1. Summary
+
+Build a small, local firmware that turns printer status into useful light patterns. Keep the stock setup experience, useful effects, and Home Assistant support. Improve connection feedback, progress display, and lighting setup.
+
+Chosen: **approach C: one selectable printer-data source**, with direct Bambu LAN MQTT as the default. Home Assistant can control the bar independently of that choice. An optional HA data source avoids another printer connection when HA already monitors the printer. Approaches A and B stay as recorded alternatives in section 3.
+
+Use ESP-IDF 5.5.5, maintained Espressif components, and a small vanilla JavaScript UI. Keep the stock bootloader and partition table. Reimplement the useful DragonBreath and PandaStatusOS patterns. Do not copy their code.
+
+At design time no firmware source existed, only stock binaries. V1 analysis establishes an ESP32-C3-MINI-1 module, 4 MB flash, GPIO5 LED output, and a GPIO9 button. Pin assignments come from disassembly, not board measurements. The owner counted **25 LEDs** on the V1 bar. The owner's flash backup gives two **1984 KiB** app slots and a 12 KiB NVS partition. LED channel order was later confirmed as **GRB**. ([hardware.md: Hardware map](hardware.md#hardware-map), [hardware.md: Owner device backup](hardware.md#owner-device-backup))
+
+## 2. Feature scope
+
+The table covers the documented stock functions and the V2.0.0 UI. Older manual screenshots do not define the current wire protocol. ([Stock manual][manual], [hardware.md](hardware.md#firmware-components))
+
+| Stock feature | Decision | Replacement behavior |
+|---|---|---|
+| Wi-Fi scan and station connection | Keep | Browser setup, connection result, and current IP. |
+| Setup hotspot and captive portal | Improve | Keep `192.168.254.1`, editable hotspot settings, and a direct browser link. Provide a button recovery gesture. |
+| Hostname and mDNS | Keep | Editable hostname and `_http._tcp` advertisement. |
+| Printer discovery, binding, and disconnect | Improve | Short SSDP scan, manual entry fallback, address follow, and clear connection reasons. |
+| Direct Bambu LAN MQTT | Improve | Bounded report handling, partial-report merge, stale indication, and reconnect. |
+| Idle, download, preparation, printing, pause, completion, and error indication | Improve | Use seven clear states. Unknown data must not look like a successful print. |
+| Printing progress fill | Improve | Smooth fill with a partly lit boundary pixel. |
+| Seven effects: static, breathing, strobing, wave, marquee, color cycle, rainbow | Keep | Keep this small, familiar list. No large effect catalogue. |
+| H2D-style mode and state settings | Improve | Rename it **Printer status**. Provide useful defaults and compact advanced state profiles. |
+| Power, brightness, color, and effect speed | Keep | One consistent control model in the UI and HA. |
+| LED reverse | Keep | Reverse the finished frame, including progress direction. |
+| Green completion hold | Keep | Default to 15 minutes. Provide one duration setting. |
+| Idle standby and wake | Improve | Default to 120 minutes. Allow disable. Wake on a new job, user command, or browser interaction. |
+| Sound-reactive Music mode | Next phase | The first release omits music but keeps the hook in section 7. See section 12. |
+| Home Assistant discovery and controls | Improve | One light entity, a few settings, and useful printer sensors. Remove duplicated per-state controls from HA. |
+| Printer name, serial, IP, and binding information | Keep | Show these in the UI and HA sensor attributes rather than four separate entities. |
+| English and Chinese UI | Keep | Small local text tables. No wider translation programme. |
+| Lighting reset and factory reset | Keep | Separate lighting reset from replacement-settings reset. Preserve stock records for return to stock. |
+| Local web OTA | Improve | Keep the app-only upload contract. Identify the running build after reboot. |
+| Physical button | Keep | Proposed gestures: short press toggles the light. A five-second hold opens setup without erasing settings. Stock gestures are not established. |
+
+The release notes specify a 15-minute completion hold and 120-minute standby. The manual's earlier 30-second completion description is outdated. ([README.md:11–13](../README.md), [Stock manual][manual])
+
+**Small additions**
+
+- A selectable HA printer-data source.
+- Clear printer-link and data-age indicators.
+- Temporary lighting previews without a print.
+- Settings export/import and a conditional return-to-stock action.
+
+**Not doing**
+
+- Per-stage effects, 24 effects, animation uploads, palettes, or a named-preset editor.
+- Multiple printers, automatic source failover, or a generic plugin system.
+- Printer controls, cameras, cloud login, or other Panda product bridges.
+- BLE provisioning, USB browser provisioning, schedules, or a diagnostics platform.
+- New authentication, signing, encryption, certificate management, or audit features. Printer-required TLS remains. HA MQTT and the web interface retain the stock local transport model.
+- A stock WebSocket protocol clone. Only the required OTA upload contract stays compatible.
+
+## 3. Design approaches
+
+All three approaches share the same settings, UI, and light engine. The figures below are **planning estimates**, not compiled sizes. They include the embedded UI and exclude audio. The C3 has 400 KB SRAM, including cache use. Its entire flash is not available to one application. ([C3 datasheet][chip], [hardware.md](hardware.md#image-summary))
+
+### A. Direct Bambu LAN MQTT plus HA discovery
+
+The bar reads the printer directly. HA is optional and controls only the bar.
+
+```mermaid
+flowchart LR
+    P[Bambu printer] -->|LAN reports| B[Bar: Bambu adapter]
+    B --> M[Printer model]
+    M --> E[Light engine]
+    E --> L[WS2812 strip]
+    U[Browser] <-->|Settings and status| A[Bar application]
+    A --> E
+    A <-->|State and commands| Q[HA MQTT broker]
+    Q <--> H[Home Assistant]
+```
+
+- **Pros:** Works without HA. Short data path. Closest to stock.
+- **Cons:** Adds a printer MQTT client. Compatibility depends on printer firmware. It cannot reuse HA's existing printer connection.
+- **Fit:** Estimated app size 1.2–1.5 MiB. One TLS client plus an optional plain MQTT client. Plausible on the C3 with bounded parsing.
+- **Effort:** Medium. The printer parser and recovery behavior need most of the work.
+
+### B. Home Assistant as the only printer-data source
+
+HA monitors the printer. One HA automation publishes a small status snapshot to the bar's broker topic.
+
+```mermaid
+flowchart LR
+    P[Bambu printer] --> I[HA printer integration]
+    I --> H[Home Assistant]
+    H -->|Small status snapshot| Q[MQTT broker]
+    Q --> B[Bar: HA adapter]
+    B --> M[Printer model]
+    M --> E[Light engine]
+    E --> L[WS2812 strip]
+    U[Browser] <-->|Settings| A[Bar application]
+    A --> E
+    A <-->|Bar state and commands| Q
+```
+
+- **Pros:** No printer TLS client on the bar. Reuses HA's monitoring. Smallest firmware and RAM load.
+- **Cons:** Requires HA, a broker, a printer integration, and an automation. Printer indication stops when that chain fails.
+- **Fit:** Estimated app size 0.9–1.2 MiB. Small MQTT payloads avoid the large-report workspace. Expected to fit most easily.
+- **Effort:** Low to medium firmware effort. More setup for the owner.
+
+The HA Bambu integration exposes entities, not an automatic MQTT mirror of those entities. This approach needs an explicit publishing automation. ([HA Bambu entities][ha-bambu])
+
+### C. Selectable printer-data source: chosen
+
+Choose **Bambu LAN**, **Home Assistant**, or **None**. Only one adapter can update the printer model. HA bar controls remain available with either data source.
+
+```mermaid
+flowchart LR
+    P[Bambu printer] --> B[Bambu LAN adapter]
+    P --> H[HA printer integration]
+    H --> Q[HA MQTT broker]
+    Q --> R[HA data adapter]
+    B --> S[Select one source]
+    R --> S
+    S --> M[Printer model]
+    M --> E[Light engine]
+    E --> L[WS2812 strip]
+    U[Browser] <-->|Settings and status| A[Bar application]
+    A --> S
+    A --> E
+    A <-->|Bar state and commands| Q
+```
+
+- **Pros:** Works alone or with existing HA monitoring. Handles possible printer-client contention without automatic failover logic.
+- **Cons:** Adds one small adapter and a source setting. The HA path still needs an automation.
+- **Fit:** Estimated app size 1.2–1.6 MiB. Peak RAM should be close to A because the two printer adapters never run together.
+- **Effort:** Medium, slightly above A. Both paths use the same normalized model.
+
+This follows DragonBreath's single-source ownership pattern and its separate HA connection. Heater leases, regulation, and safety policy do not transfer to a light bar. ([DragonBreath source pattern][db-source], [DragonBreath HA implementation][db-ha])
+
+### Boundaries and interfaces
+
+Use a few ordinary modules, not a framework:
+
+| Owner | Contract |
+|---|---|
+| `network` | Wi-Fi, setup hotspot, DNS, mDNS, and on-demand discovery. |
+| `printer` | Selected adapter, bounded input parsing, partial merge, and link freshness. Produces `PrinterSnapshot`. |
+| `app` | Serializes UI, button, and HA commands. Owns settings and completion/standby timers. |
+| `light` | Reads a snapshot and renders frames. Owns the strip driver. No network calls. |
+| `web` / `ha` | Transport adapters. Convert requests to the same application commands. |
+
+`PrinterSnapshot` contains phase, link status, report age, optional progress/remaining time/layers/temperatures, stage, and error/warning information. Unknown values are not zero.
+
+Source changes stop the old adapter, clear its snapshot, and then start the new adapter. Events carry a source generation so late callbacks cannot update the new source.
+
+Callbacks never perform LED writes or wait for application work. No MQTT or HTTP operation runs under the shared state lock. The renderer copies its inputs before driver calls. These rules use PandaStatusOS's documented deadlock lessons. ([PandaStatusOS architecture][pso-arch])
+
+Release acceptance requires the app to fit the V1 OTA slot of `0x1F0000` bytes (2,031,616 bytes). Target at least 50 KiB free heap and a 32 KiB largest free block under peak load. Those are proposed measurement targets, not observed results.
+
+## 4. Technology choices
+
+### Firmware
+
+| Area | Options and trade-offs | Recommendation |
+|---|---|---|
+| ESP-IDF version | 5.3.6 stays close to stock 5.3.1, but its support ends soon. 5.5.5 is a supported 5.x release. 6.1 is released but adds major toolchain/TLS migration work. | Pin **5.5.5** initially. Reassess later bugfix releases before implementation. Boot compatibility with the retained V1 bootloader is unverified. |
+| LED output | Managed `led_strip` avoids custom waveform code. RMT uses one channel. SPI can avoid interrupt-related corruption but consumes a bus. | `espressif/led_strip` **3.1.0~1**, RMT on GPIO5, 10 MHz, 64 symbols, DMA off. Use SPI only if load testing shows a real RMT problem. |
+| MQTT | `esp-mqtt` supports multiple clients, TLS, LWT, and fragmented input. An Arduino wrapper adds another layer. | ESP-IDF's `esp-mqtt`. Maximum one Bambu client and one HA broker client. |
+| Large JSON reports | cJSON is convenient but allocates a complete tree. Token parsing retains the input and a token array. SAX parsing needs less memory but adds complexity. | `espressif/json_parser` **2.0.0**, using its static token API. Use cJSON for small commands/settings and output. |
+| Web updates | WebSocket is bidirectional and matches live preview. SSE is one-way and still needs command requests. Polling is simplest but less responsive. | `esp_http_server` with **one WebSocket at `/ws`**, plus HTTP settings and upload endpoints. |
+| Local naming | Managed mDNS supplies familiar `.local` access. A custom naming protocol offers no useful benefit. | `espressif/mdns` **1.14.0**, advertising `_http._tcp`. Keep direct IP access as fallback. |
+| UI storage | Embedded gzip needs no new partition. A filesystem consumes partition space and complicates installation. | Embed the complete UI in the application image. |
+
+Evidence: [IDF releases][idf-releases], [IDF support roadmap][idf-roadmap], [LED component][led-component], [RMT limitations][rmt], [MQTT API][mqtt-idf], [JSON component][json-parser], [static parser source][json-static], [HTTP server][http-idf], [mDNS component][mdns-component]. The stock GPIO5/RMT configuration is recorded in [hardware.md](hardware.md#hardware-map).
+
+The token parser is **not a streaming parser**. Start with a 32 KiB report limit, an 8 KiB MQTT receive buffer, and 2,048 tokens. The report and token workspace is about 72 KiB on a 32-bit target. Measure real P-series reports before fixing those limits. Reject an oversized, incomplete, or token-heavy document as a whole. Do not parse a truncated prefix or use unrestricted substring searches.
+
+### Web UI
+
+Framework sizes below are **approximate gzip planning allowances**. They exclude this application's UI code and styles. They are not project measurements.
+
+| Stack | Framework allowance | Pros | Cons |
+|---|---:|---|---|
+| Vanilla JavaScript | 0 KiB | No framework dependency. Direct DOM control. Easy offline packaging. | Requires explicit state/render code. |
+| Preact + htm | 4–8 KiB | Small reusable components. JSX-like templates without a compiler. | More component/state machinery than this UI needs. |
+| petite-vue | About 6 KiB | Familiar declarative templates. No build requirement. | Upstream limits support and disables its issue list. Poor default for maintained firmware. |
+| Alpine | 10–18 KiB | Good for forms and small interactive sections. No required build step. | Larger allowance and logic spread through markup. |
+| Svelte | 10–25 KiB allowance | Clear components and compiled output. | Requires a compiler/build chain. Size depends on generated application code. |
+| Lit | 5–8 KiB | Standard web components and reusable controls. | Component and scoped-style structure adds work for four small pages. |
+
+These capabilities come from the projects' own documentation. ([Preact][preact], [htm][htm], [petite-vue][petite], [Alpine][alpine], [Svelte][svelte], [Lit][lit])
+
+**Recommend vanilla JavaScript**, divided into small page modules with one state store. A simple packaging step combines, minifies, and gzips the local files. No CDN, remote fonts, framework router, or service worker is needed.
+
+Target **80 KiB gzip**, with **100 KiB as the initial ceiling** for all HTML, JavaScript, CSS, icons, and text tables. Serve bytes from flash without expanding them into device RAM. The stock V2 UI is 62,952 bytes compressed, so this is a reasonable target, not a proven replacement size. ([hardware.md](hardware.md#web-ui))
+
+## 5. Printer integration
+
+### Connection and discovery
+
+Connect to `mqtts://<printer-ip>:8883` as `bblp`, using the printer LAN access code. Use a unique client ID derived from the bar MAC. Subscribe to `device/<serial>/report`. The only printer request is `pushall` on `device/<serial>/request`. Keepalive defaults to 30 seconds. This matches the stock connection and DragonBreath's read-only P-series pattern. ([hardware.md](hardware.md#bambu-printer-mqtt), [DragonBreath Bambu implementation][db-bambu])
+
+Use the DragonBreath LAN certificate approach without adding certificate management. The exact stock V1 verification behavior remains untested. This does not add web authentication or HA transport encryption. ([DragonBreath Bambu implementation][db-bambu], [hardware.md](hardware.md#security-observations))
+A user-requested SSDP scan lasts six seconds. Listen on UDP 2021 and probe 1990 and 2021. Parse case-insensitive `Location`, `USN`, `DevModel.bambu.com`, and `DevName.bambu.com` headers. Deduplicate by serial, then close the socket. Always allow manual IP and serial entry. ([DragonBreath discovery][db-discovery], [hardware.md](hardware.md#bambu-printer-discovery))
+
+### Address follow
+
+Add an `auto_address` setting, default on. While a Bambu printer is bound and the setting is on, keep a lightweight SSDP listener on UDP 2021. Match the bound serial in `USN` and read the IP from `Location`. The printer sends these announcements about every 5 s. ([Bambu network ports][bambu-ports])
+
+- If the announced IP differs from the saved IP, save the new IP. Write flash only when the IP changes.
+- Then restart the printer connection at the new address. This reconnect may request a snapshot at once. It is the first connection at that address, so the five-minute interval does not delay it.
+- Log one event, for example "Printer moved to 192.168.1.57". Show it once in the UI and in the HA printer-state sensor attributes.
+- Ignore announcements from other serials. Only a serial match changes the saved IP.
+- When `auto_address` is off, use the fixed IP only and never change it.
+
+Setup discovery and address follow use the same SSDP parsing.
+
+### Snapshot and partial reports
+
+After subscription succeeds, request one full snapshot. Reconnect also schedules a snapshot. Apply a **five-minute minimum interval per printer**, including manual refresh and reconnect requests. This is a conservative DragonBreath P-series guideline, not a verified Bambu rate limit. Do not poll `pushall` continuously. When rate-limited, show the wait and accept fresh deltas. ([DragonBreath integration plan][db-plan])
+
+Reassemble MQTT fragments using `current_data_offset` and `total_data_len`. The topic may occur only in the first fragment. Parse only after every byte arrives. ([MQTT API][mqtt-idf])
+
+Merge known fields inside the direct `print` object:
+
+- An absent field keeps its previous value.
+- A valid present field replaces it.
+- `print_error: 0` and `hms: []` explicitly clear their respective errors.
+- A present null makes an optional value unknown. Invalid field types do not become zero.
+- A new job clears old progress and completion state.
+- Ignore command acknowledgements and unrelated nested error fields.
+
+Where available, `print.msg == 0` identifies a full report and `1` a delta. `push_status` alone does not identify a full report. Keep the merge tolerant of fields absent on some models. ([Bambu protocol observations][bambu-protocol], [DragonBreath parser][db-parser])
+
+### Small state model
+
+| Input | Normalized state and light behavior |
+|---|---|
+| `IDLE` | Idle profile. |
+| `SLICING`, `DOWNLOAD`, `DOWNLOADING`, `PREPARE` | Preparing profile. |
+| `RUNNING` | Printing profile and progress fill. |
+| `PAUSE` | Paused profile. Preserve job progress. |
+| `FINISH` | Finished. Start the completion overlay only after an observed active job. |
+| `FAILED` with an explicit zero error and no serious HMS alert | Treat as a stopped job, then idle. Do not show success. |
+| Nonzero `print_error` | Error overlay. Explicit error data wins over the phase. |
+| HMS fatal/serious | Error overlay. Common alerts set a warning flag that shows in the UI and HA only. The first release has no warning light. Information stays in the UI. |
+| `INIT`, `OFFLINE`, unknown token, or stale source | Unknown, with a dim blue indication in Printer status mode. |
+
+Keep `stg_cur` as a detail beneath the phase. Known values can say “Bed leveling” or “Nozzle cleaning.” Unknown values display “Stage N.” Values 0 and 255 mean no special activity, not necessarily idle. Do not create stage-specific effects. ([Bambu protocol observations][bambu-protocol])
+
+Use the HA Bambu convention for HMS severity: `code >> 16`, with 1 fatal, 2 serious, 3 common, and 4 information. This is a community protocol convention, not a vendor guarantee. Unknown severity gets a warning, not an invented fatal classification. ([HA Bambu severity mapping][hms-levels])
+
+A fresh transition to idle, preparing, running, or finished can clear an old `print_error` when that report omits the code. Preserve it across pause/failed reports until explicit recovery. HMS remains independent. This adapts DragonBreath's recovery rule without clearing a pause fault prematurely. ([DragonBreath parser][db-parser])
+
+### Staleness and reconnect
+
+MQTT connected is not the same as live printer data. Require a fresh phase before showing a known state. Mark the source stale after 60 seconds without a valid status report. A disconnect marks it unavailable immediately. Preserve old values only as clearly labeled last-known data.
+
+Reconnect with backoff from two seconds to one minute. A stale but connected session triggers a reconnect, not a `pushall` loop. Reset current-session freshness before accepting reports.
+
+Concurrent printer-client behavior varies by model and firmware. Do not assert a universal one-client limit. If connections repeatedly replace each other, use the HA data source. ([Bambu protocol observations][bambu-protocol])
+
+### 2025 Bambu firmware note
+
+Bambu's authorization changes distinguish monitoring from critical printer control. Status push remains outside the listed control restrictions. LAN access still depends on model, firmware, and mode. ([Bambu announcement][bambu-auth])
+
+The setup help should explain where to find the access code and LAN settings. Start with supported LAN monitoring. Mention Developer mode as a firmware-specific troubleshooting option, not a universal requirement. A reported A1 mini reads successfully in LAN mode without Developer mode. No authentication workaround or printer control belongs in this firmware. ([Bambu protocol observations][bambu-protocol])
+
+## 6. Home Assistant
+
+### Discovery and availability
+
+Use device-based MQTT discovery at `homeassistant/device/panda_status_<id>/config`. Include `device`, `origin`, and `components`. Each component has a stable `unique_id` based on the bar MAC and capability, not the bound printer. Include model, manufacturer, firmware version, and the local configuration URL. ([HA MQTT discovery][ha-mqtt])
+
+Use base topic `panda_status/<id>`:
+
+| Topic | Contract |
+|---|---|
+| `/availability` | Retained `online`; retained QoS 1 LWT `offline`. Describes the bar. |
+| `/printer/availability` | Retained selected-source freshness. Does not disable manual light controls. |
+| `/state` | Retained JSON with confirmed bar settings and printer summary. |
+| `/light/set` | Non-retained HA JSON light commands. |
+| `/mode/set`, `/speed/set`, `/standby/set`, `/reverse/set` | Non-retained setting commands. |
+| `/printer/input` | Optional HA-source snapshot input. Never reuse `/state` as input. |
+
+Publish retained discovery at broker connection and after discovery changes. Subscribe to `homeassistant/status`; republish discovery and current state on `online`. Publish state on changes, limited to twice per second, plus a 30-second refresh. Availability and discovery use QoS 1; routine state uses QoS 0. This combines DragonBreath's topic/LWT pattern with current device-based discovery. ([DragonBreath HA implementation][db-ha], [HA MQTT discovery][ha-mqtt])
+
+### Entity list
+
+| Entity | Purpose |
+|---|---|
+| One JSON-schema `light` | Power, master brightness, RGB color, and effect selection. |
+| `select`: Mode | Printer status or Manual. Music appears only if included. |
+| `number`: Effect speed | Manual effect speed, 1–100. |
+| `number`: Standby minutes | 0 disables standby; otherwise 5–240 minutes. |
+| `switch`: Reverse | Reverse the strip direction. |
+| `sensor`: Printer state | Normalized phase, plus printer identity and link details as attributes. |
+| `sensor`: Progress | Percent. Unknown or stale is not 0%. |
+| `sensor`: Remaining time | Minutes. |
+| `sensor`: Stage | Human-readable activity or “Stage N.” |
+
+The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status**, the seven stock effects, and **Progress**. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
+
+Report requested brightness and base color, not each animation frame. Include the rendered state and standby flag in the summary. During standby, report the light as off. An HA ON command wakes it. In Printer status mode, errors and completion do not change the selected effect name.
+
+Do not add a separate brightness number or an effect select that duplicates the light. Keep per-state editing in the web UI. Firmware version belongs in the device information. Omit an update entity until there is a real release-check/install function. A restart or identify button can be added later if useful.
+
+### Settings and optional HA printer input
+
+HA and web requests use the same validated application commands. The last accepted command wins. Publish the applied state back to HA. Ignore retained command deliveries and reject unsupported values without changing settings. Do not send HA changes to the printer.
+
+For approach B or C, one HA automation sends a complete, non-retained snapshot on changes and every 30 seconds:
+
+```json
+{"version":1,"online":true,"phase":"printing","progress":42,"remaining_min":20,"stage":0,"error":false,"warning":false}
+```
+
+`phase` uses the seven normalized states in this document. Progress, remaining time, and stage can be null. The error and warning flags are always present. `online: false` means the upstream printer is unavailable. Missing required fields reject the snapshot. Retained snapshots do not establish freshness. The bar applies the same 60-second stale timeout.
+
+No HA API token or custom integration is required. The device UI provides the topic and payload contract. The publishing automation is part of the HA-source setup, not another firmware subsystem.
+
+## 7. Light engine
+
+### Profiles and effects
+
+Use four base profiles: **idle, preparing, printing, paused**. Use two overlay styles: **finished and error**. Each stores only effect, RGB color, brightness multiplier, and speed.
+
+Default behavior:
+
+- Idle: dim white breathing.
+- Preparing: amber wave.
+- Printing: white progress fill.
+- Paused: amber breathing.
+- Finished: green solid for 15 minutes, then idle lighting.
+- Error: slow red pulse. Avoid a rapid flash by default.
+- Unknown: dim blue breathing, with the link reason in the UI.
+
+Keep the seven stock effects and add one **Progress** effect. Speed maps to an animation period, not the renderer's frame rate. Manual Progress uses current job progress when available and falls back to static color otherwise.
+
+Render at **30 frames per second** with a monotonic clock. Static output does not need repeated writes. Crossfade ordinary profile changes over 400 ms. Error takes priority at the next frame. Network callbacks never advance animation time. This uses PandaStatusOS's separate pure effect engine and render-task pattern. ([PandaStatusOS architecture][pso-arch])
+
+### Progress, overlays, and precedence
+
+For N pixels and fraction p, light the full pixels below `N × p` and scale the boundary pixel by its fractional part. Ease ordinary changes over 300 ms. Snap on a new job or a change above 25 percentage points. Unknown progress uses the printing profile without pretending to be 0%.
+
+A completion hold starts only after an observed active job reaches FINISH. Repeated FINISH reports do not extend it. A new job or an error cancels it. The printer sensor can remain Finished after the hold ends; only the light returns to idle.
+
+Explicit OFF wins over all effects. In Printer status mode, a live error wins over preview and completion. Preview overrides normal profiles, but never changes the actual printer snapshot. Standby applies only when idle. It does not disconnect Wi-Fi or stop status reception.
+
+Apply output processing in this order: effect/progress/overlay, fade, gamma, master brightness, current limit, reversal, and channel mapping. Generate a 256-entry gamma lookup table, initially using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gamma])
+
+### LED count and power
+
+GPIO5 is fixed. LED count is an advanced setting from 1 to 100, default 25 from the owner's V1 count. Channel order is GRB on the owner's unit (confirmed 2026-11-01). Keep the order selection and a low-brightness color/count check. ([hardware.md](hardware.md#hardware-map), [hardware.md](hardware.md#pandastatusos-comparison-p2-only))
+The manual lists 5 V/3 A input and a 1.5 A peak RGB output. USB-C alone does not establish the attached supply's capacity. Use a conservative 60 mA/full-white pixel estimate: 25 pixels draw about 1.5 A at full white. ([Stock specifications][manual], [NeoPixel power guidance][power])
+
+Propose 50% initial brightness and a **600 mA LED current budget**, with 300 mA reserved for the controller. Scale each finished frame to that budget. Advanced settings can raise the LED budget to 1,200 mA after checking the supply and actual draw. These are design limits, not measured V1 ratings. Every overlay and preview uses the same limiter.
+
+### Music (next phase)
+
+The first release has no music mode. The light engine takes frames from one active pattern source, so a later music source plugs in beside the printer-status source. Keep the ES8311 I2C pins (GPIO2/3) and I2S pins (GPIO0/1/4/7/10) reserved and unused in the first release. The settings format keeps room for a future mode value and music settings, so a later update does not break saved settings. HA effect and mode options list music only once it exists. The UI shows one quiet "coming in a later update" hint. Still to decide and measure in the next phase: CPU, RAM, and the audio level method. A simple sound-level envelope is the likely start. The stock firmware uses an FFT. ([hardware.md](hardware.md#hardware-map))
+
+## 8. Settings
+
+Store a versioned settings record in a **new NVS namespace**, separate from `app_nvs`. Keep credentials, source selection, small light profiles, and device settings. Do not save printer reports, animation phase, previews, or completion timers.
+
+Use a compact JSON record, capped at 2 KiB. Validate before saving. Commit network changes before restarting a connection. Preview slider movement does not write flash. Explicit UI Save writes once. HA lighting changes use a two-second save debounce and skip unchanged values.
+
+On NVS failure, report “Not saved” and keep the previous saved record. Do not erase the entire NVS partition as an automatic recovery step. The V1 NVS partition is 12 KiB and already holds stock records and Wi-Fi calibration data, so keep the replacement record small. ([hardware.md: Owner device backup](hardware.md#owner-device-backup))
+
+First boot uses this firmware's defaults and the captive setup flow. It never imports stock settings. Stock `app_nvs` stays untouched so return to stock still works.
+
+Setup retry policy: while first-use setup is not done, the hotspot opens at once, also at boot with a saved network. The bar then starts a Wi-Fi join only after a saved Wi-Fi change or an explicit retry. It makes no background retries, because a join can move the hotspot to the router channel and drop the phone. After setup, background retries wait while a phone is on the hotspot, and for 30 seconds after the last phone leaves or the hotspot starts. One join attempt ends after 15 seconds, and the bar then reports the failure at once.
+
+### Export and import
+
+Export versioned JSON. Omit credentials by default, with an explicit **Include connection credentials** option for a complete plaintext backup. No encryption or signing is added.
+
+Import validates the whole document before applying it. Reject unsupported schema versions, invalid ranges, and oversized files. Omitted credentials stay unchanged. Show the changed sections before Save. Lighting reset affects lighting only; replacement factory reset clears replacement settings only.
+
+## 9. Install and update path
+
+### First installation
+
+The stock updater receives a **raw app image**, not a factory image or multipart form:
+
+- Endpoint: `POST /ota`.
+- `Content-Type: application/octet-stream`.
+- `OTA-Type: ota_fw`.
+
+The traced V1 handler selects the next OTA partition, checks Content-Length against its capacity, and uses the standard ESP-IDF OTA APIs. No vendor project-name check was observed on that path. An ignored upload can still return HTTP 200. This supports an app-only installation plan, **not a claim that replacement firmware already boots on V1**. ([hardware.md](hardware.md#ota-update))
+
+Keep the original bootloader, partition table, NVS partition, and any other stock partitions. Embed the new UI in the app. Do not flash a merged image at `0x0`.
+
+The owner's backup answers the layout question:
+
+| Partition | Offset | Size |
+|---|---|---|
+| `nvs` | `0x9000` | 12 KiB |
+| `otadata` | `0xC000` | 8 KiB |
+| `app0` | `0x10000` | 1984 KiB, holds factory V1.0.0 |
+| `app1` | `0x200000` | 1984 KiB, holds V2.0.0 and is running |
+| `coredump` | `0x3F0000` | 4 KiB, empty |
+
+The first upload from stock V2.0.0 writes `app0`. It overwrites factory V1.0.0, and V2.0.0 stays in `app1`. The bootloader is ESP-IDF v5.3.1. ESP-IDF supports newer apps on an older bootloader, so a 5.5.5 app is the supported direction. Test the first build on this unit before release. ([ESP-IDF bootloader compatibility][idf-boot])
+
+Recovery access exists. The owner read the full flash over the USB-C port through the on-board WCH USB-serial bridge. The full backup is saved, so esptool can restore any slot or the whole flash.
+
+### Confirmation and later updates
+
+The replacement serves `GET /api/info` with product, firmware version, build ID, and running partition. After an upload and reboot, read that endpoint and open the new UI. Compare the running build with the uploaded build. HTTP 200 or a completed progress bar is not sufficient.
+
+Keep the same `/ota` header contract in the replacement. Stream to the inactive app slot with a small buffer. Set the boot partition only after `esp_ota_end` succeeds. Size, chip, and image-format failures produce clear errors. No added signing, vendor gate, or release service is required. The replacement accepts only app images of its own ESP-IDF project (a project-name check of the first 112 bytes), so an image of another Panda product is refused before any write.
+
+A failed upload keeps the current app selected. Once writing starts, it may overwrite the previous inactive app, including stock. During upload, pause previews and use static lighting. ([ESP-IDF OTA][idf-ota])
+
+### Return to stock
+
+After the first installation, stock V2.0.0 stays in `app1`. A **Boot inactive slot** action reads and shows that app's identity before changing the boot pointer. Label it Return to stock only if it actually contains `panda_status` and is valid.
+
+The first replacement self-update writes `app1` and overwrites stock. After that, return to stock is a USB restore from the backup. The replacement OTA page refuses the stock app because its project name differs. Do not promise permanent one-click return. ([DragonBreath install/revert][db-changelog])
+
+The stock bootloader very likely has app rollback off. Stock V1.0.0 wrote its new-image state as `0xFFFFFFFF`, which ESP-IDF v5.3.1 writes only without rollback. The bootloader was built in the same session. So a replacement that crashes at boot does not return to the other slot by itself. Recovery is then a USB write of the backup app. Calling the ESP-IDF "mark app valid" function stays harmless and is not required. ([hardware.md: Bootloader and app slots](hardware.md#bootloader-and-app-slots), [ESP-IDF OTA][idf-ota])
+
+### Implementation order after review
+
+| Step | Work and verification | Rollback note |
+|---|---|---|
+| 1 | Done for partitions, recovery access, and NVS size by the owner backup. Still check LED order with a low-brightness color test. | Read-only preparation changes nothing. |
+| 2 | Build the small platform, settings, setup UI, and LED engine. Verify app size, stock-bootloader startup, color order, and current draw. | Use the valid inactive stock app or the recovery backup. |
+| 3 | Add the Bambu adapter. Verify real P-series deltas, pause/error recovery, job boundaries, stale state, and reconnect. | Disable printer binding and use Manual mode. |
+| 4 | Add HA discovery and the optional data adapter. Verify commands, broker/HA restart, source isolation, and unavailable data. | Disable HA. Remove only this replacement's discovery record if needed. |
+| 5 | Finish the chosen UI and update flow. Verify phone setup, preview expiry, export/import, and running-build confirmation after OTA. | Restore a saved compatible settings record or the previous valid app. Stock retention remains conditional. |
+
+These are future verification actions. No replacement build, test, upload, or hardware verification was done for this design.
+
+## 10. UI design summary
+
+Use four pages and one first-run flow:
+
+| Page | Content |
+|---|---|
+| Status | Printer phase, progress, remaining time, source/link status, and light power. |
+| Lighting | Mode, brightness, manual effect/color, state previews, and advanced profiles. |
+| Connections | Wi-Fi, printer discovery/binding, source selection, address follow, and optional HA broker setup. |
+| System | Language, hostname, hotspot, settings backup, reset, firmware update, and conditional inactive-slot boot. |
+
+The beginner flow is: select language, connect Wi-Fi, select printer source, bind the printer or configure HA input, then check the lights. The Wi-Fi step shows a result or a timeout message within 20 seconds of the Join tap. It tells the user to stay on the hotspot and shows the numeric hotspot address. A Join with unchanged settings sends the retry command. HA bar discovery is optional and does not block direct printer setup.
+
+Printer settings show the current address, the **Find the printer address automatically** option (default on), and the fixed IP field. An **Advanced** switch reveals source-topic details, LED count/order, power budget, timeouts, and state profiles. Normal controls remain visible. No essential setup depends on opening Advanced.
+
+Live preview has two parts: a browser strip preview and an explicit **Preview on device** action. Device preview lasts 15 seconds and has a Stop action. A new job or live error cancels it. Preview never writes settings or publishes a fake printer state to HA.
+
+Use `/api/info`, `/api/state`, `/api/settings`, and `/api/command` as the small HTTP interface. Preview is a command. `/ws` sends confirmed state changes and preview results. Settings requests validate the complete change before applying it. API paths return JSON errors, not captive redirects. Browser reconnect starts with a full snapshot. The exact contract is in [`API.md`](API.md).
+
+Keep all assets local. Forms need labels, visible connection/save results, and usable keyboard and touch controls. Firmware sends the current LED frame at most twice per second in the state message, so the UI can draw the bar. It does not stream every rendered frame.
+
+The chosen look is option A (Beacon) as the default. It adds option B's print lifecycle diagram and subtle option C color and type. The prototype is **`docs/mockups/panda-status.html`**. See **[mockups/README.md](mockups/README.md)** for its index. This document defines behavior, not visual design.
+
+## 11. Risks and open questions
+
+Ranked by their effect on implementation:
+
+1. **Printer firmware behavior, high.** Report sizes, LAN-mode requirements, and concurrent clients vary. Verify a complete print and reconnect on the owner's P-series firmware. The HA data option reduces dependence on another printer connection.
+2. **First boot on the stock bootloader, medium.** The layout and USB recovery are confirmed. The stock bootloader very likely has no rollback, so a crashing first build needs a USB restore. Test the first build on the unit with the USB cable at hand.
+3. **LED hardware and power, medium.** V1 channel order and actual current remain unverified. Count is 25 by owner measurement. Check color order and supply before release.
+4. **Peak RAM and RMT behavior — medium.** Large reports, TLS reconnect, two browsers, and OTA can overlap. Verify bounded parsing and heap headroom. C3 RMT has no DMA, so check flicker under Wi-Fi load. ([RMT limitations][rmt])
+5. **Music (next phase) — low for the first release.** Music needs ES8311 bring-up and runtime measurements. The first release only keeps the pattern-source hook and reserved pins, so music does not delay status lighting.
+
+## 12. Decisions (decided 2026-10-10 and 2026-10-11)
+
+1. **Printer-data approach: decided as C**, with Bambu LAN as the default and HA input available in Advanced. A and B stay as recorded alternatives.
+2. **Music mode: decided as next phase.** The first release omits music and keeps the hook in section 7.
+3. **UI: decided as option A (Beacon).** It is the default look. It adds option B's lifecycle diagram and subtle option C color and type.
+4. **LED count: decided as 25**, counted by the owner. Channel order confirmed as GRB on 2026-11-01.
+5. **First boot: decided as this firmware's defaults.** No stock settings import. Stock `app_nvs` stays untouched.
+6. **Printer address: decided as automatic follow, default on.** SSDP on UDP 2021 tracks the bound printer's IP. Off means a fixed IP.
+
+The remaining items are hardware checks or implementation measurements, not preference questions.
+
+## 13. Sources
+
+Local V1 evidence: [hardware.md](hardware.md). External references supplied patterns and API facts, not V1 hardware proof.
+
+- [BIGTREETECH Panda Status manual][manual].
+- [DragonBreath Bambu client][db-bambu], [parser rules][db-parser], [integration plan][db-plan], and [source ownership][db-source].
+- [DragonBreath HA adapter][db-ha] and [install/revert history][db-changelog].
+- [PandaStatusOS architecture and concurrency lessons][pso-arch]. P2-specific hardware values were not transferred.
+- [Bambu LAN protocol observations][bambu-protocol], [Bambu 2025 authorization announcement][bambu-auth], and [printer network ports][bambu-ports].
+- [HA Bambu entities][ha-bambu] and [HMS severity mapping][hms-levels].
+- [Home Assistant MQTT discovery][ha-mqtt] and [MQTT JSON light][ha-light].
+- [ESP32-C3 datasheet][chip], [ESP-IDF releases][idf-releases], [support roadmap][idf-roadmap], [MQTT API][mqtt-idf], [HTTP server][http-idf], and [OTA API][idf-ota].
+- [Espressif LED strip component][led-component], [RMT guidance][rmt], [JSON parser][json-parser], [static parser implementation][json-static], and [mDNS component][mdns-component].
+- [Preact][preact], [htm][htm], [petite-vue][petite], [Alpine][alpine], [Svelte][svelte], and [Lit][lit].
+- [Adafruit gamma correction][gamma] and [NeoPixel power estimates][power].
+
+[manual]: https://github.com/bigtreetech/docs/blob/master/docs/Panda_Status.md
+[db-bambu]: https://github.com/justinh-rahb/dragon-core/blob/v0.35.2/components/dc_bambu/dc_bambu.c
+[db-parser]: https://github.com/justinh-rahb/dragon-core/blob/v0.35.2/components/dc_bambu/include/dc_bambu_parse.h
+[db-plan]: https://github.com/fbriceno97/DragonBreath/blob/main/plans/control-source-bambu-ha.md
+[db-source]: https://github.com/fbriceno97/DragonBreath/blob/main/docs/control-source.md
+[db-ha]: https://github.com/fbriceno97/DragonBreath/blob/71fe267d6700db8e96de07c9c7ef657a641431e1/components/pb_ha/pb_ha.c
+[db-discovery]: https://github.com/justinh-rahb/dragon-core/blob/v0.35.2/components/dc_bambu/dc_bambu_discovery.c
+[bambu-ports]: https://wiki.bambulab.com/en/general/printer-network-ports
+[db-changelog]: https://github.com/fbriceno97/DragonBreath/blob/71fe267d6700db8e96de07c9c7ef657a641431e1/CHANGELOG.md
+[pso-arch]: https://github.com/jeremykenedy/PandaStatusOS/blob/42809e68c594992ffd0bc9a5c9961aa0118aac15/docs/ARCHITECTURE.md
+[bambu-protocol]: https://github.com/sksat/bambu-rs/blob/main/docs/protocol.md
+[bambu-auth]: https://blog.bambulab.com/firmware-update-introducing-new-authorization-control-system-2/
+[ha-bambu]: https://github.com/greghesp/ha-bambulab/blob/main/docs/entities.mdx
+[hms-levels]: https://github.com/greghesp/ha-bambulab/blob/main/custom_components/bambu_lab/pybambu/const.py
+[ha-mqtt]: https://www.home-assistant.io/integrations/mqtt/
+[ha-light]: https://www.home-assistant.io/integrations/light.mqtt/#json-schema
+[chip]: https://documentation.espressif.com/esp32-c3_datasheet_en.pdf
+[idf-releases]: https://github.com/espressif/esp-idf/releases
+[idf-roadmap]: https://github.com/espressif/esp-idf/blob/master/ROADMAP.md
+[mqtt-idf]: https://docs.espressif.com/projects/esp-mqtt/en/latest/esp32/
+[http-idf]: https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32c3/api-reference/protocols/esp_http_server.html
+[idf-ota]: https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32c3/api-reference/system/ota.html
+[idf-boot]: https://docs.espressif.com/projects/esp-idf/en/stable/esp32c3/api-guides/bootloader.html#bootloader-compatibility
+[led-component]: https://components.espressif.com/components/espressif/led_strip/versions/3.1.0~1/readme
+[rmt]: https://docs.espressif.com/projects/esp-faq/en/latest/software-framework/peripherals/rmt.html
+[json-parser]: https://components.espressif.com/components/espressif/json_parser/versions/2.0.0/readme
+[json-static]: https://github.com/espressif/idf-extra-components/blob/d7f20c44fbc89f893e11ce9f439413fcdca0f5e9/json_parser/src/json_parser.c
+[mdns-component]: https://components.espressif.com/components/espressif/mdns/versions/1.14.0/readme
+[preact]: https://github.com/preactjs/preact-www/blob/master/content/en/guide/v10/getting-started.md
+[htm]: https://github.com/developit/htm/blob/master/README.md
+[petite]: https://github.com/vuejs/petite-vue/blob/main/README.md
+[alpine]: https://alpinejs.dev/
+[svelte]: https://svelte.dev/docs/svelte/overview
+[lit]: https://lit.dev/docs/
+[gamma]: https://learn.adafruit.com/led-tricks-gamma-correction/the-quick-fix
+[power]: https://learn.adafruit.com/adafruit-neopixel-uberguide/powering-neopixels

@@ -1,0 +1,421 @@
+/**
+ * Printer data owner: the snapshot and its mutex, the selected source, the 60 s stale rule,
+ * and the HA input path. The Bambu client (pd_bambu.c) and SSDP (pd_ssdp.c) feed it.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "pd.h"
+#include "pd_bambu_parse.h"
+#include "pd_ssdp.h"
+
+/** Log tag of this module. */
+static const char *TAG = "ps_printer";
+
+/** Period of the housekeeping task in milliseconds. */
+#define TICK_MS 250
+
+/** Protects every variable below. Never held while calling another module. */
+static SemaphoreHandle_t s_lock;
+/** Merge state with the snapshot. Source, link, and last_report_us are set here. */
+static pd_bp_state_t s_bp;
+/** Connection epoch. Increments when the source or the printer target changes. */
+static uint32_t s_epoch;
+/** Source and printer target that the running connection uses. */
+static struct {
+    pd_source_t source;         /**< Selected source. */
+    char serial[PD_LEN_SERIAL]; /**< Bound serial. */
+    char ip[PD_LEN_IP];         /**< Bound IP. */
+    char code[PD_LEN_CODE];     /**< Access code. */
+} s_cur;
+/** Housekeeping task handle. */
+static TaskHandle_t s_task;
+/** Set by pd_printer_apply when the task has to re-read the settings. */
+static volatile bool s_reconf;
+/** Set by pd_printer_apply when the change group includes the printer binding. */
+static volatile bool s_retry;
+
+/** Sets the link under the lock. Returns true on a change and gives the old value. Lock held. */
+static bool set_link_locked(pd_link_t link, pd_link_t *old)
+{
+    *old = s_bp.snap.link;
+    if (*old == link) {
+        return false;
+    }
+    s_bp.snap.link = link;
+    return true;
+}
+
+/** Writes the event log line for a link change. Called without the lock. */
+static void announce_link(pd_source_t src, pd_link_t old, pd_link_t now)
+{
+    switch (now) {
+    case PD_LINK_LIVE:
+        if (old == PD_LINK_STALE) {
+            pd_log_event(PD_LOG_INFO, "Printer data is flowing again");
+        } else if (src == PD_SRC_HA) {
+            pd_log_event(PD_LOG_INFO, "Printer data received from Home Assistant");
+        } else {
+            pd_log_event(PD_LOG_INFO, "Printer connected");
+        }
+        break;
+    case PD_LINK_STALE:
+        pd_log_event(PD_LOG_WARN, "No printer data for %d s", PD_STALE_S);
+        break;
+    case PD_LINK_OFFLINE:
+        if (old == PD_LINK_LIVE || old == PD_LINK_STALE) {
+            pd_log_event(PD_LOG_WARN, src == PD_SRC_HA ? "Home Assistant reports the printer offline"
+                                                       : "Printer connection lost");
+        }
+        break;
+    case PD_LINK_AUTH_FAILED:
+        pd_log_event(PD_LOG_ERROR, "Printer rejected the access code. Check it in the settings");
+        break;
+    default:
+        break;
+    }
+}
+
+/** Changes the link from a Bambu session or the housekeeping task, with logging and touch. */
+static void change_link(uint32_t epoch, bool check_epoch, pd_link_t link)
+{
+    /* Old link, source, and the touch decision. */
+    pd_link_t old = PD_LINK_OFF;
+    pd_source_t src;
+    bool changed, touch = false;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    src = s_bp.snap.source;
+    if (check_epoch && (epoch != s_epoch || src != PD_SRC_BAMBU)) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    if (link == PD_LINK_CONNECTING && s_bp.snap.link == PD_LINK_STALE) {
+        /* A silent printer stays stale while the session reconnects. */
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    changed = set_link_locked(link, &old);
+    if (changed) {
+        touch = true;
+    }
+    xSemaphoreGive(s_lock);
+    if (touch) {
+        pd_state_touch();
+    }
+    if (changed) {
+        announce_link(src, old, link);
+    }
+}
+
+uint32_t pd_printer_bambu_epoch(void)
+{
+    /* Value read under the lock. */
+    uint32_t e;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    e = s_epoch;
+    xSemaphoreGive(s_lock);
+    return e;
+}
+
+void pd_printer_bambu_link(uint32_t epoch, pd_link_t link)
+{
+    change_link(epoch, true, link);
+}
+
+void pd_printer_bambu_session_start(uint32_t epoch)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (epoch != s_epoch || s_bp.snap.source != PD_SRC_BAMBU) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    /* The last-known values stay in the snapshot. Only the phase freshness resets. */
+    pd_bp_session_start(&s_bp);
+    xSemaphoreGive(s_lock);
+    change_link(epoch, true, PD_LINK_CONNECTING);
+}
+
+bool pd_printer_bambu_feed(uint32_t epoch, const char *json, size_t len)
+{
+    /* Working copy of the merge state. The merge runs without the lock. */
+    pd_bp_state_t w;
+    /* Merge outcome. */
+    bool changed = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (epoch != s_epoch || s_bp.snap.source != PD_SRC_BAMBU) {
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    w = s_bp;
+    xSemaphoreGive(s_lock);
+
+    /* Merge result. */
+    pd_bp_result_t res = pd_bp_merge(&w, json, len, &changed);
+    if (res == PD_BP_REJECTED) {
+        ESP_LOGW(TAG, "Report rejected (%u bytes)", (unsigned)len);
+        return false;
+    }
+    if (res == PD_BP_IGNORED) {
+        return false;
+    }
+
+    /* Old link, new link, and touch decision. */
+    pd_link_t old = PD_LINK_OFF, link, want;
+    bool link_changed, touch = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (epoch != s_epoch || s_bp.snap.source != PD_SRC_BAMBU) {
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    link = s_bp.snap.link;
+    s_bp = w;
+    s_bp.snap.link = link;
+    s_bp.snap.last_report_us = esp_timer_get_time();
+    /* A report without a fresh phase keeps CONNECTING or STALE until the session reports one. */
+    want = pd_bp_link_after_report(&s_bp, link);
+    link_changed = set_link_locked(want, &old);
+    if (changed || link_changed) {
+        touch = true;
+    }
+    xSemaphoreGive(s_lock);
+    if (touch) {
+        pd_state_touch();
+    }
+    if (link_changed) {
+        announce_link(PD_SRC_BAMBU, old, PD_LINK_LIVE);
+    }
+    return want == PD_LINK_LIVE;
+}
+
+esp_err_t pd_printer_ha_input(const char *json, size_t len)
+{
+    if (!s_lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Source read under the lock. */
+    pd_source_t src;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    src = s_bp.snap.source;
+    xSemaphoreGive(s_lock);
+    if (src != PD_SRC_HA) {
+        return ESP_OK;
+    }
+    /* Validated input. */
+    pd_ha_input_t in;
+    if (!pd_bp_parse_ha_input(json, len, &in)) {
+        ESP_LOGW(TAG, "HA input rejected");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* Old link and the change flags. */
+    pd_link_t old = PD_LINK_OFF, want = in.online ? PD_LINK_LIVE : PD_LINK_OFFLINE;
+    bool changed = false, link_changed, touch = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_bp.snap.source != PD_SRC_HA) {
+        xSemaphoreGive(s_lock);
+        return ESP_OK;
+    }
+    if (in.online) {
+        changed = pd_bp_apply_ha(&s_bp, &in);
+    }
+    s_bp.snap.last_report_us = esp_timer_get_time();
+    link_changed = set_link_locked(want, &old);
+    if (changed || link_changed) {
+        touch = true;
+    }
+    xSemaphoreGive(s_lock);
+    if (touch) {
+        pd_state_touch();
+    }
+    if (link_changed) {
+        announce_link(PD_SRC_HA, old, want);
+    }
+    return ESP_OK;
+}
+
+void pd_printer_get(pd_printer_snapshot_t *out)
+{
+    if (!s_lock) {
+        memset(out, 0, sizeof(*out));
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_bp.snap;
+    xSemaphoreGive(s_lock);
+    if (out->link == PD_LINK_LIVE && esp_timer_get_time() - out->last_report_us > (int64_t)PD_STALE_S * 1000000) {
+        out->link = PD_LINK_STALE;
+    }
+}
+
+/** Re-reads the settings and starts, stops, or retargets the selected source. */
+static void reconfigure(bool retry)
+{
+    /* Settings copy on the heap to keep the task stack small. */
+    pd_settings_t *cfg = malloc(sizeof(*cfg));
+    if (!cfg) {
+        ESP_LOGE(TAG, "Out of memory reading settings");
+        s_reconf = true;
+        return;
+    }
+    pd_settings_get(cfg);
+
+    /* The Bambu client needs a serial, an IP, and an access code. */
+    bool bound = cfg->source == PD_SRC_BAMBU && cfg->pr_serial[0] && cfg->pr_ip[0] && cfg->pr_code[0];
+    /* Change flags and the touch decision. */
+    bool src_changed, target_changed, touch;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    src_changed = cfg->source != s_cur.source || (cfg->source == PD_SRC_BAMBU && strcmp(cfg->pr_serial, s_cur.serial) != 0);
+    target_changed = cfg->source == PD_SRC_BAMBU &&
+                     (strcmp(cfg->pr_ip, s_cur.ip) != 0 || strcmp(cfg->pr_code, s_cur.code) != 0);
+    if (retry && s_bp.snap.link == PD_LINK_AUTH_FAILED && cfg->source == PD_SRC_BAMBU) {
+        target_changed = true;
+    }
+    if (src_changed) {
+        /* A new source or printer starts a new job context, so the light resets its hold. */
+        uint32_t gen = s_bp.snap.job_gen + 1;
+        pd_bp_reset(&s_bp);
+        s_bp.snap.job_gen = gen;
+        s_bp.snap.source = cfg->source;
+    }
+    if (src_changed || target_changed) {
+        s_epoch++;
+        /* The new connection has to report its own phase before the link counts as live. */
+        pd_bp_session_start(&s_bp);
+        if (cfg->source == PD_SRC_NONE) {
+            s_bp.snap.link = PD_LINK_OFF;
+        } else if (cfg->source == PD_SRC_BAMBU) {
+            s_bp.snap.link = bound ? PD_LINK_CONNECTING : PD_LINK_OFF;
+        } else {
+            s_bp.snap.link = PD_LINK_CONNECTING;
+        }
+    }
+    s_cur.source = cfg->source;
+    snprintf(s_cur.serial, sizeof(s_cur.serial), "%s", cfg->pr_serial);
+    snprintf(s_cur.ip, sizeof(s_cur.ip), "%s", cfg->pr_ip);
+    snprintf(s_cur.code, sizeof(s_cur.code), "%s", cfg->pr_code);
+    touch = src_changed || target_changed;
+    xSemaphoreGive(s_lock);
+
+    if (touch) {
+        pd_state_touch();
+    }
+    pd_bambu_apply(bound, cfg->pr_ip, cfg->pr_serial, cfg->pr_code, retry);
+    free(cfg);
+}
+
+/** Housekeeping: applies setting changes and enforces the stale rule. */
+static void printer_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(TICK_MS));
+        if (s_reconf) {
+            /* Retry flag captured before it is cleared. */
+            bool retry = s_retry;
+            s_reconf = false;
+            s_retry = false;
+            reconfigure(retry);
+        }
+
+        /* Stale rule and the touch decision. */
+        bool stale = false, touch = false;
+        pd_source_t src;
+        int64_t now = esp_timer_get_time();
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        src = s_bp.snap.source;
+        if (s_bp.snap.link == PD_LINK_LIVE && now - s_bp.snap.last_report_us > (int64_t)PD_STALE_S * 1000000) {
+            s_bp.snap.link = PD_LINK_STALE;
+            stale = true;
+            touch = true;
+        }
+        xSemaphoreGive(s_lock);
+        if (touch) {
+            pd_state_touch();
+        }
+        if (stale) {
+            announce_link(src, PD_LINK_LIVE, PD_LINK_STALE);
+            if (src == PD_SRC_BAMBU) {
+                /* A stale but connected session reconnects. It does not poll pushall. */
+                pd_bambu_reconnect();
+            }
+        }
+    }
+}
+
+esp_err_t pd_printer_start(void)
+{
+    if (s_lock) {
+        return ESP_OK;
+    }
+    s_lock = xSemaphoreCreateMutex();
+    if (!s_lock) {
+        return ESP_ERR_NO_MEM;
+    }
+    pd_bp_reset(&s_bp);
+    s_reconf = true;
+    /* Results of the start calls. */
+    esp_err_t err = pd_bambu_start();
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = pd_ssdp_start();
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (xTaskCreate(printer_task, "ps_printer", 3584, NULL, 4, &s_task) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+void pd_printer_apply(uint32_t mask)
+{
+    if (!(mask & (PD_CHG_SOURCE | PD_CHG_PRINTER)) || !s_task) {
+        return;
+    }
+    if (mask & PD_CHG_PRINTER) {
+        s_retry = true;
+    }
+    s_reconf = true;
+    xTaskNotifyGive(s_task);
+}
+
+esp_err_t pd_printer_request_full(void)
+{
+    if (!s_lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Source read under the lock. */
+    pd_source_t src;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    src = s_bp.snap.source;
+    xSemaphoreGive(s_lock);
+    if (src != PD_SRC_BAMBU) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return pd_bambu_request_full();
+}
+
+uint32_t pd_printer_full_wait_s(void)
+{
+    return pd_bambu_full_wait_s();
+}
+
+esp_err_t pd_printer_scan_start(void)
+{
+    return pd_ssdp_scan_start();
+}
+
+size_t pd_printer_scan_results(pd_found_printer_t *out, size_t max, bool *busy)
+{
+    return pd_ssdp_scan_results(out, max, busy);
+}

@@ -1,0 +1,217 @@
+# Panda Status firmware wire contract
+
+This file is the contract between the firmware modules, the web UI, and Home Assistant.
+`../components/pd_common/pd.h` is the C contract. Behavior is in [`DESIGN.md`](DESIGN.md).
+
+All JSON is UTF-8. Colors are `"#rrggbb"` lowercase. Unknown numbers are `null`.
+
+## Settings document
+
+`GET /api/settings`, `POST /api/settings`, NVS storage, and export all use this shape.
+A `POST` body may contain any subset. Absent fields keep their value.
+An empty string or absent value for `password`, `ap_password`, `access_code`, or `ha.password` keeps the stored value.
+
+```json
+{
+  "version": 1,
+  "device":  { "hostname": "pandastatus", "lang": "en", "setup_done": false },
+  "wifi":    { "ssid": "", "password": "", "ap_mode": "auto", "ap_ssid": "PandaStatus-DAF0",
+               "ap_password": "987654321", "ap_ip": "192.168.254.1" },
+  "source":  "bambu",
+  "printer": { "name": "", "serial": "", "ip": "", "access_code": "", "model": "", "auto_address": true },
+  "ha":      { "enabled": false, "host": "", "port": 1883, "user": "", "password": "", "discovery": true },
+  "light": {
+    "power": true, "mode": "printer", "brightness": 50, "reverse": false,
+    "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
+    "manual": { "effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "fill": false, "rest": "#000000" },
+    "states": {
+      "idle":      { "effect": "breathing", "color": "#ffffff", "brightness": 25,  "speed": 30, "fill": false, "rest": "#000000" },
+      "preparing": { "effect": "wave",      "color": "#ffb000", "brightness": 70,  "speed": 50, "fill": false, "rest": "#000000" },
+      "printing":  { "effect": "static",    "color": "#ffffff", "brightness": 80,  "speed": 50, "fill": true,  "rest": "#101010" },
+      "paused":    { "effect": "breathing", "color": "#ffb000", "brightness": 70,  "speed": 40, "fill": false, "rest": "#000000" },
+      "finished":  { "effect": "static",    "color": "#00c853", "brightness": 80,  "speed": 50, "fill": false, "rest": "#000000" },
+      "error":     { "effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "fill": false, "rest": "#000000" }
+    }
+  }
+}
+```
+
+Values and ranges:
+
+| Field | Values |
+|---|---|
+| `device.lang` | `"en"`, `"zh"` |
+| `wifi.ap_mode` | `"auto"`, `"always"`, `"off"` |
+| `source` | `"bambu"`, `"ha"`, `"none"` |
+| `light.mode` | `"printer"`, `"manual"`. `"music"` is reserved and rejected in this release. |
+| `light.brightness` | 0..100 |
+| profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `progress` |
+| profile `brightness` | 0..100 |
+| profile `speed` | 1..100 |
+| `light.standby_min` | 0 (off) or 5..240 |
+| `light.finish_hold_min` | 0..240 |
+| `light.led_count` | 1..100 |
+| `light.color_order` | `GRB`, `RGB`, `BRG`, `RBG`, `GBR`, `BGR` |
+| `light.current_ma` | 100..1200 |
+| `printer.ip`, `wifi.ap_ip` | dotted IPv4 or empty |
+| `ha.port` | 1..65535 |
+
+Without credentials (`GET /api/settings`, default export), the secret fields are omitted and
+replaced by booleans: `wifi.password_set`, `wifi.ap_password_set`, `printer.access_code_set`, `ha.password_set`.
+`GET /api/settings?credentials=1` includes them in plain text.
+
+`POST /api/settings` answers `200 {"ok":true,"changed":["wifi","light"]}` or `400 {"ok":false,"error":"..."}`.
+Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
+
+## State document
+
+`GET /api/state` and the WebSocket `state` message use this shape.
+
+```json
+{
+  "uptime_s": 1234,
+  "printer": {
+    "source": "bambu", "link": "live", "phase": "printing",
+    "progress": 47, "remaining_min": 83, "layer": 112, "total_layers": 240,
+    "nozzle": 220.0, "nozzle_target": 220.0, "bed": 60.0, "bed_target": 60.0,
+    "stage": 0, "stage_text": "", "error": false, "warning": false, "print_error": 0,
+    "job": "gridfinity_3x2.3mf", "age_s": 1, "full_wait_s": 0,
+    "name": "Workshop P1S", "model": "C12", "serial": "01P00A3B1234567", "ip": "192.168.1.42"
+  },
+  "light": {
+    "power": true, "standby": false, "state": "printing", "finish_hold": false,
+    "preview": null, "color_test": false,
+    "frame": "ffffffffffff..."
+  },
+  "wifi": {
+    "configured": true, "connected": true, "ssid": "Home", "ip": "192.168.1.57", "rssi": -52, "since_s": 48,
+    "error": "", "ap_on": false, "ap_ip": "192.168.254.1", "ap_ssid": "PandaStatus-DAF0"
+  },
+  "ha": { "enabled": false, "connected": false, "error": "", "base": "panda_status/188b0eafdaf0" },
+  "setup_done": true,
+  "log_seq": 12
+}
+```
+
+- `printer.link`: `off`, `connecting`, `live`, `stale`, `offline`, `auth_failed`.
+- `printer.phase`: `unknown`, `idle`, `preparing`, `printing`, `paused`, `finished`, `failed`.
+- `light.state`: `idle`, `preparing`, `printing`, `paused`, `finished`, `error`.
+- `light.preview`: `null` or `{"state":"error","left_s":12}`.
+- `light.frame`: the current frame as lowercase hex `rrggbb` per LED, before gamma and channel order.
+  The UI draws the bar from it. It is sent at most twice per second.
+- `age_s` is `null` when no report arrived yet.
+- `wifi.since_s` is the uptime in seconds when the current station link got its IP, or `null` when not connected.
+  The UI notes it before a Wi-Fi save and reports a join only for a link with a different value.
+
+Wi-Fi join rules: a saved Wi-Fi change and `wifi_retry` each start one join attempt. An attempt ends after 15 s
+with `wifi.error` set. While first-use setup is not done (`setup_done` false) and the hotspot is on, no other
+attempt starts. After setup, background attempts wait while a hotspot client is connected and for 30 s after the
+last client leaves or the hotspot starts. The UI sends `wifi_retry` when a save changes nothing and the station is not connected.
+A settings or command body must arrive within about 5 s. A stalled body ends at the first receive timeout with `400`.
+
+## HTTP endpoints
+
+| Method and path | Purpose |
+|---|---|
+| `GET /` | The UI, `Content-Encoding: gzip`, served from flash. |
+| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true}}`. `inactive` is `null` when empty or invalid. |
+| `GET /api/state` | State document. |
+| `GET /api/settings` | Settings document without credentials. `?credentials=1` includes them. |
+| `POST /api/settings` | Partial settings document. |
+| `POST /api/command` | Command, see below. |
+| `GET /api/wifi/scan` | `{"busy":false,"networks":[{"ssid":"Home","rssi":-52,"secure":true}]}` |
+| `GET /api/printers` | `{"busy":false,"printers":[{"serial","ip","model","name"}]}` |
+| `GET /api/log` | `{"seq":12,"events":[{"t":123,"level":"info","msg":"Printer moved to 192.168.1.63"}]}` |
+| `POST /ota` | Raw app image. Header `OTA-Type: ota_fw`. Same contract as stock. |
+| `GET /generate_204`, `/hotspot-detect.html`, other unknown non-API paths | `302` to `/` while the hotspot is on. |
+
+Unknown `/api/...` paths answer JSON `404`. Errors use `{"ok":false,"error":"plain words"}`.
+
+`POST /ota` answers `200 {"ok":true,"restart_ms":1500}` only after `esp_ota_end` and
+`esp_ota_set_boot_partition` succeed, then restarts. Failures answer `400` or `500` with an error.
+A missing or different `OTA-Type` answers `400`.
+The first 112 bytes of the image must belong to this device's ESP-IDF project. Other images answer `400` before
+anything is written to flash, with `not an application image` or
+`image is for "<project>", this device needs "<project>"`.
+
+## Commands
+
+`POST /api/command` with one JSON object. Answers `{"ok":true}` or `{"ok":false,"error":"..."}`.
+Every command counts as user activity and wakes the light from standby.
+
+| Body | Effect |
+|---|---|
+| `{"cmd":"power","on":true}` | Set master power (saved). |
+| `{"cmd":"preview","state":"error","seconds":15}` | Preview one state, 1..60 s. |
+| `{"cmd":"preview_stop"}` | Stop preview or color test. |
+| `{"cmd":"color_test"}` | Red, green, blue thirds at low brightness for 15 s. |
+| `{"cmd":"wifi_scan"}` | Start a Wi-Fi scan. |
+| `{"cmd":"wifi_retry"}` | Start one Wi-Fi join attempt with the saved network now. Ignored while an attempt runs or the link is up. Answers an error when no network is saved. |
+| `{"cmd":"printer_scan"}` | Start a 6 s SSDP scan. |
+| `{"cmd":"refresh"}` | Request a full printer report, subject to the 5 min rule. |
+| `{"cmd":"lighting_reset"}` | Reset light settings to defaults. |
+| `{"cmd":"factory_reset"}` | Erase this firmware's settings and restart. |
+| `{"cmd":"restart"}` | Restart. |
+| `{"cmd":"boot_inactive"}` | Set the inactive slot as boot partition and restart. Refused when it is not a valid app. |
+| `{"cmd":"log_clear"}` | Clear the event log. |
+
+## WebSocket `/ws`
+
+Server to client only. Text frames with one JSON object.
+
+- On connect: `{"type":"state", ...state document}` and `{"type":"log","seq":..,"events":[...]}`.
+- On state change: `{"type":"state", ...}`, at most 4 per second, plus one every 5 s.
+- On new events: `{"type":"log","seq":..,"events":[only new events]}`.
+
+Clients send no messages. A client that reconnects gets the full state again.
+The server keeps at most 3 WebSocket clients and closes the oldest on overflow.
+
+## Home Assistant MQTT
+
+Base topic `panda_status/<id>`, where `<id>` is the 12-digit lowercase MAC.
+
+| Topic | Direction | Payload |
+|---|---|---|
+| `homeassistant/device/panda_status_<id>/config` | out, retained, QoS 1 | Device-based discovery. |
+| `<base>/availability` | out, retained, QoS 1, LWT `offline` | `online` / `offline` |
+| `<base>/printer/availability` | out, retained | `online` when link is `live`, else `offline` |
+| `<base>/state` | out, retained | JSON below |
+| `<base>/light/set` | in | HA JSON light command |
+| `<base>/mode/set` | in | `printer` or `manual` |
+| `<base>/speed/set` | in | `1`..`100` (manual profile speed) |
+| `<base>/standby/set` | in | `0` or `5`..`240` |
+| `<base>/reverse/set` | in | `ON` / `OFF` |
+| `<base>/printer/input` | in | HA printer input, below |
+| `homeassistant/status` | in | `online` triggers republish of discovery and state |
+
+State payload:
+
+```json
+{"state":"ON","brightness":128,"color":{"r":255,"g":255,"b":255},"color_mode":"rgb","effect":"Printer status",
+ "mode":"printer","speed":50,"standby_min":120,"reverse":"OFF","standby":false,
+ "printer":{"phase":"printing","progress":47,"remaining_min":83,"stage":"","link":"live",
+            "name":"Workshop P1S","ip":"192.168.1.42","last_event":"Printer moved to 192.168.1.63"}}
+```
+
+Discovery components: one JSON-schema `light` (effects: `Printer status`, `Static`, `Breathing`,
+`Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Progress`), `select` Mode,
+`number` Effect speed, `number` Standby minutes, `switch` Reverse, and `sensor` Printer state,
+Progress, Remaining time, Stage. Unique IDs are `panda_status_<id>_<capability>`.
+
+Light command rules: an `effect` other than `Printer status`, or a `color`, selects manual mode
+and sets the manual profile. `Printer status` selects printer mode. `state` and `brightness`
+alone do not change the mode. Brightness 0..255 maps to master brightness 0..100.
+HA changes apply at once without writing flash, then save after 2 s with no further change.
+Retained command deliveries are ignored.
+
+## HA printer input
+
+Topic `<base>/printer/input`, non-retained, sent by an HA automation on change and every 30 s.
+
+```json
+{"version":1,"online":true,"phase":"printing","progress":42,"remaining_min":20,"stage":0,"error":false,"warning":false}
+```
+
+`version`, `online`, `phase`, `error`, and `warning` are required. `progress`, `remaining_min`,
+and `stage` may be `null` or absent. Unknown `phase` names reject the document.
+The bar marks the HA source stale after 60 s without a valid document.

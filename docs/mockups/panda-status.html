@@ -1,0 +1,1158 @@
+<!doctype html>
+<html lang="en" data-screen="status">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>try{var t=JSON.parse(localStorage.getItem('ps-scheme'));if(t)document.querySelector('meta[name="color-scheme"]').content=t}catch{}</script>
+<title>Panda Status</title>
+<style>
+/* Panda Status V1 web UI, revised mockup.
+   Base: option A (Beacon), the drawn light bar is the hero. From B: the print lifecycle diagram.
+   From C, kept subtle: warm workshop neutrals, one ember accent, a serif heading face, calm weights. */
+:root{color-scheme:light dark;
+ --chassis:light-dark(#f6f4f1,#121110);--panel:light-dark(#fffefc,#1b1a18);--well:light-dark(#efece7,#0c0b0a);
+ --ink:light-dark(#1f1c19,#f2efea);--ink-2:light-dark(#4a453f,#cfc9c1);--ink-3:light-dark(#655e56,#a59e95);--ink-4:light-dark(#958d83,#6c665f);
+ --on-ink:light-dark(#fffefc,#151412);
+ --seam:light-dark(rgb(60 44 30/.11),rgb(255 240 225/.08));--seam-2:light-dark(rgb(60 44 30/.22),rgb(255 240 225/.17));
+ --ember:light-dark(#b2461b,#ff9d66);--on-ember:light-dark(#fffefc,#2a1206);--ember-soft:light-dark(#fbece3,#2e1c13);
+ --ok:light-dark(#1c7646,#64d394);--warn:light-dark(#8a5300,#f2b84b);--bad:light-dark(#b42318,#ff8a80);
+ --ok-bg:light-dark(#e8f4ec,#13261a);--warn-bg:light-dark(#fbf1e0,#2a2010);--bad-bg:light-dark(#fcece9,#2d1613);
+ --lift:light-dark(0 1px 2px rgb(60 44 30/.07),0 0 0 transparent);
+ --glow:rgb(0 200 83);--r:8px;
+ --face:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","PingFang SC","Microsoft YaHei",sans-serif;
+ --face-head:ui-serif,"New York","Iowan Old Style",Charter,"Palatino Linotype","Noto Serif",Georgia,"Songti SC",serif;
+ --face-num:ui-rounded,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+ --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+ font:15px/1.5 var(--face);accent-color:var(--ember)}
+:root:has(>head>meta[name=color-scheme][content=dark]){color-scheme:dark}
+:root:has(>head>meta[name=color-scheme][content=light]){color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--chassis);color:var(--ink);min-height:100vh;padding-bottom:84px}
+h1,h2,h3,p{margin:0}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--ember);outline-offset:2px;border-radius:4px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+[hidden]{display:none!important}
+html[data-adv=off] [data-adv-only]{display:none!important}
+.head{font-family:var(--face-head);font-weight:500}
+
+/* Header and navigation */
+.top{display:flex;align-items:center;gap:12px;max-width:880px;margin:0 auto;padding:12px 16px 4px}
+.brand{display:flex;align-items:center;gap:8px;font:500 18px/1.2 var(--face-head);margin-right:auto;white-space:nowrap}
+.brand i{width:10px;height:10px;border-radius:50%;background:var(--glow);box-shadow:0 0 10px var(--glow)}
+.iconbtn{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:50%;border:1px solid var(--seam);background:var(--panel);cursor:pointer;flex:none}
+.iconbtn:hover{border-color:var(--seam-2)}
+.advsw{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink-2);cursor:pointer}
+.tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;color:var(--ink-3);text-decoration:none;font-size:12px;font-weight:600;border-radius:var(--r);white-space:nowrap}
+.tabs{position:fixed;inset:auto 0 0 0;z-index:20;display:grid;grid-template-columns:repeat(4,1fr);background:var(--panel);border-top:1px solid var(--seam);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.tabs a[aria-current=page]{color:var(--ink)}
+.tabs a[aria-current=page] .ic{stroke-width:2.25}
+@media (min-width:900px){
+ body{padding-bottom:0}
+ .tabs{position:static;display:flex;gap:4px;background:none;border:0;padding:0}
+ .tabs a{flex-direction:row;gap:6px;padding:8px 14px;font-size:14px;font-weight:500;border-radius:999px}
+ .tabs a[aria-current=page]{background:var(--panel);box-shadow:var(--lift),0 0 0 1px var(--seam);font-weight:600}
+ .brand{margin-right:16px}.tabs{margin-right:auto}
+}
+html[data-screen=setup] .tabs,html[data-screen=setup] .advsw{display:none}
+html[data-screen=setup] body{padding-bottom:24px}
+html[data-screen=setup] .brand{margin-right:auto}
+
+/* Signature: the Beacon, a drawn copy of the physical bar with its glow */
+.beacon{position:sticky;top:0;z-index:10;padding:10px 16px;background:color-mix(in srgb,var(--chassis) 90%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--seam)}
+.housing{position:relative;max-width:848px;margin:0 auto;height:32px;border-radius:16px;padding:8px 16px;background:linear-gradient(#2d2b29,#131211 60%);
+ box-shadow:0 0 0 1px rgb(0 0 0/.5),0 10px 30px -8px var(--glow);transition:box-shadow .4s}
+.housing::after{content:"";position:absolute;inset:6px 12px;border-radius:10px;background:linear-gradient(rgb(255 255 255/.12),rgb(255 255 255/0) 55%);pointer-events:none}
+.strip{display:flex;gap:3px;height:100%}
+.strip i{flex:1;border-radius:3px;background:var(--c,#050505);box-shadow:0 0 9px 1px var(--c,transparent)}
+.cap{max-width:848px;margin:8px auto 0;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-3);min-height:28px}
+.cap b{color:var(--ink);font-size:14px;font-weight:600}
+.pinpill{margin-left:auto;display:inline-flex;align-items:center;gap:8px;padding:2px 4px 2px 12px;border-radius:999px;background:var(--panel);border:1px dashed var(--ember);color:var(--ink);font-weight:600;white-space:nowrap}
+.pinpill button{border:0;background:var(--ink);color:var(--on-ink);border-radius:999px;padding:3px 10px;cursor:pointer;font-size:13px}
+
+/* Layout */
+main{max-width:880px;margin:0 auto;padding:20px 16px 32px}
+.screen>h1{font:500 26px/1.2 var(--face-head);margin:4px 0 16px}
+.group{margin:0 0 24px}
+.group>h2{font-size:13px;font-weight:600;color:var(--ink-3);margin:0 4px 8px}
+.panel{background:var(--panel);border-radius:var(--r);box-shadow:var(--lift),0 0 0 1px var(--seam)}
+.row{display:flex;align-items:center;gap:12px;padding:14px 16px;min-height:56px}
+.row+.row,.panel>*+.row{border-top:1px solid var(--seam)}
+.row .grow{flex:1;min-width:0}
+.row b{font-weight:600}
+.row:has(.seg),.row:has(>select){flex-wrap:wrap}.row:has(.seg) .grow,.row:has(>select) .grow{min-width:55%}.row .seg,.row>select{margin-left:auto}
+.row small,.hint{display:block;color:var(--ink-3);font-size:13px}
+.row small{overflow-wrap:anywhere}.row .val{flex:none;max-width:45%}
+.row .val{color:var(--ink-2);text-align:right}
+.mono{font-family:var(--mono);font-size:13px}
+label.field{display:block;padding:12px 16px}
+.panel>.field+.field,.panel>.field+label.field{border-top:1px solid var(--seam)}
+.field>span,.lbl{display:block;font-size:13px;font-weight:600;color:var(--ink-2);margin-bottom:6px}
+.pair{display:grid;grid-template-columns:110px 1fr;gap:12px;padding:12px 16px;border-top:1px solid var(--seam)}
+input[type=text],input[type=password],input[type=number],select{width:100%;min-height:44px;padding:10px 12px;font-size:16px;border-radius:var(--r);border:1px solid var(--seam-2);background:var(--well)}
+select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23908a82' stroke-width='2'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;padding-right:34px}
+input:hover,select:hover{border-color:var(--ink-4)}
+input[aria-invalid=true]{border-color:var(--bad)}
+.pw,.field>.pw{display:flex;gap:8px;margin:0}.pw input{flex:1;min-width:0}
+input[type=range]{width:100%;height:28px}
+input[role=switch]{appearance:none;flex:none;width:48px;height:28px;border-radius:999px;background:var(--well);border:1px solid var(--seam-2);position:relative;cursor:pointer;transition:background .15s;margin:0}
+input[role=switch]::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--ink-3);transition:transform .15s,background .15s}
+input[role=switch]:checked{background:var(--ember);border-color:var(--ember)}
+input[role=switch]:checked::after{transform:translateX(20px);background:var(--on-ember)}
+input[role=switch]:focus-visible{outline-offset:3px;border-radius:999px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 18px;border-radius:999px;border:1px solid var(--seam-2);background:var(--panel);font-weight:600;cursor:pointer;text-decoration:none;color:var(--ink)}
+.btn:hover{border-color:var(--ink-3)}
+.btn.primary{background:var(--ember);color:var(--on-ember);border-color:var(--ember)}
+.btn.primary:hover{filter:brightness(1.06)}
+.btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn.sm{min-height:36px;padding:6px 14px;font-size:14px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px;align-items:center}
+.seg{display:inline-flex;padding:3px;border-radius:999px;background:var(--well);border:1px solid var(--seam)}
+.seg button{border:0;background:none;padding:7px 14px;border-radius:999px;font-weight:600;color:var(--ink-3);cursor:pointer;min-height:36px}
+.seg button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:0 0 0 1px var(--seam-2)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--ink-4);flex:none}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+.note{display:flex;gap:12px;padding:14px 16px;border-radius:var(--r);margin-bottom:16px;align-items:flex-start}
+.note .ic{margin-top:2px}.note p+p{margin-top:4px}.note .btns{padding:10px 0 0}
+.note.warn{background:var(--warn-bg)}.note.warn>.ic{color:var(--warn)}
+.note.bad{background:var(--bad-bg)}.note.bad>.ic{color:var(--bad)}
+.note.ok{background:var(--ok-bg)}.note.ok>.ic{color:var(--ok)}
+.note.info{background:var(--panel);box-shadow:0 0 0 1px var(--seam)}
+.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}.housing{transition:none}}
+.soon{display:flex;align-items:center;gap:8px;margin:-12px 4px 24px;font-size:13px;color:var(--ink-3)}
+.soon .ic{width:16px;height:16px}
+
+/* Status */
+.hero{padding:20px;margin-bottom:24px}
+.hero .file{font-size:13px;color:var(--ink-3)}
+.hero-row{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:4px 0 14px}
+.hero h2{font:500 30px/1.1 var(--face-head)}
+.pct{font:600 54px/.9 var(--face-num);font-variant-numeric:tabular-nums}
+.pct small{font-size:22px;font-weight:500;color:var(--ink-3);margin-left:2px}
+.track{height:8px;border-radius:999px;background:var(--well);overflow:hidden;box-shadow:inset 0 0 0 1px var(--seam)}
+.track span{display:block;height:100%;width:var(--p);background:var(--ink);border-radius:999px}
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;margin:20px 0 0}
+.facts dt{font-size:13px;color:var(--ink-3);display:flex;gap:6px;align-items:center}
+.facts dt .ic{width:16px;height:16px}
+.facts dd{margin:2px 0 0;font:600 20px/1.3 var(--face-num);font-variant-numeric:tabular-nums}
+.facts dd span{display:block;font:400 13px var(--face);color:var(--ink-3)}
+@media (min-width:640px){.facts{grid-template-columns:repeat(4,1fr)}}
+.empty{text-align:center;padding:40px 20px}
+.empty .ic{width:36px;height:36px;color:var(--ink-3);margin-bottom:12px}
+.empty h2{font:500 22px/1.2 var(--face-head);margin-bottom:6px}.empty p{color:var(--ink-3);max-width:40ch;margin:0 auto 16px}
+
+/* Print lifecycle diagram (from option B). Phone: vertical spine with a side branch. Wide: a row with a fork. */
+.lifewrap{container-type:inline-size;padding:16px}
+.life{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr);
+ grid-template-areas:"idle . ." "preparing . ." "printing fork paused" ". fork error" "finished . ."}
+.life::before{content:"";position:absolute;left:calc((100% - 24px)/4);top:24px;bottom:24px;border-left:2px solid var(--seam-2)}
+.fork{grid-area:fork;width:100%;height:100%;overflow:visible;fill:none;stroke:var(--seam-2);stroke-width:2;stroke-dasharray:4 3}
+.fork path{vector-effect:non-scaling-stroke}
+.fork.wide{display:none}
+.node{position:relative;z-index:1;display:grid;gap:6px;align-content:start;margin:6px 0;padding:9px 10px 10px;border:1px solid var(--seam-2);border-radius:var(--r);background:var(--panel);text-align:left;min-width:0;font:inherit;color:inherit}
+.node[data-node=idle]{grid-area:idle}.node[data-node=preparing]{grid-area:preparing}.node[data-node=printing]{grid-area:printing}
+.node[data-node=paused]{grid-area:paused}.node[data-node=error]{grid-area:error}.node[data-node=finished]{grid-area:finished}
+.node[data-node=paused],.node[data-node=error]{border-style:dashed}
+.nh{display:flex;align-items:center;gap:6px;min-width:0}
+.nh b{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node small{font-size:12px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node .mini{height:11px;padding:2px 4px;border-radius:6px}
+.nowtag{margin-left:auto;font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;background:var(--ember-soft);color:var(--ember);flex:none}
+.node.now{border:1.5px solid var(--ember);box-shadow:0 0 0 3px var(--ember-soft)}
+.node .prog{position:absolute;left:-1px;right:-1px;bottom:-1px;height:3px;border-radius:0 0 var(--r) var(--r);background:linear-gradient(90deg,var(--ink) var(--p),transparent var(--p))}
+button.node{cursor:pointer}
+button.node:hover{border-color:var(--ink-3)}
+button.node[aria-pressed=true]{border:1.5px solid var(--ink);box-shadow:0 0 0 3px var(--seam-2)}
+.node.pinned{outline:2px dashed var(--ember);outline-offset:3px}
+.lifenote{padding:0 16px 14px;margin-top:-4px}
+@container (min-width:560px){
+ .life{grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:auto 22px auto;
+  grid-template-areas:"idle idle preparing preparing printing printing finished finished" ". . . fork fork fork fork ." ". . . paused paused error error ."}
+ .life::before{left:12.5%;right:12.5%;top:21px;bottom:auto;border-left:0;border-top:2px solid var(--seam-2)}
+ .node{margin:0 8px}
+ .fork.wide{display:block}.fork.narrow{display:none}
+}
+
+/* Lights */
+.themes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (min-width:640px){.themes{grid-template-columns:repeat(4,1fr)}}
+.theme{text-align:left;padding:12px;border-radius:var(--r);border:1px solid var(--seam);background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:8px;box-shadow:var(--lift)}
+.theme:hover{border-color:var(--seam-2)}
+.theme[aria-pressed=true]{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.theme b{font:500 16px/1.2 var(--face-head)}.theme small{color:var(--ink-3);font-size:12px;line-height:1.35}
+.mini{display:flex;gap:2px;height:12px;padding:3px 5px;border-radius:7px;background:#131211}
+.mini i{flex:1;border-radius:2px;background:var(--c,#050505)}
+.editor{border-top:1px solid var(--seam);padding:16px}
+.edhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:12px}
+.edhead h3{font:500 20px/1.2 var(--face-head)}
+.form2{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+.form2 .full{grid-column:1/-1}
+@media (max-width:420px){.form2{grid-template-columns:1fr}}
+.color{display:flex;gap:8px;align-items:center}
+input[type=color]{width:44px;height:44px;border:1px solid var(--seam-2);border-radius:var(--r);padding:3px;background:var(--well);cursor:pointer}
+.inrow{display:flex;align-items:center;gap:12px;padding:4px 0}
+.inrow .grow{flex:1;min-width:0}
+.stepper{display:inline-flex;align-items:center;border:1px solid var(--seam-2);border-radius:999px;background:var(--well)}
+.stepper button{width:40px;height:40px;border:0;background:none;cursor:pointer;border-radius:50%;font-size:20px}
+.stepper output{min-width:40px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+
+/* Printer-data source choice (approach C) */
+.srcs{border:0;margin:0;padding:0;min-width:0}
+.choice{display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px;border:0;background:none;text-align:left;cursor:pointer;min-height:56px;color:inherit}
+.choice+.choice{border-top:1px solid var(--seam)}
+.choice:hover{background:var(--well)}
+.choice[aria-pressed=true],.choice:has(input:checked){background:var(--well);box-shadow:inset 3px 0 0 var(--ember)}
+.choice .grow{flex:1;min-width:0}
+.choice b{font-weight:600}
+.choice small{display:block;color:var(--ink-3);font-size:13px}
+.choice input[type=radio]{width:20px;height:20px;margin:0;flex:none}
+.rec{font-weight:500;color:var(--ink-3)}
+.code{margin:0;padding:12px 14px;overflow:auto;max-height:280px;font:12px/1.55 var(--mono);background:var(--well);border-radius:var(--r);white-space:pre;color:var(--ink-2)}
+details.how{padding:0 16px 12px}
+details.how summary{cursor:pointer;font-weight:600;padding:8px 0;color:var(--ink-2)}
+details.how .btns{padding:8px 0 0}
+.helptext{padding:12px 16px 4px;color:var(--ink-2)}
+/* Printer address: read-only while the light bar follows the printer's announcements, editable when fixed */
+input[readonly]{background:transparent;border-style:dashed;color:var(--ink-2);cursor:default}
+input[readonly]:hover{border-color:var(--seam-2)}
+.note .dismiss{margin:-8px -8px -8px auto;background:none;border-color:transparent}
+
+/* Home Assistant */
+.ents{list-style:none;margin:0;padding:0}
+.ents li{display:grid;grid-template-columns:auto 1fr auto;gap:2px 12px;padding:10px 16px;align-items:center}
+.ents li+li{border-top:1px solid var(--seam)}
+.ents .kind{grid-row:span 2;font-size:11px;font-weight:700;color:var(--ink-3);background:var(--well);border-radius:4px;padding:3px 6px;min-width:62px;text-align:center}
+.ents .mono{color:var(--ink-3);overflow-wrap:anywhere}
+.ents .v{grid-row:span 2;color:var(--ink-2);font-variant-numeric:tabular-nums}
+
+/* Device */
+.log{margin:0;padding:12px 16px;max-height:260px;overflow:auto;font:12px/1.6 var(--mono);background:var(--well);border-radius:0 0 var(--r) var(--r);white-space:pre-wrap}
+.log .w{color:var(--warn)}
+.upload{border:1.5px dashed var(--seam-2);border-radius:var(--r);padding:16px;text-align:center;margin:12px 16px;color:var(--ink-3)}
+.upload input{display:block;margin:8px auto 0;max-width:100%;font-size:14px}
+.meter{height:6px;border-radius:999px;background:var(--well);overflow:hidden;margin:0 16px 12px}
+.meter span{display:block;height:100%;width:0;background:var(--ember);transition:width .2s}
+dialog{border:0;border-radius:var(--r);padding:20px;max-width:min(420px,calc(100vw - 32px));background:var(--panel);color:var(--ink);box-shadow:0 20px 60px rgb(0 0 0/.35)}
+dialog::backdrop{background:rgb(0 0 0/.45)}
+dialog h2{font:500 20px/1.25 var(--face-head);margin-bottom:8px}dialog p{color:var(--ink-2)}
+dialog .btns{padding:16px 0 0;justify-content:flex-end}
+
+/* Setup */
+.setup{max-width:560px;margin:0 auto}
+.stepno{font-size:13px;font-weight:600;color:var(--ember);margin-bottom:6px}
+.setup h1{font:500 28px/1.2 var(--face-head);margin-bottom:8px}
+.setup .lead{color:var(--ink-2);margin-bottom:20px}
+.setup .sub{font-size:13px;font-weight:600;color:var(--ink-3);margin:20px 4px 8px}
+.sig{display:inline-flex;gap:2px;align-items:flex-end;height:14px}
+.sig i{width:3px;background:var(--ink-4);border-radius:1px}.sig i.on{background:var(--ink)}
+.sig i:nth-child(1){height:4px}.sig i:nth-child(2){height:7px}.sig i:nth-child(3){height:10px}.sig i:nth-child(4){height:14px}
+.navrow{display:flex;justify-content:space-between;gap:8px;margin-top:24px}
+.big2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.big2 button{padding:24px 12px;font:500 22px var(--face-head);border-radius:var(--r);border:1px solid var(--seam-2);background:var(--panel);cursor:pointer}
+.big2 button[aria-pressed=true]{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.msg{display:block;font-size:14px;color:var(--ink-2)}
+.msg.bad{color:var(--bad);font-weight:600}.msg.ok{color:var(--ok);font-weight:600}
+
+/* Mockup controls: a review aid, not part of the device UI */
+.review{max-width:848px;width:calc(100% - 32px);margin:0 auto 24px;padding:12px 16px;border:1px dashed var(--seam-2);border-radius:var(--r);font-size:13px;color:var(--ink-3);display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.review select{width:auto;min-height:36px;font-size:14px;padding:6px 32px 6px 10px}
+.review a{color:var(--ink-2)}
+input[type=file]::file-selector-button{font:inherit;font-weight:600;margin-right:10px;padding:6px 14px;border-radius:999px;border:1px solid var(--seam-2);background:var(--panel);color:var(--ink);cursor:pointer}
+#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:var(--ink);color:var(--on-ink);padding:10px 16px;border-radius:22px;font-weight:600;z-index:30;width:max-content;max-width:calc(100vw - 32px);text-align:center}
+@media (min-width:900px){#toast{bottom:24px}}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol><symbol id="i-arrow-left-right" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol><symbol id="i-audio-lines" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></symbol><symbol id="i-cable" viewBox="0 0 24 24"><path d="M17 19a1 1 0 0 1-1-1v-2a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1z"/><path d="M17 21v-2"/><path d="M19 14V6.5a1 1 0 0 0-7 0v11a1 1 0 0 1-7 0V10"/><path d="M21 21v-2"/><path d="M3 5V3"/><path d="M4 10a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2a2 2 0 0 1-2 2z"/><path d="M7 5V3"/></symbol><symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol><symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol><symbol id="i-circle-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol><symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="i-cpu" viewBox="0 0 24 24"><path d="M12 20v2"/><path d="M12 2v2"/><path d="M17 20v2"/><path d="M17 2v2"/><path d="M2 12h2"/><path d="M2 17h2"/><path d="M2 7h2"/><path d="M20 12h2"/><path d="M20 17h2"/><path d="M20 7h2"/><path d="M7 20v2"/><path d="M7 2v2"/><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/></symbol><symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></symbol><symbol id="i-file-up" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M12 12v6"/><path d="m15 15-3-3-3 3"/></symbol><symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol><symbol id="i-hash" viewBox="0 0 24 24"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></symbol><symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol><symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol><symbol id="i-layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></symbol><symbol id="i-lightbulb" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></symbol><symbol id="i-loader-circle" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></symbol><symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></symbol><symbol id="i-printer" viewBox="0 0 24 24"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/></symbol><symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol><symbol id="i-rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol><symbol id="i-settings" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol><symbol id="i-thermometer" viewBox="0 0 24 24"><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/></symbol><symbol id="i-timer" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></symbol><symbol id="i-triangle-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol><symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></symbol><symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol></svg><!-- Icons: Lucide, ISC license -->
+<header class="top">
+ <div class="brand"><i aria-hidden="true"></i>Panda Status</div>
+ <nav class="tabs" aria-label="Main">
+  <a href="#status"><svg class="ic"><use href="#i-activity"/></svg><span data-i18n="status">Status</span></a>
+  <a href="#lights"><svg class="ic"><use href="#i-lightbulb"/></svg><span data-i18n="lights">Lights</span></a>
+  <a href="#ha"><svg class="ic"><use href="#i-house"/></svg><span data-i18n="ha">Home Assistant</span></a>
+  <a href="#device"><svg class="ic"><use href="#i-settings"/></svg><span data-i18n="device">Device</span></a>
+ </nav>
+ <label class="advsw"><span data-i18n="advanced">Advanced</span><input type="checkbox" role="switch" data-adv-toggle></label>
+ <button class="iconbtn" type="button" data-scheme-toggle><svg class="ic"><use href="#i-moon"/></svg></button>
+</header>
+
+<div class="beacon">
+ <div class="housing" aria-hidden="true"><div class="strip" id="live"></div></div>
+ <div class="cap" aria-live="polite">
+  <span class="vh">The light bar now shows:</span>
+  <b id="capState">Printing</b><span id="capFx">Solid, fills with progress</span>
+  <span class="pinpill" id="pinPill" hidden><span id="pinTxt">Preview</span><button type="button" id="pinStop">Stop</button></span>
+ </div>
+</div>
+
+<main>
+<!-- STATUS -->
+<section class="screen" data-screen="status" aria-labelledby="h-status">
+ <h1 id="h-status" class="vh">Status</h1>
+ <div id="pNote"></div>
+ <div id="hero"></div>
+ <div class="group" data-adv-only data-needs-printer>
+  <h2>Print lifecycle</h2>
+  <div class="panel"><div class="lifewrap"><div class="life" id="lifeS" role="list" aria-label="Print lifecycle"></div></div>
+   <p class="hint lifenote">Paused and Error can happen while printing. Each state has its own light. Change them on the Lights page.</p></div>
+ </div>
+ <div class="group">
+  <h2>Printer</h2>
+  <div class="panel">
+   <div class="row"><svg class="ic" id="prIc"><use href="#i-printer"/></svg><div class="grow"><b id="prName">Workshop P1S</b><small id="prMeta">P1S · 192.168.1.42</small></div><span class="dot ok" id="prDot"></span><span id="prLink" class="val">Connected</span></div>
+   <div class="row" data-adv-only><svg class="ic"><use href="#i-cable"/></svg><div class="grow"><b>Printer data</b><small id="srcMeta">Printer directly · last report 1 s ago</small></div><a class="btn sm" href="#device">Change</a></div>
+   <div class="row"><svg class="ic"><use href="#i-power"/></svg><div class="grow"><b>Light bar</b><small>Turn all LEDs on or off</small></div><input type="checkbox" role="switch" aria-label="Light bar on" data-power></div>
+  </div>
+ </div>
+</section>
+
+<!-- LIGHTS -->
+<section class="screen" data-screen="lights" aria-labelledby="h-lights" hidden>
+ <h1 id="h-lights" data-i18n="lights">Lights</h1>
+ <div class="group">
+  <div class="panel">
+   <div class="row"><svg class="ic"><use href="#i-power"/></svg><div class="grow"><b>Light bar</b></div><input type="checkbox" role="switch" aria-label="Light bar on" data-power></div>
+   <label class="field"><span>Brightness <output id="briOut">80%</output></span><input type="range" min="5" max="100" id="bri"></label>
+  </div>
+ </div>
+ <p class="soon"><svg class="ic" aria-hidden="true"><use href="#i-audio-lines"/></svg>Music mode, where the bar reacts to sound, comes in a later update.</p>
+ <div class="group" data-manual-only hidden>
+  <h2>Your light</h2>
+  <div class="panel">
+   <p class="helptext">The bar does not follow a printer, so it shows this light. To follow a printer, run setup again or change the printer data on the Device page.</p>
+   <div class="editor" style="border-top:0" id="manualEd"></div>
+  </div>
+ </div>
+ <div class="group" id="themeGroup" data-needs-printer>
+  <h2 data-i18n="theme">Theme</h2>
+  <div class="themes" id="themes"></div>
+  <p class="hint" id="customHint" style="margin:8px 4px 0" hidden>You changed some states, so your theme is now Custom. Pick a theme to start over.</p>
+ </div>
+ <div class="group" data-adv-only data-needs-printer>
+  <h2>Each printer state</h2>
+  <div class="panel">
+   <div class="lifewrap"><div class="life" id="lifeL" role="group" aria-label="Pick a printer state to change its light"></div></div>
+   <p class="hint lifenote">Pick a state to change its light. Paused and Error can happen while printing.</p>
+   <div class="editor" id="editor"></div>
+  </div>
+ </div>
+ <div class="group" data-adv-only>
+  <h2>Bar</h2>
+  <div class="panel">
+   <div class="row"><svg class="ic"><use href="#i-arrow-left-right"/></svg><div class="grow"><b>Reverse direction</b><small>Use this if the bar is mounted the other way round</small></div><input type="checkbox" role="switch" id="rev" aria-label="Reverse direction"></div>
+   <div class="row"><svg class="ic"><use href="#i-timer"/></svg><div class="grow"><b>Turn off when idle</b><small>After a print ends and nothing happens</small></div>
+    <select id="standby" aria-label="Turn off when idle" style="width:auto"><option value="0">Never</option><option value="5">After 5 min</option><option value="15">After 15 min</option><option value="30">After 30 min</option><option value="60">After 1 hour</option><option value="120">After 2 hours</option></select></div>
+   <div class="row"><svg class="ic"><use href="#i-hash"/></svg><div class="grow"><b>Number of LEDs</b><small>The V1 bar has 25. Change this only for a different strip.</small></div>
+    <div class="stepper"><button type="button" data-led="-1" aria-label="Fewer LEDs">−</button><output id="ledOut" aria-live="polite">25</output><button type="button" data-led="1" aria-label="More LEDs">+</button></div></div>
+  </div>
+ </div>
+</section>
+
+<!-- HOME ASSISTANT -->
+<section class="screen" data-screen="ha" aria-labelledby="h-ha" hidden>
+ <h1 id="h-ha">Home Assistant</h1>
+ <div id="haNote"></div>
+ <div class="group">
+  <h2>Connection</h2>
+  <form class="panel" id="haForm">
+   <label class="field"><span>Broker address</span><input type="text" id="haHost" inputmode="url" autocomplete="off" placeholder="192.168.1.10 or homeassistant.local"></label>
+   <div class="pair">
+    <label><span class="lbl">Port</span><input type="number" id="haPort" value="1883"></label>
+    <label><span class="lbl">User name</span><input type="text" id="haUser" autocomplete="off"></label>
+   </div>
+   <label class="field" style="border-top:1px solid var(--seam)"><span>Password</span><span class="pw"><input type="password" id="haPass" value="mqttpass"><button type="button" class="iconbtn" data-eye="haPass" aria-label="Show password" aria-pressed="false"><svg class="ic"><use href="#i-eye"/></svg></button></span></label>
+   <div class="row"><div class="grow"><b>Let Home Assistant find this device</b><small>MQTT discovery. Entities appear by themselves.</small></div><input type="checkbox" role="switch" id="haDisc" checked aria-label="MQTT discovery"></div>
+   <label class="field" data-adv-only style="border-top:1px solid var(--seam)"><span>Discovery prefix</span><input type="text" value="homeassistant" class="mono"></label>
+   <div class="row" data-adv-only><svg class="ic"><use href="#i-cable"/></svg><div class="grow"><b>Printer status from Home Assistant</b><small id="haSrcRow">Not used. The light bar talks to the printer directly.</small></div><a class="btn sm" href="#device">Change</a></div>
+   <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn primary" type="submit" id="haSave">Save and connect</button><button class="btn" type="button" id="haOff">Disconnect</button></div>
+  </form>
+ </div>
+ <div class="group">
+  <h2>What Home Assistant will see</h2>
+  <div class="panel" id="haEnts"></div>
+ </div>
+</section>
+
+<!-- DEVICE -->
+<section class="screen" data-screen="device" aria-labelledby="h-dev" hidden>
+ <h1 id="h-dev" data-i18n="device">Device</h1>
+ <div class="group"><h2>Wi-Fi</h2><div class="panel">
+  <div class="row"><svg class="ic"><use href="#i-wifi"/></svg><div class="grow"><b>Workshop-2G</b><small>192.168.1.57 · signal good (-52 dBm)</small></div><span class="dot ok"></span></div>
+  <div class="btns" style="border-top:1px solid var(--seam)"><a class="btn sm" href="#setup" data-setup-step="2">Change network</a></div>
+ </div></div>
+ <div class="group"><h2>Printer</h2><div class="panel" id="devPrinter"></div></div>
+ <div class="group" data-adv-only><h2>Printer data</h2><div class="panel">
+  <div id="devSrc"></div>
+  <div id="devSrcDetail"></div>
+ </div></div>
+ <div class="group"><h2>Hotspot</h2><div class="panel">
+  <label class="field"><span>Turn on the hotspot</span><select id="apMode"><option>Only when Wi-Fi is lost</option><option>Always</option><option>Never</option></select><small class="hint" style="margin-top:6px">The hotspot lets you reach this page when the light bar is not on your Wi-Fi.</small></label>
+  <label class="field"><span>Hotspot name</span><input type="text" value="Panda_Status_V1_A1B2C3"></label>
+  <label class="field"><span>Hotspot password</span><span class="pw"><input type="password" id="apPass" value="987654321"><button type="button" class="iconbtn" data-eye="apPass" aria-label="Show password" aria-pressed="false"><svg class="ic"><use href="#i-eye"/></svg></button></span></label>
+  <div class="row" data-adv-only><div class="grow"><b>Hotspot address</b></div><span class="val mono">192.168.254.1</span></div>
+ </div></div>
+ <div class="group"><h2>Name on your network</h2><div class="panel">
+  <label class="field"><span>Hostname</span><input type="text" value="pandastatus" class="mono" id="hostIn"><small class="hint" style="margin-top:6px">Open this page at <b class="mono" id="hostUrl">http://pandastatus.local</b></small></label>
+ </div></div>
+ <div class="group"><h2>Look and language</h2><div class="panel">
+  <div class="row"><svg class="ic"><use href="#i-globe"/></svg><div class="grow"><b data-i18n="language">Language</b></div><div class="seg" role="group" aria-label="Language"><button type="button" data-lang="en">English</button><button type="button" data-lang="zh" lang="zh">中文</button></div></div>
+  <div class="row"><svg class="ic"><use href="#i-sun"/></svg><div class="grow"><b>Theme</b><small>System is <span data-sys-now>light</span> now</small></div><div class="seg" role="group" aria-label="Theme"><button type="button" data-scheme="system">System</button><button type="button" data-scheme="light">Light</button><button type="button" data-scheme="dark">Dark</button></div></div>
+ </div></div>
+ <div class="group"><h2>Firmware</h2><div class="panel">
+  <div class="row"><svg class="ic"><use href="#i-cpu"/></svg><div class="grow"><b>Version 1.0.0</b><small>Built 2026-10-10</small></div></div>
+  <div class="upload"><svg class="ic"><use href="#i-file-up"/></svg><div>Choose a firmware file (.bin). Your settings stay.</div><input type="file" accept=".bin" id="fwFile" aria-label="Firmware file"></div>
+  <div class="meter" id="fwMeter" hidden><span></span></div>
+  <div class="btns"><button class="btn primary" type="button" id="fwGo" disabled><svg class="ic"><use href="#i-upload"/></svg>Install</button><span class="hint" id="fwMsg" role="status"></span></div>
+ </div></div>
+ <div class="group"><h2>Settings file</h2><div class="panel">
+  <div class="row"><div class="grow"><b>Back up or move your settings</b><small>The file does not include passwords.</small></div></div>
+  <div class="btns"><button class="btn sm" type="button" id="exp"><svg class="ic"><use href="#i-download"/></svg>Export</button><label class="btn sm"><svg class="ic"><use href="#i-upload"/></svg>Import<input type="file" accept=".json" class="vh" id="imp"></label></div>
+ </div></div>
+ <div class="group" data-adv-only><h2>Log</h2><div class="panel">
+  <div class="row"><div class="grow"><b>Recent events</b><small>Up time 3 d 4 h · free memory 142 KB · MAC 34:85:18:A1:B2:C3</small></div><button class="btn sm" type="button" id="logClr">Clear</button></div>
+  <pre class="log" id="log" tabindex="0" aria-label="Device log"></pre>
+ </div></div>
+ <div class="group"><h2>Restart or reset</h2><div class="panel">
+  <div class="btns"><button class="btn" type="button" data-confirm="restart"><svg class="ic"><use href="#i-rotate-ccw"/></svg>Restart</button><button class="btn danger" type="button" data-confirm="reset"><svg class="ic"><use href="#i-triangle-alert"/></svg>Factory reset</button><a class="btn" href="#setup" data-setup-step="1">Run setup again</a></div>
+ </div></div>
+</section>
+
+<!-- SETUP -->
+<section class="screen" data-screen="setup" aria-labelledby="h-setup" hidden>
+ <div class="setup">
+  <div data-step="1">
+   <p class="stepno">Step 1 of 5</p><h1 id="h-setup" tabindex="-1">Hello. Pick your language.</h1>
+   <p class="lead">The light bar above shows how far along you are.</p>
+   <div class="big2" role="group" aria-label="Language"><button type="button" data-lang="en">English</button><button type="button" data-lang="zh" lang="zh">中文</button></div>
+  </div>
+  <div data-step="2" hidden>
+   <p class="stepno">Step 2 of 5</p><h1 tabindex="-1">Join your Wi-Fi</h1>
+   <p class="lead">Pick the network your printer uses. Only 2.4 GHz networks show here.</p>
+   <div class="panel" id="nets"></div>
+   <form class="panel" id="joinForm" style="margin-top:12px" hidden>
+    <label class="field"><span>Password for <b id="joinName"></b></span><span class="pw"><input type="password" id="wifiPass" autocomplete="current-password"><button type="button" class="iconbtn" data-eye="wifiPass" aria-label="Show password" aria-pressed="false"><svg class="ic"><use href="#i-eye"/></svg></button></span></label>
+    <div class="btns"><button class="btn primary" type="submit">Join</button><span class="msg" id="joinMsg" role="status"></span></div>
+   </form>
+  </div>
+  <div data-step="3" hidden>
+   <p class="stepno">Step 3 of 5</p><h1 tabindex="-1">Connect your printer</h1>
+   <p class="lead">Choose where the light bar gets the printer status. Most people use the printer directly.</p>
+   <div class="panel" id="suSrc"></div>
+   <div data-src-pane="bambu">
+    <p class="sub">Printers on your Wi-Fi</p>
+    <div class="panel" id="found"></div>
+    <form class="panel" id="bindForm" style="margin-top:12px" hidden>
+     <div id="manual" hidden>
+      <label class="field"><span>Printer name</span><input type="text" id="bName" value="Workshop P1S"></label>
+      <label class="field" style="border-top:1px solid var(--seam)"><span>Serial number</span><input type="text" id="bSn" class="mono" placeholder="15 characters, on the back label"></label>
+      <div id="bAddr"></div>
+     </div>
+     <label class="field"><span>Access code</span><input type="text" id="bCode" class="mono" maxlength="8" autocomplete="off" placeholder="8 characters" aria-describedby="codeHelp codeErr">
+      <small class="hint" id="codeHelp" style="margin-top:6px">On the printer screen, open Settings, then the network (WLAN) page.</small>
+      <small id="codeErr" class="msg bad" role="alert"></small></label>
+     <div class="btns"><button class="btn primary" type="submit" id="bindGo">Connect</button></div>
+    </form>
+   </div>
+   <div data-src-pane="ha" hidden>
+    <p class="sub">Home Assistant</p>
+    <form class="panel" id="suHaForm">
+     <p class="helptext">Home Assistant sends the printer status to the light bar. You need the MQTT broker in Home Assistant and one small automation. The automation sends the status when it changes and every 30 seconds.</p>
+     <label class="field"><span>Broker address</span><input type="text" id="suHaHost" inputmode="url" autocomplete="off" value="192.168.1.10"></label>
+     <div class="pair">
+      <label><span class="lbl">Port</span><input type="number" value="1883"></label>
+      <label><span class="lbl">User name</span><input type="text" value="panda" autocomplete="off"></label>
+     </div>
+     <label class="field" style="border-top:1px solid var(--seam)"><span>Password</span><span class="pw"><input type="password" id="suHaPass" value="mqttpass"><button type="button" class="iconbtn" data-eye="suHaPass" aria-label="Show password" aria-pressed="false"><svg class="ic"><use href="#i-eye"/></svg></button></span></label>
+     <div data-automation></div>
+     <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn primary" type="submit" id="suHaGo">Connect</button><span class="msg" id="suHaMsg" role="status"></span></div>
+    </form>
+   </div>
+   <div data-src-pane="none" hidden>
+    <div class="note info" style="margin-top:16px"><svg class="ic"><use href="#i-lightbulb"/></svg><div><p><b>The bar shows one light that you choose</b></p><p>You set it on the Lights page. You can connect a printer later.</p></div></div>
+   </div>
+  </div>
+  <div data-step="4" hidden>
+   <p class="stepno">Step 4 of 5</p><h1 tabindex="-1">Watch the light bar</h1>
+   <p class="lead">It now plays each printer state: <b id="testName">Idle</b>. Do all LEDs light up, end to end?</p>
+   <div class="panel"><div class="row"><svg class="ic"><use href="#i-hash"/></svg><div class="grow"><b>Number of LEDs</b><small>The V1 bar has 25. Change this only if the end stays dark.</small></div>
+    <div class="stepper"><button type="button" data-led="-1" aria-label="Fewer LEDs">−</button><output aria-live="polite" data-led-out>25</output><button type="button" data-led="1" aria-label="More LEDs">+</button></div></div></div>
+  </div>
+  <div data-step="5" hidden>
+   <p class="stepno">Step 5 of 5</p><h1 tabindex="-1">All set</h1>
+   <p class="lead"><span id="sumLead">The light bar now follows Workshop P1S.</span> Open this page any time at <b class="mono">http://pandastatus.local</b>.</p>
+   <div class="panel"><div class="row"><svg class="ic"><use href="#i-wifi"/></svg><div class="grow">Wi-Fi</div><span class="val" id="sumWifi">Workshop-2G</span></div><div class="row"><svg class="ic"><use href="#i-printer"/></svg><div class="grow">Printer status</div><span class="val" id="sumSrc">Workshop P1S, directly</span></div><div class="row"><svg class="ic"><use href="#i-lightbulb"/></svg><div class="grow">Theme</div><span class="val">Classic</span></div></div>
+  </div>
+  <div class="navrow"><button class="btn" type="button" id="suBack"><svg class="ic"><use href="#i-chevron-left"/></svg><span data-i18n="back">Back</span></button><button class="btn primary" type="button" id="suNext"><span data-i18n="next">Next</span><svg class="ic"><use href="#i-chevron-right"/></svg></button></div>
+ </div>
+</section>
+</main>
+
+<aside class="review" aria-label="Mockup controls">
+ <b>Mockup controls</b>
+ <label>Printer <select id="rvP"></select></label>
+ <label>Printer data <select id="rvS"><option value="bambu">Printer directly</option><option value="ha">Home Assistant</option><option value="none">None (manual lights)</option></select></label>
+ <label>Home Assistant <select id="rvH"><option value="connected">Connected</option><option value="off">Not set up</option><option value="failed">Can't reach broker</option></select></label>
+ <button class="btn sm" type="button" id="rvIp">Printer got a new IP</button>
+ <a href="#setup" data-setup-step="1">Open first-use setup</a>
+</aside>
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg" aria-labelledby="dlgT"><h2 id="dlgT"></h2><p id="dlgP"></p><div class="btns"><button class="btn" type="button" id="dlgNo">Cancel</button><button class="btn primary" type="button" id="dlgYes"></button></div></dialog>
+
+<script>
+/* Mock layer for the Panda Status mockup. Inlined by build.py. Mock data only: no network.
+   A firmware build keeps the LED engine, theme and helpers, and drops M, SCEN and the review controls. */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const bus = {};
+const on = (n, f) => (bus[n] ||= []).push(f);
+const emit = (n, d) => (bus[n] || []).forEach(f => f(d));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('ps-' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('ps-' + k, JSON.stringify(v)); } catch { /* captive portals may block storage */ } },
+};
+
+const M = {
+  /* auto: "Find the printer address automatically" (SSDP address follow), default on. ip is the current address. */
+  printer: { name: 'Workshop P1S', model: 'P1S', sn: '01P00A3B1234567', ip: store.get('pip', '192.168.1.42'), auto: store.get('pauto', true) },
+  job: { pct: 47, layer: 112, layers: 240, left: 83, eta: '15:47', nozzle: 220, nozzleT: 220, bed: 60, bedT: 60, file: 'gridfinity_3x2.3mf' },
+  wifi: { ssid: 'Workshop-2G', ip: '192.168.1.57', rssi: -52, mac: '34:85:18:A1:B2:C3', gw: '192.168.1.1' },
+  nets: [
+    { ssid: 'Workshop-2G', rssi: -48, lock: true },
+    { ssid: 'HomeNet', rssi: -61, lock: true },
+    { ssid: 'Garage_IoT', rssi: -70, lock: true },
+    { ssid: 'Guest', rssi: -74, lock: false },
+    { ssid: 'DIRECT-7F-Printer', rssi: -83, lock: true },
+  ],
+  ap: { ssid: 'Panda_Status_V1_A1B2C3', pass: '987654321', ip: '192.168.254.1' },
+  host: 'pandastatus', fw: '1.0.0', fwDate: '2026-10-10', uptime: '3 d 4 h', heap: '142 KB',
+  ha: { host: '192.168.1.10', port: 1883, user: 'panda', prefix: 'homeassistant' },
+  leds: store.get('leds', 25), /* The V1 bar has 25 LEDs (owner count). Advanced setting, 1 to 100. */
+};
+
+const FX = { static: 'Solid', breathing: 'Breathing', strobing: 'Strobe', wave: 'Wave', marquee: 'Marquee', color_cycle: 'Color cycle', rainbow: 'Rainbow' };
+const STATE_IDS = ['idle', 'preparing', 'printing', 'paused', 'finished', 'error'];
+const STATE_LABEL = { idle: 'Idle', preparing: 'Preparing', printing: 'Printing', paused: 'Paused', finished: 'Finished', error: 'Error' };
+const STATE_HINT = {
+  idle: 'Printer is on and waiting.',
+  preparing: 'Heating, leveling and loading filament.',
+  printing: 'A print is running.',
+  paused: 'The print is paused.',
+  finished: 'The print is done. Shows until you take the part off or the standby timer ends.',
+  error: 'The printer reports a problem.',
+};
+const s = (fx, color, bri, spd, extra) => ({ fx, color, bri, spd, ...extra });
+const THEMES = {
+  classic: { name: 'Classic', note: 'Green while printing, red on errors', states: {
+    idle: s('breathing', '#e8f0ff', 25, 25), preparing: s('wave', '#2b8cff', 70, 55), printing: s('static', '#00c853', 80, 40, { fill: true, unlit: '#0a2a14' }),
+    paused: s('breathing', '#ffb300', 70, 35), finished: s('rainbow', '#00c853', 80, 45), error: s('strobing', '#ff1f3d', 100, 60) } },
+  calm: { name: 'Calm', note: 'Soft white, no flashing', states: {
+    idle: s('static', '#fff1dc', 12, 20), preparing: s('breathing', '#fff1dc', 40, 25), printing: s('static', '#fff1dc', 45, 20, { fill: true, unlit: '#1c1710' }),
+    paused: s('breathing', '#ffcf7a', 40, 20), finished: s('static', '#a8ffcb', 50, 20), error: s('breathing', '#ff8a3d', 60, 30) } },
+  party: { name: 'Party', note: 'Rainbows and motion', states: {
+    idle: s('color_cycle', '#ff00aa', 40, 30), preparing: s('marquee', '#00e5ff', 80, 70), printing: s('rainbow', '#ffffff', 80, 50, { fill: true, unlit: '#120018' }),
+    paused: s('breathing', '#ff00aa', 70, 40), finished: s('rainbow', '#ffffff', 100, 80), error: s('strobing', '#ff1f3d', 100, 70) } },
+  work: { name: 'Work light', note: 'Bright white, red on errors', states: {
+    idle: s('static', '#ffffff', 90, 0), preparing: s('static', '#ffffff', 90, 0), printing: s('static', '#ffffff', 100, 0, { fill: false, unlit: '#202020' }),
+    paused: s('static', '#ffd27a', 90, 0), finished: s('static', '#ffffff', 100, 0), error: s('breathing', '#ff1f3d', 100, 50) } },
+};
+const L = {
+  on: store.get('on', true), theme: store.get('theme', 'classic'),
+  states: store.get('states', null) || structuredClone(THEMES.classic.states),
+  manual: store.get('manual', null) || s('breathing', '#ffb36b', 100, 30),
+  bri: store.get('bri', 80), reverse: store.get('rev', false), standby: store.get('standby', 30),
+};
+const saveL = () => { ['on', 'theme', 'states', 'manual', 'bri', 'reverse', 'standby'].forEach(k => store.set(k === 'reverse' ? 'rev' : k, L[k])); };
+/* Printer-data source (design approach C). One source at a time. HA bar controls work with every source. */
+const SOURCES = {
+  bambu: { name: 'Printer directly', tag: '(recommended)', note: 'The light bar talks to your Bambu Lab printer on your Wi-Fi. You need the access code.' },
+  ha: { name: 'Home Assistant', tag: '', note: 'Home Assistant already watches your printer and passes its status on. Needs a small automation.' },
+  none: { name: 'None (manual lights)', tag: '', note: 'The bar does not follow a printer. You pick one light.' },
+};
+const SRC = { kind: store.get('src', 'bambu') };
+function setSource(k) { SRC.kind = k; store.set('src', k); const r = document.getElementById('rvS'); if (r) r.value = k; emit('source'); emit('scenario'); emit('lights'); }
+const HA_TOPIC = 'pandastatus/printer/input';
+function applyTheme(id) { L.theme = id; L.states = structuredClone(THEMES[id].states); saveL(); emit('lights'); }
+function editState(id, patch) { Object.assign(L.states[id], patch); L.theme = 'custom'; saveL(); emit('lights'); }
+
+/* Scenario: review aid that simulates printer and HA conditions. */
+const SCEN = {
+  printing: 'Printing (normal)', preparing: 'Preparing', paused: 'Paused', finished: 'Finished', idle: 'Idle',
+  error: 'Printer error', offline: 'Printer offline', badcode: 'Wrong access code', nobind: 'No printer set up',
+};
+const SC = { p: 'printing', ha: 'connected' };
+/* printerLink: online, offline, badcode (direct only), none (no printer set up) or manual (source None). */
+function printerLink() {
+  if (SRC.kind === 'none') return 'manual';
+  const k = { offline: 'offline', badcode: 'badcode', nobind: 'none' }[SC.p] || 'online';
+  return SRC.kind === 'ha' && k === 'badcode' ? 'offline' : k;
+}
+const printState = () => (printerLink() === 'online' ? SC.p : 'idle');
+function setScenario(p, ha) {
+  if (p) SC.p = p; if (ha) SC.ha = ha;
+  const rp = document.getElementById('rvP'), rh = document.getElementById('rvH');
+  if (rp) rp.value = SC.p; if (rh) rh.value = SC.ha;
+  emit('scenario'); emit('lights');
+}
+
+/* Preview pin: shows one state on the bar for a short time. */
+const PIN = { state: null, until: 0, timer: 0 };
+function pin(state, secs = 15) {
+  PIN.state = state; PIN.until = Date.now() + secs * 1000; clearInterval(PIN.timer);
+  PIN.timer = setInterval(() => { if (Date.now() >= PIN.until) unpin(); else emit('pin'); }, 250);
+  emit('pin');
+}
+function unpin() { PIN.state = null; clearInterval(PIN.timer); emit('pin'); }
+const pinLeft = () => Math.max(0, Math.ceil((PIN.until - Date.now()) / 1000));
+
+/* LED engine: returns an array of [r,g,b] for one frame. */
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const hsv = (h, sat = 1, v = 1) => { const f = n => { const k = (n + h * 6) % 6; return v - v * sat * Math.max(0, Math.min(k, 4 - k, 1)); }; return [f(5) * 255, f(3) * 255, f(1) * 255]; };
+const sc = (c, k) => c.map(x => Math.round(x * k));
+function fxFrame(cfg, t, n, pct = -1, rev = false) {
+  const out = []; const base = hex(cfg.color || '#ffffff');
+  const b = cfg.bri <= 0 ? 0 : 0.3 + 0.7 * cfg.bri / 100; const f = 0.15 + (cfg.spd || 0) / 100 * 0.9;
+  const fill = cfg.fill && pct >= 0; const lit = Math.round(n * pct / 100);
+  for (let j = 0; j < n; j++) {
+    const i = rev ? n - 1 - j : j; let c;
+    switch (cfg.fx) {
+      case 'breathing': c = sc(base, 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t * f))); break;
+      case 'strobing': c = ((t * Math.min(3, f * 3)) % 1) < 0.5 ? base : [0, 0, 0]; break; /* capped at 3 flashes per second */
+      case 'wave': c = sc(base, 0.15 + 0.85 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n * 1.6 - t * f)))); break;
+      case 'marquee': c = Math.floor(i / 3 - t * f * 6) % 2 === 0 ? base : sc(base, 0.08); break;
+      case 'color_cycle': c = hsv((t * f * 0.2) % 1); break;
+      case 'rainbow': c = hsv(((i / n) + t * f * 0.25) % 1); break;
+      default: c = base;
+    }
+    if (fill && j >= lit) c = sc(hex(cfg.unlit || '#101010'), 1);
+    out.push(sc(c, b));
+  }
+  return out;
+}
+/* What the bar shows right now, after preview pin, power and source. L.bri is the master brightness. */
+function liveCfg() {
+  const m = k => ({ ...L.states[k], bri: L.states[k].bri * L.bri / 100, label: STATE_LABEL[k], state: k });
+  if (PIN.state) return { ...m(PIN.state), pinned: true };
+  if (!L.on) return { fx: 'static', color: '#000000', bri: 0, spd: 0, label: 'Off', state: 'off' };
+  if (SRC.kind === 'none') return { ...L.manual, bri: L.manual.bri * L.bri / 100, label: 'Manual light', state: 'manual' };
+  return m(printState());
+}
+const livePct = cfg => (cfg.state === 'printing' ? M.job.pct : -1);
+const rgb = c => `rgb(${c[0]} ${c[1]} ${c[2]})`;
+function mkStrip(el, n = M.leds) { el.replaceChildren(...Array.from({ length: n }, () => document.createElement('i'))); el.dataset.n = n; return el; }
+function paint(el, frame) {
+  const k = el.children; if (k.length !== frame.length) mkStrip(el, frame.length);
+  for (let i = 0; i < frame.length; i++) { const c = frame[i]; k[i].style.setProperty('--c', rgb(c)); k[i].style.setProperty('--a', Math.max(c[0], c[1], c[2]) / 255); }
+}
+const RM = matchMedia('(prefers-reduced-motion: reduce)');
+const painters = [];
+function addPainter(fn) { painters.push(fn); }
+let lastT = 0;
+function loop(ts) {
+  if (ts - lastT > 33) { lastT = ts; const t = RM.matches ? 1.2 : ts / 1000; painters.forEach(p => p(t)); }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+const visible = el => el.offsetParent !== null || el.getClientRects().length > 0;
+
+/* Theme: system by default, override stored in localStorage. */
+const themeMeta = document.querySelector('meta[name="color-scheme"]');
+const sysDark = matchMedia('(prefers-color-scheme: dark)');
+const themeMode = () => { const v = store.get('scheme', null); return v === 'light' || v === 'dark' ? v : 'system'; };
+const isDark = () => (themeMode() === 'system' ? sysDark.matches : themeMode() === 'dark');
+function setScheme(v) { if (v === 'system') { try { localStorage.removeItem('ps-scheme'); } catch { /* ignore */ } } else store.set('scheme', v); themeMeta.content = v === 'system' ? 'light dark' : v; emit('scheme'); }
+function toggleScheme() { const target = isDark() ? 'light' : 'dark'; setScheme((target === 'dark') === sysDark.matches ? 'system' : target); }
+sysDark.addEventListener('change', () => emit('scheme'));
+function bindScheme() {
+  $$('[data-scheme-toggle]').forEach(b => b.addEventListener('click', toggleScheme));
+  $$('[data-scheme]').forEach(b => b.addEventListener('click', () => setScheme(b.dataset.scheme)));
+  const sync = () => {
+    $$('[data-scheme]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.scheme === themeMode())));
+    $$('[data-scheme-toggle]').forEach(b => { b.setAttribute('aria-label', isDark() ? 'Switch to light theme' : 'Switch to dark theme'); b.title = b.getAttribute('aria-label'); const u = b.querySelector('use'); if (u) u.setAttribute('href', isDark() ? '#i-sun' : '#i-moon'); const tx = b.querySelector('[data-scheme-text]'); if (tx) tx.textContent = b.getAttribute('aria-label'); });
+    $$('[data-sys-now]').forEach(e => { e.textContent = sysDark.matches ? 'dark' : 'light'; });
+  };
+  on('scheme', sync); sync();
+}
+
+/* Advanced switch: html[data-adv] shows [data-adv-only] blocks. */
+function setAdvanced(v) { document.documentElement.dataset.adv = v ? 'on' : 'off'; store.set('adv', v); $$('[data-adv-toggle]').forEach(x => { x.checked = v; }); emit('adv', v); }
+function bindAdvanced() { $$('[data-adv-toggle]').forEach(x => x.addEventListener('change', () => setAdvanced(x.checked))); setAdvanced(store.get('adv', false)); }
+
+/* Minimal language switch: shows that the UI is bilingual. */
+const I18N = {
+  zh: { status: '状态', lights: '灯光', ha: 'Home Assistant', device: '设备', setup: '设置向导', advanced: '高级', printing: '打印中', preview: '预览', save: '保存', next: '下一步', back: '返回', language: '语言', brightness: '亮度', theme: '主题' },
+};
+function setLang(l) {
+  store.set('lang', l); document.documentElement.lang = l === 'zh' ? 'zh-CN' : 'en';
+  $$('[data-i18n]').forEach(e => { e.dataset.en ??= e.textContent; e.textContent = l === 'zh' ? (I18N.zh[e.dataset.i18n] || e.dataset.en) : e.dataset.en; });
+  $$('[data-lang]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.lang === l)));
+  $$('select[data-lang-select]').forEach(x => { x.value = l; });
+}
+function bindLang() {
+  $$('[data-lang]').forEach(b => b.addEventListener('click', () => setLang(b.dataset.lang)));
+  $$('select[data-lang-select]').forEach(x => x.addEventListener('change', () => setLang(x.value)));
+  setLang(store.get('lang', 'en'));
+}
+
+/* Helpers */
+const fmtLeft = m => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
+const bars = r => (r > -55 ? 4 : r > -65 ? 3 : r > -75 ? 2 : 1);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+function toast(msg) { const t = $('#toast'); if (!t) return; t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 2600); }
+function bindPasswordEyes() {
+  $$('[data-eye]').forEach(b => b.addEventListener('click', () => {
+    const inp = document.getElementById(b.dataset.eye); const show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password'; b.setAttribute('aria-pressed', String(show)); b.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    b.querySelector('use').setAttribute('href', show ? '#i-eye-off' : '#i-eye');
+  }));
+}
+const HA_ENTITIES = [
+  ['light', 'light.panda_status', 'Light bar', 'on'],
+  ['select', 'select.panda_status_light_mode', 'Light mode', 'Printer status'],
+  ['select', 'select.panda_status_theme', 'Theme', 'Classic'],
+  ['switch', 'switch.panda_status_reverse', 'Reverse direction', 'off'],
+  ['sensor', 'sensor.panda_status_print_state', 'Print state', 'Printing'],
+  ['sensor', 'sensor.panda_status_progress', 'Progress', '47 %'],
+  ['sensor', 'sensor.panda_status_layer', 'Layer', '112 / 240'],
+  ['sensor', 'sensor.panda_status_time_left', 'Time left', '83 min'],
+  ['sensor', 'sensor.panda_status_nozzle_temp', 'Nozzle temperature', '220 °C'],
+  ['sensor', 'sensor.panda_status_bed_temp', 'Bed temperature', '60 °C'],
+  ['binary_sensor', 'binary_sensor.panda_status_printer_online', 'Printer connected', 'on'],
+];
+const HA_ADV = [
+  ['select', 'select.panda_status_<state>_effect', 'Effect for each state (6)', ''],
+  ['light', 'light.panda_status_<state>', 'Color and brightness for each state (6)', ''],
+  ['number', 'number.panda_status_<state>_speed', 'Speed for each state (6)', ''],
+  ['number', 'number.panda_status_standby_timeout', 'Standby timeout', '30 min'],
+  ['button', 'button.panda_status_restart', 'Restart', ''],
+];
+const LOG = [
+  ['00:00:01', 'I', 'wifi', 'Connected to Workshop-2G, IP 192.168.1.57, signal -52 dBm'],
+  ['00:00:02', 'I', 'printer', 'Found Workshop P1S at 192.168.1.42 (SSDP)'],
+  ['00:00:03', 'I', 'printer', 'Connected to printer, sent pushall'],
+  ['00:00:03', 'I', 'ha', 'Connected to 192.168.1.10:1883, sent discovery for 11 entities'],
+  ['00:12:40', 'I', 'printer', 'State PREPARE → RUNNING'],
+  ['00:41:05', 'W', 'wifi', 'Weak signal (-78 dBm)'],
+  ['00:41:09', 'I', 'wifi', 'Signal back to -55 dBm'],
+  ['01:02:17', 'I', 'leds', 'Theme set to Classic'],
+];
+/* Adds a line to the device log with a mock up-time stamp after the last line. */
+function logLine(src, msg, l = 'I') {
+  const last = LOG.length ? LOG[LOG.length - 1][0].split(':').map(Number) : [1, 15, 0];
+  const t = Math.max(last[0] * 3600 + last[1] * 60 + last[2] + 1, 4530);
+  LOG.push([[t / 3600, t / 60 % 60, t % 60].map(x => String(Math.floor(x)).padStart(2, '0')).join(':'), l, src, msg]);
+  emit('log');
+}
+/* Printer address: auto follow on or off, and the current address. Both places that show it listen to 'printer'. */
+function setPrinter(patch) { Object.assign(M.printer, patch); store.set('pip', M.printer.ip); store.set('pauto', M.printer.auto); emit('printer'); }
+
+/* ---------- Panda Status UI ---------- */
+const ic = n => `<svg class="ic"><use href="#i-${n}"/></svg>`;
+const spinIc = () => ic('loader-circle').replace('class="ic"', 'class="ic spin"');
+const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const avg = f => { const a = [0, 0, 0]; f.forEach(c => { a[0] += c[0]; a[1] += c[1]; a[2] += c[2]; }); return a.map(x => Math.round(x / f.length)); };
+const adv = () => document.documentElement.dataset.adv === 'on';
+
+/* Router */
+let screen = 'status';
+function go(id, focus = true) {
+  if (!$(`[data-screen="${id}"]`)) id = 'status';
+  screen = id; document.documentElement.dataset.screen = id;
+  $$('main [data-screen]').forEach(x => { x.hidden = x.dataset.screen !== id; });
+  $$('.tabs a').forEach(a => (a.hash === '#' + id ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  if (id === 'setup') suShow();
+  if (focus) scrollTo(0, 0);
+}
+addEventListener('hashchange', () => go(location.hash.slice(1)));
+document.addEventListener('click', e => { const a = e.target.closest('[data-setup-step]'); if (a) SU.step = +a.dataset.setupStep; });
+
+/* Beacon: live strip, glow and caption */
+const live = mkStrip($('#live'));
+const SU = { step: 1, net: null, scanned: false, found: false, testIx: '' };
+function setupFrame(t, n) {
+  if (SU.step === 4) { const id = STATE_IDS[Math.floor(t / 2.5) % 6]; if (SU.testIx !== id) { SU.testIx = id; $('#testName').textContent = STATE_LABEL[id]; } return fxFrame(L.states[id], t, n, id === 'printing' ? 60 : -1); }
+  if (SU.step === 5) return fxFrame({ fx: 'rainbow', bri: 80, spd: 40 }, t, n);
+  const seg = n / 5;
+  return Array.from({ length: n }, (_, i) => { const k = Math.floor(i / seg) + 1; if (k < SU.step) return [255, 238, 220]; if (k === SU.step) return sc([255, 238, 220], 0.2 + 0.5 * (0.5 - 0.5 * Math.cos(t * 2.4))); return [0, 0, 0]; });
+}
+addPainter(t => {
+  const n = M.leds; let f;
+  if (screen === 'setup') f = setupFrame(t, n);
+  else { const c = liveCfg(); f = fxFrame(c, t, n, livePct(c), L.reverse); }
+  paint(live, f);
+  const a = avg(f); const m = Math.max(...a, 1); const g = sc(a, Math.min(1, 255 / m));
+  document.documentElement.style.setProperty('--glow', m < 8 ? 'transparent' : rgb(g));
+});
+function caption() {
+  const c = liveCfg();
+  if (screen === 'setup') { $('#capState').textContent = 'Setup'; $('#capFx').textContent = SU.step === 4 ? 'Light test' : `Step ${SU.step} of 5`; $('#pinPill').hidden = true; return; }
+  $('#capState').textContent = c.label;
+  $('#capFx').textContent = c.state === 'off' ? 'All LEDs are off' : c.state === 'manual' ? FX[c.fx] + ', your own light' : FX[c.fx] + (c.fill && c.state === 'printing' ? ', fills with progress' : '');
+  $('#pinPill').hidden = !PIN.state; if (PIN.state) $('#pinTxt').textContent = `Preview · ${pinLeft()} s`;
+}
+$('#pinStop').addEventListener('click', unpin);
+['pin', 'lights', 'scenario'].forEach(e => on(e, caption));
+
+/* Print lifecycle diagram. Same markup on Status (read-only list) and Lights (state picker). */
+const FORK = '<svg class="fork narrow" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M0 25H100M50 25V75H100"/></svg>'
+  + '<svg class="fork wide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M50 0V50M25 50H75M25 50V100M75 50V100"/></svg>';
+let sel = store.get('sel', 'printing');
+function lifeNode(id, o) {
+  const c = L.states[id]; const now = o.now === id; const pick = !!o.pick;
+  const tag = pick ? 'button' : 'div';
+  const attrs = pick ? ` type="button" aria-pressed="${sel === id}"` : ` role="listitem"${now ? ' aria-current="true"' : ''}`;
+  const prog = id === 'printing' && o.pct >= 0 ? `<span class="prog" style="--p:${o.pct}%" aria-hidden="true"></span>` : '';
+  const branch = id === 'paused' || id === 'error' ? '<span class="vh">, can happen while printing</span>' : '';
+  return `<${tag} class="node${now ? ' now' : ''}${PIN.state === id ? ' pinned' : ''}" data-node="${id}"${attrs}><span class="nh"><b>${STATE_LABEL[id]}</b>${branch}${now ? '<span class="nowtag">Now</span>' : ''}</span><span class="mini" data-mini-state="${id}" aria-hidden="true"></span><small data-sum="${id}">${FX[c.fx]} · ${c.bri}%</small>${prog}</${tag}>`;
+}
+const lifeHTML = o => FORK + STATE_IDS.map(id => lifeNode(id, o)).join('');
+function renderLifeS() {
+  const link = printerLink(); const st = printState();
+  $('#lifeS').innerHTML = lifeHTML({ now: link === 'online' ? st : '', pct: link === 'online' && ['printing', 'paused'].includes(st) ? M.job.pct : -1 });
+}
+function renderLifeL() {
+  $('#lifeL').innerHTML = lifeHTML({ now: printerLink() === 'online' ? printState() : '', pick: true, pct: -1 });
+  $$('#lifeL button.node').forEach(b => b.addEventListener('click', () => {
+    sel = b.dataset.node; store.set('sel', sel);
+    $$('#lifeL button.node').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    renderEditor();
+  }));
+}
+on('pin', () => $$('.node').forEach(nd => nd.classList.toggle('pinned', nd.dataset.node === PIN.state)));
+addPainter(t => {
+  $$('[data-mini-theme]').forEach(el => { if (visible(el)) paint(el, fxFrame(THEMES[el.dataset.miniTheme].states.printing, t, 25, 60)); });
+  $$('[data-mini-state]').forEach(el => { if (visible(el)) { const id = el.dataset.miniState; paint(el, fxFrame(L.states[id], t, 20, id === 'printing' ? 60 : -1)); } });
+});
+
+/* Status */
+let MOVED = null; /* { from, to } after the mock event "Printer got a new IP" with address follow on */
+function renderStatus() {
+  const st = printState(); const link = printerLink(); const j = M.job; const viaHA = SRC.kind === 'ha';
+  const note = $('#pNote');
+  const fixedHint = M.printer.auto ? '' : ' If its address changed, enter the new one in Printer settings, or turn on Find the printer address automatically.';
+  note.innerHTML = link === 'offline' && viaHA ? `<div class="note warn" role="alert">${ic('wifi-off')}<div><p><b>No printer status from Home Assistant</b></p><p>The last status came 4 min ago. Check that the automation in Home Assistant still runs and that the broker is on. The bar shows Idle until the status is back.</p><div class="btns"><a class="btn sm" href="#device">Printer settings</a><a class="btn sm" href="#ha">Home Assistant</a></div></div></div>`
+    : link === 'offline' ? `<div class="note warn" role="alert">${ic('wifi-off')}<div><p><b>Can't reach Workshop P1S</b></p><p>Is the printer on and on the same Wi-Fi? Last heard from 4 min ago. The bar shows Idle until the printer is back.${fixedHint}</p><div class="btns"><button class="btn sm" type="button" data-retry>${ic('refresh-cw')}Try again</button><a class="btn sm" href="#device">Printer settings</a></div></div></div>`
+    : link === 'badcode' ? `<div class="note bad" role="alert">${ic('lock')}<div><p><b>The printer did not accept the access code</b></p><p>The code can change when the printer resets its network. Find the current code on the printer screen in Settings, on the network (WLAN) page.</p><form class="btns" style="padding-left:0" data-fixcode><input type="text" class="mono" maxlength="8" placeholder="New access code" aria-label="New access code" style="max-width:200px"><button class="btn sm primary" type="submit">Save code</button></form></div></div>`
+    : link === 'online' && MOVED && SRC.kind === 'bambu' ? `<div class="note ok" role="status">${ic('circle-check')}<div><p><b>Your printer moved to <span class="mono">${MOVED.to}</span></b></p><p>The light bar followed it.</p></div><button class="iconbtn dismiss" type="button" data-dismiss aria-label="Dismiss" title="Dismiss">${ic('x')}</button></div>` : '';
+  const hero = $('#hero');
+  if (link === 'manual') {
+    hero.className = 'panel hero';
+    hero.innerHTML = `<p class="file">No printer · manual lights</p><div class="hero-row"><h2>${L.on ? 'Your light is on' : 'Your light is off'}</h2></div><p style="color:var(--ink-2)">The bar shows the light you chose. It does not follow a printer.</p><div class="btns" style="padding:16px 0 0"><a class="btn primary" href="#lights">${ic('lightbulb')}Change the light</a><a class="btn" href="#setup" data-setup-step="3">${ic('printer')}Connect a printer</a></div>`;
+  } else if (link === 'none') {
+    hero.className = 'panel empty';
+    hero.innerHTML = `${ic('printer')}<h2>No printer yet</h2><p>Connect your Bambu Lab printer and the bar will show what it is doing.</p><a class="btn primary" href="#setup" data-setup-step="3">${ic('search')}Connect my printer</a>`;
+  } else {
+    hero.className = 'panel hero';
+    const words = { printing: 'Printing', preparing: 'Getting ready', paused: 'Paused', finished: 'Finished', idle: 'Ready', error: 'Needs attention' };
+    const sub = { printing: j.file, preparing: 'Heating and leveling · ' + j.file, paused: 'Paused at layer 112 · ' + j.file, finished: 'Take your print off the plate', idle: 'Waiting for the next print', error: 'Filament ran out. Load filament on the printer, then resume.' };
+    const showJob = ['printing', 'paused'].includes(st);
+    hero.innerHTML = `<p class="file">${link !== 'online' ? 'Last known, 4 min ago · ' : ''}${esc(sub[st])}</p><div class="hero-row"><h2>${words[st]}</h2>${showJob ? `<p class="pct">${j.pct}<small>%</small></p>` : st === 'finished' ? '<p class="pct">100<small>%</small></p>' : ''}</div>
+     ${showJob ? `<div class="track" role="progressbar" aria-label="Print progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${j.pct}"><span style="--p:${j.pct}%"></span></div>` : ''}
+     <dl class="facts">${showJob ? `<div><dt>${ic('layers')}Layer</dt><dd>${j.layer}<span>of ${j.layers}</span></dd></div><div><dt>${ic('clock')}Time left</dt><dd>${fmtLeft(j.left)}<span>done around ${j.eta}</span></dd></div>` : ''}
+     <div><dt>${ic('flame')}Nozzle</dt><dd>${st === 'idle' || st === 'finished' ? 31 : j.nozzle} °C<span>target ${st === 'idle' || st === 'finished' ? 0 : j.nozzleT} °C</span></dd></div><div><dt>${ic('thermometer')}Bed</dt><dd>${st === 'idle' ? 28 : st === 'finished' ? 41 : j.bed} °C<span>target ${st === 'idle' || st === 'finished' ? 0 : j.bedT} °C</span></dd></div></dl>`;
+  }
+  $('#prDot').className = 'dot ' + ({ online: 'ok', offline: 'warn', badcode: 'bad', none: '', manual: '' }[link]);
+  $('#prLink').textContent = { online: 'Connected', offline: viaHA ? 'No status' : 'Offline', badcode: 'Wrong code', none: 'Not set up', manual: 'Not used' }[link];
+  $('#prName').textContent = link === 'none' || link === 'manual' ? 'No printer' : M.printer.name;
+  $('#prMeta').textContent = link === 'manual' ? 'The bar shows a manual light' : link === 'none' ? 'Run setup to connect one' : viaHA ? 'Status from Home Assistant' : `${M.printer.model} · ${M.printer.ip}`;
+  $('#prIc use').setAttribute('href', viaHA && link !== 'none' ? '#i-house' : '#i-printer');
+  const age = link === 'online' ? (viaHA ? 'last status 3 s ago' : 'last report 1 s ago') : link === 'offline' ? 'last status 4 min ago' : 'no status yet';
+  $('#srcMeta').textContent = SRC.kind === 'none' ? 'None (manual lights)' : `${SOURCES[SRC.kind].name} · ${age}`;
+  renderLifeS();
+  const r = $('[data-retry]'); if (r) r.addEventListener('click', async () => { r.disabled = true; r.innerHTML = spinIc() + 'Trying…'; await wait(1400); r.disabled = false; r.innerHTML = ic('refresh-cw') + 'Try again'; toast('Still no answer from the printer'); });
+  const fx = $('[data-fixcode]'); if (fx) fx.addEventListener('submit', e => { e.preventDefault(); setScenario('printing'); toast('Connected to Workshop P1S'); });
+  const dm = $('[data-dismiss]'); if (dm) dm.addEventListener('click', () => { MOVED = null; renderStatus(); });
+}
+on('scenario', renderStatus); on('lights', renderLifeS);
+
+/* Source picker (setup step 3 and Device > Printer data) */
+function srcPicker(box, name) {
+  box.innerHTML = `<fieldset class="srcs"><legend class="vh">Where the printer status comes from</legend>${Object.entries(SOURCES).map(([k, v]) =>
+    `<label class="choice"><input type="radio" name="${name}" value="${k}">${ic({ bambu: 'printer', ha: 'house', none: 'lightbulb' }[k])}<span class="grow"><b>${v.name}${v.tag ? ` <span class="rec">${v.tag}</span>` : ''}</b><small>${v.note}</small></span></label>`).join('')}</fieldset>`;
+  $$('input', box).forEach(x => x.addEventListener('change', () => { setSource(x.value); if (box.id === 'devSrc') toast(x.value === 'none' ? 'The bar now shows a manual light' : `Printer status now comes from ${x.value === 'ha' ? 'Home Assistant' : 'the printer directly'}`); }));
+}
+const AUTOMATION = `alias: Panda Status printer feed
+triggers:
+  - trigger: state
+    entity_id: sensor.p1s_print_status
+  - trigger: time_pattern
+    seconds: "/30"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: ${HA_TOPIC}
+      payload: >-
+        {"version": 1, "online": true,
+         "phase": "{{ states('sensor.p1s_print_status') }}",
+         "progress": {{ states('sensor.p1s_print_progress') | int(0) }},
+         "remaining_min": {{ states('sensor.p1s_remaining_time') | int(0) }},
+         "stage": 0, "error": false, "warning": false}`;
+function automationHTML() {
+  return `<details class="how"><summary>Show the automation</summary><p class="hint" style="margin-bottom:8px">In Home Assistant, add a new automation, open it in YAML and paste this. Replace <span class="mono">p1s</span> with the name of your printer's entities.</p><pre class="code" tabindex="0" aria-label="Home Assistant automation">${esc(AUTOMATION)}</pre><div class="btns"><button class="btn sm" type="button" data-copy>${ic('copy')}Copy</button></div></details>`;
+}
+function bindCopy(root) {
+  $$('[data-copy]', root).forEach(b => b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(AUTOMATION); toast('Automation copied'); } catch { const pre = b.closest('details').querySelector('pre'); getSelection().selectAllChildren(pre); toast('Text selected. Copy it with your keyboard.'); }
+  }));
+}
+$$('[data-automation]').forEach(x => { x.innerHTML = automationHTML(); bindCopy(x); });
+
+function renderSource() {
+  const k = SRC.kind; const link = printerLink();
+  $$('input[type=radio][name^="src-"]').forEach(x => { x.checked = x.value === k; });
+  $$('[data-src-pane]').forEach(x => { x.hidden = x.dataset.srcPane !== k; });
+  $$('[data-needs-printer]').forEach(x => { x.hidden = k === 'none'; });
+  $$('[data-manual-only]').forEach(x => { x.hidden = k !== 'none'; });
+  const dp = $('#devPrinter');
+  dp.innerHTML = k === 'bambu' ? `<div class="row">${ic('printer')}<div class="grow"><b>Workshop P1S</b><small class="mono">${M.printer.model} · ${M.printer.sn}</small></div></div>${addrHTML('dev', true)}<div class="btns" style="border-top:1px solid var(--seam)"><a class="btn sm" href="#setup" data-setup-step="3">Change printer</a><button class="btn sm" type="button" data-toast="Access code updated">Update access code</button></div>`
+    : k === 'ha' ? `<div class="row">${ic('house')}<div class="grow"><b>Status from Home Assistant</b><small>${link === 'online' ? 'Last status 3 s ago' : link === 'offline' ? 'No status for 4 min' : 'No status yet'}</small></div><span class="dot ${link === 'online' ? 'ok' : 'warn'}"></span></div><p class="helptext" style="border-top:1px solid var(--seam)">One automation in Home Assistant sends the printer status to the light bar.</p>${automationHTML()}<div class="btns" style="border-top:1px solid var(--seam)"><a class="btn sm" href="#setup" data-setup-step="3">Change</a></div>`
+    : `<div class="row">${ic('lightbulb')}<div class="grow"><b>No printer</b><small>The bar shows a manual light</small></div></div><div class="btns" style="border-top:1px solid var(--seam)"><a class="btn sm" href="#setup" data-setup-step="3">Connect a printer</a><a class="btn sm" href="#lights">Change the light</a></div>`;
+  bindCopy(dp); $$('[data-toast]', dp).forEach(b => b.addEventListener('click', () => toast(b.dataset.toast)));
+  if (k === 'bambu') bindDevAddr();
+  renderSrcDetail();
+  $('#haSrcRow').textContent = k === 'ha' ? `Used. The automation sends status to ${HA_TOPIC}.` : k === 'bambu' ? 'Not used. The light bar talks to the printer directly.' : 'Not used. The bar shows a manual light.';
+  const rv = $('#rvS'); if (rv) rv.value = k;
+}
+function renderSrcDetail() {
+  const k = SRC.kind; const link = printerLink(); const dd = $('#devSrcDetail');
+  dd.innerHTML = k === 'bambu' ? `<div class="row" style="border-top:1px solid var(--seam)"><div class="grow"><b>Connection</b><small class="mono">MQTT over TLS · ${M.printer.ip}:8883 · user bblp</small></div><span class="val">${link === 'online' ? 'Last report 1 s ago' : link === 'offline' ? 'Last report 4 min ago' : link === 'badcode' ? 'Code refused' : 'Not set up'}</span></div>`
+    : k === 'ha' ? `<div class="row" style="border-top:1px solid var(--seam)"><div class="grow"><b>Topic</b><small class="mono">${HA_TOPIC}</small></div><span class="val">${link === 'online' ? 'Last status 3 s ago' : 'No status'}</span></div><p class="hint" style="padding:0 16px 12px">Uses the broker from the Home Assistant page. A status older than 60 s counts as no status.</p>`
+    : `<p class="hint" style="padding:12px 16px;border-top:1px solid var(--seam)">The printer connection is off. Home Assistant can still control the bar.</p>`;
+}
+
+/* Printer address (setup step 3, manual path, and Device > Printer). On: read-only, follows the printer's SSDP announcements. Off: fixed, editable. */
+const IPV4 = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+function addrHTML(p, save) {
+  return `<div class="row" style="border-top:1px solid var(--seam)"><div class="grow"><b id="${p}AutoL">Find the printer address automatically</b><small id="${p}AutoH">Recommended if your router can give the printer a new address.</small></div><input type="checkbox" role="switch" id="${p}Auto" aria-labelledby="${p}AutoL" aria-describedby="${p}AutoH"></div>
+   <label class="field" style="border-top:1px solid var(--seam)"><span>Printer IP address</span><span class="pw"><input type="text" id="${p}Ip" class="mono" inputmode="decimal" autocomplete="off" aria-describedby="${p}IpH ${p}IpE">${save ? `<button class="btn" type="button" id="${p}IpSave">Save</button>` : ''}</span>
+   <small class="hint" id="${p}IpH" style="margin-top:6px"></small><small class="msg bad" id="${p}IpE" role="alert"></small></label>`;
+}
+function setAddrMode(p, auto) {
+  const ip = $(`#${p}Ip`); $(`#${p}Auto`).checked = auto; ip.readOnly = auto; ip.removeAttribute('aria-invalid'); $(`#${p}IpE`).textContent = '';
+  ip.placeholder = auto ? (p === 'b' ? 'Found automatically' : '') : '192.168.1.42';
+  $(`#${p}IpH`).textContent = auto ? (p === 'b' ? "Updated from the printer's announcements. No need to type it." : "Updated from the printer's announcements.") : 'Fixed. The light bar always uses this address.';
+  const s = $(`#${p}IpSave`); if (s) s.hidden = auto;
+}
+function ipError(p) {
+  const ip = $(`#${p}Ip`); const v = ip.value.trim(); if (ip.readOnly || IPV4.test(v)) return '';
+  const msg = v ? 'Enter the address as four numbers with dots, like 192.168.1.42.' : 'Enter the printer IP address.';
+  ip.setAttribute('aria-invalid', 'true'); $(`#${p}IpE`).textContent = msg; ip.focus(); return msg;
+}
+function bindDevAddr() {
+  setAddrMode('dev', M.printer.auto); $('#devIp').value = M.printer.ip;
+  $('#devAuto').addEventListener('change', e => {
+    const auto = e.target.checked; setPrinter({ auto });
+    logLine('printer', auto ? 'Address follow on. Listening for announcements on UDP 2021' : `Address follow off. Fixed address ${M.printer.ip}`);
+    toast(auto ? "The light bar now follows the printer's address" : `The printer address is now fixed at ${M.printer.ip}`);
+  });
+  $('#devIpSave').addEventListener('click', () => {
+    if (ipError('dev')) return; const v = $('#devIp').value.trim();
+    $('#devIp').removeAttribute('aria-invalid'); $('#devIpE').textContent = '';
+    if (v !== M.printer.ip) { setPrinter({ ip: v }); logLine('printer', `Fixed address set to ${v}, reconnecting`); }
+    toast(`Printer address saved: ${v}`);
+  });
+}
+on('printer', () => {
+  if ($('#devIp')) { setAddrMode('dev', M.printer.auto); $('#devIp').value = M.printer.ip; }
+  renderSrcDetail(); renderStatus();
+});
+on('source', renderSource); on('scenario', renderSource);
+srcPicker($('#suSrc'), 'src-setup'); srcPicker($('#devSrc'), 'src-device');
+
+/* Lights */
+function syncPower() { $$('[data-power]').forEach(x => { x.checked = L.on; }); }
+$$('[data-power]').forEach(x => x.addEventListener('change', () => { L.on = x.checked; saveL(); syncPower(); emit('lights'); if (SRC.kind === 'none') renderStatus(); }));
+const bri = $('#bri'); bri.addEventListener('input', () => { L.bri = +bri.value; $('#briOut').textContent = L.bri + '%'; saveL(); });
+$('#themes').innerHTML = Object.entries(THEMES).map(([id, th]) => `<button type="button" class="theme" data-theme="${id}"><span class="mini" data-mini-theme="${id}" aria-hidden="true"></span><b>${th.name}</b><small>${th.note}</small></button>`).join('');
+$$('[data-theme]').forEach(b => b.addEventListener('click', () => { applyTheme(b.dataset.theme); toast(`${THEMES[b.dataset.theme].name} theme on`); }));
+$$('[data-mini-theme]').forEach(el => mkStrip(el, 25));
+function fields(c, label, extra = '', withBri = true) {
+  return `<label><span class="lbl">Effect</span><select data-k="fx">${Object.entries(FX).map(([k, v]) => `<option value="${k}"${k === c.fx ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label><span class="lbl">Color</span><span class="color"><input type="color" data-k="color" value="${c.color}" aria-label="${label} color"><span class="mono" data-hex>${c.color}</span></span></label>
+    ${withBri ? `<label><span class="lbl">Brightness</span><input type="range" min="0" max="100" value="${c.bri}" data-k="bri"></label>` : ''}
+    <label${withBri ? '' : ' class="full"'}><span class="lbl">Speed</span><input type="range" min="0" max="100" value="${c.spd}" data-k="spd"></label>${extra}`;
+}
+function bindFields(root, onChange) {
+  $$('[data-k]', root).forEach(x => x.addEventListener(x.type === 'checkbox' || x.tagName === 'SELECT' ? 'change' : 'input', () => {
+    const k = x.dataset.k; const v = x.type === 'checkbox' ? x.checked : x.type === 'range' ? +x.value : x.value;
+    if (k === 'color') $('[data-hex]', root).textContent = v; onChange(k, v);
+  }));
+}
+function renderEditor() {
+  const id = sel; const c = L.states[id];
+  const extra = id === 'printing' ? `<div class="full inrow"><div class="grow"><b>Fill the bar with print progress</b><small class="hint">Lit LEDs show how much is done</small></div><input type="checkbox" role="switch" data-k="fill" aria-label="Fill with progress"${c.fill ? ' checked' : ''}></div>
+    <label><span class="lbl">Color of the part not done yet</span><span class="color"><input type="color" data-k="unlit" value="${c.unlit || '#101010'}" aria-label="Color of the part not done yet"></span></label>` : '';
+  const ed = $('#editor');
+  ed.innerHTML = `<div class="edhead"><h3>${STATE_LABEL[id]}</h3><p class="hint">${STATE_HINT[id]}</p></div><div class="form2">${fields(c, STATE_LABEL[id], extra)}
+    <div class="full inrow" style="flex-wrap:wrap;gap:4px 12px"><button type="button" class="btn sm" data-preview>${ic('play')}Preview this state</button><span class="hint">Shows it on the bar for 15 s</span></div></div>`;
+  bindFields(ed, (k, v) => {
+    L.states[id][k] = v; L.theme = 'custom'; saveL();
+    $$(`[data-sum="${id}"]`).forEach(x => { x.textContent = `${FX[L.states[id].fx]} · ${L.states[id].bri}%`; });
+    syncLights(); if (!PIN.state || PIN.state === id) pin(id);
+  });
+  $('[data-preview]', ed).addEventListener('click', () => pin(id));
+}
+function renderManual() {
+  const ed = $('#manualEd');
+  ed.innerHTML = `<div class="form2">${fields(L.manual, 'Light', '', false)}</div>`;
+  bindFields(ed, (k, v) => { L.manual[k] = v; saveL(); caption(); });
+}
+function syncLights() {
+  syncPower();
+  bri.value = L.bri; $('#briOut').textContent = L.bri + '%';
+  $$('[data-theme]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.theme === L.theme)));
+  $('#customHint').hidden = L.theme !== 'custom';
+  $('#rev').checked = L.reverse; $('#standby').value = L.standby;
+  $$('#ledOut,[data-led-out]').forEach(o => { o.textContent = M.leds; });
+}
+on('lights', () => { syncLights(); if (L.theme !== 'custom') { renderLifeL(); renderEditor(); } caption(); });
+on('scenario', renderLifeL);
+$('#rev').addEventListener('change', e => { L.reverse = e.target.checked; saveL(); });
+$('#standby').addEventListener('change', e => { L.standby = +e.target.value; saveL(); });
+$$('[data-led]').forEach(b => b.addEventListener('click', () => { M.leds = Math.max(1, Math.min(100, M.leds + +b.dataset.led)); store.set('leds', M.leds); syncLights(); }));
+
+/* Home Assistant */
+function renderHA() {
+  const st = SC.ha; const n = $('#haNote');
+  n.innerHTML = st === 'connected' ? `<div class="note ok" role="status">${ic('circle-check')}<div><p><b>Connected to 192.168.1.10:1883</b></p><p>Home Assistant has ${HA_ENTITIES.length} entities from this light bar.</p></div></div>`
+    : st === 'failed' ? `<div class="note bad" role="alert">${ic('circle-alert')}<div><p><b>Can't reach the MQTT broker</b></p><p>Check the address and port. In Home Assistant, the Mosquitto broker add-on must be running.${SRC.kind === 'ha' ? ' The bar gets no printer status until the broker is back.' : ''}</p></div></div>`
+    : `<div class="note info">${ic('info')}<div><p><b>Not connected</b></p><p>Optional. Connect to control the lights from Home Assistant and use print status in automations.</p></div></div>`;
+  $('#haHost').value = st === 'off' ? '' : M.ha.host; $('#haUser').value = st === 'off' ? '' : M.ha.user;
+  $('#haOff').hidden = st === 'off';
+  const disc = $('#haDisc').checked;
+  const list = disc ? [...HA_ENTITIES, ...(adv() ? HA_ADV : [])] : [];
+  $('#haEnts').innerHTML = disc ? `<ul class="ents">${list.map(([k, id, name, v]) => `<li><span class="kind">${k.replace('_', ' ')}</span><b>${name}</b><span class="v">${st === 'connected' ? esc(id.endsWith('light_mode') && SRC.kind === 'none' ? 'Manual' : v) : ''}</span><span class="mono">${id}</span></li>`).join('')}</ul>`
+    : `<div class="empty" style="padding:24px">${ic('eye-off')}<h2 style="font-size:18px">Discovery is off</h2><p style="margin-bottom:0">Home Assistant will not add entities by itself. Turn discovery on, or add them by hand.</p></div>`;
+}
+$('#haDisc').addEventListener('change', renderHA); on('adv', renderHA); on('scenario', renderHA);
+$('#haForm').addEventListener('submit', async e => {
+  e.preventDefault(); const b = $('#haSave'); const h = $('#haHost');
+  if (!h.value.trim()) { h.setAttribute('aria-invalid', 'true'); h.focus(); toast('Enter the broker address'); return; }
+  h.removeAttribute('aria-invalid'); b.disabled = true; b.innerHTML = spinIc() + 'Connecting…';
+  await wait(1200); b.disabled = false; b.textContent = 'Save and connect'; setScenario(null, SC.ha === 'failed' ? 'failed' : 'connected');
+});
+$('#haOff').addEventListener('click', () => setScenario(null, 'off'));
+
+/* Device */
+$('#hostIn').addEventListener('input', e => { $('#hostUrl').textContent = `http://${e.target.value || 'pandastatus'}.local`; });
+$('#fwFile').addEventListener('change', e => { $('#fwGo').disabled = !e.target.files.length; $('#fwMsg').textContent = e.target.files[0] ? e.target.files[0].name : ''; });
+$('#fwGo').addEventListener('click', async () => {
+  const m = $('#fwMeter'); m.hidden = false; $('#fwGo').disabled = true;
+  for (let p = 0; p <= 100; p += 5) { m.firstElementChild.style.width = p + '%'; $('#fwMsg').textContent = `Uploading… ${p}%`; await wait(60); }
+  $('#fwMsg').textContent = 'Installed. The light bar restarts now. This page reconnects by itself.';
+});
+$('#exp').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify({ lights: L, source: SRC.kind, leds: M.leds, host: M.host, printer: { auto_address: M.printer.auto, ip: M.printer.ip } }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'panda-status-settings.json'; a.click(); URL.revokeObjectURL(a.href);
+});
+$('#imp').addEventListener('change', e => { if (e.target.files.length) toast('Settings imported. Check them, then restart.'); });
+function renderLog() { $('#log').innerHTML = LOG.map(([t, l, src, m]) => `<span class="${l === 'W' ? 'w' : ''}">${t} ${l} ${src.padEnd(7)} ${esc(m)}</span>`).join('\n'); }
+renderLog(); on('log', renderLog);
+$('#logClr').addEventListener('click', () => { LOG.length = 0; renderLog(); });
+const dlg = $('#dlg'); let dlgAct = '';
+$$('[data-confirm]').forEach(b => b.addEventListener('click', () => {
+  dlgAct = b.dataset.confirm; const r = dlgAct === 'reset';
+  $('#dlgT').textContent = r ? 'Erase all settings?' : 'Restart the light bar?';
+  $('#dlgP').textContent = r ? 'Wi-Fi, printer, lights and Home Assistant settings are erased. The light bar starts its hotspot so you can set it up again.' : 'The lights go dark for a few seconds. Your settings stay.';
+  const y = $('#dlgYes'); y.textContent = r ? 'Erase everything' : 'Restart'; y.className = r ? 'btn danger' : 'btn primary'; dlg.showModal();
+}));
+$('#dlgNo').addEventListener('click', () => dlg.close());
+$('#dlgYes').addEventListener('click', () => { dlg.close(); toast(dlgAct === 'reset' ? 'Erasing… then the hotspot starts' : 'Restarting…'); });
+
+/* Setup */
+function sigBars(r) { const k = bars(r); return `<span class="sig" role="img" aria-label="Signal ${k} of 4">${[1, 2, 3, 4].map(i => `<i class="${i <= k ? 'on' : ''}"></i>`).join('')}</span>`; }
+async function scanNets() {
+  const box = $('#nets'); box.innerHTML = `<div class="row">${spinIc()}<span class="grow">Looking for Wi-Fi networks…</span></div>`;
+  await wait(1100); SU.scanned = true;
+  box.innerHTML = M.nets.map(n => `<button type="button" class="choice" data-net="${esc(n.ssid)}" aria-pressed="false">${ic('wifi')}<span class="grow"><b>${esc(n.ssid)}</b></span>${n.lock ? ic('lock') : ''}${sigBars(n.rssi)}</button>`).join('') + `<button type="button" class="choice" id="rescan">${ic('refresh-cw')}<span class="grow">Scan again</span></button>`;
+  $$('[data-net]').forEach(b => b.addEventListener('click', () => { $$('[data-net]').forEach(x => x.setAttribute('aria-pressed', 'false')); b.setAttribute('aria-pressed', 'true'); SU.net = b.dataset.net; $('#joinName').textContent = SU.net; $('#joinForm').hidden = false; $('#joinMsg').textContent = ''; $('#wifiPass').focus(); }));
+  $('#rescan').addEventListener('click', scanNets);
+}
+$('#joinForm').addEventListener('submit', async e => {
+  e.preventDefault(); const msg = $('#joinMsg');
+  if (!$('#wifiPass').value) { msg.className = 'msg bad'; msg.textContent = 'Enter the Wi-Fi password.'; return; }
+  msg.className = 'msg'; msg.textContent = `Joining ${SU.net}…`; await wait(1200); msg.className = 'msg ok'; msg.textContent = 'Connected.'; $('#sumWifi').textContent = SU.net; SU.wifiOk = true; await wait(500); suGo(3);
+});
+async function findPrinters() {
+  const box = $('#found'); box.innerHTML = `<div class="row">${spinIc()}<span class="grow">Looking for printers…<small>This takes up to 30 seconds</small></span></div>`;
+  await wait(1500); SU.found = true;
+  box.innerHTML = `<button type="button" class="choice" data-pr aria-pressed="false">${ic('printer')}<span class="grow"><b>Workshop P1S</b><small class="mono">P1S · ${M.printer.ip} · 01P00A3B1234567</small></span></button><button type="button" class="choice" id="manualBtn">${ic('pencil')}<span class="grow">Not in the list? Enter the details yourself</span></button>`;
+  $('[data-pr]').addEventListener('click', e => { e.currentTarget.setAttribute('aria-pressed', 'true'); $('#manual').hidden = true; $('#bindForm').hidden = false; $('#bCode').focus(); });
+  $('#manualBtn').addEventListener('click', () => { $('[data-pr]').setAttribute('aria-pressed', 'false'); $('#bIp').value = ''; setAddrMode('b', M.printer.auto); $('#manual').hidden = false; $('#bindForm').hidden = false; $('#bName').focus(); });
+}
+$('#bindForm').addEventListener('submit', async e => {
+  e.preventDefault(); const code = $('#bCode'); const err = $('#codeErr'); const b = $('#bindGo'); const manual = !$('#manual').hidden;
+  if (manual && ipError('b')) return;
+  if (manual) { $('#bIp').removeAttribute('aria-invalid'); $('#bIpE').textContent = ''; }
+  if (code.value.trim().length !== 8) { code.setAttribute('aria-invalid', 'true'); err.textContent = 'The access code has 8 characters.'; code.focus(); return; }
+  code.removeAttribute('aria-invalid'); err.textContent = ''; b.disabled = true; b.innerHTML = spinIc() + 'Connecting…';
+  await wait(1300); b.disabled = false; b.textContent = 'Connect';
+  if (SC.p === 'badcode') { code.setAttribute('aria-invalid', 'true'); err.textContent = 'The printer did not accept this code. Check it on the printer screen and try again.'; return; }
+  if (manual) { const auto = $('#bAuto').checked; if (auto && !$('#bIp').value) $('#bIp').value = '192.168.1.42'; setPrinter({ auto, ip: $('#bIp').value.trim() }); }
+  SU.printerOk = true; suGo(4);
+});
+$('#suHaForm').addEventListener('submit', async e => {
+  e.preventDefault(); const b = $('#suHaGo'); const msg = $('#suHaMsg'); const h = $('#suHaHost');
+  if (!h.value.trim()) { h.setAttribute('aria-invalid', 'true'); msg.className = 'msg bad'; msg.textContent = 'Enter the broker address.'; h.focus(); return; }
+  h.removeAttribute('aria-invalid'); b.disabled = true; b.innerHTML = spinIc() + 'Connecting…'; msg.className = 'msg'; msg.textContent = '';
+  await wait(900);
+  if (SC.ha === 'failed') { b.disabled = false; b.textContent = 'Connect'; msg.className = 'msg bad'; msg.textContent = "Can't reach the broker. Check the address and that the Mosquitto add-on runs."; return; }
+  msg.textContent = 'Connected to the broker. Waiting for the first status from the automation…'; await wait(1200);
+  b.disabled = false; b.textContent = 'Connect';
+  if (['offline', 'nobind', 'badcode'].includes(SC.p)) { msg.className = 'msg bad'; msg.textContent = 'No status yet. Check that the automation is on in Home Assistant, then try again.'; return; }
+  msg.className = 'msg ok'; msg.textContent = `Got it: Workshop P1S is ${STATE_LABEL[SC.p].toLowerCase()}.`; SU.haOk = true; suShow();
+});
+on('source', () => { if (screen === 'setup') suShow(); });
+function suGo(n) { SU.step = Math.max(1, Math.min(5, n)); suShow(); const h = $(`[data-step="${SU.step}"] h1`); if (h) h.focus(); }
+function suShow() {
+  $$('[data-step]').forEach(d => { d.hidden = +d.dataset.step !== SU.step; });
+  if (SU.step === 2 && !SU.scanned) scanNets();
+  if (SU.step === 3 && SRC.kind === 'bambu' && !SU.found) findPrinters();
+  $('#suBack').style.visibility = SU.step === 1 ? 'hidden' : '';
+  const nx = $('#suNext'); nx.querySelector('span').textContent = SU.step === 5 ? 'Go to status' : SU.step === 4 ? 'Yes, it works' : 'Next';
+  const s3ok = SRC.kind === 'none' || (SRC.kind === 'bambu' && SU.printerOk) || (SRC.kind === 'ha' && SU.haOk);
+  nx.hidden = (SU.step === 2 && !SU.wifiOk) || (SU.step === 3 && !s3ok);
+  $('#sumSrc').textContent = { bambu: 'Workshop P1S, directly', ha: 'Through Home Assistant', none: 'None, manual light' }[SRC.kind];
+  $('#sumLead').textContent = SRC.kind === 'none' ? 'The light bar shows your own light. Set it on the Lights page.' : 'The light bar now follows Workshop P1S.';
+  caption();
+}
+$('#suBack').addEventListener('click', () => suGo(SU.step - 1));
+$('#suNext').addEventListener('click', () => { if (SU.step === 5) { location.hash = '#status'; return; } suGo(SU.step + 1); });
+$$('.big2 [data-lang]').forEach(b => b.addEventListener('click', () => setTimeout(() => suGo(2), 250)));
+
+/* Mockup controls */
+$('#rvP').innerHTML = Object.entries(SCEN).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+$('#rvP').addEventListener('change', e => setScenario(e.target.value));
+$('#rvS').addEventListener('change', e => setSource(e.target.value));
+$('#rvH').addEventListener('change', e => setScenario(null, e.target.value));
+/* Mock event: the router gives the printer a new IP. The printer keeps announcing itself on UDP 2021 (USN = serial, Location = IP). */
+$('#rvIp').addEventListener('click', () => {
+  if (SRC.kind !== 'bambu' || SC.p === 'nobind') { toast('No effect: the light bar is not connected to a printer directly'); return; }
+  const from = M.printer.ip; const to = from === '192.168.1.63' ? '192.168.1.42' : '192.168.1.63';
+  if (!M.printer.auto) {
+    logLine('printer', `No reply from ${from}:8883. The address is fixed`, 'W');
+    MOVED = null; setScenario('offline'); if (screen !== 'status') toast("Can't reach Workshop P1S");
+    return;
+  }
+  logLine('printer', `Announcement from ${M.printer.sn}: new address ${to} (was ${from})`);
+  logLine('printer', `Saved ${to}, reconnecting`);
+  logLine('printer', `Connected to printer at ${to}, sent pushall`);
+  MOVED = { from, to }; setPrinter({ ip: to });
+  if (SC.p === 'offline') setScenario('printing');
+  if (screen !== 'status') toast(`Your printer moved to ${to}. The light bar followed it.`);
+});
+
+/* Setup step 3, manual path: the address switch and field */
+$('#bAddr').innerHTML = addrHTML('b', false); setAddrMode('b', M.printer.auto);
+$('#bAuto').addEventListener('change', e => setAddrMode('b', e.target.checked));
+
+/* Boot */
+bindScheme(); bindAdvanced(); bindLang(); bindPasswordEyes();
+renderLifeL(); renderEditor(); renderManual(); syncLights(); renderSource(); renderStatus(); renderHA();
+go(location.hash.slice(1) || 'status', false); caption();
+</script>
+</body>
+</html>

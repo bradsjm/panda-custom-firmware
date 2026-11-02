@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""Local mock of the Panda Status device API for testing the web UI in a browser.
+
+Usage: python3 ui/devserver.py [--port 8080] [--setup] [--no-ws] [--phase printing]
+
+It serves components/pd_common/www/index.html.gz (run build.py first) and fakes the HTTP API,
+the WebSocket /ws, and POST /ota from docs/API.md. It keeps all data in memory.
+It is a development tool only and is not part of the firmware image.
+
+Test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, access code "00000000" is refused,
+broker host "bad" is not reachable.
+"""
+import argparse
+import base64
+import colorsys
+import copy
+import hashlib
+import json
+import math
+import random
+import socket
+import struct
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+# The built page.
+PAGE = Path(__file__).resolve().parent.parent / "components" / "pd_common" / "www" / "index.html.gz"
+# Lock for all mock data.
+LOCK = threading.RLock()
+# Start time for up time.
+T0 = time.monotonic()
+# Default light profiles from API.md.
+DEFAULT_LIGHT = {
+    "power": True, "mode": "printer", "brightness": 50, "reverse": False,
+    "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
+    "manual": {"effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "fill": False, "rest": "#000000"},
+    "states": {
+        "idle": {"effect": "breathing", "color": "#ffffff", "brightness": 25, "speed": 30, "fill": False, "rest": "#000000"},
+        "preparing": {"effect": "wave", "color": "#ffb000", "brightness": 70, "speed": 50, "fill": False, "rest": "#000000"},
+        "printing": {"effect": "static", "color": "#ffffff", "brightness": 80, "speed": 50, "fill": True, "rest": "#101010"},
+        "paused": {"effect": "breathing", "color": "#ffb000", "brightness": 70, "speed": 40, "fill": False, "rest": "#000000"},
+        "finished": {"effect": "static", "color": "#00c853", "brightness": 80, "speed": 50, "fill": False, "rest": "#000000"},
+        "error": {"effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "fill": False, "rest": "#000000"},
+    },
+}
+# Secret fields per group, replaced by *_set booleans without credentials.
+SECRETS = {"wifi": ["password", "ap_password"], "printer": ["access_code"], "ha": ["password"]}
+
+
+def defaults(setup: bool) -> dict:
+    """Returns a settings document. setup=True gives a fresh device."""
+    return {
+        "version": 1,
+        "device": {"hostname": "pandastatus", "lang": "en", "setup_done": not setup},
+        "wifi": {"ssid": "" if setup else "Workshop-2G", "password": "" if setup else "secret123", "ap_mode": "auto",
+                 "ap_ssid": "PandaStatus-DAF0", "ap_password": "987654321", "ap_ip": "192.168.254.1"},
+        "source": "bambu",
+        "printer": {"name": "" if setup else "Workshop P1S", "serial": "" if setup else "01P00A3B1234567",
+                    "ip": "" if setup else "192.168.1.42", "access_code": "" if setup else "12345678",
+                    "model": "" if setup else "C12", "auto_address": True},
+        "ha": {"enabled": not setup, "host": "" if setup else "192.168.1.10", "port": 1883, "user": "" if setup else "panda",
+               "password": "" if setup else "mqttpass", "discovery": True},
+        "light": copy.deepcopy(DEFAULT_LIGHT),
+    }
+
+
+class Mock:
+    """Fake device: settings, simulated printer, light frame, log, scans, and timers."""
+
+    def __init__(self, setup: bool, phase: str | None):
+        """Creates the fake device."""
+        self.cfg = defaults(setup)  # Settings with credentials.
+        self.fixed_phase = phase  # Phase to hold, or None to cycle.
+        self.log = []  # Event log entries.
+        self.seq = 0  # Newest log sequence number.
+        self.preview = None  # (state, end time) or None.
+        self.color_test_until = 0.0  # End time of the color test.
+        self.wifi = {"connected": not setup, "error": "", "join_at": 0.0, "drop_at": 0.0, "since": time.monotonic()}  # Station state.
+        self.link = "live" if not setup else "off"  # Printer link.
+        self.link_at = 0.0  # Time when a pending printer connect finishes.
+        self.ha = {"connected": not setup, "error": "", "at": 0.0}  # Broker state.
+        self.scan_wifi_until = 0.0  # End time of a Wi-Fi scan.
+        self.scan_pr_until = 0.0  # End time of a printer scan.
+        self.down_until = 0.0  # The fake device is "restarting" until this time.
+        self.version = "1.0.0"  # Running firmware version.
+        self.build = "20261101-1"  # Running build id.
+        self.event("info", "Started Panda Status 1.0.0")
+        if not setup:
+            self.event("info", "Connected to Workshop-2G, IP 192.168.1.57")
+            self.event("info", "Connected to Workshop P1S at 192.168.1.42")
+
+    def event(self, level: str, msg: str) -> None:
+        """Adds one event to the log."""
+        self.seq += 1
+        self.log.append({"t": int(time.monotonic() - T0), "level": level, "msg": msg, "seq": self.seq})
+        del self.log[:-32]
+
+    def settings(self, creds: bool) -> dict:
+        """Returns the settings document, with or without credentials."""
+        d = copy.deepcopy(self.cfg)
+        if not creds:
+            for g, keys in SECRETS.items():
+                for k in keys:
+                    d[g][k + "_set"] = bool(d[g].pop(k))
+        return d
+
+    def apply(self, doc: dict) -> list:
+        """Merges a partial settings document. Returns the changed groups. Raises ValueError on bad input."""
+        changed = []
+        for g, v in doc.items():
+            if g == "version":
+                continue
+            if g not in self.cfg:
+                raise ValueError(f"Unknown setting {g}")
+            if g == "source":
+                if v not in ("bambu", "ha", "none"):
+                    raise ValueError("Unknown source")
+                if v != self.cfg["source"]:
+                    self.cfg["source"] = v
+                    changed.append(g)
+                continue
+            before = json.dumps(self.cfg[g], sort_keys=True)
+            for k, val in v.items():
+                if k.endswith("_set"):
+                    continue
+                if k not in self.cfg[g]:
+                    raise ValueError(f"Unknown setting {g}.{k}")
+                if k in SECRETS.get(g, []) and val == "":
+                    continue
+                if isinstance(self.cfg[g][k], dict) and k != "states":
+                    self.cfg[g][k].update(val)
+                elif k == "states":
+                    for s, p in val.items():
+                        self.cfg[g][k][s].update(p)
+                else:
+                    self.cfg[g][k] = val
+            if json.dumps(self.cfg[g], sort_keys=True) != before:
+                changed.append(g)
+        now = time.monotonic()
+        if "wifi" in changed and self.cfg["wifi"]["ssid"]:
+            # Like the device, the old link stays up for about a second after the save.
+            self.wifi.update(error="", join_at=now + 4, drop_at=now + 1)
+            self.event("info", f"Joining {self.cfg['wifi']['ssid']}")
+        if ("printer" in changed or "source" in changed) and self.cfg["source"] == "bambu" and self.cfg["printer"]["serial"]:
+            self.link, self.link_at = "connecting", now + 3
+        if "source" in changed and self.cfg["source"] == "ha":
+            self.link, self.link_at = "connecting", now + 6
+        if "ha" in changed:
+            self.ha = {"connected": False, "error": "", "at": now + 2}
+        return changed
+
+    def tick(self) -> None:
+        """Advances timers: Wi-Fi join, printer connect, broker connect."""
+        now = time.monotonic()
+        if self.wifi["drop_at"] and now >= self.wifi["drop_at"]:
+            self.wifi["drop_at"] = 0
+            self.wifi["connected"] = False
+        if self.wifi["join_at"] and now >= self.wifi["join_at"]:
+            self.wifi["join_at"] = 0
+            if self.cfg["wifi"]["password"] == "hangpass":
+                pass  # A hanging network: no address and no error, so only the page deadline ends the wait.
+            elif self.cfg["wifi"]["password"] == "wrongpass":
+                self.wifi["error"] = "Wrong password"
+                self.event("warn", f"Could not join {self.cfg['wifi']['ssid']}: wrong password")
+            else:
+                self.wifi["connected"] = True
+                self.wifi["since"] = now
+                self.event("info", f"Connected to {self.cfg['wifi']['ssid']}, IP 192.168.1.57")
+        if self.link_at and now >= self.link_at:
+            self.link_at = 0
+            if self.cfg["source"] == "bambu" and self.cfg["printer"]["access_code"] == "00000000":
+                self.link = "auth_failed"
+                self.event("warn", "The printer refused the access code")
+            else:
+                self.link = "live"
+                self.event("info", "Connected to printer" if self.cfg["source"] == "bambu" else "First status from Home Assistant")
+        if self.ha["at"] and now >= self.ha["at"]:
+            self.ha["at"] = 0
+            if not self.cfg["ha"]["enabled"]:
+                self.ha["connected"] = False
+            elif self.cfg["ha"]["host"] == "bad":
+                self.ha["error"] = "Connection refused"
+            else:
+                self.ha["connected"] = True
+                self.event("info", f"Connected to MQTT broker {self.cfg['ha']['host']}")
+        if self.preview and now >= self.preview[1]:
+            self.preview = None
+
+    def printer(self) -> dict:
+        """Returns the simulated printer part of the state."""
+        src = self.cfg["source"]
+        t = time.monotonic() - T0
+        cycle = int(t // 3) % 60  # Position in a 3-minute print cycle.
+        if self.fixed_phase:
+            phase = self.fixed_phase
+            progress = 47
+        else:
+            phase = "preparing" if cycle < 4 else "printing" if cycle < 54 else "finished" if cycle < 58 else "idle"
+            progress = max(0, min(100, (cycle - 4) * 2)) if phase == "printing" else (100 if phase == "finished" else None)
+        live = self.link == "live" and src != "none"
+        if not live:
+            phase = "unknown" if self.link != "stale" else phase
+        active = phase in ("printing", "paused")
+        p = self.cfg["printer"]
+        return {
+            "source": src, "link": "off" if src == "none" else self.link, "phase": phase if src != "none" else "unknown",
+            "progress": progress if active and live else (100 if phase == "finished" else None),
+            "remaining_min": int((100 - (progress or 0)) * 1.6) if active else None,
+            "layer": int((progress or 0) * 2.4) if active else None, "total_layers": 240 if active else None,
+            "nozzle": 220.0 if active or phase == "preparing" else 31.0, "nozzle_target": 220.0 if active else 0.0,
+            "bed": 60.0 if active or phase == "preparing" else 28.0, "bed_target": 60.0 if active else 0.0,
+            "stage": 2 if phase == "preparing" else 0, "stage_text": "Bed leveling" if phase == "preparing" else "",
+            "error": phase == "failed", "warning": False, "print_error": 0,
+            "job": "gridfinity_3x2.3mf" if active or phase in ("preparing", "finished") else "",
+            "age_s": 1 if live else None, "full_wait_s": 0,
+            "name": p["name"], "model": p["model"], "serial": p["serial"], "ip": p["ip"] or ("192.168.1.42" if p["serial"] else ""),
+        }
+
+    def light_state(self, pr: dict) -> str:
+        """Returns the light profile name for a printer phase."""
+        return {"preparing": "preparing", "printing": "printing", "paused": "paused", "finished": "finished", "failed": "error"}.get(pr["phase"], "idle")
+
+    def frame(self, pr: dict) -> str:
+        """Renders the current LED frame as hex rrggbb per LED."""
+        L = self.cfg["light"]
+        n = L["led_count"]
+        t = time.monotonic()
+        if t < self.color_test_until:
+            third = math.ceil(n / 3)
+            return "".join("400000" if i < third else "004000" if i < 2 * third else "000040" for i in range(n))
+        if not L["power"]:
+            return "000000" * n
+        state = self.preview[0] if self.preview else self.light_state(pr)
+        manual = not self.preview and (self.cfg["source"] == "none" or L["mode"] == "manual")
+        prof = L["manual"] if manual else L["states"][state]
+        base = [int(prof["color"][i:i + 2], 16) for i in (1, 3, 5)]
+        k = prof["brightness"] / 100 * L["brightness"] / 100
+        f = 0.15 + prof["speed"] / 100 * 0.9  # Speed factor.
+        pct = pr["progress"] if state == "printing" and pr["progress"] is not None else -1
+        out = []
+        for i in range(n):
+            e = prof["effect"]
+            if e == "breathing":
+                c = [x * (0.15 + 0.85 * (0.5 - 0.5 * math.cos(2 * math.pi * t * f))) for x in base]
+            elif e == "strobe":
+                c = base if (t * min(3, f * 3)) % 1 < 0.5 else [0, 0, 0]
+            elif e == "wave":
+                c = [x * (0.15 + 0.85 * (0.5 + 0.5 * math.sin(2 * math.pi * (i / n * 1.6 - t * f)))) for x in base]
+            elif e == "marquee":
+                c = base if math.floor(i / 3 - t * f * 6) % 2 == 0 else [x * 0.08 for x in base]
+            elif e == "color_cycle":
+                c = [x * 255 for x in colorsys.hsv_to_rgb((t * f * 0.2) % 1, 1, 1)]
+            elif e == "rainbow":
+                c = [x * 255 for x in colorsys.hsv_to_rgb((i / n + t * f * 0.25) % 1, 1, 1)]
+            else:
+                c = base
+            if (prof["fill"] or e == "progress") and pct >= 0 and i >= round(n * pct / 100):
+                c = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]
+            out.append("".join(f"{max(0, min(255, int(x * k))):02x}" for x in c))
+        if L["reverse"]:
+            out.reverse()
+        return "".join(out)
+
+    def state(self) -> dict:
+        """Returns the state document."""
+        self.tick()
+        pr = self.printer()
+        now = time.monotonic()
+        L = self.cfg["light"]
+        w = self.cfg["wifi"]
+        return {
+            "uptime_s": int(now - T0),
+            "printer": pr,
+            "light": {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": pr["phase"] == "finished",
+                      "preview": {"state": self.preview[0], "left_s": math.ceil(self.preview[1] - now)} if self.preview else None,
+                      "color_test": now < self.color_test_until, "frame": self.frame(pr)},
+            "wifi": {"configured": bool(w["ssid"]), "connected": self.wifi["connected"], "ssid": w["ssid"] if self.wifi["connected"] else "",
+                     "ip": "192.168.1.57" if self.wifi["connected"] else "", "rssi": -52 if self.wifi["connected"] else 0,
+                     "since_s": int(self.wifi["since"] - T0) if self.wifi["connected"] else None,
+                     "error": self.wifi["error"], "ap_on": not self.wifi["connected"] or w["ap_mode"] == "always",
+                     "ap_ip": w["ap_ip"], "ap_ssid": w["ap_ssid"]},
+            "ha": {"enabled": self.cfg["ha"]["enabled"], "connected": self.ha["connected"] and self.cfg["ha"]["enabled"],
+                   "error": self.ha["error"], "base": "panda_status/188b0eafdaf0"},
+            "setup_done": self.cfg["device"]["setup_done"],
+            "log_seq": self.seq,
+        }
+
+    def command(self, c: dict) -> None:
+        """Runs one command. Raises ValueError on bad input."""
+        name = c.get("cmd")
+        now = time.monotonic()
+        if name == "power":
+            self.cfg["light"]["power"] = bool(c.get("on"))
+        elif name == "preview":
+            if c.get("state") not in DEFAULT_LIGHT["states"] or not 1 <= int(c.get("seconds", 0)) <= 60:
+                raise ValueError("Unknown state or time")
+            self.preview = (c["state"], now + int(c["seconds"]))
+        elif name == "preview_stop":
+            self.preview, self.color_test_until = None, 0
+        elif name == "color_test":
+            self.color_test_until = now + 15
+        elif name == "wifi_scan":
+            self.scan_wifi_until = now + 2.5
+        elif name == "wifi_retry":
+            if not self.cfg["wifi"]["ssid"]:
+                raise ValueError("no Wi-Fi network is saved")
+            if not self.wifi["connected"] and not self.wifi["join_at"]:
+                self.wifi.update(error="", join_at=now + 4)
+                self.event("info", f"Joining {self.cfg['wifi']['ssid']} (retry)")
+        elif name == "printer_scan":
+            self.scan_pr_until = now + 4
+        elif name == "refresh":
+            self.event("info", "Asked the printer for a full report")
+        elif name == "lighting_reset":
+            self.cfg["light"] = copy.deepcopy(DEFAULT_LIGHT)
+            self.event("info", "Light settings reset")
+        elif name == "factory_reset":
+            self.__init__(True, self.fixed_phase)
+            self.down_until = now + 5
+        elif name in ("restart", "boot_inactive"):
+            self.event("info", "Restart")
+            self.down_until = now + 5
+        elif name == "log_clear":
+            self.log.clear()
+        else:
+            raise ValueError("Unknown command")
+
+
+# The fake device.
+MOCK: Mock
+
+
+def ws_frame(text: str) -> bytes:
+    """Encodes one unmasked WebSocket text frame."""
+    data = text.encode()
+    n = len(data)
+    head = bytes([0x81]) + (bytes([n]) if n < 126 else bytes([126]) + struct.pack(">H", n) if n < 65536 else bytes([127]) + struct.pack(">Q", n))
+    return head + data
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Serves the page, the fake API, the WebSocket, and OTA."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        """Keeps the console quiet except for errors."""
+
+    def send_json(self, code: int, obj) -> None:
+        """Sends a JSON answer."""
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def down(self) -> bool:
+        """Answers 503 while the fake device restarts. Returns True when it did."""
+        if time.monotonic() < MOCK.down_until:
+            self.send_json(503, {"ok": False, "error": "restarting"})
+            return True
+        return False
+
+    def body(self) -> bytes:
+        """Reads the request body."""
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+    def do_GET(self):
+        """Handles GET requests."""
+        u = urlparse(self.path)
+        if u.path == "/":
+            data = PAGE.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if u.path == "/ws":
+            self.websocket()
+            return
+        if self.down():
+            return
+        with LOCK:
+            now = time.monotonic()
+            if u.path == "/api/state":
+                return self.send_json(200, MOCK.state())
+            if u.path == "/api/settings":
+                return self.send_json(200, MOCK.settings(parse_qs(u.query).get("credentials") == ["1"]))
+            if u.path == "/api/info":
+                return self.send_json(200, {"product": "Panda Status V1", "version": MOCK.version, "project": "panda_status_ng",
+                                            "build": MOCK.build, "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4",
+                                            "running": "app0", "inactive": {"label": "app1", "project": "panda_status", "version": "V2.0.0",
+                                                                            "valid": True, "is_stock": True}})
+            if u.path == "/api/log":
+                return self.send_json(200, {"seq": MOCK.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in MOCK.log]})
+            if u.path == "/api/wifi/scan":
+                busy = now < MOCK.scan_wifi_until
+                nets = [] if busy else [{"ssid": "Workshop-2G", "rssi": -48, "secure": True}, {"ssid": "HomeNet", "rssi": -61, "secure": True},
+                                         {"ssid": "Garage_IoT", "rssi": -70, "secure": True}, {"ssid": "Guest", "rssi": -74, "secure": False},
+                                         {"ssid": "HomeNet", "rssi": -80, "secure": True}, {"ssid": "", "rssi": -85, "secure": True}]
+                return self.send_json(200, {"busy": busy, "networks": nets})
+            if u.path == "/api/printers":
+                busy = now < MOCK.scan_pr_until
+                prs = [] if busy else [{"serial": "01P00A3B1234567", "ip": "192.168.1.42", "model": "C12", "name": "Workshop P1S"},
+                                        {"serial": "03919A3B0400123", "ip": "192.168.1.77", "model": "N2S", "name": "A1 mini"}]
+                return self.send_json(200, {"busy": busy, "printers": prs})
+        self.send_json(404, {"ok": False, "error": "Not found"})
+
+    def do_POST(self):
+        """Handles POST requests."""
+        u = urlparse(self.path)
+        if u.path == "/ota":
+            data = self.body()
+            if self.headers.get("OTA-Type") != "ota_fw":
+                return self.send_json(400, {"ok": False, "error": "Missing OTA-Type ota_fw"})
+            if not data or data[0] != 0xE9:
+                return self.send_json(400, {"ok": False, "error": "Not an app image"})
+            with LOCK:
+                MOCK.version, MOCK.build = "1.0.1", f"20261101-{random.randint(2, 99)}"
+                MOCK.event("info", f"Firmware update written, {len(data)} bytes")
+                MOCK.down_until = time.monotonic() + 5
+            return self.send_json(200, {"ok": True, "restart_ms": 1500})
+        if self.down():
+            return
+        try:
+            doc = json.loads(self.body() or b"{}")
+        except ValueError:
+            return self.send_json(400, {"ok": False, "error": "Not JSON"})
+        with LOCK:
+            try:
+                if u.path == "/api/settings":
+                    changed = MOCK.apply(doc)
+                    return self.send_json(200, {"ok": True, "changed": changed})
+                if u.path == "/api/command":
+                    MOCK.command(doc)
+                    return self.send_json(200, {"ok": True})
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
+        self.send_json(404, {"ok": False, "error": "Not found"})
+
+    def websocket(self):
+        """Upgrades to a WebSocket and sends state and log messages until the client goes away."""
+        if ARGS.no_ws or time.monotonic() < MOCK.down_until:
+            return self.send_json(503, {"ok": False, "error": "WebSocket off"})
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        acc = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", acc)
+        self.end_headers()
+        self.wfile.flush()
+        sock = self.connection
+        alive = threading.Event()
+        alive.set()
+
+        def reader():
+            """Reads client frames and stops on close or end of stream."""
+            try:
+                while alive.is_set():
+                    if not sock.recv(1024):
+                        break
+            except OSError:
+                pass
+            alive.clear()
+
+        threading.Thread(target=reader, daemon=True).start()
+        try:
+            with LOCK:
+                st = MOCK.state()
+                sock.sendall(ws_frame(json.dumps({"type": "state", **st})))
+                sock.sendall(ws_frame(json.dumps({"type": "log", "seq": MOCK.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in MOCK.log]})))
+                sent_seq = MOCK.seq
+            while alive.is_set():
+                time.sleep(0.5)
+                if time.monotonic() < MOCK.down_until:
+                    break
+                with LOCK:
+                    st = MOCK.state()
+                    new = [e for e in MOCK.log if e["seq"] > sent_seq]
+                    seq = MOCK.seq
+                sock.sendall(ws_frame(json.dumps({"type": "state", **st})))
+                if new or seq < sent_seq:
+                    sock.sendall(ws_frame(json.dumps({"type": "log", "seq": seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in new]})))
+                    sent_seq = seq
+        except OSError:
+            pass
+        alive.clear()
+        try:
+            sock.sendall(b"\x88\x00")
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.close_connection = True
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--setup", action="store_true", help="start as a fresh device that needs setup")
+    ap.add_argument("--no-ws", action="store_true", help="refuse WebSocket connections to test polling")
+    ap.add_argument("--phase", choices=["idle", "preparing", "printing", "paused", "finished", "failed"], help="hold one printer phase")
+    ARGS = ap.parse_args()
+    MOCK = Mock(ARGS.setup, ARGS.phase)
+    print(f"Panda Status mock on http://127.0.0.1:{ARGS.port}/")
+    ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()

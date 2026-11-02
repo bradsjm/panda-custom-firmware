@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en" data-screen="status" data-adv="off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>try{var t=JSON.parse(localStorage.getItem('ps-scheme'));if(t)document.querySelector('meta[name="color-scheme"]').content=t}catch(e){}</script>
+<title>Panda Status</title>
+<style>/*@CSS*/</style>
+</head>
+<body>
+<!--@ICONS-->
+<header class="top">
+ <div class="brand"><i aria-hidden="true"></i>Panda Status</div>
+ <nav class="tabs" data-ta="nav_main">
+  <a href="#status"><svg class="ic"><use href="#i-activity"/></svg><span data-t="nav_status"></span></a>
+  <a href="#lights"><svg class="ic"><use href="#i-lightbulb"/></svg><span data-t="nav_lights"></span></a>
+  <a href="#ha"><svg class="ic"><use href="#i-house"/></svg><span data-t="nav_ha"></span></a>
+  <a href="#device"><svg class="ic"><use href="#i-settings"/></svg><span data-t="nav_device"></span></a>
+ </nav>
+ <label class="advsw"><span data-t="advanced"></span><input type="checkbox" role="switch" data-adv-toggle></label>
+ <a class="iconbtn" href="#device" id="suLeave" data-ta="setup_leave" hidden><svg class="ic"><use href="#i-x"/></svg></a>
+ <button class="iconbtn" type="button" data-scheme-toggle><svg class="ic"><use href="#i-moon"/></svg></button>
+</header>
+
+<div class="beacon">
+ <div class="housing" aria-hidden="true"><div class="strip" id="live"></div></div>
+ <div class="cap" aria-live="polite">
+  <span class="vh" data-t="cap_now"></span>
+  <b id="capState"></b><span id="capFx"></span>
+  <span class="connpill" id="connPill" hidden><svg class="ic spin"><use href="#i-loader-circle"/></svg><span data-t="conn_lost"></span></span>
+  <span class="pinpill" id="pinPill" hidden><span id="pinTxt"></span><button type="button" id="pinStop" data-t="stop"></button></span>
+ </div>
+</div>
+
+<main>
+<div class="loading" id="boot"><svg class="ic spin"><use href="#i-loader-circle"/></svg><span data-t="loading"></span></div>
+
+<!-- STATUS -->
+<section class="screen" data-screen="status" aria-labelledby="h-status" hidden>
+ <h1 id="h-status" class="vh" data-t="nav_status"></h1>
+ <div id="movedNote"></div>
+ <div id="pNote"></div>
+ <div id="hero"></div>
+ <div class="group" data-adv-only data-needs-printer>
+  <h2 data-t="life_title"></h2>
+  <div class="panel"><div class="lifewrap"><div class="life" id="lifeS" role="list" data-ta="life_title"></div></div>
+   <p class="hint lifenote" data-t="life_note_s"></p></div>
+ </div>
+ <div class="group">
+  <h2 data-t="printer"></h2>
+  <div class="panel">
+   <div class="row"><svg class="ic" id="prIc"><use href="#i-printer"/></svg><div class="grow"><b id="prName"></b><small id="prMeta"></small></div><span class="dot" id="prDot"></span><span id="prLink" class="val"></span></div>
+   <div class="row" data-adv-only><svg class="ic"><use href="#i-cable"/></svg><div class="grow"><b data-t="src_title"></b><small id="srcMeta"></small></div><a class="btn sm" href="#device" data-t="change"></a></div>
+   <div class="row"><svg class="ic"><use href="#i-power"/></svg><div class="grow"><b data-t="light_bar"></b><small data-t="power_hint"></small></div><input type="checkbox" role="switch" data-ta="light_bar_on" data-power></div>
+  </div>
+ </div>
+</section>
+
+<!-- LIGHTS -->
+<section class="screen" data-screen="lights" aria-labelledby="h-lights" hidden>
+ <h1 id="h-lights" data-t="nav_lights"></h1>
+ <div class="group">
+  <div class="panel">
+   <div class="row"><svg class="ic"><use href="#i-power"/></svg><div class="grow"><b data-t="light_bar"></b></div><input type="checkbox" role="switch" data-ta="light_bar_on" data-power></div>
+   <div class="row" id="modeRow"><svg class="ic"><use href="#i-sliders-horizontal"/></svg><div class="grow"><b data-t="mode_title"></b></div>
+    <div class="seg" role="group" data-ta="mode_title"><button type="button" data-mode="printer" data-t="mode_printer"></button><button type="button" data-mode="manual" data-t="mode_manual"></button></div></div>
+   <label class="field"><span><span data-t="brightness"></span> <output id="briOut"></output></span><input type="range" min="0" max="100" id="bri"></label>
+  </div>
+ </div>
+ <p class="soon"><svg class="ic" aria-hidden="true"><use href="#i-audio-lines"/></svg><span data-t="music_soon"></span></p>
+ <div class="group" id="manualGroup" hidden>
+  <h2 data-t="your_light"></h2>
+  <div class="panel">
+   <p class="helptext" id="manualHelp"></p>
+   <div class="editor" style="border-top:0" id="manualEd"></div>
+  </div>
+ </div>
+ <div class="group" id="themeGroup">
+  <h2 data-t="theme"></h2>
+  <div class="themes" id="themes"></div>
+  <p class="hint" id="customHint" style="margin:8px 4px 0" data-t="theme_custom" hidden></p>
+ </div>
+ <div class="group" data-adv-only id="statesGroup">
+  <h2 data-t="each_state"></h2>
+  <div class="panel">
+   <div class="lifewrap"><div class="life" id="lifeL" role="group" data-ta="life_pick"></div></div>
+   <p class="hint lifenote" data-t="life_note_l"></p>
+   <div class="editor" id="editor"></div>
+  </div>
+ </div>
+ <div class="group" data-adv-only>
+  <h2 data-t="bar"></h2>
+  <div class="panel">
+   <div class="row"><svg class="ic"><use href="#i-arrow-left-right"/></svg><div class="grow"><b data-t="reverse"></b><small data-t="reverse_hint"></small></div><input type="checkbox" role="switch" id="rev" data-ta="reverse"></div>
+   <div class="row"><svg class="ic"><use href="#i-timer"/></svg><div class="grow"><b data-t="standby"></b><small data-t="standby_hint"></small></div><select id="standby" data-ta="standby" style="width:auto"></select></div>
+   <div class="row"><svg class="ic"><use href="#i-hourglass"/></svg><div class="grow"><b data-t="hold"></b><small data-t="hold_hint"></small></div><select id="hold" data-ta="hold" style="width:auto"></select></div>
+   <div class="row"><svg class="ic"><use href="#i-hash"/></svg><div class="grow"><b data-t="led_count"></b><small data-t="led_count_hint"></small></div>
+    <div class="stepper" data-stepper="lt"><button type="button" data-led="-1" data-ta="led_fewer">−</button><output aria-live="polite" data-led-out></output><button type="button" data-led="1" data-ta="led_more">+</button></div></div>
+   <div class="row"><svg class="ic"><use href="#i-blend"/></svg><div class="grow"><b data-t="order"></b><small data-t="order_hint"></small></div><select id="order" data-ta="order" style="width:auto"></select><a class="btn sm" href="#setup" data-setup-step="4" data-t="order_test"></a></div>
+   <label class="field"><span><span data-t="current"></span> <output id="curOut"></output></span><input type="range" min="100" max="1200" step="50" id="cur"><small class="hint" style="margin-top:6px" data-t="current_hint"></small></label>
+  </div>
+ </div>
+ <div class="savebar" id="saveBar" hidden><span class="grow" data-t="unsaved"></span><button class="btn sm" type="button" id="lDiscard"><svg class="ic"><use href="#i-undo-2"/></svg><span data-t="discard"></span></button><button class="btn sm primary" type="button" id="lSave"><svg class="ic"><use href="#i-save"/></svg><span data-t="save"></span></button></div>
+</section>
+
+<!-- HOME ASSISTANT -->
+<section class="screen" data-screen="ha" aria-labelledby="h-ha" hidden>
+ <h1 id="h-ha" data-t="nav_ha"></h1>
+ <div id="haNote"></div>
+ <div class="group">
+  <h2 data-t="ha_conn"></h2>
+  <form class="panel" id="haForm" data-form novalidate>
+   <div class="row"><svg class="ic"><use href="#i-house"/></svg><div class="grow"><b id="haEnL" data-t="ha_enable"></b><small data-t="ha_enable_hint"></small></div><input type="checkbox" role="switch" id="haEn" aria-labelledby="haEnL"></div>
+   <label class="field" style="border-top:1px solid var(--seam)"><span data-t="ha_host"></span><input type="text" id="haHost" inputmode="url" autocomplete="off" data-tp="ha_host_ph" aria-describedby="haHostE"><small class="msg bad" id="haHostE" role="alert"></small></label>
+   <div class="pair">
+    <label><span class="lbl" data-t="port"></span><input type="number" id="haPort" min="1" max="65535"></label>
+    <label><span class="lbl" data-t="user"></span><input type="text" id="haUser" autocomplete="off"></label>
+   </div>
+   <label class="field" style="border-top:1px solid var(--seam)"><span data-t="password"></span><span class="pw"><input type="password" id="haPass" autocomplete="new-password"><button type="button" class="iconbtn" data-eye="haPass" data-ta="pw_show" aria-pressed="false"><svg class="ic"><use href="#i-eye"/></svg></button></span></label>
+   <div class="row"><div class="grow"><b id="haDiscL" data-t="ha_disc"></b><small data-t="ha_disc_hint"></small></div><input type="checkbox" role="switch" id="haDisc" aria-labelledby="haDiscL"></div>
+   <div class="row" data-adv-only><svg class="ic"><use href="#i-tag"/></svg><div class="grow"><b data-t="ha_base"></b><small class="mono" id="haBase"></small></div></div>
+   <div class="row" data-adv-only id="haSrcRow"><svg class="ic"><use href="#i-cable"/></svg><div class="grow"><b data-t="ha_src_title"></b><small id="haSrcTxt"></small></div><a class="btn sm" href="#device" data-t="change"></a></div>
+   <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn primary" type="submit" id="haSave"><span data-t="save"></span></button><span class="msg" id="haMsg" role="status"></span></div>
+  </form>
+ </div>
+ <div class="group" id="haInput" hidden>
+  <h2 data-t="ha_src_title"></h2>
+  <div class="panel">
+   <p class="helptext" data-t="ha_src_help"></p>
+   <div class="row"><div class="grow"><b data-t="topic"></b><small class="mono" data-topic></small></div><span class="val" id="haAge"></span></div>
+   <div data-automation></div>
+  </div>
+ </div>
+ <div class="group">
+  <h2 data-t="ha_sees"></h2>
+  <div class="panel" id="haEnts"></div>
+ </div>
+</section>
+
+<!-- DEVICE -->
+<section class="screen" data-screen="device" aria-labelledby="h-dev" hidden>
+ <h1 id="h-dev" data-t="nav_device"></h1>
+ <div class="group"><h2 data-t="wifi"></h2><div class="panel">
+  <div class="row"><svg class="ic" id="wfIc"><use href="#i-wifi"/></svg><div class="grow"><b id="wfName"></b><small id="wfMeta"></small></div><span class="dot" id="wfDot"></span></div>
+  <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn sm" type="button" id="wfChange" aria-expanded="false"><svg class="ic"><use href="#i-pencil"/></svg><span data-t="wifi_change"></span></button></div>
+ </div><div id="wfPick" style="margin-top:12px" hidden></div></div>
+ <div class="group"><h2 data-t="printer"></h2><div class="panel" id="devPrinter"></div></div>
+ <div class="group" data-adv-only><h2 data-t="src_title"></h2><div class="panel">
+  <div id="devSrc"></div>
+  <div class="btns" style="border-top:1px solid var(--seam)" hidden><button class="btn sm primary" type="button" id="devSrcSave"><span data-t="save"></span></button></div>
+  <div id="devSrcDetail"></div>
+ </div></div>
+ <div class="group"><h2 data-t="hotspot"></h2><form class="panel" id="apForm" data-form novalidate>
+  <label class="field"><span data-t="ap_mode"></span><select id="apMode"><option value="auto" data-t="ap_auto"></option><option value="always" data-t="ap_always"></option><option value="off" data-t="ap_off"></option></select><small class="hint" style="margin-top:6px" data-t="ap_hint"></small></label>
+  <label class="field"><span data-t="ap_name"></span><input type="text" id="apSsid" autocomplete="off" maxlength="32"></label>
+  <label class="field"><span data-t="ap_pass"></span><span class="pw"><input type="password" id="apPass" autocomplete="new-password" aria-describedby="apPassE"><button type="button" class="iconbtn" data-eye="apPass" data-ta="pw_show" aria-pressed="false"><svg class="ic"><use href="#i-eye"/></svg></button></span><small class="msg bad" id="apPassE" role="alert"></small></label>
+  <label class="field" data-adv-only><span data-t="ap_ip"></span><input type="text" id="apIp" class="mono" inputmode="decimal" autocomplete="off" aria-describedby="apIpE"><small class="msg bad" id="apIpE" role="alert"></small></label>
+  <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn primary sm" type="submit"><span data-t="save"></span></button><span class="hint" data-t="ap_save_hint"></span></div>
+ </form></div>
+ <div class="group"><h2 data-t="netname"></h2><form class="panel" id="hostForm" data-form novalidate>
+  <label class="field"><span data-t="hostname"></span><span class="pw"><input type="text" class="mono" id="hostIn" autocomplete="off" maxlength="31" aria-describedby="hostE"><button class="btn" type="submit" data-t="save"></button></span><small class="hint" style="margin-top:6px"><span data-t="host_open"></span> <a class="mono" id="hostUrl"></a></small><small class="msg bad" id="hostE" role="alert"></small></label>
+ </form></div>
+ <div class="group"><h2 data-t="look"></h2><div class="panel">
+  <div class="row"><svg class="ic"><use href="#i-globe"/></svg><div class="grow"><b data-t="language"></b></div><div class="seg" role="group" data-ta="language"><button type="button" data-lang="en">English</button><button type="button" data-lang="zh" lang="zh">中文</button></div></div>
+  <div class="row"><svg class="ic"><use href="#i-sun"/></svg><div class="grow"><b data-t="scheme"></b><small><span data-t="scheme_sys"></span> <span data-sys-now></span></small></div><div class="seg" role="group" data-ta="scheme"><button type="button" data-scheme="system" data-t="scheme_system"></button><button type="button" data-scheme="light" data-t="scheme_light"></button><button type="button" data-scheme="dark" data-t="scheme_dark"></button></div></div>
+ </div></div>
+ <div class="group"><h2 data-t="firmware"></h2><div class="panel">
+  <div class="row"><svg class="ic"><use href="#i-cpu"/></svg><div class="grow"><b id="fwVer"></b><small id="fwMeta"></small></div></div>
+  <div class="row" data-adv-only><div class="grow"><b data-t="fw_details"></b><small class="mono" id="fwDet"></small></div></div>
+  <div class="row"><svg class="ic"><use href="#i-history"/></svg><div class="grow"><b data-t="fw_other"></b><small id="slotMeta"></small></div><button class="btn sm" type="button" id="stockBtn" hidden><svg class="ic"><use href="#i-history"/></svg><span data-t="stock"></span></button></div>
+  <div class="upload"><svg class="ic"><use href="#i-file-up"/></svg><div data-t="fw_choose"></div><input type="file" accept=".bin,application/octet-stream" id="fwFile" data-ta="fw_file"></div>
+  <div class="meter" id="fwMeter" hidden><span></span></div>
+  <div class="btns"><button class="btn primary" type="button" id="fwGo" disabled><svg class="ic"><use href="#i-upload"/></svg><span data-t="fw_install"></span></button><span class="msg" id="fwMsg" role="status"></span></div>
+ </div></div>
+ <div class="group"><h2 data-t="sfile"></h2><div class="panel">
+  <div class="row"><svg class="ic"><use href="#i-save"/></svg><div class="grow"><b data-t="sfile_title"></b><small data-t="sfile_hint"></small></div></div>
+  <div class="row"><div class="grow"><b id="expCredL" data-t="exp_cred"></b><small data-t="exp_cred_hint"></small></div><input type="checkbox" role="switch" id="expCred" aria-labelledby="expCredL"></div>
+  <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn sm" type="button" id="exp"><svg class="ic"><use href="#i-download"/></svg><span data-t="export"></span></button><label class="btn sm"><svg class="ic"><use href="#i-upload"/></svg><span data-t="import"></span><input type="file" accept=".json,application/json" class="vh" id="imp"></label><span class="msg" id="impMsg" role="status"></span></div>
+ </div></div>
+ <div class="group" data-adv-only><h2 data-t="log"></h2><div class="panel">
+  <div class="row"><div class="grow"><b data-t="log_title"></b><small id="logMeta"></small></div><button class="btn sm" type="button" id="logClr"><svg class="ic"><use href="#i-trash-2"/></svg><span data-t="clear"></span></button></div>
+  <pre class="log" id="log" tabindex="0" data-ta="log"></pre>
+ </div></div>
+ <div class="group"><h2 data-t="reset_title"></h2><div class="panel">
+  <div class="btns"><button class="btn" type="button" data-confirm="restart"><svg class="ic"><use href="#i-rotate-ccw"/></svg><span data-t="restart"></span></button><button class="btn" type="button" data-confirm="lighting_reset"><svg class="ic"><use href="#i-lightbulb"/></svg><span data-t="lreset"></span></button><button class="btn danger" type="button" data-confirm="factory_reset"><svg class="ic"><use href="#i-triangle-alert"/></svg><span data-t="freset"></span></button><a class="btn" href="#setup" data-setup-step="1" data-t="setup_again"></a></div>
+  <p class="hint" id="resetMsg" role="status" style="padding:0 16px 12px"></p>
+ </div></div>
+</section>
+
+<!-- SETUP -->
+<section class="screen" data-screen="setup" aria-labelledby="h-setup" hidden>
+ <div class="setup">
+  <div data-step="1">
+   <p class="stepno" data-stepno></p><h1 id="h-setup" tabindex="-1" data-t="su1_title"></h1>
+   <p class="lead" data-t="su1_lead"></p>
+   <div class="big2" role="group" data-ta="language"><button type="button" data-lang="en" data-su-lang>English</button><button type="button" data-lang="zh" lang="zh" data-su-lang>中文</button></div>
+  </div>
+  <div data-step="2" hidden>
+   <p class="stepno" data-stepno></p><h1 tabindex="-1" data-t="su2_title"></h1>
+   <p class="lead" data-t="su2_lead"></p>
+   <div id="suWifiNow"></div>
+   <div id="suWifi"></div>
+  </div>
+  <div data-step="3" hidden>
+   <p class="stepno" data-stepno></p><h1 tabindex="-1" data-t="su3_title"></h1>
+   <p class="lead" data-t="su3_lead"></p>
+   <div class="panel" id="suSrc"></div>
+   <div data-src-pane="bambu">
+    <p class="sub" data-t="su_found"></p>
+    <div class="panel" id="found"></div>
+    <form class="panel" id="bindForm" style="margin-top:12px" novalidate hidden>
+     <div class="row" id="bPicked"></div>
+     <div id="manual" hidden>
+      <label class="field"><span data-t="pr_name"></span><input type="text" id="bName" autocomplete="off" maxlength="40"></label>
+      <label class="field" style="border-top:1px solid var(--seam)"><span data-t="pr_serial"></span><input type="text" id="bSn" class="mono" autocomplete="off" maxlength="20" data-tp="pr_serial_ph" aria-describedby="bSnE"><small class="msg bad" id="bSnE" role="alert"></small></label>
+      <div id="bAddr"></div>
+     </div>
+     <label class="field" style="border-top:1px solid var(--seam)"><span data-t="code"></span><input type="text" id="bCode" class="mono" maxlength="8" autocomplete="off" data-tp="code_ph" aria-describedby="codeHelp codeErr">
+      <small class="hint" id="codeHelp" style="margin-top:6px" data-t="code_help"></small>
+      <small id="codeErr" class="msg bad" role="alert"></small></label>
+     <div class="btns"><button class="btn primary" type="submit" id="bindGo"><span data-t="connect"></span></button><span class="msg" id="bindMsg" role="status"></span></div>
+    </form>
+   </div>
+   <div data-src-pane="ha" hidden>
+    <p class="sub" data-t="nav_ha"></p>
+    <form class="panel" id="suHaForm" novalidate>
+     <p class="helptext" data-t="su_ha_help"></p>
+     <label class="field"><span data-t="ha_host"></span><input type="text" id="suHaHost" inputmode="url" autocomplete="off" data-tp="ha_host_ph"></label>
+     <div class="pair">
+      <label><span class="lbl" data-t="port"></span><input type="number" id="suHaPort" min="1" max="65535" value="1883"></label>
+      <label><span class="lbl" data-t="user"></span><input type="text" id="suHaUser" autocomplete="off"></label>
+     </div>
+     <label class="field" style="border-top:1px solid var(--seam)"><span data-t="password"></span><span class="pw"><input type="password" id="suHaPass" autocomplete="new-password"><button type="button" class="iconbtn" data-eye="suHaPass" data-ta="pw_show" aria-pressed="false"><svg class="ic"><use href="#i-eye"/></svg></button></span></label>
+     <div data-automation></div>
+     <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn primary" type="submit" id="suHaGo"><span data-t="connect"></span></button><span class="msg" id="suHaMsg" role="status"></span></div>
+    </form>
+   </div>
+   <div data-src-pane="none" hidden>
+    <div class="note info" style="margin-top:16px"><svg class="ic"><use href="#i-lightbulb"/></svg><div><p><b data-t="su_none_t"></b></p><p data-t="su_none_p"></p></div></div>
+   </div>
+  </div>
+  <div data-step="4" hidden>
+   <p class="stepno" data-stepno></p><h1 tabindex="-1" data-t="su4_title"></h1>
+   <p class="lead" data-t="su4_lead"></p>
+   <div class="panel">
+    <div class="orders" id="orders" role="group" data-ta="su4_q"></div>
+    <div class="btns" style="border-top:1px solid var(--seam)"><button class="btn sm" type="button" id="testAgain"><svg class="ic"><use href="#i-refresh-cw"/></svg><span data-t="test_again"></span></button><span class="msg" id="orderMsg" role="status"></span></div>
+    <div class="row"><svg class="ic"><use href="#i-hash"/></svg><div class="grow"><b data-t="led_count"></b><small data-t="su_led_hint"></small></div>
+     <div class="stepper" data-stepper="su"><button type="button" data-led="-1" data-ta="led_fewer">−</button><output aria-live="polite" data-led-out></output><button type="button" data-led="1" data-ta="led_more">+</button></div></div>
+   </div>
+  </div>
+  <div data-step="5" hidden>
+   <p class="stepno" data-stepno></p><h1 tabindex="-1" data-t="su5_title"></h1>
+   <p class="lead"><span id="sumLead"></span> <span data-t="su5_open"></span> <a class="mono" data-host-link></a></p>
+   <div class="panel"><div class="row"><svg class="ic"><use href="#i-wifi"/></svg><div class="grow" data-t="wifi"></div><span class="val" id="sumWifi"></span></div><div class="row"><svg class="ic"><use href="#i-printer"/></svg><div class="grow" data-t="su_sum_src"></div><span class="val" id="sumSrc"></span></div><div class="row"><svg class="ic"><use href="#i-blend"/></svg><div class="grow" data-t="order"></div><span class="val mono" id="sumOrder"></span></div></div>
+   <p class="msg bad" id="finishMsg" role="alert" style="margin-top:12px"></p>
+  </div>
+  <div class="navrow"><button class="btn" type="button" id="suBack"><svg class="ic"><use href="#i-chevron-left"/></svg><span data-t="back"></span></button><button class="btn primary" type="button" id="suNext"><span></span><svg class="ic"><use href="#i-chevron-right"/></svg></button></div>
+ </div>
+</section>
+</main>
+
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg" aria-labelledby="dlgT"><h2 id="dlgT"></h2><div id="dlgP"></div><div class="btns"><button class="btn" type="button" id="dlgNo" data-t="cancel"></button><button class="btn primary" type="button" id="dlgYes"></button></div></dialog>
+
+<script>/*@JS*/</script>
+</body>
+</html>

@@ -1,0 +1,446 @@
+/* Host tests for pd_bambu_parse.c: report merge, HA validator, SSDP parser. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pd_bambu_parse.h"
+
+static int g_fail, g_checks;
+
+#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#define CHECK_STR(a, b) do { g_checks++; if (strcmp((a), (b)) != 0) { g_fail++; printf("FAIL %s:%d: \"%s\" != \"%s\"\n", __FILE__, __LINE__, (a), (b)); } } while (0)
+
+static char *slurp(const char *name, size_t *len)
+{
+    char path[256];
+    snprintf(path, sizeof path, "fixtures/%s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("cannot open %s\n", path); exit(2); }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *b = malloc((size_t)n + 1);
+    if (fread(b, 1, (size_t)n, f) != (size_t)n) exit(2);
+    b[n] = 0;
+    /* Strip one trailing newline of hand-written JSON fixtures. */
+    if (n > 0 && b[n - 1] == '\n' && name[strlen(name) - 1] == 'n') n--;
+    fclose(f);
+    *len = (size_t)n;
+    return b;
+}
+
+static pd_bp_result_t merge(pd_bp_state_t *st, const char *name, bool *chg)
+{
+    size_t n;
+    char *b = slurp(name, &n);
+    bool c = false;
+    pd_bp_result_t r = pd_bp_merge(st, b, n, &c);
+    if (chg) *chg = c;
+    free(b);
+    return r;
+}
+
+static void merged(pd_bp_state_t *st, const char *name)
+{
+    bool c;
+    pd_bp_result_t r = merge(st, name, &c);
+    if (r != PD_BP_MERGED) printf("fixture %s result %d\n", name, r);
+    CHECK(r == PD_BP_MERGED);
+}
+
+static void test_full_and_delta(void)
+{
+    pd_bp_state_t st;
+    bool chg;
+    pd_bp_reset(&st);
+    CHECK(st.snap.phase == PD_PHASE_UNKNOWN && st.snap.progress == -1 && isnan(st.snap.nozzle) && st.snap.stage == -1);
+    CHECK(merge(&st, "full_p1s.json", &chg) == PD_BP_MERGED && chg);
+    pd_printer_snapshot_t *s = &st.snap;
+    CHECK(s->phase == PD_PHASE_PRINTING);
+    CHECK(s->progress == 47 && s->remaining_min == 83 && s->layer == 112 && s->total_layers == 240);
+    CHECK(s->nozzle == 220.0f && s->nozzle_target == 220.0f && s->bed == 60.0f && s->bed_target == 60.0f);
+    CHECK(s->stage == 0 && !s->error && !s->warning && s->print_error == 0);
+    CHECK_STR(s->job, "gridfinity_3x2");
+    CHECK(s->job_gen == 0); /* first report mid-print: no job start seen */
+    /* The same document again changes nothing. */
+    CHECK(merge(&st, "full_p1s.json", &chg) == PD_BP_MERGED && !chg);
+    /* Delta: absent fields keep their value. */
+    CHECK(merge(&st, "delta_progress.json", &chg) == PD_BP_MERGED && chg);
+    CHECK(s->progress == 48 && s->remaining_min == 82 && s->layer == 113 && s->total_layers == 240);
+    CHECK(s->nozzle == 220.0f && s->phase == PD_PHASE_PRINTING);
+    CHECK(merge(&st, "delta_temps.json", &chg) == PD_BP_MERGED && chg);
+    CHECK(fabsf(s->nozzle - 219.6f) < 0.01f && fabsf(s->bed - 59.8f) < 0.01f && s->bed_target == 0.0f);
+    CHECK(s->progress == 48 && s->nozzle_target == 220.0f);
+}
+
+static void test_phase_map(void)
+{
+    CHECK(pd_bp_phase_from_gcode_state("IDLE") == PD_PHASE_IDLE);
+    CHECK(pd_bp_phase_from_gcode_state("SLICING") == PD_PHASE_PREPARING);
+    CHECK(pd_bp_phase_from_gcode_state("DOWNLOAD") == PD_PHASE_PREPARING);
+    CHECK(pd_bp_phase_from_gcode_state("DOWNLOADING") == PD_PHASE_PREPARING);
+    CHECK(pd_bp_phase_from_gcode_state("PREPARE") == PD_PHASE_PREPARING);
+    CHECK(pd_bp_phase_from_gcode_state("RUNNING") == PD_PHASE_PRINTING);
+    CHECK(pd_bp_phase_from_gcode_state("PAUSE") == PD_PHASE_PAUSED);
+    CHECK(pd_bp_phase_from_gcode_state("FINISH") == PD_PHASE_FINISHED);
+    CHECK(pd_bp_phase_from_gcode_state("FAILED") == PD_PHASE_FAILED);
+    CHECK(pd_bp_phase_from_gcode_state("INIT") == PD_PHASE_UNKNOWN);
+    CHECK(pd_bp_phase_from_gcode_state("OFFLINE") == PD_PHASE_UNKNOWN);
+    CHECK(pd_bp_phase_from_gcode_state("WHATEVER") == PD_PHASE_UNKNOWN);
+    CHECK(pd_bp_phase_from_gcode_state("") == PD_PHASE_UNKNOWN);
+}
+
+static void test_print_error(void)
+{
+    pd_bp_state_t st;
+    pd_bp_reset(&st);
+    merged(&st, "full_p1s.json");
+    merged(&st, "error_pause.json");
+    CHECK(st.snap.phase == PD_PHASE_PAUSED && st.snap.print_error == 83935249u && st.snap.error);
+    /* A report that omits the code keeps it while paused. */
+    merged(&st, "delta_progress.json");
+    CHECK(st.snap.print_error == 83935249u && st.snap.error);
+    /* FAILED keeps it too. */
+    merged(&st, "state_failed.json");
+    CHECK(st.snap.phase == PD_PHASE_FAILED && st.snap.print_error == 83935249u && st.snap.error);
+    /* Explicit zero clears. */
+    merged(&st, "error_clear.json");
+    CHECK(st.snap.print_error == 0 && !st.snap.error);
+    /* Transition to printing clears an old code that the report omits. */
+    merged(&st, "error_pause.json");
+    CHECK(st.snap.error);
+    merged(&st, "state_running.json");
+    CHECK(st.snap.phase == PD_PHASE_PRINTING && st.snap.print_error == 0 && !st.snap.error);
+    /* Transition to idle clears. */
+    merged(&st, "error_pause.json");
+    merged(&st, "state_idle.json");
+    CHECK(st.snap.print_error == 0 && !st.snap.error);
+    /* Transition to finished clears. */
+    merged(&st, "state_running.json");
+    merged(&st, "error_pause.json");
+    merged(&st, "state_finish.json");
+    CHECK(st.snap.print_error == 0 && st.snap.phase == PD_PHASE_FINISHED);
+    /* A code that arrives with the transition wins over the recovery rule. */
+    merged(&st, "state_running.json");
+    {
+        const char *j = "{\"print\":{\"gcode_state\":\"PAUSE\",\"print_error\":5}}";
+        CHECK(pd_bp_merge(&st, j, strlen(j), NULL) == PD_BP_MERGED);
+        CHECK(st.snap.print_error == 5);
+        j = "{\"print\":{\"gcode_state\":\"RUNNING\",\"print_error\":5}}";
+        CHECK(pd_bp_merge(&st, j, strlen(j), NULL) == PD_BP_MERGED);
+        CHECK(st.snap.print_error == 5 && st.snap.error);
+    }
+    /* The nested ams print_error (777) in the full report never counts. */
+    pd_bp_reset(&st);
+    merged(&st, "full_p1s.json");
+    CHECK(st.snap.print_error == 0 && !st.snap.error);
+}
+
+static void test_hms(void)
+{
+    pd_bp_state_t st;
+    pd_bp_reset(&st);
+    merged(&st, "hms_fatal.json");
+    CHECK(st.snap.error && !st.snap.warning);
+    merged(&st, "hms_clear.json");
+    CHECK(!st.snap.error && !st.snap.warning);
+    merged(&st, "hms_serious.json");
+    CHECK(st.snap.error && !st.snap.warning);
+    merged(&st, "hms_common.json");
+    CHECK(!st.snap.error && st.snap.warning);
+    merged(&st, "hms_info.json");
+    CHECK(!st.snap.error && !st.snap.warning);
+    merged(&st, "hms_unknown.json");
+    CHECK(!st.snap.error && st.snap.warning);
+    merged(&st, "hms_mixed.json");
+    CHECK(st.snap.error && st.snap.warning);
+    /* hms [] clears HMS but print_error stays independent. */
+    merged(&st, "error_pause.json");
+    merged(&st, "hms_clear.json");
+    CHECK(st.snap.error && st.snap.print_error != 0 && !st.snap.warning);
+    merged(&st, "error_clear.json");
+    CHECK(!st.snap.error);
+    /* An hms-fatal report stays until cleared even when other deltas arrive. */
+    merged(&st, "hms_fatal.json");
+    merged(&st, "delta_progress.json");
+    CHECK(st.snap.error);
+    /* Full report has hms [] and clears it. */
+    merged(&st, "full_p1s.json");
+    CHECK(!st.snap.error);
+}
+
+static void test_finish_and_jobs(void)
+{
+    pd_bp_state_t st;
+    pd_bp_reset(&st);
+    merged(&st, "full_p1s.json");
+    uint32_t g0 = st.snap.job_gen;
+    merged(&st, "state_finish.json");
+    CHECK(st.snap.phase == PD_PHASE_FINISHED && st.snap.progress == 100 && st.snap.remaining_min == 0);
+    CHECK(st.snap.job_gen == g0);
+    /* New file name: job_gen + 1 and progress cleared. The report has no progress fields. */
+    merged(&st, "new_job_file.json");
+    CHECK(st.snap.job_gen == g0 + 1);
+    CHECK(st.snap.progress == -1 && st.snap.remaining_min == -1 && st.snap.layer == -1 && st.snap.total_layers == -1);
+    CHECK_STR(st.snap.job, "benchy");
+    CHECK(st.snap.phase == PD_PHASE_FINISHED);
+    /* The transition from finished to preparing is also a new job, once per report. */
+    merged(&st, "same_job_start.json");
+    CHECK(st.snap.job_gen == g0 + 2 && st.snap.phase == PD_PHASE_PREPARING);
+    /* Preparing to printing is not a new job. */
+    merged(&st, "state_running.json");
+    CHECK(st.snap.job_gen == g0 + 2);
+    /* Same values again: no new job. */
+    merged(&st, "new_job_file.json");
+    CHECK(st.snap.job_gen == g0 + 2);
+    /* Pause and resume are not a new job and keep progress. */
+    merged(&st, "delta_progress.json");
+    {
+        const char *j = "{\"print\":{\"gcode_state\":\"PAUSE\"}}";
+        CHECK(pd_bp_merge(&st, j, strlen(j), NULL) == PD_BP_MERGED);
+        CHECK(st.snap.phase == PD_PHASE_PAUSED && st.snap.progress == 48);
+    }
+    merged(&st, "state_running.json");
+    CHECK(st.snap.job_gen == g0 + 2 && st.snap.progress == 48);
+    /* File name change and finish-to-prepare in one report counts once, and the report's own values apply. */
+    merged(&st, "state_finish.json");
+    merged(&st, "new_job_prepare.json");
+    CHECK(st.snap.job_gen == g0 + 3);
+    CHECK(st.snap.progress == 0 && st.snap.layer == 0 && st.snap.total_layers == 180);
+    /* Failed to running starts a job too. */
+    merged(&st, "state_failed.json");
+    merged(&st, "state_running.json");
+    CHECK(st.snap.job_gen == g0 + 4);
+    /* Idle to printing. */
+    merged(&st, "state_idle.json");
+    merged(&st, "state_running.json");
+    CHECK(st.snap.job_gen == g0 + 5);
+    /* Job name falls back to the file part of gcode_file. */
+    {
+        pd_bp_state_t s2;
+        const char *j = "{\"print\":{\"gcode_file\":\"/data/Metadata/plate_3.gcode\"}}";
+        pd_bp_reset(&s2);
+        CHECK(pd_bp_merge(&s2, j, strlen(j), NULL) == PD_BP_MERGED);
+        CHECK_STR(s2.snap.job, "plate_3.gcode");
+    }
+    CHECK(pd_bp_phase_starts_job(PD_PHASE_IDLE, PD_PHASE_PRINTING));
+    CHECK(!pd_bp_phase_starts_job(PD_PHASE_UNKNOWN, PD_PHASE_PRINTING));
+    CHECK(!pd_bp_phase_starts_job(PD_PHASE_PAUSED, PD_PHASE_PRINTING));
+}
+
+static void test_nulls_and_types(void)
+{
+    pd_bp_state_t st;
+    pd_bp_reset(&st);
+    merged(&st, "full_p1s.json");
+    merged(&st, "error_pause.json");
+    merged(&st, "hms_fatal.json");
+    /* Wrong types and out of range values change nothing. */
+    pd_bp_state_t before = st;
+    bool chg = true;
+    CHECK(merge(&st, "wrong_types.json", &chg) == PD_BP_MERGED);
+    CHECK(!chg);
+    CHECK(memcmp(&st, &before, sizeof st) == 0);
+    chg = true;
+    CHECK(merge(&st, "out_of_range.json", &chg) == PD_BP_MERGED);
+    CHECK(!chg);
+    CHECK(memcmp(&st, &before, sizeof st) == 0);
+    /* Nulls make optional values unknown. phase, print_error, hms and name ignore null. */
+    CHECK(merge(&st, "nulls.json", &chg) == PD_BP_MERGED && chg);
+    CHECK(st.snap.progress == -1 && st.snap.remaining_min == -1 && st.snap.layer == -1 && st.snap.total_layers == -1);
+    CHECK(isnan(st.snap.nozzle) && isnan(st.snap.nozzle_target) && isnan(st.snap.bed) && isnan(st.snap.bed_target));
+    CHECK(st.snap.stage == -1);
+    CHECK(st.snap.phase == PD_PHASE_PAUSED && st.snap.print_error == 83935249u && st.snap.error);
+    CHECK_STR(st.snap.job, "gridfinity_3x2");
+    /* Null again: no change. */
+    CHECK(merge(&st, "nulls.json", &chg) == PD_BP_MERGED && !chg);
+}
+
+static void test_reject_ignore(void)
+{
+    pd_bp_state_t st, before;
+    pd_bp_reset(&st);
+    merged(&st, "full_p1s.json");
+    before = st;
+    CHECK(merge(&st, "ack.json", NULL) == PD_BP_IGNORED);
+    CHECK(merge(&st, "not_print.json", NULL) == PD_BP_IGNORED);
+    CHECK(merge(&st, "nested_print.json", NULL) == PD_BP_IGNORED);
+    CHECK(merge(&st, "malformed.json", NULL) == PD_BP_REJECTED);
+    CHECK(memcmp(&st, &before, sizeof st) == 0);
+    CHECK(pd_bp_merge(&st, "", 0, NULL) == PD_BP_REJECTED);
+    CHECK(pd_bp_merge(&st, "[1,2]", 5, NULL) == PD_BP_IGNORED);
+    CHECK(pd_bp_merge(&st, "null", 4, NULL) == PD_BP_IGNORED);
+    CHECK(pd_bp_merge(&st, "not json", 8, NULL) == PD_BP_REJECTED);
+
+    /* Oversized document: valid JSON padded above 32 KiB is rejected as a whole. */
+    size_t big = PD_BP_MAX_DOC + 1;
+    char *b = malloc(big + 1);
+    memset(b, ' ', big);
+    const char *head = "{\"print\":{\"gcode_state\":\"IDLE\"}}";
+    memcpy(b, head, strlen(head));
+    b[big] = 0;
+    CHECK(pd_bp_merge(&st, b, big, NULL) == PD_BP_REJECTED);
+    CHECK(memcmp(&st, &before, sizeof st) == 0);
+    /* The same padded document at exactly 32 KiB is accepted. */
+    CHECK(pd_bp_merge(&st, b, PD_BP_MAX_DOC, NULL) == PD_BP_MERGED);
+    CHECK(st.snap.phase == PD_PHASE_IDLE);
+    free(b);
+
+    /* Token-heavy document: more than 2048 tokens is rejected. */
+    char *t = malloc(20000);
+    size_t n = (size_t)sprintf(t, "{\"print\":{\"gcode_state\":\"RUNNING\",\"x\":[");
+    for (int i = 0; i < 3000; i++) n += (size_t)sprintf(t + n, i ? ",1" : "1");
+    n += (size_t)sprintf(t + n, "]}}");
+    before = st;
+    CHECK(pd_bp_merge(&st, t, n, NULL) == PD_BP_REJECTED);
+    CHECK(memcmp(&st, &before, sizeof st) == 0);
+    /* The cap is exact: 7 fixed tokens plus the array elements. 2048 tokens pass, 2049 fail. */
+    for (int cnt = 2041; cnt <= 2042; cnt++) {
+        n = (size_t)sprintf(t, "{\"print\":{\"gcode_state\":\"RUNNING\",\"x\":[");
+        for (int i = 0; i < cnt; i++) n += (size_t)sprintf(t + n, i ? ",1" : "1");
+        n += (size_t)sprintf(t + n, "]}}");
+        CHECK(pd_bp_merge(&st, t, n, NULL) == (cnt == 2041 ? PD_BP_MERGED : PD_BP_REJECTED));
+    }
+    free(t);
+}
+
+static void test_session_phase(void)
+{
+    pd_bp_state_t st;
+    pd_bp_reset(&st);
+    CHECK(!st.phase_fresh);
+    /* A delta before any phase merges but does not make the link live. */
+    merged(&st, "delta_progress.json");
+    CHECK(!st.phase_fresh && pd_bp_link_after_report(&st, PD_LINK_CONNECTING) == PD_LINK_CONNECTING);
+    /* The first report with a gcode_state gives the session a phase. */
+    merged(&st, "error_pause.json");
+    CHECK(st.phase_fresh && st.snap.phase == PD_PHASE_PAUSED && st.snap.error);
+    CHECK(pd_bp_link_after_report(&st, PD_LINK_CONNECTING) == PD_LINK_LIVE);
+    /* A new session keeps the last-known values but drops the freshness. */
+    pd_bp_session_start(&st);
+    CHECK(!st.phase_fresh && st.snap.phase == PD_PHASE_PAUSED && st.snap.error);
+    merged(&st, "delta_temps.json");
+    CHECK(!st.phase_fresh && st.snap.phase == PD_PHASE_PAUSED && st.snap.error);
+    CHECK(pd_bp_link_after_report(&st, PD_LINK_CONNECTING) == PD_LINK_CONNECTING);
+    CHECK(pd_bp_link_after_report(&st, PD_LINK_STALE) == PD_LINK_STALE);
+    /* An unknown gcode_state is not a valid phase. */
+    {
+        const char *j = "{\"print\":{\"command\":\"push_status\",\"gcode_state\":\"INIT\"}}";
+        CHECK(pd_bp_merge(&st, j, strlen(j), NULL) == PD_BP_MERGED);
+        CHECK(!st.phase_fresh);
+    }
+    /* A report with a valid gcode_state makes the new session live. */
+    merged(&st, "state_idle.json");
+    CHECK(st.phase_fresh && st.snap.phase == PD_PHASE_IDLE);
+    CHECK(pd_bp_link_after_report(&st, PD_LINK_STALE) == PD_LINK_LIVE);
+    /* An ack does not touch the freshness. */
+    pd_bp_session_start(&st);
+    CHECK(merge(&st, "ack.json", NULL) == PD_BP_IGNORED && !st.phase_fresh);
+}
+
+static void test_ha(void)
+{
+    pd_ha_input_t in;
+    size_t n;
+    char *b;
+    b = slurp("ha_ok.json", &n);
+    CHECK(pd_bp_parse_ha_input(b, n, &in));
+    CHECK(in.online && in.phase == PD_PHASE_PRINTING && in.progress == 42 && in.remaining_min == 20 && in.stage == 0);
+    CHECK(!in.error && !in.warning);
+    free(b);
+    b = slurp("ha_nulls.json", &n);
+    CHECK(pd_bp_parse_ha_input(b, n, &in));
+    CHECK(in.phase == PD_PHASE_IDLE && in.progress == -1 && in.remaining_min == -1 && in.stage == -1 && in.warning);
+    free(b);
+    b = slurp("ha_minimal.json", &n);
+    CHECK(pd_bp_parse_ha_input(b, n, &in));
+    CHECK(!in.online && in.phase == PD_PHASE_UNKNOWN && in.progress == -1);
+    free(b);
+    const char *bad[] = {"ha_bad_phase.json", "ha_missing_online.json", "ha_wrong_version.json", "ha_wrong_types.json",
+                         "ha_bad_progress.json"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        b = slurp(bad[i], &n);
+        CHECK(!pd_bp_parse_ha_input(b, n, &in));
+        free(b);
+    }
+    CHECK(!pd_bp_parse_ha_input("{}", 2, &in));
+    CHECK(!pd_bp_parse_ha_input("[]", 2, &in));
+    CHECK(!pd_bp_parse_ha_input("", 0, &in));
+    CHECK(!pd_bp_parse_ha_input("{\"version\":1,\"online\":true,\"phase\":\"idle\",\"error\":0,\"warning\":false}", 70, &in));
+    CHECK(!pd_bp_parse_ha_input("{\"version\":1,\"online\":true,\"phase\":\"idle\",\"error\":false,\"warning\":false,\"stage\":\"x\"}",
+                                93, &in));
+    /* Missing warning. */
+    const char *nw = "{\"version\":1,\"online\":true,\"phase\":\"idle\",\"error\":false}";
+    CHECK(!pd_bp_parse_ha_input(nw, strlen(nw), &in));
+
+    /* Apply to a state. */
+    pd_bp_state_t st;
+    pd_bp_reset(&st);
+    b = slurp("ha_ok.json", &n);
+    pd_bp_parse_ha_input(b, n, &in);
+    free(b);
+    CHECK(pd_bp_apply_ha(&st, &in));
+    CHECK(st.snap.phase == PD_PHASE_PRINTING && st.snap.progress == 42 && st.snap.remaining_min == 20 && st.snap.stage == 0);
+    CHECK(st.snap.layer == -1 && isnan(st.snap.nozzle) && st.snap.job[0] == 0);
+    CHECK(!pd_bp_apply_ha(&st, &in));
+    in.phase = PD_PHASE_FINISHED; in.error = true;
+    CHECK(pd_bp_apply_ha(&st, &in));
+    CHECK(st.snap.phase == PD_PHASE_FINISHED && st.snap.error);
+    uint32_t g = st.snap.job_gen;
+    in.phase = PD_PHASE_PRINTING;
+    CHECK(pd_bp_apply_ha(&st, &in));
+    CHECK(st.snap.job_gen == g + 1);
+}
+
+static pd_found_printer_t found;
+
+static bool ssdp(const char *name)
+{
+    size_t n;
+    char *b = slurp(name, &n);
+    bool ok = pd_bp_ssdp_parse(b, n, &found);
+    free(b);
+    return ok;
+}
+
+static void test_ssdp(void)
+{
+    CHECK(ssdp("ssdp_notify.txt"));
+    CHECK_STR(found.serial, "01P00A3B1234567");
+    CHECK_STR(found.ip, "192.168.1.42");
+    CHECK_STR(found.model, "C12");
+    CHECK_STR(found.name, "Workshop P1S");
+    /* Lower-case and mixed-case headers, URL location, uuid prefix, spaces trimmed. */
+    CHECK(ssdp("ssdp_response.txt"));
+    CHECK_STR(found.serial, "03W00X1234567");
+    CHECK_STR(found.ip, "192.168.1.63");
+    CHECK_STR(found.model, "BL-P001");
+    CHECK_STR(found.name, "X1C Lab");
+    CHECK(!ssdp("ssdp_byebye.txt"));
+    CHECK(!ssdp("ssdp_msearch.txt"));
+    CHECK(!ssdp("ssdp_bad_ip.txt"));
+    CHECK(!ssdp("ssdp_no_usn.txt"));
+    CHECK(!pd_bp_ssdp_parse("", 0, &found));
+    CHECK(!pd_bp_ssdp_parse("garbage", 7, &found));
+    /* Missing model and name are allowed. */
+    const char *m = "NOTIFY * HTTP/1.1\r\nLocation: 10.1.2.3\r\nUSN: ABC123\r\n\r\n";
+    CHECK(pd_bp_ssdp_parse(m, strlen(m), &found));
+    CHECK_STR(found.ip, "10.1.2.3");
+    CHECK(found.model[0] == 0 && found.name[0] == 0);
+}
+
+int main(void)
+{
+    test_full_and_delta();
+    test_phase_map();
+    test_print_error();
+    test_hms();
+    test_finish_and_jobs();
+    test_nulls_and_types();
+    test_reject_ignore();
+    test_session_phase();
+    test_ha();
+    test_ssdp();
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

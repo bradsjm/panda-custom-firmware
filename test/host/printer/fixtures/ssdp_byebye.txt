@@ -1,0 +1,5 @@
+NOTIFY * HTTP/1.1
+Location: 192.168.1.42
+NTS: ssdp:byebye
+USN: 01P00A3B1234567
+
