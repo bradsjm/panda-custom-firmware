@@ -34,7 +34,8 @@ Read `README.md` for the build, tests, and source layout.
 ## Device install facts
 
 - A USB install writes `app0` (`0x10000`) and blank otadata (`0xc000`). The stock V2.0.0 app stays in `app1`.
-- A USB update writes only `app0`: `write-flash 0x10000 panda_status_open.bin`. Settings and the boot selection stay.
+- A USB update writes only `app0`: `write-flash 0x10000 panda_status_open.bin`. Settings and the boot selection stay. Use it only when the open firmware already boots from `app0`.
+- Before any USB write, read otadata (`read-flash 0xc000 0x2000`). The two entries are in separate 4 KiB sectors: sequence at offset `0x0` and at `0x1000`. If the sector at `0x1000` holds sequence 2 (the `stock_otadata.bin` state), the bootloader starts stock `app1`. Then do a USB install, which also writes blank otadata.
 - An OTA update from the web page writes the inactive slot, which is `app1`. This overwrites the stock app.
 - The stock bootloader has app rollback off. A build that fails at boot needs a USB write to recover.
 - Settings live in NVS namespace `psfw`, key `cfg`. The Wi-Fi driver does not use NVS.

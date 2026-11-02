@@ -157,6 +157,8 @@ export function Setup(): JSX.Element | null {
   const c = cfg.value, s = st.value;
   /* prev: the screen that showed before, to stop a running test on the way out. */
   const prev = useRef<Screen | ''>('');
+  /* shown: the step that the title focus last followed. */
+  const shown = useRef(step);
   useEffect(() => {
     if (screen.value !== 'setup' || !c) return;
     suBuilt.value = true;
@@ -173,12 +175,15 @@ export function Setup(): JSX.Element | null {
     prev.current = screen.value;
   }, [screen.value]);
   useEffect(() => {
-    if (screen.value !== 'setup') return;
+    /* moved: true when the step changed while setup was already showing. Opening setup does not take the focus. */
+    const moved = shown.current !== step && screen.value === 'setup';
+    shown.current = step;
+    if (!moved) return;
     /* h: the title of the shown step. */
     const h = document.querySelector(`[data-step="${step}"] h1`) as HTMLElement | null;
     h?.focus();
     scrollTo(0, 0);
-  }, [step, screen.value]);
+  }, [step]);
   useEffect(() => {
     if (!suBindOpen.value) return;
     document.getElementById(suPicked.value ? 'bCode' : 'bName')?.focus();
@@ -585,7 +590,7 @@ export function Setup(): JSX.Element | null {
             class="btn primary"
             type="button"
             id="suNext"
-            hidden={step === 1 || (step === 3 && !ok3)}
+            hidden={step === 3 && !ok3}
             disabled={suNextBusy.value}
             onClick={async () => {
               if (step === 3 && suSrc.value === 'none' && c.source !== 'none') {
