@@ -13,7 +13,6 @@ Read `README.md` for the build, tests, and source layout.
 | `components/pd_common/pd.h` | C contract between the modules |
 | `docs/hardware.md` | V1 hardware facts, stock firmware analysis, partition table, and comparisons with other projects |
 | `products/status/install/FLASHING.md` | USB install and return to stock |
-| `docs/mockups/` | The chosen UI mockup |
 | `.interface-design/system.md` | Visual design system for every product UI: tokens, type, components, and copy rules. |
 
 ## Rules

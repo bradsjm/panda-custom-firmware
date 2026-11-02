@@ -8,7 +8,6 @@ It shows Bambu Lab printer status on the 25-LED strip and works with Home Assist
 - Wire contract (API, WebSocket, settings JSON, HA topics): [`docs/API.md`](docs/API.md)
 - C module contract: [`components/pd_common/pd.h`](components/pd_common/pd.h)
 - V1 hardware facts and stock firmware analysis: [`docs/hardware.md`](docs/hardware.md)
-- UI mockup: [`docs/mockups/`](docs/mockups/README.md)
 
 Status: version 0.1.6 runs on the owner's V1 unit (2026-11-01) from `app0` under the stock bootloader.
 Checked on hardware: setup over the hotspot, 25 LEDs, GRB channel order, joining Wi-Fi, rejoining Wi-Fi after a

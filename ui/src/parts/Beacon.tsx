@@ -57,7 +57,7 @@ function drawBar(el: HTMLElement): void {
   const s = st.value, c = cfg.value;
   let f: RGB[] = parseFrame(s?.light.frame);
   if (!f.length) f = Array.from({ length: (c && c.light.led_count) || 25 }, () => [0, 0, 0] as RGB);
-  /* Lit LEDs look bright in a room, so the drawing lifts dim values the same way the mockup did. */
+  /* Lit LEDs look bright in a room, so the drawing lifts dim values. */
   paint(el, f.map(col => {
     const mx = Math.max(...col);
     return mx ? sc(col, (76 + 0.7 * mx) / mx) : col;

@@ -464,7 +464,7 @@ Use `/api/info`, `/api/state`, `/api/settings`, and `/api/command` as the small 
 
 Keep all assets local. Forms need labels, visible connection/save results, and usable keyboard and touch controls. Firmware sends the current LED frame at most twice per second in the state message, so the UI can draw the bar. It does not stream every rendered frame.
 
-The chosen look is option A (Beacon) as the default. It adds option B's print lifecycle diagram. The 2026-11-02 restyle replaced option C's warm color and serif type with a cool neutral system. The prototype is **`docs/mockups/panda-status.html`**. See **[mockups/README.md](mockups/README.md)** for its index. This document defines behavior, not visual design. The visual system, with its tokens, type, components, and copy rules, is in [`../.interface-design/system.md`](../.interface-design/system.md).
+The chosen look is option A (Beacon) as the default. It adds option B's print lifecycle diagram. The 2026-11-02 restyle replaced option C's warm color and serif type with a cool neutral system. This document defines behavior, not visual design. The visual system, with its tokens, type, components, and copy rules, is in [`../.interface-design/system.md`](../.interface-design/system.md).
 
 ## 11. Risks and open questions
 

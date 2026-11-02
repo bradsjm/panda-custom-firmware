@@ -1,8 +1,8 @@
 # Panda product interface design system
 
-`docs/mockups/panda-status.html` is the visual reference. Its source is `docs/mockups/src/`. The built mockup records the last verified tokens. If this file and the mockup CSS disagree, the CSS wins. Update this file to match the CSS.
+`ui/style.css` is the visual reference and holds the tokens. If this file and the CSS disagree, the CSS wins. Update this file to match the CSS.
 
-The device UI in `ui/style.css` uses these tokens since version 0.1.7. It repeats the shared rules of the mockup CSS and adds the device-only rules at the end of the file. When a shared rule changes, change it in both files.
+The device UI uses these tokens since version 0.1.7.
 
 This system applies to every product under `products/<name>/`.
 
@@ -22,7 +22,7 @@ Soft precision adapted to a workshop light bar. The page is calm, clear, and pre
 - **Assets:** no web fonts and no network requests. The page works offline, and the firmware image stays small.
 - **Native controls:** native `<select>`, radio, and color inputs stay.
 - **Breakpoints:** Panda Status uses 560px for the lifecycle container query, 640px for wider grids, and 900px for header tabs. These are reference patterns, not fixed values for every product.
-- **Older web views:** `ui/style.css` has the `@supports not (color: light-dark(#000, #fff))` fallback, which gives a plain light palette with the same token names. The mockup does not. A product UI that ships on a device must have it.
+- **Older web views:** `ui/style.css` has the `@supports not (color: light-dark(#000, #fff))` fallback, which gives a plain light palette with the same token names. A product UI that ships on a device must have it.
 
 ## Products
 
@@ -74,7 +74,7 @@ Three values differ from the Shapeweaver system, for contrast:
 ## Dark mode
 
 - The page follows `prefers-color-scheme` until the user chooses a theme. The header theme button switches between light and dark. The Device page has System, Light, and Dark.
-- The choice persists. [`docs/mockups/README.md`](../docs/mockups/README.md) documents the theme behavior and the no-flash script.
+- The choice persists. A small script in the head of `ui/index.html` applies the saved theme before the first paint, so the page does not flash the wrong theme.
 - Tokens use `light-dark(<light>, <dark>)` values.
 - `--accent` and the three status dot colors keep their values. `--accent-text`, `--ok-text`, `--warn-text`, and `--bad-text` carry text colors that reach 4.5:1 on the dark panel.
 - The Beacon housing stays dark in both themes. Its body is the neutral cool gradient `#2B2E33` to `#121316`. Mini strip backgrounds are `#121316`.
@@ -94,7 +94,7 @@ Three values differ from the Shapeweaver system, for contrast:
 - **Depth:** `--shadow-1` in light is `0 1px 2px rgb(17 24 39/.05)`. In dark it is none. Panels and cards use `--shadow-1` plus a `0 0 0 1px var(--line)` ring.
 - **Popovers:** `--shadow-pop` in light is `0 12px 32px rgb(17 24 39/.16)`. In dark it is `0 12px 32px rgb(0 0 0/.5)`. The dialog and the toast use it.
 - **Translucency:** only the sticky Beacon header is translucent. No other surface is translucent, and there are no decorative gradients. The housing gradient and its frosted highlight are part of the device drawing.
-- **Radius:** `--r-sm` is 6px for kind chips and mini strips. `--r-md` is 8px for inputs, buttons, segmented controls, header icon buttons, desktop tabs, and diagram nodes. `--r-lg` is 12px for panels, notes, theme cards, the upload box, and the mockup controls box. `--r-xl` is 16px for the dialog.
+- **Radius:** `--r-sm` is 6px for kind chips and mini strips. `--r-md` is 8px for inputs, buttons, segmented controls, header icon buttons, desktop tabs, and diagram nodes. `--r-lg` is 12px for panels, notes, theme cards, and the upload box. `--r-xl` is 16px for the dialog.
 - **Pill:** 999px only for switches, status pills, the preview pin pill, the NOW tag, and the toast.
 - **Spacing:** 4px base (4, 8, 12, 16, 24). Rows and fields use 16px side padding. Rows are at least 56px high. The main column is 880px, the setup column is 560px.
 - **Motion:** 150 to 200ms ease-out. With `prefers-reduced-motion`, all transitions and the spinner turn off, and the bar shows one still frame.
