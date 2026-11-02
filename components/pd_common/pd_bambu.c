@@ -514,7 +514,7 @@ esp_err_t pd_bambu_request_full(void)
     up = s_up;
     wait = push_wait_locked();
     if (up && wait == 0) {
-        push_record_locked(s_want.ip);
+        push_record_locked(s_ses.ip);
     }
     xSemaphoreGive(s_lock);
     if (!up || wait > 0) {
