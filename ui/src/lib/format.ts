@@ -16,6 +16,13 @@ export function fmtAgo(s: number | null | undefined): string {
   return t('age_h', Math.round(s / 3600));
 }
 
+/* Returns "last update 5 s ago", or "no update yet" when nothing arrived. start: capitalized for the start of a sentence. */
+export function lastUpdate(s: number | null | undefined, start = false): string {
+  /* text: the phrase in sentence-middle case. */
+  const text = s === null || s === undefined ? t('age_none') : t('last_status', fmtAgo(s));
+  return start ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
 /* Formats seconds since start as h:mm:ss for the log. */
 export const fmtClock = (s: number): string =>
   `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;

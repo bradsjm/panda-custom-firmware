@@ -6,7 +6,7 @@ import { cfg, screen, st } from '../store';
 import { saveCfg } from '../api/http';
 import type { Settings, State } from '../api/types';
 import { cable, circleAlert, circleCheck, eyeOff, house, info, loaderCircle, tag } from '../icons';
-import { fmtAgo, fmtLeft } from '../lib/format';
+import { lastUpdate, fmtLeft } from '../lib/format';
 import { checkHa } from '../lib/haCheck';
 import { Automation, Topic } from '../parts/Automation';
 import { Icon } from '../parts/Icon';
@@ -108,7 +108,7 @@ export function HomeAssistant(): JSX.Element | null {
   if (!s || !c) return null;
   /* broker: the broker address with port; age: the age of the last printer status; srcText: the source line. */
   const broker = `${c.ha.host}:${c.ha.port}`;
-  const age = s.printer.link === 'live' ? t('last_status', fmtAgo(s.printer.age_s)) : t('lh_offline');
+  const age = s.printer.link === 'live' ? lastUpdate(s.printer.age_s) : t('lh_offline');
   const srcText = t(c.source === 'ha' ? 'ha_src_used' : c.source === 'bambu' ? 'ha_src_bambu' : 'ha_src_none');
   /* ents: the entities that discovery creates for this printer source. */
   const ents = ENTS.filter(e => !e.only || (e.only === 'standalone') === (c.source === 'none'));

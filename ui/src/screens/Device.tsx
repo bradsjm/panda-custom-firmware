@@ -10,7 +10,7 @@ import {
   chevronRight, cpu, download, fileUp, globe, history, house, lightbulb, pencil, printer, rotateCcw, save, search, sun, trash2,
   triangleAlert, upload, wifi, wifiOff,
 } from '../icons';
-import { bars, fmtAgo, fmtClock, fmtUp, IPV4 } from '../lib/format';
+import { bars, lastUpdate, fmtClock, fmtUp, IPV4 } from '../lib/format';
 import { SCHEMA, checkObj } from '../lib/settingsFile';
 import { GROUPS, type Group, type Source } from '../api/types';
 import { ask } from '../parts/Confirm';
@@ -528,7 +528,7 @@ export function Device(): JSX.Element | null {
                   {/* The connection details are for troubleshooting, so they need Advanced. */}
                   <div class="row topline" data-adv-only="">
                     <div class="grow"><b>{t('connection')}</b><small class="mono">{t('conn_bambu', s.printer.ip || c.printer.ip || t('unknown').toLowerCase())}</small></div>
-                    <span class="val">{t('last_status', fmtAgo(s.printer.age_s))}</span>
+                    <span class="val">{lastUpdate(s.printer.age_s)}</span>
                   </div>
                   <div class="btns topline">
                     <a class="btn sm" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('pr_change')}</a>
@@ -541,7 +541,7 @@ export function Device(): JSX.Element | null {
                     <div class="row">
                       <Icon i={house} />
                       <div class="grow"><b>{t('topic')}</b><small class="mono" data-topic="">{topic}</small></div>
-                      <span class="val">{s.printer.link === 'live' ? t('last_status', fmtAgo(s.printer.age_s)) : t('lh_offline')}</span>
+                      <span class="val">{s.printer.link === 'live' ? lastUpdate(s.printer.age_s) : t('lh_offline')}</span>
                     </div>
                     <p class="hint pad">{t('ha_rule')}</p>
                     <div class="btns topline">

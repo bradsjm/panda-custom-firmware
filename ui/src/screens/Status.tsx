@@ -9,7 +9,7 @@ import {
   cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer,
   refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
-import { fmtAgo, fmtLeft } from '../lib/format';
+import { lastUpdate, fmtLeft } from '../lib/format';
 import { Icon } from '../parts/Icon';
 import { Lifecycle } from '../parts/Lifecycle';
 import { Note } from '../parts/Note';
@@ -234,12 +234,12 @@ export function Status(): JSX.Element | null {
               : link === 'offline' || link === 'stale'
                 ? viaHA
                   ? (
-                    <Note tone="warn" icon={wifiOff} title={t('n_ha_nostat_t')} body={t('n_ha_nostat_p', fmtAgo(P.age_s))}>
+                    <Note tone="warn" icon={wifiOff} title={t('n_ha_nostat_t')} body={t('n_ha_nostat_p', lastUpdate(P.age_s, true))}>
                       <div class="btns"><a class="btn sm" href="#ha">{t('nav_ha')}</a></div>
                     </Note>
                   )
                   : (
-                    <Note tone="warn" icon={wifiOff} title={t('n_off_t', name)} body={t('n_off_p', fmtAgo(P.age_s)) + (c.printer.auto_address ? '' : ' ' + t('n_off_fixed'))}>
+                    <Note tone="warn" icon={wifiOff} title={t('n_off_t', name)} body={t('n_off_p', lastUpdate(P.age_s, true)) + (c.printer.auto_address ? '' : ' ' + t('n_off_fixed'))}>
                       <div class="btns">
                         <Retry />
                         <a class="btn sm" href="#device">{t('pr_settings')}</a>
@@ -275,7 +275,7 @@ export function Status(): JSX.Element | null {
             <Icon i={cable} />
             <div class="grow">
               <b>{t('src_title')}</b>
-              <small>{src === 'none' ? t('src_none') : `${t(`src_${src}`)} · ${t('last_status', fmtAgo(P.age_s))}`}</small>
+              <small>{src === 'none' ? t('src_none') : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
             </div>
             <a class="btn sm" href="#device">{t('change')}</a>
           </div>
