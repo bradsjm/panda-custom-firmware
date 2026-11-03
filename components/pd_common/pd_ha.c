@@ -71,6 +71,10 @@ static const char *const s_effect_names[] = {
     "Music pulse",
     "Music level",
     "Music beat",
+    "Music bloom",
+    "Music rings",
+    "Music flow",
+    "Music spark",
 };
 
 /** Number of entries in the effect name table. */
@@ -671,6 +675,32 @@ static bool ha_cmd_reverse(const ha_msg_t *message)
     return ha_apply_patch(light, "Reverse command");
 }
 
+/** Applies one HA idle-music command. */
+static bool ha_cmd_idle_music(const ha_msg_t *message)
+{
+    bool idle_music = false; /* Requested idle music setting. */
+    bool valid = false;      /* True when the payload is ON or OFF. */
+    cJSON *light = NULL;     /* Settings light patch. */
+    if (ha_text_equals(message->payload, "ON")) {
+        idle_music = true;
+        valid = true;
+    } else if (ha_text_equals(message->payload, "OFF")) {
+        idle_music = false;
+        valid = true;
+    }
+    if (!valid) {
+        ESP_LOGD(TAG, "Idle music command ignored: invalid value");
+        return false;
+    }
+    light = cJSON_CreateObject();
+    if (light == NULL || !ha_add_bool(light, "idle_music", idle_music)) {
+        cJSON_Delete(light);
+        ESP_LOGE(TAG, "Idle music command: out of memory");
+        return false;
+    }
+    return ha_apply_patch(light, "Idle music command");
+}
+
 /** Saves debounced HA settings, then restarts the bar after one Home Assistant request. */
 static bool ha_cmd_restart(const ha_msg_t *message)
 {
@@ -753,6 +783,8 @@ static void ha_handle_message(const ha_msg_t *message)
         (void)ha_cmd_standby(message);
     } else if (ha_topic_is(message->topic, "/reverse/set")) {
         (void)ha_cmd_reverse(message);
+    } else if (ha_topic_is(message->topic, "/idle_music/set")) {
+        (void)ha_cmd_idle_music(message);
     } else if (ha_topic_is(message->topic, "/restart")) {
         (void)ha_cmd_restart(message);
     } else if (ha_topic_is(message->topic, "/identify")) {
@@ -1037,6 +1069,7 @@ static char *ha_build_state(void)
                                                                        : settings.manual.speed);
     ok = ok && ha_add_num(root, "standby_min", settings.standby_min);
     ok = ok && ha_add_str(root, "reverse", settings.reverse ? "ON" : "OFF");
+    ok = ok && ha_add_str(root, "idle_music", settings.idle_music ? "ON" : "OFF");
     ok = ok && ha_add_bool(root, "standby", light.standby);
 
     printer_object = ok ? cJSON_AddObjectToObject(root, "printer") : NULL;
@@ -1215,6 +1248,25 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "command_topic", command_topic) &&
          ha_add_str(component, "state_topic", state_topic) &&
          ha_add_str(component, "value_template", "{{ value_json.reverse }}") &&
+         ha_add_str(component, "payload_on", "ON") &&
+         ha_add_str(component, "payload_off", "OFF") &&
+         ha_add_str(component, "state_on", "ON") &&
+         ha_add_str(component, "state_off", "OFF") &&
+         ha_add_str(component, "entity_category", "config");
+    if (!ok) {
+        cJSON_Delete(components);
+        return NULL;
+    }
+
+    component = cJSON_AddObjectToObject(components, "idle_music");
+    ha_unique_id(uid, sizeof(uid), "idle_music");
+    ha_topic(command_topic, sizeof(command_topic), "/idle_music/set");
+    ok = component != NULL && ha_add_str(component, "platform", "switch") &&
+         ha_add_str(component, "name", "Music when idle") &&
+         ha_add_str(component, "unique_id", uid) &&
+         ha_add_str(component, "command_topic", command_topic) &&
+         ha_add_str(component, "state_topic", state_topic) &&
+         ha_add_str(component, "value_template", "{{ value_json.idle_music }}") &&
          ha_add_str(component, "payload_on", "ON") &&
          ha_add_str(component, "payload_off", "OFF") &&
          ha_add_str(component, "state_on", "ON") &&
@@ -1500,7 +1552,7 @@ static void ha_subscribe_all(void)
     /** Inbound topic suffixes relative to the base topic. */
     static const char *const suffixes[] = {
         "/light/set", "/mode/set", "/speed/set", "/standby/set", "/reverse/set",
-        "/restart", "/identify", "/printer/input",
+        "/idle_music/set", "/restart", "/identify", "/printer/input",
     };
     char topic[64]; /* Topic under construction. */
     size_t index = 0; /* Loop index over the suffixes. */

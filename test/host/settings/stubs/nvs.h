@@ -16,3 +16,4 @@ extern int fake_nvs_fail_write;       // When nonzero, nvs_set_str fails.
 extern int fake_nvs_writes;           // Count of successful nvs_set_str calls.
 extern char fake_nvs_opened[8][16];   // Names of every namespace ever opened.
 extern int fake_nvs_opened_n;         // Number of entries in fake_nvs_opened.
+const char *fake_nvs_text(const char *ns); // Stored "cfg" text of a namespace, or NULL when none.

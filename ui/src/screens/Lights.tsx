@@ -3,16 +3,16 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  MUSIC_FXS, ORDERS, STATES, TEMP_FXS, type AudioDoc, type ColorOrder, type LightMode, type LightSettings, type LightState, type MicState,
-  type MusicProfile, type Profile,
+  MUSIC_FXS, MUSIC_PALS, ORDERS, STATES, TEMP_FXS, type AudioDoc, type ColorOrder, type LightMode, type LightSettings, type LightState, type MicState,
+  type MusicFx, type MusicProfile, type Profile,
 } from '../api/types';
 import { cmd, get, saveCfg } from '../api/http';
 import { lang, t } from '../i18n';
 import { effSpeed, fxFrame, liveTemp } from '../lib/fx';
 import { THEMES, type ThemeId } from '../lib/themes';
-import { cfg, manualMode, musicMode, prefs, screen, st } from '../store';
+import { cfg, idleMusic, manualMode, musicMode, prefs, screen, st } from '../store';
 import {
-  arrowLeftRight, blend, hash, hourglass, loaderCircle, mic, play, power, save, slidersHorizontal, timer, undo2,
+  arrowLeftRight, audioLines, blend, hash, hourglass, loaderCircle, mic, play, power, save, slidersHorizontal, timer, undo2,
 } from '../icons';
 import { Icon } from '../parts/Icon';
 import { LedStrip } from '../parts/LedStrip';
@@ -166,6 +166,16 @@ async function setMode(mode: LightMode): Promise<void> {
   }
 }
 
+/* Saves the idle music switch at once, like the mode, and reverts the switch when the device refuses. */
+async function setIdleMusic(el: HTMLInputElement): Promise<void> {
+  try {
+    await saveCfg({ light: { idle_music: el.checked } });
+  } catch (err) {
+    el.checked = !el.checked;
+    toast((err as Error).message);
+  }
+}
+
 /* Tracks whether the browser tab is visible, so polling stops in a background tab. */
 function usePageVisible(): boolean {
   /* vis: true while the tab is visible. */
@@ -286,13 +296,15 @@ export function Lights(): JSX.Element | null {
   const c = cfg.value;
   const d = draft.value;
   if (!c || !d) return null;
-  /* m: true when the bar shows the manual light; mu: true in music mode; s: the state document; none: true without a printer source. */
+  /* m: true when the bar shows the manual light; mu: true in music mode; im: true when printer mode plays music while idle; s: the state document; none: true without a printer source. */
   const m = manualMode.value;
   const mu = musicMode.value;
+  const im = idleMusic.value;
   const s = st.value;
   const none = c.source === 'none';
-  /* md: the draft music profile. */
+  /* md: the draft music profile; pal: its palette, fixed when an older device does not report one. */
   const md = d.music;
+  const pal = md.palette ?? 'fixed';
   /* now: the state the bar follows now, only in printer mode; id: the state that the editor shows; p: its draft profile. */
   const now: LightState | '' = s && s.printer.link === 'live' && !m && !mu ? s.light.state : '';
   const id = sel.value;
@@ -329,6 +341,24 @@ export function Lights(): JSX.Element | null {
               <button type="button" data-mode="music" aria-pressed={mu} onClick={() => setMode('music')}>{t('mode_music')}</button>
             </div>
           </div>
+          {/* Idle music only applies when the bar follows a printer, so the switch shows in printer mode with a printer source. */}
+          {!none && c.light.mode === 'printer'
+            ? (
+              <div class="row" id="idleMusicRow">
+                <Icon i={audioLines} />
+                <div class="grow"><b id="imL">{t('idle_music')}</b><small id="imH">{t('idle_music_h')}</small></div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  id="idleMusic"
+                  aria-labelledby="imL"
+                  aria-describedby="imH"
+                  checked={!!c.light.idle_music}
+                  onChange={e => setIdleMusic(e.currentTarget)}
+                />
+              </div>
+            )
+            : null}
           <label class="field">
             <span><span>{t('brightness')}</span> <output id="briOut">{bri}%</output></span>
             <input
@@ -363,22 +393,34 @@ export function Lights(): JSX.Element | null {
           </div>
         </div>
       </div>
-      <div class="group" id="musicGroup" hidden={!mu}>
+      {/* The music profile applies in music mode and, with idle music on, while the printer is idle. */}
+      <div class="group" id="musicGroup" hidden={!mu && !im}>
         <h2>{t('music_title')}</h2>
         <div class="panel">
-          <p class="helptext" id="musicHelp">{t(none ? 'music_help' : 'music_help_printer')}</p>
+          <p class="helptext" id="musicHelp">{t(!mu ? 'music_help_idle' : none ? 'music_help' : 'music_help_printer')}</p>
           <MicRow state={s?.light.mic ?? 'off'} power={s?.light.power ?? c.light.power} />
-          <LevelMeter on={mu && screen.value === 'lights'} />
+          <LevelMeter on={(mu || im) && screen.value === 'lights'} />
           <div class="editor" id="musicEd">
             <div class="form2">
+              {/* Seven effects do not fit a segmented control on a phone, so the effect is a menu like the printer state effects. */}
               <div class="full">
-                <span class="lbl" id="mfxL">{t('effect')}</span>
-                <div class="seg" role="group" aria-labelledby="mfxL" aria-describedby="mfxH">
-                  {MUSIC_FXS.map(k => (
-                    <button key={k} type="button" data-mfx={k} aria-pressed={md.effect === k} onClick={() => patchMusic({ effect: k })}>{t(`mfx_${k}`)}</button>
+                <label>
+                  <span class="lbl">{t('effect')}</span>
+                  <select data-mk="effect" value={md.effect} aria-describedby="mfxH" onChange={e => patchMusic({ effect: e.currentTarget.value as MusicFx })}>
+                    {MUSIC_FXS.map(k => <option key={k} value={k}>{t(`mfx_${k}`)}</option>)}
+                  </select>
+                </label>
+                <small class="hint" id="mfxH" style={{ 'margin-top': '6px' }}>{t(`mfx_${md.effect}_h`)}</small>
+              </div>
+              {/* The palette picks where the base color comes from. It takes a full row, so the three labels stay on one line from 320 px. */}
+              <div class="full">
+                <span class="lbl" id="mpalL">{t('music_colors')}</span>
+                <div class="seg" role="group" aria-labelledby="mpalL" aria-describedby="mpalH" style={{ display: 'flex' }}>
+                  {MUSIC_PALS.map(k => (
+                    <button key={k} type="button" data-mpal={k} aria-pressed={pal === k} style={{ flex: '1 1 auto', padding: '7px 10px', 'white-space': 'nowrap' }} onClick={() => patchMusic({ palette: k })}>{t(`mpal_${k}`)}</button>
                   ))}
                 </div>
-                <small class="hint" id="mfxH" style={{ 'margin-top': '6px' }}>{t(`mfx_${md.effect}_h`)}</small>
+                <small class="hint" id="mpalH" style={{ 'margin-top': '6px' }}>{t(`mpal_${pal}_h`)}</small>
               </div>
               <label>
                 <span class="lbl">{t('color')}</span>
@@ -439,7 +481,12 @@ export function Lights(): JSX.Element | null {
           </div>
           <p class="hint lifenote">{t('life_note_l')}</p>
           <div class="editor" id="editor">
-            <div class="edhead"><h3>{t(`st_${id}`)}</h3><p class="hint">{t(`sth_${id}`)}</p></div>
+            <div class="edhead">
+              <h3>{t(`st_${id}`)}</h3>
+              <p class="hint">{t(`sth_${id}`)}</p>
+              {/* With idle music on, the Idle light shows only in a preview, so the editor says so. */}
+              {id === 'idle' && im ? <p class="hint" id="idleMusicNote" style={{ color: 'var(--text-2)' }}>{t('idle_music_on')}</p> : null}
+            </div>
             <div class="form2">
               <ProfileFields p={p} label={t(`st_${id}`)} onChange={np => putState(id, np)} minSpeed={fanEd && fanOk && p.speed_fan && !tempFx}>
                 {/* The fan switch follows the speed field. Only the direct printer connection reports the fan, and the temperature effects ignore it. The key gives each state its own switch, so changing states does not animate it. */}

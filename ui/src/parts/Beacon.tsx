@@ -3,7 +3,7 @@ import type { JSX } from 'preact';
 import { computed, signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { t } from '../i18n';
-import { SETUP_STEPS, cfg, manualMode, musicMode, reach, screen, setupStep, st } from '../store';
+import { SETUP_STEPS, cfg, idleMusic, manualMode, musicMode, reach, screen, setupStep, st } from '../store';
 import { cmd } from '../api/http';
 import { loaderCircle } from '../icons';
 import { paint, parseFrame, rgb, sc, type RGB } from '../lib/fx';
@@ -42,8 +42,11 @@ const caption = computed((): { a: string; b: string } | null => {
   } else if (manualMode.value) {
     a = t('cap_manual');
     b = fxName(c.light.manual.effect);
-  } else if (musicMode.value && !(c.source !== 'none' && s.printer.link === 'live' && L.state === 'error')) {
-    /* Music mode shows the music light unless a live printer error takes over. */
+  } else if (
+    (musicMode.value && !(c.source !== 'none' && s.printer.link === 'live' && L.state === 'error')) ||
+    (idleMusic.value && (s.printer.link !== 'live' || s.printer.phase === 'unknown' || L.state === 'idle'))
+  ) {
+    /* Music mode shows the music light unless a live printer error takes over. Idle music shows it for the idle and no-data lights, while light.state stays idle. */
     a = t('cap_music');
     b = t(`mfx_${c.light.music.effect}`);
   } else {

@@ -69,24 +69,41 @@ uint32_t pd_fx_clock_tick(pd_fx_clock_t *clock, uint32_t time_ms, pd_fx_t fx, ui
  */
 void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params);
 
+/** One ring of the rings effect: a wave that leaves the strip center on a beat. */
+typedef struct {
+    uint32_t birth_ms; /**< Render time when the ring left the center. */
+    pd_rgb_t color;    /**< Base color of the ring at birth. */
+    uint8_t level;     /**< Ring brightness at birth, 0..255. */
+    bool active;       /**< True when the slot has held a ring since the reset. */
+} pd_fx_music_ring_t;
+
 /** Caller-owned state of the music renderer. Zero it on entry to music mode. */
 typedef struct {
     uint16_t env_q8;       /**< Envelope after sensitivity, 0..255 in 1/256 steps. */
     uint16_t flash_q8;     /**< Beat flash level, 0..255 in 1/256 steps. */
-    uint16_t peak_q8;      /**< Peak mark of the level effect, 0..255 in 1/256 steps. */
+    uint16_t peak_q8;      /**< Peak mark of the level and bloom effects, 0..255 in 1/256 steps. */
     uint16_t peak_hold_ms; /**< Milliseconds left in the peak hold. */
     uint32_t beat_seq;     /**< Beat sequence of the previous frame. */
     uint32_t last_ms;      /**< Render time of the previous frame. */
-    uint8_t hue_offset;    /**< Hue rotation of the beat flash, 0..255. */
-    bool beat_seen;        /**< True after the first beat flash since the reset. */
-    bool primed;           /**< True when the state holds a previous frame. */
+    uint32_t rng;          /**< xorshift32 state of the spark effect. */
+    pd_fx_music_ring_t rings[4]; /**< Ring slots of the rings effect; the next new ring replaces the oldest. */
+    uint8_t flow_hist[PD_LED_MAX / 2u + 1u]; /**< Loudness history by distance from the center. */
+    uint8_t spark_level[PD_LED_MAX];         /**< Brightness of each spark pixel, 0 when the pixel is empty. */
+    int8_t spark_hue[PD_LED_MAX];            /**< Hue offset of each spark pixel, -48..48. */
+    uint16_t palette_beats; /**< New beats since the reset, used for the palette hue steps. */
+    uint16_t flow_accum;    /**< Flow push accumulator in level-milliseconds. */
+    uint8_t ring_next;      /**< Ring slot that the next new ring writes. */
+    uint8_t hue_offset;     /**< Palette hue rotation applied to the current frame, 0..255. */
+    bool primed;            /**< True when the state holds a previous frame. */
 } pd_fx_music_state_t;
 
 /**
  * Renders one music frame from the latest sound features. The caller owns the state and zeroes it
  * on entry to music mode. The renderer applies the sensitivity scale, then an envelope with an
- * immediate attack and a release of about 1.5 s at speed 1 and 80 ms at speed 100. Without a live
- * input the whole bar shows the dim base glow of the profile color.
+ * immediate attack and a release of about 1.5 s at speed 1 and 80 ms at speed 100. The palette
+ * rotates the profile hue: fixed keeps it, beat adds 40 wheel steps on each new beat, and rainbow
+ * turns once in about 16 s and adds 16 steps on each new beat. Without a live input the whole bar
+ * shows the dim base glow of the palette color.
  */
 void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd_audio_level_t *in,
                  uint32_t now_ms, pd_fx_music_state_t *st);

@@ -7,7 +7,8 @@ All JSON is UTF-8. Colors are `"#rrggbb"` lowercase. Unknown numbers are `null`.
 
 ## Settings document
 
-`GET /api/settings`, `POST /api/settings`, NVS storage, and export all use this shape.
+`GET /api/settings`, `POST /api/settings`, and export use this shape. The NVS record uses the same shape but keeps
+only `version` and the fields that differ from the defaults; loading applies it onto the defaults.
 A `POST` body may contain any subset. Absent fields keep their value.
 An empty string or absent value for `password`, `ap_password`, `access_code`, or `ha.password` keeps the stored value.
 
@@ -24,7 +25,8 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
     "power": true, "mode": "printer", "brightness": 50, "reverse": false,
     "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
     "manual": { "effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
-    "music":  { "effect": "pulse", "color": "#00b0ff", "brightness": 100, "speed": 50, "sensitivity": 50 },
+    "music":  { "effect": "pulse", "color": "#00b0ff", "palette": "fixed", "brightness": 100, "speed": 50, "sensitivity": 50 },
+    "idle_music": false,
     "states": {
       "idle":      { "effect": "breathing", "color": "#ffffff", "brightness": 25,  "speed": 30, "speed_fan": false, "fill": false, "rest": "#000000" },
       "preparing": { "effect": "wave",      "color": "#ffb000", "brightness": 70,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
@@ -50,7 +52,9 @@ Values and ranges:
 | profile `brightness` | 0..100 |
 | profile `speed` | 1..100. With `speed_fan` true, this is the slowest speed. |
 | profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it; the UI shows it for `preparing`, `printing`, and `paused`. |
-| `light.music.effect` | `pulse` (the whole bar follows the sound), `level` (a level bar with a falling peak pixel), `beat` (a flash and a hue step on each beat) |
+| `light.music.effect` | `pulse` (the whole bar follows the sound), `level` (a level bar with a falling peak pixel), `beat` (a flash on each beat), `bloom` (a level bar from the center to both ends), `rings` (each beat sends a ring from the center outward), `flow` (loudness colors stream from the center outward), `spark` (random sparks, denser when loud, a burst on each beat) |
+| `light.music.palette` | `fixed` (the profile color, default), `beat` (the hue steps on each beat), `rainbow` (the hue drifts through the wheel in about 16 s and steps on each beat) |
+| `light.idle_music` | `true`, `false` (default). Printer mode with a printer source: show the music profile instead of the idle and no-data lights. |
 | `light.music.brightness` | 0..100 |
 | `light.music.speed` | 1..100. How fast the light falls after a sound: about 1.5 s at 1, about 80 ms at 100. |
 | `light.music.sensitivity` | 1..100. Scales the level after automatic gain: ×0.25 at 1, ×1 at 50, ×4 at 100. |
@@ -71,10 +75,14 @@ before a downgrade.
 round trip. It honors `fill` like the other animated effects. Firmware older than 0.1.16 rejects
 `cylon` and loads default settings, so switch profiles off it before a downgrade.
 
-Music mode captures from the microphone only while `light.mode` is `music`, `light.power` is true, and no OTA
-upload runs. A live printer error still shows the error profile. Music mode has no standby and no finished hold.
+Music mode captures from the microphone only while `light.power` is true, no OTA upload runs, and either `light.mode`
+is `music` or idle music applies (`light.mode` `printer`, `light.idle_music` true, `source` not `none`). With idle music the
+microphone also stays on during a print. A live printer error still shows the error profile. Music mode has no standby and no
+finished hold. While idle music shows music, standby does not apply and `light.state` reports `idle`. Preparing, printing,
+paused, finished, and errors show their profiles.
 A record without `light.music` loads its defaults. Firmware older than 0.2.0 rejects `light.mode` `music`,
-so switch the mode before a downgrade.
+so switch the mode before a downgrade. Firmware older than 0.3.0 ignores `palette` and `idle_music`, but rejects the
+effects `bloom`, `rings`, `flow`, and `spark` and loads default settings, so switch to an older effect before a downgrade.
 
 Without credentials (`GET /api/settings`, default export), the secret fields are omitted and
 replaced by booleans: `wifi.password_set`, `wifi.ap_password_set`, `printer.access_code_set`, `ha.password_set`.
@@ -231,6 +239,7 @@ Base topic `panda_status/<id>`, where `<id>` is the 12-hex-digit lowercase MAC.
 | `<base>/speed/set` | in | `1`..`100` (music speed in music mode, otherwise manual profile speed) |
 | `<base>/standby/set` | in | `0` or `5`..`240` |
 | `<base>/reverse/set` | in | `ON` / `OFF` |
+| `<base>/idle_music/set` | in | `ON` / `OFF` (music when idle) |
 | `<base>/restart` | in | `PRESS` restarts the bar |
 | `<base>/identify` | in | `PRESS` runs the color test |
 | `<base>/printer/input` | in | HA printer input, below |
@@ -240,7 +249,7 @@ State payload:
 
 ```json
 {"state":"ON","brightness":128,"color":{"r":255,"g":255,"b":255},"color_mode":"rgb","effect":"Printer status",
- "mode":"printer","speed":50,"standby_min":120,"reverse":"OFF","standby":false,
+ "mode":"printer","speed":50,"standby_min":120,"reverse":"OFF","idle_music":"OFF","standby":false,
  "printer":{"phase":"printing","progress":47,"remaining_min":83,"stage":"","link":"live",
             "name":"Workshop P1S","ip":"192.168.1.42","last_event":"Printer moved to 192.168.1.63"},
  "system":{"rssi":-58,"ip":"192.168.1.50","uptime_s":12345}}
@@ -250,12 +259,13 @@ State payload:
 `system.ip` is the station IPv4 address, or `""` when there is no station IP.
 `system.uptime_s` is the seconds since boot. The publish rate and the other fields do not change.
 
-In music mode the state reports `"mode":"music"`, the music effect (`Music pulse`, `Music level`, or `Music beat`),
+In music mode the state reports `"mode":"music"`, the music effect (`Music pulse`, `Music level`, `Music beat`, `Music bloom`,
+`Music rings`, `Music flow`, or `Music spark`),
 `music.color`, `music.brightness` scaled to 0..255, and `music.speed`.
 
 Light commands on `<base>/light/set`:
 
-- Effect `Music pulse`, `Music level`, or `Music beat` selects music mode and that music effect.
+- An effect whose name starts with `Music` selects music mode and that music effect.
 - In music mode, `color` and `brightness` write `music.color` and `music.brightness`, and the mode stays music.
 - In the other modes, a color selects manual mode and writes `manual.color`, and brightness alone writes the master brightness.
 
@@ -287,6 +297,7 @@ Components:
 | `speed` | `number` | Effect speed | `config` |
 | `standby` | `number` | Standby timeout | `config` |
 | `reverse` | `switch` | Reverse | `config` |
+| `idle_music` | `switch` | Music when idle | `config` |
 | `printer_state` | `sensor` | Printer state | none |
 | `progress` | `sensor` | Progress | none |
 | `remaining` | `sensor` | Remaining time | none |
@@ -300,7 +311,7 @@ Components:
 
 Unique IDs are `panda_status_<id>_<key>`. The light lists the effects `Printer status`, `Static`,
 `Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, `Thermometer`,
-`Cylon`, `Music pulse`, `Music level`, and `Music beat`.
+`Cylon`, `Music pulse`, `Music level`, `Music beat`, `Music bloom`, `Music rings`, `Music flow`, and `Music spark`.
 The Mode select shows `Printer status`, `Custom color`, and `Music`. Its commands send `printer`,
 `manual`, or `music` on `<base>/mode/set`.
 Standby timeout uses the unit `min` and the device class `duration`.

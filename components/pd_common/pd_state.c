@@ -62,7 +62,12 @@ static const char *const s_link_names[] = {
 static const char *const s_source_names[] = {"none", "bambu", "ha"};
 
 /** Wire names of the music effects, indexed by pd_music_fx_t. */
-static const char *const s_music_fx_names[PD_MFX_COUNT] = {"pulse", "level", "beat"};
+static const char *const s_music_fx_names[PD_MFX_COUNT] = {
+    "pulse", "level", "beat", "bloom", "rings", "flow", "spark",
+};
+
+/** Wire names of the music palettes, indexed by pd_music_palette_t. */
+static const char *const s_music_palette_names[PD_MPAL_COUNT] = {"fixed", "beat", "rainbow"};
 
 /** Number of elements of a static array. */
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
@@ -157,6 +162,24 @@ bool pd_music_fx_parse(const char *name, pd_music_fx_t *out)
         return false;
     }
     *out = (pd_music_fx_t)idx;
+    return true;
+}
+
+/** Returns the wire name of a music palette, or "fixed" for an out-of-range value. */
+const char *pd_music_palette_name(pd_music_palette_t pal)
+{
+    return ((unsigned)pal < PD_MPAL_COUNT) ? s_music_palette_names[pal] : "fixed";
+}
+
+/** Parses a music palette wire name. Returns false for an unknown name. */
+bool pd_music_palette_parse(const char *name, pd_music_palette_t *out)
+{
+    int idx = name_index(s_music_palette_names, PD_MPAL_COUNT, name); /* Table index or -1. */
+
+    if (idx < 0 || out == NULL) {
+        return false;
+    }
+    *out = (pd_music_palette_t)idx;
     return true;
 }
 

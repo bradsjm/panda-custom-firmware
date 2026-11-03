@@ -359,6 +359,10 @@ static bool update_standby(const light_cmd_t *cmd, int64_t now_us)
     if (s_cfg.mode != PD_MODE_PRINTER || s_cfg.standby_min == 0 || s_snap.source == PD_SRC_NONE) {
         return false;
     }
+    /* Idle music shows the music render instead of a sleeping idle light. */
+    if (s_cfg.idle_music) {
+        return false;
+    }
     /* Only an idle light without a preview sleeps. This includes a finished or failed printer after the hold. */
     if (resolve_state() != PD_ST_IDLE || cmd->preview) {
         return false;
@@ -477,6 +481,13 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
         out->profile = &s_cfg.state[PD_ST_FINISHED];
         out->brightness = out->profile->brightness;
         out->state = PD_ST_FINISHED;
+        return;
+    }
+    /* Idle music replaces the idle and no-data lights of printer mode with the music render. */
+    if (printer_mode && s_cfg.idle_music && s_snap.source != PD_SRC_NONE && st == PD_ST_IDLE) {
+        out->kind = PLAN_MUSIC;
+        out->brightness = s_cfg.music.brightness;
+        out->state = PD_ST_IDLE;
         return;
     }
     /* Without a bound printer the bar shows the manual light. */

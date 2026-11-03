@@ -907,46 +907,79 @@ static pd_audio_level_t sound(uint8_t level, uint32_t beat_seq)
     return in;
 }
 
+static int same_color(pd_rgb_t a, pd_rgb_t b)
+{
+    return a.r == b.r && a.g == b.g && a.b == b.b;
+}
+
+static int frame_symmetric(const pd_fx_frame_t *frame)
+{
+    for (size_t i = 0; i < frame->count; i++) {
+        size_t mirror = frame->count - 1u - i;
+
+        if (!same_color(frame->px[i], frame->px[mirror])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static size_t spark_count(const pd_fx_music_state_t *st, size_t count)
+{
+    size_t lit = 0;
+
+    for (size_t i = 0; i < count; i++) {
+        if (st->spark_level[i] != 0u) {
+            lit++;
+        }
+    }
+    return lit;
+}
+
 /*
- * Invariants: the shared music contract says that no sound (level 0) or no live capture shows the
- * base glow of the profile colour at 20 percent before gamma, for every music effect, and the bar never
- * goes fully dark in music mode. The glow must survive gamma and 50 percent master brightness on the
- * strip. Plausible defects: a renderer branch that returns black, uses a fixed white glow, ignores the
- * profile colour, or a glow so low that gamma rounds it to zero. No existing test builds a music frame, because
- * pd_fx_music() is new; the closest test, test_effects(), covers the printer profiles only. This
- * test is stronger than the existing tests because it covers all three effects and both silence
- * paths, and it checks that a non-white profile colour reaches the glow.
+ * Invariants: silence on a live input and a dead microphone both show the base glow of the palette color
+ * at 20 percent before gamma, for every music effect and every palette, and the bar never goes dark.
+ * Plausible defects: a renderer branch returns black, a new effect forgets the glow floor, a palette
+ * shifts the bar but not the glow, or the glow becomes too low for gamma at 50 percent master brightness.
+ * The old test covered only pulse, level, and beat with the fixed palette, so it cannot detect a missing
+ * floor in bloom, rings, flow, or spark, or a palette that leaves the glow unchanged.
  */
 static void test_music_glow(void)
 {
-    static const pd_music_fx_t fxs[] = {PD_MFX_PULSE, PD_MFX_LEVEL, PD_MFX_BEAT};
+    static const pd_music_fx_t fxs[] = {PD_MFX_PULSE, PD_MFX_LEVEL, PD_MFX_BEAT, PD_MFX_BLOOM,
+                                        PD_MFX_RINGS, PD_MFX_FLOW, PD_MFX_SPARK};
+    static const pd_music_palette_t pals[] = {PD_MPAL_FIXED, PD_MPAL_BEAT, PD_MPAL_RAINBOW};
+    pd_rgb_t color = {0, 176, 255};
+    pd_rgb_t glow = {0, 35, 51};
     pd_fx_frame_t frame;
 
-    for (size_t k = 0; k < sizeof(fxs) / sizeof(fxs[0]); k++) {
-        pd_music_t m = make_music(fxs[k], (pd_rgb_t){255, 255, 255}, 50, 50);
-        pd_fx_music_state_t st;
-        pd_audio_level_t in = sound(0, 0);
+    for (size_t f = 0; f < sizeof(fxs) / sizeof(fxs[0]); f++) {
+        for (size_t p = 0; p < sizeof(pals) / sizeof(pals[0]); p++) {
+            pd_music_t m = make_music(fxs[f], color, 50, 50);
+            pd_fx_music_state_t st;
+            pd_audio_level_t in = sound(0, 0);
 
-        /* A dead microphone shows the base glow only. */
-        in.live = false;
-        memset(&st, 0, sizeof(st));
-        pd_fx_music(&frame, 25, &m, &in, 0, &st);
-        CHECK(frame.count == 25);
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(px_is(&frame, i, 51, 51, 51));
-        }
-        /* Silence on a live input shows the same glow. */
-        in.live = true;
-        memset(&st, 0, sizeof(st));
-        pd_fx_music(&frame, 25, &m, &in, 0, &st);
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(px_is(&frame, i, 51, 51, 51));
+            m.palette = pals[p];
+            /* Silence on a live input shows the base glow from every effect and palette. */
+            memset(&st, 0, sizeof(st));
+            pd_fx_music(&frame, 25, &m, &in, 0, &st);
+            CHECK(frame.count == 25);
+            for (size_t i = 0; i < 25; i++) {
+                CHECK(same_color(frame.px[i], glow));
+            }
+            /* A dead microphone shows the same glow. */
+            in.live = false;
+            memset(&st, 0, sizeof(st));
+            pd_fx_music(&frame, 25, &m, &in, 0, &st);
+            for (size_t i = 0; i < 25; i++) {
+                CHECK(same_color(frame.px[i], glow));
+            }
         }
     }
 
     /* The glow follows the profile colour and stays lit after gamma at 50 percent master brightness. */
     {
-        pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){0, 176, 255}, 50, 50);
+        pd_music_t m = make_music(PD_MFX_PULSE, color, 50, 50);
         pd_fx_music_state_t st;
         pd_audio_level_t in = sound(0, 0);
 
@@ -956,6 +989,22 @@ static void test_music_glow(void)
         /* pd_light.c write_strip scales gamma output by (v * 127 + 127) / 255 at 50 percent. */
         CHECK((pd_fx_gamma(frame.px[0].g) * 127u + 127u) / 255u >= 1u);
         CHECK((pd_fx_gamma(frame.px[0].b) * 127u + 127u) / 255u >= 1u);
+    }
+
+    /* The rainbow palette moves the glow hue with time even without sound. */
+    {
+        pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 0, 0}, 50, 50);
+        pd_fx_music_state_t st;
+        pd_audio_level_t in = sound(0, 0);
+        pd_rgb_t want = {26, 51, 0};
+
+        m.palette = PD_MPAL_RAINBOW;
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 4000, &st);
+        CHECK(st.hue_offset == 64);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(same_color(frame.px[i], want));
+        }
     }
     printf("music glow ok\n");
 }
@@ -1091,12 +1140,12 @@ static void test_music_level(void)
 }
 
 /*
- * Invariants: a new beat_seq flashes the bar to full and steps the hue by about 40 steps on the
- * 256-step wheel, starting from the profile colour; a repeated beat_seq does not flash again, and
- * the flash fades with the release speed. Plausible defects: a beat_seq comparison that flashes on
- * every frame or never flashes, a hue that does not step, or a first flash that starts away from
- * the profile colour. No existing test calls the music renderer, so no other test protects this
- * contract. The test primes the state before the first beat, which a single-frame test cannot do.
+ * Invariants: a new beat_seq flashes the bar to full in the palette base color, and the fixed palette
+ * keeps the profile hue, so the flash starts and stays at the profile color. A repeated sequence does not
+ * flash again and the flash fades with the release speed. Plausible defects: the removed built-in hue step
+ * is still applied, the flash uses the profile color instead of the palette base, or a repeated sequence
+ * retriggers. The old test asserted the built-in 40-step hue rotation that the palette contract removes, so
+ * it would fail on correct code; this test keeps the flash and fade coverage for the fixed palette.
  */
 static void test_music_beat(void)
 {
@@ -1123,17 +1172,15 @@ static void test_music_beat(void)
     CHECK(frame.px[0].r < 255);
     CHECK(st.flash_q8 < 65280);
 
-    /* The next new beat flashes again and steps the hue by 40 wheel steps. */
+    /* The next new beat flashes again in the profile colour: the fixed palette keeps the hue. */
     in.beat_seq = 2;
     pd_fx_music(&frame, 25, &m, &in, 30, &st);
-    CHECK(!px_is(&frame, 0, 255, 0, 0));
-    CHECK(frame.px[0].r == 255 && frame.px[0].g > 100 && frame.px[0].b == 0);
-    CHECK(st.hue_offset == 40);
+    CHECK(px_is(&frame, 0, 255, 0, 0));
+    CHECK(st.hue_offset == 0);
 
-    /* A repeated sequence keeps the stepped hue and keeps fading. */
+    /* A repeated sequence keeps fading. */
     pd_fx_music(&frame, 25, &m, &in, 40, &st);
     CHECK(frame.px[0].r < 255);
-    CHECK(frame.px[0].g > 100);
     printf("music beat ok\n");
 }
 
@@ -1179,6 +1226,391 @@ static void test_music_release(void)
     printf("music release ok: speed 1 %u ms, speed 100 %u ms\n", (unsigned)slow, (unsigned)fast);
 }
 
+/*
+ * Invariants: fixed keeps the profile hue, beat adds exactly 40 wheel steps to the profile hue on every new
+ * beat, and rainbow drifts one full turn in about 16 s and adds 16 steps on every new beat. The palette
+ * rotates hue while keeping saturation and value. Plausible defects: a palette that skips or double-counts
+ * a beat, wraps the rainbow at the wrong time, or changes the profile value instead of only its hue. No
+ * existing test covers the palette; test_music_beat covers only the flash and fade path.
+ */
+static void test_music_palette(void)
+{
+    pd_fx_frame_t frame;
+    pd_audio_level_t in = sound(255, 0);
+    pd_fx_music_state_t st;
+    pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 0, 0}, 100, 50);
+
+    /* Fixed keeps the profile hue through beats and time. */
+    m.palette = PD_MPAL_FIXED;
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(px_is(&frame, 0, 255, 0, 0));
+    CHECK(st.hue_offset == 0);
+    in.beat_seq = 1;
+    pd_fx_music(&frame, 25, &m, &in, 20, &st);
+    CHECK(px_is(&frame, 0, 255, 0, 0));
+    in.beat_seq = 2;
+    pd_fx_music(&frame, 25, &m, &in, 40, &st);
+    CHECK(px_is(&frame, 0, 255, 0, 0));
+    CHECK(st.hue_offset == 0);
+
+    /* Beat adds 40 wheel steps to the profile hue on every new beat. */
+    m.palette = PD_MPAL_BEAT;
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(st.hue_offset == 0);
+    in.beat_seq = 1;
+    pd_fx_music(&frame, 25, &m, &in, 20, &st);
+    CHECK(st.hue_offset == 40);
+    CHECK(px_is(&frame, 0, 255, 237, 0));
+    in.beat_seq = 2;
+    pd_fx_music(&frame, 25, &m, &in, 40, &st);
+    CHECK(st.hue_offset == 80);
+    CHECK(px_is(&frame, 0, 36, 255, 0));
+    in.beat_seq = 3;
+    pd_fx_music(&frame, 25, &m, &in, 60, &st);
+    CHECK(st.hue_offset == 120);
+    CHECK(px_is(&frame, 0, 0, 255, 201));
+
+    /* Rainbow drifts with time and adds 16 steps on each new beat. */
+    m.palette = PD_MPAL_RAINBOW;
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(st.hue_offset == 0);
+    pd_fx_music(&frame, 25, &m, &in, 4000, &st);
+    CHECK(st.hue_offset == 64);
+    CHECK(px_is(&frame, 0, 131, 255, 0));
+    in.beat_seq = 1;
+    pd_fx_music(&frame, 25, &m, &in, 4000, &st);
+    CHECK(st.hue_offset == 80);
+    CHECK(px_is(&frame, 0, 36, 255, 0));
+    in.beat_seq = 2;
+    pd_fx_music(&frame, 25, &m, &in, 4000, &st);
+    CHECK(st.hue_offset == 96);
+    CHECK(px_is(&frame, 0, 0, 255, 59));
+
+    /* A run without beats turns the full wheel in 16 s. */
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    pd_fx_music(&frame, 25, &m, &in, 8000, &st);
+    CHECK(st.hue_offset == 128);
+    pd_fx_music(&frame, 25, &m, &in, 15999, &st);
+    CHECK(st.hue_offset == 255);
+    pd_fx_music(&frame, 25, &m, &in, 16000, &st);
+    CHECK(st.hue_offset == 0);
+    printf("music palette ok\n");
+}
+
+/*
+ * Invariants: bloom is symmetric about the center at odd and even counts, the bar starts at the center and
+ * grows to both ends with a partial boundary, the peak holds about 0.5 s and then falls inward, and the hue
+ * runs from the base at the center to +60 at the ends. Plausible defects: an off-by-one center for even
+ * counts, a bar measured from the strip start, a peak that never moves or holds forever, or a hue gradient
+ * that runs in the wrong direction. No existing test renders bloom; test_music_level covers the one-sided
+ * level bar, which has a different center and no gradient.
+ */
+static void test_music_bloom(void)
+{
+    pd_fx_frame_t frame;
+    pd_audio_level_t in = sound(128, 0);
+    pd_fx_music_state_t st;
+    pd_music_t m = make_music(PD_MFX_BLOOM, (pd_rgb_t){255, 255, 255}, 1, 50);
+
+    /* A half level lights six distance steps on each side, then a boundary and the glow. */
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(frame.count == 25);
+    CHECK(frame_symmetric(&frame));
+    CHECK(px_is(&frame, 12, 255, 255, 255));
+    CHECK(px_is(&frame, 7, 255, 255, 255));
+    CHECK(px_is(&frame, 6, 157, 157, 157));
+    CHECK(px_is(&frame, 5, 51, 51, 51));
+
+    /* An even pixel count keeps both middle pixels at the center. */
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 24, &m, &in, 0, &st);
+    CHECK(frame_symmetric(&frame));
+    CHECK(px_is(&frame, 11, 255, 255, 255));
+    CHECK(px_is(&frame, 12, 255, 255, 255));
+    CHECK(px_is(&frame, 10, 255, 255, 255));
+    CHECK(px_is(&frame, 5, 55, 55, 55));
+    CHECK(px_is(&frame, 4, 51, 51, 51));
+
+    /* A full level lights the whole bar, with the base hue at the center and +60 at the ends. */
+    m.color.r = 255;
+    m.color.g = 0;
+    m.color.b = 0;
+    memset(&st, 0, sizeof(st));
+    in.level = 255;
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(px_is(&frame, 12, 255, 0, 0));
+    CHECK(px_is(&frame, 13, 255, 29, 0));
+    CHECK(px_is(&frame, 24, 155, 255, 0));
+
+    /* A full level holds the peak at both ends for about 0.5 s, then it falls inward. */
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(st.peak_q8 == st.env_q8);
+    in.level = 0;
+    pd_fx_music(&frame, 25, &m, &in, 400, &st);
+    CHECK(st.peak_q8 > st.env_q8);
+    CHECK(px_is(&frame, 0, 155, 255, 0));
+    CHECK(px_is(&frame, 24, 155, 255, 0));
+    pd_fx_music(&frame, 25, &m, &in, 900, &st);
+    CHECK(st.peak_q8 < 65280);
+    CHECK(st.peak_q8 > st.env_q8);
+    CHECK(px_is(&frame, 0, 51, 0, 0));
+    CHECK(px_is(&frame, 24, 51, 0, 0));
+    CHECK(px_is(&frame, 3, 244, 255, 0));
+    pd_fx_music(&frame, 25, &m, &in, 1600, &st);
+    CHECK(px_is(&frame, 9, 255, 88, 0));
+    CHECK(px_is(&frame, 7, 51, 0, 0));
+    printf("music bloom ok\n");
+}
+
+/*
+ * Invariants: each new beat starts a symmetric ring at the center, travel takes about 600 ms at speed 1 and
+ * 250 ms at speed 100, the effect keeps at most four slots with the oldest replaced, and birth brightness
+ * is at least 50 percent. Plausible defects: a ring that moves only one way, a travel time that ignores the
+ * speed, a fifth ring that overwrites a live younger ring, or a birth level below the minimum. No existing
+ * test renders rings; test_music_beat covers only the beat flash.
+ */
+static void test_music_rings(void)
+{
+    pd_fx_frame_t frame;
+    pd_audio_level_t in = sound(255, 0);
+    pd_fx_music_state_t st;
+    pd_music_t m = make_music(PD_MFX_RINGS, (pd_rgb_t){255, 255, 255}, 1, 50);
+    uint32_t seen = 0;
+    uint32_t start = 10;
+
+    /* The first beat starts a ring at the center and leaves the ends at the glow. */
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    in.beat_seq = 1;
+    pd_fx_music(&frame, 25, &m, &in, start, &st);
+    CHECK(frame_symmetric(&frame));
+    CHECK(px_is(&frame, 12, 255, 255, 255));
+    CHECK(px_is(&frame, 0, 51, 51, 51));
+    CHECK(px_is(&frame, 24, 51, 51, 51));
+
+    /* At speed 1 the ring reaches the end in about 600 ms. */
+    for (uint32_t t = start + 5; t <= start + 1200; t += 5) {
+        pd_fx_music(&frame, 25, &m, &in, t, &st);
+        if (frame.px[24].r > 60) {
+            seen = t - start;
+            break;
+        }
+    }
+    CHECK(seen >= 480 && seen <= 720);
+    printf("music rings speed 1 travel %u ms\n", (unsigned)seen);
+
+    /* At speed 100 the ring reaches the end in about 250 ms. */
+    m.speed = 100;
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    in.beat_seq = 1;
+    pd_fx_music(&frame, 25, &m, &in, start, &st);
+    seen = 0;
+    for (uint32_t t = start + 5; t <= start + 1200; t += 5) {
+        pd_fx_music(&frame, 25, &m, &in, t, &st);
+        if (frame.px[24].r > 60) {
+            seen = t - start;
+            break;
+        }
+    }
+    CHECK(seen >= 200 && seen <= 300);
+    printf("music rings speed 100 travel %u ms\n", (unsigned)seen);
+
+    /* A new ring replaces the oldest slot, so the effect keeps at most four rings. */
+    m.speed = 1;
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    for (uint32_t beat = 1; beat <= 5; beat++) {
+        in.beat_seq = beat;
+        pd_fx_music(&frame, 25, &m, &in, 10u * beat, &st);
+    }
+    {
+        size_t active = 0;
+
+        for (size_t k = 0; k < 4; k++) {
+            if (st.rings[k].active) {
+                active++;
+            }
+        }
+        CHECK(active == 4);
+        CHECK(st.ring_next == 1);
+        /* The newest ring took the slot of the oldest ring. */
+        CHECK(st.rings[0].birth_ms == 50);
+        CHECK(st.rings[1].birth_ms == 20);
+    }
+
+    /* A ring keeps at least half brightness even when the level at birth is zero. */
+    memset(&st, 0, sizeof(st));
+    in = sound(0, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    in.beat_seq = 1;
+    pd_fx_music(&frame, 25, &m, &in, 10, &st);
+    CHECK(px_is(&frame, 12, 128, 128, 128));
+
+    /* The even count mirrors around the middle pair. */
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 24, &m, &in, 0, &st);
+    in.beat_seq = 1;
+    pd_fx_music(&frame, 24, &m, &in, 100, &st);
+    pd_fx_music(&frame, 24, &m, &in, 160, &st);
+    CHECK(frame_symmetric(&frame));
+    printf("music rings ok\n");
+}
+
+/*
+ * Invariants: the center pixel follows the current loudness, older values move outward at about 10 pixels
+ * per second at speed 1 and 30 at speed 100, and the hue moves by loudness * 170 / 255 while the value
+ * follows loudness. Plausible defects: a stream that never shifts, a push rate that ignores speed, a hue
+ * that is fixed or inverted, or a value that ignores loudness. No existing test renders flow; the level
+ * test covers a different one-sided renderer.
+ */
+static void test_music_flow(void)
+{
+    static const uint8_t levels[] = {64, 128, 191, 255};
+    static const uint8_t want[][3] = {{64, 62, 0}, {3, 128, 0}, {0, 191, 182}, {0, 12, 255}};
+    pd_fx_frame_t frame;
+    pd_audio_level_t in = sound(255, 0);
+    pd_fx_music_state_t st;
+    pd_music_t m = make_music(PD_MFX_FLOW, (pd_rgb_t){255, 0, 0}, 1, 50);
+
+    /* The center pixel follows the current loudness and its hue. */
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(frame_symmetric(&frame));
+    CHECK(px_is(&frame, 12, 0, 12, 255));
+    CHECK(px_is(&frame, 13, 51, 0, 0));
+
+    /* The loudness-to-hue mapping keeps the base hue when quiet and moves two thirds of the wheel when loud. */
+    for (size_t k = 0; k < sizeof(levels) / sizeof(levels[0]); k++) {
+        memset(&st, 0, sizeof(st));
+        in = sound(levels[k], 0);
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        CHECK(px_is(&frame, 12, want[k][0], want[k][1], want[k][2]));
+    }
+
+    /* At speed 100 one value moves outward about every 33 ms. */
+    m = make_music(PD_MFX_FLOW, (pd_rgb_t){255, 0, 0}, 100, 1);
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(px_is(&frame, 12, 64, 62, 0));
+    in.level = 0;
+    pd_fx_music(&frame, 25, &m, &in, 34, &st);
+    CHECK(px_is(&frame, 12, 51, 0, 0));
+    CHECK(px_is(&frame, 13, 64, 62, 0));
+    pd_fx_music(&frame, 25, &m, &in, 67, &st);
+    CHECK(px_is(&frame, 14, 64, 62, 0));
+
+    /* At speed 1 one value moves outward every 100 ms. */
+    m = make_music(PD_MFX_FLOW, (pd_rgb_t){255, 0, 0}, 1, 1);
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(px_is(&frame, 12, 64, 62, 0));
+    in.level = 0;
+    pd_fx_music(&frame, 25, &m, &in, 100, &st);
+    CHECK(px_is(&frame, 12, 51, 37, 0));
+    CHECK(px_is(&frame, 13, 64, 62, 0));
+    pd_fx_music(&frame, 25, &m, &in, 200, &st);
+    CHECK(px_is(&frame, 14, 64, 62, 0));
+
+    /* Over a longer window the history moves ten pixels in one second at speed 1 and thirty per second at speed 100. */
+    m = make_music(PD_MFX_FLOW, (pd_rgb_t){255, 0, 0}, 1, 1);
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    in.level = 0;
+    pd_fx_music(&frame, 25, &m, &in, 1000, &st);
+    CHECK(st.flow_hist[10] == 64);
+    printf("music flow speed 1 rate %u px/s\n", (unsigned)(10u * 1000u / 1000u));
+    m.speed = 100;
+    memset(&st, 0, sizeof(st));
+    in = sound(255, 0);
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    in.level = 0;
+    pd_fx_music(&frame, 25, &m, &in, 100, &st);
+    CHECK(st.flow_hist[3] == 64);
+    printf("music flow speed 100 rate %u px/s\n", (unsigned)(3u * 1000u / 100u));
+
+    /* The even count mirrors around the middle pair. */
+    memset(&st, 0, sizeof(st));
+    in = sound(128, 0);
+    pd_fx_music(&frame, 24, &m, &in, 0, &st);
+    CHECK(frame_symmetric(&frame));
+    printf("music flow ok\n");
+}
+
+/*
+ * Invariants: the spark generator is deterministic for the same input, a loud frame spawns level / 64
+ * sparks, each new beat adds six sparks, and sparks fade to the glow at the release speed. Plausible
+ * defects: a generator seeded from a global or the clock, a missing or repeated beat burst, a spawn count
+ * off by one, or sparks that never clear. No existing test renders spark; the glow test covers only the
+ * empty frame.
+ */
+static void test_music_spark(void)
+{
+    pd_fx_frame_t a;
+    pd_fx_frame_t b;
+    pd_fx_music_state_t sa;
+    pd_fx_music_state_t sb;
+    pd_music_t m = make_music(PD_MFX_SPARK, (pd_rgb_t){255, 255, 255}, 100, 50);
+    pd_audio_level_t in = sound(0, 0);
+
+    /* Two renderers with the same input make the same random sparks. */
+    memset(&sa, 0, sizeof(sa));
+    memset(&sb, 0, sizeof(sb));
+    for (uint32_t t = 0; t <= 500; t += 10) {
+        in.level = (uint8_t)((t / 10u) * 13u);
+        in.beat_seq = t / 100u;
+        pd_fx_music(&a, 25, &m, &in, t, &sa);
+        pd_fx_music(&b, 25, &m, &in, t, &sb);
+        CHECK(a.count == b.count);
+        CHECK(memcmp(a.px, b.px, a.count * sizeof(a.px[0])) == 0);
+    }
+
+    /* A loud frame spawns three sparks, and a new beat adds six more. */
+    memset(&sa, 0, sizeof(sa));
+    in = sound(255, 0);
+    pd_fx_music(&a, 100, &m, &in, 0, &sa);
+    CHECK(spark_count(&sa, 100) == 3);
+    memset(&sa, 0, sizeof(sa));
+    in = sound(0, 0);
+    pd_fx_music(&a, 100, &m, &in, 0, &sa);
+    CHECK(spark_count(&sa, 100) == 0);
+    in.beat_seq = 1;
+    pd_fx_music(&a, 100, &m, &in, 10, &sa);
+    CHECK(spark_count(&sa, 100) == 6);
+
+    /* Without new sparks the beat burst fades to the glow at the release speed. */
+    memset(&sa, 0, sizeof(sa));
+    in = sound(0, 0);
+    pd_fx_music(&a, 25, &m, &in, 0, &sa);
+    in.beat_seq = 1;
+    pd_fx_music(&a, 25, &m, &in, 10, &sa);
+    CHECK(spark_count(&sa, 25) == 6);
+    for (uint32_t t = 20; t <= 210; t += 10) {
+        pd_fx_music(&a, 25, &m, &in, t, &sa);
+    }
+    CHECK(spark_count(&sa, 25) == 0);
+    for (size_t i = 0; i < 25; i++) {
+        CHECK(px_is(&a, i, 51, 51, 51));
+    }
+    printf("music spark ok\n");
+}
+
+
 int main(void)
 {
     test_effective_speed();
@@ -1199,6 +1631,11 @@ int main(void)
     test_music_sensitivity();
     test_music_level();
     test_music_beat();
+    test_music_palette();
+    test_music_bloom();
+    test_music_rings();
+    test_music_flow();
+    test_music_spark();
     test_music_release();
 
     if (g_failures != 0) {

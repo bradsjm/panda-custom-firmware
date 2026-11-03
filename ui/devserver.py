@@ -34,10 +34,10 @@ LOCK = threading.RLock()
 T0 = time.monotonic()
 # Default light profiles from API.md.
 DEFAULT_LIGHT = {
-    "power": True, "mode": "printer", "brightness": 50, "reverse": False,
+    "power": True, "mode": "printer", "idle_music": False, "brightness": 50, "reverse": False,
     "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
     "manual": {"effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
-    "music": {"effect": "pulse", "color": "#00b0ff", "brightness": 100, "speed": 50, "sensitivity": 50},
+    "music": {"effect": "pulse", "palette": "fixed", "color": "#00b0ff", "brightness": 100, "speed": 50, "sensitivity": 50},
     "states": {
         "idle": {"effect": "breathing", "color": "#ffffff", "brightness": 25, "speed": 30, "speed_fan": False, "fill": False, "rest": "#000000"},
         "preparing": {"effect": "wave", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
@@ -49,8 +49,10 @@ DEFAULT_LIGHT = {
 }
 # Light modes from API.md.
 MODES = ("printer", "manual", "music")
-# Music effects from API.md.
-MUSIC_FXS = ("pulse", "level", "beat")
+# Music effects from API.md, in wire order.
+MUSIC_FXS = ("pulse", "level", "beat", "bloom", "rings", "flow", "spark")
+# Music palettes from API.md: the profile color, a hue step on each beat, or a drifting rainbow.
+MUSIC_PALS = ("fixed", "beat", "rainbow")
 # Music profile number fields and their ranges, as the firmware checks them.
 MUSIC_RANGES = {"brightness": (0, 100), "speed": (1, 100), "sensitivity": (1, 100)}
 # Secret fields per group, replaced by *_set booleans without credentials.
@@ -66,11 +68,13 @@ def check_profile(p: dict) -> None:
 
 
 def check_music(m) -> None:
-    """Checks a partial music profile like the firmware: an object, a known effect, a #rrggbb color, and whole numbers in range. Extra keys are ignored."""
+    """Checks a partial music profile like the firmware: an object, a known effect and palette, a #rrggbb color, and whole numbers in range. Extra keys are ignored."""
     if not isinstance(m, dict):
         raise ValueError('"music" must be an object')
     if "effect" in m and m["effect"] not in MUSIC_FXS:
         raise ValueError("light.music.effect must be one of: " + ", ".join(MUSIC_FXS))
+    if "palette" in m and m["palette"] not in MUSIC_PALS:
+        raise ValueError("light.music.palette must be one of: " + ", ".join(MUSIC_PALS))
     if "color" in m:
         c = m["color"]
         if not isinstance(c, str) or len(c) != 7 or c[0] != "#" or any(ch not in "0123456789abcdefABCDEF" for ch in c[1:]):
@@ -84,11 +88,42 @@ def check_music(m) -> None:
 
 def music_level(t: float, sensitivity: int) -> tuple:
     """Returns a fake (level 0..255, beat count) at time t: a 120 BPM kick that decays, over a slow swell, scaled like the firmware sensitivity."""
+    level, beats = music_level_at(t, sensitivity, random.uniform(-12, 12))
+    return level, beats
+
+
+def music_level_at(t: float, sensitivity: int, noise: float = 0.0) -> tuple:
+    """Returns the fake (level 0..255, beat count) at time t with a given noise, so the history effects can sample the past without jitter."""
     beats = int(t * 2)  # Beats since start at 2 per second.
     since = t * 2 - beats  # Part of the beat period since the last beat.
-    raw = 40 + 50 * (0.5 + 0.5 * math.sin(t * 0.7)) + 150 * math.exp(-since * 6) + random.uniform(-12, 12)
+    raw = 40 + 50 * (0.5 + 0.5 * math.sin(t * 0.7)) + 150 * math.exp(-since * 6) + noise
     scale = 4 ** ((sensitivity - 50) / 50)  # x0.25 at 1, x1 at 50, x4 at 100.
     return max(0, min(255, int(raw * scale))), beats
+
+
+def hue_shift(rgb: list, steps: float) -> list:
+    """Returns a color with its hue turned by steps of 256 per full turn. Saturation and value stay, like the firmware palette."""
+    h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+    return [c * 255 for c in colorsys.hsv_to_rgb((h + steps / 256) % 1, s, v)]
+
+
+def palette_base(m: dict, t: float, beats: int) -> list:
+    """Returns the base color of the music palette at time t after beats beats: fixed, +40 hue steps per beat, or a 16 s rainbow drift plus 16 steps per beat."""
+    base = [int(m["color"][i:i + 2], 16) for i in (1, 3, 5)]
+    pal = m.get("palette", "fixed")
+    if pal == "beat":
+        return hue_shift(base, beats * 40)
+    if pal == "rainbow":
+        return hue_shift(base, t / 16 * 256 + beats * 16)
+    return base
+
+
+def xorshift32(x: int) -> int:
+    """Returns the next value of a xorshift32 generator, like the firmware spark effect."""
+    x ^= (x << 13) & 0xFFFFFFFF
+    x ^= x >> 17
+    x ^= (x << 5) & 0xFFFFFFFF
+    return x & 0xFFFFFFFF
 
 
 def eff_speed(prof: dict, fan) -> int:
@@ -194,6 +229,8 @@ class Mock:
                     continue
                 if g == "light" and k == "mode" and val not in MODES:
                     raise ValueError("light.mode must be one of: " + ", ".join(MODES))
+                if g == "light" and k == "idle_music" and not isinstance(val, bool):
+                    raise ValueError("light.idle_music must be true or false")
                 if isinstance(self.cfg[g][k], dict) and k != "states":
                     if k == "manual":
                         check_profile(val)
@@ -307,9 +344,14 @@ class Mock:
         }
 
     def mic(self) -> str:
-        """Returns the fake microphone state: running in music mode with the power on, otherwise off."""
+        """Returns the fake microphone state like the firmware: running with the power on, no restart or update, and music mode or idle music, otherwise off."""
         L = self.cfg["light"]
-        return "running" if L["mode"] == "music" and L["power"] else "off"
+        return "running" if L["power"] and time.monotonic() >= self.down_until and (L["mode"] == "music" or self.idle_music_on()) else "off"
+
+    def idle_music_on(self) -> bool:
+        """Returns True when idle music is set: printer mode, a printer source, and light.idle_music on."""
+        L = self.cfg["light"]
+        return L["mode"] == "printer" and self.cfg["source"] != "none" and L["idle_music"]
 
     def light_state(self, pr: dict) -> str:
         """Returns the light profile name for a printer phase."""
@@ -328,6 +370,10 @@ class Mock:
         state = self.preview[0] if self.preview else self.light_state(pr)
         live_error = self.cfg["source"] != "none" and pr["link"] == "live" and state == "error"
         if L["mode"] == "music" and not self.preview and not live_error:
+            return self.music_frame(n, t)
+        # Idle music replaces the idle light and the no-data light. A print, a finished print, and a live error keep their presets.
+        no_data = pr["link"] != "live" or pr["phase"] == "unknown"
+        if self.idle_music_on() and not self.preview and (no_data or state == "idle"):
             return self.music_frame(n, t)
         manual = not self.preview and L["mode"] != "music" and (self.cfg["source"] == "none" or L["mode"] == "manual")
         prof = L["manual"] if manual else L["states"][state]
@@ -386,25 +432,85 @@ class Mock:
         return "".join(out)
 
     def music_frame(self, n: int, t: float) -> str:
-        """Renders a rough music frame from the fake level: pulse scales the bar, level lights a part, beat changes hue on each beat. A 20% glow stays, as in the firmware."""
+        """Renders a rough music frame from the fake level in the palette base color. Center-out effects mirror about the strip center. A 20% glow of the base color stays on every pixel, as in the firmware."""
         L = self.cfg["light"]
         m = L["music"]
-        level, beats = music_level(t - T0, m["sensitivity"])
-        base = [int(m["color"][i:i + 2], 16) for i in (1, 3, 5)]
+        tm = t - T0  # Mock time in seconds, the clock of the fake sound.
+        sens = m["sensitivity"]
+        level, beats = music_level(tm, sens)
+        base = palette_base(m, tm, beats)
         k = m["brightness"] / 100 * L["brightness"] / 100
         f = max(0.2, level / 255)
+        e = m["effect"]  # Music effect name.
+        half = (n + 1) // 2  # Distinct distances from the center: the middle pixel, or the two middle pixels, is distance 0.
+        speed = m["speed"]  # Release speed, 1 to 100. The rings and flow effects also use it for their travel speed.
+        glow = [v * 0.2 for v in base]  # The glow floor: 20% of the base color on every pixel.
+        spark = self.spark_frame(n, tm, m) if e == "spark" else None  # Spark colors per pixel, only for the spark effect.
         out = []
         for i in range(n):
-            if m["effect"] == "level":
+            d = int(abs(i - (n - 1) / 2))  # Distance from the center, mirrored to both ends.
+            if e == "level":
                 c = base if i < round(n * level / 255) else [v * 0.2 for v in base]
-            elif m["effect"] == "beat":
-                c = [v * 255 * f for v in colorsys.hsv_to_rgb((beats * 0.13) % 1, 1, 1)]
+            elif e == "beat":
+                since = tm * 2 - beats  # Part of the beat period since the last beat: a flash that falls by the release speed.
+                c = [v * math.exp(-since * (2 + speed / 10)) for v in base]
+            elif e == "bloom":
+                # A level bar from the center out, a partial boundary pixel, and a peak that holds about 0.5 s and falls.
+                lit = level / 255 * half  # Lit distance from the center, with a fraction for the boundary pixel.
+                peak = max(music_level_at(tm - j * 0.05, sens)[0] for j in range(11)) / 255 * half  # Highest lit distance of the last 0.5 s.
+                hue = hue_shift(base, 60 * d / max(1, half - 1))  # Base hue at the center, +60 steps at the ends.
+                a = 1.0 if d < int(lit) else (lit - int(lit) if d == int(lit) else 0.0)  # Pixel brightness factor.
+                if d == max(0, math.ceil(peak) - 1):
+                    a = 1.0
+                c = [v * a for v in hue]
+            elif e == "rings":
+                # A ring per beat from the center to both ends: 600 ms at speed 1, 250 ms at speed 100. At most 4 rings live.
+                travel = 0.6 - 0.35 * (speed - 1) / 99  # Seconds from the center to the ends.
+                c = [0.0, 0.0, 0.0]
+                for b in range(beats, beats - 4, -1):
+                    age = tm - b / 2  # Seconds since the ring of beat b started.
+                    if b < 0 or age < 0 or age > travel:
+                        continue
+                    r = age / travel * max(1, half - 1)  # Ring center distance.
+                    # Ring brightness: a soft 2-pixel band that fades as it travels, at least 50% of the level at birth.
+                    a = max(0.0, 1 - abs(d - r) / 1.5) * (1 - age / travel) * max(0.5, music_level_at(b / 2, sens)[0] / 255)
+                    rc = palette_base(m, b / 2, b)  # Ring color: the base color at its birth.
+                    c = [max(c[j], rc[j] * a) for j in range(3)]
+            elif e == "flow":
+                # A history stream: the center shows the current loudness, older values move out at 10 to 30 pixels per second.
+                rate_px = 10 + 20 * (speed - 1) / 99  # Push rate in pixels per second.
+                lv = level if d == 0 else music_level_at(tm - d / rate_px, sens)[0]  # Loudness that reached this distance.
+                c = [v * lv / 255 for v in hue_shift(base, lv * 170 / 255)]
+            elif e == "spark":
+                c = spark[i]
             else:
                 c = [v * f for v in base]
+            c = [max(c[j], glow[j]) for j in range(3)]
             out.append("".join(f"{max(0, min(255, int(v * k))):02x}" for v in c))
         if L["reverse"]:
             out.reverse()
         return "".join(out)
+
+    def spark_frame(self, n: int, tm: float, m: dict) -> list:
+        """Returns n spark colors: it replays the last frames at 30 fps, each spawning level / 64 sparks plus 6 on a new beat, from a xorshift32 seeded by the frame number."""
+        fps = 30  # Render rate of the firmware.
+        fade = 1 - (0.04 + 0.16 * m["speed"] / 100)  # Per-frame fade from the release speed.
+        span = int(math.log(0.03) / math.log(fade)) + 1  # Frames until a spark is too dim to see.
+        now = int(tm * fps)  # Current frame number.
+        buf = [[0.0, 0.0, 0.0] for _ in range(n)]  # Spark colors per pixel.
+        for fr in range(max(0, now - span), now + 1):
+            ft = fr / fps  # Time of frame fr.
+            lv, beats = music_level_at(ft, m["sensitivity"])  # Level and beat count at frame fr.
+            count = lv // 64 + (6 if beats != int((fr - 1) / fps * 2) else 0)  # Sparks born in frame fr.
+            x = (fr * 2654435761) & 0xFFFFFFFF or 1  # Generator state, seeded by the frame number so each call repeats.
+            a = fade ** (now - fr)  # Brightness left of a spark born in frame fr.
+            for _ in range(count):
+                x = xorshift32(x)
+                pos = x % n  # Spark pixel.
+                x = xorshift32(x)
+                col = hue_shift(palette_base(m, ft, beats), (x % 97) - 48)  # Base hue plus a random offset within 48 steps.
+                buf[pos] = [max(buf[pos][j], col[j] * a) for j in range(3)]
+        return buf
 
     def state(self) -> dict:
         """Returns the state document."""

@@ -50,6 +50,11 @@ esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *val) {
 }
 esp_err_t nvs_erase_all(nvs_handle_t h) { free(s_store[h - 1]); s_store[h - 1] = NULL; return ESP_OK; }
 esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+const char *fake_nvs_text(const char *ns) {
+    int i;
+    for (i = 0; i < s_ns_n; i++) if (!strcmp(s_ns[i], ns)) return s_store[i];
+    return NULL;
+}
 void nvs_close(nvs_handle_t h) { (void)h; }
 
 static int64_t s_now_us;

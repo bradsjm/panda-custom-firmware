@@ -2,11 +2,11 @@
  * Audio input bring-up for the ES8311 codec and the built-in microphone.
  * Owner: audio. Contract: pd.h "Audio input".
  *
- * The module finds the codec on I2C and reads its chip ID once at boot. It opens capture only in
- * music mode with the power on and no OTA upload, analyzes each stereo block, and keeps
- * per-channel level statistics for GET /api/audio. A failed bring-up is logged and stays in the
- * failed stage. The pins are the decoded stock values from docs/hardware.md. They are not yet
- * measured.
+ * The module finds the codec on I2C and reads its chip ID once at boot. It opens capture with the
+ * power on, no OTA upload, and music showing in music mode or through idle music, analyzes each
+ * stereo block, and keeps per-channel level statistics for GET /api/audio. A failed bring-up is
+ * logged and stays in the failed stage. The pins are the decoded stock values from
+ * docs/hardware.md. They are not yet measured.
  */
 #include <math.h>
 #include <stdbool.h>
@@ -478,7 +478,7 @@ static void audio_task(void *arg)
     for (;;) {
         /* Settings version of this loop. */
         uint32_t version = pd_settings_version();
-        /* True while music mode, master power, and no OTA upload allow capture. */
+        /* True while master power, no OTA upload, and music mode or idle music allow capture. */
         bool want;
 
         if (!cfg_valid || version != cfg_ver) {
@@ -487,7 +487,9 @@ static void audio_task(void *arg)
             cfg_valid = true;
         }
         /* Each loop checks settings and OTA. A block is 16 ms, well inside the 200 ms bound. */
-        want = cfg.mode == PD_MODE_MUSIC && cfg.power && !pd_web_ota_active();
+        want = cfg.power && !pd_web_ota_active() &&
+               (cfg.mode == PD_MODE_MUSIC ||
+                (cfg.mode == PD_MODE_PRINTER && cfg.idle_music && cfg.source != PD_SRC_NONE));
 
         if (capturing && !want) {
             stop_capture(dev);

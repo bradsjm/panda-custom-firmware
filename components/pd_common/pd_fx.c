@@ -573,11 +573,62 @@ static const uint32_t k_music_release_fast_ms = 80u;
 /** Full-scale value of the 8-bit envelope in 1/256 steps. */
 static const uint32_t k_music_full_q8 = 255u * 256u;
 
-/** Hold time of the peak pixel of the level effect, in milliseconds. */
+/** Hold time of the peak pixel of the level and bloom effects, in milliseconds. */
 static const uint32_t k_music_peak_hold_ms = 500u;
 
-/** Hue distance between two beat flashes on the 256-step wheel. */
-static const uint8_t k_music_hue_step = 40u;
+/** Hue distance that the beat palette adds on each new beat. */
+static const uint8_t k_music_palette_beat_step = 40u;
+
+/** Hue distance that the rainbow palette adds on each new beat. */
+static const uint8_t k_music_palette_rainbow_step = 16u;
+
+/** Time in milliseconds that the rainbow palette needs for one full hue turn. */
+static const uint32_t k_music_rainbow_ms = 16000u;
+
+/** Hue distance between the bloom color at the center and at the ends. */
+static const uint8_t k_music_bloom_spread = 60u;
+
+/** Hue distance that full loudness adds to a flow pixel. */
+static const uint8_t k_music_flow_spread = 170u;
+
+/** Flow push rate at speed 1, in pixels per second. */
+static const uint8_t k_music_flow_rate_slow = 10u;
+
+/** Flow push rate at speed 100, in pixels per second. */
+static const uint8_t k_music_flow_rate_fast = 30u;
+
+/** Ring travel time from the center to an end at speed 1, in milliseconds. */
+static const uint32_t k_music_ring_slow_ms = 600u;
+
+/** Ring travel time from the center to an end at speed 100, in milliseconds. */
+static const uint32_t k_music_ring_fast_ms = 250u;
+
+/** Ring brightness at the end of its travel, in 1/255 steps. */
+static const uint8_t k_music_ring_end_alpha = 102u;
+
+/** Half width of the fully bright core of a ring, in 1/256 pixel steps. */
+static const uint8_t k_music_ring_core_q8 = 128u;
+
+/** Distance from a ring center where its soft edge reaches zero, in 1/256 pixel steps. */
+static const uint16_t k_music_ring_edge_q8 = 384u;
+
+/** Lowest ring brightness at birth, half of full scale. */
+static const uint8_t k_music_ring_min_level = 128u;
+
+/** Number of ring slots that the rings effect keeps. */
+static const uint8_t k_music_ring_count = 4u;
+
+/** Number of sparks that a new beat adds. */
+static const uint8_t k_music_spark_beat_count = 6u;
+
+/** Loudness step that spawns one spark each frame. */
+static const uint8_t k_music_spark_per_level = 64u;
+
+/** Largest hue offset of a spark on either side of the base hue. */
+static const uint8_t k_music_spark_hue_range = 48u;
+
+/** Seed of the spark generator, chosen so a zeroed state still advances. */
+static const uint32_t k_music_spark_seed = 0x9E3779B9u;
 
 /**
  * Intensity of the base glow before gamma, 20 percent of full scale. After gamma 2.2 this is about
@@ -731,11 +782,53 @@ static pd_rgb_t music_hue_shift(pd_rgb_t color, uint8_t offset)
     return out;
 }
 
+/** Returns the pixel distance from the strip center: 0 for the center pixel or the two middle pixels. */
+static size_t music_center_distance(size_t count, size_t index)
+{
+    /* Twice the index plus one, mirrored around the count and folded into whole pixels. */
+    size_t doubled = index * 2u + 1u;
+
+    return doubled >= count ? (doubled - count) / 2u : (count - doubled) / 2u;
+}
+
+/** Returns the pixel index mirrored around the strip center. */
+static size_t music_mirror_index(size_t count, size_t index)
+{
+    return count - 1u - index;
+}
+
+/** Returns the right-side pixel index at a distance from the strip center. */
+static size_t music_side_index(size_t count, size_t distance)
+{
+    return count / 2u + distance;
+}
+
+/** Returns the hue rotation that the music palette applies at this time. */
+static uint8_t music_palette_offset(const pd_music_t *m, const pd_fx_music_state_t *st, uint32_t now_ms)
+{
+    switch (m->palette) {
+    case PD_MPAL_BEAT:
+        /* The beat palette steps once on each new beat. */
+        return (uint8_t)(st->palette_beats * k_music_palette_beat_step);
+    case PD_MPAL_RAINBOW: {
+        /* The position inside one full turn of the rainbow, 0..255. */
+        uint32_t turn = now_ms % k_music_rainbow_ms;
+        /* The time drift plus one step for each new beat. */
+        uint32_t hue = (turn * 256u) / k_music_rainbow_ms + st->palette_beats * k_music_palette_rainbow_step;
+
+        return (uint8_t)hue;
+    }
+    case PD_MPAL_FIXED:
+    default:
+        return 0u;
+    }
+}
+
 /** Draws the level effect: lit pixels from the start, a boundary pixel, a peak pixel, and the glow. */
-static void music_render_level(pd_fx_frame_t *out, const pd_music_t *m, const pd_fx_music_state_t *st)
+static void music_render_level(pd_fx_frame_t *out, pd_rgb_t base, const pd_fx_music_state_t *st)
 {
     /* The base glow of every unlit pixel. */
-    pd_rgb_t glow = music_scale_color(m->color, k_music_glow);
+    pd_rgb_t glow = music_scale_color(base, k_music_glow);
     /* The lit length in 1/256 pixel units. */
     uint32_t lit_q8 = ((uint32_t)out->count * 256u * (uint32_t)(st->env_q8 >> 8)) / 255u;
     /* Number of fully lit pixels. */
@@ -750,11 +843,11 @@ static void music_render_level(pd_fx_frame_t *out, const pd_music_t *m, const pd
         out->px[i] = glow;
     }
     for (size_t i = 0; i < full; i++) {
-        out->px[i] = m->color;
+        out->px[i] = base;
     }
     if (full < out->count && frac > 0u) {
         /* The boundary pixel blends the main colour with the glow. */
-        out->px[full] = blend_q8(m->color, glow, frac);
+        out->px[full] = blend_q8(base, glow, frac);
     }
     /* The peak pixel stays above the bar until its hold ends, then falls. */
     if (st->peak_q8 > st->env_q8) {
@@ -766,7 +859,316 @@ static void music_render_level(pd_fx_frame_t *out, const pd_music_t *m, const pd
         if (idx >= out->count) {
             idx = out->count - 1u;
         }
-        out->px[idx] = m->color;
+        out->px[idx] = base;
+    }
+}
+
+/** Returns the bloom color at a distance from the center. */
+static pd_rgb_t music_bloom_color(pd_rgb_t base, size_t distance, size_t dmax)
+{
+    /* The hue offset rises from zero at the center to the full spread at an end. */
+    uint8_t offset = dmax == 0u ? 0u : (uint8_t)(((uint32_t)k_music_bloom_spread * distance + dmax / 2u) / dmax);
+
+    return music_hue_shift(base, offset);
+}
+
+/** Draws the bloom effect: a symmetric level bar with a center-to-end hue gradient and a peak on each side. */
+static void music_render_bloom(pd_fx_frame_t *out, const pd_fx_music_state_t *st, pd_rgb_t base)
+{
+    /* The distance from the center to an end. */
+    size_t dmax = music_center_distance(out->count, 0u);
+    /* The base glow of every unlit pixel. */
+    pd_rgb_t glow = music_scale_color(base, k_music_glow);
+    /* The lit length in 1/256 distance steps. */
+    uint32_t lit_q8 = ((uint32_t)(dmax + 1u) * 256u * (uint32_t)(st->env_q8 >> 8)) / 255u;
+    /* Number of fully lit distance steps and the fraction of the boundary step. */
+    size_t full = lit_q8 >> 8;
+    uint8_t frac = (uint8_t)(lit_q8 & 0xFFu);
+
+    for (size_t d = 0; d <= dmax; d++) {
+        /* The color of this distance. */
+        pd_rgb_t color;
+
+        if (d < full) {
+            color = music_bloom_color(base, d, dmax);
+        } else if (d == full && frac > 0u) {
+            /* The boundary step blends its gradient color with the glow. */
+            color = blend_q8(music_bloom_color(base, d, dmax), glow, frac);
+        } else {
+            color = glow;
+        }
+        /* Write the same color on both sides of the center. */
+        {
+            size_t right = music_side_index(out->count, d);
+
+            out->px[right] = color;
+            out->px[music_mirror_index(out->count, right)] = color;
+        }
+    }
+    if (st->peak_q8 > st->env_q8) {
+        /* Peak position in 1/256 distance steps, clamped to the last distance. */
+        uint32_t pos_q8 = ((uint32_t)(dmax + 1u) * (uint32_t)st->peak_q8) / 255u;
+        size_t idx = pos_q8 >> 8;
+        /* The peak pixel shows the gradient color of its distance on both sides. */
+        size_t right;
+        pd_rgb_t color;
+
+        if (idx > dmax) {
+            idx = dmax;
+        }
+        right = music_side_index(out->count, idx);
+        color = music_bloom_color(base, idx, dmax);
+        out->px[right] = color;
+        out->px[music_mirror_index(out->count, right)] = color;
+    }
+}
+
+/** Returns the soft edge intensity of a ring at a signed distance, 0..255. */
+static uint8_t music_ring_soft(int32_t distance_q8)
+{
+    /* The distance without its sign. */
+    uint32_t distance = distance_q8 < 0 ? (uint32_t)(-distance_q8) : (uint32_t)distance_q8;
+
+    if (distance <= k_music_ring_core_q8) {
+        return 255u;
+    }
+    if (distance >= k_music_ring_edge_q8) {
+        return 0u;
+    }
+    return (uint8_t)(255u - ((distance - k_music_ring_core_q8) * 255u) /
+                                (k_music_ring_edge_q8 - k_music_ring_core_q8));
+}
+
+/** Returns the ring travel time from the center to an end for a music speed 1..100. */
+static uint32_t music_ring_travel_ms(uint8_t speed)
+{
+    /* The speed clamped to the documented range. */
+    uint32_t s = speed < 1u ? 1u : (speed > 100u ? 100u : speed);
+
+    return k_music_ring_slow_ms -
+           ((k_music_ring_slow_ms - k_music_ring_fast_ms) * (s - 1u)) / 99u;
+}
+
+/** Starts a ring at the strip center, replacing the oldest slot when all four are in use. */
+static void music_start_ring(pd_fx_music_state_t *st, pd_rgb_t color, uint8_t level, uint32_t now_ms)
+{
+    /* The slot that this ring overwrites; its index cycles through the four slots. */
+    pd_fx_music_ring_t *ring = &st->rings[st->ring_next];
+
+    ring->birth_ms = now_ms;
+    ring->color = color;
+    ring->level = level < k_music_ring_min_level ? k_music_ring_min_level : level;
+    ring->active = true;
+    st->ring_next = (uint8_t)((st->ring_next + 1u) % k_music_ring_count);
+}
+
+/** Draws the rings effect: symmetric rings that move from the center to both ends. */
+static void music_render_rings(pd_fx_frame_t *out, const pd_music_t *m, const pd_fx_music_state_t *st,
+                               pd_rgb_t base, uint32_t now_ms)
+{
+    /* The distance from the center to an end. */
+    size_t dmax = music_center_distance(out->count, 0u);
+    /* The base glow of every unlit pixel. */
+    pd_rgb_t glow = music_scale_color(base, k_music_glow);
+    /* Travel time of a ring for the current speed. */
+    uint32_t travel_ms = music_ring_travel_ms(m->speed);
+
+    for (size_t d = 0; d <= dmax; d++) {
+        /* The brightest ring color at this distance, starting from the glow floor. */
+        pd_rgb_t color = glow;
+
+        for (size_t k = 0; k < k_music_ring_count; k++) {
+            /* The ring slot of this pass. */
+            const pd_fx_music_ring_t *ring = &st->rings[k];
+            /* Milliseconds since this ring left the center. */
+            uint32_t elapsed;
+            /* Ring center in 1/256 distance steps. */
+            uint32_t pos_q8;
+            /* The soft edge intensity of this ring at this distance. */
+            uint8_t soft;
+            /* The fade from full brightness at birth to the end brightness. */
+            uint32_t fade;
+            /* The combined ring factor, 0..255. */
+            uint32_t factor;
+            /* The ring color after its brightness is applied. */
+            pd_rgb_t candidate;
+
+            if (!ring->active) {
+                continue;
+            }
+            elapsed = now_ms - ring->birth_ms;
+            /* A ring is invisible after its travel ends. */
+            if (elapsed > travel_ms) {
+                continue;
+            }
+            pos_q8 = (elapsed * dmax * 256u) / travel_ms;
+            soft = music_ring_soft((int32_t)(d * 256u) - (int32_t)pos_q8);
+            if (soft == 0u) {
+                continue;
+            }
+            fade = 255u - (elapsed * (255u - k_music_ring_end_alpha)) / travel_ms;
+            factor = ((uint32_t)soft * fade + 127u) / 255u;
+            /* The ring brightness at birth folds into the factor. */
+            factor = (factor * ring->level + 127u) / 255u;
+            candidate = music_scale_color(ring->color, (uint8_t)factor);
+            /* Keep the brighter of the overlapping rings. */
+            if (music_max_channel(candidate) > music_max_channel(color)) {
+                color = candidate;
+            }
+        }
+        /* Write the same color on both sides of the center. */
+        {
+            size_t right = music_side_index(out->count, d);
+
+            out->px[right] = color;
+            out->px[music_mirror_index(out->count, right)] = color;
+        }
+    }
+}
+
+/** Returns the flow push rate in pixels per second for a music speed 1..100. */
+static uint32_t music_flow_rate(uint8_t speed)
+{
+    /* The speed clamped to the documented range. */
+    uint32_t s = speed < 1u ? 1u : (speed > 100u ? 100u : speed);
+
+    return k_music_flow_rate_slow +
+           ((k_music_flow_rate_fast - k_music_flow_rate_slow) * (s - 1u)) / 99u;
+}
+
+/** Draws the flow effect: loudness history that scrolls outward from the center. */
+static void music_render_flow(pd_fx_frame_t *out, const pd_music_t *m, pd_fx_music_state_t *st,
+                              pd_rgb_t base, uint32_t dt, uint8_t current)
+{
+    /* The distance from the center to an end. */
+    size_t dmax = music_center_distance(out->count, 0u);
+    /* Number of distance entries that the history uses. */
+    size_t hist_len = dmax + 1u;
+    /* Push rate of the current speed, in pixels per second. */
+    uint32_t rate = music_flow_rate(m->speed);
+    /* The base glow of an empty pixel. */
+    pd_rgb_t glow = music_scale_color(base, k_music_glow);
+    /* The hue and saturation of the base color. */
+    uint8_t base_hue = music_color_hue(base);
+    uint8_t base_max = music_max_channel(base);
+    uint8_t base_min = music_min_channel(base);
+    uint8_t sat = base_max == 0u
+                      ? 0u
+                      : (uint8_t)(((uint32_t)(base_max - base_min) * 255u + base_max / 2u) / base_max);
+    /* The loudness value that already shows the glow floor. */
+    uint8_t floor = (uint8_t)(((uint32_t)base_max * k_music_glow + 127u) / 255u);
+
+    if (dt > 0u) {
+        /* The push accumulator plus this frame's share of pushes. */
+        uint32_t accum = (uint32_t)st->flow_accum + dt * rate;
+        /* The number of whole pushes that this frame earns. */
+        uint32_t pushes = accum / 1000u;
+
+        st->flow_accum = (uint16_t)(accum % 1000u);
+        if (pushes > hist_len) {
+            pushes = hist_len;
+        }
+        if (pushes > 0u) {
+            /* Older entries move outward by one distance step per push. */
+            if (pushes < hist_len) {
+                memmove(&st->flow_hist[pushes], &st->flow_hist[0],
+                        (hist_len - pushes) * sizeof(st->flow_hist[0]));
+            }
+            memset(&st->flow_hist[0], current, pushes);
+        }
+    }
+    /* The center pixel always shows the current loudness. */
+    st->flow_hist[0] = current;
+
+    for (size_t d = 0; d <= dmax; d++) {
+        /* The stored loudness at this distance. */
+        uint8_t loud = st->flow_hist[d];
+        /* The output color of this distance. */
+        pd_rgb_t color;
+
+        if (loud == 0u) {
+            color = glow;
+        } else {
+            /* The value follows loudness, with the base glow as the floor. */
+            uint8_t value = loud < floor ? floor : loud;
+            /* The hue moves by up to the full flow spread as loudness rises. */
+            uint8_t hue = (uint8_t)(base_hue + ((uint32_t)loud * k_music_flow_spread) / 255u);
+            /* The wheel color at the moved hue. */
+            pd_rgb_t wheel = hue_rgb(hue);
+
+            color.r = music_tint(value, sat, wheel.r);
+            color.g = music_tint(value, sat, wheel.g);
+            color.b = music_tint(value, sat, wheel.b);
+        }
+        /* Write the same color on both sides of the center. */
+        {
+            size_t right = music_side_index(out->count, d);
+
+            out->px[right] = color;
+            out->px[music_mirror_index(out->count, right)] = color;
+        }
+    }
+}
+
+/** Advances the xorshift32 generator and returns its new value. */
+static uint32_t music_random(pd_fx_music_state_t *st)
+{
+    /* The generator state after the three shifts and XORs. */
+    uint32_t x = st->rng;
+
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    st->rng = x;
+    return x;
+}
+
+/** Spawns one spark at a random position with a random hue offset. */
+static void music_spawn_spark(pd_fx_music_state_t *st, size_t count)
+{
+    /* Random values for the position and the hue offset. */
+    uint32_t pos_rand = music_random(st);
+    uint32_t hue_rand = music_random(st);
+    /* The pixel that this spark lights. */
+    size_t pos = (size_t)(pos_rand % count);
+    /* The hue offset in the documented range. */
+    int8_t hue = (int8_t)((hue_rand % (2u * k_music_spark_hue_range + 1u)) - k_music_spark_hue_range);
+
+    st->spark_level[pos] = 255u;
+    st->spark_hue[pos] = hue;
+}
+
+/** Fades every spark pixel by one release interval of dt_ms. */
+static void music_fade_sparks(pd_fx_music_state_t *st, size_t count, uint32_t dt, uint32_t fall_ms)
+{
+    /* The 8-bit fade step of this frame, rounded up so a spark always moves. */
+    uint32_t step = dt == 0u ? 0u : (255u * dt + fall_ms - 1u) / fall_ms;
+
+    if (step == 0u) {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        st->spark_level[i] = st->spark_level[i] <= step ? 0u : (uint8_t)(st->spark_level[i] - step);
+    }
+}
+
+/** Draws the spark effect: fading random sparks over the base glow. */
+static void music_render_spark(pd_fx_frame_t *out, const pd_fx_music_state_t *st, pd_rgb_t base)
+{
+    /* The base glow of an empty pixel. */
+    pd_rgb_t glow = music_scale_color(base, k_music_glow);
+
+    for (size_t i = 0; i < out->count; i++) {
+        if (st->spark_level[i] == 0u) {
+            out->px[i] = glow;
+        } else {
+            /* The spark color at its stored hue offset and brightness. */
+            pd_rgb_t color = music_scale_color(
+                music_hue_shift(base, (uint8_t)st->spark_hue[i]), st->spark_level[i]);
+
+            /* The glow floor wins when the fading spark is dimmer. */
+            out->px[i] = music_max_channel(color) < music_max_channel(glow) ? glow : color;
+        }
     }
 }
 
@@ -782,6 +1184,12 @@ void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd
     uint32_t fall_ms;
     /* The sound level after the sensitivity gain, 0..255. */
     uint8_t target;
+    /* The envelope as an 8-bit level. */
+    uint8_t level;
+    /* The base color after the palette. */
+    pd_rgb_t base;
+    /* True when the beat sequence moved since the previous frame. */
+    bool new_beat;
 
     if (out == NULL) {
         return;
@@ -797,9 +1205,13 @@ void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd
 
     dt = st->primed ? (uint32_t)(now_ms - st->last_ms) : 0u;
     fall_ms = music_release_ms(m->speed);
-    /* The first frame adopts the current beat sequence, so no stale beat flashes. */
+    /* The first frame adopts the current beat sequence, so no stale beat fires. */
     if (!st->primed) {
         st->beat_seq = in != NULL ? in->beat_seq : 0u;
+        /* A zero generator would never advance, so the spark effect starts from a fixed seed. */
+        if (st->rng == 0u) {
+            st->rng = k_music_spark_seed;
+        }
     }
 
     /* Without capture there is no envelope: the bar shows only the base glow. */
@@ -808,12 +1220,19 @@ void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd
         st->flash_q8 = 0u;
         st->peak_q8 = 0u;
         st->peak_hold_ms = 0u;
+        st->flow_accum = 0u;
         st->primed = true;
         st->last_ms = now_ms;
         if (in != NULL) {
             st->beat_seq = in->beat_seq;
         }
-        fill_color(out, music_scale_color(m->color, k_music_glow));
+        /* The spark and flow buffers restart clean so old pixels cannot return with the sound. */
+        memset(st->spark_level, 0, sizeof(st->spark_level));
+        memset(st->flow_hist, 0, sizeof(st->flow_hist));
+        /* The rainbow palette keeps its slow drift, but no beat can step it without capture. */
+        st->hue_offset = music_palette_offset(m, st, now_ms);
+        base = music_hue_shift(m->color, st->hue_offset);
+        fill_color(out, music_scale_color(base, k_music_glow));
         return;
     }
 
@@ -827,9 +1246,18 @@ void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd
             st->env_q8 = (uint16_t)((uint32_t)target * 256u);
         }
     }
+    level = (uint8_t)(st->env_q8 >> 8);
+
+    /* A new beat steps the palette and can start an effect event. */
+    new_beat = in->beat_seq != st->beat_seq;
+    if (new_beat) {
+        st->palette_beats = (uint16_t)(st->palette_beats + 1u);
+    }
+    st->hue_offset = music_palette_offset(m, st, now_ms);
+    base = music_hue_shift(m->color, st->hue_offset);
 
     /* The peak mark tracks the highest level, holds about half a second, then falls. */
-    if (m->fx == PD_MFX_LEVEL) {
+    if (m->fx == PD_MFX_LEVEL || m->fx == PD_MFX_BLOOM) {
         if (st->env_q8 >= st->peak_q8) {
             st->peak_q8 = st->env_q8;
             st->peak_hold_ms = (uint16_t)k_music_peak_hold_ms;
@@ -850,15 +1278,9 @@ void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd
         st->peak_hold_ms = 0u;
     }
 
-    /* A new beat starts a full flash and moves the hue by one step from the profile colour. */
+    /* A new beat starts a full flash; otherwise the flash fades with the release speed. */
     if (m->fx == PD_MFX_BEAT) {
-        if (in->beat_seq != st->beat_seq) {
-            if (st->beat_seen) {
-                st->hue_offset = (uint8_t)(st->hue_offset + k_music_hue_step);
-            } else {
-                st->hue_offset = 0u;
-                st->beat_seen = true;
-            }
+        if (new_beat) {
             st->flash_q8 = (uint16_t)k_music_full_q8;
         } else if (dt > 0u) {
             st->flash_q8 = music_release_q8(st->flash_q8, dt, fall_ms);
@@ -866,36 +1288,66 @@ void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd
     } else {
         st->flash_q8 = 0u;
     }
+
     st->beat_seq = in->beat_seq;
     st->primed = true;
     st->last_ms = now_ms;
 
     switch (m->fx) {
     case PD_MFX_LEVEL:
-        music_render_level(out, m, st);
+        music_render_level(out, base, st);
         break;
     case PD_MFX_BEAT: {
         /* The flash and the sustained level both drive the bar; the higher one wins. */
         uint8_t flash = (uint8_t)(st->flash_q8 >> 8);
-        uint8_t env = (uint8_t)(st->env_q8 >> 8);
-        uint8_t lit = flash > env ? flash : env;
-        /* The flash uses the stepped hue; without a flash the bar shows the profile colour. */
-        pd_rgb_t color = flash > 0u ? music_hue_shift(m->color, st->hue_offset) : m->color;
+        uint8_t lit = flash > level ? flash : level;
 
         if (lit < k_music_glow) {
-            fill_color(out, music_scale_color(m->color, k_music_glow));
+            fill_color(out, music_scale_color(base, k_music_glow));
         } else {
-            fill_color(out, music_scale_color(color, lit));
+            fill_color(out, music_scale_color(base, lit));
         }
+        break;
+    }
+    case PD_MFX_BLOOM:
+        music_render_bloom(out, st, base);
+        break;
+    case PD_MFX_RINGS:
+        /* Each new beat sends a ring from the center. */
+        if (new_beat) {
+            music_start_ring(st, base, level, now_ms);
+        }
+        music_render_rings(out, m, st, base, now_ms);
+        break;
+    case PD_MFX_FLOW:
+        music_render_flow(out, m, st, base, dt, level);
+        break;
+    case PD_MFX_SPARK: {
+        /* The number of sparks that this frame's loudness adds, 0..3. */
+        uint8_t spawn = (uint8_t)(level / k_music_spark_per_level);
+
+        if (st->rng == 0u) {
+            st->rng = k_music_spark_seed;
+        }
+        music_fade_sparks(st, n, dt, fall_ms);
+        for (uint8_t k = 0; k < spawn; k++) {
+            music_spawn_spark(st, n);
+        }
+        /* A new beat adds a fixed burst on top of the loudness sparks. */
+        if (new_beat) {
+            for (uint8_t k = 0; k < k_music_spark_beat_count; k++) {
+                music_spawn_spark(st, n);
+            }
+        }
+        music_render_spark(out, st, base);
         break;
     }
     case PD_MFX_PULSE:
     default: {
         /* The pulse scales the whole bar by the envelope, with the base glow as the minimum. */
-        uint8_t env = (uint8_t)(st->env_q8 >> 8);
-        uint8_t lit = env < k_music_glow ? k_music_glow : env;
+        uint8_t lit = level < k_music_glow ? k_music_glow : level;
 
-        fill_color(out, music_scale_color(m->color, lit));
+        fill_color(out, music_scale_color(base, lit));
         break;
     }
     }

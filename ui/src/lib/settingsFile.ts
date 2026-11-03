@@ -1,6 +1,6 @@
 /* The settings-file rules: the accepted fields and the checks for an imported document. */
 import { t } from '../i18n';
-import { FXS, MODES, MUSIC_FXS, ORDERS, STATES } from '../api/types';
+import { FXS, MODES, MUSIC_FXS, MUSIC_PALS, ORDERS, STATES } from '../api/types';
 import { IPV4 } from './format';
 
 /* A spec that lists the allowed values or a numeric range. */
@@ -20,10 +20,10 @@ export const SCHEMA: Fields = {
   source: ['bambu', 'ha', 'none'],
   printer: { name: 's', serial: 's', ip: 'ip0', access_code: 's', model: 's', auto_address: 'b', access_code_set: 'x' },
   ha: { enabled: 'b', host: 's', port: [1, 65535], user: 's', password: 's', discovery: 'b', password_set: 'x' },
-  /* The light section, with the music mode and the music profile. */
+  /* The light section, with the music mode, the idle music switch, and the music profile with its palette. */
   light: {
-    power: 'b', mode: MODES, brightness: [0, 100], reverse: 'b', standby_min: 'standby', finish_hold_min: [0, 240], led_count: [1, 100], color_order: ORDERS, current_ma: [100, 1200], manual: 'prof',
-    music: { effect: MUSIC_FXS, color: 'col', brightness: [0, 100], speed: [1, 100], sensitivity: [1, 100] },
+    power: 'b', mode: MODES, idle_music: 'b', brightness: [0, 100], reverse: 'b', standby_min: 'standby', finish_hold_min: [0, 240], led_count: [1, 100], color_order: ORDERS, current_ma: [100, 1200], manual: 'prof',
+    music: { effect: MUSIC_FXS, palette: MUSIC_PALS, color: 'col', brightness: [0, 100], speed: [1, 100], sensitivity: [1, 100] },
     states: 'states',
   },
 };

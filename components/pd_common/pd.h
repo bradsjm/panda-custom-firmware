@@ -62,13 +62,25 @@ typedef enum {
     PD_MODE_MUSIC = 2,   /**< The music profile follows the microphone. A live printer error still wins. */
 } pd_mode_t;
 
-/** Music effects. Order is the wire order: "pulse", "level", "beat". */
+/** Music effects. Order is the wire order: "pulse", "level", "beat", "bloom", "rings", "flow", "spark". */
 typedef enum {
     PD_MFX_PULSE = 0, /**< The whole bar follows the sound level. */
     PD_MFX_LEVEL,     /**< A level bar from the strip start, with a falling peak pixel. */
-    PD_MFX_BEAT,      /**< A flash on each beat that fades; the hue steps on each beat. */
+    PD_MFX_BEAT,      /**< A flash on each beat that fades. */
+    PD_MFX_BLOOM,     /**< A level bar from the center outward to both ends, with a hue gradient toward the ends. */
+    PD_MFX_RINGS,     /**< Each beat sends a ring from the center outward to both ends. */
+    PD_MFX_FLOW,      /**< Pixels colored by loudness stream from the center outward to both ends. */
+    PD_MFX_SPARK,     /**< Random sparks: denser when loud, a burst on each beat, each spark fades. */
     PD_MFX_COUNT,
 } pd_music_fx_t;
+
+/** Base color source of every music effect. Order is the wire order: "fixed", "beat", "rainbow". */
+typedef enum {
+    PD_MPAL_FIXED = 0, /**< The profile color. */
+    PD_MPAL_BEAT,      /**< The profile color with its hue stepped on each beat. */
+    PD_MPAL_RAINBOW,   /**< The hue drifts through the wheel over time, with a step on each beat. */
+    PD_MPAL_COUNT,
+} pd_music_palette_t;
 
 /**
  * Light effects. The first seven match the stock firmware; the next two follow the nozzle
@@ -141,7 +153,8 @@ typedef struct {
 /** The music-mode profile. */
 typedef struct {
     pd_music_fx_t fx;    /**< Music effect. */
-    pd_rgb_t color;      /**< Main color. The beat effect starts its hue steps here. */
+    pd_rgb_t color;      /**< Main color, and the start hue of the beat and rainbow palettes. */
+    pd_music_palette_t palette; /**< Base color source. */
     uint8_t brightness;  /**< Profile brightness, 0..100 percent of the master brightness. */
     uint8_t speed;       /**< Response speed 1..100: how fast the light falls after a sound. */
     uint8_t sensitivity; /**< 1..100. 50 maps typical music to the full range; higher reacts to quieter sound. */
@@ -215,6 +228,7 @@ typedef struct {
     pd_profile_t manual;              /**< Manual-mode profile. */
     pd_profile_t state[PD_ST_COUNT];  /**< Per-state profiles for printer status mode. */
     pd_music_t music;                 /**< Music-mode profile. */
+    bool idle_music;                  /**< Printer mode: show the music profile instead of the idle and no-data lights. Default false. */
     bool reverse;                     /**< Reverse the strip direction. */
     uint16_t standby_min;             /**< Idle minutes before standby. 0 disables. Default 120. */
     uint16_t finish_hold_min;         /**< Finished-light hold in minutes. Default 15. */
@@ -298,6 +312,10 @@ const char *pd_source_name(pd_source_t s);
 const char *pd_music_fx_name(pd_music_fx_t fx);
 /** Parses a music effect wire name. Returns false for an unknown name. */
 bool pd_music_fx_parse(const char *name, pd_music_fx_t *out);
+/** Returns the wire name of a music palette, for example "rainbow". */
+const char *pd_music_palette_name(pd_music_palette_t pal);
+/** Parses a music palette wire name. Returns false for an unknown name. */
+bool pd_music_palette_parse(const char *name, pd_music_palette_t *out);
 /** Returns a human-readable stage text for stg_cur, or "Stage N" when unknown. Writes into buf. */
 const char *pd_stage_text(int16_t stage, char *buf, size_t len);
 
@@ -501,7 +519,7 @@ void pd_ha_status(pd_ha_status_t *out);
  * Audio input (pd_audio.c, pd_audio_dsp.c, owner: audio). Microphone capture, sound features, diagnostics.
  * ---------------------------------------------------------------------------------------- */
 
-/** Starts the audio task. It finds the codec at boot and captures only in music mode with the power on. */
+/** Starts the audio task. It finds the codec at boot and captures with the power on in music mode or with idle music. */
 esp_err_t pd_audio_start(void);
 /**
  * Clears the level statistics now. A gain_db other than -1 also queues a microphone gain change

@@ -1,6 +1,8 @@
 /**
  * Persistent settings: one JSON record in NVS namespace "psfw", key "cfg".
  * Owner: core. Contract: pd.h "Settings". Wire shape: docs/API.md "Settings document".
+ * The stored record keeps only "version" and the fields that differ from pd_settings_defaults(),
+ * and it omits empty objects; the load path starts from the defaults and applies it as a patch.
  *
  * Locking: s_wr serializes writers and is held across validation and the flash write. s_lock
  * guards only the in-memory record and is held for a struct copy. pd_settings_changed() is
@@ -98,9 +100,11 @@ static void light_defaults(pd_settings_t *s)
     s->music.color.r = 0x00;
     s->music.color.g = 0xb0;
     s->music.color.b = 0xff;
+    s->music.palette = PD_MPAL_FIXED;
     s->music.brightness = 100;
     s->music.speed = 50;
     s->music.sensitivity = 50;
+    s->idle_music = false;
     s->reverse = false;
     s->standby_min = 120;
     s->finish_hold_min = 15;
@@ -461,8 +465,10 @@ static bool rd_profile(const cJSON *o, const char *pre, pd_profile_t *p, verr_t 
 static bool rd_music(const cJSON *o, const char *pre, pd_music_t *m, verr_t *e)
 {
     int fx = (int)m->fx;             /* Effect index. */
+    int pal = (int)m->palette;       /* Palette index. */
     const char *names[PD_MFX_COUNT]; /* Wire names of all music effects. */
-    int i;                           /* Effect index for the name table. */
+    const char *pals[PD_MPAL_COUNT]; /* Wire names of all music palettes. */
+    int i;                           /* Table index for the name tables. */
 
     if (o == NULL) {
         return true;
@@ -470,10 +476,15 @@ static bool rd_music(const cJSON *o, const char *pre, pd_music_t *m, verr_t *e)
     for (i = 0; i < PD_MFX_COUNT; i++) {
         names[i] = pd_music_fx_name((pd_music_fx_t)i);
     }
-    if (!rd_enum(o, pre, "effect", names, PD_MFX_COUNT, &fx, e)) {
+    for (i = 0; i < PD_MPAL_COUNT; i++) {
+        pals[i] = pd_music_palette_name((pd_music_palette_t)i);
+    }
+    if (!rd_enum(o, pre, "effect", names, PD_MFX_COUNT, &fx, e) ||
+        !rd_enum(o, pre, "palette", pals, PD_MPAL_COUNT, &pal, e)) {
         return false;
     }
     m->fx = (pd_music_fx_t)fx;
+    m->palette = (pd_music_palette_t)pal;
     return rd_color(o, pre, "color", &m->color, e) &&
            rd_u8(o, pre, "brightness", 0, 100, &m->brightness, e) &&
            rd_u8(o, pre, "speed", 1, 100, &m->speed, e) &&
@@ -587,6 +598,7 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
     if (!rd_bool(sec, "light.", "power", &s->power, e) ||
         !rd_enum(sec, "light.", "mode", s_modes, COUNT_OF(s_modes), &mode, e) ||
         !rd_u8(sec, "light.", "brightness", 0, 100, &s->brightness, e) ||
+        !rd_bool(sec, "light.", "idle_music", &s->idle_music, e) ||
         !rd_bool(sec, "light.", "reverse", &s->reverse, e) ||
         !rd_u16(sec, "light.", "standby_min", 0, 240, &s->standby_min, e) ||
         !rd_u16(sec, "light.", "finish_hold_min", 0, 240, &s->finish_hold_min, e) ||
@@ -714,6 +726,7 @@ static cJSON *music_json(const pd_music_t *m)
     ok = cJSON_AddStringToObject(o, "effect", pd_music_fx_name(m->fx)) != NULL;
     color_text(&m->color, col);
     ok = ok && cJSON_AddStringToObject(o, "color", col) != NULL;
+    ok = ok && cJSON_AddStringToObject(o, "palette", pd_music_palette_name(m->palette)) != NULL;
     ok = ok && cJSON_AddNumberToObject(o, "brightness", m->brightness) != NULL;
     ok = ok && cJSON_AddNumberToObject(o, "speed", m->speed) != NULL;
     ok = ok && cJSON_AddNumberToObject(o, "sensitivity", m->sensitivity) != NULL;
@@ -801,6 +814,7 @@ static cJSON *settings_tree(const pd_settings_t *s, bool credentials)
         ok = prof != NULL;
         if (ok) {
             cJSON_AddItemToObject(light, "music", prof);
+            ok = cJSON_AddBoolToObject(light, "idle_music", s->idle_music) != NULL;
         }
     }
     states = ok ? cJSON_AddObjectToObject(light, "states") : NULL;
@@ -833,6 +847,70 @@ static char *serialize_settings(const pd_settings_t *s, bool credentials)
     return text;
 }
 
+/**
+ * Removes the members of node that match the same member of defs, and the objects left empty.
+ * The "version" member is always kept, so a record without other members is {"version":1}.
+ */
+static void prune_defaults(cJSON *node, const cJSON *defs)
+{
+    cJSON *child = node->child; /* Current member of node. */
+    cJSON *next;                /* Member after child. */
+
+    while (child != NULL) {
+        next = child->next;
+        if (child->string != NULL && strcmp(child->string, "version") != 0) {
+            const cJSON *d = cJSON_GetObjectItemCaseSensitive(defs, child->string); /* Same member of defs. */
+            if (cJSON_IsObject(child) && cJSON_IsObject(d)) {
+                prune_defaults(child, d);
+                if (child->child == NULL) {
+                    cJSON_DeleteItemFromObjectCaseSensitive(node, child->string);
+                }
+            } else if (d != NULL && cJSON_Compare(child, d, true)) {
+                cJSON_DeleteItemFromObjectCaseSensitive(node, child->string);
+            }
+        }
+        child = next;
+    }
+}
+
+/**
+ * Builds the NVS record tree: the schema version plus every member that differs from
+ * pd_settings_defaults(). The defaults are the same base that the load path starts from, so the
+ * MAC-based hotspot SSID and every other fixed default are absent from the record.
+ */
+static cJSON *record_tree(const pd_settings_t *s)
+{
+    pd_settings_t defs; /* Factory defaults, the base of the load path. */
+    cJSON *root;        /* Sparse record. */
+    cJSON *base;        /* Default settings document. */
+
+    pd_settings_defaults(&defs);
+    root = settings_tree(s, true);
+    base = settings_tree(&defs, true);
+    if (root == NULL || base == NULL) {
+        cJSON_Delete(root);
+        cJSON_Delete(base);
+        return NULL;
+    }
+    prune_defaults(root, base);
+    cJSON_Delete(base);
+    return root;
+}
+
+/** Serializes the sparse NVS record of s. Caller frees the text with free(). */
+static char *serialize_record(const pd_settings_t *s)
+{
+    cJSON *tree = record_tree(s); /* Sparse record tree. */
+    char *text;                   /* Printed JSON. */
+
+    if (tree == NULL) {
+        return NULL;
+    }
+    text = cJSON_PrintUnformatted(tree);
+    cJSON_Delete(tree);
+    return text;
+}
+
 /* ------------------------------------------------------------------------------------------
  * Change detection and persistence
  * ---------------------------------------------------------------------------------------- */
@@ -850,8 +928,8 @@ static bool profile_eq(const pd_profile_t *a, const pd_profile_t *b)
 static bool music_eq(const pd_music_t *a, const pd_music_t *b)
 {
     return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g &&
-           a->color.b == b->color.b && a->brightness == b->brightness && a->speed == b->speed &&
-           a->sensitivity == b->sensitivity;
+           a->color.b == b->color.b && a->palette == b->palette && a->brightness == b->brightness &&
+           a->speed == b->speed && a->sensitivity == b->sensitivity;
 }
 
 /** Returns the PD_CHG_* mask of the groups in which a and b differ. */
@@ -880,7 +958,8 @@ static uint32_t diff_mask(const pd_settings_t *a, const pd_settings_t *b)
         m |= PD_CHG_HA;
     }
     light_same = a->power == b->power && a->mode == b->mode && a->brightness == b->brightness &&
-                 a->reverse == b->reverse && a->standby_min == b->standby_min &&
+                 a->idle_music == b->idle_music && a->reverse == b->reverse &&
+                 a->standby_min == b->standby_min &&
                  a->finish_hold_min == b->finish_hold_min && a->led_count == b->led_count &&
                  a->color_order == b->color_order && a->current_ma == b->current_ma &&
                  profile_eq(&a->manual, &b->manual) && music_eq(&a->music, &b->music);
@@ -932,7 +1011,7 @@ static esp_err_t commit_candidate(const pd_settings_t *cand, bool persist, uint3
     xSemaphoreGive(s_lock);
 
     *mask = diff_mask(&old, cand);
-    text = serialize_settings(cand, true);
+    text = serialize_record(cand);
     if (text == NULL) {
         snprintf(err, err_len, "Out of memory");
         return ESP_ERR_NO_MEM;
@@ -1114,7 +1193,7 @@ esp_err_t pd_settings_flush(void)
     xSemaphoreTake(s_wr, portMAX_DELAY);
     if (s_dirty) {
         pd_settings_get(&snap);
-        text = serialize_settings(&snap, true);
+        text = serialize_record(&snap);
         if (text == NULL) {
             res = ESP_ERR_NO_MEM;
         } else {

@@ -373,6 +373,13 @@ The V2.0.0 save routine does not write `rgb_data`, `hotspot_ip`, or `music_bg_da
 
 Namespace `phy`: `cal_data` (1904), `cal_mac` (6), `cal_version`. This is the Wi-Fi radio calibration.
 
+NVS space, measured with ESP-IDF `nvs_tool.py` on `firmware/panda-status-factory-reset.bin` (2026-11-03): 3 pages
+of 126 slots of 32 bytes, one page kept empty for compaction. The stock and calibration records use 118 slots, and
+101 erased slots are reclaimable. About 134 slots (4.2 KB) remain for this firmware's `psfw` record. NVS writes a
+new copy before it erases the old one, so a save needs room for two copies.
+The stock V1 record layouts are not decoded, and their fields are probably shorter than this firmware's settings (the
+Panda Breath layout has a 16-byte broker host), so this firmware does not reuse them.
+
 ## Not established for V1
 
 - Field offsets inside the V1 `app_nvs` records.

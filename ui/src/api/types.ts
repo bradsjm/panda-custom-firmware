@@ -10,15 +10,19 @@ export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_c
 export type Fx = typeof FXS[number];
 /* The effects that follow the nozzle temperature instead of the profile speed and fill. */
 export const TEMP_FXS: readonly Fx[] = ['temperature', 'thermometer'];
-/* Music effect names from API.md. */
-export const MUSIC_FXS = ['pulse', 'level', 'beat'] as const;
+/* Music effect names from API.md, in wire order. */
+export const MUSIC_FXS = ['pulse', 'level', 'beat', 'bloom', 'rings', 'flow', 'spark'] as const;
 /* One music effect. */
 export type MusicFx = typeof MUSIC_FXS[number];
+/* Music palette names from API.md: the profile color, a hue step on each beat, or a drifting rainbow. */
+export const MUSIC_PALS = ['fixed', 'beat', 'rainbow'] as const;
+/* One music palette. */
+export type MusicPalette = typeof MUSIC_PALS[number];
 /* Light modes from API.md. */
 export const MODES = ['printer', 'manual', 'music'] as const;
 /* One light mode. */
 export type LightMode = typeof MODES[number];
-/* Microphone states from API.md: not capturing, capturing, or the codec did not start. */
+/* Microphone states from API.md: not capturing, capturing, or the codec did not start. It captures in music mode or with idle music on. */
 export type MicState = 'off' | 'running' | 'failed';
 /* LED channel orders from API.md. */
 export const ORDERS = ['GRB', 'RGB', 'BRG', 'RBG', 'GBR', 'BGR'] as const;
@@ -56,11 +60,13 @@ export interface Profile {
   rest: string;
 }
 
-/* The music profile: effect, base color, brightness, release speed, and sensitivity. */
+/* The music profile: effect, palette, base color, brightness, release speed, and sensitivity. */
 export interface MusicProfile {
-  /* The music effect: pulse, level, or beat. */
+  /* The music effect: pulse, level, beat, bloom, rings, flow, or spark. */
   effect: MusicFx;
-  /* The main color as #rrggbb. A dim glow of it stays without sound. */
+  /* The base color source: fixed, beat, or rainbow. */
+  palette: MusicPalette;
+  /* The main color as #rrggbb, and the start hue of the beat and rainbow palettes. A dim glow of it stays without sound. */
   color: string;
   /* The profile brightness, 0 to 100. */
   brightness: number;
@@ -75,6 +81,8 @@ export interface LightSettings {
   power: boolean;
   /* What the bar shows: printer states, the custom color, or music. */
   mode: LightMode;
+  /* Printer mode with a printer source: true shows the music profile instead of the idle and no-data lights. */
+  idle_music: boolean;
   brightness: number;
   reverse: boolean;
   standby_min: number;
@@ -83,7 +91,7 @@ export interface LightSettings {
   color_order: ColorOrder;
   current_ma: number;
   manual: Profile;
-  /* The music profile that music mode shows. */
+  /* The music profile that music mode and idle music show. */
   music: MusicProfile;
   states: Record<LightState, Profile>;
 }
@@ -143,7 +151,7 @@ export interface State {
     finish_hold: boolean;
     preview: { state: LightState; left_s: number } | null;
     color_test: boolean;
-    /* The microphone state: it captures only in music mode with the power on. */
+    /* The microphone state: it captures with the power on in music mode, or in printer mode with idle music on and a printer source. */
     mic: MicState;
     frame: string;
   };

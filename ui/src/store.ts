@@ -90,6 +90,8 @@ export function toggleScheme(): void {
 
 /* True when the bar reacts to the microphone. Music mode works with every printer source. */
 export const musicMode = computed(() => !!cfg.value && cfg.value.light.mode === 'music');
+/* True when printer mode plays music while the printer is idle or sends no data. It needs a printer source and idle_music on. */
+export const idleMusic = computed(() => !!cfg.value && cfg.value.light.mode === 'printer' && cfg.value.source !== 'none' && !!cfg.value.light.idle_music);
 /* True when the bar shows the manual light instead of printer states. Without a printer source, printer mode shows it too. */
 export const manualMode = computed(() => !!cfg.value && !musicMode.value && (cfg.value.source === 'none' || cfg.value.light.mode === 'manual'));
 /* True when a direct printer is bound. */
