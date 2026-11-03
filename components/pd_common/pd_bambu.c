@@ -3,12 +3,14 @@
  * esp-mqtt, reassembles report fragments, asks for a pushall (5 min rule), and reconnects with
  * backoff. Reports go to pd_printer.c. No lock of this file is held during an esp-mqtt call.
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_tls_errors.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
@@ -67,6 +69,7 @@ typedef struct {
     volatile bool connected;    /**< CONNACK accepted. Set after connected_us. */
     int64_t connected_us;       /**< Time of the accepted CONNACK, for the subscription deadline. */
     volatile bool refused;      /**< CONNACK refused for user name or authorization. */
+    const char *fail;           /**< Plain-language reason why the connection failed, NULL when none. */
     volatile bool got_report;   /**< A valid report with a phase arrived in this session. */
     volatile bool subscribed;   /**< The report subscription was accepted. Set after report_from_us and push_due_us. */
     int64_t report_from_us;     /**< Start of the report deadline: the later of the subscription and the pushall. */
@@ -95,6 +98,8 @@ static int64_t s_push_us;
 static bool s_push_have;
 /** The running session. Only one exists at a time. */
 static session_t s_ses;
+/** Reason of the last logged connection failure, NULL after a good session. Client task only. */
+static const char *s_last_fail;
 
 /** Seconds until the next pushall may go to s_want.ip, 0 when allowed now. Lock held. */
 static uint32_t push_wait_locked(void)
@@ -195,7 +200,7 @@ static void on_data(esp_mqtt_event_handle_t ev)
     }
 }
 
-/** Handles an MQTT error event. Marks refused logins and signals that the session is down. */
+/** Handles an MQTT error event. Marks refused logins, keeps the failure reason, and signals that the session is down. */
 static void on_error(esp_mqtt_event_handle_t ev)
 {
     /* Error details from esp-mqtt. */
@@ -208,11 +213,27 @@ static void on_error(esp_mqtt_event_handle_t ev)
         if (e->connect_return_code == MQTT_CONNECTION_REFUSE_BAD_USERNAME ||
             e->connect_return_code == MQTT_CONNECTION_REFUSE_NOT_AUTHORIZED) {
             s_ses.refused = true;
+        } else {
+            s_ses.fail = "printer refused the connection";
         }
         xEventGroupSetBits(s_ev, EV_DOWN);
     } else if (e->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
         ESP_LOGW(TAG, "Transport error: tls 0x%x, stack 0x%x, errno %d", e->esp_tls_last_esp_err, e->esp_tls_stack_err,
                  e->esp_transport_sock_errno);
+        /* Socket error number of the failed connection. */
+        int no = e->esp_transport_sock_errno;
+        if (no == ECONNREFUSED) {
+            s_ses.fail = "port 8883 refused the connection";
+        } else if (no == ETIMEDOUT || no == EHOSTUNREACH || no == ENETUNREACH ||
+                   e->esp_tls_last_esp_err == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT) {
+            s_ses.fail = "printer not reachable";
+        } else if (no == ECONNRESET) {
+            s_ses.fail = "printer closed the connection";
+        } else if (e->esp_tls_last_esp_err != ESP_OK) {
+            s_ses.fail = "secure connection failed";
+        } else {
+            s_ses.fail = "network error";
+        }
         xEventGroupSetBits(s_ev, EV_DOWN);
     }
 }
@@ -268,6 +289,9 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         on_error(ev);
         break;
     case MQTT_EVENT_DISCONNECTED:
+        if (!s_ses.fail && !s_ses.refused) {
+            s_ses.fail = "printer closed the connection";
+        }
         s_ses.connected = false;
         xEventGroupSetBits(s_ev, EV_DOWN);
         break;
@@ -335,6 +359,7 @@ static end_t run_session(const target_t *t)
     esp_mqtt_client_handle_t client = esp_mqtt_client_init(&cfg);
     if (!client) {
         ESP_LOGE(TAG, "esp_mqtt_client_init failed");
+        s_ses.fail = "MQTT client did not start";
         pd_printer_bambu_link(s_ses.epoch, PD_LINK_OFFLINE);
         return END_DOWN;
     }
@@ -345,6 +370,7 @@ static end_t run_session(const target_t *t)
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "MQTT client start failed: %s", esp_err_to_name(err));
+        s_ses.fail = "MQTT client did not start";
         esp_mqtt_client_destroy(client);
         pd_printer_bambu_link(s_ses.epoch, PD_LINK_OFFLINE);
         return END_DOWN;
@@ -375,6 +401,7 @@ static end_t run_session(const target_t *t)
         }
         if (!s_ses.connected && esp_timer_get_time() - t0 > CONNECT_TIMEOUT_US) {
             ESP_LOGW(TAG, "Connect timed out");
+            s_ses.fail = "no answer in 30 s";
             break;
         }
         /* A connected session has to get its subscription accepted in time. */
@@ -415,7 +442,10 @@ static void bambu_task(void *arg)
         /* Wanted target and latch, copied under the lock. */
         target_t t;
         bool latched;
-        xEventGroupClearBits(s_ev, EV_RESTART);
+        if (xEventGroupClearBits(s_ev, EV_RESTART) & EV_RESTART) {
+            /* A target change or reconnect request lets the next failure log again. */
+            s_last_fail = NULL;
+        }
         xSemaphoreTake(s_lock, portMAX_DELAY);
         t = s_want;
         latched = s_auth_latch;
@@ -434,6 +464,13 @@ static void bambu_task(void *arg)
 
         /* How the session ended. */
         end_t end = run_session(&t);
+        /* A good session or an authentication failure clears the failure note. A failure logs once per reason. */
+        if (end == END_AUTH || s_ses.got_report) {
+            s_last_fail = NULL;
+        } else if (end == END_DOWN && s_ses.fail && (!s_last_fail || strcmp(s_ses.fail, s_last_fail) != 0)) {
+            pd_log_event(PD_LOG_WARN, "Connect failed: %s (%s, SN %s)", s_ses.fail, t.ip, t.serial);
+            s_last_fail = s_ses.fail;
+        }
         if (end == END_AUTH) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
             s_auth_latch = true;

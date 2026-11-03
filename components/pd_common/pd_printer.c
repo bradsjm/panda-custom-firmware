@@ -53,30 +53,40 @@ static bool set_link_locked(pd_link_t link, pd_link_t *old)
     return true;
 }
 
-/** Writes the event log line for a link change. Called without the lock. */
+/** Writes the event log line for a link change. Bambu lines name the printer IP and serial. Called without the lock. */
 static void announce_link(pd_source_t src, pd_link_t old, pd_link_t now)
 {
+    /* Printer suffix for Bambu lines, for example " (192.168.1.42, SN 01P00A3B1234567)". Empty for HA. */
+    char who[PD_LEN_IP + PD_LEN_SERIAL + 12] = "";
+    if (src == PD_SRC_BAMBU) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        snprintf(who, sizeof(who), " (%s, SN %s)", s_cur.ip, s_cur.serial);
+        xSemaphoreGive(s_lock);
+    }
     switch (now) {
     case PD_LINK_LIVE:
         if (old == PD_LINK_STALE) {
-            pd_log_event(PD_LOG_INFO, "Printer data is flowing again");
+            pd_log_event(PD_LOG_INFO, "Printer data is flowing again%s", who);
         } else if (src == PD_SRC_HA) {
             pd_log_event(PD_LOG_INFO, "Printer data received from Home Assistant");
         } else {
-            pd_log_event(PD_LOG_INFO, "Printer connected");
+            pd_log_event(PD_LOG_INFO, "Printer connected%s", who);
         }
         break;
     case PD_LINK_STALE:
-        pd_log_event(PD_LOG_WARN, "No printer data for %d s", PD_STALE_S);
+        pd_log_event(PD_LOG_WARN, "No printer data for %d s%s", PD_STALE_S, who);
         break;
     case PD_LINK_OFFLINE:
         if (old == PD_LINK_LIVE || old == PD_LINK_STALE) {
-            pd_log_event(PD_LOG_WARN, src == PD_SRC_HA ? "Home Assistant reports the printer offline"
-                                                       : "Printer connection lost");
+            if (src == PD_SRC_HA) {
+                pd_log_event(PD_LOG_WARN, "Home Assistant reports the printer offline");
+            } else {
+                pd_log_event(PD_LOG_WARN, "Printer connection lost%s", who);
+            }
         }
         break;
     case PD_LINK_AUTH_FAILED:
-        pd_log_event(PD_LOG_ERROR, "Printer rejected the access code. Check it in the settings");
+        pd_log_event(PD_LOG_ERROR, "Printer rejected the access code%s. Check the settings", who);
         break;
     default:
         break;

@@ -259,6 +259,8 @@ MQTT connected is not the same as live printer data. Require a fresh phase befor
 
 Reconnect with backoff from two seconds to one minute. A stale but connected session triggers a reconnect, not a `pushall` loop. Reset current-session freshness before accepting reports.
 
+Bambu link events in the event log name the printer IP and serial, for example "Printer connected (192.168.1.42, SN 01P00A3B1234567)". A connection attempt that ends before the first valid report logs "Connect failed: <reason> (<ip>, SN <serial>)" with a plain-language reason, for example "printer not reachable". A repeated reason is not logged again until a valid report, a target change, a reconnect request, or an access-code failure, so backoff retries do not fill the 32-entry log.
+
 Concurrent printer-client behavior varies by model and firmware. Do not assert a universal one-client limit. If connections repeatedly replace each other, use the HA data source. ([Bambu protocol observations][bambu-protocol])
 
 ### 2025 Bambu firmware note
