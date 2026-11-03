@@ -1,4 +1,22 @@
-# Flash Panda Status firmware over USB
+# Install Panda Status firmware
+
+## Over Wi-Fi from stock
+
+A light bar that runs stock V2.0.0 on your network accepts the new app through its own updater.
+From the repository, build and send it once:
+
+```bash
+./tools/build.sh status
+./tools/install-from-stock.sh 10.10.20.162   # the IP of the stock light bar
+```
+
+The stock app writes the new app into `app0` and keeps V2.0.0 in `app1`, so **Return to stock** works later.
+This overwrites the factory V1.0.0 app in `app0`. A build that does not start can only be recovered over USB,
+so a full USB backup (`read-flash 0 0x400000`) first is useful but not required.
+After the restart, the bar opens the hotspot. Join it from the same computer and the script confirms the version.
+Then continue with [First use](#first-use).
+
+## Over USB
 
 These steps write the new app into slot `app0` and make the stock bootloader start it.
 They do not touch the bootloader, the partition table, NVS, or the stock V2.0.0 app in `app1`.
@@ -68,7 +86,18 @@ esptool --chip esp32c3 --port /dev/cu.wchusbserial11320 write-flash 0xc000 stock
 ```
 
 The **Return to stock** button on the Device page does the same over Wi-Fi.
-Both work only until you install a firmware update through the new firmware, because that update writes `app1`.
+
+When a firmware update has overwritten `app1`, restore stock over Wi-Fi from the stock image.
+This needs firmware 0.2.4 or later:
+
+```bash
+./tools/restore-stock.sh 10.10.20.162   # the IP of the light bar
+```
+
+The script downloads stock V2.0.0 from the BIGTREETECH repository and checks its SHA-256.
+It then sends the image to `POST /ota`, and the firmware writes it to the inactive app slot and starts it.
+Stock keeps its own old settings in `app_nvs`, so it may rejoin the home Wi-Fi or open the hotspot
+**Panda_Status_V1_XXXX** (password **987654321**).
 
 Full restore of the whole flash from your backup (this also restores the old stock settings):
 

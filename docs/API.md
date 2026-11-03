@@ -153,9 +153,10 @@ Unknown `/api/...` paths answer JSON `404`. Errors use `{"ok":false,"error":"pla
 `POST /ota` answers `200 {"ok":true,"restart_ms":1500}` only after `esp_ota_end` and
 `esp_ota_set_boot_partition` succeed, then restarts. Failures answer `400` or `500` with an error.
 A missing or different `OTA-Type` answers `400`.
-The first 112 bytes of the image must belong to this device's ESP-IDF project. Other images answer `400` before
-anything is written to flash, with `not an application image` or
-`image is for "<project>", this device needs "<project>"`.
+The first 112 bytes of the image must belong to this device's ESP-IDF project (`panda_status_open`) or to its stock
+project (`panda_status`), so the device also accepts a stock image. Other images answer `400` before anything is
+written to flash, with `not an application image` or
+`image is for "<image project>", this device takes "<project>" or "<stock project>"`.
 
 ### Audio diagnostics
 

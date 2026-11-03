@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Host tests for the wrong-product check of POST /ota. Builds components/pd_common/pd_ota_check.c with the host gcc.
+# Host tests for the project check of POST /ota: own project and stock project accepted, other projects refused.
+# Builds components/pd_common/pd_ota_check.c with the host gcc.
 # The last case reads the real image build/status/panda_status_open.bin when it exists.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

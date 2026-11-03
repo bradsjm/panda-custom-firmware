@@ -1488,8 +1488,8 @@ static esp_err_t handle_ota(httpd_req_t *req)
     esp_err_t err;
     /* Status line of a failure response. */
     const char *status = "500 Internal Server Error";
-    /* Error text of a failure response. */
-    char message[96] = "";
+    /* Error text of a failure response; holds the project refusal with a 32-byte image project name. */
+    char message[128] = "";
     /* Success response body. */
     char response[48];
 
@@ -1562,8 +1562,8 @@ static esp_err_t handle_ota(httpd_req_t *req)
             if (head_len < PD_OTA_HEAD_LEN) {
                 continue;
             }
-            if (!pd_ota_check_head(head, head_len, esp_app_get_description()->project_name, message,
-                                   sizeof(message))) {
+            if (!pd_ota_check_head(head, head_len, esp_app_get_description()->project_name,
+                                   pd_product()->stock_project, message, sizeof(message))) {
                 err = ESP_ERR_INVALID_ARG;
                 status = "400 Bad Request";
                 break;

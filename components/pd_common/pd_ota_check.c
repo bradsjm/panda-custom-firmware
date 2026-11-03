@@ -1,5 +1,5 @@
 /**
- * Pure check of the first bytes of an uploaded app image against the project name of this device.
+ * Pure check of the first bytes of an uploaded app image against the project name of this device and the stock project.
  * Owner: web. Contract: pd_ota_check.h. Offsets follow the ESP-IDF app image layout.
  */
 #include <stdio.h>
@@ -18,7 +18,8 @@
 /** Size of project_name in the app description. */
 #define PROJECT_LEN 32
 
-bool pd_ota_check_head(const uint8_t *head, size_t len, const char *project, char *err, size_t err_len)
+bool pd_ota_check_head(const uint8_t *head, size_t len, const char *project, const char *stock_project,
+                       char *err, size_t err_len)
 {
     /* Little-endian app description magic word read from the image. */
     uint32_t magic;
@@ -37,8 +38,9 @@ bool pd_ota_check_head(const uint8_t *head, size_t len, const char *project, cha
     }
     memcpy(name, head + PROJECT_OFFSET, PROJECT_LEN);
     name[PROJECT_LEN] = '\0';
-    if (strncmp(name, project, PROJECT_LEN) != 0) {
-        snprintf(err, err_len, "image is for \"%.32s\", this device needs \"%.32s\"", name, project);
+    if (strncmp(name, project, PROJECT_LEN) != 0 && strncmp(name, stock_project, PROJECT_LEN) != 0) {
+        snprintf(err, err_len, "image is for \"%.32s\", this device takes \"%.32s\" or \"%.32s\"", name, project,
+                 stock_project);
         return false;
     }
     return true;

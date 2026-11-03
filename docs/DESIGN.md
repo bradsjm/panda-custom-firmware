@@ -435,7 +435,7 @@ Recovery access exists. The owner read the full flash over the USB-C port throug
 
 The replacement serves `GET /api/info` with product, firmware version, build ID, and running partition. After an upload and reboot, read that endpoint and open the new UI. Compare the running build with the uploaded build. HTTP 200 or a completed progress bar is not sufficient.
 
-Keep the same `/ota` header contract in the replacement. Stream to the inactive app slot with a small buffer. Set the boot partition only after `esp_ota_end` succeeds. Size, chip, and image-format failures produce clear errors. No added signing, vendor gate, or release service is required. The replacement accepts only app images of its own ESP-IDF project (a project-name check of the first 112 bytes), so an image of another Panda product is refused before any write.
+Keep the same `/ota` header contract in the replacement. Stream to the inactive app slot with a small buffer. Set the boot partition only after `esp_ota_end` succeeds. Size, chip, and image-format failures produce clear errors. No added signing, vendor gate, or release service is required. The replacement accepts app images of its own ESP-IDF project or of the stock project (a project-name check of the first 112 bytes), so it accepts a stock image and refuses an image of another Panda product before any write.
 
 A failed upload keeps the current app selected. Once writing starts, it may overwrite the previous inactive app, including stock. During upload, pause previews and use static lighting. ([ESP-IDF OTA][idf-ota])
 
@@ -443,7 +443,7 @@ A failed upload keeps the current app selected. Once writing starts, it may over
 
 After the first installation, stock V2.0.0 stays in `app1`. A **Boot inactive slot** action reads and shows that app's identity before changing the boot pointer. Label it Return to stock only if it actually contains `panda_status` and is valid.
 
-The first replacement self-update writes `app1` and overwrites stock. After that, return to stock is a USB restore from the backup. The replacement OTA page refuses the stock app because its project name differs. Do not promise permanent one-click return. ([DragonBreath install/revert][db-changelog])
+The first replacement self-update writes `app1` and overwrites stock. After that, return to stock over Wi-Fi works (since 0.2.4): `/ota` also accepts the stock `panda_status` image and writes it to the inactive slot, and `tools/restore-stock.sh` downloads that image and uploads it. Do not promise permanent one-click return. An image of another Panda product is refused. ([DragonBreath install/revert][db-changelog])
 
 The stock bootloader very likely has app rollback off. Stock V1.0.0 wrote its new-image state as `0xFFFFFFFF`, which ESP-IDF v5.3.1 writes only without rollback. The bootloader was built in the same session. So a replacement that crashes at boot does not return to the other slot by itself. Recovery is then a USB write of the backup app. Calling the ESP-IDF "mark app valid" function stays harmless and is not required. ([hardware.md: Bootloader and app slots](hardware.md#bootloader-and-app-slots), [ESP-IDF OTA][idf-ota])
 
