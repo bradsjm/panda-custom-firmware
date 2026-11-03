@@ -52,13 +52,18 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (ready.value) document.documentElement.dataset.ready = '';
   }, [ready.value]);
+  /* host: the saved hostname, which tells several bars apart. */
+  const host = cfg.value?.device.hostname ?? '';
+  useEffect(() => {
+    document.title = host ? `${host} · Panda Status` : 'Panda Status';
+  }, [host]);
   /* dark: true when the page shows the dark theme; schemeLabel: the label of the theme button. */
   const dark = isDark.value;
   const schemeLabel = t(dark ? 'to_light' : 'to_dark');
   return (
     <>
       <header class="top">
-        <div class="brand"><i aria-hidden="true" />Panda Status</div>
+        <div class="brand"><i aria-hidden="true" /><span class="bname">Panda Status{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         <nav class="tabs" aria-label={t('nav_main')}>
           {TABS.map(tab => (
             <a key={tab.id} href={`#${tab.id}`} aria-current={screen.value === tab.id ? 'page' : undefined}>
