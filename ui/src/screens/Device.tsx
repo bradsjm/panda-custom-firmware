@@ -558,7 +558,7 @@ export function Device(): JSX.Element | null {
               ? (
                 <div class="row" style={{ 'border-top': '1px solid var(--line)' }}>
                   <div class="grow"><b>{t('connection')}</b><small class="mono">{t('conn_bambu', s.printer.ip || c.printer.ip || '–')}</small></div>
-                  <span class="val">{t(`l_${s.printer.link}`)} · {fmtAgo(s.printer.age_s)}</span>
+                  <span class="val">{t(`l_${s.printer.link}`)} · {t('last_status', fmtAgo(s.printer.age_s))}</span>
                 </div>
               )
               : c.source === 'ha'
