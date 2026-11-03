@@ -324,16 +324,6 @@ html[data-ready] .loading{display:none}
 .savebar{position:sticky;bottom:76px;z-index:15;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px;padding:10px 12px 10px 16px;border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--shadow-pop),0 0 0 1px var(--line-strong);font-weight:600}
 .savebar .grow{flex:1;min-width:10ch}
 @media (min-width:900px){.savebar{bottom:16px}}
-/* Color order test: choices with a red, green, blue sample strip. Selected uses the accent ring. */
-.orders{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;padding:12px 16px}
-.order{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 8px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);cursor:pointer;min-height:44px;transition:background-color .15s ease-out}
-.order:hover{background:var(--fill)}
-.order[aria-pressed=true]{background:var(--accent-fill);box-shadow:var(--shadow-1),0 0 0 1.5px var(--accent);border-color:transparent}
-.order .tri{display:flex;gap:3px;padding:4px 6px;border-radius:var(--r-sm);background:#121316;width:100%}
-.order .tri i{flex:1;height:14px;border-radius:3px}
-.order small{font-size:12px;color:var(--text-3);text-align:center}.order small+small{margin-top:-6px}
-.order[aria-pressed=true] small{color:var(--text-2)}
-.order .mono{color:var(--text-2)}
 /* Wi-Fi join box, inline links, check list, log levels and warning chip. */
 .joinbox{margin-top:12px}
 .joinbox a,.lead a,.hint a{color:var(--text);text-decoration-color:var(--accent);text-underline-offset:3px}

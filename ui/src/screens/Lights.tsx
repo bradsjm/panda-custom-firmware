@@ -7,7 +7,7 @@ import { cmd, saveCfg } from '../api/http';
 import { lang, t } from '../i18n';
 import { fxFrame } from '../lib/fx';
 import { THEMES, type ThemeId } from '../lib/themes';
-import { cfg, manualMode, prefs, screen, setupStep, st } from '../store';
+import { cfg, manualMode, prefs, screen, st } from '../store';
 import {
   arrowLeftRight, audioLines, blend, hash, hourglass, loaderCircle, play, power, save, slidersHorizontal, timer, undo2,
 } from '../icons';
@@ -143,7 +143,7 @@ async function setMode(mode: 'printer' | 'manual'): Promise<void> {
   }
 }
 
-/* The state picker on Lights uses one shared selection; the color order test link goes to setup step 4. */
+/* The state picker on Lights uses one shared selection; the color order Test button runs the color test on the bar. */
 export function Lights(): JSX.Element | null {
   /* bri: the brightness that the slider and its output show; saveBusy, pvBusy: the buttons that run. */
   const [bri, setBri] = useState(cfg.value?.light.brightness ?? 0);
@@ -332,7 +332,22 @@ export function Lights(): JSX.Element | null {
             <select id="order" aria-label={t('order')} style={{ width: 'auto' }} value={d.color_order} onChange={e => patchDraft({ color_order: e.currentTarget.value as ColorOrder })}>
               {ORDERS.map(o => <option key={o} value={o}>{o}</option>)}
             </select>
-            <a class="btn sm" href="#setup" onClick={() => (setupStep.value = 4)}>{t('order_test')}</a>
+            <button
+              type="button"
+              class="btn sm"
+              id="orderTest"
+              onClick={async () => {
+                /* Saves unsaved bar settings first, so the test uses the order and count shown. */
+                try {
+                  if (lDirty()) await saveLight();
+                  await cmd('color_test');
+                } catch (err) {
+                  toast((err as Error).message);
+                }
+              }}
+            >
+              {t('order_test')}
+            </button>
           </div>
           <label class="field">
             <span><span>{t('current')}</span> <output id="curOut">{d.current_ma} mA</output></span>

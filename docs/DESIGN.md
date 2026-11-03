@@ -354,7 +354,7 @@ Apply output processing in this order: effect/progress/overlay, fade, gamma, mas
 
 ### LED count and power
 
-GPIO5 is fixed. LED count is an advanced setting from 1 to 100, default 25 from the owner's V1 count. Channel order is GRB on the owner's unit (confirmed 2026-11-01). Keep the order selection and a low-brightness color/count check. ([hardware.md](hardware.md#hardware-map), [hardware.md](hardware.md#pandastatusos-comparison-p2-only))
+GPIO5 is fixed. LED count is an advanced setting from 1 to 100, default 25 from the owner's V1 count. Channel order is GRB on the owner's unit (confirmed 2026-11-01). Setup does not ask for the LED count or the order: both stay under Advanced on the Lights page, with a Test button that runs the low-brightness color test. ([hardware.md](hardware.md#hardware-map), [hardware.md](hardware.md#pandastatusos-comparison-p2-only))
 The manual lists 5 V/3 A input and a 1.5 A peak RGB output. USB-C alone does not establish the attached supply's capacity. Use a conservative 60 mA/full-white pixel estimate: 25 pixels draw about 1.5 A at full white. ([Stock specifications][manual], [NeoPixel power guidance][power])
 
 Propose 50% initial brightness and a **600 mA LED current budget**, with 300 mA reserved for the controller. Scale each finished frame to that budget. Advanced settings can raise the LED budget to 1,200 mA after checking the supply and actual draw. These are design limits, not measured V1 ratings. Every overlay and preview uses the same limiter.

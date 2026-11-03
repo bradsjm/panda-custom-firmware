@@ -1,13 +1,12 @@
-/* The first-use setup flow. Steps: language, Wi-Fi, printer source, light test, done. */
+/* The first-use setup flow. Steps: language, Wi-Fi, printer source, done. */
 import type { JSX } from 'preact';
 import { signal, type Signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
-import { bound, cfg, screen, setupStep, st, type Screen } from '../store';
+import { SETUP_STEPS as STEPS, bound, cfg, screen, setupStep, st } from '../store';
 import { cmd, get, saveCfg } from '../api/http';
 import {
-  blend, chevronLeft, chevronRight, circleCheck, hash, lightbulb, loaderCircle, pencil, printer, refreshCw, search,
-  wifi,
+  chevronLeft, chevronRight, circleCheck, lightbulb, loaderCircle, pencil, printer, refreshCw, search, wifi,
 } from '../icons';
 import { Icon } from '../parts/Icon';
 import { PasswordInput } from '../parts/PasswordInput';
@@ -20,15 +19,6 @@ import { checkHa } from '../lib/haCheck';
 import { toast } from '../parts/Toast';
 import type { FoundPrinter, PrinterScan, Source } from '../api/types';
 
-/* Number of setup steps. */
-const STEPS = 5;
-/* Colors of the test thirds as seen on the bar. */
-const SEEN = ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR'];
-/* Swatch colors for red, green, and blue. */
-const SW = { R: '#ff2a2a', G: '#22d34a', B: '#2f6bff' } as const;
-/* Returns the channel order to save when the bar shows the colors in order s while it uses order cur. */
-const orderFor = (s: string, cur: string): string => [...cur].map(c => s['RGB'.indexOf(c)]).join('');
-
 /* The setup state that must live while the user is on another tab. */
 const suWifiSaved = signal(false);
 const suSrc = signal<Source | ''>('');
@@ -37,7 +27,6 @@ const suPicked = signal<FoundPrinter | null>(null);
 const suBound = signal(false);
 const suHaSaved = signal(false);
 const suScanning = signal(false);
-const suTesting = signal(false);
 const suBuilt = signal(false);
 /* True once the user picked a printer or asked for the manual fields. */
 const suBindOpen = signal(false);
@@ -64,14 +53,8 @@ const suHaDirty = signal(false);
 /* True while the broker form waits for the device. */
 const suHaBusy = signal(false);
 const suHaMsg = signal<{ text: string; tone: '' | 'ok' | 'bad' }>({ text: '', tone: '' });
-/* The LED count of the color test, or null to use the saved one. */
-const suLed = signal<number | null>(null);
-/* The color-test status line. */
-const suOrderMsg = signal<{ text: string; tone: '' | 'ok' | 'bad' }>({ text: '', tone: '' });
 /* The finish error line. */
 const suFinishMsg = signal('');
-/* The timer that saves a changed LED count after the user stops pressing. */
-let suLedTimer = 0;
 /* The printer settings that the bind form saves. */
 interface BindPrinter {
   name: string;
@@ -89,29 +72,9 @@ function fieldErr(msg: string, sig: Signal<string>, id: string): boolean {
   return !!msg;
 }
 
-/* Goes to a setup step, clamped to the five steps. */
+/* Goes to a setup step, clamped to the four steps. */
 function suGo(n: number): void {
   setupStep.value = Math.max(1, Math.min(STEPS, n));
-}
-
-/* Stops a running color test. */
-function suLeave(): void {
-  if (suTesting.value || st.value?.light.color_test) {
-    cmd('preview_stop').catch(() => {
-      /* the test ends by itself after 15 s */
-    });
-  }
-  suTesting.value = false;
-}
-
-/* Starts the color test on the bar. */
-async function suTest(): Promise<void> {
-  suTesting.value = true;
-  try {
-    await cmd('color_test');
-  } catch (e) {
-    suOrderMsg.value = { text: (e as Error).message, tone: 'bad' };
-  }
 }
 
 /* Searches for printers with SSDP and lists them. */
@@ -134,46 +97,23 @@ async function findPrinters(): Promise<void> {
   suFound.value = (j && j.printers) || [];
 }
 
-/* Saves a changed LED count after a short pause, then runs the color test again. */
-function stepLed(d: number, cur: number): void {
-  /* n: the new LED count. */
-  const n = Math.max(1, Math.min(100, (suLed.value ?? cur) + d));
-  suLed.value = n;
-  clearTimeout(suLedTimer);
-  suLedTimer = setTimeout(async () => {
-    try {
-      await saveCfg({ light: { led_count: n } });
-      await suTest();
-    } catch (err) {
-      toast((err as Error).message);
-    }
-  }, 700);
-}
-
 /* The setup page. */
 export function Setup(): JSX.Element | null {
   /* step: the shown step; c, s: the settings and state documents. */
   const step = setupStep.value;
   const c = cfg.value, s = st.value;
-  /* prev: the screen that showed before, to stop a running test on the way out. */
-  const prev = useRef<Screen | ''>('');
   /* shown: the step that the title focus last followed. */
   const shown = useRef(step);
   useEffect(() => {
     if (screen.value !== 'setup' || !c) return;
     suBuilt.value = true;
     if (step === 3 && !suSrc.value) suSrc.value = c.source;
-    if (step === 4 && !suTesting.value) suTest();
   }, [step, screen.value, cfg.value]);
   /* Searches for printers as soon as the printed-data step shows the direct source. */
   useEffect(() => {
     if (screen.value !== 'setup' || step !== 3) return;
     if (suSrc.value === 'bambu' && !suFound.value && !suScanning.value) findPrinters();
   }, [suSrc.value, step, screen.value]);
-  useEffect(() => {
-    if (prev.current === 'setup' && screen.value !== 'setup') suLeave();
-    prev.current = screen.value;
-  }, [screen.value]);
   useEffect(() => {
     /* moved: true when the step changed while setup was already showing. Opening setup does not take the focus. */
     const moved = shown.current !== step && screen.value === 'setup';
@@ -189,22 +129,17 @@ export function Setup(): JSX.Element | null {
     document.getElementById(suPicked.value ? 'bCode' : 'bName')?.focus();
   }, [suBindOpen.value, suPicked.value]);
   useEffect(() => {
-    suLed.value = null;
-  }, [cfg.value]);
-  useEffect(() => {
     if (!c || suHaDirty.value) return;
     suHaHost.value = c.ha.host;
     suHaPort.value = String(c.ha.port);
     suHaUser.value = c.ha.user;
   }, [cfg.value]);
   if (!c || !s) return null;
-  /* W: the Wi-Fi state; ok3: step 3 is complete; led: the shown LED count; cur: the color order. */
+  /* W: the Wi-Fi state; ok3: step 3 is complete. */
   const W = s.wifi;
   const ok3 = suSrc.value === 'none'
     || (suSrc.value === 'bambu' && (suBound.value || (c.source === 'bambu' && bound.value)))
     || (suSrc.value === 'ha' && (suHaSaved.value || (c.source === 'ha' && c.ha.enabled)));
-  const led = suLed.value ?? c.light.led_count;
-  const cur = c.light.color_order;
   /* name: the printer name for the summary. */
   const name = c.printer.name || t('your_printer');
   /* pick: selects a search result, or the manual fields for null. */
@@ -508,76 +443,12 @@ export function Setup(): JSX.Element | null {
         <div data-step="4" hidden={step !== 4}>
           <p class="stepno">{t('step_of', step, STEPS)}</p>
           <h1 tabIndex={-1}>{t('su4_title')}</h1>
-          <p class="lead">{t('su4_lead')}</p>
-          <div class="panel">
-            <div class="orders" id="orders" role="group" aria-label={t('su4_q')}>
-              {SEEN.map(seen => {
-                /* o: the order this answer saves. */
-                const o = orderFor(seen, cur);
-                return (
-                  <button
-                    key={seen}
-                    type="button"
-                    class="order"
-                    data-order={o}
-                    aria-pressed={o === cur}
-                    onClick={async () => {
-                      if (o === cur) {
-                        suOrderMsg.value = { text: t('order_same'), tone: 'ok' };
-                        return;
-                      }
-                      try {
-                        await saveCfg({ light: { color_order: o } });
-                        await suTest();
-                        suOrderMsg.value = { text: t('order_saved', o), tone: 'ok' };
-                      } catch (err) {
-                        suOrderMsg.value = { text: (err as Error).message, tone: 'bad' };
-                      }
-                    }}
-                  >
-                    <span class="tri" aria-hidden="true">{[...seen].map(ch => <i key={ch} style={{ background: SW[ch as 'R' | 'G' | 'B'] }} />)}</span>
-                    <small>{[...seen].map(ch => t(`c_${ch as 'R' | 'G' | 'B'}`)).join(', ')}</small>
-                    <small class="mono">{o}</small>
-                  </button>
-                );
-              })}
-            </div>
-            <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-              <button
-                class="btn sm"
-                type="button"
-                id="testAgain"
-                onClick={() => {
-                  suOrderMsg.value = { text: '', tone: '' };
-                  suTest();
-                }}
-              >
-                <Icon i={refreshCw} /><span>{t('test_again')}</span>
-              </button>
-              <span class={`msg${suOrderMsg.value.tone ? ' ' + suOrderMsg.value.tone : ''}`} id="orderMsg" role="status">{suOrderMsg.value.text}</span>
-            </div>
-            <div class="row">
-              <Icon i={hash} />
-              <div class="grow"><b>{t('led_count')}</b><small>{t('su_led_hint')}</small></div>
-              <div class="stepper" data-stepper="su">
-                <button type="button" aria-label={t('led_fewer')} title={t('led_fewer')} onClick={() => stepLed(-1, c.light.led_count)}>−</button>
-                <output aria-live="polite">{led}</output>
-                <button type="button" aria-label={t('led_more')} title={t('led_more')} onClick={() => stepLed(1, c.light.led_count)}>+</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div data-step="5" hidden={step !== 5}>
-          <p class="stepno">{t('step_of', step, STEPS)}</p>
-          <h1 tabIndex={-1}>{t('su5_title')}</h1>
           <p class="lead">
-            <span id="sumLead">{c.source === 'none' ? t('sum_lead_none') : t('sum_lead', c.source === 'ha' ? t('src_ha') : name)}</span> {t('su5_open')} <HostLink />
+            <span id="sumLead">{c.source === 'none' ? t('sum_lead_none') : t('sum_lead', c.source === 'ha' ? t('src_ha') : name)}</span> {t('su4_open')} <HostLink />
           </p>
           <div class="panel">
             <div class="row"><Icon i={wifi} /><div class="grow">{t('wifi')}</div><span class="val" id="sumWifi">{W.connected ? W.ssid : c.wifi.ssid || t('wifi_none')}</span></div>
             <div class="row"><Icon i={printer} /><div class="grow">{t('su_sum_src')}</div><span class="val" id="sumSrc">{c.source === 'bambu' ? (bound.value ? t('sum_bambu', name) : t('sum_nobind')) : t(c.source === 'ha' ? 'sum_ha' : 'sum_none')}</span></div>
-            <div class="row"><Icon i={blend} /><div class="grow">{t('order')}</div><span class="val mono" id="sumOrder">{cur}</span></div>
           </div>
           <p class="msg bad" id="finishMsg" role="alert" style={{ 'margin-top': '12px' }}>{suFinishMsg.value}</p>
         </div>
@@ -601,7 +472,6 @@ export function Setup(): JSX.Element | null {
                   return;
                 }
               }
-              if (step === 4) suLeave();
               if (step === STEPS) {
                 suNextBusy.value = true;
                 try {

@@ -3,7 +3,7 @@ import type { JSX } from 'preact';
 import { computed, signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { t } from '../i18n';
-import { cfg, manualMode, reach, screen, setupStep, st } from '../store';
+import { SETUP_STEPS, cfg, manualMode, reach, screen, setupStep, st } from '../store';
 import { cmd } from '../api/http';
 import { loaderCircle } from '../icons';
 import { paint, parseFrame, rgb, sc, type RGB } from '../lib/fx';
@@ -26,7 +26,7 @@ const caption = computed((): { a: string; b: string } | null => {
   let a: string, b: string;
   if (screen.value === 'setup') {
     a = t('cap_setup');
-    b = t('step_of', setupStep.value, 5);
+    b = t('step_of', setupStep.value, SETUP_STEPS);
   } else if (L.color_test) {
     a = t('cap_test');
     b = t('cap_test_fx');

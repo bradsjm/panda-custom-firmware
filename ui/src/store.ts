@@ -42,8 +42,10 @@ export const ready = signal(false);
 export type Screen = 'status' | 'lights' | 'ha' | 'device' | 'setup';
 /* The page that shows now. */
 export const screen = signal<Screen>('status');
-/* The setup step to show, set by the Lights and Device links before they navigate. */
+/* The setup step to show, set by navigation links and startup recovery. */
 export const setupStep = signal(1);
+/* Number of setup steps. The LED count and color order are firmware defaults, so setup does not ask for them. */
+export const SETUP_STEPS = 4;
 
 /* Advanced switch: on shows the [data-adv-only] blocks. */
 export const adv = signal(prefs.get('adv', false));
