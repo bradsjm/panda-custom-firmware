@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include "cJSON.h"
@@ -74,6 +75,10 @@ static int s_ws_fds[PD_WEB_WS_MAX] = {-1, -1, -1};
 static size_t s_ws_count;
 /** True while an OTA upload runs or a successful upload waits for the restart. */
 static bool s_ota_active;
+/** WebSocket sends that failed since boot. Used only in the HTTP server task. */
+static uint32_t s_ws_send_fails;
+/** Longest queued work item in milliseconds since boot. Used only in the HTTP server task. */
+static uint32_t s_work_max_ms;
 /** Sequence number of the last log document sent by the push task. */
 static uint32_t s_last_log_seq;
 
@@ -597,6 +602,19 @@ static bool fd_in_list(const int *list, size_t count, int fd)
     return false;
 }
 
+/**
+ * Drops a WebSocket client whose send failed and shuts its socket down at once. Without this, the
+ * next scan would find the same stalled socket again and block the server on it once more.
+ * shutdown() needs no server work-queue slot and keeps the session slot; the server sees the dead
+ * socket and runs its normal cleanup through web_close_socket(). A later send on it fails at once.
+ */
+static void ws_drop_failed(int fd)
+{
+    s_ws_send_fails++;
+    ws_remove_client(fd);
+    shutdown(fd, SHUT_RDWR);
+}
+
 /** Sends one document to every tracked client and drops clients with send errors. */
 static void ws_broadcast(const char *json)
 {
@@ -621,7 +639,7 @@ static void ws_broadcast(const char *json)
             continue;
         }
         if (!ws_send_text(s_server, fds[i], json)) {
-            ws_remove_client(fds[i]);
+            ws_drop_failed(fds[i]);
         }
     }
 }
@@ -742,11 +760,11 @@ static void ws_scan_clients(httpd_handle_t server)
             continue;
         }
         if (state_json != NULL && !ws_send_text(server, fresh[i], state_json)) {
-            ws_remove_client(fresh[i]);
+            ws_drop_failed(fresh[i]);
             continue;
         }
         if (log_json != NULL && !ws_send_text(server, fresh[i], log_json)) {
-            ws_remove_client(fresh[i]);
+            ws_drop_failed(fresh[i]);
         }
     }
     free(state_json);
@@ -758,6 +776,10 @@ static void web_work_fn(void *arg)
 {
     /* Work item supplied by the push task. */
     ws_work_t *work = (ws_work_t *)arg;
+    /* Start of this work item, for the longest-work diagnostic. */
+    int64_t t0 = esp_timer_get_time();
+    /* Duration of this work item in milliseconds. */
+    uint32_t ms;
 
     if (work == NULL) {
         return;
@@ -769,6 +791,10 @@ static void web_work_fn(void *arg)
     }
     free(work->json);
     free(work);
+    ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    if (ms > s_work_max_ms) {
+        s_work_max_ms = ms;
+    }
 }
 
 /** Queues one work item. Takes ownership of json, also on failure. */
@@ -966,6 +992,14 @@ static esp_err_t handle_info(httpd_req_t *req)
         }
     } else {
         cJSON_AddNullToObject(root, "inactive");
+    }
+    /* Web server health: tracked WebSocket clients, failed sends, and the longest queued work item. */
+    node = cJSON_AddObjectToObject(root, "web");
+    if (node != NULL) {
+        /* This handler runs in the HTTP server task, the only task that changes the client list. */
+        cJSON_AddNumberToObject(node, "ws_clients", (double)s_ws_count);
+        cJSON_AddNumberToObject(node, "ws_send_fails", s_ws_send_fails);
+        cJSON_AddNumberToObject(node, "work_max_ms", s_work_max_ms);
     }
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -1794,6 +1828,11 @@ esp_err_t pd_web_start(void)
     config.max_open_sockets = PD_WEB_HTTPD_SOCKETS;
     config.max_uri_handlers = (uint16_t)(sizeof(s_routes) / sizeof(s_routes[0]));
     config.lru_purge_enable = true;
+    /* TCP keep-alive closes a socket whose peer vanished (for example a phone that left Wi-Fi) in about 20 s. */
+    config.keep_alive_enable = true;
+    config.keep_alive_idle = 5;
+    config.keep_alive_interval = 5;
+    config.keep_alive_count = 3;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.close_fn = web_close_socket; /* Drop a closed WebSocket fd before its number is reused. */
 

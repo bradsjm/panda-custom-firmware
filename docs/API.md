@@ -144,7 +144,7 @@ A settings or command body must arrive within about 5 s. A stalled body ends at 
 | Method and path | Purpose |
 |---|---|
 | `GET /` | The UI, `Content-Encoding: gzip`, served from flash. |
-| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true}}`. `inactive` is `null` when empty or invalid. |
+| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12}}`. `inactive` is `null` when empty or invalid. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest server work item in ms. |
 | `GET /api/state` | State document. |
 | `GET /api/settings` | Settings document without credentials. `?credentials=1` includes them. |
 | `POST /api/settings` | Partial settings document. |
@@ -223,6 +223,7 @@ Server to client only. Text frames with one JSON object.
 
 Clients send no messages. A client that reconnects gets the full state again.
 The server keeps at most 3 WebSocket clients and closes the oldest on overflow.
+A client whose send fails is closed. TCP keep-alive (5 s idle, 3 probes 5 s apart) closes a client that vanished without closing.
 
 ## Home Assistant MQTT
 

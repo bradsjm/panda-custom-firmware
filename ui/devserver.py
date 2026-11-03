@@ -646,7 +646,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"product": "Panda Status V1", "version": MOCK.version, "project": "panda_status_ng",
                                             "build": MOCK.build, "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4",
                                             "running": "app0", "inactive": {"label": "app1", "project": "panda_status", "version": "V2.0.0",
-                                                                            "valid": True, "is_stock": True}})
+                                                                            "valid": True, "is_stock": True},
+                                            "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}})
             if u.path == "/api/log":
                 return self.send_json(200, {"seq": MOCK.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in MOCK.log]})
             if u.path == "/api/audio":
