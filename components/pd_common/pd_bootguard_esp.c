@@ -23,6 +23,8 @@ static const char *TAG = "ps_guard";
 #define GUARD_NVS_NS "psfw"
 /** NVS key of the saved boot history. */
 #define GUARD_NVS_KEY "boots"
+/** Value of s_hang_mark that says the last restart followed a web server hang. */
+#define GUARD_HANG_MAGIC 0x48414e47u
 /** Delay of the healthy check in microseconds: a startup that lasts this long counts as stable. */
 #define GUARD_HEALTHY_US 60000000ULL
 
@@ -38,6 +40,12 @@ _Static_assert(sizeof(pd_boot_blob_t) == 1 + PD_GUARD_HISTORY * sizeof(pd_boot_e
 
 /** Guard state that survives panic and watchdog resets; the magic rejects garbage after power-on. */
 RTC_NOINIT_ATTR static pd_guard_t s_guard;
+/** Hang mark that survives the restart of the liveness check; any other value means no mark. */
+RTC_NOINIT_ATTR static uint32_t s_hang_mark;
+/** True when this boot runs in safe mode. */
+static bool s_safe;
+/** Text of the safe-mode reason, empty when this boot is normal. */
+static char s_safe_reason[96];
 /** Boot history loaded at startup and replayed after pd_state_init(). */
 static pd_boot_entry_t s_history[PD_GUARD_HISTORY];
 /** Number of valid entries in s_history. */
@@ -170,6 +178,11 @@ void pd_bootguard_start(void)
     esp_err_t err;                  /* Result of the boot-slot call. */
 
     s_reset = map_reason(esp_reset_reason());
+    /* Only a software restart can follow a hang mark; power-on leaves garbage in the RTC memory. */
+    if (s_reset == PD_RST_NORMAL && s_hang_mark == GUARD_HANG_MAGIC) {
+        s_reset = PD_RST_HANG;
+    }
+    s_hang_mark = 0;
     running = esp_ota_get_running_partition();
     slot = running_slot(running);
     history_load();
@@ -178,6 +191,10 @@ void pd_bootguard_start(void)
         history_add(s_reset, slot);
     }
     action = pd_guard_step(&s_guard, s_reset);
+    s_safe = s_guard.safe != 0;
+    if (s_safe) {
+        pd_guard_reason(&s_guard, s_safe_reason, sizeof(s_safe_reason));
+    }
     if (action != PD_GUARD_SWITCH) {
         return;
     }
@@ -197,8 +214,23 @@ void pd_bootguard_start(void)
     }
     /* The switch is saved only now, so the history never reports a switch that did not happen. */
     history_add(PD_RST_SWITCHED, slot);
-    ESP_LOGW(TAG, "switching to %s after repeated crashes", other->label);
+    ESP_LOGW(TAG, "switching to %s after repeated crashes in safe mode", other->label);
     esp_restart();
+}
+
+bool pd_bootguard_safe_mode(void)
+{
+    return s_safe;
+}
+
+const char *pd_bootguard_safe_reason(void)
+{
+    return s_safe_reason;
+}
+
+void pd_bootguard_mark_hang(void)
+{
+    s_hang_mark = GUARD_HANG_MAGIC;
 }
 
 void pd_bootguard_log(void)
@@ -219,12 +251,26 @@ void pd_bootguard_log(void)
     if (s_reset != PD_RST_POWER_ON && s_reset != PD_RST_NORMAL) {
         pd_log_event(PD_LOG_INFO, "Restart reason: %s", pd_reset_name(s_reset));
     }
+    if (s_safe) {
+        pd_log_event(PD_LOG_WARN, "Safe mode: %s", s_safe_reason);
+    }
 }
 
-/** Timer callback of the healthy check: a startup that lasted 60 s clears the guard marks. */
+/** Healthy-check timer, kept so the callback can re-arm it. */
+static esp_timer_handle_t s_healthy_timer;
+
+/**
+ * Timer callback of the healthy check. A startup that lasted 60 s with a working web server clears the
+ * guard marks. While the web server has not answered its liveness check, the check repeats every 10 s,
+ * so a server that hangs on every boot keeps its crash count until the liveness restart counts the hang.
+ */
 static void healthy_cb(void *arg)
 {
     (void)arg;
+    if (!pd_web_alive()) {
+        esp_timer_start_once(s_healthy_timer, 10000000ULL);
+        return;
+    }
     pd_guard_healthy(&s_guard);
 }
 
@@ -234,15 +280,14 @@ void pd_bootguard_arm(void)
         .callback = healthy_cb,
         .name = "ps_guard",
     };                         /* One-shot timer description. */
-    esp_timer_handle_t timer;  /* Timer created by this call. */
     esp_err_t err;             /* Result of the timer calls. */
 
-    err = esp_timer_create(&args, &timer);
+    err = esp_timer_create(&args, &s_healthy_timer);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "healthy timer create failed: %s", esp_err_to_name(err));
         return;
     }
-    err = esp_timer_start_once(timer, GUARD_HEALTHY_US);
+    err = esp_timer_start_once(s_healthy_timer, GUARD_HEALTHY_US);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "healthy timer start failed: %s", esp_err_to_name(err));
     }

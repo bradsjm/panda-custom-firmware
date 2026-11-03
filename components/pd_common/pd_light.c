@@ -890,6 +890,76 @@ esp_err_t pd_light_start(void)
     return ESP_OK;
 }
 
+/** Red channel of the safe-mode pattern: about 10% of full brightness. */
+#define PD_SAFE_RED 26
+/** Green channel of the safe-mode pattern: amber, with the same 10% scale. */
+#define PD_SAFE_GREEN 10
+/** Distance in pixels between two lit pixels of the safe-mode pattern. */
+#define PD_SAFE_STEP 5
+
+/** Initializes the strip driver and writes one static safe-mode frame, without the render task. */
+esp_err_t pd_light_start_safe(void)
+{
+    /* LED strip configuration, the same as pd_light_start(). */
+    led_strip_config_t strip_cfg = {
+        .strip_gpio_num = pd_product()->led_gpio,
+        .max_leds = PD_LED_MAX,
+        .led_model = LED_MODEL_WS2812,
+        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
+        .flags = {.invert_out = 0},
+    };
+    /* RMT backend configuration, the same as pd_light_start(). */
+    led_strip_rmt_config_t rmt_cfg = {
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = 10 * 1000 * 1000,
+        .mem_block_symbols = 64,
+        .flags = {.with_dma = 0},
+    };
+    /* The settings copy that holds the LED count and the color order. */
+    pd_settings_t cfg;
+    /* Byte position table of the configured color order. */
+    const uint8_t *pos;
+    /* Wire bytes of one lit pixel, in the configured color order. */
+    uint8_t wire[3];
+    /* Result of the driver calls. */
+    esp_err_t err;
+
+    if (s_strip != NULL) {
+        return ESP_OK;
+    }
+    err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_strip);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "LED strip init failed: %s", esp_err_to_name(err));
+        s_strip = NULL;
+        return err;
+    }
+    pd_settings_get(&cfg);
+    sanitize_settings(&cfg);
+    pos = k_order_pos[cfg.color_order];
+    wire[pos[0]] = PD_SAFE_RED;
+    wire[pos[1]] = PD_SAFE_GREEN;
+    wire[pos[2]] = 0;
+    /* The index walks the whole driver buffer, so pixels past the LED count stay dark. */
+    for (size_t i = 0; i < PD_LED_MAX; i++) {
+        /* True for every fifth pixel inside the configured count. */
+        bool lit = i < cfg.led_count && (i % PD_SAFE_STEP) == 0;
+
+        /* The driver is configured for GRB, so byte 0 carries green and byte 1 red. */
+        err = led_strip_set_pixel(s_strip, i, lit ? wire[1] : 0, lit ? wire[0] : 0, lit ? wire[2] : 0);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "pixel %u rejected: %s", (unsigned)i, esp_err_to_name(err));
+            return err;
+        }
+    }
+    err = led_strip_refresh(s_strip);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "refresh failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "safe-mode pattern on GPIO%d, %u pixels", pd_product()->led_gpio, (unsigned)cfg.led_count);
+    return ESP_OK;
+}
+
 /** Asks the render task to reload the settings. */
 void pd_light_apply(void)
 {

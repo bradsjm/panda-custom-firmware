@@ -23,6 +23,18 @@ static void check_start(const char *name, esp_err_t err)
     }
 }
 
+/**
+ * Starts the only modules that safe mode runs: the network, a static LED pattern, and the safe web server.
+ * The light render task, printer, Home Assistant, audio, WebSocket push, and button stay off.
+ */
+static void start_safe_mode(void)
+{
+    ESP_LOGW(TAG, "safe mode: %s", pd_bootguard_safe_reason());
+    check_start("network", pd_net_start());
+    check_start("safe LED pattern", pd_light_start_safe());
+    check_start("safe web server", pd_web_start_safe());
+}
+
 void pd_settings_changed(uint32_t mask)
 {
     if ((mask & (PD_CHG_DEVICE | PD_CHG_WIFI)) != 0) {
@@ -65,6 +77,13 @@ void pd_start(const pd_product_t *product)
     pd_state_init();
     pd_bootguard_log();
     check_start("settings", pd_settings_init());
+    if (pd_bootguard_safe_mode()) {
+        start_safe_mode();
+        pd_bootguard_arm();
+        pd_log_event(PD_LOG_WARN, "Started %s %s in safe mode", product->name,
+                     esp_app_get_description()->version);
+        return;
+    }
     check_start("light", pd_light_start());
     check_start("network", pd_net_start());
     check_start("printer", pd_printer_start());

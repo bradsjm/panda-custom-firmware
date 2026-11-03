@@ -457,6 +457,11 @@ typedef struct {
 
 /** Initializes the LED driver on GPIO5 and starts the 30 fps render task. */
 esp_err_t pd_light_start(void);
+/**
+ * Initializes the LED driver and writes one static safe-mode frame, without the render task.
+ * The frame is dim amber on every fifth LED. It uses the configured LED count and color order.
+ */
+esp_err_t pd_light_start_safe(void);
 /** Reloads light settings. Non-blocking. */
 void pd_light_apply(void);
 /** Copies the light status. */
@@ -549,10 +554,18 @@ const char *pd_audio_state(void);
  * Web server, API, WebSocket, OTA (pd_web.c, owner: web)
  * ---------------------------------------------------------------------------------------- */
 
-/** Starts the HTTP server on port 80 with the UI, API, WebSocket, captive redirects, and OTA. */
+/** Starts the HTTP server on port 80 with the UI, API, WebSocket, captive redirects, and OTA. Also starts the liveness check. */
 esp_err_t pd_web_start(void);
+/**
+ * Starts the safe-mode HTTP server on port 80: recovery page, GET /api/info, POST /ota, restart and boot_inactive
+ * commands, and captive redirects. It starts no push task and needs no other module except the network.
+ * Also starts the liveness check and the 10 minute safe-mode timeout.
+ */
+esp_err_t pd_web_start_safe(void);
 /** Returns true while an OTA upload runs. Other modules may pause heavy work. */
 bool pd_web_ota_active(void);
+/** Returns true when the HTTP server task ran its liveness check within the last 20 s. */
+bool pd_web_alive(void);
 
 /* ------------------------------------------------------------------------------------------
  * System helpers (pd_state.c, owner: core)
@@ -565,9 +578,18 @@ void pd_restart_later(uint32_t delay_ms);
  * Boot guard (pd_bootguard_esp.c, owner: core)
  * ---------------------------------------------------------------------------------------- */
 
-/** Decides the slot fallback for this boot, saves an abnormal reset, and restarts after a switch. Call once after NVS init. */
+/**
+ * Decides safe mode and the slot fallback for this boot, saves an abnormal reset, and restarts after a switch.
+ * Call once after NVS init.
+ */
 void pd_bootguard_start(void);
+/** Returns true when this boot runs in safe mode. Valid after pd_bootguard_start(). */
+bool pd_bootguard_safe_mode(void);
+/** Returns the safe-mode reason text, or an empty string in normal mode. Valid after pd_bootguard_start(). */
+const char *pd_bootguard_safe_reason(void);
+/** Records a web server hang in RTC memory, so the next boot counts the restart as a crash. Call just before esp_restart(). */
+void pd_bootguard_mark_hang(void);
 /** Replays the saved boot history and the current restart reason in the event log. Call after pd_state_init(). */
 void pd_bootguard_log(void);
-/** Arms the one-shot healthy timer that clears the crash count 60 s after startup. Call at the end of pd_start(). */
+/** Arms the one-shot healthy timer that clears the crash count, but not safe mode, 60 s after startup. Call at the end of pd_start(). */
 void pd_bootguard_arm(void);

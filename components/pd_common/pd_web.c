@@ -18,6 +18,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -65,6 +66,13 @@ static const char *TAG = "ps_web";
 /** Interval of the unconditional state refresh in microseconds. */
 #define PD_WEB_STATE_REFRESH_US 5000000
 
+/** Period of the liveness check in milliseconds. */
+#define PD_WEB_LIVE_PERIOD_MS 10000
+/** Longest time the HTTP server task may run no queued work before the check restarts the chip, in milliseconds. */
+#define PD_WEB_LIVE_LIMIT_MS 60000
+/** Time after which safe mode restarts into normal mode when no OTA upload runs, in milliseconds. */
+#define PD_WEB_SAFE_LIMIT_MS 600000
+
 /** Running HTTP server handle, NULL before pd_web_start(). */
 static httpd_handle_t s_server;
 /** Lock for the fields shared with the push task. NULL before pd_web_start(). */
@@ -81,6 +89,16 @@ static uint32_t s_ws_send_fails;
 static uint32_t s_work_max_ms;
 /** Sequence number of the last log document sent by the push task. */
 static uint32_t s_last_log_seq;
+/** Millisecond time (low 32 bits) when the liveness work item last ran in the HTTP server task. */
+static volatile uint32_t s_live_ran_ms;
+/** True after the first liveness work item ran in the HTTP server task. */
+static volatile bool s_live_seen;
+/** Millisecond time (low 32 bits) when the liveness check started. */
+static uint32_t s_live_start_ms;
+/** True when the liveness check also enforces the 10 minute safe-mode limit. */
+static bool s_live_safe;
+/** Periodic liveness timer, NULL until the check starts. */
+static esp_timer_handle_t s_live_timer;
 
 /** Settings change bits and the group names used in API responses. */
 static const struct {
@@ -980,6 +998,7 @@ static esp_err_t handle_info(httpd_req_t *req)
     add_string(root, "chip", "esp32c3");
 #endif
     add_string(root, "running", running != NULL ? running->label : "");
+    cJSON_AddBoolToObject(root, "safe_mode", pd_bootguard_safe_mode());
     if (inactive_valid) {
         node = cJSON_AddObjectToObject(root, "inactive");
         if (node != NULL) {
@@ -1136,7 +1155,11 @@ static esp_err_t handle_command(httpd_req_t *req)
     name = cmd->valuestring;
     pd_activity();
 
-    if (strcmp(name, "power") == 0) {
+    if (pd_bootguard_safe_mode() && strcmp(name, "restart") != 0 && strcmp(name, "boot_inactive") != 0) {
+        /* Safe mode runs no light, printer, or settings module, so only these two commands work. */
+        ok = false;
+        snprintf(message, sizeof(message), "not available in safe mode");
+    } else if (strcmp(name, "power") == 0) {
         /* The on member of a power command. */
         cJSON *on = cJSON_GetObjectItemCaseSensitive(root, "on");
 
@@ -1495,6 +1518,74 @@ static esp_err_t handle_not_found(httpd_req_t *req)
     return httpd_resp_send_404(req);
 }
 
+/** Static start of the recovery page, up to the status list. */
+static const char s_safe_head[] =
+    "<!doctype html><html><head><meta charset=utf-8>"
+    "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
+    "<title>Recovery mode</title>"
+    "<style>body{font:16px system-ui,sans-serif;max-width:30em;margin:1em auto;padding:0 1em}"
+    "button,input{font:inherit;margin:.3em 0}button{padding:.5em 1em}progress{width:100%}"
+    "dt{font-weight:600}dd{margin:0 0 .5em}</style></head><body>"
+    "<h1>Recovery mode</h1>"
+    "<p>The light bar started in safe mode. Upload a firmware file to repair it.</p>";
+
+/** Static end of the recovery page: upload form, buttons, and the script that calls the API. */
+static const char s_safe_tail[] =
+    "<h2>Upload firmware</h2>"
+    "<input type=file id=f accept=.bin> <button id=u>Upload</button>"
+    "<progress id=p value=0 max=100 hidden></progress>"
+    "<h2>Other actions</h2>"
+    "<button id=r>Restart</button> <button id=b>Boot other slot</button>"
+    "<p id=m role=status></p>"
+    "<script>"
+    "var $=function(i){return document.getElementById(i)},m=$('m');"
+    "function say(t){m.textContent=t}"
+    "function cmd(c){var x=new XMLHttpRequest();x.open('POST','/api/command');"
+    "x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}"
+    "say(x.status==200?'Restarting. Reload this page in a few seconds.':j.error||'Failed')};"
+    "x.onerror=function(){say('No answer')};x.send(JSON.stringify({cmd:c}))}"
+    "$('r').onclick=function(){cmd('restart')};"
+    "$('b').onclick=function(){cmd('boot_inactive')};"
+    "$('u').onclick=function(){var f=$('f').files[0];if(!f){say('Choose a file first.');return}"
+    "var x=new XMLHttpRequest(),p=$('p');x.open('POST','/ota');x.setRequestHeader('OTA-Type','ota_fw');"
+    "p.hidden=false;x.upload.onprogress=function(e){if(e.lengthComputable)p.value=100*e.loaded/e.total};"
+    "x.onload=function(){say(x.status==200?'Done. The light bar restarts into the new firmware.':"
+    "'Failed: '+x.responseText)};x.onerror=function(){say('Upload failed')};"
+    "say('Uploading...');x.send(f)}"
+    "</script></body></html>";
+
+/** Serves GET / in safe mode: the recovery page with the product, version, running slot, and reason. */
+static esp_err_t handle_safe_root(httpd_req_t *req)
+{
+    /* Description of the running application. */
+    const esp_app_desc_t *desc = esp_app_get_description();
+    /* Running application partition. */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    /* Status list built from the running values. */
+    char status[320];
+    /* Result of the current send call. */
+    esp_err_t err;
+
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    snprintf(status, sizeof(status),
+             "<dl><dt>Product</dt><dd>%.32s</dd><dt>Version</dt><dd>%.32s</dd>"
+             "<dt>Running slot</dt><dd>%.16s</dd><dt>Reason</dt><dd>%.96s</dd></dl>",
+             pd_product()->name, desc != NULL ? desc->version : "", running != NULL ? running->label : "",
+             pd_bootguard_safe_reason());
+    err = httpd_resp_send_chunk(req, s_safe_head, sizeof(s_safe_head) - 1);
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, status, HTTPD_RESP_USE_STRLEN);
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, s_safe_tail, sizeof(s_safe_tail) - 1);
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
 /** Serves POST /ota with the stock app-only upload contract. */
 static esp_err_t handle_ota(httpd_req_t *req)
 {
@@ -1719,6 +1810,114 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/*", .method = HTTP_GET, .handler = handle_not_found},
 };
 
+/** Every HTTP route of the safe-mode server. It shares the OTA, info, command, and redirect handlers. */
+static const httpd_uri_t s_safe_routes[] = {
+    {.uri = "/", .method = HTTP_GET, .handler = handle_safe_root},
+    {.uri = "/ota", .method = HTTP_POST, .handler = handle_ota},
+    {.uri = "/api/info", .method = HTTP_GET, .handler = handle_info},
+    {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
+    {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/api/*", .method = HTTP_ANY, .handler = handle_api_not_found},
+    {.uri = "/*", .method = HTTP_GET, .handler = handle_not_found},
+};
+
+/* ------------------------------------------------------------------------------------------
+ * Liveness check
+ * ---------------------------------------------------------------------------------------- */
+
+/** Returns the low 32 bits of the uptime in milliseconds. Differences stay correct across the wrap. */
+static uint32_t uptime_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+/** Work item that runs in the HTTP server task and records that the task is alive. */
+static void live_work_fn(void *arg)
+{
+    (void)arg;
+    s_live_ran_ms = uptime_ms();
+    s_live_seen = true;
+}
+
+bool pd_web_alive(void)
+{
+    /* Age of the last liveness run in milliseconds. */
+    uint32_t age_ms = uptime_ms() - s_live_ran_ms;
+
+    return s_live_seen && age_ms <= 20000u;
+}
+
+/**
+ * Liveness tick. Queues one no-op work item for the HTTP server task, then restarts the chip when no item
+ * ran for 60 s and no OTA upload runs. A hang restart is recorded for the boot guard first. In safe mode
+ * the tick also restarts the chip 10 minutes after start when no OTA upload runs. That restart is a normal one.
+ */
+static void live_tick(void *arg)
+{
+    /* Current uptime in milliseconds. */
+    uint32_t now_ms = uptime_ms();
+    /* Result of the queue call. */
+    esp_err_t err;
+
+    (void)arg;
+    if (s_ota_active) {
+        /* An upload keeps the HTTP server task busy, so the work item cannot run. Count the task as alive. */
+        s_live_ran_ms = now_ms;
+        return;
+    }
+    if (s_live_safe && (uint32_t)(now_ms - s_live_start_ms) >= PD_WEB_SAFE_LIMIT_MS) {
+        ESP_LOGW(TAG, "safe mode ended after 10 minutes without an upload, restarting");
+        pd_log_event(PD_LOG_WARN, "Safe mode ended after 10 minutes. Restarting");
+        esp_restart();
+        return;
+    }
+    /* A failed queue call leaves the last run time old, so it counts as not run. */
+    err = httpd_queue_work(s_server, live_work_fn, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "liveness work was not queued: %s", esp_err_to_name(err));
+    }
+    if ((uint32_t)(now_ms - s_live_ran_ms) > PD_WEB_LIVE_LIMIT_MS) {
+        ESP_LOGE(TAG, "web server task did not run for %u s, restarting", (unsigned)(PD_WEB_LIVE_LIMIT_MS / 1000));
+        pd_log_event(PD_LOG_ERROR, "Web server hang detected. Restarting");
+        pd_bootguard_mark_hang();
+        esp_restart();
+    }
+}
+
+/** Starts the periodic liveness check for the running HTTP server. A failure is logged and not fatal. */
+static void live_start(bool safe)
+{
+    /* Periodic timer description. */
+    esp_timer_create_args_t args = {
+        .callback = live_tick,
+        .name = "ps_web_live",
+    };
+    /* Result of the timer calls. */
+    esp_err_t err;
+
+    if (s_live_timer != NULL) {
+        return;
+    }
+    s_live_start_ms = uptime_ms();
+    s_live_ran_ms = s_live_start_ms;
+    s_live_safe = safe;
+    err = esp_timer_create(&args, &s_live_timer);
+    if (err == ESP_OK) {
+        err = esp_timer_start_periodic(s_live_timer, (uint64_t)PD_WEB_LIVE_PERIOD_MS * 1000ULL);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "liveness check did not start: %s", esp_err_to_name(err));
+        if (s_live_timer != NULL) {
+            esp_timer_delete(s_live_timer);
+            s_live_timer = NULL;
+        }
+    }
+}
+
 /* ------------------------------------------------------------------------------------------
  * Push task and start
  * ---------------------------------------------------------------------------------------- */
@@ -1804,19 +2003,16 @@ static void web_push_task(void *arg)
     }
 }
 
-/** Starts the HTTP server and the WebSocket push task. */
-esp_err_t pd_web_start(void)
+/** Starts the HTTP server on port 80 with the given route table. Leaves s_server NULL on failure. */
+static esp_err_t start_server(const httpd_uri_t *routes, size_t count)
 {
     /* HTTP server configuration. */
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    /* Result of the start, registration, and task calls. */
+    /* Result of the start and registration calls. */
     esp_err_t err;
     /* Loop index over the route table. */
     size_t i;
 
-    if (s_server != NULL) {
-        return ESP_OK;
-    }
     if (s_lock == NULL) {
         s_lock = xSemaphoreCreateMutex();
         if (s_lock == NULL) {
@@ -1826,7 +2022,7 @@ esp_err_t pd_web_start(void)
     config.server_port = 80;
     config.stack_size = 6144;
     config.max_open_sockets = PD_WEB_HTTPD_SOCKETS;
-    config.max_uri_handlers = (uint16_t)(sizeof(s_routes) / sizeof(s_routes[0]));
+    config.max_uri_handlers = (uint16_t)count;
     config.lru_purge_enable = true;
     /* TCP keep-alive closes a socket whose peer vanished (for example a phone that left Wi-Fi) in about 20 s. */
     config.keep_alive_enable = true;
@@ -1842,14 +2038,30 @@ esp_err_t pd_web_start(void)
         s_server = NULL;
         return err;
     }
-    for (i = 0; i < sizeof(s_routes) / sizeof(s_routes[0]); i++) {
-        err = httpd_register_uri_handler(s_server, &s_routes[i]);
+    for (i = 0; i < count; i++) {
+        err = httpd_register_uri_handler(s_server, &routes[i]);
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "cannot register %s: %s", s_routes[i].uri, esp_err_to_name(err));
+            ESP_LOGE(TAG, "cannot register %s: %s", routes[i].uri, esp_err_to_name(err));
             httpd_stop(s_server);
             s_server = NULL;
             return err;
         }
+    }
+    return ESP_OK;
+}
+
+/** Starts the HTTP server, the WebSocket push task, and the liveness check. */
+esp_err_t pd_web_start(void)
+{
+    /* Result of the start calls. */
+    esp_err_t err;
+
+    if (s_server != NULL) {
+        return ESP_OK;
+    }
+    err = start_server(s_routes, sizeof(s_routes) / sizeof(s_routes[0]));
+    if (err != ESP_OK) {
+        return err;
     }
     s_last_log_seq = pd_log_seq();
     if (xTaskCreate(web_push_task, "ps_web_push", 5120, NULL, 4, NULL) != pdPASS) {
@@ -1858,8 +2070,28 @@ esp_err_t pd_web_start(void)
         s_server = NULL;
         return ESP_ERR_NO_MEM;
     }
+    live_start(false);
     ESP_LOGI(TAG, "web server listening on port 80 with %u routes",
              (unsigned)(sizeof(s_routes) / sizeof(s_routes[0])));
+    return ESP_OK;
+}
+
+/** Starts the safe-mode HTTP server and the liveness check. It starts no push task. */
+esp_err_t pd_web_start_safe(void)
+{
+    /* Result of the start call. */
+    esp_err_t err;
+
+    if (s_server != NULL) {
+        return ESP_OK;
+    }
+    err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]));
+    if (err != ESP_OK) {
+        return err;
+    }
+    live_start(true);
+    ESP_LOGW(TAG, "safe-mode web server listening on port 80 with %u routes",
+             (unsigned)(sizeof(s_safe_routes) / sizeof(s_safe_routes[0])));
     return ESP_OK;
 }
 

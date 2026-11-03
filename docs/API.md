@@ -144,7 +144,7 @@ A settings or command body must arrive within about 5 s. A stalled body ends at 
 | Method and path | Purpose |
 |---|---|
 | `GET /` | The UI, `Content-Encoding: gzip`, served from flash. |
-| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12}}`. `inactive` is `null` when empty or invalid. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest server work item in ms. |
+| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","safe_mode":false,"inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12}}`. `safe_mode` is `true` when the firmware booted into safe mode, see below. `inactive` is `null` when empty or invalid. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest server work item in ms. |
 | `GET /api/state` | State document. |
 | `GET /api/settings` | Settings document without credentials. `?credentials=1` includes them. |
 | `POST /api/settings` | Partial settings document. |
@@ -165,6 +165,20 @@ The first 112 bytes of the image must belong to this device's ESP-IDF project (`
 project (`panda_status`), so the device also accepts a stock image. Other images answer `400` before anything is
 written to flash, with `not an application image` or
 `image is for "<image project>", this device takes "<project>" or "<stock project>"`.
+
+### Safe mode
+
+After 3 crash or hang resets in a row the firmware boots into safe mode: only the network, a static LED pattern, and a small web server run. Safe mode ends after a successful OTA, a `restart` command, or 10 minutes without an OTA upload in progress. The server answers only these routes:
+
+| Method and path | Safe-mode behavior |
+|---|---|
+| `GET /` | A small HTML recovery page (about 3 KB, no external files). It shows the product, version, running slot, and the reason, and offers a firmware upload, **Restart**, and **Boot other slot**. |
+| `GET /api/info` | The same document as in normal mode, with `"safe_mode":true`. |
+| `POST /ota` | Same contract as in normal mode. |
+| `POST /api/command` | Only `restart` and `boot_inactive` work. Any other command answers `400 {"ok":false,"error":"not available in safe mode"}`. |
+| `GET /generate_204`, `/hotspot-detect.html`, other unknown non-API paths | Same redirects as in normal mode. |
+
+Every other `/api/...` path, such as `/api/state` and `/api/settings`, answers JSON `404`. `/ws` answers like any unknown non-API path.
 
 ### Audio diagnostics
 
