@@ -44,6 +44,13 @@ export async function loadCfg(): Promise<Settings> {
   cfg.value = await get<Settings>('/api/settings');
   return cfg.value;
 }
+/* Reloads the settings document and replaces it only when it changed, so open forms and drafts see no new object without a change.
+ * The Lights pages call it on a timer, because the state document does not report settings changes from Home Assistant. */
+export async function refreshCfg(): Promise<void> {
+  /* n: the new settings document. */
+  const n = await get<Settings>('/api/settings');
+  if (JSON.stringify(n) !== JSON.stringify(cfg.value)) cfg.value = n;
+}
 /* Saves a partial settings document, then reloads the settings. Returns the device answer. */
 export async function saveCfg(patch: object): Promise<SaveAnswer> {
   /* r: the device answer with the changed groups. */

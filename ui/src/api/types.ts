@@ -79,7 +79,7 @@ export interface MusicProfile {
 /* The light part of the settings document. */
 export interface LightSettings {
   power: boolean;
-  /* What the bar shows: printer states, the custom color, or music. */
+  /* What the bar shows: printer with a printer source; My color (manual) or music without one. */
   mode: LightMode;
   /* Printer mode with a printer source: true shows the music profile instead of the idle and no-data lights. */
   idle_music: boolean;

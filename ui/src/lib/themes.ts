@@ -1,5 +1,5 @@
 /* Theme presets. Each one writes all six state profiles. Classic equals the firmware defaults. */
-import type { Profile } from '../api/types';
+import { STATES, type LightState, type Profile } from '../api/types';
 
 /* Returns one complete light profile. Theme profiles do not follow the fan. */
 const prof = (effect: Profile['effect'], color: string, brightness: number, speed: number, fill = false, rest = '#000000'): Profile =>
@@ -23,3 +23,15 @@ export const THEMES = {
 
 /* One theme name. */
 export type ThemeId = keyof typeof THEMES;
+
+/* The theme ids in card order. */
+export const THEME_IDS = Object.keys(THEMES) as ThemeId[];
+/* The profile fields in the fixed order that themeOf compares them. */
+const PROF_KEYS = ['effect', 'color', 'brightness', 'speed', 'speed_fan', 'fill', 'rest'] as const;
+
+/* Returns the theme id that matches the given states, or "" for custom states. */
+export function themeOf(states: Record<LightState, Profile>): ThemeId | '' {
+  /* j: the states as JSON in a fixed field order. */
+  const j = (s: Record<LightState, Profile>): string => JSON.stringify(STATES.map(id => PROF_KEYS.map(k => s[id][k])));
+  return THEME_IDS.find(id => j(THEMES[id].states) === j(states)) ?? '';
+}

@@ -57,16 +57,21 @@ html[data-adv=off] [data-adv-only]{display:none!important}
 .iconbtn{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);cursor:pointer;flex:none;transition:background-color .15s ease-out}
 .iconbtn:hover{background:var(--fill)}
 .advsw{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--text-2);cursor:pointer}
-/* Tabs: a bottom bar on a phone. The active label and icon use the accent text color. */
-.tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;color:var(--text-3);text-decoration:none;font-size:12px;font-weight:600;border-radius:var(--r-md);white-space:nowrap}
-.tabs{position:fixed;inset:auto 0 0 0;z-index:20;display:grid;grid-template-columns:repeat(4,1fr);background:var(--panel);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+/* The Advanced icon shows only on narrow phones, where it replaces the word so the brand keeps its room. */
+.advsw .ic{display:none}
+@media (max-width:359px){.advsw>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.advsw .ic{display:block}.top{gap:8px}}
+/* Tabs: a bottom bar on a phone. The active label and icon use the accent text color. A two-word label wraps between its words to two centered lines. */
+.tabs a{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:2px;padding:6px 0;min-width:0;color:var(--text-3);text-decoration:none;font-size:12px;line-height:1.25;font-weight:600;border-radius:var(--r-md);text-align:center}
+/* The phone tab bar: one equal column per shown tab, so four or five tabs share the full width from 320px. */
+.tabs{position:fixed;inset:auto 0 0 0;z-index:20;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);background:var(--panel);border-top:1px solid var(--line);padding:6px 0 calc(6px + env(safe-area-inset-bottom))}
 .tabs a[aria-current=page]{color:var(--accent-text)}
 .tabs a[aria-current=page] .ic{stroke-width:2.25}
-/* Tabs on a desktop: in the header row. The active tab gets the soft accent over the panel color, so its label keeps 4.5:1. */
+/* Tabs on a desktop: text tabs in the header row on one line, without icons, so five tabs fit beside the brand. The active tab gets the soft accent over the panel color, so its label keeps 4.5:1. */
 @media (min-width:900px){
  body{padding-bottom:0}
  .tabs{position:static;display:flex;gap:4px;background:none;border:0;padding:0}
- .tabs a{flex-direction:row;gap:6px;padding:8px 14px;font-size:14px;font-weight:500;color:var(--text-2);transition:background-color .15s ease-out}
+ .tabs a{flex-direction:row;gap:6px;padding:8px 12px;font-size:14px;font-weight:500;color:var(--text-2);white-space:nowrap;transition:background-color .15s ease-out}
+ .tabs a .ic{display:none}
  .tabs a:hover{background:var(--fill)}
  .tabs a[aria-current=page]{background:var(--accent-fill);color:var(--accent-text)}
  .brand{margin-right:16px}.tabs{margin-right:auto}
@@ -158,10 +163,6 @@ input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:
 /* Spinner and reduced motion. */
 .spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}*,*::before,*::after{transition:none!important}}
-/* Music hint under the brightness panel. */
-.soon{display:flex;align-items:center;gap:8px;margin:-12px 4px 24px;font-size:13px;color:var(--text-3)}
-.soon .ic{width:16px;height:16px}
-
 /* Status hero: the state word, the progress number and the facts. */
 .hero{padding:20px;margin-bottom:24px}
 .hero .file{font-size:13px;color:var(--text-3)}
@@ -219,10 +220,9 @@ button.node[aria-pressed=true] small{color:var(--text-2)}
 }
 
 /* Lights: theme cards with a live mini strip. Selected: a 1.5px accent ring and the soft accent fill. */
-/* Phone: two columns, and the Custom card fills the last row. From 640px: one row of five cards. */
+/* Phone: two columns of the four theme cards. From 640px: one row of four cards. */
 .themes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.theme.custom{grid-column:1/-1}
-@media (min-width:640px){.themes{grid-template-columns:repeat(5,1fr)}.theme.custom{grid-column:auto}}
+@media (min-width:640px){.themes{grid-template-columns:repeat(4,1fr)}}
 .theme{text-align:left;padding:12px;border-radius:var(--r-lg);border:0;background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow-1),0 0 0 1px var(--line);transition:box-shadow .15s ease-out,background-color .15s ease-out}
 .theme:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}
 .theme[aria-pressed=true]{background:var(--accent-fill);box-shadow:var(--shadow-1),0 0 0 1.5px var(--accent)}
@@ -330,8 +330,8 @@ input[type=file]::file-selector-button{font:inherit;font-weight:600;margin-right
 /* Loading state until the first state message arrives. */
 .loading{display:flex;align-items:center;justify-content:center;gap:10px;padding:48px 16px;color:var(--text-3)}
 html[data-ready] .loading{display:none}
-/* Save bar: a floating panel above the phone tab bar with unsaved changes. */
-.savebar{position:sticky;bottom:76px;z-index:15;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px;padding:10px 12px 10px 16px;border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--shadow-pop),0 0 0 1px var(--line-strong);font-weight:600}
+/* Save bar: a floating panel above the phone tab bar with unsaved changes. The phone tab bar is about 78px high with two-line labels. */
+.savebar{position:sticky;bottom:88px;z-index:15;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px;padding:10px 12px 10px 16px;border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--shadow-pop),0 0 0 1px var(--line-strong);font-weight:600}
 .savebar .grow{flex:1;min-width:10ch}
 @media (min-width:900px){.savebar{bottom:16px}}
 /* Wi-Fi join box, inline links, check list, log levels and warning chip. */
@@ -344,3 +344,78 @@ html[data-ready] .loading{display:none}
 .warnchip{display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:600;color:var(--warn-text)}
 .warnchip .ic{width:16px;height:16px}
 .row:has(>.btn){flex-wrap:wrap}.row:has(>.btn) .grow{min-width:55%}.row>.btn{margin-left:auto}
+
+/* Lights redesign: Now showing, the save status pill, wide segments, the music block, and small layout helpers. */
+/* Now showing: a row with a small label, the source and effect, the reason, and an optional Stop button. */
+.nowrow{align-items:flex-start;flex-wrap:wrap}
+.nowrow>.ic{margin-top:2px}
+.nowrow .btn{margin-left:auto;align-self:center}
+/* The Now showing label: a small group-label style line above the source. */
+.nowlbl{display:block;font-size:13px;font-weight:600;color:var(--text-3)}
+/* The Now showing source line: the bold source and its effect in secondary text. */
+.nowline{display:block;color:var(--text-2)}
+.nowline b{color:var(--text)}
+/* A live printer error in Now showing uses the bad text color, so the override reads as an alert. */
+.nowrow[data-kind=error] .nowline b{color:var(--bad-text)}
+/* Save status pill: plain text with an icon next to the caption. Saved is a confirmed good outcome, so it is green. */
+.savepill{display:inline-flex;align-items:center;gap:6px;padding:2px 0;font-weight:600;white-space:nowrap;color:var(--text-3)}
+.savepill .ic{width:16px;height:16px}
+.savepill[data-state=saved]{color:var(--ok-text)}
+.savepill[data-state=failed]{color:var(--bad-text)}
+/* The save status pill moves to the right edge unless the connection pill already took it. */
+.cap>.savepill{margin-left:auto}
+.connpill:not([hidden])+.savepill{margin-left:8px}
+.savepill:not([hidden])+.pinpill{margin-left:8px}
+/* A wide segmented control: it fills its row and splits the width equally. A label that does not fit wraps inside its segment instead of being cut. */
+.seg.wide{display:flex;width:100%}
+.seg.wide button{flex:1 1 0;min-width:0;padding:7px 4px;line-height:1.2;overflow-wrap:normal}
+/* A panel block that holds a wide segmented control and its hint. */
+.segrow{padding:12px 16px}
+/* A hint under a field or a control, with a small gap. */
+.fieldhint{margin-top:6px}
+/* A hint paragraph with row padding inside a panel. */
+.hint.pad{padding:12px 16px;border-top:1px solid var(--line)}
+/* A hint that carries a state, in secondary text. */
+.hint.strong{color:var(--text-2)}
+/* The link under the theme cards to the Printer lights tab. */
+.linkrow{display:flex;justify-content:flex-end;margin-top:12px}
+/* The mini preview strip at the top of an editor. */
+.mini.edstrip{margin-bottom:12px}
+/* An editor that starts its panel needs no top hairline. */
+.panel>.editor:first-child{border-top:0}
+/* The music block inside a panel after other content starts with a hairline. */
+.panel>*+.musicblock{border-top:1px solid var(--line)}
+/* The level meter block: label, readout, and beat mark over the meter. */
+.lvl{padding:12px 16px 16px;border-top:1px solid var(--line)}
+.lvl .meter{margin:0}
+/* The level meter label row: the label, the percent readout, and the beat mark at the right. */
+.lvlhead{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.lvlhead output{font-variant-numeric:tabular-nums}
+/* The beat mark: a dot that lights in the accent color for one reading after each beat. */
+.beatmark{display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-weight:400;color:var(--text-3)}
+.beatmark[data-on]{color:var(--text)}
+.beatmark[data-on] .dot{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+/* The microphone state word: a dot and the word; a failed microphone uses the bad text color. */
+.micstate{display:inline-flex;align-items:center;gap:8px}
+.micstate[data-tone=bad]{color:var(--bad-text);font-weight:600}
+/* A select in a row keeps its natural width at the right. */
+.row>select,.ctlpair select{width:auto}
+/* A select and a button side by side at the right of a row. */
+.ctlpair{display:flex;gap:8px;margin-left:auto}
+.row:has(>.ctlpair){flex-wrap:wrap}.row:has(>.ctlpair) .grow{min-width:55%}
+/* A value in an editor row, such as the reason a control is missing. */
+.inrow .val{flex:none;color:var(--text-2);font-size:14px;text-align:right}
+/* An editor row whose items wrap, such as the preview button and its hint. */
+.inrow.wrap{flex-wrap:wrap;gap:4px 12px}
+/* A block in a panel that starts with a hairline. */
+.panel .topline{border-top:1px solid var(--line)}
+/* The details of the saved light data source, under the source picker. */
+.srcdetail{border-top:1px solid var(--line)}
+/* The back link above a sub-page title: a chevron and the parent page name in accent text, 44px high for touch. */
+.backlink{display:inline-flex;align-items:center;gap:4px;min-height:44px;margin:-8px 0 0 -6px;padding:0 6px;border-radius:var(--r-md);color:var(--accent-text);font-weight:600;text-decoration:none}
+.backlink:hover{background:var(--fill)}
+.screen>.backlink+h1{margin-top:0}
+/* A disabled stepper button: dimmed with no hover change. */
+.stepper button:disabled{opacity:.45;cursor:not-allowed;background:none}
+/* Changed elsewhere in the save bar: the warning text color tells the user to reload. */
+.savebar[data-moved] .grow{color:var(--warn-text)}

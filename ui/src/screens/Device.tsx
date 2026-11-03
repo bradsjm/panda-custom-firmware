@@ -1,13 +1,13 @@
-/* The Device page: Wi-Fi, printer, hotspot, hostname, look, firmware, settings file, log, and resets. */
+/* The Device Setup page: Wi-Fi, the light data source with its printer, LED strip, hotspot, hostname, look, firmware, settings file, log, and resets. */
 import { Fragment, type JSX, type TargetedEvent, type TargetedSubmitEvent } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
 import {
-  bound, cfg, info, log, musicMode, scheme, screen, setScheme, setupStep, st, sysDarkMode,
+  bound, cfg, info, log, musicMode, otaRun, scheme, screen, setScheme, setupStep, st, sysDarkMode,
 } from '../store';
 import { cmd, get, loadCfg, loadInfo, saveCfg } from '../api/http';
 import {
-  cpu, download, fileUp, globe, history, house, lightbulb, pencil, printer, rotateCcw, save, search, sun, trash2,
+  chevronRight, cpu, download, fileUp, globe, history, house, lightbulb, pencil, printer, rotateCcw, save, search, sun, trash2,
   triangleAlert, upload, wifi, wifiOff,
 } from '../icons';
 import { bars, fmtAgo, fmtClock, fmtUp, IPV4 } from '../lib/format';
@@ -18,6 +18,7 @@ import { Icon } from '../parts/Icon';
 import { PasswordInput } from '../parts/PasswordInput';
 import { PrinterAddress, ipError } from '../parts/PrinterAddress';
 import { SourcePicker } from '../parts/SourcePicker';
+import { StripSettings } from '../parts/StripSettings';
 import { haTopic } from '../parts/Automation';
 import { WifiPicker } from '../parts/WifiPicker';
 import { toast } from '../parts/Toast';
@@ -31,7 +32,7 @@ const SLOT_MAX = 0x1f0000;
 /* Returns true when the value names a settings group. */
 const isGroup = (g: string): g is Group => GROUPS.some(x => x === g);
 
-/* The Device page. */
+/* The Device Setup page. */
 export function Device(): JSX.Element | null {
   /* True while the network picker shows. */
   const [wifiOpen, setWifiOpen] = useState(false);
@@ -390,6 +391,7 @@ export function Device(): JSX.Element | null {
       setFwNote({ text, tone: 'bad' });
       setGoOff(false);
       setFileOff(false);
+      otaRun.value = false;
     };
     x.open('POST', '/ota');
     x.setRequestHeader('OTA-Type', 'ota_fw');
@@ -417,6 +419,7 @@ export function Device(): JSX.Element | null {
         }
         setFwPct(100);
         setFwNote({ text: t('fw_restart'), tone: '' });
+        otaRun.value = false;
         await new Promise(r => setTimeout(r, (j.restart_ms || 1500) + 3000));
         for (let i = 0; i < 45; i++) {
           try {
@@ -436,6 +439,7 @@ export function Device(): JSX.Element | null {
         setFwMeter(false);
       })();
     };
+    otaRun.value = true;
     x.send(f);
   };
   /* Checks the chosen file, then asks before installing it. */
@@ -457,7 +461,7 @@ export function Device(): JSX.Element | null {
   };
   return (
     <section class="screen" data-screen="device" aria-labelledby="h-dev" hidden={screen.value !== 'device'}>
-      <h1 id="h-dev">{t('nav_device')}</h1>
+      <h1 id="h-dev">{t('dev_title')}</h1>
       <div class="group">
         <h2>{t('wifi')}</h2>
         <div class="panel">
@@ -473,107 +477,95 @@ export function Device(): JSX.Element | null {
           </div>
         </div>
         <div id="wfPick" style={{ 'margin-top': '12px' }} hidden={!wifiOpen}>
-          {wifiOpen ? <WifiPicker id="dev" onDone={() => { /* the Device page needs no done step */ }} /> : null}
+          {wifiOpen ? <WifiPicker id="dev" onDone={() => { /* the Device Setup page needs no done step */ }} /> : null}
         </div>
       </div>
-      <div class="group">
-        <h2>{t('printer')}</h2>
-        <div class="panel" id="devPrinter">
-          {c.source === 'bambu' && bound.value
-            ? (
-              <>
-                <div class="row">
-                  <Icon i={printer} />
-                  <div class="grow"><b>{c.printer.name || t('your_printer')}</b><small class="mono">{[c.printer.model, c.printer.serial].filter(Boolean).join(' · ')}</small></div>
-                </div>
-                <PrinterAddress
-                  id="dev"
-                  auto={devAuto}
-                  onAuto={v => { void toggleAuto(v); }}
-                  ip={devIp}
-                  onIp={v => setDevIp(v)}
-                  error={devIpErr}
-                  onSave={() => { void saveIp(); }}
-                />
-                <label class="field" style={{ 'border-top': '1px solid var(--line)' }}>
-                  <span>{t('code')}</span>
-                  <span class="pw">
-                    <input
-                      type="text"
-                      id="devCode"
-                      class="mono"
-                      maxLength={8}
-                      autoComplete="off"
-                      placeholder={c.printer.access_code_set ? t('pw_keep') : t('code_ph')}
-                      aria-describedby="devCodeE"
-                      aria-invalid={devCodeErr ? 'true' : undefined}
-                      value={devCode}
-                      onInput={e => setDevCode(e.currentTarget.value)}
-                    />
-                    <button class="btn" type="button" id="devCodeSave" onClick={() => { void saveCode(); }}>{t('save')}</button>
-                  </span>
-                  <small class="msg bad" id="devCodeE" role="alert">{devCodeErr}</small>
-                </label>
-                <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-                  <a class="btn sm" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('pr_change')}</a>
-                </div>
-              </>
-            )
-            : c.source === 'ha'
-              ? (
-                <>
-                  <div class="row">
-                    <Icon i={house} />
-                    <div class="grow"><b>{t('pm_ha')}</b><small class="mono" data-topic="">{topic}</small></div>
-                  </div>
-                  <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-                    <a class="btn sm" href="#ha">{t('nav_ha')}</a>
-                    <a class="btn sm" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}>{t('change')}</a>
-                  </div>
-                </>
-              )
-              : (
-                <>
-                  <div class="row">
-                    <Icon i={lightbulb} />
-                    <div class="grow"><b>{t('no_printer')}</b><small>{t(c.source === 'none' ? (musicMode.value ? 'pm_music' : 'pm_manual') : 'pm_setup')}</small></div>
-                  </div>
-                  <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-                    <a class="btn sm primary" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('h_connect')}</a>
-                    {c.source === 'none' ? <a class="btn sm" href="#lights">{t('h_change_light')}</a> : null}
-                  </div>
-                </>
-              )}
-        </div>
-      </div>
-      <div class="group" data-adv-only="">
+      {/* The light data source: the source picker with its Save, then the details of the saved source. */}
+      <div class="group" id="srcGroup">
         <h2>{t('src_title')}</h2>
-        <div class="panel">
+        <div class="panel" id="devPrinter">
           <div id="devSrc"><SourcePicker name="src-dev" value={src} onPick={v => setDevSrc(v)} /></div>
-          <div class="btns" style={{ 'border-top': '1px solid var(--line)' }} hidden={src === c.source}>
+          <div class="btns topline" hidden={src === c.source}>
             <button class="btn sm primary" type="button" id="devSrcSave" onClick={() => { void saveSrc(); }}><span>{t('save')}</span></button>
           </div>
-          <div id="devSrcDetail">
-            {c.source === 'bambu'
+          <div id="devSrcDetail" class="srcdetail">
+            {c.source === 'bambu' && bound.value
               ? (
-                <div class="row" style={{ 'border-top': '1px solid var(--line)' }}>
-                  <div class="grow"><b>{t('connection')}</b><small class="mono">{t('conn_bambu', s.printer.ip || c.printer.ip || t('unknown').toLowerCase())}</small></div>
-                  <span class="val">{t(`l_${s.printer.link}`)} · {t('last_status', fmtAgo(s.printer.age_s))}</span>
-                </div>
+                <>
+                  <div class="row">
+                    <Icon i={printer} />
+                    <div class="grow"><b>{c.printer.name || t('your_printer')}</b><small class="mono">{[c.printer.model, c.printer.serial].filter(Boolean).join(' · ')}</small></div>
+                    <span class="val">{t(`l_${s.printer.link}`)}</span>
+                  </div>
+                  <PrinterAddress
+                    id="dev"
+                    auto={devAuto}
+                    onAuto={v => { void toggleAuto(v); }}
+                    ip={devIp}
+                    onIp={v => setDevIp(v)}
+                    error={devIpErr}
+                    onSave={() => { void saveIp(); }}
+                  />
+                  <label class="field topline">
+                    <span>{t('code')}</span>
+                    <span class="pw">
+                      <input
+                        type="text"
+                        id="devCode"
+                        class="mono"
+                        maxLength={8}
+                        autoComplete="off"
+                        placeholder={c.printer.access_code_set ? t('pw_keep') : t('code_ph')}
+                        aria-describedby="devCodeE"
+                        aria-invalid={devCodeErr ? 'true' : undefined}
+                        value={devCode}
+                        onInput={e => setDevCode(e.currentTarget.value)}
+                      />
+                      <button class="btn" type="button" id="devCodeSave" onClick={() => { void saveCode(); }}>{t('save')}</button>
+                    </span>
+                    <small class="msg bad" id="devCodeE" role="alert">{devCodeErr}</small>
+                  </label>
+                  {/* The connection details are for troubleshooting, so they need Advanced. */}
+                  <div class="row topline" data-adv-only="">
+                    <div class="grow"><b>{t('connection')}</b><small class="mono">{t('conn_bambu', s.printer.ip || c.printer.ip || t('unknown').toLowerCase())}</small></div>
+                    <span class="val">{t('last_status', fmtAgo(s.printer.age_s))}</span>
+                  </div>
+                  <div class="btns topline">
+                    <a class="btn sm" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('pr_change')}</a>
+                  </div>
+                </>
               )
               : c.source === 'ha'
                 ? (
                   <>
-                    <div class="row" style={{ 'border-top': '1px solid var(--line)' }}>
-                      <div class="grow"><b>{t('topic')}</b><small class="mono">{topic}</small></div>
+                    <div class="row">
+                      <Icon i={house} />
+                      <div class="grow"><b>{t('topic')}</b><small class="mono" data-topic="">{topic}</small></div>
                       <span class="val">{s.printer.link === 'live' ? t('last_status', fmtAgo(s.printer.age_s)) : t('lh_offline')}</span>
                     </div>
-                    <p class="hint" style={{ padding: '0 16px 12px' }}>{t('ha_rule')}</p>
+                    <p class="hint pad">{t('ha_rule')}</p>
+                    <div class="btns topline">
+                      <a class="btn sm" href="#ha"><span>{t('nav_ha')}</span><Icon i={chevronRight} /></a>
+                    </div>
                   </>
                 )
-                : <p class="hint" style={{ padding: '12px 16px', 'border-top': '1px solid var(--line)' }}>{t('src_none_detail')}</p>}
+                : (
+                  <>
+                    <div class="row">
+                      <Icon i={lightbulb} />
+                      <div class="grow"><b>{t('no_printer')}</b><small>{t(c.source === 'none' ? (musicMode.value ? 'pm_music' : 'pm_manual') : 'pm_setup')}</small></div>
+                    </div>
+                    <div class="btns topline">
+                      <a class="btn sm primary" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('h_connect')}</a>
+                    </div>
+                  </>
+                )}
           </div>
         </div>
+      </div>
+      <div class="group" data-adv-only="" id="stripGroup">
+        <h2>{t('strip')}</h2>
+        <StripSettings />
       </div>
       <div class="group">
         <h2>{t('hotspot')}</h2>

@@ -17,15 +17,17 @@ import { toast } from '../parts/Toast';
 /* Kinds of entities that Home Assistant discovery creates. */
 type EntKind = 'light' | 'select' | 'number' | 'switch' | 'sensor';
 /* Names of the entities that Home Assistant discovery creates. */
-type EntName = 'e_light' | 'e_mode' | 'e_speed' | 'e_standby' | 'e_reverse' | 'e_pstate' | 'e_progress' | 'e_remaining' | 'e_stage';
+type EntName = 'e_light' | 'e_mode' | 'e_idle_music' | 'e_speed' | 'e_standby' | 'e_reverse' | 'e_pstate' | 'e_progress' | 'e_remaining' | 'e_stage';
 /* The status line under the Save button: text and tone. */
 type Msg = { text: string; tone: '' | 'ok' | 'bad' };
 
-/* Entities that HA discovery creates (API.md), with a function that returns the current value. */
-const ENTS: { kind: EntKind; name: EntName; value: (s: State, c: Settings) => string | number }[] = [
+/* Entities that HA discovery creates (API.md), with a function that returns the current value.
+ * only limits an entity to the standalone bar (source none) or to a bar with a printer source. */
+const ENTS: { kind: EntKind; name: EntName; only?: 'standalone' | 'connected'; value: (s: State, c: Settings) => string | number }[] = [
   { kind: 'light', name: 'e_light', value: (s, c) => (s.light.power ? `${t('on')} · ${c.light.brightness}%` : t('off')) },
-  { kind: 'select', name: 'e_mode', value: (_s, c) => t(`mode_${c.light.mode}`) },
-  { kind: 'number', name: 'e_speed', value: (_s, c) => c.light.manual.speed },
+  { kind: 'select', name: 'e_mode', only: 'standalone', value: (_s, c) => t(c.light.mode === 'music' ? 'mode_music' : 'mode_manual') },
+  { kind: 'switch', name: 'e_idle_music', only: 'connected', value: (_s, c) => t(c.light.idle_music ? 'on' : 'off') },
+  { kind: 'number', name: 'e_speed', value: (_s, c) => (c.light.mode === 'music' ? c.light.music.speed : c.light.manual.speed) },
   { kind: 'number', name: 'e_standby', value: (_s, c) => (c.light.standby_min ? t('min', c.light.standby_min) : t('never')) },
   { kind: 'switch', name: 'e_reverse', value: (_s, c) => t(c.light.reverse ? 'on' : 'off') },
   { kind: 'sensor', name: 'e_pstate', value: s => t(`ph_${s.printer.phase}`) },
@@ -108,6 +110,8 @@ export function HomeAssistant(): JSX.Element | null {
   const broker = `${c.ha.host}:${c.ha.port}`;
   const age = s.printer.link === 'live' ? t('last_status', fmtAgo(s.printer.age_s)) : t('lh_offline');
   const srcText = t(c.source === 'ha' ? 'ha_src_used' : c.source === 'bambu' ? 'ha_src_bambu' : 'ha_src_none');
+  /* ents: the entities that discovery creates for this printer source. */
+  const ents = ENTS.filter(e => !e.only || (e.only === 'standalone') === (c.source === 'none'));
   return (
     <section class="screen" data-screen="ha" aria-labelledby="h-ha" hidden={screen.value !== 'ha'}>
       <h1 id="h-ha">{t('nav_ha')}</h1>
@@ -120,7 +124,7 @@ export function HomeAssistant(): JSX.Element | null {
             </div>
           )
           : s.ha.connected
-            ? <Note tone="ok" icon={circleCheck} title={t('ha_n_ok_t', broker)} body={c.ha.discovery ? t('ha_n_ok_p', ENTS.length) : t('ha_n_ok_nodisc')} />
+            ? <Note tone="ok" icon={circleCheck} title={t('ha_n_ok_t', broker)} body={c.ha.discovery ? t('ha_n_ok_p', ents.length) : t('ha_n_ok_nodisc')} />
             : s.ha.error
               ? <Note tone="bad" icon={circleAlert} title={t('ha_n_bad_t')} body={`${s.ha.error.replace(/\.$/, '')}. ${t('ha_n_bad_p')}`} />
               : (
@@ -244,7 +248,7 @@ export function HomeAssistant(): JSX.Element | null {
           {c.ha.discovery
             ? (
               <ul class="ents">
-                {ENTS.map(e => (
+                {ents.map(e => (
                   <li key={e.name}>
                     <span class="kind">{t(`k_${e.kind}`)}</span>
                     <b>{t(e.name)}</b>

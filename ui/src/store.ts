@@ -1,6 +1,6 @@
 /* UI state for the whole page: browser preferences, the device documents, and the current screen. */
 import { computed, signal } from '@preact/signals';
-import type { Info, LogEvent, Settings, State } from './api/types';
+import type { Info, LightState, LogEvent, Settings, State } from './api/types';
 
 /* Browser storage for UI preferences only: theme, Advanced, selected state, language. Device settings live on the device. */
 export const prefs = {
@@ -38,8 +38,8 @@ export const reach = signal(true);
 /* True once settings and state have arrived. */
 export const ready = signal(false);
 
-/* The page that shows. */
-export type Screen = 'status' | 'lights' | 'ha' | 'device' | 'setup';
+/* The page that shows. "plights" is the Printer lights tab. */
+export type Screen = 'status' | 'lights' | 'plights' | 'ha' | 'device' | 'setup';
 /* The page that shows now. */
 export const screen = signal<Screen>('status');
 /* The setup step to show, set by navigation links and startup recovery. */
@@ -88,11 +88,25 @@ export function toggleScheme(): void {
   setScheme((d === 'dark') === sysDark.matches ? 'system' : d);
 }
 
-/* True when the bar reacts to the microphone. Music mode works with every printer source. */
-export const musicMode = computed(() => !!cfg.value && cfg.value.light.mode === 'music');
+/* True with a printer source (bambu or ha). The bar then always shows printer status (light.mode printer). */
+export const connected = computed(() => !!cfg.value && cfg.value.source !== 'none');
+/* True when the bar reacts to the microphone full time. Music mode exists only without a printer source. */
+export const musicMode = computed(() => !!cfg.value && !connected.value && cfg.value.light.mode === 'music');
 /* True when printer mode plays music while the printer is idle or sends no data. It needs a printer source and idle_music on. */
-export const idleMusic = computed(() => !!cfg.value && cfg.value.light.mode === 'printer' && cfg.value.source !== 'none' && !!cfg.value.light.idle_music);
-/* True when the bar shows the manual light instead of printer states. Without a printer source, printer mode shows it too. */
-export const manualMode = computed(() => !!cfg.value && !musicMode.value && (cfg.value.source === 'none' || cfg.value.light.mode === 'manual'));
+export const idleMusic = computed(() => connected.value && !!cfg.value?.light.idle_music);
+/* True when the bar shows My color (the manual profile). It exists only without a printer source, where it is the default. */
+export const manualMode = computed(() => !!cfg.value && !connected.value && !musicMode.value);
 /* True when a direct printer is bound. */
 export const bound = computed(() => !!cfg.value && !!(cfg.value.printer.serial || cfg.value.printer.ip));
+/* True when a printer is configured: the Bambu source with a bound serial, or the Home Assistant source. It shows the Printer lights tab and the Printer status choice. */
+export const printerSet = computed(() => {
+  /* c: the settings document. */
+  const c = cfg.value;
+  return !!c && (c.source === 'ha' || (c.source === 'bambu' && !!c.printer.serial));
+});
+/* True while this page uploads a firmware image, so Now showing can name the update. The state document has no OTA field. */
+export const otaRun = signal(false);
+/* Running device preview: the shown state and the time it ends, or null. The Beacon sets it from the state document. */
+export const pv = signal<{ state: LightState; until: number } | null>(null);
+/* Whole seconds until the device preview ends. The Beacon counts it down. */
+export const pvLeft = signal(0);

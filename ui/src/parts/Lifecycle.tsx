@@ -1,11 +1,11 @@
-/* The print lifecycle diagram: a read-only list on Status and a state picker on Lights. */
+/* The print lifecycle diagram: a read-only list on Status and a state picker on Customize Printer lights.
+ * With Between prints Music, the Idle node reads Music mode and previews the music color. */
 import type { JSX } from 'preact';
-import { STATES, type LightState, type Profile } from '../api/types';
+import { STATES, type LightState, type MusicProfile, type Profile } from '../api/types';
 import { t } from '../i18n';
 import { effSpeed, fxFrame, liveTemp, type RGB } from '../lib/fx';
 import { fxName } from '../lib/format';
-import { st } from '../store';
-import { pv } from './Beacon';
+import { pv, st } from '../store';
 import { LedStrip } from './LedStrip';
 
 /* Branch lines: a side branch on phones, a fork on wide panels. */
@@ -16,18 +16,21 @@ const FORK = (
   </>
 );
 
-/* One lifecycle node. pick renders a button that calls onPick. */
-function Node({ id, prof, now, pick, sel, onPick, pct }: {
+/* One lifecycle node. pick renders a button that calls onPick. music turns the Idle node into Music mode. */
+function Node({ id, prof, music, now, pick, sel, onPick, pct }: {
   id: LightState;
   prof: Record<LightState, Profile>;
+  music?: MusicProfile;
   now: LightState | '';
   pick?: boolean;
   sel?: LightState;
   onPick?: (s: LightState) => void;
   pct: number;
 }) {
-  /* c: the profile; isNow: true for the current state; pinned: a preview runs for it; prog: the progress fill markup. */
-  const c = prof[id];
+  /* mu: the music profile when this is the Idle node in Music mode; c: the profile, for Music mode a pulse in the music color
+   * that stands for the sound; isNow: true for the current state; pinned: a preview runs for it; prog: the progress fill markup. */
+  const mu = id === 'idle' ? music : undefined;
+  const c: Profile = mu ? { effect: 'breathing', color: mu.color, brightness: mu.brightness, speed: 70, speed_fan: false, fill: false, rest: '#000000' } : prof[id];
   const isNow = now === id;
   const pinned = pv.value?.state === id;
   const prog = id === 'printing' && pct >= 0 ? <span class="prog" style={{ '--p': `${pct}%` }} aria-hidden="true" /> : null;
@@ -43,12 +46,12 @@ function Node({ id, prof, now, pick, sel, onPick, pct }: {
   const inner = (
     <>
       <span class="nh">
-        <b>{t(`st_${id}`)}</b>
+        <b>{mu ? t('life_music') : t(`st_${id}`)}</b>
         {id === 'paused' || id === 'error' ? <span class="vh">{t('life_branch')}</span> : null}
         {isNow ? <span class="nowtag">{t('now')}</span> : null}
       </span>
       <LedStrip n={20} frame={frame} class="mini" />
-      <small data-sum={id}>{`${fxName(c.effect)} · ${c.brightness}%`}</small>
+      <small data-sum={id}>{`${mu ? t(`mfx_${mu.effect}`) : fxName(c.effect)} · ${c.brightness}%`}</small>
       {prog}
     </>
   );
@@ -60,6 +63,7 @@ function Node({ id, prof, now, pick, sel, onPick, pct }: {
 /* The branch lines and all six lifecycle nodes. */
 export function Lifecycle(props: {
   prof: Record<LightState, Profile>;
+  music?: MusicProfile;
   now?: LightState | '';
   pick?: boolean;
   sel?: LightState;
@@ -69,7 +73,7 @@ export function Lifecycle(props: {
   return (
     <>
       {FORK}
-      {STATES.map(id => <Node key={id} id={id} prof={props.prof} now={props.now ?? ''} pick={props.pick} sel={props.sel} onPick={props.onPick} pct={props.pct ?? -1} />)}
+      {STATES.map(id => <Node key={id} id={id} prof={props.prof} music={props.music} now={props.now ?? ''} pick={props.pick} sel={props.sel} onPick={props.onPick} pct={props.pct ?? -1} />)}
     </>
   );
 }

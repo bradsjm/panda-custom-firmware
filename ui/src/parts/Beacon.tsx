@@ -1,61 +1,23 @@
 /* The Beacon: the drawn light bar from state.light.frame, its glow, the caption, and the pills under it. */
 import type { JSX } from 'preact';
-import { computed, signal } from '@preact/signals';
+import { computed } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { t } from '../i18n';
-import { SETUP_STEPS, cfg, idleMusic, manualMode, musicMode, reach, screen, setupStep, st } from '../store';
+import { SETUP_STEPS, cfg, pv, pvLeft, reach, screen, setupStep, st } from '../store';
 import { cmd } from '../api/http';
-import { loaderCircle } from '../icons';
+import { check, circleAlert, loaderCircle } from '../icons';
+import { autoState } from '../lib/autoLight';
 import { paint, parseFrame, rgb, sc, type RGB } from '../lib/fx';
-import { fxName } from '../lib/format';
+import { nowShowing } from '../lib/now';
 import { Icon } from './Icon';
 import { toast } from './Toast';
-import { TEMP_FXS, type LightState } from '../api/types';
 
-/* Running device preview: the shown state and the time it ends, or null. */
-export const pv = signal<{ state: LightState; until: number } | null>(null);
-/* Whole seconds until the preview ends. */
-const pvLeft = signal(0);
-
-/* Caption under the bar: the bold and the plain text, or null before the first documents arrive. */
+/* Caption under the bar: the bold and the plain text from Now showing, or the setup step, or null before the first documents arrive. */
 const caption = computed((): { a: string; b: string } | null => {
-  /* s, c: the state and settings documents; L: the light part of the state; a, b: the bold and the plain text. */
-  const s = st.value, c = cfg.value;
-  if (!s || !c) return null;
-  const L = s.light;
-  let a: string, b: string;
-  if (screen.value === 'setup') {
-    a = t('cap_setup');
-    b = t('step_of', setupStep.value, SETUP_STEPS);
-  } else if (L.color_test) {
-    a = t('cap_test');
-    b = t('cap_test_fx');
-  } else if (!L.power) {
-    a = t('cap_off');
-    b = t('cap_off_fx');
-  } else if (L.standby) {
-    a = t('cap_standby');
-    b = t('cap_standby_fx');
-  } else if (L.preview) {
-    a = t(`st_${L.preview.state}`);
-    b = fxName(c.light.states[L.preview.state]?.effect ?? 'static');
-  } else if (manualMode.value) {
-    a = t('cap_manual');
-    b = fxName(c.light.manual.effect);
-  } else if (
-    (musicMode.value && !(c.source !== 'none' && s.printer.link === 'live' && L.state === 'error')) ||
-    (idleMusic.value && (s.printer.link !== 'live' || s.printer.phase === 'unknown' || L.state === 'idle'))
-  ) {
-    /* Music mode shows the music light unless a live printer error takes over. Idle music shows it for the idle and no-data lights, while light.state stays idle. */
-    a = t('cap_music');
-    b = t(`mfx_${c.light.music.effect}`);
-  } else {
-    /* p: the profile of the shown state. */
-    const p = c.light.states[L.state];
-    a = t(`st_${L.state}`);
-    b = fxName(p?.effect ?? 'static') + (p?.fill && L.state === 'printing' && !TEMP_FXS.includes(p.effect) ? t('cap_fill') : '') + (L.finish_hold ? t('cap_hold') : '');
-  }
-  return { a, b };
+  if (screen.value === 'setup' && st.value) return { a: t('cap_setup'), b: t('step_of', setupStep.value, SETUP_STEPS) };
+  /* n: what the bar shows now. */
+  const n = nowShowing.value;
+  return n ? { a: n.title, b: n.detail } : null;
 });
 
 /* Draws one frame of the device bar and sets the page glow to its average color. */
@@ -74,12 +36,14 @@ function drawBar(el: HTMLElement): void {
   document.documentElement.style.setProperty('--glow', m < 6 ? 'transparent' : rgb(sc(a, Math.min(1, 255 / m))));
 }
 
-/* The drawn bar with its caption, the connection pill, and the preview pill. */
+/* The drawn bar with its caption, the connection pill, the save status pill, and the preview pill. */
 export function Beacon(): JSX.Element {
   /* ref: the drawn strip element; cap: the caption texts; p: the running preview. */
   const ref = useRef<HTMLDivElement>(null);
   const cap = caption.value;
   const p = pv.value;
+  /* sv: the state of the last at-once save on the Lights page. */
+  const sv = autoState.value;
   useEffect(() => {
     const el = ref.current;
     if (el) drawBar(el);
@@ -111,6 +75,11 @@ export function Beacon(): JSX.Element {
         <span class="connpill" id="connPill" hidden={reach.value}>
           <Icon i={loaderCircle} spin />
           <span>{t('conn_lost')}</span>
+        </span>
+        {/* The at-once save status of the Lights page: saving, saved, or not saved. */}
+        <span class="savepill" id="savePill" data-state={sv} hidden={sv === 'idle' || screen.value === 'setup'}>
+          <Icon i={sv === 'saving' ? loaderCircle : sv === 'failed' ? circleAlert : check} spin={sv === 'saving'} />
+          <span>{t(sv === 'saving' ? 'saving' : sv === 'failed' ? 'auto_not_saved' : 'saved')}</span>
         </span>
         <span class="pinpill" id="pinPill" hidden={!p || screen.value === 'setup'}>
           <span id="pinTxt">{p ? t('cap_preview', t(`st_${p.state}`), pvLeft.value) : ''}</span>

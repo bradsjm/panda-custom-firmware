@@ -2,9 +2,9 @@
 import { render } from 'preact';
 import '../style.css';
 import { App, go } from './app';
-import { cfg, prefs, ready, reach, setupStep, st } from './store';
+import { cfg, prefs, ready, reach, screen, setupStep, st } from './store';
 import { setLang } from './i18n';
-import { get, loadCfg, loadInfo, loadLog } from './api/http';
+import { get, loadCfg, loadInfo, loadLog, refreshCfg } from './api/http';
 import { setReach, startLive } from './api/live';
 import type { Settings, State } from './api/types';
 
@@ -50,4 +50,14 @@ document.addEventListener('visibilitychange', () => {
     });
   }
 });
+/* The time between two settings checks on the Lights and Printer lights pages in milliseconds. */
+const CFG_POLL_MS = 5000;
+/* Checks the settings on the Lights and Printer lights pages, so changes from Home Assistant show without a reload. */
+setInterval(() => {
+  if (document.visibilityState !== 'visible' || !ready.value || !reach.value) return;
+  if (screen.value !== 'lights' && screen.value !== 'plights') return;
+  refreshCfg().catch(() => {
+    /* the next check or the reconnect reloads it */
+  });
+}, CFG_POLL_MS);
 boot();

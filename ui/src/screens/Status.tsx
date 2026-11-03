@@ -3,7 +3,7 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
-import { bound, cfg, logAdd, manualMode, musicMode, screen, setupStep, st } from '../store';
+import { bound, cfg, idleMusic, logAdd, manualMode, musicMode, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
   cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer,
@@ -255,7 +255,7 @@ export function Status(): JSX.Element | null {
       <div class="group" data-adv-only data-needs-printer hidden={src === 'none'}>
         <h2>{t('life_title')}</h2>
         <div class="panel">
-          <div class="lifewrap"><div class="life" role="list" aria-label={t('life_title')}><Lifecycle prof={c.light.states} now={now} pct={pct} /></div></div>
+          <div class="lifewrap"><div class="life" role="list" aria-label={t('life_title')}><Lifecycle prof={c.light.states} music={idleMusic.value ? c.light.music : undefined} now={now} pct={pct} /></div></div>
           <p class="hint lifenote">{t('life_note_s')}</p>
         </div>
       </div>

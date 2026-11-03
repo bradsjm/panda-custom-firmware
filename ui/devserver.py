@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local mock of the Panda Status device API for testing the web UI in a browser.
 
-Usage: python3 ui/devserver.py [--port 8080] [--setup] [--no-ws] [--phase printing]
+Usage: python3 ui/devserver.py [--port 8080] [--setup] [--no-ws] [--phase printing] [--source none] [--mode music]
 
 It serves components/pd_common/www/index.html.gz (run `bun run build` in ui/ first) and fakes the HTTP API,
 the WebSocket /ws, and POST /ota from docs/API.md. It keeps all data in memory.
@@ -9,6 +9,7 @@ It is a development tool only and is not part of the firmware image.
 
 Test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, access code "00000000" is refused,
 broker host "bad" is not reachable.
+--source and --mode seed the stored source and light mode before the start-up migration, to test it.
 """
 import argparse
 import base64
@@ -49,6 +50,8 @@ DEFAULT_LIGHT = {
 }
 # Light modes from API.md.
 MODES = ("printer", "manual", "music")
+# Printer sources that connect a printer. With one of them the light mode must be printer.
+CONNECTED = ("bambu", "ha")
 # Music effects from API.md, in wire order.
 MUSIC_FXS = ("pulse", "level", "beat", "bloom", "rings", "flow", "spark")
 # Music palettes from API.md: the profile color, a hue step on each beat, or a drifting rainbow.
@@ -65,6 +68,28 @@ def check_profile(p: dict) -> None:
         raise ValueError("A light profile must be an object")
     if "speed_fan" in p and not isinstance(p["speed_fan"], bool):
         raise ValueError("speed_fan must be true or false")
+
+
+def mode_error(source: str, mode: str) -> str:
+    """Returns the plain error for a light mode that the source does not allow, or "" when the pair is valid.
+    A printer source needs mode printer; source none needs manual (My color) or music."""
+    if source in CONNECTED and mode != "printer":
+        return "light.mode must be printer while a printer source is set"
+    if source not in CONNECTED and mode == "printer":
+        return "light.mode must be manual or music while the source is none"
+    return ""
+
+
+def migrate_light(cfg: dict) -> None:
+    """Fixes a stored source and mode pair at start, like the planned firmware: a printer source with music becomes printer
+    with idle music on, a printer source with manual becomes printer, and source none with printer becomes manual."""
+    L = cfg["light"]
+    if cfg["source"] in CONNECTED and L["mode"] == "music":
+        L["mode"], L["idle_music"] = "printer", True
+    elif cfg["source"] in CONNECTED and L["mode"] == "manual":
+        L["mode"] = "printer"
+    elif cfg["source"] not in CONNECTED and L["mode"] == "printer":
+        L["mode"] = "manual"
 
 
 def check_music(m) -> None:
@@ -164,9 +189,14 @@ def defaults(setup: bool) -> dict:
 class Mock:
     """Fake device: settings, simulated printer, light frame, log, scans, and timers."""
 
-    def __init__(self, setup: bool, phase: str | None):
-        """Creates the fake device."""
+    def __init__(self, setup: bool, phase: str | None, source: str | None = None, mode: str | None = None):
+        """Creates the fake device. source and mode seed the stored settings before the start-up migration."""
         self.cfg = defaults(setup)  # Settings with credentials.
+        if source:
+            self.cfg["source"] = source
+        if mode:
+            self.cfg["light"]["mode"] = mode
+        migrate_light(self.cfg)
         self.fixed_phase = phase  # Phase to hold, or None to cycle.
         self.log = []  # Event log entries.
         self.seq = 0  # Newest log sequence number.
@@ -205,7 +235,28 @@ class Mock:
         return d
 
     def apply(self, doc: dict) -> list:
-        """Merges a partial settings document. Returns the changed groups. Raises ValueError on bad input."""
+        """Merges a partial settings document. Returns the changed groups. Raises ValueError on bad input and then keeps the old settings.
+        A source change without light.mode sets the mode: printer for a printer source; manual for none, or music when it was music."""
+        saved = copy.deepcopy(self.cfg)  # Settings before the patch, restored when the patch is refused.
+        try:
+            changed = self.merge(doc)
+            L = self.cfg["light"]
+            mode_set = isinstance(doc.get("light"), dict) and "mode" in doc["light"]  # True when the patch names the mode.
+            if "source" in changed and not mode_set:
+                L["mode"] = "printer" if self.cfg["source"] in CONNECTED else ("music" if saved["light"]["mode"] == "music" else "manual")
+                if L != saved["light"] and "light" not in changed:
+                    changed.append("light")
+            err = mode_error(self.cfg["source"], L["mode"])
+            if err:
+                raise ValueError(err)
+        except Exception:
+            self.cfg = saved
+            raise
+        self.after_apply(changed)
+        return changed
+
+    def merge(self, doc: dict) -> list:
+        """Merges a partial settings document into the settings and checks each value. Returns the changed groups."""
         changed = []
         for g, v in doc.items():
             if g == "version":
@@ -245,6 +296,10 @@ class Mock:
                     self.cfg[g][k] = val
             if json.dumps(self.cfg[g], sort_keys=True) != before:
                 changed.append(g)
+        return changed
+
+    def after_apply(self, changed: list) -> None:
+        """Starts the Wi-Fi, printer, and broker reconnects that a saved change needs."""
         now = time.monotonic()
         if "wifi" in changed and self.cfg["wifi"]["ssid"]:
             # Like the device, the old link stays up for about a second after the save.
@@ -256,7 +311,6 @@ class Mock:
             self.link, self.link_at = "connecting", now + 6
         if "ha" in changed:
             self.ha = {"connected": False, "error": "", "at": now + 2}
-        return changed
 
     def tick(self) -> None:
         """Advances timers: Wi-Fi join, printer connect, broker connect."""
@@ -368,14 +422,14 @@ class Mock:
         if not L["power"]:
             return "000000" * n
         state = self.preview[0] if self.preview else self.light_state(pr)
-        live_error = self.cfg["source"] != "none" and pr["link"] == "live" and state == "error"
-        if L["mode"] == "music" and not self.preview and not live_error:
+        # My color (manual) and Music exist only without a printer source, so no printer error can show over them.
+        if L["mode"] == "music" and not self.preview:
             return self.music_frame(n, t)
-        # Idle music replaces the idle light and the no-data light. A print, a finished print, and a live error keep their presets.
+        # Idle music replaces the idle light and the no-data light. A print, a finished print, and a printer error keep their presets.
         no_data = pr["link"] != "live" or pr["phase"] == "unknown"
         if self.idle_music_on() and not self.preview and (no_data or state == "idle"):
             return self.music_frame(n, t)
-        manual = not self.preview and L["mode"] != "music" and (self.cfg["source"] == "none" or L["mode"] == "manual")
+        manual = not self.preview and L["mode"] == "manual"  # My color, unless a preview shows.
         prof = L["manual"] if manual else L["states"][state]
         base = [int(prof["color"][i:i + 2], 16) for i in (1, 3, 5)]
         k = prof["brightness"] / 100 * L["brightness"] / 100
@@ -564,6 +618,7 @@ class Mock:
             self.event("info", "Asked the printer for a full report")
         elif name == "lighting_reset":
             self.cfg["light"] = copy.deepcopy(DEFAULT_LIGHT)
+            migrate_light(self.cfg)  # The default mode is printer; source none needs My color (manual).
             self.event("info", "Light settings reset")
         elif name == "factory_reset":
             self.__init__(True, self.fixed_phase)
@@ -772,7 +827,9 @@ if __name__ == "__main__":
     ap.add_argument("--setup", action="store_true", help="start as a fresh device that needs setup")
     ap.add_argument("--no-ws", action="store_true", help="refuse WebSocket connections to test polling")
     ap.add_argument("--phase", choices=["idle", "preparing", "printing", "paused", "finished", "failed"], help="hold one printer phase")
+    ap.add_argument("--source", choices=["bambu", "ha", "none"], help="stored printer source before the start-up migration")
+    ap.add_argument("--mode", choices=list(MODES), help="stored light mode before the start-up migration")
     ARGS = ap.parse_args()
-    MOCK = Mock(ARGS.setup, ARGS.phase)
+    MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
     print(f"Panda Status mock on http://127.0.0.1:{ARGS.port}/")
     ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()
