@@ -29,9 +29,9 @@ const ENTS: { kind: EntKind; name: EntName; value: (s: State, c: Settings) => st
   { kind: 'number', name: 'e_standby', value: (_s, c) => (c.light.standby_min ? t('min', c.light.standby_min) : t('never')) },
   { kind: 'switch', name: 'e_reverse', value: (_s, c) => t(c.light.reverse ? 'on' : 'off') },
   { kind: 'sensor', name: 'e_pstate', value: s => t(`ph_${s.printer.phase}`) },
-  { kind: 'sensor', name: 'e_progress', value: s => (s.printer.progress === null ? '–' : s.printer.progress + ' %') },
-  { kind: 'sensor', name: 'e_remaining', value: s => (s.printer.remaining_min === null ? '–' : fmtLeft(s.printer.remaining_min)) },
-  { kind: 'sensor', name: 'e_stage', value: s => s.printer.stage_text || '–' },
+  { kind: 'sensor', name: 'e_progress', value: s => (s.printer.progress === null ? t('unknown') : s.printer.progress + ' %') },
+  { kind: 'sensor', name: 'e_remaining', value: s => (s.printer.remaining_min === null ? t('unknown') : fmtLeft(s.printer.remaining_min)) },
+  { kind: 'sensor', name: 'e_stage', value: s => s.printer.stage_text || t('unknown') },
 ];
 
 /* The Home Assistant page. */
@@ -211,7 +211,7 @@ export function HomeAssistant(): JSX.Element | null {
           </div>
           <div class="row" data-adv-only="">
             <Icon i={tag} />
-            <div class="grow"><b>{t('ha_base')}</b><small class="mono" id="haBase">{s.ha.base || '–'}</small></div>
+            <div class="grow"><b>{t('ha_base')}</b><small class="mono" id="haBase">{s.ha.base || t('unknown')}</small></div>
           </div>
           <div class="row" data-adv-only="" id="haSrcRow" hidden={c.source === 'ha'}>
             <Icon i={cable} />

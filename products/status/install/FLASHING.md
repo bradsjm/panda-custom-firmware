@@ -54,8 +54,8 @@ The commands use esptool v5 and your port `/dev/cu.wchusbserial11320`. Change th
 
 1. On your phone or Mac, join the Wi-Fi network **PandaStatus-DAF0**. The password is **987654321**.
 2. Open **http://192.168.254.1/** if the setup page does not open by itself.
-3. Follow the setup: language, home Wi-Fi, printer, light test, done.
-4. In the light test, tell the page which colors you see from the cable end. This sets the LED channel order.
+3. Follow the setup: language, home Wi-Fi, printer, done.
+4. Check the LED color order. On the Lights page, turn on **Advanced**, pick the **Color order**, and select **Test**. The bar shows red, green, and blue thirds, starting at the cable end. Change the order until the colors match.
 
 After setup, the page is at **http://pandastatus.local/** or at the IP shown in setup.
 

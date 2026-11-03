@@ -557,7 +557,7 @@ export function Device(): JSX.Element | null {
             {c.source === 'bambu'
               ? (
                 <div class="row" style={{ 'border-top': '1px solid var(--line)' }}>
-                  <div class="grow"><b>{t('connection')}</b><small class="mono">{t('conn_bambu', s.printer.ip || c.printer.ip || '–')}</small></div>
+                  <div class="grow"><b>{t('connection')}</b><small class="mono">{t('conn_bambu', s.printer.ip || c.printer.ip || t('unknown').toLowerCase())}</small></div>
                   <span class="val">{t(`l_${s.printer.link}`)} · {t('last_status', fmtAgo(s.printer.age_s))}</span>
                 </div>
               )
