@@ -61,7 +61,10 @@ typedef enum {
     PD_MODE_MANUAL = 1,  /**< One manual profile, independent of the printer. */
 } pd_mode_t;
 
-/** Light effects. The first seven match the stock firmware. Order is the wire order. */
+/**
+ * Light effects. The first seven match the stock firmware; the last two follow the nozzle
+ * temperature. Order is the wire order.
+ */
 typedef enum {
     PD_FX_STATIC = 0,
     PD_FX_BREATHING,
@@ -70,6 +73,8 @@ typedef enum {
     PD_FX_MARQUEE,
     PD_FX_COLOR_CYCLE,
     PD_FX_RAINBOW,
+    PD_FX_TEMPERATURE, /**< One color for the whole bar, from the nozzle temperature. */
+    PD_FX_THERMOMETER, /**< A bar toward the nozzle target, colored by temperature. */
     PD_FX_COUNT,
 } pd_fx_t;
 

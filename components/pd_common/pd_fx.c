@@ -3,6 +3,7 @@
  */
 #include "pd_fx.h"
 
+#include <math.h>
 #include <string.h>
 
 /** Animation period in milliseconds for speeds 1..100: 8000 ms at 1 down to 500 ms at 100. */
@@ -137,6 +138,43 @@ static pd_rgb_t hue_rgb(uint8_t hue)
         break;
     }
     return color;
+}
+
+/** Cold point of the temperature scale: 40 deg C shows pure blue. */
+static const float k_temp_cold = 40.0f;
+
+/** Hot point of the temperature scale: 300 deg C and above shows pure red. */
+static const float k_temp_hot = 300.0f;
+
+/** Hue of pure blue on the 256-step wheel. */
+static const uint8_t k_hue_blue = 172u;
+
+/** Blends two colors: frac 255 gives a, frac 0 gives b. */
+static pd_rgb_t blend_q8(pd_rgb_t a, pd_rgb_t b, uint8_t frac)
+{
+    /* The blended color of this fraction. */
+    pd_rgb_t out;
+
+    out.r = (uint8_t)(((uint32_t)a.r * frac + (uint32_t)b.r * (256u - frac)) >> 8);
+    out.g = (uint8_t)(((uint32_t)a.g * frac + (uint32_t)b.g * (256u - frac)) >> 8);
+    out.b = (uint8_t)(((uint32_t)a.b * frac + (uint32_t)b.b * (256u - frac)) >> 8);
+    return out;
+}
+
+/** Returns the color of a temperature: blue at 40 deg C, red at 300 deg C, through the wheel. */
+static pd_rgb_t temp_color(float temp)
+{
+    /* Position on the scale, 0 at the cold point and 1 at the hot point. */
+    float k = (temp - k_temp_cold) / (k_temp_hot - k_temp_cold);
+
+    /* NaN and values below the cold point both give 0. */
+    if (!(k > 0.0f)) {
+        k = 0.0f;
+    }
+    if (k > 1.0f) {
+        k = 1.0f;
+    }
+    return hue_rgb((uint8_t)((float)k_hue_blue * (1.0f - k) + 0.5f));
 }
 
 /** Returns the animation period of a speed value, clamped to 1..100. */
@@ -295,9 +333,7 @@ void pd_fx_fill(pd_fx_frame_t *out, size_t count, pd_rgb_t color, pd_rgb_t rest,
     }
     if (full < n) {
         /* The boundary pixel blends the main color with the rest color by the fraction. */
-        out->px[full].r = (uint8_t)(((uint32_t)color.r * frac + (uint32_t)rest.r * (256u - frac)) >> 8);
-        out->px[full].g = (uint8_t)(((uint32_t)color.g * frac + (uint32_t)rest.g * (256u - frac)) >> 8);
-        out->px[full].b = (uint8_t)(((uint32_t)color.b * frac + (uint32_t)rest.b * (256u - frac)) >> 8);
+        out->px[full] = blend_q8(color, rest, frac);
         /* Everything above the boundary uses the rest color. */
         for (size_t i = full + 1; i < n; i++) {
             out->px[i] = rest;
@@ -325,8 +361,9 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
         return;
     }
 
-    /* A fill profile draws a progress bar. */
-    if (profile->fill && params->progress >= 0) {
+    /* A fill profile draws a progress bar, except for the temperature effects, which ignore fill. */
+    if (profile->fill && params->progress >= 0 && profile->fx != PD_FX_TEMPERATURE &&
+        profile->fx != PD_FX_THERMOMETER) {
         pd_fx_fill(out, n, profile->color, profile->rest, params->progress);
         return;
     }
@@ -395,6 +432,57 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
             /* The hue offset of this pixel spreads one full wheel over the bar. */
             uint8_t hue = (uint8_t)(phase + ((uint32_t)i * 256u) / n);
             out->px[i] = hue_rgb(hue);
+        }
+        break;
+    }
+    case PD_FX_TEMPERATURE:
+        fill_color(out, isnan(params->nozzle) ? profile->color : temp_color(params->nozzle));
+        break;
+    case PD_FX_THERMOMETER: {
+        /* Top of the scale: the nozzle target when it is useful, otherwise the hot point. */
+        float top;
+        /* Filled fraction of the bar, 0 at the cold point and 1 at the top. */
+        float frac;
+        /* Lit length in 1/256 pixel units, so the boundary fraction stays exact. */
+        uint32_t lit_q8;
+        /* Number of fully lit pixels. */
+        size_t full;
+        /* Lit fraction of the boundary pixel, 0..255. */
+        uint8_t bfrac;
+
+        if (isnan(params->nozzle)) {
+            fill_color(out, profile->color);
+            break;
+        }
+        top = (!isnan(params->nozzle_target) && params->nozzle_target > k_temp_cold) ? params->nozzle_target
+                                                                                    : k_temp_hot;
+        frac = (params->nozzle - k_temp_cold) / (top - k_temp_cold);
+        if (!(frac > 0.0f)) {
+            frac = 0.0f;
+        }
+        if (frac > 1.0f) {
+            frac = 1.0f;
+        }
+        lit_q8 = (uint32_t)(frac * (float)n * 256.0f);
+        /* A known temperature always lights the first pixel. */
+        if (lit_q8 < 256u) {
+            lit_q8 = 256u;
+        }
+        full = lit_q8 >> 8;
+        bfrac = (uint8_t)(lit_q8 & 0xFFu);
+        /* Each lit pixel below the boundary shows the temperature it stands for. */
+        for (size_t i = 0; i < full; i++) {
+            out->px[i] = temp_color(k_temp_cold + ((float)i + 0.5f) / (float)n * (top - k_temp_cold));
+        }
+        if (full < n) {
+            /* The boundary pixel blends its own temperature color with the rest color. */
+            out->px[full] = blend_q8(
+                temp_color(k_temp_cold + ((float)full + 0.5f) / (float)n * (top - k_temp_cold)), profile->rest,
+                bfrac);
+            /* Everything above the boundary uses the rest color. */
+            for (size_t i = full + 1; i < n; i++) {
+                out->px[i] = profile->rest;
+            }
         }
         break;
     }

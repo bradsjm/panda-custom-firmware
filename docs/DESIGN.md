@@ -28,7 +28,7 @@ The table covers the documented stock functions and the V2.0.0 UI. Older manual 
 | Direct Bambu LAN MQTT | Improve | Bounded report handling, partial-report merge, stale indication, and reconnect. |
 | Idle, download, preparation, printing, pause, completion, and error indication | Improve | Use seven clear states. Unknown data must not look like a successful print. |
 | Printing progress fill | Improve | Smooth fill with a partly lit boundary pixel. |
-| Seven effects: static, breathing, strobing, wave, marquee, color cycle, rainbow | Keep | Keep this small, familiar list. No large effect catalogue. |
+| Seven effects: static, breathing, strobing, wave, marquee, color cycle, rainbow | Keep | Seven stock effects plus two temperature effects. Keep the list small. No large effect catalogue. |
 | H2D-style mode and state settings | Improve | Rename it **Printer status**. Provide useful defaults and compact advanced state profiles. |
 | Power, brightness, color, and effect speed | Keep | One consistent control model in the UI and HA. |
 | LED reverse | Keep | Reverse the finished frame, including progress direction. |
@@ -302,7 +302,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | `sensor`: Remaining time | Minutes. |
 | `sensor`: Stage | Human-readable activity or “Stage N.” |
 
-The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status** and the seven stock effects. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
+The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status**, the seven stock effects, and the two temperature effects. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
 
 Report requested brightness and base color, not each animation frame. Include the rendered state and standby flag in the summary. During standby, report the light as off. An HA ON command wakes it. In Printer status mode, errors and completion do not change the selected effect name.
 
@@ -338,7 +338,9 @@ Default behavior:
 - Error: slow red pulse. Avoid a rapid flash by default.
 - Unknown: dim blue breathing, with the link reason in the UI.
 
-Keep the seven stock effects. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
+Keep the seven stock effects and add two temperature effects. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
+
+The two temperature effects follow the nozzle temperature; `temperature` shows one color for the whole bar on a scale from blue at 40 °C and below to pure red at 300 °C and above. The color is the hue wheel from blue through cyan, green, yellow, and orange: `k = clamp((T - 40) / 260, 0, 1)`, hue `172 × (1 - k)` on the 256-step wheel. `thermometer` fills a bar from the cold point toward the nozzle target. The top is `nozzle_target` when it is known and above 40 °C, otherwise 300 °C, so a heater that is off shows the cool-down on the full scale. The filled fraction is `clamp((nozzle - 40) / (top - 40), 0, 1)`, at least one LED. Each lit LED shows the color of the temperature it stands for, `40 + (i + 0.5) / n × (top - 40)`, and the boundary LED blends toward `rest`. A full bar means the target is reached. An unknown nozzle temperature, which covers the Home Assistant source, the None source, a link that is not live, and a link without a report, shows the profile `color` as a static fill. The live-link rule matches the part-cooling fan rule. Both effects ignore `fill`, `speed`, and `speed_fan`; `thermometer` uses `rest`. There is no smoothing: each frame follows the reported temperature.
 
 Fan-driven speed: a profile with `speed_fan` on follows the printer's part-cooling fan. The UI offers it for Preparing, Printing, and Paused. The effective speed is `speed + (100 - speed) × fan / 100`, with `fan` in percent, so the profile speed is the slowest speed and a full fan gives 100. Only the direct Bambu source reports the fan (`cooling_fan_speed`, 0..15). With the HA source or an unknown fan, the profile speed applies. When the effective speed changes, the effect keeps its position in the current cycle, so a fan or settings change alters the speed without a jump in the animation.
 

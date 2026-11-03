@@ -368,6 +368,14 @@ static void test_names_and_log(void) {
     CHECK(!strcmp(pd_fx_name(PD_FX_COLOR_CYCLE), "color_cycle"));
     CHECK(pd_fx_parse("rainbow", &fx) && fx == PD_FX_RAINBOW && !pd_fx_parse("x", &fx) && !pd_fx_parse(NULL, &fx));
     CHECK(!pd_fx_parse("progress", &fx));
+    // Every wire name maps back to its own effect. This protects the settings names and the Home
+    // Assistant effect list, which both use the pd_fx_t order: a name in the wrong table slot would
+    // silently select the wrong effect, and no other test reads the whole table.
+    for (i = 0; i < PD_FX_COUNT; i++) {
+        CHECK(pd_fx_parse(pd_fx_name((pd_fx_t)i), &fx) && (int)fx == i);
+    }
+    CHECK(!strcmp(pd_fx_name(PD_FX_TEMPERATURE), "temperature"));
+    CHECK(!strcmp(pd_fx_name(PD_FX_THERMOMETER), "thermometer"));
     CHECK(pd_state_parse("finished", &st) && st == PD_ST_FINISHED && !strcmp(pd_state_name(PD_ST_ERROR), "error"));
     CHECK(pd_phase_parse("failed", &ph) && ph == PD_PHASE_FAILED && !pd_phase_parse("error", &ph));
     CHECK(!strcmp(pd_link_name(PD_LINK_AUTH_FAILED), "auth_failed") && !strcmp(pd_source_name(PD_SRC_HA), "ha"));

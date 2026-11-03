@@ -2,10 +2,10 @@
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ORDERS, STATES, type ColorOrder, type LightSettings, type LightState, type Profile } from '../api/types';
+import { ORDERS, STATES, TEMP_FXS, type ColorOrder, type LightSettings, type LightState, type Profile } from '../api/types';
 import { cmd, saveCfg } from '../api/http';
 import { lang, t } from '../i18n';
-import { effSpeed, fxFrame } from '../lib/fx';
+import { effSpeed, fxFrame, liveTemp } from '../lib/fx';
 import { THEMES, type ThemeId } from '../lib/themes';
 import { cfg, manualMode, prefs, screen, st } from '../store';
 import {
@@ -189,6 +189,10 @@ export function Lights(): JSX.Element | null {
   const p = d.states[id];
   /* fan: the part-cooling fan percent that previews use, or null unless the printer link is live. */
   const fan = s?.printer.link === 'live' ? s.printer.fan : null;
+  /* tp: the nozzle temperatures that previews use, or undefined unless the printer link is live and the nozzle is known. */
+  const tp = liveTemp(s?.printer);
+  /* tempFx: true when the shown state profile follows the nozzle temperature, so the speed and fill fields do not apply. */
+  const tempFx = TEMP_FXS.includes(p.effect);
   /* th: the theme that matches the draft; dirty: true when the draft has unsaved changes. */
   const th = themeOf(d.states);
   const dirty = lDirty();
@@ -238,7 +242,7 @@ export function Lights(): JSX.Element | null {
         <div class="panel">
           <p class="helptext" id="manualHelp">{t(c.source === 'none' ? 'manual_help_none' : 'manual_help_mode')}</p>
           <div class="editor" style={{ 'border-top': '0' }} id="manualEd">
-            <LedStrip n={20} class="mini" style={{ 'margin-bottom': '12px' }} frame={(tm, pos) => fxFrame(d.manual, tm, 20, 60, pos(effSpeed(d.manual, fan)))} />
+            <LedStrip n={20} class="mini" style={{ 'margin-bottom': '12px' }} frame={(tm, pos) => fxFrame(d.manual, tm, 20, 60, pos(effSpeed(d.manual, fan)), tp)} />
             <div class="form2">
               {/* The label is "Custom", so the color input reads "Custom color" and not "Custom color color". */}
               <ProfileFields p={d.manual} label={t('th_custom')} onChange={np => patchDraft({ manual: np })} />
@@ -258,7 +262,7 @@ export function Lights(): JSX.Element | null {
           ))}
           {/* The Custom card previews the draft Printing light and shows the state editor below. */}
           <button type="button" class="theme custom" data-theme="custom" aria-pressed={customSel} onClick={() => setCustom(true)}>
-            <LedStrip n={20} class="mini" frame={(tm, pos) => fxFrame(d.states.printing, tm, 20, 60, pos(effSpeed(d.states.printing, fan)))} />
+            <LedStrip n={20} class="mini" frame={(tm, pos) => fxFrame(d.states.printing, tm, 20, 60, pos(effSpeed(d.states.printing, fan)), tp)} />
             <b>{t('th_custom')}</b>
             <small>{t('th_custom_n')}</small>
           </button>
@@ -278,9 +282,9 @@ export function Lights(): JSX.Element | null {
           <div class="editor" id="editor">
             <div class="edhead"><h3>{t(`st_${id}`)}</h3><p class="hint">{t(`sth_${id}`)}</p></div>
             <div class="form2">
-              <ProfileFields p={p} label={t(`st_${id}`)} onChange={np => putState(id, np)} minSpeed={fanEd && fanOk && p.speed_fan}>
-                {/* The fan switch follows the speed field. Only the direct printer connection reports the fan. The key gives each state its own switch, so changing states does not animate it. */}
-                {fanEd
+              <ProfileFields p={p} label={t(`st_${id}`)} onChange={np => putState(id, np)} minSpeed={fanEd && fanOk && p.speed_fan && !tempFx}>
+                {/* The fan switch follows the speed field. Only the direct printer connection reports the fan, and the temperature effects ignore it. The key gives each state its own switch, so changing states does not animate it. */}
+                {fanEd && !tempFx
                   ? (
                     <div class="full inrow" key={`fan-${id}`}>
                       <div class="grow"><b id="fanL">{t('speed_fan')}</b><small class="hint" id="fanH">{t(fanOk ? 'speed_fan_hint' : 'speed_fan_off')}</small></div>
@@ -297,7 +301,7 @@ export function Lights(): JSX.Element | null {
                     </div>
                   )
                   : null}
-                {id === 'printing'
+                {id === 'printing' && !tempFx
                   ? (
                     <>
                       <div class="full inrow">

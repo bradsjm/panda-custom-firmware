@@ -45,7 +45,7 @@ Values and ranges:
 | `source` | `"bambu"`, `"ha"`, `"none"` |
 | `light.mode` | `"printer"`, `"manual"`. `"music"` is reserved and rejected in this release. |
 | `light.brightness` | 0..100 |
-| profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow` |
+| profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer` |
 | profile `brightness` | 0..100 |
 | profile `speed` | 1..100. With `speed_fan` true, this is the slowest speed. |
 | profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it; the UI shows it for `preparing`, `printing`, and `paused`. |
@@ -56,6 +56,11 @@ Values and ranges:
 | `light.current_ma` | 100..1200 |
 | `printer.ip`, `wifi.ap_ip` | dotted IPv4 or empty |
 | `ha.port` | 1..65535 |
+
+Temperature effects follow the nozzle temperature of the Bambu source; without it they show `color`.
+They ignore `fill`, `speed`, and `speed_fan`; `thermometer` uses `rest`.
+Firmware older than 0.1.13 rejects these names and loads default settings, so switch profiles off them
+before a downgrade.
 
 Without credentials (`GET /api/settings`, default export), the secret fields are omitted and
 replaced by booleans: `wifi.password_set`, `wifi.ap_password_set`, `printer.access_code_set`, `ha.password_set`.
@@ -196,7 +201,7 @@ State payload:
 ```
 
 Discovery components: one JSON-schema `light` (effects: `Printer status`, `Static`, `Breathing`,
-`Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`), `select` Mode,
+`Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, `Thermometer`), `select` Mode,
 `number` Effect speed, `number` Standby minutes, `switch` Reverse, and `sensor` Printer state,
 Progress, Remaining time, Stage. Unique IDs are `panda_status_<id>_<capability>`.
 

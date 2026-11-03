@@ -71,6 +71,11 @@ def rate(speed: int) -> float:
     return min(1.0, 0.15 + speed / 100 * 0.9)
 
 
+def temp_rgb(c: float) -> list:
+    """Returns the color of a temperature in deg C: pure blue at 40 or below, pure red at 300 or above."""
+    return [v * 255 for v in colorsys.hsv_to_rgb(2 / 3 * (1 - max(0, min(1, (c - 40) / 260))), 1, 1)]
+
+
 def defaults(setup: bool) -> dict:
     """Returns a settings document. setup=True gives a fresh device."""
     return {
@@ -226,6 +231,19 @@ class Mock:
         else:
             phase = "preparing" if cycle < 4 else "printing" if cycle < 54 else "finished" if cycle < 58 else "idle"
             progress = max(0, min(100, (cycle - 4) * 2)) if phase == "printing" else (100 if phase == "finished" else None)
+        # The nozzle heats up during preparing, holds while printing, and cools down after the print.
+        ct = t % 180  # Seconds inside the 3-minute print cycle.
+        if self.fixed_phase:
+            nozzle_target = 220.0 if phase in ("preparing", "printing", "paused") else 0.0
+            nozzle = 220.0 if phase in ("preparing", "printing", "paused") else 31.0
+        elif phase == "preparing":
+            nozzle, nozzle_target = 31 + 189 * min(1, ct / 10), 220.0
+        elif phase in ("printing", "paused"):
+            nozzle, nozzle_target = 220.0, 220.0
+        else:
+            nozzle, nozzle_target = max(31, 220 - (ct - 162) * 12), 0.0
+        if src != "bambu":
+            nozzle, nozzle_target = None, None  # The Home Assistant source supplies no temperatures.
         live = self.link == "live" and src != "none"
         if not live:
             phase = "unknown" if self.link != "stale" else phase
@@ -240,7 +258,7 @@ class Mock:
             "progress": progress if active and live else (100 if phase == "finished" else None),
             "remaining_min": int((100 - (progress or 0)) * 1.6) if active else None,
             "layer": int((progress or 0) * 2.4) if active else None, "total_layers": 240 if active else None,
-            "nozzle": 220.0 if active or phase == "preparing" else 31.0, "nozzle_target": 220.0 if active else 0.0,
+            "nozzle": nozzle, "nozzle_target": nozzle_target,
             "bed": 60.0 if active or phase == "preparing" else 28.0, "bed_target": 60.0 if active else 0.0,
             "fan": fan,
             "stage": 2 if phase == "preparing" else 0, "stage_text": "Bed leveling" if phase == "preparing" else "",
@@ -274,10 +292,25 @@ class Mock:
         self.fx_at = t
         x = self.fx_pos
         pct = pr["progress"] if state == "printing" and pr["progress"] is not None else -1
+        # The temperature effects read the nozzle values and ignore the progress fill.
+        known = pr["link"] == "live" and pr["nozzle"] is not None
+        top = pr["nozzle_target"] if known and pr["nozzle_target"] is not None and pr["nozzle_target"] > 40 else 300.0
+        frac = max(0, min(1, (pr["nozzle"] - 40) / (top - 40))) if known else 0.0
+        lit = max(1, int(n * frac + 0.5))  # Rounded half up, like the UI preview.
+        rest = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]  # Color above the thermometer fill and of the progress fill.
+        e = prof["effect"]  # Effect of the selected profile.
         out = []
         for i in range(n):
-            e = prof["effect"]
-            if e == "breathing":
+            if e == "temperature":
+                c = temp_rgb(pr["nozzle"]) if known else base
+            elif e == "thermometer":
+                if not known:
+                    c = base
+                elif i < lit:
+                    c = temp_rgb(40 + (i + 0.5) / n * (top - 40))
+                else:
+                    c = rest
+            elif e == "breathing":
                 c = [v * (0.15 + 0.85 * (0.5 - 0.5 * math.cos(2 * math.pi * x))) for v in base]
             elif e == "strobe":
                 c = base if (x * 3) % 1 < 0.5 else [0, 0, 0]
@@ -291,8 +324,8 @@ class Mock:
                 c = [v * 255 for v in colorsys.hsv_to_rgb((i / n + x * 0.25) % 1, 1, 1)]
             else:
                 c = base
-            if prof["fill"] and pct >= 0 and i >= round(n * pct / 100):
-                c = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]
+            if prof["fill"] and pct >= 0 and e not in ("temperature", "thermometer") and i >= round(n * pct / 100):
+                c = rest
             out.append("".join(f"{max(0, min(255, int(v * k))):02x}" for v in c))
         if L["reverse"]:
             out.reverse()

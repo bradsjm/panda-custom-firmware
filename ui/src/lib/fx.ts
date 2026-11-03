@@ -1,5 +1,5 @@
 /* LED preview engine for the drawn bar, theme cards, and lifecycle nodes. */
-import type { Profile } from '../api/types';
+import { TEMP_FXS, type Profile, type PrinterState } from '../api/types';
 
 /* One color as red, green, and blue, 0 to 255. */
 export type RGB = [number, number, number];
@@ -22,6 +22,17 @@ export const sc = (c: RGB, k: number): RGB => [Math.round(c[0] * k), Math.round(
 
 /* Returns a CSS rgb() color. */
 export const rgb = (c: RGB): string => `rgb(${c[0]} ${c[1]} ${c[2]})`;
+
+/* The nozzle temperatures that the temperature effects preview with, or null when unknown. */
+export type Temp = { nozzle: number | null; target: number | null };
+
+/* Returns the color of a temperature: blue at 40 deg C, red at 300 deg C, through cyan, green, and yellow. */
+const tempColor = (c: number): RGB => hsv((2 / 3) * (1 - Math.max(0, Math.min(1, (c - 40) / 260))));
+
+/* Returns the live nozzle temperatures of the printer, or undefined unless the link is live and the nozzle is known. */
+export function liveTemp(pr: PrinterState | undefined): Temp | undefined {
+  return pr?.link === 'live' && pr.nozzle !== null ? { nozzle: pr.nozzle, target: pr.nozzle_target } : undefined;
+}
 
 /* Returns the animation rate of a speed, 1 to 100, in effect cycles per second, capped at 1 so a strobe never flashes faster than 3 Hz. */
 const rate = (speed: number): number => Math.min(1, 0.15 + (speed || 1) / 100 * 0.9);
@@ -52,15 +63,26 @@ export function mkClock(): Clock {
   };
 }
 
-/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile speed. */
-export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number): RGB[] {
+/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile speed. temp holds the nozzle temperatures; without them the temperature effects show a 12 s demo warm-up. */
+export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number, temp?: Temp): RGB[] {
   /* out: the frame; base: the main color; b: brightness factor; x: the effect position; fill: progress fill on; lit: lit LED count. */
   const out: RGB[] = [];
   const base = hex(p.color || '#ffffff');
   const b = p.brightness <= 0 ? 0 : 0.3 + 0.7 * p.brightness / 100;
   const x = pos ?? t * rate(p.speed);
-  const fill = p.fill && pct >= 0;
+  const fill = p.fill && pct >= 0 && !TEMP_FXS.includes(p.effect);
   const lit = Math.round(n * pct / 100);
+  /* tp: the preview temperatures: the live ones, or a demo warm-up from 40 deg C to 220 deg C on a 12 s loop. */
+  const tp: Temp = temp?.nozzle === null || temp === undefined
+    ? { nozzle: 40 + 180 * ((t / 12) % 1), target: 220 }
+    : temp;
+  /* nozzle: the preview nozzle temperature; top: the top of the thermometer scale, the hot point when the target is not useful. */
+  const nozzle = tp.nozzle as number;
+  const top = tp.target !== null && tp.target > 40 ? tp.target : 300;
+  /* frac: the filled fraction of the thermometer bar, 0 at the cold point and 1 at the top. */
+  const frac = Math.max(0, Math.min(1, (nozzle - 40) / (top - 40)));
+  /* warm: the lit LED count of the thermometer, at least one. */
+  const warm = Math.max(1, Math.round(n * frac));
   for (let i = 0; i < n; i++) {
     /* c: the color of LED i. */
     let c: RGB;
@@ -71,6 +93,8 @@ export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number
       case 'marquee': c = Math.floor(i / 3 - x * 6) % 2 === 0 ? base : sc(base, 0.08); break;
       case 'color_cycle': c = hsv((x * 0.2) % 1); break;
       case 'rainbow': c = hsv(((i / n) + x * 0.25) % 1); break;
+      case 'temperature': c = tempColor(nozzle); break;
+      case 'thermometer': c = i < warm ? tempColor(40 + (i + 0.5) / n * (top - 40)) : hex(p.rest || '#000000'); break;
       default: c = base;
     }
     if (fill && i >= lit) c = hex(p.rest || '#000000');

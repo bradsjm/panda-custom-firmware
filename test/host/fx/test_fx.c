@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <math.h>
+
 #include "pd_fx.h"
 
 static int g_failures;
@@ -319,6 +321,142 @@ static void test_strobe_speed_change(void)
     CHECK(lit[1] == 33);
     CHECK(lit[2] >= 334);
     printf("strobe speed change ok\n");
+}
+
+/*
+ * Temperature effects: the documented color scale, the thermometer fill, and the unknown-temperature
+ * fallback.
+ *
+ * Justification. The contract is docs/API.md and docs/DESIGN.md section 7: a known nozzle
+ * temperature gives blue at 40 deg C, red at 300 deg C, and a thermometer bar that fills by
+ * (nozzle - 40) / (top - 40) with the temperature color of each LED; an unknown temperature gives the
+ * profile color. The plausible defects are an off-by-one hue point (a cold nozzle shown non-blue), a
+ * thermometer top taken from a zero or missing target, a wrong fill boundary, a thermometer that
+ * ignores the rest color, and a fill profile that hides a temperature effect. No existing test covers
+ * these: test_effects only checks the frame count, the untouched tail, and the old seven effects.
+ */
+static void test_temperature(void)
+{
+    pd_fx_frame_t frame;
+    pd_rgb_t color = {10, 20, 30};
+
+    /* The plain temperature effect shows one scale color on the whole bar. */
+    {
+        /* Temperature and the color the whole bar must show. */
+        static const struct {
+            float temp;
+            uint8_t r, g, b;
+        } cases[] = {
+            {20.0f, 0, 0, 255},   {40.0f, 0, 0, 255},  {170.0f, 0, 255, 0},
+            {300.0f, 255, 0, 0},  {350.0f, 255, 0, 0},
+        };
+        pd_profile_t profile = solid_profile(PD_FX_TEMPERATURE, color, 50);
+
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = cases[c].temp};
+            pd_fx_render(&frame, &profile, &in);
+            for (size_t i = 0; i < 25; i++) {
+                CHECK(px_is(&frame, i, cases[c].r, cases[c].g, cases[c].b));
+            }
+        }
+    }
+
+    /* An unknown nozzle temperature keeps the profile color. */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_TEMPERATURE, color, 50);
+        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = NAN};
+        pd_fx_render(&frame, &profile, &in);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(px_is(&frame, i, 10, 20, 30));
+        }
+    }
+
+    /* The progress fill does not apply to the temperature effects. */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_TEMPERATURE, color, 50);
+        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = 47, .nozzle = 300.0f};
+        profile.fill = true;
+        pd_fx_render(&frame, &profile, &in);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(px_is(&frame, i, 255, 0, 0));
+        }
+    }
+
+    /* The thermometer keeps the profile color while the temperature is unknown. */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
+        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = NAN, .nozzle_target = 220.0f};
+        pd_fx_render(&frame, &profile, &in);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(px_is(&frame, i, 10, 20, 30));
+        }
+    }
+
+    /* Half of a 40..220 scale fills 12.5 of 25 pixels: 12 lit, one blended boundary, then the rest. */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
+        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 130.0f, .nozzle_target = 220.0f};
+        pd_fx_render(&frame, &profile, &in);
+        for (size_t i = 0; i < 12; i++) {
+            CHECK(!px_is(&frame, i, 0, 0, 0));
+        }
+        CHECK(px_is(&frame, 12, 0, 127, 77));
+        for (size_t i = 13; i < 25; i++) {
+            CHECK(px_is(&frame, i, 0, 0, 0));
+        }
+
+        /* The same fill uses the rest color above the boundary. */
+        profile.rest = (pd_rgb_t){5, 5, 5};
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(px_is(&frame, 12, 2, 130, 79));
+        for (size_t i = 13; i < 25; i++) {
+            CHECK(px_is(&frame, i, 5, 5, 5));
+        }
+    }
+
+    /* A zero or missing target falls back to the 300 deg C scale. */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
+        pd_fx_params_t off = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 170.0f, .nozzle_target = 0.0f};
+        pd_fx_params_t unknown = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 170.0f, .nozzle_target = NAN};
+
+        pd_fx_render(&frame, &profile, &off);
+        CHECK(px_is(&frame, 12, 0, 127, 0));
+        CHECK(px_is(&frame, 13, 0, 0, 0));
+        pd_fx_render(&frame, &profile, &unknown);
+        CHECK(px_is(&frame, 12, 0, 127, 0));
+    }
+
+    /* A cold nozzle lights one pixel and never uses the rest color on it. */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
+        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 20.0f, .nozzle_target = 220.0f};
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(frame.px[0].r == 0 && frame.px[0].b == 255);
+        for (size_t i = 1; i < 25; i++) {
+            CHECK(px_is(&frame, i, 0, 0, 0));
+        }
+    }
+
+    /* A reached target lights every pixel and ends warm, not blue. */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
+        pd_fx_params_t at = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 220.0f, .nozzle_target = 220.0f};
+        pd_fx_params_t over = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 250.0f, .nozzle_target = 220.0f};
+
+        pd_fx_render(&frame, &profile, &at);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(!px_is(&frame, i, 0, 0, 0));
+        }
+        CHECK(frame.px[24].b == 0);
+        CHECK(frame.px[0].b == 255);
+        pd_fx_render(&frame, &profile, &over);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(!px_is(&frame, i, 0, 0, 0));
+        }
+        CHECK(frame.px[24].b == 0);
+    }
+    printf("temperature effects ok\n");
 }
 
 static void test_effects(void)
@@ -678,6 +816,7 @@ int main(void)
     test_strobe();
     test_strobe_speed_change();
     test_effects();
+    test_temperature();
 
     if (g_failures != 0) {
         printf("%d check(s) failed\n", g_failures);

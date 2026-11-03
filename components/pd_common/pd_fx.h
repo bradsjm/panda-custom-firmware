@@ -22,9 +22,11 @@ typedef struct {
 
 /** Inputs that change from frame to frame. */
 typedef struct {
-    size_t count;     /**< LEDs to render. Clamped to 0..PD_LED_MAX. */
-    uint32_t time_ms; /**< Animation time in milliseconds: the monotonic time, or a pd_fx_clock_tick() result. */
-    int progress;     /**< Job progress 0..100, or -1 when unknown. */
+    size_t count;        /**< LEDs to render. Clamped to 0..PD_LED_MAX. */
+    uint32_t time_ms;    /**< Animation time in milliseconds: the monotonic time, or a pd_fx_clock_tick() result. */
+    int progress;        /**< Job progress 0..100, or -1 when unknown. */
+    float nozzle;        /**< Nozzle temperature in deg C, or NAN when unknown. */
+    float nozzle_target; /**< Nozzle target temperature in deg C, or NAN when unknown. */
 } pd_fx_params_t;
 
 /** Returns the animation period in milliseconds for a speed value 1..100. */
@@ -61,7 +63,10 @@ void pd_fx_clock_break(pd_fx_clock_t *clock);
  */
 uint32_t pd_fx_clock_tick(pd_fx_clock_t *clock, uint32_t time_ms, pd_fx_t fx, uint8_t speed);
 
-/** Renders one profile. A fill profile draws the job progress when the progress is known. */
+/**
+ * Renders one profile. A fill profile draws the job progress when the progress is known, except for
+ * the two temperature effects, which ignore fill.
+ */
 void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params);
 
 /** Renders a progress bar: full pixels, one partial boundary pixel, then the rest color. */

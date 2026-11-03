@@ -7,6 +7,7 @@
  */
 #include "pd.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -715,6 +716,9 @@ static void render_once(int64_t now_us)
     params.count = s_cfg.led_count;
     params.time_ms = (uint32_t)(now_us / 1000);
     params.progress = progress;
+    /* A stale or dead link keeps the last temperatures, which no longer describe the printer. */
+    params.nozzle = s_snap.link == PD_LINK_LIVE ? s_snap.nozzle : NAN;
+    params.nozzle_target = s_snap.link == PD_LINK_LIVE ? s_snap.nozzle_target : NAN;
     memset(&shown, 0, sizeof(shown));
     if ((plan.kind == PLAN_PROFILE || plan.kind == PLAN_ERROR) && plan.profile != NULL) {
         /* A stale or dead link keeps the last fan value, which no longer describes the printer. */

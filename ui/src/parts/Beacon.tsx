@@ -10,7 +10,7 @@ import { paint, parseFrame, rgb, sc, type RGB } from '../lib/fx';
 import { fxName } from '../lib/format';
 import { Icon } from './Icon';
 import { toast } from './Toast';
-import type { LightState } from '../api/types';
+import { TEMP_FXS, type LightState } from '../api/types';
 
 /* Running device preview: the shown state and the time it ends, or null. */
 export const pv = signal<{ state: LightState; until: number } | null>(null);
@@ -46,7 +46,7 @@ const caption = computed((): { a: string; b: string } | null => {
     /* p: the profile of the shown state. */
     const p = c.light.states[L.state];
     a = t(`st_${L.state}`);
-    b = fxName(p?.effect ?? 'static') + (p?.fill && L.state === 'printing' ? t('cap_fill') : '') + (L.finish_hold ? t('cap_hold') : '');
+    b = fxName(p?.effect ?? 'static') + (p?.fill && L.state === 'printing' && !TEMP_FXS.includes(p.effect) ? t('cap_fill') : '') + (L.finish_hold ? t('cap_hold') : '');
   }
   return { a, b };
 });
