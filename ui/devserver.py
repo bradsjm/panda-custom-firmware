@@ -257,7 +257,7 @@ class Mock:
                 c = [x * 255 for x in colorsys.hsv_to_rgb((i / n + t * f * 0.25) % 1, 1, 1)]
             else:
                 c = base
-            if (prof["fill"] or e == "progress") and pct >= 0 and i >= round(n * pct / 100):
+            if prof["fill"] and pct >= 0 and i >= round(n * pct / 100):
                 c = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]
             out.append("".join(f"{max(0, min(255, int(x * k))):02x}" for x in c))
         if L["reverse"]:

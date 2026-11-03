@@ -207,7 +207,6 @@ export const zh: Partial<Record<Key, string>> = {
   fx_marquee: '跑马灯',
   fx_color_cycle: '颜色循环',
   fx_rainbow: '彩虹',
-  fx_progress: '进度',
   bar: '灯条',
   reverse: '反向',
   reverse_hint: '灯条反向安装时使用',

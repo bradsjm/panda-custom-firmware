@@ -5,7 +5,7 @@ export const STATES = ['idle', 'preparing', 'printing', 'paused', 'finished', 'e
 /* The printer state that one light profile belongs to. */
 export type LightState = typeof STATES[number];
 /* Effect names from API.md. */
-export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'progress'] as const;
+export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow'] as const;
 /* One light effect. */
 export type Fx = typeof FXS[number];
 /* LED channel orders from API.md. */

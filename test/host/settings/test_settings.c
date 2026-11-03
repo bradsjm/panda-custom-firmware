@@ -318,7 +318,8 @@ static void test_bad_stored_record(void) {
 static void test_names_and_log(void) {
     char buf[40]; pd_fx_t fx; pd_state_id_t st; pd_phase_t ph; pd_event_t ev[40]; int i; size_t n;
     CHECK(!strcmp(pd_fx_name(PD_FX_COLOR_CYCLE), "color_cycle"));
-    CHECK(pd_fx_parse("progress", &fx) && fx == PD_FX_PROGRESS && !pd_fx_parse("x", &fx) && !pd_fx_parse(NULL, &fx));
+    CHECK(pd_fx_parse("rainbow", &fx) && fx == PD_FX_RAINBOW && !pd_fx_parse("x", &fx) && !pd_fx_parse(NULL, &fx));
+    CHECK(!pd_fx_parse("progress", &fx));
     CHECK(pd_state_parse("finished", &st) && st == PD_ST_FINISHED && !strcmp(pd_state_name(PD_ST_ERROR), "error"));
     CHECK(pd_phase_parse("failed", &ph) && ph == PD_PHASE_FAILED && !pd_phase_parse("error", &ph));
     CHECK(!strcmp(pd_link_name(PD_LINK_AUTH_FAILED), "auth_failed") && !strcmp(pd_source_name(PD_SRC_HA), "ha"));

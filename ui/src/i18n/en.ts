@@ -207,7 +207,6 @@ export const en = {
   fx_marquee: 'Marquee',
   fx_color_cycle: 'Color cycle',
   fx_rainbow: 'Rainbow',
-  fx_progress: 'Progress',
   bar: 'Bar',
   reverse: 'Reverse direction',
   reverse_hint: 'Use this if the bar is mounted the other way round',

@@ -260,10 +260,15 @@ export function Lights(): JSX.Element | null {
                         <div class="grow"><b id="fillL">{t('fill')}</b><small class="hint">{t('fill_hint')}</small></div>
                         <input type="checkbox" role="switch" data-k="fill" aria-labelledby="fillL" checked={p.fill} onChange={e => putState(id, { ...p, fill: e.currentTarget.checked })} />
                       </div>
-                      <label>
-                        <span class="lbl">{t('rest')}</span>
-                        <span class="color"><input type="color" data-k="rest" value={p.rest} aria-label={t('rest')} onInput={e => putState(id, { ...p, rest: e.currentTarget.value })} /></span>
-                      </label>
+                      {/* The color of the part not done yet only matters while the fill is on. */}
+                      {p.fill
+                        ? (
+                          <label>
+                            <span class="lbl">{t('rest')}</span>
+                            <span class="color"><input type="color" data-k="rest" value={p.rest} aria-label={t('rest')} onInput={e => putState(id, { ...p, rest: e.currentTarget.value })} /></span>
+                          </label>
+                        )
+                        : null}
                     </>
                   )
                   : null}

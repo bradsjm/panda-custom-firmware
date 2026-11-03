@@ -70,7 +70,6 @@ typedef enum {
     PD_FX_MARQUEE,
     PD_FX_COLOR_CYCLE,
     PD_FX_RAINBOW,
-    PD_FX_PROGRESS,
     PD_FX_COUNT,
 } pd_fx_t;
 

@@ -45,7 +45,7 @@ Values and ranges:
 | `source` | `"bambu"`, `"ha"`, `"none"` |
 | `light.mode` | `"printer"`, `"manual"`. `"music"` is reserved and rejected in this release. |
 | `light.brightness` | 0..100 |
-| profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `progress` |
+| profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow` |
 | profile `brightness` | 0..100 |
 | profile `speed` | 1..100 |
 | `light.standby_min` | 0 (off) or 5..240 |
@@ -194,7 +194,7 @@ State payload:
 ```
 
 Discovery components: one JSON-schema `light` (effects: `Printer status`, `Static`, `Breathing`,
-`Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Progress`), `select` Mode,
+`Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`), `select` Mode,
 `number` Effect speed, `number` Standby minutes, `switch` Reverse, and `sensor` Printer state,
 Progress, Remaining time, Stage. Unique IDs are `panda_status_<id>_<capability>`.
 

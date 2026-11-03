@@ -30,7 +30,7 @@ typedef struct {
 /** Returns the animation period in milliseconds for a speed value 1..100. */
 uint32_t pd_fx_period_ms(uint8_t speed);
 
-/** Renders one profile. A fill profile and the progress effect draw the job progress. */
+/** Renders one profile. A fill profile draws the job progress when the progress is known. */
 void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params);
 
 /** Renders a progress bar: full pixels, one partial boundary pixel, then the rest color. */

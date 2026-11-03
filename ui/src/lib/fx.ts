@@ -30,7 +30,7 @@ export function fxFrame(p: Profile, t: number, n: number, pct = -1): RGB[] {
   const base = hex(p.color || '#ffffff');
   const b = p.brightness <= 0 ? 0 : 0.3 + 0.7 * p.brightness / 100;
   const f = 0.15 + (p.speed || 1) / 100 * 0.9;
-  const fill = (p.fill || p.effect === 'progress') && pct >= 0;
+  const fill = p.fill && pct >= 0;
   const lit = Math.round(n * pct / 100);
   for (let i = 0; i < n; i++) {
     /* c: the color of LED i. */

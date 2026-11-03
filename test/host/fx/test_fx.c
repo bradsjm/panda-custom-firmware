@@ -276,9 +276,10 @@ static void test_effects(void)
         }
     }
 
-    /* The progress effect fills with the job progress. */
+    /* A fill profile draws the job progress bar. */
     {
-        pd_profile_t profile = solid_profile(PD_FX_PROGRESS, (pd_rgb_t){255, 255, 255}, 50);
+        pd_profile_t profile = solid_profile(PD_FX_STATIC, (pd_rgb_t){255, 255, 255}, 50);
+        profile.fill = true;
         profile.rest.r = 1;
         profile.rest.g = 2;
         profile.rest.b = 3;
@@ -293,26 +294,13 @@ static void test_effects(void)
         }
     }
 
-    /* The progress effect without a known progress shows the static color. */
-    {
-        pd_profile_t profile = solid_profile(PD_FX_PROGRESS, (pd_rgb_t){255, 255, 255}, 50);
-        pd_fx_params_t unknown = {.count = 25, .time_ms = 0, .progress = -1};
-        pd_fx_render(&frame, &profile, &unknown);
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(px_is(&frame, i, 255, 255, 255));
-        }
-    }
-
-    /* A printing fill follows the progress from the snapshot. */
+    /* A fill profile without a known progress ignores the rest color. */
     {
         pd_profile_t profile = solid_profile(PD_FX_STATIC, (pd_rgb_t){255, 255, 255}, 50);
         profile.fill = true;
-        profile.rest.r = 0;
-        pd_fx_render(&frame, &profile, &in);
-        CHECK(px_is(&frame, 0, 255, 255, 255));
-        CHECK(px_is(&frame, 11, 191, 191, 191));
-        CHECK(px_is(&frame, 24, 0, 0, 0));
-
+        profile.rest.r = 9;
+        profile.rest.g = 9;
+        profile.rest.b = 9;
         pd_fx_params_t unknown = {.count = 25, .time_ms = 0, .progress = -1};
         pd_fx_render(&frame, &profile, &unknown);
         for (size_t i = 0; i < 25; i++) {

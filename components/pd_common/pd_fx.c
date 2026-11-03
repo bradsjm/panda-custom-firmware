@@ -220,8 +220,8 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
         return;
     }
 
-    /* The progress effect and a fill profile both draw a progress bar. */
-    if (profile->fx == PD_FX_PROGRESS || (profile->fill && params->progress >= 0)) {
+    /* A fill profile draws a progress bar. */
+    if (profile->fill && params->progress >= 0) {
         pd_fx_fill(out, n, profile->color, profile->rest, params->progress);
         return;
     }

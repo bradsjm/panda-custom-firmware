@@ -302,7 +302,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | `sensor`: Remaining time | Minutes. |
 | `sensor`: Stage | Human-readable activity or “Stage N.” |
 
-The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status**, the seven stock effects, and **Progress**. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
+The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status** and the seven stock effects. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
 
 Report requested brightness and base color, not each animation frame. Include the rendered state and standby flag in the summary. During standby, report the light as off. An HA ON command wakes it. In Printer status mode, errors and completion do not change the selected effect name.
 
@@ -338,7 +338,7 @@ Default behavior:
 - Error: slow red pulse. Avoid a rapid flash by default.
 - Unknown: dim blue breathing, with the link reason in the UI.
 
-Keep the seven stock effects and add one **Progress** effect. Speed maps to an animation period, not the renderer's frame rate. Manual Progress uses current job progress when available and falls back to static color otherwise.
+Keep the seven stock effects. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
 
 Render at **30 frames per second** with a monotonic clock. Static output does not need repeated writes. Crossfade ordinary profile changes over 400 ms. Error takes priority at the next frame. Network callbacks never advance animation time. This uses PandaStatusOS's separate pure effect engine and render-task pattern. ([PandaStatusOS architecture][pso-arch])
 
