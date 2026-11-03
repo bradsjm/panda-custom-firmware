@@ -40,6 +40,7 @@ static const char *API_DEFAULTS =
 "\"light\":{\"power\":true,\"mode\":\"printer\",\"brightness\":50,\"reverse\":false,\"standby_min\":120,"
 "\"finish_hold_min\":15,\"led_count\":25,\"color_order\":\"GRB\",\"current_ma\":600,"
 "\"manual\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":100,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"music\":{\"effect\":\"pulse\",\"color\":\"#00b0ff\",\"brightness\":100,\"speed\":50,\"sensitivity\":50},"
 "\"states\":{"
 "\"idle\":{\"effect\":\"breathing\",\"color\":\"#ffffff\",\"brightness\":25,\"speed\":30,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"preparing\":{\"effect\":\"wave\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
@@ -56,6 +57,9 @@ static void test_defaults(void) {
     pd_settings_get(&s);
     CHECK(!strcmp(s.ap_ssid, "PandaStatus-DAF0"));
     CHECK(s.led_count == 25 && s.brightness == 50 && s.current_ma == 600 && s.ha_port == 1883);
+    CHECK(s.music.fx == PD_MFX_PULSE && s.music.color.r == 0x00 && s.music.color.g == 0xb0 &&
+          s.music.color.b == 0xff && s.music.brightness == 100 && s.music.speed == 50 &&
+          s.music.sensitivity == 50);
     CHECK(fake_nvs_writes == 0);               // first boot writes nothing
     j = json_now(true);
     a = cJSON_Parse(j);
@@ -140,11 +144,71 @@ static void test_invalid_rejected(void) {
     free(before); free(after);
 }
 
-static void test_music_rejected(void) {
-    char err[96]; uint32_t mask = 0; char *before, *after;
+static void test_music(void) {
+    char err[96]; uint32_t mask = 0; pd_settings_t s; char *before, *after;
+    // The music mode name is accepted and reports one light change.
+    CHECK(apply("{\"light\":{\"mode\":\"music\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_MUSIC);
+    // The whole music section applies and reports one light change.
+    CHECK(apply("{\"light\":{\"music\":{\"effect\":\"beat\",\"color\":\"#123456\",\"brightness\":70,"
+                "\"speed\":90,\"sensitivity\":10}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    pd_settings_get(&s);
+    CHECK(s.music.fx == PD_MFX_BEAT && s.music.color.r == 0x12 && s.music.color.g == 0x34 &&
+          s.music.color.b == 0x56 && s.music.brightness == 70 && s.music.speed == 90 &&
+          s.music.sensitivity == 10);
+    // The export lists the music section after manual and the mode name.
     before = json_now(true);
-    CHECK(apply("{\"light\":{\"mode\":\"music\",\"brightness\":9}}", true, &mask, err, sizeof(err)) != ESP_OK);
-    CHECK(strstr(err, "music") != NULL && strstr(err, "not available") != NULL);
+    CHECK(strstr(before, "\"music\":{\"effect\":\"beat\",\"color\":\"#123456\",\"brightness\":70,"
+                         "\"speed\":90,\"sensitivity\":10}") != NULL);
+    CHECK(strstr(before, "\"mode\":\"music\"") != NULL);
+    {
+        const char *manual = strstr(before, "\"manual\":"); /* Manual section. */
+        const char *music = strstr(before, "\"music\":");   /* Music section. */
+        const char *states = strstr(before, "\"states\":"); /* States section. */
+        CHECK(manual != NULL && music != NULL && states != NULL && manual < music && music < states);
+    }
+    // The record survives a reboot and the export round trip changes nothing.
+    reboot();
+    after = json_now(true);
+    CHECK(!strcmp(before, after));
+    CHECK(apply(after, true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
+    // Absent music fields keep their value.
+    CHECK(apply("{\"light\":{\"music\":{\"speed\":33}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(s.music.speed == 33 && s.music.fx == PD_MFX_BEAT && s.music.brightness == 70 &&
+          s.music.color.r == 0x12);
+    free(before); free(after);
+}
+
+static void test_music_invalid(void) {
+    static const char *bad[] = {
+        "{\"light\":{\"music\":{\"brightness\":101}}}", "{\"light\":{\"music\":{\"brightness\":-1}}}",
+        "{\"light\":{\"music\":{\"brightness\":50.5}}}", "{\"light\":{\"music\":{\"speed\":0}}}",
+        "{\"light\":{\"music\":{\"speed\":101}}}", "{\"light\":{\"music\":{\"sensitivity\":0}}}",
+        "{\"light\":{\"music\":{\"sensitivity\":101}}}", "{\"light\":{\"music\":{\"effect\":\"nope\"}}}",
+        "{\"light\":{\"music\":{\"color\":\"red\"}}}", "{\"light\":{\"music\":{\"color\":\"#12345\"}}}",
+        "{\"light\":{\"music\":\"x\"}}",
+    };
+    char err[96]; uint32_t mask = 7; char *before, *after; size_t i;
+    before = json_now(true);
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        mask = 7;
+        err[0] = 0;
+        CHECK(apply(bad[i], true, &mask, err, sizeof(err)) != ESP_OK);
+        CHECK(mask == 0 && err[0] != 0);
+        if (strstr(bad[i], "effect") != NULL) {
+            // The unknown effect names the field and the three accepted names.
+            CHECK(strstr(err, "light.music.effect") != NULL && strstr(err, "pulse") != NULL &&
+                  strstr(err, "level") != NULL && strstr(err, "beat") != NULL);
+        } else if (strstr(bad[i], "\"music\":\"x\"") != NULL) {
+            CHECK(strstr(err, "music") != NULL);
+        } else {
+            CHECK(strstr(err, "light.music.") != NULL);
+        }
+    }
     after = json_now(true);
     CHECK(!strcmp(before, after));
     free(before); free(after);
@@ -294,12 +358,17 @@ static void test_size_limit(void) {
 
 static void test_resets(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s; int i;
-    CHECK(apply("{\"light\":{\"brightness\":12,\"reverse\":true,\"led_count\":40},\"wifi\":{\"ssid\":\"Keep\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(apply("{\"light\":{\"brightness\":12,\"reverse\":true,\"led_count\":40,\"music\":{\"effect\":\"level\","
+                "\"color\":\"#ff0000\",\"brightness\":5,\"speed\":5,\"sensitivity\":100}},"
+                "\"wifi\":{\"ssid\":\"Keep\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
     g_cb_count = 0;
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
     CHECK(s.brightness == 50 && !s.reverse && s.led_count == 25 && !strcmp(s.sta_ssid, "Keep"));
+    CHECK(s.music.fx == PD_MFX_PULSE && s.music.color.r == 0x00 && s.music.color.g == 0xb0 &&
+          s.music.color.b == 0xff && s.music.brightness == 100 && s.music.speed == 50 &&
+          s.music.sensitivity == 50);
     // Printer IP: bind a printer first. Invalid input is rejected, and a refused update changes nothing.
     CHECK(apply("{\"source\":\"bambu\",\"printer\":{\"serial\":\"01P00A\",\"ip\":\"192.168.1.9\","
                 "\"access_code\":\"12345678\",\"auto_address\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
@@ -363,8 +432,34 @@ static void test_bad_stored_record(void) {
     CHECK(s.brightness == 50);
 }
 
+static void test_music_missing(void) {
+    // A stored record without light.music loads the music defaults.
+    pd_settings_t s; nvs_handle_t h; char *full, *text; cJSON *root, *light;
+    CHECK(pd_settings_reset_lighting() == ESP_OK);
+    full = json_now(true);
+    root = cJSON_Parse(full);
+    CHECK(root != NULL && cJSON_IsObject(root));
+    light = cJSON_GetObjectItemCaseSensitive(root, "light");
+    CHECK(light != NULL && cJSON_IsObject(light));
+    cJSON_DeleteItemFromObjectCaseSensitive(light, "music");
+    text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    CHECK(text != NULL && strstr(text, "\"music\"") == NULL);
+    CHECK(nvs_open("psfw", NVS_READWRITE, &h) == ESP_OK);
+    CHECK(nvs_set_str(h, "cfg", text) == ESP_OK);
+    nvs_close(h);
+    cJSON_free(text);
+    free(full);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.music.fx == PD_MFX_PULSE && s.music.color.r == 0x00 && s.music.color.g == 0xb0 &&
+          s.music.color.b == 0xff && s.music.brightness == 100 && s.music.speed == 50 &&
+          s.music.sensitivity == 50);
+}
+
 static void test_names_and_log(void) {
-    char buf[40]; pd_fx_t fx; pd_state_id_t st; pd_phase_t ph; pd_event_t ev[40]; int i; size_t n;
+    char buf[40]; pd_fx_t fx; pd_state_id_t st; pd_phase_t ph; pd_music_fx_t mfx; pd_event_t ev[40];
+    int i; size_t n;
     CHECK(!strcmp(pd_fx_name(PD_FX_COLOR_CYCLE), "color_cycle"));
     CHECK(pd_fx_parse("rainbow", &fx) && fx == PD_FX_RAINBOW && !pd_fx_parse("x", &fx) && !pd_fx_parse(NULL, &fx));
     CHECK(!pd_fx_parse("progress", &fx));
@@ -379,6 +474,13 @@ static void test_names_and_log(void) {
     CHECK(pd_state_parse("finished", &st) && st == PD_ST_FINISHED && !strcmp(pd_state_name(PD_ST_ERROR), "error"));
     CHECK(pd_phase_parse("failed", &ph) && ph == PD_PHASE_FAILED && !pd_phase_parse("error", &ph));
     CHECK(!strcmp(pd_link_name(PD_LINK_AUTH_FAILED), "auth_failed") && !strcmp(pd_source_name(PD_SRC_HA), "ha"));
+    CHECK(!strcmp(pd_music_fx_name(PD_MFX_LEVEL), "level") && !strcmp(pd_music_fx_name(PD_MFX_BEAT), "beat"));
+    CHECK(pd_music_fx_parse("beat", &mfx) && mfx == PD_MFX_BEAT && !pd_music_fx_parse("x", &mfx) &&
+          !pd_music_fx_parse(NULL, &mfx));
+    for (i = 0; i < PD_MFX_COUNT; i++) {
+        CHECK(pd_music_fx_parse(pd_music_fx_name((pd_music_fx_t)i), &mfx) && (int)mfx == i);
+    }
+    CHECK(!strcmp(pd_music_fx_name((pd_music_fx_t)PD_MFX_COUNT), "pulse"));
     CHECK(!strcmp(pd_stage_text(0, buf, sizeof(buf)), "") && !strcmp(pd_stage_text(255, buf, sizeof(buf)), ""));
     CHECK(!strcmp(pd_stage_text(1, buf, sizeof(buf)), "Auto bed leveling"));
     CHECK(!strcmp(pd_stage_text(99, buf, sizeof(buf)), "Stage 99"));
@@ -412,13 +514,15 @@ int main(void) {
     test_defaults();
     test_roundtrip_persist();
     test_invalid_rejected();
-    test_music_rejected();
+    test_music();
+    test_music_invalid();
     test_secrets();
     test_persist_flags();
     test_speed_fan();
     test_size_limit();
     test_resets();
     test_bad_stored_record();
+    test_music_missing();
     printf("OK: %d checks passed\n", g_checks);
     return 0;
 }

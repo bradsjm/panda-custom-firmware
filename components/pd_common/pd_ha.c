@@ -68,13 +68,19 @@ static const char *const s_effect_names[] = {
     "Temperature",
     "Thermometer",
     "Cylon",
+    "Music pulse",
+    "Music level",
+    "Music beat",
 };
 
 /** Number of entries in the effect name table. */
 static const size_t s_effect_count = sizeof(s_effect_names) / sizeof(s_effect_names[0]);
 
-/** Display options of the HA Mode select, as mapped from the wire names. */
-static const char *const s_mode_options[] = {"Printer status", "Custom color"};
+/** Index in the effect name table of the first music effect, "Music pulse". */
+#define HA_EFFECT_MUSIC_FIRST (1 + (int)PD_FX_COUNT)
+
+/** Display options of the HA Mode select, in wire order. */
+static const char *const s_mode_options[] = {"Printer status", "Custom color", "Music"};
 
 /** Number of entries in the mode option table. */
 static const size_t s_mode_option_count = sizeof(s_mode_options) / sizeof(s_mode_options[0]);
@@ -338,6 +344,28 @@ static const char *ha_effect_display(pd_fx_t fx)
     return s_effect_names[index];
 }
 
+/** Returns the display name of a music effect. */
+static const char *ha_music_effect_display(pd_music_fx_t fx)
+{
+    int index = HA_EFFECT_MUSIC_FIRST + (int)fx; /* Index of the effect in the display table. */
+    if ((int)fx < 0 || index < HA_EFFECT_MUSIC_FIRST || index >= (int)s_effect_count) {
+        return s_effect_names[HA_EFFECT_MUSIC_FIRST];
+    }
+    return s_effect_names[index];
+}
+
+/** Returns the wire name of a light mode used by the HA Mode select. */
+static const char *ha_mode_name(pd_mode_t mode)
+{
+    if (mode == PD_MODE_PRINTER) {
+        return "printer";
+    }
+    if (mode == PD_MODE_MUSIC) {
+        return "music";
+    }
+    return "manual";
+}
+
 /** Formats a color as a lowercase "#rrggbb" string. */
 static void ha_hex_color(char *out, size_t len, pd_rgb_t color)
 {
@@ -394,17 +422,22 @@ static bool ha_cmd_light(const ha_msg_t *message)
     cJSON *light = NULL;                         /* Settings light patch. */
     cJSON *item = NULL;                          /* Current command field. */
     cJSON *manual = NULL;                        /* Manual profile patch. */
+    cJSON *music = NULL;                         /* Music profile patch. */
+    pd_settings_t settings;                      /* Current settings, which select the target profile. */
     bool ok = true;                              /* True while the command is valid. */
     bool has_power = false;                      /* True when the command sets power. */
     bool power = false;                          /* Requested master power. */
     bool has_brightness = false;                 /* True when the command sets brightness. */
-    int brightness = 0;                          /* Master brightness in 0..100. */
+    int brightness = 0;                          /* Requested brightness in 0..100. */
     bool has_color = false;                      /* True when the command sets an RGB color. */
-    pd_rgb_t color = {0, 0, 0};                  /* Requested manual color. */
-    int effect = -1;                             /* 0 is Printer status, 1.. is a manual effect. */
+    pd_rgb_t color = {0, 0, 0};                  /* Requested color. */
+    int effect = -1;                             /* 0 is Printer status, 1.. is a manual or music effect. */
+    bool music_target = false;                   /* True when the command writes the music profile. */
+    pd_music_fx_t music_fx = PD_MFX_PULSE;       /* Requested music effect. */
     const char *mode = NULL;                     /* Mode selected by this command. */
     char hex[8] = {0};                           /* Color formatted as "#rrggbb". */
 
+    pd_settings_get(&settings);
     if (root == NULL || !cJSON_IsObject(root)) {
         cJSON_Delete(root);
         ESP_LOGD(TAG, "Light command is not a JSON object");
@@ -478,28 +511,58 @@ static bool ha_cmd_light(const ha_msg_t *message)
     }
 
     if (ok) {
+        /* A music effect, or a change while music mode runs, targets the music profile. */
+        music_target = effect >= HA_EFFECT_MUSIC_FIRST ||
+                       (effect < 0 && (has_color || has_brightness) && settings.mode == PD_MODE_MUSIC);
         if (effect == 0) {
             mode = "printer";
         }
-        if (effect > 0 || has_color) {
+        if (effect > 0 && effect < HA_EFFECT_MUSIC_FIRST) {
             mode = "manual";
+        }
+        if (effect >= HA_EFFECT_MUSIC_FIRST) {
+            mode = "music";
+            music_fx = (pd_music_fx_t)(effect - HA_EFFECT_MUSIC_FIRST);
+        }
+        if (has_color) {
+            mode = music_target ? "music" : "manual";
         }
         if (has_power) {
             ok = ha_add_bool(light, "power", power);
         }
-        if (ok && has_brightness) {
+        if (ok && has_brightness && !music_target) {
             ok = ha_add_num(light, "brightness", brightness);
         }
         if (ok && mode != NULL) {
             ok = ha_add_str(light, "mode", mode);
         }
-        if (ok && (effect > 0 || has_color)) {
-            manual = cJSON_AddObjectToObject(light, "manual");
-            ok = manual != NULL;
-            if (ok && effect > 0) {
-                ok = ha_add_str(manual, "effect", pd_fx_name((pd_fx_t)(effect - 1)));
+        if (ok && music_target) {
+            music = cJSON_AddObjectToObject(light, "music");
+            ok = music != NULL;
+            if (ok && effect >= HA_EFFECT_MUSIC_FIRST) {
+                ok = ha_add_str(music, "effect", pd_music_fx_name(music_fx));
+            }
+            if (ok && has_brightness) {
+                ok = ha_add_num(music, "brightness", brightness);
             }
             if (ok && has_color) {
+                ha_hex_color(hex, sizeof(hex), color);
+                ok = ha_add_str(music, "color", hex);
+            }
+        }
+        if (ok && !music_target && effect > 0 && effect < HA_EFFECT_MUSIC_FIRST) {
+            manual = cJSON_AddObjectToObject(light, "manual");
+            ok = manual != NULL;
+            if (ok) {
+                ok = ha_add_str(manual, "effect", pd_fx_name((pd_fx_t)(effect - 1)));
+            }
+        }
+        if (ok && !music_target && has_color) {
+            if (manual == NULL) {
+                manual = cJSON_AddObjectToObject(light, "manual");
+                ok = manual != NULL;
+            }
+            if (ok) {
                 ha_hex_color(hex, sizeof(hex), color);
                 ok = ha_add_str(manual, "color", hex);
             }
@@ -524,6 +587,8 @@ static bool ha_cmd_mode(const ha_msg_t *message)
         mode = "printer";
     } else if (ha_text_equals(message->payload, "manual")) {
         mode = "manual";
+    } else if (ha_text_equals(message->payload, "music")) {
+        mode = "music";
     } else {
         ESP_LOGD(TAG, "Mode command ignored: invalid value");
         return false;
@@ -537,19 +602,24 @@ static bool ha_cmd_mode(const ha_msg_t *message)
     return ha_apply_patch(light, "Mode command");
 }
 
-/** Applies one HA manual-speed command. */
+/** Applies one HA speed command to the manual or music profile. */
 static bool ha_cmd_speed(const ha_msg_t *message)
 {
-    long speed = 0;      /* Requested manual profile speed. */
-    cJSON *light = NULL; /* Settings light patch. */
-    cJSON *manual = NULL; /* Manual profile patch. */
+    long speed = 0;              /* Requested profile speed. */
+    pd_settings_t settings;      /* Current settings, which select the profile. */
+    cJSON *light = NULL;         /* Settings light patch. */
+    cJSON *profile = NULL;       /* Manual or music profile patch. */
+    const char *section = NULL;  /* Name of the profile section. */
+
+    pd_settings_get(&settings);
+    section = settings.mode == PD_MODE_MUSIC ? "music" : "manual";
     if (!ha_parse_long(message->payload, 1, 100, &speed)) {
         ESP_LOGD(TAG, "Speed command ignored: invalid value");
         return false;
     }
     light = cJSON_CreateObject();
-    manual = light != NULL ? cJSON_AddObjectToObject(light, "manual") : NULL;
-    if (manual == NULL || !ha_add_num(manual, "speed", speed)) {
+    profile = light != NULL ? cJSON_AddObjectToObject(light, section) : NULL;
+    if (profile == NULL || !ha_add_num(profile, "speed", speed)) {
         cJSON_Delete(light);
         ESP_LOGE(TAG, "Speed command: out of memory");
         return false;
@@ -903,7 +973,7 @@ static char *ha_build_state(void)
     size_t event_count = 0;         /* Number of copied event entries. */
     const char *stage = "";         /* Human-readable stage text. */
     char stage_buf[48] = {0};       /* Buffer for the stage text. */
-    int brightness = 0;             /* Master brightness scaled to 0..255. */
+    int brightness = 0;             /* Reported brightness scaled to 0..255. */
     int profile_index = 0;          /* Profile index used in printer mode. */
     int64_t uptime_s = 0;           /* Whole seconds since boot. */
     bool ok = true;                 /* True while the document is complete. */
@@ -916,7 +986,7 @@ static char *ha_build_state(void)
     pd_net_status(&net);
     uptime_s = esp_timer_get_time() / 1000000;
 
-    brightness = (int)settings.brightness;
+    brightness = (int)(settings.mode == PD_MODE_MUSIC ? settings.music.brightness : settings.brightness);
     if (brightness < 0) {
         brightness = 0;
     } else if (brightness > 100) {
@@ -931,6 +1001,8 @@ static char *ha_build_state(void)
         if (profile_index >= 0 && profile_index < PD_ST_COUNT) {
             color = settings.state[profile_index].color;
         }
+    } else if (settings.mode == PD_MODE_MUSIC) {
+        color = settings.music.color;
     }
     if (printer.stage > 0 && printer.stage != 255) {
         stage = pd_stage_text(printer.stage, stage_buf, sizeof(stage_buf));
@@ -955,12 +1027,14 @@ static char *ha_build_state(void)
     ok = ok && ha_add_str(root, "color_mode", "rgb");
     if (settings.mode == PD_MODE_PRINTER) {
         ok = ok && ha_add_str(root, "effect", s_effect_names[0]);
+    } else if (settings.mode == PD_MODE_MUSIC) {
+        ok = ok && ha_add_str(root, "effect", ha_music_effect_display(settings.music.fx));
     } else {
         ok = ok && ha_add_str(root, "effect", ha_effect_display(settings.manual.fx));
     }
-    ok = ok && ha_add_str(root, "mode",
-                          settings.mode == PD_MODE_PRINTER ? "printer" : "manual");
-    ok = ok && ha_add_num(root, "speed", settings.manual.speed);
+    ok = ok && ha_add_str(root, "mode", ha_mode_name(settings.mode));
+    ok = ok && ha_add_num(root, "speed", settings.mode == PD_MODE_MUSIC ? settings.music.speed
+                                                                       : settings.manual.speed);
     ok = ok && ha_add_num(root, "standby_min", settings.standby_min);
     ok = ok && ha_add_str(root, "reverse", settings.reverse ? "ON" : "OFF");
     ok = ok && ha_add_bool(root, "standby", light.standby);
@@ -1087,9 +1161,11 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "state_topic", state_topic) &&
          ha_add_array(component, "options", s_mode_options, s_mode_option_count) &&
          ha_add_str(component, "value_template",
-                    "{{ 'Printer status' if value_json.mode == 'printer' else 'Custom color' }}") &&
+                    "{{ 'Printer status' if value_json.mode == 'printer' "
+                    "else ('Music' if value_json.mode == 'music' else 'Custom color') }}") &&
          ha_add_str(component, "command_template",
-                    "{{ 'printer' if value == 'Printer status' else 'manual' }}");
+                    "{{ 'printer' if value == 'Printer status' "
+                    "else ('music' if value == 'Music' else 'manual') }}");
     if (!ok) {
         cJSON_Delete(components);
         return NULL;

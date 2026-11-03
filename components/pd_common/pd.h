@@ -55,11 +55,20 @@ typedef enum {
     PD_SRC_HA = 2,    /**< Snapshots published by a Home Assistant automation. */
 } pd_source_t;
 
-/** Light mode. Value 2 is reserved for the next-phase music mode and is rejected now. */
+/** Light mode. Order is the wire order. */
 typedef enum {
     PD_MODE_PRINTER = 0, /**< Per-state profiles follow the printer phase. */
     PD_MODE_MANUAL = 1,  /**< One manual profile, independent of the printer. */
+    PD_MODE_MUSIC = 2,   /**< The music profile follows the microphone. A live printer error still wins. */
 } pd_mode_t;
+
+/** Music effects. Order is the wire order: "pulse", "level", "beat". */
+typedef enum {
+    PD_MFX_PULSE = 0, /**< The whole bar follows the sound level. */
+    PD_MFX_LEVEL,     /**< A level bar from the strip start, with a falling peak pixel. */
+    PD_MFX_BEAT,      /**< A flash on each beat that fades; the hue steps on each beat. */
+    PD_MFX_COUNT,
+} pd_music_fx_t;
 
 /**
  * Light effects. The first seven match the stock firmware; the next two follow the nozzle
@@ -129,6 +138,15 @@ typedef struct {
     pd_rgb_t rest;       /**< Printing fill only: color of the part not done yet. */
 } pd_profile_t;
 
+/** The music-mode profile. */
+typedef struct {
+    pd_music_fx_t fx;    /**< Music effect. */
+    pd_rgb_t color;      /**< Main color. The beat effect starts its hue steps here. */
+    uint8_t brightness;  /**< Profile brightness, 0..100 percent of the master brightness. */
+    uint8_t speed;       /**< Response speed 1..100: how fast the light falls after a sound. */
+    uint8_t sensitivity; /**< 1..100. 50 maps typical music to the full range; higher reacts to quieter sound. */
+} pd_music_t;
+
 /** Longest stored string lengths, including the terminating zero. */
 enum {
     PD_LEN_HOST = 32,
@@ -196,6 +214,7 @@ typedef struct {
     uint8_t brightness;               /**< Master brightness 0..100. Default 50. */
     pd_profile_t manual;              /**< Manual-mode profile. */
     pd_profile_t state[PD_ST_COUNT];  /**< Per-state profiles for printer status mode. */
+    pd_music_t music;                 /**< Music-mode profile. */
     bool reverse;                     /**< Reverse the strip direction. */
     uint16_t standby_min;             /**< Idle minutes before standby. 0 disables. Default 120. */
     uint16_t finish_hold_min;         /**< Finished-light hold in minutes. Default 15. */
@@ -275,6 +294,10 @@ bool pd_phase_parse(const char *name, pd_phase_t *out);
 const char *pd_link_name(pd_link_t l);
 /** Returns the wire name of a source: "none", "bambu", or "ha". */
 const char *pd_source_name(pd_source_t s);
+/** Returns the wire name of a music effect, for example "pulse". */
+const char *pd_music_fx_name(pd_music_fx_t fx);
+/** Parses a music effect wire name. Returns false for an unknown name. */
+bool pd_music_fx_parse(const char *name, pd_music_fx_t *out);
 /** Returns a human-readable stage text for stg_cur, or "Stage N" when unknown. Writes into buf. */
 const char *pd_stage_text(int16_t stage, char *buf, size_t len);
 
@@ -475,10 +498,10 @@ void pd_ha_apply(uint32_t mask);
 void pd_ha_status(pd_ha_status_t *out);
 
 /* ------------------------------------------------------------------------------------------
- * Audio input (pd_audio.c, owner: audio). Bring-up diagnostics for the ES8311 microphone path.
+ * Audio input (pd_audio.c, pd_audio_dsp.c, owner: audio). Microphone capture, sound features, diagnostics.
  * ---------------------------------------------------------------------------------------- */
 
-/** Starts the audio task. It finds the codec, starts capture, and keeps level statistics. */
+/** Starts the audio task. It finds the codec at boot and captures only in music mode with the power on. */
 esp_err_t pd_audio_start(void);
 /**
  * Clears the level statistics now. A gain_db other than -1 also queues a microphone gain change
@@ -488,6 +511,21 @@ esp_err_t pd_audio_start(void);
 esp_err_t pd_audio_reset(int gain_db);
 /** Returns the GET /api/audio document (docs/API.md). Caller frees it with free(). NULL when out of memory. */
 char *pd_audio_diag_json(void);
+
+/** Sound features for the light engine, updated once per 16 ms audio block. */
+typedef struct {
+    bool live;         /**< True while capture runs and the values are fresh. */
+    uint8_t level;     /**< Sound level after automatic gain and the noise gate, on a square-root scale, 0..255. */
+    uint32_t beat_seq; /**< Increments on each detected beat. Compare with the last seen value. */
+} pd_audio_level_t;
+
+/** Copies the latest sound features. Lock-free for the render task; never blocks. */
+void pd_audio_level(pd_audio_level_t *out);
+/**
+ * Returns the microphone status for the state document: "off" (not in music mode, power off, or
+ * an OTA upload runs), "running", or "failed" (the codec did not start).
+ */
+const char *pd_audio_state(void);
 
 /* ------------------------------------------------------------------------------------------
  * Web server, API, WebSocket, OTA (pd_web.c, owner: web)

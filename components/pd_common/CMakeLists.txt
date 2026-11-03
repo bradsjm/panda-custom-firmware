@@ -18,6 +18,7 @@ idf_component_register(
         "pd_bootguard_esp.c"
         "pd_ota_check.c"
         "pd_audio.c"
+        "pd_audio_dsp.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_wifi esp_netif esp_event nvs_flash esp_http_server mqtt esp_timer

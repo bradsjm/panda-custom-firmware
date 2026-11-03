@@ -10,6 +10,16 @@ export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_c
 export type Fx = typeof FXS[number];
 /* The effects that follow the nozzle temperature instead of the profile speed and fill. */
 export const TEMP_FXS: readonly Fx[] = ['temperature', 'thermometer'];
+/* Music effect names from API.md. */
+export const MUSIC_FXS = ['pulse', 'level', 'beat'] as const;
+/* One music effect. */
+export type MusicFx = typeof MUSIC_FXS[number];
+/* Light modes from API.md. */
+export const MODES = ['printer', 'manual', 'music'] as const;
+/* One light mode. */
+export type LightMode = typeof MODES[number];
+/* Microphone states from API.md: not capturing, capturing, or the codec did not start. */
+export type MicState = 'off' | 'running' | 'failed';
 /* LED channel orders from API.md. */
 export const ORDERS = ['GRB', 'RGB', 'BRG', 'RBG', 'GBR', 'BGR'] as const;
 /* One LED channel order. */
@@ -46,10 +56,25 @@ export interface Profile {
   rest: string;
 }
 
+/* The music profile: effect, base color, brightness, release speed, and sensitivity. */
+export interface MusicProfile {
+  /* The music effect: pulse, level, or beat. */
+  effect: MusicFx;
+  /* The main color as #rrggbb. A dim glow of it stays without sound. */
+  color: string;
+  /* The profile brightness, 0 to 100. */
+  brightness: number;
+  /* The release speed, 1 to 100: how fast the light falls after a sound. */
+  speed: number;
+  /* The level scale after automatic gain, 1 to 100: 50 is x1. */
+  sensitivity: number;
+}
+
 /* The light part of the settings document. */
 export interface LightSettings {
   power: boolean;
-  mode: 'printer' | 'manual';
+  /* What the bar shows: printer states, the custom color, or music. */
+  mode: LightMode;
   brightness: number;
   reverse: boolean;
   standby_min: number;
@@ -58,6 +83,8 @@ export interface LightSettings {
   color_order: ColorOrder;
   current_ma: number;
   manual: Profile;
+  /* The music profile that music mode shows. */
+  music: MusicProfile;
   states: Record<LightState, Profile>;
 }
 
@@ -116,6 +143,8 @@ export interface State {
     finish_hold: boolean;
     preview: { state: LightState; left_s: number } | null;
     color_test: boolean;
+    /* The microphone state: it captures only in music mode with the power on. */
+    mic: MicState;
     frame: string;
   };
   wifi: {
@@ -189,4 +218,14 @@ export interface PrinterScan {
 export interface SaveAnswer {
   ok: boolean;
   changed?: Group[];
+}
+
+/* GET /api/audio answer, limited to the fields that the music level meter reads. */
+export interface AudioDoc {
+  /* The capture stage: starting, i2c, i2s, codec, idle, running, or failed. */
+  stage: string;
+  /* The sound level after automatic gain and the noise gate, 0 to 255. */
+  level: number;
+  /* A counter that increments on each beat. */
+  beat_seq: number;
 }

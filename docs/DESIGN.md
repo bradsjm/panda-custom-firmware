@@ -34,7 +34,7 @@ The table covers the documented stock functions and the V2.0.0 UI. Older manual 
 | LED reverse | Keep | Reverse the finished frame, including progress direction. |
 | Green completion hold | Keep | Default to 15 minutes. Provide one duration setting. |
 | Idle standby and wake | Improve | Default to 120 minutes. Allow disable. Wake on a new job, user command, or browser interaction. |
-| Sound-reactive Music mode | Next phase | The first release omits music but keeps the hook in section 7. See section 12. |
+| Sound-reactive Music mode | Add (0.2.0) | Microphone level, automatic gain, and beat detection with three music effects. See section 7. |
 | Home Assistant discovery and controls | Improve | One light entity, a few settings, useful printer sensors, diagnostics, and restart or identify actions. Remove duplicated per-state controls from HA. |
 | Printer name, serial, IP, and binding information | Keep | Show these in the UI and as attributes of the `Printer connection` binary sensor rather than four separate entities. |
 | English and Chinese UI | Keep | Small local text tables. No wider translation programme. |
@@ -294,7 +294,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | Entity | Purpose |
 |---|---|
 | One JSON-schema `light` | Power, master brightness, RGB color, and effect selection. Its name is null, so the device name applies. |
-| `select`: Mode | Printer status or Custom color. Commands still send `printer` or `manual`. Music stays out of the options in this release. |
+| `select`: Mode | Printer status, Custom color, or Music. Commands send `printer`, `manual`, or `music`. |
 | `number`: Effect speed, `config` | Manual effect speed, 1–100. |
 | `number`: Standby timeout, `config` | 0 disables standby; otherwise 5–240 minutes. Unit `min`, device class `duration`. |
 | `switch`: Reverse, `config` | Reverse the strip direction. |
@@ -374,16 +374,16 @@ The manual lists 5 V/3 A input and a 1.5 A peak RGB output. USB-C alone does not
 
 Propose 50% initial brightness and a **600 mA LED current budget**, with 300 mA reserved for the controller. Scale each finished frame to that budget. Advanced settings can raise the LED budget to 1,200 mA after checking the supply and actual draw. These are design limits, not measured V1 ratings. Every overlay and preview uses the same limiter.
 
-### Music (next phase)
+### Music
 
-The first release has no music mode. The light engine takes frames from one active pattern source, so a later music source plugs in beside the printer-status source. Keep the ES8311 I2C pins (GPIO2/3) and I2S pins (GPIO0/1/4/7/10) reserved and unused in the first release. The settings format keeps room for a future mode value and music settings, so a later update does not break saved settings. HA effect and mode options list music only once it exists. The UI shows one quiet "coming in a later update" hint. Still to decide and measure in the next phase: CPU, RAM, and the audio level method. A simple sound-level envelope is the likely start. The stock firmware uses an FFT. ([hardware.md](hardware.md#hardware-map))
+Music mode (`light.mode` `music`, since 0.2.0) drives the bar from the built-in microphone. ([API.md](API.md#settings-document), [hardware.md](hardware.md#hardware-map))
 
-Music decisions (2026-11-03):
-
-- The codec driver is Espressif's `esp_codec_dev` component, not ESP-ADF. The ES8311 runs in ADC mode as I2S slave with MCLK on GPIO0. GPIO7 (DOUT) stays unused.
-- The first music release uses integer level features only: envelope, automatic gain, and beat detection. Band filters or an FFT come later only if needed. The C3 has no FPU.
-- In music mode a live printer error wins over the music, as in printer status mode. Otherwise music ignores the printer, like manual mode.
-- A bring-up build comes first. It finds the codec, reads its chip ID, captures 16-bit stereo at 16 kHz, and reports levels, noise floor, clipping, and timing at `GET /api/audio` ([API.md](API.md#audio-diagnostics)). Music features start only after it confirms the V1 pins and microphone.
+- **Hardware path.** The ES8311 codec is on I2C GPIO2/3 at address 0x18 (chip ID 0x8311, confirmed on the owner's unit 2026-11-03). I2S uses MCLK GPIO0, BCLK GPIO1, WS GPIO4, and DIN GPIO10. GPIO7 (DOUT) stays unused. The driver is Espressif's `esp_codec_dev` component, not ESP-ADF. Capture is 16-bit stereo at 16 kHz in 16 ms blocks. Both slots carry the same microphone signal; the analysis uses the left slot.
+- **Lifecycle.** The codec is found once at boot. Capture runs only in music mode with the power on and no OTA upload. Otherwise the microphone is closed and `light.mic` reports `off`.
+- **Analysis.** Integer math only, because the C3 has no FPU. Per block: RMS after DC removal, an adaptive noise floor and gate, automatic gain toward recent loud blocks, and beat detection on low-passed bass energy against its 1 s average. The output is a level 0..255 on a square-root (perceptual) scale and a beat counter. On the owner's unit, normal and loud music peaked at about -26 and -12 dBFS at 24 dB gain, with no clipping. Band filters or an FFT come later only if needed. The codec gain is fixed at 24 dB: the quiet-room floor is then about -66 dBFS.
+- **Effects.** `pulse` (the whole bar follows the level), `level` (a level bar with a falling peak pixel), and `beat` (a flash and a hue step on each beat). The music profile stores effect, color, brightness, response speed, and sensitivity. Attack is immediate; the speed sets the fall time. Silence shows a dim glow of the profile color.
+- **Precedence.** Power off, OTA, and the color test win as in other modes. A live printer error shows the error profile, as in printer status mode. Then preview, then music. Music mode has no standby and no finished hold.
+- **Diagnostics.** `GET /api/audio` reports the codec, levels, noise floor, clipping, timing, and the live level. The UI level meter uses it.
 
 ## 8. Settings
 
@@ -498,12 +498,12 @@ Ranked by their effect on implementation:
 2. **First boot on the stock bootloader, medium.** The layout and USB recovery are confirmed. The stock bootloader very likely has no rollback, so a crashing first build needs a USB restore. Test the first build on the unit with the USB cable at hand.
 3. **LED hardware and power, medium.** V1 channel order and actual current remain unverified. Count is 25 by owner measurement. Check color order and supply before release.
 4. **Peak RAM and RMT behavior — medium.** Large reports, TLS reconnect, two browsers, and OTA can overlap. Verify bounded parsing and heap headroom. C3 RMT has no DMA, so check flicker under Wi-Fi load. ([RMT limitations][rmt])
-5. **Music (next phase) — low for the first release.** Music needs ES8311 bring-up and runtime measurements. The first release only keeps the pattern-source hook and reserved pins, so music does not delay status lighting.
+5. **Music — low.** On the owner's unit, loud music peaked at about -12 dBFS with no clipping, and beats came at about 2.4 per second on 120–150 BPM music. Other rooms and speakers are not measured. The first window after boot measured a 5% low capture rate under Wi-Fi and TLS start-up load, so the analysis tolerates missed blocks.
 
 ## 12. Decisions (decided 2026-10-10 and 2026-10-11)
 
 1. **Printer-data approach: decided as C**, with Bambu LAN as the default and HA input available in Advanced. A and B stay as recorded alternatives.
-2. **Music mode: decided as next phase.** The first release omits music and keeps the hook in section 7. Its codec driver, level method, and error precedence were decided on 2026-11-03 (section 7).
+2. **Music mode: decided as next phase**, then added in 0.2.0. Its codec driver, level method, and error precedence were decided on 2026-11-03 (section 7).
 3. **UI: decided as option A (Beacon).** It is the default look. It adds option B's lifecycle diagram. Color and type follow [`../.interface-design/system.md`](../.interface-design/system.md) since 2026-11-02.
 4. **LED count: decided as 25**, counted by the owner. Channel order confirmed as GRB on 2026-11-01.
 5. **First boot: decided as this firmware's defaults.** No stock settings import. Stock `app_nvs` stays untouched.

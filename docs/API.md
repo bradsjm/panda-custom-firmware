@@ -24,6 +24,7 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
     "power": true, "mode": "printer", "brightness": 50, "reverse": false,
     "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
     "manual": { "effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
+    "music":  { "effect": "pulse", "color": "#00b0ff", "brightness": 100, "speed": 50, "sensitivity": 50 },
     "states": {
       "idle":      { "effect": "breathing", "color": "#ffffff", "brightness": 25,  "speed": 30, "speed_fan": false, "fill": false, "rest": "#000000" },
       "preparing": { "effect": "wave",      "color": "#ffb000", "brightness": 70,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
@@ -43,12 +44,16 @@ Values and ranges:
 | `device.lang` | `"en"`, `"zh"` |
 | `wifi.ap_mode` | `"auto"`, `"always"`, `"off"` |
 | `source` | `"bambu"`, `"ha"`, `"none"` |
-| `light.mode` | `"printer"`, `"manual"`. `"music"` is reserved and rejected in this release. |
+| `light.mode` | `"printer"`, `"manual"`, `"music"` |
 | `light.brightness` | 0..100 |
 | profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `cylon` |
 | profile `brightness` | 0..100 |
 | profile `speed` | 1..100. With `speed_fan` true, this is the slowest speed. |
 | profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it; the UI shows it for `preparing`, `printing`, and `paused`. |
+| `light.music.effect` | `pulse` (the whole bar follows the sound), `level` (a level bar with a falling peak pixel), `beat` (a flash and a hue step on each beat) |
+| `light.music.brightness` | 0..100 |
+| `light.music.speed` | 1..100. How fast the light falls after a sound: about 1.5 s at 1, about 80 ms at 100. |
+| `light.music.sensitivity` | 1..100. Scales the level after automatic gain: ×0.25 at 1, ×1 at 50, ×4 at 100. |
 | `light.standby_min` | 0 (off) or 5..240 |
 | `light.finish_hold_min` | 0..240 |
 | `light.led_count` | 1..100 |
@@ -65,6 +70,11 @@ before a downgrade.
 `cylon` sweeps one lit head back and forth with a fading tail, in `color`. One `speed` period is one
 round trip. It honors `fill` like the other animated effects. Firmware older than 0.1.16 rejects
 `cylon` and loads default settings, so switch profiles off it before a downgrade.
+
+Music mode captures from the microphone only while `light.mode` is `music`, `light.power` is true, and no OTA
+upload runs. A live printer error still shows the error profile. Music mode has no standby and no finished hold.
+A record without `light.music` loads its defaults. Firmware older than 0.2.0 rejects `light.mode` `music`,
+so switch the mode before a downgrade.
 
 Without credentials (`GET /api/settings`, default export), the secret fields are omitted and
 replaced by booleans: `wifi.password_set`, `wifi.ap_password_set`, `printer.access_code_set`, `ha.password_set`.
@@ -91,7 +101,7 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   "light": {
     "power": true, "standby": false, "state": "printing", "finish_hold": false,
     "preview": null, "color_test": false,
-    "frame": "ffffffffffff..."
+    "mic": "off", "frame": "ffffffffffff..."
   },
   "wifi": {
     "configured": true, "connected": true, "ssid": "Home", "ip": "192.168.1.57", "rssi": -52, "since_s": 48,
@@ -107,6 +117,7 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
 - `printer.phase`: `unknown`, `idle`, `preparing`, `printing`, `paused`, `finished`, `failed`.
 - `light.state`: `idle`, `preparing`, `printing`, `paused`, `finished`, `error`.
 - `light.preview`: `null` or `{"state":"error","left_s":12}`.
+- `light.mic`: `off` (not capturing), `running`, or `failed` (the codec did not start).
 - `light.frame`: the current frame as lowercase hex `rrggbb` per LED, before gamma and channel order.
   The UI draws the bar from it. It is sent at most twice per second.
 - `age_s` is `null` when no report arrived yet.
@@ -148,10 +159,11 @@ anything is written to flash, with `not an application image` or
 
 ### Audio diagnostics
 
-`GET /api/audio` reports the ES8311 microphone path. It is a bring-up tool; the UI does not use it.
+`GET /api/audio` reports the ES8311 microphone path. The UI polls it for the music level meter.
 
 ```json
-{"stage":"running","error":"","i2c_found":["0x18"],"chip_id":"0x8311","chip_ver":0,"gain_db":24,
+{"stage":"running","error":"","i2c_found":["0x18"],"chip_id":"0x8311","chip_ver":1,"gain_db":24,
+ "level":142,"beat_seq":57,
  "rate_hz":16000,"window_s":12.5,"rate_measured_hz":16000,"blocks":781,"read_errors":0,
  "proc_us_last":410,"proc_us_max":690,"block_us":16000,
  "channels":[{"slot":"left","dc":-12,"rms":41,"rms_dbfs":-58.0,"rms_min":18,"rms_min_dbfs":-65.2,
@@ -160,7 +172,9 @@ anything is written to flash, with `not an application image` or
  "heap_free":98000,"heap_min":71000,"stack_free":2400}
 ```
 
-- `stage`: `starting`, `i2c`, `i2s`, `codec`, `running`, or `failed`. `error` gives the reason for `failed`.
+- `stage`: `starting`, `i2c`, `i2s`, `codec`, `idle` (codec ready, not capturing), `running`, or `failed`.
+  `error` gives the reason for `failed`. Capture runs only in music mode (see the settings notes).
+- `level` is the sound level after automatic gain and the noise gate, on a square-root (perceptual) scale, 0..255. `beat_seq` increments on each beat.
 - `i2c_found` lists up to 8 addresses that answered on GPIO2/3. `chip_id` is registers `0xFD`/`0xFE` (`0x8311` for an ES8311), or `null`.
 - Capture is 16-bit stereo at 16 kHz, in 256-frame blocks. The statistics window starts after a reset, skipping the first 8 blocks.
 - Levels are raw sample units and dB relative to full scale. `rms` and `peak` are the last block. `rms_min` estimates the noise floor.
@@ -212,8 +226,8 @@ Base topic `panda_status/<id>`, where `<id>` is the 12-hex-digit lowercase MAC.
 | `<base>/printer/availability` | out, retained | `online` when link is `live`, else `offline` |
 | `<base>/state` | out, retained | JSON below |
 | `<base>/light/set` | in | HA JSON light command |
-| `<base>/mode/set` | in | `printer` or `manual` |
-| `<base>/speed/set` | in | `1`..`100` (manual profile speed) |
+| `<base>/mode/set` | in | `printer`, `manual`, or `music` |
+| `<base>/speed/set` | in | `1`..`100` (music speed in music mode, otherwise manual profile speed) |
 | `<base>/standby/set` | in | `0` or `5`..`240` |
 | `<base>/reverse/set` | in | `ON` / `OFF` |
 | `<base>/restart` | in | `PRESS` restarts the bar |
@@ -234,6 +248,15 @@ State payload:
 `system.rssi` is the station signal in dBm, or `null` when the station is not connected.
 `system.ip` is the station IPv4 address, or `""` when there is no station IP.
 `system.uptime_s` is the seconds since boot. The publish rate and the other fields do not change.
+
+In music mode the state reports `"mode":"music"`, the music effect (`Music pulse`, `Music level`, or `Music beat`),
+`music.color`, `music.brightness` scaled to 0..255, and `music.speed`.
+
+Light commands on `<base>/light/set`:
+
+- Effect `Music pulse`, `Music level`, or `Music beat` selects music mode and that music effect.
+- In music mode, `color` and `brightness` write `music.color` and `music.brightness`, and the mode stays music.
+- In the other modes, a color selects manual mode and writes `manual.color`, and brightness alone writes the master brightness.
 
 ### Discovery document
 
@@ -275,10 +298,10 @@ Components:
 | `last_restart` | `sensor` | Last restart | `diagnostic` |
 
 Unique IDs are `panda_status_<id>_<key>`. The light lists the effects `Printer status`, `Static`,
-`Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, `Thermometer`, and
-`Cylon`.
-The Mode select shows `Printer status` and `Custom color`. Its commands still send `printer` or
-`manual` on `<base>/mode/set`.
+`Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, `Thermometer`,
+`Cylon`, `Music pulse`, `Music level`, and `Music beat`.
+The Mode select shows `Printer status`, `Custom color`, and `Music`. Its commands send `printer`,
+`manual`, or `music` on `<base>/mode/set`.
 Standby timeout uses the unit `min` and the device class `duration`.
 Printer state uses the device class `enum` with the options `idle`, `preparing`, `printing`,
 `paused`, `finished`, and `failed`. Its value template returns `printer.phase`, or `None` when

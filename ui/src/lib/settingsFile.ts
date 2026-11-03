@@ -1,6 +1,6 @@
 /* The settings-file rules: the accepted fields and the checks for an imported document. */
 import { t } from '../i18n';
-import { FXS, ORDERS, STATES } from '../api/types';
+import { FXS, MODES, MUSIC_FXS, ORDERS, STATES } from '../api/types';
 import { IPV4 } from './format';
 
 /* A spec that lists the allowed values or a numeric range. */
@@ -20,7 +20,12 @@ export const SCHEMA: Fields = {
   source: ['bambu', 'ha', 'none'],
   printer: { name: 's', serial: 's', ip: 'ip0', access_code: 's', model: 's', auto_address: 'b', access_code_set: 'x' },
   ha: { enabled: 'b', host: 's', port: [1, 65535], user: 's', password: 's', discovery: 'b', password_set: 'x' },
-  light: { power: 'b', mode: ['printer', 'manual'], brightness: [0, 100], reverse: 'b', standby_min: 'standby', finish_hold_min: [0, 240], led_count: [1, 100], color_order: ORDERS, current_ma: [100, 1200], manual: 'prof', states: 'states' },
+  /* The light section, with the music mode and the music profile. */
+  light: {
+    power: 'b', mode: MODES, brightness: [0, 100], reverse: 'b', standby_min: 'standby', finish_hold_min: [0, 240], led_count: [1, 100], color_order: ORDERS, current_ma: [100, 1200], manual: 'prof',
+    music: { effect: MUSIC_FXS, color: 'col', brightness: [0, 100], speed: [1, 100], sensitivity: [1, 100] },
+    states: 'states',
+  },
 };
 
 /* Profile fields. speed_fan is optional, like every field of an imported profile. */

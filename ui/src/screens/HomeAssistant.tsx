@@ -24,7 +24,7 @@ type Msg = { text: string; tone: '' | 'ok' | 'bad' };
 /* Entities that HA discovery creates (API.md), with a function that returns the current value. */
 const ENTS: { kind: EntKind; name: EntName; value: (s: State, c: Settings) => string | number }[] = [
   { kind: 'light', name: 'e_light', value: (s, c) => (s.light.power ? `${t('on')} · ${c.light.brightness}%` : t('off')) },
-  { kind: 'select', name: 'e_mode', value: (_s, c) => t(c.light.mode === 'manual' ? 'mode_manual' : 'mode_printer') },
+  { kind: 'select', name: 'e_mode', value: (_s, c) => t(`mode_${c.light.mode}`) },
   { kind: 'number', name: 'e_speed', value: (_s, c) => c.light.manual.speed },
   { kind: 'number', name: 'e_standby', value: (_s, c) => (c.light.standby_min ? t('min', c.light.standby_min) : t('never')) },
   { kind: 'switch', name: 'e_reverse', value: (_s, c) => t(c.light.reverse ? 'on' : 'off') },

@@ -3,7 +3,7 @@ import { Fragment, type JSX, type TargetedEvent, type TargetedSubmitEvent } from
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
 import {
-  bound, cfg, info, log, scheme, screen, setScheme, setupStep, st, sysDarkMode,
+  bound, cfg, info, log, musicMode, scheme, screen, setScheme, setupStep, st, sysDarkMode,
 } from '../store';
 import { cmd, get, loadCfg, loadInfo, saveCfg } from '../api/http';
 import {
@@ -536,7 +536,7 @@ export function Device(): JSX.Element | null {
                 <>
                   <div class="row">
                     <Icon i={lightbulb} />
-                    <div class="grow"><b>{t('no_printer')}</b><small>{t(c.source === 'none' ? 'pm_manual' : 'pm_setup')}</small></div>
+                    <div class="grow"><b>{t('no_printer')}</b><small>{t(c.source === 'none' ? (musicMode.value ? 'pm_music' : 'pm_manual') : 'pm_setup')}</small></div>
                   </div>
                   <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
                     <a class="btn sm primary" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('h_connect')}</a>

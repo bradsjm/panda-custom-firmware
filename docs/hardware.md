@@ -73,6 +73,12 @@ Source: IROM disassembly. The pin assignments below were decoded using ESP-ADF c
 
 GPIO2 and GPIO9 are ESP32-C3 strapping pins. GPIO9 low at reset can select ROM download mode.
 
+The audio path was confirmed with the replacement firmware's bring-up build on 2026-11-03. One I2C device answers
+on GPIO2/3, at 0x18. Registers `0xFD`/`0xFE`/`0xFF` read `0x83`/`0x11`/`0x01`: an ES8311, version 1. I2S capture
+with MCLK on GPIO0, BCLK on GPIO1, WS on GPIO4, and DIN on GPIO10 delivers 16 kHz audio that follows room sound.
+Both I2S slots carry the same microphone signal. GPIO7 (DOUT) was not driven or tested.
+With no music playing, the room noise floor was about -66 dBFS at 24 dB microphone gain and rose about 6 dB per 6 dB gain step.
+
 The V1 bar has 25 LEDs. The owner counted them on 2026-10-11. The channel order is GRB, confirmed with the replacement firmware color test on 2026-11-01.
 
 ## Firmware components

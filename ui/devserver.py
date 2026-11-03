@@ -37,6 +37,7 @@ DEFAULT_LIGHT = {
     "power": True, "mode": "printer", "brightness": 50, "reverse": False,
     "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
     "manual": {"effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
+    "music": {"effect": "pulse", "color": "#00b0ff", "brightness": 100, "speed": 50, "sensitivity": 50},
     "states": {
         "idle": {"effect": "breathing", "color": "#ffffff", "brightness": 25, "speed": 30, "speed_fan": False, "fill": False, "rest": "#000000"},
         "preparing": {"effect": "wave", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
@@ -46,6 +47,12 @@ DEFAULT_LIGHT = {
         "error": {"effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "speed_fan": False, "fill": False, "rest": "#000000"},
     },
 }
+# Light modes from API.md.
+MODES = ("printer", "manual", "music")
+# Music effects from API.md.
+MUSIC_FXS = ("pulse", "level", "beat")
+# Music profile number fields and their ranges, as the firmware checks them.
+MUSIC_RANGES = {"brightness": (0, 100), "speed": (1, 100), "sensitivity": (1, 100)}
 # Secret fields per group, replaced by *_set booleans without credentials.
 SECRETS = {"wifi": ["password", "ap_password"], "printer": ["access_code"], "ha": ["password"]}
 
@@ -56,6 +63,32 @@ def check_profile(p: dict) -> None:
         raise ValueError("A light profile must be an object")
     if "speed_fan" in p and not isinstance(p["speed_fan"], bool):
         raise ValueError("speed_fan must be true or false")
+
+
+def check_music(m) -> None:
+    """Checks a partial music profile like the firmware: an object, a known effect, a #rrggbb color, and whole numbers in range. Extra keys are ignored."""
+    if not isinstance(m, dict):
+        raise ValueError('"music" must be an object')
+    if "effect" in m and m["effect"] not in MUSIC_FXS:
+        raise ValueError("light.music.effect must be one of: " + ", ".join(MUSIC_FXS))
+    if "color" in m:
+        c = m["color"]
+        if not isinstance(c, str) or len(c) != 7 or c[0] != "#" or any(ch not in "0123456789abcdefABCDEF" for ch in c[1:]):
+            raise ValueError("light.music.color must be a color like #ff8800")
+    for k, (lo, hi) in MUSIC_RANGES.items():
+        if k in m:
+            v = m[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not lo <= v <= hi:
+                raise ValueError(f"light.music.{k} must be a whole number from {lo} to {hi}")
+
+
+def music_level(t: float, sensitivity: int) -> tuple:
+    """Returns a fake (level 0..255, beat count) at time t: a 120 BPM kick that decays, over a slow swell, scaled like the firmware sensitivity."""
+    beats = int(t * 2)  # Beats since start at 2 per second.
+    since = t * 2 - beats  # Part of the beat period since the last beat.
+    raw = 40 + 50 * (0.5 + 0.5 * math.sin(t * 0.7)) + 150 * math.exp(-since * 6) + random.uniform(-12, 12)
+    scale = 4 ** ((sensitivity - 50) / 50)  # x0.25 at 1, x1 at 50, x4 at 100.
+    return max(0, min(255, int(raw * scale))), beats
 
 
 def eff_speed(prof: dict, fan) -> int:
@@ -115,6 +148,7 @@ class Mock:
         self.build = "20261101-1"  # Running build id.
         self.fx_pos = 0.0  # Effect position: the time integral of the speed rate, so speed changes do not jump.
         self.fx_at = time.monotonic()  # Time of the last effect position update.
+        self.beat_seq = 0  # Fake beat counter for GET /api/audio. It only grows.
         self.event("info", "Started Panda Status 1.0.0")
         if not setup:
             self.event("info", "Connected to Workshop-2G, IP 192.168.1.57")
@@ -158,9 +192,13 @@ class Mock:
                     raise ValueError(f"Unknown setting {g}.{k}")
                 if k in SECRETS.get(g, []) and val == "":
                     continue
+                if g == "light" and k == "mode" and val not in MODES:
+                    raise ValueError("light.mode must be one of: " + ", ".join(MODES))
                 if isinstance(self.cfg[g][k], dict) and k != "states":
                     if k == "manual":
                         check_profile(val)
+                    if k == "music":
+                        check_music(val)
                     self.cfg[g][k].update(val)
                 elif k == "states":
                     for s, p in val.items():
@@ -268,6 +306,11 @@ class Mock:
             "name": p["name"], "model": p["model"], "serial": p["serial"], "ip": p["ip"] or ("192.168.1.42" if p["serial"] else ""),
         }
 
+    def mic(self) -> str:
+        """Returns the fake microphone state: running in music mode with the power on, otherwise off."""
+        L = self.cfg["light"]
+        return "running" if L["mode"] == "music" and L["power"] else "off"
+
     def light_state(self, pr: dict) -> str:
         """Returns the light profile name for a printer phase."""
         return {"preparing": "preparing", "printing": "printing", "paused": "paused", "finished": "finished", "failed": "error"}.get(pr["phase"], "idle")
@@ -283,7 +326,10 @@ class Mock:
         if not L["power"]:
             return "000000" * n
         state = self.preview[0] if self.preview else self.light_state(pr)
-        manual = not self.preview and (self.cfg["source"] == "none" or L["mode"] == "manual")
+        live_error = self.cfg["source"] != "none" and pr["link"] == "live" and state == "error"
+        if L["mode"] == "music" and not self.preview and not live_error:
+            return self.music_frame(n, t)
+        manual = not self.preview and L["mode"] != "music" and (self.cfg["source"] == "none" or L["mode"] == "manual")
         prof = L["manual"] if manual else L["states"][state]
         base = [int(prof["color"][i:i + 2], 16) for i in (1, 3, 5)]
         k = prof["brightness"] / 100 * L["brightness"] / 100
@@ -339,6 +385,27 @@ class Mock:
             out.reverse()
         return "".join(out)
 
+    def music_frame(self, n: int, t: float) -> str:
+        """Renders a rough music frame from the fake level: pulse scales the bar, level lights a part, beat changes hue on each beat. A 20% glow stays, as in the firmware."""
+        L = self.cfg["light"]
+        m = L["music"]
+        level, beats = music_level(t - T0, m["sensitivity"])
+        base = [int(m["color"][i:i + 2], 16) for i in (1, 3, 5)]
+        k = m["brightness"] / 100 * L["brightness"] / 100
+        f = max(0.2, level / 255)
+        out = []
+        for i in range(n):
+            if m["effect"] == "level":
+                c = base if i < round(n * level / 255) else [v * 0.2 for v in base]
+            elif m["effect"] == "beat":
+                c = [v * 255 * f for v in colorsys.hsv_to_rgb((beats * 0.13) % 1, 1, 1)]
+            else:
+                c = [v * f for v in base]
+            out.append("".join(f"{max(0, min(255, int(v * k))):02x}" for v in c))
+        if L["reverse"]:
+            out.reverse()
+        return "".join(out)
+
     def state(self) -> dict:
         """Returns the state document."""
         self.tick()
@@ -351,7 +418,7 @@ class Mock:
             "printer": pr,
             "light": {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": pr["phase"] == "finished",
                       "preview": {"state": self.preview[0], "left_s": math.ceil(self.preview[1] - now)} if self.preview else None,
-                      "color_test": now < self.color_test_until, "frame": self.frame(pr)},
+                      "color_test": now < self.color_test_until, "mic": self.mic(), "frame": self.frame(pr)},
             "wifi": {"configured": bool(w["ssid"]), "connected": self.wifi["connected"], "ssid": w["ssid"] if self.wifi["connected"] else "",
                      "ip": "192.168.1.57" if self.wifi["connected"] else "", "rssi": -52 if self.wifi["connected"] else 0,
                      "since_s": int(self.wifi["since"] - T0) if self.wifi["connected"] else None,
@@ -477,11 +544,15 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/log":
                 return self.send_json(200, {"seq": MOCK.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in MOCK.log]})
             if u.path == "/api/audio":
-                # Static bring-up diagnostics in the docs/API.md "Audio diagnostics" shape. gain_db and reset are ignored.
+                # Bring-up diagnostics in the docs/API.md "Audio diagnostics" shape. gain_db and reset are ignored and the statistics stay static.
+                # level and beat_seq move only while the fake microphone runs (music mode with the power on).
+                running = MOCK.mic() == "running"
+                level, beats = music_level(now - T0, MOCK.cfg["light"]["music"]["sensitivity"]) if running else (0, 0)
+                MOCK.beat_seq = max(MOCK.beat_seq, beats) if running else MOCK.beat_seq
                 chan = {"dc": -12, "rms": 41, "rms_dbfs": -58.0, "rms_min": 18, "rms_min_dbfs": -65.2, "rms_max": 2900,
                         "rms_max_dbfs": -21.1, "peak": 160, "peak_max": 14100, "clips": 0}
-                return self.send_json(200, {"stage": "running", "error": "", "i2c_found": ["0x18"], "chip_id": "0x8311", "chip_ver": 0,
-                                            "gain_db": 24, "rate_hz": 16000, "window_s": 12.5, "rate_measured_hz": 16000, "blocks": 781,
+                return self.send_json(200, {"stage": "running" if running else "idle", "error": "", "i2c_found": ["0x18"], "chip_id": "0x8311", "chip_ver": 0,
+                                            "gain_db": 24, "level": level, "beat_seq": MOCK.beat_seq, "rate_hz": 16000, "window_s": 12.5, "rate_measured_hz": 16000, "blocks": 781,
                                             "read_errors": 0, "proc_us_last": 410, "proc_us_max": 690, "block_us": 16000,
                                             "channels": [dict(chan, slot="left"), dict(chan, slot="right", dc=0, rms=0, rms_dbfs=-96.0, rms_min=0,
                                                                                      rms_min_dbfs=-96.0, rms_max=0, rms_max_dbfs=-96.0,

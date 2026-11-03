@@ -47,6 +47,7 @@ typedef enum {
     PLAN_COLOR_TEST, /**< Channel-order test pattern. */
     PLAN_ERROR,      /**< Live printer error profile. */
     PLAN_PROFILE,    /**< One light profile. */
+    PLAN_MUSIC,      /**< Music profile driven by the microphone. */
 } plan_kind_t;
 
 /** One frame decision. */
@@ -138,6 +139,10 @@ static plan_t s_prev_plan;
 static pd_fx_clock_t s_anim_clock;
 /** Profile that the animation clock followed on the previous frame, NULL when none. */
 static const pd_profile_t *s_anim_profile;
+/** Music renderer state. Reset when the plan enters music mode. */
+static pd_fx_music_state_t s_music_state;
+/** Sound features read once at the start of each frame. */
+static pd_audio_level_t s_audio;
 /** Driver arguments last written to the strip. */
 static pd_rgb_t s_tx[PD_LED_MAX];
 /** Pixel count of s_tx, 0 when the next frame must refresh the strip. */
@@ -293,6 +298,11 @@ static void update_hold(int64_t now_us)
     bool active = s_snap.phase == PD_PHASE_PREPARING || s_snap.phase == PD_PHASE_PRINTING ||
                   s_snap.phase == PD_PHASE_PAUSED;
 
+    /* Music and manual modes have no finished hold. */
+    if (s_cfg.mode != PD_MODE_PRINTER) {
+        s_hold = false;
+    }
+
     if (active) {
         s_active_seen = true;
         s_active_gen = s_snap.job_gen;
@@ -306,7 +316,8 @@ static void update_hold(int64_t now_us)
     }
 
     /* A hold starts only on the change to finished after the same job was seen active. */
-    if (!s_hold && s_cfg.finish_hold_min > 0 && s_prev_phase != PD_PHASE_FINISHED &&
+    if (s_cfg.mode == PD_MODE_PRINTER && !s_hold && s_cfg.finish_hold_min > 0 &&
+        s_prev_phase != PD_PHASE_FINISHED &&
         s_snap.phase == PD_PHASE_FINISHED && s_active_seen && s_snap.job_gen == s_active_gen &&
         !live_error()) {
         s_hold = true;
@@ -410,6 +421,10 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
     pd_state_id_t st = PD_ST_IDLE;
     /* True in printer status mode. */
     bool printer_mode = s_cfg.mode == PD_MODE_PRINTER;
+    /* True in music mode. */
+    bool music_mode = s_cfg.mode == PD_MODE_MUSIC;
+    /* True when a live printer error must win over the music render. */
+    bool music_error = music_mode && s_snap.source != PD_SRC_NONE && live_error();
 
     memset(out, 0, sizeof(*out));
     out->kind = PLAN_PROFILE;
@@ -437,8 +452,8 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
         out->gain = PD_DIAG_GAIN;
         return;
     }
-    /* A live error wins over a preview and the finished hold. */
-    if (printer_mode && st == PD_ST_ERROR) {
+    /* A live error wins over a preview, the finished hold, and the music render. */
+    if ((printer_mode && st == PD_ST_ERROR) || music_error) {
         out->kind = PLAN_ERROR;
         out->profile = &s_cfg.state[PD_ST_ERROR];
         out->brightness = s_cfg.state[PD_ST_ERROR].brightness;
@@ -449,6 +464,13 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
         out->profile = &s_cfg.state[cmd->preview_state];
         out->brightness = out->profile->brightness;
         out->state = cmd->preview_state;
+        return;
+    }
+    /* Music mode follows the microphone. It has no finished hold and no standby. */
+    if (music_mode) {
+        out->kind = PLAN_MUSIC;
+        out->brightness = s_cfg.music.brightness;
+        out->state = PD_ST_IDLE;
         return;
     }
     if (printer_mode && st == PD_ST_FINISHED) {
@@ -483,7 +505,7 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
     out->state = PD_ST_IDLE;
 }
 
-/** Renders the fixed patterns of one plan, or the given profile for a profile plan. */
+/** Renders the fixed patterns of one plan, or the profile or music frame that the plan selects. */
 static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile_t *profile,
                         const pd_fx_params_t *params)
 {
@@ -524,6 +546,10 @@ static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile
                 out->px[i].b = 255;
             }
         }
+        break;
+    case PLAN_MUSIC:
+        /* The music renderer runs every frame, because the sound level and beat sequence change. */
+        pd_fx_music(out, n, &s_cfg.music, &s_audio, params->time_ms, &s_music_state);
         break;
     case PLAN_ERROR:
     case PLAN_PROFILE:
@@ -578,8 +604,9 @@ static void write_strip(const plan_t *plan)
         arg[i].b = wire[2];
     }
 
-    /* The strip already shows this frame. */
-    if (lit.count == s_tx_count && memcmp(arg, s_tx, lit.count * sizeof(arg[0])) == 0) {
+    /* Music output is written on every frame; the other plans skip a frame that is already shown. */
+    if (plan->kind != PLAN_MUSIC && lit.count == s_tx_count &&
+        memcmp(arg, s_tx, lit.count * sizeof(arg[0])) == 0) {
         return;
     }
     /* Pixels past the configured count go dark once after the count changes. */
@@ -675,9 +702,12 @@ static void render_once(int64_t now_us)
 
     reload_settings();
     pd_printer_get(&s_snap);
+    /* The sound features are read once per frame, before the plan decision. */
+    pd_audio_level(&s_audio);
 
-    /* A new job or a live error in printer mode ends a running preview. */
-    cancel_preview = s_snap.job_gen != s_pv_gen_seen || (s_cfg.mode == PD_MODE_PRINTER && live_error() && !s_pv_error_seen);
+    /* A new job, or a live error in printer or music mode, ends a running preview. */
+    cancel_preview = s_snap.job_gen != s_pv_gen_seen ||
+                     (s_cfg.mode != PD_MODE_MANUAL && live_error() && !s_pv_error_seen);
     s_pv_gen_seen = s_snap.job_gen;
     s_pv_error_seen = live_error();
 
@@ -697,6 +727,11 @@ static void render_once(int64_t now_us)
     standby = update_standby(&cmd, now_us);
     progress = update_progress(s_snap.progress, now_us);
     choose_plan(&cmd, standby, &plan);
+
+    /* The music renderer starts a new stream when the plan enters music mode. */
+    if (plan.kind == PLAN_MUSIC && s_prev_plan.kind != PLAN_MUSIC) {
+        memset(&s_music_state, 0, sizeof(s_music_state));
+    }
 
     /* A profile, state, or settings change starts a crossfade unless an error is involved. */
     changed = plan.kind != s_prev_plan.kind || plan.state != s_prev_plan.state ||

@@ -61,6 +61,9 @@ static const char *const s_link_names[] = {
 /** Wire names of the sources, indexed by pd_source_t. */
 static const char *const s_source_names[] = {"none", "bambu", "ha"};
 
+/** Wire names of the music effects, indexed by pd_music_fx_t. */
+static const char *const s_music_fx_names[PD_MFX_COUNT] = {"pulse", "level", "beat"};
+
 /** Number of elements of a static array. */
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -139,6 +142,22 @@ const char *pd_link_name(pd_link_t l)
 const char *pd_source_name(pd_source_t s)
 {
     return ((unsigned)s < COUNT_OF(s_source_names)) ? s_source_names[s] : "none";
+}
+
+const char *pd_music_fx_name(pd_music_fx_t fx)
+{
+    return ((unsigned)fx < PD_MFX_COUNT) ? s_music_fx_names[fx] : "pulse";
+}
+
+bool pd_music_fx_parse(const char *name, pd_music_fx_t *out)
+{
+    int idx = name_index(s_music_fx_names, PD_MFX_COUNT, name); /* Table index or -1. */
+
+    if (idx < 0 || out == NULL) {
+        return false;
+    }
+    *out = (pd_music_fx_t)idx;
+    return true;
 }
 
 /** One known Bambu stg_cur value and its plain-language text. */

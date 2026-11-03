@@ -49,7 +49,7 @@ static bool s_dirty;
 /** Wire names of the hotspot modes, indexed by pd_ap_mode_t. */
 static const char *const s_ap_modes[] = {"auto", "always", "off"};
 /** Wire names of the light modes, indexed by pd_mode_t. */
-static const char *const s_modes[] = {"printer", "manual"};
+static const char *const s_modes[] = {"printer", "manual", "music"};
 /** Wire names of the LED channel orders, indexed by pd_color_order_t. */
 static const char *const s_orders[] = {"GRB", "RGB", "BRG", "RBG", "GBR", "BGR"};
 /** Wire names of the sources, indexed by pd_source_t. */
@@ -94,6 +94,13 @@ static void light_defaults(pd_settings_t *s)
     set_profile(&s->state[PD_ST_PAUSED], PD_FX_BREATHING, 0xffb000, 70, 40, false, 0x000000);
     set_profile(&s->state[PD_ST_FINISHED], PD_FX_STATIC, 0x00c853, 80, 50, false, 0x000000);
     set_profile(&s->state[PD_ST_ERROR], PD_FX_BREATHING, 0xff1a1a, 100, 35, false, 0x000000);
+    s->music.fx = PD_MFX_PULSE;
+    s->music.color.r = 0x00;
+    s->music.color.g = 0xb0;
+    s->music.color.b = 0xff;
+    s->music.brightness = 100;
+    s->music.speed = 50;
+    s->music.sensitivity = 50;
     s->reverse = false;
     s->standby_min = 120;
     s->finish_hold_min = 15;
@@ -450,6 +457,29 @@ static bool rd_profile(const cJSON *o, const char *pre, pd_profile_t *p, verr_t 
            rd_color(o, pre, "rest", &p->rest, e);
 }
 
+/** Reads an optional music profile object. pre is the dotted path of the object, ending with a dot. */
+static bool rd_music(const cJSON *o, const char *pre, pd_music_t *m, verr_t *e)
+{
+    int fx = (int)m->fx;             /* Effect index. */
+    const char *names[PD_MFX_COUNT]; /* Wire names of all music effects. */
+    int i;                           /* Effect index for the name table. */
+
+    if (o == NULL) {
+        return true;
+    }
+    for (i = 0; i < PD_MFX_COUNT; i++) {
+        names[i] = pd_music_fx_name((pd_music_fx_t)i);
+    }
+    if (!rd_enum(o, pre, "effect", names, PD_MFX_COUNT, &fx, e)) {
+        return false;
+    }
+    m->fx = (pd_music_fx_t)fx;
+    return rd_color(o, pre, "color", &m->color, e) &&
+           rd_u8(o, pre, "brightness", 0, 100, &m->brightness, e) &&
+           rd_u8(o, pre, "speed", 1, 100, &m->speed, e) &&
+           rd_u8(o, pre, "sensitivity", 1, 100, &m->sensitivity, e);
+}
+
 /** Applies the "device" section of a patch. */
 static bool patch_device(pd_settings_t *s, const cJSON *sec, verr_t *e)
 {
@@ -542,9 +572,9 @@ static bool patch_ha(pd_settings_t *s, const cJSON *sec, verr_t *e)
 /** Applies the "light" section of a patch. */
 static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
 {
-    const cJSON *mode_item;        /* The "mode" member or NULL. */
     const cJSON *states = NULL;    /* The "states" section or NULL. */
     const cJSON *manual = NULL;    /* The "manual" section or NULL. */
+    const cJSON *music = NULL;     /* The "music" section or NULL. */
     const cJSON *one = NULL;       /* One per-state section or NULL. */
     int mode = (int)s->mode;       /* Light mode index. */
     int order = (int)s->color_order; /* Channel order index. */
@@ -553,10 +583,6 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
 
     if (sec == NULL) {
         return true;
-    }
-    mode_item = cJSON_GetObjectItemCaseSensitive(sec, "mode");
-    if (cJSON_IsString(mode_item) && mode_item->valuestring != NULL && strcmp(mode_item->valuestring, "music") == 0) {
-        return bad(e, "light.mode \"music\" is not available in this release");
     }
     if (!rd_bool(sec, "light.", "power", &s->power, e) ||
         !rd_enum(sec, "light.", "mode", s_modes, COUNT_OF(s_modes), &mode, e) ||
@@ -576,6 +602,7 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
     s->color_order = (pd_color_order_t)order;
 
     if (!rd_section(sec, "manual", &manual, e) || !rd_profile(manual, "light.manual.", &s->manual, e) ||
+        !rd_section(sec, "music", &music, e) || !rd_music(music, "light.music.", &s->music, e) ||
         !rd_section(sec, "states", &states, e)) {
         return false;
     }
@@ -674,6 +701,29 @@ static cJSON *profile_json(const pd_profile_t *p)
     return o;
 }
 
+/** Builds the JSON object of the music profile. Returns NULL on allocation failure. */
+static cJSON *music_json(const pd_music_t *m)
+{
+    cJSON *o = cJSON_CreateObject(); /* Music profile object. */
+    char col[8];                     /* Color text. */
+    bool ok;                         /* True while every member was added. */
+
+    if (o == NULL) {
+        return NULL;
+    }
+    ok = cJSON_AddStringToObject(o, "effect", pd_music_fx_name(m->fx)) != NULL;
+    color_text(&m->color, col);
+    ok = ok && cJSON_AddStringToObject(o, "color", col) != NULL;
+    ok = ok && cJSON_AddNumberToObject(o, "brightness", m->brightness) != NULL;
+    ok = ok && cJSON_AddNumberToObject(o, "speed", m->speed) != NULL;
+    ok = ok && cJSON_AddNumberToObject(o, "sensitivity", m->sensitivity) != NULL;
+    if (!ok) {
+        cJSON_Delete(o);
+        return NULL;
+    }
+    return o;
+}
+
 /**
  * Adds one secret to an object. With credentials the text is written under key. Without them
  * the text is left out and a boolean "<key>_set" is written.
@@ -746,6 +796,13 @@ static cJSON *settings_tree(const pd_settings_t *s, bool credentials)
             cJSON_AddItemToObject(light, "manual", prof);
         }
     }
+    if (ok) {
+        prof = music_json(&s->music);
+        ok = prof != NULL;
+        if (ok) {
+            cJSON_AddItemToObject(light, "music", prof);
+        }
+    }
     states = ok ? cJSON_AddObjectToObject(light, "states") : NULL;
     ok = ok && states != NULL;
     for (st = 0; ok && st < PD_ST_COUNT; st++) {
@@ -789,6 +846,14 @@ static bool profile_eq(const pd_profile_t *a, const pd_profile_t *b)
            a->rest.r == b->rest.r && a->rest.g == b->rest.g && a->rest.b == b->rest.b;
 }
 
+/** Returns true when two music profiles hold the same values. */
+static bool music_eq(const pd_music_t *a, const pd_music_t *b)
+{
+    return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g &&
+           a->color.b == b->color.b && a->brightness == b->brightness && a->speed == b->speed &&
+           a->sensitivity == b->sensitivity;
+}
+
 /** Returns the PD_CHG_* mask of the groups in which a and b differ. */
 static uint32_t diff_mask(const pd_settings_t *a, const pd_settings_t *b)
 {
@@ -818,7 +883,7 @@ static uint32_t diff_mask(const pd_settings_t *a, const pd_settings_t *b)
                  a->reverse == b->reverse && a->standby_min == b->standby_min &&
                  a->finish_hold_min == b->finish_hold_min && a->led_count == b->led_count &&
                  a->color_order == b->color_order && a->current_ma == b->current_ma &&
-                 profile_eq(&a->manual, &b->manual);
+                 profile_eq(&a->manual, &b->manual) && music_eq(&a->music, &b->music);
     for (st = 0; light_same && st < PD_ST_COUNT; st++) {
         light_same = profile_eq(&a->state[st], &b->state[st]);
     }

@@ -887,6 +887,298 @@ static void test_clock_continuity(void)
     printf("clock continuity ok\n");
 }
 
+static pd_music_t make_music(pd_music_fx_t fx, pd_rgb_t color, uint8_t speed, uint8_t sensitivity)
+{
+    pd_music_t m;
+
+    memset(&m, 0, sizeof(m));
+    m.fx = fx;
+    m.color = color;
+    m.brightness = 100;
+    m.speed = speed;
+    m.sensitivity = sensitivity;
+    return m;
+}
+
+static pd_audio_level_t sound(uint8_t level, uint32_t beat_seq)
+{
+    pd_audio_level_t in = {.live = true, .level = level, .beat_seq = beat_seq};
+
+    return in;
+}
+
+/*
+ * Invariants: the shared music contract says that no sound (level 0) or no live capture shows the
+ * base glow of the profile colour at 20 percent before gamma, for every music effect, and the bar never
+ * goes fully dark in music mode. The glow must survive gamma and 50 percent master brightness on the
+ * strip. Plausible defects: a renderer branch that returns black, uses a fixed white glow, ignores the
+ * profile colour, or a glow so low that gamma rounds it to zero. No existing test builds a music frame, because
+ * pd_fx_music() is new; the closest test, test_effects(), covers the printer profiles only. This
+ * test is stronger than the existing tests because it covers all three effects and both silence
+ * paths, and it checks that a non-white profile colour reaches the glow.
+ */
+static void test_music_glow(void)
+{
+    static const pd_music_fx_t fxs[] = {PD_MFX_PULSE, PD_MFX_LEVEL, PD_MFX_BEAT};
+    pd_fx_frame_t frame;
+
+    for (size_t k = 0; k < sizeof(fxs) / sizeof(fxs[0]); k++) {
+        pd_music_t m = make_music(fxs[k], (pd_rgb_t){255, 255, 255}, 50, 50);
+        pd_fx_music_state_t st;
+        pd_audio_level_t in = sound(0, 0);
+
+        /* A dead microphone shows the base glow only. */
+        in.live = false;
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        CHECK(frame.count == 25);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(px_is(&frame, i, 51, 51, 51));
+        }
+        /* Silence on a live input shows the same glow. */
+        in.live = true;
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(px_is(&frame, i, 51, 51, 51));
+        }
+    }
+
+    /* The glow follows the profile colour and stays lit after gamma at 50 percent master brightness. */
+    {
+        pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){0, 176, 255}, 50, 50);
+        pd_fx_music_state_t st;
+        pd_audio_level_t in = sound(0, 0);
+
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        CHECK(frame.px[0].r == 0 && frame.px[0].g > 0 && frame.px[0].b == 51);
+        /* pd_light.c write_strip scales gamma output by (v * 127 + 127) / 255 at 50 percent. */
+        CHECK((pd_fx_gamma(frame.px[0].g) * 127u + 127u) / 255u >= 1u);
+        CHECK((pd_fx_gamma(frame.px[0].b) * 127u + 127u) / 255u >= 1u);
+    }
+    printf("music glow ok\n");
+}
+
+/*
+ * Invariants: the pulse effect paints the whole bar with the profile colour scaled by the
+ * envelope, with the base glow as the minimum, and the result never falls when the level rises.
+ * Plausible defects: a wrong scale function, per-pixel drift, a missing glow floor, or an effect that
+ * leaves unlit pixels. No existing test calls the music renderer, and test_effects() only checks
+ * the printer effects, so no other test protects this contract. The level sweep makes the
+ * monotonic rule fail on a nonlinear or inverted mapping, which a single-level check would miss.
+ */
+static void test_music_pulse(void)
+{
+    pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 255, 255}, 50, 50);
+    pd_fx_frame_t frame;
+    int last = -1;
+
+    for (int level = 0; level <= 255; level += 5) {
+        pd_fx_music_state_t st;
+        pd_audio_level_t in = sound((uint8_t)level, 0);
+
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        /* The whole bar shows one value, and the value never falls with a rising level. */
+        CHECK((int)frame.px[0].r >= last);
+        last = frame.px[0].r;
+        for (size_t i = 1; i < 25; i++) {
+            CHECK(px_is(&frame, i, frame.px[0].r, frame.px[0].g, frame.px[0].b));
+        }
+    }
+    CHECK(last == 255);
+    printf("music pulse ok\n");
+}
+
+/*
+ * Invariants: sensitivity scales the level after automatic gain, with 50 as x1, 100 as x4, 1 as
+ * x0.25, and the result clamped to 255. The attack is immediate. Plausible defects: a gain curve with
+ * wrong endpoints, a missing clamp, or an envelope that ramps up instead of attacking at once. No
+ * existing test reads pd_fx_music_state_t, and the period and speed tests cover animation timing
+ * only. The three documented points and the clamp are all checked, so the mapping cannot shift by
+ * a segment without a failure.
+ */
+static void test_music_sensitivity(void)
+{
+    static const uint8_t sens[3] = {1, 50, 100};
+    /* 240 at 50 is 240; at 100 the x4 gain clamps to 255; at 1 a quarter of 240 is 60, above the glow. */
+    static const uint8_t want[3] = {60, 240, 255};
+    pd_fx_frame_t frame;
+
+    for (int k = 0; k < 3; k++) {
+        pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 255, 255}, 50, sens[k]);
+        pd_fx_music_state_t st;
+        pd_audio_level_t in = sound(240, 0);
+
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        CHECK(frame.px[0].r == want[k]);
+        /* The attack is immediate: the first frame already holds the scaled level. */
+        CHECK((st.env_q8 >> 8) == want[k]);
+    }
+    /* A full level at the lowest sensitivity is a quarter of full scale. */
+    {
+        pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 255, 255}, 50, 1);
+        pd_fx_music_state_t st;
+        pd_audio_level_t in = sound(255, 0);
+
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        CHECK(frame.px[0].r == 64);
+    }
+    printf("music sensitivity ok\n");
+}
+
+/*
+ * Invariants: the level effect lights pixels from the strip start in proportion to the envelope,
+ * with one partial boundary pixel, while unlit pixels show the glow. A peak pixel holds about
+ * 0.5 s and then falls. Plausible defects: an off-by-one lit length, no boundary pixel, a peak that
+ * never holds or falls in the same frame, or a peak that lights the whole unlit tail. No existing
+ * test covers this effect; test_progress_fill() covers pd_fx_fill(), which is a different
+ * renderer with no peak. This test is stronger because it checks the bar length, the exact
+ * boundary blend, and three points of the hold and fall path.
+ */
+static void test_music_level(void)
+{
+    pd_music_t m = make_music(PD_MFX_LEVEL, (pd_rgb_t){255, 255, 255}, 1, 50);
+    pd_fx_music_state_t st;
+    pd_audio_level_t in = sound(128, 0);
+    pd_fx_frame_t frame;
+
+    /* A half level lights about half of the bar, with a partial boundary pixel. */
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    for (size_t i = 0; i < 12; i++) {
+        CHECK(px_is(&frame, i, 255, 255, 255));
+    }
+    /* The boundary pixel blends between the full colour and the glow. */
+    CHECK(frame.px[12].r > 51 && frame.px[12].r < 255);
+    CHECK(px_is(&frame, 13, 51, 51, 51));
+    for (size_t i = 14; i < 25; i++) {
+        CHECK(px_is(&frame, i, 51, 51, 51));
+    }
+
+    /* A full level lights every pixel and starts a 500 ms peak hold. */
+    memset(&st, 0, sizeof(st));
+    in.level = 255;
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(st.peak_q8 == st.env_q8);
+    for (size_t i = 0; i < 25; i++) {
+        CHECK(px_is(&frame, i, 255, 255, 255));
+    }
+
+    /* The level falls, but the peak pixel holds at the end of the bar. */
+    in.level = 0;
+    pd_fx_music(&frame, 25, &m, &in, 400, &st);
+    CHECK(st.peak_q8 > st.env_q8);
+    CHECK(px_is(&frame, 20, 51, 51, 51));
+    CHECK(px_is(&frame, 24, 255, 255, 255));
+
+    /* After the hold the peak falls with the release speed. */
+    pd_fx_music(&frame, 25, &m, &in, 900, &st);
+    CHECK(st.peak_q8 < 65280);
+    CHECK(st.peak_q8 > st.env_q8);
+    CHECK(px_is(&frame, 18, 255, 255, 255));
+    CHECK(px_is(&frame, 24, 51, 51, 51));
+
+    /* The peak keeps falling toward the start of the bar. */
+    pd_fx_music(&frame, 25, &m, &in, 1600, &st);
+    CHECK(st.peak_q8 < 47872);
+    CHECK(px_is(&frame, 6, 255, 255, 255));
+    CHECK(px_is(&frame, 24, 51, 51, 51));
+    printf("music level ok\n");
+}
+
+/*
+ * Invariants: a new beat_seq flashes the bar to full and steps the hue by about 40 steps on the
+ * 256-step wheel, starting from the profile colour; a repeated beat_seq does not flash again, and
+ * the flash fades with the release speed. Plausible defects: a beat_seq comparison that flashes on
+ * every frame or never flashes, a hue that does not step, or a first flash that starts away from
+ * the profile colour. No existing test calls the music renderer, so no other test protects this
+ * contract. The test primes the state before the first beat, which a single-frame test cannot do.
+ */
+static void test_music_beat(void)
+{
+    pd_music_t m = make_music(PD_MFX_BEAT, (pd_rgb_t){255, 0, 0}, 100, 50);
+    pd_fx_music_state_t st;
+    pd_audio_level_t in = sound(0, 0);
+    pd_fx_frame_t frame;
+
+    /* The first frame adopts the current beat sequence and shows the glow. */
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    CHECK(px_is(&frame, 0, 51, 0, 0));
+
+    /* A new beat sequence flashes the bar to full in the profile colour. */
+    in.beat_seq = 1;
+    pd_fx_music(&frame, 25, &m, &in, 10, &st);
+    CHECK(px_is(&frame, 0, 255, 0, 0));
+    for (size_t i = 1; i < 25; i++) {
+        CHECK(px_is(&frame, i, 255, 0, 0));
+    }
+
+    /* A repeated sequence does not flash again; the flash fades with the release speed. */
+    pd_fx_music(&frame, 25, &m, &in, 20, &st);
+    CHECK(frame.px[0].r < 255);
+    CHECK(st.flash_q8 < 65280);
+
+    /* The next new beat flashes again and steps the hue by 40 wheel steps. */
+    in.beat_seq = 2;
+    pd_fx_music(&frame, 25, &m, &in, 30, &st);
+    CHECK(!px_is(&frame, 0, 255, 0, 0));
+    CHECK(frame.px[0].r == 255 && frame.px[0].g > 100 && frame.px[0].b == 0);
+    CHECK(st.hue_offset == 40);
+
+    /* A repeated sequence keeps the stepped hue and keeps fading. */
+    pd_fx_music(&frame, 25, &m, &in, 40, &st);
+    CHECK(frame.px[0].r < 255);
+    CHECK(frame.px[0].g > 100);
+    printf("music beat ok\n");
+}
+
+/*
+ * Invariants: the release takes about 1.5 s at speed 1 and about 80 ms at speed 100, measured from
+ * full to zero, and the attack is immediate. Plausible defects: a release driven by frames instead of
+ * milliseconds, an inverted or flat speed map, or an envelope that does not reach zero. No
+ * existing test covers the music envelope; test_speed_curve() checks the animation period table,
+ * which is a different quantity. The test measures both endpoints within the required 20 percent
+ * and checks that the fast release is shorter than the slow one.
+ */
+static uint32_t music_release_time(uint8_t speed)
+{
+    pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 255, 255}, speed, 50);
+    pd_fx_music_state_t st;
+    pd_audio_level_t in = sound(255, 0);
+    pd_fx_frame_t frame;
+
+    memset(&st, 0, sizeof(st));
+    pd_fx_music(&frame, 25, &m, &in, 0, &st);
+    if (st.env_q8 != 65280) {
+        return 0;
+    }
+    in.level = 0;
+    for (uint32_t t = 10; t <= 3000; t += 10) {
+        pd_fx_music(&frame, 25, &m, &in, t, &st);
+        if (st.env_q8 == 0) {
+            return t;
+        }
+    }
+    return 3000;
+}
+
+static void test_music_release(void)
+{
+    uint32_t slow = music_release_time(1);
+    uint32_t fast = music_release_time(100);
+
+    /* Speed 1 falls in about 1.5 s and speed 100 in about 80 ms, within 20 percent. */
+    CHECK(slow >= 1200 && slow <= 1800);
+    CHECK(fast >= 64 && fast <= 96);
+    CHECK(fast < slow);
+    printf("music release ok: speed 1 %u ms, speed 100 %u ms\n", (unsigned)slow, (unsigned)fast);
+}
+
 int main(void)
 {
     test_effective_speed();
@@ -902,6 +1194,12 @@ int main(void)
     test_effects();
     test_temperature();
     test_cylon();
+    test_music_glow();
+    test_music_pulse();
+    test_music_sensitivity();
+    test_music_level();
+    test_music_beat();
+    test_music_release();
 
     if (g_failures != 0) {
         printf("%d check(s) failed\n", g_failures);

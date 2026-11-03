@@ -88,7 +88,9 @@ export function toggleScheme(): void {
   setScheme((d === 'dark') === sysDark.matches ? 'system' : d);
 }
 
-/* True when the bar shows the manual light instead of printer states. */
-export const manualMode = computed(() => !!cfg.value && (cfg.value.source === 'none' || cfg.value.light.mode === 'manual'));
+/* True when the bar reacts to the microphone. Music mode works with every printer source. */
+export const musicMode = computed(() => !!cfg.value && cfg.value.light.mode === 'music');
+/* True when the bar shows the manual light instead of printer states. Without a printer source, printer mode shows it too. */
+export const manualMode = computed(() => !!cfg.value && !musicMode.value && (cfg.value.source === 'none' || cfg.value.light.mode === 'manual'));
 /* True when a direct printer is bound. */
 export const bound = computed(() => !!cfg.value && !!(cfg.value.printer.serial || cfg.value.printer.ip));

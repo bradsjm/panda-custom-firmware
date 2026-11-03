@@ -2,14 +2,17 @@
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ORDERS, STATES, TEMP_FXS, type ColorOrder, type LightSettings, type LightState, type Profile } from '../api/types';
-import { cmd, saveCfg } from '../api/http';
+import {
+  MUSIC_FXS, ORDERS, STATES, TEMP_FXS, type AudioDoc, type ColorOrder, type LightMode, type LightSettings, type LightState, type MicState,
+  type MusicProfile, type Profile,
+} from '../api/types';
+import { cmd, get, saveCfg } from '../api/http';
 import { lang, t } from '../i18n';
 import { effSpeed, fxFrame, liveTemp } from '../lib/fx';
 import { THEMES, type ThemeId } from '../lib/themes';
-import { cfg, manualMode, prefs, screen, st } from '../store';
+import { cfg, manualMode, musicMode, prefs, screen, st } from '../store';
 import {
-  arrowLeftRight, audioLines, blend, hash, hourglass, loaderCircle, play, power, save, slidersHorizontal, timer, undo2,
+  arrowLeftRight, blend, hash, hourglass, loaderCircle, mic, play, power, save, slidersHorizontal, timer, undo2,
 } from '../icons';
 import { Icon } from '../parts/Icon';
 import { LedStrip } from '../parts/LedStrip';
@@ -18,8 +21,8 @@ import { PowerSwitch } from '../parts/PowerSwitch';
 import { ProfileFields } from '../parts/ProfileFields';
 import { toast } from '../parts/Toast';
 
-/* Light settings that the Save button writes. Power, brightness, and mode save at once. */
-const DKEYS = ['states', 'manual', 'reverse', 'standby_min', 'finish_hold_min', 'led_count', 'color_order', 'current_ma'] as const;
+/* Light settings that the Save button writes, with the music profile. Power, brightness, and mode save at once. */
+const DKEYS = ['states', 'manual', 'music', 'reverse', 'standby_min', 'finish_hold_min', 'led_count', 'color_order', 'current_ma'] as const;
 /* Standby choices in minutes. 0 is off. */
 const STANDBY = [0, 5, 15, 30, 60, 120, 240];
 /* Finished-hold choices in minutes. */
@@ -30,6 +33,8 @@ const PROF_KEYS = ['effect', 'color', 'brightness', 'speed', 'speed_fan', 'fill'
 const FAN_STATES: readonly LightState[] = ['preparing', 'printing', 'paused'];
 /* The theme ids in card order. */
 const THEME_IDS = Object.keys(THEMES) as ThemeId[];
+/* The time between two level meter requests in milliseconds, about four per second. */
+const AUDIO_POLL_MS = 250;
 
 /* The state that the editor shows, as stored in the browser. */
 const storedSel = prefs.get<LightState>('sel', 'printing');
@@ -96,6 +101,13 @@ function putState(id: LightState, p: Profile): void {
   if (d) patchDraft({ states: { ...d.states, [id]: p } });
 }
 
+/* Changes one field of the draft music profile and keeps the rest. */
+function patchMusic(patch: Partial<MusicProfile>): void {
+  /* d: the draft. */
+  const d = draft.value;
+  if (d) patchDraft({ music: { ...d.music, ...patch } });
+}
+
 /* Returns the label of a minutes choice. */
 function minLabel(zeroKey: 'never' | 'hold_0', prefix: 'after' | 'for', v: number): string {
   /* d: the duration part, in hours when it is a whole number of hours. */
@@ -124,7 +136,7 @@ async function saveLight(): Promise<void> {
   if (!d) return;
   /* patch: the light fields that Save writes. */
   const patch: Partial<LightSettings> = {
-    states: d.states, manual: d.manual, reverse: d.reverse, standby_min: d.standby_min,
+    states: d.states, manual: d.manual, music: d.music, reverse: d.reverse, standby_min: d.standby_min,
     finish_hold_min: d.finish_hold_min, led_count: d.led_count, color_order: d.color_order, current_ma: d.current_ma,
   };
   await saveCfg({ light: patch });
@@ -145,13 +157,107 @@ async function pickTheme(id: ThemeId): Promise<void> {
   }
 }
 
-/* Saves the printer/custom-color mode at once. */
-async function setMode(mode: 'printer' | 'manual'): Promise<void> {
+/* Saves the printer, custom-color, or music mode at once. */
+async function setMode(mode: LightMode): Promise<void> {
   try {
     await saveCfg({ light: { mode } });
   } catch (err) {
     toast((err as Error).message);
   }
+}
+
+/* Tracks whether the browser tab is visible, so polling stops in a background tab. */
+function usePageVisible(): boolean {
+  /* vis: true while the tab is visible. */
+  const [vis, setVis] = useState(document.visibilityState !== 'hidden');
+  useEffect(() => {
+    /* onVis: copies the current visibility into the state. */
+    const onVis = (): void => setVis(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+  return vis;
+}
+
+/* The live sound level and a beat mark from GET /api/audio. It polls only while on is true and the tab is visible. */
+function LevelMeter({ on }: { on: boolean }): JSX.Element {
+  /* lv: the last level, 0 to 255, or null without a running reading; beat: true for one poll after beat_seq changed. */
+  const [lv, setLv] = useState<number | null>(null);
+  const [beat, setBeat] = useState(false);
+  /* vis: true while the tab is visible. */
+  const vis = usePageVisible();
+  useEffect(() => {
+    if (!on || !vis) {
+      setLv(null);
+      setBeat(false);
+      return;
+    }
+    /* stop: set when the effect ends; timer: the next poll; last: the beat counter of the previous answer. */
+    let stop = false;
+    let timer: number | undefined;
+    let last: number | null = null;
+    /* poll: reads one answer, then schedules the next, so slow answers never pile up. */
+    const poll = async (): Promise<void> => {
+      /* t0: the start of this request. */
+      const t0 = Date.now();
+      try {
+        /* a: the audio answer; live: true when the microphone captures. */
+        const a = await get<AudioDoc>('/api/audio');
+        if (stop) return;
+        const live = a.stage === 'running';
+        setLv(live ? a.level : null);
+        setBeat(live && last !== null && a.beat_seq !== last);
+        last = a.beat_seq;
+      } catch {
+        if (stop) return;
+        setLv(null);
+        setBeat(false);
+        last = null;
+      }
+      timer = window.setTimeout(poll, Math.max(0, AUDIO_POLL_MS - (Date.now() - t0)));
+    };
+    void poll();
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
+  }, [on, vis]);
+  /* pct: the level in percent for the bar and the readout. */
+  const pct = lv === null ? 0 : Math.round((Math.max(0, Math.min(255, lv)) * 100) / 255);
+  return (
+    <div id="musicLevel" style={{ padding: '12px 16px 16px', 'border-top': '1px solid var(--line)' }}>
+      <span class="lbl" style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'margin-bottom': '10px' }}>
+        <span id="lvlL">{t('sound_level')}</span>
+        <output id="lvlOut" style={{ 'font-variant-numeric': 'tabular-nums' }}>{lv === null ? t('sound_none') : `${pct}%`}</output>
+        {/* The beat mark lights in the accent color for one reading after each beat. */}
+        <span id="beatMark" data-on={beat ? '' : undefined} style={{ display: 'inline-flex', 'align-items': 'center', gap: '6px', 'margin-left': 'auto', 'font-weight': '400', color: beat ? 'var(--text)' : 'var(--text-3)' }}>
+          <span class="dot" style={beat ? { background: 'var(--accent)', 'box-shadow': '0 0 0 3px var(--accent-soft)' } : undefined} />
+          {t('beat')}
+        </span>
+      </span>
+      <div class="meter" role="meter" aria-labelledby="lvlL" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} style={{ margin: '0' }}>
+        <span style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/* The microphone row: its state from light.mic, with a plain hint. */
+function MicRow({ state, power: on }: { state: MicState; power: boolean }): JSX.Element {
+  /* tone: the dot class; word: the state word; hint: the line under the title. */
+  const tone = state === 'running' ? 'ok' : state === 'failed' ? 'bad' : '';
+  const word = t(state === 'running' ? 'mic_running' : state === 'failed' ? 'mic_failed' : 'mic_off');
+  const hint = state === 'failed' ? t('mic_failed_h') : state === 'off' && !on ? t('mic_off_h') : '';
+  return (
+    <div class="row" id="micRow">
+      <Icon i={mic} />
+      <div class="grow"><b>{t('mic')}</b>{hint ? <small id="micHint">{hint}</small> : null}</div>
+      <span class="val" id="micState" role="status" style={{ display: 'inline-flex', 'align-items': 'center', gap: '8px' }}>
+        <span class={`dot ${tone}`} />
+        <span style={state === 'failed' ? { color: 'var(--bad-text)', 'font-weight': '600' } : undefined}>{word}</span>
+      </span>
+    </div>
+  );
 }
 
 /* The state picker on Lights uses one shared selection; the color order Test button runs the color test on the bar. */
@@ -180,11 +286,15 @@ export function Lights(): JSX.Element | null {
   const c = cfg.value;
   const d = draft.value;
   if (!c || !d) return null;
-  /* m: true when the bar shows the manual light; s: the state document. */
+  /* m: true when the bar shows the manual light; mu: true in music mode; s: the state document; none: true without a printer source. */
   const m = manualMode.value;
+  const mu = musicMode.value;
   const s = st.value;
-  /* now: the state the bar follows now; id: the state that the editor shows; p: its draft profile. */
-  const now: LightState | '' = s && s.printer.link === 'live' && !m ? s.light.state : '';
+  const none = c.source === 'none';
+  /* md: the draft music profile. */
+  const md = d.music;
+  /* now: the state the bar follows now, only in printer mode; id: the state that the editor shows; p: its draft profile. */
+  const now: LightState | '' = s && s.printer.link === 'live' && !m && !mu ? s.light.state : '';
   const id = sel.value;
   const p = d.states[id];
   /* fan: the part-cooling fan percent that previews use, or null unless the printer link is live. */
@@ -207,12 +317,16 @@ export function Lights(): JSX.Element | null {
       <div class="group">
         <div class="panel">
           <div class="row"><Icon i={power} /><div class="grow"><b>{t('light_bar')}</b></div><PowerSwitch /></div>
-          <div class="row" id="modeRow" hidden={c.source === 'none'}>
+          {/* Without a printer source the bar cannot follow a printer, so the control offers Custom color and Music only. Short labels keep three segments on one line on a phone; the title gives the full name. */}
+          <div class="row" id="modeRow">
             <Icon i={slidersHorizontal} />
             <div class="grow"><b>{t('mode_title')}</b></div>
             <div class="seg" role="group" aria-label={t('mode_title')}>
-              <button type="button" data-mode="printer" aria-pressed={c.light.mode === 'printer'} onClick={() => setMode('printer')}>{t('mode_printer')}</button>
-              <button type="button" data-mode="manual" aria-pressed={c.light.mode === 'manual'} onClick={() => setMode('manual')}>{t('mode_manual')}</button>
+              {none
+                ? null
+                : <button type="button" data-mode="printer" title={t('mode_printer')} aria-pressed={c.light.mode === 'printer'} onClick={() => setMode('printer')}>{t('mode_printer_s')}</button>}
+              <button type="button" data-mode="manual" title={t('mode_manual')} aria-pressed={m} onClick={() => setMode('manual')}>{t('mode_manual_s')}</button>
+              <button type="button" data-mode="music" aria-pressed={mu} onClick={() => setMode('music')}>{t('mode_music')}</button>
             </div>
           </div>
           <label class="field">
@@ -236,7 +350,6 @@ export function Lights(): JSX.Element | null {
           </label>
         </div>
       </div>
-      <p class="soon"><Icon i={audioLines} /><span>{t('music_soon')}</span></p>
       <div class="group" id="manualGroup" hidden={!m}>
         <h2>{t('your_light')}</h2>
         <div class="panel">
@@ -246,6 +359,52 @@ export function Lights(): JSX.Element | null {
             <div class="form2">
               {/* The label is "Custom", so the color input reads "Custom color" and not "Custom color color". */}
               <ProfileFields p={d.manual} label={t('th_custom')} onChange={np => patchDraft({ manual: np })} />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="group" id="musicGroup" hidden={!mu}>
+        <h2>{t('music_title')}</h2>
+        <div class="panel">
+          <p class="helptext" id="musicHelp">{t(none ? 'music_help' : 'music_help_printer')}</p>
+          <MicRow state={s?.light.mic ?? 'off'} power={s?.light.power ?? c.light.power} />
+          <LevelMeter on={mu && screen.value === 'lights'} />
+          <div class="editor" id="musicEd">
+            <div class="form2">
+              <div class="full">
+                <span class="lbl" id="mfxL">{t('effect')}</span>
+                <div class="seg" role="group" aria-labelledby="mfxL" aria-describedby="mfxH">
+                  {MUSIC_FXS.map(k => (
+                    <button key={k} type="button" data-mfx={k} aria-pressed={md.effect === k} onClick={() => patchMusic({ effect: k })}>{t(`mfx_${k}`)}</button>
+                  ))}
+                </div>
+                <small class="hint" id="mfxH" style={{ 'margin-top': '6px' }}>{t(`mfx_${md.effect}_h`)}</small>
+              </div>
+              <label>
+                <span class="lbl">{t('color')}</span>
+                <span class="color">
+                  <input type="color" data-mk="color" value={md.color} aria-label={t('color_of', t('music_title'))} onInput={e => patchMusic({ color: e.currentTarget.value })} />
+                  <span class="mono" data-hex>{md.color}</span>
+                </span>
+              </label>
+              <label>
+                <span class="lbl">{t('brightness')} <output>{md.brightness}%</output></span>
+                <input type="range" min="0" max="100" value={md.brightness} data-mk="brightness" onInput={e => patchMusic({ brightness: +e.currentTarget.value })} />
+              </label>
+              <div>
+                <label>
+                  <span class="lbl">{t('music_speed')} <output>{md.speed}</output></span>
+                  <input type="range" min="1" max="100" value={md.speed} data-mk="speed" aria-describedby="mspH" onInput={e => patchMusic({ speed: +e.currentTarget.value })} />
+                </label>
+                <small class="hint" id="mspH" style={{ 'margin-top': '6px' }}>{t('music_speed_h')}</small>
+              </div>
+              <div>
+                <label>
+                  <span class="lbl">{t('sensitivity')} <output>{md.sensitivity}</output></span>
+                  <input type="range" min="1" max="100" value={md.sensitivity} data-mk="sensitivity" aria-describedby="msnH" onInput={e => patchMusic({ sensitivity: +e.currentTarget.value })} />
+                </label>
+                <small class="hint" id="msnH" style={{ 'margin-top': '6px' }}>{t('sensitivity_h')}</small>
+              </div>
             </div>
           </div>
         </div>

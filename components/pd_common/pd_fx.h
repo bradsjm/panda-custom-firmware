@@ -69,6 +69,28 @@ uint32_t pd_fx_clock_tick(pd_fx_clock_t *clock, uint32_t time_ms, pd_fx_t fx, ui
  */
 void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params);
 
+/** Caller-owned state of the music renderer. Zero it on entry to music mode. */
+typedef struct {
+    uint16_t env_q8;       /**< Envelope after sensitivity, 0..255 in 1/256 steps. */
+    uint16_t flash_q8;     /**< Beat flash level, 0..255 in 1/256 steps. */
+    uint16_t peak_q8;      /**< Peak mark of the level effect, 0..255 in 1/256 steps. */
+    uint16_t peak_hold_ms; /**< Milliseconds left in the peak hold. */
+    uint32_t beat_seq;     /**< Beat sequence of the previous frame. */
+    uint32_t last_ms;      /**< Render time of the previous frame. */
+    uint8_t hue_offset;    /**< Hue rotation of the beat flash, 0..255. */
+    bool beat_seen;        /**< True after the first beat flash since the reset. */
+    bool primed;           /**< True when the state holds a previous frame. */
+} pd_fx_music_state_t;
+
+/**
+ * Renders one music frame from the latest sound features. The caller owns the state and zeroes it
+ * on entry to music mode. The renderer applies the sensitivity scale, then an envelope with an
+ * immediate attack and a release of about 1.5 s at speed 1 and 80 ms at speed 100. Without a live
+ * input the whole bar shows the dim base glow of the profile color.
+ */
+void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd_audio_level_t *in,
+                 uint32_t now_ms, pd_fx_music_state_t *st);
+
 /** Renders a progress bar: full pixels, one partial boundary pixel, then the rest color. */
 void pd_fx_fill(pd_fx_frame_t *out, size_t count, pd_rgb_t color, pd_rgb_t rest, int progress);
 

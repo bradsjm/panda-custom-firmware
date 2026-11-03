@@ -39,7 +39,8 @@ The host defaults to `pandastatus.local`.
 ## Host tests
 
 ```bash
-bash test/host/fx/run.sh        # light effects, progress fill, gamma, current limit
+bash test/host/fx/run.sh        # light effects, music effects, progress fill, gamma, current limit
+bash test/host/audio/run.sh     # sound level, noise gate, automatic gain, beat detection
 bash test/host/printer/run.sh   # Bambu report merge, phases, HMS, HA input, SSDP parser
 bash test/host/settings/run.sh  # settings validation, secrets, NVS save, size limit
 bash test/host/ota/run.sh       # wrong-product check of the OTA image head

@@ -3,7 +3,7 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
-import { bound, cfg, logAdd, manualMode, screen, setupStep, st } from '../store';
+import { bound, cfg, logAdd, manualMode, musicMode, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
   cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer,
@@ -41,9 +41,9 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   if (src === 'none') {
     return (
       <div id="hero" class="panel hero">
-        <p class="file">{t('h_manual_file')}</p>
+        <p class="file">{t(musicMode.value ? 'h_music_file' : 'h_manual_file')}</p>
         <div class="hero-row"><h2>{t(s.light.power ? 'h_manual_on' : 'h_manual_off')}</h2></div>
-        <p style={{ color: 'var(--text-2)' }}>{t('h_manual_p')}</p>
+        <p style={{ color: 'var(--text-2)' }}>{t(musicMode.value ? 'h_music_p' : 'h_manual_p')}</p>
         <div class="btns" style={{ padding: '16px 0 0' }}>
           <a class="btn primary" href="#lights"><Icon i={lightbulb} />{t('h_change_light')}</a>
           <a class="btn" href="#setup" onClick={() => (setupStep.value = 3)}><Icon i={printer} />{t('h_connect')}</a>
@@ -166,8 +166,8 @@ export function Status(): JSX.Element | null {
   const name = P.name || c.printer.name || t('your_printer');
   /* tone: the printer dot class. */
   const tone = ({ live: 'ok', connecting: '', stale: 'warn', offline: 'warn', auth_failed: 'bad', off: '' } as Record<Link, string>)[link] ?? '';
-  /* now: the state the bar follows, when the data is live; pct: the progress of that state. */
-  const now = link === 'live' && !manualMode.value ? s.light.state : '';
+  /* now: the state the bar follows, when the data is live and the bar follows the printer; pct: the progress of that state. */
+  const now = link === 'live' && !manualMode.value && !musicMode.value ? s.light.state : '';
   const pct = now && (P.phase === 'printing' || P.phase === 'paused') && P.progress !== null ? P.progress : -1;
   return (
     <section class="screen" data-screen="status" aria-labelledby="h-status" hidden={screen.value !== 'status'}>
@@ -266,7 +266,7 @@ export function Status(): JSX.Element | null {
             <Icon i={viaHA ? house : src === 'none' ? lightbulb : printer} />
             <div class="grow">
               <b>{src === 'none' || (src === 'bambu' && !bound.value) ? t('no_printer') : name}</b>
-              <small>{src === 'none' ? t('pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [P.model || c.printer.model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
+              <small>{src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [P.model || c.printer.model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
             </div>
             <span class={`dot ${src === 'none' ? '' : tone}`} />
             <span class="val">{src === 'none' ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : t(viaHA && link === 'offline' ? 'lh_offline' : `l_${link}`)}</span>

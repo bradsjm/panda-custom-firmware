@@ -564,6 +564,343 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
     }
 }
 
+/** Release time from full to zero at music speed 1, in milliseconds. */
+static const uint32_t k_music_release_slow_ms = 1500u;
+
+/** Release time from full to zero at music speed 100, in milliseconds. */
+static const uint32_t k_music_release_fast_ms = 80u;
+
+/** Full-scale value of the 8-bit envelope in 1/256 steps. */
+static const uint32_t k_music_full_q8 = 255u * 256u;
+
+/** Hold time of the peak pixel of the level effect, in milliseconds. */
+static const uint32_t k_music_peak_hold_ms = 500u;
+
+/** Hue distance between two beat flashes on the 256-step wheel. */
+static const uint8_t k_music_hue_step = 40u;
+
+/**
+ * Intensity of the base glow before gamma, 20 percent of full scale. After gamma 2.2 this is about
+ * 3 percent light, so the glow stays visible at 50 percent master brightness.
+ */
+static const uint8_t k_music_glow = 51u;
+
+/** Returns the release time in milliseconds from full to zero for a music speed 1..100. */
+static uint32_t music_release_ms(uint8_t speed)
+{
+    /* The speed clamped to the documented range. */
+    uint32_t s = speed < 1u ? 1u : (speed > 100u ? 100u : speed);
+
+    /* The fall time falls in a straight line from 1.5 s at speed 1 to 80 ms at speed 100. */
+    return k_music_release_slow_ms -
+           ((k_music_release_slow_ms - k_music_release_fast_ms) * (s - 1u)) / 99u;
+}
+
+/** Returns the sensitivity gain in 1/256 steps: 0.25 at 1, 1 at 50, and 4 at 100. */
+static uint16_t music_gain_q8(uint8_t sensitivity)
+{
+    /* The sensitivity clamped to the documented range. */
+    uint32_t s = sensitivity < 1u ? 1u : (sensitivity > 100u ? 100u : sensitivity);
+
+    if (s <= 50u) {
+        /* The first segment rises from a quarter to one. */
+        return (uint16_t)(64u + (192u * (s - 1u)) / 49u);
+    }
+    /* The second segment rises from one to four. */
+    return (uint16_t)(256u + (768u * (s - 50u)) / 50u);
+}
+
+/** Returns the sound level after the sensitivity gain, clamped to 255. */
+static uint8_t music_level(uint8_t level, uint8_t sensitivity)
+{
+    /* The scaled level, rounded to the nearest step. */
+    uint32_t scaled = ((uint32_t)level * music_gain_q8(sensitivity) + 128u) / 256u;
+
+    return (uint8_t)(scaled > 255u ? 255u : scaled);
+}
+
+/** Returns a 0..255 level in 1/256 steps after one release interval of dt_ms. */
+static uint16_t music_release_q8(uint16_t value_q8, uint32_t dt_ms, uint32_t fall_ms)
+{
+    /* The release step of this frame in 1/256 steps. */
+    uint32_t step;
+
+    if (dt_ms == 0u || value_q8 == 0u) {
+        return value_q8;
+    }
+    if (dt_ms >= fall_ms) {
+        /* A frame longer than the whole fall takes the value to zero. */
+        return 0u;
+    }
+    step = (k_music_full_q8 * dt_ms) / fall_ms;
+    if (step >= value_q8) {
+        return 0u;
+    }
+    return (uint16_t)(value_q8 - step);
+}
+
+/** Scales one colour by a 0..255 factor. */
+static pd_rgb_t music_scale_color(pd_rgb_t color, uint8_t factor)
+{
+    /* The scaled colour. */
+    pd_rgb_t out;
+
+    out.r = scale_u8(color.r, factor);
+    out.g = scale_u8(color.g, factor);
+    out.b = scale_u8(color.b, factor);
+    return out;
+}
+
+/** Returns the largest channel of a colour. */
+static uint8_t music_max_channel(pd_rgb_t color)
+{
+    /* The largest of the three channels. */
+    uint8_t max = color.r > color.g ? color.r : color.g;
+
+    return color.b > max ? color.b : max;
+}
+
+/** Returns the smallest channel of a colour. */
+static uint8_t music_min_channel(pd_rgb_t color)
+{
+    /* The smallest of the three channels. */
+    uint8_t min = color.r < color.g ? color.r : color.g;
+
+    return color.b < min ? color.b : min;
+}
+
+/** Returns the hue of a colour on the 256-step wheel, 0..255. A grey colour returns 0. */
+static uint8_t music_color_hue(pd_rgb_t color)
+{
+    /* The largest and smallest channel of the colour. */
+    uint8_t max = music_max_channel(color);
+    uint8_t min = music_min_channel(color);
+    /* The distance between the channels; zero means a grey colour. */
+    uint8_t delta = (uint8_t)(max - min);
+    /* The hue in wheel steps before the wrap into 0..255. */
+    int32_t hue;
+
+    if (delta == 0u) {
+        return 0u;
+    }
+    if (max == color.r) {
+        hue = ((int32_t)color.g - (int32_t)color.b) * 43 / (int32_t)delta;
+    } else if (max == color.g) {
+        hue = 86 + ((int32_t)color.b - (int32_t)color.r) * 43 / (int32_t)delta;
+    } else {
+        hue = 172 + ((int32_t)color.r - (int32_t)color.g) * 43 / (int32_t)delta;
+    }
+    if (hue < 0) {
+        hue += 256;
+    }
+    return (uint8_t)hue;
+}
+
+/** Returns one channel of a wheel colour after the saturation of the base colour is applied. */
+static uint8_t music_tint(uint8_t max, uint8_t sat, uint8_t wheel)
+{
+    /* Weight of the wheel colour after the desaturation, 0..255. */
+    uint32_t mix = (255u - sat) + ((uint32_t)sat * wheel + 127u) / 255u;
+
+    return (uint8_t)(((uint32_t)max * mix + 127u) / 255u);
+}
+
+/** Returns a colour with its hue moved by offset steps on the 256-step wheel. */
+static pd_rgb_t music_hue_shift(pd_rgb_t color, uint8_t offset)
+{
+    /* The largest and smallest channel of the colour. */
+    uint8_t max = music_max_channel(color);
+    uint8_t min = music_min_channel(color);
+    /* The distance between the channels; zero means a grey colour. */
+    uint8_t delta = (uint8_t)(max - min);
+    /* Saturation of the colour, 0..255. */
+    uint8_t sat;
+    /* The wheel colour at the moved hue. */
+    pd_rgb_t wheel;
+    /* The shifted colour. */
+    pd_rgb_t out;
+
+    if (offset == 0u || delta == 0u || max == 0u) {
+        return color;
+    }
+    sat = (uint8_t)(((uint32_t)delta * 255u + max / 2u) / max);
+    wheel = hue_rgb((uint8_t)(music_color_hue(color) + offset));
+    out.r = music_tint(max, sat, wheel.r);
+    out.g = music_tint(max, sat, wheel.g);
+    out.b = music_tint(max, sat, wheel.b);
+    return out;
+}
+
+/** Draws the level effect: lit pixels from the start, a boundary pixel, a peak pixel, and the glow. */
+static void music_render_level(pd_fx_frame_t *out, const pd_music_t *m, const pd_fx_music_state_t *st)
+{
+    /* The base glow of every unlit pixel. */
+    pd_rgb_t glow = music_scale_color(m->color, k_music_glow);
+    /* The lit length in 1/256 pixel units. */
+    uint32_t lit_q8 = ((uint32_t)out->count * 256u * (uint32_t)(st->env_q8 >> 8)) / 255u;
+    /* Number of fully lit pixels. */
+    size_t full = lit_q8 >> 8;
+    /* Lit fraction of the boundary pixel, 0..255. */
+    uint8_t frac = (uint8_t)(lit_q8 & 0xFFu);
+
+    if (full > out->count) {
+        full = out->count;
+    }
+    for (size_t i = 0; i < out->count; i++) {
+        out->px[i] = glow;
+    }
+    for (size_t i = 0; i < full; i++) {
+        out->px[i] = m->color;
+    }
+    if (full < out->count && frac > 0u) {
+        /* The boundary pixel blends the main colour with the glow. */
+        out->px[full] = blend_q8(m->color, glow, frac);
+    }
+    /* The peak pixel stays above the bar until its hold ends, then falls. */
+    if (st->peak_q8 > st->env_q8) {
+        /* Peak position in 1/256 pixel units. */
+        uint32_t pos_q8 = ((uint32_t)out->count * (uint32_t)st->peak_q8) / 255u;
+        /* Pixel index of the peak, clamped to the last pixel. */
+        size_t idx = pos_q8 >> 8;
+
+        if (idx >= out->count) {
+            idx = out->count - 1u;
+        }
+        out->px[idx] = m->color;
+    }
+}
+
+/** Renders one music frame from the sound level and the beat sequence. */
+void pd_fx_music(pd_fx_frame_t *out, size_t count, const pd_music_t *m, const pd_audio_level_t *in,
+                 uint32_t now_ms, pd_fx_music_state_t *st)
+{
+    /* The clamped pixel count of the frame. */
+    size_t n = clamp_count(count);
+    /* Milliseconds since the previous frame, zero on the first frame. */
+    uint32_t dt;
+    /* Release time from full to zero for the profile speed. */
+    uint32_t fall_ms;
+    /* The sound level after the sensitivity gain, 0..255. */
+    uint8_t target;
+
+    if (out == NULL) {
+        return;
+    }
+    out->count = n;
+    if (n == 0) {
+        return;
+    }
+    if (m == NULL || st == NULL) {
+        memset(out->px, 0, n * sizeof(out->px[0]));
+        return;
+    }
+
+    dt = st->primed ? (uint32_t)(now_ms - st->last_ms) : 0u;
+    fall_ms = music_release_ms(m->speed);
+    /* The first frame adopts the current beat sequence, so no stale beat flashes. */
+    if (!st->primed) {
+        st->beat_seq = in != NULL ? in->beat_seq : 0u;
+    }
+
+    /* Without capture there is no envelope: the bar shows only the base glow. */
+    if (in == NULL || !in->live) {
+        st->env_q8 = 0u;
+        st->flash_q8 = 0u;
+        st->peak_q8 = 0u;
+        st->peak_hold_ms = 0u;
+        st->primed = true;
+        st->last_ms = now_ms;
+        if (in != NULL) {
+            st->beat_seq = in->beat_seq;
+        }
+        fill_color(out, music_scale_color(m->color, k_music_glow));
+        return;
+    }
+
+    target = music_level(in->level, m->sensitivity);
+    /* Attack is immediate; a lower target releases at the speed of the profile. */
+    if (!st->primed || (uint32_t)target * 256u >= st->env_q8) {
+        st->env_q8 = (uint16_t)((uint32_t)target * 256u);
+    } else if (dt > 0u) {
+        st->env_q8 = music_release_q8(st->env_q8, dt, fall_ms);
+        if (st->env_q8 < (uint16_t)((uint32_t)target * 256u)) {
+            st->env_q8 = (uint16_t)((uint32_t)target * 256u);
+        }
+    }
+
+    /* The peak mark tracks the highest level, holds about half a second, then falls. */
+    if (m->fx == PD_MFX_LEVEL) {
+        if (st->env_q8 >= st->peak_q8) {
+            st->peak_q8 = st->env_q8;
+            st->peak_hold_ms = (uint16_t)k_music_peak_hold_ms;
+        } else if ((uint32_t)st->peak_hold_ms > dt) {
+            st->peak_hold_ms = (uint16_t)(st->peak_hold_ms - dt);
+        } else {
+            /* Time past the end of the hold that the peak falls this frame. */
+            uint32_t rest = dt - st->peak_hold_ms;
+
+            st->peak_hold_ms = 0u;
+            st->peak_q8 = music_release_q8(st->peak_q8, rest, fall_ms);
+            if (st->peak_q8 < st->env_q8) {
+                st->peak_q8 = st->env_q8;
+            }
+        }
+    } else {
+        st->peak_q8 = 0u;
+        st->peak_hold_ms = 0u;
+    }
+
+    /* A new beat starts a full flash and moves the hue by one step from the profile colour. */
+    if (m->fx == PD_MFX_BEAT) {
+        if (in->beat_seq != st->beat_seq) {
+            if (st->beat_seen) {
+                st->hue_offset = (uint8_t)(st->hue_offset + k_music_hue_step);
+            } else {
+                st->hue_offset = 0u;
+                st->beat_seen = true;
+            }
+            st->flash_q8 = (uint16_t)k_music_full_q8;
+        } else if (dt > 0u) {
+            st->flash_q8 = music_release_q8(st->flash_q8, dt, fall_ms);
+        }
+    } else {
+        st->flash_q8 = 0u;
+    }
+    st->beat_seq = in->beat_seq;
+    st->primed = true;
+    st->last_ms = now_ms;
+
+    switch (m->fx) {
+    case PD_MFX_LEVEL:
+        music_render_level(out, m, st);
+        break;
+    case PD_MFX_BEAT: {
+        /* The flash and the sustained level both drive the bar; the higher one wins. */
+        uint8_t flash = (uint8_t)(st->flash_q8 >> 8);
+        uint8_t env = (uint8_t)(st->env_q8 >> 8);
+        uint8_t lit = flash > env ? flash : env;
+        /* The flash uses the stepped hue; without a flash the bar shows the profile colour. */
+        pd_rgb_t color = flash > 0u ? music_hue_shift(m->color, st->hue_offset) : m->color;
+
+        if (lit < k_music_glow) {
+            fill_color(out, music_scale_color(m->color, k_music_glow));
+        } else {
+            fill_color(out, music_scale_color(color, lit));
+        }
+        break;
+    }
+    case PD_MFX_PULSE:
+    default: {
+        /* The pulse scales the whole bar by the envelope, with the base glow as the minimum. */
+        uint8_t env = (uint8_t)(st->env_q8 >> 8);
+        uint8_t lit = env < k_music_glow ? k_music_glow : env;
+
+        fill_color(out, music_scale_color(m->color, lit));
+        break;
+    }
+    }
+}
+
 /** Blends two frames with a weight of 0..255. */
 void pd_fx_crossfade(pd_fx_frame_t *out, const pd_fx_frame_t *a, const pd_fx_frame_t *b, uint8_t t)
 {

@@ -414,6 +414,8 @@ static char *build_state_json(bool with_type)
         cJSON_AddNullToObject(node, "preview");
     }
     cJSON_AddBoolToObject(node, "color_test", light.color_test);
+    /* Microphone status for music mode: "off", "running", or "failed". */
+    add_string(node, "mic", pd_audio_state());
     add_string(node, "frame", frame_hex);
 
     node = cJSON_AddObjectToObject(root, "wifi");
