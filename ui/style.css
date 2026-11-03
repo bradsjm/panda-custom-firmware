@@ -215,8 +215,10 @@ button.node[aria-pressed=true] small{color:var(--text-2)}
 }
 
 /* Lights: theme cards with a live mini strip. Selected: a 1.5px accent ring and the soft accent fill. */
+/* Phone: two columns, and the Custom card fills the last row. From 640px: one row of five cards. */
 .themes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media (min-width:640px){.themes{grid-template-columns:repeat(4,1fr)}}
+.theme.custom{grid-column:1/-1}
+@media (min-width:640px){.themes{grid-template-columns:repeat(5,1fr)}.theme.custom{grid-column:auto}}
 .theme{text-align:left;padding:12px;border-radius:var(--r-lg);border:0;background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow-1),0 0 0 1px var(--line);transition:box-shadow .15s ease-out,background-color .15s ease-out}
 .theme:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}
 .theme[aria-pressed=true]{background:var(--accent-fill);box-shadow:var(--shadow-1),0 0 0 1.5px var(--accent)}

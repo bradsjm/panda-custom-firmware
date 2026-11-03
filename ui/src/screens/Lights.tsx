@@ -37,6 +37,14 @@ const sel = signal<LightState>(STATES.includes(storedSel) ? storedSel : 'printin
 const draft = signal<LightSettings | null>(null);
 /* The saved light settings that the draft started from. */
 const base = signal<LightSettings | null>(null);
+/* True when the user picked the Custom theme card, as stored in the browser. It shows the state editor without Advanced. */
+const custom = signal(prefs.get('custom', false));
+
+/* Selects or clears the Custom theme card and keeps the choice in the browser. It changes no light settings. */
+function setCustom(v: boolean): void {
+  custom.value = v;
+  prefs.set('custom', v);
+}
 
 /* Deep copy through JSON, which also works in older web views. */
 function clone<T>(o: T): T {
@@ -120,11 +128,12 @@ async function saveLight(): Promise<void> {
   await saveCfg({ light: patch });
 }
 
-/* Replaces the six draft states with a theme, saves at once, and tells the user. */
+/* Replaces the six draft states with a theme, clears the Custom card, saves at once, and tells the user. */
 async function pickTheme(id: ThemeId): Promise<void> {
   /* d: the draft. */
   const d = draft.value;
   if (!d) return;
+  setCustom(false);
   draft.value = { ...d, states: clone(THEMES[id].states) };
   try {
     await saveLight();
@@ -134,7 +143,7 @@ async function pickTheme(id: ThemeId): Promise<void> {
   }
 }
 
-/* Saves the printer/own-light mode at once. */
+/* Saves the printer/custom-color mode at once. */
 async function setMode(mode: 'printer' | 'manual'): Promise<void> {
   try {
     await saveCfg({ light: { mode } });
@@ -179,6 +188,8 @@ export function Lights(): JSX.Element | null {
   /* th: the theme that matches the draft; dirty: true when the draft has unsaved changes. */
   const th = themeOf(d.states);
   const dirty = lDirty();
+  /* customSel: true when the Custom card is selected, by the user or because no theme matches the draft. */
+  const customSel = custom.value || th === '';
   return (
     <section class="screen" data-screen="lights" aria-labelledby="h-lights" hidden={screen.value !== 'lights'}>
       <h1 id="h-lights">{t('nav_lights')}</h1>
@@ -222,7 +233,8 @@ export function Lights(): JSX.Element | null {
           <div class="editor" style={{ 'border-top': '0' }} id="manualEd">
             <LedStrip n={20} class="mini" style={{ 'margin-bottom': '12px' }} frame={tm => fxFrame(d.manual, tm, 20, 60)} />
             <div class="form2">
-              <ProfileFields p={d.manual} label={t('your_light')} onChange={np => patchDraft({ manual: np })} />
+              {/* The label is "Custom", so the color input reads "Custom color" and not "Custom color color". */}
+              <ProfileFields p={d.manual} label={t('th_custom')} onChange={np => patchDraft({ manual: np })} />
             </div>
           </div>
         </div>
@@ -231,16 +243,23 @@ export function Lights(): JSX.Element | null {
         <h2>{t('theme')}</h2>
         <div class="themes" id="themes">
           {THEME_IDS.map(tid => (
-            <button key={tid} type="button" class="theme" data-theme={tid} aria-pressed={th === tid} onClick={() => pickTheme(tid)}>
+            <button key={tid} type="button" class="theme" data-theme={tid} aria-pressed={th === tid && !custom.value} onClick={() => pickTheme(tid)}>
               <LedStrip n={20} class="mini" frame={tm => fxFrame(THEMES[tid].states.printing, tm, 20, 60)} />
               <b>{t(`th_${tid}`)}</b>
               <small>{t(`th_${tid}_n`)}</small>
             </button>
           ))}
+          {/* The Custom card previews the draft Printing light and shows the state editor below. */}
+          <button type="button" class="theme custom" data-theme="custom" aria-pressed={customSel} onClick={() => setCustom(true)}>
+            <LedStrip n={20} class="mini" frame={tm => fxFrame(d.states.printing, tm, 20, 60)} />
+            <b>{t('th_custom')}</b>
+            <small>{t('th_custom_n')}</small>
+          </button>
         </div>
         <p class="hint" id="customHint" style={{ margin: '8px 4px 0' }} hidden={!!th}>{t('theme_custom')}</p>
       </div>
-      <div class="group" data-adv-only id="statesGroup" hidden={c.source === 'none'}>
+      {/* The state editor needs Advanced unless the Custom card is selected. */}
+      <div class="group" data-adv-only={customSel ? undefined : ''} id="statesGroup" hidden={c.source === 'none'}>
         <h2>{t('each_state')}</h2>
         <div class="panel">
           <div class="lifewrap">
