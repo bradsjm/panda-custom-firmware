@@ -28,7 +28,7 @@ The table covers the documented stock functions and the V2.0.0 UI. Older manual 
 | Direct Bambu LAN MQTT | Improve | Bounded report handling, partial-report merge, stale indication, and reconnect. |
 | Idle, download, preparation, printing, pause, completion, and error indication | Improve | Use seven clear states. Unknown data must not look like a successful print. |
 | Printing progress fill | Improve | Smooth fill with a partly lit boundary pixel. |
-| Seven effects: static, breathing, strobing, wave, marquee, color cycle, rainbow | Keep | Seven stock effects plus two temperature effects. Keep the list small. No large effect catalogue. |
+| Seven effects: static, breathing, strobing, wave, marquee, color cycle, rainbow | Keep | Seven stock effects, two temperature effects, and a Cylon scanner. Keep the list small. No large effect catalogue. |
 | H2D-style mode and state settings | Improve | Rename it **Printer status**. Provide useful defaults and compact advanced state profiles. |
 | Power, brightness, color, and effect speed | Keep | One consistent control model in the UI and HA. |
 | LED reverse | Keep | Reverse the finished frame, including progress direction. |
@@ -309,7 +309,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | `sensor`: IP address, `diagnostic` | Station IPv4 address. |
 | `sensor`: Last restart, `diagnostic` | `timestamp` device class, computed from the boot uptime. |
 
-The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status**, the seven stock effects, and the two temperature effects. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
+The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status**, the seven stock effects, the two temperature effects, and the Cylon scanner. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
 
 Report requested brightness and base color, not each animation frame. Include the rendered state and standby flag in the summary. During standby, report the light as off. An HA ON command wakes it. In Printer status mode, errors and completion do not change the selected effect name.
 
@@ -345,9 +345,13 @@ Default behavior:
 - Error: slow red pulse. Avoid a rapid flash by default.
 - Unknown: dim blue breathing, with the link reason in the UI.
 
-Keep the seven stock effects and add two temperature effects. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
+Keep the seven stock effects and add two temperature effects and one Cylon scanner. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
 
 The two temperature effects follow the nozzle temperature; `temperature` shows one color for the whole bar on a scale from blue at 40 °C and below to pure red at 300 °C and above. The color is the hue wheel from blue through cyan, green, yellow, and orange: `k = clamp((T - 40) / 260, 0, 1)`, hue `172 × (1 - k)` on the 256-step wheel. `thermometer` fills a bar from the cold point toward the nozzle target. The top is `nozzle_target` when it is known and above 40 °C, otherwise 300 °C, so a heater that is off shows the cool-down on the full scale. The filled fraction is `clamp((nozzle - 40) / (top - 40), 0, 1)`, at least one LED. Each lit LED shows the color of the temperature it stands for, `40 + (i + 0.5) / n × (top - 40)`, and the boundary LED blends toward `rest`. A full bar means the target is reached. An unknown nozzle temperature, which covers the Home Assistant source, the None source, a link that is not live, and a link without a report, shows the profile `color` as a static fill. The live-link rule matches the part-cooling fan rule. Both effects ignore `fill`, `speed`, and `speed_fan`; `thermometer` uses `rest`. There is no smoothing: each frame follows the reported temperature.
+
+`cylon` copies the eye scanner of the 1978 Battlestar Galactica Cylon Centurion helmet. The prop had 32 incandescent lamps in one row, and the fourth lamp lit as the first one faded, so about 3 lamps glowed at once: a bright head and a tail that cooled behind it. ([Cylon helmet][cylon-helmet])
+
+The head moves on a triangle wave, so it bounces at both ends, and one `speed` period is one round trip. For the head position `h` and the LED index `i`, the warm-up glow is `lead = max(0, 1 - |h - i|)`. The distance `d` since the head last passed an LED gives the cooling tail `trail = exp(-3d / W)`, with the tail length `W = max(1.5, 3(n - 1) / 31)` LEDs: 3/32 of the bar, at least 1.5 LEDs. Each LED shows `max(lead, trail)^(1/2.2)` times `color`. The 1/2.2 power pre-compensates the gamma stage of the output chain, so the tail stays visible on the strip. The firmware uses a 134-entry cooling table and integer math, because the ESP32-C3 has no FPU and the host tests do not link the math library. Speed 60 gives about 1.5 s per round trip and looks like the screen sweep. The original sweep rate is not documented.
 
 Fan-driven speed: a profile with `speed_fan` on follows the printer's part-cooling fan. The UI offers it for Preparing, Printing, and Paused. The effective speed is `speed + (100 - speed) × fan / 100`, with `fan` in percent, so the profile speed is the slowest speed and a full fan gives 100. Only the direct Bambu source reports the fan (`cooling_fan_speed`, 0..15). With the HA source or an unknown fan, the profile speed applies. When the effective speed changes, the effect keeps its position in the current cycle, so a fan or settings change alters the speed without a jump in the animation.
 
@@ -559,3 +563,4 @@ Local V1 evidence: [hardware.md](hardware.md). External references supplied patt
 [lit]: https://lit.dev/docs/
 [gamma]: https://learn.adafruit.com/led-tricks-gamma-correction/the-quick-fix
 [power]: https://learn.adafruit.com/adafruit-neopixel-uberguide/powering-neopixels
+[cylon-helmet]: http://cylon-knight.com/helmet.htm

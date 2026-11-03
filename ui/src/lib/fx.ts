@@ -95,6 +95,13 @@ export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number
       case 'rainbow': c = hsv(((i / n) + x * 0.25) % 1); break;
       case 'temperature': c = tempColor(nozzle); break;
       case 'thermometer': c = i < warm ? tempColor(40 + (i + 0.5) / n * (top - 40)) : hex(p.rest || '#000000'); break;
+      case 'cylon': {
+        /* L: last LED index; u: round-trip fraction; s: unfolded head path; h: head position; w: tail length; d: LEDs since the head passed i. */
+        const L = n - 1, u = ((x % 1) + 1) % 1, s = u * 2 * L, h = s <= L ? s : 2 * L - s, w = Math.max(1.5, 3 * L / 31);
+        const d = s >= 2 * L - i ? s - (2 * L - i) : s >= i ? s - i : s + i;
+        c = sc(base, Math.max(1 - Math.abs(h - i), Math.exp(-3 * d / w)) ** (1 / 2.2));
+        break;
+      }
       default: c = base;
     }
     if (fill && i >= lit) c = hex(p.rest || '#000000');

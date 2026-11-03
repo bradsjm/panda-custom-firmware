@@ -67,6 +67,7 @@ static const char *const s_effect_names[] = {
     "Rainbow",
     "Temperature",
     "Thermometer",
+    "Cylon",
 };
 
 /** Number of entries in the effect name table. */

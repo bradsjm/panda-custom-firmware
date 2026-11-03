@@ -215,6 +215,7 @@ export const zh: Partial<Record<Key, string>> = {
   fx_rainbow: '彩虹',
   fx_temperature: '温度',
   fx_thermometer: '温度计',
+  fx_cylon: '赛昂',
   fx_temperature_hint: '跟随喷嘴温度：冷时蓝色，300 °C 时红色。没有温度时显示上面的颜色。',
   fx_thermometer_hint: '向目标温度填充，颜色随温度变化。灯条全亮表示已达到目标温度。',
   fx_temp_off: '需要直接连接打印机。在此之前显示上面的颜色。',

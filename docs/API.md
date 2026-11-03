@@ -45,7 +45,7 @@ Values and ranges:
 | `source` | `"bambu"`, `"ha"`, `"none"` |
 | `light.mode` | `"printer"`, `"manual"`. `"music"` is reserved and rejected in this release. |
 | `light.brightness` | 0..100 |
-| profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer` |
+| profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `cylon` |
 | profile `brightness` | 0..100 |
 | profile `speed` | 1..100. With `speed_fan` true, this is the slowest speed. |
 | profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it; the UI shows it for `preparing`, `printing`, and `paused`. |
@@ -61,6 +61,10 @@ Temperature effects follow the nozzle temperature of the Bambu source; without i
 They ignore `fill`, `speed`, and `speed_fan`; `thermometer` uses `rest`.
 Firmware older than 0.1.13 rejects these names and loads default settings, so switch profiles off them
 before a downgrade.
+
+`cylon` sweeps one lit head back and forth with a fading tail, in `color`. One `speed` period is one
+round trip. It honors `fill` like the other animated effects. Firmware older than 0.1.16 rejects
+`cylon` and loads default settings, so switch profiles off it before a downgrade.
 
 Without credentials (`GET /api/settings`, default export), the secret fields are omitted and
 replaced by booleans: `wifi.password_set`, `wifi.ap_password_set`, `printer.access_code_set`, `ha.password_set`.
@@ -271,7 +275,8 @@ Components:
 | `last_restart` | `sensor` | Last restart | `diagnostic` |
 
 Unique IDs are `panda_status_<id>_<key>`. The light lists the effects `Printer status`, `Static`,
-`Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, and `Thermometer`.
+`Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, `Thermometer`, and
+`Cylon`.
 The Mode select shows `Printer status` and `Custom color`. Its commands still send `printer` or
 `manual` on `<base>/mode/set`.
 Standby timeout uses the unit `min` and the device class `duration`.

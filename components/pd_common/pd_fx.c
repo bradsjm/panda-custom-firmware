@@ -71,6 +71,15 @@ static const uint8_t k_gamma[256] = {
     248, 251, 253, 255,
 };
 
+/** Filament cooling tail: round(255 * exp(-3k/64)), k = tail distance in 1/64 tail lengths. 134 entries; 0 beyond. */
+static const uint8_t k_cylon_tail[134] = {
+    255, 243, 232, 222, 211, 202, 192, 184, 175, 167, 160, 152, 145, 139, 132, 126, 120, 115, 110, 105,
+    100, 95, 91, 87, 83, 79, 75, 72, 69, 65, 62, 60, 57, 54, 52, 49, 47, 45, 43, 41, 39, 37, 36, 34, 32,
+    31, 30, 28, 27, 26, 24, 23, 22, 21, 20, 19, 18, 18, 17, 16, 15, 15, 14, 13, 13, 12, 12, 11, 11, 10,
+    10, 9, 9, 8, 8, 8, 7, 7, 7, 6, 6, 6, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+};
+
 /** Clamps a pixel count to the supported range. */
 static size_t clamp_count(size_t count)
 {
@@ -88,6 +97,21 @@ static uint8_t scale_u8(uint8_t value, uint8_t factor)
     uint32_t product = (uint32_t)value * factor + 127u;
 
     return (uint8_t)(product / 255u);
+}
+
+/**
+ * Returns the command value whose gamma table entry reaches lin: the inverse of k_gamma.
+ * The last table entry is 255, so the search always ends.
+ */
+static uint8_t inv_gamma(uint8_t lin)
+{
+    /* The command value walks up from black until the gamma stage reaches the wanted light. */
+    uint8_t cmd = 0;
+
+    while (k_gamma[cmd] < lin) {
+        cmd++;
+    }
+    return cmd;
 }
 
 /** Fills every valid pixel of a frame with one color. */
@@ -218,6 +242,7 @@ static uint32_t cycle_ms(pd_fx_t fx, uint8_t speed)
     case PD_FX_MARQUEE:
     case PD_FX_COLOR_CYCLE:
     case PD_FX_RAINBOW:
+    case PD_FX_CYLON:
         return period;
     case PD_FX_STROBE:
         return strobe_flash_ms(period);
@@ -483,6 +508,52 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
             for (size_t i = full + 1; i < n; i++) {
                 out->px[i] = profile->rest;
             }
+        }
+        break;
+    }
+    case PD_FX_CYLON: {
+        /* Last LED index, so the head can reach both ends of the bar. */
+        uint32_t last = (uint32_t)n - 1u;
+        /* Unfolded head position in Q8 LED units: 0 outbound to 2*last at the far end and back. */
+        uint32_t s = ((params->time_ms % period) * last * 512u) / period;
+        /* Head position on the triangle wave in Q8 LED units, so the head bounces at both ends. */
+        uint32_t head = s <= last * 256u ? s : last * 512u - s;
+        /* Tail length in Q8 LED units: 3/32 of the bar, at least 1.5 LEDs so short bars show a tail. */
+        uint32_t tail_len = 768u * last / 31u;
+
+        if (tail_len < 384u) {
+            tail_len = 384u;
+        }
+        /* The index walks the valid pixels. */
+        for (size_t i = 0; i < n; i++) {
+            /* Q8 position where the head passes this pixel on the way out. */
+            uint32_t out_pos = (uint32_t)i * 256u;
+            /* Q8 position where the head passes this pixel on the way back. */
+            uint32_t back_pos = (2u * last - (uint32_t)i) * 256u;
+            /* Q8 distance the head has travelled since it last passed this pixel. */
+            uint32_t gone = s >= back_pos ? s - back_pos : (s >= out_pos ? s - out_pos : s + out_pos);
+            /* Q8 distance from the head to this pixel, either direction. */
+            int32_t span = (int32_t)head - (int32_t)out_pos;
+            /* Warm-up glow of the head, 0..255: the head lights its own pixel and the one ahead. */
+            uint32_t lead;
+            /* Slot of this pixel in the cooling table. */
+            uint32_t k = gone * 64u / tail_len;
+            /* Cooling tail level of this pixel, 0 once the filament is cold. */
+            uint32_t trail = k < 134u ? k_cylon_tail[k] : 0u;
+            /* Linear light of this pixel before the inverse gamma, 0..255. */
+            uint32_t lin;
+            /* Command value that the gamma stage turns back into that light. */
+            uint8_t level;
+
+            if (span < 0) {
+                span = -span;
+            }
+            lead = span < 256 ? (uint32_t)(256 - span) * 255u / 256u : 0u;
+            lin = trail > lead ? trail : lead;
+            level = inv_gamma((uint8_t)lin);
+            out->px[i].r = scale_u8(profile->color.r, level);
+            out->px[i].g = scale_u8(profile->color.g, level);
+            out->px[i].b = scale_u8(profile->color.b, level);
         }
         break;
     }

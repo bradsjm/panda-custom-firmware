@@ -215,6 +215,7 @@ export const en = {
   fx_rainbow: 'Rainbow',
   fx_temperature: 'Temperature',
   fx_thermometer: 'Thermometer',
+  fx_cylon: 'Cylon',
   fx_temperature_hint: 'Follows the nozzle temperature: blue when cold, red at 300 °C. Shows the color above when there is no temperature.',
   fx_thermometer_hint: 'Fills toward the target temperature, colored by temperature. A full bar means the temperature has reached the target.',
   fx_temp_off: 'Needs the direct printer connection. Shows the color above until then.',

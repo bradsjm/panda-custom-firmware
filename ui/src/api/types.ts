@@ -5,7 +5,7 @@ export const STATES = ['idle', 'preparing', 'printing', 'paused', 'finished', 'e
 /* The printer state that one light profile belongs to. */
 export type LightState = typeof STATES[number];
 /* Effect names from API.md. */
-export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'temperature', 'thermometer'] as const;
+export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'temperature', 'thermometer', 'cylon'] as const;
 /* One light effect. */
 export type Fx = typeof FXS[number];
 /* The effects that follow the nozzle temperature instead of the profile speed and fill. */

@@ -62,8 +62,8 @@ typedef enum {
 } pd_mode_t;
 
 /**
- * Light effects. The first seven match the stock firmware; the last two follow the nozzle
- * temperature. Order is the wire order.
+ * Light effects. The first seven match the stock firmware; the next two follow the nozzle
+ * temperature; the last is the Cylon scanner. Order is the wire order.
  */
 typedef enum {
     PD_FX_STATIC = 0,
@@ -75,6 +75,7 @@ typedef enum {
     PD_FX_RAINBOW,
     PD_FX_TEMPERATURE, /**< One color for the whole bar, from the nozzle temperature. */
     PD_FX_THERMOMETER, /**< A bar toward the nozzle target, colored by temperature. */
+    PD_FX_CYLON, /**< A Cylon scanner: one head sweeps back and forth with a fading tail. */
     PD_FX_COUNT,
 } pd_fx_t;
 

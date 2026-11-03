@@ -40,7 +40,7 @@ const pd_product_t *pd_product(void)
 /** Wire names of the effects, indexed by pd_fx_t. */
 static const char *const s_fx_names[PD_FX_COUNT] = {
     "static", "breathing", "strobe", "wave", "marquee", "color_cycle", "rainbow", "temperature",
-    "thermometer",
+    "thermometer", "cylon",
 };
 
 /** Wire names of the light states, indexed by pd_state_id_t. */

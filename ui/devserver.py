@@ -322,6 +322,14 @@ class Mock:
                 c = [v * 255 for v in colorsys.hsv_to_rgb((x * 0.2) % 1, 1, 1)]
             elif e == "rainbow":
                 c = [v * 255 for v in colorsys.hsv_to_rgb((i / n + x * 0.25) % 1, 1, 1)]
+            elif e == "cylon":
+                # Cylon: last: last LED index; s: unfolded head path; h: bouncing head; w: tail length; d: LEDs since the head passed i.
+                last = n - 1
+                s = (x % 1) * 2 * last
+                h = s if s <= last else 2 * last - s
+                w = max(1.5, 3 * last / 31)
+                d = s - (2 * last - i) if s >= 2 * last - i else (s - i if s >= i else s + i)
+                c = [v * max(1 - abs(h - i), math.exp(-3 * d / w)) ** (1 / 2.2) for v in base]
             else:
                 c = base
             if prof["fill"] and pct >= 0 and e not in ("temperature", "thermometer") and i >= round(n * pct / 100):

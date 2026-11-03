@@ -459,6 +459,89 @@ static void test_temperature(void)
     printf("temperature effects ok\n");
 }
 
+/*
+ * Cylon scanner: the bouncing head, the side the tail sits on, and the tail length.
+ *
+ * Justification. The contract is docs/DESIGN.md section 7: one lit head sweeps to the far end and
+ * back once per period, with an exponential cooling tail of 3/32 of the bar behind it, raised to
+ * 1/2.2 so the gamma stage of the output does not erase it. The plausible defects are a head that
+ * only sweeps one way, a tail drawn ahead of the head instead of behind it, a missing inverse gamma
+ * (a tail that vanishes on the strip), and a tail of a fixed pixel count that ignores the bar
+ * length. test_effects only checks the frame count and the untouched tail, so it catches none of
+ * these.
+ */
+static void test_cylon(void)
+{
+    pd_fx_frame_t frame;
+    pd_profile_t profile = solid_profile(PD_FX_CYLON, (pd_rgb_t){255, 0, 0}, 50);
+    /* Reference frames: the time, the first lit LED, and the red values from there on. */
+    static const struct {
+        uint32_t time_ms;
+        size_t first;
+        uint8_t red[5];
+    } frames[] = {
+        {0u, 0u, {255, 144, 78, 41, 15}},
+        {507u, 8u, {15, 41, 78, 144, 255}},
+        {1014u, 20u, {15, 41, 78, 144, 255}},
+        {1521u, 12u, {255, 144, 78, 41, 15}},
+    };
+
+    /* The head sweeps out and back in one period, and the tail trails it on the side it came from. */
+    for (size_t f = 0; f < sizeof(frames) / sizeof(frames[0]); f++) {
+        pd_fx_params_t in = {.count = 25, .time_ms = frames[f].time_ms, .progress = -1};
+
+        pd_fx_render(&frame, &profile, &in);
+        for (size_t i = 0; i < 25; i++) {
+            /* The red value this LED must show: part of the reference run, otherwise the dark rest. */
+            uint8_t want = (i >= frames[f].first && i - frames[f].first < 5)
+                               ? frames[f].red[i - frames[f].first]
+                               : 0u;
+
+            CHECK(frame.px[i].r == want);
+            CHECK(frame.px[i].g == 0 && frame.px[i].b == 0);
+        }
+    }
+
+    /* The tail scales with the bar: 5 LEDs on a short bar, about 3/32 of the bar on a long one. */
+    {
+        pd_fx_params_t short_in = {.count = 25, .time_ms = 507, .progress = -1};
+        pd_fx_params_t long_in = {.count = 100, .time_ms = 507, .progress = -1};
+        /* Lit LED counts of the two bars at the same phase. */
+        size_t short_lit = 0;
+        size_t long_lit = 0;
+
+        pd_fx_render(&frame, &profile, &short_in);
+        for (size_t i = 0; i < frame.count; i++) {
+            short_lit += frame.px[i].r != 0;
+        }
+        pd_fx_render(&frame, &profile, &long_in);
+        for (size_t i = 0; i < frame.count; i++) {
+            long_lit += frame.px[i].r != 0;
+        }
+        CHECK(short_lit == 5);
+        CHECK(long_lit >= 15);
+    }
+
+    /* The head uses the profile color exactly, and a one- or two-LED bar still shows a lit head. */
+    {
+        pd_profile_t dim = solid_profile(PD_FX_CYLON, (pd_rgb_t){10, 20, 30}, 50);
+        pd_fx_params_t one = {.count = 1, .time_ms = 0, .progress = -1};
+        pd_fx_params_t two = {.count = 2, .time_ms = 507, .progress = -1};
+        /* Phases of the one-LED bar: the head and both ends of the sweep. */
+        static const uint32_t one_times[] = {0u, 500u, 1500u};
+
+        for (size_t k = 0; k < sizeof(one_times) / sizeof(one_times[0]); k++) {
+            one.time_ms = one_times[k];
+            pd_fx_render(&frame, &dim, &one);
+            CHECK(px_is(&frame, 0, 10, 20, 30));
+        }
+        pd_fx_render(&frame, &profile, &two);
+        CHECK(!px_is(&frame, 0, 0, 0, 0) && !px_is(&frame, 1, 0, 0, 0));
+        CHECK(frame.px[0].r == frame.px[1].r);
+    }
+    printf("cylon ok\n");
+}
+
 static void test_effects(void)
 {
     pd_fx_frame_t frame;
@@ -680,7 +763,8 @@ static void test_clock_continuity(void)
 {
     /* Speed steps, like a fan that rises and falls under a profile with a minimum. */
     static const uint8_t speeds[] = {20, 20, 20, 36, 52, 68, 84, 100, 100, 60, 25, 20, 20, 90, 20};
-    static const pd_fx_t fxs[] = {PD_FX_BREATHING, PD_FX_STROBE, PD_FX_WAVE, PD_FX_MARQUEE, PD_FX_COLOR_CYCLE, PD_FX_RAINBOW};
+    static const pd_fx_t fxs[] = {PD_FX_BREATHING, PD_FX_STROBE, PD_FX_WAVE, PD_FX_MARQUEE, PD_FX_COLOR_CYCLE,
+                                  PD_FX_RAINBOW, PD_FX_CYLON};
 
     for (size_t k = 0; k < sizeof(fxs) / sizeof(fxs[0]); k++) {
         pd_fx_t fx = fxs[k];
@@ -817,6 +901,7 @@ int main(void)
     test_strobe_speed_change();
     test_effects();
     test_temperature();
+    test_cylon();
 
     if (g_failures != 0) {
         printf("%d check(s) failed\n", g_failures);
