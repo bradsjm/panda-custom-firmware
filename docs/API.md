@@ -129,6 +129,7 @@ A settings or command body must arrive within about 5 s. A stalled body ends at 
 | `GET /api/wifi/scan` | `{"busy":false,"networks":[{"ssid":"Home","rssi":-52,"secure":true}]}` |
 | `GET /api/printers` | `{"busy":false,"printers":[{"serial","ip","model","name"}]}` |
 | `GET /api/log` | `{"seq":12,"events":[{"t":123,"level":"info","msg":"Printer moved to 192.168.1.63"}]}` |
+| `GET /api/audio` | Audio diagnostics for the music bring-up, see below. `?reset=1` clears the statistics. `?gain_db=N` also queues a microphone gain change (0, 6, … 42 dB). |
 | `POST /ota` | Raw app image. Header `OTA-Type: ota_fw`. Same contract as stock. |
 | `GET /generate_204`, `/hotspot-detect.html`, other unknown non-API paths | `302` to `/` while the hotspot is on. |
 
@@ -140,6 +141,29 @@ A missing or different `OTA-Type` answers `400`.
 The first 112 bytes of the image must belong to this device's ESP-IDF project. Other images answer `400` before
 anything is written to flash, with `not an application image` or
 `image is for "<project>", this device needs "<project>"`.
+
+### Audio diagnostics
+
+`GET /api/audio` reports the ES8311 microphone path. It is a bring-up tool; the UI does not use it.
+
+```json
+{"stage":"running","error":"","i2c_found":["0x18"],"chip_id":"0x8311","chip_ver":0,"gain_db":24,
+ "rate_hz":16000,"window_s":12.5,"rate_measured_hz":16000,"blocks":781,"read_errors":0,
+ "proc_us_last":410,"proc_us_max":690,"block_us":16000,
+ "channels":[{"slot":"left","dc":-12,"rms":41,"rms_dbfs":-58.0,"rms_min":18,"rms_min_dbfs":-65.2,
+              "rms_max":2900,"rms_max_dbfs":-21.1,"peak":160,"peak_max":14100,"clips":0},
+             {"slot":"right","dc":0,"rms":0,"rms_dbfs":-96.0,"...":"same fields"}],
+ "heap_free":98000,"heap_min":71000,"stack_free":2400}
+```
+
+- `stage`: `starting`, `i2c`, `i2s`, `codec`, `running`, or `failed`. `error` gives the reason for `failed`.
+- `i2c_found` lists up to 8 addresses that answered on GPIO2/3. `chip_id` is registers `0xFD`/`0xFE` (`0x8311` for an ES8311), or `null`.
+- Capture is 16-bit stereo at 16 kHz, in 256-frame blocks. The statistics window starts after a reset, skipping the first 8 blocks.
+- Levels are raw sample units and dB relative to full scale. `rms` and `peak` are the last block. `rms_min` estimates the noise floor.
+- `gain_db` is read back from the codec gain register, or `null` when the read fails.
+- `rate_measured_hz` is the delivered capture rate between the first and last measured block. It does not verify the I2S clock independently.
+- `proc_us_*` is the statistics time per block, not the total audio CPU use. `block_us` is the block period for comparison. `heap_*` are device-wide.
+- The response to a reset shows the cleared window. A gain change is applied by the audio task within one block, so the same response can still show the old `gain_db`; the task starts a new window after the change. Requests answer `400` for a bad query and `409` when capture is not running.
 
 ## Commands
 

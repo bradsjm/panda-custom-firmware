@@ -374,6 +374,13 @@ Propose 50% initial brightness and a **600 mA LED current budget**, with 300 mA 
 
 The first release has no music mode. The light engine takes frames from one active pattern source, so a later music source plugs in beside the printer-status source. Keep the ES8311 I2C pins (GPIO2/3) and I2S pins (GPIO0/1/4/7/10) reserved and unused in the first release. The settings format keeps room for a future mode value and music settings, so a later update does not break saved settings. HA effect and mode options list music only once it exists. The UI shows one quiet "coming in a later update" hint. Still to decide and measure in the next phase: CPU, RAM, and the audio level method. A simple sound-level envelope is the likely start. The stock firmware uses an FFT. ([hardware.md](hardware.md#hardware-map))
 
+Music decisions (2026-11-03):
+
+- The codec driver is Espressif's `esp_codec_dev` component, not ESP-ADF. The ES8311 runs in ADC mode as I2S slave with MCLK on GPIO0. GPIO7 (DOUT) stays unused.
+- The first music release uses integer level features only: envelope, automatic gain, and beat detection. Band filters or an FFT come later only if needed. The C3 has no FPU.
+- In music mode a live printer error wins over the music, as in printer status mode. Otherwise music ignores the printer, like manual mode.
+- A bring-up build comes first. It finds the codec, reads its chip ID, captures 16-bit stereo at 16 kHz, and reports levels, noise floor, clipping, and timing at `GET /api/audio` ([API.md](API.md#audio-diagnostics)). Music features start only after it confirms the V1 pins and microphone.
+
 ## 8. Settings
 
 Store a versioned settings record in a **new NVS namespace**, separate from `app_nvs`. Keep credentials, source selection, small light profiles, and device settings. Do not save printer reports, animation phase, previews, or completion timers.
@@ -492,7 +499,7 @@ Ranked by their effect on implementation:
 ## 12. Decisions (decided 2026-10-10 and 2026-10-11)
 
 1. **Printer-data approach: decided as C**, with Bambu LAN as the default and HA input available in Advanced. A and B stay as recorded alternatives.
-2. **Music mode: decided as next phase.** The first release omits music and keeps the hook in section 7.
+2. **Music mode: decided as next phase.** The first release omits music and keeps the hook in section 7. Its codec driver, level method, and error precedence were decided on 2026-11-03 (section 7).
 3. **UI: decided as option A (Beacon).** It is the default look. It adds option B's lifecycle diagram. Color and type follow [`../.interface-design/system.md`](../.interface-design/system.md) since 2026-11-02.
 4. **LED count: decided as 25**, counted by the owner. Channel order confirmed as GRB on 2026-11-01.
 5. **First boot: decided as this firmware's defaults.** No stock settings import. Stock `app_nvs` stays untouched.

@@ -71,6 +71,7 @@ void pd_start(const pd_product_t *product)
     check_start("home assistant", pd_ha_start());
     check_start("web server", pd_web_start());
     check_start("button", pd_button_start());
+    check_start("audio", pd_audio_start());
     pd_bootguard_arm();
     pd_log_event(PD_LOG_INFO, "Started %s %s", product->name, esp_app_get_description()->version);
 }

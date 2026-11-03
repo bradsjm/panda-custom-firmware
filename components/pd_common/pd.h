@@ -474,6 +474,21 @@ void pd_ha_apply(uint32_t mask);
 void pd_ha_status(pd_ha_status_t *out);
 
 /* ------------------------------------------------------------------------------------------
+ * Audio input (pd_audio.c, owner: audio). Bring-up diagnostics for the ES8311 microphone path.
+ * ---------------------------------------------------------------------------------------- */
+
+/** Starts the audio task. It finds the codec, starts capture, and keeps level statistics. */
+esp_err_t pd_audio_start(void);
+/**
+ * Clears the level statistics now. A gain_db other than -1 also queues a microphone gain change
+ * (0..42 dB in 6 dB steps); the audio task applies it before its next block and starts a new window.
+ * Returns ESP_ERR_INVALID_ARG for an unsupported gain and ESP_ERR_INVALID_STATE when capture is not running.
+ */
+esp_err_t pd_audio_reset(int gain_db);
+/** Returns the GET /api/audio document (docs/API.md). Caller frees it with free(). NULL when out of memory. */
+char *pd_audio_diag_json(void);
+
+/* ------------------------------------------------------------------------------------------
  * Web server, API, WebSocket, OTA (pd_web.c, owner: web)
  * ---------------------------------------------------------------------------------------- */
 

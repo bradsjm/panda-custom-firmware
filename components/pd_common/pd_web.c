@@ -1368,6 +1368,46 @@ static esp_err_t handle_log(httpd_req_t *req)
     return send_json_owned(req, "200 OK", build_log_json(false, true, pd_log_seq(), 0));
 }
 
+/** Serves GET /api/audio. ?reset=1 clears the statistics first; ?gain_db=N also queues a gain change. */
+static esp_err_t handle_audio(httpd_req_t *req)
+{
+    /* Query string copy. Both keys fit; a longer query is rejected. */
+    char query[64] = "";
+    /* Value of the gain_db key. */
+    char gain[8] = "";
+    /* Value of the reset key. */
+    char reset[4] = "";
+    /* Requested gain in dB, -1 when absent. */
+    long gain_db = -1;
+    /* Text after the parsed gain number. */
+    char *end = NULL;
+    /* Result of the query and reset calls. */
+    esp_err_t err;
+
+    err = httpd_req_get_url_query_str(req, query, sizeof(query));
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+        return send_error(req, "400 Bad Request", "query is too long");
+    }
+    err = httpd_query_key_value(query, "gain_db", gain, sizeof(gain));
+    if (err == ESP_OK) {
+        gain_db = strtol(gain, &end, 10);
+    }
+    if ((err != ESP_OK && err != ESP_ERR_NOT_FOUND) || (err == ESP_OK && (end == gain || *end != '\0' || gain_db < 0))) {
+        return send_error(req, "400 Bad Request", "gain_db must be 0, 6, 12, 18, 24, 30, 36, or 42");
+    }
+    httpd_query_key_value(query, "reset", reset, sizeof(reset));
+    if (gain_db >= 0 || strcmp(reset, "1") == 0) {
+        err = pd_audio_reset((int)(gain_db > 42 ? 43 : gain_db));
+        if (err == ESP_ERR_INVALID_ARG) {
+            return send_error(req, "400 Bad Request", "gain_db must be 0, 6, 12, 18, 24, 30, 36, or 42");
+        }
+        if (err != ESP_OK) {
+            return send_error(req, "409 Conflict", "audio capture is not running");
+        }
+    }
+    return send_json_owned(req, "200 OK", pd_audio_diag_json());
+}
+
 /** Sends a 302 redirect to the given location. */
 static esp_err_t redirect_to(httpd_req_t *req, const char *location)
 {
@@ -1633,6 +1673,7 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
     {.uri = "/api/printers", .method = HTTP_GET, .handler = handle_printers},
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
+    {.uri = "/api/audio", .method = HTTP_GET, .handler = handle_audio},
     {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},

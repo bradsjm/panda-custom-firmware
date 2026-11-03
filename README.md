@@ -28,6 +28,14 @@ install package `dist/status/panda_status_open-<version>.zip` with the files fro
 `SHA256SUMS.txt`. The version comes from `PROJECT_VER` in `products/status/CMakeLists.txt`. It is the only version.
 A new product needs only a new `products/<name>/` directory with the same layout.
 
+```bash
+./tools/ota.sh status 10.10.20.162   # network update of a device that already runs this firmware
+```
+
+The script uploads `dist/status/panda_status_open.bin` to `POST /ota`, the same request as the web page. It refuses a
+device that runs another project, then waits until `/api/info` reports the uploaded version and build time.
+The host defaults to `pandastatus.local`.
+
 ## Host tests
 
 ```bash

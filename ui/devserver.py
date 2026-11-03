@@ -468,6 +468,17 @@ class Handler(BaseHTTPRequestHandler):
                                                                             "valid": True, "is_stock": True}})
             if u.path == "/api/log":
                 return self.send_json(200, {"seq": MOCK.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in MOCK.log]})
+            if u.path == "/api/audio":
+                # Static bring-up diagnostics in the docs/API.md "Audio diagnostics" shape. gain_db and reset are ignored.
+                chan = {"dc": -12, "rms": 41, "rms_dbfs": -58.0, "rms_min": 18, "rms_min_dbfs": -65.2, "rms_max": 2900,
+                        "rms_max_dbfs": -21.1, "peak": 160, "peak_max": 14100, "clips": 0}
+                return self.send_json(200, {"stage": "running", "error": "", "i2c_found": ["0x18"], "chip_id": "0x8311", "chip_ver": 0,
+                                            "gain_db": 24, "rate_hz": 16000, "window_s": 12.5, "rate_measured_hz": 16000, "blocks": 781,
+                                            "read_errors": 0, "proc_us_last": 410, "proc_us_max": 690, "block_us": 16000,
+                                            "channels": [dict(chan, slot="left"), dict(chan, slot="right", dc=0, rms=0, rms_dbfs=-96.0, rms_min=0,
+                                                                                     rms_min_dbfs=-96.0, rms_max=0, rms_max_dbfs=-96.0,
+                                                                                     peak=0, peak_max=0)],
+                                            "heap_free": 98000, "heap_min": 71000, "stack_free": 2400})
             if u.path == "/api/wifi/scan":
                 busy = now < MOCK.scan_wifi_until
                 nets = [] if busy else [{"ssid": "Workshop-2G", "rssi": -48, "secure": True}, {"ssid": "HomeNet", "rssi": -61, "secure": True},
