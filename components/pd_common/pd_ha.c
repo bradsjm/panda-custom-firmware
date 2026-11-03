@@ -970,6 +970,8 @@ static void ha_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_on_connect = true;
             xSemaphoreGive(s_lock);
         }
+        /* The publisher task requests the printer input subscription next, so the link can wait. */
+        pd_printer_ha_up(true);
         ESP_LOGI(TAG, "Broker connected");
         break;
     case MQTT_EVENT_DISCONNECTED:
@@ -978,6 +980,7 @@ static void ha_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_on_connect = false;
             xSemaphoreGive(s_lock);
         }
+        pd_printer_ha_up(false);
         ESP_LOGW(TAG, "Broker disconnected");
         break;
     case MQTT_EVENT_ERROR:
@@ -1781,6 +1784,8 @@ static void ha_client_stop(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "MQTT client destroy failed: %s", esp_err_to_name(err));
     }
+    /* The client task has ended, so no later event can set the flag again. */
+    pd_printer_ha_up(false);
 }
 
 /** Starts or stops the client so that it matches the current settings and network. */

@@ -164,6 +164,7 @@ export const en = {
   l_stale: 'No fresh status',
   l_offline: 'Offline',
   l_auth_failed: 'Wrong code',
+  l_waiting: 'Waiting for printer status',
   l_none: 'Not set up',
   l_unused: 'Not used',
   lh_offline: 'No status',

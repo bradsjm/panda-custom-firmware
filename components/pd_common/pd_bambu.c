@@ -277,6 +277,8 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         xSemaphoreGive(s_lock);
         s_ses.subscribed = true;
+        /* The report stream is up, so the link waits for the first valid report. */
+        pd_printer_bambu_link(s_ses.epoch, PD_LINK_WAITING);
         if (push) {
             publish_pushall(ev->client);
         }

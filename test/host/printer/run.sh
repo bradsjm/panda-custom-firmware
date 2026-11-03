@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs the host tests of the printer parsing code. Needs only gcc.
+# Builds and runs the host tests of the printer parsing code and the link transitions. Needs only gcc.
 # Usage: test/host/printer/run.sh
 set -e
 cd "$(dirname "$0")"
@@ -10,5 +10,6 @@ if echo 'int main(void){return 0;}' | gcc -fsanitize=address,undefined -x c - -o
 fi
 gcc -std=gnu11 -g -O1 -Wall -Wextra $SAN \
     -I stub -I vendor -I ../../../components/pd_common \
-    test_printer.c ../../../components/pd_common/pd_bambu_parse.c vendor/json_parser.c -lm -o "$OUT"
+    test_printer.c ../../../components/pd_common/pd_bambu_parse.c ../../../components/pd_common/pd_printer.c \
+    stub/stubs.c vendor/json_parser.c -lm -o "$OUT"
 "$OUT"

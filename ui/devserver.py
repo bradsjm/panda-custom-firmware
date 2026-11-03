@@ -205,6 +205,7 @@ class Mock:
         self.wifi = {"connected": not setup, "error": "", "join_at": 0.0, "drop_at": 0.0, "since": time.monotonic()}  # Station state.
         self.link = "live" if not setup else "off"  # Printer link.
         self.link_at = 0.0  # Time when a pending printer connect finishes.
+        self.wait_at = 0.0  # Time when a pending printer connect starts waiting for the first report.
         self.ha = {"connected": not setup, "error": "", "at": 0.0}  # Broker state.
         self.scan_wifi_until = 0.0  # End time of a Wi-Fi scan.
         self.scan_pr_until = 0.0  # End time of a printer scan.
@@ -306,9 +307,9 @@ class Mock:
             self.wifi.update(error="", join_at=now + 4, drop_at=now + 1)
             self.event("info", f"Joining {self.cfg['wifi']['ssid']}")
         if ("printer" in changed or "source" in changed) and self.cfg["source"] == "bambu" and self.cfg["printer"]["serial"]:
-            self.link, self.link_at = "connecting", now + 3
+            self.link, self.wait_at, self.link_at = "connecting", now + 1, now + 4
         if "source" in changed and self.cfg["source"] == "ha":
-            self.link, self.link_at = "connecting", now + 6
+            self.link, self.wait_at, self.link_at = "connecting", now + 2, now + 6
         if "ha" in changed:
             self.ha = {"connected": False, "error": "", "at": now + 2}
 
@@ -329,6 +330,10 @@ class Mock:
                 self.wifi["connected"] = True
                 self.wifi["since"] = now
                 self.event("info", f"Connected to {self.cfg['wifi']['ssid']}, IP 192.168.1.57")
+        if self.wait_at and now >= self.wait_at:
+            self.wait_at = 0
+            if self.link == "connecting":
+                self.link = "waiting"
         if self.link_at and now >= self.link_at:
             self.link_at = 0
             if self.cfg["source"] == "bambu" and self.cfg["printer"]["access_code"] == "00000000":

@@ -125,11 +125,12 @@ typedef enum {
 /** Printer-data link status for the selected source. */
 typedef enum {
     PD_LINK_OFF = 0,      /**< Source is None, or no printer is bound. */
-    PD_LINK_CONNECTING,   /**< Connecting or waiting for the first valid report. */
+    PD_LINK_CONNECTING,   /**< Connecting to the data source. */
     PD_LINK_LIVE,         /**< A valid report arrived less than 60 s ago. */
     PD_LINK_STALE,        /**< Connected, but no valid report for 60 s. */
     PD_LINK_OFFLINE,      /**< Printer unreachable or the HA snapshot says offline. */
     PD_LINK_AUTH_FAILED,  /**< The printer rejected the access code. */
+    PD_LINK_WAITING,      /**< Connected to the data source, waiting for the first valid report. */
 } pd_link_t;
 
 /** One 8-bit RGB color. */
@@ -496,6 +497,12 @@ uint32_t pd_printer_full_wait_s(void);
  * Ignored unless the source is HA. Returns ESP_ERR_INVALID_ARG for an invalid document.
  */
 esp_err_t pd_printer_ha_input(const char *json, size_t len);
+/**
+ * Marks the HA MQTT client as connected or disconnected.
+ * When the source is HA, a CONNECTING or WAITING link becomes WAITING while the client is up and
+ * CONNECTING when it is down. Ignored when the source is not HA.
+ */
+void pd_printer_ha_up(bool up);
 /** Starts a 6 s SSDP discovery scan. Results arrive in pd_printer_scan_results(). */
 esp_err_t pd_printer_scan_start(void);
 /** Copies up to max discovered printers. Returns the count. *busy is true while scanning. */

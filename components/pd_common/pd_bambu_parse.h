@@ -58,7 +58,7 @@ pd_bp_result_t pd_bp_merge(pd_bp_state_t *st, const char *json, size_t len, bool
 void pd_bp_session_start(pd_bp_state_t *st);
 /**
  * Returns the link after a merged report: LIVE once the session has a fresh phase, else `cur`
- * unchanged, so a delta without a phase cannot make old data live.
+ * unchanged, so a delta without a phase cannot make old data live and a waiting link stays waiting.
  */
 pd_link_t pd_bp_link_after_report(const pd_bp_state_t *st, pd_link_t cur);
 /** Maps a gcode_state string to a phase. Unknown tokens map to PD_PHASE_UNKNOWN. */
@@ -105,8 +105,8 @@ bool pd_printer_bambu_feed(uint32_t epoch, const char *json, size_t len);
 void pd_printer_bambu_link(uint32_t epoch, pd_link_t link);
 /**
  * Starts a new MQTT session for the epoch: the phase counts as stale until the session reports a
- * valid gcode_state, and the link becomes CONNECTING (a stale link stays stale). Ignored when the
- * epoch is old.
+ * valid gcode_state, and the link becomes CONNECTING (a stale link stays stale). The session sets
+ * WAITING when its report subscription succeeds. Ignored when the epoch is old.
  */
 void pd_printer_bambu_session_start(uint32_t epoch);
 

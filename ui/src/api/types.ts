@@ -37,7 +37,7 @@ export const PHASES = ['unknown', 'idle', 'preparing', 'printing', 'paused', 'fi
 /* One printer phase. */
 export type Phase = typeof PHASES[number];
 /* Printer link states from API.md. */
-export const LINKS = ['off', 'connecting', 'live', 'stale', 'offline', 'auth_failed'] as const;
+export const LINKS = ['off', 'connecting', 'live', 'stale', 'offline', 'auth_failed', 'waiting'] as const;
 /* One printer link state. */
 export type Link = typeof LINKS[number];
 /* Settings groups whose changes the device reports. */

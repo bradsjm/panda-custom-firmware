@@ -1,9 +1,11 @@
-/* Host tests for pd_bambu_parse.c: report merge, HA validator, SSDP parser. */
+/* Host tests for pd_bambu_parse.c and the pd_printer.c link transitions: report merge, HA validator,
+ * SSDP parser, and the Bambu and HA link states. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "pd_bambu_parse.h"
+#include "test_hooks.h"
 
 static int g_fail, g_checks;
 
@@ -392,6 +394,122 @@ static void test_ha(void)
     CHECK(st.snap.job_gen == g + 1);
 }
 
+/* Fills settings with a bound printer of the given source. */
+static void link_settings(pd_settings_t *cfg, pd_source_t source)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->source = source;
+    snprintf(cfg->pr_ip, sizeof cfg->pr_ip, "192.168.1.42");
+    snprintf(cfg->pr_serial, sizeof cfg->pr_serial, "01P00A3B1234567");
+    snprintf(cfg->pr_code, sizeof cfg->pr_code, "12345678");
+}
+
+static void test_link_transitions(void)
+{
+    /* Settings, the epoch after the first tick, the snapshot, and a report document. */
+    pd_settings_t cfg;
+    link_settings(&cfg, PD_SRC_BAMBU);
+    test_settings_set(&cfg);
+    CHECK(pd_printer_start() == ESP_OK);
+    test_printer_ticks(1);
+    uint32_t epoch = pd_printer_bambu_epoch();
+    pd_printer_snapshot_t snap;
+    size_t n;
+    char *doc;
+
+    /* A new session starts at CONNECTING. */
+    pd_printer_bambu_session_start(epoch);
+    pd_printer_get(&snap);
+    CHECK(snap.source == PD_SRC_BAMBU && snap.link == PD_LINK_CONNECTING);
+
+    /* The report subscription succeeds: the link waits for the first valid report, with no log line. */
+    int logs = test_log_count();
+    pd_printer_bambu_link(epoch, PD_LINK_WAITING);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_WAITING);
+    CHECK(test_log_count() == logs);
+
+    /* A report without a phase keeps the link waiting. */
+    doc = slurp("delta_progress.json", &n);
+    CHECK(!pd_printer_bambu_feed(epoch, doc, n));
+    free(doc);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_WAITING);
+
+    /* The first report with a valid gcode_state makes the link live. */
+    doc = slurp("state_running.json", &n);
+    CHECK(pd_printer_bambu_feed(epoch, doc, n));
+    free(doc);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_LIVE);
+
+    /* A reconnect waits again, and a lost connection goes offline. */
+    pd_printer_bambu_session_start(epoch);
+    pd_printer_bambu_link(epoch, PD_LINK_WAITING);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_WAITING);
+    pd_printer_bambu_link(epoch, PD_LINK_OFFLINE);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_OFFLINE);
+
+    /* A stale link stays stale when the session subscribes or starts again. */
+    pd_printer_bambu_link(epoch, PD_LINK_STALE);
+    pd_printer_bambu_link(epoch, PD_LINK_WAITING);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_STALE);
+    pd_printer_bambu_link(epoch, PD_LINK_CONNECTING);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_STALE);
+    /* OFFLINE and AUTH_FAILED still win over a waiting link. */
+    pd_printer_bambu_link(epoch, PD_LINK_OFFLINE);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_OFFLINE);
+    pd_printer_bambu_session_start(epoch);
+    pd_printer_bambu_link(epoch, PD_LINK_WAITING);
+    pd_printer_bambu_link(epoch, PD_LINK_AUTH_FAILED);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_AUTH_FAILED);
+}
+
+static void test_ha_link(void)
+{
+    /* Settings with the HA source, the snapshot, and a snapshot document. */
+    pd_settings_t cfg;
+    pd_printer_snapshot_t snap;
+    size_t n;
+
+    /* The HA client comes up while the source is still Bambu: the flag is set, the link is not. */
+    pd_printer_ha_up(true);
+    pd_printer_get(&snap);
+    CHECK(snap.source == PD_SRC_BAMBU && snap.link != PD_LINK_WAITING);
+
+    /* A source change to HA with the client up starts the link at WAITING. */
+    link_settings(&cfg, PD_SRC_HA);
+    test_settings_set(&cfg);
+    pd_printer_apply(PD_CHG_SOURCE);
+    test_printer_ticks(1);
+    pd_printer_get(&snap);
+    CHECK(snap.source == PD_SRC_HA && snap.link == PD_LINK_WAITING);
+
+    /* A disconnect while waiting returns to CONNECTING, and a reconnect waits again. */
+    pd_printer_ha_up(false);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_CONNECTING);
+    pd_printer_ha_up(true);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_WAITING);
+
+    /* The first snapshot makes the link live, and a later disconnect keeps it live. */
+    char *doc = slurp("ha_ok.json", &n);
+    CHECK(pd_printer_ha_input(doc, n) == ESP_OK);
+    free(doc);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_LIVE);
+    pd_printer_ha_up(false);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_LIVE);
+}
+
 static pd_found_printer_t found;
 
 static bool fan_merge(pd_bp_state_t *st, const char *member)
@@ -512,6 +630,8 @@ int main(void)
     test_reject_ignore();
     test_session_phase();
     test_ha();
+    test_link_transitions();
+    test_ha_link();
     test_fan();
     test_ssdp();
     printf("%d checks, %d failed\n", g_checks, g_fail);

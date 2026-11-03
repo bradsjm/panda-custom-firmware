@@ -152,7 +152,10 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
 }
 ```
 
-- `printer.link`: `off`, `connecting`, `live`, `stale`, `offline`, `auth_failed`.
+- `printer.link`: `off`, `connecting`, `live`, `stale`, `offline`, `auth_failed`, `waiting`.
+  `connecting` means the bar is connecting to the data source. `waiting` means it is connected and
+  waits for the first valid printer report; the first full report can take up to 5 minutes, because
+  full-report requests are limited to one per 5 minutes.
 - `printer.phase`: `unknown`, `idle`, `preparing`, `printing`, `paused`, `finished`, `failed`.
 - `light.state`: `idle`, `preparing`, `printing`, `paused`, `finished`, `error`.
 - `light.preview`: `null` or `{"state":"error","left_s":12}`.

@@ -165,6 +165,7 @@ export const zh: Partial<Record<Key, string>> = {
   l_stale: '状态过期',
   l_offline: '离线',
   l_auth_failed: '访问码错误',
+  l_waiting: '等待打印机状态',
   l_none: '未设置',
   l_unused: '未使用',
   lh_offline: '无状态',

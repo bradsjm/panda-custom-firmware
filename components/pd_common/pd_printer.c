@@ -26,6 +26,8 @@ static const char *TAG = "ps_printer";
 static SemaphoreHandle_t s_lock;
 /** Merge state with the snapshot. Source, link, and last_report_us are set here. */
 static pd_bp_state_t s_bp;
+/** True while the HA MQTT client is connected. */
+static bool s_ha_up;
 /** Connection epoch. Increments when the source or the printer target changes. */
 static uint32_t s_epoch;
 /** Source and printer target that the running connection uses. */
@@ -88,6 +90,7 @@ static void announce_link(pd_source_t src, pd_link_t old, pd_link_t now)
     case PD_LINK_AUTH_FAILED:
         pd_log_event(PD_LOG_ERROR, "Printer rejected the access code%s. Check the settings", who);
         break;
+    /* WAITING has no line: the bar is connected and only waits for the first report. */
     default:
         break;
     }
@@ -107,7 +110,7 @@ static void change_link(uint32_t epoch, bool check_epoch, pd_link_t link)
         xSemaphoreGive(s_lock);
         return;
     }
-    if (link == PD_LINK_CONNECTING && s_bp.snap.link == PD_LINK_STALE) {
+    if ((link == PD_LINK_CONNECTING || link == PD_LINK_WAITING) && s_bp.snap.link == PD_LINK_STALE) {
         /* A silent printer stays stale while the session reconnects. */
         xSemaphoreGive(s_lock);
         return;
@@ -189,7 +192,7 @@ bool pd_printer_bambu_feed(uint32_t epoch, const char *json, size_t len)
     s_bp = w;
     s_bp.snap.link = link;
     s_bp.snap.last_report_us = esp_timer_get_time();
-    /* A report without a fresh phase keeps CONNECTING or STALE until the session reports one. */
+    /* A report without a fresh phase keeps CONNECTING, WAITING, or STALE until the session reports one. */
     want = pd_bp_link_after_report(&s_bp, link);
     link_changed = set_link_locked(want, &old);
     if (changed || link_changed) {
@@ -251,6 +254,26 @@ esp_err_t pd_printer_ha_input(const char *json, size_t len)
     return ESP_OK;
 }
 
+void pd_printer_ha_up(bool up)
+{
+    /* Old link and the change flag. */
+    pd_link_t old = PD_LINK_OFF;
+    bool changed = false;
+    if (!s_lock) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_ha_up = up;
+    if (s_bp.snap.source == PD_SRC_HA &&
+        (s_bp.snap.link == PD_LINK_CONNECTING || s_bp.snap.link == PD_LINK_WAITING)) {
+        changed = set_link_locked(up ? PD_LINK_WAITING : PD_LINK_CONNECTING, &old);
+    }
+    xSemaphoreGive(s_lock);
+    if (changed) {
+        pd_state_touch();
+    }
+}
+
 void pd_printer_get(pd_printer_snapshot_t *out)
 {
     if (!s_lock) {
@@ -306,7 +329,7 @@ static void reconfigure(bool retry)
         } else if (cfg->source == PD_SRC_BAMBU) {
             s_bp.snap.link = bound ? PD_LINK_CONNECTING : PD_LINK_OFF;
         } else {
-            s_bp.snap.link = PD_LINK_CONNECTING;
+            s_bp.snap.link = s_ha_up ? PD_LINK_WAITING : PD_LINK_CONNECTING;
         }
     }
     s_cur.source = cfg->source;

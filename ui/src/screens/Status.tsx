@@ -165,7 +165,7 @@ export function Status(): JSX.Element | null {
   const P = s.printer, src = c.source, link = P.link, viaHA = src === 'ha';
   const name = P.name || c.printer.name || t('your_printer');
   /* tone: the printer dot class. */
-  const tone = ({ live: 'ok', connecting: '', stale: 'warn', offline: 'warn', auth_failed: 'bad', off: '' } as Record<Link, string>)[link] ?? '';
+  const tone = ({ live: 'ok', connecting: '', waiting: '', stale: 'warn', offline: 'warn', auth_failed: 'bad', off: '' } as Record<Link, string>)[link] ?? '';
   /* now: the state the bar follows, when the data is live and the bar follows the printer; pct: the progress of that state. */
   const now = link === 'live' && !manualMode.value && !musicMode.value ? s.light.state : '';
   const pct = now && (P.phase === 'printing' || P.phase === 'paused') && P.progress !== null ? P.progress : -1;
@@ -246,8 +246,8 @@ export function Status(): JSX.Element | null {
                       </div>
                     </Note>
                   )
-                : link === 'connecting'
-                  ? <div class="note info" role="status"><Icon i={loaderCircle} spin /><div><p><b>{viaHA ? t('n_conn_ha') : t('n_conn', name)}</b></p></div></div>
+                : link === 'connecting' || link === 'waiting'
+                  ? <div class="note info" role="status"><Icon i={loaderCircle} spin /><div><p><b>{viaHA ? t('n_conn_ha') : link === 'waiting' ? t('l_waiting') : t('n_conn', name)}</b></p></div></div>
                   : null
             : null}
       </div>

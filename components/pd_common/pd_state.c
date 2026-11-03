@@ -55,7 +55,7 @@ static const char *const s_phase_names[] = {
 
 /** Wire names of the link states, indexed by pd_link_t. */
 static const char *const s_link_names[] = {
-    "off", "connecting", "live", "stale", "offline", "auth_failed",
+    "off", "connecting", "live", "stale", "offline", "auth_failed", "waiting",
 };
 
 /** Wire names of the sources, indexed by pd_source_t. */
