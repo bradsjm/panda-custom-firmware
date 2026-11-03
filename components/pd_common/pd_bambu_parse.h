@@ -1,5 +1,5 @@
 /**
- * Internal header of the printer module (pd_printer.c, pd_bambu.c, pd_bambu_parse.c, pd_ssdp.c).
+ * Internal header of the printer module (pd_printer.c, pd_bambu.c, pd_bambu_parse.c, pd_ssdp.c, pd_relay.c).
  *
  * Part 1 is pure C: it needs only pd.h types and json_parser, so host tests can compile it.
  * Part 2 lists the glue functions that the printer files use to talk to each other.
@@ -81,6 +81,12 @@ typedef struct {
 bool pd_bp_parse_ha_input(const char *json, size_t len, pd_ha_input_t *out);
 /** Writes a HA input into the state snapshot. Returns true when the snapshot changed. */
 bool pd_bp_apply_ha(pd_bp_state_t *st, const pd_ha_input_t *in);
+/**
+ * Writes a follower snapshot from another Panda device into the state. Increments job_gen when
+ * new_job is set. Source, link, last_report_us, and the session freshness stay untouched.
+ * Returns true when any field changed.
+ */
+bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool new_job);
 
 /**
  * Parses one SSDP datagram (NOTIFY or a search response) from a Bambu printer. Headers are
@@ -103,6 +109,13 @@ uint32_t pd_printer_bambu_epoch(void);
 bool pd_printer_bambu_feed(uint32_t epoch, const char *json, size_t len);
 /** Sets the link status from the Bambu session. Ignored when the epoch is old. */
 void pd_printer_bambu_link(uint32_t epoch, pd_link_t link);
+/** Allows (true) or stops (false) the direct Bambu connection. Called by the relay task on a role change. Non-blocking. */
+void pd_printer_relay_direct(bool direct);
+/**
+ * Applies a follower snapshot for `serial` from another Panda device. Ignored unless the source is
+ * Bambu, this device is not direct, and serial is still the bound serial.
+ */
+void pd_printer_relay_input(const char *serial, const pd_printer_snapshot_t *in, bool new_job);
 /**
  * Starts a new MQTT session for the epoch: the phase counts as stale until the session reports a
  * valid gcode_state, and the link becomes CONNECTING (a stale link stays stale). The session sets

@@ -189,6 +189,8 @@ def defaults(setup: bool) -> dict:
 class Mock:
     """Fake device: settings, simulated printer, light frame, log, scans, and timers."""
 
+    follow = False  # True serves the printer data as if another Panda device relayed it.
+
     def __init__(self, setup: bool, phase: str | None, source: str | None = None, mode: str | None = None):
         """Creates the fake device. source and mode seed the stored settings before the start-up migration."""
         self.cfg = defaults(setup)  # Settings with credentials.
@@ -387,6 +389,10 @@ class Mock:
         if src == "bambu" and self.link in ("live", "stale"):
             fan = round(round(7.5 + 7.5 * math.sin(2 * math.pi * t / 20)) * 100 / 15) if phase == "printing" else 0
         p = self.cfg["printer"]
+        # Sharing role: a bound Bambu printer is connected directly, or followed from another Panda device in the mock.
+        relay = "off"
+        if src == "bambu" and p["serial"]:
+            relay = "follow" if Mock.follow else "direct"
         return {
             "source": src, "link": "off" if src == "none" else self.link, "phase": phase if src != "none" else "unknown",
             "progress": progress if active and live else (100 if phase == "finished" else None),
@@ -400,6 +406,7 @@ class Mock:
             "job": "gridfinity_3x2.3mf" if active or phase in ("preparing", "finished") else "",
             "age_s": 1 if live else None, "full_wait_s": 0,
             "name": p["name"], "model": p["model"], "serial": p["serial"], "ip": p["ip"] or ("192.168.1.42" if p["serial"] else ""),
+            "relay": relay, "relay_ip": "192.168.1.60" if relay == "follow" else "",
         }
 
     def mic(self) -> str:
@@ -834,7 +841,9 @@ if __name__ == "__main__":
     ap.add_argument("--phase", choices=["idle", "preparing", "printing", "paused", "finished", "failed"], help="hold one printer phase")
     ap.add_argument("--source", choices=["bambu", "ha", "none"], help="stored printer source before the start-up migration")
     ap.add_argument("--mode", choices=list(MODES), help="stored light mode before the start-up migration")
+    ap.add_argument("--follow", action="store_true", help="simulate a device that gets printer data from another Panda device")
     ARGS = ap.parse_args()
+    Mock.follow = ARGS.follow
     MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
     print(f"Panda Status mock on http://127.0.0.1:{ARGS.port}/")
     ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()

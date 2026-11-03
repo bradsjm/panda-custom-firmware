@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -14,6 +15,7 @@
 
 #include "pd.h"
 #include "pd_bambu_parse.h"
+#include "pd_relay.h"
 #include "pd_ssdp.h"
 
 /** Log tag of this module. */
@@ -36,6 +38,7 @@ static struct {
     char serial[PD_LEN_SERIAL]; /**< Bound serial. */
     char ip[PD_LEN_IP];         /**< Bound IP. */
     char code[PD_LEN_CODE];     /**< Access code. */
+    bool direct;                /**< True while this device holds the Bambu connection itself. */
 } s_cur;
 /** Housekeeping task handle. */
 static TaskHandle_t s_task;
@@ -43,6 +46,8 @@ static TaskHandle_t s_task;
 static volatile bool s_reconf;
 /** Set by pd_printer_apply when the change group includes the printer binding. */
 static volatile bool s_retry;
+/** True while the relay task allows the direct Bambu connection. */
+static volatile bool s_direct;
 
 /** Sets the link under the lock. Returns true on a change and gives the old value. Lock held. */
 static bool set_link_locked(pd_link_t link, pd_link_t *old)
@@ -208,6 +213,41 @@ bool pd_printer_bambu_feed(uint32_t epoch, const char *json, size_t len)
     return want == PD_LINK_LIVE;
 }
 
+void pd_printer_relay_direct(bool direct)
+{
+    if (direct == s_direct) {
+        return;
+    }
+    s_direct = direct;
+    s_reconf = true;
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+void pd_printer_relay_input(const char *serial, const pd_printer_snapshot_t *in, bool new_job)
+{
+    if (!s_lock) {
+        return;
+    }
+    /* Old link and the change flags. */
+    pd_link_t old = PD_LINK_OFF;
+    bool changed, link_changed;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* The binding may have changed since the packet passed the relay serial filter. */
+    if (s_bp.snap.source != PD_SRC_BAMBU || s_cur.direct || strcasecmp(serial, s_cur.serial) != 0) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    changed = pd_bp_apply_peer(&s_bp, in, new_job);
+    s_bp.snap.last_report_us = in->last_report_us;
+    link_changed = set_link_locked(in->link, &old);
+    xSemaphoreGive(s_lock);
+    if (changed || link_changed) {
+        pd_state_touch();
+    }
+}
+
 esp_err_t pd_printer_ha_input(const char *json, size_t len)
 {
     if (!s_lock) {
@@ -303,13 +343,16 @@ static void reconfigure(bool retry)
 
     /* The Bambu client needs a serial, an IP, and an access code. */
     bool bound = cfg->source == PD_SRC_BAMBU && cfg->pr_serial[0] && cfg->pr_ip[0] && cfg->pr_code[0];
+    /* Direct connection that the relay allows, read before the lock. */
+    bool direct = s_direct;
     /* Change flags and the touch decision. */
-    bool src_changed, target_changed, touch;
+    bool src_changed, target_changed, direct_changed, touch;
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     src_changed = cfg->source != s_cur.source || (cfg->source == PD_SRC_BAMBU && strcmp(cfg->pr_serial, s_cur.serial) != 0);
     target_changed = cfg->source == PD_SRC_BAMBU &&
                      (strcmp(cfg->pr_ip, s_cur.ip) != 0 || strcmp(cfg->pr_code, s_cur.code) != 0);
+    direct_changed = cfg->source == PD_SRC_BAMBU && direct != s_cur.direct;
     if (retry && s_bp.snap.link == PD_LINK_AUTH_FAILED && cfg->source == PD_SRC_BAMBU) {
         target_changed = true;
     }
@@ -331,18 +374,26 @@ static void reconfigure(bool retry)
         } else {
             s_bp.snap.link = s_ha_up ? PD_LINK_WAITING : PD_LINK_CONNECTING;
         }
+    } else if (direct_changed) {
+        /* The relay changed the role: late callbacks drop, and a new direct session starts connecting. */
+        s_epoch++;
+        if (direct) {
+            pd_bp_session_start(&s_bp);
+        }
     }
     s_cur.source = cfg->source;
     snprintf(s_cur.serial, sizeof(s_cur.serial), "%s", cfg->pr_serial);
     snprintf(s_cur.ip, sizeof(s_cur.ip), "%s", cfg->pr_ip);
     snprintf(s_cur.code, sizeof(s_cur.code), "%s", cfg->pr_code);
-    touch = src_changed || target_changed;
+    s_cur.direct = direct;
+    touch = src_changed || target_changed || direct_changed;
     xSemaphoreGive(s_lock);
 
     if (touch) {
         pd_state_touch();
     }
-    pd_bambu_apply(bound, cfg->pr_ip, cfg->pr_serial, cfg->pr_code, retry);
+    pd_bambu_apply(bound && direct, cfg->pr_ip, cfg->pr_serial, cfg->pr_code, retry);
+    pd_relay_apply(bound, cfg->pr_serial, retry);
     free(cfg);
 }
 
@@ -405,6 +456,10 @@ esp_err_t pd_printer_start(void)
     if (err != ESP_OK) {
         return err;
     }
+    err = pd_relay_start();
+    if (err != ESP_OK) {
+        return err;
+    }
     if (xTaskCreate(printer_task, "ps_printer", 3584, NULL, 4, &s_task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
@@ -428,13 +483,19 @@ esp_err_t pd_printer_request_full(void)
     if (!s_lock) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* Source read under the lock. */
+    /* Source and direct flag read under the lock. */
     pd_source_t src;
+    bool direct;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     src = s_bp.snap.source;
+    direct = s_cur.direct;
     xSemaphoreGive(s_lock);
     if (src != PD_SRC_BAMBU) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (!direct) {
+        /* A follower asks the relay for the full report instead of the printer. */
+        return pd_relay_request_full();
     }
     return pd_bambu_request_full();
 }

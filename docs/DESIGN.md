@@ -261,7 +261,18 @@ Reconnect with backoff from two seconds to one minute. A stale but connected ses
 
 Bambu link events in the event log name the printer IP and serial, for example "Printer connected (192.168.1.42, SN 01P00A3B1234567)". A connection attempt that ends before the first valid report logs "Connect failed: <reason> (<ip>, SN <serial>)" with a plain-language reason, for example "printer not reachable". A repeated reason is not logged again until a valid report, a target change, a reconnect request, or an access-code failure, so backoff retries do not fill the 32-entry log.
 
-Concurrent printer-client behavior varies by model and firmware. Do not assert a universal one-client limit. If connections repeatedly replace each other, use the HA data source. ([Bambu protocol observations][bambu-protocol])
+### Sharing one printer connection
+
+Bambu P1S and A-series printers accept only a few LAN MQTT clients, and each Panda device opens one.
+Every product built from this repository therefore shares one connection per printer. One device
+(the relay) holds the MQTT session and broadcasts the normalized snapshot over UDP port 47474. The
+other devices (followers) apply it and do not connect. Any product can be the relay or a follower for
+any other, because the protocol lives in `pd_common` and has no product field.
+
+The roles are off, listen, claim, direct, and follow. The newest protocol revision wins, then the
+lowest MAC. A relay change can leave a data gap of a few seconds; the other devices keep their last
+data on screen and apply the next snapshot. A device whose access code the printer rejected stands
+back and never claims, so one bad access code cannot stop sharing.
 
 ### 2025 Bambu firmware note
 

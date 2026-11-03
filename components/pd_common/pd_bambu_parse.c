@@ -617,6 +617,53 @@ bool pd_bp_apply_ha(pd_bp_state_t *st, const pd_ha_input_t *in)
     return chg;
 }
 
+bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool new_job)
+{
+    /* Snapshot inside the state. */
+    pd_printer_snapshot_t *s = &st->snap;
+    /* Change flag; a new job always counts as a change. */
+    bool chg = new_job;
+    if (new_job) {
+        /* Each device keeps its own job counter, so the sender's value is not copied. */
+        s->job_gen++;
+    }
+    if (s->phase != in->phase) {
+        s->phase = in->phase;
+        chg = true;
+    }
+    /* Narrow fields go through a wide temporary. */
+    int32_t tmp = s->progress;
+    set_i32(&tmp, in->progress, &chg);
+    s->progress = (int8_t)tmp;
+    tmp = s->fan;
+    set_i32(&tmp, in->fan, &chg);
+    s->fan = (int8_t)tmp;
+    set_i32(&s->remaining_min, in->remaining_min, &chg);
+    set_i32(&s->layer, in->layer, &chg);
+    set_i32(&s->total_layers, in->total_layers, &chg);
+    set_f(&s->nozzle, in->nozzle, &chg);
+    set_f(&s->nozzle_target, in->nozzle_target, &chg);
+    set_f(&s->bed, in->bed, &chg);
+    set_f(&s->bed_target, in->bed_target, &chg);
+    tmp = s->stage;
+    set_i32(&tmp, in->stage, &chg);
+    s->stage = (int16_t)tmp;
+    if (s->error != in->error) {
+        s->error = in->error;
+        chg = true;
+    }
+    if (s->warning != in->warning) {
+        s->warning = in->warning;
+        chg = true;
+    }
+    if (s->print_error != in->print_error) {
+        s->print_error = in->print_error;
+        chg = true;
+    }
+    set_s(s->job, sizeof(s->job), in->job, &chg);
+    return chg;
+}
+
 /** Parses a dotted IPv4 address at the start of s, after an optional scheme. Returns false when invalid. */
 static bool parse_ipv4(const char *s, char *out, size_t out_size)
 {

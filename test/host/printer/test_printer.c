@@ -510,6 +510,91 @@ static void test_ha_link(void)
     CHECK(snap.link == PD_LINK_LIVE);
 }
 
+static void test_relay_gate(void)
+{
+    /* Settings with a new Bambu binding, the snapshot, and a follower snapshot. */
+    pd_settings_t cfg;
+    pd_printer_snapshot_t snap, before, in;
+    size_t n;
+
+    /* The relay has not allowed the connection yet, so the client stays off. */
+    link_settings(&cfg, PD_SRC_BAMBU);
+    snprintf(cfg.pr_serial, sizeof cfg.pr_serial, "01P00A3B7654321");
+    test_settings_set(&cfg);
+    pd_printer_apply(PD_CHG_SOURCE | PD_CHG_PRINTER);
+    test_printer_ticks(1);
+    CHECK(!test_bambu_enabled());
+    uint32_t epoch = pd_printer_bambu_epoch();
+
+    /* DIRECT allows the connection and starts a new epoch. */
+    pd_printer_relay_direct(true);
+    test_printer_ticks(1);
+    CHECK(test_bambu_enabled());
+    CHECK(pd_printer_bambu_epoch() != epoch);
+    epoch = pd_printer_bambu_epoch();
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_CONNECTING);
+
+    /* While direct, a follower snapshot is ignored. */
+    memset(&in, 0, sizeof in);
+    in.source = PD_SRC_BAMBU;
+    in.link = PD_LINK_LIVE;
+    in.phase = PD_PHASE_PRINTING;
+    in.progress = 40;
+    snprintf(in.job, sizeof in.job, "a.3mf");
+    in.last_report_us = 1;
+    pd_printer_relay_input("01P00A3B7654321", &in, true);
+    pd_printer_get(&snap);
+    CHECK(snap.phase == PD_PHASE_UNKNOWN && snap.link == PD_LINK_CONNECTING);
+
+    /* Leaving DIRECT disables the client, starts a new epoch, and keeps the last data. */
+    pd_printer_relay_direct(false);
+    test_printer_ticks(1);
+    CHECK(!test_bambu_enabled());
+    CHECK(pd_printer_bambu_epoch() != epoch);
+    epoch = pd_printer_bambu_epoch();
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_CONNECTING);
+
+    /* A follower snapshot now applies, and the job counter follows the new_job flag. */
+    pd_printer_relay_input("01P00A3B7654321", &in, false);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_LIVE && snap.phase == PD_PHASE_PRINTING && snap.progress == 40);
+    CHECK_STR(snap.job, "a.3mf");
+    CHECK(snap.last_report_us == 1);
+    uint32_t gen = snap.job_gen;
+    in.job_gen = 9;
+    pd_printer_relay_input("01P00A3B7654321", &in, false);
+    pd_printer_get(&snap);
+    CHECK(snap.job_gen == gen);
+    pd_printer_relay_input("01P00A3B7654321", &in, true);
+    pd_printer_get(&snap);
+    CHECK(snap.job_gen == gen + 1);
+
+    /* A snapshot for a serial that is no longer bound is ignored. */
+    in.progress = 90;
+    pd_printer_get(&before);
+    pd_printer_relay_input("01P00A3B0000000", &in, true);
+    pd_printer_get(&snap);
+    CHECK(snap.progress == before.progress && snap.job_gen == before.job_gen);
+
+    /* A report for the old epoch is dropped. */
+    char *doc = slurp("state_running.json", &n);
+    CHECK(!pd_printer_bambu_feed(epoch - 1, doc, n));
+    free(doc);
+
+    /* With the HA source, a follower snapshot changes nothing. */
+    link_settings(&cfg, PD_SRC_HA);
+    test_settings_set(&cfg);
+    pd_printer_apply(PD_CHG_SOURCE);
+    test_printer_ticks(1);
+    pd_printer_get(&before);
+    pd_printer_relay_input("01P00A3B7654321", &in, true);
+    pd_printer_get(&snap);
+    CHECK(snap.source == PD_SRC_HA && snap.phase == before.phase && snap.link == before.link);
+    CHECK(snap.last_report_us == before.last_report_us && snap.job_gen == before.job_gen);
+}
+
 static pd_found_printer_t found;
 
 static bool fan_merge(pd_bp_state_t *st, const char *member)
@@ -632,6 +717,7 @@ int main(void)
     test_ha();
     test_link_transitions();
     test_ha_link();
+    test_relay_gate();
     test_fan();
     test_ssdp();
     printf("%d checks, %d failed\n", g_checks, g_fail);

@@ -51,6 +51,7 @@ the inactive app slot and restarts into stock. Stock keeps its own old settings 
 bash test/host/fx/run.sh        # light effects, music effects, progress fill, gamma, current limit
 bash test/host/audio/run.sh     # sound level, noise gate, automatic gain, beat detection
 bash test/host/printer/run.sh   # Bambu report merge, phases, HMS, HA input, SSDP parser
+bash test/host/relay/run.sh     # relay packets, serial filter, relay choice, handover
 bash test/host/settings/run.sh  # settings validation, secrets, NVS save, size limit
 bash test/host/ota/run.sh       # wrong-product check of the OTA image head
 bash test/host/bootguard/run.sh # crash-loop fallback rules
@@ -72,6 +73,8 @@ The UI has a local mock server for browser testing: `python3 ui/devserver.py` (n
 | `components/pd_common/pd_printer.c` | Printer snapshot, source selection, stale rule, HA printer input |
 | `components/pd_common/pd_bambu.c`, `pd_bambu_parse.c` | Bambu LAN MQTT client and report parser |
 | `components/pd_common/pd_ssdp.c` | Printer discovery and printer address follow (UDP 2021) |
+| `components/pd_common/pd_relay.c` | Printer-data sharing task: UDP socket, role changes, PKT send and receive |
+| `components/pd_common/pd_relay_logic.c` | Relay packet codec, serial filter, and role rules. Pure C, host-tested |
 | `components/pd_common/pd_ha.c` | Home Assistant MQTT discovery, state, and commands |
 | `components/pd_common/pd_web.c` | Web server, REST API, WebSocket, OTA upload, captive redirects |
 | `components/pd_common/pd_ota_check.c` | Project-name check of an uploaded app image |

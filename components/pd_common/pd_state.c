@@ -58,6 +58,11 @@ static const char *const s_link_names[] = {
     "off", "connecting", "live", "stale", "offline", "auth_failed", "waiting",
 };
 
+/** Wire names of the printer-data sharing roles, indexed by pd_relay_role_t. */
+static const char *const s_relay_role_names[] = {
+    "off", "listen", "claim", "direct", "follow",
+};
+
 /** Wire names of the sources, indexed by pd_source_t. */
 static const char *const s_source_names[] = {"none", "bambu", "ha"};
 
@@ -142,6 +147,11 @@ bool pd_phase_parse(const char *name, pd_phase_t *out)
 const char *pd_link_name(pd_link_t l)
 {
     return ((unsigned)l < COUNT_OF(s_link_names)) ? s_link_names[l] : "off";
+}
+
+const char *pd_relay_role_name(pd_relay_role_t r)
+{
+    return ((unsigned)r < COUNT_OF(s_relay_role_names)) ? s_relay_role_names[r] : "off";
 }
 
 const char *pd_source_name(pd_source_t s)

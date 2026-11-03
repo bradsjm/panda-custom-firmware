@@ -11,6 +11,8 @@ idf_component_register(
         "pd_bambu.c"
         "pd_bambu_parse.c"
         "pd_ssdp.c"
+        "pd_relay.c"
+        "pd_relay_logic.c"
         "pd_ha.c"
         "pd_web.c"
         "pd_app.c"

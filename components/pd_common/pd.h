@@ -279,6 +279,21 @@ typedef struct {
     char name[PD_LEN_NAME];     /**< From DevName.bambu.com. */
 } pd_found_printer_t;
 
+/** Printer-data sharing role of this device for its bound printer. Order is the wire order of the state document. */
+typedef enum {
+    PD_RELAY_OFF = 0, /**< No printer is bound, or the station is down. */
+    PD_RELAY_LISTEN,  /**< Waiting out the listen time before it claims the connection. */
+    PD_RELAY_CLAIM,   /**< Claiming the connection, waiting for other devices to stand back. */
+    PD_RELAY_DIRECT,  /**< Holds the printer connection and sends the snapshot. */
+    PD_RELAY_FOLLOW,  /**< Applies the snapshot of another Panda device and does not connect. */
+} pd_relay_role_t;
+
+/** Sharing status for the UI. */
+typedef struct {
+    pd_relay_role_t role;    /**< Role of this device for its bound printer. */
+    char peer_ip[PD_LEN_IP]; /**< Panda device whose data this device applies, empty when none. */
+} pd_relay_status_t;
+
 /** Event log level. */
 typedef enum { PD_LOG_INFO = 0, PD_LOG_WARN, PD_LOG_ERROR } pd_log_level_t;
 
@@ -307,6 +322,8 @@ const char *pd_phase_name(pd_phase_t p);
 bool pd_phase_parse(const char *name, pd_phase_t *out);
 /** Returns the wire name of a link status, for example "auth_failed". */
 const char *pd_link_name(pd_link_t l);
+/** Returns the wire name of a sharing role, for example "follow". */
+const char *pd_relay_role_name(pd_relay_role_t r);
 /** Returns the wire name of a source: "none", "bambu", or "ha". */
 const char *pd_source_name(pd_source_t s);
 /** Returns the wire name of a music effect, for example "pulse". */
@@ -507,6 +524,9 @@ void pd_printer_ha_up(bool up);
 esp_err_t pd_printer_scan_start(void);
 /** Copies up to max discovered printers. Returns the count. *busy is true while scanning. */
 size_t pd_printer_scan_results(pd_found_printer_t *out, size_t max, bool *busy);
+
+/** Copies the sharing status (pd_relay.c). peer_ip is the Panda device whose data this device applies, empty when none. */
+void pd_relay_status(pd_relay_status_t *out);
 
 /* ------------------------------------------------------------------------------------------
  * Home Assistant (pd_ha.c, owner: ha)

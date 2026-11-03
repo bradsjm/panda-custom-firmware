@@ -9,3 +9,5 @@ void test_settings_set(const pd_settings_t *s);
 void test_printer_ticks(int n);
 /** Returns the number of event log lines written so far. */
 int test_log_count(void);
+/** Returns the enabled flag that the last pd_bambu_apply() call passed. */
+bool test_bambu_enabled(void);

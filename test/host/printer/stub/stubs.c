@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include "pd.h"
 #include "pd_bambu_parse.h"
+#include "pd_relay.h"
 #include "pd_ssdp.h"
 #include "test_hooks.h"
 
@@ -22,6 +23,13 @@ static jmp_buf s_tick_jmp;
 static pd_settings_t s_settings;
 /* Event log lines written so far. */
 static int s_log_lines;
+/* Enabled flag of the last pd_bambu_apply() call. */
+static bool s_bambu_enabled;
+
+bool test_bambu_enabled(void)
+{
+    return s_bambu_enabled;
+}
 
 int64_t esp_timer_get_time(void)
 {
@@ -101,7 +109,7 @@ esp_err_t pd_bambu_start(void)
 
 void pd_bambu_apply(bool enabled, const char *ip, const char *serial, const char *code, bool retry)
 {
-    (void)enabled;
+    s_bambu_enabled = enabled;
     (void)ip;
     (void)serial;
     (void)code;
@@ -123,6 +131,23 @@ uint32_t pd_bambu_full_wait_s(void)
 }
 
 esp_err_t pd_ssdp_start(void)
+{
+    return ESP_OK;
+}
+
+esp_err_t pd_relay_start(void)
+{
+    return ESP_OK;
+}
+
+void pd_relay_apply(bool bound, const char *serial, bool retry)
+{
+    (void)bound;
+    (void)serial;
+    (void)retry;
+}
+
+esp_err_t pd_relay_request_full(void)
 {
     return ESP_OK;
 }

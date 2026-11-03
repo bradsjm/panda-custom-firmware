@@ -329,6 +329,8 @@ static char *build_state_json(bool with_type)
     pd_net_status_t net;
     /* Home Assistant status copied from the HA module. */
     pd_ha_status_t ha;
+    /* Sharing status of the bound printer. */
+    pd_relay_status_t relay;
     /* Settings copied from the settings module. */
     pd_settings_t settings;
     /* Current LED frame copied from the light module. */
@@ -354,6 +356,7 @@ static char *build_state_json(bool with_type)
     pd_light_status(&light);
     pd_net_status(&net);
     pd_ha_status(&ha);
+    pd_relay_status(&relay);
     pd_settings_get(&settings);
     now_us = esp_timer_get_time();
 
@@ -415,6 +418,8 @@ static char *build_state_json(bool with_type)
     add_string(node, "model", settings.pr_model);
     add_string(node, "serial", settings.pr_serial);
     add_string(node, "ip", settings.pr_ip);
+    add_string(node, "relay", pd_relay_role_name(relay.role));
+    add_string(node, "relay_ip", relay.peer_ip);
 
     node = cJSON_AddObjectToObject(root, "light");
     if (node == NULL) {

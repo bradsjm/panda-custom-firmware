@@ -177,6 +177,7 @@ export const zh: Partial<Record<Key, string>> = {
   src_legend: '打印机数据来源',
   src_bambu: '直接连接打印机',
   src_none: '无（我的颜色或音乐）',
+  src_via: '经由 Panda 设备 {0}',
   src_bambu_n: '灯条通过 Wi-Fi 直接连接拓竹打印机，需要访问码。',
   src_ha_n: 'Home Assistant 已在监控打印机并转发其更新，需要一个小的自动化。',
   src_none_n: '灯条不跟随打印机，显示“我的颜色”或音乐。',

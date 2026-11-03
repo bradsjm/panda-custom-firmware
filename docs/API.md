@@ -135,7 +135,8 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
     "nozzle": 220.0, "nozzle_target": 220.0, "bed": 60.0, "bed_target": 60.0, "fan": 60,
     "stage": 0, "stage_text": "", "error": false, "warning": false, "print_error": 0,
     "job": "gridfinity_3x2.3mf", "age_s": 1, "full_wait_s": 0,
-    "name": "Workshop P1S", "model": "C12", "serial": "01P00A3B1234567", "ip": "192.168.1.42"
+    "name": "Workshop P1S", "model": "C12", "serial": "01P00A3B1234567", "ip": "192.168.1.42",
+    "relay": "direct", "relay_ip": ""
   },
   "light": {
     "power": true, "standby": false, "state": "printing", "finish_hold": false,
@@ -164,6 +165,8 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   The UI draws the bar from it. It is sent at most twice per second.
 - `age_s` is `null` when no report arrived yet.
 - `printer.fan`: the part-cooling fan, 0..100 percent, or `null` when unknown. The Bambu source reads `print.cooling_fan_speed` (0..15) and keeps the last known value like other partial-report fields. It is always `null` with the HA source.
+- `printer.relay`: `off`, `listen`, `claim`, `direct`, or `follow`. See "Panda device data sharing (UDP)".
+- `printer.relay_ip`: the IPv4 address of the Panda device whose data this device shows, or `""`.
 - `wifi.since_s` is the uptime in seconds when the current station link got its IP, or `null` when not connected.
   The UI notes it before a Wi-Fi save and reports a join only for a link with a different value.
 
@@ -418,3 +421,78 @@ Topic `<base>/printer/input`, non-retained, sent by an HA automation on change a
 `version`, `online`, `phase`, `error`, and `warning` are required. `progress`, `remaining_min`,
 and `stage` may be `null` or absent. Unknown `phase` names reject the document.
 The bar marks the HA source stale after 60 s without a valid document.
+
+## Panda device data sharing (UDP)
+
+Bambu P1S and A-series printers accept only a few LAN MQTT clients, and each Panda device opens one.
+Every product built from this repository therefore shares one connection per printer. One device (the
+relay) holds the Bambu LAN connection and broadcasts the normalized snapshot. The other devices
+(followers) apply it and do not connect. The relay sends to `255.255.255.255` on UDP port `47474`.
+Every packet names the printer serial, and a device drops every packet for another serial, so several
+printers work side by side. The protocol has no product field, so any product can be the relay or a
+follower for any other product.
+
+All multi-byte values are little-endian.
+
+### Header
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Magic ASCII `PDSR`. |
+| 4 | 1 | Protocol major version, `1`. A packet with another major version is dropped. |
+| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. |
+| 6 | 1 | Type: `1` CLAIM, `2` SNAPSHOT, `3` REQUEST_FULL. |
+| 7 | 24 | Printer serial, zero-padded. The field must contain a zero byte and must not be empty. |
+| 31 | 6 | Station MAC of the sender. |
+| 37 | … | Body. Only SNAPSHOT has one. Extra bytes of the other types are ignored. |
+
+### SNAPSHOT body
+
+The body is a list of fields: `id` (1 byte), `len` (1 byte), `value` (`len` bytes). The relay writes
+every field below in this order and uses the unknown sentinel for a value that it does not know. A
+device skips an unknown id by its length.
+
+| Id | Name | Len | Value |
+|---|---|---|---|
+| 1 | LINK | 1 | `pd_link_t` number, 0..6. |
+| 2 | PHASE | 1 | `pd_phase_t` number, 0..6. |
+| 3 | PROGRESS | 1 | int8, `-1` when unknown. |
+| 4 | FAN | 1 | int8, `-1` when unknown. |
+| 5 | REMAINING_MIN | 4 | int32, `-1` when unknown. |
+| 6 | LAYER | 4 | int32, `-1` when unknown. |
+| 7 | TOTAL_LAYERS | 4 | int32, `-1` when unknown. |
+| 8 | NOZZLE | 4 | binary32, NaN when unknown. |
+| 9 | NOZZLE_TARGET | 4 | binary32, NaN when unknown. |
+| 10 | BED | 4 | binary32, NaN when unknown. |
+| 11 | BED_TARGET | 4 | binary32, NaN when unknown. |
+| 12 | STAGE | 2 | int16, `-1` when unknown. |
+| 13 | FLAGS | 1 | Bit 0 error, bit 1 warning. |
+| 14 | PRINT_ERROR | 4 | uint32, `0` when none. |
+| 15 | JOB_GEN | 4 | Job counter of the sender. |
+| 16 | JOB | 0..63 | Job name bytes, no terminator. |
+| 17 | AGE_S | 2 | Seconds since the last valid report, `0xFFFF` when none. Always the last field. |
+
+A device rejects the whole packet when a field runs past the end, a known fixed-length field has
+another length, JOB is longer than 63 bytes, LINK or PHASE is above 6, or LINK is absent.
+
+### Roles
+
+| Role | Behavior |
+|---|---|
+| `off` | No printer is bound, or the station is down. |
+| `listen` | Waits 3 s plus up to 2 s of jitter after it becomes active, then claims or follows. |
+| `claim` | Sends CLAIM every 1 s and holds for at least 2 s. It connects after 3 s without a SNAPSHOT. |
+| `direct` | Holds the printer connection. It sends SNAPSHOT every 2 s and on each change, at most every 0.5 s. While its own link is connecting or waiting it sends CLAIM instead. |
+| `follow` | Applies the snapshot of the best device and does not connect. |
+
+The best rank wins: the higher protocol revision, then the lower MAC. A device becomes a follower of
+a device that ranks above it. A device with a rejected access code never claims. When the best
+device stops, the next device claims within a few seconds and the other devices keep their last data
+until its first SNAPSHOT arrives.
+
+`REQUEST_FULL` asks the relay for a fresh full report. The 5 minute rule of the printer still applies.
+
+To add a field, use the next unused id, write it just before AGE_S, and increase
+`PD_RELAY_PROTO_REV` by one. Older devices skip the new field. A newer device treats a field that an
+older relay does not send as unknown. Increase `PD_RELAY_PROTO_MAJOR` only for a change that older
+devices cannot parse.

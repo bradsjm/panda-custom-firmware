@@ -275,7 +275,7 @@ export function Status(): JSX.Element | null {
             <Icon i={cable} />
             <div class="grow">
               <b>{t('src_title')}</b>
-              <small>{src === 'none' ? t('src_none') : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
+              <small>{src === 'none' ? t('src_none') : src === 'bambu' && P.relay === 'follow' && P.relay_ip ? `${t('src_via', P.relay_ip)} · ${lastUpdate(P.age_s)}` : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
             </div>
             <a class="btn sm" href="#device">{t('change')}</a>
           </div>

@@ -177,6 +177,7 @@ export const en = {
   src_bambu: 'Printer directly',
   src_ha: 'Home Assistant',
   src_none: 'None (My color or music)',
+  src_via: 'Through Panda device {0}',
   src_bambu_n: 'The light bar talks to your Bambu Lab printer on your Wi-Fi. You need the access code.',
   src_ha_n: 'Home Assistant already watches your printer and passes its updates on. This option needs a small automation.',
   src_none_n: 'The bar does not follow a printer. It shows My color or music.',

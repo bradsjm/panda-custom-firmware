@@ -40,6 +40,10 @@ export type Phase = typeof PHASES[number];
 export const LINKS = ['off', 'connecting', 'live', 'stale', 'offline', 'auth_failed', 'waiting'] as const;
 /* One printer link state. */
 export type Link = typeof LINKS[number];
+/* Printer-data sharing roles from API.md: not sharing, listening, claiming, connected, or following another Panda device. */
+export const RELAYS = ['off', 'listen', 'claim', 'direct', 'follow'] as const;
+/* One sharing role. */
+export type Relay = typeof RELAYS[number];
 /* Settings groups whose changes the device reports. */
 export const GROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'light'] as const;
 /* One settings group name. */
@@ -138,6 +142,10 @@ export interface PrinterState {
   model: string;
   serial: string;
   ip: string;
+  /* The sharing role: off, listen, claim, direct, or follow. */
+  relay: Relay;
+  /* The Panda device whose printer data this device shows, or "". */
+  relay_ip: string;
 }
 
 /* State document from GET /api/state and the WebSocket state message. */
