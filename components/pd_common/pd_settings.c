@@ -580,6 +580,47 @@ static bool patch_ha(pd_settings_t *s, const cJSON *sec, verr_t *e)
            rd_bool(sec, "ha.", "discovery", &s->ha_discovery, e);
 }
 
+/** Returns true when a source is a printer data source, which is Bambu or Home Assistant. */
+static bool source_connected(pd_source_t src)
+{
+    return src == PD_SRC_BAMBU || src == PD_SRC_HA;
+}
+
+/** Returns the plain error for a light mode that the source does not allow, or NULL when the pair is valid. */
+static const char *mode_error(pd_source_t src, pd_mode_t mode)
+{
+    if (source_connected(src) && mode != PD_MODE_PRINTER) {
+        return "light.mode must be printer while a printer source is set";
+    }
+    if (!source_connected(src) && mode == PD_MODE_PRINTER) {
+        return "light.mode must be manual or music while the source is none";
+    }
+    return NULL;
+}
+
+/**
+ * Fixes a source and mode pair that the rules refuse, as the load path needs. A printer source with
+ * music becomes printer with idle music on, a printer source with manual becomes printer, and source
+ * none with printer becomes manual. Returns true when s changed.
+ */
+static bool migrate_light(pd_settings_t *s)
+{
+    if (source_connected(s->source) && s->mode == PD_MODE_MUSIC) {
+        s->mode = PD_MODE_PRINTER;
+        s->idle_music = true;
+        return true;
+    }
+    if (source_connected(s->source) && s->mode == PD_MODE_MANUAL) {
+        s->mode = PD_MODE_PRINTER;
+        return true;
+    }
+    if (!source_connected(s->source) && s->mode == PD_MODE_PRINTER) {
+        s->mode = PD_MODE_MANUAL;
+        return true;
+    }
+    return false;
+}
+
 /** Applies the "light" section of a patch. */
 static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
 {
@@ -635,13 +676,18 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
 /**
  * Applies a settings patch to s. Returns false with a plain-language message in e when any
  * field is invalid. s may be partly changed on failure, so callers pass a copy.
+ * With load set, the patch is a stored record: the source change rule and the mode check are
+ * skipped, because pd_settings_init() migrates the pair afterwards.
  */
-static bool patch_settings(pd_settings_t *s, const cJSON *root, char *err, size_t err_len)
+static bool patch_settings(pd_settings_t *s, const cJSON *root, char *err, size_t err_len, bool load)
 {
     verr_t ve = {err, err_len}; /* Error message destination. */
     const cJSON *sec = NULL;    /* Current section. */
     int ver = 0;                /* Schema version of the document. */
     bool found = false;         /* True when the version member exists. */
+    pd_source_t old_source = s->source; /* Source before the patch. */
+    pd_mode_t old_mode = s->mode;       /* Light mode before the patch. */
+    const char *merr;           /* Mode and source pair error or NULL. */
 
     if (!cJSON_IsObject(root)) {
         return bad(&ve, "Settings must be a JSON object");
@@ -672,6 +718,20 @@ static bool patch_settings(pd_settings_t *s, const cJSON *root, char *err, size_
     }
     if (!rd_section(root, "light", &sec, &ve) || !patch_light(s, sec, &ve)) {
         return false;
+    }
+    if (!load) {
+        if (s->source != old_source && cJSON_GetObjectItemCaseSensitive(sec, "mode") == NULL) {
+            /* A source change without light.mode picks the mode that the new source allows. */
+            if (source_connected(s->source)) {
+                s->mode = PD_MODE_PRINTER;
+            } else {
+                s->mode = old_mode == PD_MODE_MUSIC ? PD_MODE_MUSIC : PD_MODE_MANUAL;
+            }
+        }
+        merr = mode_error(s->source, s->mode);
+        if (merr != NULL) {
+            return bad(&ve, "%s", merr);
+        }
     }
     s->version = PD_SETTINGS_VERSION;
     return true;
@@ -1057,6 +1117,7 @@ esp_err_t pd_settings_init(void)
     cJSON *root = NULL;      /* Parsed stored document. */
     char msg[96] = {0};      /* Validation message. */
     esp_err_t err;           /* Result of the NVS calls. */
+    bool migrated = false;   /* True when the stored mode did not fit the source. */
 
     if (s_lock != NULL) {
         return ESP_OK;
@@ -1081,11 +1142,12 @@ esp_err_t pd_settings_init(void)
         nvs_close(h);
     }
     if (root != NULL) {
-        if (!patch_settings(&loaded, root, msg, sizeof(msg))) {
+        if (!patch_settings(&loaded, root, msg, sizeof(msg), true)) {
             ESP_LOGE(TAG, "stored settings are invalid (%s), using defaults", msg);
             pd_settings_defaults(&loaded);
         } else {
             ESP_LOGI(TAG, "settings loaded");
+            migrated = migrate_light(&loaded);
         }
         cJSON_Delete(root);
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
@@ -1096,6 +1158,16 @@ esp_err_t pd_settings_init(void)
     free(text);
     s_cur = loaded;
     s_version = 1;
+    if (migrated) {
+        /* Save the migrated record once, so the next start finds a valid pair. A failed write is retried by the next flush. */
+        char *rec = serialize_record(&loaded); /* Migrated sparse record. */
+
+        ESP_LOGI(TAG, "light mode migrated to fit the source");
+        if (rec == NULL || strlen(rec) >= PD_RECORD_MAX || nvs_save(rec) != ESP_OK) {
+            s_dirty = true;
+        }
+        free(rec);
+    }
     return ESP_OK;
 }
 
@@ -1155,7 +1227,7 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
 
     xSemaphoreTake(s_wr, portMAX_DELAY);
     pd_settings_get(&cand);
-    if (!patch_settings(&cand, root, err, err_len)) {
+    if (!patch_settings(&cand, root, err, err_len, false)) {
         xSemaphoreGive(s_wr);
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
@@ -1221,6 +1293,9 @@ esp_err_t pd_settings_reset_lighting(void)
     xSemaphoreTake(s_wr, portMAX_DELAY);
     pd_settings_get(&cand);
     light_defaults(&cand);
+    if (!source_connected(cand.source)) {
+        cand.mode = PD_MODE_MANUAL; /* The default mode is printer, which source none does not allow. */
+    }
     msg[0] = '\0';
     res = commit_candidate(&cand, true, &mask, msg, sizeof(msg));
     xSemaphoreGive(s_wr);

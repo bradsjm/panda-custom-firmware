@@ -201,7 +201,8 @@ static void rnd_settings(pd_settings_t *s, int scale) {
     s->ha_discovery = rnd_bool();
 
     s->power = rnd_bool();
-    s->mode = (pd_mode_t)rnd_below(PD_MODE_MUSIC + 1);
+    // Only a valid source and mode pair: printer with a printer source, manual or music without one.
+    s->mode = (s->source == PD_SRC_NONE) ? (pd_mode_t)(PD_MODE_MANUAL + rnd_below(2)) : PD_MODE_PRINTER;
     s->brightness = (uint8_t)rnd_below(101);
     rnd_profile(&s->manual);
     for (st = 0; st < PD_ST_COUNT; st++) {
@@ -361,6 +362,8 @@ static void test_invalid_rejected(void) {
 
 static void test_music(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s; char *before, *after;
+    // Music mode needs source none. The source change without a mode gives manual.
+    CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK);
     // The music mode name is accepted and reports one light change.
     CHECK(apply("{\"light\":{\"mode\":\"music\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
@@ -865,6 +868,240 @@ static void test_old_record_without_new_fields(void) {
     CHECK(same_settings(&s, &want));
 }
 
+// Messages that the mode and source rules answer with.
+#define MSG_NEED_PRINTER "light.mode must be printer while a printer source is set"
+#define MSG_NEED_LOCAL "light.mode must be manual or music while the source is none"
+
+// Resets the flash and the settings, then sets the source and mode through the public patch.
+static void rules_setup(const char *source, const char *mode) {
+    char doc[160]; char err[96]; uint32_t mask = 0;
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    reboot();
+    if (mode != NULL) snprintf(doc, sizeof(doc), "{\"source\":\"%s\",\"light\":{\"mode\":\"%s\"}}", source, mode);
+    else snprintf(doc, sizeof(doc), "{\"source\":\"%s\"}", source);
+    CHECK(apply(doc, true, &mask, err, sizeof(err)) == ESP_OK);
+}
+
+// Applies a patch that the rules refuse. The message must match and nothing may change.
+static void refused(const char *patch, const char *msg) {
+    char err[96]; uint32_t mask = 7; char *before, *after; uint32_t v = pd_settings_version(); int w = fake_nvs_writes;
+    before = json_now(true);
+    g_cb_count = 0;
+    CHECK(apply(patch, true, &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
+    CHECK(!strcmp(err, msg));
+    CHECK(mask == 0 && g_cb_count == 0 && pd_settings_version() == v && fake_nvs_writes == w);
+    after = json_now(true);
+    CHECK(!strcmp(before, after));
+    free(before); free(after);
+}
+
+// Applies a valid patch and checks the resulting source and mode.
+static void accepted(const char *patch, pd_source_t src, pd_mode_t mode) {
+    char err[96]; uint32_t mask = 0; pd_settings_t s;
+    CHECK(apply(patch, true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(s.source == src && s.mode == mode);
+}
+
+static void test_mode_pairs(void) {
+    char err[96]; uint32_t mask = 0; pd_settings_t s;
+    // Valid pairs.
+    rules_setup("bambu", "printer");
+    accepted("{\"light\":{\"mode\":\"printer\"}}", PD_SRC_BAMBU, PD_MODE_PRINTER);
+    rules_setup("ha", "printer");
+    accepted("{\"light\":{\"brightness\":20}}", PD_SRC_HA, PD_MODE_PRINTER);
+    rules_setup("none", "manual");
+    accepted("{\"light\":{\"mode\":\"music\"}}", PD_SRC_NONE, PD_MODE_MUSIC);
+    accepted("{\"light\":{\"mode\":\"manual\"}}", PD_SRC_NONE, PD_MODE_MANUAL);
+    // Invalid pairs on each source: the exact message, and no change at all.
+    rules_setup("bambu", NULL);
+    refused("{\"light\":{\"mode\":\"manual\"}}", MSG_NEED_PRINTER);
+    refused("{\"light\":{\"mode\":\"music\"}}", MSG_NEED_PRINTER);
+    refused("{\"light\":{\"brightness\":7,\"mode\":\"manual\"}}", MSG_NEED_PRINTER);
+    refused("{\"source\":\"ha\",\"light\":{\"mode\":\"music\"}}", MSG_NEED_PRINTER);
+    refused("{\"source\":\"none\",\"light\":{\"mode\":\"printer\"},\"wifi\":{\"ssid\":\"X\"}}", MSG_NEED_LOCAL);
+    rules_setup("ha", NULL);
+    refused("{\"light\":{\"mode\":\"manual\",\"idle_music\":true}}", MSG_NEED_PRINTER);
+    rules_setup("none", "manual");
+    refused("{\"light\":{\"mode\":\"printer\"}}", MSG_NEED_LOCAL);
+    refused("{\"light\":{\"mode\":\"printer\",\"brightness\":9}}", MSG_NEED_LOCAL);
+    refused("{\"source\":\"none\",\"light\":{\"mode\":\"printer\"}}", MSG_NEED_LOCAL);
+    rules_setup("none", "music");
+    refused("{\"light\":{\"mode\":\"printer\"}}", MSG_NEED_LOCAL);
+    // An unknown mode name keeps its own message.
+    CHECK(apply("{\"light\":{\"mode\":\"disco\"}}", true, &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
+    CHECK(strstr(err, "light.mode") != NULL);
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_MUSIC);
+}
+
+static void test_source_change(void) {
+    char err[96]; uint32_t mask = 0; pd_settings_t s;
+    // Printer to none: manual. The report names the source and the light.
+    rules_setup("bambu", NULL);
+    CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == (PD_CHG_SOURCE | PD_CHG_LIGHT));
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MANUAL);
+    // None to a printer source: printer.
+    accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
+    accepted("{\"source\":\"none\"}", PD_SRC_NONE, PD_MODE_MANUAL);
+    accepted("{\"source\":\"bambu\"}", PD_SRC_BAMBU, PD_MODE_PRINTER);
+    // Printer source to the other one: printer stays, and idle_music stays.
+    accepted("{\"light\":{\"idle_music\":true}}", PD_SRC_BAMBU, PD_MODE_PRINTER);
+    accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
+    pd_settings_get(&s);
+    CHECK(s.idle_music);
+    // Connected to none from printer: manual, and idle_music stays as it was.
+    accepted("{\"source\":\"none\"}", PD_SRC_NONE, PD_MODE_MANUAL);
+    pd_settings_get(&s);
+    CHECK(s.idle_music);
+    // Music stays music when the source stays none, also when the patch repeats the source.
+    accepted("{\"light\":{\"mode\":\"music\"}}", PD_SRC_NONE, PD_MODE_MUSIC);
+    CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_MUSIC);
+    // Music to a printer source: printer, and idle_music is not changed by the rule.
+    rules_setup("none", "music");
+    accepted("{\"source\":\"bambu\"}", PD_SRC_BAMBU, PD_MODE_PRINTER);
+    pd_settings_get(&s);
+    CHECK(!s.idle_music);
+    rules_setup("none", "music");
+    accepted("{\"light\":{\"idle_music\":true}}", PD_SRC_NONE, PD_MODE_MUSIC);
+    accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
+    pd_settings_get(&s);
+    CHECK(s.idle_music);
+    // A patch that names the mode wins over the rule when the pair is valid.
+    rules_setup("bambu", NULL);
+    accepted("{\"source\":\"none\",\"light\":{\"mode\":\"music\"}}", PD_SRC_NONE, PD_MODE_MUSIC);
+    accepted("{\"source\":\"ha\",\"light\":{\"mode\":\"printer\"}}", PD_SRC_HA, PD_MODE_PRINTER);
+    // A patch that changes the source and sets idle_music applies both.
+    accepted("{\"source\":\"none\",\"light\":{\"idle_music\":false}}", PD_SRC_NONE, PD_MODE_MANUAL);
+    // The mode survives a reboot.
+    accepted("{\"light\":{\"mode\":\"music\"}}", PD_SRC_NONE, PD_MODE_MUSIC);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MUSIC);
+}
+
+static void test_setup_flow(void) {
+    static const char *const names[3] = {"none", "bambu", "ha"};
+    static const pd_source_t srcs[3] = {PD_SRC_NONE, PD_SRC_BAMBU, PD_SRC_HA};
+    int i;
+    // The first-run page patches the source on a factory-fresh record, with other fields beside it.
+    for (i = 0; i < 3; i++) {
+        char doc[160]; char err[96]; uint32_t mask = 0; pd_settings_t s;
+        CHECK(pd_settings_factory_reset() == ESP_OK);
+        reboot();
+        snprintf(doc, sizeof(doc), "{\"device\":{\"setup_done\":true},\"source\":\"%s\"}", names[i]);
+        CHECK(apply(doc, true, &mask, err, sizeof(err)) == ESP_OK);
+        pd_settings_get(&s);
+        CHECK(s.source == srcs[i] && s.setup_done);
+        CHECK(s.mode == (srcs[i] == PD_SRC_NONE ? PD_MODE_MANUAL : PD_MODE_PRINTER));
+        reboot();
+        pd_settings_get(&s);
+        CHECK(s.source == srcs[i] && s.setup_done);
+        CHECK(s.mode == (srcs[i] == PD_SRC_NONE ? PD_MODE_MANUAL : PD_MODE_PRINTER));
+    }
+}
+
+// Stores a record, loads it, and returns the settings. *writes is the number of flash writes of the load.
+static void load_stored(const char *doc, pd_settings_t *s, int *writes) {
+    int w;
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    store_raw(doc);
+    w = fake_nvs_writes;
+    reboot();
+    *writes = fake_nvs_writes - w;
+    pd_settings_get(s);
+}
+
+static void test_migration(void) {
+    pd_settings_t s; int w; char *rec;
+    // Printer source with music: printer with idle music on.
+    load_stored("{\"version\":1,\"source\":\"bambu\",\"light\":{\"mode\":\"music\"}}", &s, &w);
+    CHECK(s.source == PD_SRC_BAMBU && s.mode == PD_MODE_PRINTER && s.idle_music && w == 1);
+    rec = strdup(fake_nvs_text("psfw"));
+    CHECK(strstr(rec, "\"mode\"") == NULL && strstr(rec, "\"idle_music\":true") != NULL);
+    free(rec);
+    // The migrated record loads without another write.
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_PRINTER && s.idle_music);
+    w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
+    // Home Assistant source with music, and idle music already set.
+    load_stored("{\"version\":1,\"source\":\"ha\",\"light\":{\"mode\":\"music\",\"idle_music\":true}}", &s, &w);
+    CHECK(s.source == PD_SRC_HA && s.mode == PD_MODE_PRINTER && s.idle_music && w == 1);
+    // Printer source with manual: printer, and idle_music stays off.
+    load_stored("{\"version\":1,\"source\":\"ha\",\"light\":{\"mode\":\"manual\"}}", &s, &w);
+    CHECK(s.mode == PD_MODE_PRINTER && !s.idle_music && w == 1);
+    rec = strdup(fake_nvs_text("psfw"));
+    CHECK(strstr(rec, "\"mode\"") == NULL);
+    free(rec);
+    // The default mode is printer, so a record with source none and no mode gets manual.
+    load_stored("{\"version\":1,\"source\":\"none\"}", &s, &w);
+    CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MANUAL && w == 1);
+    rec = strdup(fake_nvs_text("psfw"));
+    CHECK(strstr(rec, "\"mode\":\"manual\"") != NULL);
+    free(rec);
+    w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
+    // Source none with an explicit printer mode: manual.
+    load_stored("{\"version\":1,\"source\":\"none\",\"light\":{\"mode\":\"printer\"}}", &s, &w);
+    CHECK(s.mode == PD_MODE_MANUAL && w == 1);
+    // Valid pairs are not migrated and cause no write.
+    load_stored("{\"version\":1,\"source\":\"none\",\"light\":{\"mode\":\"music\"}}", &s, &w);
+    CHECK(s.mode == PD_MODE_MUSIC && w == 0);
+    load_stored("{\"version\":1,\"source\":\"none\",\"light\":{\"mode\":\"manual\"}}", &s, &w);
+    CHECK(s.mode == PD_MODE_MANUAL && w == 0);
+    load_stored("{\"version\":1,\"source\":\"bambu\"}", &s, &w);
+    CHECK(s.mode == PD_MODE_PRINTER && !s.idle_music && w == 0);
+    load_stored("{\"version\":1}", &s, &w);
+    CHECK(s.mode == PD_MODE_PRINTER && w == 0);
+    // A failed migration write keeps the migrated settings and retries at the next flush.
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    store_raw("{\"version\":1,\"source\":\"bambu\",\"light\":{\"mode\":\"music\"}}");
+    fake_nvs_fail_write = 1;
+    reboot();
+    fake_nvs_fail_write = 0;
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_PRINTER && s.idle_music && s_dirty);
+    w = fake_nvs_writes;
+    CHECK(pd_settings_flush() == ESP_OK);
+    CHECK(fake_nvs_writes == w + 1 && !s_dirty);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_PRINTER && s.idle_music);
+}
+
+static void test_reset_lighting_rule(void) {
+    char err[96]; uint32_t mask = 0; pd_settings_t s;
+    // Source none: reset gives manual, not music and not printer.
+    rules_setup("none", "music");
+    CHECK(apply("{\"light\":{\"brightness\":12,\"idle_music\":true,\"manual\":{\"speed\":5}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    g_cb_count = 0;
+    CHECK(pd_settings_reset_lighting() == ESP_OK);
+    CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MANUAL && s.brightness == 50 && !s.idle_music && s.manual.speed == 50);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_MANUAL);
+    // A second reset changes nothing.
+    g_cb_count = 0;
+    CHECK(pd_settings_reset_lighting() == ESP_OK && g_cb_count == 0);
+    // A printer source: reset gives printer.
+    rules_setup("ha", NULL);
+    CHECK(apply("{\"light\":{\"brightness\":12,\"idle_music\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(pd_settings_reset_lighting() == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_HA && s.mode == PD_MODE_PRINTER && s.brightness == 50 && !s.idle_music);
+    // Source none with the default mode from a factory-fresh record cannot occur, but a reset on none from manual keeps a valid pair.
+    rules_setup("none", "manual");
+    CHECK(pd_settings_reset_lighting() == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_MANUAL);
+}
+
 static void test_sparse_property(void) {
     int iter;
     bool saw_max = false;
@@ -995,6 +1232,11 @@ int main(void) {
     test_speed_fan();
     test_size_limit();
     test_resets();
+    test_mode_pairs();
+    test_source_change();
+    test_setup_flow();
+    test_migration();
+    test_reset_lighting_rule();
     test_bad_stored_record();
     test_music_missing();
     test_sparse_record();

@@ -46,7 +46,7 @@ export function useAutoLight(): {
 } {
   /* bump: re-renders after an edit or a settle. */
   const [, bump] = useState(0);
-  /* S: the pinned values, the unsent change, the debounce timer, the running saves, and the pointer hold. */
+  /* S: the pinned values, the unsent change, the debounce timer, the running save (0 or 1), and the pointer hold. */
   const S = useRef({ over: {} as LightPatch, pend: {} as LightPatch, timer: 0, busy: 0, hold: false }).current;
   /* settle: drops the pinned values once nothing is pending, so the controls follow the live settings again. */
   const settle = (): void => {
@@ -54,15 +54,19 @@ export function useAutoLight(): {
     S.over = {};
     bump(n => n + 1);
   };
-  /* flush: sends the unsent change as one partial POST and reverts it when the device refuses. */
+  /* flush: sends the unsent change as one partial POST and reverts it when the device refuses.
+   * Only one save runs at a time, so the device applies changes in edit order. Edits made during a save
+   * stay in S.pend. They go out as one POST when that save ends, unless a slider debounce is still waiting;
+   * then its timer sends them. */
   const flush = async (): Promise<void> => {
     clearTimeout(S.timer);
     S.timer = 0;
+    if (S.busy) return;
     /* body: the change to send. */
     const body = S.pend;
     S.pend = {};
     if (!Object.keys(body).length) return settle();
-    S.busy++;
+    S.busy = 1;
     setAuto('saving');
     try {
       await saveCfg({ light: body });
@@ -73,7 +77,8 @@ export function useAutoLight(): {
       toast(t('auto_failed', (err as Error).message));
       bump(n => n + 1);
     }
-    S.busy--;
+    S.busy = 0;
+    if (Object.keys(S.pend).length && !S.timer) return flush();
     settle();
   };
   useEffect(() => {

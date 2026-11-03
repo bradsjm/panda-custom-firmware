@@ -57,9 +57,9 @@ typedef enum {
 
 /** Light mode. Order is the wire order. */
 typedef enum {
-    PD_MODE_PRINTER = 0, /**< Per-state profiles follow the printer phase. */
-    PD_MODE_MANUAL = 1,  /**< One manual profile, independent of the printer. */
-    PD_MODE_MUSIC = 2,   /**< The music profile follows the microphone. A live printer error still wins. */
+    PD_MODE_PRINTER = 0, /**< Per-state profiles follow the printer phase. Needed with a printer source (Bambu or Home Assistant). */
+    PD_MODE_MANUAL = 1,  /**< One manual profile (My color). Only with source none. */
+    PD_MODE_MUSIC = 2,   /**< The music profile follows the microphone. Only with source none. */
 } pd_mode_t;
 
 /** Music effects. Order is the wire order: "pulse", "level", "beat", "bloom", "rings", "flow", "spark". */
@@ -223,7 +223,7 @@ typedef struct {
     bool ha_discovery;                /**< Publish HA discovery. Default true. */
 
     bool power;                       /**< Master light on/off. */
-    pd_mode_t mode;                   /**< Printer status or manual. */
+    pd_mode_t mode;                   /**< Printer with a printer source, manual or music with source none. */
     uint8_t brightness;               /**< Master brightness 0..100. Default 50. */
     pd_profile_t manual;              /**< Manual-mode profile. */
     pd_profile_t state[PD_ST_COUNT];  /**< Per-state profiles for printer status mode. */
@@ -348,7 +348,7 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
 char *pd_settings_to_json(bool credentials);
 /** Saves the current record when it differs from flash. Used by debounced HA changes. */
 esp_err_t pd_settings_flush(void);
-/** Resets only the light group to defaults and saves. */
+/** Resets only the light group to defaults, sets the mode by the source (manual for none, else printer), and saves. */
 esp_err_t pd_settings_reset_lighting(void);
 /** Erases this firmware's settings namespace only. Stock app_nvs stays untouched. */
 esp_err_t pd_settings_factory_reset(void);

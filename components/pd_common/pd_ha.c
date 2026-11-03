@@ -83,8 +83,8 @@ static const size_t s_effect_count = sizeof(s_effect_names) / sizeof(s_effect_na
 /** Index in the effect name table of the first music effect, "Music pulse". */
 #define HA_EFFECT_MUSIC_FIRST (1 + (int)PD_FX_COUNT)
 
-/** Display options of the HA Mode select, in wire order. */
-static const char *const s_mode_options[] = {"Printer status", "Custom color", "Music"};
+/** Display options of the HA Mode select, which exists only with source none, in wire order of manual and music. */
+static const char *const s_mode_options[] = {"My color", "Music"};
 
 /** Number of entries in the mode option table. */
 static const size_t s_mode_option_count = sizeof(s_mode_options) / sizeof(s_mode_options[0]);
@@ -97,11 +97,18 @@ static const char *const s_phase_options[] = {
 /** Number of entries in the printer state option table. */
 static const size_t s_phase_option_count = sizeof(s_phase_options) / sizeof(s_phase_options[0]);
 
-/** Color modes advertised by the HA light entity. */
-static const char *const s_color_modes[] = {"rgb"};
+/** Color modes advertised by the HA light entity with source none. */
+static const char *const s_color_modes_rgb[] = {"rgb"};
 
-/** Number of entries in the color mode table. */
-static const size_t s_color_mode_count = sizeof(s_color_modes) / sizeof(s_color_modes[0]);
+/** Number of entries in the table of color modes with source none. */
+static const size_t s_color_mode_rgb_count = sizeof(s_color_modes_rgb) / sizeof(s_color_modes_rgb[0]);
+
+/** Color modes advertised by the HA light entity with a printer source: on/off and brightness only. */
+static const char *const s_color_modes_brightness[] = {"brightness"};
+
+/** Number of entries in the table of color modes with a printer source. */
+static const size_t s_color_mode_brightness_count =
+    sizeof(s_color_modes_brightness) / sizeof(s_color_modes_brightness[0]);
 
 /** Guards the status block and the deferred-work flags. */
 static SemaphoreHandle_t s_lock;
@@ -358,6 +365,12 @@ static const char *ha_music_effect_display(pd_music_fx_t fx)
     return s_effect_names[index];
 }
 
+/** Returns true when a printer source is set, which gives the light only on/off and brightness. */
+static bool ha_connected(const pd_settings_t *settings)
+{
+    return settings->source != PD_SRC_NONE;
+}
+
 /** Returns the wire name of a light mode used by the HA Mode select. */
 static const char *ha_mode_name(pd_mode_t mode)
 {
@@ -514,13 +527,25 @@ static bool ha_cmd_light(const ha_msg_t *message)
         }
     }
 
+    if (ok && ha_connected(&settings) && (has_color || effect >= 0)) {
+        /* A printer source gives the light on/off and brightness only. */
+        cJSON_Delete(root);
+        cJSON_Delete(light);
+        ESP_LOGI(TAG, "Light command ignored: a printer source allows only on/off and brightness");
+        return false;
+    }
+    if (ok && !ha_connected(&settings) && effect == 0) {
+        /* The Printer status effect needs a printer source. */
+        cJSON_Delete(root);
+        cJSON_Delete(light);
+        ESP_LOGI(TAG, "Light command ignored: the Printer status effect needs a printer source");
+        return false;
+    }
+
     if (ok) {
         /* A music effect, or a change while music mode runs, targets the music profile. */
         music_target = effect >= HA_EFFECT_MUSIC_FIRST ||
                        (effect < 0 && (has_color || has_brightness) && settings.mode == PD_MODE_MUSIC);
-        if (effect == 0) {
-            mode = "printer";
-        }
         if (effect > 0 && effect < HA_EFFECT_MUSIC_FIRST) {
             mode = "manual";
         }
@@ -587,6 +612,8 @@ static bool ha_cmd_mode(const ha_msg_t *message)
 {
     const char *mode = NULL;     /* Wire mode name from the payload. */
     cJSON *light = NULL;         /* Settings light patch. */
+    pd_settings_t settings;      /* Current settings, which decide the modes that are allowed. */
+    pd_settings_get(&settings);
     if (ha_text_equals(message->payload, "printer")) {
         mode = "printer";
     } else if (ha_text_equals(message->payload, "manual")) {
@@ -595,6 +622,11 @@ static bool ha_cmd_mode(const ha_msg_t *message)
         mode = "music";
     } else {
         ESP_LOGD(TAG, "Mode command ignored: invalid value");
+        return false;
+    }
+    if (ha_connected(&settings) != (strcmp(mode, "printer") == 0)) {
+        /* Printer mode belongs to a printer source. My color and Music belong to source none. */
+        ESP_LOGI(TAG, "Mode command ignored: mode %s does not fit the current source", mode);
         return false;
     }
     light = cJSON_CreateObject();
@@ -616,6 +648,10 @@ static bool ha_cmd_speed(const ha_msg_t *message)
     const char *section = NULL;  /* Name of the profile section. */
 
     pd_settings_get(&settings);
+    if (ha_connected(&settings)) {
+        ESP_LOGI(TAG, "Speed command ignored: a printer source has no effect speed");
+        return false;
+    }
     section = settings.mode == PD_MODE_MUSIC ? "music" : "manual";
     if (!ha_parse_long(message->payload, 1, 100, &speed)) {
         ESP_LOGD(TAG, "Speed command ignored: invalid value");
@@ -681,6 +717,12 @@ static bool ha_cmd_idle_music(const ha_msg_t *message)
     bool idle_music = false; /* Requested idle music setting. */
     bool valid = false;      /* True when the payload is ON or OFF. */
     cJSON *light = NULL;     /* Settings light patch. */
+    pd_settings_t settings;  /* Current settings, which decide whether idle music exists. */
+    pd_settings_get(&settings);
+    if (!ha_connected(&settings)) {
+        ESP_LOGI(TAG, "Idle music command ignored: source none has no idle music");
+        return false;
+    }
     if (ha_text_equals(message->payload, "ON")) {
         idle_music = true;
         valid = true;
@@ -1006,7 +1048,6 @@ static char *ha_build_state(void)
     const char *stage = "";         /* Human-readable stage text. */
     char stage_buf[48] = {0};       /* Buffer for the stage text. */
     int brightness = 0;             /* Reported brightness scaled to 0..255. */
-    int profile_index = 0;          /* Profile index used in printer mode. */
     int64_t uptime_s = 0;           /* Whole seconds since boot. */
     bool ok = true;                 /* True while the document is complete. */
     bool on = false;                /* Reported light power state. */
@@ -1027,15 +1068,8 @@ static char *ha_build_state(void)
     brightness = (brightness * 255 + 50) / 100;
     on = settings.power && !light.standby;
 
-    color = settings.manual.color;
-    if (settings.mode == PD_MODE_PRINTER) {
-        profile_index = (int)light.state;
-        if (profile_index >= 0 && profile_index < PD_ST_COUNT) {
-            color = settings.state[profile_index].color;
-        }
-    } else if (settings.mode == PD_MODE_MUSIC) {
-        color = settings.music.color;
-    }
+    /* The color is reported with source none only: the manual or the music base color. */
+    color = settings.mode == PD_MODE_MUSIC ? settings.music.color : settings.manual.color;
     if (printer.stage > 0 && printer.stage != 255) {
         stage = pd_stage_text(printer.stage, stage_buf, sizeof(stage_buf));
         if (stage == NULL) {
@@ -1051,25 +1085,30 @@ static char *ha_build_state(void)
     }
     ok = ha_add_str(root, "state", on ? "ON" : "OFF");
     ok = ok && ha_add_num(root, "brightness", brightness);
-    color_object = ok ? cJSON_AddObjectToObject(root, "color") : NULL;
-    ok = ok && color_object != NULL;
-    ok = ok && ha_add_num(color_object, "r", color.r);
-    ok = ok && ha_add_num(color_object, "g", color.g);
-    ok = ok && ha_add_num(color_object, "b", color.b);
-    ok = ok && ha_add_str(root, "color_mode", "rgb");
-    if (settings.mode == PD_MODE_PRINTER) {
-        ok = ok && ha_add_str(root, "effect", s_effect_names[0]);
-    } else if (settings.mode == PD_MODE_MUSIC) {
-        ok = ok && ha_add_str(root, "effect", ha_music_effect_display(settings.music.fx));
+    if (ha_connected(&settings)) {
+        /* A printer source gives the light on/off and brightness only. */
+        ok = ok && ha_add_str(root, "color_mode", "brightness");
     } else {
-        ok = ok && ha_add_str(root, "effect", ha_effect_display(settings.manual.fx));
+        color_object = ok ? cJSON_AddObjectToObject(root, "color") : NULL;
+        ok = ok && color_object != NULL;
+        ok = ok && ha_add_num(color_object, "r", color.r);
+        ok = ok && ha_add_num(color_object, "g", color.g);
+        ok = ok && ha_add_num(color_object, "b", color.b);
+        ok = ok && ha_add_str(root, "color_mode", "rgb");
+        if (settings.mode == PD_MODE_MUSIC) {
+            ok = ok && ha_add_str(root, "effect", ha_music_effect_display(settings.music.fx));
+        } else {
+            ok = ok && ha_add_str(root, "effect", ha_effect_display(settings.manual.fx));
+        }
+        ok = ok && ha_add_str(root, "mode", ha_mode_name(settings.mode));
+        ok = ok && ha_add_num(root, "speed", settings.mode == PD_MODE_MUSIC ? settings.music.speed
+                                                                           : settings.manual.speed);
     }
-    ok = ok && ha_add_str(root, "mode", ha_mode_name(settings.mode));
-    ok = ok && ha_add_num(root, "speed", settings.mode == PD_MODE_MUSIC ? settings.music.speed
-                                                                       : settings.manual.speed);
     ok = ok && ha_add_num(root, "standby_min", settings.standby_min);
     ok = ok && ha_add_str(root, "reverse", settings.reverse ? "ON" : "OFF");
-    ok = ok && ha_add_str(root, "idle_music", settings.idle_music ? "ON" : "OFF");
+    if (ha_connected(&settings)) {
+        ok = ok && ha_add_str(root, "idle_music", settings.idle_music ? "ON" : "OFF");
+    }
     ok = ok && ha_add_bool(root, "standby", light.standby);
 
     printer_object = ok ? cJSON_AddObjectToObject(root, "printer") : NULL;
@@ -1148,8 +1187,20 @@ static void ha_publish_state_if_due(bool force)
     }
 }
 
-/** Builds all discovery components of the bar. */
-static cJSON *ha_build_components(void)
+/** Adds a removal stub for a component: only its platform, which tells HA to remove the entity. Returns false on failure. */
+static bool ha_add_removal_stub(cJSON *components, const char *key, const char *platform)
+{
+    cJSON *component = cJSON_AddObjectToObject(components, key); /* Stub object. */
+    return component != NULL && ha_add_str(component, "platform", platform);
+}
+
+/**
+ * Builds all discovery components of the bar for the current source. Source none has the RGB light with
+ * its effects, the Mode select, and the Effect speed number. A printer source has the brightness light
+ * and the Music when idle switch. With removal_stubs set, each component that the source does not have is
+ * added with its platform only, so that HA removes it.
+ */
+static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_stubs)
 {
     cJSON *components = cJSON_CreateObject(); /* Component map. */
     cJSON *component = NULL;                  /* Component under construction. */
@@ -1159,6 +1210,7 @@ static cJSON *ha_build_components(void)
     char command_topic[64];                   /* Command topic under construction. */
     char uid[48];                             /* Unique id under construction. */
     bool ok = true;                           /* True while every member was added. */
+    bool connected = ha_connected(settings);  /* True with a printer source. */
 
     if (components == NULL) {
         return NULL;
@@ -1175,9 +1227,13 @@ static cJSON *ha_build_components(void)
          ha_add_null(component, "name") && ha_add_str(component, "unique_id", uid) &&
          ha_add_str(component, "schema", "json") && ha_add_bool(component, "brightness", true) &&
          ha_add_num(component, "brightness_scale", 255) &&
-         ha_add_array(component, "supported_color_modes", s_color_modes, s_color_mode_count) &&
-         ha_add_bool(component, "effect", true) &&
-         ha_add_array(component, "effect_list", s_effect_names, s_effect_count) &&
+         (connected ? ha_add_array(component, "supported_color_modes", s_color_modes_brightness,
+                                   s_color_mode_brightness_count)
+                    : ha_add_array(component, "supported_color_modes", s_color_modes_rgb,
+                                   s_color_mode_rgb_count)) &&
+         /* The effect list skips "Printer status", which only a printer source has. */
+         (connected || (ha_add_bool(component, "effect", true) &&
+                        ha_add_array(component, "effect_list", s_effect_names + 1, s_effect_count - 1))) &&
          ha_add_str(component, "command_topic", command_topic) &&
          ha_add_str(component, "state_topic", state_topic);
     if (!ok) {
@@ -1185,40 +1241,52 @@ static cJSON *ha_build_components(void)
         return NULL;
     }
 
-    component = cJSON_AddObjectToObject(components, "mode");
-    ha_unique_id(uid, sizeof(uid), "mode");
-    ha_topic(command_topic, sizeof(command_topic), "/mode/set");
-    ok = component != NULL && ha_add_str(component, "platform", "select") &&
-         ha_add_str(component, "name", "Mode") && ha_add_str(component, "unique_id", uid) &&
-         ha_add_str(component, "command_topic", command_topic) &&
-         ha_add_str(component, "state_topic", state_topic) &&
-         ha_add_array(component, "options", s_mode_options, s_mode_option_count) &&
-         ha_add_str(component, "value_template",
-                    "{{ 'Printer status' if value_json.mode == 'printer' "
-                    "else ('Music' if value_json.mode == 'music' else 'Custom color') }}") &&
-         ha_add_str(component, "command_template",
-                    "{{ 'printer' if value == 'Printer status' "
-                    "else ('music' if value == 'Music' else 'manual') }}");
-    if (!ok) {
-        cJSON_Delete(components);
-        return NULL;
+    if (!connected) {
+        component = cJSON_AddObjectToObject(components, "mode");
+        ha_unique_id(uid, sizeof(uid), "mode");
+        ha_topic(command_topic, sizeof(command_topic), "/mode/set");
+        ok = component != NULL && ha_add_str(component, "platform", "select") &&
+             ha_add_str(component, "name", "Mode") && ha_add_str(component, "unique_id", uid) &&
+             ha_add_str(component, "command_topic", command_topic) &&
+             ha_add_str(component, "state_topic", state_topic) &&
+             ha_add_array(component, "options", s_mode_options, s_mode_option_count) &&
+             ha_add_str(component, "value_template",
+                        "{{ 'Music' if value_json.mode == 'music' else 'My color' }}") &&
+             ha_add_str(component, "command_template",
+                        "{{ 'music' if value == 'Music' else 'manual' }}");
+        if (!ok) {
+            cJSON_Delete(components);
+            return NULL;
+        }
+    } else if (removal_stubs) {
+        if (!ha_add_removal_stub(components, "mode", "select")) {
+            cJSON_Delete(components);
+            return NULL;
+        }
     }
 
-    component = cJSON_AddObjectToObject(components, "speed");
-    ha_unique_id(uid, sizeof(uid), "speed");
-    ha_topic(command_topic, sizeof(command_topic), "/speed/set");
-    ok = component != NULL && ha_add_str(component, "platform", "number") &&
-         ha_add_str(component, "name", "Effect speed") &&
-         ha_add_str(component, "unique_id", uid) &&
-         ha_add_str(component, "command_topic", command_topic) &&
-         ha_add_str(component, "state_topic", state_topic) &&
-         ha_add_str(component, "value_template", "{{ value_json.speed }}") &&
-         ha_add_num(component, "min", 1) && ha_add_num(component, "max", 100) &&
-         ha_add_num(component, "step", 1) && ha_add_str(component, "mode", "slider") &&
-         ha_add_str(component, "entity_category", "config");
-    if (!ok) {
-        cJSON_Delete(components);
-        return NULL;
+    if (!connected) {
+        component = cJSON_AddObjectToObject(components, "speed");
+        ha_unique_id(uid, sizeof(uid), "speed");
+        ha_topic(command_topic, sizeof(command_topic), "/speed/set");
+        ok = component != NULL && ha_add_str(component, "platform", "number") &&
+             ha_add_str(component, "name", "Effect speed") &&
+             ha_add_str(component, "unique_id", uid) &&
+             ha_add_str(component, "command_topic", command_topic) &&
+             ha_add_str(component, "state_topic", state_topic) &&
+             ha_add_str(component, "value_template", "{{ value_json.speed }}") &&
+             ha_add_num(component, "min", 1) && ha_add_num(component, "max", 100) &&
+             ha_add_num(component, "step", 1) && ha_add_str(component, "mode", "slider") &&
+             ha_add_str(component, "entity_category", "config");
+        if (!ok) {
+            cJSON_Delete(components);
+            return NULL;
+        }
+    } else if (removal_stubs) {
+        if (!ha_add_removal_stub(components, "speed", "number")) {
+            cJSON_Delete(components);
+            return NULL;
+        }
     }
 
     component = cJSON_AddObjectToObject(components, "standby");
@@ -1258,23 +1326,30 @@ static cJSON *ha_build_components(void)
         return NULL;
     }
 
-    component = cJSON_AddObjectToObject(components, "idle_music");
-    ha_unique_id(uid, sizeof(uid), "idle_music");
-    ha_topic(command_topic, sizeof(command_topic), "/idle_music/set");
-    ok = component != NULL && ha_add_str(component, "platform", "switch") &&
-         ha_add_str(component, "name", "Music when idle") &&
-         ha_add_str(component, "unique_id", uid) &&
-         ha_add_str(component, "command_topic", command_topic) &&
-         ha_add_str(component, "state_topic", state_topic) &&
-         ha_add_str(component, "value_template", "{{ value_json.idle_music }}") &&
-         ha_add_str(component, "payload_on", "ON") &&
-         ha_add_str(component, "payload_off", "OFF") &&
-         ha_add_str(component, "state_on", "ON") &&
-         ha_add_str(component, "state_off", "OFF") &&
-         ha_add_str(component, "entity_category", "config");
-    if (!ok) {
-        cJSON_Delete(components);
-        return NULL;
+    if (connected) {
+        component = cJSON_AddObjectToObject(components, "idle_music");
+        ha_unique_id(uid, sizeof(uid), "idle_music");
+        ha_topic(command_topic, sizeof(command_topic), "/idle_music/set");
+        ok = component != NULL && ha_add_str(component, "platform", "switch") &&
+             ha_add_str(component, "name", "Music when idle") &&
+             ha_add_str(component, "unique_id", uid) &&
+             ha_add_str(component, "command_topic", command_topic) &&
+             ha_add_str(component, "state_topic", state_topic) &&
+             ha_add_str(component, "value_template", "{{ value_json.idle_music }}") &&
+             ha_add_str(component, "payload_on", "ON") &&
+             ha_add_str(component, "payload_off", "OFF") &&
+             ha_add_str(component, "state_on", "ON") &&
+             ha_add_str(component, "state_off", "OFF") &&
+             ha_add_str(component, "entity_category", "config");
+        if (!ok) {
+            cJSON_Delete(components);
+            return NULL;
+        }
+    } else if (removal_stubs) {
+        if (!ha_add_removal_stub(components, "idle_music", "switch")) {
+            cJSON_Delete(components);
+            return NULL;
+        }
     }
 
     component = cJSON_AddObjectToObject(components, "printer_state");
@@ -1458,8 +1533,11 @@ static cJSON *ha_build_connections(void)
     return list;
 }
 
-/** Builds the device-based discovery document. */
-static char *ha_build_discovery(void)
+/**
+ * Builds the device-based discovery document for the current source. With removal_stubs set, it also lists
+ * the components that the source does not have with their platform only, which makes HA remove them.
+ */
+static char *ha_build_discovery(bool removal_stubs)
 {
     cJSON *root = cJSON_CreateObject();      /* Discovery document root. */
     cJSON *device = NULL;                    /* Device information. */
@@ -1468,6 +1546,7 @@ static char *ha_build_discovery(void)
     cJSON *origin = NULL;                    /* Origin information. */
     cJSON *components = NULL;                /* Component map. */
     pd_net_status_t net;                     /* Current network status. */
+    pd_settings_t settings;                  /* Current settings, which hold the source. */
     char device_id[32];                      /* Device identifier. */
     char availability_topic[64];             /* Bar availability topic. */
     char config_url[32];                     /* Local configuration URL. */
@@ -1478,6 +1557,7 @@ static char *ha_build_discovery(void)
         return NULL;
     }
     pd_net_status(&net);
+    pd_settings_get(&settings);
     snprintf(device_id, sizeof(device_id), "%s_%s", pd_product()->ha_id, s_mac);
     ha_topic(availability_topic, sizeof(availability_topic), "/availability");
 
@@ -1507,7 +1587,7 @@ static char *ha_build_discovery(void)
     ok = ok && origin != NULL && ha_add_str(origin, "name", pd_product()->ha_origin_name) &&
          ha_add_str(origin, "sw", esp_app_get_description()->version) &&
          ha_add_str(origin, "url", pd_product()->ha_origin_url);
-    components = ok ? ha_build_components() : NULL;
+    components = ok ? ha_build_components(&settings, removal_stubs) : NULL;
     if (components == NULL) {
         ok = false;
     } else if (!cJSON_AddItemToObject(root, "components", components)) {
@@ -1521,12 +1601,12 @@ static char *ha_build_discovery(void)
     return json;
 }
 
-/** Publishes the retained discovery document. */
-static bool ha_publish_discovery(void)
+/** Publishes one retained discovery document, with or without the removal stubs. */
+static bool ha_publish_discovery_document(bool removal_stubs)
 {
-    char topic[64];             /* Discovery topic. */
-    char *json = ha_build_discovery(); /* Serialized discovery document. */
-    bool published = false;     /* True when the broker accepted the publish. */
+    char topic[64];                              /* Discovery topic. */
+    char *json = ha_build_discovery(removal_stubs); /* Serialized discovery document. */
+    bool published = false;                      /* True when the broker accepted the publish. */
     if (json == NULL) {
         ESP_LOGE(TAG, "Discovery document build failed");
         return false;
@@ -1535,6 +1615,19 @@ static bool ha_publish_discovery(void)
     published = ha_publish(topic, json, 1, 1);
     cJSON_free(json);
     return published;
+}
+
+/**
+ * Publishes the retained discovery document for the current source. A first document lists the
+ * components that the source does not have with their platform only, so HA removes them. The
+ * second document omits them, and it is the one that the broker keeps.
+ */
+static bool ha_publish_discovery(void)
+{
+    if (!ha_publish_discovery_document(true)) {
+        return false;
+    }
+    return ha_publish_discovery_document(false);
 }
 
 /** Removes the discovered device with one empty retained payload. */
@@ -1876,7 +1969,7 @@ esp_err_t pd_ha_start(void)
 /** Applies HA and device setting changes without blocking the caller. */
 void pd_ha_apply(uint32_t mask)
 {
-    if ((mask & (PD_CHG_HA | PD_CHG_DEVICE)) == 0) {
+    if ((mask & (PD_CHG_HA | PD_CHG_DEVICE | PD_CHG_SOURCE)) == 0) {
         return;
     }
     if ((mask & PD_CHG_HA) != 0 && s_lock != NULL &&
@@ -1884,7 +1977,8 @@ void pd_ha_apply(uint32_t mask)
         s_restart = true;
         xSemaphoreGive(s_lock);
     }
-    if ((mask & PD_CHG_DEVICE) != 0 && s_lock != NULL &&
+    /* A source change swaps components, so the device discovery is published again. */
+    if ((mask & (PD_CHG_DEVICE | PD_CHG_SOURCE)) != 0 && s_lock != NULL &&
         xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_republish_discovery = true;
         xSemaphoreGive(s_lock);

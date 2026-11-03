@@ -356,7 +356,7 @@ static bool update_standby(const light_cmd_t *cmd, int64_t now_us)
     }
 
     /* Standby is a printer-mode behavior with a bound printer. */
-    if (s_cfg.mode != PD_MODE_PRINTER || s_cfg.standby_min == 0 || s_snap.source == PD_SRC_NONE) {
+    if (s_cfg.mode != PD_MODE_PRINTER || s_cfg.standby_min == 0) {
         return false;
     }
     /* Idle music shows the music render instead of a sleeping idle light. */
@@ -427,8 +427,6 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
     bool printer_mode = s_cfg.mode == PD_MODE_PRINTER;
     /* True in music mode. */
     bool music_mode = s_cfg.mode == PD_MODE_MUSIC;
-    /* True when a live printer error must win over the music render. */
-    bool music_error = music_mode && s_snap.source != PD_SRC_NONE && live_error();
 
     memset(out, 0, sizeof(*out));
     out->kind = PLAN_PROFILE;
@@ -456,8 +454,8 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
         out->gain = PD_DIAG_GAIN;
         return;
     }
-    /* A live error wins over a preview, the finished hold, and the music render. */
-    if ((printer_mode && st == PD_ST_ERROR) || music_error) {
+    /* A live error exists only in printer mode. It wins over a preview, the finished hold, and idle music. */
+    if (printer_mode && st == PD_ST_ERROR) {
         out->kind = PLAN_ERROR;
         out->profile = &s_cfg.state[PD_ST_ERROR];
         out->brightness = s_cfg.state[PD_ST_ERROR].brightness;
@@ -470,7 +468,7 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
         out->state = cmd->preview_state;
         return;
     }
-    /* Music mode follows the microphone. It has no finished hold and no standby. */
+    /* Music mode has no printer source, so it shows no error. It follows the microphone and has no standby. */
     if (music_mode) {
         out->kind = PLAN_MUSIC;
         out->brightness = s_cfg.music.brightness;
@@ -484,16 +482,9 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
         return;
     }
     /* Idle music replaces the idle and no-data lights of printer mode with the music render. */
-    if (printer_mode && s_cfg.idle_music && s_snap.source != PD_SRC_NONE && st == PD_ST_IDLE) {
+    if (printer_mode && s_cfg.idle_music && st == PD_ST_IDLE) {
         out->kind = PLAN_MUSIC;
         out->brightness = s_cfg.music.brightness;
-        out->state = PD_ST_IDLE;
-        return;
-    }
-    /* Without a bound printer the bar shows the manual light. */
-    if (printer_mode && s_snap.source == PD_SRC_NONE) {
-        out->profile = &s_cfg.manual;
-        out->brightness = s_cfg.manual.brightness;
         out->state = PD_ST_IDLE;
         return;
     }
@@ -510,7 +501,7 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
         out->brightness = out->profile->brightness;
         return;
     }
-    /* Manual mode uses the manual profile and ignores the printer. */
+    /* Manual mode (My color) uses the manual profile. It exists only without a printer source. */
     out->profile = &s_cfg.manual;
     out->brightness = s_cfg.manual.brightness;
     out->state = PD_ST_IDLE;
@@ -716,9 +707,9 @@ static void render_once(int64_t now_us)
     /* The sound features are read once per frame, before the plan decision. */
     pd_audio_level(&s_audio);
 
-    /* A new job, or a live error in printer or music mode, ends a running preview. */
+    /* A new job, or a live error in printer mode, ends a running preview. */
     cancel_preview = s_snap.job_gen != s_pv_gen_seen ||
-                     (s_cfg.mode != PD_MODE_MANUAL && live_error() && !s_pv_error_seen);
+                     (s_cfg.mode == PD_MODE_PRINTER && live_error() && !s_pv_error_seen);
     s_pv_gen_seen = s_snap.job_gen;
     s_pv_error_seen = live_error();
 

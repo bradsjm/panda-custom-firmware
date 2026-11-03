@@ -294,7 +294,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | Entity | Purpose |
 |---|---|
 | One JSON-schema `light` | Power, master brightness, RGB color, and effect selection. Its name is null, so the device name applies. |
-| `select`: Mode | Printer status, Custom color, or Music. Commands send `printer`, `manual`, or `music`. |
+| `select`: Mode | Standalone only (`source` `none`): My color or Music. Commands send `manual` or `music`. With a printer source the select is removed, and the `Music when idle` switch is published instead. |
 | `number`: Effect speed, `config` | Manual effect speed, 1–100. |
 | `number`: Standby timeout, `config` | 0 disables standby; otherwise 5–240 minutes. Unit `min`, device class `duration`. |
 | `switch`: Reverse, `config` | Reverse the strip direction. |
@@ -309,7 +309,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | `sensor`: IP address, `diagnostic` | Station IPv4 address. |
 | `sensor`: Last restart, `diagnostic` | `timestamp` device class, computed from the boot uptime. |
 
-The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status**, the seven stock effects, the two temperature effects, and the Cylon scanner. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
+The light uses `schema: json` and brightness scale 255. Its features follow the source, and discovery is republished when the source changes. Standalone (`source` `none`): RGB color, and an effect list with the manual effects and the music effects; a manual effect selects My color, a music effect selects Music, and color and brightness write the active profile. With a printer source: brightness only, with no effect list; the bar always shows printer status. A command that the current source does not allow is ignored. ([HA JSON light][ha-light])
 
 Report requested brightness and base color, not each animation frame. Include the rendered state and standby flag in the summary. During standby, report the light as off. An HA ON command wakes it. In Printer status mode, errors and completion do not change the selected effect name.
 
@@ -330,6 +330,21 @@ For approach B or C, one HA automation sends a complete, non-retained snapshot o
 No HA API token or custom integration is required. The device UI provides the topic and payload contract. The publishing automation is part of the HA-source setup, not another firmware subsystem.
 
 ## 7. Light engine
+
+### Modes and the data source
+
+The printer data source decides the light mode (`light.mode`):
+
+| Source | Light mode | Music |
+|---|---|---|
+| `none` (standalone) | `manual` (UI name **My color**) or `music` | Music mode |
+| `bambu` or `ha` (connected) | `printer` | Only `light.idle_music` (UI name **Between prints**) |
+
+- **Validation.** Settings validation rejects every other pair with HTTP 400. The messages are `light.mode must be printer while a printer source is set` and `light.mode must be manual or music while the source is none`. A rejected patch changes nothing.
+- **Source change.** A patch that changes `source` and does not set `light.mode` also sets the mode. A printer source gives `printer`, and `idle_music` keeps its value. Source `none` gives `manual`, but an old `music` mode stays `music`.
+- **Migration at load.** A printer source with `music` becomes `printer` with `idle_music` true. A printer source with `manual` becomes `printer`. Source `none` with `printer` becomes `manual`. The firmware saves the migrated record once.
+- **Reset lighting.** All light settings go back to the defaults. Then the same rule sets the mode: `manual` for source `none`, `printer` for a printer source.
+- **Errors.** A live printer error can occur only in printer mode, because only a printer source gives printer data.
 
 ### Profiles and effects
 
@@ -363,13 +378,13 @@ For N pixels and fraction p, light the full pixels below `N × p` and scale the 
 
 A completion hold starts only after an observed active job reaches FINISH. Repeated FINISH reports do not extend it. A new job or an error cancels it. The printer sensor can remain Finished after the hold ends; only the light returns to idle.
 
-Explicit OFF wins over all effects. In Printer status mode, a live error wins over preview and completion. Preview overrides normal profiles, but never changes the actual printer snapshot. Standby applies only when idle. It does not disconnect Wi-Fi or stop status reception.
+Explicit OFF wins over all effects. In printer mode, a live error wins over preview and completion. Other modes have no printer data, so they never show a printer error. Preview overrides normal profiles, but never changes the actual printer snapshot. Standby applies only when idle. It does not disconnect Wi-Fi or stop status reception.
 
 Apply output processing in this order: effect/progress/overlay, fade, gamma, master brightness, current limit, reversal, and channel mapping. Generate a 256-entry gamma lookup table, initially using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gamma])
 
 ### LED count and power
 
-GPIO5 is fixed. LED count is an advanced setting from 1 to 100, default 25 from the owner's V1 count. Channel order is GRB on the owner's unit (confirmed 2026-11-01). Setup does not ask for the LED count or the order: both stay under Advanced on the Lights page, with a Test button that runs the low-brightness color test. ([hardware.md](hardware.md#hardware-map), [hardware.md](hardware.md#pandastatusos-comparison-p2-only))
+GPIO5 is fixed. LED count is an advanced setting from 1 to 100, default 25 from the owner's V1 count. Channel order is GRB on the owner's unit (confirmed 2026-11-01). The Setup wizard does not ask for the LED count or the order. Both are in the **LED strip** section of the Device settings page, which shows only with Advanced. Its Test button runs the low-brightness color test. ([hardware.md](hardware.md#hardware-map), [hardware.md](hardware.md#pandastatusos-comparison-p2-only))
 The manual lists 5 V/3 A input and a 1.5 A peak RGB output. USB-C alone does not establish the attached supply's capacity. Use a conservative 60 mA/full-white pixel estimate: 25 pixels draw about 1.5 A at full white. ([Stock specifications][manual], [NeoPixel power guidance][power])
 
 Propose 50% initial brightness and a **600 mA LED current budget**, with 300 mA reserved for the controller. Scale each finished frame to that budget. Advanced settings can raise the LED budget to 1,200 mA after checking the supply and actual draw. These are design limits, not measured V1 ratings. Every overlay and preview uses the same limiter.
@@ -382,15 +397,15 @@ Music mode (`light.mode` `music`, since 0.2.0) drives the bar from the built-in 
 - **Lifecycle.** The codec is found once at boot. Capture runs with the power on and no OTA upload, in music mode or while idle music is enabled. Otherwise the microphone is closed and `light.mic` reports `off`.
 - **Analysis.** Integer math only, because the C3 has no FPU. Per block: RMS after DC removal, an adaptive noise floor and gate, automatic gain toward recent loud blocks, and beat detection on low-passed bass energy against its 1 s average. The output is a level 0..255 on a square-root (perceptual) scale and a beat counter. On the owner's unit, normal and loud music peaked at about -26 and -12 dBFS at 24 dB gain, with no clipping. Band filters or an FFT come later only if needed. The codec gain is fixed at 24 dB: the quiet-room floor is then about -66 dBFS.
 - **Effects.** `pulse`, `level`, and `beat` from the strip start, plus the party effects `bloom` (a level bar from the center outward), `rings` (a ring from the center on each beat), `flow` (loudness colors stream outward from the center), and `spark` (random sparks). The music profile stores effect, color, palette, brightness, response speed, and sensitivity. The palette sets the base color of every effect: fixed, a hue step on each beat, or a slow rainbow drift. Attack is immediate; the speed sets the fall time. Silence shows a dim glow of the base color.
-- **Idle music.** In printer mode with a printer source, `idle_music` shows the music profile instead of the idle and no-data lights, so the bar plays music between jobs. A job start returns to the print presets at the next frame, with the normal crossfade. Standby does not apply while it shows music.
-- **Precedence.** Power off, OTA, and the color test win as in other modes. A live printer error shows the error profile, as in printer status mode. Then preview, then music. Music mode has no standby and no finished hold.
+- **Idle music.** In printer mode with a printer source, `idle_music` shows the music profile instead of the idle and no-data lights, so the bar plays music between jobs. The UI sets it with **Between prints**: Music. A job start returns to the print presets at the next frame, with the normal crossfade. Standby does not apply while it shows music.
+- **Precedence.** Power off, OTA, and the color test win as in other modes. Then preview, then music. Music mode has no printer source, so no printer error can show in it. Idle music is printer mode, so a live printer error shows the error profile there. Music mode has no standby and no finished hold.
 - **Diagnostics.** `GET /api/audio` reports the codec, levels, noise floor, clipping, timing, and the live level. The UI level meter uses it.
 
 ## 8. Settings
 
 Store a versioned settings record in a **new NVS namespace**, separate from `app_nvs`. Keep credentials, source selection, small light profiles, and device settings. Do not save printer reports, animation phase, previews, or completion timers.
 
-Use a compact JSON record, capped at 2 KiB. Since 0.3.0 the record keeps only the fields that differ from the defaults (about 850 bytes on the owner's unit instead of 1,600); loading applies it onto the defaults, so older firmware reads it the same way. A binary encoding (CBOR or MessagePack) would save about 200 more bytes but adds a dependency, a migration, and a downgrade break, so it is not used. Validate before saving. Commit network changes before restarting a connection. Preview slider movement does not write flash. Explicit UI Save writes once. HA lighting changes use a two-second save debounce and skip unchanged values.
+Use a compact JSON record, capped at 2 KiB. Since 0.3.0 the record keeps only the fields that differ from the defaults (about 850 bytes on the owner's unit instead of 1,600); loading applies it onto the defaults, so older firmware reads it the same way. A binary encoding (CBOR or MessagePack) would save about 200 more bytes but adds a dependency, a migration, and a downgrade break, so it is not used. Validate before saving. Commit network changes before restarting a connection. A preview does not write flash. The Lights page saves each change at once. It sends a slider or color change 500 ms after the last move, so one drag writes once. Pages with a Save button write once on Save. HA lighting changes use a two-second save debounce and skip unchanged values.
 
 On NVS failure, report “Not saved” and keep the previous saved record. Do not erase the entire NVS partition as an automatic recovery step. The V1 NVS partition is 12 KiB and already holds stock records and Wi-Fi calibration data, so keep the replacement record small. ([hardware.md: Owner device backup](hardware.md#owner-device-backup))
 
@@ -468,7 +483,7 @@ The firmware adds its own recovery, because the bootloader has none and the part
 
 Safe mode ends in three ways, and all three are software restarts, so the next boot is normal: a successful OTA upload (the existing restart), the **Restart** command, or 10 minutes without an OTA upload in progress. A running upload postpones the 10 minute restart.
 
-**History.** The firmware saves each crash, hang, and switch in NVS namespace `psfw`, key `boots` (the last 5, written only on a bad boot), and replays them into the event log at start, for example `Earlier restart: hang in 0.4.0 (app0)`. Brownout resets are logged but do not count. The Device page shows **Boot the other version** for any valid inactive slot, and keeps **Return to stock** for the stock app.
+**History.** The firmware saves each crash, hang, and switch in NVS namespace `psfw`, key `boots` (the last 5, written only on a bad boot), and replays them into the event log at start, for example `Earlier restart: hang in 0.4.0 (app0)`. Brownout resets are logged but do not count. The Device settings page shows **Boot the other version** for any valid inactive slot, and keeps **Return to stock** for the stock app.
 
 Limits: a crash before `pd_bootguard_start()` runs (early init, or a bad image that the bootloader cannot load) is not counted by this code. The bootloader already tries the other slot for an image it cannot load. The guard lives in the new build, so it protects against a new build that crashes or hangs after its own start, not against the previous build. Safe mode does not help when the network cannot start or the chip never reaches `pd_start()`. A hang that leaves the HTTP server task alive but breaks another module (for example the light) is not detected. There is no power-cycle trigger for safe mode.
 
@@ -486,20 +501,59 @@ These are future verification actions. No replacement build, test, upload, or ha
 
 ## 10. UI design summary
 
-Use four pages and one first-run flow:
+The UI has four tabs and one first-run flow, the **Setup wizard**:
 
-| Page | Content |
+| Tab | Content |
 |---|---|
-| Status | Printer phase, progress, remaining time, source/link status, and light power. |
-| Lighting | Mode, brightness, manual effect/color, state previews, and advanced profiles. |
-| Connections | Wi-Fi, printer discovery/binding, source selection, address follow, and optional HA broker setup. |
-| System | Language, hostname, hotspot, settings backup, reset, firmware update, and conditional inactive-slot boot. |
+| Status | Notes, printer phase, progress, remaining time, temperatures, source and link status, the print lifecycle, and printer details. Without a printer source it says that the bar shows My color or music, with links to Lights and to printer setup. |
+| Lights | Power, brightness, Now showing, and the light settings that the data source allows. A link opens the Customize printer lights page. |
+| Home Assistant | Broker connection, discovery, the entities that HA will see, and the automation for the HA source. |
+| Settings | The Device settings page: Wi-Fi, Light data source, LED strip, hotspot, hostname, look and language, firmware, settings file, log, and restart or reset. |
 
-The beginner flow is: select language, connect Wi-Fi, select printer source, bind the printer or configure HA input, then check the lights. The Wi-Fi step shows a result or a timeout message within 20 seconds of the Join tap. It tells the user to stay on the hotspot and shows the numeric hotspot address. The hotspot stays on until setup is done, but a phone may leave it by itself once the light bar joins the home Wi-Fi, because the hotspot has no internet and the phone knows the home network. So the Wi-Fi step also tells the user to rejoin the home Wi-Fi and continue at the hostname or the new IP address. A setup page that opens while the light bar is already on Wi-Fi resumes at the printer step. A Join with unchanged settings sends the retry command. HA bar discovery is optional and does not block direct printer setup.
+On a phone the tabs are a bottom bar with an icon over each label. From 900 px they are text tabs in the header. The Customize printer lights page has no tab. The Lights tab stays marked while it shows.
 
-Printer settings show the current address, the **Find the printer address automatically** option (default on), and the fixed IP field. An **Advanced** switch reveals source-topic details, LED count/order, power budget, timeouts, and state profiles. The **Custom** theme card on the Lights page also shows the per-state profile editor without Advanced. LED count/order, power budget, and timeouts stay under Advanced. Normal controls remain visible. No essential setup depends on opening Advanced.
+### Lights page
 
-Live preview has two parts: a browser strip preview and an explicit **Preview on device** action. Device preview lasts 15 seconds and has a Stop action. A new job or live error cancels it. Preview never writes settings or publishes a fake printer state to HA.
+The top panel holds the **Light bar** power switch, **Brightness**, and the **Now showing** row. The rest of the page follows the data source and its mode rules (section 7, Modes and the data source):
+
+- **Standalone** (source None). **What the bar shows** offers **My color** or **Music**. My color shows a preview strip and the effect, color, brightness, and speed fields. Music shows the music block: the microphone state, a live level meter with a beat mark, and the music profile fields.
+- **Connected** (Bambu or HA source). The bar always shows printer status, so the page has no mode choice. It shows the four theme cards (Classic, Calm, Party, Work light) and a **Customize printer lights** link. The link shows only with a configured printer: a Bambu source with a serial, or the HA source. When the printer lights match no theme, no card is selected and a hint says that a theme replaces them. **Between prints** is a wide segmented control with **Idle light** and **Music**. Music shows the music block in the same panel.
+
+Every change on the Lights page saves at once with a partial `POST /api/settings`, so the page has no Save button. Sliders and color pickers save 500 ms after the last move. An edited control keeps the user's value until its save ends, so a state update does not move it under the finger. A save status in the Beacon caption shows Saving…, then Saved for 2 s or Not saved for 5 s. A refused change also shows a "Not saved: <reason>" toast, and the control returns to the saved value.
+
+**Now showing** names what drives the bar, its effect, and one sentence that tells why. It uses the firmware precedence: a firmware update from this page, the color test, power off, standby, a preview, then the chosen light. With a printer source the chosen light is a live error, Music between prints (idle or no printer data), the Finished hold, the Idle light without printer data, or the light of the printer state. Without a printer source it is My color or Music. A preview or the color test adds a Stop button. A live error shows in the error text color.
+
+### Customize printer lights page
+
+The Lights page link opens it. A **Back to Lights** link sits above the title. Without a configured printer the page address opens Lights. The page has no theme cards. It holds an info note, **Each printer state**, and **Timers** (Finished hold and Standby after idle). Each printer state uses the lifecycle diagram as a state picker. The editor of the picked state sits under it, with **Preview on device**.
+
+When Between prints is Music, the Idle node reads **Music mode** and previews the music color. Its editor is replaced by one line with a link to the Lights page.
+
+Edits stay in a draft until Save. A Save bar shows with Unsaved changes, **Discard**, and **Save**. When the saved settings change elsewhere during an edit, for example in another browser or from HA, the bar reads **Changed elsewhere** and offers **Reload** in place of Discard. Save still writes the draft.
+
+### Device settings page
+
+The Settings tab opens **Device settings**. **Light data source** holds the source picker: Printer directly (recommended), Home Assistant, or None (My color or music). A new pick shows a Save button and saves only on Save. The mode then follows the source change rule in section 7. Under the picker are the controls of the saved source:
+
+- **Printer directly.** The printer and its link state, the address with **Find the printer address automatically** (default on) and the fixed IP field, the access code, the connection details under Advanced, and **Change printer**, which opens the Setup wizard at the printer step.
+- **Home Assistant.** The input topic, the age of the last status, and a link to the Home Assistant page.
+- **None, or a Bambu source without a printer.** A line that names what the bar shows, and **Connect a printer**.
+
+The **LED strip** section shows only with Advanced. It holds the number of LEDs (1 to 100), the color order with **Test**, Reverse direction, and the power limit (100 to 1,200 mA). It has its own Save and Discard. Test saves a changed strip first, then runs the 15 s color test.
+
+**Restart or reset** holds Restart, **Reset lighting**, Factory reset, and **Run the setup wizard again**. Reset lighting sets every light setting, the LED strip included, to its default and then sets the mode from the source (section 7).
+
+### Setup wizard
+
+The Setup wizard has four steps: select language, join Wi-Fi, connect the printer, and All set. The printer step picks the source, then binds the printer or configures HA input. With None, it says that the bar shows My color or music, set on the Lights page. The Beacon caption reads "Setup wizard" with the step number. The wizard hides the tabs and the Advanced switch. After the first setup, a close button in the header leaves it.
+
+The Wi-Fi step shows a result or a timeout message within 20 seconds of the Join tap. It tells the user to stay on the hotspot and shows the numeric hotspot address. The hotspot stays on until setup is done, but a phone may leave it by itself once the light bar joins the home Wi-Fi, because the hotspot has no internet and the phone knows the home network. So the Wi-Fi step also tells the user to rejoin the home Wi-Fi and continue at the hostname or the new IP address. A setup page that opens while the light bar is already on Wi-Fi resumes at the printer step. A Join with unchanged settings sends the retry command. HA bar discovery is optional and does not block direct printer setup.
+
+### Advanced and preview
+
+The header **Advanced** switch shows troubleshooting details and rare settings: printer details on Status, the HA base topic and source row, the printer connection details, the LED strip section, the hotspot address, firmware details, and the event log. Normal controls stay visible. No essential setup depends on Advanced.
+
+Live preview has two parts: a browser strip preview and an explicit **Preview on device** action. Device preview lasts 15 seconds and has a Stop action in the Beacon and in Now showing. A new job or live error cancels it. The preview command never writes settings or publishes a fake printer state to HA. The Preview on device button saves a changed draft first.
 
 Use `/api/info`, `/api/state`, `/api/settings`, and `/api/command` as the small HTTP interface. Preview is a command. `/ws` sends confirmed state changes and preview results. Settings requests validate the complete change before applying it. API paths return JSON errors, not captive redirects. Browser reconnect starts with a full snapshot. The exact contract is in [`API.md`](API.md).
 
