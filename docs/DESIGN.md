@@ -35,8 +35,8 @@ The table covers the documented stock functions and the V2.0.0 UI. Older manual 
 | Green completion hold | Keep | Default to 15 minutes. Provide one duration setting. |
 | Idle standby and wake | Improve | Default to 120 minutes. Allow disable. Wake on a new job, user command, or browser interaction. |
 | Sound-reactive Music mode | Next phase | The first release omits music but keeps the hook in section 7. See section 12. |
-| Home Assistant discovery and controls | Improve | One light entity, a few settings, and useful printer sensors. Remove duplicated per-state controls from HA. |
-| Printer name, serial, IP, and binding information | Keep | Show these in the UI and HA sensor attributes rather than four separate entities. |
+| Home Assistant discovery and controls | Improve | One light entity, a few settings, useful printer sensors, diagnostics, and restart or identify actions. Remove duplicated per-state controls from HA. |
+| Printer name, serial, IP, and binding information | Keep | Show these in the UI and as attributes of the `Printer connection` binary sensor rather than four separate entities. |
 | English and Chinese UI | Keep | Small local text tables. No wider translation programme. |
 | Lighting reset and factory reset | Keep | Separate lighting reset from replacement-settings reset. Preserve stock records for return to stock. |
 | Local web OTA | Improve | Keep the app-only upload contract. Identify the running build after reboot. |
@@ -210,7 +210,7 @@ Add an `auto_address` setting, default on. While a Bambu printer is bound and th
 
 - If the announced IP differs from the saved IP, save the new IP. Write flash only when the IP changes.
 - Then restart the printer connection at the new address. This reconnect may request a snapshot at once. It is the first connection at that address, so the five-minute interval does not delay it.
-- Log one event, for example "Printer moved to 192.168.1.57". Show it once in the UI and in the HA printer-state sensor attributes.
+- Log one event, for example "Printer moved to 192.168.1.57". Show it once in the UI and in the HA `Printer connection` attributes.
 - Ignore announcements from other serials. Only a serial match changes the saved IP.
 - When `auto_address` is off, use the fixed IP only and never change it.
 
@@ -273,7 +273,7 @@ The setup help should explain where to find the access code and LAN settings. St
 
 ### Discovery and availability
 
-Use device-based MQTT discovery at `homeassistant/device/panda_status_<id>/config`. Include `device`, `origin`, and `components`. Each component has a stable `unique_id` based on the bar MAC and capability, not the bound printer. Include model, manufacturer, firmware version, and the local configuration URL. ([HA MQTT discovery][ha-mqtt])
+Use device-based MQTT discovery at `homeassistant/device/panda_status_<id>/config`. Include `device`, `origin`, and `components`. Each component has a stable `unique_id` based on the bar MAC and capability, not the bound printer. Include model, manufacturer, firmware version, the local configuration URL, the station MAC as a `mac` connection, and the MAC id as the serial number. One root `availability` entry points to the bar topic, and no component sets `availability_topic`. The four printer-data entities add the printer topic and use `availability_mode` `all`. ([HA MQTT discovery][ha-mqtt])
 
 Use base topic `panda_status/<id>`:
 
@@ -281,9 +281,10 @@ Use base topic `panda_status/<id>`:
 |---|---|
 | `/availability` | Retained `online`; retained QoS 1 LWT `offline`. Describes the bar. |
 | `/printer/availability` | Retained selected-source freshness. Does not disable manual light controls. |
-| `/state` | Retained JSON with confirmed bar settings and printer summary. |
+| `/state` | Retained JSON with confirmed bar settings, printer summary, and system diagnostics. |
 | `/light/set` | Non-retained HA JSON light commands. |
 | `/mode/set`, `/speed/set`, `/standby/set`, `/reverse/set` | Non-retained setting commands. |
+| `/restart`, `/identify` | Non-retained `PRESS` commands. |
 | `/printer/input` | Optional HA-source snapshot input. Never reuse `/state` as input. |
 
 Publish retained discovery at broker connection and after discovery changes. Subscribe to `homeassistant/status`; republish discovery and current state on `online`. Publish state on changes, limited to twice per second, plus a 30-second refresh. Availability and discovery use QoS 1; routine state uses QoS 0. This combines DragonBreath's topic/LWT pattern with current device-based discovery. ([DragonBreath HA implementation][db-ha], [HA MQTT discovery][ha-mqtt])
@@ -292,21 +293,27 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 
 | Entity | Purpose |
 |---|---|
-| One JSON-schema `light` | Power, master brightness, RGB color, and effect selection. |
-| `select`: Mode | Printer status or Manual. Music appears only if included. |
-| `number`: Effect speed | Manual effect speed, 1–100. |
-| `number`: Standby minutes | 0 disables standby; otherwise 5–240 minutes. |
-| `switch`: Reverse | Reverse the strip direction. |
-| `sensor`: Printer state | Normalized phase, plus printer identity and link details as attributes. |
+| One JSON-schema `light` | Power, master brightness, RGB color, and effect selection. Its name is null, so the device name applies. |
+| `select`: Mode | Printer status or Custom color. Commands still send `printer` or `manual`. Music stays out of the options in this release. |
+| `number`: Effect speed, `config` | Manual effect speed, 1–100. |
+| `number`: Standby timeout, `config` | 0 disables standby; otherwise 5–240 minutes. Unit `min`, device class `duration`. |
+| `switch`: Reverse, `config` | Reverse the strip direction. |
+| `sensor`: Printer state | Normalized phase as an `enum`. No attributes. |
 | `sensor`: Progress | Percent. Unknown or stale is not 0%. |
 | `sensor`: Remaining time | Minutes. |
 | `sensor`: Stage | Human-readable activity or “Stage N.” |
+| `binary_sensor`: Printer connection, `diagnostic` | `connectivity` device class. The `printer` state object (name, IP, link, phase, and last event) is its attributes. |
+| `button`: Restart, `config` | Restarts the bar. |
+| `button`: Identify, `config` | Runs the 15 s color test. It shows nothing while the light power is off. |
+| `sensor`: Wi-Fi signal, `diagnostic` | Station RSSI in dBm. Disabled by default. |
+| `sensor`: IP address, `diagnostic` | Station IPv4 address. |
+| `sensor`: Last restart, `diagnostic` | `timestamp` device class, computed from the boot uptime. |
 
 The light uses `schema: json`, brightness scale 255, and RGB color support. Its effect list includes **Printer status**, the seven stock effects, and the two temperature effects. A manual effect or RGB command selects Manual mode. Selecting Printer status returns to automatic indication. Power and brightness alone do not change the mode. ([HA JSON light][ha-light])
 
 Report requested brightness and base color, not each animation frame. Include the rendered state and standby flag in the summary. During standby, report the light as off. An HA ON command wakes it. In Printer status mode, errors and completion do not change the selected effect name.
 
-Do not add a separate brightness number or an effect select that duplicates the light. Keep per-state editing in the web UI. Firmware version belongs in the device information. Omit an update entity until there is a real release-check/install function. A restart or identify button can be added later if useful.
+Do not add a separate brightness number or an effect select that duplicates the light. Keep per-state editing in the web UI. Firmware version belongs in the device information. Omit an update entity until there is a real release-check/install function.
 
 ### Settings and optional HA printer input
 

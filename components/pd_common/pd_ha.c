@@ -72,11 +72,19 @@ static const char *const s_effect_names[] = {
 /** Number of entries in the effect name table. */
 static const size_t s_effect_count = sizeof(s_effect_names) / sizeof(s_effect_names[0]);
 
-/** Options of the HA Mode select. */
-static const char *const s_mode_options[] = {"printer", "manual"};
+/** Display options of the HA Mode select, as mapped from the wire names. */
+static const char *const s_mode_options[] = {"Printer status", "Custom color"};
 
 /** Number of entries in the mode option table. */
 static const size_t s_mode_option_count = sizeof(s_mode_options) / sizeof(s_mode_options[0]);
+
+/** Options of the HA Printer state sensor, in phase order. */
+static const char *const s_phase_options[] = {
+    "idle", "preparing", "printing", "paused", "finished", "failed",
+};
+
+/** Number of entries in the printer state option table. */
+static const size_t s_phase_option_count = sizeof(s_phase_options) / sizeof(s_phase_options[0]);
 
 /** Color modes advertised by the HA light entity. */
 static const char *const s_color_modes[] = {"rgb"};
@@ -278,6 +286,30 @@ static bool ha_add_array(cJSON *object, const char *key, const char *const *valu
         return false;
     }
     return true;
+}
+
+/** Adds one {"topic":"..."} availability entry to a list and reports success. */
+static bool ha_add_availability_entry(cJSON *list, const char *topic)
+{
+    cJSON *entry = cJSON_CreateObject(); /* New availability entry. */
+    if (entry == NULL) {
+        return false;
+    }
+    if (!ha_add_str(entry, "topic", topic) || !cJSON_AddItemToArray(list, entry)) {
+        cJSON_Delete(entry);
+        return false;
+    }
+    return true;
+}
+
+/** Adds the bar and printer availability lists with mode "all" and reports success. */
+static bool ha_add_printer_availability(cJSON *object, const char *bar_topic,
+                                        const char *printer_topic)
+{
+    cJSON *list = cJSON_AddArrayToObject(object, "availability"); /* Availability list owned by object. */
+    return list != NULL && ha_add_availability_entry(list, bar_topic) &&
+           ha_add_availability_entry(list, printer_topic) &&
+           ha_add_str(object, "availability_mode", "all");
 }
 
 /** Maps a light effect name to 0 for Printer status, 1..PD_FX_COUNT for an effect, or -1. */
@@ -568,6 +600,44 @@ static bool ha_cmd_reverse(const ha_msg_t *message)
     return ha_apply_patch(light, "Reverse command");
 }
 
+/** Saves debounced HA settings, then restarts the bar after one Home Assistant request. */
+static bool ha_cmd_restart(const ha_msg_t *message)
+{
+    esp_err_t err = ESP_OK; /* Result of the settings save before the restart. */
+    if (!ha_text_equals(message->payload, "PRESS")) {
+        ESP_LOGD(TAG, "Restart command ignored: invalid value");
+        return false;
+    }
+    if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+        s_flush_pending = false;
+        xSemaphoreGive(s_lock);
+    }
+    err = pd_settings_flush();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Settings flush before restart failed: %s", esp_err_to_name(err));
+        pd_log_event(PD_LOG_ERROR, "Home Assistant change not saved");
+    }
+    pd_log_event(PD_LOG_INFO, "Restart requested from Home Assistant");
+    pd_restart_later(1000);
+    return true;
+}
+
+/** Runs the LED channel-order test after one Home Assistant request. */
+static bool ha_cmd_identify(const ha_msg_t *message)
+{
+    esp_err_t err = ESP_OK; /* Result of the color test. */
+    if (!ha_text_equals(message->payload, "PRESS")) {
+        ESP_LOGD(TAG, "Identify command ignored: invalid value");
+        return false;
+    }
+    err = pd_light_color_test();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Identify failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
 /** Publishes the bar availability as online. */
 static void ha_publish_availability(void);
 
@@ -612,6 +682,10 @@ static void ha_handle_message(const ha_msg_t *message)
         (void)ha_cmd_standby(message);
     } else if (ha_topic_is(message->topic, "/reverse/set")) {
         (void)ha_cmd_reverse(message);
+    } else if (ha_topic_is(message->topic, "/restart")) {
+        (void)ha_cmd_restart(message);
+    } else if (ha_topic_is(message->topic, "/identify")) {
+        (void)ha_cmd_identify(message);
     } else {
         ESP_LOGD(TAG, "Ignored message on %s", message->topic);
     }
@@ -818,9 +892,11 @@ static char *ha_build_state(void)
     pd_settings_t settings;         /* Snapshot of the current settings. */
     pd_printer_snapshot_t printer;  /* Current printer snapshot. */
     pd_light_status_t light;        /* Current light status. */
+    pd_net_status_t net;            /* Current network status. */
     cJSON *root = NULL;             /* State document root. */
     cJSON *color_object = NULL;     /* Color object. */
     cJSON *printer_object = NULL;   /* Printer object. */
+    cJSON *system_object = NULL;    /* System object. */
     pd_rgb_t color = {0, 0, 0};     /* Base color of the selected profile. */
     pd_event_t event = {0};         /* Newest event log entry. */
     size_t event_count = 0;         /* Number of copied event entries. */
@@ -828,6 +904,7 @@ static char *ha_build_state(void)
     char stage_buf[48] = {0};       /* Buffer for the stage text. */
     int brightness = 0;             /* Master brightness scaled to 0..255. */
     int profile_index = 0;          /* Profile index used in printer mode. */
+    int64_t uptime_s = 0;           /* Whole seconds since boot. */
     bool ok = true;                 /* True while the document is complete. */
     bool on = false;                /* Reported light power state. */
     char *json = NULL;              /* Serialized state document. */
@@ -835,6 +912,8 @@ static char *ha_build_state(void)
     pd_settings_get(&settings);
     pd_printer_get(&printer);
     pd_light_status(&light);
+    pd_net_status(&net);
+    uptime_s = esp_timer_get_time() / 1000000;
 
     brightness = (int)settings.brightness;
     if (brightness < 0) {
@@ -905,6 +984,16 @@ static char *ha_build_state(void)
     ok = ok && ha_add_str(printer_object, "last_event",
                           event_count > 0 ? event.msg : "");
 
+    system_object = ok ? cJSON_AddObjectToObject(root, "system") : NULL;
+    ok = ok && system_object != NULL;
+    if (net.sta_connected) {
+        ok = ok && ha_add_num(system_object, "rssi", net.rssi);
+    } else {
+        ok = ok && ha_add_null(system_object, "rssi");
+    }
+    ok = ok && ha_add_str(system_object, "ip", net.sta_ip);
+    ok = ok && ha_add_num(system_object, "uptime_s", (double)uptime_s);
+
     if (ok) {
         json = cJSON_PrintUnformatted(root);
     }
@@ -958,6 +1047,7 @@ static cJSON *ha_build_components(void)
     cJSON *component = NULL;                  /* Component under construction. */
     char state_topic[64];                     /* Shared state topic. */
     char availability_topic[64];              /* Bar availability topic. */
+    char printer_availability_topic[64];      /* Printer availability topic. */
     char command_topic[64];                   /* Command topic under construction. */
     char uid[48];                             /* Unique id under construction. */
     bool ok = true;                           /* True while every member was added. */
@@ -967,20 +1057,21 @@ static cJSON *ha_build_components(void)
     }
     ha_topic(state_topic, sizeof(state_topic), "/state");
     ha_topic(availability_topic, sizeof(availability_topic), "/availability");
+    ha_topic(printer_availability_topic, sizeof(printer_availability_topic),
+             "/printer/availability");
 
     component = cJSON_AddObjectToObject(components, "light");
     ha_unique_id(uid, sizeof(uid), "light");
     ha_topic(command_topic, sizeof(command_topic), "/light/set");
     ok = component != NULL && ha_add_str(component, "platform", "light") &&
-         ha_add_str(component, "name", "Light") && ha_add_str(component, "unique_id", uid) &&
+         ha_add_null(component, "name") && ha_add_str(component, "unique_id", uid) &&
          ha_add_str(component, "schema", "json") && ha_add_bool(component, "brightness", true) &&
          ha_add_num(component, "brightness_scale", 255) &&
          ha_add_array(component, "supported_color_modes", s_color_modes, s_color_mode_count) &&
          ha_add_bool(component, "effect", true) &&
          ha_add_array(component, "effect_list", s_effect_names, s_effect_count) &&
          ha_add_str(component, "command_topic", command_topic) &&
-         ha_add_str(component, "state_topic", state_topic) &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_str(component, "state_topic", state_topic);
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -993,9 +1084,11 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "name", "Mode") && ha_add_str(component, "unique_id", uid) &&
          ha_add_str(component, "command_topic", command_topic) &&
          ha_add_str(component, "state_topic", state_topic) &&
-         ha_add_str(component, "value_template", "{{ value_json.mode }}") &&
          ha_add_array(component, "options", s_mode_options, s_mode_option_count) &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_str(component, "value_template",
+                    "{{ 'Printer status' if value_json.mode == 'printer' else 'Custom color' }}") &&
+         ha_add_str(component, "command_template",
+                    "{{ 'printer' if value == 'Printer status' else 'manual' }}");
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -1012,7 +1105,7 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "value_template", "{{ value_json.speed }}") &&
          ha_add_num(component, "min", 1) && ha_add_num(component, "max", 100) &&
          ha_add_num(component, "step", 1) && ha_add_str(component, "mode", "slider") &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_str(component, "entity_category", "config");
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -1022,14 +1115,16 @@ static cJSON *ha_build_components(void)
     ha_unique_id(uid, sizeof(uid), "standby");
     ha_topic(command_topic, sizeof(command_topic), "/standby/set");
     ok = component != NULL && ha_add_str(component, "platform", "number") &&
-         ha_add_str(component, "name", "Standby minutes") &&
+         ha_add_str(component, "name", "Standby timeout") &&
          ha_add_str(component, "unique_id", uid) &&
          ha_add_str(component, "command_topic", command_topic) &&
          ha_add_str(component, "state_topic", state_topic) &&
          ha_add_str(component, "value_template", "{{ value_json.standby_min }}") &&
+         ha_add_str(component, "device_class", "duration") &&
+         ha_add_str(component, "unit_of_measurement", "min") &&
          ha_add_num(component, "min", 0) && ha_add_num(component, "max", 240) &&
          ha_add_num(component, "step", 5) && ha_add_str(component, "mode", "box") &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_str(component, "entity_category", "config");
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -1047,7 +1142,7 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "payload_off", "OFF") &&
          ha_add_str(component, "state_on", "ON") &&
          ha_add_str(component, "state_off", "OFF") &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_str(component, "entity_category", "config");
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -1059,10 +1154,13 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "name", "Printer state") &&
          ha_add_str(component, "unique_id", uid) &&
          ha_add_str(component, "state_topic", state_topic) &&
-         ha_add_str(component, "value_template", "{{ value_json.printer.phase }}") &&
-         ha_add_str(component, "json_attributes_topic", state_topic) &&
-         ha_add_str(component, "json_attributes_template", "{{ value_json.printer | tojson }}") &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_str(component, "device_class", "enum") &&
+         ha_add_array(component, "options", s_phase_options, s_phase_option_count) &&
+         ha_add_str(component, "value_template",
+                    "{{ None if value_json.printer.phase == 'unknown' "
+                    "else value_json.printer.phase }}") &&
+         ha_add_printer_availability(component, availability_topic,
+                                     printer_availability_topic);
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -1076,7 +1174,8 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "value_template", "{{ value_json.printer.progress }}") &&
          ha_add_str(component, "unit_of_measurement", "%") &&
          ha_add_str(component, "state_class", "measurement") &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_printer_availability(component, availability_topic,
+                                     printer_availability_topic);
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -1091,7 +1190,8 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "value_template", "{{ value_json.printer.remaining_min }}") &&
          ha_add_str(component, "device_class", "duration") &&
          ha_add_str(component, "unit_of_measurement", "min") &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_printer_availability(component, availability_topic,
+                                     printer_availability_topic);
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -1103,7 +1203,99 @@ static cJSON *ha_build_components(void)
          ha_add_str(component, "name", "Stage") && ha_add_str(component, "unique_id", uid) &&
          ha_add_str(component, "state_topic", state_topic) &&
          ha_add_str(component, "value_template", "{{ value_json.printer.stage }}") &&
-         ha_add_str(component, "availability_topic", availability_topic);
+         ha_add_printer_availability(component, availability_topic,
+                                     printer_availability_topic);
+    if (!ok) {
+        cJSON_Delete(components);
+        return NULL;
+    }
+
+    component = cJSON_AddObjectToObject(components, "printer_link");
+    ha_unique_id(uid, sizeof(uid), "printer_link");
+    ok = component != NULL && ha_add_str(component, "platform", "binary_sensor") &&
+         ha_add_str(component, "name", "Printer connection") &&
+         ha_add_str(component, "unique_id", uid) &&
+         ha_add_str(component, "state_topic", state_topic) &&
+         ha_add_str(component, "device_class", "connectivity") &&
+         ha_add_str(component, "entity_category", "diagnostic") &&
+         ha_add_str(component, "value_template",
+                    "{{ 'ON' if value_json.printer.link == 'live' else 'OFF' }}") &&
+         ha_add_str(component, "json_attributes_topic", state_topic) &&
+         ha_add_str(component, "json_attributes_template", "{{ value_json.printer | tojson }}");
+    if (!ok) {
+        cJSON_Delete(components);
+        return NULL;
+    }
+
+    component = cJSON_AddObjectToObject(components, "restart");
+    ha_unique_id(uid, sizeof(uid), "restart");
+    ha_topic(command_topic, sizeof(command_topic), "/restart");
+    ok = component != NULL && ha_add_str(component, "platform", "button") &&
+         ha_add_str(component, "name", "Restart") && ha_add_str(component, "unique_id", uid) &&
+         ha_add_str(component, "device_class", "restart") &&
+         ha_add_str(component, "entity_category", "config") &&
+         ha_add_str(component, "command_topic", command_topic) &&
+         ha_add_str(component, "payload_press", "PRESS");
+    if (!ok) {
+        cJSON_Delete(components);
+        return NULL;
+    }
+
+    component = cJSON_AddObjectToObject(components, "identify");
+    ha_unique_id(uid, sizeof(uid), "identify");
+    ha_topic(command_topic, sizeof(command_topic), "/identify");
+    ok = component != NULL && ha_add_str(component, "platform", "button") &&
+         ha_add_str(component, "name", "Identify") && ha_add_str(component, "unique_id", uid) &&
+         ha_add_str(component, "device_class", "identify") &&
+         ha_add_str(component, "entity_category", "config") &&
+         ha_add_str(component, "command_topic", command_topic) &&
+         ha_add_str(component, "payload_press", "PRESS");
+    if (!ok) {
+        cJSON_Delete(components);
+        return NULL;
+    }
+
+    component = cJSON_AddObjectToObject(components, "rssi");
+    ha_unique_id(uid, sizeof(uid), "rssi");
+    ok = component != NULL && ha_add_str(component, "platform", "sensor") &&
+         ha_add_str(component, "name", "Wi-Fi signal") &&
+         ha_add_str(component, "unique_id", uid) &&
+         ha_add_str(component, "state_topic", state_topic) &&
+         ha_add_str(component, "device_class", "signal_strength") &&
+         ha_add_str(component, "unit_of_measurement", "dBm") &&
+         ha_add_str(component, "state_class", "measurement") &&
+         ha_add_str(component, "entity_category", "diagnostic") &&
+         ha_add_bool(component, "enabled_by_default", false) &&
+         ha_add_str(component, "value_template", "{{ value_json.system.rssi }}");
+    if (!ok) {
+        cJSON_Delete(components);
+        return NULL;
+    }
+
+    component = cJSON_AddObjectToObject(components, "ip");
+    ha_unique_id(uid, sizeof(uid), "ip");
+    ok = component != NULL && ha_add_str(component, "platform", "sensor") &&
+         ha_add_str(component, "name", "IP address") &&
+         ha_add_str(component, "unique_id", uid) &&
+         ha_add_str(component, "state_topic", state_topic) &&
+         ha_add_str(component, "entity_category", "diagnostic") &&
+         ha_add_str(component, "value_template", "{{ value_json.system.ip }}");
+    if (!ok) {
+        cJSON_Delete(components);
+        return NULL;
+    }
+
+    component = cJSON_AddObjectToObject(components, "last_restart");
+    ha_unique_id(uid, sizeof(uid), "last_restart");
+    ok = component != NULL && ha_add_str(component, "platform", "sensor") &&
+         ha_add_str(component, "name", "Last restart") &&
+         ha_add_str(component, "unique_id", uid) &&
+         ha_add_str(component, "state_topic", state_topic) &&
+         ha_add_str(component, "device_class", "timestamp") &&
+         ha_add_str(component, "entity_category", "diagnostic") &&
+         ha_add_str(component, "value_template",
+                    "{{ as_datetime(((now().timestamp() - value_json.system.uptime_s) / 60)"
+                    " | round(0) * 60).isoformat() }}");
     if (!ok) {
         cJSON_Delete(components);
         return NULL;
@@ -1111,15 +1303,44 @@ static cJSON *ha_build_components(void)
     return components;
 }
 
+/** Builds the device connection list with the station MAC and returns it, or NULL. */
+static cJSON *ha_build_connections(void)
+{
+    const char *values[2]; /* Connection kind and address. */
+    char address[18];      /* Station MAC with colons. */
+    cJSON *list = NULL;    /* List that holds the connection pair. */
+    cJSON *pair = NULL;    /* ["mac", "<address>"] pair. */
+
+    snprintf(address, sizeof(address), "%.2s:%.2s:%.2s:%.2s:%.2s:%.2s",
+             s_mac, s_mac + 2, s_mac + 4, s_mac + 6, s_mac + 8, s_mac + 10);
+    values[0] = "mac";
+    values[1] = address;
+    list = cJSON_CreateArray();
+    pair = list != NULL ? cJSON_CreateStringArray(values, 2) : NULL;
+    if (pair == NULL) {
+        cJSON_Delete(list);
+        return NULL;
+    }
+    if (!cJSON_AddItemToArray(list, pair)) {
+        cJSON_Delete(pair);
+        cJSON_Delete(list);
+        return NULL;
+    }
+    return list;
+}
+
 /** Builds the device-based discovery document. */
 static char *ha_build_discovery(void)
 {
     cJSON *root = cJSON_CreateObject();      /* Discovery document root. */
     cJSON *device = NULL;                    /* Device information. */
+    cJSON *connections = NULL;               /* Device connection list. */
+    cJSON *availability = NULL;              /* Root availability list. */
     cJSON *origin = NULL;                    /* Origin information. */
     cJSON *components = NULL;                /* Component map. */
     pd_net_status_t net;                     /* Current network status. */
     char device_id[32];                      /* Device identifier. */
+    char availability_topic[64];             /* Bar availability topic. */
     char config_url[32];                     /* Local configuration URL. */
     char *json = NULL;                       /* Serialized discovery document. */
     bool ok = true;                          /* True while every member was added. */
@@ -1129,16 +1350,29 @@ static char *ha_build_discovery(void)
     }
     pd_net_status(&net);
     snprintf(device_id, sizeof(device_id), "%s_%s", pd_product()->ha_id, s_mac);
+    ha_topic(availability_topic, sizeof(availability_topic), "/availability");
 
     device = cJSON_AddObjectToObject(root, "device");
     ok = device != NULL && ha_add_str(device, "identifiers", device_id) &&
          ha_add_str(device, "name", pd_product()->name) &&
-         ha_add_str(device, "manufacturer", "BIGTREETECH (community firmware)") &&
+         ha_add_str(device, "manufacturer", "BIGTREETECH") &&
          ha_add_str(device, "model", pd_product()->model) &&
-         ha_add_str(device, "sw_version", esp_app_get_description()->version);
+         ha_add_str(device, "sw_version", esp_app_get_description()->version) &&
+         ha_add_str(device, "serial_number", s_mac);
+    if (ok) {
+        connections = ha_build_connections();
+        ok = connections != NULL && cJSON_AddItemToObject(device, "connections", connections);
+        if (!ok) {
+            cJSON_Delete(connections);
+        }
+    }
     if (ok && net.sta_ip[0] != '\0') {
         snprintf(config_url, sizeof(config_url), "http://%s/", net.sta_ip);
         ok = ha_add_str(device, "configuration_url", config_url);
+    }
+    if (ok) {
+        availability = cJSON_AddArrayToObject(root, "availability");
+        ok = availability != NULL && ha_add_availability_entry(availability, availability_topic);
     }
     origin = ok ? cJSON_AddObjectToObject(root, "origin") : NULL;
     ok = ok && origin != NULL && ha_add_str(origin, "name", pd_product()->ha_origin_name) &&
@@ -1189,7 +1423,7 @@ static void ha_subscribe_all(void)
     /** Inbound topic suffixes relative to the base topic. */
     static const char *const suffixes[] = {
         "/light/set", "/mode/set", "/speed/set", "/standby/set", "/reverse/set",
-        "/printer/input",
+        "/restart", "/identify", "/printer/input",
     };
     char topic[64]; /* Topic under construction. */
     size_t index = 0; /* Loop index over the suffixes. */

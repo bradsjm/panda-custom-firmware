@@ -175,7 +175,7 @@ The server keeps at most 3 WebSocket clients and closes the oldest on overflow.
 
 ## Home Assistant MQTT
 
-Base topic `panda_status/<id>`, where `<id>` is the 12-digit lowercase MAC.
+Base topic `panda_status/<id>`, where `<id>` is the 12-hex-digit lowercase MAC.
 
 | Topic | Direction | Payload |
 |---|---|---|
@@ -188,6 +188,8 @@ Base topic `panda_status/<id>`, where `<id>` is the 12-digit lowercase MAC.
 | `<base>/speed/set` | in | `1`..`100` (manual profile speed) |
 | `<base>/standby/set` | in | `0` or `5`..`240` |
 | `<base>/reverse/set` | in | `ON` / `OFF` |
+| `<base>/restart` | in | `PRESS` restarts the bar |
+| `<base>/identify` | in | `PRESS` runs the color test |
 | `<base>/printer/input` | in | HA printer input, below |
 | `homeassistant/status` | in | `online` triggers republish of discovery and state |
 
@@ -197,19 +199,82 @@ State payload:
 {"state":"ON","brightness":128,"color":{"r":255,"g":255,"b":255},"color_mode":"rgb","effect":"Printer status",
  "mode":"printer","speed":50,"standby_min":120,"reverse":"OFF","standby":false,
  "printer":{"phase":"printing","progress":47,"remaining_min":83,"stage":"","link":"live",
-            "name":"Workshop P1S","ip":"192.168.1.42","last_event":"Printer moved to 192.168.1.63"}}
+            "name":"Workshop P1S","ip":"192.168.1.42","last_event":"Printer moved to 192.168.1.63"},
+ "system":{"rssi":-58,"ip":"192.168.1.50","uptime_s":12345}}
 ```
 
-Discovery components: one JSON-schema `light` (effects: `Printer status`, `Static`, `Breathing`,
-`Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, `Thermometer`), `select` Mode,
-`number` Effect speed, `number` Standby minutes, `switch` Reverse, and `sensor` Printer state,
-Progress, Remaining time, Stage. Unique IDs are `panda_status_<id>_<capability>`.
+`system.rssi` is the station signal in dBm, or `null` when the station is not connected.
+`system.ip` is the station IPv4 address, or `""` when there is no station IP.
+`system.uptime_s` is the seconds since boot. The publish rate and the other fields do not change.
+
+### Discovery document
+
+The device block has these fields:
+
+| Field | Value |
+|---|---|
+| `identifiers` | `"panda_status_<id>"`, a JSON string |
+| `connections` | `[["mac","aa:bb:cc:dd:ee:ff"]]`, the station MAC in lowercase with colons |
+| `serial_number` | `<id>`, the 12-hex-digit MAC |
+| `manufacturer` | `BIGTREETECH` |
+| `name`, `model`, `sw_version`, `configuration_url` | Unchanged |
+
+The origin block has `url` `https://github.com/bradsjm/panda-custom-firmware`.
+The root of the document sets `"availability":[{"topic":"<base>/availability"}]`.
+No component sets `availability_topic`.
+The printer-data components `printer_state`, `progress`, `remaining`, and `stage` add
+`{"topic":"<base>/printer/availability"}` and set `"availability_mode":"all"`.
+Every component keeps its own `state_topic` `<base>/state`.
+
+Components:
+
+| Key | Platform | Name | Entity category |
+|---|---|---|---|
+| `light` | `light` | `null`, so the entity uses the device name | none |
+| `mode` | `select` | Mode | none |
+| `speed` | `number` | Effect speed | `config` |
+| `standby` | `number` | Standby timeout | `config` |
+| `reverse` | `switch` | Reverse | `config` |
+| `printer_state` | `sensor` | Printer state | none |
+| `progress` | `sensor` | Progress | none |
+| `remaining` | `sensor` | Remaining time | none |
+| `stage` | `sensor` | Stage | none |
+| `printer_link` | `binary_sensor` | Printer connection | `diagnostic` |
+| `restart` | `button` | Restart | `config` |
+| `identify` | `button` | Identify | `config` |
+| `rssi` | `sensor` | Wi-Fi signal | `diagnostic` |
+| `ip` | `sensor` | IP address | `diagnostic` |
+| `last_restart` | `sensor` | Last restart | `diagnostic` |
+
+Unique IDs are `panda_status_<id>_<key>`. The light lists the effects `Printer status`, `Static`,
+`Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, and `Thermometer`.
+The Mode select shows `Printer status` and `Custom color`. Its commands still send `printer` or
+`manual` on `<base>/mode/set`.
+Standby timeout uses the unit `min` and the device class `duration`.
+Printer state uses the device class `enum` with the options `idle`, `preparing`, `printing`,
+`paused`, `finished`, and `failed`. Its value template returns `printer.phase`, or `None` when
+the phase is `unknown`.
+It has no JSON attributes.
+Printer connection uses the device class `connectivity`. Its attributes are the `printer` object.
+It is `ON` only when `printer.link` is `live`.
+Wi-Fi signal uses the unit `dBm`, the device class `signal_strength`, and the state class
+`measurement`. Its value is `system.rssi`. It is disabled by default.
+IP address uses the value `system.ip`.
+Last restart uses the device class `timestamp`. It reports `now() - uptime_s` rounded to the
+nearest minute, so the value is stable between state publishes.
+
+### Commands
 
 Light command rules: an `effect` other than `Printer status`, or a `color`, selects manual mode
 and sets the manual profile. `Printer status` selects printer mode. `state` and `brightness`
 alone do not change the mode. Brightness 0..255 maps to master brightness 0..100.
 HA changes apply at once without writing flash, then save after 2 s with no further change.
-Retained command deliveries are ignored.
+
+`<base>/restart` first saves HA changes that still wait for the 2 s save delay. It logs one info
+event, `Restart requested from Home Assistant`, then restarts the bar after 1 s. `<base>/identify`
+counts as activity and runs the low-brightness color test for
+15 s. It shows nothing while the light power is off. Retained command deliveries and other
+payloads are ignored.
 
 ## HA printer input
 
