@@ -218,6 +218,53 @@ static void merge_int(jparse_ctx_t *j, const char *name, int32_t lo, int32_t hi,
     }
 }
 
+/** Merges the cooling_fan_speed member, a string or a number on the 0..15 scale, into a percent. */
+static void merge_fan(jparse_ctx_t *j, int8_t *dst, bool *chg)
+{
+    /* Token of the member value, or NULL when the member is absent. */
+    json_tok_t *t = json_obj_get_val_tok(j, "cooling_fan_speed", JSMN_UNDEFINED);
+    /* Parsed fan value on the 0..15 scale. */
+    double d = 0;
+    /* Text of a string value. */
+    char text[16];
+    /* End of the number text that strtod consumed. */
+    char *end = NULL;
+    /* Fan percent, 0..100. */
+    int pct;
+
+    if (!t) {
+        return;
+    }
+    if (t->type == JSMN_STRING) {
+        /* A string too long for the buffer is not a fan value. */
+        if (t->end - t->start >= (int)sizeof(text) ||
+            get_str(j, "cooling_fan_speed", text, sizeof(text)) != V_VALUE ||
+            !(text[0] == '-' || (text[0] >= '0' && text[0] <= '9'))) {
+            return;
+        }
+        d = strtod(text, &end);
+        if (*end != '\0' || !isfinite(d)) {
+            return;
+        }
+    } else if (get_num(j, "cooling_fan_speed", &d) != V_VALUE) {
+        /* Null, a boolean, or any other non-number keeps the last known value. */
+        return;
+    }
+    /* A value that is above the scale, or below zero, is clamped. */
+    d = d * 100.0 / 15.0;
+    if (d < 0.0) {
+        d = 0.0;
+    }
+    if (d > 100.0) {
+        d = 100.0;
+    }
+    pct = (int)(d + 0.5);
+    if (*dst != pct) {
+        *dst = (int8_t)pct;
+        *chg = true;
+    }
+}
+
 /** Merges an optional float member. Null makes it NAN. Other values are ignored. */
 static void merge_float(jparse_ctx_t *j, const char *name, float *dst, bool *chg)
 {
@@ -299,6 +346,7 @@ void pd_bp_reset(pd_bp_state_t *st)
     st->snap.link = PD_LINK_OFF;
     st->snap.phase = PD_PHASE_UNKNOWN;
     st->snap.progress = -1;
+    st->snap.fan = -1;
     st->snap.remaining_min = -1;
     st->snap.layer = -1;
     st->snap.total_layers = -1;
@@ -390,6 +438,7 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
     merge_float(j, "nozzle_target_temper", &s->nozzle_target, &chg);
     merge_float(j, "bed_temper", &s->bed, &chg);
     merge_float(j, "bed_target_temper", &s->bed_target, &chg);
+    merge_fan(j, &s->fan, &chg);
 
     /* print_error: a valid value replaces. An omitted code clears on a fresh active transition. */
     double pe = 0;
@@ -543,6 +592,10 @@ bool pd_bp_apply_ha(pd_bp_state_t *st, const pd_ha_input_t *in)
     set_i32(&tmp, in->stage, &chg);
     s->stage = (int16_t)tmp;
     set_i32(&s->layer, -1, &chg);
+    /* The HA input has no fan value, so the fan is unknown. */
+    tmp = s->fan;
+    set_i32(&tmp, -1, &chg);
+    s->fan = (int8_t)tmp;
     set_i32(&s->total_layers, -1, &chg);
     set_f(&s->nozzle, NAN, &chg);
     set_f(&s->nozzle_target, NAN, &chg);

@@ -2,8 +2,9 @@
 import type { JSX } from 'preact';
 import { STATES, type LightState, type Profile } from '../api/types';
 import { t } from '../i18n';
-import { fxFrame, type RGB } from '../lib/fx';
+import { effSpeed, fxFrame, type RGB } from '../lib/fx';
 import { fxName } from '../lib/format';
+import { st } from '../store';
 import { pv } from './Beacon';
 import { LedStrip } from './LedStrip';
 
@@ -30,8 +31,14 @@ function Node({ id, prof, now, pick, sel, onPick, pct }: {
   const isNow = now === id;
   const pinned = pv.value?.state === id;
   const prog = id === 'printing' && pct >= 0 ? <span class="prog" style={{ '--p': `${pct}%` }} aria-hidden="true" /> : null;
-  /* frame: the mini strip animation for this state. */
-  const frame = (tm: number): RGB[] => fxFrame(c, tm, 20, id === 'printing' ? 60 : -1);
+  /* frame: the mini strip animation for this state, at the speed the bar would use with the live part-cooling fan. */
+  const frame = (tm: number, pos: (speed: number) => number): RGB[] => {
+    /* pr: the printer state, read on each tick. */
+    const pr = st.peek()?.printer;
+    /* fan: the part-cooling fan percent, which only a live link reports. */
+    const fan = pr?.link === 'live' ? pr.fan : null;
+    return fxFrame(c, tm, 20, id === 'printing' ? 60 : -1, pos(effSpeed(c, fan)));
+  };
   /* inner: the node content, shared by the button and the list item. */
   const inner = (
     <>

@@ -1,9 +1,9 @@
 /* Theme presets. Each one writes all six state profiles. Classic equals the firmware defaults. */
 import type { Profile } from '../api/types';
 
-/* Returns one complete light profile. */
+/* Returns one complete light profile. Theme profiles do not follow the fan. */
 const prof = (effect: Profile['effect'], color: string, brightness: number, speed: number, fill = false, rest = '#000000'): Profile =>
-  ({ effect, color, brightness, speed, fill, rest });
+  ({ effect, color, brightness, speed, speed_fan: false, fill, rest });
 
 /* Theme presets, by theme name. */
 export const THEMES = {

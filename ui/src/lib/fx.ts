@@ -23,25 +23,54 @@ export const sc = (c: RGB, k: number): RGB => [Math.round(c[0] * k), Math.round(
 /* Returns a CSS rgb() color. */
 export const rgb = (c: RGB): string => `rgb(${c[0]} ${c[1]} ${c[2]})`;
 
-/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). */
-export function fxFrame(p: Profile, t: number, n: number, pct = -1): RGB[] {
-  /* out: the frame; base: the main color; b: brightness factor; f: speed factor; fill: progress fill on; lit: lit LED count. */
+/* Returns the animation rate of a speed, 1 to 100, in effect cycles per second, capped at 1 so a strobe never flashes faster than 3 Hz. */
+const rate = (speed: number): number => Math.min(1, 0.15 + (speed || 1) / 100 * 0.9);
+
+/* Returns the speed that a profile runs at: with speed_fan on and a known fan percent, it rises from speed to 100 with the fan. */
+export function effSpeed(p: Profile, fan: number | null | undefined): number {
+  /* s: the profile speed, which is the slowest speed; k: the fan percent, clamped to 0 to 100. */
+  const s = p.speed || 1;
+  if (!p.speed_fan || fan === null || fan === undefined) return s;
+  const k = Math.max(0, Math.min(100, fan));
+  return Math.round(s + (100 - s) * k / 100);
+}
+
+/* A speed clock: returns the effect position for a time in seconds and the speed at that time. */
+export type Clock = (tm: number, speed: number) => number;
+
+/* Returns a new speed clock. The position grows by the time step times the current rate, so a speed change does not make the effect jump. */
+export function mkClock(): Clock {
+  /* pos: the effect position, NaN before the first call; last: the time of the last call. */
+  let pos = NaN;
+  let last = 0;
+  return (tm, speed) => {
+    /* f: the rate at the current speed. A first call or a time that goes back (the still frame) starts at tm times the rate. */
+    const f = rate(speed);
+    pos = Number.isNaN(pos) || tm < last ? tm * f : pos + (tm - last) * f;
+    last = tm;
+    return pos;
+  };
+}
+
+/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile speed. */
+export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number): RGB[] {
+  /* out: the frame; base: the main color; b: brightness factor; x: the effect position; fill: progress fill on; lit: lit LED count. */
   const out: RGB[] = [];
   const base = hex(p.color || '#ffffff');
   const b = p.brightness <= 0 ? 0 : 0.3 + 0.7 * p.brightness / 100;
-  const f = 0.15 + (p.speed || 1) / 100 * 0.9;
+  const x = pos ?? t * rate(p.speed);
   const fill = p.fill && pct >= 0;
   const lit = Math.round(n * pct / 100);
   for (let i = 0; i < n; i++) {
     /* c: the color of LED i. */
     let c: RGB;
     switch (p.effect) {
-      case 'breathing': c = sc(base, 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t * f))); break;
-      case 'strobe': c = ((t * Math.min(3, f * 3)) % 1) < 0.5 ? base : [0, 0, 0]; break;
-      case 'wave': c = sc(base, 0.15 + 0.85 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n * 1.6 - t * f)))); break;
-      case 'marquee': c = Math.floor(i / 3 - t * f * 6) % 2 === 0 ? base : sc(base, 0.08); break;
-      case 'color_cycle': c = hsv((t * f * 0.2) % 1); break;
-      case 'rainbow': c = hsv(((i / n) + t * f * 0.25) % 1); break;
+      case 'breathing': c = sc(base, 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(2 * Math.PI * x))); break;
+      case 'strobe': c = ((x * 3) % 1) < 0.5 ? base : [0, 0, 0]; break;
+      case 'wave': c = sc(base, 0.15 + 0.85 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n * 1.6 - x)))); break;
+      case 'marquee': c = Math.floor(i / 3 - x * 6) % 2 === 0 ? base : sc(base, 0.08); break;
+      case 'color_cycle': c = hsv((x * 0.2) % 1); break;
+      case 'rainbow': c = hsv(((i / n) + x * 0.25) % 1); break;
       default: c = base;
     }
     if (fill && i >= lit) c = hex(p.rest || '#000000');

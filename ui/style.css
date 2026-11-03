@@ -127,6 +127,10 @@ input[role=switch]:checked{background:var(--accent);border-color:var(--accent)}
 input[role=switch]:checked::after{transform:translateX(20px);background:#FFFFFF}
 input[role=switch]:hover{border-color:var(--text-4)}
 input[role=switch]:checked:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+/* A disabled switch: dimmed like a disabled button, with no hover change. Its row hint says why. */
+input[role=switch]:disabled{opacity:.45;cursor:not-allowed}
+input[role=switch]:disabled:hover{border-color:var(--line-strong)}
+input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:var(--accent)}
 /* Buttons: secondary by default, 44px high. Primary uses the accent, danger uses the bad text color. */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 16px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);font-weight:600;cursor:pointer;text-decoration:none;color:var(--text);transition:background-color .15s ease-out,border-color .15s ease-out}
 .btn:hover:not(:disabled){background:var(--fill)}

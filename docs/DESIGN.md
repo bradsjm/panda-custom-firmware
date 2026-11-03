@@ -340,6 +340,8 @@ Default behavior:
 
 Keep the seven stock effects. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
 
+Fan-driven speed: a profile with `speed_fan` on follows the printer's part-cooling fan. The UI offers it for Preparing, Printing, and Paused. The effective speed is `speed + (100 - speed) × fan / 100`, with `fan` in percent, so the profile speed is the slowest speed and a full fan gives 100. Only the direct Bambu source reports the fan (`cooling_fan_speed`, 0..15). With the HA source or an unknown fan, the profile speed applies. When the effective speed changes, the effect keeps its position in the current cycle, so a fan or settings change alters the speed without a jump in the animation.
+
 Render at **30 frames per second** with a monotonic clock. Static output does not need repeated writes. Crossfade ordinary profile changes over 400 ms. Error takes priority at the next frame. Network callbacks never advance animation time. This uses PandaStatusOS's separate pure effect engine and render-task pattern. ([PandaStatusOS architecture][pso-arch])
 
 ### Progress, overlays, and precedence

@@ -255,6 +255,7 @@ void pd_printer_get(pd_printer_snapshot_t *out)
 {
     if (!s_lock) {
         memset(out, 0, sizeof(*out));
+        out->fan = -1;
         return;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);

@@ -362,6 +362,7 @@ static char *build_state_json(bool with_type)
     add_string(node, "link", pd_link_name(printer.link));
     add_string(node, "phase", pd_phase_name(printer.phase));
     add_int_or_null(node, "progress", printer.progress);
+    add_int_or_null(node, "fan", printer.fan);
     add_int_or_null(node, "remaining_min", printer.remaining_min);
     add_int_or_null(node, "layer", printer.layer);
     add_int_or_null(node, "total_layers", printer.total_layers);

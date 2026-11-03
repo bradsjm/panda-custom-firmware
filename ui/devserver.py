@@ -36,18 +36,39 @@ T0 = time.monotonic()
 DEFAULT_LIGHT = {
     "power": True, "mode": "printer", "brightness": 50, "reverse": False,
     "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
-    "manual": {"effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "fill": False, "rest": "#000000"},
+    "manual": {"effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
     "states": {
-        "idle": {"effect": "breathing", "color": "#ffffff", "brightness": 25, "speed": 30, "fill": False, "rest": "#000000"},
-        "preparing": {"effect": "wave", "color": "#ffb000", "brightness": 70, "speed": 50, "fill": False, "rest": "#000000"},
-        "printing": {"effect": "static", "color": "#ffffff", "brightness": 80, "speed": 50, "fill": True, "rest": "#101010"},
-        "paused": {"effect": "breathing", "color": "#ffb000", "brightness": 70, "speed": 40, "fill": False, "rest": "#000000"},
-        "finished": {"effect": "static", "color": "#00c853", "brightness": 80, "speed": 50, "fill": False, "rest": "#000000"},
-        "error": {"effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "fill": False, "rest": "#000000"},
+        "idle": {"effect": "breathing", "color": "#ffffff", "brightness": 25, "speed": 30, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "preparing": {"effect": "wave", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "printing": {"effect": "static", "color": "#ffffff", "brightness": 80, "speed": 50, "speed_fan": False, "fill": True, "rest": "#101010"},
+        "paused": {"effect": "breathing", "color": "#ffb000", "brightness": 70, "speed": 40, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "finished": {"effect": "static", "color": "#00c853", "brightness": 80, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "error": {"effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "speed_fan": False, "fill": False, "rest": "#000000"},
     },
 }
 # Secret fields per group, replaced by *_set booleans without credentials.
 SECRETS = {"wifi": ["password", "ap_password"], "printer": ["access_code"], "ha": ["password"]}
+
+
+def check_profile(p: dict) -> None:
+    """Checks a partial light profile from a settings patch. Raises ValueError on a non-object profile or a non-boolean speed_fan; like the firmware, it ignores extra keys."""
+    if not isinstance(p, dict):
+        raise ValueError("A light profile must be an object")
+    if "speed_fan" in p and not isinstance(p["speed_fan"], bool):
+        raise ValueError("speed_fan must be true or false")
+
+
+def eff_speed(prof: dict, fan) -> int:
+    """Returns the speed a profile runs at: with speed_fan on and a known fan percent, it rises from speed to 100."""
+    s = prof["speed"]
+    if not prof.get("speed_fan") or fan is None:
+        return s
+    return int(s + (100 - s) * max(0, min(100, fan)) / 100 + 0.5)
+
+
+def rate(speed: int) -> float:
+    """Returns the effect cycles per second of a speed, capped at 1 so a strobe never flashes faster than 3 Hz."""
+    return min(1.0, 0.15 + speed / 100 * 0.9)
 
 
 def defaults(setup: bool) -> dict:
@@ -87,6 +108,8 @@ class Mock:
         self.down_until = 0.0  # The fake device is "restarting" until this time.
         self.version = "1.0.0"  # Running firmware version.
         self.build = "20261101-1"  # Running build id.
+        self.fx_pos = 0.0  # Effect position: the time integral of the speed rate, so speed changes do not jump.
+        self.fx_at = time.monotonic()  # Time of the last effect position update.
         self.event("info", "Started Panda Status 1.0.0")
         if not setup:
             self.event("info", "Connected to Workshop-2G, IP 192.168.1.57")
@@ -131,9 +154,12 @@ class Mock:
                 if k in SECRETS.get(g, []) and val == "":
                     continue
                 if isinstance(self.cfg[g][k], dict) and k != "states":
+                    if k == "manual":
+                        check_profile(val)
                     self.cfg[g][k].update(val)
                 elif k == "states":
                     for s, p in val.items():
+                        check_profile(p)
                         self.cfg[g][k][s].update(p)
                 else:
                     self.cfg[g][k] = val
@@ -204,6 +230,10 @@ class Mock:
         if not live:
             phase = "unknown" if self.link != "stale" else phase
         active = phase in ("printing", "paused")
+        # Part-cooling fan: only the Bambu source reports it. It sweeps 0..100 while printing in Bambu's 0..15 steps.
+        fan = None
+        if src == "bambu" and self.link in ("live", "stale"):
+            fan = round(round(7.5 + 7.5 * math.sin(2 * math.pi * t / 20)) * 100 / 15) if phase == "printing" else 0
         p = self.cfg["printer"]
         return {
             "source": src, "link": "off" if src == "none" else self.link, "phase": phase if src != "none" else "unknown",
@@ -212,6 +242,7 @@ class Mock:
             "layer": int((progress or 0) * 2.4) if active else None, "total_layers": 240 if active else None,
             "nozzle": 220.0 if active or phase == "preparing" else 31.0, "nozzle_target": 220.0 if active else 0.0,
             "bed": 60.0 if active or phase == "preparing" else 28.0, "bed_target": 60.0 if active else 0.0,
+            "fan": fan,
             "stage": 2 if phase == "preparing" else 0, "stage_text": "Bed leveling" if phase == "preparing" else "",
             "error": phase == "failed", "warning": False, "print_error": 0,
             "job": "gridfinity_3x2.3mf" if active or phase in ("preparing", "finished") else "",
@@ -238,28 +269,31 @@ class Mock:
         prof = L["manual"] if manual else L["states"][state]
         base = [int(prof["color"][i:i + 2], 16) for i in (1, 3, 5)]
         k = prof["brightness"] / 100 * L["brightness"] / 100
-        f = 0.15 + prof["speed"] / 100 * 0.9  # Speed factor.
+        # The effect position grows by the time step times the rate of the effective speed, so a speed change does not jump.
+        self.fx_pos += (t - self.fx_at) * rate(eff_speed(prof, pr["fan"] if pr["link"] == "live" else None))
+        self.fx_at = t
+        x = self.fx_pos
         pct = pr["progress"] if state == "printing" and pr["progress"] is not None else -1
         out = []
         for i in range(n):
             e = prof["effect"]
             if e == "breathing":
-                c = [x * (0.15 + 0.85 * (0.5 - 0.5 * math.cos(2 * math.pi * t * f))) for x in base]
+                c = [v * (0.15 + 0.85 * (0.5 - 0.5 * math.cos(2 * math.pi * x))) for v in base]
             elif e == "strobe":
-                c = base if (t * min(3, f * 3)) % 1 < 0.5 else [0, 0, 0]
+                c = base if (x * 3) % 1 < 0.5 else [0, 0, 0]
             elif e == "wave":
-                c = [x * (0.15 + 0.85 * (0.5 + 0.5 * math.sin(2 * math.pi * (i / n * 1.6 - t * f)))) for x in base]
+                c = [v * (0.15 + 0.85 * (0.5 + 0.5 * math.sin(2 * math.pi * (i / n * 1.6 - x)))) for v in base]
             elif e == "marquee":
-                c = base if math.floor(i / 3 - t * f * 6) % 2 == 0 else [x * 0.08 for x in base]
+                c = base if math.floor(i / 3 - x * 6) % 2 == 0 else [v * 0.08 for v in base]
             elif e == "color_cycle":
-                c = [x * 255 for x in colorsys.hsv_to_rgb((t * f * 0.2) % 1, 1, 1)]
+                c = [v * 255 for v in colorsys.hsv_to_rgb((x * 0.2) % 1, 1, 1)]
             elif e == "rainbow":
-                c = [x * 255 for x in colorsys.hsv_to_rgb((i / n + t * f * 0.25) % 1, 1, 1)]
+                c = [v * 255 for v in colorsys.hsv_to_rgb((i / n + x * 0.25) % 1, 1, 1)]
             else:
                 c = base
             if prof["fill"] and pct >= 0 and i >= round(n * pct / 100):
                 c = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]
-            out.append("".join(f"{max(0, min(255, int(x * k))):02x}" for x in c))
+            out.append("".join(f"{max(0, min(255, int(v * k))):02x}" for v in c))
         if L["reverse"]:
             out.reverse()
         return "".join(out)

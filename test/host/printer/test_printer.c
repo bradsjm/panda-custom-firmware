@@ -394,6 +394,78 @@ static void test_ha(void)
 
 static pd_found_printer_t found;
 
+static bool fan_merge(pd_bp_state_t *st, const char *member)
+{
+    char j[128];
+    snprintf(j, sizeof j, "{\"print\":{\"command\":\"push_status\",%s}}", member);
+    return pd_bp_merge(st, j, strlen(j), NULL) == PD_BP_MERGED;
+}
+
+static void test_fan(void)
+{
+    pd_bp_state_t st;
+    bool chg;
+    pd_bp_reset(&st);
+    CHECK(st.snap.fan == -1);
+    /* The full P1S report carries "15", the top of the scale. */
+    CHECK(merge(&st, "full_p1s.json", &chg) == PD_BP_MERGED && chg);
+    CHECK(st.snap.fan == 100);
+    /* String values on the 0..15 scale. */
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"0\"") && st.snap.fan == 0);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"7\"") && st.snap.fan == 47);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"15\"") && st.snap.fan == 100);
+    /* Number values work too. */
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":8") && st.snap.fan == 53);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":0") && st.snap.fan == 0);
+    /* A change is reported, the same value is not. */
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"7\""));
+    {
+        const char *j = "{\"print\":{\"cooling_fan_speed\":\"7\"}}";
+        chg = true;
+        CHECK(pd_bp_merge(&st, j, strlen(j), &chg) == PD_BP_MERGED && !chg && st.snap.fan == 47);
+        j = "{\"print\":{\"cooling_fan_speed\":\"8\"}}";
+        CHECK(pd_bp_merge(&st, j, strlen(j), &chg) == PD_BP_MERGED && chg && st.snap.fan == 53);
+    }
+    /* A delta without the field keeps the last value. */
+    CHECK(merge(&st, "delta_progress.json", &chg) == PD_BP_MERGED && st.snap.fan == 53);
+    CHECK(merge(&st, "delta_temps.json", &chg) == PD_BP_MERGED && st.snap.fan == 53);
+    /* Non-numeric and wrong-type values are ignored. */
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"abc\"") && st.snap.fan == 53);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"\"") && st.snap.fan == 53);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":null") && st.snap.fan == 53);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":true") && st.snap.fan == 53);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":[1]") && st.snap.fan == 53);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":{\"a\":1}") && st.snap.fan == 53);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"nan\"") && st.snap.fan == 53);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"1234567890123456789\"") && st.snap.fan == 53);
+    /* Out-of-scale values clamp to 0..100. */
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"99\"") && st.snap.fan == 100);
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"-3\"") && st.snap.fan == 0);
+    /* A new job keeps the fan; it is not a per-job value. */
+    CHECK(fan_merge(&st, "\"cooling_fan_speed\":\"15\"") && st.snap.fan == 100);
+    merged(&st, "state_idle.json");
+    merged(&st, "state_running.json");
+    CHECK(st.snap.fan == 100);
+    /* A reset makes the fan unknown again. */
+    pd_bp_reset(&st);
+    CHECK(st.snap.fan == -1);
+    /* HA input never carries a fan: the fan becomes unknown. */
+    {
+        pd_ha_input_t in;
+        size_t n;
+        char *b;
+        merged(&st, "full_p1s.json");
+        CHECK(st.snap.fan == 100);
+        b = slurp("ha_ok.json", &n);
+        CHECK(pd_bp_parse_ha_input(b, n, &in));
+        free(b);
+        CHECK(pd_bp_apply_ha(&st, &in));
+        CHECK(st.snap.fan == -1);
+        /* The same input again changes nothing. */
+        CHECK(!pd_bp_apply_ha(&st, &in) && st.snap.fan == -1);
+    }
+}
+
 static bool ssdp(const char *name)
 {
     size_t n;
@@ -440,6 +512,7 @@ int main(void)
     test_reject_ignore();
     test_session_phase();
     test_ha();
+    test_fan();
     test_ssdp();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

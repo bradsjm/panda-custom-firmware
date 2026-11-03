@@ -133,6 +133,10 @@ static bool s_fade_active;
 static int64_t s_fade_start_us;
 /** Plan of the previous frame, used to detect a change. */
 static plan_t s_prev_plan;
+/** Animation clock of the rendered profile. Keeps the effect position when the effective speed changes. */
+static pd_fx_clock_t s_anim_clock;
+/** Profile that the animation clock followed on the previous frame, NULL when none. */
+static const pd_profile_t *s_anim_profile;
 /** Driver arguments last written to the strip. */
 static pd_rgb_t s_tx[PD_LED_MAX];
 /** Pixel count of s_tx, 0 when the next frame must refresh the strip. */
@@ -146,6 +150,7 @@ static const pd_profile_t k_unknown_profile = {
     .color = {.r = 0x28, .g = 0x70, .b = 0xff},
     .brightness = 20,
     .speed = 25,
+    .speed_fan = false,
     .fill = false,
     .rest = {.r = 0, .g = 0, .b = 0},
 };
@@ -477,8 +482,9 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
     out->state = PD_ST_IDLE;
 }
 
-/** Renders the fixed patterns and the profile of one plan. */
-static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_fx_params_t *params)
+/** Renders the fixed patterns of one plan, or the given profile for a profile plan. */
+static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile_t *profile,
+                        const pd_fx_params_t *params)
 {
     /* The pixel count from the settings. */
     size_t n = s_cfg.led_count;
@@ -521,7 +527,7 @@ static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_fx_para
     case PLAN_ERROR:
     case PLAN_PROFILE:
     default:
-        pd_fx_render(out, plan->profile, params);
+        pd_fx_render(out, profile, params);
         break;
     }
 }
@@ -661,6 +667,10 @@ static void render_once(int64_t now_us)
     bool cancel_preview;
     /* The eased job progress, -1 when unknown. */
     int progress;
+    /* The profile with the effective speed, rendered for a profile plan. */
+    pd_profile_t shown;
+    /* The part-cooling fan percent for the speed, -1 unless the link is live and the fan is known. */
+    int fan;
 
     reload_settings();
     pd_printer_get(&s_snap);
@@ -705,7 +715,24 @@ static void render_once(int64_t now_us)
     params.count = s_cfg.led_count;
     params.time_ms = (uint32_t)(now_us / 1000);
     params.progress = progress;
-    render_plan(&target, &plan, &params);
+    memset(&shown, 0, sizeof(shown));
+    if ((plan.kind == PLAN_PROFILE || plan.kind == PLAN_ERROR) && plan.profile != NULL) {
+        /* A stale or dead link keeps the last fan value, which no longer describes the printer. */
+        fan = s_snap.link == PD_LINK_LIVE ? s_snap.fan : -1;
+        shown = *plan.profile;
+        shown.speed = pd_fx_effective_speed(plan.profile->speed, plan.profile->speed_fan, fan);
+        /* A different profile keeps the offset but does not align the position. */
+        if (plan.profile != s_anim_profile) {
+            pd_fx_clock_break(&s_anim_clock);
+        }
+        s_anim_profile = plan.profile;
+        params.time_ms = pd_fx_clock_tick(&s_anim_clock, params.time_ms, shown.fx, shown.speed);
+    } else {
+        /* A fixed pattern or black frame ends the continuity. */
+        pd_fx_clock_break(&s_anim_clock);
+        s_anim_profile = NULL;
+    }
+    render_plan(&target, &plan, &shown, &params);
 
     /* Blend the frozen frame with the new one for 400 ms. */
     if (s_fade_active) {

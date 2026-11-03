@@ -39,14 +39,14 @@ static const char *API_DEFAULTS =
 "\"ha\":{\"enabled\":false,\"host\":\"\",\"port\":1883,\"user\":\"\",\"password\":\"\",\"discovery\":true},"
 "\"light\":{\"power\":true,\"mode\":\"printer\",\"brightness\":50,\"reverse\":false,\"standby_min\":120,"
 "\"finish_hold_min\":15,\"led_count\":25,\"color_order\":\"GRB\",\"current_ma\":600,"
-"\"manual\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":100,\"speed\":50,\"fill\":false,\"rest\":\"#000000\"},"
+"\"manual\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":100,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"states\":{"
-"\"idle\":{\"effect\":\"breathing\",\"color\":\"#ffffff\",\"brightness\":25,\"speed\":30,\"fill\":false,\"rest\":\"#000000\"},"
-"\"preparing\":{\"effect\":\"wave\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"rest\":\"#000000\"},"
-"\"printing\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":80,\"speed\":50,\"fill\":true,\"rest\":\"#101010\"},"
-"\"paused\":{\"effect\":\"breathing\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":40,\"fill\":false,\"rest\":\"#000000\"},"
-"\"finished\":{\"effect\":\"static\",\"color\":\"#00c853\",\"brightness\":80,\"speed\":50,\"fill\":false,\"rest\":\"#000000\"},"
-"\"error\":{\"effect\":\"breathing\",\"color\":\"#ff1a1a\",\"brightness\":100,\"speed\":35,\"fill\":false,\"rest\":\"#000000\"}}}}";
+"\"idle\":{\"effect\":\"breathing\",\"color\":\"#ffffff\",\"brightness\":25,\"speed\":30,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"preparing\":{\"effect\":\"wave\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"printing\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":80,\"speed\":50,\"fill\":true,\"speed_fan\":false,\"rest\":\"#101010\"},"
+"\"paused\":{\"effect\":\"breathing\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":40,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"finished\":{\"effect\":\"static\",\"color\":\"#00c853\",\"brightness\":80,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"error\":{\"effect\":\"breathing\",\"color\":\"#ff1a1a\",\"brightness\":100,\"speed\":35,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"}}}}";
 
 static void test_defaults(void) {
     char *j;
@@ -108,6 +108,8 @@ static void test_invalid_rejected(void) {
         "{\"light\":{\"finish_hold_min\":241}}", "{\"light\":{\"led_count\":0}}", "{\"light\":{\"led_count\":101}}",
         "{\"light\":{\"current_ma\":99}}", "{\"light\":{\"current_ma\":1201}}", "{\"light\":{\"color_order\":\"XYZ\"}}",
         "{\"light\":{\"mode\":\"disco\"}}", "{\"light\":{\"power\":1}}", "{\"light\":\"x\"}",
+        "{\"light\":{\"manual\":{\"speed_fan\":1}}}", "{\"light\":{\"manual\":{\"speed_fan\":\"true\"}}}",
+        "{\"light\":{\"states\":{\"printing\":{\"speed_fan\":null}}}}", "{\"light\":{\"states\":{\"paused\":{\"speed_fan\":0}}}}",
         "{\"light\":{\"manual\":{\"speed\":0}}}", "{\"light\":{\"manual\":{\"speed\":101}}}",
         "{\"light\":{\"manual\":{\"color\":\"red\"}}}", "{\"light\":{\"manual\":{\"color\":\"#12345\"}}}",
         "{\"light\":{\"manual\":{\"effect\":\"nope\"}}}", "{\"light\":{\"states\":{\"idle\":{\"brightness\":200}}}}",
@@ -218,11 +220,57 @@ static void full_doc(char *doc, size_t cap, const char *piece) {
         "\"ap_ssid\":\"%s\",\"ap_password\":\"%s\",\"ap_ip\":\"223.255.255.254\"},"
         "\"printer\":{\"name\":\"%s\",\"serial\":\"%s\",\"ip\":\"255.255.255.255\",\"access_code\":\"%s\",\"model\":\"%s\"},"
         "\"ha\":{\"enabled\":true,\"host\":\"%s\",\"port\":65535,\"user\":\"%s\",\"password\":\"%s\"},"
-        "\"light\":{\"color_order\":\"GRB\",\"manual\":{\"effect\":\"color_cycle\",\"color\":\"#ffffff\",\"rest\":\"#ffffff\",\"fill\":true,\"speed\":100,\"brightness\":100},"
-        "\"states\":{\"idle\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"preparing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
-        "\"printing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"paused\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
-        "\"finished\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"error\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed\":100,\"rest\":\"#ffffff\"}}}}",
+        "\"light\":{\"color_order\":\"GRB\",\"manual\":{\"effect\":\"color_cycle\",\"color\":\"#ffffff\",\"rest\":\"#ffffff\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"brightness\":100},"
+        "\"states\":{\"idle\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"preparing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
+        "\"printing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"paused\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
+        "\"finished\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"error\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"}}}}",
         f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
+}
+
+static void test_speed_fan(void) {
+    char err[96]; uint32_t mask = 0; pd_settings_t s; char *before, *after; int i;
+    // Factory defaults: every profile has speed_fan off.
+    pd_settings_defaults(&s);
+    CHECK(!s.manual.speed_fan);
+    for (i = 0; i < PD_ST_COUNT; i++) CHECK(!s.state[i].speed_fan);
+    // The export lists the field in every profile.
+    {
+        char *j = json_now(false); const char *p = j; int n = 0;
+        while ((p = strstr(p, "\"speed_fan\":false")) != NULL) { n++; p++; }
+        CHECK(n == 7);
+        free(j);
+    }
+    // A patch sets one profile only and reports a light change.
+    CHECK(apply("{\"light\":{\"states\":{\"printing\":{\"speed_fan\":true}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    pd_settings_get(&s);
+    CHECK(s.state[PD_ST_PRINTING].speed_fan && !s.state[PD_ST_PAUSED].speed_fan && !s.manual.speed_fan);
+    CHECK(s.state[PD_ST_PRINTING].speed == 50 && s.state[PD_ST_PRINTING].fill);   // other fields stay
+    // The same value again changes nothing.
+    CHECK(apply("{\"light\":{\"states\":{\"printing\":{\"speed_fan\":true}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == 0);
+    // A patch without the field keeps it.
+    CHECK(apply("{\"light\":{\"states\":{\"printing\":{\"speed\":20}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(s.state[PD_ST_PRINTING].speed_fan && s.state[PD_ST_PRINTING].speed == 20);
+    // Survives a reboot and a round trip of the export.
+    CHECK(apply("{\"light\":{\"manual\":{\"speed_fan\":true},\"states\":{\"preparing\":{\"speed_fan\":true},\"paused\":{\"speed_fan\":true}}}}",
+                true, &mask, err, sizeof(err)) == ESP_OK);
+    before = json_now(true);
+    reboot();
+    after = json_now(true);
+    CHECK(!strcmp(before, after));
+    pd_settings_get(&s);
+    CHECK(s.manual.speed_fan && s.state[PD_ST_PREPARING].speed_fan && s.state[PD_ST_PRINTING].speed_fan &&
+          s.state[PD_ST_PAUSED].speed_fan && !s.state[PD_ST_IDLE].speed_fan && !s.state[PD_ST_FINISHED].speed_fan &&
+          !s.state[PD_ST_ERROR].speed_fan);
+    CHECK(apply(after, true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
+    // Turning it off is a change too.
+    CHECK(apply("{\"light\":{\"manual\":{\"speed_fan\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    pd_settings_get(&s);
+    CHECK(!s.manual.speed_fan);
+    free(before); free(after);
 }
 
 static void test_size_limit(void) {
@@ -359,6 +407,7 @@ int main(void) {
     test_music_rejected();
     test_secrets();
     test_persist_flags();
+    test_speed_fan();
     test_size_limit();
     test_resets();
     test_bad_stored_record();

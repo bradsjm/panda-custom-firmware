@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { ORDERS, STATES, type ColorOrder, type LightSettings, type LightState, type Profile } from '../api/types';
 import { cmd, saveCfg } from '../api/http';
 import { lang, t } from '../i18n';
-import { fxFrame } from '../lib/fx';
+import { effSpeed, fxFrame } from '../lib/fx';
 import { THEMES, type ThemeId } from '../lib/themes';
 import { cfg, manualMode, prefs, screen, st } from '../store';
 import {
@@ -25,7 +25,9 @@ const STANDBY = [0, 5, 15, 30, 60, 120, 240];
 /* Finished-hold choices in minutes. */
 const HOLDS = [0, 5, 15, 30, 60, 120, 240];
 /* The profile fields in the fixed order that themeOf compares them. */
-const PROF_KEYS = ['effect', 'color', 'brightness', 'speed', 'fill', 'rest'] as const;
+const PROF_KEYS = ['effect', 'color', 'brightness', 'speed', 'speed_fan', 'fill', 'rest'] as const;
+/* The printer states whose editor shows the follow-the-fan switch. */
+const FAN_STATES: readonly LightState[] = ['preparing', 'printing', 'paused'];
 /* The theme ids in card order. */
 const THEME_IDS = Object.keys(THEMES) as ThemeId[];
 
@@ -185,11 +187,16 @@ export function Lights(): JSX.Element | null {
   const now: LightState | '' = s && s.printer.link === 'live' && !m ? s.light.state : '';
   const id = sel.value;
   const p = d.states[id];
+  /* fan: the part-cooling fan percent that previews use, or null unless the printer link is live. */
+  const fan = s?.printer.link === 'live' ? s.printer.fan : null;
   /* th: the theme that matches the draft; dirty: true when the draft has unsaved changes. */
   const th = themeOf(d.states);
   const dirty = lDirty();
   /* customSel: true when the Custom card is selected, by the user or because no theme matches the draft. */
   const customSel = custom.value || th === '';
+  /* fanOk: true when the printer source reports the part-cooling fan; fanEd: true when this state's editor shows the fan switch. */
+  const fanOk = c.source === 'bambu';
+  const fanEd = FAN_STATES.includes(id);
   return (
     <section class="screen" data-screen="lights" aria-labelledby="h-lights" hidden={screen.value !== 'lights'}>
       <h1 id="h-lights">{t('nav_lights')}</h1>
@@ -231,7 +238,7 @@ export function Lights(): JSX.Element | null {
         <div class="panel">
           <p class="helptext" id="manualHelp">{t(c.source === 'none' ? 'manual_help_none' : 'manual_help_mode')}</p>
           <div class="editor" style={{ 'border-top': '0' }} id="manualEd">
-            <LedStrip n={20} class="mini" style={{ 'margin-bottom': '12px' }} frame={tm => fxFrame(d.manual, tm, 20, 60)} />
+            <LedStrip n={20} class="mini" style={{ 'margin-bottom': '12px' }} frame={(tm, pos) => fxFrame(d.manual, tm, 20, 60, pos(effSpeed(d.manual, fan)))} />
             <div class="form2">
               {/* The label is "Custom", so the color input reads "Custom color" and not "Custom color color". */}
               <ProfileFields p={d.manual} label={t('th_custom')} onChange={np => patchDraft({ manual: np })} />
@@ -251,7 +258,7 @@ export function Lights(): JSX.Element | null {
           ))}
           {/* The Custom card previews the draft Printing light and shows the state editor below. */}
           <button type="button" class="theme custom" data-theme="custom" aria-pressed={customSel} onClick={() => setCustom(true)}>
-            <LedStrip n={20} class="mini" frame={tm => fxFrame(d.states.printing, tm, 20, 60)} />
+            <LedStrip n={20} class="mini" frame={(tm, pos) => fxFrame(d.states.printing, tm, 20, 60, pos(effSpeed(d.states.printing, fan)))} />
             <b>{t('th_custom')}</b>
             <small>{t('th_custom_n')}</small>
           </button>
@@ -271,7 +278,25 @@ export function Lights(): JSX.Element | null {
           <div class="editor" id="editor">
             <div class="edhead"><h3>{t(`st_${id}`)}</h3><p class="hint">{t(`sth_${id}`)}</p></div>
             <div class="form2">
-              <ProfileFields p={p} label={t(`st_${id}`)} onChange={np => putState(id, np)}>
+              <ProfileFields p={p} label={t(`st_${id}`)} onChange={np => putState(id, np)} minSpeed={fanEd && fanOk && p.speed_fan}>
+                {/* The fan switch follows the speed field. Only the direct printer connection reports the fan. The key gives each state its own switch, so changing states does not animate it. */}
+                {fanEd
+                  ? (
+                    <div class="full inrow" key={`fan-${id}`}>
+                      <div class="grow"><b id="fanL">{t('speed_fan')}</b><small class="hint" id="fanH">{t(fanOk ? 'speed_fan_hint' : 'speed_fan_off')}</small></div>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        data-k="speed_fan"
+                        aria-labelledby="fanL"
+                        aria-describedby="fanH"
+                        checked={p.speed_fan}
+                        disabled={!fanOk}
+                        onChange={e => putState(id, { ...p, speed_fan: e.currentTarget.checked })}
+                      />
+                    </div>
+                  )
+                  : null}
                 {id === 'printing'
                   ? (
                     <>

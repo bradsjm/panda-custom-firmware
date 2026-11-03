@@ -4,11 +4,12 @@ import { FXS, type Fx, type Profile } from '../api/types';
 import { t } from '../i18n';
 import { fxName } from '../lib/format';
 
-/* The four profile fields, plus the caller's extra fields. */
-export function ProfileFields({ p, label, onChange, children }: {
+/* The four profile fields, plus the caller's extra fields. With minSpeed, the speed field is labelled as the slowest speed. */
+export function ProfileFields({ p, label, onChange, minSpeed, children }: {
   p: Profile;
   label: string;
   onChange: (p: Profile) => void;
+  minSpeed?: boolean;
   children?: ComponentChildren;
 }): JSX.Element {
   /* set: sends one changed part of the profile to the caller. */
@@ -33,7 +34,7 @@ export function ProfileFields({ p, label, onChange, children }: {
         <input type="range" min="0" max="100" value={p.brightness} data-k="brightness" onInput={e => set({ brightness: +e.currentTarget.value })} />
       </label>
       <label>
-        <span class="lbl">{t('speed')} <output data-out="speed">{p.speed}</output></span>
+        <span class="lbl">{t(minSpeed ? 'speed_min' : 'speed')} <output data-out="speed">{p.speed}</output></span>
         <input type="range" min="1" max="100" value={p.speed} data-k="speed" onInput={e => set({ speed: +e.currentTarget.value })} />
       </label>
       {children}

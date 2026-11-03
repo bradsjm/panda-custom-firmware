@@ -23,14 +23,14 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
   "light": {
     "power": true, "mode": "printer", "brightness": 50, "reverse": false,
     "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
-    "manual": { "effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "fill": false, "rest": "#000000" },
+    "manual": { "effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
     "states": {
-      "idle":      { "effect": "breathing", "color": "#ffffff", "brightness": 25,  "speed": 30, "fill": false, "rest": "#000000" },
-      "preparing": { "effect": "wave",      "color": "#ffb000", "brightness": 70,  "speed": 50, "fill": false, "rest": "#000000" },
-      "printing":  { "effect": "static",    "color": "#ffffff", "brightness": 80,  "speed": 50, "fill": true,  "rest": "#101010" },
-      "paused":    { "effect": "breathing", "color": "#ffb000", "brightness": 70,  "speed": 40, "fill": false, "rest": "#000000" },
-      "finished":  { "effect": "static",    "color": "#00c853", "brightness": 80,  "speed": 50, "fill": false, "rest": "#000000" },
-      "error":     { "effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "fill": false, "rest": "#000000" }
+      "idle":      { "effect": "breathing", "color": "#ffffff", "brightness": 25,  "speed": 30, "speed_fan": false, "fill": false, "rest": "#000000" },
+      "preparing": { "effect": "wave",      "color": "#ffb000", "brightness": 70,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
+      "printing":  { "effect": "static",    "color": "#ffffff", "brightness": 80,  "speed": 50, "speed_fan": false, "fill": true,  "rest": "#101010" },
+      "paused":    { "effect": "breathing", "color": "#ffb000", "brightness": 70,  "speed": 40, "speed_fan": false, "fill": false, "rest": "#000000" },
+      "finished":  { "effect": "static",    "color": "#00c853", "brightness": 80,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
+      "error":     { "effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "speed_fan": false, "fill": false, "rest": "#000000" }
     }
   }
 }
@@ -47,7 +47,8 @@ Values and ranges:
 | `light.brightness` | 0..100 |
 | profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow` |
 | profile `brightness` | 0..100 |
-| profile `speed` | 1..100 |
+| profile `speed` | 1..100. With `speed_fan` true, this is the slowest speed. |
+| profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it; the UI shows it for `preparing`, `printing`, and `paused`. |
 | `light.standby_min` | 0 (off) or 5..240 |
 | `light.finish_hold_min` | 0..240 |
 | `light.led_count` | 1..100 |
@@ -73,7 +74,7 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   "printer": {
     "source": "bambu", "link": "live", "phase": "printing",
     "progress": 47, "remaining_min": 83, "layer": 112, "total_layers": 240,
-    "nozzle": 220.0, "nozzle_target": 220.0, "bed": 60.0, "bed_target": 60.0,
+    "nozzle": 220.0, "nozzle_target": 220.0, "bed": 60.0, "bed_target": 60.0, "fan": 60,
     "stage": 0, "stage_text": "", "error": false, "warning": false, "print_error": 0,
     "job": "gridfinity_3x2.3mf", "age_s": 1, "full_wait_s": 0,
     "name": "Workshop P1S", "model": "C12", "serial": "01P00A3B1234567", "ip": "192.168.1.42"
@@ -100,6 +101,7 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
 - `light.frame`: the current frame as lowercase hex `rrggbb` per LED, before gamma and channel order.
   The UI draws the bar from it. It is sent at most twice per second.
 - `age_s` is `null` when no report arrived yet.
+- `printer.fan`: the part-cooling fan, 0..100 percent, or `null` when unknown. The Bambu source reads `print.cooling_fan_speed` (0..15) and keeps the last known value like other partial-report fields. It is always `null` with the HA source.
 - `wifi.since_s` is the uptime in seconds when the current station link got its IP, or `null` when not connected.
   The UI notes it before a Wi-Fi save and reports a join only for a link with a different value.
 

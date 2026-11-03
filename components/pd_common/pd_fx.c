@@ -153,6 +153,111 @@ uint32_t pd_fx_period_ms(uint8_t speed)
     return k_period_ms[speed - 1u];
 }
 
+/** Length in milliseconds of the lit part of each strobe flash. */
+static const uint32_t k_strobe_lit_ms = 60u;
+
+/** Returns the strobe flash period for an animation period: a sixth of it, at least 334 ms. */
+static uint32_t strobe_flash_ms(uint32_t period)
+{
+    /* One flash period, at least 334 ms so the bar never flashes faster than 3 Hz. */
+    uint32_t flash_ms = period / 6u;
+
+    if (flash_ms < 334u) {
+        flash_ms = 334u;
+    }
+    return flash_ms;
+}
+
+/** Returns the length in milliseconds of one cycle of an effect, or 0 when the effect has no cycle. */
+static uint32_t cycle_ms(pd_fx_t fx, uint8_t speed)
+{
+    /* The animation period of the speed. */
+    uint32_t period = pd_fx_period_ms(speed);
+
+    switch (fx) {
+    case PD_FX_BREATHING:
+    case PD_FX_WAVE:
+    case PD_FX_MARQUEE:
+    case PD_FX_COLOR_CYCLE:
+    case PD_FX_RAINBOW:
+        return period;
+    case PD_FX_STROBE:
+        return strobe_flash_ms(period);
+    default:
+        return 0;
+    }
+}
+
+/** Returns the speed to render for a profile speed, the fan option, and the fan percent. */
+uint8_t pd_fx_effective_speed(uint8_t speed, bool speed_fan, int fan)
+{
+    /* The profile speed clamped to 1..100. */
+    uint32_t base = speed < 1u ? 1u : (speed > 100u ? 100u : speed);
+
+    if (!speed_fan || fan < 0) {
+        return (uint8_t)base;
+    }
+    if (fan > 100) {
+        fan = 100;
+    }
+    return (uint8_t)(base + ((100u - base) * (uint32_t)fan + 50u) / 100u);
+}
+
+/** Drops the continuity of an animation clock. */
+void pd_fx_clock_break(pd_fx_clock_t *clock)
+{
+    if (clock != NULL) {
+        clock->primed = false;
+    }
+}
+
+/** Returns the animation time and keeps the cycle position when the speed changes. */
+uint32_t pd_fx_clock_tick(pd_fx_clock_t *clock, uint32_t time_ms, pd_fx_t fx, uint8_t speed)
+{
+    /* The animation time with the current offset. */
+    uint32_t anim;
+
+    if (clock == NULL) {
+        return time_ms;
+    }
+    anim = time_ms + clock->offset_ms;
+    if (clock->primed && clock->fx == fx && clock->speed != speed) {
+        /* The cycle lengths of the old and the new speed. */
+        uint32_t old_len = cycle_ms(fx, clock->speed);
+        uint32_t new_len = cycle_ms(fx, speed);
+
+        if (old_len != 0 && new_len != 0 && old_len != new_len) {
+            /* The position inside the old cycle. */
+            uint32_t pos = anim % old_len;
+            /* The position inside the new cycle, scaled from the old one and rounded. */
+            uint32_t scaled = (uint32_t)(((uint64_t)pos * new_len + old_len / 2u) / old_len);
+
+            if (fx == PD_FX_STROBE) {
+                /* A lit position keeps its place, so the running flash keeps its remaining length. */
+                if (pos < k_strobe_lit_ms) {
+                    scaled = pos;
+                } else if (scaled < k_strobe_lit_ms) {
+                    /* A dark position stays dark, so the speed change adds no flash. */
+                    scaled = k_strobe_lit_ms;
+                }
+                /* The strobe never wraps into the lit window at the end of the cycle. */
+                if (scaled >= new_len) {
+                    scaled = new_len - 1u;
+                }
+            } else if (scaled >= new_len) {
+                scaled -= new_len;
+            }
+            /* The new animation time is the scaled position, so the offset follows from it. */
+            clock->offset_ms = scaled - time_ms;
+            anim = scaled;
+        }
+    }
+    clock->primed = true;
+    clock->fx = fx;
+    clock->speed = speed;
+    return anim;
+}
+
 /** Renders a progress bar with full pixels, one boundary pixel, and the rest color. */
 void pd_fx_fill(pd_fx_frame_t *out, size_t count, pd_rgb_t color, pd_rgb_t rest, int progress)
 {
@@ -246,12 +351,9 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
     }
     case PD_FX_STROBE: {
         /* One flash period, at least 334 ms so the bar never flashes faster than 3 Hz. */
-        uint32_t flash_ms = period / 6u;
-        if (flash_ms < 334u) {
-            flash_ms = 334u;
-        }
-        /* The lit part of each flash, 60 ms, is shorter than any flash period. */
-        if (params->time_ms % flash_ms < 60u) {
+        uint32_t flash_ms = strobe_flash_ms(period);
+        /* The lit part of each flash is shorter than any flash period. */
+        if (params->time_ms % flash_ms < k_strobe_lit_ms) {
             fill_color(out, profile->color);
         }
         break;

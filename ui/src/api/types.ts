@@ -31,12 +31,15 @@ export type Group = typeof GROUPS[number];
 /* Signal bar counts. */
 export type Signal = 1 | 2 | 3 | 4;
 
-/* One light profile: effect, main color, brightness, speed, and the progress fill. */
+/* One light profile: effect, main color, brightness, speed, fan-driven speed, and the progress fill. */
 export interface Profile {
   effect: Fx;
   color: string;
   brightness: number;
+  /* The animation speed, 1 to 100. With speed_fan on, it is the slowest speed. */
   speed: number;
+  /* True when the speed rises with the printer's part-cooling fan. */
+  speed_fan: boolean;
   fill: boolean;
   rest: string;
 }
@@ -85,6 +88,8 @@ export interface PrinterState {
   nozzle_target: number | null;
   bed: number | null;
   bed_target: number | null;
+  /* The part-cooling fan in percent, 0 to 100, or null when unknown. Only the Bambu source reports it. */
+  fan: number | null;
   stage: number;
   stage_text: string;
   error: boolean;

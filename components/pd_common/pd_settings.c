@@ -446,6 +446,7 @@ static bool rd_profile(const cJSON *o, const char *pre, pd_profile_t *p, verr_t 
     p->fx = (pd_fx_t)fx;
     return rd_color(o, pre, "color", &p->color, e) && rd_u8(o, pre, "brightness", 0, 100, &p->brightness, e) &&
            rd_u8(o, pre, "speed", 1, 100, &p->speed, e) && rd_bool(o, pre, "fill", &p->fill, e) &&
+           rd_bool(o, pre, "speed_fan", &p->speed_fan, e) &&
            rd_color(o, pre, "rest", &p->rest, e);
 }
 
@@ -663,6 +664,7 @@ static cJSON *profile_json(const pd_profile_t *p)
     ok = ok && cJSON_AddNumberToObject(o, "brightness", p->brightness) != NULL;
     ok = ok && cJSON_AddNumberToObject(o, "speed", p->speed) != NULL;
     ok = ok && cJSON_AddBoolToObject(o, "fill", p->fill) != NULL;
+    ok = ok && cJSON_AddBoolToObject(o, "speed_fan", p->speed_fan) != NULL;
     color_text(&p->rest, col);
     ok = ok && cJSON_AddStringToObject(o, "rest", col) != NULL;
     if (!ok) {
@@ -783,6 +785,7 @@ static bool profile_eq(const pd_profile_t *a, const pd_profile_t *b)
 {
     return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g && a->color.b == b->color.b &&
            a->brightness == b->brightness && a->speed == b->speed && a->fill == b->fill &&
+           a->speed_fan == b->speed_fan &&
            a->rest.r == b->rest.r && a->rest.g == b->rest.g && a->rest.b == b->rest.b;
 }
 

@@ -23,12 +23,43 @@ typedef struct {
 /** Inputs that change from frame to frame. */
 typedef struct {
     size_t count;     /**< LEDs to render. Clamped to 0..PD_LED_MAX. */
-    uint32_t time_ms; /**< Monotonic time in milliseconds. */
+    uint32_t time_ms; /**< Animation time in milliseconds: the monotonic time, or a pd_fx_clock_tick() result. */
     int progress;     /**< Job progress 0..100, or -1 when unknown. */
 } pd_fx_params_t;
 
 /** Returns the animation period in milliseconds for a speed value 1..100. */
 uint32_t pd_fx_period_ms(uint8_t speed);
+
+/**
+ * Returns the speed to render, 1..100. Without speed_fan, or with an unknown fan (fan below 0), it is
+ * the profile speed. With speed_fan it rises from the profile speed to 100 as the fan percent rises:
+ * speed + (100 - speed) * fan / 100, rounded to the nearest integer. A fan above 100 counts as 100.
+ */
+uint8_t pd_fx_effective_speed(uint8_t speed, bool speed_fan, int fan);
+
+/**
+ * Animation clock that keeps the effect position continuous when the speed changes. The clock maps
+ * the monotonic time to an animation time with an offset. Rendering with the animation time instead
+ * of the monotonic time gives the same frames as before while the speed stays the same.
+ */
+typedef struct {
+    uint32_t offset_ms; /**< Added to the monotonic time to get the animation time. Wraps like uint32. */
+    bool primed;        /**< True when fx and speed hold the values of the previous tick. */
+    pd_fx_t fx;         /**< Effect of the previous tick. */
+    uint8_t speed;      /**< Effective speed of the previous tick. */
+} pd_fx_clock_t;
+
+/** Drops the continuity: the next tick keeps the offset and does not align the position. */
+void pd_fx_clock_break(pd_fx_clock_t *clock);
+
+/**
+ * Returns the animation time for this frame. When the effect is the same as on the previous tick and
+ * the speed changed, the offset first moves so that the position inside the effect cycle keeps its
+ * meaning. The cycle is the animation period, or the flash period for the strobe. A strobe position in
+ * the lit part stays, and a dark position stays dark, so a speed change never adds a flash.
+ * Pass the result as time_ms.
+ */
+uint32_t pd_fx_clock_tick(pd_fx_clock_t *clock, uint32_t time_ms, pd_fx_t fx, uint8_t speed);
 
 /** Renders one profile. A fill profile draws the job progress when the progress is known. */
 void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params);

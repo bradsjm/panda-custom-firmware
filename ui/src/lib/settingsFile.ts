@@ -23,8 +23,8 @@ export const SCHEMA: Fields = {
   light: { power: 'b', mode: ['printer', 'manual'], brightness: [0, 100], reverse: 'b', standby_min: 'standby', finish_hold_min: [0, 240], led_count: [1, 100], color_order: ORDERS, current_ma: [100, 1200], manual: 'prof', states: 'states' },
 };
 
-/* Profile fields. */
-export const PROF: Fields = { effect: FXS, color: 'col', brightness: [0, 100], speed: [1, 100], fill: 'b', rest: 'col' };
+/* Profile fields. speed_fan is optional, like every field of an imported profile. */
+export const PROF: Fields = { effect: FXS, color: 'col', brightness: [0, 100], speed: [1, 100], speed_fan: 'b', fill: 'b', rest: 'col' };
 
 /* Checks one value against a spec. Returns the cleaned value, or undefined to drop it. Throws with the field path. */
 export function checkVal(path: string, spec: Spec, v: unknown): unknown {

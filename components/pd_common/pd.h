@@ -118,6 +118,7 @@ typedef struct {
     pd_rgb_t color;      /**< Main color. */
     uint8_t brightness;  /**< Profile brightness, 0..100 percent of the master brightness. */
     uint8_t speed;       /**< Animation speed, 1..100. Maps to an animation period. */
+    bool speed_fan;      /**< Follow the printer part-cooling fan: speed is then the minimum. */
     bool fill;           /**< Printing only: fill the bar with job progress when known. */
     pd_rgb_t rest;       /**< Printing fill only: color of the part not done yet. */
 } pd_profile_t;
@@ -213,6 +214,7 @@ typedef struct {
     pd_link_t link;          /**< Link status. */
     pd_phase_t phase;        /**< Normalized phase. */
     int8_t progress;         /**< 0..100, or -1. */
+    int8_t fan;              /**< Part-cooling fan 0..100 percent, or -1. */
     int32_t remaining_min;   /**< Minutes left, or -1. */
     int32_t layer;           /**< Current layer, or -1. */
     int32_t total_layers;    /**< Total layers, or -1. */

@@ -250,6 +250,77 @@ static void test_strobe(void)
     printf("strobe ok\n");
 }
 
+/* Collects the times of the lit frames of a strobe that changes speed at change_ms. */
+static int strobe_lit_times(uint8_t before, uint8_t after, uint32_t change_ms, uint32_t span_ms,
+                            uint32_t *times, int max)
+{
+    pd_fx_clock_t clock;
+    pd_profile_t profile = solid_profile(PD_FX_STROBE, (pd_rgb_t){255, 255, 255}, before);
+    pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1};
+    pd_fx_frame_t frame;
+    int count = 0;
+
+    memset(&clock, 0, sizeof(clock));
+    for (uint32_t t = 0; t <= span_ms; t += 33) {
+        /* The new speed starts on the frame at change_ms, like a fan value that arrives with a frame. */
+        uint8_t speed = t < change_ms ? before : after;
+        profile.speed = speed;
+        in.time_ms = pd_fx_clock_tick(&clock, t, PD_FX_STROBE, speed);
+        pd_fx_render(&frame, &profile, &in);
+        if (frame.px[0].r != 0 && count < max) {
+            times[count++] = t;
+        }
+    }
+    return count;
+}
+
+/*
+ * Justification: the checks below guard the strobe speed-change contract.
+ * 1. A speed change never adds a flash, because a dark position stays dark. Defect: the proportional
+ *    rescale maps the reviewer position 99 at 99 ms into the lit window when speed 1 changes to 100,
+ *    which adds a flash. test_strobe checks only one fixed speed, so it cannot catch this.
+ * 2. The interval between two flash starts is at least the new flash period (334 ms, so at most
+ *    3 Hz). Defect: a rule that pulls the next flash forward fails the lower bound at 334 ms.
+ *    test_clock_continuity skips the strobe in its rendered comparison, so it cannot catch this.
+ * 3. The reverse step 100 to 1 keeps the dark position dark, so the slower flash is not pulled forward.
+ * 4. A lit position keeps the running flash lit for its remaining 60 ms window, and no longer. Defect:
+ *    a rule that clamps every position to the start of the lit window ends the flash at the change,
+ *    and the proportional rescale stretches it past 60 ms. No existing test changes speed in the
+ *    middle of a flash.
+ */
+static void test_strobe_speed_change(void)
+{
+    uint32_t lit[64];
+    int count;
+
+    /* The reviewer case: speed 1 runs its first flash, then the fan raises the speed to 100 at 99 ms. */
+    count = strobe_lit_times(1, 100, 99, 2000, lit, 64);
+    CHECK(count >= 3);
+    /* The first flash starts at 0 and ends at 60 ms, so the frames at 0 and 33 ms are lit. */
+    CHECK(lit[0] == 0);
+    CHECK(lit[1] == 33);
+    /* The dark position at 99 ms must not turn into a flash: no lit frame before 334 ms. */
+    CHECK(lit[2] >= 334);
+    /* The next flash starts when the new 334 ms cycle ends at 373 ms, so a lit frame follows within one frame. */
+    CHECK(lit[2] <= 373 + 33);
+
+    /* The reverse step: speed 100 runs two lit frames, then the speed drops to 1 at 99 ms. */
+    count = strobe_lit_times(100, 1, 99, 2000, lit, 64);
+    CHECK(count >= 3);
+    CHECK(lit[0] == 0);
+    CHECK(lit[1] == 33);
+    /* The dark position stays dark, so the slower flash is not pulled forward. */
+    CHECK(lit[2] >= 334);
+
+    /* A lit position keeps the running flash lit: the switch at 33 ms leaves that frame lit. */
+    count = strobe_lit_times(1, 100, 33, 2000, lit, 64);
+    CHECK(count >= 3);
+    CHECK(lit[0] == 0);
+    CHECK(lit[1] == 33);
+    CHECK(lit[2] >= 334);
+    printf("strobe speed change ok\n");
+}
+
 static void test_effects(void)
 {
     pd_fx_frame_t frame;
@@ -359,14 +430,253 @@ static void test_effects(void)
     printf("effects ok\n");
 }
 
+static void test_effective_speed(void)
+{
+    /* The min speed rises toward 100 with the fan percent: speed + (100 - speed) * fan / 100, rounded. */
+    static const uint8_t mins[3] = {1, 50, 100};
+    static const int fans[4] = {-1, 0, 50, 100};
+    static const uint8_t want[3][4] = {
+        {1, 1, 51, 100},
+        {50, 50, 75, 100},
+        {100, 100, 100, 100},
+    };
+
+    for (int m = 0; m < 3; m++) {
+        for (int f = 0; f < 4; f++) {
+            CHECK(pd_fx_effective_speed(mins[m], true, fans[f]) == want[m][f]);
+            /* Without the option the fan never matters. */
+            CHECK(pd_fx_effective_speed(mins[m], false, fans[f]) == mins[m]);
+        }
+    }
+    /* Rounding to the nearest integer: 30 + 70 * 47 / 100 = 62.9. */
+    CHECK(pd_fx_effective_speed(30, true, 47) == 63);
+    /* Out-of-range inputs stay inside 1..100. */
+    CHECK(pd_fx_effective_speed(30, true, 250) == 100);
+    CHECK(pd_fx_effective_speed(0, true, -1) == 1);
+    CHECK(pd_fx_effective_speed(200, false, -1) == 100);
+    /* The result never falls with a rising fan. */
+    for (unsigned speed = 1; speed <= 100; speed++) {
+        uint8_t last = 0;
+        for (int fan = 0; fan <= 100; fan++) {
+            uint8_t eff = pd_fx_effective_speed((uint8_t)speed, true, fan);
+            CHECK(eff >= speed && eff <= 100 && eff >= last);
+            last = eff;
+        }
+    }
+    printf("effective speed ok\n");
+}
+
+static int frames_equal(const pd_fx_frame_t *a, const pd_fx_frame_t *b)
+{
+    return a->count == b->count && memcmp(a->px, b->px, a->count * sizeof(a->px[0])) == 0;
+}
+
+static void test_clock_unchanged(void)
+{
+    /* While the speed never changes, the clock gives the same frames as the monotonic time. */
+    for (int fx = 0; fx < PD_FX_COUNT; fx++) {
+        pd_profile_t profile = solid_profile((pd_fx_t)fx, (pd_rgb_t){200, 100, 50}, 37);
+        pd_fx_clock_t clock;
+        pd_fx_frame_t plain;
+        pd_fx_frame_t clocked;
+        pd_fx_params_t a = {.count = 25, .time_ms = 0, .progress = -1};
+        pd_fx_params_t b = {.count = 25, .time_ms = 0, .progress = -1};
+        int same = 1;
+
+        memset(&clock, 0, sizeof(clock));
+        for (uint32_t t = 123456; t < 123456 + 20000; t += 33) {
+            a.time_ms = t;
+            b.time_ms = pd_fx_clock_tick(&clock, t, (pd_fx_t)fx, 37);
+            pd_fx_render(&plain, &profile, &a);
+            pd_fx_render(&clocked, &profile, &b);
+            same = same && b.time_ms == t && frames_equal(&plain, &clocked);
+        }
+        CHECK(same);
+    }
+    /* A break keeps the offset and does not align. */
+    {
+        pd_fx_clock_t clock;
+        memset(&clock, 0, sizeof(clock));
+        CHECK(pd_fx_clock_tick(&clock, 1000, PD_FX_RAINBOW, 20) == 1000);
+        pd_fx_clock_break(&clock);
+        CHECK(pd_fx_clock_tick(&clock, 1033, PD_FX_RAINBOW, 90) == 1033 && clock.offset_ms == 0);
+    }
+    /* A different effect does not align either. */
+    {
+        pd_fx_clock_t clock;
+        memset(&clock, 0, sizeof(clock));
+        CHECK(pd_fx_clock_tick(&clock, 1000, PD_FX_RAINBOW, 20) == 1000);
+        CHECK(pd_fx_clock_tick(&clock, 1033, PD_FX_BREATHING, 90) == 1033);
+    }
+    /* A NULL clock passes the time through. */
+    CHECK(pd_fx_clock_tick(NULL, 77, PD_FX_WAVE, 50) == 77);
+    printf("clock unchanged ok\n");
+}
+
+/* Cycle length of an effect at a speed, as the tests expect it. */
+static uint32_t test_cycle(pd_fx_t fx, uint8_t speed)
+{
+    uint32_t period = pd_fx_period_ms(speed);
+
+    if (fx == PD_FX_STROBE) {
+        return period / 6u < 334u ? 334u : period / 6u;
+    }
+    return period;
+}
+
+/* Smallest distance between two cycle fractions, 0..0.5. */
+static double circ_delta(double a, double b)
+{
+    double d = a - b;
+
+    while (d > 0.5) {
+        d -= 1.0;
+    }
+    while (d < -0.5) {
+        d += 1.0;
+    }
+    return d;
+}
+
+static void test_clock_continuity(void)
+{
+    /* Speed steps, like a fan that rises and falls under a profile with a minimum. */
+    static const uint8_t speeds[] = {20, 20, 20, 36, 52, 68, 84, 100, 100, 60, 25, 20, 20, 90, 20};
+    static const pd_fx_t fxs[] = {PD_FX_BREATHING, PD_FX_STROBE, PD_FX_WAVE, PD_FX_MARQUEE, PD_FX_COLOR_CYCLE, PD_FX_RAINBOW};
+
+    for (size_t k = 0; k < sizeof(fxs) / sizeof(fxs[0]); k++) {
+        pd_fx_t fx = fxs[k];
+        pd_profile_t profile = solid_profile(fx, (pd_rgb_t){255, 255, 255}, 20);
+        pd_fx_clock_t clock;
+        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1};
+        pd_fx_frame_t frame;
+        uint32_t t = 4000000000u; /* Close to the 32-bit wrap, to cover offset arithmetic. */
+        double last_frac = -1.0;
+        uint32_t last_cycle = 0;
+        int max_step_ok = 1;
+        int max_level_jump = 0;
+        int last_level = -1;
+        int changes = 0;
+
+        memset(&clock, 0, sizeof(clock));
+        for (size_t seg = 0; seg < sizeof(speeds); seg++) {
+            /* Each speed lasts a random-ish number of frames. */
+            for (int i = 0; i < 17 + (int)(seg % 5) * 11; i++, t += 33) {
+                uint8_t speed = speeds[seg];
+                uint32_t cycle = test_cycle(fx, speed);
+                uint32_t anim = pd_fx_clock_tick(&clock, t, fx, speed);
+                double frac = (double)(anim % cycle) / (double)cycle;
+
+                if (last_frac >= 0.0) {
+                    /* One frame advances the position by 33 ms of the previous cycle length, within rounding.
+                     * On a frame with a speed change, the old speed carries the position over. */
+                    double step = circ_delta(frac, last_frac);
+                    double want = 33.0 / (double)last_cycle;
+                    if (step < want - 0.004 || step > want + 0.004) {
+                        max_step_ok = 0;
+                    }
+                }
+                last_frac = frac;
+                last_cycle = cycle;
+                if (i == 0 && seg > 0 && speeds[seg] != speeds[seg - 1]) {
+                    changes++;
+                }
+                if (fx == PD_FX_BREATHING) {
+                    in.time_ms = anim;
+                    profile.speed = speed;
+                    pd_fx_render(&frame, &profile, &in);
+                    if (last_level >= 0) {
+                        int d = (int)frame.px[0].r - last_level;
+                        if (d < 0) {
+                            d = -d;
+                        }
+                        if (d > max_level_jump) {
+                            max_level_jump = d;
+                        }
+                    }
+                    last_level = frame.px[0].r;
+                }
+            }
+        }
+        CHECK(changes >= 8);
+        CHECK(max_step_ok);
+        if (fx == PD_FX_BREATHING) {
+            /* The change must not step more than the steepest steady frame at the fastest speed, plus rounding. */
+            pd_profile_t fast = solid_profile(PD_FX_BREATHING, (pd_rgb_t){255, 255, 255}, 100);
+            pd_fx_params_t at = {.count = 25, .time_ms = 0, .progress = -1};
+            pd_fx_frame_t ref;
+            int steady = 0;
+            int prev = -1;
+
+            for (uint32_t ms = 0; ms < 5000; ms += 33) {
+                at.time_ms = ms;
+                pd_fx_render(&ref, &fast, &at);
+                if (prev >= 0) {
+                    int d = (int)ref.px[0].r - prev;
+                    steady = (d < 0 ? -d : d) > steady ? (d < 0 ? -d : d) : steady;
+                }
+                prev = ref.px[0].r;
+            }
+            CHECK(steady > 40 && steady < 70);
+            CHECK(max_level_jump <= steady + 3);
+        }
+    }
+
+    /* Rendered check for every effect: the frame right after a speed change stays near the frame before it. */
+    for (size_t k = 0; k < sizeof(fxs) / sizeof(fxs[0]); k++) {
+        pd_fx_t fx = fxs[k];
+        pd_profile_t profile = solid_profile(fx, (pd_rgb_t){255, 255, 255}, 20);
+        pd_fx_clock_t clock;
+        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1};
+        pd_fx_frame_t before;
+        pd_fx_frame_t after;
+        pd_fx_frame_t expect;
+        int worst = 0;
+
+        if (fx == PD_FX_STROBE) {
+            continue; /* A pulse train has no smooth level to compare. */
+        }
+        for (uint32_t start = 1000; start < 1000 + 9000; start += 97) {
+            memset(&clock, 0, sizeof(clock));
+            /* Run at speed 20 until start, change to 80 at start + 33. */
+            in.time_ms = pd_fx_clock_tick(&clock, start, fx, 20);
+            profile.speed = 20;
+            pd_fx_render(&before, &profile, &in);
+            in.time_ms = pd_fx_clock_tick(&clock, start + 33, fx, 80);
+            profile.speed = 80;
+            pd_fx_render(&after, &profile, &in);
+            /* The frame the old speed would show one frame later: the changed speed may move at most one step further. */
+            in.time_ms = start + 33;
+            profile.speed = 20;
+            pd_fx_render(&expect, &profile, &in);
+            for (size_t i = 0; i < 25; i++) {
+                int dr = (int)after.px[i].r - expect.px[i].r;
+                int dg = (int)after.px[i].g - expect.px[i].g;
+                int db = (int)after.px[i].b - expect.px[i].b;
+                int d = (dr < 0 ? -dr : dr) + (dg < 0 ? -dg : dg) + (db < 0 ? -db : db);
+                if (d > worst) {
+                    worst = d;
+                }
+            }
+        }
+        /* Without alignment the effects would differ by hundreds. With it only the rounding step stays. */
+        CHECK(worst <= 3 * 40);
+    }
+    printf("clock continuity ok\n");
+}
+
 int main(void)
 {
+    test_effective_speed();
+    test_clock_unchanged();
+    test_clock_continuity();
     test_speed_curve();
     test_gamma();
     test_progress_fill();
     test_current_limit();
     test_crossfade();
     test_strobe();
+    test_strobe_speed_change();
     test_effects();
 
     if (g_failures != 0) {
