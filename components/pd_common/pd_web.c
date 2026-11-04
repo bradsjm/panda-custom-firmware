@@ -1413,8 +1413,23 @@ static esp_err_t handle_command_maintenance(httpd_req_t *req)
     pd_activity();
 
     if (!command_shared(name, &ok, message, sizeof(message), &restart_ms)) {
-        ok = false;
-        snprintf(message, sizeof(message), "unknown command");
+        if (strcmp(name, "led_test") == 0) {
+            /* Expected run time of the LED test. */
+            uint32_t duration_ms = 0;
+
+            err = pd_hwprobe_led_test(&duration_ms);
+            if (err != ESP_OK) {
+                ok = false;
+                snprintf(message, sizeof(message), "%s",
+                         err == ESP_ERR_INVALID_STATE ? "an LED test or an update is running"
+                                                      : "cannot start the LED test");
+            } else {
+                pd_log_event(PD_LOG_INFO, "LED test started, about %u s", (unsigned)(duration_ms / 1000));
+            }
+        } else {
+            ok = false;
+            snprintf(message, sizeof(message), "unknown command");
+        }
     }
     return command_finish(req, root, ok, message, restart_ms);
 }
@@ -1684,6 +1699,11 @@ static const char s_maint_links[] =
     "<a href=/api/diagnostics/flash?region=partition_table>Partition table bytes</a><br>"
     "<a href=/api/diagnostics/flash?region=otadata>Boot selection (otadata) bytes</a></p>";
 
+/** Hardware section of the maintenance page: probe readings and the LED test button. */
+static const char s_maint_hw[] =
+    "<h2>Hardware</h2>"
+    "<button id=hw>Measure</button> <button id=lt>LED test</button><pre id=hwo></pre>";
+
 /**
  * Script of the maintenance page that adds the Wi-Fi scan and save buttons to the shared script.
  * It starts with ";" because the shared script ends with a function expression and no semicolon.
@@ -1700,6 +1720,17 @@ static const char s_maint_script[] =
     "say(x.status==200?'Saved. The device joins the network now.':j.error||'Failed')};"
     "x.onerror=function(){say('No answer')};"
     "x.send(JSON.stringify({device:{setup_done:true},wifi:{ssid:$('s').value,password:$('k').value}}))};";
+
+/** Script of the hardware section: shows the probe document and starts the LED test. */
+static const char s_maint_hw_script[] =
+    "$('hw').onclick=function(){var x=new XMLHttpRequest();x.open('GET','/api/hardware');say('Measuring...');"
+    "x.onload=function(){$('hwo').textContent=x.responseText;say(x.status==200?'Measured.':'Failed')};"
+    "x.onerror=function(){say('No answer')};x.send()};"
+    "$('lt').onclick=function(){var x=new XMLHttpRequest();x.open('POST','/api/command');"
+    "x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}"
+    "say(x.status==200?'LED test runs for about 30 s. Each string lights one pixel at a time in red, then the "
+    "first pixel in red, green, and blue.':j.error||'Failed')};"
+    "x.onerror=function(){say('No answer')};x.send(JSON.stringify({cmd:'led_test'}))};";
 
 /** Sends a page as the given text pieces, in order. The list ends with NULL. */
 static esp_err_t send_page(httpd_req_t *req, const char *const *parts)
@@ -1761,8 +1792,8 @@ static esp_err_t handle_maintenance_root(httpd_req_t *req)
     char status[384];
     /* Page pieces in send order. */
     const char *const parts[] = {s_page_head1, title, s_page_head2, intro, status, s_maint_wifi,
-                                 s_page_actions, s_maint_links, s_page_script_open, s_page_script_a,
-                                 "device", s_page_script_b, s_maint_script, s_page_end, NULL};
+                                 s_page_actions, s_maint_hw, s_maint_links, s_page_script_open, s_page_script_a,
+                                 "device", s_page_script_b, s_maint_script, s_maint_hw_script, s_page_end, NULL};
 
     snprintf(title, sizeof(title), "%.40s maintenance", pd_product()->name);
     snprintf(intro, sizeof(intro),
@@ -1785,6 +1816,15 @@ static esp_err_t handle_maintenance_root(httpd_req_t *req)
 static esp_err_t handle_diagnostics(httpd_req_t *req)
 {
     return send_json_owned(req, "200 OK", pd_diag_json());
+}
+
+/** Serves GET /api/hardware: fan signal, button, and LED test state. Takes about 0.5 s to sample the fan pin. */
+static esp_err_t handle_hardware(httpd_req_t *req)
+{
+    if (pd_product()->hwprobe == NULL) {
+        return send_error(req, "404 Not Found", "this product has no hardware probe");
+    }
+    return send_json_owned(req, "200 OK", pd_hwprobe_json());
 }
 
 /** Serves GET /api/diagnostics/flash?region=...: raw bytes of the bootloader, partition table, or otadata region. */
@@ -2086,6 +2126,7 @@ static const httpd_uri_t s_maint_routes[] = {
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
     {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
     {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
+    {.uri = "/api/hardware", .method = HTTP_GET, .handler = handle_hardware},
     {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},

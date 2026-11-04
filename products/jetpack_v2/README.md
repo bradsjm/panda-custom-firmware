@@ -15,8 +15,8 @@ Install and return-to-stock steps are in [`install/INSTALL.md`](install/INSTALL.
 | Item | Value |
 |---|---|
 | Entry point | `main/app_main.c` calls `pd_start_maintenance()`. |
-| Started modules | Settings, network, and the maintenance web server. The boot guard runs as in `status`. |
-| Pins | None driven. The descriptor records GPIO4, 12 pixels, and GPIO9 from the stock image only. |
+| Started modules | Settings, network, the maintenance web server, and the hardware probe. The boot guard runs as in `status`. |
+| Pins | GPIO0 (fan signal) and GPIO9 (button) are inputs with pull-ups, as in stock. GPIO4 (12-pixel ring) and GPIO5 (4 logo pixels) are driven only during the LED test. |
 | Hostname | `pandajetpack`, so `pandajetpack.local`. |
 | Setup hotspot | `PandaJetpack-XXXX`, password `987654321`, address `192.168.254.1`. |
 | Settings | NVS namespace `psfw`, key `cfg`, as in `status`. Only the `device` and `wifi` groups take effect. Stock `app_nvs` stays unchanged. |
@@ -30,10 +30,16 @@ HTTP routes:
 | `GET /` | Maintenance page, title `Panda Jetpack maintenance`. It has Wi-Fi setup, firmware upload, restart, boot of the other slot, and diagnostics links. |
 | `GET /api/info` | Product, project, version, build, running slot, inactive slot, and safe mode, as in `status`. |
 | `POST /ota` | Header `OTA-Type: ota_fw` and a raw app image. Accepts project `panda_jetpack_open` or stock `panda_jetpack`. On success it answers `{"ok":true,"restart_ms":1500}` and restarts. |
-| `POST /api/command` | `restart`, `boot_inactive`, `wifi_scan`, or `wifi_retry`. Other names answer HTTP 400. |
+| `POST /api/command` | `restart`, `boot_inactive`, `wifi_scan`, `wifi_retry`, or `led_test`. Other names answer HTTP 400. |
 | `GET`/`POST /api/settings`, `GET /api/wifi/scan` | The `status` settings JSON and scan results from `docs/API.md`. |
 | `GET /api/diagnostics` | Chip and revision, flash size, security flags, the partition table in use, boot slots, both otadata entries, and NVS statistics. No credential or key data. |
 | `GET /api/diagnostics/flash?region=` | Raw bytes of `bootloader`, `partition_table`, or `otadata`. Any other region answers HTTP 400. NVS and app slots are never served. |
+| `GET /api/hardware` | Samples GPIO0 for about 0.5 s and reports its edge rate (`frequency_hz`), high fraction (`duty`), and sample rate. Also reports whether the GPIO9 button is pressed and whether the LED test runs. |
+
+The `led_test` command runs for about 32 s. On each string, GPIO4 then GPIO5, it lights one pixel at a time in red
+for 1 s, including 4 pixels past the recorded count. It then shows the first pixel in red, green, and blue for 1 s
+each, and turns the string off. The lit pixel uses 64 of 255 on one channel with GRB wire order. A wrong color in the
+color step means another wire order. A lit pixel past the recorded count means a longer chain.
 
 Safe mode starts the network and the `status` safe-mode server. It accepts only `restart` and `boot_inactive`.
 
@@ -119,7 +125,7 @@ the stock image.
 - GPIO9 is an ESP32-C3 strapping pin. GPIO0 is not a strapping pin.
 - The GPIO0 interrupt (`0x40381e9c`) runs only in light mode 8 (Fan_Speed). It times the high interval and
   scales it with 5000.0 and 100.0. The firmware has no MQTT fan key. The fan speed is therefore a local
-  measurement (observed). Whether GPIO0 carries the fan tach or the fan PWM line is unknown.
+  measurement (observed). The live probe below shows that GPIO0 carries the fan PWM line.
 - The PCBA sits between the toolhead fan port and the part-cooling fan (wiki installation steps). Its power
   source and current limit are unknown.
 - No ADC read, LEDC, PCNT, MCPWM, audio codec, or I2S code is linked (observed).
@@ -141,10 +147,10 @@ part markings are not readable in any of them.
 - A round board labeled `Jetpack LED V2.0` carries 12 LEDs in a circle for the animations (observed, owner
   statement). Two wires from the main-board connector `5V RGB` and two wires from a second 2-pin connector
   reach its pads. The pads `VCC` and `GND` are readable. The stock image has exactly one 12-pixel string, on
-  GPIO4, so this ring is that string (inferred from the count).
+  GPIO4, so this ring is that string. The live LED test below confirms it.
 - The back of the main board carries 4 LEDs, numbered 1 to 4. They light the logo through the light cover
   (observed, owner statement). The stock image has exactly one 4-pixel string, on GPIO5, so these LEDs are
-  that string (inferred from the count).
+  that string. The live LED test below confirms it.
 - The left edge of the board back has pads labeled `RX` and `TX`, and an outline labeled `Clear` (observed).
   Whether `RX` and `TX` reach GPIO20 and GPIO21, and whether `Clear` is a fitted switch, are unknown.
 - The front has three fan connectors with the silkscreen orders `PWM S VCC GND`, `PWM S GND VCC`, and
@@ -272,6 +278,27 @@ Update cycle, observed on 2026-11-04 with 0.1.2 (905552 bytes, SHA-256
 
 End state: 0.1.2 runs from `app0`, and stock v1.0.0 is the valid inactive image in `app1`.
 
+### Hardware probe
+
+Device: the owner's unit, installed in the printer, on 24 V from the toolhead fan port. Date: 2026-11-04.
+Firmware: 0.1.3 and 0.1.4 with `GET /api/hardware` and the `led_test` command. Method: probe readings over
+the network and the owner's view from the front, outside the printer.
+
+| Item | Result | Label |
+|---|---|---|
+| Power | 24 V supply. The part-cooling fan draws 0.22 A. | owner report |
+| GPIO0, fan off | Constant low against the internal pull-up | observed |
+| GPIO0, fan at 50% | 200.0 Hz, 40% high, in three readings of 0.5 s at 4.6 MHz sampling | observed |
+| GPIO0, fan at 100% | Constant high | observed |
+| GPIO0 signal | The fan PWM line, not inverted, 200 Hz. It reads as 3.3 V logic. The printer maps 50% to 40% duty. The `S` sense line does not reach GPIO0. | inferred from the readings |
+| Stock fan formula | The stock interrupt divides the high time by 5000 µs, which is one period at 200 Hz. It therefore reports the PWM duty as the fan percent. | inferred |
+| Ring on GPIO4 | 12 pixels in one chain. Pixel 0 is at the top. The chain runs anti-clockwise in the front view. The 4 spare steps stayed dark. | observed with the 1 s walk |
+| Wire order | GRB on both strings: the commanded red, green, and blue showed in that order. | observed |
+| Logo on GPIO5 | 4 pixels in one chain, lit after the ring. Pixel 0 is on the left in the front view. The 4 spare steps stayed dark. | observed with the 1 s walk |
+| Button on GPIO9 | Not tested: the button cannot be reached while the Jetpack is installed. Not pressed in all readings. | unknown |
+
+A 300 ms walk step was too short to count the small ring pixels. The test now uses 1 s per step.
+
 `GET /api/diagnostics` on the maintenance firmware, observed:
 
 | Field | Value |
@@ -307,9 +334,11 @@ Partition table in use:
 These items remain unknown:
 
 - The module marking and the LED part numbers.
-- The switch functions and whether the `RX` and `TX` pads reach UART0.
-- The power source and the current limit of the PCBA.
-- The GPIO0 signal type and voltage.
+- The switch functions and whether the `RX` and `TX` pads reach UART0. The button cannot be reached while the
+  Jetpack is installed.
+- The current limit of the PCBA. The board takes 24 V from the toolhead fan port, and the fan draws 0.22 A (owner
+  report, 2026-11-04).
+- The GPIO0 signal voltage at the connector, and the cause of the 50% to 40% duty mapping.
 - The `app_nvs` record layouts.
 - Whether stock restarts by itself after an OTA upload.
 - The crash-loop fallback on the device.

@@ -17,6 +17,7 @@ idf_component_register(
         "pd_ddp_parse.c"
         "pd_ha.c"
         "pd_diag.c"
+        "pd_hwprobe.c"
         "pd_web.c"
         "pd_app.c"
         "pd_bootguard.c"

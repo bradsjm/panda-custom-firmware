@@ -134,6 +134,9 @@ void pd_start_maintenance(const pd_product_t *product)
         check_start("safe web server", pd_web_start_safe());
     } else {
         check_start("maintenance web server", pd_web_start_maintenance());
+        if (product->hwprobe != NULL) {
+            check_start("hardware probe", pd_hwprobe_start());
+        }
     }
     pd_bootguard_arm();
     if (pd_bootguard_safe_mode()) {

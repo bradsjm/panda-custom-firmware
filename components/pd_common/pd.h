@@ -16,6 +16,21 @@
  * Build identity and fixed hardware
  * ---------------------------------------------------------------------------------------- */
 
+/** Number of LED strings the hardware probe can test. */
+#define PD_HW_STRINGS 2
+
+/** One LED string of the hardware probe. */
+typedef struct {
+    int gpio;      /**< Data GPIO of the string. */
+    uint8_t count; /**< Recorded pixel count. Zero skips the string. */
+} pd_hw_string_t;
+
+/** Pins of the hardware probe of a maintenance product. */
+typedef struct {
+    int fan_gpio;                           /**< Fan signal input GPIO, read with the internal pull-up. */
+    pd_hw_string_t strings[PD_HW_STRINGS];  /**< LED strings, tested in this order. */
+} pd_hwprobe_t;
+
 /** Product identity and hardware values. One constant instance lives in each product's app_main.c. */
 typedef struct {
     const char *name;             /**< Display name: boot log, /api/info "product", mDNS instance, HA device name. */
@@ -29,6 +44,7 @@ typedef struct {
     int led_gpio;                 /**< WS2812 data GPIO. */
     int button_gpio;              /**< BOOT button GPIO, active low with internal pull-up. */
     uint8_t led_count_default;    /**< Factory LED count, 1..PD_LED_MAX. */
+    const pd_hwprobe_t *hwprobe;  /**< Hardware probe pins of a maintenance product, NULL for none. */
 } pd_product_t;
 
 /** Stores the product descriptor. Call first, before any other pd_ function. The pointer must stay valid. */
@@ -641,6 +657,27 @@ char *pd_diag_json(void);
  * Returns false for any other name or when the region is not present. Never maps NVS or an app slot.
  */
 bool pd_diag_region(const char *name, uint32_t *offset, uint32_t *size);
+
+/* ------------------------------------------------------------------------------------------
+ * Hardware probe (pd_hwprobe.c, owner: core)
+ * ---------------------------------------------------------------------------------------- */
+
+/**
+ * Sets the fan and button pins of pd_product()->hwprobe to inputs with pull-ups. Returns ESP_ERR_NOT_SUPPORTED when
+ * the product has no probe. Drives no pin.
+ */
+esp_err_t pd_hwprobe_start(void);
+/**
+ * Samples the fan pin for about 0.5 s and builds the probe document: fan edge rate and duty, button level, and LED test
+ * state. Blocks the caller during sampling. Returns a heap string the caller frees, or NULL without a probe or memory.
+ */
+char *pd_hwprobe_json(void);
+/**
+ * Starts the LED test in its own task: each string lights one pixel at a time in red, then pixel 0 in red, green, and
+ * blue, at 64 of 255 on one channel, then turns off. Sets *duration_ms to the expected run time.
+ * Returns ESP_ERR_INVALID_STATE while a test or an OTA upload runs, ESP_ERR_NOT_SUPPORTED without a probe.
+ */
+esp_err_t pd_hwprobe_led_test(uint32_t *duration_ms);
 
 /* ------------------------------------------------------------------------------------------
  * System helpers (pd_state.c, owner: core)
