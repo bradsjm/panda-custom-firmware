@@ -149,3 +149,24 @@ This is a deliberate deviation from the Shapeweaver 35% ring, because a pale rin
 - Buttons name the result.
 - Errors state what happened and what to do next, with no apology.
 - Do not use em dashes, en dashes, or curly quotes in visible text.
+
+### English hints and descriptions
+
+This rule applies only to English UI strings in `ui/src/i18n/en.ts`. Other locales keep the general copy rules above.
+
+A hint or description is helper text under a control, option, effect, printer state, or Home Assistant entity. Status messages, notices, errors, confirmations, and setup wizard text are not hints.
+
+Write hints in a compact technical register, like a settings panel in professional software. This rule overrides conversational or spoken-style guidance, including the `ux-writing` skill tone advice and ASD-STE100 sentence rules. STE applies to documentation, not UI strings.
+
+- Use one sentence when possible. State the behavior, then the related control or condition in parentheses.
+- Name each quantity fully: "effect speed", "fan speed", not a bare "speed" or "the fan".
+- Prefer exact terms: "minimum", "maximum", "increases", "decreases", "requires".
+- Omit articles when the meaning stays clear. Noun phrases like "fan speed" are fine.
+- Point to a related control by its label ("set minimum speed above").
+
+Examples:
+
+- Not: "Speed rises with the fan. The speed above is the slowest it goes."
+  Write: "Effect speed increases with fan speed (set minimum speed above)."
+- Not: "Only the direct printer connection reports the fan."
+  Write: "Fan speed requires the direct printer connection."
