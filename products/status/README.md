@@ -83,7 +83,7 @@ V1 safety rules:
 - Use the USB update only when the open firmware already boots from `app0`.
 - The stock bootloader has rollback off. A failed boot can require USB recovery.
 
-These offsets and sizes are V1 facts. Do not apply them to `status_v2`, Panda Breath, PWR, or another
+These offsets and sizes are V1 facts. Do not apply them to `jetpack_v2`, Panda Breath, PWR, or another
 device.
 
 ## Source map

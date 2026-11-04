@@ -1,7 +1,7 @@
 # Install `status` firmware (Panda Status V1)
 
 **Scope.** These steps apply to the supported `status` product only. They use V1 offsets, V1 app slots, and
-the V1 stock baseline. Do not apply them to `status_v2` or to another device. The product argument is
+the V1 stock baseline. Do not apply them to `jetpack_v2` or to another device. The product argument is
 required. For `status`, `product.conf` sets `DEFAULT_HOST=pandastatus.local`.
 
 ## Over Wi-Fi from stock

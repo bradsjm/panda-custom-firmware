@@ -1,7 +1,7 @@
 # Panda Status V1 replacement firmware
 
 **Scope.** This document covers only the supported `status` product, the Panda Status V1 light firmware.
-It records the behavior and decisions of that light product. `status_v2` is documentation only. Panda Breath and
+It records the behavior and decisions of that light product. `jetpack_v2` is documentation only. Panda Breath and
 PWR are candidate future products with no support here. Their hardware, install path, and APIs need
 separate evidence and design. This document does not extend the lighting behavior or wire contract to PWR.
 

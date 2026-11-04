@@ -167,7 +167,7 @@ t_has "unknown name lists known products" "$OUT" "Known products: alpha beta"
 R3=$(new_repo)
 # The product name may contain _, but DEFAULT_HOST must be hostname-safe: use a-b.local for a_b.
 for p in zeta alpha mid ab a_b a1; do add_product "$R3" "$p" "${p}_fw" 1.0.0 "${p//_/-}.local"; done
-mkdir -p "$R3/products/status_v2"; echo "docs only" >"$R3/products/status_v2/README.md"
+mkdir -p "$R3/products/jetpack_v2"; echo "docs only" >"$R3/products/jetpack_v2/README.md"
 echo "not a product" >"$R3/products/README.md"
 add_product "$R3" Bad-Name bad_fw 1.0.0 x
 add_product "$R3" bad_meta bad_fw 1.0.0 x; printf 'DEFAULT_HOST = x\n' >"$R3/products/bad_meta/product.conf"
@@ -181,7 +181,7 @@ sh_in "$R3" 'product_list | paste -sd, -'
 t_eq "list is stable between calls" "$OUT" "$FIRST"
 LC_ALL=en_US.UTF-8 LC_COLLATE=en_US.UTF-8 sh_in "$R3" 'product_list | paste -sd, -'
 t_eq "list order does not depend on the locale" "$OUT" "$FIRST"
-t_lacks "docs-only status_v2 is not listed" ",$FIRST," ",status_v2,"
+t_lacks "docs-only jetpack_v2 is not listed" ",$FIRST," ",jetpack_v2,"
 R4=$(new_repo); sh_in "$R4" 'product_list | wc -l'
 t_eq "list of an empty products folder is empty" "$(echo $OUT)" "0"
 
@@ -303,14 +303,14 @@ if [ "$OUT" != "${OUT#*MISMATCH}" ]; then echo "$OUT" | grep MISMATCH | sed -n 1
 # Gap: the curl stub answers with fixed bodies, so TLS, redirects, and timeouts are untested. No live device is
 # available, and test/host/ota/test_ota.c checks the image head only.
 S=$(new_repo); add_product "$S" alpha alpha_fw 1.2.3 alpha.local; add_product "$S" beta beta_fw 2.0.0 beta.local
-mkdir -p "$S/products/status_v2"; echo "docs only" >"$S/products/status_v2/README.md"
+mkdir -p "$S/products/jetpack_v2"; echo "docs only" >"$S/products/jetpack_v2/README.md"
 mkimage "$DECOY/dist/alpha/alpha_fw.bin" decoy_fw 0.0.1
 reset
-for tgt in status_v2 nope Bad '' '../alpha'; do
+for tgt in jetpack_v2 nope Bad '' '../alpha'; do
     run "$S" "$S/tools/ota.sh" "$tgt"
     t_rc "ota rejects target '$tgt'" 1; t_nocalls "ota target '$tgt' makes no external call"
 done
-run "$S" "$S/tools/ota.sh" status_v2
+run "$S" "$S/tools/ota.sh" jetpack_v2
 t_has "docs-only target is unsupported" "$OUT" "not a supported product"; t_has "docs-only target lists known products" "$OUT" "Known products: alpha beta"
 run "$S" "$S/tools/ota.sh"; t_rc "ota without a product" 1; t_nocalls "ota without a product makes no external call"
 run "$S" "$S/tools/ota.sh" alpha h extra; t_rc "ota with too many arguments" 1; t_has "ota usage" "$OUT" "Usage"; t_nocalls "ota usage makes no call"
@@ -373,11 +373,11 @@ run / "$S/tools/install-from-stock.sh" beta 1.2.3.4
 t_rc "install refuses a product without a stock install" 1; t_has "install names the missing script" "$OUT" "has no stock install"
 run / "$S/tools/restore-stock.sh" beta
 t_rc "restore refuses a product without a stock restore" 1; t_has "restore names the missing script" "$OUT" "has no stock restore"
-for tgt in status_v2 nope ''; do
+for tgt in jetpack_v2 nope ''; do
     run / "$S/tools/install-from-stock.sh" "$tgt" 1.2.3.4; t_rc "install refuses target '$tgt'" 1
     run / "$S/tools/restore-stock.sh" "$tgt"; t_rc "restore refuses target '$tgt'" 1
 done
-run / "$S/tools/install-from-stock.sh" status_v2 1.2.3.4; t_has "install of docs-only target is unsupported" "$OUT" "not a supported product"
+run / "$S/tools/install-from-stock.sh" jetpack_v2 1.2.3.4; t_has "install of docs-only target is unsupported" "$OUT" "not a supported product"
 run / "$S/tools/install-from-stock.sh" alpha; t_rc "install needs a host" 1; t_has "install usage" "$OUT" "Usage"; t_lacks "install without host runs nothing" "$OUT" "stub-"
 run / "$S/tools/install-from-stock.sh" alpha ''; t_rc "install refuses an empty host" 1; t_lacks "install with an empty host runs nothing" "$OUT" "stub-"
 run / "$S/tools/install-from-stock.sh" alpha h extra; t_rc "install refuses extra arguments" 1
@@ -446,12 +446,12 @@ t_has "V1 restore keeps the pinned hash" "$(cat "$ROOT/products/status/tools/res
 # image would ship, or the slot message would be wrong.
 # Gap: docker is a stub, so no idf.py or CMake build runs. One partition layout and one size pair are asserted.
 B=$(new_repo); add_product "$B" alpha alpha_fw 1.2.3 alpha.local
-mkdir -p "$B/products/status_v2"; echo "docs only" >"$B/products/status_v2/README.md"
+mkdir -p "$B/products/jetpack_v2"; echo "docs only" >"$B/products/jetpack_v2/README.md"
 add_product "$B" noparts np_fw 1.0.0 np.local; rm "$B/products/noparts/partitions.csv"
 add_product "$B" noinstall ni_fw 1.0.0 ni.local; rm -rf "$B/products/noinstall/install"
 add_product "$B" bad_meta bad_fw 1.0.0 x; printf 'DEFAULT_HOST = x\n' >"$B/products/bad_meta/product.conf"
 reset
-for tgt in status_v2 nope Bad '' noparts noinstall bad_meta; do
+for tgt in jetpack_v2 nope Bad '' noparts noinstall bad_meta; do
     run / "$B/tools/build.sh" "$tgt"
     t_rc "build rejects target '$tgt'" 1; t_nocalls "build target '$tgt' makes no bun or docker call"
 done
@@ -480,7 +480,7 @@ RPROJECT=$(sed -nE 's/^project\(([A-Za-z0-9_]+)\)/\1/p' "$ROOT/products/status/C
 RVERSION=$(sed -nE 's/^set\(PROJECT_VER "([^"]+)"\)/\1/p' "$ROOT/products/status/CMakeLists.txt")
 t_has "real status loads project, version, and default host" "$OUT" "status|$RPROJECT|$RVERSION|pandastatus.local"
 t_has "real list includes status" ",$(echo "$OUT" | tail -n1)," ",status,"
-t_lacks "real list excludes the docs-only status_v2" ",$(echo "$OUT" | tail -n1)," ",status_v2,"
+t_lacks "real list excludes the docs-only jetpack_v2" ",$(echo "$OUT" | tail -n1)," ",jetpack_v2,"
 t_eq "real status config has exactly one DEFAULT_HOST line" "$(grep -c '^DEFAULT_HOST=' "$ROOT/products/status/product.conf")" "1"
 t_eq "real status config has that exact line" "$(grep '^DEFAULT_HOST=' "$ROOT/products/status/product.conf")" "DEFAULT_HOST=pandastatus.local"
 t_eq "no script sources product.conf" "$(grep -lE '(source|^\.)[[:space:]].*product\.conf' "$ROOT"/tools/*.sh "$ROOT"/products/*/tools/*.sh 2>/dev/null | wc -l | tr -d ' ')" "0"

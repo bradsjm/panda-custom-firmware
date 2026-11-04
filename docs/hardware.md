@@ -1,7 +1,7 @@
 # Panda Status V1 hardware and stock firmware
 
 **Scope.** This file records V1 evidence for the supported `status` product only. It is not evidence for
-`status_v2`, Panda Breath, PWR, or any other device. The P2 and Panda Breath sections compare external
+`jetpack_v2`, Panda Breath, PWR, or any other device. The P2 and Panda Breath sections compare external
 projects and their values do not apply here. Recorded checks are historical observations, not current-version
 validation.
 

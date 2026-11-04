@@ -1,7 +1,7 @@
 # Status light firmware wire contract
 
 **Scope.** This contract covers the `status` product, which is the Panda Status V1 light firmware, and the
-shared code it uses. It is not a repository-wide contract. `status_v2` is documentation only. Panda Breath
+shared code it uses. It is not a repository-wide contract. `jetpack_v2` is documentation only. Panda Breath
 and PWR are candidate future products with no support here. Do not assume that another product provides
 these endpoints, settings, topics, or lighting behavior. In particular, PWR does not share this lighting API.
 
