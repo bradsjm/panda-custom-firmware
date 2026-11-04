@@ -1,7 +1,7 @@
 /* The print lifecycle diagram: a read-only list on Status and a state picker on Customize Printer lights.
  * With Between prints Music, the Idle node reads Music mode and previews the music color. */
 import type { JSX } from 'preact';
-import { STATES, type LightState, type MusicProfile, type Profile } from '../api/types';
+import { STATES, type Fx, type LightState, type MusicProfile, type Profile } from '../api/types';
 import { t } from '../i18n';
 import { effSpeed, fxFrame, liveTemp, type RGB } from '../lib/fx';
 import { fxName } from '../lib/format';
@@ -35,12 +35,12 @@ function Node({ id, prof, music, now, pick, sel, onPick, pct }: {
   const pinned = pv.value?.state === id;
   const prog = id === 'printing' && pct >= 0 ? <span class="prog" style={{ '--p': `${pct}%` }} aria-hidden="true" /> : null;
   /* frame: the mini strip animation for this state, at the speed the bar would use with the live part-cooling fan and the live temperatures. */
-  const frame = (tm: number, pos: (speed: number) => number): RGB[] => {
+  const frame = (tm: number, pos: (speed: number, fx?: Fx) => number): RGB[] => {
     /* pr: the printer state, read on each tick. */
     const pr = st.peek()?.printer;
     /* fan: the part-cooling fan percent, which only a live link reports. */
     const fan = pr?.link === 'live' ? pr.fan : null;
-    return fxFrame(c, tm, 20, id === 'printing' ? 60 : -1, pos(effSpeed(c, fan)), liveTemp(pr));
+    return fxFrame(c, tm, 20, id === 'printing' ? 60 : -1, pos(effSpeed(c, fan), c.effect), liveTemp(pr));
   };
   /* inner: the node content, shared by the button and the list item. */
   const inner = (

@@ -1,5 +1,5 @@
 /* LED preview engine for the drawn bar, theme cards, and lifecycle nodes. */
-import { TEMP_FXS, type Profile, type PrinterState } from '../api/types';
+import { TEMP_FXS, type Fx, type Profile, type PrinterState } from '../api/types';
 
 /* One color as red, green, and blue, 0 to 255. */
 export type RGB = [number, number, number];
@@ -19,6 +19,13 @@ const hsv = (h: number, s = 1, v = 1): RGB => {
 
 /* Scales a color by a factor. */
 export const sc = (c: RGB, k: number): RGB => [Math.round(c[0] * k), Math.round(c[1] * k), Math.round(c[2] * k)];
+
+/* Returns a frame with dim values lifted, because lit LEDs look bright in a room. The drawn device and the live logo preview use it. */
+export const lift = (f: RGB[]): RGB[] => f.map(col => {
+  /* mx: the brightest channel of this LED. */
+  const mx = Math.max(...col);
+  return mx ? sc(col, (76 + 0.7 * mx) / mx) : col;
+});
 
 /* Returns a CSS rgb() color. */
 export const rgb = (c: RGB): string => `rgb(${c[0]} ${c[1]} ${c[2]})`;
@@ -94,6 +101,66 @@ function tempBar(p: Profile, temp: Temp, x: number, n: number): RGB[] {
 /* Returns the animation rate of a speed, 1 to 100, in effect cycles per second, capped at 1 so a strobe never flashes faster than 3 Hz. */
 const rate = (speed: number): number => Math.min(1, 0.15 + (speed || 1) / 100 * 0.9);
 
+/* The chase effects, which run on the firmware animation period instead of the preview rate. */
+const CHASE_FXS: readonly Fx[] = ['chase', 'twin_chase', 'rainbow_chase'];
+
+/* Returns the firmware animation period of a speed in milliseconds, pd_fx_period_ms: 8000 ms at speed 1 down to 500 ms at speed 100
+ * on an exponential curve. The rounded formula reproduces every entry of the firmware k_period_ms table. */
+export const periodMs = (speed: number): number => Math.round(8000 * (1 / 16) ** ((Math.max(1, Math.min(100, Math.round(speed) || 1)) - 1) / 99));
+
+/* Returns the effect cycles per second of an effect at a speed: one firmware period per lap for the chase effects, the preview rate for the others. */
+export const fxRate = (fx: Fx | undefined, speed: number): number =>
+  (fx && CHASE_FXS.includes(fx) ? 1000 / periodMs(speed) : rate(speed));
+
+/* The firmware gamma 2.2 table: index is the linear value, value is round(255 * (i/255)^2.2). */
+const GAMMA = Array.from({ length: 256 }, (_, i) => Math.round(255 * (i / 255) ** 2.2));
+
+/* Returns the command value whose gamma table entry reaches lin, 0 to 255: the firmware inv_gamma. */
+function invGamma(lin: number): number {
+  /* cmd: the command value that walks up from black; the last table entry is 255, so the search ends. */
+  let cmd = 0;
+  while (GAMMA[cmd] < lin) cmd++;
+  return cmd;
+}
+
+/* Returns the firmware hue-wheel color for a hue 0 to 255: six sectors of 43 steps at full saturation and value. */
+function hueRgb(hue: number): RGB {
+  /* sector: the wheel sector; up: the rising ramp inside it, 0 to 255; down: the falling ramp. */
+  const sector = Math.floor(hue / 43);
+  const up = Math.floor(((hue - sector * 43) * 255) / 43);
+  const down = 255 - up;
+  switch (sector) {
+    case 0: return [255, up, 0];
+    case 1: return [down, 255, 0];
+    case 2: return [0, 255, up];
+    case 3: return [0, down, 255];
+    case 4: return [up, 0, 255];
+    default: return [255, 0, down];
+  }
+}
+
+/* Returns the chase frame of n pixels at the period phase u, 0 to 1, with the firmware Q8 arithmetic (1/256 pixel), before brightness.
+ * The head runs from pixel 0 toward pixel n-1 once per period. Each pixel fades over a tail of max(2, n/3) whole pixels behind
+ * the head, through the inverse gamma. twin adds a second head half a lap away; rainbow takes the hue of the phase. */
+function chase(base: RGB, u: number, n: number, twin: boolean, rainbow: boolean): RGB[] {
+  /* span: the lap length in Q8 units; head: the Q8 head position; L: the tail length in whole pixels; col: the color of every lit pixel. */
+  const span = n * 256;
+  const head = Math.floor(u * span);
+  const L = Math.max(2, Math.floor(n / 3));
+  const col = rainbow ? hueRgb(Math.floor(u * 256) & 255) : base;
+  /* lvl: the linear level 0 to 255 of pixel i behind a Q8 head h. */
+  const lvl = (i: number, h: number): number => {
+    /* d: the Q8 distance of pixel i behind the head, 0 to span. */
+    const d = (((h - i * 256) % span) + span) % span;
+    return d >= L * 256 ? 0 : Math.round(((256 - Math.floor(d / L)) * 255) / 256);
+  };
+  return Array.from({ length: n }, (_, i) => {
+    /* lin: the larger level of the heads. */
+    const lin = Math.max(lvl(i, head), twin ? lvl(i, (head + 128 * n) % span) : 0);
+    return sc(col, invGamma(lin) / 255);
+  });
+}
+
 /* Returns the speed that a profile runs at: with speed_fan on and a known fan percent, it rises from speed to 100 with the fan. */
 export function effSpeed(p: Profile, fan: number | null | undefined): number {
   /* s: the profile speed, which is the slowest speed; k: the fan percent, clamped to 0 to 100. */
@@ -103,39 +170,43 @@ export function effSpeed(p: Profile, fan: number | null | undefined): number {
   return Math.round(s + (100 - s) * k / 100);
 }
 
-/* A speed clock: returns the effect position for a time in seconds and the speed at that time. */
-export type Clock = (tm: number, speed: number) => number;
+/* A speed clock: returns the effect position for a time in seconds, the speed at that time, and the effect, which picks the rate. */
+export type Clock = (tm: number, speed: number, fx?: Fx) => number;
 
 /* Returns a new speed clock. The position grows by the time step times the current rate, so a speed change does not make the effect jump. */
 export function mkClock(): Clock {
   /* pos: the effect position, NaN before the first call; last: the time of the last call. */
   let pos = NaN;
   let last = 0;
-  return (tm, speed) => {
-    /* f: the rate at the current speed. A first call or a time that goes back (the still frame) starts at tm times the rate. */
-    const f = rate(speed);
+  return (tm, speed, fx) => {
+    /* f: the rate of the effect at the current speed. A first call or a time that goes back (the still frame) starts at tm times the rate. */
+    const f = fxRate(fx, speed);
     pos = Number.isNaN(pos) || tm < last ? tm * f : pos + (tm - last) * f;
     last = tm;
     return pos;
   };
 }
 
-/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile speed. temp holds the live heater temperatures; without them the temperature effects show a 12 s demo warm-up. */
+/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile effect and speed. The chase effects take one lap per firmware period. temp holds the live heater temperatures; without them the temperature effects show a 12 s demo warm-up. */
 export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number, temp?: Temp): RGB[] {
   /* out: the frame; base: the main color; b: brightness factor; x: the effect position; fill: progress fill on; lit: lit LED count. */
   const out: RGB[] = [];
   const base = hex(p.color || '#ffffff');
   const b = p.brightness <= 0 ? 0 : 0.3 + 0.7 * p.brightness / 100;
-  const x = pos ?? t * rate(p.speed);
+  const x = pos ?? t * fxRate(p.effect, p.speed);
   const fill = p.fill && pct >= 0 && !TEMP_FXS.includes(p.effect);
   const lit = Math.round(n * pct / 100);
   /* tempFrame: the temperature bar of this effect, or null for the other effects. */
   const tempFrame = TEMP_FXS.includes(p.effect) ? tempBar(p, temp ?? demoTemp(t), x, n) : null;
+  /* chaseFrame: the chase frame at the period phase of x, or null for the other effects. */
+  const chaseFrame = CHASE_FXS.includes(p.effect)
+    ? chase(base, ((x % 1) + 1) % 1, n, p.effect === 'twin_chase', p.effect === 'rainbow_chase')
+    : null;
   for (let i = 0; i < n; i++) {
     /* c: the color of LED i. */
     let c: RGB;
-    if (tempFrame) {
-      c = tempFrame[i];
+    if (tempFrame || chaseFrame) {
+      c = (tempFrame ?? chaseFrame!)[i];
     } else {
       switch (p.effect) {
         case 'breathing': c = sc(base, 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(2 * Math.PI * x))); break;
@@ -181,6 +252,20 @@ export function paint(el: HTMLElement, frame: RGB[]): void {
   const k = el.children;
   if (k.length !== frame.length) mkStrip(el, frame.length);
   for (let i = 0; i < frame.length; i++) (k[i] as HTMLElement).style.setProperty('--c', rgb(frame[i]));
+}
+
+/* Paints one logical frame onto a ring element: logical pixel 0 at the top, then clockwise in the front view, as the firmware shows
+ * the ring. With reverse, the pixels run anti-clockwise from the top. */
+export function paintRing(el: HTMLElement, frame: RGB[], reverse: boolean): void {
+  /* n: the pixel count; layout: the count and direction that the LED angles were set for. */
+  const n = frame.length;
+  const layout = `${n}${reverse ? 'r' : ''}`;
+  paint(el, frame);
+  if (el.dataset.n === layout) return;
+  el.dataset.n = layout;
+  el.style.setProperty('--n', String(n));
+  /* Each LED turns from the top by its share of the lap; CSS turns clockwise for positive angles, so reverse uses negative angles. */
+  for (let i = 0; i < n; i++) (el.children[i] as HTMLElement).style.setProperty('--a', `${((reverse ? -360 : 360) * i) / n}deg`);
 }
 
 /* Media query for reduced motion. With it, previews show one still frame. */

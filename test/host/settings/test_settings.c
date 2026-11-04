@@ -12,6 +12,27 @@ static const pd_product_t k_test_product = {
     .hostname_default = "pandastatus", .ap_ssid_prefix = "PandaStatus-", .ha_id = "panda_status",
     .ha_origin_name = "Panda Status firmware", .ha_origin_url = "https://github.com/bigtreetech/Panda_Status",
     .led_gpio = 5, .button_gpio = 9, .led_count_default = 25,
+    .fx_mask = PD_FX_MASK_STATUS, .ring = false, .audio = true, .logo = NULL, .fan_gpio = -1, .diagnostics = false,
+};
+
+// Logo string of the Jetpack-like descriptor: static, breathing, strobe, color_cycle, rainbow.
+static const pd_logo_hw_t k_test_logo = {
+    .gpio = 5, .count = 4,
+    .fx_mask = PD_FX_BIT(PD_FX_STATIC) | PD_FX_BIT(PD_FX_BREATHING) | PD_FX_BIT(PD_FX_STROBE) |
+               PD_FX_BIT(PD_FX_COLOR_CYCLE) | PD_FX_BIT(PD_FX_RAINBOW),
+};
+
+// Panda Jetpack v2 descriptor: chase effects but no cylon, a logo, and no audio.
+static const pd_product_t k_jet_product = {
+    .name = "Panda Jetpack", .model = "Panda Jetpack v2", .stock_project = "panda_jetpack",
+    .hostname_default = "pandajetpack", .ap_ssid_prefix = "PandaJetpack-", .ha_id = "panda_jetpack",
+    .ha_origin_name = "Panda Jetpack firmware", .ha_origin_url = "https://github.com/bigtreetech/Panda_Status",
+    .led_gpio = 4, .button_gpio = 9, .led_count_default = 12,
+    .fx_mask = PD_FX_BIT(PD_FX_STATIC) | PD_FX_BIT(PD_FX_BREATHING) | PD_FX_BIT(PD_FX_STROBE) |
+               PD_FX_BIT(PD_FX_WAVE) | PD_FX_BIT(PD_FX_MARQUEE) | PD_FX_BIT(PD_FX_COLOR_CYCLE) |
+               PD_FX_BIT(PD_FX_RAINBOW) | PD_FX_BIT(PD_FX_TEMPERATURE) | PD_FX_BIT(PD_FX_THERMOMETER) |
+               PD_FX_BIT(PD_FX_CHASE) | PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE),
+    .ring = true, .audio = false, .logo = &k_test_logo, .fan_gpio = 0, .diagnostics = true,
 };
 
 static int g_checks;
@@ -151,7 +172,7 @@ static void rnd_ip(char *out, size_t cap) {
 // Fills one light profile with random values inside the accepted ranges.
 static void rnd_profile(pd_profile_t *p) {
     memset(p, 0, sizeof(*p));
-    p->fx = (pd_fx_t)rnd_below(PD_FX_COUNT);
+    p->fx = (pd_fx_t)rnd_below(PD_FX_CYLON + 1); // Stays inside the status mask of the test product.
     p->color.r = (uint8_t)rnd_below(256);
     p->color.g = (uint8_t)rnd_below(256);
     p->color.b = (uint8_t)rnd_below(256);
@@ -1360,6 +1381,167 @@ static void test_names_and_log(void) {
     }
 }
 
+// Switches the product descriptor and starts from factory settings, as a fresh boot of that product.
+static void use_product(const pd_product_t *product) {
+    pd_product_set(product);
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    reboot();
+}
+
+// Returns true when a rejected patch left the settings export byte for byte unchanged and reported no change.
+static bool rejected(const char *patch) {
+    char err[128] = {0}; uint32_t mask = 7; char *before, *after; bool same; esp_err_t r;
+    before = json_now(true);
+    r = apply(patch, true, &mask, err, sizeof(err));
+    after = json_now(true);
+    same = strcmp(before, after) == 0;
+    free(before); free(after);
+    if (r == ESP_OK || mask != 0 || err[0] == 0 || !same) printf("not rejected cleanly: %s\n", patch);
+    return r != ESP_OK && mask == 0 && err[0] != 0 && same;
+}
+
+// Justification. Contract: jetpack-light-contract.md "Settings": every profile effect must be in pd_product()->fx_mask.
+// Defect caught: a status unit that accepts chase, twin_chase or rainbow_chase in the manual or a state profile would
+// store an effect that its UI and Home Assistant list never offer, and the light module would render it, and a
+// regression of the mask check back to "any known effect" would pass every older test, which only use effects
+// that exist on status. No stronger test covers it: the render and the HA list are other modules, and only this
+// layer can reject the value before it reaches NVS.
+static void test_status_effect_mask(void) {
+    char err[128]; uint32_t mask = 0; pd_settings_t s;
+    use_product(&k_test_product);
+    CHECK(rejected("{\"light\":{\"manual\":{\"effect\":\"chase\"}}}"));
+    CHECK(rejected("{\"light\":{\"manual\":{\"effect\":\"twin_chase\"}}}"));
+    CHECK(rejected("{\"light\":{\"states\":{\"printing\":{\"effect\":\"rainbow_chase\"}}}}"));
+    CHECK(apply("{\"light\":{\"manual\":{\"effect\":\"cylon\"},\"states\":{\"paused\":{\"effect\":\"cylon\"}}}}", true,
+                &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    pd_settings_get(&s);
+    CHECK(s.manual.fx == PD_FX_CYLON && s.state[PD_ST_PAUSED].fx == PD_FX_CYLON);
+}
+
+// Justification. Contract: jetpack-light-contract.md "Settings": the Jetpack mask has the chase effects and no cylon,
+// and every profile effect must be in it. Defect caught: a mask check that is applied only to the manual profile
+// or only to one state, which accepts cylon on the Jetpack through the other profiles, or a mask that is
+// hard-coded to the status set and refuses chase. No stronger test covers it: the mask is a product value, so
+// only a test that changes the descriptor can show that the check reads it instead of a constant.
+static void test_jetpack_effect_mask(void) {
+    char err[128]; uint32_t mask = 0; pd_settings_t s;
+    use_product(&k_jet_product);
+    CHECK(rejected("{\"light\":{\"manual\":{\"effect\":\"cylon\"}}}"));
+    CHECK(rejected("{\"light\":{\"states\":{\"idle\":{\"effect\":\"cylon\"}}}}"));
+    CHECK(rejected("{\"light\":{\"states\":{\"error\":{\"effect\":\"cylon\"}}}}"));
+    CHECK(apply("{\"light\":{\"manual\":{\"effect\":\"chase\"},\"states\":{\"printing\":{\"effect\":\"twin_chase\"},"
+                "\"idle\":{\"effect\":\"rainbow_chase\"}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    pd_settings_get(&s);
+    CHECK(s.manual.fx == PD_FX_CHASE && s.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE &&
+          s.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE);
+    // The new effects survive a reboot through the sparse record.
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.manual.fx == PD_FX_CHASE && s.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE);
+}
+
+// Justification. Contract: jetpack-light-contract.md "Settings": light.logo is {power, effect, color, brightness,
+// speed}, defaults on, static, #ffffff, 50, 50, a logo change is PD_CHG_LIGHT, and the logo effect must be in
+// logo->fx_mask. Defects caught: a logo field that is read but not written (or the reverse), so it is lost on
+// reboot; a missing diff entry, so a logo-only edit reports no change and the light never updates; a default that
+// differs from the contract; and a logo effect check that uses the main-string mask, which would accept wave on
+// four pixels. No stronger test covers it: the HTTP and HA layers only call this function, and this is the only
+// place where the NVS record is visible.
+static void test_jetpack_logo(void) {
+    char err[128]; uint32_t mask = 0; pd_settings_t s, got; char *doc, *rec;
+    use_product(&k_jet_product);
+    pd_settings_get(&s);
+    CHECK(s.logo.power && s.logo.fx == PD_FX_STATIC && s.logo.color.r == 0xff && s.logo.color.g == 0xff &&
+          s.logo.color.b == 0xff && s.logo.brightness == 50 && s.logo.speed == 50);
+    doc = json_now(true);
+    CHECK(strstr(doc, "\"logo\":{\"power\":true,\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":50,"
+                      "\"speed\":50}") != NULL);
+    free(doc);
+    // Defaults are not stored, so a fresh record has no logo member.
+    rec = serialize_record(&s);
+    CHECK(rec != NULL && strstr(rec, "logo") == NULL);
+    free(rec);
+    // A single field reports one light change and stores only that field.
+    CHECK(apply("{\"light\":{\"logo\":{\"power\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"logo\":{\"power\":false}}}"));
+    pd_settings_get(&s);
+    CHECK(!s.logo.power && s.logo.fx == PD_FX_STATIC);
+    // An unchanged patch reports nothing.
+    CHECK(apply("{\"light\":{\"logo\":{\"power\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
+    // The whole group round-trips through the NVS record.
+    CHECK(apply("{\"light\":{\"logo\":{\"power\":true,\"effect\":\"rainbow\",\"color\":\"#12ab56\","
+                "\"brightness\":77,\"speed\":13}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    rec = (char *)fake_nvs_text("psfw");
+    CHECK(rec != NULL && strstr(rec, "\"logo\":{\"effect\":\"rainbow\",\"color\":\"#12ab56\",\"brightness\":77,"
+                                     "\"speed\":13}") != NULL);
+    reboot();
+    pd_settings_get(&got);
+    CHECK(got.logo.power && got.logo.fx == PD_FX_RAINBOW && got.logo.color.r == 0x12 && got.logo.color.g == 0xab &&
+          got.logo.color.b == 0x56 && got.logo.brightness == 77 && got.logo.speed == 13);
+    // A logo effect outside the logo mask fails, including main-string effects, and leaves the settings unchanged.
+    CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"wave\"}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"chase\"}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"cylon\"}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{\"brightness\":101}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{\"speed\":0}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{\"color\":\"red\"}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{\"power\":1}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":\"x\"}}"));
+}
+
+// Justification. Contract: jetpack-light-contract.md "Settings": without audio, light.music and light.idle_music are
+// not written, mode "music" and idle_music true are refused, and a music group in a patch is refused. Defects
+// caught: the export still carries a music block (the UI would show music controls for a product with no
+// microphone); a patch that selects music mode or idle music is stored and the light module then waits for an
+// audio task that never runs; a music group is silently accepted and stored. No stronger test covers it: the
+// refusal and the omission live only here, and the web and HA layers rely on them.
+static void test_jetpack_no_audio(void) {
+    char err[128]; uint32_t mask = 0; char *doc; pd_settings_t s;
+    use_product(&k_jet_product);
+    doc = json_now(true);
+    CHECK(strstr(doc, "\"music\"") == NULL && strstr(doc, "idle_music") == NULL);
+    free(doc);
+    CHECK(rejected("{\"light\":{\"mode\":\"music\"}}"));
+    CHECK(rejected("{\"source\":\"none\",\"light\":{\"mode\":\"music\"}}"));
+    CHECK(rejected("{\"light\":{\"idle_music\":true}}"));
+    CHECK(rejected("{\"light\":{\"music\":{\"effect\":\"beat\"}}}"));
+    CHECK(rejected("{\"light\":{\"music\":{}}}"));
+    // Switching the source to none still works and picks manual, never music.
+    CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_MANUAL && !s.idle_music);
+    doc = (char *)fake_nvs_text("psfw");
+    CHECK(doc != NULL && strstr(doc, "music") == NULL);
+}
+
+// Justification. Contract: jetpack-light-contract.md "Settings": a logo group on a product without a logo fails
+// validation, light.logo is written only with a logo, and status keeps music. Defects caught: status exposes or
+// stores light.logo, which would change the status wire contract and the stored record; the logo check reads
+// the stored defaults instead of the descriptor, so the group is accepted; the audio gating also removes music from
+// status. No stronger test covers it: the status export is also compared with API.md in test_defaults, but that
+// does not try a patch with a logo group, and the music tests do not run after a Jetpack-like product was set.
+static void test_status_no_logo_keeps_music(void) {
+    char err[128]; uint32_t mask = 0; char *doc; pd_settings_t s;
+    use_product(&k_test_product);
+    doc = json_now(true);
+    CHECK(strstr(doc, "\"logo\"") == NULL && strstr(doc, "\"music\"") != NULL && strstr(doc, "idle_music") != NULL);
+    free(doc);
+    CHECK(rejected("{\"light\":{\"logo\":{\"power\":false}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{}}}"));
+    CHECK(apply("{\"source\":\"none\",\"light\":{\"mode\":\"music\",\"music\":{\"effect\":\"beat\"}}}", true, &mask,
+                err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(s.mode == PD_MODE_MUSIC && s.music.fx == PD_MFX_BEAT);
+    CHECK(apply("{\"source\":\"bambu\",\"light\":{\"idle_music\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(s.idle_music);
+    use_product(&k_test_product);
+}
+
 int main(void) {
     pd_product_set(&k_test_product);
     test_names_and_log();
@@ -1386,6 +1568,11 @@ int main(void) {
     test_old_record_without_new_fields();
     test_heating_state();
     test_sparse_property();
+    test_status_effect_mask();
+    test_jetpack_effect_mask();
+    test_jetpack_logo();
+    test_jetpack_no_audio();
+    test_status_no_logo_keeps_music();
     printf("OK: %d checks passed\n", g_checks);
     return 0;
 }

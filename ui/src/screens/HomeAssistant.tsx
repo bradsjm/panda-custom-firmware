@@ -2,7 +2,7 @@
 import type { JSX, TargetedSubmitEvent } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../i18n';
-import { cfg, screen, st } from '../store';
+import { cfg, features, screen, st } from '../store';
 import { saveCfg } from '../api/http';
 import { isPrinterSource, type Settings, type State } from '../api/types';
 import { cable, circleAlert, circleCheck, eyeOff, house, info, loaderCircle, tag } from '../icons';
@@ -17,17 +17,20 @@ import { toast } from '../parts/Toast';
 /* Kinds of entities that Home Assistant discovery creates. */
 type EntKind = 'light' | 'select' | 'number' | 'switch' | 'sensor';
 /* Names of the entities that Home Assistant discovery creates. */
-type EntName = 'e_light' | 'e_mode' | 'e_idle_music' | 'e_speed' | 'e_standby' | 'e_reverse' | 'e_pstate' | 'e_progress' | 'e_remaining' | 'e_stage';
+type EntName = 'e_light' | 'e_mode' | 'e_idle_music' | 'e_speed' | 'e_logo' | 'e_logo_speed' | 'e_standby' | 'e_reverse' | 'e_pstate' | 'e_progress' | 'e_remaining' | 'e_stage';
 /* The status line under the Save button: text and tone. */
 type Msg = { text: string; tone: '' | 'ok' | 'bad' };
 
 /* Entities that HA discovery creates (API.md), with a function that returns the current value.
- * only limits an entity to the standalone bar (source none) or to a bar with a printer source. The DDP receiver has neither. */
-const ENTS: { kind: EntKind; name: EntName; only?: 'standalone' | 'connected'; value: (s: State, c: Settings) => string | number }[] = [
+ * only limits an entity to the standalone bar (source none) or to a bar with a printer source. The DDP receiver has neither.
+ * need limits an entity to a product with audio or with a logo light. */
+const ENTS: { kind: EntKind; name: EntName; only?: 'standalone' | 'connected'; need?: 'audio' | 'logo'; value: (s: State, c: Settings) => string | number }[] = [
   { kind: 'light', name: 'e_light', value: (s, c) => (s.light.power ? `${t('on')} · ${c.light.brightness}%` : t('off')) },
-  { kind: 'select', name: 'e_mode', only: 'standalone', value: (_s, c) => t(c.light.mode === 'music' ? 'mode_music' : 'mode_manual') },
-  { kind: 'switch', name: 'e_idle_music', only: 'connected', value: (_s, c) => t(c.light.idle_music ? 'on' : 'off') },
-  { kind: 'number', name: 'e_speed', value: (_s, c) => (c.light.mode === 'music' ? c.light.music.speed : c.light.manual.speed) },
+  { kind: 'select', name: 'e_mode', only: 'standalone', need: 'audio', value: (_s, c) => t(c.light.mode === 'music' ? 'mode_music' : 'mode_manual') },
+  { kind: 'switch', name: 'e_idle_music', only: 'connected', need: 'audio', value: (_s, c) => t(c.light.idle_music ? 'on' : 'off') },
+  { kind: 'number', name: 'e_speed', value: (_s, c) => (c.light.mode === 'music' && c.light.music ? c.light.music.speed : c.light.manual.speed) },
+  { kind: 'light', name: 'e_logo', need: 'logo', value: (_s, c) => (c.light.logo?.power ? `${t('on')} · ${c.light.logo.brightness}%` : t('off')) },
+  { kind: 'number', name: 'e_logo_speed', need: 'logo', value: (_s, c) => c.light.logo?.speed ?? t('unknown') },
   { kind: 'number', name: 'e_standby', value: (_s, c) => (c.light.standby_min ? t('min', c.light.standby_min) : t('never')) },
   { kind: 'switch', name: 'e_reverse', value: (_s, c) => t(c.light.reverse ? 'on' : 'off') },
   { kind: 'sensor', name: 'e_pstate', value: s => t(`ph_${s.printer.phase}`) },
@@ -110,8 +113,10 @@ export function HomeAssistant(): JSX.Element | null {
   const broker = `${c.ha.host}:${c.ha.port}`;
   const age = s.printer.link === 'live' ? lastUpdate(s.printer.age_s) : t('lh_offline');
   const srcText = t(c.source === 'ha' ? 'ha_src_used' : c.source === 'bambu' ? 'ha_src_bambu' : c.source === 'ddp' ? 'ha_src_ddp' : 'ha_src_none');
-  /* ents: the entities that discovery creates for this source: the mode select only with none, the idle music switch only with a printer source. */
-  const ents = ENTS.filter(e => !e.only || (e.only === 'standalone' ? c.source === 'none' : isPrinterSource(c.source)));
+  /* ents: the entities that discovery creates for this source and product: the mode select only with none, the idle music switch
+   * only with a printer source, both only with audio, and the logo entities only with a logo light. */
+  const ents = ENTS.filter(e => (!e.only || (e.only === 'standalone' ? c.source === 'none' : isPrinterSource(c.source)))
+    && (!e.need || features.value[e.need]));
   return (
     <section class="screen" data-screen="ha" aria-labelledby="h-ha" hidden={screen.value !== 'ha'}>
       <h1 id="h-ha">{t('nav_ha')}</h1>
@@ -251,9 +256,10 @@ export function HomeAssistant(): JSX.Element | null {
                 {ents.map(e => (
                   <li key={e.name}>
                     <span class="kind">{t(`k_${e.kind}`)}</span>
-                    <b>{t(e.name)}</b>
+                    {/* A ring product names its main light the ring; without audio the effect speed applies to custom color only. */}
+                    <b>{t(e.name === 'e_light' && features.value.ring ? 'ring' : e.name)}</b>
                     <span class="v">{s.ha.connected ? e.value(s, c) : ''}</span>
-                    <span class="hint">{t(`${e.name}_h`)}</span>
+                    <span class="hint">{t(e.name === 'e_speed' && !features.value.audio ? 'e_speed_h_manual' : `${e.name}_h`)}</span>
                   </li>
                 ))}
               </ul>

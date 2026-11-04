@@ -105,6 +105,13 @@ static void light_defaults(pd_settings_t *s)
     s->music.brightness = 100;
     s->music.speed = 50;
     s->music.sensitivity = 50;
+    s->logo.power = true;
+    s->logo.fx = PD_FX_STATIC;
+    s->logo.color.r = 0xff;
+    s->logo.color.g = 0xff;
+    s->logo.color.b = 0xff;
+    s->logo.brightness = 50;
+    s->logo.speed = 50;
     s->idle_music = false;
     s->reverse = false;
     s->standby_min = 120;
@@ -391,7 +398,7 @@ static bool rd_enum(const cJSON *o, const char *pre, const char *key, const char
 {
     const cJSON *item = cJSON_GetObjectItemCaseSensitive(o, key); /* Member or NULL. */
     size_t i;                                                     /* Table index. */
-    char list[96] = {0};                                          /* Allowed names for the message. */
+    char list[192] = {0};                                         /* Allowed names for the message. */
 
     if (item == NULL) {
         return true;
@@ -439,27 +446,63 @@ static bool rd_color(const cJSON *o, const char *pre, const char *key, pd_rgb_t 
     return true;
 }
 
+/**
+ * Reads the optional "effect" member of a profile object. Only the effects in mask are accepted, so an
+ * effect that the product does not offer fails with the list of the ones it does. An absent member keeps
+ * the current value, which must be in mask too.
+ */
+static bool rd_fx(const cJSON *o, const char *pre, pd_fx_t *dst, uint32_t mask, verr_t *e)
+{
+    int pick = 0;                    /* Index into the allowed list. */
+    int count = 0;                   /* Number of allowed effects. */
+    int i;                           /* Effect index. */
+    const char *names[PD_FX_COUNT];  /* Wire names of the allowed effects. */
+    pd_fx_t fx[PD_FX_COUNT];         /* Allowed effects, same order as names. */
+
+    for (i = 0; i < PD_FX_COUNT; i++) {
+        if ((mask & PD_FX_BIT(i)) != 0) {
+            names[count] = pd_fx_name((pd_fx_t)i);
+            fx[count] = (pd_fx_t)i;
+            count++;
+        }
+    }
+    if (cJSON_GetObjectItemCaseSensitive(o, "effect") == NULL) {
+        return (mask & PD_FX_BIT(*dst)) != 0 ? true : bad(e, "%seffect is not offered by this product", pre);
+    }
+    if (!rd_enum(o, pre, "effect", names, (size_t)count, &pick, e)) {
+        return false;
+    }
+    *dst = fx[pick];
+    return true;
+}
+
 /** Reads an optional profile object. pre is the dotted path of the object, ending with a dot. */
 static bool rd_profile(const cJSON *o, const char *pre, pd_profile_t *p, verr_t *e)
 {
-    int fx = (int)p->fx;                /* Effect index. */
-    const char *names[PD_FX_COUNT];     /* Wire names of all effects. */
-    int i;                              /* Effect index for the name table. */
-
     if (o == NULL) {
         return true;
     }
-    for (i = 0; i < PD_FX_COUNT; i++) {
-        names[i] = pd_fx_name((pd_fx_t)i);
-    }
-    if (!rd_enum(o, pre, "effect", names, PD_FX_COUNT, &fx, e)) {
+    if (!rd_fx(o, pre, &p->fx, pd_product()->fx_mask, e)) {
         return false;
     }
-    p->fx = (pd_fx_t)fx;
     return rd_color(o, pre, "color", &p->color, e) && rd_u8(o, pre, "brightness", 0, 100, &p->brightness, e) &&
            rd_u8(o, pre, "speed", 1, 100, &p->speed, e) && rd_bool(o, pre, "fill", &p->fill, e) &&
            rd_bool(o, pre, "speed_fan", &p->speed_fan, e) &&
            rd_color(o, pre, "rest", &p->rest, e);
+}
+
+/** Reads an optional logo object. pre is the dotted path of the object, ending with a dot. */
+static bool rd_logo(const cJSON *o, const char *pre, pd_settings_t *s, verr_t *e)
+{
+    if (o == NULL) {
+        return true;
+    }
+    if (!rd_bool(o, pre, "power", &s->logo.power, e) || !rd_fx(o, pre, &s->logo.fx, pd_product()->logo->fx_mask, e)) {
+        return false;
+    }
+    return rd_color(o, pre, "color", &s->logo.color, e) &&
+           rd_u8(o, pre, "brightness", 0, 100, &s->logo.brightness, e) &&
+           rd_u8(o, pre, "speed", 1, 100, &s->logo.speed, e);
 }
 
 /** Reads an optional music profile object. pre is the dotted path of the object, ending with a dot. */
@@ -636,6 +679,7 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
     const cJSON *states = NULL;    /* The "states" section or NULL. */
     const cJSON *manual = NULL;    /* The "manual" section or NULL. */
     const cJSON *music = NULL;     /* The "music" section or NULL. */
+    const cJSON *logo = NULL;      /* The "logo" section or NULL. */
     const cJSON *one = NULL;       /* One per-state section or NULL. */
     int mode = (int)s->mode;       /* Light mode index. */
     int order = (int)s->color_order; /* Channel order index. */
@@ -660,11 +704,26 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
     if (s->standby_min != 0 && s->standby_min < 5) {
         return bad(e, "light.standby_min must be 0 (off) or 5 to 240");
     }
+    if (!pd_product()->audio) {
+        if (mode == (int)PD_MODE_MUSIC) {
+            return bad(e, "light.mode cannot be music: this product has no microphone");
+        }
+        if (s->idle_music) {
+            return bad(e, "light.idle_music cannot be on: this product has no microphone");
+        }
+        if (cJSON_GetObjectItemCaseSensitive(sec, "music") != NULL) {
+            return bad(e, "light.music is not available: this product has no microphone");
+        }
+    }
+    if (pd_product()->logo == NULL && cJSON_GetObjectItemCaseSensitive(sec, "logo") != NULL) {
+        return bad(e, "light.logo is not available: this product has no logo light");
+    }
     s->mode = (pd_mode_t)mode;
     s->color_order = (pd_color_order_t)order;
 
     if (!rd_section(sec, "manual", &manual, e) || !rd_profile(manual, "light.manual.", &s->manual, e) ||
         !rd_section(sec, "music", &music, e) || !rd_music(music, "light.music.", &s->music, e) ||
+        !rd_section(sec, "logo", &logo, e) || !rd_logo(logo, "light.logo.", s, e) ||
         !rd_section(sec, "states", &states, e)) {
         return false;
     }
@@ -808,6 +867,29 @@ static cJSON *music_json(const pd_music_t *m)
     return o;
 }
 
+/** Builds the JSON object of the logo light. Returns NULL on allocation failure. */
+static cJSON *logo_json(const pd_settings_t *s)
+{
+    cJSON *o = cJSON_CreateObject(); /* Logo object. */
+    char col[8];                     /* Color text. */
+    bool ok;                         /* True while every member was added. */
+
+    if (o == NULL) {
+        return NULL;
+    }
+    ok = cJSON_AddBoolToObject(o, "power", s->logo.power) != NULL;
+    ok = ok && cJSON_AddStringToObject(o, "effect", pd_fx_name(s->logo.fx)) != NULL;
+    color_text(&s->logo.color, col);
+    ok = ok && cJSON_AddStringToObject(o, "color", col) != NULL;
+    ok = ok && cJSON_AddNumberToObject(o, "brightness", s->logo.brightness) != NULL;
+    ok = ok && cJSON_AddNumberToObject(o, "speed", s->logo.speed) != NULL;
+    if (!ok) {
+        cJSON_Delete(o);
+        return NULL;
+    }
+    return o;
+}
+
 /**
  * Adds one secret to an object. With credentials the text is written under key. Without them
  * the text is left out and a boolean "<key>_set" is written.
@@ -880,12 +962,19 @@ static cJSON *settings_tree(const pd_settings_t *s, bool credentials)
             cJSON_AddItemToObject(light, "manual", prof);
         }
     }
-    if (ok) {
+    if (ok && pd_product()->audio) {
         prof = music_json(&s->music);
         ok = prof != NULL;
         if (ok) {
             cJSON_AddItemToObject(light, "music", prof);
             ok = cJSON_AddBoolToObject(light, "idle_music", s->idle_music) != NULL;
+        }
+    }
+    if (ok && pd_product()->logo != NULL) {
+        prof = logo_json(s);
+        ok = prof != NULL;
+        if (ok) {
+            cJSON_AddItemToObject(light, "logo", prof);
         }
     }
     states = ok ? cJSON_AddObjectToObject(light, "states") : NULL;
@@ -1003,6 +1092,14 @@ static bool music_eq(const pd_music_t *a, const pd_music_t *b)
            a->speed == b->speed && a->sensitivity == b->sensitivity;
 }
 
+/** Returns true when two logo lights hold the same values. */
+static bool logo_eq(const pd_settings_t *a, const pd_settings_t *b)
+{
+    return a->logo.power == b->logo.power && a->logo.fx == b->logo.fx && a->logo.color.r == b->logo.color.r &&
+           a->logo.color.g == b->logo.color.g && a->logo.color.b == b->logo.color.b &&
+           a->logo.brightness == b->logo.brightness && a->logo.speed == b->logo.speed;
+}
+
 /** Returns the PD_CHG_* mask of the groups in which a and b differ. */
 static uint32_t diff_mask(const pd_settings_t *a, const pd_settings_t *b)
 {
@@ -1033,7 +1130,7 @@ static uint32_t diff_mask(const pd_settings_t *a, const pd_settings_t *b)
                  a->standby_min == b->standby_min &&
                  a->finish_hold_min == b->finish_hold_min && a->led_count == b->led_count &&
                  a->color_order == b->color_order && a->current_ma == b->current_ma &&
-                 profile_eq(&a->manual, &b->manual) && music_eq(&a->music, &b->music);
+                 profile_eq(&a->manual, &b->manual) && music_eq(&a->music, &b->music) && logo_eq(a, b);
     for (st = 0; light_same && st < PD_ST_COUNT; st++) {
         light_same = profile_eq(&a->state[st], &b->state[st]);
     }

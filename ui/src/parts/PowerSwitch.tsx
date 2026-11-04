@@ -5,13 +5,14 @@ import { t } from '../i18n';
 import { st } from '../store';
 import { toast } from './Toast';
 
-/* The switch for the light bar. Both pages that show it use this one, so both follow the state document. */
-export function PowerSwitch(): JSX.Element {
+/* The switch for the light bar. Both pages that show it use this one, so both follow the state document.
+ * label names the switch; the default is "Light bar on". */
+export function PowerSwitch({ label }: { label?: string } = {}): JSX.Element {
   return (
     <input
       type="checkbox"
       role="switch"
-      aria-label={t('light_bar_on')}
+      aria-label={label ?? t('light_bar_on')}
       checked={st.value?.light.power ?? false}
       onChange={async e => {
         /* el: the input, which reverts when the command fails. */

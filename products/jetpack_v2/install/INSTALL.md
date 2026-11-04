@@ -1,4 +1,4 @@
-# Install Panda Jetpack v2 maintenance firmware
+# Install Panda Jetpack v2 light firmware
 
 **Scope.** These steps apply to `jetpack_v2` only. The Panda Jetpack v2 has no USB access, so every step
 uses Wi-Fi. Do not apply V1 offsets or USB steps from `products/status` to this device.
@@ -26,8 +26,8 @@ Steps:
 1. Run `./tools/install-from-stock.sh jetpack_v2 <host>`.
 2. Join the hotspot `PandaJetpack-XXXX` (password `987654321`) when the script tells you to.
 3. Wait for the script to report the running version.
-4. Open `http://192.168.254.1/` and enter your Wi-Fi network on the maintenance page.
-5. Save `GET /api/diagnostics` and the three flash regions from the page links before any other update.
+4. Open `http://192.168.254.1/` and complete the setup screen for your Wi-Fi network.
+5. Save `GET /api/diagnostics` and the `bootloader`, `partition_table`, and `otadata` regions from `GET /api/diagnostics/flash?region=<name>` before any other update.
 
 The script refuses an image that is larger than the 1966080-byte app slot, has the wrong project, or has the wrong
 chip. The stock updater always answers HTTP 200, so the script reads the result from the stock WebSocket.
@@ -42,7 +42,7 @@ stock. The first update writes over it.
 
 ## Return to stock
 
-- While stock is still in the other slot, select **Boot other slot** on the maintenance page, or send
+- While stock is still in the other slot, select **Return to stock** in the full UI, or send
   `POST /api/command` with `{"cmd":"boot_inactive"}`.
 - Otherwise, run `./tools/restore-stock.sh jetpack_v2 [host]`. It downloads stock v1.0.0, checks its
   SHA-256, and uploads it.

@@ -2,22 +2,25 @@
 import { render } from 'preact';
 import '../style.css';
 import { App, go } from './app';
-import { cfg, prefs, ready, reach, screen, setupStep, st } from './store';
+import { cfg, info, prefs, ready, reach, screen, setupStep, st } from './store';
 import { setLang } from './i18n';
 import { get, loadCfg, loadInfo, loadLog, refreshCfg } from './api/http';
 import { setReach, startLive } from './api/live';
-import type { Settings, State } from './api/types';
+import type { Info, Settings, State } from './api/types';
 
 setLang(prefs.get('lang', 'en'));
 render(<App />, document.getElementById('app')!);
 
-/* Loads settings and state, picks the first screen, and opens the live connection. Retries until the device answers. */
+/* Loads settings, state, and the product identity, picks the first screen, and opens the live connection. Retries until the device answers.
+ * The identity loads with the first documents, so the product features are known before the screens show. */
 async function boot(): Promise<void> {
   for (;;) {
     try {
-      const [a, b] = await Promise.all([get<Settings>('/api/settings'), get<State>('/api/state')]);
+      /* a, b, i: the settings, the state, and the identity, or null when only the identity failed. */
+      const [a, b, i] = await Promise.all([get<Settings>('/api/settings'), get<State>('/api/state'), get<Info>('/api/info').catch(() => null)]);
       cfg.value = a;
       st.value = b;
+      if (i) info.value = i;
       break;
     } catch {
       setReach(false);
@@ -27,9 +30,11 @@ async function boot(): Promise<void> {
   reach.value = true;
   ready.value = true;
   setLang(cfg.value!.device.lang);
-  loadInfo().catch(() => {
-    /* retried after the next outage */
-  });
+  if (!info.value) {
+    loadInfo().catch(() => {
+      /* retried after the next outage */
+    });
+  }
   loadLog().catch(() => {
     /* the WebSocket sends the log on connect */
   });

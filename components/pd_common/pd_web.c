@@ -446,9 +446,24 @@ static char *build_state_json(bool with_type)
     }
     cJSON_AddBoolToObject(node, "color_test", light.color_test);
     cJSON_AddBoolToObject(node, "stream", light.stream);
-    /* Microphone status for music mode: "off", "running", or "failed". */
-    add_string(node, "mic", pd_audio_state());
+    if (pd_product()->audio) {
+        /* Microphone status for music mode: "off", "running", or "failed". */
+        add_string(node, "mic", pd_audio_state());
+    }
     add_string(node, "frame", frame_hex);
+    if (pd_product()->logo != NULL) {
+        /* Logo frame, converted into the same buffers after the ring frame was copied into the document. */
+        led_count = pd_light_logo_frame(pixels, PD_LED_MAX);
+        if (led_count > PD_LED_MAX) {
+            led_count = PD_LED_MAX;
+        }
+        for (i = 0; i < led_count; i++) {
+            snprintf(&frame_hex[i * 6], 7, "%02x%02x%02x", (unsigned)pixels[i].r,
+                     (unsigned)pixels[i].g, (unsigned)pixels[i].b);
+        }
+        frame_hex[led_count * 6] = '\0';
+        add_string(node, "logo_frame", frame_hex);
+    }
 
     node = cJSON_AddObjectToObject(root, "wifi");
     if (node == NULL) {
@@ -988,6 +1003,12 @@ static esp_err_t handle_info(httpd_req_t *req)
     cJSON *root;
     /* Inactive partition object. */
     cJSON *node;
+    /* Product features object. */
+    cJSON *features;
+    /* Effect name list of the main string or of the logo. */
+    cJSON *list;
+    /* Effect index for the name lists. */
+    int fx;
     /* Serialized info document. */
     char *json;
 
@@ -1042,6 +1063,26 @@ static esp_err_t handle_info(httpd_req_t *req)
         cJSON_AddNumberToObject(node, "ws_send_fails", s_ws_send_fails);
         cJSON_AddNumberToObject(node, "work_max_ms", s_work_max_ms);
     }
+    features = cJSON_AddObjectToObject(root, "features");
+    if (features != NULL) {
+        cJSON_AddBoolToObject(features, "audio", pd_product()->audio);
+        cJSON_AddBoolToObject(features, "logo", pd_product()->logo != NULL);
+        cJSON_AddBoolToObject(features, "ring", pd_product()->ring);
+        cJSON_AddBoolToObject(features, "diagnostics", pd_product()->diagnostics);
+    }
+    list = cJSON_AddArrayToObject(root, "effects");
+    for (fx = 0; list != NULL && fx < PD_FX_COUNT; fx++) {
+        if ((pd_product()->fx_mask & PD_FX_BIT(fx)) != 0) {
+            cJSON_AddItemToArray(list, cJSON_CreateString(pd_fx_name((pd_fx_t)fx)));
+        }
+    }
+    list = cJSON_AddArrayToObject(root, "logo_effects");
+    for (fx = 0; list != NULL && pd_product()->logo != NULL && fx < PD_FX_COUNT; fx++) {
+        if ((pd_product()->logo->fx_mask & PD_FX_BIT(fx)) != 0) {
+            cJSON_AddItemToArray(list, cJSON_CreateString(pd_fx_name((pd_fx_t)fx)));
+        }
+    }
+    cJSON_AddNumberToObject(root, "logo_count", pd_product()->logo != NULL ? pd_product()->logo->count : 0);
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return send_json_owned(req, "200 OK", json);
@@ -1225,7 +1266,7 @@ static esp_err_t command_finish(httpd_req_t *req, cJSON *root, bool ok, const ch
 }
 
 /**
- * Runs the commands the full and maintenance dispatchers share: restart, boot_inactive, wifi_scan, and wifi_retry.
+ * Runs the commands that work in every mode: restart, boot_inactive, wifi_scan, and wifi_retry.
  * In safe mode it refuses every other name, because safe mode runs no light, printer, or settings module.
  * Returns true when it handled the name. It sets *ok false and a reason in message when the command failed.
  */
@@ -1258,7 +1299,7 @@ static bool command_shared(const char *name, bool *ok, char *message, size_t mes
     return true;
 }
 
-/** Serves POST /api/command. */
+/** Serves POST /api/command. Safe mode answers every command except restart and boot_inactive with a refusal. */
 static esp_err_t handle_command(httpd_req_t *req)
 {
     /* Parsed command document. */
@@ -1388,52 +1429,6 @@ static esp_err_t handle_command(httpd_req_t *req)
     return command_finish(req, root, ok, message, restart_ms);
 }
 
-/**
- * Serves POST /api/command in the maintenance firmware: only the shared commands restart, boot_inactive,
- * wifi_scan, and wifi_retry. Safe mode accepts only restart and boot_inactive, as in the status firmware.
- */
-static esp_err_t handle_command_maintenance(httpd_req_t *req)
-{
-    /* Parsed command document. */
-    cJSON *root;
-    /* Command name, valid until the document is deleted. */
-    const char *name;
-    /* False when the command was refused. */
-    bool ok = true;
-    /* Reason for a refused command. */
-    char message[96] = "";
-    /* Restart delay requested by the command, zero for none. */
-    uint32_t restart_ms = 0;
-    /* Result of the read call. */
-    esp_err_t err;
-
-    if (!command_read(req, &root, &name, &err)) {
-        return err;
-    }
-    pd_activity();
-
-    if (!command_shared(name, &ok, message, sizeof(message), &restart_ms)) {
-        if (strcmp(name, "led_test") == 0) {
-            /* Expected run time of the LED test. */
-            uint32_t duration_ms = 0;
-
-            err = pd_hwprobe_led_test(&duration_ms);
-            if (err != ESP_OK) {
-                ok = false;
-                snprintf(message, sizeof(message), "%s",
-                         err == ESP_ERR_INVALID_STATE ? "an LED test or an update is running"
-                                                      : "cannot start the LED test");
-            } else {
-                pd_log_event(PD_LOG_INFO, "LED test started, about %u s", (unsigned)(duration_ms / 1000));
-            }
-        } else {
-            ok = false;
-            snprintf(message, sizeof(message), "unknown command");
-        }
-    }
-    return command_finish(req, root, ok, message, restart_ms);
-}
-
 /** Serves GET /api/wifi/scan. */
 static esp_err_t handle_wifi_scan(httpd_req_t *req)
 {
@@ -1541,7 +1536,7 @@ static esp_err_t handle_log(httpd_req_t *req)
     return send_json_owned(req, "200 OK", build_log_json(false, true, pd_log_seq(), 0));
 }
 
-/** Serves GET /api/audio. ?reset=1 clears the statistics first; ?gain_db=N also queues a gain change. */
+/** Serves GET /api/audio, or a 404 on a product without audio. ?reset=1 clears the statistics first; ?gain_db=N also queues a gain change. */
 static esp_err_t handle_audio(httpd_req_t *req)
 {
     /* Query string copy. Both keys fit; a longer query is rejected. */
@@ -1557,6 +1552,9 @@ static esp_err_t handle_audio(httpd_req_t *req)
     /* Result of the query and reset calls. */
     esp_err_t err;
 
+    if (!pd_product()->audio) {
+        return send_error(req, "404 Not Found", "this product has no audio");
+    }
     err = httpd_req_get_url_query_str(req, query, sizeof(query));
     if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
         return send_error(req, "400 Bad Request", "query is too long");
@@ -1632,7 +1630,7 @@ static esp_err_t handle_not_found(httpd_req_t *req)
     return httpd_resp_send_404(req);
 }
 
-/** Start of every recovery and maintenance page, up to the page title text. */
+/** Start of the recovery page, up to the page title text. */
 static const char s_page_head1[] =
     "<!doctype html><html><head><meta charset=utf-8>"
     "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
@@ -1650,7 +1648,7 @@ static const char s_safe_intro[] =
     "<h1>Recovery mode</h1>"
     "<p>The light bar started in safe mode. Upload a firmware file to repair it.</p>";
 
-/** Upload form and restart buttons of the recovery and maintenance pages, then the status line and the script start. */
+/** Upload form and restart buttons of the recovery page. */
 static const char s_page_actions[] =
     "<h2>Upload firmware</h2>"
     "<input type=file id=f accept=.bin> <button id=u>Upload</button>"
@@ -1661,7 +1659,7 @@ static const char s_page_actions[] =
 /** Status line and script tag that follow the action buttons. */
 static const char s_page_script_open[] = "<p id=m role=status></p><script>";
 
-/** Script of the recovery and maintenance pages up to the device noun of the upload success message. */
+/** Script of the recovery page up to the device noun of the upload success message. */
 static const char s_page_script_a[] =
     "var $=function(i){return document.getElementById(i)},m=$('m');"
     "function say(t){m.textContent=t}"
@@ -1676,61 +1674,14 @@ static const char s_page_script_a[] =
     "p.hidden=false;x.upload.onprogress=function(e){if(e.lengthComputable)p.value=100*e.loaded/e.total};"
     "x.onload=function(){say(x.status==200?'Done. The ";
 
-/** Script of the recovery and maintenance pages after the device noun of the upload success message. */
+/** Script of the recovery page after the device noun of the upload success message. */
 static const char s_page_script_b[] =
     " restarts into the new firmware.':"
     "'Failed: '+x.responseText)};x.onerror=function(){say('Upload failed')};"
     "say('Uploading...');x.send(f)}";
 
-/** End of every recovery and maintenance page. */
+/** End of the recovery page. */
 static const char s_page_end[] = "</script></body></html>";
-
-/** Wi-Fi form of the maintenance page. The script below posts it to /api/settings. */
-static const char s_maint_wifi[] =
-    "<h2>Wi-Fi</h2>"
-    "<input id=s list=n placeholder=Network autocomplete=off> <datalist id=n></datalist> <button id=sc>Scan</button><br>"
-    "<input id=k type=password placeholder=Password autocomplete=off> <button id=w>Save</button>";
-
-/** Diagnostics links of the maintenance page. */
-static const char s_maint_links[] =
-    "<h2>Diagnostics</h2>"
-    "<p><a href=/api/diagnostics>Device report</a><br>"
-    "<a href=/api/diagnostics/flash?region=bootloader>Bootloader bytes</a><br>"
-    "<a href=/api/diagnostics/flash?region=partition_table>Partition table bytes</a><br>"
-    "<a href=/api/diagnostics/flash?region=otadata>Boot selection (otadata) bytes</a></p>";
-
-/** Hardware section of the maintenance page: probe readings and the LED test button. */
-static const char s_maint_hw[] =
-    "<h2>Hardware</h2>"
-    "<button id=hw>Measure</button> <button id=lt>LED test</button><pre id=hwo></pre>";
-
-/**
- * Script of the maintenance page that adds the Wi-Fi scan and save buttons to the shared script.
- * It starts with ";" because the shared script ends with a function expression and no semicolon.
- */
-static const char s_maint_script[] =
-    ";$('sc').onclick=function(){var x=new XMLHttpRequest();x.open('POST','/api/command');"
-    "x.onload=function(){say('Scanning...');setTimeout(function(){var y=new XMLHttpRequest();"
-    "y.open('GET','/api/wifi/scan');y.onload=function(){try{var d=$('n'),j=JSON.parse(y.responseText);d.innerHTML='';"
-    "j.networks.forEach(function(n){var o=document.createElement('option');o.value=n.ssid;d.appendChild(o)});"
-    "say(j.networks.length+' networks found')}catch(e){say('Scan failed')}};y.send()},4000)};"
-    "x.send(JSON.stringify({cmd:'wifi_scan'}))};"
-    "$('w').onclick=function(){var x=new XMLHttpRequest();x.open('POST','/api/settings');"
-    "x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}"
-    "say(x.status==200?'Saved. The device joins the network now.':j.error||'Failed')};"
-    "x.onerror=function(){say('No answer')};"
-    "x.send(JSON.stringify({device:{setup_done:true},wifi:{ssid:$('s').value,password:$('k').value}}))};";
-
-/** Script of the hardware section: shows the probe document and starts the LED test. */
-static const char s_maint_hw_script[] =
-    "$('hw').onclick=function(){var x=new XMLHttpRequest();x.open('GET','/api/hardware');say('Measuring...');"
-    "x.onload=function(){$('hwo').textContent=x.responseText;say(x.status==200?'Measured.':'Failed')};"
-    "x.onerror=function(){say('No answer')};x.send()};"
-    "$('lt').onclick=function(){var x=new XMLHttpRequest();x.open('POST','/api/command');"
-    "x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}"
-    "say(x.status==200?'LED test runs for about 30 s. Each string lights one pixel at a time in red, then the "
-    "first pixel in red, green, and blue.':j.error||'Failed')};"
-    "x.onerror=function(){say('No answer')};x.send(JSON.stringify({cmd:'led_test'}))};";
 
 /** Sends a page as the given text pieces, in order. The list ends with NULL. */
 static esp_err_t send_page(httpd_req_t *req, const char *const *parts)
@@ -1771,60 +1722,10 @@ static esp_err_t handle_safe_root(httpd_req_t *req)
     return send_page(req, parts);
 }
 
-/** Serves GET / in the maintenance firmware: product, slots, Wi-Fi form, upload, buttons, and diagnostics links. */
-static esp_err_t handle_maintenance_root(httpd_req_t *req)
-{
-    /* Description of the running application. */
-    const esp_app_desc_t *desc = esp_app_get_description();
-    /* Running application partition. */
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    /* Inactive application partition, the next update target. */
-    const esp_partition_t *inactive;
-    /* Description read from the inactive partition. */
-    esp_app_desc_t inactive_desc;
-    /* Page title, also the heading. */
-    char title[64];
-    /* Heading and introduction built from the title. */
-    char intro[192];
-    /* Inactive slot text. */
-    char inactive_text[96];
-    /* Status list built from the running values. */
-    char status[384];
-    /* Page pieces in send order. */
-    const char *const parts[] = {s_page_head1, title, s_page_head2, intro, status, s_maint_wifi,
-                                 s_page_actions, s_maint_hw, s_maint_links, s_page_script_open, s_page_script_a,
-                                 "device", s_page_script_b, s_maint_script, s_maint_hw_script, s_page_end, NULL};
-
-    snprintf(title, sizeof(title), "%.40s maintenance", pd_product()->name);
-    snprintf(intro, sizeof(intro),
-             "<h1>%s</h1><p>Wi-Fi setup, firmware update, and read-only diagnostics.</p>", title);
-    if (inactive_app(&inactive, &inactive_desc)) {
-        snprintf(inactive_text, sizeof(inactive_text), "%.16s: %.32s %.32s", inactive->label,
-                 inactive_desc.project_name, inactive_desc.version);
-    } else {
-        snprintf(inactive_text, sizeof(inactive_text), "%.16s: no valid app", inactive != NULL ? inactive->label : "none");
-    }
-    snprintf(status, sizeof(status),
-             "<dl><dt>Product</dt><dd>%.32s</dd><dt>Version</dt><dd>%.32s</dd>"
-             "<dt>Running slot</dt><dd>%.16s</dd><dt>Inactive slot</dt><dd>%.96s</dd></dl>",
-             pd_product()->name, desc != NULL ? desc->version : "", running != NULL ? running->label : "",
-             inactive_text);
-    return send_page(req, parts);
-}
-
 /** Serves GET /api/diagnostics: the read-only device report. */
 static esp_err_t handle_diagnostics(httpd_req_t *req)
 {
     return send_json_owned(req, "200 OK", pd_diag_json());
-}
-
-/** Serves GET /api/hardware: fan signal, button, and LED test state. Takes about 0.5 s to sample the fan pin. */
-static esp_err_t handle_hardware(httpd_req_t *req)
-{
-    if (pd_product()->hwprobe == NULL) {
-        return send_error(req, "404 Not Found", "this product has no hardware probe");
-    }
-    return send_json_owned(req, "200 OK", pd_hwprobe_json());
 }
 
 /** Serves GET /api/diagnostics/flash?region=...: raw bytes of the bootloader, partition table, or otadata region. */
@@ -2077,7 +1978,10 @@ static esp_err_t handle_ota(httpd_req_t *req)
     return err;
 }
 
-/** Every HTTP route of the server. The order matters because the first match wins. */
+/**
+ * Every HTTP route of the server. The order matters because the first match wins. The diagnostics routes sit before
+ * the API catch-all route and register only when the product enables them.
+ */
 static const httpd_uri_t s_routes[] = {
     {.uri = "/", .method = HTTP_GET, .handler = handle_root},
     {.uri = "/ws", .method = HTTP_GET, .handler = handle_ws_frame, .is_websocket = true},
@@ -2091,6 +1995,8 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/printers", .method = HTTP_GET, .handler = handle_printers},
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
     {.uri = "/api/audio", .method = HTTP_GET, .handler = handle_audio},
+    {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
+    {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
     {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
@@ -2100,33 +2006,12 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/*", .method = HTTP_GET, .handler = handle_not_found},
 };
 
-/** Every HTTP route of the safe-mode server. It shares the OTA, info, and redirect handlers and uses the maintenance command handler. */
+/** Every HTTP route of the safe-mode server. It shares the OTA, info, command, and redirect handlers. */
 static const httpd_uri_t s_safe_routes[] = {
     {.uri = "/", .method = HTTP_GET, .handler = handle_safe_root},
     {.uri = "/ota", .method = HTTP_POST, .handler = handle_ota},
     {.uri = "/api/info", .method = HTTP_GET, .handler = handle_info},
-    {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command_maintenance},
-    {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/api/*", .method = HTTP_ANY, .handler = handle_api_not_found},
-    {.uri = "/*", .method = HTTP_GET, .handler = handle_not_found},
-};
-
-/** Every HTTP route of the maintenance server. The order matters because the first match wins. */
-static const httpd_uri_t s_maint_routes[] = {
-    {.uri = "/", .method = HTTP_GET, .handler = handle_maintenance_root},
-    {.uri = "/ota", .method = HTTP_POST, .handler = handle_ota},
-    {.uri = "/api/info", .method = HTTP_GET, .handler = handle_info},
-    {.uri = "/api/settings", .method = HTTP_GET, .handler = handle_settings_get},
-    {.uri = "/api/settings", .method = HTTP_POST, .handler = handle_settings_post},
-    {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command_maintenance},
-    {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
-    {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
-    {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
-    {.uri = "/api/hardware", .method = HTTP_GET, .handler = handle_hardware},
+    {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
     {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
@@ -2314,8 +2199,17 @@ static void web_push_task(void *arg)
     }
 }
 
-/** Starts the HTTP server on port 80 with the given route table. Leaves s_server NULL on failure. */
-static esp_err_t start_server(const httpd_uri_t *routes, size_t count)
+/** Returns true when a route is one of the read-only diagnostics routes. */
+static bool route_is_diagnostics(const httpd_uri_t *route)
+{
+    return route->handler == handle_diagnostics || route->handler == handle_diagnostics_flash;
+}
+
+/**
+ * Starts the HTTP server on port 80 with the given route table. The diagnostics routes register only when
+ * diagnostics is true. Stores the number of registered routes in *registered. Leaves s_server NULL on failure.
+ */
+static esp_err_t start_server(const httpd_uri_t *routes, size_t count, bool diagnostics, size_t *registered)
 {
     /* HTTP server configuration. */
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -2333,7 +2227,7 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count)
     config.server_port = 80;
     config.stack_size = 6144;
     config.max_open_sockets = PD_WEB_HTTPD_SOCKETS;
-    config.max_uri_handlers = (uint16_t)count;
+    config.max_uri_handlers = (uint16_t)count; /* Upper bound: the diagnostics routes may stay unregistered. */
     config.lru_purge_enable = true;
     /* TCP keep-alive closes a socket whose peer vanished (for example a phone that left Wi-Fi) in about 20 s. */
     config.keep_alive_enable = true;
@@ -2349,7 +2243,11 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count)
         s_server = NULL;
         return err;
     }
+    *registered = 0;
     for (i = 0; i < count; i++) {
+        if (!diagnostics && route_is_diagnostics(&routes[i])) {
+            continue;
+        }
         err = httpd_register_uri_handler(s_server, &routes[i]);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "cannot register %s: %s", routes[i].uri, esp_err_to_name(err));
@@ -2357,6 +2255,7 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count)
             s_server = NULL;
             return err;
         }
+        (*registered)++;
     }
     return ESP_OK;
 }
@@ -2366,11 +2265,13 @@ esp_err_t pd_web_start(void)
 {
     /* Result of the start calls. */
     esp_err_t err;
+    /* Number of registered routes. */
+    size_t registered;
 
     if (s_server != NULL) {
         return ESP_OK;
     }
-    err = start_server(s_routes, sizeof(s_routes) / sizeof(s_routes[0]));
+    err = start_server(s_routes, sizeof(s_routes) / sizeof(s_routes[0]), pd_product()->diagnostics, &registered);
     if (err != ESP_OK) {
         return err;
     }
@@ -2382,8 +2283,7 @@ esp_err_t pd_web_start(void)
         return ESP_ERR_NO_MEM;
     }
     live_start(false);
-    ESP_LOGI(TAG, "web server listening on port 80 with %u routes",
-             (unsigned)(sizeof(s_routes) / sizeof(s_routes[0])));
+    ESP_LOGI(TAG, "web server listening on port 80 with %u routes", (unsigned)registered);
     return ESP_OK;
 }
 
@@ -2392,36 +2292,18 @@ esp_err_t pd_web_start_safe(void)
 {
     /* Result of the start call. */
     esp_err_t err;
+    /* Number of registered routes. */
+    size_t registered;
 
     if (s_server != NULL) {
         return ESP_OK;
     }
-    err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]));
+    err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]), false, &registered);
     if (err != ESP_OK) {
         return err;
     }
     live_start(true);
-    ESP_LOGW(TAG, "safe-mode web server listening on port 80 with %u routes",
-             (unsigned)(sizeof(s_safe_routes) / sizeof(s_safe_routes[0])));
-    return ESP_OK;
-}
-
-/** Starts the maintenance HTTP server and the liveness check without the safe-mode limit. It starts no push task. */
-esp_err_t pd_web_start_maintenance(void)
-{
-    /* Result of the start call. */
-    esp_err_t err;
-
-    if (s_server != NULL) {
-        return ESP_OK;
-    }
-    err = start_server(s_maint_routes, sizeof(s_maint_routes) / sizeof(s_maint_routes[0]));
-    if (err != ESP_OK) {
-        return err;
-    }
-    live_start(false);
-    ESP_LOGI(TAG, "maintenance web server listening on port 80 with %u routes",
-             (unsigned)(sizeof(s_maint_routes) / sizeof(s_maint_routes[0])));
+    ESP_LOGW(TAG, "safe-mode web server listening on port 80 with %u routes", (unsigned)registered);
     return ESP_OK;
 }
 

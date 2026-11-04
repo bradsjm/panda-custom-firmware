@@ -16,6 +16,12 @@ static const pd_product_t k_product = {
     .led_gpio = 5,
     .button_gpio = 9,
     .led_count_default = 25,
+    .fx_mask = PD_FX_MASK_STATUS,
+    .ring = false,
+    .audio = true,
+    .logo = NULL,
+    .fan_gpio = -1,
+    .diagnostics = false,
 };
 
 /** Starts the shared firmware for this product. */

@@ -1,20 +1,19 @@
 /**
- * Panda Jetpack v2 maintenance firmware entry point: the product descriptor and the call into the shared firmware.
+ * Panda Jetpack v2 entry point: the product descriptor and the call into the shared firmware.
  */
 #include "pd.h"
 
-/**
- * Hardware probe pins from the stock image (products/jetpack_v2/README.md): fan signal GPIO0, the 12-pixel ring on
- * GPIO4, and the 4 logo pixels on GPIO5. Only the LED test command drives the LED pins.
- */
-static const pd_hwprobe_t k_hwprobe = {
-    .fan_gpio = 0,
-    .strings = {{.gpio = 4, .count = 12}, {.gpio = 5, .count = 4}},
+/** Logo string of the Jetpack: 4 WS2812 pixels on GPIO5, offering the effects that suit a four-pixel light. */
+static const pd_logo_hw_t k_logo = {
+    .gpio = 5,
+    .count = 4,
+    .fx_mask = PD_FX_BIT(PD_FX_STATIC) | PD_FX_BIT(PD_FX_BREATHING) | PD_FX_BIT(PD_FX_STROBE) |
+               PD_FX_BIT(PD_FX_COLOR_CYCLE) | PD_FX_BIT(PD_FX_RAINBOW),
 };
 
 /**
- * Panda Jetpack v2 identity. The GPIO and LED values are the recorded stock values (products/jetpack_v2/README.md).
- * The light functions do not run, and the Home Assistant fields stay empty.
+ * Panda Jetpack v2 identity and hardware values: 12-pixel ring on GPIO4, logo on GPIO5, GPIO9 BOOT button, fan PWM
+ * input on GPIO0, no audio (products/jetpack_v2/README.md).
  */
 static const pd_product_t k_product = {
     .name = "Panda Jetpack",
@@ -22,14 +21,25 @@ static const pd_product_t k_product = {
     .stock_project = "panda_jetpack",
     .hostname_default = "pandajetpack",
     .ap_ssid_prefix = "PandaJetpack-",
+    .ha_id = "panda_jetpack",
+    .ha_origin_name = "Panda Jetpack firmware",
+    .ha_origin_url = "https://github.com/bradsjm/panda-custom-firmware",
     .led_gpio = 4,
     .button_gpio = 9,
     .led_count_default = 12,
-    .hwprobe = &k_hwprobe,
+    .fx_mask = PD_FX_BIT(PD_FX_STATIC) | PD_FX_BIT(PD_FX_BREATHING) | PD_FX_BIT(PD_FX_STROBE) | PD_FX_BIT(PD_FX_WAVE) |
+               PD_FX_BIT(PD_FX_MARQUEE) | PD_FX_BIT(PD_FX_COLOR_CYCLE) | PD_FX_BIT(PD_FX_RAINBOW) |
+               PD_FX_BIT(PD_FX_TEMPERATURE) | PD_FX_BIT(PD_FX_THERMOMETER) | PD_FX_BIT(PD_FX_CHASE) |
+               PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE),
+    .ring = true,
+    .audio = false,
+    .logo = &k_logo,
+    .fan_gpio = 0,
+    .diagnostics = true,
 };
 
-/** Starts the shared maintenance firmware for this product. */
+/** Starts the shared firmware for this product. */
 void app_main(void)
 {
-    pd_start_maintenance(&k_product);
+    pd_start(&k_product);
 }

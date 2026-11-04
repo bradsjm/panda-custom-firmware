@@ -68,6 +68,9 @@ static const char *const s_effect_names[] = {
     "Temperature (Hotend)",
     "Thermometer (Bed)",
     "Cylon",
+    "Chase",
+    "Twin chase",
+    "Rainbow chase",
     "Music pulse",
     "Music level",
     "Music beat",
@@ -80,8 +83,15 @@ static const char *const s_effect_names[] = {
 /** Number of entries in the effect name table. */
 static const size_t s_effect_count = sizeof(s_effect_names) / sizeof(s_effect_names[0]);
 
+/** Largest number of entries in the effect name table, as a constant for local arrays. */
+#define HA_EFFECT_NAMES_MAX (sizeof(s_effect_names) / sizeof(s_effect_names[0]))
+
 /** Index in the effect name table of the first music effect, "Music pulse". */
 #define HA_EFFECT_MUSIC_FIRST (1 + (int)PD_FX_COUNT)
+
+/** The name table holds Printer status, every manual effect, and every music effect, in that order. */
+_Static_assert(HA_EFFECT_NAMES_MAX == (size_t)(1 + PD_FX_COUNT + PD_MFX_COUNT),
+               "HA effect name table does not match the effect enums");
 
 /** Display options of the HA Mode select, which exists only with source none, in wire order of manual and music. */
 static const char *const s_mode_options[] = {"My color", "Music"};
@@ -365,6 +375,43 @@ static const char *ha_music_effect_display(pd_music_fx_t fx)
     return s_effect_names[index];
 }
 
+/** Returns true when the main light offers the effect at a name table index: Printer status always, a manual effect in the product mask, a music effect with audio. */
+static bool ha_main_effect_offered(int index)
+{
+    if (index == 0) {
+        return true;
+    }
+    if (index < HA_EFFECT_MUSIC_FIRST) {
+        return (pd_product()->fx_mask & PD_FX_BIT((pd_fx_t)(index - 1))) != 0;
+    }
+    return pd_product()->audio;
+}
+
+/** Returns true when the logo offers the effect at a name table index, which is a manual effect in the logo mask. */
+static bool ha_logo_effect_offered(int index)
+{
+    const pd_logo_hw_t *logo = pd_product()->logo; /* Logo hardware of the product. */
+    if (logo == NULL || index < 1 || index >= HA_EFFECT_MUSIC_FIRST) {
+        return false;
+    }
+    return (logo->fx_mask & PD_FX_BIT((pd_fx_t)(index - 1))) != 0;
+}
+
+/** Fills the effect list of the main light or the logo and returns the entry count. The main list skips Printer status, and it adds the music effects with audio. */
+static size_t ha_effect_list(const char **out, bool logo)
+{
+    size_t count = 0; /* Number of entries written. */
+    size_t index = 0; /* Loop index over the name table. */
+    for (index = 1; index < s_effect_count; index++) {
+        bool offered = logo ? ha_logo_effect_offered((int)index)
+                            : ha_main_effect_offered((int)index); /* True when the light offers the entry. */
+        if (offered) {
+            out[count++] = s_effect_names[index];
+        }
+    }
+    return count;
+}
+
 /** Returns true when the source is Bambu or Home Assistant, the only sources with a printer link, phases, and idle music. */
 static bool ha_printer_source(const pd_settings_t *settings)
 {
@@ -527,7 +574,7 @@ static bool ha_cmd_light(const ha_msg_t *message)
             ok = false;
         } else {
             effect = ha_effect_index(item->valuestring);
-            if (effect < 0) {
+            if (effect < 0 || !ha_main_effect_offered(effect)) {
                 ok = false;
             }
         }
@@ -613,6 +660,118 @@ static bool ha_cmd_light(const ha_msg_t *message)
     return ha_apply_patch(light, "Light command");
 }
 
+/** Applies one HA JSON light command of the Logo light as a light.logo patch. */
+static bool ha_cmd_logo(const ha_msg_t *message)
+{
+    cJSON *root = cJSON_Parse(message->payload); /* Parsed HA light command. */
+    cJSON *light = NULL;                         /* Settings light patch. */
+    cJSON *logo = NULL;                          /* The light.logo patch inside the light patch. */
+    cJSON *item = NULL;                          /* Current command field. */
+    bool ok = true;                              /* True while the command is valid. */
+    char hex[8] = {0};                           /* Color formatted as "#rrggbb". */
+
+    if (pd_product()->logo == NULL) {
+        cJSON_Delete(root);
+        ESP_LOGI(TAG, "Logo command ignored: this product has no logo");
+        return false;
+    }
+    if (root == NULL || !cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        ESP_LOGD(TAG, "Logo command is not a JSON object");
+        return false;
+    }
+    light = cJSON_CreateObject();
+    logo = light != NULL ? cJSON_AddObjectToObject(light, "logo") : NULL;
+    if (logo == NULL) {
+        cJSON_Delete(light);
+        cJSON_Delete(root);
+        ESP_LOGE(TAG, "Logo command: out of memory");
+        return false;
+    }
+
+    item = cJSON_GetObjectItemCaseSensitive(root, "state");
+    if (item != NULL) {
+        if (cJSON_IsString(item) && ha_text_equals(item->valuestring, "ON")) {
+            ok = ha_add_bool(logo, "power", true);
+        } else if (cJSON_IsString(item) && ha_text_equals(item->valuestring, "OFF")) {
+            ok = ha_add_bool(logo, "power", false);
+        } else {
+            ok = false;
+        }
+    }
+
+    item = cJSON_GetObjectItemCaseSensitive(root, "brightness");
+    if (ok && item != NULL) {
+        if (!cJSON_IsNumber(item) || item->valuedouble < 0 || item->valuedouble > 255) {
+            ok = false;
+        } else {
+            int percent = (int)((item->valuedouble * 100.0 + 127.5) / 255.0); /* Brightness in 0..100. */
+            ok = ha_add_num(logo, "brightness", percent > 100 ? 100 : percent);
+        }
+    }
+
+    item = cJSON_GetObjectItemCaseSensitive(root, "color");
+    if (ok && item != NULL) {
+        cJSON *red = cJSON_GetObjectItemCaseSensitive(item, "r");   /* Red channel. */
+        cJSON *green = cJSON_GetObjectItemCaseSensitive(item, "g"); /* Green channel. */
+        cJSON *blue = cJSON_GetObjectItemCaseSensitive(item, "b");  /* Blue channel. */
+        if (!cJSON_IsObject(item) || !cJSON_IsNumber(red) || !cJSON_IsNumber(green) ||
+            !cJSON_IsNumber(blue) || red->valuedouble < 0 || red->valuedouble > 255 ||
+            green->valuedouble < 0 || green->valuedouble > 255 || blue->valuedouble < 0 ||
+            blue->valuedouble > 255) {
+            ok = false;
+        } else {
+            pd_rgb_t color = {(uint8_t)red->valueint, (uint8_t)green->valueint,
+                              (uint8_t)blue->valueint}; /* Requested color. */
+            ha_hex_color(hex, sizeof(hex), color);
+            ok = ha_add_str(logo, "color", hex);
+        }
+    }
+
+    item = cJSON_GetObjectItemCaseSensitive(root, "effect");
+    if (ok && item != NULL) {
+        int effect = cJSON_IsString(item) ? ha_effect_index(item->valuestring) : -1; /* Name table index. */
+        if (!ha_logo_effect_offered(effect)) {
+            ok = false;
+        } else {
+            ok = ha_add_str(logo, "effect", pd_fx_name((pd_fx_t)(effect - 1)));
+        }
+    }
+
+    cJSON_Delete(root);
+    if (!ok || logo->child == NULL) {
+        cJSON_Delete(light);
+        ESP_LOGD(TAG, "Logo command ignored: invalid or empty");
+        return false;
+    }
+    return ha_apply_patch(light, "Logo command");
+}
+
+/** Applies one HA speed command to the logo profile. */
+static bool ha_cmd_logo_speed(const ha_msg_t *message)
+{
+    long speed = 0;      /* Requested logo speed. */
+    cJSON *light = NULL; /* Settings light patch. */
+    cJSON *logo = NULL;  /* The light.logo patch inside the light patch. */
+
+    if (pd_product()->logo == NULL) {
+        ESP_LOGI(TAG, "Logo speed command ignored: this product has no logo");
+        return false;
+    }
+    if (!ha_parse_long(message->payload, 1, 100, &speed)) {
+        ESP_LOGD(TAG, "Logo speed command ignored: invalid value");
+        return false;
+    }
+    light = cJSON_CreateObject();
+    logo = light != NULL ? cJSON_AddObjectToObject(light, "logo") : NULL;
+    if (logo == NULL || !ha_add_num(logo, "speed", speed)) {
+        cJSON_Delete(light);
+        ESP_LOGE(TAG, "Logo speed command: out of memory");
+        return false;
+    }
+    return ha_apply_patch(light, "Logo speed command");
+}
+
 /** Applies one HA mode command. */
 static bool ha_cmd_mode(const ha_msg_t *message)
 {
@@ -620,6 +779,11 @@ static bool ha_cmd_mode(const ha_msg_t *message)
     cJSON *light = NULL;         /* Settings light patch. */
     pd_settings_t settings;      /* Current settings, which decide the modes that are allowed. */
     pd_settings_get(&settings);
+    if (!pd_product()->audio) {
+        /* Without audio there is no music mode and no Mode select. */
+        ESP_LOGI(TAG, "Mode command ignored: this product has no music mode");
+        return false;
+    }
     if (ha_text_equals(message->payload, "printer")) {
         mode = "printer";
     } else if (ha_text_equals(message->payload, "manual")) {
@@ -725,6 +889,10 @@ static bool ha_cmd_idle_music(const ha_msg_t *message)
     cJSON *light = NULL;     /* Settings light patch. */
     pd_settings_t settings;  /* Current settings, which decide whether idle music exists. */
     pd_settings_get(&settings);
+    if (!pd_product()->audio) {
+        ESP_LOGI(TAG, "Idle music command ignored: this product has no audio");
+        return false;
+    }
     if (!ha_printer_source(&settings)) {
         ESP_LOGI(TAG, "Idle music command ignored: only a printer source has idle music");
         return false;
@@ -837,6 +1005,10 @@ static void ha_handle_message(const ha_msg_t *message)
         (void)ha_cmd_restart(message);
     } else if (ha_topic_is(message->topic, "/identify")) {
         (void)ha_cmd_identify(message);
+    } else if (ha_topic_is(message->topic, "/logo/set")) {
+        (void)ha_cmd_logo(message);
+    } else if (ha_topic_is(message->topic, "/logo/speed/set")) {
+        (void)ha_cmd_logo_speed(message);
     } else {
         ESP_LOGD(TAG, "Ignored message on %s", message->topic);
     }
@@ -1060,6 +1232,7 @@ static char *ha_build_state(void)
     int64_t uptime_s = 0;           /* Whole seconds since boot. */
     bool ok = true;                 /* True while the document is complete. */
     bool on = false;                /* Reported light power state. */
+    bool music_mode = false;        /* True while the music profile is the shown profile. */
     char *json = NULL;              /* Serialized state document. */
 
     pd_settings_get(&settings);
@@ -1068,7 +1241,8 @@ static char *ha_build_state(void)
     pd_net_status(&net);
     uptime_s = esp_timer_get_time() / 1000000;
 
-    brightness = (int)(settings.mode == PD_MODE_MUSIC ? settings.music.brightness : settings.brightness);
+    music_mode = pd_product()->audio && settings.mode == PD_MODE_MUSIC;
+    brightness = (int)(music_mode ? settings.music.brightness : settings.brightness);
     if (brightness < 0) {
         brightness = 0;
     } else if (brightness > 100) {
@@ -1078,7 +1252,7 @@ static char *ha_build_state(void)
     on = settings.power && !light.standby;
 
     /* The color is reported with source none only: the manual or the music base color. */
-    color = settings.mode == PD_MODE_MUSIC ? settings.music.color : settings.manual.color;
+    color = music_mode ? settings.music.color : settings.manual.color;
     if (printer.stage > 0 && printer.stage != 255) {
         stage = pd_stage_text(printer.stage, stage_buf, sizeof(stage_buf));
         if (stage == NULL) {
@@ -1104,18 +1278,20 @@ static char *ha_build_state(void)
         ok = ok && ha_add_num(color_object, "g", color.g);
         ok = ok && ha_add_num(color_object, "b", color.b);
         ok = ok && ha_add_str(root, "color_mode", "rgb");
-        if (settings.mode == PD_MODE_MUSIC) {
+        if (music_mode) {
             ok = ok && ha_add_str(root, "effect", ha_music_effect_display(settings.music.fx));
         } else {
             ok = ok && ha_add_str(root, "effect", ha_effect_display(settings.manual.fx));
         }
-        ok = ok && ha_add_str(root, "mode", ha_mode_name(settings.mode));
-        ok = ok && ha_add_num(root, "speed", settings.mode == PD_MODE_MUSIC ? settings.music.speed
-                                                                           : settings.manual.speed);
+        if (pd_product()->audio) {
+            /* Only a product with audio has the Mode select that reads this field. */
+            ok = ok && ha_add_str(root, "mode", ha_mode_name(settings.mode));
+        }
+        ok = ok && ha_add_num(root, "speed", music_mode ? settings.music.speed : settings.manual.speed);
     }
     ok = ok && ha_add_num(root, "standby_min", settings.standby_min);
     ok = ok && ha_add_str(root, "reverse", settings.reverse ? "ON" : "OFF");
-    if (ha_printer_source(&settings)) {
+    if (ha_printer_source(&settings) && pd_product()->audio) {
         ok = ok && ha_add_str(root, "idle_music", settings.idle_music ? "ON" : "OFF");
     }
     ok = ok && ha_add_bool(root, "standby", light.standby);
@@ -1157,7 +1333,46 @@ static char *ha_build_state(void)
     return json;
 }
 
-/** Publishes one retained state document. */
+/** Builds the JSON state document of the Logo light for the logo state topic. Returns NULL on failure. */
+static char *ha_build_logo_state(void)
+{
+    pd_settings_t settings;     /* Snapshot of the current settings. */
+    cJSON *root = NULL;         /* State document root. */
+    cJSON *color_object = NULL; /* Color object. */
+    int brightness = 0;         /* Reported brightness scaled to 0..255. */
+    bool ok = true;             /* True while the document is complete. */
+    char *json = NULL;          /* Serialized state document. */
+
+    pd_settings_get(&settings);
+    brightness = (int)settings.logo.brightness;
+    if (brightness > 100) {
+        brightness = 100;
+    }
+    brightness = (brightness * 255 + 50) / 100;
+
+    root = cJSON_CreateObject();
+    if (root == NULL) {
+        return NULL;
+    }
+    /* The logo power is independent of the master power, standby, and the printer state. */
+    ok = ha_add_str(root, "state", settings.logo.power ? "ON" : "OFF");
+    ok = ok && ha_add_num(root, "brightness", brightness);
+    color_object = ok ? cJSON_AddObjectToObject(root, "color") : NULL;
+    ok = ok && color_object != NULL;
+    ok = ok && ha_add_num(color_object, "r", settings.logo.color.r);
+    ok = ok && ha_add_num(color_object, "g", settings.logo.color.g);
+    ok = ok && ha_add_num(color_object, "b", settings.logo.color.b);
+    ok = ok && ha_add_str(root, "color_mode", "rgb");
+    ok = ok && ha_add_str(root, "effect", ha_effect_display(settings.logo.fx));
+    ok = ok && ha_add_num(root, "speed", settings.logo.speed);
+    if (ok) {
+        json = cJSON_PrintUnformatted(root);
+    }
+    cJSON_Delete(root);
+    return json;
+}
+
+/** Publishes one retained state document, and the retained logo state document when the product has a logo. */
 static bool ha_publish_state(void)
 {
     char *json = ha_build_state(); /* Serialized state document. */
@@ -1170,6 +1385,16 @@ static bool ha_publish_state(void)
     ha_topic(topic, sizeof(topic), "/state");
     published = ha_publish(topic, json, 0, 1);
     cJSON_free(json);
+    if (published && pd_product()->logo != NULL) {
+        json = ha_build_logo_state();
+        if (json == NULL) {
+            ESP_LOGE(TAG, "Logo state document build failed");
+            return false;
+        }
+        ha_topic(topic, sizeof(topic), "/logo/state");
+        published = ha_publish(topic, json, 0, 1);
+        cJSON_free(json);
+    }
     return published;
 }
 
@@ -1208,6 +1433,8 @@ static bool ha_add_removal_stub(cJSON *components, const char *key, const char *
  * its effects, the Mode select, and the Effect speed number. A printer source has the brightness light
  * and the Music when idle switch. Source ddp has the brightness light only. With removal_stubs set, each component that the source does not have is
  * added with its platform only, so that HA removes it.
+ * The Mode select and the Music when idle switch exist only on a product with audio. A product with a
+ * logo adds the Logo light and the Logo effect speed number for every source.
  */
 static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_stubs)
 {
@@ -1221,10 +1448,15 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
     bool ok = true;                           /* True while every member was added. */
     bool basic_light = ha_basic_light(settings);       /* True with a printer source or ddp: brightness light only. */
     bool printer_source = ha_printer_source(settings); /* True with a printer source: the idle music switch exists. */
+    bool audio = pd_product()->audio;                  /* True with audio: the Mode select and the idle music switch can exist. */
+    const pd_logo_hw_t *logo = pd_product()->logo;     /* Logo hardware, or NULL without a logo. */
+    const char *effects[HA_EFFECT_NAMES_MAX];          /* Effect names offered by one light. */
+    size_t effect_count = 0;                           /* Number of entries in the effect list. */
 
     if (components == NULL) {
         return NULL;
     }
+    effect_count = ha_effect_list(effects, false);
     ha_topic(state_topic, sizeof(state_topic), "/state");
     ha_topic(availability_topic, sizeof(availability_topic), "/availability");
     ha_topic(printer_availability_topic, sizeof(printer_availability_topic),
@@ -1243,7 +1475,7 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
                                    s_color_mode_rgb_count)) &&
          /* The effect list skips "Printer status", which only a printer source has. */
          (basic_light || (ha_add_bool(component, "effect", true) &&
-                        ha_add_array(component, "effect_list", s_effect_names + 1, s_effect_count - 1))) &&
+                        ha_add_array(component, "effect_list", effects, effect_count))) &&
          ha_add_str(component, "command_topic", command_topic) &&
          ha_add_str(component, "state_topic", state_topic);
     if (!ok) {
@@ -1251,7 +1483,7 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
         return NULL;
     }
 
-    if (!basic_light) {
+    if (!basic_light && audio) {
         component = cJSON_AddObjectToObject(components, "mode");
         ha_unique_id(uid, sizeof(uid), "mode");
         ha_topic(command_topic, sizeof(command_topic), "/mode/set");
@@ -1268,7 +1500,7 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
             cJSON_Delete(components);
             return NULL;
         }
-    } else if (removal_stubs) {
+    } else if (removal_stubs && audio) {
         if (!ha_add_removal_stub(components, "mode", "select")) {
             cJSON_Delete(components);
             return NULL;
@@ -1336,7 +1568,7 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
         return NULL;
     }
 
-    if (printer_source) {
+    if (printer_source && audio) {
         component = cJSON_AddObjectToObject(components, "idle_music");
         ha_unique_id(uid, sizeof(uid), "idle_music");
         ha_topic(command_topic, sizeof(command_topic), "/idle_music/set");
@@ -1355,8 +1587,48 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
             cJSON_Delete(components);
             return NULL;
         }
-    } else if (removal_stubs) {
+    } else if (removal_stubs && audio) {
         if (!ha_add_removal_stub(components, "idle_music", "switch")) {
+            cJSON_Delete(components);
+            return NULL;
+        }
+    }
+
+    if (logo != NULL) {
+        /* The Logo light and its speed number depend on no source, and they read the logo state topic. */
+        char logo_state_topic[64]; /* Logo state topic. */
+        ha_topic(logo_state_topic, sizeof(logo_state_topic), "/logo/state");
+        effect_count = ha_effect_list(effects, true);
+        component = cJSON_AddObjectToObject(components, "logo_light");
+        ha_unique_id(uid, sizeof(uid), "logo_light");
+        ha_topic(command_topic, sizeof(command_topic), "/logo/set");
+        ok = component != NULL && ha_add_str(component, "platform", "light") &&
+             ha_add_str(component, "name", "Logo") && ha_add_str(component, "unique_id", uid) &&
+             ha_add_str(component, "schema", "json") && ha_add_bool(component, "brightness", true) &&
+             ha_add_num(component, "brightness_scale", 255) &&
+             ha_add_array(component, "supported_color_modes", s_color_modes_rgb, s_color_mode_rgb_count) &&
+             ha_add_bool(component, "effect", true) &&
+             ha_add_array(component, "effect_list", effects, effect_count) &&
+             ha_add_str(component, "command_topic", command_topic) &&
+             ha_add_str(component, "state_topic", logo_state_topic);
+        if (!ok) {
+            cJSON_Delete(components);
+            return NULL;
+        }
+
+        component = cJSON_AddObjectToObject(components, "logo_speed");
+        ha_unique_id(uid, sizeof(uid), "logo_speed");
+        ha_topic(command_topic, sizeof(command_topic), "/logo/speed/set");
+        ok = component != NULL && ha_add_str(component, "platform", "number") &&
+             ha_add_str(component, "name", "Logo effect speed") &&
+             ha_add_str(component, "unique_id", uid) &&
+             ha_add_str(component, "command_topic", command_topic) &&
+             ha_add_str(component, "state_topic", logo_state_topic) &&
+             ha_add_str(component, "value_template", "{{ value_json.speed }}") &&
+             ha_add_num(component, "min", 1) && ha_add_num(component, "max", 100) &&
+             ha_add_num(component, "step", 1) && ha_add_str(component, "mode", "slider") &&
+             ha_add_str(component, "entity_category", "config");
+        if (!ok) {
             cJSON_Delete(components);
             return NULL;
         }
@@ -1656,11 +1928,19 @@ static void ha_subscribe_all(void)
     static const char *const suffixes[] = {
         "/light/set", "/mode/set", "/speed/set", "/standby/set", "/reverse/set",
         "/idle_music/set", "/restart", "/identify", "/printer/input",
+        "/logo/set", "/logo/speed/set",
     };
     char topic[64]; /* Topic under construction. */
     size_t index = 0; /* Loop index over the suffixes. */
     for (index = 0; index < sizeof(suffixes) / sizeof(suffixes[0]); index++) {
         int message_id = -1; /* Subscribe message id, negative on failure. */
+        if (!pd_product()->audio &&
+            (strcmp(suffixes[index], "/mode/set") == 0 || strcmp(suffixes[index], "/idle_music/set") == 0)) {
+            continue; /* A product without audio has no Mode select and no idle music switch. */
+        }
+        if (pd_product()->logo == NULL && strncmp(suffixes[index], "/logo/", 6) == 0) {
+            continue; /* A product without a logo has no logo light. */
+        }
         ha_topic(topic, sizeof(topic), suffixes[index]);
         message_id = esp_mqtt_client_subscribe(s_client, topic, 1);
         if (message_id < 0) {

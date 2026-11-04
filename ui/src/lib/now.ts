@@ -47,7 +47,7 @@ export const nowShowing = computed((): NowShowing | null => {
   }
   if (c.source === 'none') {
     return musicMode.value
-      ? one('music', t('show_music'), t(`mfx_${c.light.music.effect}`), t('now_music_w'))
+      ? one('music', t('show_music'), t(`mfx_${c.light.music?.effect ?? 'pulse'}`), t('now_music_w'))
       : one('manual', t('show_manual'), fxName(c.light.manual.effect), t('now_manual_w'));
   }
   if (c.source === 'ddp') {
@@ -74,6 +74,6 @@ export const nowShowing = computed((): NowShowing | null => {
     return one('problem', t('now_problem'), t('now_problem_fx'), t('now_problem_w', t(c.source === 'ha' && lk === 'offline' ? 'lh_offline' : `l_${lk}`)));
   }
   if (!live) return one('nodata', t(`st_${L.state}`), fx, t('now_nodata_w'));
-  if (idleMusic.value && L.state === 'idle') return one('idle_music', t('now_idle_music'), t(`mfx_${c.light.music.effect}`), t('now_idle_music_w'));
+  if (idleMusic.value && L.state === 'idle') return one('idle_music', t('now_idle_music'), t(`mfx_${c.light.music?.effect ?? 'pulse'}`), t('now_idle_music_w'));
   return one('state', t(`st_${L.state}`), fx, t('now_state_w'));
 });

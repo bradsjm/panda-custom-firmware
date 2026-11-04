@@ -3,7 +3,7 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
-import { bound, cfg, idleMusic, logAdd, manualMode, musicMode, screen, setupStep, st } from '../store';
+import { bound, cfg, features, idleMusic, logAdd, manualMode, musicMode, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
   cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer, radioReceiver,
@@ -286,8 +286,9 @@ export function Status(): JSX.Element | null {
           </div>
           <div class="row">
             <Icon i={power} />
-            <div class="grow"><b>{t('light_bar')}</b><small>{t('power_hint')}</small></div>
-            <PowerSwitch />
+            {/* A ring product names its main light the ring; with a logo, the hint says that the logo has its own switch. */}
+            <div class="grow"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b><small>{t(features.value.logo ? 'ring_power_hint' : 'power_hint')}</small></div>
+            <PowerSwitch label={features.value.ring ? t('ring_on') : undefined} />
           </div>
         </div>
       </div>

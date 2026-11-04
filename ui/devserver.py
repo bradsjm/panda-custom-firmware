@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Local mock of the Panda Status device API for testing the web UI in a browser.
 
-Usage: python3 ui/devserver.py [--port 8080] [--setup] [--no-ws] [--phase printing] [--source none] [--mode music]
-                               [--stream on] [--link offline]
+Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack] [--setup] [--no-ws] [--phase printing] [--source none]
+                               [--mode music] [--stream on] [--link offline]
 
 It serves components/pd_common/www/index.html.gz (run `bun run build` in ui/ first) and fakes the HTTP API,
 the WebSocket /ws, and POST /ota from docs/API.md. It keeps all data in memory.
@@ -13,6 +13,8 @@ broker host "bad" is not reachable.
 --source and --mode seed the stored source and light mode before the start-up migration, to test it.
 --stream on holds the fake DDP stream on for source ddp. Without it, no sender streams.
 --link holds the printer link of a printer source, for example offline to show the printer problem light.
+--product jetpack serves the Panda Jetpack: a 12-pixel ring with the chase effects, a 4-pixel logo light in light.logo and
+state light.logo_frame, and no audio (no music settings, no light.mic, and GET /api/audio returns 404). The default is status.
 """
 import argparse
 import base64
@@ -72,14 +74,107 @@ MUSIC_PALS = ("fixed", "beat", "rainbow")
 MUSIC_RANGES = {"brightness": (0, 100), "speed": (1, 100), "sensitivity": (1, 100)}
 # Secret fields per group, replaced by *_set booleans without credentials.
 SECRETS = {"wifi": ["password", "ap_password"], "printer": ["access_code"], "ha": ["password"]}
+# Main-string effects of Panda Status, in wire order.
+STATUS_FXS = ["static", "breathing", "strobe", "wave", "marquee", "color_cycle", "rainbow", "temperature", "thermometer", "cylon"]
+# The chase effects that only the ring product offers, in wire order after cylon.
+CHASE_FXS = ("chase", "twin_chase", "rainbow_chase")
+# The mock products: the /api/info identity and features, the effect lists, and the device defaults, like the product descriptors.
+PRODUCTS = {
+    "status": {"name": "Panda Status", "project": "panda_status_ng", "hostname": "pandastatus", "ap_ssid": "PandaStatus-DAF0",
+               "ha_id": "panda_status", "led_count": 25,
+               "features": {"audio": True, "logo": False, "ring": False, "diagnostics": False},
+               "effects": STATUS_FXS, "logo_effects": [], "logo_count": 0},
+    "jetpack": {"name": "Panda Jetpack", "project": "panda_jetpack_ng", "hostname": "pandajetpack", "ap_ssid": "PandaJetpack-DAF0",
+                "ha_id": "panda_jetpack", "led_count": 12,
+                "features": {"audio": False, "logo": True, "ring": True, "diagnostics": True},
+                "effects": [fx for fx in STATUS_FXS if fx != "cylon"] + list(CHASE_FXS),
+                "logo_effects": ["static", "breathing", "strobe", "color_cycle", "rainbow"], "logo_count": 4},
+}
+# The served product, set from --product at start.
+PRODUCT = PRODUCTS["status"]
+# Default logo light settings of a product with a logo.
+DEFAULT_LOGO = {"power": True, "effect": "static", "color": "#ffffff", "brightness": 50, "speed": 50}
+# Logo number fields and their ranges, as the firmware checks them.
+LOGO_RANGES = {"brightness": (0, 100), "speed": (1, 100)}
+# The firmware gamma 2.2 table: index is the linear value, value is round(255 * (i/255)^2.2).
+GAMMA = [round(255 * (i / 255) ** 2.2) for i in range(256)]
+
+
+def default_light() -> dict:
+    """Returns the default light settings of the served product: no music without audio, a logo group with a logo light."""
+    L = copy.deepcopy(DEFAULT_LIGHT)  # The light settings to adjust for the product.
+    L["led_count"] = PRODUCT["led_count"]
+    if not PRODUCT["features"]["audio"]:
+        del L["music"], L["idle_music"]
+    if PRODUCT["features"]["logo"]:
+        L["logo"] = copy.deepcopy(DEFAULT_LOGO)
+    return L
 
 
 def check_profile(p: dict) -> None:
-    """Checks a partial light profile from a settings patch. Raises ValueError on a non-object profile or a non-boolean speed_fan; like the firmware, it ignores extra keys."""
+    """Checks a partial light profile from a settings patch. Raises ValueError on a non-object profile, a non-boolean speed_fan, or an
+    effect that the product does not offer; like the firmware, it ignores extra keys."""
     if not isinstance(p, dict):
         raise ValueError("A light profile must be an object")
     if "speed_fan" in p and not isinstance(p["speed_fan"], bool):
         raise ValueError("speed_fan must be true or false")
+    if "effect" in p and p["effect"] not in PRODUCT["effects"]:
+        raise ValueError(f"Effect {p['effect']} is not available on this device")
+
+
+def check_logo(g) -> None:
+    """Checks a partial logo group like the firmware: an object, a logo effect, a #rrggbb color, and whole numbers in range."""
+    if not isinstance(g, dict):
+        raise ValueError('"logo" must be an object')
+    if "power" in g and not isinstance(g["power"], bool):
+        raise ValueError("light.logo.power must be true or false")
+    if "effect" in g and g["effect"] not in PRODUCT["logo_effects"]:
+        raise ValueError("light.logo.effect must be one of: " + ", ".join(PRODUCT["logo_effects"]))
+    if "color" in g:
+        c = g["color"]
+        if not isinstance(c, str) or len(c) != 7 or c[0] != "#" or any(ch not in "0123456789abcdefABCDEF" for ch in c[1:]):
+            raise ValueError("light.logo.color must be a color like #ff8800")
+    for k, (lo, hi) in LOGO_RANGES.items():
+        if k in g:
+            v = g[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not lo <= v <= hi:
+                raise ValueError(f"light.logo.{k} must be a whole number from {lo} to {hi}")
+
+
+def inv_gamma(lin: int) -> int:
+    """Returns the command value whose gamma table entry reaches lin, 0 to 255: the firmware inv_gamma."""
+    cmd = 0  # The command value that walks up from black.
+    while GAMMA[cmd] < lin:
+        cmd += 1
+    return cmd
+
+
+def hue_wheel(hue: int) -> list:
+    """Returns the firmware hue-wheel color for a hue 0 to 255: six sectors of 43 steps at full saturation and value."""
+    sector = hue // 43  # The wheel sector.
+    up = (hue - sector * 43) * 255 // 43  # The rising ramp inside the sector.
+    down = 255 - up  # The falling ramp inside the sector.
+    return [[255, up, 0], [down, 255, 0], [0, 255, up], [0, down, 255], [up, 0, 255]][sector] if sector < 5 else [255, 0, down]
+
+
+def chase_frame(e: str, base: list, u: float, n: int) -> list:
+    """Returns the chase colors of n pixels at the period phase u, 0 to 1, with the firmware Q8 arithmetic, before brightness.
+    The head runs from pixel 0 toward the last pixel; twin_chase adds a head half a lap away; rainbow_chase takes the hue of the phase."""
+    span = n * 256  # The lap length in Q8 units.
+    head = int(u * span)  # The Q8 head position.
+    tail = max(2, n // 3)  # The tail length in whole pixels.
+    col = hue_wheel(int(u * 256) & 255) if e == "rainbow_chase" else base  # The color of every lit pixel.
+
+    def lvl(i: int, h: int) -> int:
+        """Returns the linear level 0 to 255 of pixel i behind the Q8 head h."""
+        d = (h - i * 256) % span  # The Q8 distance behind the head.
+        return 0 if d >= tail * 256 else (((256 - d // tail) * 255) + 128) // 256
+
+    out = []
+    for i in range(n):
+        lin = max(lvl(i, head), lvl(i, (head + 128 * n) % span) if e == "twin_chase" else 0)  # The larger level of the heads.
+        out.append([v * inv_gamma(lin) / 255 for v in col])
+    return out
 
 
 def mode_error(source: str, mode: str) -> str:
@@ -100,7 +195,9 @@ def migrate_light(cfg: dict) -> None:
     and source none with printer becomes manual."""
     L = cfg["light"]
     if cfg["source"] in CONNECTED and L["mode"] == "music":
-        L["mode"], L["idle_music"] = "printer", True
+        L["mode"] = "printer"
+        if "idle_music" in L:
+            L["idle_music"] = True
     elif cfg["source"] in CONNECTED and L["mode"] == "manual":
         L["mode"] = "printer"
     elif cfg["source"] == "ddp" and L["mode"] != "manual":
@@ -181,6 +278,18 @@ def rate(speed: int) -> float:
     return min(1.0, 0.15 + speed / 100 * 0.9)
 
 
+def period_ms(speed: int) -> int:
+    """Returns the firmware animation period of a speed in milliseconds, pd_fx_period_ms: 8000 ms at speed 1 down to 500 ms at speed 100.
+    The rounded exponential formula reproduces every entry of the firmware k_period_ms table."""
+    s = max(1, min(100, int(speed) or 1))  # The clamped speed.
+    return int(8000 * (1 / 16) ** ((s - 1) / 99) + 0.5)
+
+
+def fx_rate(effect: str, speed: int) -> float:
+    """Returns the effect cycles per second: one firmware period per lap for the chase effects, the mock rate for the others."""
+    return 1000 / period_ms(speed) if effect in CHASE_FXS else rate(speed)
+
+
 def heater_heating(actual, target, cold: float) -> bool:
     """Returns True when a heater has known readings and is more than 5 deg C under a target above its cold point."""
     return (actual is not None and target is not None
@@ -197,16 +306,16 @@ def defaults(setup: bool) -> dict:
     """Returns a settings document. setup=True gives a fresh device."""
     return {
         "version": 1,
-        "device": {"hostname": "pandastatus", "lang": "en", "setup_done": not setup},
+        "device": {"hostname": PRODUCT["hostname"], "lang": "en", "setup_done": not setup},
         "wifi": {"ssid": "" if setup else "Workshop-2G", "password": "" if setup else "secret123", "ap_mode": "auto",
-                 "ap_ssid": "PandaStatus-DAF0", "ap_password": "987654321", "ap_ip": "192.168.254.1"},
+                 "ap_ssid": PRODUCT["ap_ssid"], "ap_password": "987654321", "ap_ip": "192.168.254.1"},
         "source": "bambu",
         "printer": {"name": "" if setup else "Workshop P1S", "serial": "" if setup else "01P00A3B1234567",
                     "ip": "" if setup else "192.168.1.42", "access_code": "" if setup else "12345678",
                     "model": "" if setup else "C12", "auto_address": True},
         "ha": {"enabled": not setup, "host": "" if setup else "192.168.1.10", "port": 1883, "user": "" if setup else "panda",
                "password": "" if setup else "mqttpass", "discovery": True},
-        "light": copy.deepcopy(DEFAULT_LIGHT),
+        "light": default_light(),
     }
 
 
@@ -243,7 +352,9 @@ class Mock:
         self.fx_pos = 0.0  # Effect position: the time integral of the speed rate, so speed changes do not jump.
         self.fx_at = time.monotonic()  # Time of the last effect position update.
         self.beat_seq = 0  # Fake beat counter for GET /api/audio. It only grows.
-        self.event("info", "Started Panda Status 1.0.0")
+        self.logo_pos = 0.0  # Logo effect position: the time integral of the logo speed rate.
+        self.logo_at = time.monotonic()  # Time of the last logo effect position update.
+        self.event("info", f"Started {PRODUCT['name']} 1.0.0")
         if not setup:
             self.event("info", "Connected to Workshop-2G, IP 192.168.1.57")
             self.event("info", "Connected to Workshop P1S at 192.168.1.42")
@@ -309,6 +420,14 @@ class Mock:
             for k, val in v.items():
                 if k.endswith("_set"):
                     continue
+                if g == "light" and k in ("music", "idle_music") and not PRODUCT["features"]["audio"]:
+                    if k == "idle_music" and val is False:
+                        continue
+                    raise ValueError("This device has no microphone, so music settings are not available")
+                if g == "light" and k == "mode" and val == "music" and not PRODUCT["features"]["audio"]:
+                    raise ValueError("This device has no microphone, so music mode is not available")
+                if g == "light" and k == "logo" and not PRODUCT["features"]["logo"]:
+                    raise ValueError("This device has no logo light")
                 if k not in self.cfg[g]:
                     raise ValueError(f"Unknown setting {g}.{k}")
                 if k in SECRETS.get(g, []) and val == "":
@@ -322,6 +441,8 @@ class Mock:
                         check_profile(val)
                     if k == "music":
                         check_music(val)
+                    if k == "logo":
+                        check_logo(val)
                     self.cfg[g][k].update(val)
                 elif k == "states":
                     for s, p in val.items():
@@ -454,12 +575,14 @@ class Mock:
     def mic(self) -> str:
         """Returns the fake microphone state like the firmware: running with the power on, no restart or update, and music mode or idle music, otherwise off."""
         L = self.cfg["light"]
+        if not PRODUCT["features"]["audio"]:
+            return "off"
         return "running" if L["power"] and time.monotonic() >= self.down_until and (L["mode"] == "music" or self.idle_music_on()) else "off"
 
     def idle_music_on(self) -> bool:
         """Returns True when idle music is set: printer mode, a printer source, and light.idle_music on."""
         L = self.cfg["light"]
-        return L["mode"] == "printer" and self.cfg["source"] in CONNECTED and L["idle_music"]
+        return L["mode"] == "printer" and self.cfg["source"] in CONNECTED and L.get("idle_music", False)
 
     def stream_on(self) -> bool:
         """Returns True while the fake DDP stream drives the bar: source ddp, the power on, no color test or preview, and a sender that streams."""
@@ -511,7 +634,7 @@ class Mock:
         base = [int(prof["color"][i:i + 2], 16) for i in (1, 3, 5)]
         k = prof["brightness"] / 100 * L["brightness"] / 100
         # The effect position grows by the time step times the rate of the effective speed, so a speed change does not jump.
-        self.fx_pos += (t - self.fx_at) * rate(eff_speed(prof, pr["fan"] if pr["link"] == "live" else None))
+        self.fx_pos += (t - self.fx_at) * fx_rate(prof["effect"], eff_speed(prof, pr["fan"] if pr["link"] == "live" else None))
         self.fx_at = t
         x = self.fx_pos
         pct = pr["progress"] if state == "printing" and pr["progress"] is not None else -1
@@ -528,9 +651,12 @@ class Mock:
         full = lit >> 8  # The fully lit pixel count.
         boundary = (lit & 0xff) / 256  # The lit fraction of the boundary pixel.
         rest = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]  # Color above the fill boundary and of the progress fill.
+        chase = chase_frame(e, base, x % 1, n) if e in CHASE_FXS else None  # The chase colors, only for a chase effect.
         out = []
         for i in range(n):
-            if e in ("temperature", "thermometer"):
+            if chase:
+                c = chase[i]
+            elif e in ("temperature", "thermometer"):
                 level = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(2 * math.pi * (i / n - x)))  # The wave level of this pixel, 0.25 to 1.
                 if not known:
                     c = [v * level for v in base]
@@ -567,8 +693,39 @@ class Mock:
             if prof["fill"] and pct >= 0 and e not in ("temperature", "thermometer") and i >= round(n * pct / 100):
                 c = rest
             out.append("".join(f"{max(0, min(255, int(v * k))):02x}" for v in c))
-        if L["reverse"]:
+        # The firmware publishes the logical frame before reverse; the status mock keeps its old reversed frame.
+        if L["reverse"] and not PRODUCT["features"]["ring"]:
             out.reverse()
+        return "".join(out)
+
+    def logo_frame(self) -> str:
+        """Renders the logo frame as hex rrggbb per logo pixel from light.logo, independent of the master power, standby, and the printer.
+        It is dark during the color test. The effects follow the main frame approximations; brightness is the logo brightness alone."""
+        g = self.cfg["light"]["logo"]  # The logo settings.
+        n = PRODUCT["logo_count"]  # The logo pixel count.
+        t = time.monotonic()
+        # The logo position grows by the time step times the rate of the logo speed, so a speed change does not jump.
+        self.logo_pos += (t - self.logo_at) * rate(g["speed"])
+        self.logo_at = t
+        x = self.logo_pos
+        if not g["power"] or t < self.color_test_until:
+            return "000000" * n
+        base = [int(g["color"][i:i + 2], 16) for i in (1, 3, 5)]  # The logo color.
+        k = g["brightness"] / 100  # The logo brightness factor.
+        e = g["effect"]  # The logo effect.
+        out = []
+        for i in range(n):
+            if e == "breathing":
+                c = [v * (0.15 + 0.85 * (0.5 - 0.5 * math.cos(2 * math.pi * x))) for v in base]
+            elif e == "strobe":
+                c = base if (x * 3) % 1 < 0.5 else [0, 0, 0]
+            elif e == "color_cycle":
+                c = [v * 255 for v in colorsys.hsv_to_rgb((x * 0.2) % 1, 1, 1)]
+            elif e == "rainbow":
+                c = [v * 255 for v in colorsys.hsv_to_rgb((i / n - x * 0.25) % 1, 1, 1)]
+            else:
+                c = base
+            out.append("".join(f"{max(0, min(255, int(v * k))):02x}" for v in c))
         return "".join(out)
 
     def stream_frame(self, n: int, t: float) -> str:
@@ -579,7 +736,8 @@ class Mock:
         for i in range(n):
             c = colorsys.hsv_to_rgb((i / n + t * 0.15) % 1, 1, 1)  # The sender's color for pixel i.
             out.append("".join(f"{max(0, min(255, int(v * 255 * k))):02x}" for v in c))
-        if L["reverse"]:
+        # The ring product publishes the logical frame and the UI applies reverse; the status mock keeps its old reversed frame.
+        if L["reverse"] and not PRODUCT["features"]["ring"]:
             out.reverse()
         return "".join(out)
 
@@ -671,19 +829,24 @@ class Mock:
         now = time.monotonic()
         L = self.cfg["light"]
         w = self.cfg["wifi"]
+        light = {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": self.light_state(pr) == "finished",
+                 "preview": {"state": self.preview[0], "left_s": math.ceil(self.preview[1] - now)} if self.preview else None,
+                 "color_test": now < self.color_test_until, "mic": self.mic(), "stream": self.stream_on(), "frame": self.frame(pr)}  # The light part.
+        if not PRODUCT["features"]["audio"]:
+            del light["mic"]  # A product without audio omits the microphone state.
+        if PRODUCT["features"]["logo"]:
+            light["logo_frame"] = self.logo_frame()
         return {
             "uptime_s": int(now - T0),
             "printer": pr,
-            "light": {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": self.light_state(pr) == "finished",
-                      "preview": {"state": self.preview[0], "left_s": math.ceil(self.preview[1] - now)} if self.preview else None,
-                      "color_test": now < self.color_test_until, "mic": self.mic(), "stream": self.stream_on(), "frame": self.frame(pr)},
+            "light": light,
             "wifi": {"configured": bool(w["ssid"]), "connected": self.wifi["connected"], "ssid": w["ssid"] if self.wifi["connected"] else "",
                      "ip": "192.168.1.57" if self.wifi["connected"] else "", "rssi": -52 if self.wifi["connected"] else 0,
                      "since_s": int(self.wifi["since"] - T0) if self.wifi["connected"] else None,
                      "error": self.wifi["error"], "ap_on": not self.wifi["connected"] or w["ap_mode"] == "always",
                      "ap_ip": w["ap_ip"], "ap_ssid": w["ap_ssid"]},
             "ha": {"enabled": self.cfg["ha"]["enabled"], "connected": self.ha["connected"] and self.cfg["ha"]["enabled"],
-                   "error": self.ha["error"], "base": "panda_status/188b0eafdaf0"},
+                   "error": self.ha["error"], "base": f"{PRODUCT['ha_id']}/188b0eafdaf0"},
             "setup_done": self.cfg["device"]["setup_done"],
             "log_seq": self.seq,
         }
@@ -715,7 +878,7 @@ class Mock:
         elif name == "refresh":
             self.event("info", "Asked the printer for a full report")
         elif name == "lighting_reset":
-            self.cfg["light"] = copy.deepcopy(DEFAULT_LIGHT)
+            self.cfg["light"] = default_light()
             migrate_light(self.cfg)  # The default mode is printer; source none and source ddp need My color (manual).
             self.event("info", "Light settings reset")
         elif name == "factory_reset":
@@ -796,13 +959,17 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/settings":
                 return self.send_json(200, MOCK.settings(parse_qs(u.query).get("credentials") == ["1"]))
             if u.path == "/api/info":
-                return self.send_json(200, {"product": "Panda Status V1", "version": MOCK.version, "project": "panda_status_ng",
+                return self.send_json(200, {"product": PRODUCT["name"], "version": MOCK.version, "project": PRODUCT["project"],
+                                            "features": PRODUCT["features"], "effects": PRODUCT["effects"],
+                                            "logo_effects": PRODUCT["logo_effects"], "logo_count": PRODUCT["logo_count"],
                                             "build": MOCK.build, "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4",
                                             "running": "app0", "safe_mode": False, "inactive": {"label": "app1", "project": "panda_status", "version": "V2.0.0",
                                                                             "valid": True, "is_stock": True},
                                             "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}})
             if u.path == "/api/log":
                 return self.send_json(200, {"seq": MOCK.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in MOCK.log]})
+            if u.path == "/api/audio" and not PRODUCT["features"]["audio"]:
+                return self.send_json(404, {"ok": False, "error": "This device has no microphone"})
             if u.path == "/api/audio":
                 # Bring-up diagnostics in the docs/API.md "Audio diagnostics" shape. gain_db and reset are ignored and the statistics stay static.
                 # level and beat_seq move only while the fake microphone runs (music mode with the power on).
@@ -922,6 +1089,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--product", choices=list(PRODUCTS), default="status", help="the mock product; jetpack has a ring, a logo light, and no audio")
     ap.add_argument("--setup", action="store_true", help="start as a fresh device that needs setup")
     ap.add_argument("--no-ws", action="store_true", help="refuse WebSocket connections to test polling")
     ap.add_argument("--phase", choices=["idle", "preparing", "printing", "paused", "finished", "failed"], help="hold one printer phase")
@@ -931,9 +1099,10 @@ if __name__ == "__main__":
     ap.add_argument("--stream", choices=["on"], help="hold the fake DDP stream of source ddp on; without it no sender streams")
     ap.add_argument("--link", choices=["connecting", "waiting", "stale", "offline", "auth_failed"], help="hold the printer link of a printer source")
     ARGS = ap.parse_args()
+    PRODUCT = PRODUCTS[ARGS.product]
     Mock.follow = ARGS.follow
     Mock.stream_hold = ARGS.stream == "on"
     Mock.link_hold = ARGS.link
     MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
-    print(f"Panda Status mock on http://127.0.0.1:{ARGS.port}/")
+    print(f"{PRODUCT['name']} mock on http://127.0.0.1:{ARGS.port}/")
     ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()

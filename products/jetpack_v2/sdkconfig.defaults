@@ -1,4 +1,4 @@
-# Panda Jetpack v2 maintenance firmware: ESP32-C3, 4 MB flash, DIO 80 MHz (same as the status product).
+# Panda Jetpack v2 light firmware: ESP32-C3, 4 MB flash, DIO 80 MHz (same as the status product).
 # The minimum chip revision stays at the ESP-IDF v5.5 default (v0.3) because the stock bootloader enforces it.
 CONFIG_IDF_TARGET="esp32c3"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
@@ -11,11 +11,19 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 # The stock bootloader has app rollback off. Keep it off so app and bootloader agree.
 # CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is not set
 
-# Web server. pd_web.c needs WebSocket support to compile, although this firmware serves no WebSocket.
+# Web server with WebSocket.
 CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
 CONFIG_LWIP_MAX_SOCKETS=16
+
+# Bambu printers use a self-signed certificate. Read-only LAN monitoring connects without a CA.
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
+# Allocate TLS record buffers only while in use, to save RAM on the C3.
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
 
 # A task that starves the idle task for 5 s resets the chip, so the boot guard counts a CPU hog as a crash.
 CONFIG_ESP_TASK_WDT_EN=y

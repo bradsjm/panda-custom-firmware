@@ -8,11 +8,11 @@ directory per product. A directory or a mention in these notes is not a support 
 | Product | State | Details |
 |---|---|---|
 | `status` | Supported. The current product. | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md). |
-| `jetpack_v2` | Panda Jetpack v2. Buildable maintenance firmware, not yet installed on a device. | Wi-Fi setup, app OTA, return to stock, and read-only diagnostics over Wi-Fi only, because the device has no USB access. No light, fan, or printer function. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md). |
+| `jetpack_v2` | Panda Jetpack v2. Buildable light firmware, version 0.2.0, not yet installed on a device. | Shared light firmware with a 12-pixel ring and a separate 4-pixel logo light. It shows printer status, works with Home Assistant over MQTT, and keeps network and device settings. It has no audio. The fan speed uses a local PWM input, and read-only diagnostics are on. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md). |
 | Panda Breath, PWR | Candidate future products. | Not supported. There is no product directory, build target, or install path. The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation. |
 
-The supported firmware version is `PROJECT_VER` in `products/status/CMakeLists.txt`. Do not copy the
-current version into another file.
+Each product version is `PROJECT_VER` in its own `CMakeLists.txt`. Do not copy the current version into
+another file.
 
 V1 hardware checks in this repository are historical. A check on 2026-11-01 used firmware version 0.1.6,
 which started from `app0` under the stock bootloader on the owner's unit. The checks covered setup over
@@ -28,10 +28,10 @@ Shared source:
 |---|---|
 | `components/pd_common/` | Light firmware modules, `pd.h`, and the embedded UI asset. |
 | `ui/` | Preact and TypeScript UI, API client, mock server, and build. |
-| `test/host/` | Host C tests for shared logic and the status light firmware. |
+| `test/host/` | Host C tests for shared logic and the light firmware. |
 | `test/tools/` | Offline tests for the product helper and the root and V1 scripts. |
 | `tools/` | Root product-aware scripts and `tools/product.sh`. |
-| `docs/` | Status behavior, wire contract, and V1 hardware evidence. |
+| `docs/` | Shared light behavior, wire contract, and V1 hardware evidence. |
 
 Each product owns its directory under `products/<slug>/`:
 
@@ -90,14 +90,15 @@ covers the app-only writes, USB recovery, and the stock return conditions.
 | Document | Scope |
 |---|---|
 | [`products/status/README.md`](products/status/README.md) | V1 onboarding, source map, partition layout, and recorded checks. |
-| [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md) | Jetpack v2 maintenance firmware, its HTTP routes, and the recorded device evidence. |
-| [`docs/DESIGN.md`](docs/DESIGN.md) | Status light behavior, design decisions, and recovery limits. |
-| [`docs/API.md`](docs/API.md) | Status light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
+| [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md) | Jetpack v2 light firmware, its product facts, and the recorded device evidence. |
+| [`docs/DESIGN.md`](docs/DESIGN.md) | Shared light behavior, product differences, design decisions, and recovery limits. |
+| [`docs/API.md`](docs/API.md) | Shared light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
 | [`docs/hardware.md`](docs/hardware.md) | V1 hardware facts, stock firmware analysis, and evidence limits. |
 | [`components/pd_common/pd.h`](components/pd_common/pd.h) | C module contract for the shared light firmware. |
 
-`docs/API.md` and `docs/DESIGN.md` describe the status light firmware only. `docs/hardware.md` records V1
-evidence only. They do not extend the status lighting API to another product, including PWR.
+`docs/API.md` and `docs/DESIGN.md` cover the shared light firmware for `status` and `jetpack_v2`.
+The product sections in each document list the differences. `docs/hardware.md` records V1 evidence only.
+These documents do not extend the lighting API to PWR or another candidate product.
 
 ## Tests
 
@@ -112,7 +113,7 @@ bash test/host/bootguard/run.sh # crash-loop fallback rules
 bash test/tools/run.sh          # product metadata and script behavior with offline stubs
 ```
 
-The host tests cover shared C logic and the status light firmware. `test/tools/run.sh` covers the product
+The host tests cover shared C logic and the light firmware. `test/tools/run.sh` covers the product
 helper and the root and V1 scripts. Its stubs replace Docker, network tools, and device calls.
 
 The UI has a local mock server for browser testing: `python3 ui/devserver.py`. The mock accepts the

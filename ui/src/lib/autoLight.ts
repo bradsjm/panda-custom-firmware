@@ -7,8 +7,10 @@ import { t } from '../i18n';
 import { toast } from '../parts/Toast';
 import { cfg } from '../store';
 
-/* A partial light settings change. Nested profiles may also be partial, as POST /api/settings allows. */
-export type LightPatch = { [K in keyof LightSettings]?: LightSettings[K] extends object ? Partial<LightSettings[K]> : LightSettings[K] };
+/* A partial light settings change. Nested profiles and the optional music and logo groups may also be partial, as POST /api/settings allows. */
+export type LightPatch = {
+  [K in keyof LightSettings]?: NonNullable<LightSettings[K]> extends object ? Partial<NonNullable<LightSettings[K]>> : LightSettings[K]
+};
 
 /* The state of the last at-once save, which the Beacon shows as a small status. */
 export const autoState = signal<'idle' | 'saving' | 'saved' | 'failed'>('idle');

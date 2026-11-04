@@ -1,17 +1,20 @@
 /* The Lights page for everyday use: power, brightness, and Now showing, then the light settings that the printer source allows.
  * With source none the user picks My color or Music. With ddp the page edits My color as the light between streams.
  * With a printer source the bar always shows printer status: themes, a link to Printer lights, and Between prints.
+ * A product with a logo light splits the page into Ring and Logo tabs. Without audio, music mode and Between prints hide.
  * Every change saves at once with a partial POST /api/settings, so the page has no Save bar. */
 import type { JSX } from 'preact';
-import type { LightMode, Profile } from '../api/types';
+import { signal } from '@preact/signals';
+import type { Fx, LightMode, LogoSettings, Profile } from '../api/types';
 import { cmd } from '../api/http';
 import { t } from '../i18n';
 import { audioLines, chevronRight, eye, lightbulb, power, square } from '../icons';
-import { useAutoLight } from '../lib/autoLight';
-import { effSpeed, fxFrame, liveTemp } from '../lib/fx';
+import { useAutoLight, type LightPatch } from '../lib/autoLight';
+import { effSpeed, fxFrame, lift, liveTemp, parseFrame } from '../lib/fx';
+import { fxName } from '../lib/format';
 import { nowShowing } from '../lib/now';
 import { THEMES } from '../lib/themes';
-import { cfg, connected, printerSet, receiver, screen, st } from '../store';
+import { cfg, connected, features, info, logoFxs, printerSet, receiver, screen, st } from '../store';
 import { Icon } from '../parts/Icon';
 import { LedStrip } from '../parts/LedStrip';
 import { MusicBlock } from '../parts/MusicBlock';
@@ -52,6 +55,92 @@ function NowRow(): JSX.Element | null {
   );
 }
 
+/* The views of the Lights page on a product with a logo light. */
+type LightsTab = 'ring' | 'logo';
+/* The views in tab order. */
+const TABS: readonly LightsTab[] = ['ring', 'logo'];
+/* The open view. */
+const tab = signal<LightsTab>('ring');
+
+/* The Ring and Logo tabs. Arrow keys, Home, and End move between them, as in the WAI-ARIA tabs pattern. */
+function LightTabs({ ringLabel }: { ringLabel: string }): JSX.Element {
+  /* onKey: moves to the previous, next, first, or last tab and focuses it. */
+  const onKey = (e: KeyboardEvent): void => {
+    /* i: the index of the open tab; to: the index of the tab to open, or -1 for another key. */
+    const i = TABS.indexOf(tab.value);
+    const to = e.key === 'ArrowRight' ? (i + 1) % TABS.length
+      : e.key === 'ArrowLeft' ? (i + TABS.length - 1) % TABS.length
+        : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    tab.value = TABS[to];
+    document.getElementById(`lt-${TABS[to]}`)?.focus();
+  };
+  return (
+    <div class="seg ltabs" role="tablist" aria-labelledby="h-lights">
+      {TABS.map(k => (
+        <button
+          key={k}
+          type="button"
+          role="tab"
+          id={`lt-${k}`}
+          aria-selected={tab.value === k}
+          aria-controls={`lp-${k}`}
+          tabIndex={tab.value === k ? 0 : -1}
+          onClick={() => (tab.value = k)}
+          onKeyDown={onKey}
+        >
+          {k === 'ring' ? ringLabel : t('logo')}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* The Logo view: power, brightness, the live logo frame, and the effect, color, and speed of light.logo. */
+function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: boolean) => void }): JSX.Element {
+  /* n: the logo pixel count. */
+  const n = info.value?.logo_count || 4;
+  return (
+    <div class="group">
+      <div class="panel">
+        <div class="row">
+          <Icon i={power} />
+          <div class="grow"><b id="logoL">{t('logo')}</b><small>{t('logo_h')}</small></div>
+          <input type="checkbox" role="switch" id="logoPower" aria-label={t('logo_on')} checked={lg.power} onChange={e => set({ logo: { power: e.currentTarget.checked } })} />
+        </div>
+        <label class="field">
+          <span><span>{t('brightness')}</span> <output>{lg.brightness}%</output></span>
+          <input type="range" min="0" max="100" id="logoBri" value={lg.brightness} onInput={e => set({ logo: { brightness: +e.currentTarget.value } }, true)} />
+        </label>
+        <div class="editor" id="logoEd">
+          {/* The preview shows the live logo frame from the device, pixel 0 on the left, with dim values lifted like the drawn light. */}
+          <LedStrip n={n} class="mini edstrip logostrip" frame={() => lift(parseFrame(st.value?.light.logo_frame))} />
+          <div class="form2">
+            <label>
+              <span class="lbl">{t('effect')}</span>
+              <select data-lk="effect" value={lg.effect} onChange={e => set({ logo: { effect: e.currentTarget.value as Fx } })}>
+                {logoFxs.value.map(k => <option key={k} value={k}>{fxName(k)}</option>)}
+              </select>
+            </label>
+            <label>
+              <span class="lbl">{t('color')}</span>
+              <span class="color">
+                <input type="color" data-lk="color" value={lg.color} aria-label={t('color_of', t('logo'))} onInput={e => set({ logo: { color: e.currentTarget.value } }, true)} />
+                <span class="mono" data-hex>{lg.color}</span>
+              </span>
+            </label>
+            <label>
+              <span class="lbl">{t('speed')} <output>{lg.speed}</output></span>
+              <input type="range" min="1" max="100" value={lg.speed} data-lk="speed" onInput={e => set({ logo: { speed: +e.currentTarget.value } }, true)} />
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* The Lights page. */
 export function Lights(): JSX.Element | null {
   /* v: the light settings with the user's pending edits; set: saves one change; hold: pins edited controls during a drag. */
@@ -59,19 +148,25 @@ export function Lights(): JSX.Element | null {
   /* c, s: the settings and state documents. */
   const c = cfg.value, s = st.value;
   if (!c || !v) return null;
+  /* f: the product features; audio: true when music mode and idle music exist; ringLabel: the name of the main light. */
+  const f = features.value;
+  const audio = f.audio;
+  const ringLabel = t(f.ring ? 'ring' : 'light_bar');
   /* con: true with a printer source, so the bar shows printer status; rx: true with the DDP receiver, which allows only My color;
    * choice: what the bar shows. */
   const con = connected.value;
   const rx = receiver.value;
-  const choice: LightMode = con ? 'printer' : !rx && v.mode === 'music' ? 'music' : 'manual';
+  const choice: LightMode = con ? 'printer' : !rx && audio && v.mode === 'music' ? 'music' : 'manual';
   /* manualTitle: the title of the My color editor, which reads Between streams with the receiver. */
   const manualTitle = rx ? t('between_streams') : t('show_manual');
   /* im: true when Between prints is Music; meter: true when the music block shows on this screen. */
-  const im = con && !!v.idle_music;
-  const meter = (choice === 'music' || im) && screen.value === 'lights';
+  const im = audio && con && !!v.idle_music;
+  const meter = (choice === 'music' || im) && screen.value === 'lights' && (!f.logo || tab.value === 'ring');
   /* fan, tp: the live part-cooling fan and heater temperatures that the My color preview uses. */
   const fan = s?.printer.link === 'live' ? s.printer.fan : null;
   const tp = liveTemp(s?.printer);
+  /* n: the LED count of the ring preview. */
+  const n = v.led_count || 12;
   /* setManual: saves the changed fields of My color, after the debounce when only sliders or colors changed. */
   const setManual = (np: Profile): void => {
     /* keys: the changed fields. */
@@ -79,22 +174,24 @@ export function Lights(): JSX.Element | null {
     if (!keys.length) return;
     set({ manual: Object.fromEntries(keys.map(k => [k, np[k]])) }, keys.every(k => SLOW_KEYS.includes(k)));
   };
-  /* music: the shared music block with the live microphone state. */
-  const music = (
-    <MusicBlock
-      m={v.music}
-      set={(p, slow) => set({ music: p }, slow)}
-      meter={meter}
-      micState={s?.light.mic ?? 'off'}
-      power={s?.light.power ?? v.power}
-    />
-  );
-  return (
-    <section class="screen" data-screen="lights" aria-labelledby="h-lights" hidden={screen.value !== 'lights'} onPointerDown={hold}>
-      <h1 id="h-lights">{t('nav_lights')}</h1>
+  /* music: the shared music block with the live microphone state, or null on a product without audio. */
+  const music = audio && v.music
+    ? (
+      <MusicBlock
+        m={v.music}
+        set={(p, slow) => set({ music: p }, slow)}
+        meter={meter}
+        micState={s?.light.mic ?? 'off'}
+        power={s?.light.power ?? v.power}
+      />
+    )
+    : null;
+  /* ring: the light controls of the main LEDs, the whole page without a logo light. */
+  const ring = (
+    <>
       <div class="group">
         <div class="panel">
-          <div class="row"><Icon i={power} /><div class="grow"><b>{t('light_bar')}</b></div><PowerSwitch /></div>
+          <div class="row"><Icon i={power} /><div class="grow"><b>{ringLabel}</b></div><PowerSwitch label={f.ring ? t('ring_on') : undefined} /></div>
           <label class="field" id="briField">
             <span><span>{t('brightness')}</span> <output id="briOut">{v.brightness}%</output></span>
             <input type="range" min="0" max="100" id="bri" value={v.brightness} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
@@ -102,7 +199,8 @@ export function Lights(): JSX.Element | null {
           <NowRow />
         </div>
       </div>
-      {con || rx
+      {/* Without audio, My color is the only choice, so the picker hides. */}
+      {con || rx || !audio
         ? null
         : (
           <div class="group">
@@ -136,19 +234,24 @@ export function Lights(): JSX.Element | null {
                 )
                 : null}
             </div>
-            <div class="group" id="betweenGroup">
-              <h2 id="betweenL">{t('between')}</h2>
-              <div class="panel">
-                <div class="segrow">
-                  <div class="seg wide" role="group" aria-labelledby="betweenL" aria-describedby="betweenH">
-                    <button type="button" data-between="idle" aria-pressed={!im} onClick={() => set({ idle_music: false })}>{t('between_idle')}</button>
-                    <button type="button" data-between="music" aria-pressed={im} onClick={() => set({ idle_music: true })}>{t('show_music')}</button>
+            {/* Between prints chooses the Idle light or music, so it exists only with audio. */}
+            {audio
+              ? (
+                <div class="group" id="betweenGroup">
+                  <h2 id="betweenL">{t('between')}</h2>
+                  <div class="panel">
+                    <div class="segrow">
+                      <div class="seg wide" role="group" aria-labelledby="betweenL" aria-describedby="betweenH">
+                        <button type="button" data-between="idle" aria-pressed={!im} onClick={() => set({ idle_music: false })}>{t('between_idle')}</button>
+                        <button type="button" data-between="music" aria-pressed={im} onClick={() => set({ idle_music: true })}>{t('show_music')}</button>
+                      </div>
+                      <small class="hint fieldhint" id="betweenH">{t('between_h')}</small>
+                    </div>
+                    {im ? music : null}
                   </div>
-                  <small class="hint fieldhint" id="betweenH">{t('between_h')}</small>
                 </div>
-                {im ? music : null}
-              </div>
-            </div>
+              )
+              : null}
           </>
         )
         : null}
@@ -158,7 +261,10 @@ export function Lights(): JSX.Element | null {
             <h2>{manualTitle}</h2>
             <div class="panel">
               <div class="editor" id="manualEd">
-                <LedStrip n={20} class="mini edstrip" frame={(tm, pos) => fxFrame(v.manual, tm, 20, 60, pos(effSpeed(v.manual, fan)), tp)} />
+                {/* A ring product previews My color on a ring of its LED count; the bar previews on a 20-LED strip. */}
+                {f.ring
+                  ? <LedStrip key="ring" n={n} class="ring ringmini edstrip" ring={{ reverse: v.reverse }} frame={(tm, pos) => fxFrame(v.manual, tm, n, 60, pos(effSpeed(v.manual, fan), v.manual.effect), tp)} />
+                  : <LedStrip key="bar" n={20} class="mini edstrip" frame={(tm, pos) => fxFrame(v.manual, tm, 20, 60, pos(effSpeed(v.manual, fan), v.manual.effect), tp)} />}
                 <div class="form2">
                   <ProfileFields p={v.manual} label={manualTitle} onChange={setManual}>
                     {rx ? <p class="hint full" id="betweenStreamsH">{t('between_streams_h')}</p> : null}
@@ -177,6 +283,20 @@ export function Lights(): JSX.Element | null {
           </div>
         )
         : null}
+    </>
+  );
+  return (
+    <section class="screen" data-screen="lights" aria-labelledby="h-lights" hidden={screen.value !== 'lights'} onPointerDown={hold}>
+      <h1 id="h-lights">{t('nav_lights')}</h1>
+      {f.logo && v.logo
+        ? (
+          <>
+            <LightTabs ringLabel={ringLabel} />
+            <div role="tabpanel" id="lp-ring" aria-labelledby="lt-ring" hidden={tab.value !== 'ring'}>{ring}</div>
+            <div role="tabpanel" id="lp-logo" aria-labelledby="lt-logo" hidden={tab.value !== 'logo'}><LogoTab lg={v.logo} set={set} /></div>
+          </>
+        )
+        : ring}
     </section>
   );
 }

@@ -421,3 +421,28 @@ html[data-ready] .loading{display:none}
 .stepper button:disabled{opacity:.45;cursor:not-allowed;background:none}
 /* Changed elsewhere in the save bar: the warning text color tells the user to reload. */
 .savebar[data-moved] .grow{color:var(--warn-text)}
+/* Ring products (features.ring): the drawn ring and logo sit beside the caption in the Beacon. */
+.ringrow{max-width:848px;margin:0 auto;display:flex;align-items:center;gap:16px}
+.ringrow .cap{flex:1;min-width:0;margin:0}
+.ringdev{display:flex;align-items:center;gap:10px;flex:none}
+/* The ring housing stays dark in both themes, like the bar housing, with a dark center and a frosted highlight. */
+.ringhouse{position:relative;width:64px;height:64px;border-radius:50%;background:linear-gradient(#2B2E33,#121316 60%);
+ box-shadow:0 0 0 1px rgb(0 0 0/.5),0 8px 24px -6px var(--glow);transition:box-shadow .4s}
+.ringhouse::before{content:"";position:absolute;inset:18px;border-radius:50%;background:#0B0C0E;box-shadow:0 0 0 1px rgb(255 255 255/.06)}
+.ringhouse::after{content:"";position:absolute;inset:3px;border-radius:50%;background:linear-gradient(rgb(255 255 255/.12),rgb(255 255 255/0) 55%);pointer-events:none}
+.ringhouse .ring{position:absolute;inset:0}
+/* A ring of LEDs: each LED turns by --a around the center and sits --r out from it. --circ is the LED circle length. */
+.ring{display:block;--r:24px;--circ:150px}
+.ring i{position:absolute;left:50%;top:50%;width:clamp(2px,calc(var(--circ) / var(--n,12) - 3px),8px);height:10px;
+ transform:translate(-50%,-50%) rotate(var(--a,0deg)) translateY(calc(-1 * var(--r)));border-radius:3px;background:var(--c,#050505);box-shadow:0 0 9px 1px var(--c,transparent)}
+.ringhouse .ring i{transition:background-color .45s linear,box-shadow .45s linear}
+/* The ring preview at the top of an editor. */
+.ring.ringmini{position:relative;width:88px;height:88px;margin:0 0 12px;border-radius:50%;background:#121316;--r:33px;--circ:207px}
+.ring.ringmini i{height:12px;box-shadow:none}
+/* The drawn logo light: a small dark pill with its LEDs in a row, pixel 0 on the left. */
+.logohouse{width:52px;height:20px;padding:5px 7px;border-radius:10px;background:linear-gradient(#2B2E33,#121316 60%);box-shadow:0 0 0 1px rgb(0 0 0/.5)}
+/* The live logo preview in the Logo editor. */
+.mini.logostrip{max-width:128px;height:16px}
+/* Tabs that switch the views of a page use the segmented control look. */
+.ltabs{margin:0 0 16px}
+.seg button[aria-selected=true]{background:var(--panel);color:var(--text);box-shadow:var(--shadow-1),0 0 0 1px var(--line)}

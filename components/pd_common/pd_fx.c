@@ -300,6 +300,9 @@ static uint32_t cycle_ms(pd_fx_t fx, uint8_t speed)
     case PD_FX_TEMPERATURE:
     case PD_FX_THERMOMETER:
     case PD_FX_CYLON:
+    case PD_FX_CHASE:
+    case PD_FX_TWIN_CHASE:
+    case PD_FX_RAINBOW_CHASE:
         return period;
     case PD_FX_STROBE:
         return strobe_flash_ms(period);
@@ -422,6 +425,43 @@ void pd_fx_fill(pd_fx_frame_t *out, size_t count, pd_rgb_t color, pd_rgb_t rest,
     if (out->count > 0 && progress >= 0) {
         fill_mask(out, rest, progress);
     }
+}
+
+/** Returns the tail length in pixels of the chase effects: a third of the strip, at least two pixels. */
+static uint32_t chase_tail_pixels(size_t n)
+{
+    /* A short strip still shows a two-pixel tail, so a one- or two-pixel strip stays lit. */
+    return n / 3u > 2u ? (uint32_t)(n / 3u) : 2u;
+}
+
+/** Returns the Q8 distance behind a chase head of one pixel, wrapped into the ring of n pixels. */
+static uint32_t chase_distance_q8(uint32_t head_q8, size_t index, size_t n)
+{
+    /* The ring length in Q8 pixel units, so the wrapped distance keeps its fraction. */
+    int32_t span_q8 = (int32_t)((uint32_t)n * 256u);
+    /* The signed distance from the pixel to the head, before the wrap into one ring. */
+    int32_t diff_q8 = (int32_t)head_q8 - (int32_t)((uint32_t)index * 256u);
+
+    diff_q8 %= span_q8;
+    if (diff_q8 < 0) {
+        diff_q8 += span_q8;
+    }
+    return (uint32_t)diff_q8;
+}
+
+/** Returns the linear light of a pixel at a Q8 distance behind a chase head, 0..255. */
+static uint8_t chase_level(uint32_t dist_q8, uint32_t tail)
+{
+    /* Linear light of this pixel in Q8 steps, 0..256. */
+    uint32_t level_q8;
+
+    /* A distance at or past the tail length is dark, so the trail has exactly tail lit pixels. */
+    if (dist_q8 >= tail * 256u) {
+        return 0u;
+    }
+    /* 1 - d / L in Q8 steps: full at the head and close to zero at the end of the tail. */
+    level_q8 = 256u - dist_q8 / tail;
+    return (uint8_t)((level_q8 * 255u + 128u) / 256u);
 }
 
 /** Renders one profile into a frame. */
@@ -563,6 +603,42 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
             out->px[i].r = scale_u8(profile->color.r, level);
             out->px[i].g = scale_u8(profile->color.g, level);
             out->px[i].b = scale_u8(profile->color.b, level);
+        }
+        break;
+    }
+    case PD_FX_CHASE:
+    case PD_FX_TWIN_CHASE:
+    case PD_FX_RAINBOW_CHASE: {
+        /* The ring length in Q8 pixel units, so the fractional head position stays exact. */
+        uint32_t span_q8 = (uint32_t)n * 256u;
+        /* Q8 head position: one lap per period, from pixel 0 toward the last pixel and back to 0. */
+        uint32_t head_q8 = ((params->time_ms % period) * span_q8) / period;
+        /* Tail length in pixels of the fading trail. */
+        uint32_t tail = chase_tail_pixels(n);
+        /* Offset from the first head to the second head of the twin chase: half a ring. */
+        uint32_t twin_q8 = (uint32_t)n * 128u;
+        /* Every lit pixel shares this color: the profile color, or the hue of the period phase. */
+        pd_rgb_t color = profile->fx == PD_FX_RAINBOW_CHASE ? hue_rgb(phase) : profile->color;
+
+        /* The index walks the valid pixels. */
+        for (size_t i = 0; i < n; i++) {
+            /* Linear level of this pixel before gamma, measured from the first head. */
+            uint8_t lin = chase_level(chase_distance_q8(head_q8, i, n), tail);
+            /* Command value that the gamma stage turns back into that light. */
+            uint8_t level;
+
+            if (profile->fx == PD_FX_TWIN_CHASE) {
+                /* The second head sits half a ring ahead; the pixel takes the larger level of the two heads. */
+                uint8_t lin2 = chase_level(chase_distance_q8((head_q8 + twin_q8) % span_q8, i, n), tail);
+
+                if (lin2 > lin) {
+                    lin = lin2;
+                }
+            }
+            level = inv_gamma(lin);
+            out->px[i].r = scale_u8(color.r, level);
+            out->px[i].g = scale_u8(color.g, level);
+            out->px[i].b = scale_u8(color.b, level);
         }
         break;
     }

@@ -1,9 +1,9 @@
 /* The effect, color, brightness, and speed fields of one light profile. */
 import type { ComponentChildren, JSX } from 'preact';
-import { FXS, TEMP_FXS, type Fx, type Profile } from '../api/types';
+import { TEMP_FXS, type Fx, type Profile } from '../api/types';
 import { t, type Key } from '../i18n';
 import { fxName } from '../lib/format';
-import { cfg } from '../store';
+import { cfg, mainFxs } from '../store';
 
 /* The four profile fields, plus the caller's extra fields. With minSpeed, the speed field is labelled as the slowest speed. */
 export function ProfileFields({ p, label, onChange, minSpeed, children }: {
@@ -26,7 +26,7 @@ export function ProfileFields({ p, label, onChange, minSpeed, children }: {
       <label>
         <span class="lbl">{t('effect')}</span>
         <select data-k="effect" value={p.effect} onChange={e => set({ effect: e.currentTarget.value as Fx })}>
-          {FXS.map(k => <option key={k} value={k}>{fxName(k)}</option>)}
+          {mainFxs.value.map(k => <option key={k} value={k}>{fxName(k)}</option>)}
         </select>
       </label>
       {/* A temperature effect needs the direct printer connection for a live reading; until then it shows the profile color with the wave. */}

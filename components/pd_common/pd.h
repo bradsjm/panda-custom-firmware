@@ -16,20 +16,12 @@
  * Build identity and fixed hardware
  * ---------------------------------------------------------------------------------------- */
 
-/** Number of LED strings the hardware probe can test. */
-#define PD_HW_STRINGS 2
-
-/** One LED string of the hardware probe. */
+/** Second LED string of a product: a small logo light with its own profile. */
 typedef struct {
-    int gpio;      /**< Data GPIO of the string. */
-    uint8_t count; /**< Recorded pixel count. Zero skips the string. */
-} pd_hw_string_t;
-
-/** Pins of the hardware probe of a maintenance product. */
-typedef struct {
-    int fan_gpio;                           /**< Fan signal input GPIO, read with the internal pull-up. */
-    pd_hw_string_t strings[PD_HW_STRINGS];  /**< LED strings, tested in this order. */
-} pd_hwprobe_t;
+    int gpio;         /**< WS2812 data GPIO of the logo string. */
+    uint8_t count;    /**< Fixed logo pixel count, 1..PD_LED_MAX. Not a setting. */
+    uint32_t fx_mask; /**< Effects the logo offers, one PD_FX_BIT() per effect. */
+} pd_logo_hw_t;
 
 /** Product identity and hardware values. One constant instance lives in each product's app_main.c. */
 typedef struct {
@@ -44,7 +36,12 @@ typedef struct {
     int led_gpio;                 /**< WS2812 data GPIO. */
     int button_gpio;              /**< BOOT button GPIO, active low with internal pull-up. */
     uint8_t led_count_default;    /**< Factory LED count, 1..PD_LED_MAX. */
-    const pd_hwprobe_t *hwprobe;  /**< Hardware probe pins of a maintenance product, NULL for none. */
+    uint32_t fx_mask;             /**< Effects the main string offers in every profile, one PD_FX_BIT() per effect. */
+    bool ring;                    /**< True when the main string is a closed ring. The UI draws it as a circle. */
+    bool audio;                   /**< True when the product has the microphone: music mode, music settings, audio API. */
+    const pd_logo_hw_t *logo;     /**< Logo string, NULL when the product has none. */
+    int fan_gpio;                 /**< Part-cooling fan PWM input for the fan speed, -1 to use the printer report. */
+    bool diagnostics;             /**< True to serve the read-only GET /api/diagnostics routes. */
 } pd_product_t;
 
 /** Stores the product descriptor. Call first, before any other pd_ function. The pointer must stay valid. */
@@ -53,11 +50,6 @@ void pd_product_set(const pd_product_t *product);
 const pd_product_t *pd_product(void);
 /** Starts every shared module in dependency order for the given product. Called from app_main. */
 void pd_start(const pd_product_t *product);
-/**
- * Starts only the maintenance modules for a product without light, printer, Home Assistant, audio, or button hardware:
- * settings, network, and the maintenance web server (Wi-Fi setup, OTA, diagnostics). Called from app_main.
- */
-void pd_start_maintenance(const pd_product_t *product);
 /** Largest LED count accepted by settings. */
 #define PD_LED_MAX 100
 /** Default hotspot IPv4 address, the same as stock V1.0.1 and later. */
@@ -119,8 +111,16 @@ typedef enum {
     PD_FX_TEMPERATURE, /**< A waving temperature bar from the hotend (nozzle) temperature and target. */
     PD_FX_THERMOMETER, /**< A waving temperature bar from the bed temperature and target. */
     PD_FX_CYLON, /**< A Cylon scanner: one head sweeps back and forth with a fading tail. */
+    PD_FX_CHASE, /**< One head with a fading tail runs from pixel 0 to the last pixel and wraps, once per period. */
+    PD_FX_TWIN_CHASE, /**< Two chase heads half a strip apart. */
+    PD_FX_RAINBOW_CHASE, /**< A chase whose color turns once through the hue wheel per period. */
     PD_FX_COUNT,
 } pd_fx_t;
+
+/** Bit of one effect in a product effect mask. */
+#define PD_FX_BIT(fx) (1u << (unsigned)(fx))
+/** Effects of the Panda Status V1 bar: static through cylon. */
+#define PD_FX_MASK_STATUS ((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u)
 
 /** Light states that own an editable profile. Order is the wire order. */
 typedef enum {
@@ -252,6 +252,13 @@ typedef struct {
     pd_profile_t manual;              /**< Manual-mode profile. */
     pd_profile_t state[PD_ST_COUNT];  /**< Per-state profiles for printer status mode. */
     pd_music_t music;                 /**< Music-mode profile. */
+    struct {
+        bool power;                   /**< Logo on/off, independent of the master power. Default true. */
+        pd_fx_t fx;                   /**< Logo effect, one of the product logo fx_mask. Default static. */
+        pd_rgb_t color;               /**< Logo color. Default #ffffff. */
+        uint8_t brightness;           /**< Logo brightness 0..100 of full scale. Default 50. */
+        uint8_t speed;                /**< Logo animation speed 1..100. Default 50. */
+    } logo;                           /**< Logo light. Used and exposed only when pd_product()->logo is set. */
     bool idle_music;                  /**< Printer mode: show the music profile instead of the idle and no-data lights. Default false. */
     bool reverse;                     /**< Reverse the strip direction. */
     uint16_t standby_min;             /**< Idle minutes before standby. 0 disables. Default 120. */
@@ -518,6 +525,17 @@ esp_err_t pd_light_color_test(void);
 void pd_light_ota_mode(bool on);
 /** Copies the current frame as RGB after effects, before gamma and order. Returns the LED count. */
 size_t pd_light_frame(pd_rgb_t *out, size_t max);
+/** Copies the current logo frame as RGB after effects, before gamma and order. Returns 0 without a logo. */
+size_t pd_light_logo_frame(pd_rgb_t *out, size_t max);
+
+/* ------------------------------------------------------------------------------------------
+ * Local fan speed (pd_fan.c, owner: light). Used only when pd_product()->fan_gpio >= 0.
+ * ---------------------------------------------------------------------------------------- */
+
+/** Starts the PWM duty measurement on pd_product()->fan_gpio. Returns ESP_ERR_NOT_SUPPORTED when it is -1. */
+esp_err_t pd_fan_start(void);
+/** Returns the measured fan PWM duty as 0..100 percent, or -1 when not started. A steady low is 0, a steady high 100. */
+int pd_fan_percent(void);
 
 /* ------------------------------------------------------------------------------------------
  * DDP receiver (pd_ddp.c, owner: ddp)
@@ -630,13 +648,6 @@ esp_err_t pd_web_start(void);
  * Also starts the liveness check and the 10 minute safe-mode timeout.
  */
 esp_err_t pd_web_start_safe(void);
-/**
- * Starts the maintenance HTTP server on port 80: maintenance page, GET /api/info, POST /ota, restart, boot_inactive,
- * wifi_scan and wifi_retry commands, settings and Wi-Fi scan, read-only diagnostics, and captive redirects.
- * It starts no push task and needs no other module except settings and the network. Also starts the liveness check
- * without the safe-mode timeout.
- */
-esp_err_t pd_web_start_maintenance(void);
 /** Returns true while an OTA upload runs. Other modules may pause heavy work. */
 bool pd_web_ota_active(void);
 /** Returns true when the HTTP server task ran its liveness check within the last 20 s. */
@@ -657,27 +668,6 @@ char *pd_diag_json(void);
  * Returns false for any other name or when the region is not present. Never maps NVS or an app slot.
  */
 bool pd_diag_region(const char *name, uint32_t *offset, uint32_t *size);
-
-/* ------------------------------------------------------------------------------------------
- * Hardware probe (pd_hwprobe.c, owner: core)
- * ---------------------------------------------------------------------------------------- */
-
-/**
- * Sets the fan and button pins of pd_product()->hwprobe to inputs with pull-ups. Returns ESP_ERR_NOT_SUPPORTED when
- * the product has no probe. Drives no pin.
- */
-esp_err_t pd_hwprobe_start(void);
-/**
- * Samples the fan pin for about 0.5 s and builds the probe document: fan edge rate and duty, button level, and LED test
- * state. Blocks the caller during sampling. Returns a heap string the caller frees, or NULL without a probe or memory.
- */
-char *pd_hwprobe_json(void);
-/**
- * Starts the LED test in its own task: each string lights one pixel at a time in red, then pixel 0 in red, green, and
- * blue, at 64 of 255 on one channel, then turns off. Sets *duration_ms to the expected run time.
- * Returns ESP_ERR_INVALID_STATE while a test or an OTA upload runs, ESP_ERR_NOT_SUPPORTED without a probe.
- */
-esp_err_t pd_hwprobe_led_test(uint32_t *duration_ms);
 
 /* ------------------------------------------------------------------------------------------
  * System helpers (pd_state.c, owner: core)

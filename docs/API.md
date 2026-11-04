@@ -1,10 +1,24 @@
-# Status light firmware wire contract
+# Panda light firmware wire contract
 
-**Scope.** This contract covers the `status` product, which is the Panda Status V1 light firmware, and the
-shared code it uses. It is not a repository-wide contract. The `jetpack_v2` maintenance routes are in
-`products/jetpack_v2/README.md`. Panda Breath and PWR are candidate future products with no support here.
-Do not assume that another product provides these endpoints, settings, topics, or lighting behavior. In
-particular, PWR does not share this lighting API.
+**Scope.** This contract covers the shared light firmware for the `status` and `jetpack_v2` products.
+`status` is the Panda Status V1 light bar. `jetpack_v2` is the Panda Jetpack v2 ring and logo light.
+The `pd_product_t` descriptor in each product selects the differences. This is not a repository-wide
+contract. Panda Breath and PWR are candidate future products with no support here.
+Do not assume that another product provides these endpoints, settings, topics, or lighting behavior.
+In particular, PWR does not share this lighting API.
+
+The two products use these values:
+
+| Item | `status` | `jetpack_v2` |
+|---|---|---|
+| Main string | 25-pixel bar on GPIO5 | 12-pixel ring on GPIO4 |
+| Effects | `static` to `cylon` | `static` to `rainbow_chase`, without `cylon` |
+| Logo light | none | 4 pixels on GPIO5 |
+| Audio | microphone and music | none |
+| Fan input for `speed_fan` | printer report | local PWM on GPIO0 |
+| Diagnostics routes | off | on |
+
+The rest of this document uses `bar` for the main string. On `jetpack_v2`, the main string is the ring.
 
 This file is the contract between the firmware modules, the web UI, and Home Assistant.
 `../components/pd_common/pd.h` is the C contract. Behavior is in [`DESIGN.md`](DESIGN.md).
@@ -14,7 +28,7 @@ All JSON is UTF-8. Colors are `"#rrggbb"` lowercase. Unknown numbers are `null`.
 ## Settings document
 
 `GET /api/settings`, `POST /api/settings`, and export use this shape. The NVS record uses the same shape but keeps
-only `version` and the fields that differ from the defaults; loading applies it onto the defaults.
+only `version` and the fields that differ from the defaults. Loading applies the record onto the defaults.
 A `POST` body may contain any subset. Absent fields keep their value.
 An empty string or absent value for `password`, `ap_password`, `access_code`, or `ha.password` keeps the stored value.
 
@@ -46,6 +60,22 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
 }
 ```
 
+The example is the `status` document. A `jetpack_v2` document uses 12 as the default `light.led_count` and has no
+`light.music` or `light.idle_music` group. It adds the `light.logo` group.
+
+A product with a logo light writes this group:
+
+```json
+"logo": { "power": true, "effect": "static", "color": "#ffffff", "brightness": 50, "speed": 50 }
+```
+
+`light.logo` is present only when `features.logo` is true. A `logo` group on a product without a logo
+answers `400` with `light.logo is not available: this product has no logo light`.
+The logo pixel count is fixed by the product. `logo_count` reports it. `light.led_count` sets the main string only.
+`light.logo.effect` must be in `logo_effects`. A name outside the list answers `400` with
+`light.logo.effect must be one of: <names>`. A missing `effect` member is refused when the stored effect is
+not offered, with `light.logo.effect is not offered by this product`.
+
 Values and ranges:
 
 | Field | Values |
@@ -55,23 +85,32 @@ Values and ranges:
 | `source` | `"bambu"`, `"ha"`, `"ddp"`, `"none"` |
 | `light.mode` | `"printer"` while a printer source (`bambu` or `ha`) is set. `"manual"` (UI name My color) while `source` is `ddp`. `"manual"` or `"music"` while `source` is `none`. See "Source and mode rules". |
 | `light.brightness` | 0..100 |
-| profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `cylon` |
+| profile `effect` | A name from `/api/info.effects`. The names are `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `cylon`, `chase`, `twin_chase`, and `rainbow_chase`. Each product accepts only its own list. |
 | profile `brightness` | 0..100 |
 | profile `speed` | 1..100. With `speed_fan` true, this is the slowest speed. |
-| profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it; the UI shows it for `preparing`, `printing`, and `paused`. |
-| `light.music.effect` | `pulse` (the whole bar follows the sound), `level` (a level bar with a falling peak pixel), `beat` (a flash on each beat), `bloom` (a level bar from the center to both ends), `rings` (each beat sends a ring from the center outward), `flow` (loudness colors stream from the center outward), `spark` (random sparks, denser when loud, a burst on each beat) |
+| profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it. The UI shows it for `preparing`, `printing`, and `paused`. `status` uses the printer report. `jetpack_v2` uses the local PWM measurement on GPIO0. |
+| `light.music.effect` | `pulse`, `level`, `beat`, `bloom`, `rings`, `flow`, `spark` |
 | `light.music.palette` | `fixed` (the profile color, default), `beat` (the hue steps on each beat), `rainbow` (the hue drifts through the wheel in about 16 s and steps on each beat) |
 | `light.idle_music` | `true`, `false` (default). Printer mode with a printer source and a live link: show the music profile instead of the idle light (UI name Between prints). It has no effect with `ddp`. |
 | `light.music.brightness` | 0..100 |
 | `light.music.speed` | 1..100. How fast the light falls after a sound: about 1.5 s at 1, about 80 ms at 100. |
 | `light.music.sensitivity` | 1..100. Scales the level after automatic gain: ×0.25 at 1, ×1 at 50, ×4 at 100. |
+| `light.logo.power` | `true` (default), `false` |
+| `light.logo.effect` | A name from `/api/info.logo_effects`: `static`, `breathing`, `strobe`, `color_cycle`, `rainbow` |
+| `light.logo.brightness` | 0..100 |
+| `light.logo.speed` | 1..100 |
 | `light.standby_min` | 0 (off) or 5..240 |
 | `light.finish_hold_min` | 0..240 |
 | `light.led_count` | 1..100 |
 | `light.color_order` | `GRB`, `RGB`, `BRG`, `RBG`, `GBR`, `BGR` |
-| `light.current_ma` | 100..1200 |
+| `light.current_ma` | 100..1200. On `jetpack_v2`, one budget covers the ring and the logo. One scale factor applies to both strings. |
 | `printer.ip`, `wifi.ap_ip` | dotted IPv4 or empty |
 | `ha.port` | 1..65535 |
+
+Music effects: `pulse` makes the whole bar follow the sound. `level` is a level bar with a falling peak pixel.
+`beat` flashes on each beat. `bloom` is a level bar from the center to both ends. `rings` sends a ring from the
+center outward on each beat. `flow` streams loudness colors from the center outward. `spark` shows random
+sparks, denser when loud, with a burst on each beat.
 
 `temperature` (UI label Temperature (Hotend)) reads the nozzle (`nozzle`, `nozzle_target`), with cold point
 40 °C and fallback top 300 °C. `thermometer` (UI label Thermometer (Bed)) reads the bed (`bed`,
@@ -92,6 +131,14 @@ round trip. It honors `fill` like the other animated effects: with a known progr
 part of the bar and `rest` fills the remainder. Firmware older than 0.1.16 rejects
 `cylon` and loads default settings, so switch profiles off it before a downgrade.
 
+`chase`, `twin_chase`, and `rainbow_chase` are chase effects. A head moves from pixel 0 to the last
+pixel and wraps to 0, one lap per `speed` period. The tail length is `max(2, n / 3)` pixels.
+`chase` uses the profile `color`. `twin_chase` adds a second head half a string away, and each pixel
+takes the larger level. `rainbow_chase` uses the hue of the period phase for all lit pixels of the frame.
+`fill` applies after the effect, as for the other effects. `status` does not offer these effects.
+`jetpack_v2` offers them and does not offer `cylon`. A profile patch can use only an effect in
+`/api/info.effects`. A name outside the list answers `400` with `<path> must be one of: <names>`.
+
 Music mode captures from the microphone only while `light.power` is true, no OTA upload runs, and either `light.mode`
 is `music` or idle music applies (`light.mode` `printer`, `light.idle_music` true, `source` `bambu` or `ha`). With idle music the
 microphone also stays on during a print. Music mode exists only with source none, so it shows no printer error. Music mode has
@@ -100,6 +147,13 @@ Preparing, printing, paused, finished, and errors show their profiles.
 A record without `light.music` loads its defaults. Firmware older than 0.2.0 rejects `light.mode` `music`,
 so switch the mode before a downgrade. Firmware older than 0.3.0 ignores `palette` and `idle_music`, but rejects the
 effects `bloom`, `rings`, `flow`, and `spark` and loads default settings, so switch to an older effect before a downgrade.
+
+A product without audio has no music mode. `jetpack_v2` sets `features.audio` false and does not write
+`light.music` or `light.idle_music`. These patches answer `400` and change nothing:
+
+- `light.mode` `music`: `light.mode cannot be music: this product has no microphone`
+- `light.idle_music` true: `light.idle_music cannot be on: this product has no microphone`
+- A `music` group: `light.music is not available: this product has no microphone`
 
 ### Source and mode rules
 
@@ -118,6 +172,7 @@ A `POST /api/settings` patch whose result holds another pair answers `400` with 
 - `light.mode must be manual or music while the source is none`
 
 The check runs on the result of the whole patch, so one patch can set `source` and `light.mode` together.
+On a product without audio, the music entries do not apply. `music` and `light.idle_music` true are refused.
 A patch that changes `source` and does not set `light.mode` sets the mode:
 
 | New `source` | New `light.mode` |
@@ -176,18 +231,24 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
 
 - `printer.link`: `off`, `connecting`, `live`, `stale`, `offline`, `auth_failed`, `waiting`.
   `connecting` means the bar is connecting to the data source. `waiting` means it is connected and
-  waits for the first valid printer report; the first full report can take up to 5 minutes, because
+  waits for the first valid printer report. The first full report can take up to 5 minutes, because
   full-report requests are limited to one per 5 minutes.
 - `printer.phase`: `unknown`, `idle`, `preparing`, `printing`, `paused`, `finished`, `failed`.
   With the Bambu source, `preparing` also covers `RUNNING` at `layer_num` 0, the start G-code before layer 1.
-- `light.state`: `idle`, `preparing`, `heating`, `printing`, `paused`, `finished`, `error`. A stream, the boot check, and the printer problem light report `idle`. `heating` is a light state only; `printer.phase` stays `preparing`.
+- `light.state`: `idle`, `preparing`, `heating`, `printing`, `paused`, `finished`, `error`. A stream, the boot check, and the printer problem light report `idle`. `heating` is a light state only. `printer.phase` stays `preparing`.
 - `light.preview`: `null` or `{"state":"error","left_s":12}`.
 - `light.stream`: `true` while a received DDP frame drives the bar, else `false`. The field is always present.
-- `light.mic`: `off` (not capturing), `running`, or `failed` (the codec did not start).
-- `light.frame`: the current frame as lowercase hex `rrggbb` per LED, before gamma and channel order.
-  The UI draws the bar from it. It is sent at most twice per second.
+- `light.mic`: `off` (not capturing), `running`, or `failed` (the codec did not start). Present only with
+  audio. The field is omitted when `features.audio` is false.
+- `light.frame`: the current main-string frame as lowercase hex `rrggbb` per LED, before gamma and channel order.
+  The UI draws the bar or ring from it. It is sent at most twice per second.
+- `light.logo_frame`: present only with a logo. The logo frame as lowercase hex `rrggbb` per logo pixel,
+  before gamma and channel order. It uses the same format as `light.frame` and is sent at most twice per second.
 - `age_s` is `null` when no report arrived yet.
 - `printer.fan`: the part-cooling fan, 0..100 percent, or `null` when unknown. The Bambu source reads `print.cooling_fan_speed` (0..15) and keeps the last known value like other partial-report fields. It is always `null` with the HA source.
+- On `jetpack_v2`, the light speed for `speed_fan` uses the local PWM measurement on GPIO0. `printer.fan`
+  still reports the printer value.
+- `ha.base` uses the product `ha_id`. It is `panda_status/<id>` for `status` and `panda_jetpack/<id>` for `jetpack_v2`.
 - `printer.relay`: `off`, `listen`, `claim`, `direct`, or `follow`. See "Panda device data sharing (UDP)".
 - `printer.relay_ip`: the IPv4 address of the Panda device whose data this device shows, or `""`.
 - `wifi.since_s` is the uptime in seconds when the current station link got its IP, or `null` when not connected.
@@ -267,7 +328,7 @@ and length equal to the configured LED count. WLED sends frames on UDP port 4048
 | Method and path | Purpose |
 |---|---|
 | `GET /` | The UI, `Content-Encoding: gzip`, served from flash. |
-| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","safe_mode":false,"inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12}}`. `safe_mode` is `true` when the firmware booted into safe mode, see below. `inactive` is `null` when empty or invalid. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest server work item in ms. |
+| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","safe_mode":false,"inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12},"features":{"audio":true,"logo":false,"ring":false,"diagnostics":false},"effects":["static","breathing","strobe","wave","marquee","color_cycle","rainbow","temperature","thermometer","cylon"],"logo_effects":[],"logo_count":0}`. `safe_mode` is `true` when the firmware booted into safe mode, see below. `inactive` is `null` when empty or invalid. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest server work item in ms. |
 | `GET /api/state` | State document. |
 | `GET /api/settings` | Settings document without credentials. `?credentials=1` includes them. |
 | `POST /api/settings` | Partial settings document. |
@@ -275,9 +336,20 @@ and length equal to the configured LED count. WLED sends frames on UDP port 4048
 | `GET /api/wifi/scan` | `{"busy":false,"networks":[{"ssid":"Home","rssi":-52,"secure":true}]}` |
 | `GET /api/printers` | `{"busy":false,"printers":[{"serial","ip","model","name"}]}` |
 | `GET /api/log` | `{"seq":12,"events":[{"t":123,"level":"info","msg":"Printer moved to 192.168.1.63"}]}` |
-| `GET /api/audio` | Audio diagnostics for the music bring-up, see below. `?reset=1` clears the statistics. `?gain_db=N` also queues a microphone gain change (0, 6, … 42 dB). |
+| `GET /api/audio` | Audio diagnostics for the music bring-up, see below. `?reset=1` clears the statistics. `?gain_db=N` also queues a microphone gain change (0, 6, … 42 dB). A product without audio answers `404 {"ok":false,"error":"this product has no audio"}`. |
+| `GET /api/diagnostics` | Read-only device report. The normal server registers it only when `features.diagnostics` is true. |
+| `GET /api/diagnostics/flash?region=` | Raw bytes of `bootloader`, `partition_table`, or `otadata`. Any other region answers `400`. The normal server registers it only when `features.diagnostics` is true. |
 | `POST /ota` | Raw app image. Header `OTA-Type: ota_fw`. Same contract as the V1 stock updater. |
 | `GET /generate_204`, `/hotspot-detect.html`, other unknown non-API paths | `302` to `/` while the hotspot is on. |
+
+`GET /api/info` adds these product fields:
+
+- `effects`: the main-string effect names in enum order.
+- `logo_effects`: the logo effect names in enum order. It is empty without a logo.
+- `logo_count`: the logo pixel count. It is 0 without a logo.
+- `features`: the `audio`, `logo`, `ring`, and `diagnostics` booleans.
+
+`GET /api/hardware` is removed. The maintenance page and the `led_test` command are removed.
 
 Unknown `/api/...` paths answer JSON `404`. Errors use `{"ok":false,"error":"plain words"}`.
 
@@ -291,7 +363,7 @@ written to flash, with `not an application image` or
 
 ### Safe mode
 
-After 3 crash or hang resets in a row the firmware boots into safe mode: only the network, a static LED pattern, and a small web server run. Safe mode ends after a successful OTA, a `restart` command, or 10 minutes without an OTA upload in progress. The server answers only these routes:
+After 3 crash or hang resets in a row the firmware boots into safe mode. Only the network, a static LED pattern, and a small web server run. The logo stays dark. Safe mode ends after a successful OTA, a `restart` command, or 10 minutes without an OTA upload in progress. The server answers only these routes:
 
 | Method and path | Safe-mode behavior |
 |---|---|
@@ -327,7 +399,7 @@ Every other `/api/...` path, such as `/api/state` and `/api/settings`, answers J
 - `gain_db` is read back from the codec gain register, or `null` when the read fails.
 - `rate_measured_hz` is the delivered capture rate between the first and last measured block. It does not verify the I2S clock independently.
 - `proc_us_*` is the statistics time per block, not the total audio CPU use. `block_us` is the block period for comparison. `heap_*` are device-wide.
-- The response to a reset shows the cleared window. A gain change is applied by the audio task within one block, so the same response can still show the old `gain_db`; the task starts a new window after the change. Requests answer `400` for a bad query and `409` when capture is not running.
+- The response to a reset shows the cleared window. A gain change is applied by the audio task within one block. The same response can still show the old `gain_db`. The task starts a new window after the change. Requests answer `400` for a bad query and `409` when capture is not running.
 
 ## Commands
 
@@ -364,11 +436,12 @@ A client whose send fails is closed. TCP keep-alive (5 s idle, 3 probes 5 s apar
 
 ## Home Assistant MQTT
 
-Base topic `panda_status/<id>`, where `<id>` is the 12-hex-digit lowercase MAC.
+Base topic `<ha_id>/<id>`. `<ha_id>` is `panda_status` for `status` and `panda_jetpack` for `jetpack_v2`.
+`<id>` is the 12-hex-digit lowercase MAC.
 
 | Topic | Direction | Payload |
 |---|---|---|
-| `homeassistant/device/panda_status_<id>/config` | out, retained, QoS 1 | Device-based discovery. |
+| `homeassistant/device/<ha_id>_<id>/config` | out, retained, QoS 1 | Device-based discovery. |
 | `<base>/availability` | out, retained, QoS 1, LWT `offline` | `online` / `offline` |
 | `<base>/printer/availability` | out, retained | `online` when link is `live`, else `offline` |
 | `<base>/state` | out, retained | JSON below |
@@ -380,6 +453,9 @@ Base topic `panda_status/<id>`, where `<id>` is the 12-hex-digit lowercase MAC.
 | `<base>/idle_music/set` | in | `ON` / `OFF` (music when idle), only with a printer source |
 | `<base>/restart` | in | `PRESS` restarts the bar |
 | `<base>/identify` | in | `PRESS` runs the color test |
+| `<base>/logo/set` | in | HA JSON light command for the logo, only with a logo |
+| `<base>/logo/speed/set` | in | `1`..`100` logo effect speed, only with a logo |
+| `<base>/logo/state` | out, retained | Logo state JSON below, only with a logo |
 | `<base>/printer/input` | in | HA printer input, below |
 | `homeassistant/status` | in | `online` triggers republish of discovery and state |
 
@@ -405,6 +481,19 @@ In music mode the state reports `"mode":"music"`, the music effect (`Music pulse
 `Music rings`, `Music flow`, or `Music spark`),
 `music.color`, `music.brightness` scaled to 0..255, and `music.speed`.
 
+With a product that has no audio, the state omits `mode`. It has no `idle_music` field for any source.
+The main light effect list holds the product effects and, with audio, the music effects.
+
+A product with a logo publishes retained state on `<base>/logo/state`:
+
+```json
+{"state":"ON","brightness":128,"color":{"r":255,"g":255,"b":255},"color_mode":"rgb","effect":"Static","speed":50}
+```
+
+`state` follows `light.logo.power`. It does not follow the master power, standby, or the printer state.
+`brightness` is `light.logo.brightness` scaled to 0..255. `effect` is one of `logo_effects`.
+`speed` is `light.logo.speed`.
+
 Light commands on `<base>/light/set` with source `none`:
 
 - An effect whose name starts with `Music` selects music mode and that music effect.
@@ -413,6 +502,15 @@ Light commands on `<base>/light/set` with source `none`:
 - In manual mode, a color writes `manual.color`, and brightness alone writes the master brightness.
 
 With a printer source or `ddp`, the light takes `state` and `brightness` only, and brightness writes the master brightness.
+
+Logo commands on `<base>/logo/set`:
+
+- `state` `ON` or `OFF` writes `light.logo.power`.
+- `brightness` 0..255 maps to `light.logo.brightness` 0..100.
+- `color` writes `light.logo.color`.
+- An effect in `logo_effects` writes `light.logo.effect`. Another effect is ignored.
+
+`<base>/logo/speed/set` takes `1`..`100` and writes `light.logo.speed`.
 
 A command that the current source does not allow is ignored with one log line and changes nothing:
 
@@ -426,7 +524,7 @@ The device block has these fields:
 
 | Field | Value |
 |---|---|
-| `identifiers` | `"panda_status_<id>"`, a JSON string |
+| `identifiers` | `"<ha_id>_<id>"`, a JSON string. `panda_status` or `panda_jetpack` replaces `<ha_id>`. |
 | `connections` | `[["mac","aa:bb:cc:dd:ee:ff"]]`, the station MAC in lowercase with colons |
 | `serial_number` | `<id>`, the 12-hex-digit MAC |
 | `manufacturer` | `BIGTREETECH` |
@@ -445,11 +543,13 @@ Components. The document depends on the source:
 | Key | Platform | Name | Entity category | Source |
 |---|---|---|---|---|
 | `light` | `light` | `null`, so the entity uses the device name | none | all |
-| `mode` | `select` | Mode | none | `none` only |
+| `logo_light` | `light` | `Logo` | none | product with a logo, all sources |
+| `logo_speed` | `number` | `Logo effect speed` | `config` | product with a logo, all sources |
+| `mode` | `select` | Mode | none | `none` only, with audio |
 | `speed` | `number` | Effect speed | `config` | `none` only |
 | `standby` | `number` | Standby timeout | `config` | all |
 | `reverse` | `switch` | Reverse | `config` | all |
-| `idle_music` | `switch` | Music when idle | `config` | `bambu` or `ha` only |
+| `idle_music` | `switch` | Music when idle | `config` | `bambu` or `ha`, with audio |
 | `printer_state` | `sensor` | Printer state | none | all |
 | `progress` | `sensor` | Progress | none | all |
 | `remaining` | `sensor` | Remaining time | none | all |
@@ -461,21 +561,30 @@ Components. The document depends on the source:
 | `ip` | `sensor` | IP address | `diagnostic` | all |
 | `last_restart` | `sensor` | Last restart | `diagnostic` | all |
 
-Unique IDs are `panda_status_<id>_<key>`. With source `none`, the light has `supported_color_modes` `["rgb"]` and lists the
-effects `Static`, `Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature (Hotend)`, `Thermometer (Bed)`,
-`Cylon`, `Music pulse`, `Music level`, `Music beat`, `Music bloom`, `Music rings`, `Music flow`, and `Music spark`.
+Unique IDs are `<ha_id>_<id>_<key>`. With source `none`, the light has `supported_color_modes` `["rgb"]` and lists its
+product effects. `status` lists `Static`, `Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`,
+`Temperature (Hotend)`, `Thermometer (Bed)`, `Cylon`, `Music pulse`, `Music level`, `Music beat`, `Music bloom`,
+`Music rings`, `Music flow`, and `Music spark`. `jetpack_v2` lists `Static`, `Breathing`, `Strobe`, `Wave`,
+`Marquee`, `Color cycle`, `Rainbow`, `Temperature (Hotend)`, `Thermometer (Bed)`, `Chase`, `Twin chase`, and
+`Rainbow chase`. It has no `Cylon` and no music effects, so it has no `Music pulse` to `Music spark` entries.
 Firmware older than 0.7.0 names the two temperature effects `Temperature` and `Thermometer`. An HA automation
 that sends the old names must change to the new names.
+
+A product with a logo adds a second `light` named `Logo`. Its effect list is the product `logo_effects`:
+`Static`, `Breathing`, `Strobe`, `Color cycle`, and `Rainbow` on `jetpack_v2`. It also adds the number
+`Logo effect speed` with range 1..100. Both entities exist for every source. The logo light is independent
+of the main light.
 With a printer source, the light has `supported_color_modes` `["brightness"]` and no effect list.
 Source `ddp` is the same: brightness only and no effect list. It has no Mode select and no Music when idle switch.
-The Mode select (source `none` only) shows `My color` and `Music`. Its commands send `manual` or `music` on
+The Mode select (source `none` only, with audio) shows `My color` and `Music`. Its commands send `manual` or `music` on
 `<base>/mode/set`. The Effect speed number follows the active profile: the music speed in music mode, otherwise the manual speed.
+A product without audio has no Mode select and no Music when idle switch.
 
 The firmware publishes the discovery document again when `source` changes, with the components of the new source. HA removes a single
 component of the device when the document lists it with its `platform` alone. So the firmware first publishes a document
-that lists the components the source does not have with their `platform` only (`mode` and `speed` with a printer source or
-`ddp`; `idle_music` with source `none` or `ddp`). It then publishes the document without them, which stays retained. It does the same at each
-broker connection.
+that lists the components the source does not have with their `platform` only. On a product with audio, these are
+`mode` and `speed` with a printer source or `ddp`, and `idle_music` with source `none` or `ddp`. It then publishes
+the document without them, which stays retained. It does the same at each broker connection.
 Standby timeout uses the unit `min` and the device class `duration`.
 Printer state uses the device class `enum` with the options `idle`, `preparing`, `printing`,
 `paused`, `finished`, and `failed`. Its value template returns `printer.phase`, or `None` when
@@ -523,8 +632,8 @@ holds the Bambu LAN connection and broadcasts the normalized snapshot. The other
 apply it and do not connect. The relay sends to `255.255.255.255` on UDP port `47474`.
 Every packet names the printer serial, and a device drops every packet for another serial, so several
 printers work side by side. The protocol has no product field, so compatible builds can be the relay or a
-follower for one another. This sharing covers printer data only. It does not extend this light, settings,
-HTTP, WebSocket, or Home Assistant contract to another product.
+follower for one another. This sharing covers printer data only. It does not add product data to this
+light, settings, HTTP, WebSocket, or Home Assistant contract.
 
 All multi-byte values are little-endian.
 

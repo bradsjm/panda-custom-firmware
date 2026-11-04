@@ -3,7 +3,8 @@
  *
  * See pd.h for the contract and docs/DESIGN.md section 7 for the behavior. Only the render
  * task talks to the strip driver, so the strip calls never need a lock. The mutex protects the
- * command block, the published status, and the published frame, which other tasks read and write.
+ * command block, the published status, and the published frames, which other tasks read and write.
+ * A product with a logo string drives it from the same task as a second strip. See pd.h "Light".
  */
 #include "pd.h"
 
@@ -34,6 +35,14 @@ static const char *TAG = "ps_light";
 #define PD_COLOR_TEST_US (15 * 1000000LL)
 /** Longest accepted preview in seconds. */
 #define PD_PREVIEW_MAX_S 60
+/** RMT symbols of the ring channel when it is the only strip: two memory blocks on the ESP32-C3. */
+#define PD_RMT_SYMBOLS_SOLO 64
+/**
+ * RMT symbols per channel when the product has a logo strip too. One ESP32-C3 TX memory block holds
+ * 48 symbols, and 64 symbols take two blocks, so a second TX channel could fail to allocate. The stock
+ * Jetpack firmware uses 48 on both channels.
+ */
+#define PD_RMT_SYMBOLS_PAIR 48
 /** Intensity of the diagnostic patterns, 20 percent of full scale. */
 #define PD_DIAG_GAIN 51
 /** Largest progress jump that eases instead of snapping, in percent. */
@@ -173,6 +182,21 @@ static pd_rgb_t s_stream_px[PD_LED_MAX];
 /** Number of pixels in s_stream_px, 0 when no stream is active. */
 static size_t s_stream_count;
 
+/** Logo LED strip driver handle. NULL without a logo or when its driver could not start. */
+static led_strip_handle_t s_logo_strip;
+/** Frame returned by pd_light_logo_frame(), before gamma and the channel order. Protected by s_lock. */
+static pd_fx_frame_t s_pub_logo;
+/** Animation clock of the logo effect. Keeps the effect position when the logo speed changes. */
+static pd_fx_clock_t s_logo_clock;
+/** Logo frame of this frame after effects, before gamma. Only the render task reads and writes it. */
+static pd_fx_frame_t s_logo_frame;
+/** Logo output of this frame: gamma and brightness from render_logo(), then the combined current limit from write_strip(), in place. */
+static pd_fx_frame_t s_logo_out;
+/** Logo driver arguments last written to the logo strip. */
+static pd_rgb_t s_logo_tx[PD_LED_MAX];
+/** Pixel count of s_logo_tx, 0 when the next frame must refresh the logo strip. */
+static size_t s_logo_tx_count;
+
 /** Dim blue breathing shown in printer mode while the link or the phase is unknown. */
 static const pd_profile_t k_unknown_profile = {
     .fx = PD_FX_BREATHING,
@@ -229,6 +253,23 @@ static void sanitize_settings(pd_settings_t *cfg)
     /* An unknown channel order falls back to the stock order. */
     if (cfg->color_order > PD_ORDER_BGR) {
         cfg->color_order = PD_ORDER_GRB;
+    }
+    /* Without a microphone, music mode and idle music never render. Manual mode takes over. */
+    if (!pd_product()->audio) {
+        cfg->idle_music = false;
+        if (cfg->mode == PD_MODE_MUSIC) {
+            cfg->mode = PD_MODE_MANUAL;
+        }
+    }
+    /* The logo percentage is 0..100 and its speed is 1..100. */
+    if (cfg->logo.brightness > 100) {
+        cfg->logo.brightness = 100;
+    }
+    if (cfg->logo.speed < 1) {
+        cfg->logo.speed = 1;
+    }
+    if (cfg->logo.speed > 100) {
+        cfg->logo.speed = 100;
     }
 }
 
@@ -679,6 +720,83 @@ static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile
     }
 }
 
+/** Returns the logo pixel count of the product, 0 without a logo. */
+static size_t logo_count(void)
+{
+    /* The logo hardware of the product, NULL when there is none. */
+    const pd_logo_hw_t *logo = pd_product()->logo;
+
+    if (logo == NULL || logo->count == 0) {
+        return 0;
+    }
+    return logo->count < PD_LED_MAX ? logo->count : PD_LED_MAX;
+}
+
+/** Returns the RMT symbols per strip channel: PD_RMT_SYMBOLS_PAIR with a logo, PD_RMT_SYMBOLS_SOLO without. */
+static uint32_t rmt_symbols(void)
+{
+    return logo_count() > 0 ? PD_RMT_SYMBOLS_PAIR : PD_RMT_SYMBOLS_SOLO;
+}
+
+/** Returns the sum of every channel value of a frame, the basis of the current estimate. */
+static uint32_t frame_units(const pd_fx_frame_t *frame)
+{
+    /* Running sum of the channel values. */
+    uint32_t units = 0;
+
+    /* The index walks the valid pixels. */
+    for (size_t i = 0; i < frame->count && i < PD_LED_MAX; i++) {
+        units += (uint32_t)frame->px[i].r + frame->px[i].g + frame->px[i].b;
+    }
+    return units;
+}
+
+/** Scales every channel of a frame by limit_units / units, the same integer math as pd_fx_limit(). */
+static void frame_scale(pd_fx_frame_t *frame, uint32_t limit_units, uint32_t units)
+{
+    /* The index walks the valid pixels. */
+    for (size_t i = 0; i < frame->count && i < PD_LED_MAX; i++) {
+        frame->px[i].r = (uint8_t)(((uint32_t)frame->px[i].r * limit_units) / units);
+        frame->px[i].g = (uint8_t)(((uint32_t)frame->px[i].g * limit_units) / units);
+        frame->px[i].b = (uint8_t)(((uint32_t)frame->px[i].b * limit_units) / units);
+    }
+}
+
+/**
+ * Applies one current limit to the ring and the logo together, both in place. The estimate is the
+ * channel sum of both frames against the budget; when it is over, both strings scale by the same
+ * factor, so each keeps its colors.
+ */
+static void limit_strings(pd_fx_frame_t *ring, pd_fx_frame_t *logo)
+{
+    /* Channel sum of both strings. */
+    uint32_t units = frame_units(ring) + frame_units(logo);
+    /* Highest channel sum that fits the budget: 20 mA per 255 units in each channel. */
+    uint32_t limit_units = ((uint32_t)s_cfg.current_ma * 255u) / 20u;
+
+    if (units == 0 || units <= limit_units) {
+        return;
+    }
+    frame_scale(ring, limit_units, units);
+    frame_scale(logo, limit_units, units);
+}
+
+/**
+ * Returns the logical pixel that physical position i shows, for a string of n pixels. A bar maps
+ * i to i, or to n-1-i when reversed. A ring is wired anti-clockwise from the top: physical pixel 0
+ * is at the top and physical 1 is the next one anti-clockwise. So the default logical order runs
+ * clockwise from the top, like the bar from left to right: logical 0 stays on physical 0 and logical
+ * i sits on physical (n-i) % n. That map is its own inverse, so the same expression gives the logical
+ * pixel of a physical position. A reversed ring uses logical i on physical i, anti-clockwise.
+ */
+static size_t source_pixel(size_t i, size_t n, bool reverse)
+{
+    if (pd_product()->ring) {
+        return reverse ? i : (n - i) % n;
+    }
+    return reverse ? n - 1 - i : i;
+}
+
 /**
  * Scales one frame with the gamma, brightness, and gain of its plan and applies the reverse flag.
  * During a crossfade it blends that output with the held output frame, so each side keeps its own
@@ -696,8 +814,8 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
     pd_rgb_t arg[PD_LED_MAX];
     /* Byte position table of the selected color order. */
     const uint8_t *pos = k_order_pos[s_cfg.color_order];
-    /* True when the frame is mirrored. The color test is never mirrored, so its colors always read from the cable end. */
-    bool mirror = s_cfg.reverse && plan->kind != PLAN_COLOR_TEST;
+    /* True when the frame keeps the physical order. A bar's color test is never mapped, so its colors always read from the cable end. A ring's color test follows the ring map, which keeps each third contiguous on the wire. */
+    bool direct = plan->kind == PLAN_COLOR_TEST && !pd_product()->ring;
 
     mul = mul * plan->gain / 255u;
     /* A corrupt profile brightness must not wrap the 8-bit channel math. */
@@ -710,8 +828,8 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
         uint32_t master = (uint32_t)s_cfg.brightness * 255u / 100u;
 
         for (size_t i = 0; i < lit.count; i++) {
-            /* The source pixel of this output position after the reverse flag. */
-            const pd_rgb_t *in = &frame->px[mirror ? lit.count - 1 - i : i];
+            /* The source pixel of this output position after the reverse flag and the ring wiring. */
+            const pd_rgb_t *in = &frame->px[direct ? i : source_pixel(i, lit.count, s_cfg.reverse)];
 
             lit.px[i].r = (uint8_t)(((uint32_t)in->r * master + 127u) / 255u);
             lit.px[i].g = (uint8_t)(((uint32_t)in->g * master + 127u) / 255u);
@@ -720,8 +838,8 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
     } else {
         /* The index walks the frame for the gamma and brightness pass. */
         for (size_t i = 0; i < lit.count; i++) {
-            /* The source pixel of this output position after the reverse flag. */
-            const pd_rgb_t *in = &frame->px[mirror ? lit.count - 1 - i : i];
+            /* The source pixel of this output position after the reverse flag and the ring wiring. */
+            const pd_rgb_t *in = &frame->px[direct ? i : source_pixel(i, lit.count, s_cfg.reverse)];
 
             lit.px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(in->r) * mul + 127u) / 255u);
             lit.px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(in->g) * mul + 127u) / 255u);
@@ -733,7 +851,12 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
         pd_fx_crossfade(&lit, &s_out_from, &lit, fade_t);
     }
     s_out = lit;
-    pd_fx_limit(&lit, s_cfg.current_ma);
+    if (logo_count() == 0) {
+        pd_fx_limit(&lit, s_cfg.current_ma);
+    } else {
+        /* One factor for the ring and the logo; the limited logo stays in s_logo_out for write_logo(). */
+        limit_strings(&lit, &s_logo_out);
+    }
 
     /* The index walks the frame for the channel-order pass. */
     for (size_t i = 0; i < lit.count; i++) {
@@ -793,6 +916,113 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
     s_tx_count = s_clear_tail ? 0 : lit.count;
 }
 
+/**
+ * Renders the logo of this frame from the logo settings. The logo ignores the master power, standby,
+ * printer state, and DDP. It is dark while the OTA pattern or the color test runs. It publishes the
+ * effect frame, and leaves the gamma and brightness result in s_logo_out.
+ */
+static void render_logo(const light_cmd_t *cmd, int64_t now_us)
+{
+    /* The logo pixel count. */
+    size_t n = logo_count();
+    /* True when the logo is off or a diagnostic pattern owns the light. */
+    bool dark;
+    /* The logo profile: effect, color, and speed of the logo settings. */
+    pd_profile_t prof;
+    /* Effect inputs: no progress and no temperatures. */
+    pd_fx_params_t params;
+    /* Channel multiplier from the logo brightness, 0..255. */
+    uint32_t mul;
+
+    if (n == 0) {
+        return;
+    }
+    dark = !s_cfg.logo.power || cmd->ota || cmd->color_test;
+    if (dark) {
+        s_logo_frame.count = n;
+        memset(s_logo_frame.px, 0, n * sizeof(s_logo_frame.px[0]));
+        pd_fx_clock_break(&s_logo_clock);
+    } else {
+        memset(&prof, 0, sizeof(prof));
+        prof.fx = s_cfg.logo.fx;
+        prof.color = s_cfg.logo.color;
+        prof.brightness = 100;
+        prof.speed = pd_fx_effective_speed(s_cfg.logo.speed, false, -1);
+        params.count = n;
+        params.time_ms = pd_fx_clock_tick(&s_logo_clock, (uint32_t)(now_us / 1000), prof.fx, prof.speed);
+        params.progress = -1;
+        params.nozzle = NAN;
+        params.nozzle_target = NAN;
+        params.bed = NAN;
+        params.bed_target = NAN;
+        pd_fx_render(&s_logo_frame, &prof, &params);
+    }
+
+    mul = (uint32_t)s_cfg.logo.brightness * 255u / 100u;
+    s_logo_out.count = s_logo_frame.count;
+    /* The index walks the logo for the gamma and brightness pass. */
+    for (size_t i = 0; i < s_logo_out.count; i++) {
+        s_logo_out.px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(s_logo_frame.px[i].r) * mul + 127u) / 255u);
+        s_logo_out.px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(s_logo_frame.px[i].g) * mul + 127u) / 255u);
+        s_logo_out.px[i].b = (uint8_t)(((uint32_t)pd_fx_gamma(s_logo_frame.px[i].b) * mul + 127u) / 255u);
+    }
+
+    /* The UI draws the logo from this copy, before gamma and the channel order. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_pub_logo = s_logo_frame;
+    xSemaphoreGive(s_lock);
+}
+
+/** Writes the current-limited logo frame (s_logo_out) to the logo strip, in the configured channel order. */
+static void write_logo(void)
+{
+    /* Driver arguments after the channel-order mapping. */
+    pd_rgb_t arg[PD_LED_MAX];
+    /* Byte position table of the selected color order. */
+    const uint8_t *pos = k_order_pos[s_cfg.color_order];
+    /* Pixel count of the logo frame. */
+    size_t n = s_logo_out.count;
+    /* Result of the strip refresh. */
+    esp_err_t err;
+
+    if (s_logo_strip == NULL || n == 0) {
+        return;
+    }
+    /* The index walks the frame for the channel-order pass. */
+    for (size_t i = 0; i < n; i++) {
+        /* The wire bytes of the pixel before the driver layout. */
+        uint8_t wire[3];
+
+        wire[pos[0]] = s_logo_out.px[i].r;
+        wire[pos[1]] = s_logo_out.px[i].g;
+        wire[pos[2]] = s_logo_out.px[i].b;
+        /* The driver is configured for GRB, so byte 0 carries green and byte 1 red. */
+        arg[i].r = wire[1];
+        arg[i].g = wire[0];
+        arg[i].b = wire[2];
+    }
+    /* A frame that is already shown needs no refresh. */
+    if (n == s_logo_tx_count && memcmp(arg, s_logo_tx, n * sizeof(arg[0])) == 0) {
+        return;
+    }
+    /* The index walks the strip for the pixel writes. */
+    for (size_t i = 0; i < n; i++) {
+        /* Result of one pixel write. */
+        esp_err_t perr = led_strip_set_pixel(s_logo_strip, i, arg[i].r, arg[i].g, arg[i].b);
+        if (perr != ESP_OK) {
+            ESP_LOGW(TAG, "logo pixel %u rejected: %s", (unsigned)i, esp_err_to_name(perr));
+            return;
+        }
+    }
+    err = led_strip_refresh(s_logo_strip);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "logo refresh failed: %s", esp_err_to_name(err));
+        return;
+    }
+    memcpy(s_logo_tx, arg, n * sizeof(arg[0]));
+    s_logo_tx_count = n;
+}
+
 /** Stores the status of this frame and touches the state version when something changed. */
 static void publish_status(bool standby, pd_state_id_t state, bool stream, int64_t now_us)
 {
@@ -850,8 +1080,12 @@ static void render_once(int64_t now_us)
 
     reload_settings();
     pd_printer_get(&s_snap);
-    /* The sound features are read once per frame, before the plan decision. */
-    pd_audio_level(&s_audio);
+    /* The sound features are read once per frame, before the plan decision. A product without a microphone has no audio task. */
+    if (pd_product()->audio) {
+        pd_audio_level(&s_audio);
+    } else {
+        memset(&s_audio, 0, sizeof(s_audio));
+    }
     /* The receiver frame is read once per frame into a static buffer, never on the task stack. */
     s_stream_count = pd_ddp_frame(s_stream_px, PD_LED_MAX);
     /* The boot check starts on the first rendered frame. Safe mode never starts this task, and a
@@ -916,8 +1150,13 @@ static void render_once(int64_t now_us)
     params.bed_target = s_snap.link == PD_LINK_LIVE ? s_snap.bed_target : NAN;
     memset(&shown, 0, sizeof(shown));
     if ((plan.kind == PLAN_PROFILE || plan.kind == PLAN_ERROR) && plan.profile != NULL) {
-        /* A stale or dead link keeps the last fan value, which no longer describes the printer. */
-        fan = s_snap.link == PD_LINK_LIVE ? s_snap.fan : -1;
+        if (pd_product()->fan_gpio >= 0) {
+            /* The local PWM measurement, -1 until the first cycle was measured. */
+            fan = pd_fan_percent();
+        } else {
+            /* A stale or dead link keeps the last fan value, which no longer describes the printer. */
+            fan = s_snap.link == PD_LINK_LIVE ? s_snap.fan : -1;
+        }
         shown = *plan.profile;
         shown.speed = pd_fx_effective_speed(plan.profile->speed, plan.profile->speed_fan, fan);
         /* A different profile keeps the offset but does not align the position. */
@@ -953,7 +1192,10 @@ static void render_once(int64_t now_us)
     s_pub_frame = s_frame;
     xSemaphoreGive(s_lock);
 
+    /* The logo renders first, because the current limit covers the ring and the logo together. */
+    render_logo(&cmd, now_us);
     write_strip(&plan, &target, fade_t);
+    write_logo();
     publish_status(standby, plan.state, plan.kind == PLAN_STREAM, now_us);
 }
 
@@ -967,6 +1209,42 @@ static void render_task(void *arg)
     for (;;) {
         render_once(esp_timer_get_time());
         vTaskDelayUntil(&last, pdMS_TO_TICKS(PD_LIGHT_FRAME_MS));
+    }
+}
+
+/**
+ * Creates the logo strip driver on the logo GPIO of the product. Does nothing without a logo. A failed
+ * driver is logged and leaves s_logo_strip NULL, so the ring keeps working without the logo.
+ */
+static void logo_strip_create(void)
+{
+    /* The logo pixel count, 0 without a logo. */
+    size_t n = logo_count();
+    /* LED strip configuration: WS2812 on the logo GPIO, GRB on the wire, one pixel per logo LED. */
+    led_strip_config_t strip_cfg = {
+        .strip_gpio_num = n > 0 ? pd_product()->logo->gpio : -1,
+        .max_leds = (uint32_t)n,
+        .led_model = LED_MODEL_WS2812,
+        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
+        .flags = {.invert_out = 0},
+    };
+    /* RMT backend configuration, the same as the ring. */
+    led_strip_rmt_config_t rmt_cfg = {
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = 10 * 1000 * 1000,
+        .mem_block_symbols = rmt_symbols(),
+        .flags = {.with_dma = 0},
+    };
+    /* Result of the driver call. */
+    esp_err_t err;
+
+    if (n == 0 || s_logo_strip != NULL) {
+        return;
+    }
+    err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_logo_strip);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "logo strip init failed: %s", esp_err_to_name(err));
+        s_logo_strip = NULL;
     }
 }
 
@@ -985,7 +1263,7 @@ esp_err_t pd_light_start(void)
     led_strip_rmt_config_t rmt_cfg = {
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .resolution_hz = 10 * 1000 * 1000,
-        .mem_block_symbols = 64,
+        .mem_block_symbols = rmt_symbols(),
         .flags = {.with_dma = 0},
     };
     /* The settings copy loaded before the task starts. */
@@ -1009,6 +1287,9 @@ esp_err_t pd_light_start(void)
         return err;
     }
 
+    /* The logo is optional: a failed logo driver does not stop the ring. */
+    logo_strip_create();
+
     pd_settings_get(&cfg);
     sanitize_settings(&cfg);
     s_cfg = cfg;
@@ -1028,6 +1309,12 @@ esp_err_t pd_light_start(void)
         if (led_strip_del(s_strip) != ESP_OK) {
             ESP_LOGW(TAG, "strip delete failed");
         }
+        if (s_logo_strip != NULL) {
+            if (led_strip_del(s_logo_strip) != ESP_OK) {
+                ESP_LOGW(TAG, "logo strip delete failed");
+            }
+            s_logo_strip = NULL;
+        }
         vSemaphoreDelete(s_lock);
         s_strip = NULL;
         s_lock = NULL;
@@ -1035,6 +1322,9 @@ esp_err_t pd_light_start(void)
     }
     ESP_LOGI(TAG, "strip on GPIO%d, %u pixels, %u fps", pd_product()->led_gpio, (unsigned)cfg.led_count,
              (unsigned)PD_LIGHT_FPS);
+    if (s_logo_strip != NULL) {
+        ESP_LOGI(TAG, "logo strip on GPIO%d, %u pixels", pd_product()->logo->gpio, (unsigned)logo_count());
+    }
     return ESP_OK;
 }
 
@@ -1060,7 +1350,7 @@ esp_err_t pd_light_start_safe(void)
     led_strip_rmt_config_t rmt_cfg = {
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .resolution_hz = 10 * 1000 * 1000,
-        .mem_block_symbols = 64,
+        .mem_block_symbols = rmt_symbols(),
         .flags = {.with_dma = 0},
     };
     /* The settings copy that holds the LED count and the color order. */
@@ -1089,8 +1379,9 @@ esp_err_t pd_light_start_safe(void)
     wire[pos[2]] = 0;
     /* The index walks the whole driver buffer, so pixels past the LED count stay dark. */
     for (size_t i = 0; i < PD_LED_MAX; i++) {
-        /* True for every fifth pixel inside the configured count. */
-        bool lit = i < cfg.led_count && (i % PD_SAFE_STEP) == 0;
+        /* True for every fifth logical pixel inside the configured count. A bar ignores the reverse flag here, as before. */
+        bool lit = i < cfg.led_count &&
+                   (source_pixel(i, cfg.led_count, pd_product()->ring && cfg.reverse) % PD_SAFE_STEP) == 0;
 
         /* The driver is configured for GRB, so byte 0 carries green and byte 1 red. */
         err = led_strip_set_pixel(s_strip, i, lit ? wire[1] : 0, lit ? wire[0] : 0, lit ? wire[2] : 0);
@@ -1103,6 +1394,14 @@ esp_err_t pd_light_start_safe(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "refresh failed: %s", esp_err_to_name(err));
         return err;
+    }
+    /* The logo stays dark in safe mode. A failed logo driver does not fail the safe pattern. */
+    logo_strip_create();
+    if (s_logo_strip != NULL) {
+        err = led_strip_clear(s_logo_strip);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "logo clear failed: %s", esp_err_to_name(err));
+        }
     }
     ESP_LOGI(TAG, "safe-mode pattern on GPIO%d, %u pixels", pd_product()->led_gpio, (unsigned)cfg.led_count);
     return ESP_OK;
@@ -1233,6 +1532,26 @@ size_t pd_light_frame(pd_rgb_t *out, size_t max)
         /* Number of pixels the caller can receive. */
         size_t n = count < max ? count : max;
         memcpy(out, s_pub_frame.px, n * sizeof(out[0]));
+    }
+    xSemaphoreGive(s_lock);
+    return count;
+}
+
+/** Copies the current logo frame, before gamma and the channel order. Returns 0 without a logo. */
+size_t pd_light_logo_frame(pd_rgb_t *out, size_t max)
+{
+    /* Number of valid pixels in the published logo frame. */
+    size_t count;
+
+    if (s_lock == NULL || logo_count() == 0) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    count = s_pub_logo.count;
+    if (out != NULL && max > 0) {
+        /* Number of pixels the caller can receive. */
+        size_t n = count < max ? count : max;
+        memcpy(out, s_pub_logo.px, n * sizeof(out[0]));
     }
     xSemaphoreGive(s_lock);
     return count;

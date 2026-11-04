@@ -4,10 +4,12 @@
 export const STATES = ['idle', 'preparing', 'heating', 'printing', 'paused', 'finished', 'error'] as const;
 /* The printer state that one light profile belongs to. */
 export type LightState = typeof STATES[number];
-/* Effect names from API.md. */
-export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'temperature', 'thermometer', 'cylon'] as const;
+/* Effect names from API.md, in wire order, with the chase effects of the ring product at the end. */
+export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'temperature', 'thermometer', 'cylon', 'chase', 'twin_chase', 'rainbow_chase'] as const;
 /* One light effect. */
 export type Fx = typeof FXS[number];
+/* The main-string effects of a device whose /api/info has no effects list: the Panda Status set, static to cylon. */
+export const STATUS_FXS: readonly Fx[] = FXS.slice(0, FXS.indexOf('cylon') + 1);
 /* The effects that draw a temperature bar from a heater reading and ignore the progress fill. */
 export const TEMP_FXS: readonly Fx[] = ['temperature', 'thermometer'];
 /* Music effect names from API.md, in wire order. */
@@ -89,8 +91,8 @@ export interface LightSettings {
   power: boolean;
   /* What the bar shows: printer with a printer source; My color (manual) or music with none; manual with ddp. */
   mode: LightMode;
-  /* Printer mode with a printer source: true shows the music profile instead of the Idle light. */
-  idle_music: boolean;
+  /* Printer mode with a printer source: true shows the music profile instead of the Idle light. Absent on a product without audio. */
+  idle_music?: boolean;
   brightness: number;
   reverse: boolean;
   standby_min: number;
@@ -99,9 +101,25 @@ export interface LightSettings {
   color_order: ColorOrder;
   current_ma: number;
   manual: Profile;
-  /* The music profile that music mode and idle music show. */
-  music: MusicProfile;
+  /* The music profile that music mode and idle music show. Absent on a product without audio. */
+  music?: MusicProfile;
+  /* The separate logo light. Present only on a product with a logo. */
+  logo?: LogoSettings;
   states: Record<LightState, Profile>;
+}
+
+/* The logo light settings: its own power, effect, color, brightness, and speed. */
+export interface LogoSettings {
+  /* True when the logo is on. It does not follow the master power, standby, or the printer state. */
+  power: boolean;
+  /* The logo effect, one of the logo_effects in /api/info. */
+  effect: Fx;
+  /* The logo color as #rrggbb. */
+  color: string;
+  /* The logo brightness, 0 to 100 percent of full scale. */
+  brightness: number;
+  /* The logo animation speed, 1 to 100. */
+  speed: number;
 }
 
 /* Settings document from GET /api/settings, without credentials. */
@@ -163,11 +181,14 @@ export interface State {
     finish_hold: boolean;
     preview: { state: LightState; left_s: number } | null;
     color_test: boolean;
-    /* The microphone state: it captures with the power on in music mode, or in printer mode with idle music on and a printer source. */
-    mic: MicState;
+    /* The microphone state: it captures with the power on in music mode, or in printer mode with idle music on and a printer source.
+     * Absent on a product without audio. */
+    mic?: MicState;
     /* True while a received DDP frame drives the bar. */
     stream: boolean;
     frame: string;
+    /* The logo frame as hex rrggbb per logo pixel, pixel 0 on the left. Present only on a product with a logo. */
+    logo_frame?: string;
   };
   wifi: {
     configured: boolean; connected: boolean; ssid: string; ip: string; rssi: number; since_s: number | null;
@@ -187,8 +208,21 @@ interface Slot {
   is_stock: boolean;
 }
 
-/* Firmware identity from GET /api/info. */
+/* The product capabilities from GET /api/info. */
+export interface Features {
+  /* True when the device has a microphone, so music mode and idle music exist. */
+  audio: boolean;
+  /* True when the device has a separate logo light. */
+  logo: boolean;
+  /* True when the main LEDs form a closed ring: logical pixel 0 at the top, clockwise in the front view, anti-clockwise with reverse. */
+  ring: boolean;
+  /* True when the diagnostics routes exist. */
+  diagnostics: boolean;
+}
+
+/* Firmware identity and capabilities from GET /api/info. */
 export interface Info {
+  /* The product name, such as "Panda Status". */
   product: string;
   version: string;
   project: string;
@@ -198,6 +232,14 @@ export interface Info {
   chip: string;
   running: string;
   inactive: Slot | null;
+  /* The product capabilities. An older firmware without it is a Panda Status. */
+  features?: Features;
+  /* The main-string effect names in wire order. */
+  effects?: Fx[];
+  /* The logo effect names in wire order, empty without a logo. */
+  logo_effects?: Fx[];
+  /* The logo pixel count, 0 without a logo. */
+  logo_count?: number;
 }
 
 /* One event log entry. */

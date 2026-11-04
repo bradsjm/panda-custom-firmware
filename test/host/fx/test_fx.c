@@ -805,6 +805,272 @@ static void test_cylon(void)
     printf("cylon ok\n");
 }
 
+/* Returns the number of pixels with any lit channel. */
+static size_t lit_pixels(const pd_fx_frame_t *frame)
+{
+    size_t lit = 0;
+
+    for (size_t i = 0; i < frame->count; i++) {
+        lit += frame->px[i].r != 0 || frame->px[i].g != 0 || frame->px[i].b != 0;
+    }
+    return lit;
+}
+
+/* Returns the index of the brightest pixel; a tie keeps the lowest index. */
+static size_t head_index(const pd_fx_frame_t *frame)
+{
+    size_t head = 0;
+
+    for (size_t i = 1; i < frame->count; i++) {
+        if (max_channel(frame, i) > max_channel(frame, head)) {
+            head = i;
+        }
+    }
+    return head;
+}
+
+/*
+ * Invariants from the contract section "Chase effects": at speed 50 the period is 2028 ms, so with n = 12 one
+ * pixel takes 169 ms and the head is on pixel (time_ms / 169) % 12, moving toward the last pixel. The defect it
+ * catches is a head that runs toward pixel 0, a head that lands a pixel off at exact steps, or a lap that stops at
+ * the last pixel instead of wrapping to pixel 0. No other test fixes the chase head position: test_effects only
+ * checks frame sizes, and the clock tests check timing rather than position.
+ */
+static void test_chase_head(void)
+{
+    pd_profile_t profile = solid_profile(PD_FX_CHASE, (pd_rgb_t){255, 0, 0}, 50);
+
+    /* One full lap at exact pixel boundaries: the head index walks 0..11 with a four-pixel lit tail. */
+    for (uint32_t k = 0; k < 12; k++) {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 12, .time_ms = k * 169u, .progress = -1};
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(head_index(&frame) == k);
+        CHECK(px_is(&frame, k, 255, 0, 0));
+        CHECK(lit_pixels(&frame) == 4);
+        /* Half a pixel later the head is still the same pixel, dimmer, and the next pixel stays dark. */
+        in.time_ms += 84u;
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(head_index(&frame) == k);
+        CHECK(frame.px[k].r < 255 && frame.px[(k + 1u) % 12u].r == 0);
+    }
+
+    /* The lap wraps: 1859 ms ends on pixel 11 and 2028 ms is again the start at pixel 0. */
+    {
+        pd_fx_frame_t last;
+        pd_fx_frame_t start;
+        pd_fx_frame_t first;
+        pd_fx_params_t at = {.count = 12, .time_ms = 1859, .progress = -1};
+
+        pd_fx_render(&last, &profile, &at);
+        at.time_ms = 2028;
+        pd_fx_render(&start, &profile, &at);
+        at.time_ms = 0;
+        pd_fx_render(&first, &profile, &at);
+        CHECK(head_index(&last) == 11);
+        CHECK(last.px[0].r == 0);
+        CHECK(head_index(&start) == 0);
+        CHECK(same_frame(&start, &first));
+        CHECK(start.px[11].r != 0);
+    }
+    printf("chase head ok\n");
+}
+
+/*
+ * Invariants from "Chase effects": the tail is L = max(2, n / 3) pixels long and the linear level 1 - d / L falls
+ * with the distance behind the head through inv_gamma. The defect it catches is a tail of the wrong length (the
+ * Cylon 3/32 rule, n / 3 rounded up, or a hard-coded five pixels) or a fade that is flat or rises away from the
+ * head. No other test reads the tail: the head test above checks the head and the lit count only, and the Cylon
+ * test covers a different profile with a different tail rule.
+ */
+static void test_chase_tail(void)
+{
+    pd_profile_t profile = solid_profile(PD_FX_CHASE, (pd_rgb_t){255, 255, 255}, 50);
+
+    /* On 12 pixels L is 4: pixels 3..0 are lit behind the head at pixel 3 and pixel 11 is dark. */
+    {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 12, .time_ms = 507, .progress = -1};
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(lit_pixels(&frame) == 4);
+        CHECK(frame.px[3].r == 255);
+        CHECK(frame.px[2].r > frame.px[1].r && frame.px[1].r > frame.px[0].r && frame.px[0].r > 0);
+        CHECK(frame.px[11].r == 0 && frame.px[4].r == 0);
+    }
+
+    /* A three-pixel strip keeps the minimum L of 2: the head and one tail pixel are lit. */
+    {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 3, .time_ms = 0, .progress = -1};
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(lit_pixels(&frame) == 2);
+        CHECK(frame.px[0].r == 255 && frame.px[2].r > 0 && frame.px[1].r == 0);
+    }
+
+    /* A 100-pixel strip uses L = floor(100 / 3) = 33, so exactly 33 pixels are lit. */
+    {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 100, .time_ms = 0, .progress = -1};
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(lit_pixels(&frame) == 33);
+    }
+    printf("chase tail ok\n");
+}
+
+/*
+ * Invariant from "Chase effects": twin_chase lights the profile color around two heads at p and p + n / 2 (mod n)
+ * and takes the larger level of the two. The defect it catches is a second head at the wrong offset (a full ring,
+ * one pixel, or a mirrored position), a second head that adds instead of taking the maximum, or a twin that drops
+ * one head. No other test renders a second head: the single-chase tests above cannot see one, and test_effects
+ * only checks frame sizes.
+ */
+static void test_twin_chase(void)
+{
+    pd_profile_t twin = solid_profile(PD_FX_TWIN_CHASE, (pd_rgb_t){255, 255, 255}, 50);
+    pd_profile_t single = solid_profile(PD_FX_CHASE, (pd_rgb_t){255, 255, 255}, 50);
+
+    /* At every exact head step the two heads are six pixels apart and both tails give eight lit pixels. */
+    for (uint32_t k = 0; k < 12; k++) {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 12, .time_ms = k * 169u, .progress = -1};
+
+        pd_fx_render(&frame, &twin, &in);
+        CHECK(frame.px[k].r == 255);
+        CHECK(frame.px[(k + 6u) % 12u].r == 255);
+        CHECK(lit_pixels(&frame) == 8);
+    }
+
+    /* Each pixel is the brighter of the two single-head frames half a ring apart. */
+    for (uint32_t k = 0; k < 12; k++) {
+        pd_fx_frame_t frame;
+        pd_fx_frame_t a;
+        pd_fx_frame_t b;
+        pd_fx_params_t in = {.count = 12, .time_ms = k * 169u, .progress = -1};
+
+        pd_fx_render(&frame, &twin, &in);
+        pd_fx_render(&a, &single, &in);
+        in.time_ms += 1014u;
+        pd_fx_render(&b, &single, &in);
+        for (size_t i = 0; i < 12; i++) {
+            uint8_t want = a.px[i].r > b.px[i].r ? a.px[i].r : b.px[i].r;
+
+            CHECK(frame.px[i].r == want);
+        }
+    }
+    printf("twin chase ok\n");
+}
+
+/*
+ * Invariants from "Chase effects": rainbow_chase keeps one head and paints every lit pixel with hue_rgb(phase) of
+ * the period phase, so the whole trail shows one hue and that hue turns with time. The defect it catches is the
+ * per-pixel rainbow spread of PD_FX_RAINBOW, a profile-color fallback, or a hue frozen at one wheel position. No
+ * other test reads chase colors: the chase and twin tests use white, where every channel scales alike.
+ */
+static void test_rainbow_chase(void)
+{
+    pd_profile_t profile = solid_profile(PD_FX_RAINBOW_CHASE, (pd_rgb_t){255, 255, 255}, 50);
+
+    /* Phase 0 is red: the head is pixel 0 and every lit pixel has only the red channel. */
+    {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 12, .time_ms = 0, .progress = -1};
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(head_index(&frame) == 0);
+        CHECK(px_is(&frame, 0, 255, 0, 0));
+        CHECK(lit_pixels(&frame) == 4);
+        for (size_t i = 0; i < 12; i++) {
+            CHECK(frame.px[i].g == 0 && frame.px[i].b == 0);
+        }
+    }
+
+    /* Phase 86 is pure green: the trail still shares one hue, so no lit pixel has red or blue. */
+    {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 12, .time_ms = 682, .progress = -1};
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(head_index(&frame) == 4);
+        CHECK(lit_pixels(&frame) == 4);
+        for (size_t i = 0; i < 12; i++) {
+            CHECK(frame.px[i].r == 0 && frame.px[i].b == 0);
+        }
+        CHECK(frame.px[4].g > 250);
+    }
+
+    /* Phase 64 is (131, 255, 0): the four lit pixels keep the head red-to-green ratio within rounding. */
+    {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 12, .time_ms = 507, .progress = -1};
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(px_is(&frame, 3, 131, 255, 0));
+        CHECK(lit_pixels(&frame) == 4);
+        for (size_t i = 0; i < 12; i++) {
+            int diff = (int)frame.px[i].r * 255 - 131 * (int)frame.px[i].g;
+
+            CHECK(frame.px[i].b == 0 && diff <= 128 && diff >= -128);
+        }
+    }
+
+    /* The hue advances with the phase: three points of one lap show three different head colors. */
+    {
+        pd_fx_frame_t a;
+        pd_fx_frame_t b;
+        pd_fx_frame_t c;
+        pd_fx_params_t in = {.count = 12, .time_ms = 0, .progress = -1};
+
+        pd_fx_render(&a, &profile, &in);
+        in.time_ms = 169;
+        pd_fx_render(&b, &profile, &in);
+        in.time_ms = 338;
+        pd_fx_render(&c, &profile, &in);
+        CHECK(!px_is(&a, 0, b.px[1].r, b.px[1].g, b.px[1].b));
+        CHECK(!px_is(&b, 1, c.px[2].r, c.px[2].g, c.px[2].b));
+        CHECK(a.px[0].g < b.px[1].g && b.px[1].g < c.px[2].g);
+    }
+    printf("rainbow chase ok\n");
+}
+
+/*
+ * Invariants from "Chase effects": with n = 1 and n = 2 the tail length L = max(2, n / 3) is at least the strip,
+ * so every pixel stays inside the tail and the render must not divide by zero or touch px at or beyond count. The
+ * defect it catches is a divisor or modulo of n, n - 1, or n / 2 that reaches zero, or a loop bound taken from the
+ * tail length instead of the strip. No other test renders a chase on fewer than three pixels; the AddressSanitizer
+ * and UndefinedBehaviorSanitizer in run.sh make a read past the frame or a zero divide fatal.
+ */
+static void test_chase_short_strip(void)
+{
+    static const pd_fx_t fxs[] = {PD_FX_CHASE, PD_FX_TWIN_CHASE, PD_FX_RAINBOW_CHASE};
+    static const uint32_t times[] = {0u, 100u, 1014u, 2027u, 2029u};
+
+    for (size_t f = 0; f < sizeof(fxs) / sizeof(fxs[0]); f++) {
+        for (size_t t = 0; t < sizeof(times) / sizeof(times[0]); t++) {
+            for (size_t n = 1; n <= 2; n++) {
+                pd_profile_t profile = solid_profile(fxs[f], (pd_rgb_t){255, 255, 255}, 50);
+                pd_fx_frame_t frame;
+                pd_fx_params_t in = {.count = n, .time_ms = times[t], .progress = -1};
+
+                memset(&frame, 0xAA, sizeof(frame));
+                pd_fx_render(&frame, &profile, &in);
+                CHECK(frame.count == n);
+                /* The strip is inside the tail, so every pixel is lit and nothing past count changed. */
+                for (size_t i = 0; i < n; i++) {
+                    CHECK(max_channel(&frame, i) > 0);
+                }
+                for (size_t i = n; i < PD_LED_MAX; i++) {
+                    CHECK(px_is(&frame, i, 0xAA, 0xAA, 0xAA));
+                }
+            }
+        }
+    }
+    printf("chase short strip ok\n");
+}
+
 static void test_effects(void)
 {
     pd_fx_frame_t frame;
@@ -1085,13 +1351,17 @@ static double circ_delta(double a, double b)
  * cycle like the other animated effects. The plausible defect is a missing cycle length for them in the
  * clock, which makes the wave jump on every speed step. No existing test covers it: the list held only the
  * seven older animated effects, and the old temperature effects had no cycle.
+ *
+ * The chase effects use the same one-lap cycle, so they are in the list too: a missing cycle length in
+ * cycle_ms() would make the head jump on a speed change.
  */
 static void test_clock_continuity(void)
 {
     /* Speed steps, like a fan that rises and falls under a profile with a minimum. */
     static const uint8_t speeds[] = {20, 20, 20, 36, 52, 68, 84, 100, 100, 60, 25, 20, 20, 90, 20};
     static const pd_fx_t fxs[] = {PD_FX_BREATHING, PD_FX_STROBE, PD_FX_WAVE, PD_FX_MARQUEE, PD_FX_COLOR_CYCLE,
-                                  PD_FX_RAINBOW, PD_FX_TEMPERATURE, PD_FX_THERMOMETER, PD_FX_CYLON};
+                                  PD_FX_RAINBOW, PD_FX_TEMPERATURE, PD_FX_THERMOMETER, PD_FX_CYLON, PD_FX_CHASE,
+                                  PD_FX_TWIN_CHASE, PD_FX_RAINBOW_CHASE};
 
     for (size_t k = 0; k < sizeof(fxs) / sizeof(fxs[0]); k++) {
         pd_fx_t fx = fxs[k];
@@ -1957,6 +2227,11 @@ int main(void)
     test_temperature_wave();
     test_temperature_unknown_and_fill();
     test_cylon();
+    test_chase_head();
+    test_chase_tail();
+    test_twin_chase();
+    test_rainbow_chase();
+    test_chase_short_strip();
     test_music_glow();
     test_music_pulse();
     test_music_sensitivity();

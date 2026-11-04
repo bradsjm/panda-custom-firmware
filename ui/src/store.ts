@@ -1,6 +1,6 @@
 /* UI state for the whole page: browser preferences, the device documents, and the current screen. */
 import { computed, signal } from '@preact/signals';
-import { isPrinterSource, type Info, type LightState, type LogEvent, type Settings, type State } from './api/types';
+import { FXS, STATUS_FXS, isPrinterSource, type Features, type Fx, type Info, type LightState, type LogEvent, type Settings, type State } from './api/types';
 
 /* Browser storage for UI preferences only: theme, Advanced, selected state, language. Device settings live on the device. */
 export const prefs = {
@@ -29,6 +29,24 @@ export const cfg = signal<Settings | null>(null);
 export const st = signal<State | null>(null);
 /* Firmware identity from GET /api/info. */
 export const info = signal<Info | null>(null);
+/* The capabilities of a Panda Status, used before /api/info arrives and for a firmware without the features field. */
+const STATUS_FEATURES: Features = { audio: true, logo: false, ring: false, diagnostics: false };
+/* The product capabilities from /api/info. */
+export const features = computed((): Features => ({ ...STATUS_FEATURES, ...info.value?.features }));
+/* The product name from /api/info, or "" before it arrives. */
+export const productName = computed(() => info.value?.product ?? '');
+/* The known effects of the main LEDs from /api/info in wire order, or the Panda Status set without a list. */
+export const mainFxs = computed((): Fx[] => {
+  /* l: the effect names that the device reports. */
+  const l: readonly string[] = info.value?.effects ?? STATUS_FXS;
+  return FXS.filter(k => l.includes(k));
+});
+/* The known effects of the logo light from /api/info in wire order, empty without a logo. */
+export const logoFxs = computed((): Fx[] => {
+  /* l: the effect names that the device reports. */
+  const l: readonly string[] = info.value?.logo_effects ?? [];
+  return FXS.filter(k => l.includes(k));
+});
 /* Event log copy: newest sequence number and the events, oldest first. */
 export const log = signal<{ seq: number; ev: LogEvent[] }>({ seq: 0, ev: [] });
 /* The events of the newest log message, or null when it replaced the whole log. */
@@ -93,9 +111,9 @@ export const connected = computed(() => !!cfg.value && isPrinterSource(cfg.value
 /* True with the DDP receiver source. The bar then shows received frames, and My color between streams. */
 export const receiver = computed(() => cfg.value?.source === 'ddp');
 /* True when the bar reacts to the microphone full time. Music mode exists only with source none. */
-export const musicMode = computed(() => cfg.value?.source === 'none' && cfg.value.light.mode === 'music');
+export const musicMode = computed(() => features.value.audio && cfg.value?.source === 'none' && cfg.value.light.mode === 'music');
 /* True when printer mode plays music while the printer is idle with live data. It needs a printer source and idle_music on. */
-export const idleMusic = computed(() => connected.value && !!cfg.value?.light.idle_music);
+export const idleMusic = computed(() => features.value.audio && connected.value && !!cfg.value?.light.idle_music);
 /* True when the bar shows My color (the manual profile). It exists without a printer source: the default with none, and between streams with ddp. */
 export const manualMode = computed(() => !!cfg.value && !connected.value && !musicMode.value);
 /* True when a direct printer is bound. */

@@ -2,7 +2,7 @@
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { lang, t, type Key } from './i18n';
-import { adv, cfg, isDark, printerSet, ready, scheme, screen, setAdvanced, toggleScheme, type Screen } from './store';
+import { adv, cfg, isDark, printerSet, productName, ready, scheme, screen, setAdvanced, toggleScheme, type Screen } from './store';
 import {
   activity, house, loaderCircle, lightbulb, moon, settings, slidersHorizontal, sun, x,
 } from './icons';
@@ -62,18 +62,20 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (screen.value === 'plights' && cfg.value && !printerSet.value) go('plights');
   }, [printerSet.value]);
-  /* host: the saved hostname, which tells several bars apart. */
+  /* host: the saved hostname, which tells several bars apart; name: the product name from /api/info, "" until it arrives. */
   const host = cfg.value?.device.hostname ?? '';
+  const name = productName.value;
   useEffect(() => {
-    document.title = host ? `${host} · Panda Status` : 'Panda Status';
-  }, [host]);
+    /* The static page title stays until both parts are known, so the title never reads the product name alone. */
+    if (host && name) document.title = `${host} · ${name}`;
+  }, [host, name]);
   /* dark: true when the page shows the dark theme; schemeLabel: the label of the theme button. */
   const dark = isDark.value;
   const schemeLabel = t(dark ? 'to_light' : 'to_dark');
   return (
     <>
       <header class="top">
-        <div class="brand"><i aria-hidden="true" /><span class="bname">Panda Status{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
+        <div class="brand"><i aria-hidden="true" /><span class="bname">{name}{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         <nav class="tabs" aria-label={t('nav_main')}>
           {/* The Lights tab stays marked on its Customize Printer lights sub-page. */}
           {TABS.map(tab => (

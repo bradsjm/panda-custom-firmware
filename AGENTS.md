@@ -6,11 +6,12 @@ This repository holds community replacement firmware for BIGTREETECH Panda devic
 today is `status`, the Panda Status V1 light bar: ESP32-C3-MINI-1, 4 MB flash, and 25 LEDs. It displays
 Bambu Lab printer status, supports Home Assistant over MQTT, and serves an embedded web UI.
 
-The next target is Panda Jetpack v2 (`jetpack_v2`). It builds a maintenance firmware only: Wi-Fi setup,
-app OTA, a return to stock, and read-only diagnostics. It has no light, fan, or printer function. The
-device has no USB access. Panda Breath and PWR are candidate future products. They are not supported
-targets, and they have no build target or install path here. The Panda Breath comparison in
-`docs/hardware.md` is external context, not support.
+Panda Jetpack v2 (`jetpack_v2`) runs the same shared light firmware. It has a 12-pixel ring and a
+separate 4-pixel logo light. It shows printer status, works with Home Assistant over MQTT, and keeps
+network and device settings. It has no audio. The fan speed uses a local PWM input. Version 0.2.0 is
+buildable but not yet installed on a device. The device has no USB access. Panda Breath and PWR are
+candidate future products. They are not supported targets, and they have no build target or install
+path here. The Panda Breath comparison in `docs/hardware.md` is external context, not support.
 
 Keep this hobby project simple. Do not add authentication, signing, or encryption.
 
@@ -20,8 +21,9 @@ Keep this hobby project simple. Do not add authentication, signing, or encryptio
   The supported `status` product uses `products/status/main/app_main.c`.
 - `components/pd_common/pd_app.c` owns shared startup and routes settings-change masks to the affected modules.
 - `components/pd_common/pd.h` defines cross-module contracts. Use its public functions rather than another module's private state.
-- The light firmware in `components/pd_common/` is shared source for `status`. It does not define the behavior
-  of another product. Do not extend the status light API or settings to PWR or any other candidate.
+- The light firmware in `components/pd_common/` is shared source for `status` and `jetpack_v2`. It does
+  not define the behavior of PWR or another candidate product. Do not extend the lighting API or settings
+  to PWR or any other candidate.
 - Bambu MQTT, Home Assistant input, and UDP relay snapshots feed `pd_printer.c`, which owns source selection and stale-state handling.
 - `pd_light.c` converts the printer snapshot and settings into LED frames at 30 fps. `pd_fx.c` contains the effect logic.
 - `pd_web.c` exposes REST, WebSocket state, and OTA. The UI loads settings/state over HTTP, then follows WebSocket updates with polling fallback.
@@ -37,12 +39,12 @@ Keep this hobby project simple. Do not add authentication, signing, or encryptio
 |---|---|
 | `components/pd_common/` | Shared light firmware, module contracts, and embedded UI asset. |
 | `products/status/` | Supported V1 product: entrypoint, ESP-IDF project, partitions, config, install, and stock tools. |
-| `products/jetpack_v2/` | Next target. Maintenance firmware entrypoint, measured stock partitions, config, install, and stock tools. |
+| `products/jetpack_v2/` | Jetpack v2 light firmware entrypoint, measured stock partitions, config, install, and stock tools. |
 | `ui/src/` | Preact screens, shared components, API client, signals, and translations. |
 | `test/host/` | Host C tests, ESP-IDF/FreeRTOS stubs, and parser fixtures. |
 | `test/tools/` | Offline product-helper and script tests with external-command stubs. |
 | `tools/` | Root product-aware build, OTA, stock-install, and stock-restore scripts. |
-| `docs/` | Status light behavior, wire contract, and V1 hardware evidence. |
+| `docs/` | Shared light behavior, wire contract, and V1 hardware evidence. |
 
 `build/`, `dist/`, `ui/dist/`, and `components/pd_common/www/index.html.gz` are generated outputs. Do not edit them as source.
 
@@ -115,10 +117,11 @@ from the selected `product.conf` when the host argument is absent. For `status`,
 - HTTP failures use `{ok:false,error}` with an appropriate status. UI requests use async/await, request deadlines, and user-visible failure feedback.
 - Reuse the API client and live-update layer in `ui/src/api/`. Keep settings-save sequencing in the existing UI helpers.
 - Follow `.interface-design/system.md` for UI tokens, components, and copy. Its visual reference is `ui/style.css`.
-- Keep the `status` firmware, UI types, and mock consistent with `docs/API.md`.
-- When `status` behavior or its wire contract changes, update `docs/API.md` and `docs/DESIGN.md`.
-- Keep `docs/API.md`, `docs/DESIGN.md`, and `docs/hardware.md` scoped to the status light firmware and V1.
-  Do not claim that another product, including PWR, shares the status lighting API.
+- Keep the shared light firmware, UI types, and mock consistent with `docs/API.md`.
+- When shared light behavior or its wire contract changes, update `docs/API.md` and `docs/DESIGN.md`.
+- Keep `docs/API.md` and `docs/DESIGN.md` scoped to the shared light firmware for `status` and `jetpack_v2`.
+  Keep `docs/hardware.md` scoped to V1. Do not claim that PWR or another candidate product shares the
+  lighting API.
 - Do not copy code from DragonBreath, dragon-core, or PandaStatusOS. Use their patterns only.
 - Do not apply P2, Panda Breath, or `jetpack_v2` hardware values to V1 without V1 evidence.
 
@@ -128,9 +131,9 @@ from the selected `product.conf` when the host argument is absent. For `status`,
 |---|---|
 | `README.md` | Multi-product entry point, build commands, and document map. |
 | `products/status/README.md` | V1 onboarding, build, install, layout, and recorded checks. |
-| `products/jetpack_v2/README.md` | Maintenance firmware, HTTP routes, and recorded device evidence. |
-| `docs/DESIGN.md` | Status light behavior, design decisions, and recovery limits. |
-| `docs/API.md` | Status light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
+| `products/jetpack_v2/README.md` | Light firmware, product facts, HTTP routes, and recorded device evidence. |
+| `docs/DESIGN.md` | Shared light behavior, product differences, design decisions, and recovery limits. |
+| `docs/API.md` | Shared light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
 | `docs/hardware.md` | V1 hardware facts, stock firmware analysis, and evidence limits. |
 | `components/pd_common/pd.h` | Public C module contract and shared types. |
 | `components/pd_common/pd_state.c` | Wire-name tables, event log, state version, and restart helper. |
@@ -187,7 +190,7 @@ or to any other product without new evidence.
 - Run the offline tool tests after a change to product metadata or a script: `bash test/tools/run.sh`.
 - Host tests use standalone C programs with `CHECK` assertions, local stubs, and nonzero exit status on failure.
 - The tool tests use temporary repository fixtures and stubs for Docker, network tools, and device calls.
-- The current suites cover status effects, audio DSP, printer parsing/state, relay logic, settings/NVS,
+- The current suites cover light effects, audio DSP, printer parsing/state, relay logic, settings/NVS,
   OTA image checks, and boot-guard rules.
 - The tool tests cover product metadata, the root scripts, and the V1 stock scripts.
 - Runners use GCC warnings and, where configured, AddressSanitizer and UndefinedBehaviorSanitizer. Settings tests require sanitizer support.
@@ -196,5 +199,5 @@ or to any other product without new evidence.
 - The mock supports setup and failure scenarios, including `wrongpass`, `hangpass`, access code `00000000`, and broker host `bad`.
 - No numeric coverage threshold is configured. Protect observable behavior and state transitions rather than implementation details.
 - Host tests and the mock do not verify target drivers, physical LEDs, printer connectivity, or Home Assistant integration on hardware.
-- The tool tests cover the `jetpack_v2` scripts offline. No `jetpack_v2` firmware test or hardware check exists.
-  Do not report shared status tests as evidence for it.
+- The tool tests cover the `jetpack_v2` scripts offline. No `jetpack_v2` hardware check exists.
+  Do not report `status` hardware checks as evidence for `jetpack_v2`.

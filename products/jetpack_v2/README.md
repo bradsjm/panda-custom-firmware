@@ -1,54 +1,61 @@
-# Panda Jetpack v2: maintenance firmware
+# Panda Jetpack v2: light firmware
 
-Status: buildable maintenance target, not yet installed on a device. The firmware gives Wi-Fi setup, app
-OTA, a return to stock, and read-only device diagnostics. It has no light, fan, button, printer, or Home
-Assistant function. It does not share the status light API.
+Status: buildable light firmware, version 0.2.0, not yet installed on a device. It runs the same light
+firmware and embedded UI as `status`. It has a 12-pixel ring, a separate 4-pixel logo light, Home
+Assistant over MQTT, printer status, and network and device settings. It has no audio. The speed for
+`speed_fan` comes from the local PWM line on GPIO0.
 
-`jetpack_v2` is the product slug for Panda Jetpack v2. The project is `panda_jetpack_open`. The version is
-`PROJECT_VER` in `CMakeLists.txt`.
-
-## Maintenance firmware
+`jetpack_v2` is the product slug for Panda Jetpack v2. The project is `panda_jetpack_open`. The version
+is `PROJECT_VER` in `CMakeLists.txt`.
 
 Build it with `./tools/build.sh jetpack_v2`. The image goes to `dist/jetpack_v2/panda_jetpack_open.bin`.
 Install and return-to-stock steps are in [`install/INSTALL.md`](install/INSTALL.md).
 
+## Product facts
+
 | Item | Value |
 |---|---|
-| Entry point | `main/app_main.c` calls `pd_start_maintenance()`. |
-| Started modules | Settings, network, the maintenance web server, and the hardware probe. The boot guard runs as in `status`. |
-| Pins | GPIO0 (fan signal) and GPIO9 (button) are inputs with pull-ups, as in stock. GPIO4 (12-pixel ring) and GPIO5 (4 logo pixels) are driven only during the LED test. |
+| Entry point | `main/app_main.c` supplies the `pd_product_t` descriptor and calls `pd_start()`. |
+| Started modules | Settings, network, light, printer, Home Assistant, web server, button, and fan. Audio does not start. The boot guard runs as in `status`. |
+| Main light | 12-pixel ring on GPIO4, GRB, one chain wired anti-clockwise from the top. The firmware maps logical pixel i to physical pixel (n - i) mod n, so effects run clockwise from the top by default. `reverse` gives anti-clockwise. |
+| Logo light | 4 pixels on GPIO5, GRB, one chain. Pixel 0 is on the left. |
+| Fan input | GPIO0, input with pull-up, any-edge interrupt. The line is a 200 Hz PWM signal, not inverted, with 3.3 V logic. |
+| Button | GPIO9 BOOT, active low. It is not reachable while the unit is installed. |
+| Audio | None. The firmware has no music mode or music settings. `GET /api/audio` answers 404. |
+| Effects | Main string: `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `chase`, `twin_chase`, and `rainbow_chase`. No `cylon`. |
+| Logo effects | `static`, `breathing`, `strobe`, `color_cycle`, and `rainbow`. |
+| Home Assistant | Base topic `panda_jetpack/<id>`. A main light, printer sensors, a `Logo` light, and a `Logo effect speed` number. |
 | Hostname | `pandajetpack`, so `pandajetpack.local`. |
 | Setup hotspot | `PandaJetpack-XXXX`, password `987654321`, address `192.168.254.1`. |
-| Settings | NVS namespace `psfw`, key `cfg`, as in `status`. Only the `device` and `wifi` groups take effect. Stock `app_nvs` stays unchanged. |
+| Settings | NVS namespace `psfw`, key `cfg`, as in `status`. Stock `app_nvs` stays unchanged. |
 | Partition table | `partitions.csv` is the table read from the owner's unit. It serves build size checks only. Installs never write it. |
 | Image limit | `app0` is `0x1e0000` (1966080) bytes, the measured slot size. |
 
-HTTP routes:
+## HTTP routes
+
+The full UI is served at `GET /`. The routes are the shared light routes in
+[`../../docs/API.md`](../../docs/API.md), with these product values:
 
 | Route | Behavior |
 |---|---|
-| `GET /` | Maintenance page, title `Panda Jetpack maintenance`. It has Wi-Fi setup, firmware upload, restart, boot of the other slot, and diagnostics links. |
-| `GET /api/info` | Product, project, version, build, running slot, inactive slot, and safe mode, as in `status`. |
-| `POST /ota` | Header `OTA-Type: ota_fw` and a raw app image. Accepts project `panda_jetpack_open` or stock `panda_jetpack`. On success it answers `{"ok":true,"restart_ms":1500}` and restarts. |
-| `POST /api/command` | `restart`, `boot_inactive`, `wifi_scan`, `wifi_retry`, or `led_test`. Other names answer HTTP 400. |
-| `GET`/`POST /api/settings`, `GET /api/wifi/scan` | The `status` settings JSON and scan results from `docs/API.md`. |
-| `GET /api/diagnostics` | Chip and revision, flash size, security flags, the partition table in use, boot slots, both otadata entries, and NVS statistics. No credential or key data. |
-| `GET /api/diagnostics/flash?region=` | Raw bytes of `bootloader`, `partition_table`, or `otadata`. Any other region answers HTTP 400. NVS and app slots are never served. |
-| `GET /api/hardware` | Samples GPIO0 for about 0.5 s and reports its edge rate (`frequency_hz`), high fraction (`duty`), and sample rate. Also reports whether the GPIO9 button is pressed and whether the LED test runs. |
+| `GET /api/info` | Reports `"features":{"audio":false,"logo":true,"ring":true,"diagnostics":true}`. It lists the main effects, the logo effects, and `logo_count` 4. |
+| `GET /api/state` | The shared state document with `light.logo_frame` and no `light.mic`. |
+| `POST /api/settings` | Accepts `light.logo`. It refuses `light.music`, `light.idle_music`, and `light.mode` `music`. |
+| `GET /api/audio` | Answers `404` with `this product has no audio`. |
+| `GET /api/diagnostics` | Read-only device report. |
+| `GET /api/diagnostics/flash?region=` | Raw bytes of `bootloader`, `partition_table`, or `otadata`. |
+| `POST /api/command` | The shared commands in `docs/API.md`. There is no `led_test` command. |
 
-The `led_test` command runs for about 32 s. On each string, GPIO4 then GPIO5, it lights one pixel at a time in red
-for 1 s, including 4 pixels past the recorded count. It then shows the first pixel in red, green, and blue for 1 s
-each, and turns the string off. The lit pixel uses 64 of 255 on one channel with GRB wire order. A wrong color in the
-color step means another wire order. A lit pixel past the recorded count means a longer chain.
-
-Safe mode starts the network and the `status` safe-mode server. It accepts only `restart` and `boot_inactive`.
+`GET /api/hardware`, the maintenance page, and the `led_test` command are removed. Safe mode uses the
+shared recovery page. The ring shows the safe-mode pattern. The logo stays dark.
 
 ## Evidence rules
 
 - Record one claim with its source, date, and method, marked observed, inferred, or unknown.
 - Do not copy V1, P2, Panda Breath, or PWR values, or add guessed values or a speculative template. A
   match with another device is not evidence.
-- Do not claim that `jetpack_v2` shares the status light API, settings, or hardware behavior.
+- Do not claim that shared firmware tests or `status` hardware checks verify `jetpack_v2` hardware behavior.
+- Do not extend the lighting behavior or wire contract to PWR or another candidate product.
 
 ## Access constraint
 
@@ -280,6 +287,9 @@ End state: 0.1.2 runs from `app0`, and stock v1.0.0 is the valid inactive image 
 
 ### Hardware probe
 
+These ring and logo readings are earlier results from firmware 0.1.3 and 0.1.4. They are not 0.2.0 tests.
+Those versions had `GET /api/hardware` and the `led_test` command, which 0.2.0 removes.
+
 Device: the owner's unit, installed in the printer, on 24 V from the toolhead fan port. Date: 2026-11-04.
 Firmware: 0.1.3 and 0.1.4 with `GET /api/hardware` and the `led_test` command. Method: probe readings over
 the network and the owner's view from the front, outside the printer.
@@ -297,9 +307,9 @@ the network and the owner's view from the front, outside the printer.
 | Logo on GPIO5 | 4 pixels in one chain, lit after the ring. Pixel 0 is on the left in the front view. The 4 spare steps stayed dark. | observed with the 1 s walk |
 | Button on GPIO9 | Not tested: the button cannot be reached while the Jetpack is installed. Not pressed in all readings. | unknown |
 
-A 300 ms walk step was too short to count the small ring pixels. The test now uses 1 s per step.
+A 300 ms walk step was too short to count the small ring pixels. That test used 1 s per step.
 
-`GET /api/diagnostics` on the maintenance firmware, observed:
+`GET /api/diagnostics` with 0.1.x, observed:
 
 | Field | Value |
 |---|---|
@@ -333,6 +343,7 @@ Partition table in use:
 
 These items remain unknown:
 
+- The 0.2.0 behavior on a device. The version is not installed.
 - The module marking and the LED part numbers.
 - The switch functions and whether the `RX` and `TX` pads reach UART0. The button cannot be reached while the
   Jetpack is installed.
@@ -342,8 +353,7 @@ These items remain unknown:
 - The `app_nvs` record layouts.
 - Whether stock restarts by itself after an OTA upload.
 - The crash-loop fallback on the device.
-
-Light, fan, and printer functions need the open evidence above and a separate scope approval.
+- The ring and logo power draw against the combined current limit.
 
 ## Related documents
 

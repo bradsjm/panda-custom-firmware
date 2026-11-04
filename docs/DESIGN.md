@@ -1,15 +1,48 @@
-# Panda Status V1 replacement firmware
+# Panda light firmware design
 
-**Scope.** This document covers only the supported `status` product, the Panda Status V1 light firmware.
-It records the behavior and decisions of that light product. `jetpack_v2` is a maintenance firmware without
-lighting, described in `products/jetpack_v2/README.md`. Panda Breath and PWR are candidate future products
-with no support here. Their hardware, install path, and APIs need separate evidence and design. This
-document does not extend the lighting behavior or wire contract to PWR.
+**Scope.** This document covers the shared light firmware for the `status` and `jetpack_v2` products.
+`status` is the Panda Status V1 light bar. `jetpack_v2` is the Panda Jetpack v2 ring and logo light.
+The two products run the same firmware and embedded UI. The product differences section lists the values
+that the `pd_product_t` descriptor sets. Sections that describe the V1 hardware or the V1 stock firmware
+apply to `status`. The other sections describe the shared firmware. Panda Breath and PWR are candidate
+future products with no support here.
+Their hardware, install path, and APIs need separate evidence and design. This document does not extend
+the lighting behavior or wire contract to PWR.
 
 **Initial design for review.** This document proposes behavior and interfaces. It does not authorize installation or contain firmware code.
 **Decisions (2026-10-10).** Approach C is chosen: selectable source, Bambu LAN default, HA optional, None manual. Music moves to the next phase. UI default is option A (Beacon) with option B's lifecycle diagram and subtle option C color and type.
 **Decisions (2026-10-11).** The V1 bar has 25 LEDs (owner count). Channel order was later confirmed as GRB (2026-11-01). First boot uses this firmware's defaults, with no stock settings import. Printer address follow defaults on.
 **Device backup (2026-11-01).** The owner's full flash backup confirms the V1 partition table, both app slots, and the bootloader. Sections 9 and 11 use these facts. ([hardware.md: Owner device backup](hardware.md#owner-device-backup))
+
+## Product differences
+
+The `pd_product_t` descriptor sets these values. Other behavior is shared.
+
+| Item | `status` | `jetpack_v2` |
+|---|---|---|
+| Main string | 25 pixels, GPIO5, open bar | 12 pixels, GPIO4, closed ring |
+| Ring drawing | no | yes. Logical pixel 0 is at the top, and effects run clockwise in the front view, like the bar from left to right. The chain is wired anti-clockwise, so the firmware maps logical pixel i to physical pixel (n - i) mod n. `reverse` gives anti-clockwise. |
+| Main effects | `static` to `cylon` | `static` to `rainbow_chase`, without `cylon` |
+| Logo | none | 4 pixels on GPIO5, GRB. Pixel 0 is on the left. |
+| Audio | ES8311 microphone | none. No music mode or music settings. The audio route answers 404. |
+| Fan input | printer report | GPIO0 PWM input, 200 Hz, 3.3 V logic, not inverted |
+| Diagnostics | off | read-only `GET /api/diagnostics` routes on |
+| RMT symbols | 64 | 48 per channel, because the ring and the logo use one channel each |
+| Current limit | one string | one factor for the ring and the logo |
+
+The shared sections use `bar` for the main string. On `jetpack_v2`, the main string is the ring.
+
+The logo has its own profile in `light.logo`. It uses the same gamma, GRB order, and render task as the
+ring. Its power is independent of the master power, standby, the printer state, and DDP. The logo is dark
+during the OTA pattern, the safe-mode pattern, and the color test.
+
+The current limit estimates the ring and the logo together. One scale factor applies to both strings.
+Each string keeps its colors.
+
+`chase`, `twin_chase`, and `rainbow_chase` use a fading head. The head moves from pixel 0 to the last
+pixel and wraps, one lap per `speed` period. The tail length is `max(2, n / 3)` pixels.
+`twin_chase` adds a second head half a ring away, and a pixel takes the larger level.
+`rainbow_chase` uses the hue of the period phase. `fill` applies after the effect.
 
 ## 1. Summary
 
@@ -180,7 +213,10 @@ Release acceptance requires the app to fit the V1 OTA slot of `0x1F0000` bytes (
 | Local naming | Managed mDNS supplies familiar `.local` access. A custom naming protocol offers no useful benefit. | `espressif/mdns` **1.14.0**, advertising `_http._tcp`. Keep direct IP access as fallback. |
 | UI storage | Embedded gzip needs no new partition. A filesystem consumes partition space and complicates installation. | Embed the complete UI in the application image. |
 
-Evidence: [IDF releases][idf-releases], [IDF support roadmap][idf-roadmap], [LED component][led-component], [RMT limitations][rmt], [MQTT API][mqtt-idf], [JSON component][json-parser], [static parser source][json-static], [HTTP server][http-idf], [mDNS component][mdns-component]. The stock GPIO5/RMT configuration is recorded in [hardware.md](hardware.md#hardware-map).
+Evidence: [IDF releases][idf-releases], [IDF support roadmap][idf-roadmap], [LED component][led-component],
+[RMT limitations][rmt], [MQTT API][mqtt-idf], [JSON component][json-parser], [static parser source][json-static],
+[HTTP server][http-idf], [mDNS component][mdns-component]. The stock GPIO5/RMT configuration is recorded in
+[hardware.md](hardware.md#hardware-map).
 
 The token parser is **not a streaming parser**. Start with a 32 KiB report limit, an 8 KiB MQTT receive buffer, and 2,048 tokens. The report and token workspace is about 72 KiB on a 32-bit target. Measure real P-series reports before fixing those limits. Reject an oversized, incomplete, or token-heavy document as a whole. Do not parse a truncated prefix or use unrestricted substring searches.
 
@@ -274,7 +310,11 @@ MQTT connected is not the same as live printer data. Require a fresh phase befor
 
 Reconnect with backoff from two seconds to one minute. A stale but connected session triggers a reconnect, not a `pushall` loop. Reset current-session freshness before accepting reports.
 
-Bambu link events in the event log name the printer IP and serial, for example "Printer connected (192.168.1.42, SN 01P00A3B1234567)". A connection attempt that ends before the first valid report logs "Connect failed: <reason> (<ip>, SN <serial>)" with a plain-language reason, for example "printer not reachable". A repeated reason is not logged again until a valid report, a target change, a reconnect request, or an access-code failure, so backoff retries do not fill the 32-entry log.
+Bambu link events in the event log name the printer IP and serial. One example is
+"Printer connected (192.168.1.42, SN 01P00A3B1234567)". A connection attempt that ends before the first valid
+report logs "Connect failed: <reason> (<ip>, SN <serial>)". The reason is plain language, for example
+"printer not reachable". A repeated reason is not logged again until a valid report, a target change, a
+reconnect request, or an access-code failure. Thus backoff retries do not fill the 32-entry log.
 
 ### Sharing one printer connection
 
@@ -284,10 +324,10 @@ A build that includes the shared relay code joins one connection per printer. On
 holds the MQTT session and broadcasts the normalized snapshot over UDP port 47474. The other devices
 (followers) apply it and do not connect. Compatible builds can be the relay or a follower for one
 another because the protocol lives in `pd_common` and has no product field. This sharing covers printer
-data only. It does not extend the status lighting, settings, or wire contract to another product.
+data only. It does not add product data to the lighting, settings, or wire contract.
 
 The roles are off, listen, claim, direct, and follow. The newest protocol revision wins, then the
-lowest MAC. A relay change can leave a data gap of a few seconds; the other devices keep their last
+lowest MAC. A relay change can leave a data gap of a few seconds. The other devices keep their last
 data on screen and apply the next snapshot. A device whose access code the printer rejected stands
 back and never claims, so one bad access code cannot stop sharing.
 
@@ -301,21 +341,27 @@ The setup help should explain where to find the access code and LAN settings. St
 
 ### Discovery and availability
 
-Use device-based MQTT discovery at `homeassistant/device/panda_status_<id>/config`. Include `device`, `origin`, and `components`. Each component has a stable `unique_id` based on the bar MAC and capability, not the bound printer. Include model, manufacturer, firmware version, the local configuration URL, the station MAC as a `mac` connection, and the MAC id as the serial number. One root `availability` entry points to the bar topic, and no component sets `availability_topic`. The four printer-data entities add the printer topic and use `availability_mode` `all`. ([HA MQTT discovery][ha-mqtt])
+Use device-based MQTT discovery at `homeassistant/device/<ha_id>_<id>/config`. Include `device`, `origin`, and `components`. Each component has a stable `unique_id` based on the device MAC and capability, not the bound printer. Include model, manufacturer, firmware version, the local configuration URL, the station MAC as a `mac` connection, and the MAC id as the serial number. One root `availability` entry points to the bar topic, and no component sets `availability_topic`. The four printer-data entities add the printer topic and use `availability_mode` `all`. ([HA MQTT discovery][ha-mqtt])
 
-Use base topic `panda_status/<id>`:
+Use base topic `<ha_id>/<id>`. `<ha_id>` is `panda_status` for `status` and `panda_jetpack` for `jetpack_v2`.
 
 | Topic | Contract |
 |---|---|
-| `/availability` | Retained `online`; retained QoS 1 LWT `offline`. Describes the bar. |
+| `/availability` | Retained `online`. Retained QoS 1 LWT `offline`. Describes the bar. |
 | `/printer/availability` | Retained selected-source freshness. Does not disable manual light controls. |
 | `/state` | Retained JSON with confirmed bar settings, printer summary, and system diagnostics. |
 | `/light/set` | Non-retained HA JSON light commands. |
 | `/mode/set`, `/speed/set`, `/standby/set`, `/reverse/set` | Non-retained setting commands. |
 | `/restart`, `/identify` | Non-retained `PRESS` commands. |
+| `/logo/set`, `/logo/speed/set` | Non-retained logo commands, only with a logo. |
+| `/logo/state` | Retained logo state, only with a logo. |
 | `/printer/input` | Optional HA-source snapshot input. Never reuse `/state` as input. |
 
-Publish retained discovery at broker connection and after discovery changes. Subscribe to `homeassistant/status`; republish discovery and current state on `online`. Publish state on changes, limited to twice per second, plus a 30-second refresh. Availability and discovery use QoS 1; routine state uses QoS 0. This combines DragonBreath's topic/LWT pattern with current device-based discovery. ([DragonBreath HA implementation][db-ha], [HA MQTT discovery][ha-mqtt])
+Publish retained discovery at broker connection and after discovery changes. Subscribe to
+`homeassistant/status`. Republish discovery and current state on `online`. Publish state on changes, limited
+to twice per second, plus a 30-second refresh. Availability and discovery use QoS 1. Routine state uses QoS 0.
+This combines DragonBreath's topic/LWT pattern with current device-based discovery.
+([DragonBreath HA implementation][db-ha], [HA MQTT discovery][ha-mqtt])
 
 ### Entity list
 
@@ -324,7 +370,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | One JSON-schema `light` | Power, master brightness, RGB color, and effect selection. Its name is null, so the device name applies. |
 | `select`: Mode | Standalone only (`source` `none`): My color or Music. Commands send `manual` or `music`. With a printer source the select is removed, and the `Music when idle` switch is published instead. With `ddp` the select is removed and no switch replaces it. |
 | `number`: Effect speed, `config` | Manual effect speed, 1–100. |
-| `number`: Standby timeout, `config` | 0 disables standby; otherwise 5–240 minutes. Unit `min`, device class `duration`. |
+| `number`: Standby timeout, `config` | 0 disables standby. Otherwise 5–240 minutes. Unit `min`, device class `duration`. |
 | `switch`: Reverse, `config` | Reverse the strip direction. |
 | `sensor`: Printer state | Normalized phase as an `enum`. No attributes. |
 | `sensor`: Progress | Percent. Unknown or stale is not 0%. |
@@ -337,7 +383,19 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | `sensor`: IP address, `diagnostic` | Station IPv4 address. |
 | `sensor`: Last restart, `diagnostic` | `timestamp` device class, computed from the boot uptime. |
 
-The light uses `schema: json` and brightness scale 255. Its features follow the source, and discovery is republished when the source changes. Standalone (`source` `none`): RGB color, and an effect list with the manual effects and the music effects; a manual effect selects My color, a music effect selects Music, and color and brightness write the active profile. With a printer source: brightness only, with no effect list; the bar always shows printer status. With source `ddp`: brightness only, with no effect list, no color, no Mode select, and no Music when idle switch. A command that the current source does not allow is ignored. ([HA JSON light][ha-light])
+The Mode select, the music effects, and the Music when idle switch exist only with audio.
+
+A product with a logo adds a second JSON-schema `light` named `Logo`. It has power, brightness, RGB color,
+and the logo effects. It also adds a `number` entity `Logo effect speed` with range 1–100. Both entities
+exist for every source. The logo light is independent of the main light.
+
+The light uses `schema: json` and brightness scale 255. Its features follow the source. Discovery is
+republished when the source changes. Standalone (`source` `none`): RGB color, and an effect list with the
+manual effects and the music effects. A manual effect selects My color, a music effect selects Music, and
+color and brightness write the active profile. With a printer source: brightness only, with no effect list.
+The bar always shows printer status. With source `ddp`: brightness only, with no effect list, no color,
+no Mode select, and no Music when idle switch. A command that the current source does not allow is ignored.
+A product without audio has no music effects. ([HA JSON light][ha-light])
 
 Report requested brightness and base color, not each animation frame. Include the rendered state and standby flag in the summary. During standby, report the light as off. An HA ON command wakes it. In Printer status mode, errors and completion do not change the selected effect name.
 
@@ -373,6 +431,7 @@ The selected source decides the light mode (`light.mode`):
 - **Source change.** A patch that changes `source` and does not set `light.mode` also sets the mode. A printer source gives `printer`, and `idle_music` keeps its value. Source `ddp` gives `manual`, also after source `none` with `music`. Source `none` gives `manual`, but an old `music` mode stays `music`.
 - **Migration at load.** A printer source with `music` becomes `printer` with `idle_music` true. A printer source with `manual` becomes `printer`. Source `none` with `printer` becomes `manual`. Source `ddp` with `printer` or `music` becomes `manual`. The firmware saves the migrated record once.
 - **Reset lighting.** All light settings go back to the defaults. Then the same rule sets the mode: `manual` for source `none` and `ddp`, `printer` for a printer source.
+- **No audio.** A product without audio has no music mode. The music entry in the table does not apply to `jetpack_v2`.
 - **Errors.** A live printer error can occur only in printer mode, because only a printer source gives printer data.
 - **Idle light with `ddp`.** `light.idle_music` has no effect. The light between streams is the My color profile (`light.manual`). Set its profile brightness to `0` to keep the bar dark between streams.
 
@@ -392,17 +451,43 @@ Default behavior:
 - Unknown: dim blue breathing, with the link reason in the UI.
 - Printer link problem: dim magenta breathing, as a fixed profile constant.
 
-Keep the seven stock effects and add two temperature effects and one Cylon scanner. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
+`status` keeps the seven stock effects and adds two temperature effects and one Cylon scanner.
+`jetpack_v2` keeps the seven stock effects, adds the two temperature effects, and adds three chase effects.
+It does not offer `cylon`. The Printing profile's fill option draws job progress, so there is no separate
+Progress effect. Speed maps to an animation period, not the renderer's frame rate.
 
 `wave`, `marquee`, and `rainbow` move from the first logical pixel toward the last, the same direction as the UI preview and the progress fill. Reverse mirrors that direction with the rest of the frame.
 
 With `fill`, the profile effect runs on the done part of the bar. The boundary pixel blends that effect color toward `rest`, and the part above it shows `rest`. A static effect gives the plain progress bar.
 
-The two temperature effects draw the same bar and differ only in their source. `temperature` (label **Temperature (Hotend)**) reads the nozzle and `nozzle_target`; its cold point is 40 °C and its fallback top is 300 °C. `thermometer` (label **Thermometer (Bed)**) reads the bed and `bed_target`; its cold point is 25 °C and its fallback top is 120 °C. The top is the target when it is known and above the cold point, otherwise the fallback top, so a heater that is off shows the cool-down on the full scale. The lit fraction is `clamp((actual - cold) / (top - cold), 0, 1)`, at least one LED for a known temperature. The lit length uses the usual Q8 boundary: full pixels, one blended boundary pixel, and `rest` above it. Each LED takes the gradient at its bar position `k = (i + 0.5) / n`: hue `172 × (1 - k)` on the 256-step wheel, from blue at the first pixel to red at the last. The color depends on position, not on the absolute temperature. The lit part always waves at the profile speed with the `PD_FX_WAVE` offset `i*256/n - phase`, so it moves from the first pixel toward the last. Each lit base color is scaled by `level = 64 + k_sine[offset] × 191 / 255`, about 25% to 100%, so the colors never go dark. The boundary pixel blends its waved color toward `rest` by the unlit fraction. An unknown actual temperature (NAN) shows the profile `color` with the same wave and the same 25% floor. Both effects ignore `fill` and honor `speed` and `speed_fan`. There is no smoothing: each frame follows the reported temperature.
+The two temperature effects draw the same bar and differ only in their source. `temperature` (label
+**Temperature (Hotend)**) reads the nozzle and `nozzle_target`. Its cold point is 40 °C and its fallback top is
+300 °C. `thermometer` (label **Thermometer (Bed)**) reads the bed and `bed_target`. Its cold point is 25 °C and
+its fallback top is 120 °C. The top is the target when it is known and above the cold point. Otherwise the top
+is the fallback top, so a heater that is off shows the cool-down on the full scale. The lit fraction is
+`clamp((actual - cold) / (top - cold), 0, 1)`, with at least one LED for a known temperature. The lit length
+uses the usual Q8 boundary. It has full pixels, one blended boundary pixel, and `rest` above it. Each LED takes
+the gradient at its bar position `k = (i + 0.5) / n`. The hue is `172 × (1 - k)` on the 256-step wheel, from
+blue at the first pixel to red at the last. The color depends on position, not on the absolute temperature.
+The lit part always waves at the profile speed with the `PD_FX_WAVE` offset `i*256/n - phase`. It moves from
+the first pixel toward the last. Each lit base color is scaled by
+`level = 64 + k_sine[offset] × 191 / 255`, about 25% to 100%, so the colors never go dark. The boundary pixel
+blends its waved color toward `rest` by the unlit fraction. An unknown actual temperature (NAN) shows the
+profile `color` with the same wave and the same 25% floor. Both effects ignore `fill` and honor `speed` and
+`speed_fan`. There is no smoothing. Each frame follows the reported temperature.
 
-`cylon` copies the eye scanner of the 1978 Battlestar Galactica Cylon Centurion helmet. The prop had 32 incandescent lamps in one row, and the fourth lamp lit as the first one faded, so about 3 lamps glowed at once: a bright head and a tail that cooled behind it. ([Cylon helmet][cylon-helmet])
+`cylon` copies the eye scanner of the 1978 Battlestar Galactica Cylon Centurion helmet. The prop had 32
+incandescent lamps in one row. The fourth lamp lit as the first one faded, so about 3 lamps glowed at once.
+The result was a bright head and a tail that cooled behind it. ([Cylon helmet][cylon-helmet])
 
-The head moves on a triangle wave, so it bounces at both ends, and one `speed` period is one round trip. For the head position `h` and the LED index `i`, the warm-up glow is `lead = max(0, 1 - |h - i|)`. The distance `d` since the head last passed an LED gives the cooling tail `trail = exp(-3d / W)`, with the tail length `W = max(1.5, 3(n - 1) / 31)` LEDs: 3/32 of the bar, at least 1.5 LEDs. Each LED shows `max(lead, trail)^(1/2.2)` times `color`. The 1/2.2 power pre-compensates the gamma stage of the output chain, so the tail stays visible on the strip. The firmware uses a 134-entry cooling table and integer math, because the ESP32-C3 has no FPU and the host tests do not link the math library. Speed 60 gives about 1.5 s per round trip and looks like the screen sweep. The original sweep rate is not documented.
+The head moves on a triangle wave, so it bounces at both ends. One `speed` period is one round trip. For the
+head position `h` and the LED index `i`, the warm-up glow is `lead = max(0, 1 - |h - i|)`. The distance `d`
+since the head last passed an LED gives the cooling tail `trail = exp(-3d / W)`. The tail length is
+`W = max(1.5, 3(n - 1) / 31)` LEDs, or 3/32 of the bar and at least 1.5 LEDs. Each LED shows
+`max(lead, trail)^(1/2.2)` times `color`. The 1/2.2 power pre-compensates the gamma stage of the output chain.
+Thus the tail stays visible on the strip. The firmware uses a 134-entry cooling table and integer math, because
+the ESP32-C3 has no FPU and the host tests do not link the math library. Speed 60 gives about 1.5 s per round
+trip and looks like the screen sweep. The original sweep rate is not documented.
 
 Boot check: three wipes fill the bar from the first logical pixel to the last. The order is red, then green, then blue. Each wipe takes 500 ms, so the total is 1.5 s. The check starts on the first rendered frame after `pd_light_start` and runs once per boot. It uses `PD_DIAG_GAIN`, `led_count`, reverse, and the color order. When the power is off at boot, the bar stays black and the check is skipped. The check does not run in safe mode. The normal crossfade to the next plan follows.
 
@@ -410,7 +495,13 @@ Receiver stream: pixels come from `pd_ddp_frame`. They skip the local gamma. The
 
 Printer link problem: a fixed profile constant of dim magenta `0xff00c0`, breathing, brightness 35, slow speed. Its hue differs from every default profile in `pd_settings.c`. It shows for a printer source while the link is `offline`, `auth_failed`, or `stale`. A `connecting` or `waiting` link keeps the dim-blue breathing.
 
-Fan-driven speed: a profile with `speed_fan` on follows the printer's part-cooling fan. The UI offers it for Preparing, Printing, and Paused. The effective speed is `speed + (100 - speed) × fan / 100`, with `fan` in percent, so the profile speed is the slowest speed and a full fan gives 100. Only the direct Bambu source reports the fan (`cooling_fan_speed`, 0..15). With the HA source or an unknown fan, the profile speed applies. When the effective speed changes, the effect keeps its position in the current cycle, so a fan or settings change alters the speed without a jump in the animation.
+Fan-driven speed: a profile with `speed_fan` on follows the part-cooling fan. The UI offers it for
+Preparing, Printing, and Paused. The effective speed is `speed + (100 - speed) × fan / 100`, with `fan`
+in percent. The profile speed is the slowest speed and a full fan gives 100. On `status`, only the direct
+Bambu source reports the fan (`cooling_fan_speed`, 0..15). With the HA source or an unknown fan, the
+profile speed applies. On `jetpack_v2`, `pd_fan_percent()` measures the PWM line on GPIO0. When the
+effective speed changes, the effect keeps its position in the current cycle. A fan or settings change
+alters the speed without a jump in the animation.
 
 Render at **30 frames per second** with a monotonic clock. Static output does not need repeated writes. Crossfade ordinary profile changes over 400 ms. Error takes priority at the next frame. Network callbacks never advance animation time. This uses PandaStatusOS's separate pure effect engine and render-task pattern. ([PandaStatusOS architecture][pso-arch])
 
@@ -418,7 +509,9 @@ Render at **30 frames per second** with a monotonic clock. Static output does no
 
 For N pixels and fraction p, light the full pixels below `N × p` and scale the boundary pixel by its fractional part. Ease ordinary changes over 300 ms. Snap on a new job or a change above 25 percentage points. Unknown progress uses the printing profile without pretending to be 0%.
 
-A completion hold starts only after an observed active job reaches FINISH. Repeated FINISH reports do not extend it. A new job or an error cancels it. The printer sensor can remain Finished after the hold ends; only the light returns to idle.
+A completion hold starts only after an observed active job reaches FINISH. Repeated FINISH reports do not
+extend it. A new job or an error cancels it. The printer sensor can remain Finished after the hold ends.
+Only the light returns to idle.
 
 Apply these rules in this order. The first rule that matches drives the bar:
 
@@ -438,24 +531,54 @@ Apply these rules in this order. The first rule that matches drives the bar:
 
 Preview never changes the actual printer snapshot. Other modes have no printer data, so they never show a printer error. Standby applies only when idle. It does not disconnect Wi-Fi or stop status reception. For the boot check, the receiver stream, and the printer problem light, `light.state` reports `idle`.
 
-Apply output processing in this order: effect/progress/overlay, gamma, brightness and gain, reversal, fade, current limit, and channel mapping. A receiver stream skips the gamma stage. The fade blends the output of the old and the new plan, so each side keeps its own brightness and gain, and a change from a dim diagnostic pattern or between profiles of different brightness does not jump. Generate a 256-entry gamma lookup table, initially using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gamma])
+Apply output processing in this order: effect/progress/overlay, gamma, brightness and gain, reversal, fade,
+current limit, and channel mapping. A receiver stream skips the gamma stage. The fade blends the output of the
+old and the new plan. Each side keeps its own brightness and gain. Thus a change from a dim diagnostic pattern,
+or between profiles of different brightness, does not jump. Generate a 256-entry gamma lookup table, initially
+using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gamma])
 
 ### LED count and power
 
-GPIO5 is fixed. LED count is an advanced setting from 1 to 100, default 25 from the owner's V1 count. Channel order is GRB on the owner's unit (confirmed 2026-11-01). The Setup wizard does not ask for the LED count or the order. Both are in the **LED strip** section of the Device settings page, which shows only with Advanced. Its Test button runs the low-brightness color test. ([hardware.md](hardware.md#hardware-map), [hardware.md](hardware.md#pandastatusos-comparison-p2-only))
+GPIO5 is fixed on `status`. LED count is an advanced setting from 1 to 100, default 25 from the owner's
+V1 count. Channel order is GRB on the owner's unit (confirmed 2026-11-01). On `jetpack_v2`, the ring uses
+GPIO4 with 12 pixels and the logo uses GPIO5 with 4 pixels. The Setup wizard does not ask for the LED
+count or the order. Both are in the **LED strip** section of the Device settings page, which shows only
+with Advanced. Its Test button runs the low-brightness color test.
+([hardware.md](hardware.md#hardware-map), [hardware.md](hardware.md#pandastatusos-comparison-p2-only))
 The manual lists 5 V/3 A input and a 1.5 A peak RGB output. USB-C alone does not establish the attached supply's capacity. Use a conservative 60 mA/full-white pixel estimate: 25 pixels draw about 1.5 A at full white. ([Stock specifications][manual], [NeoPixel power guidance][power])
 
-Propose 50% initial brightness and a **600 mA LED current budget**, with 300 mA reserved for the controller. Scale each finished frame to that budget. Advanced settings can raise the LED budget to 1,200 mA after checking the supply and actual draw. These are design limits, not measured V1 ratings. Every overlay and preview uses the same limiter.
+Propose 50% initial brightness and a **600 mA LED current budget**, with 300 mA reserved for the controller.
+Scale each finished frame to that budget. Advanced settings can raise the LED budget to 1,200 mA after
+checking the supply and actual draw. These are design limits, not measured V1 ratings. Every overlay and
+preview uses the same limiter. On `jetpack_v2`, the limiter covers the ring and the logo together.
 
 ### Music
 
+This section applies to `status` only. `jetpack_v2` has no audio path.
+
 Music mode (`light.mode` `music`, since 0.2.0) drives the bar from the built-in microphone. ([API.md](API.md#settings-document), [hardware.md](hardware.md#hardware-map))
 
-- **Hardware path.** The ES8311 codec is on I2C GPIO2/3 at address 0x18 (chip ID 0x8311, confirmed on the owner's unit 2026-11-03). I2S uses MCLK GPIO0, BCLK GPIO1, WS GPIO4, and DIN GPIO10. GPIO7 (DOUT) stays unused. The driver is Espressif's `esp_codec_dev` component, not ESP-ADF. Capture is 16-bit stereo at 16 kHz in 16 ms blocks. Both slots carry the same microphone signal; the analysis uses the left slot.
+- **Hardware path.** The ES8311 codec is on I2C GPIO2/3 at address 0x18. The chip ID is 0x8311, confirmed on
+  the owner's unit 2026-11-03. I2S uses MCLK GPIO0, BCLK GPIO1, WS GPIO4, and DIN GPIO10. GPIO7 (DOUT) stays
+  unused. The driver is Espressif's `esp_codec_dev` component, not ESP-ADF. Capture is 16-bit stereo at 16 kHz
+  in 16 ms blocks. Both slots carry the same microphone signal. The analysis uses the left slot.
 - **Lifecycle.** The codec is found once at boot. Capture runs with the power on and no OTA upload, in music mode or while idle music is enabled. Otherwise the microphone is closed and `light.mic` reports `off`.
-- **Analysis.** Integer math only, because the C3 has no FPU. Per block: RMS after DC removal, an adaptive noise floor and gate, automatic gain toward recent loud blocks, and beat detection on low-passed bass energy against its 1 s average. The output is a level 0..255 on a square-root (perceptual) scale and a beat counter. On the owner's unit, normal and loud music peaked at about -26 and -12 dBFS at 24 dB gain, with no clipping. Band filters or an FFT come later only if needed. The codec gain is fixed at 24 dB: the quiet-room floor is then about -66 dBFS.
-- **Effects.** `pulse`, `level`, and `beat` from the strip start, plus the party effects `bloom` (a level bar from the center outward), `rings` (a ring from the center on each beat), `flow` (loudness colors stream outward from the center), and `spark` (random sparks). The music profile stores effect, color, palette, brightness, response speed, and sensitivity. The palette sets the base color of every effect: fixed, a hue step on each beat, or a slow rainbow drift. Attack is immediate; the speed sets the fall time. Silence shows a dim glow of the base color.
-- **Idle music.** In printer mode with a printer source and a live link, `idle_music` shows the music profile instead of the idle light, so the bar plays music between jobs. The UI sets it with **Between prints**: Music. A job start returns to the print presets at the next frame, with the normal crossfade. Standby does not apply while it shows music.
+- **Analysis.** Integer math only, because the C3 has no FPU. Each block does RMS after DC removal, an adaptive
+  noise floor and gate, automatic gain toward recent loud blocks, and beat detection. Beat detection uses
+  low-passed bass energy against its 1 s average. The output is a level 0..255 on a square-root (perceptual)
+  scale and a beat counter. On the owner's unit, normal and loud music peaked at about -26 and -12 dBFS at
+  24 dB gain, with no clipping. Band filters or an FFT come later only if needed. The codec gain is fixed at
+  24 dB. The quiet-room floor is then about -66 dBFS.
+- **Effects.** `pulse`, `level`, and `beat` from the strip start. The party effects are `bloom` (a level bar
+  from the center outward), `rings` (a ring from the center on each beat), `flow` (loudness colors stream
+  outward from the center), and `spark` (random sparks). The music profile stores effect, color, palette,
+  brightness, response speed, and sensitivity. The palette sets the base color of every effect: fixed, a hue
+  step on each beat, or a slow rainbow drift. Attack is immediate. The speed sets the fall time. Silence shows
+  a dim glow of the base color.
+- **Idle music.** In printer mode with a printer source and a live link, `idle_music` shows the music profile
+  instead of the idle light. Thus the bar plays music between jobs. The UI sets it with **Between prints**:
+  Music. A job start returns to the print presets at the next frame, with the normal crossfade. Standby does
+  not apply while it shows music.
 - **Precedence.** The section 7 order applies. Music mode has no printer source, so no printer error can show in it. Idle music is printer mode, so a live printer error shows the error profile there. Music mode has no standby and no finished hold.
 - **Diagnostics.** `GET /api/audio` reports the codec, levels, noise floor, clipping, timing, and the live level. The UI level meter uses it.
 
@@ -463,7 +586,14 @@ Music mode (`light.mode` `music`, since 0.2.0) drives the bar from the built-in 
 
 Store a versioned settings record in a **new NVS namespace**, separate from `app_nvs`. Keep credentials, source selection, small light profiles, and device settings. Do not save printer reports, animation phase, previews, or completion timers.
 
-Use a compact JSON record, capped at 2 KiB. Since 0.3.0 the record keeps only the fields that differ from the defaults (about 850 bytes on the owner's unit instead of 1,600); loading applies it onto the defaults, so older firmware reads it the same way. A binary encoding (CBOR or MessagePack) would save about 200 more bytes but adds a dependency, a migration, and a downgrade break, so it is not used. Validate before saving. Commit network changes before restarting a connection. A preview does not write flash. The Lights page saves each change at once. It sends a slider or color change 500 ms after the last move, so one drag writes once. Pages with a Save button write once on Save. HA lighting changes use a two-second save debounce and skip unchanged values.
+Use a compact JSON record, capped at 2 KiB. Since 0.3.0 the record keeps only the fields that differ from the
+defaults (about 850 bytes on the owner's unit instead of 1,600). Loading applies it onto the defaults, so
+older firmware reads it the same way. A binary encoding (CBOR or MessagePack) would save about 200 more bytes.
+It would also add a dependency, a migration, and a downgrade break, so it is not used. Validate before saving.
+Commit network changes before restarting a connection. A preview does not write flash. The Lights page saves
+each change at once. It sends a slider or color change 500 ms after the last move, so one drag writes once.
+Pages with a Save button write once on Save. HA lighting changes use a two-second save debounce and skip
+unchanged values.
 
 On NVS failure, report “Not saved” and keep the previous saved record. Do not erase the entire NVS partition as an automatic recovery step. The V1 NVS partition is 12 KiB and already holds stock records and Wi-Fi calibration data, so keep the replacement record small. ([hardware.md: Owner device backup](hardware.md#owner-device-backup))
 
@@ -475,9 +605,15 @@ Setup retry policy: while first-use setup is not done, the hotspot opens at once
 
 Export versioned JSON. Omit credentials by default, with an explicit **Include connection credentials** option for a complete plaintext backup. No encryption or signing is added.
 
-Import validates the whole document before applying it. Reject unsupported schema versions, invalid ranges, and oversized files. A source value of `ddp` is accepted, and the mode rules of section 7 apply. Omitted credentials stay unchanged. Show the changed sections before Save. Lighting reset affects lighting only; replacement factory reset clears replacement settings only.
+Import validates the whole document before applying it. Reject unsupported schema versions, invalid ranges,
+and oversized files. A source value of `ddp` is accepted. The mode rules of section 7 apply. Omitted
+credentials stay unchanged. Show the changed sections before Save. Lighting reset affects lighting only.
+Replacement factory reset clears replacement settings only.
 
 ## 9. Install and update path
+
+This section describes the `status` install path. The Jetpack path is in
+[`../products/jetpack_v2/install/INSTALL.md`](../products/jetpack_v2/install/INSTALL.md).
 
 ### First installation
 
@@ -509,7 +645,11 @@ Recovery access exists. The owner read the full flash over the USB-C port throug
 
 The replacement serves `GET /api/info` with product, firmware version, build ID, and running partition. After an upload and reboot, read that endpoint and open the new UI. Compare the running build with the uploaded build. HTTP 200 or a completed progress bar is not sufficient.
 
-Keep the same `/ota` header contract in the replacement. Stream to the inactive app slot with a small buffer. Set the boot partition only after `esp_ota_end` succeeds. Size, chip, and image-format failures produce clear errors. No added signing, vendor gate, or release service is required. The replacement accepts app images of its own ESP-IDF project or of the stock project (a project-name check of the first 112 bytes), so it accepts a stock image and refuses an image of another Panda product before any write.
+Keep the same `/ota` header contract in the replacement. Stream to the inactive app slot with a small buffer.
+Set the boot partition only after `esp_ota_end` succeeds. Size, chip, and image-format failures produce clear
+errors. No added signing, vendor gate, or release service is required. The replacement accepts app images of
+its own ESP-IDF project or of the stock project. This check reads the project name in the first 112 bytes.
+Thus it accepts a stock image and refuses an image of another Panda product before any write.
 
 A failed upload keeps the current app selected. Once writing starts, it may overwrite the previous inactive app, including stock. During upload, pause previews and use static lighting. ([ESP-IDF OTA][idf-ota])
 
@@ -517,7 +657,10 @@ A failed upload keeps the current app selected. Once writing starts, it may over
 
 After the first installation, stock V2.0.0 stays in `app1`. A **Boot inactive slot** action reads and shows that app's identity before changing the boot pointer. Label it Return to stock only if it actually contains `panda_status` and is valid.
 
-The first replacement self-update writes `app1` and overwrites stock. After that, return to stock over Wi-Fi works (since 0.2.4): `/ota` also accepts the stock `panda_status` image and writes it to the inactive slot, and `./tools/restore-stock.sh status [host]` downloads that image and uploads it. Do not promise permanent one-click return. An image of another Panda product is refused. ([DragonBreath install/revert][db-changelog])
+The first replacement self-update writes `app1` and overwrites stock. After that, return to stock over Wi-Fi
+works (since 0.2.4). `/ota` also accepts the stock `panda_status` image and writes it to the inactive slot.
+`./tools/restore-stock.sh status [host]` downloads that image and uploads it. Do not promise permanent
+one-click return. An image of another Panda product is refused. ([DragonBreath install/revert][db-changelog])
 
 The stock bootloader very likely has app rollback off. Stock V1.0.0 wrote its new-image state as `0xFFFFFFFF`, which ESP-IDF v5.3.1 writes only without rollback. The bootloader was built in the same session. So a replacement that crashes at boot does not return to the other slot by itself. Recovery is then a USB write of the backup app. Calling the ESP-IDF "mark app valid" function stays harmless and is not required. ([hardware.md: Bootloader and app slots](hardware.md#bootloader-and-app-slots), [ESP-IDF OTA][idf-ota])
 
@@ -525,25 +668,42 @@ The stock bootloader very likely has app rollback off. Stock V1.0.0 wrote its ne
 
 The firmware adds its own recovery, because the bootloader has none and the partition table cannot change. Recovery lives in the same app image and has three parts: detection, escalation, and a safe mode that can receive a new firmware.
 
-**Detection.** The task watchdog (5 s, idle task checked) resets the chip (`CONFIG_ESP_TASK_WDT_PANIC=y`), so a task that hogs the CPU ends in a reset instead of a frozen light bar. A liveness check in `pd_web.c` finds an HTTP server task that is blocked while the CPU stays idle. An `esp_timer` ticks every 10 s and queues one no-op work item with `httpd_queue_work()`. The work item stores the time it ran. When the last run is older than 60 s and no OTA upload runs, the check logs the hang, records a hang mark in RTC no-init memory (`pd_bootguard_mark_hang()`), and calls `esp_restart()`. A failed queue call counts as not run, so one failure never restarts the chip. An OTA upload keeps the server task busy, so the check counts the task as alive while one runs. The check runs in normal mode and in safe mode.
+**Detection.** The task watchdog (5 s, idle task checked) resets the chip (`CONFIG_ESP_TASK_WDT_PANIC=y`).
+Thus a task that hogs the CPU ends in a reset instead of a frozen light bar. A liveness check in `pd_web.c`
+finds an HTTP server task that is blocked while the CPU stays idle. An `esp_timer` ticks every 10 s and
+queues one no-op work item with `httpd_queue_work()`. The work item stores the time it ran. When the last run
+is older than 60 s and no OTA upload runs, the check logs the hang. It records a hang mark in RTC no-init
+memory (`pd_bootguard_mark_hang()`) and calls `esp_restart()`. A failed queue call counts as not run, so one
+failure never restarts the chip. An OTA upload keeps the server task busy. Thus the check counts the task as
+alive while one runs. The check runs in normal mode and in safe mode.
 
 **Counting.** At the start of `pd_start()`, after the NVS init, `pd_bootguard_start()` reads the reset reason. A panic, interrupt watchdog, task watchdog, other watchdog reset, or a restart that follows the hang mark (kind `hang`) counts as a crash. The state lives in RTC no-init memory, so it survives those resets and clears on power-on. The pure rules are in `pd_bootguard.c` and are host-tested.
 
 | Event | Normal boot | Safe-mode boot |
 |---|---|---|
 | Crash or hang reset 1 and 2 in a row | Count it. Boot normally. | Count it. Boot safe mode again. |
-| Crash or hang reset 3 in a row | Boot into safe mode on the same slot. The count resets to 0. | Set the other slot as the boot partition and restart, but only when that slot holds a valid app and only once until a power-on or a healthy run. Otherwise stay in safe mode. |
+| Crash or hang reset 3 in a row | Boot into safe mode on the same slot. The count resets to 0. | Set the other slot as the boot partition and restart. Do this only when that slot holds a valid app and only once until a power-on or a healthy run. Otherwise stay in safe mode. |
 | Software restart, brownout, or external reset | Clear the count. | Leave safe mode and clear the count. |
 | Power-on reset | Clear everything. | Clear everything. |
-| Healthy run (60 s, and the web server answered its liveness check in the last 20 s; otherwise checked again every 10 s) | Clear the count and the switch mark. | Clear the count and the switch mark, but stay in safe mode. |
+| Healthy run (60 s, and the web server answered its liveness check in the last 20 s. Otherwise checked again every 10 s.) | Clear the count and the switch mark. | Clear the count and the switch mark, but stay in safe mode. |
 
 **Safe mode.** `pd_start()` branches on `pd_bootguard_safe_mode()` after the NVS init, `pd_bootguard_start()`, the event loop, `pd_state_init()`, and `pd_settings_init()`. Safe mode starts only the network (`pd_net_start()`, so the hotspot rules stay), a static LED pattern, and a safe web server. The light render task, printer, Home Assistant, audio, WebSocket push task, and button do not start. The pattern is dim amber (about 10% of full) on every fifth LED, written once. It respects the configured LED count and color order. The safe web server has its own route table: the recovery page at `GET /`, `GET /api/info` with `"safe_mode":true`, `POST /ota`, `POST /api/command` with only `restart` and `boot_inactive`, and the captive redirects (see [`API.md`](API.md)). The recovery page is plain HTML of about 2 KB with no external files. It shows the product, version, running slot, and the reason, and has a firmware upload, **Restart**, and **Boot other slot**. The event log shows `Safe mode: repeated crashes: panic, hang, task watchdog`, which names the last reset kinds.
 
-Safe mode ends in three ways, and all three are software restarts, so the next boot is normal: a successful OTA upload (the existing restart), the **Restart** command, or 10 minutes without an OTA upload in progress. A running upload postpones the 10 minute restart.
+Safe mode ends in three ways, and all three are software restarts. Thus the next boot is normal. The ways are
+a successful OTA upload (the existing restart), the **Restart** command, and 10 minutes without an OTA upload
+in progress. A running upload postpones the 10 minute restart.
 
-**History.** The firmware saves each crash, hang, and switch in NVS namespace `psfw`, key `boots` (the last 5, written only on a bad boot), and replays them into the event log at start, for example `Earlier restart: hang in 0.4.0 (app0)`. Brownout resets are logged but do not count. The Device settings page shows **Boot the other version** for any valid inactive slot, and keeps **Return to stock** for the stock app.
+**History.** The firmware saves each crash, hang, and switch in NVS namespace `psfw`, key `boots`. It keeps the
+last 5 and writes only on a bad boot. At start it replays them into the event log, for example
+`Earlier restart: hang in 0.4.0 (app0)`. Brownout resets are logged but do not count. The Device settings page
+shows **Boot the other version** for any valid inactive slot. It keeps **Return to stock** for the stock app.
 
-Limits: a crash before `pd_bootguard_start()` runs (early init, or a bad image that the bootloader cannot load) is not counted by this code. The bootloader already tries the other slot for an image it cannot load. The guard lives in the new build, so it protects against a new build that crashes or hangs after its own start, not against the previous build. Safe mode does not help when the network cannot start or the chip never reaches `pd_start()`. A hang that leaves the HTTP server task alive but breaks another module (for example the light) is not detected. There is no power-cycle trigger for safe mode.
+Limits: a crash before `pd_bootguard_start()` runs is not counted by this code. This includes early init and a
+bad image that the bootloader cannot load. The bootloader already tries the other slot for an image it cannot
+load. The guard lives in the new build, so it protects against a new build that crashes or hangs after its own
+start. It does not protect against the previous build. Safe mode does not help when the network cannot start or
+the chip never reaches `pd_start()`. A hang that leaves the HTTP server task alive but breaks another module
+(for example the light) is not detected. There is no power-cycle trigger for safe mode.
 
 ### Implementation order after review
 
@@ -558,6 +718,10 @@ Limits: a crash before `pd_bootguard_start()` runs (early init, or a bad image t
 These are future verification actions. No replacement build, test, upload, or hardware verification was done for this design.
 
 ## 10. UI design summary
+
+The UI reads `features`, `effects`, `logo_effects`, and `logo_count` from `/api/info`. The status bar and
+the Jetpack ring share the layout. A product with a logo adds **Ring** and **Logo** tabs on the Lights
+page. A product without audio hides music mode, idle music, the music block, and the audio meter.
 
 The UI has four tabs and one first-run flow, the **Setup wizard**:
 
@@ -574,9 +738,13 @@ On a phone the tabs are a bottom bar with an icon over each label. From 900 px t
 
 The top panel holds the **Light bar** power switch, **Brightness**, and the **Now showing** row. The rest of the page follows the data source and its mode rules (section 7, Modes and the data source):
 
-- **Standalone** (source None). **What the bar shows** offers **My color** or **Music**. My color shows a preview strip and the effect, color, brightness, and speed fields. Music shows the music block: the microphone state, a live level meter with a beat mark, and the music profile fields.
+- **Standalone** (source None). **What the bar shows** offers **My color** or **Music**. My color shows a
+  preview strip and the effect, color, brightness, and speed fields. Music shows the music block. It has the
+  microphone state, a live level meter with a beat mark, and the music profile fields.
 - **Connected** (Bambu or HA source). The bar always shows printer status, so the page has no mode choice. It shows the four theme cards (Classic, Calm, Party, Work light) and a **Customize printer lights** link. The link shows only with a configured printer: a Bambu source with a serial, or the HA source. When the printer lights match no theme, no card is selected and a hint says that a theme replaces them. **Between prints** is a wide segmented control with **Idle light** and **Music**. Music shows the music block in the same panel.
-- **Receiver** (source `ddp`). The bar shows colors from a DDP sender. The page shows the My color fields under the title **Between streams**, with the hint `Set brightness to 0 to keep the bar dark between streams.` There is no My color or Music choice.
+- **Receiver** (source `ddp`). The bar shows colors from a DDP sender. The page shows the My color fields under
+  the title **Between streams**. The hint is `Set brightness to 0 to keep the bar dark between streams.`
+  There is no My color or Music choice.
 
 Every change on the Lights page saves at once with a partial `POST /api/settings`, so the page has no Save button. Sliders and color pickers save 500 ms after the last move. An edited control keeps the user's value until its save ends, so a state update does not move it under the finger. A save status in the Beacon caption shows Saving…, then Saved for 2 s or Not saved for 5 s. A refused change also shows a "Not saved: <reason>" toast, and the control returns to the saved value.
 
@@ -585,7 +753,8 @@ Every change on the Lights page saves at once with a partial `POST /api/settings
 - With source `ddp` and `light.stream` true, it names **Receiver** and the reason `A DDP sender is streaming colors.`
 - With source `ddp` and no stream, it names **My color** and the reason `No stream. The bar shows My color.`
 - With a printer source and link `offline`, `auth_failed`, or `stale`, it names the printer problem light and uses the existing link reason text. That light is magenta breathing.
-- With a printer source, the chosen light is a live error, Music between prints (idle or no printer data), the Finished hold, the Idle light without printer data, or the light of the printer state.
+- With a printer source, the chosen light is a live error, Music between prints, the Finished hold, the Idle
+  light without printer data, or the light of the printer state.
 - With source `none`, it is My color or Music.
 
 A preview or the color test adds a Stop button. A live error shows in the error text color.
@@ -596,15 +765,22 @@ The Lights page link opens it. A **Back to Lights** link sits above the title. W
 
 When Between prints is Music, the Idle node reads **Music mode** and previews the music color. Its editor is replaced by one line with a link to the Lights page.
 
-Edits stay in a draft until Save. A Save bar shows with Unsaved changes, **Discard**, and **Save**. When the saved settings change elsewhere during an edit, for example in another browser or from HA, the bar reads **Changed elsewhere** and offers **Reload** in place of Discard. Save still writes the draft.
+Edits stay in a draft until Save. A Save bar shows with Unsaved changes, **Discard**, and **Save**. The saved
+settings can change elsewhere during an edit, for example in another browser or from HA. Then the bar reads
+**Changed elsewhere** and offers **Reload** in place of Discard. Save still writes the draft.
 
 ### Device settings page
 
 The Settings tab opens **Device settings**. **Light data source** holds the source picker in this order: Printer directly (recommended), Home Assistant, Receiver (DDP compatible), and None (My color or music). The Receiver choice carries the note `WLED or another DDP sender streams colors to the light bar. Between streams the bar shows My color.` A new pick shows a Save button and saves only on Save. The mode then follows the source change rule in section 7. Under the picker are the controls of the saved source:
 
-- **Printer directly.** The printer and its link state, the address with **Find the printer address automatically** (default on) and the fixed IP field, the access code, the connection details under Advanced, and **Change printer**, which opens the Setup wizard at the printer step.
+- **Printer directly.** The page shows the printer and its link state, the address, and the access code. The
+  address has **Find the printer address automatically** (default on) and a fixed IP field. The page also shows
+  the connection details under Advanced and **Change printer**. That button opens the Setup wizard at the
+  printer step.
 - **Home Assistant.** The input topic, the age of the last status, and a link to the Home Assistant page.
-- **Receiver (DDP compatible).** One line, `Listening for DDP on UDP port 4048.`, and a WLED hint: in WLED, open LED Preferences, add a `DDP RGB (network)` output with this light bar's IP address, start 0, and length equal to the LED count.
+- **Receiver (DDP compatible).** The page shows one line, `Listening for DDP on UDP port 4048.`, and a WLED
+  hint. In WLED, open LED Preferences. Add a `DDP RGB (network)` output with this light bar's IP address,
+  start 0, and length equal to the LED count.
 - **None, or a Bambu source without a printer.** A line that names what the bar shows, and **Connect a printer**.
 
 The **LED strip** section shows only with Advanced. It holds the number of LEDs (1 to 100), the color order with **Test**, Reverse direction, and the power limit (100 to 1,200 mA). It has its own Save and Discard. Test saves a changed strip first, then runs the 15 s color test.
@@ -615,11 +791,20 @@ The **LED strip** section shows only with Advanced. It holds the number of LEDs 
 
 The Setup wizard has four steps: select language, join Wi-Fi, connect the printer, and All set. The printer step picks the source, then binds the printer or configures HA input. With Receiver, the printer step completes without a printer. With None, it says that the bar shows My color or music, set on the Lights page. The Beacon caption reads "Setup wizard" with the step number. The wizard hides the tabs and the Advanced switch. After the first setup, a close button in the header leaves it.
 
-The Wi-Fi step shows a result or a timeout message within 20 seconds of the Join tap. It tells the user to stay on the hotspot and shows the numeric hotspot address. The hotspot stays on until setup is done, but a phone may leave it by itself once the light bar joins the home Wi-Fi, because the hotspot has no internet and the phone knows the home network. So the Wi-Fi step also tells the user to rejoin the home Wi-Fi and continue at the hostname or the new IP address. A setup page that opens while the light bar is already on Wi-Fi resumes at the printer step. A Join with unchanged settings sends the retry command. HA bar discovery is optional and does not block direct printer setup.
+The Wi-Fi step shows a result or a timeout message within 20 seconds of the Join tap. It tells the user to
+stay on the hotspot and shows the numeric hotspot address. The hotspot stays on until setup is done. A phone
+may leave it by itself once the light bar joins the home Wi-Fi, because the hotspot has no internet and the
+phone knows the home network. Thus the Wi-Fi step also tells the user to rejoin the home Wi-Fi. The user can
+continue at the hostname or the new IP address. A setup page that opens while the light bar is already on
+Wi-Fi resumes at the printer step. A Join with unchanged settings sends the retry command. HA bar discovery
+is optional and does not block direct printer setup.
 
 ### Advanced and preview
 
-The header **Advanced** switch shows troubleshooting details and rare settings: printer details on Status, the HA base topic and source row, the printer connection details, the LED strip section, the hotspot address, firmware details, and the event log. Normal controls stay visible. No essential setup depends on Advanced.
+The header **Advanced** switch shows troubleshooting details and rare settings. These are printer details on
+Status, the HA base topic and source row, the printer connection details, the LED strip section, the hotspot
+address, firmware details, and the event log. Normal controls stay visible. No essential setup depends on
+Advanced.
 
 Live preview has two parts: a browser strip preview and an explicit **Preview on device** action. Device preview lasts 15 seconds and has a Stop action in the Beacon and in Now showing. A new job or live error cancels it. The preview command never writes settings or publishes a fake printer state to HA. The Preview on device button saves a changed draft first.
 
@@ -631,14 +816,27 @@ The chosen look is option A (Beacon) as the default. It adds option B's print li
 
 ## 11. Risks and open questions
 
+These risks apply to `status`. The Jetpack gaps are in `products/jetpack_v2/README.md`.
+
 Ranked by their effect on implementation:
 
 1. **Printer firmware behavior, high.** Report sizes, LAN-mode requirements, and concurrent clients vary. Verify a complete print and reconnect on the owner's P-series firmware. The HA data option reduces dependence on another printer connection.
 2. **First boot on the stock bootloader, medium.** The layout and USB recovery are confirmed. The stock bootloader very likely has no rollback, so a crashing first build needs a USB restore. Test the first build on the unit with the USB cable at hand.
 3. **LED hardware and power, medium.** V1 channel order and actual current remain unverified. Count is 25 by owner measurement. Check color order and supply before release.
-4. **Peak RAM and RMT behavior — medium.** Large reports, TLS reconnect, two browsers, and OTA can overlap. Verify bounded parsing and heap headroom. C3 RMT has no DMA, so check flicker under Wi-Fi load. ([RMT limitations][rmt])
-5. **Music — low.** On the owner's unit, loud music peaked at about -12 dBFS with no clipping, and beats came at about 2.4 per second on 120–150 BPM music. Other rooms and speakers are not measured. The first window after boot measured a 5% low capture rate under Wi-Fi and TLS start-up load, so the analysis tolerates missed blocks.
-6. **WLED DDP output color — low.** WLED source (release `v16.0.1`, `main` at `6ee67de`) applies gamma 2.2 to every pixel in `WS2812FX::show()` before its outputs, and the DDP output sends those values unchanged, scaled by the WLED brightness. That matches the local gamma 2.2, so a stream skips the local gamma. Limits: with "Color Gamma correction" off in WLED, a stream looks washed out. When WLED relays another realtime sender, its default `no-gc` setting skips its gamma. On `main` after `v16.0.1`, ESP8266 builds with `WLED_DISABLE_GLOBAL_PIXELBUFFER` skip that gamma step. WLED brightness and the bar master brightness both scale a stream. The look on real LEDs is not verified. ([WLED show()][wled-show], [WLED DDP output][wled-ddp])
+4. **Peak RAM and RMT behavior. Medium.** Large reports, TLS reconnect, two browsers, and OTA can overlap.
+   Verify bounded parsing and heap headroom. C3 RMT has no DMA, so check flicker under Wi-Fi load.
+   ([RMT limitations][rmt])
+5. **Music. Low.** On the owner's unit, loud music peaked at about -12 dBFS with no clipping. Beats came at
+   about 2.4 per second on 120–150 BPM music. Other rooms and speakers are not measured. The first window
+   after boot measured a 5% low capture rate under Wi-Fi and TLS start-up load. Thus the analysis tolerates
+   missed blocks.
+6. **WLED DDP output color. Low.** WLED source (release `v16.0.1`, `main` at `6ee67de`) applies gamma 2.2 to
+   every pixel in `WS2812FX::show()` before its outputs. The DDP output sends those values unchanged, scaled
+   by the WLED brightness. That matches the local gamma 2.2, so a stream skips the local gamma. Limits: with
+   "Color Gamma correction" off in WLED, a stream looks washed out. When WLED relays another realtime sender,
+   its default `no-gc` setting skips its gamma. On `main` after `v16.0.1`, ESP8266 builds with
+   `WLED_DISABLE_GLOBAL_PIXELBUFFER` skip that gamma step. WLED brightness and the bar master brightness both
+   scale a stream. The look on real LEDs is not verified. ([WLED show()][wled-show], [WLED DDP output][wled-ddp])
 
 ## 12. Decisions (decided 2026-10-10 and 2026-10-11)
 

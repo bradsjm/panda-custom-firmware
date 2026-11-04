@@ -35,14 +35,7 @@ static void start_safe_mode(void)
     check_start("safe web server", pd_web_start_safe());
 }
 
-/** Routes a settings change mask to the modules a firmware variant runs. */
-typedef void (*route_fn_t)(uint32_t mask);
-
-/** Router set by the start function. NULL routes nothing. */
-static route_fn_t s_route;
-
-/** Routes a change mask to every module of the full firmware. */
-static void route_full(uint32_t mask)
+void pd_settings_changed(uint32_t mask)
 {
     if ((mask & (PD_CHG_DEVICE | PD_CHG_WIFI)) != 0) {
         pd_net_apply(mask);
@@ -56,26 +49,10 @@ static void route_full(uint32_t mask)
     if ((mask & (PD_CHG_LIGHT | PD_CHG_SOURCE)) != 0) {
         pd_light_apply();
     }
-}
-
-/** Routes a change mask to the network only, the one module the maintenance firmware applies settings to. */
-static void route_maintenance(uint32_t mask)
-{
-    if ((mask & (PD_CHG_DEVICE | PD_CHG_WIFI)) != 0) {
-        pd_net_apply(mask);
-    }
-}
-
-void pd_settings_changed(uint32_t mask)
-{
-    if (s_route != NULL) {
-        s_route(mask);
-    }
     pd_state_touch();
 }
 
-/** Runs the start steps shared by every firmware variant, from the product descriptor to the loaded settings. */
-static void start_common(const pd_product_t *product)
+void pd_start(const pd_product_t *product)
 {
     const esp_partition_t *running; /* Partition this image runs from. */
     esp_err_t err;                  /* Result of the setup calls. */
@@ -100,12 +77,6 @@ static void start_common(const pd_product_t *product)
     pd_state_init();
     pd_bootguard_log();
     check_start("settings", pd_settings_init());
-}
-
-void pd_start(const pd_product_t *product)
-{
-    s_route = route_full;
-    start_common(product);
     if (pd_bootguard_safe_mode()) {
         start_safe_mode();
         pd_bootguard_arm();
@@ -119,31 +90,12 @@ void pd_start(const pd_product_t *product)
     check_start("home assistant", pd_ha_start());
     check_start("web server", pd_web_start());
     check_start("button", pd_button_start());
-    check_start("audio", pd_audio_start());
+    if (product->audio) {
+        check_start("audio", pd_audio_start());
+    }
+    if (product->fan_gpio >= 0) {
+        check_start("fan", pd_fan_start());
+    }
     pd_bootguard_arm();
     pd_log_event(PD_LOG_INFO, "Started %s %s", product->name, esp_app_get_description()->version);
-}
-
-void pd_start_maintenance(const pd_product_t *product)
-{
-    s_route = route_maintenance;
-    start_common(product);
-    check_start("network", pd_net_start());
-    if (pd_bootguard_safe_mode()) {
-        ESP_LOGW(TAG, "safe mode: %s", pd_bootguard_safe_reason());
-        check_start("safe web server", pd_web_start_safe());
-    } else {
-        check_start("maintenance web server", pd_web_start_maintenance());
-        if (product->hwprobe != NULL) {
-            check_start("hardware probe", pd_hwprobe_start());
-        }
-    }
-    pd_bootguard_arm();
-    if (pd_bootguard_safe_mode()) {
-        pd_log_event(PD_LOG_WARN, "Started %s %s in safe mode", product->name,
-                     esp_app_get_description()->version);
-    } else {
-        pd_log_event(PD_LOG_INFO, "Started %s %s in maintenance mode", product->name,
-                     esp_app_get_description()->version);
-    }
 }
