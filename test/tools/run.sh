@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Offline tests for tools/product.sh, the root scripts in tools/, and the V1 scripts in products/status/tools/.
+# Offline tests for tools/product.sh, the root scripts in tools/, and the stock tools in products/*/tools/.
 # Usage: bash test/tools/run.sh
 # Every case runs in a temporary repository-shaped fixture that holds copies of the real scripts and made-up products.
 # curl, docker, bun, sleep, ssh, scp, and wget are replaced by stubs that log their calls. Nothing touches a device,
 # the network, Docker, or the real dist/ and build/ folders. Rejection cases also assert that the stub log is empty.
 # gen_corpus.py writes a corpus of product.conf and CMakeLists.txt files with expected results from an independent model.
+# fake_stock_ws.py serves the stock Jetpack v2 /ws and POST /ota flow on 127.0.0.1 for the upload client tests.
 # Justification rule: each numbered group names the contract it protects, a plausible defect it detects, and the stronger
 # coverage that is absent. test/host/ota/test_ota.c builds a synthetic image head and checks the project field only.
 # It therefore validates image-head handling only. For shell code, these tests are the only coverage for product
-# resolution, target dispatch, and package output.
+# resolution, target dispatch, package output, and the Jetpack v2 stock install and restore paths.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -53,7 +54,7 @@ case "$url" in
         printf '%s' "$body"; exit 0 ;;
     */ota) : >"$STUB_DIR/uploaded"; printf '{}\n%s' "${STUB_OTA_CODE:-200}"; exit 0 ;;
     https://*) if [ -n "$out" ]; then echo stock-image >"$out"; fi; exit 0 ;;
-    */) if [ "${STUB_STOCK_PAGE:-0}" = 1 ]; then echo "<title>Panda Status V1</title>"; exit 0; fi; exit 22 ;;
+    */) if [ "${STUB_STOCK_PAGE:-0}" = 1 ]; then echo "<title>${STUB_STOCK_TITLE:-Panda Status V1}</title>"; exit 0; fi; exit 22 ;;
 esac
 exit 22
 EOS
@@ -84,7 +85,7 @@ chmod +x "$STUBS"/*
 # Clears the stub log, the upload flag, and the STUB_* answers.
 reset() {
     : >"$STUB_LOG"; rm -f "$STUB_DIR/uploaded"
-    unset STUB_INFO_BEFORE STUB_INFO_AFTER STUB_STOCK_PAGE STUB_OTA_CODE STUB_SHA STUB_BUILD_OUT STUB_BUILD_SIZE
+    unset STUB_INFO_BEFORE STUB_INFO_AFTER STUB_STOCK_PAGE STUB_STOCK_TITLE STUB_OTA_CODE STUB_SHA STUB_BUILD_OUT STUB_BUILD_SIZE
 }
 # Runs a command in a directory with the stubs first on PATH. Sets OUT (stdout and stderr) and RC.
 run() { local cwd="$1"; shift; OUT=$(cd "$cwd" && PATH="$STUBS:$REAL_PATH" timeout 30 "$@" 2>&1); RC=$?; }
@@ -132,6 +133,24 @@ PY
 }
 # Prints an /api/info answer: info_json <project> <version>.
 info_json() { printf '{"project":"%s","version":"%s","build":"%s","running":"app0"}' "$1" "$2" "$BUILD"; }
+# Writes an ESP32 app image with the header and app description the Jetpack install script checks.
+# jetimage <file> <project> <version> <chip id> <minimum revision> <size in bytes>
+jetimage() {
+    mkdir -p "$(dirname "$1")"
+    python3 - "$@" <<'PY'
+import struct, sys
+path, project, version, chip, minrev, size = sys.argv[1:7]
+d = bytearray(int(size))
+d[0] = 0xE9
+struct.pack_into("<H", d, 12, int(chip))
+d[14] = min(int(minrev), 255)
+struct.pack_into("<H", d, 15, int(minrev))
+struct.pack_into("<I", d, 0x20, 0xABCD5432)
+for off, val in ((0x30, version), (0x50, project), (0x70, "19:00:00"), (0x80, "Nov 3 2026")):
+    d[off:off + len(val)] = val.encode()
+open(path, "wb").write(d)
+PY
+}
 
 # ---- 1. helper: load, working directory, isolation -------------------------------------------------------------------
 # Contract: product_load reads the five product variables from the repository that holds tools/product.sh, not from the
@@ -468,24 +487,169 @@ reset; export STUB_BUILD_OUT="$B/build/alpha/alpha_fw.bin" STUB_BUILD_SIZE=5000
 run / "$B/tools/build.sh" alpha; t_rc "build refuses an image larger than app0" 1; t_has "build names the size error" "$OUT" "does not fit the app slot"
 
 # ---- 10. real repository -------------------------------------------------------------------------------------------------
-# Contract: the real repository loads status, lists status only, and keeps stock network code in
-# products/status/tools instead of tools/.
+# Contract: the real repository loads status and lists the implemented targets, including the Jetpack v2 maintenance
+# firmware. It keeps stock network code in products/<product>/tools instead of tools/.
 # Defect: a script that sources product.conf, or stock code moved back to tools/. Config code would execute, or two
-# copies would drift.
-# Gap: the checks are text greps. An indirect source or a renamed helper passes. No such assertion covers another
-# product.
+# copies would drift. A product with missing metadata would silently leave the build list.
+# Gap: the checks are text greps. An indirect source or a renamed helper passes. The list check proves metadata only,
+# not that the Jetpack v2 firmware builds.
 reset
 OUT=$(cd / && bash -c 'set -euo pipefail; source "$1/tools/product.sh"; product_load status; echo "$PRODUCT|$PROJECT|$VERSION|$DEFAULT_HOST"; product_list | paste -sd, -' _ "$ROOT" 2>&1)
 RPROJECT=$(sed -nE 's/^project\(([A-Za-z0-9_]+)\)/\1/p' "$ROOT/products/status/CMakeLists.txt")
 RVERSION=$(sed -nE 's/^set\(PROJECT_VER "([^"]+)"\)/\1/p' "$ROOT/products/status/CMakeLists.txt")
 t_has "real status loads project, version, and default host" "$OUT" "status|$RPROJECT|$RVERSION|pandastatus.local"
 t_has "real list includes status" ",$(echo "$OUT" | tail -n1)," ",status,"
-t_lacks "real list excludes the docs-only jetpack_v2" ",$(echo "$OUT" | tail -n1)," ",jetpack_v2,"
+t_has "real list includes the jetpack_v2 maintenance target" ",$(echo "$OUT" | tail -n1)," ",jetpack_v2,"
 t_eq "real status config has exactly one DEFAULT_HOST line" "$(grep -c '^DEFAULT_HOST=' "$ROOT/products/status/product.conf")" "1"
 t_eq "real status config has that exact line" "$(grep '^DEFAULT_HOST=' "$ROOT/products/status/product.conf")" "DEFAULT_HOST=pandastatus.local"
 t_eq "no script sources product.conf" "$(grep -lE '(source|^\.)[[:space:]].*product\.conf' "$ROOT"/tools/*.sh "$ROOT"/products/*/tools/*.sh 2>/dev/null | wc -l | tr -d ' ')" "0"
 t_eq "root stock wrappers hold no network code" "$(grep -lE 'curl|OTA-Type' "$ROOT/tools/install-from-stock.sh" "$ROOT/tools/restore-stock.sh" | wc -l | tr -d ' ')" "0"
 t_eq "stock implementations moved out of tools/" "$([ -f "$ROOT/products/status/tools/install-from-stock.sh" ] && [ -f "$ROOT/products/status/tools/restore-stock.sh" ] && echo yes)" "yes"
+
+# ---- 11. Jetpack v2 stock install and restore ----------------------------------------------------------------------------
+# Contract: the first install checks the image head and the stock page before it contacts the stock updater. It refuses a
+# wrong project, a chip ID other than 5, a minimum revision above 3, and an image above the stock image size. It refuses
+# a device that answers /api/info and one whose page is not the stock page. Restore checks the pinned hash and the running
+# project before it uploads, and it needs HTTP 200 from the maintenance firmware.
+# Defect: an upload of an image the stock bootloader cannot boot, or of an image that does not fit the unknown slot. A
+# second install upload would overwrite the only slot, so /api/info must stop it before the upload. A restore that skips
+# the hash could write any download to the device.
+# Gap: the WebSocket client is real, but the stock updater is replaced by curl stubs here, and section 12 uses a local
+# fake server. The synthetic image head is not a build output, and no test downloads the real stock release.
+JET=$(new_repo); mkdir -p "$JET/products/jetpack_v2"
+cp "$ROOT/products/jetpack_v2/CMakeLists.txt" "$ROOT/products/jetpack_v2/product.conf" "$JET/products/jetpack_v2/"
+cp -r "$ROOT/products/jetpack_v2/tools" "$JET/products/jetpack_v2/tools"
+JPROJECT=$(sed -nE 's/^project\(([A-Za-z0-9_]+)\)/\1/p' "$ROOT/products/jetpack_v2/CMakeLists.txt")
+JIMAGE="$JET/dist/jetpack_v2/$JPROJECT.bin"
+JSTOCK_SHA="05d3fe408dc59e1279ae1bc4fb3b97cb88714f8068fd3cb5eb5a426f3231588e"
+reset
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
+t_rc "Jetpack install without an image" 1
+t_has "Jetpack install names the missing image" "$OUT" "$JPROJECT.bin not found"
+t_lacks "Jetpack install failure text does not mention USB" "$OUT" "USB"
+t_nocalls "Jetpack install without an image makes no call"
+jetimage "$JIMAGE" other_fw 0.1.0 5 3 4096
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
+t_rc "Jetpack install refuses an image of another project" 1
+t_has "Jetpack install names both projects" "$OUT" "is for project other_fw, but product jetpack_v2 builds $JPROJECT"
+t_nocalls "Jetpack install with a wrong project makes no call"
+jetimage "$JIMAGE" "$JPROJECT" 0.1.0 9 3 4096
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
+t_rc "Jetpack install refuses another chip ID" 1
+t_has "Jetpack install names the chip IDs" "$OUT" "chip ID 9, but Panda Jetpack v2 is chip ID 5"
+t_nocalls "Jetpack install with a wrong chip ID makes no call"
+jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 4 4096
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
+t_rc "Jetpack install refuses a minimum revision above 3" 1
+t_has "Jetpack install names the revision limit" "$OUT" "revision 4 or later, above the accepted maximum 3"
+t_nocalls "Jetpack install with a too-high revision makes no call"
+jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 3 1152913
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
+t_rc "Jetpack install refuses an image above the stock size" 1
+t_has "Jetpack install names the size limit" "$OUT" "1152913 bytes, above the 1152912-byte limit"
+t_nocalls "Jetpack install with a too-large image makes no call"
+jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 3 1152912
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
+t_rc "Jetpack install passes the size check at the exact stock size" 1
+t_has "Jetpack install checks the device after the size check" "$OUT" "does not serve the stock Panda Jetpack page"
+t_lacks "Jetpack install does not refuse the stock size itself" "$OUT" "above the 1152912-byte limit"
+jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 3 4096
+reset; export STUB_INFO_BEFORE="$(info_json "$JPROJECT" 0.1.0)"
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
+t_rc "Jetpack install refuses a device that answers /api/info" 1
+t_has "Jetpack install sends that device to the update path" "$OUT" "Use tools/ota.sh jetpack_v2 10.0.0.9"
+t_lacks "Jetpack install does not read the page of that device" "$(cat "$STUB_LOG")" "--compressed"
+reset; export STUB_STOCK_PAGE=1 STUB_STOCK_TITLE="Panda Jetpack maintenance"
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
+t_rc "Jetpack install refuses the maintenance page" 1
+t_has "Jetpack install names the stock page" "$OUT" "does not serve the stock Panda Jetpack page"
+t_lacks "Jetpack install does not upload to the maintenance page" "$OUT" "uploading to"
+reset
+run / "$JET/tools/restore-stock.sh" jetpack_v2 10.20.30.40
+t_rc "Jetpack restore refuses a wrong download hash" 1
+t_has "Jetpack restore names the hash error" "$OUT" "SHA-256"
+t_lacks "Jetpack restore does not contact the device after a bad hash" "$(cat "$STUB_LOG")" "10.20.30.40"
+reset; export STUB_SHA="$JSTOCK_SHA" STUB_INFO_BEFORE="$(info_json other_fw 1.0.0)"
+run / "$JET/tools/restore-stock.sh" jetpack_v2 10.20.30.40
+t_rc "Jetpack restore refuses a device that runs another project" 1
+t_has "Jetpack restore names the needed project" "$OUT" "the script needs $JPROJECT"
+t_lacks "Jetpack restore does not upload to that device" "$(cat "$STUB_LOG")" "-X POST"
+reset; export STUB_SHA="$JSTOCK_SHA" STUB_INFO_BEFORE="$(info_json "$JPROJECT" 0.1.0)" STUB_STOCK_PAGE=1 STUB_STOCK_TITLE="Panda Jetpack"
+run / "$JET/tools/restore-stock.sh" jetpack_v2
+LOG=$(cat "$STUB_LOG")
+t_rc "Jetpack restore with the default host succeeds" 0
+t_has "Jetpack restore uses the Jetpack default host" "$LOG" "http://pandajetpack.local/api/info"
+t_has "Jetpack restore uploads the stock image to the default host" "$LOG" "http://pandajetpack.local/ota"
+t_has "Jetpack restore sends the stock upload header" "$LOG" "OTA-Type: ota_fw"
+t_has "Jetpack restore reports the stock page" "$OUT" "running: stock Panda Jetpack v1.0.0"
+t_has "Jetpack restore names the stock hotspot" "$OUT" "Panda_Jetpack_XXXXXXXXXXXX"
+
+# ---- 12. Jetpack v2 stock WebSocket upload client -------------------------------------------------------------------------
+# Contract: stock_ws.py opens /ws, checks 101 and Sec-WebSocket-Accept, uploads the exact image with OTA-Type: ota_fw and
+# Content-Type: application/octet-stream, then waits for response.ota_fw. ok:1 sends the restart and exits 0. ok:0 exits 4
+# without a restart. No result exits 5. It joins continuation frames, answers a ping, masks its frames, and never prints a
+# message, because messages hold the Wi-Fi password and the printer access code.
+# Defect: a client that trusts HTTP 200, prints a device message, treats a close or a timeout as success, or sends the
+# restart after a failed write. The first install would report success, or a log would hold the stored credentials.
+# Gap: the fake device is local and plaintext, so TLS, a real device timing, and a large image are untested.
+WSC="$ROOT/products/jetpack_v2/tools/stock_ws.py"
+WSIMAGE="$TMP/ws-image.bin"; printf 'fake app image bytes' >"$WSIMAGE"
+WSSIZE=$(wc -c <"$WSIMAGE")
+# Starts the fake stock device for one scenario and waits for its port. Sets FAKE_PID and FAKE_PORT.
+start_fake() {
+    python3 "$HERE/fake_stock_ws.py" --scenario "$1" --state "$2" &
+    FAKE_PID=$!
+    FAKE_PORT=$(python3 - "$2.ready" <<'PY'
+import os, sys, time
+end = time.monotonic() + 10
+while time.monotonic() < end:
+    try:
+        port = open(sys.argv[1]).read().strip()
+    except FileNotFoundError:
+        port = ""
+    if port:
+        print(port); sys.exit(0)
+    time.sleep(0.01)
+sys.exit(1)
+PY
+    ) || true
+}
+# Prints one observed value of a fake device state file, or nothing.
+fake_value() { sed -n "s/^$2=//p" "$1" 2>/dev/null; }
+reset; start_fake ok "$TMP/ws-ok"
+run "$TMP" python3 "$WSC" upload "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
+t_rc "stock_ws upload exits 0 on ok:1" 0
+wait "$FAKE_PID" 2>/dev/null || true
+t_eq "stock_ws uploads the whole image" "$(fake_value "$TMP/ws-ok" upload_bytes)" "$WSSIZE"
+t_eq "stock_ws declares the exact image length" "$(fake_value "$TMP/ws-ok" content_length)" "$WSSIZE"
+t_eq "stock_ws sends the stock upload type" "$(fake_value "$TMP/ws-ok" upload_type)" "ota_fw"
+t_eq "stock_ws sends the octet-stream type" "$(fake_value "$TMP/ws-ok" upload_content_type)" "application/octet-stream"
+t_eq "stock_ws sends the restart after ok:1" "$(fake_value "$TMP/ws-ok" reset)" "yes"
+t_eq "stock_ws answers the stock ping" "$(fake_value "$TMP/ws-ok" pong)" "yes"
+t_eq "the fake device sent an unrelated message" "$(fake_value "$TMP/ws-ok" unrelated)" "yes"
+t_lacks "stock_ws does not print the Wi-Fi password" "$OUT" "secret-wifi-pw"
+t_lacks "stock_ws does not print the printer access code" "$OUT" "secret-access-code"
+t_eq "the fake device saw no protocol error" "$(fake_value "$TMP/ws-ok" error)" ""
+reset; start_fake fail "$TMP/ws-fail"
+run "$TMP" python3 "$WSC" upload "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
+t_rc "stock_ws exits 4 on ok:0" 4
+wait "$FAKE_PID" 2>/dev/null || true
+t_eq "stock_ws sends no restart after ok:0" "$(fake_value "$TMP/ws-fail" reset)" "no"
+t_eq "the fake device saw no protocol error on ok:0" "$(fake_value "$TMP/ws-fail" error)" ""
+reset; start_fake fragment "$TMP/ws-fragment"
+run "$TMP" python3 "$WSC" upload "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
+t_rc "stock_ws joins a result split across continuation frames" 0
+wait "$FAKE_PID" 2>/dev/null || true
+t_eq "stock_ws sends the restart after a fragmented ok:1" "$(fake_value "$TMP/ws-fragment" reset)" "yes"
+t_eq "the fake device saw no protocol error on a fragment" "$(fake_value "$TMP/ws-fragment" error)" ""
+reset; start_fake quiet "$TMP/ws-quiet"
+export PANDA_STOCK_WS_TIMEOUT=1
+run "$TMP" python3 "$WSC" upload "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
+unset PANDA_STOCK_WS_TIMEOUT
+t_rc "stock_ws exits 5 when no result arrives" 5
+wait "$FAKE_PID" 2>/dev/null || true
+t_eq "stock_ws sends no restart after a timeout" "$(fake_value "$TMP/ws-quiet" reset)" "no"
+t_eq "the fake device saw no protocol error on a timeout" "$(fake_value "$TMP/ws-quiet" error)" ""
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

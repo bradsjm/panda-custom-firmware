@@ -1,9 +1,10 @@
 # Status light firmware wire contract
 
 **Scope.** This contract covers the `status` product, which is the Panda Status V1 light firmware, and the
-shared code it uses. It is not a repository-wide contract. `jetpack_v2` is documentation only. Panda Breath
-and PWR are candidate future products with no support here. Do not assume that another product provides
-these endpoints, settings, topics, or lighting behavior. In particular, PWR does not share this lighting API.
+shared code it uses. It is not a repository-wide contract. The `jetpack_v2` maintenance routes are in
+`products/jetpack_v2/README.md`. Panda Breath and PWR are candidate future products with no support here.
+Do not assume that another product provides these endpoints, settings, topics, or lighting behavior. In
+particular, PWR does not share this lighting API.
 
 This file is the contract between the firmware modules, the web UI, and Home Assistant.
 `../components/pd_common/pd.h` is the C contract. Behavior is in [`DESIGN.md`](DESIGN.md).

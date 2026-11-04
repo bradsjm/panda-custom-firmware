@@ -1,10 +1,41 @@
-# Panda Jetpack v2: next target, documentation only
+# Panda Jetpack v2: maintenance firmware
 
-Status: not supported and not buildable. This directory holds this README only. It has no
-`CMakeLists.txt`, no `product.conf`, and no firmware or UI source. `product_list` from `tools/product.sh`
-omits it, and `build.sh` rejects it because the product metadata is missing.
+Status: buildable maintenance target, not yet installed on a device. The firmware gives Wi-Fi setup, app
+OTA, a return to stock, and read-only device diagnostics. It has no light, fan, button, printer, or Home
+Assistant function. It does not share the status light API.
 
-`jetpack_v2` is the product slug for Panda Jetpack v2.
+`jetpack_v2` is the product slug for Panda Jetpack v2. The project is `panda_jetpack_open`. The version is
+`PROJECT_VER` in `CMakeLists.txt`.
+
+## Maintenance firmware
+
+Build it with `./tools/build.sh jetpack_v2`. The image goes to `dist/jetpack_v2/panda_jetpack_open.bin`.
+Install and return-to-stock steps are in [`install/INSTALL.md`](install/INSTALL.md).
+
+| Item | Value |
+|---|---|
+| Entry point | `main/app_main.c` calls `pd_start_maintenance()`. |
+| Started modules | Settings, network, and the maintenance web server. The boot guard runs as in `status`. |
+| Pins | None driven. The descriptor records GPIO4, 12 pixels, and GPIO9 from the stock image only. |
+| Hostname | `pandajetpack`, so `pandajetpack.local`. |
+| Setup hotspot | `PandaJetpack-XXXX`, password `987654321`, address `192.168.254.1`. |
+| Settings | NVS namespace `psfw`, key `cfg`, as in `status`. Only the `device` and `wifi` groups take effect. Stock `app_nvs` stays unchanged. |
+| Partition table | `partitions.csv` is synthetic and serves build size checks only. Installs never write it. |
+| Image limit | `app0` is `0x119000` (1150976) bytes, the largest 4 KiB multiple not above the stock image size. |
+
+HTTP routes:
+
+| Route | Behavior |
+|---|---|
+| `GET /` | Maintenance page, title `Panda Jetpack maintenance`. It has Wi-Fi setup, firmware upload, restart, boot of the other slot, and diagnostics links. |
+| `GET /api/info` | Product, project, version, build, running slot, inactive slot, and safe mode, as in `status`. |
+| `POST /ota` | Header `OTA-Type: ota_fw` and a raw app image. Accepts project `panda_jetpack_open` or stock `panda_jetpack`. On success it answers `{"ok":true,"restart_ms":1500}` and restarts. |
+| `POST /api/command` | `restart`, `boot_inactive`, `wifi_scan`, or `wifi_retry`. Other names answer HTTP 400. |
+| `GET`/`POST /api/settings`, `GET /api/wifi/scan` | The `status` settings JSON and scan results from `docs/API.md`. |
+| `GET /api/diagnostics` | Chip and revision, flash size, security flags, the partition table in use, boot slots, both otadata entries, and NVS statistics. No credential or key data. |
+| `GET /api/diagnostics/flash?region=` | Raw bytes of `bootloader`, `partition_table`, or `otadata`. Any other region answers HTTP 400. NVS and app slots are never served. |
+
+Safe mode starts the network and the `status` safe-mode server. It accepts only `restart` and `boot_inactive`.
 
 ## Evidence rules
 
@@ -182,9 +213,10 @@ Source: ESP-IDF v5.1.4 and v5.5.5 documentation and source.
 - After the first install, stock v1.0.0 stays in the other slot. The first self-update overwrites it. After
   that, the only return to stock is an OTA upload of `panda_jetpack_v1.0.0.bin`.
 
-## Current gaps and exit criteria
+## Current gaps
 
-These items remain unknown:
+These items remain unknown. The diagnostics routes are meant to close the first three items after the first
+install:
 
 - The partition table, the slot sizes, the otadata state, and the bootloader version and settings.
 - The chip revision, the module marking, and the eFuse state.
@@ -195,12 +227,7 @@ These items remain unknown:
 - The task that restarts the device after a stock OTA upload.
 - A tested install, self-update, return to stock, and crash-loop fallback.
 
-`jetpack_v2` can become a build target when the evidence for its supported functions is recorded and the
-owner approves the support scope. Open evidence for a function the firmware does not use does not block
-that change. The change adds the real entrypoint, `CMakeLists.txt`, `product.conf`, partition table,
-`sdkconfig.defaults`, and install files, plus product-local stock tools only for a supported stock
-operation. An unsupported stock operation stays unavailable. Do not add a placeholder that writes to the
-device.
+Light, fan, and printer functions need the open evidence above and a separate scope approval.
 
 ## Related documents
 

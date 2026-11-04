@@ -37,6 +37,11 @@ void pd_product_set(const pd_product_t *product);
 const pd_product_t *pd_product(void);
 /** Starts every shared module in dependency order for the given product. Called from app_main. */
 void pd_start(const pd_product_t *product);
+/**
+ * Starts only the maintenance modules for a product without light, printer, Home Assistant, audio, or button hardware:
+ * settings, network, and the maintenance web server (Wi-Fi setup, OTA, diagnostics). Called from app_main.
+ */
+void pd_start_maintenance(const pd_product_t *product);
 /** Largest LED count accepted by settings. */
 #define PD_LED_MAX 100
 /** Default hotspot IPv4 address, the same as stock V1.0.1 and later. */
@@ -608,10 +613,33 @@ esp_err_t pd_web_start(void);
  * Also starts the liveness check and the 10 minute safe-mode timeout.
  */
 esp_err_t pd_web_start_safe(void);
+/**
+ * Starts the maintenance HTTP server on port 80: maintenance page, GET /api/info, POST /ota, restart, boot_inactive,
+ * wifi_scan and wifi_retry commands, settings and Wi-Fi scan, read-only diagnostics, and captive redirects.
+ * It starts no push task and needs no other module except settings and the network. Also starts the liveness check
+ * without the safe-mode timeout.
+ */
+esp_err_t pd_web_start_maintenance(void);
 /** Returns true while an OTA upload runs. Other modules may pause heavy work. */
 bool pd_web_ota_active(void);
 /** Returns true when the HTTP server task ran its liveness check within the last 20 s. */
 bool pd_web_alive(void);
+
+/* ------------------------------------------------------------------------------------------
+ * Read-only device diagnostics (pd_diag.c, owner: core)
+ * ---------------------------------------------------------------------------------------- */
+
+/**
+ * Builds the diagnostics document: chip, flash size, security state, partition table, boot slots, both otadata
+ * entries, and NVS statistics. A field that cannot be read is null with an "<name>_error" string. The document never
+ * holds credentials or eFuse key data. Returns a heap string the caller frees, or NULL when out of memory.
+ */
+char *pd_diag_json(void);
+/**
+ * Maps a flash region name ("bootloader", "partition_table", "otadata") to its flash offset and size.
+ * Returns false for any other name or when the region is not present. Never maps NVS or an app slot.
+ */
+bool pd_diag_region(const char *name, uint32_t *offset, uint32_t *size);
 
 /* ------------------------------------------------------------------------------------------
  * System helpers (pd_state.c, owner: core)

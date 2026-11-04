@@ -8,7 +8,7 @@ directory per product. A directory or a mention in these notes is not a support 
 | Product | State | Details |
 |---|---|---|
 | `status` | Supported. The current product. | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md). |
-| `jetpack_v2` | Panda Jetpack v2. Next target, documentation only. | Not buildable and not listed by the product helper. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md). |
+| `jetpack_v2` | Panda Jetpack v2. Buildable maintenance firmware, not yet installed on a device. | Wi-Fi setup, app OTA, return to stock, and read-only diagnostics over Wi-Fi only, because the device has no USB access. No light, fan, or printer function. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md). |
 | Panda Breath, PWR | Candidate future products. | Not supported. There is no product directory, build target, or install path. The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation. |
 
 The supported firmware version is `PROJECT_VER` in `products/status/CMakeLists.txt`. Do not copy the
@@ -44,7 +44,7 @@ Each product owns its directory under `products/<slug>/`:
 `product_load` sets `PRODUCT`, `PDIR`, `PROJECT`, `VERSION`, and `DEFAULT_HOST`. The slug must match
 `^[a-z][a-z0-9_]*$`. A product is resolvable only with both `products/<slug>/CMakeLists.txt` and
 `products/<slug>/product.conf`. `product.conf` is data, not shell, and needs exactly one `DEFAULT_HOST`
-line. The stable product list omits every directory without this metadata, so `jetpack_v2` is excluded.
+line. The stable product list omits every directory without this metadata.
 Missing, duplicate, or unsafe metadata rejects the product before external work.
 
 The build also needs `partitions.csv` with an `app0` row and an `install/` directory. It uses that app
@@ -76,6 +76,9 @@ host is `pandastatus.local`.
 ./tools/restore-stock.sh status 10.10.20.162        # Return to stock V2.0.0 from 0.2.4 or later
 ```
 
+The `jetpack_v2` commands take the same form. Its default host is `pandajetpack.local`. Its steps and
+risks are in [`products/jetpack_v2/install/INSTALL.md`](products/jetpack_v2/install/INSTALL.md).
+
 The root stock wrappers dispatch only to `products/<slug>/tools/install-from-stock.sh` and
 `products/<slug>/tools/restore-stock.sh`. They refuse an absent implementation before networking.
 
@@ -87,7 +90,7 @@ covers the app-only writes, USB recovery, and the stock return conditions.
 | Document | Scope |
 |---|---|
 | [`products/status/README.md`](products/status/README.md) | V1 onboarding, source map, partition layout, and recorded checks. |
-| [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md) | Evidence needed before `jetpack_v2` can become a target. |
+| [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md) | Jetpack v2 maintenance firmware, its HTTP routes, and the recorded device evidence. |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Status light behavior, design decisions, and recovery limits. |
 | [`docs/API.md`](docs/API.md) | Status light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
 | [`docs/hardware.md`](docs/hardware.md) | V1 hardware facts, stock firmware analysis, and evidence limits. |

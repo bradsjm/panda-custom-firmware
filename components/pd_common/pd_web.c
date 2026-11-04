@@ -16,6 +16,7 @@
 #include "esp_err.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_flash.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -47,6 +48,8 @@ static const char *TAG = "ps_web";
 #define PD_WEB_OTA_BUF 4096
 /** Size of one UI flash chunk in bytes. */
 #define PD_WEB_UI_CHUNK 1024
+/** Size of one diagnostics flash read in bytes. */
+#define PD_WEB_DIAG_CHUNK 1024
 /** Largest number of Wi-Fi scan results returned by the API. */
 #define PD_WEB_SCAN_MAX 20
 /** Largest number of discovered printers returned by the API. */
@@ -872,6 +875,21 @@ static void ota_flag_clear(void)
     }
 }
 
+/**
+ * Finds the other application slot, the next update target. Returns true with the partition in *inactive and its
+ * description in *desc when that slot holds a readable app that is not the running one.
+ */
+static bool inactive_app(const esp_partition_t **inactive, esp_app_desc_t *desc)
+{
+    /* Running application partition. */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+
+    *inactive = esp_ota_get_next_update_partition(NULL);
+    return *inactive != NULL && (*inactive)->type == ESP_PARTITION_TYPE_APP &&
+           (running == NULL || (*inactive)->address != running->address) &&
+           esp_ota_get_partition_description(*inactive, desc) == ESP_OK;
+}
+
 /* ------------------------------------------------------------------------------------------
  * HTTP handlers
  * ---------------------------------------------------------------------------------------- */
@@ -949,11 +967,11 @@ static esp_err_t handle_info(httpd_req_t *req)
     /* Running application partition. */
     const esp_partition_t *running = esp_ota_get_running_partition();
     /* Inactive application partition, the next update target. */
-    const esp_partition_t *inactive = esp_ota_get_next_update_partition(NULL);
+    const esp_partition_t *inactive;
     /* Description read from the inactive partition. */
     esp_app_desc_t inactive_desc;
     /* True when the inactive partition holds a readable app. */
-    bool inactive_valid = false;
+    bool inactive_valid;
     /* Running project name, terminated. */
     char project[33] = "";
     /* Running version, terminated. */
@@ -979,10 +997,8 @@ static esp_err_t handle_info(httpd_req_t *req)
         snprintf(build, sizeof(build), "%.16s %.16s", desc->date, desc->time);
         snprintf(idf, sizeof(idf), "%.32s", desc->idf_ver);
     }
-    if (inactive != NULL && inactive->type == ESP_PARTITION_TYPE_APP &&
-        (running == NULL || inactive->address != running->address) &&
-        esp_ota_get_partition_description(inactive, &inactive_desc) == ESP_OK) {
-        inactive_valid = true;
+    inactive_valid = inactive_app(&inactive, &inactive_desc);
+    if (inactive_valid) {
         snprintf(inactive_project, sizeof(inactive_project), "%.32s",
                  inactive_desc.project_name);
         snprintf(inactive_version, sizeof(inactive_version), "%.32s", inactive_desc.version);
@@ -1112,17 +1128,141 @@ static esp_err_t handle_settings_post(httpd_req_t *req)
     return send_json_owned(req, "200 OK", json);
 }
 
-/** Serves POST /api/command. */
-static esp_err_t handle_command(httpd_req_t *req)
+/**
+ * Reads and parses a command request body. On success returns true with the document in *root and the command
+ * name in *name, valid until *root is deleted. On failure sends the error response, stores its result in *sent,
+ * and returns false.
+ */
+static bool command_read(httpd_req_t *req, cJSON **root, const char **name, esp_err_t *sent)
 {
     /* Request body buffer. */
     char *body;
     /* Received body length. */
     size_t length = 0;
-    /* Parsed command document. */
-    cJSON *root;
     /* The cmd member of the document. */
     cJSON *cmd;
+    /* Result of the read call. */
+    esp_err_t err;
+
+    if (req->content_len > PD_WEB_CMD_MAX) {
+        close_connection(req);
+        *sent = send_error(req, "400 Bad Request", "command is larger than 1 KiB");
+        return false;
+    }
+    body = malloc(PD_WEB_CMD_MAX + 1);
+    if (body == NULL) {
+        *sent = send_error(req, "500 Internal Server Error", "out of memory");
+        return false;
+    }
+    err = read_body(req, body, PD_WEB_CMD_MAX + 1, &length);
+    if (err != ESP_OK) {
+        free(body);
+        close_connection(req);
+        *sent = send_error(req, "400 Bad Request", "cannot read the command");
+        return false;
+    }
+    *root = cJSON_ParseWithLength(body, length);
+    free(body);
+    if (*root == NULL) {
+        *sent = send_error(req, "400 Bad Request", "invalid JSON");
+        return false;
+    }
+    cmd = cJSON_GetObjectItemCaseSensitive(*root, "cmd");
+    if (!cJSON_IsString(cmd) || cmd->valuestring == NULL) {
+        cJSON_Delete(*root);
+        *sent = send_error(req, "400 Bad Request", "missing cmd field");
+        return false;
+    }
+    *name = cmd->valuestring;
+    return true;
+}
+
+/**
+ * Sets the other application slot as the next boot slot. Returns false with a reason in message when the
+ * slot holds no valid app or the boot data cannot be written. On success sets *restart_ms.
+ */
+static bool command_boot_inactive(char *message, size_t message_size, uint32_t *restart_ms)
+{
+    /* Inactive application partition, the next update target. */
+    const esp_partition_t *inactive;
+    /* Description read from the inactive partition. */
+    esp_app_desc_t desc;
+    /* Result of the boot slot call. */
+    esp_err_t err;
+
+    if (!inactive_app(&inactive, &desc)) {
+        snprintf(message, message_size, "the inactive slot is not a valid app");
+        return false;
+    }
+    err = esp_ota_set_boot_partition(inactive);
+    if (err != ESP_OK) {
+        snprintf(message, message_size, "cannot set the boot slot: %s", esp_err_to_name(err));
+        return false;
+    }
+    pd_log_event(PD_LOG_INFO, "Boot slot set to %s", inactive->label);
+    *restart_ms = PD_WEB_RESTART_MS;
+    return true;
+}
+
+/**
+ * Ends a command request: frees the parsed document, sends the error or the success document, and schedules the
+ * restart after a successful response.
+ */
+static esp_err_t command_finish(httpd_req_t *req, cJSON *root, bool ok, const char *message, uint32_t restart_ms)
+{
+    /* Result of the send call. */
+    esp_err_t err;
+
+    cJSON_Delete(root);
+    if (!ok) {
+        return send_error(req, "400 Bad Request", message[0] != '\0' ? message : "command failed");
+    }
+    err = send_ok(req);
+    if (restart_ms > 0) {
+        pd_restart_later(restart_ms);
+    }
+    return err;
+}
+
+/**
+ * Runs the commands the full and maintenance dispatchers share: restart, boot_inactive, wifi_scan, and wifi_retry.
+ * In safe mode it refuses every other name, because safe mode runs no light, printer, or settings module.
+ * Returns true when it handled the name. It sets *ok false and a reason in message when the command failed.
+ */
+static bool command_shared(const char *name, bool *ok, char *message, size_t message_size, uint32_t *restart_ms)
+{
+    /* Result of the called function. */
+    esp_err_t err;
+
+    if (pd_bootguard_safe_mode() && strcmp(name, "restart") != 0 && strcmp(name, "boot_inactive") != 0) {
+        *ok = false;
+        snprintf(message, message_size, "not available in safe mode");
+    } else if (strcmp(name, "restart") == 0) {
+        *restart_ms = PD_WEB_RESTART_MS;
+    } else if (strcmp(name, "boot_inactive") == 0) {
+        *ok = command_boot_inactive(message, message_size, restart_ms);
+    } else if (strcmp(name, "wifi_scan") == 0) {
+        err = pd_net_scan_start();
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            *ok = false;
+            snprintf(message, message_size, "cannot start the Wi-Fi scan: %s", esp_err_to_name(err));
+        }
+    } else if (strcmp(name, "wifi_retry") == 0) {
+        if (pd_net_retry() != ESP_OK) {
+            *ok = false;
+            snprintf(message, message_size, "no Wi-Fi network is saved");
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/** Serves POST /api/command. */
+static esp_err_t handle_command(httpd_req_t *req)
+{
+    /* Parsed command document. */
+    cJSON *root;
     /* Command name, valid until the document is deleted. */
     const char *name;
     /* False when the command was refused. */
@@ -1134,37 +1274,13 @@ static esp_err_t handle_command(httpd_req_t *req)
     /* Result of the called function. */
     esp_err_t err;
 
-    if (req->content_len > PD_WEB_CMD_MAX) {
-        close_connection(req);
-        return send_error(req, "400 Bad Request", "command is larger than 1 KiB");
+    if (!command_read(req, &root, &name, &err)) {
+        return err;
     }
-    body = malloc(PD_WEB_CMD_MAX + 1);
-    if (body == NULL) {
-        return send_error(req, "500 Internal Server Error", "out of memory");
-    }
-    err = read_body(req, body, PD_WEB_CMD_MAX + 1, &length);
-    if (err != ESP_OK) {
-        free(body);
-        close_connection(req);
-        return send_error(req, "400 Bad Request", "cannot read the command");
-    }
-    root = cJSON_ParseWithLength(body, length);
-    free(body);
-    if (root == NULL) {
-        return send_error(req, "400 Bad Request", "invalid JSON");
-    }
-    cmd = cJSON_GetObjectItemCaseSensitive(root, "cmd");
-    if (!cJSON_IsString(cmd) || cmd->valuestring == NULL) {
-        cJSON_Delete(root);
-        return send_error(req, "400 Bad Request", "missing cmd field");
-    }
-    name = cmd->valuestring;
     pd_activity();
 
-    if (pd_bootguard_safe_mode() && strcmp(name, "restart") != 0 && strcmp(name, "boot_inactive") != 0) {
-        /* Safe mode runs no light, printer, or settings module, so only these two commands work. */
-        ok = false;
-        snprintf(message, sizeof(message), "not available in safe mode");
+    if (command_shared(name, &ok, message, sizeof(message), &restart_ms)) {
+        /* Handled by the shared commands. */
     } else if (strcmp(name, "power") == 0) {
         /* The on member of a power command. */
         cJSON *on = cJSON_GetObjectItemCaseSensitive(root, "on");
@@ -1224,19 +1340,6 @@ static esp_err_t handle_command(httpd_req_t *req)
             snprintf(message, sizeof(message), "cannot start the color test: %s",
                      esp_err_to_name(err));
         }
-    } else if (strcmp(name, "wifi_scan") == 0) {
-        err = pd_net_scan_start();
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            ok = false;
-            snprintf(message, sizeof(message), "cannot start the Wi-Fi scan: %s",
-                     esp_err_to_name(err));
-        }
-    } else if (strcmp(name, "wifi_retry") == 0) {
-        err = pd_net_retry();
-        if (err != ESP_OK) {
-            ok = false;
-            snprintf(message, sizeof(message), "no Wi-Fi network is saved");
-        }
     } else if (strcmp(name, "printer_scan") == 0) {
         err = pd_printer_scan_start();
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
@@ -1276,54 +1379,44 @@ static esp_err_t handle_command(httpd_req_t *req)
             pd_log_event(PD_LOG_INFO, "Factory reset requested");
             restart_ms = PD_WEB_RESTART_MS;
         }
-    } else if (strcmp(name, "restart") == 0) {
-        restart_ms = PD_WEB_RESTART_MS;
-    } else if (strcmp(name, "boot_inactive") == 0) {
-        /* Inactive application partition, the next update target. */
-        const esp_partition_t *inactive = esp_ota_get_next_update_partition(NULL);
-        /* Running application partition. */
-        const esp_partition_t *running = esp_ota_get_running_partition();
-        /* Description read from the inactive partition. */
-        esp_app_desc_t desc;
-        /* True when the inactive partition holds a valid app. */
-        bool valid = false;
-
-        if (inactive != NULL && inactive->type == ESP_PARTITION_TYPE_APP &&
-            (running == NULL || inactive->address != running->address) &&
-            esp_ota_get_partition_description(inactive, &desc) == ESP_OK) {
-            valid = true;
-        }
-        if (!valid) {
-            ok = false;
-            snprintf(message, sizeof(message), "the inactive slot is not a valid app");
-        } else {
-            err = esp_ota_set_boot_partition(inactive);
-            if (err != ESP_OK) {
-                ok = false;
-                snprintf(message, sizeof(message), "cannot set the boot slot: %s",
-                         esp_err_to_name(err));
-            } else {
-                pd_log_event(PD_LOG_INFO, "Boot slot set to %s", inactive->label);
-                restart_ms = PD_WEB_RESTART_MS;
-            }
-        }
     } else if (strcmp(name, "log_clear") == 0) {
         pd_log_clear();
     } else {
         ok = false;
         snprintf(message, sizeof(message), "unknown command");
     }
+    return command_finish(req, root, ok, message, restart_ms);
+}
 
-    cJSON_Delete(root);
-    if (!ok) {
-        return send_error(req, "400 Bad Request",
-                          message[0] != '\0' ? message : "command failed");
+/**
+ * Serves POST /api/command in the maintenance firmware: only the shared commands restart, boot_inactive,
+ * wifi_scan, and wifi_retry. Safe mode accepts only restart and boot_inactive, as in the status firmware.
+ */
+static esp_err_t handle_command_maintenance(httpd_req_t *req)
+{
+    /* Parsed command document. */
+    cJSON *root;
+    /* Command name, valid until the document is deleted. */
+    const char *name;
+    /* False when the command was refused. */
+    bool ok = true;
+    /* Reason for a refused command. */
+    char message[96] = "";
+    /* Restart delay requested by the command, zero for none. */
+    uint32_t restart_ms = 0;
+    /* Result of the read call. */
+    esp_err_t err;
+
+    if (!command_read(req, &root, &name, &err)) {
+        return err;
     }
-    err = send_ok(req);
-    if (restart_ms > 0) {
-        pd_restart_later(restart_ms);
+    pd_activity();
+
+    if (!command_shared(name, &ok, message, sizeof(message), &restart_ms)) {
+        ok = false;
+        snprintf(message, sizeof(message), "unknown command");
     }
-    return err;
+    return command_finish(req, root, ok, message, restart_ms);
 }
 
 /** Serves GET /api/wifi/scan. */
@@ -1524,26 +1617,37 @@ static esp_err_t handle_not_found(httpd_req_t *req)
     return httpd_resp_send_404(req);
 }
 
-/** Static start of the recovery page, up to the status list. */
-static const char s_safe_head[] =
+/** Start of every recovery and maintenance page, up to the page title text. */
+static const char s_page_head1[] =
     "<!doctype html><html><head><meta charset=utf-8>"
     "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
-    "<title>Recovery mode</title>"
+    "<title>";
+
+/** End of the page head after the title text: the style sheet and the body start. */
+static const char s_page_head2[] =
+    "</title>"
     "<style>body{font:16px system-ui,sans-serif;max-width:30em;margin:1em auto;padding:0 1em}"
     "button,input{font:inherit;margin:.3em 0}button{padding:.5em 1em}progress{width:100%}"
-    "dt{font-weight:600}dd{margin:0 0 .5em}</style></head><body>"
+    "dt{font-weight:600}dd{margin:0 0 .5em}</style></head><body>";
+
+/** Heading and introduction of the recovery page. */
+static const char s_safe_intro[] =
     "<h1>Recovery mode</h1>"
     "<p>The light bar started in safe mode. Upload a firmware file to repair it.</p>";
 
-/** Static end of the recovery page: upload form, buttons, and the script that calls the API. */
-static const char s_safe_tail[] =
+/** Upload form and restart buttons of the recovery and maintenance pages, then the status line and the script start. */
+static const char s_page_actions[] =
     "<h2>Upload firmware</h2>"
     "<input type=file id=f accept=.bin> <button id=u>Upload</button>"
     "<progress id=p value=0 max=100 hidden></progress>"
     "<h2>Other actions</h2>"
-    "<button id=r>Restart</button> <button id=b>Boot other slot</button>"
-    "<p id=m role=status></p>"
-    "<script>"
+    "<button id=r>Restart</button> <button id=b>Boot other slot</button>";
+
+/** Status line and script tag that follow the action buttons. */
+static const char s_page_script_open[] = "<p id=m role=status></p><script>";
+
+/** Script of the recovery and maintenance pages up to the device noun of the upload success message. */
+static const char s_page_script_a[] =
     "var $=function(i){return document.getElementById(i)},m=$('m');"
     "function say(t){m.textContent=t}"
     "function cmd(c){var x=new XMLHttpRequest();x.open('POST','/api/command');"
@@ -1555,10 +1659,61 @@ static const char s_safe_tail[] =
     "$('u').onclick=function(){var f=$('f').files[0];if(!f){say('Choose a file first.');return}"
     "var x=new XMLHttpRequest(),p=$('p');x.open('POST','/ota');x.setRequestHeader('OTA-Type','ota_fw');"
     "p.hidden=false;x.upload.onprogress=function(e){if(e.lengthComputable)p.value=100*e.loaded/e.total};"
-    "x.onload=function(){say(x.status==200?'Done. The light bar restarts into the new firmware.':"
+    "x.onload=function(){say(x.status==200?'Done. The ";
+
+/** Script of the recovery and maintenance pages after the device noun of the upload success message. */
+static const char s_page_script_b[] =
+    " restarts into the new firmware.':"
     "'Failed: '+x.responseText)};x.onerror=function(){say('Upload failed')};"
-    "say('Uploading...');x.send(f)}"
-    "</script></body></html>";
+    "say('Uploading...');x.send(f)}";
+
+/** End of every recovery and maintenance page. */
+static const char s_page_end[] = "</script></body></html>";
+
+/** Wi-Fi form of the maintenance page. The script below posts it to /api/settings. */
+static const char s_maint_wifi[] =
+    "<h2>Wi-Fi</h2>"
+    "<input id=s list=n placeholder=Network autocomplete=off> <datalist id=n></datalist> <button id=sc>Scan</button><br>"
+    "<input id=k type=password placeholder=Password autocomplete=off> <button id=w>Save</button>";
+
+/** Diagnostics links of the maintenance page. */
+static const char s_maint_links[] =
+    "<h2>Diagnostics</h2>"
+    "<p><a href=/api/diagnostics>Device report</a><br>"
+    "<a href=/api/diagnostics/flash?region=bootloader>Bootloader bytes</a><br>"
+    "<a href=/api/diagnostics/flash?region=partition_table>Partition table bytes</a><br>"
+    "<a href=/api/diagnostics/flash?region=otadata>Boot selection (otadata) bytes</a></p>";
+
+/** Script of the maintenance page that adds the Wi-Fi scan and save buttons to the shared script. */
+static const char s_maint_script[] =
+    "$('sc').onclick=function(){var x=new XMLHttpRequest();x.open('POST','/api/command');"
+    "x.onload=function(){say('Scanning...');setTimeout(function(){var y=new XMLHttpRequest();"
+    "y.open('GET','/api/wifi/scan');y.onload=function(){try{var d=$('n'),j=JSON.parse(y.responseText);d.innerHTML='';"
+    "j.networks.forEach(function(n){var o=document.createElement('option');o.value=n.ssid;d.appendChild(o)});"
+    "say(j.networks.length+' networks found')}catch(e){say('Scan failed')}};y.send()},4000)};"
+    "x.send(JSON.stringify({cmd:'wifi_scan'}))};"
+    "$('w').onclick=function(){var x=new XMLHttpRequest();x.open('POST','/api/settings');"
+    "x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}"
+    "say(x.status==200?'Saved. The device joins the network now.':j.error||'Failed')};"
+    "x.onerror=function(){say('No answer')};"
+    "x.send(JSON.stringify({device:{setup_done:true},wifi:{ssid:$('s').value,password:$('k').value}}))};";
+
+/** Sends a page as the given text pieces, in order. The list ends with NULL. */
+static esp_err_t send_page(httpd_req_t *req, const char *const *parts)
+{
+    /* Result of the current send call. */
+    esp_err_t err = ESP_OK;
+
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    for (; err == ESP_OK && *parts != NULL; parts++) {
+        err = httpd_resp_send_chunk(req, *parts, HTTPD_RESP_USE_STRLEN);
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
 
 /** Serves GET / in safe mode: the recovery page with the product, version, running slot, and reason. */
 static esp_err_t handle_safe_root(httpd_req_t *req)
@@ -1569,24 +1724,110 @@ static esp_err_t handle_safe_root(httpd_req_t *req)
     const esp_partition_t *running = esp_ota_get_running_partition();
     /* Status list built from the running values. */
     char status[320];
-    /* Result of the current send call. */
-    esp_err_t err;
+    /* Page pieces in send order. */
+    const char *const parts[] = {s_page_head1, "Recovery mode", s_page_head2, s_safe_intro, status,
+                                 s_page_actions, s_page_script_open, s_page_script_a, "light bar",
+                                 s_page_script_b, s_page_end, NULL};
 
-    httpd_resp_set_type(req, "text/html");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     snprintf(status, sizeof(status),
              "<dl><dt>Product</dt><dd>%.32s</dd><dt>Version</dt><dd>%.32s</dd>"
              "<dt>Running slot</dt><dd>%.16s</dd><dt>Reason</dt><dd>%.96s</dd></dl>",
              pd_product()->name, desc != NULL ? desc->version : "", running != NULL ? running->label : "",
              pd_bootguard_safe_reason());
-    err = httpd_resp_send_chunk(req, s_safe_head, sizeof(s_safe_head) - 1);
-    if (err == ESP_OK) {
-        err = httpd_resp_send_chunk(req, status, HTTPD_RESP_USE_STRLEN);
+    return send_page(req, parts);
+}
+
+/** Serves GET / in the maintenance firmware: product, slots, Wi-Fi form, upload, buttons, and diagnostics links. */
+static esp_err_t handle_maintenance_root(httpd_req_t *req)
+{
+    /* Description of the running application. */
+    const esp_app_desc_t *desc = esp_app_get_description();
+    /* Running application partition. */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    /* Inactive application partition, the next update target. */
+    const esp_partition_t *inactive;
+    /* Description read from the inactive partition. */
+    esp_app_desc_t inactive_desc;
+    /* Page title, also the heading. */
+    char title[64];
+    /* Heading and introduction built from the title. */
+    char intro[192];
+    /* Inactive slot text. */
+    char inactive_text[96];
+    /* Status list built from the running values. */
+    char status[384];
+    /* Page pieces in send order. */
+    const char *const parts[] = {s_page_head1, title, s_page_head2, intro, status, s_maint_wifi,
+                                 s_page_actions, s_maint_links, s_page_script_open, s_page_script_a,
+                                 "device", s_page_script_b, s_maint_script, s_page_end, NULL};
+
+    snprintf(title, sizeof(title), "%.40s maintenance", pd_product()->name);
+    snprintf(intro, sizeof(intro),
+             "<h1>%s</h1><p>Wi-Fi setup, firmware update, and read-only diagnostics.</p>", title);
+    if (inactive_app(&inactive, &inactive_desc)) {
+        snprintf(inactive_text, sizeof(inactive_text), "%.16s: %.32s %.32s", inactive->label,
+                 inactive_desc.project_name, inactive_desc.version);
+    } else {
+        snprintf(inactive_text, sizeof(inactive_text), "%.16s: no valid app", inactive != NULL ? inactive->label : "none");
     }
-    if (err == ESP_OK) {
-        err = httpd_resp_send_chunk(req, s_safe_tail, sizeof(s_safe_tail) - 1);
+    snprintf(status, sizeof(status),
+             "<dl><dt>Product</dt><dd>%.32s</dd><dt>Version</dt><dd>%.32s</dd>"
+             "<dt>Running slot</dt><dd>%.16s</dd><dt>Inactive slot</dt><dd>%.96s</dd></dl>",
+             pd_product()->name, desc != NULL ? desc->version : "", running != NULL ? running->label : "",
+             inactive_text);
+    return send_page(req, parts);
+}
+
+/** Serves GET /api/diagnostics: the read-only device report. */
+static esp_err_t handle_diagnostics(httpd_req_t *req)
+{
+    return send_json_owned(req, "200 OK", pd_diag_json());
+}
+
+/** Serves GET /api/diagnostics/flash?region=...: raw bytes of the bootloader, partition table, or otadata region. */
+static esp_err_t handle_diagnostics_flash(httpd_req_t *req)
+{
+    /* Query string. A longer query is truncated and rejected; "region=partition_table" fits. */
+    char query[40] = "";
+    /* Value of the region key. */
+    char region[24] = "";
+    /* Flash offset of the region. */
+    uint32_t offset = 0;
+    /* Size of the region in bytes. */
+    uint32_t size = 0;
+    /* Read buffer. */
+    uint8_t *buffer;
+    /* Bytes sent so far. */
+    uint32_t done = 0;
+    /* Result of the read and send calls. */
+    esp_err_t err = ESP_OK;
+
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "region", region, sizeof(region)) != ESP_OK ||
+        !pd_diag_region(region, &offset, &size)) {
+        return send_error(req, "400 Bad Request", "region must be bootloader, partition_table, or otadata");
     }
+    buffer = malloc(PD_WEB_DIAG_CHUNK);
+    if (buffer == NULL) {
+        return send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    while (done < size && err == ESP_OK) {
+        /* Bytes in this chunk. */
+        uint32_t chunk = size - done < PD_WEB_DIAG_CHUNK ? size - done : PD_WEB_DIAG_CHUNK;
+
+        err = esp_flash_read(NULL, buffer, offset + done, chunk);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "flash read at 0x%x failed: %s", (unsigned)(offset + done), esp_err_to_name(err));
+            break;
+        }
+        err = httpd_resp_send_chunk(req, (const char *)buffer, (ssize_t)chunk);
+        done += chunk;
+    }
+    free(buffer);
     if (err != ESP_OK) {
+        /* A partial body cannot be told from a complete one, so a failure drops the connection. */
         return err;
     }
     return httpd_resp_send_chunk(req, NULL, 0);
@@ -1816,12 +2057,32 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/*", .method = HTTP_GET, .handler = handle_not_found},
 };
 
-/** Every HTTP route of the safe-mode server. It shares the OTA, info, command, and redirect handlers. */
+/** Every HTTP route of the safe-mode server. It shares the OTA, info, and redirect handlers and uses the maintenance command handler. */
 static const httpd_uri_t s_safe_routes[] = {
     {.uri = "/", .method = HTTP_GET, .handler = handle_safe_root},
     {.uri = "/ota", .method = HTTP_POST, .handler = handle_ota},
     {.uri = "/api/info", .method = HTTP_GET, .handler = handle_info},
-    {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
+    {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command_maintenance},
+    {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/api/*", .method = HTTP_ANY, .handler = handle_api_not_found},
+    {.uri = "/*", .method = HTTP_GET, .handler = handle_not_found},
+};
+
+/** Every HTTP route of the maintenance server. The order matters because the first match wins. */
+static const httpd_uri_t s_maint_routes[] = {
+    {.uri = "/", .method = HTTP_GET, .handler = handle_maintenance_root},
+    {.uri = "/ota", .method = HTTP_POST, .handler = handle_ota},
+    {.uri = "/api/info", .method = HTTP_GET, .handler = handle_info},
+    {.uri = "/api/settings", .method = HTTP_GET, .handler = handle_settings_get},
+    {.uri = "/api/settings", .method = HTTP_POST, .handler = handle_settings_post},
+    {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command_maintenance},
+    {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
+    {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
+    {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
     {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
@@ -2098,6 +2359,25 @@ esp_err_t pd_web_start_safe(void)
     live_start(true);
     ESP_LOGW(TAG, "safe-mode web server listening on port 80 with %u routes",
              (unsigned)(sizeof(s_safe_routes) / sizeof(s_safe_routes[0])));
+    return ESP_OK;
+}
+
+/** Starts the maintenance HTTP server and the liveness check without the safe-mode limit. It starts no push task. */
+esp_err_t pd_web_start_maintenance(void)
+{
+    /* Result of the start call. */
+    esp_err_t err;
+
+    if (s_server != NULL) {
+        return ESP_OK;
+    }
+    err = start_server(s_maint_routes, sizeof(s_maint_routes) / sizeof(s_maint_routes[0]));
+    if (err != ESP_OK) {
+        return err;
+    }
+    live_start(false);
+    ESP_LOGI(TAG, "maintenance web server listening on port 80 with %u routes",
+             (unsigned)(sizeof(s_maint_routes) / sizeof(s_maint_routes[0])));
     return ESP_OK;
 }
 

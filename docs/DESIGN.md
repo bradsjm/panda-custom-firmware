@@ -1,9 +1,10 @@
 # Panda Status V1 replacement firmware
 
 **Scope.** This document covers only the supported `status` product, the Panda Status V1 light firmware.
-It records the behavior and decisions of that light product. `jetpack_v2` is documentation only. Panda Breath and
-PWR are candidate future products with no support here. Their hardware, install path, and APIs need
-separate evidence and design. This document does not extend the lighting behavior or wire contract to PWR.
+It records the behavior and decisions of that light product. `jetpack_v2` is a maintenance firmware without
+lighting, described in `products/jetpack_v2/README.md`. Panda Breath and PWR are candidate future products
+with no support here. Their hardware, install path, and APIs need separate evidence and design. This
+document does not extend the lighting behavior or wire contract to PWR.
 
 **Initial design for review.** This document proposes behavior and interfaces. It does not authorize installation or contain firmware code.
 **Decisions (2026-10-10).** Approach C is chosen: selectable source, Bambu LAN default, HA optional, None manual. Music moves to the next phase. UI default is option A (Beacon) with option B's lifecycle diagram and subtle option C color and type.

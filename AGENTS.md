@@ -6,10 +6,11 @@ This repository holds community replacement firmware for BIGTREETECH Panda devic
 today is `status`, the Panda Status V1 light bar: ESP32-C3-MINI-1, 4 MB flash, and 25 LEDs. It displays
 Bambu Lab printer status, supports Home Assistant over MQTT, and serves an embedded web UI.
 
-The next target is Panda Jetpack v2 (`jetpack_v2`). Its directory is documentation only and builds
-nothing. Panda Breath and PWR are candidate future products. They are not supported targets, and they have
-no build target or install path here. The Panda Breath comparison in `docs/hardware.md` is external
-context, not support.
+The next target is Panda Jetpack v2 (`jetpack_v2`). It builds a maintenance firmware only: Wi-Fi setup,
+app OTA, a return to stock, and read-only diagnostics. It has no light, fan, or printer function. The
+device has no USB access. Panda Breath and PWR are candidate future products. They are not supported
+targets, and they have no build target or install path here. The Panda Breath comparison in
+`docs/hardware.md` is external context, not support.
 
 Keep this hobby project simple. Do not add authentication, signing, or encryption.
 
@@ -36,7 +37,7 @@ Keep this hobby project simple. Do not add authentication, signing, or encryptio
 |---|---|
 | `components/pd_common/` | Shared light firmware, module contracts, and embedded UI asset. |
 | `products/status/` | Supported V1 product: entrypoint, ESP-IDF project, partitions, config, install, and stock tools. |
-| `products/jetpack_v2/` | Next target. Documentation only, with no build metadata. |
+| `products/jetpack_v2/` | Next target. Maintenance firmware entrypoint, synthetic build partitions, config, install, and stock tools. |
 | `ui/src/` | Preact screens, shared components, API client, signals, and translations. |
 | `test/host/` | Host C tests, ESP-IDF/FreeRTOS stubs, and parser fixtures. |
 | `test/tools/` | Offline product-helper and script tests with external-command stubs. |
@@ -84,7 +85,7 @@ from the selected `product.conf` when the host argument is absent. For `status`,
 
 - A product is a directory under `products/`. Its slug matches `^[a-z][a-z0-9_]*$`.
 - A resolvable product has `products/<slug>/CMakeLists.txt` and `products/<slug>/product.conf`.
-  A directory without both files is not a build target. `products/jetpack_v2/` is documentation only.
+  A directory without both files is not a build target.
 - To build, a product also needs `partitions.csv` with an `app0` row and an `install/` directory.
   `build.sh` rejects a product without them.
 - `tools/product.sh` is the product resolver. It exposes `product_list` and `product_load <slug>`.
@@ -127,7 +128,7 @@ from the selected `product.conf` when the host argument is absent. For `status`,
 |---|---|
 | `README.md` | Multi-product entry point, build commands, and document map. |
 | `products/status/README.md` | V1 onboarding, build, install, layout, and recorded checks. |
-| `products/jetpack_v2/README.md` | Next-target evidence checklist. Documentation only. |
+| `products/jetpack_v2/README.md` | Maintenance firmware, HTTP routes, and recorded device evidence. |
 | `docs/DESIGN.md` | Status light behavior, design decisions, and recovery limits. |
 | `docs/API.md` | Status light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
 | `docs/hardware.md` | V1 hardware facts, stock firmware analysis, and evidence limits. |
@@ -195,4 +196,5 @@ or to any other product without new evidence.
 - The mock supports setup and failure scenarios, including `wrongpass`, `hangpass`, access code `00000000`, and broker host `bad`.
 - No numeric coverage threshold is configured. Protect observable behavior and state transitions rather than implementation details.
 - Host tests and the mock do not verify target drivers, physical LEDs, printer connectivity, or Home Assistant integration on hardware.
-- No `jetpack_v2` or other-product test suite exists. Do not report shared status tests as evidence for them.
+- The tool tests cover the `jetpack_v2` scripts offline. No `jetpack_v2` firmware test or hardware check exists.
+  Do not report shared status tests as evidence for it.
