@@ -145,28 +145,67 @@ This is a deliberate deviation from the Shapeweaver 35% ring, because a pale rin
 
 ## Copy
 
-- Use sentence case and active voice with plain verbs.
-- Buttons name the result.
+These rules apply to all user-facing text in every product and every locale. This includes labels, hints, descriptions, status messages, notices, errors, confirmations, dialogs, toasts, and setup wizard text.
+
+### Tone
+
+Write concise, neutral, factual, and direct text. State the fact, the state, or the action. This tone overrides conversational or spoken-style guidance, including the `ux-writing` skill tone advice and ASD-STE100 sentence rules. STE applies to documentation, not UI strings.
+
+- Use exact verbs: "returns", "requires", "increases", "requested", not "answered", "brings back", or "asked".
+- Remove redundant narration. Do not repeat what the title, label, icon, or diagram already shows, and do not describe where the text appears ("from this page").
+- Do not omit words that grammar or clarity needs. A short sentence must still read as correct language.
+- Preserve named controls, quantities, conditions, consequences, safety warnings, and recovery actions. Shorter text keeps all of them.
+- Do not use praise, filler, or exclamation marks.
+
+### Form
+
+- Use sentence case and active voice.
+- Buttons name the action or the result.
 - Errors state what happened and what to do next, with no apology.
-- Do not use em dashes, en dashes, or curly quotes in visible text.
+- Status messages and notices state the current state, then the condition or the next change.
+- Confirmations state the action and its consequence.
+- Do not use em dashes or en dashes in visible text. English text uses straight quotes, not curly quotes.
 
-### English hints and descriptions
+### Locales
 
-This rule applies only to English UI strings in `ui/src/i18n/en.ts`. Other locales keep the general copy rules above.
+Apply the same tone in every locale, for example `ui/src/i18n/en.ts` and `ui/src/i18n/zh.ts`.
 
-A hint or description is helper text under a control, option, effect, printer state, or Home Assistant entity. Status messages, notices, errors, confirmations, and setup wizard text are not hints.
+- Use natural grammar and the standard punctuation of each language. Chinese uses full-width punctuation and “” around control names.
+- Translate the meaning, not the English word order or the English article rules.
+- Keep each placeholder, such as `{0}`, and keep each named control consistent with its label in that locale.
 
-Write hints in a compact technical register, like a settings panel in professional software. This rule overrides conversational or spoken-style guidance, including the `ux-writing` skill tone advice and ASD-STE100 sentence rules. STE applies to documentation, not UI strings.
+### Hints and descriptions
+
+A hint or description is helper text under a control, option, effect, printer state, or Home Assistant entity.
+
+Write hints in a compact technical register, like a settings panel in professional software.
 
 - Use one sentence when possible. State the behavior, then the related control or condition in parentheses.
 - Name each quantity fully: "effect speed", "fan speed", not a bare "speed" or "the fan".
 - Prefer exact terms: "minimum", "maximum", "increases", "decreases", "requires".
-- Omit articles when the meaning stays clear. Noun phrases like "fan speed" are fine.
+- In English, noun phrases without articles are fine when the meaning stays clear, for example "fan speed" or "Print in progress."
 - Point to a related control by its label ("set minimum speed above").
 
-Examples:
+### Examples
+
+Hints:
 
 - Not: "Speed rises with the fan. The speed above is the slowest it goes."
   Write: "Effect speed increases with fan speed (set minimum speed above)."
 - Not: "Only the direct printer connection reports the fan."
   Write: "Fan speed requires the direct printer connection."
+- Not: "Heater still below target temperature."
+  Write: "Heater is below target temperature."
+
+Status messages, notices, and errors:
+
+- Not: "A firmware update from this page is running."
+  Write: "A firmware update is running."
+- Not: "Paused and Error can happen while printing. Each state has its own light. Change them on the Printer lights page."
+  Write: "Each state has its own light. Change them on the Customize printer lights page." The diagram already shows the Paused and Error branch.
+- Not: "The light bar answered with error {0}."
+  Write: "The light bar returned error {0}."
+- Not: "Asked the printer for a full report" or "Requested printer full report"
+  Write: "Requested a full printer report"
+- Not: "The bar shows idle lighting until first print state received."
+  Write: "The bar shows the Idle light until the first print state arrives."
