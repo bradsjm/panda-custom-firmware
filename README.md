@@ -7,7 +7,7 @@ directory per product. A directory or a mention in these notes is not a support 
 
 | Product | State | Details |
 |---|---|---|
-| `status` | Supported. The current product. | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md). |
+| `status` | Supported. The current product. | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md). |
 | `jetpack_v2` | Panda Jetpack v2. Next target, documentation only. | Not buildable and not listed by the product helper. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md). |
 | Panda Breath, PWR | Candidate future products. | Not supported. There is no product directory, build target, or install path. The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation. |
 
@@ -112,5 +112,5 @@ bash test/tools/run.sh          # product metadata and script behavior with offl
 The host tests cover shared C logic and the status light firmware. `test/tools/run.sh` covers the product
 helper and the root and V1 scripts. Its stubs replace Docker, network tools, and device calls.
 
-The UI has a local mock server for browser testing: `python3 ui/devserver.py`. The mock is not part of the
-firmware image.
+The UI has a local mock server for browser testing: `python3 ui/devserver.py`. The mock accepts the
+`ddp` source with its mode rule and reports `light.stream`. The mock is not part of the firmware image.

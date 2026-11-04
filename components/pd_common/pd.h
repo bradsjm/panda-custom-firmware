@@ -48,17 +48,18 @@ void pd_start(const pd_product_t *product);
  * Shared value types
  * ---------------------------------------------------------------------------------------- */
 
-/** Selected printer-data source. Only one source updates the printer snapshot. */
+/** Selected source. Bambu and Home Assistant are printer sources and update the printer snapshot. DDP is not a printer source. */
 typedef enum {
     PD_SRC_NONE = 0,  /**< No printer. The bar shows the manual light. */
     PD_SRC_BAMBU = 1, /**< Direct Bambu LAN MQTT connection. Default. */
     PD_SRC_HA = 2,    /**< Snapshots published by a Home Assistant automation. */
+    PD_SRC_DDP = 3,   /**< DDP receiver. A DDP sender streams colors to the bar. No printer link. */
 } pd_source_t;
 
 /** Light mode. Order is the wire order. */
 typedef enum {
     PD_MODE_PRINTER = 0, /**< Per-state profiles follow the printer phase. Needed with a printer source (Bambu or Home Assistant). */
-    PD_MODE_MANUAL = 1,  /**< One manual profile (My color). Only with source none. */
+    PD_MODE_MANUAL = 1,  /**< One manual profile (My color). Only with source none or ddp. */
     PD_MODE_MUSIC = 2,   /**< The music profile follows the microphone. Only with source none. */
 } pd_mode_t;
 
@@ -208,7 +209,7 @@ typedef struct {
     char ap_pass[PD_LEN_PASS];        /**< Hotspot password. Default PD_AP_PASS_DEFAULT. */
     char ap_ip[PD_LEN_IP];            /**< Hotspot IPv4 address. Default PD_AP_IP_DEFAULT. */
 
-    pd_source_t source;               /**< Selected printer-data source. Default Bambu. */
+    pd_source_t source;               /**< Selected source: a printer source, none, or ddp. Default Bambu. */
     char pr_name[PD_LEN_NAME];        /**< Bound printer display name. */
     char pr_serial[PD_LEN_SERIAL];    /**< Bound printer serial. Empty means not bound. */
     char pr_ip[PD_LEN_IP];            /**< Bound printer IPv4 address. */
@@ -224,7 +225,7 @@ typedef struct {
     bool ha_discovery;                /**< Publish HA discovery. Default true. */
 
     bool power;                       /**< Master light on/off. */
-    pd_mode_t mode;                   /**< Printer with a printer source, manual or music with source none. */
+    pd_mode_t mode;                   /**< Printer with a printer source, manual or music with source none, manual with source ddp. */
     uint8_t brightness;               /**< Master brightness 0..100. Default 50. */
     pd_profile_t manual;              /**< Manual-mode profile. */
     pd_profile_t state[PD_ST_COUNT];  /**< Per-state profiles for printer status mode. */
@@ -324,7 +325,7 @@ bool pd_phase_parse(const char *name, pd_phase_t *out);
 const char *pd_link_name(pd_link_t l);
 /** Returns the wire name of a sharing role, for example "follow". */
 const char *pd_relay_role_name(pd_relay_role_t r);
-/** Returns the wire name of a source: "none", "bambu", or "ha". */
+/** Returns the wire name of a source: "none", "bambu", "ha", or "ddp". */
 const char *pd_source_name(pd_source_t s);
 /** Returns the wire name of a music effect, for example "pulse". */
 const char *pd_music_fx_name(pd_music_fx_t fx);
@@ -366,7 +367,7 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
 char *pd_settings_to_json(bool credentials);
 /** Saves the current record when it differs from flash. Used by debounced HA changes. */
 esp_err_t pd_settings_flush(void);
-/** Resets only the light group to defaults, sets the mode by the source (manual for none, else printer), and saves. */
+/** Resets only the light group to defaults, sets the mode by the source (manual for none and ddp, else printer), and saves. */
 esp_err_t pd_settings_reset_lighting(void);
 /** Erases this firmware's settings namespace only. Stock app_nvs stays untouched. */
 esp_err_t pd_settings_factory_reset(void);
@@ -471,6 +472,7 @@ typedef struct {
     pd_state_id_t preview_state;/**< State being previewed. */
     uint16_t preview_left_s;    /**< Seconds left in the preview. */
     bool color_test;            /**< The channel-order test is running. */
+    bool stream;                /**< True while a received DDP frame drives the bar. */
 } pd_light_status_t;
 
 /** Initializes the LED driver on GPIO5 and starts the 30 fps render task. */
@@ -494,6 +496,23 @@ esp_err_t pd_light_color_test(void);
 void pd_light_ota_mode(bool on);
 /** Copies the current frame as RGB after effects, before gamma and order. Returns the LED count. */
 size_t pd_light_frame(pd_rgb_t *out, size_t max);
+
+/* ------------------------------------------------------------------------------------------
+ * DDP receiver (pd_ddp.c, owner: ddp)
+ * ---------------------------------------------------------------------------------------- */
+
+/** UDP port of the DDP receiver. WLED and other DDP senders use 4048. */
+#define PD_DDP_PORT 4048
+/** Time in microseconds after the last committed frame when the stream ends. Matches the WLED default of 2.5 s. */
+#define PD_DDP_TIMEOUT_US 2500000LL
+
+/** Starts the receiver when on is true, else stops it and clears its frames. Non-blocking. Idempotent. */
+void pd_ddp_apply(bool on);
+/**
+ * Copies the latest committed frame when it is less than PD_DDP_TIMEOUT_US old.
+ * Copies min(max, PD_LED_MAX) pixels and returns that count. Returns 0 when no stream is active.
+ */
+size_t pd_ddp_frame(pd_rgb_t *out, size_t max);
 
 /* ------------------------------------------------------------------------------------------
  * Printer data (pd_printer.c, pd_bambu.c, pd_bambu_parse.c, pd_ssdp.c, owner: printer)

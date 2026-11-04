@@ -1,6 +1,6 @@
 /* UI state for the whole page: browser preferences, the device documents, and the current screen. */
 import { computed, signal } from '@preact/signals';
-import type { Info, LightState, LogEvent, Settings, State } from './api/types';
+import { isPrinterSource, type Info, type LightState, type LogEvent, type Settings, type State } from './api/types';
 
 /* Browser storage for UI preferences only: theme, Advanced, selected state, language. Device settings live on the device. */
 export const prefs = {
@@ -89,12 +89,14 @@ export function toggleScheme(): void {
 }
 
 /* True with a printer source (bambu or ha). The bar then always shows printer status (light.mode printer). */
-export const connected = computed(() => !!cfg.value && cfg.value.source !== 'none');
-/* True when the bar reacts to the microphone full time. Music mode exists only without a printer source. */
-export const musicMode = computed(() => !!cfg.value && !connected.value && cfg.value.light.mode === 'music');
-/* True when printer mode plays music while the printer is idle or sends no data. It needs a printer source and idle_music on. */
+export const connected = computed(() => !!cfg.value && isPrinterSource(cfg.value.source));
+/* True with the DDP receiver source. The bar then shows received frames, and My color between streams. */
+export const receiver = computed(() => cfg.value?.source === 'ddp');
+/* True when the bar reacts to the microphone full time. Music mode exists only with source none. */
+export const musicMode = computed(() => cfg.value?.source === 'none' && cfg.value.light.mode === 'music');
+/* True when printer mode plays music while the printer is idle with live data. It needs a printer source and idle_music on. */
 export const idleMusic = computed(() => connected.value && !!cfg.value?.light.idle_music);
-/* True when the bar shows My color (the manual profile). It exists only without a printer source, where it is the default. */
+/* True when the bar shows My color (the manual profile). It exists without a printer source: the default with none, and between streams with ddp. */
 export const manualMode = computed(() => !!cfg.value && !connected.value && !musicMode.value);
 /* True when a direct printer is bound. */
 export const bound = computed(() => !!cfg.value && !!(cfg.value.printer.serial || cfg.value.printer.ip));

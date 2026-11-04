@@ -1,14 +1,15 @@
 /* Radio choices for the printer-data source, shared by Device and Setup. */
 import type { JSX } from 'preact';
 import { t } from '../i18n';
-import { house, lightbulb, printer } from '../icons';
+import { house, lightbulb, printer, radioReceiver } from '../icons';
 import { Icon } from './Icon';
 import type { Source } from '../api/types';
 
-/* The three choices with their icon. */
+/* The four choices in picker order, with their icon. */
 const CHOICES: { k: Source; icon: string }[] = [
   { k: 'bambu', icon: printer },
   { k: 'ha', icon: house },
+  { k: 'ddp', icon: radioReceiver },
   { k: 'none', icon: lightbulb },
 ];
 

@@ -7,12 +7,12 @@ import {
 } from '../store';
 import { cmd, get, loadCfg, loadInfo, saveCfg } from '../api/http';
 import {
-  chevronRight, cpu, download, fileUp, globe, history, house, lightbulb, pencil, printer, rotateCcw, save, search, sun, trash2,
-  triangleAlert, upload, wifi, wifiOff,
+  chevronRight, cpu, download, fileUp, globe, history, house, lightbulb, pencil, printer, radioReceiver, rotateCcw, save, search, sun,
+  trash2, triangleAlert, upload, wifi, wifiOff,
 } from '../icons';
 import { bars, lastUpdate, fmtClock, fmtUp, IPV4 } from '../lib/format';
 import { SCHEMA, checkObj } from '../lib/settingsFile';
-import { GROUPS, type Group, type Source } from '../api/types';
+import { DDP_PORT, GROUPS, type Group, type Source } from '../api/types';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { PasswordInput } from '../parts/PasswordInput';
@@ -549,17 +549,31 @@ export function Device(): JSX.Element | null {
                     </div>
                   </>
                 )
-                : (
-                  <>
-                    <div class="row">
-                      <Icon i={lightbulb} />
-                      <div class="grow"><b>{t('no_printer')}</b><small>{t(c.source === 'none' ? (musicMode.value ? 'pm_music' : 'pm_manual') : 'pm_setup')}</small></div>
-                    </div>
-                    <div class="btns topline">
-                      <a class="btn sm primary" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('h_connect')}</a>
-                    </div>
-                  </>
-                )}
+                : c.source === 'ddp'
+                  ? (
+                    <>
+                      {/* The receiver: the listening port, then what to enter in WLED with this bar's address and LED count. */}
+                      <div class="row" id="ddpRow">
+                        <Icon i={radioReceiver} />
+                        <div class="grow"><b>{t('src_ddp')}</b><small id="ddpListen">{t('ddp_listen', DDP_PORT)}</small></div>
+                      </div>
+                      <p class="hint pad" id="ddpWled">{t('ddp_wled', W.ip || W.ap_ip, c.light.led_count)}</p>
+                      <div class="btns topline">
+                        <a class="btn sm" href="#lights"><span>{t('nav_lights')}</span><Icon i={chevronRight} /></a>
+                      </div>
+                    </>
+                  )
+                  : (
+                    <>
+                      <div class="row">
+                        <Icon i={lightbulb} />
+                        <div class="grow"><b>{t('no_printer')}</b><small>{t(c.source === 'none' ? (musicMode.value ? 'pm_music' : 'pm_manual') : 'pm_setup')}</small></div>
+                      </div>
+                      <div class="btns topline">
+                        <a class="btn sm primary" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('h_connect')}</a>
+                      </div>
+                    </>
+                  )}
           </div>
         </div>
       </div>

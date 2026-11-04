@@ -1,14 +1,18 @@
 /* What the light bar shows now and why, from the state document and the settings, in the firmware precedence order.
- * Without a printer source the bar shows My color or Music. With one it always shows printer status, where Between prints
- * Music replaces only the idle and no-data lights. */
+ * With source none the bar shows My color or Music. With ddp it shows the received stream, or My color between streams.
+ * With a printer source it always shows printer status: a link problem shows the problem light, missing data shows the
+ * no-data light, and Between prints Music replaces only the Idle light. */
 import { computed } from '@preact/signals';
-import { TEMP_FXS } from '../api/types';
+import { TEMP_FXS, type Link } from '../api/types';
 import { t } from '../i18n';
 import { cfg, idleMusic, musicMode, otaRun, pvLeft, st } from '../store';
 import { fxName } from './format';
 
-/* The source that drives the bar: an override (update, test, off, standby, preview) or the light that the settings choose. */
-export type NowKind = 'off' | 'standby' | 'ota' | 'test' | 'preview' | 'error' | 'hold' | 'state' | 'nodata' | 'manual' | 'music' | 'idle_music';
+/* The source that drives the bar: an override (update, test, off, standby, preview), a DDP stream, a printer link problem, or the light that the settings choose. */
+export type NowKind = 'off' | 'standby' | 'ota' | 'test' | 'preview' | 'error' | 'hold' | 'stream' | 'problem' | 'state' | 'nodata' | 'manual' | 'music' | 'idle_music';
+
+/* The printer link states that show the printer problem light. */
+const PROBLEM_LINKS: readonly Link[] = ['offline', 'auth_failed', 'stale'];
 
 /* One Now showing answer: the kind, the bold name, the effect, the reason, and whether a Stop action applies. */
 export interface NowShowing {
@@ -46,19 +50,30 @@ export const nowShowing = computed((): NowShowing | null => {
       ? one('music', t('show_music'), t(`mfx_${c.light.music.effect}`), t('now_music_w'))
       : one('manual', t('show_manual'), fxName(c.light.manual.effect), t('now_manual_w'));
   }
+  if (c.source === 'ddp') {
+    return L.stream
+      ? one('stream', t('now_stream'), '', t('now_stream_w'))
+      : one('manual', t('show_manual'), fxName(c.light.manual.effect), t('now_between_streams_w'));
+  }
   /* live: true with fresh printer data. */
   const live = s.printer.link === 'live' && s.printer.phase !== 'unknown';
   if (live && L.state === 'error') return one('error', t('st_error'), fxName(c.light.states.error.effect), t('now_error_w'));
-  if (idleMusic.value && (!live || L.state === 'idle')) return one('idle_music', t('now_idle_music'), t(`mfx_${c.light.music.effect}`), t('now_idle_music_w'));
   /* p: the profile of the shown state; fx: its effect with the fill note. */
   const p = c.light.states[L.state];
   const fx = fxName(p?.effect ?? 'static') + (p?.fill && L.state === 'printing' && !TEMP_FXS.includes(p.effect) ? t('cap_fill') : '');
-  if (L.finish_hold) {
+  /* A retained hold flag does not count with a non-live link: the firmware then shows the problem or no-data light as Idle. */
+  if (s.printer.link === 'live' && L.state === 'finished') {
     /* h: the hold time; hd: its duration words, in hours for whole hours. */
     const h = c.light.finish_hold_min;
     const hd = h >= 60 && h % 60 === 0 ? t(h === 60 ? 'hour1' : 'hours', h / 60) : t('min', h);
     return one('hold', t('st_finished'), fx, t('now_hold_w', hd));
   }
+  /* lk: the printer link state, which names the reason of the problem light. */
+  const lk = s.printer.link;
+  if (PROBLEM_LINKS.includes(lk)) {
+    return one('problem', t('now_problem'), t('now_problem_fx'), t('now_problem_w', t(c.source === 'ha' && lk === 'offline' ? 'lh_offline' : `l_${lk}`)));
+  }
   if (!live) return one('nodata', t(`st_${L.state}`), fx, t('now_nodata_w'));
+  if (idleMusic.value && L.state === 'idle') return one('idle_music', t('now_idle_music'), t(`mfx_${c.light.music.effect}`), t('now_idle_music_w'));
   return one('state', t(`st_${L.state}`), fx, t('now_state_w'));
 });

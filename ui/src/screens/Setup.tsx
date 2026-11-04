@@ -6,7 +6,7 @@ import { lang, setLang, t } from '../i18n';
 import { SETUP_STEPS as STEPS, bound, cfg, screen, setupStep, st } from '../store';
 import { cmd, get, saveCfg } from '../api/http';
 import {
-  chevronLeft, chevronRight, circleCheck, lightbulb, loaderCircle, pencil, printer, refreshCw, search, wifi,
+  chevronLeft, chevronRight, circleCheck, lightbulb, loaderCircle, pencil, printer, radioReceiver, refreshCw, search, wifi,
 } from '../icons';
 import { Icon } from '../parts/Icon';
 import { PasswordInput } from '../parts/PasswordInput';
@@ -135,9 +135,9 @@ export function Setup(): JSX.Element | null {
     suHaUser.value = c.ha.user;
   }, [cfg.value]);
   if (!c || !s) return null;
-  /* W: the Wi-Fi state; ok3: step 3 is complete. */
+  /* W: the Wi-Fi state; ok3: step 3 is complete. None and the DDP receiver need no printer. */
   const W = s.wifi;
-  const ok3 = suSrc.value === 'none'
+  const ok3 = suSrc.value === 'none' || suSrc.value === 'ddp'
     || (suSrc.value === 'bambu' && (suBound.value || (c.source === 'bambu' && bound.value)))
     || (suSrc.value === 'ha' && (suHaSaved.value || (c.source === 'ha' && c.ha.enabled)));
   /* name: the printer name for the summary. */
@@ -438,17 +438,23 @@ export function Setup(): JSX.Element | null {
               <div><p><b>{t('su_none_t')}</b></p><p>{t('su_none_p')}</p></div>
             </div>
           </div>
+          <div data-src-pane="ddp" hidden={suSrc.value !== 'ddp'}>
+            <div class="note info" style={{ 'margin-top': '16px' }}>
+              <Icon i={radioReceiver} />
+              <div><p><b>{t('su_ddp_t')}</b></p><p>{t('su_ddp_p')}</p></div>
+            </div>
+          </div>
         </div>
 
         <div data-step="4" hidden={step !== 4}>
           <p class="stepno">{t('step_of', step, STEPS)}</p>
           <h1 tabIndex={-1}>{t('su4_title')}</h1>
           <p class="lead">
-            <span id="sumLead">{c.source === 'none' ? t('sum_lead_none') : t('sum_lead', c.source === 'ha' ? t('src_ha') : name)}</span> {t('su4_open')} <HostLink />
+            <span id="sumLead">{c.source === 'none' ? t('sum_lead_none') : c.source === 'ddp' ? t('sum_lead_ddp') : t('sum_lead', c.source === 'ha' ? t('src_ha') : name)}</span> {t('su4_open')} <HostLink />
           </p>
           <div class="panel">
             <div class="row"><Icon i={wifi} /><div class="grow">{t('wifi')}</div><span class="val" id="sumWifi">{W.connected ? W.ssid : c.wifi.ssid || t('wifi_none')}</span></div>
-            <div class="row"><Icon i={printer} /><div class="grow">{t('su_sum_src')}</div><span class="val" id="sumSrc">{c.source === 'bambu' ? (bound.value ? t('sum_bambu', name) : t('sum_nobind')) : t(c.source === 'ha' ? 'sum_ha' : 'sum_none')}</span></div>
+            <div class="row"><Icon i={printer} /><div class="grow">{t('su_sum_src')}</div><span class="val" id="sumSrc">{c.source === 'bambu' ? (bound.value ? t('sum_bambu', name) : t('sum_nobind')) : t(c.source === 'ha' ? 'sum_ha' : c.source === 'ddp' ? 'sum_ddp' : 'sum_none')}</span></div>
           </div>
           <p class="msg bad" id="finishMsg" role="alert" style={{ 'margin-top': '12px' }}>{suFinishMsg.value}</p>
         </div>
@@ -464,9 +470,11 @@ export function Setup(): JSX.Element | null {
             hidden={step === 3 && !ok3}
             disabled={suNextBusy.value}
             onClick={async () => {
-              if (step === 3 && suSrc.value === 'none' && c.source !== 'none') {
+              /* chosen: the source picked in step 3. None and the DDP receiver save when the user goes on, since they have no form. */
+              const chosen = suSrc.value;
+              if (step === 3 && (chosen === 'none' || chosen === 'ddp') && c.source !== chosen) {
                 try {
-                  await saveCfg({ source: 'none' });
+                  await saveCfg({ source: chosen });
                 } catch (err) {
                   toast((err as Error).message);
                   return;

@@ -28,10 +28,14 @@ export type MicState = 'off' | 'running' | 'failed';
 export const ORDERS = ['GRB', 'RGB', 'BRG', 'RBG', 'GBR', 'BGR'] as const;
 /* One LED channel order. */
 export type ColorOrder = typeof ORDERS[number];
-/* Printer data sources. */
-export const SOURCES = ['bambu', 'ha', 'none'] as const;
-/* One printer data source. */
+/* Light data sources in picker order: two printer sources, the DDP receiver, and none. */
+export const SOURCES = ['bambu', 'ha', 'ddp', 'none'] as const;
+/* One light data source. */
 export type Source = typeof SOURCES[number];
+/* Returns true when the source connects a printer (bambu or ha). Only these show printer status. */
+export const isPrinterSource = (s: Source | '' | undefined): boolean => s === 'bambu' || s === 'ha';
+/* UDP port of the DDP receiver, from API.md. */
+export const DDP_PORT = 4048;
 /* Printer phases from API.md. */
 export const PHASES = ['unknown', 'idle', 'preparing', 'printing', 'paused', 'finished', 'failed'] as const;
 /* One printer phase. */
@@ -83,9 +87,9 @@ export interface MusicProfile {
 /* The light part of the settings document. */
 export interface LightSettings {
   power: boolean;
-  /* What the bar shows: printer with a printer source; My color (manual) or music without one. */
+  /* What the bar shows: printer with a printer source; My color (manual) or music with none; manual with ddp. */
   mode: LightMode;
-  /* Printer mode with a printer source: true shows the music profile instead of the idle and no-data lights. */
+  /* Printer mode with a printer source: true shows the music profile instead of the Idle light. */
   idle_music: boolean;
   brightness: number;
   reverse: boolean;
@@ -161,6 +165,8 @@ export interface State {
     color_test: boolean;
     /* The microphone state: it captures with the power on in music mode, or in printer mode with idle music on and a printer source. */
     mic: MicState;
+    /* True while a received DDP frame drives the bar. */
+    stream: boolean;
     frame: string;
   };
   wifi: {

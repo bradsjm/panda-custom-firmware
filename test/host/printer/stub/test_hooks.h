@@ -11,3 +11,5 @@ void test_printer_ticks(int n);
 int test_log_count(void);
 /** Returns the enabled flag that the last pd_bambu_apply() call passed. */
 bool test_bambu_enabled(void);
+/** Returns the flag that the last pd_ddp_apply() call passed. */
+bool test_ddp_on(void);

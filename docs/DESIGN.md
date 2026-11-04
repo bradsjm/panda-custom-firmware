@@ -14,7 +14,7 @@ separate evidence and design. This document does not extend the lighting behavio
 
 Build a small, local firmware that turns printer status into useful light patterns. Keep the stock setup experience, useful effects, and Home Assistant support. Improve connection feedback, progress display, and lighting setup.
 
-Chosen: **approach C: one selectable printer-data source**, with direct Bambu LAN MQTT as the default. Home Assistant can control the bar independently of that choice. An optional HA data source avoids another printer connection when HA already monitors the printer. Approaches A and B stay as recorded alternatives in section 3.
+Chosen: **approach C: one selectable data source**, with direct Bambu LAN MQTT as the default. Home Assistant can control the bar independently of that choice. An optional HA data source avoids another printer connection when HA already monitors the printer. Approaches A and B stay as recorded alternatives in section 3.
 
 Use ESP-IDF 5.5.5, maintained Espressif components, and a small vanilla JavaScript UI. Keep the stock bootloader and partition table. Reimplement the useful DragonBreath and PandaStatusOS patterns. Do not copy their code.
 
@@ -115,9 +115,9 @@ flowchart LR
 
 The HA Bambu integration exposes entities, not an automatic MQTT mirror of those entities. This approach needs an explicit publishing automation. ([HA Bambu entities][ha-bambu])
 
-### C. Selectable printer-data source: chosen
+### C. Selectable data source: chosen
 
-Choose **Bambu LAN**, **Home Assistant**, or **None**. Only one adapter can update the printer model. HA bar controls remain available with either data source.
+Choose **Bambu LAN**, **Home Assistant**, **DDP receiver**, or **None**. Only one adapter can update the printer model. HA bar controls remain available with either printer data source. The DDP receiver is not a printer source: it takes colors from a network sender and leaves the printer link off.
 
 ```mermaid
 flowchart LR
@@ -127,6 +127,8 @@ flowchart LR
     Q --> R[HA data adapter]
     B --> S[Select one source]
     R --> S
+    W[WLED or DDP sender] --> D[DDP receiver adapter]
+    D --> S
     S --> M[Printer model]
     M --> E[Light engine]
     E --> L[WS2812 strip]
@@ -136,10 +138,10 @@ flowchart LR
     A <-->|Bar state and commands| Q
 ```
 
-- **Pros:** Works alone or with existing HA monitoring. Handles possible printer-client contention without automatic failover logic.
-- **Cons:** Adds one small adapter and a source setting. The HA path still needs an automation.
-- **Fit:** Estimated app size 1.2–1.6 MiB. Peak RAM should be close to A because the two printer adapters never run together.
-- **Effort:** Medium, slightly above A. Both paths use the same normalized model.
+- **Pros:** Works alone or with existing HA monitoring. Handles possible printer-client contention without automatic failover logic. The DDP receiver adds a local color source from WLED or another sender.
+- **Cons:** Adds one small adapter and a source setting. The HA path still needs an automation. The DDP sender needs the bar's IP address and LED count.
+- **Fit:** Estimated app size 1.2–1.6 MiB. Peak RAM should be close to A because the two printer adapters never run together. The DDP receiver adds one UDP socket and a 1500-byte receive buffer.
+- **Effort:** Medium, slightly above A. Both printer paths use the same normalized model. The DDP receiver is a small task with a pure parser.
 
 This follows DragonBreath's single-source ownership pattern and its separate HA connection. Heater leases, regulation, and safety policy do not transfer to a light bar. ([DragonBreath source pattern][db-source], [DragonBreath HA implementation][db-ha])
 
@@ -312,7 +314,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | Entity | Purpose |
 |---|---|
 | One JSON-schema `light` | Power, master brightness, RGB color, and effect selection. Its name is null, so the device name applies. |
-| `select`: Mode | Standalone only (`source` `none`): My color or Music. Commands send `manual` or `music`. With a printer source the select is removed, and the `Music when idle` switch is published instead. |
+| `select`: Mode | Standalone only (`source` `none`): My color or Music. Commands send `manual` or `music`. With a printer source the select is removed, and the `Music when idle` switch is published instead. With `ddp` the select is removed and no switch replaces it. |
 | `number`: Effect speed, `config` | Manual effect speed, 1–100. |
 | `number`: Standby timeout, `config` | 0 disables standby; otherwise 5–240 minutes. Unit `min`, device class `duration`. |
 | `switch`: Reverse, `config` | Reverse the strip direction. |
@@ -327,7 +329,7 @@ Publish retained discovery at broker connection and after discovery changes. Sub
 | `sensor`: IP address, `diagnostic` | Station IPv4 address. |
 | `sensor`: Last restart, `diagnostic` | `timestamp` device class, computed from the boot uptime. |
 
-The light uses `schema: json` and brightness scale 255. Its features follow the source, and discovery is republished when the source changes. Standalone (`source` `none`): RGB color, and an effect list with the manual effects and the music effects; a manual effect selects My color, a music effect selects Music, and color and brightness write the active profile. With a printer source: brightness only, with no effect list; the bar always shows printer status. A command that the current source does not allow is ignored. ([HA JSON light][ha-light])
+The light uses `schema: json` and brightness scale 255. Its features follow the source, and discovery is republished when the source changes. Standalone (`source` `none`): RGB color, and an effect list with the manual effects and the music effects; a manual effect selects My color, a music effect selects Music, and color and brightness write the active profile. With a printer source: brightness only, with no effect list; the bar always shows printer status. With source `ddp`: brightness only, with no effect list, no color, no Mode select, and no Music when idle switch. A command that the current source does not allow is ignored. ([HA JSON light][ha-light])
 
 Report requested brightness and base color, not each animation frame. Include the rendered state and standby flag in the summary. During standby, report the light as off. An HA ON command wakes it. In Printer status mode, errors and completion do not change the selected effect name.
 
@@ -351,18 +353,20 @@ No HA API token or custom integration is required. The device UI provides the to
 
 ### Modes and the data source
 
-The printer data source decides the light mode (`light.mode`):
+The selected source decides the light mode (`light.mode`):
 
 | Source | Light mode | Music |
 |---|---|---|
 | `none` (standalone) | `manual` (UI name **My color**) or `music` | Music mode |
 | `bambu` or `ha` (connected) | `printer` | Only `light.idle_music` (UI name **Between prints**) |
+| `ddp` (receiver) | `manual` (UI name **My color**) | None. The microphone stays off. |
 
-- **Validation.** Settings validation rejects every other pair with HTTP 400. The messages are `light.mode must be printer while a printer source is set` and `light.mode must be manual or music while the source is none`. A rejected patch changes nothing.
-- **Source change.** A patch that changes `source` and does not set `light.mode` also sets the mode. A printer source gives `printer`, and `idle_music` keeps its value. Source `none` gives `manual`, but an old `music` mode stays `music`.
-- **Migration at load.** A printer source with `music` becomes `printer` with `idle_music` true. A printer source with `manual` becomes `printer`. Source `none` with `printer` becomes `manual`. The firmware saves the migrated record once.
-- **Reset lighting.** All light settings go back to the defaults. Then the same rule sets the mode: `manual` for source `none`, `printer` for a printer source.
+- **Validation.** Settings validation rejects every other pair with HTTP 400. The messages are `light.mode must be printer while a printer source is set`, `light.mode must be manual while the source is ddp`, and `light.mode must be manual or music while the source is none`. A rejected patch changes nothing.
+- **Source change.** A patch that changes `source` and does not set `light.mode` also sets the mode. A printer source gives `printer`, and `idle_music` keeps its value. Source `ddp` gives `manual`, also after source `none` with `music`. Source `none` gives `manual`, but an old `music` mode stays `music`.
+- **Migration at load.** A printer source with `music` becomes `printer` with `idle_music` true. A printer source with `manual` becomes `printer`. Source `none` with `printer` becomes `manual`. Source `ddp` with `printer` or `music` becomes `manual`. The firmware saves the migrated record once.
+- **Reset lighting.** All light settings go back to the defaults. Then the same rule sets the mode: `manual` for source `none` and `ddp`, `printer` for a printer source.
 - **Errors.** A live printer error can occur only in printer mode, because only a printer source gives printer data.
+- **Idle light with `ddp`.** `light.idle_music` has no effect. The light between streams is the My color profile (`light.manual`). Set its profile brightness to `0` to keep the bar dark between streams.
 
 ### Profiles and effects
 
@@ -377,6 +381,7 @@ Default behavior:
 - Finished: green solid for 15 minutes, then idle lighting.
 - Error: slow red pulse. Avoid a rapid flash by default.
 - Unknown: dim blue breathing, with the link reason in the UI.
+- Printer link problem: dim magenta breathing, as a fixed profile constant.
 
 Keep the seven stock effects and add two temperature effects and one Cylon scanner. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
 
@@ -385,6 +390,12 @@ The two temperature effects follow the nozzle temperature; `temperature` shows o
 `cylon` copies the eye scanner of the 1978 Battlestar Galactica Cylon Centurion helmet. The prop had 32 incandescent lamps in one row, and the fourth lamp lit as the first one faded, so about 3 lamps glowed at once: a bright head and a tail that cooled behind it. ([Cylon helmet][cylon-helmet])
 
 The head moves on a triangle wave, so it bounces at both ends, and one `speed` period is one round trip. For the head position `h` and the LED index `i`, the warm-up glow is `lead = max(0, 1 - |h - i|)`. The distance `d` since the head last passed an LED gives the cooling tail `trail = exp(-3d / W)`, with the tail length `W = max(1.5, 3(n - 1) / 31)` LEDs: 3/32 of the bar, at least 1.5 LEDs. Each LED shows `max(lead, trail)^(1/2.2)` times `color`. The 1/2.2 power pre-compensates the gamma stage of the output chain, so the tail stays visible on the strip. The firmware uses a 134-entry cooling table and integer math, because the ESP32-C3 has no FPU and the host tests do not link the math library. Speed 60 gives about 1.5 s per round trip and looks like the screen sweep. The original sweep rate is not documented.
+
+Boot check: three wipes fill the bar from the first logical pixel to the last. The order is red, then green, then blue. Each wipe takes 500 ms, so the total is 1.5 s. The check starts on the first rendered frame after `pd_light_start` and runs once per boot. It uses `PD_DIAG_GAIN`, `led_count`, reverse, and the color order. When the power is off at boot, the bar stays black and the check is skipped. The check does not run in safe mode. The bar then switches at once to the next plan, without a crossfade, because a crossfade does not carry the low diagnostic intensity.
+
+Receiver stream: pixels come from `pd_ddp_frame`. They skip the local gamma. They keep master brightness, the current limit, reverse, and the color order. Profile brightness does not apply. A change into or out of the stream switches at once without a crossfade.
+
+Printer link problem: a fixed profile constant of dim magenta `0xff00c0`, breathing, brightness 35, slow speed. Its hue differs from every default profile in `pd_settings.c`. It shows for a printer source while the link is `offline`, `auth_failed`, or `stale`. A `connecting` or `waiting` link keeps the dim-blue breathing.
 
 Fan-driven speed: a profile with `speed_fan` on follows the printer's part-cooling fan. The UI offers it for Preparing, Printing, and Paused. The effective speed is `speed + (100 - speed) × fan / 100`, with `fan` in percent, so the profile speed is the slowest speed and a full fan gives 100. Only the direct Bambu source reports the fan (`cooling_fan_speed`, 0..15). With the HA source or an unknown fan, the profile speed applies. When the effective speed changes, the effect keeps its position in the current cycle, so a fan or settings change alters the speed without a jump in the animation.
 
@@ -396,9 +407,25 @@ For N pixels and fraction p, light the full pixels below `N × p` and scale the 
 
 A completion hold starts only after an observed active job reaches FINISH. Repeated FINISH reports do not extend it. A new job or an error cancels it. The printer sensor can remain Finished after the hold ends; only the light returns to idle.
 
-Explicit OFF wins over all effects. In printer mode, a live error wins over preview and completion. Other modes have no printer data, so they never show a printer error. Preview overrides normal profiles, but never changes the actual printer snapshot. Standby applies only when idle. It does not disconnect Wi-Fi or stop status reception.
+Apply these rules in this order. The first rule that matches drives the bar:
 
-Apply output processing in this order: effect/progress/overlay, fade, gamma, master brightness, current limit, reversal, and channel mapping. Generate a 256-entry gamma lookup table, initially using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gamma])
+1. Power off, or standby while idle: black.
+2. The boot check.
+3. An OTA upload.
+4. The color test.
+5. A live printer error in printer mode.
+6. A preview.
+7. Music mode.
+8. The finished hold.
+9. The receiver stream: source `ddp` and `pd_ddp_frame` returns more than 0.
+10. The printer link problem: printer mode and link `offline`, `auth_failed`, or `stale`.
+11. The unknown dim-blue breathing: printer mode and link not live, or phase unknown. This comes before idle music.
+12. Idle music.
+13. The known printer state profile, or My color.
+
+Preview never changes the actual printer snapshot. Other modes have no printer data, so they never show a printer error. Standby applies only when idle. It does not disconnect Wi-Fi or stop status reception. For the boot check, the receiver stream, and the printer problem light, `light.state` reports `idle`.
+
+Apply output processing in this order: effect/progress/overlay, fade, gamma, master brightness, current limit, reversal, and channel mapping. A receiver stream skips the gamma stage. Generate a 256-entry gamma lookup table, initially using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gamma])
 
 ### LED count and power
 
@@ -415,8 +442,8 @@ Music mode (`light.mode` `music`, since 0.2.0) drives the bar from the built-in 
 - **Lifecycle.** The codec is found once at boot. Capture runs with the power on and no OTA upload, in music mode or while idle music is enabled. Otherwise the microphone is closed and `light.mic` reports `off`.
 - **Analysis.** Integer math only, because the C3 has no FPU. Per block: RMS after DC removal, an adaptive noise floor and gate, automatic gain toward recent loud blocks, and beat detection on low-passed bass energy against its 1 s average. The output is a level 0..255 on a square-root (perceptual) scale and a beat counter. On the owner's unit, normal and loud music peaked at about -26 and -12 dBFS at 24 dB gain, with no clipping. Band filters or an FFT come later only if needed. The codec gain is fixed at 24 dB: the quiet-room floor is then about -66 dBFS.
 - **Effects.** `pulse`, `level`, and `beat` from the strip start, plus the party effects `bloom` (a level bar from the center outward), `rings` (a ring from the center on each beat), `flow` (loudness colors stream outward from the center), and `spark` (random sparks). The music profile stores effect, color, palette, brightness, response speed, and sensitivity. The palette sets the base color of every effect: fixed, a hue step on each beat, or a slow rainbow drift. Attack is immediate; the speed sets the fall time. Silence shows a dim glow of the base color.
-- **Idle music.** In printer mode with a printer source, `idle_music` shows the music profile instead of the idle and no-data lights, so the bar plays music between jobs. The UI sets it with **Between prints**: Music. A job start returns to the print presets at the next frame, with the normal crossfade. Standby does not apply while it shows music.
-- **Precedence.** Power off, OTA, and the color test win as in other modes. Then preview, then music. Music mode has no printer source, so no printer error can show in it. Idle music is printer mode, so a live printer error shows the error profile there. Music mode has no standby and no finished hold.
+- **Idle music.** In printer mode with a printer source and a live link, `idle_music` shows the music profile instead of the idle light, so the bar plays music between jobs. The UI sets it with **Between prints**: Music. A job start returns to the print presets at the next frame, with the normal crossfade. Standby does not apply while it shows music.
+- **Precedence.** The section 7 order applies. Music mode has no printer source, so no printer error can show in it. Idle music is printer mode, so a live printer error shows the error profile there. Music mode has no standby and no finished hold.
 - **Diagnostics.** `GET /api/audio` reports the codec, levels, noise floor, clipping, timing, and the live level. The UI level meter uses it.
 
 ## 8. Settings
@@ -435,7 +462,7 @@ Setup retry policy: while first-use setup is not done, the hotspot opens at once
 
 Export versioned JSON. Omit credentials by default, with an explicit **Include connection credentials** option for a complete plaintext backup. No encryption or signing is added.
 
-Import validates the whole document before applying it. Reject unsupported schema versions, invalid ranges, and oversized files. Omitted credentials stay unchanged. Show the changed sections before Save. Lighting reset affects lighting only; replacement factory reset clears replacement settings only.
+Import validates the whole document before applying it. Reject unsupported schema versions, invalid ranges, and oversized files. A source value of `ddp` is accepted, and the mode rules of section 7 apply. Omitted credentials stay unchanged. Show the changed sections before Save. Lighting reset affects lighting only; replacement factory reset clears replacement settings only.
 
 ## 9. Install and update path
 
@@ -523,7 +550,7 @@ The UI has four tabs and one first-run flow, the **Setup wizard**:
 
 | Tab | Content |
 |---|---|
-| Status | Notes, printer phase, progress, remaining time, temperatures, source and link status, the print lifecycle, and printer details. Without a printer source it says that the bar shows My color or music, with links to Lights and to printer setup. |
+| Status | Notes, printer phase, progress, remaining time, temperatures, source and link status, the print lifecycle, and printer details. Without a printer source it says that the bar shows My color, music, or a DDP stream, with links to Lights and to printer setup. |
 | Lights | Power, brightness, Now showing, and the light settings that the data source allows. A link opens the Customize printer lights page. |
 | Home Assistant | Broker connection, discovery, the entities that HA will see, and the automation for the HA source. |
 | Settings | The Device settings page: Wi-Fi, Light data source, LED strip, hotspot, hostname, look and language, firmware, settings file, log, and restart or reset. |
@@ -536,10 +563,19 @@ The top panel holds the **Light bar** power switch, **Brightness**, and the **No
 
 - **Standalone** (source None). **What the bar shows** offers **My color** or **Music**. My color shows a preview strip and the effect, color, brightness, and speed fields. Music shows the music block: the microphone state, a live level meter with a beat mark, and the music profile fields.
 - **Connected** (Bambu or HA source). The bar always shows printer status, so the page has no mode choice. It shows the four theme cards (Classic, Calm, Party, Work light) and a **Customize printer lights** link. The link shows only with a configured printer: a Bambu source with a serial, or the HA source. When the printer lights match no theme, no card is selected and a hint says that a theme replaces them. **Between prints** is a wide segmented control with **Idle light** and **Music**. Music shows the music block in the same panel.
+- **Receiver** (source `ddp`). The bar shows colors from a DDP sender. The page shows the My color fields under the title **Between streams**, with the hint `Set brightness to 0 to keep the bar dark between streams.` There is no My color or Music choice.
 
 Every change on the Lights page saves at once with a partial `POST /api/settings`, so the page has no Save button. Sliders and color pickers save 500 ms after the last move. An edited control keeps the user's value until its save ends, so a state update does not move it under the finger. A save status in the Beacon caption shows Saving…, then Saved for 2 s or Not saved for 5 s. A refused change also shows a "Not saved: <reason>" toast, and the control returns to the saved value.
 
-**Now showing** names what drives the bar, its effect, and one sentence that tells why. It uses the firmware precedence: a firmware update from this page, the color test, power off, standby, a preview, then the chosen light. With a printer source the chosen light is a live error, Music between prints (idle or no printer data), the Finished hold, the Idle light without printer data, or the light of the printer state. Without a printer source it is My color or Music. A preview or the color test adds a Stop button. A live error shows in the error text color.
+**Now showing** names what drives the bar, its effect, and one sentence that tells why. It follows the firmware precedence of section 7.
+
+- With source `ddp` and `light.stream` true, it names **Receiver** and the reason `A DDP sender is streaming colors.`
+- With source `ddp` and no stream, it names **My color** and the reason `No stream. The bar shows My color.`
+- With a printer source and link `offline`, `auth_failed`, or `stale`, it names the printer problem light and uses the existing link reason text. That light is magenta breathing.
+- With a printer source, the chosen light is a live error, Music between prints (idle or no printer data), the Finished hold, the Idle light without printer data, or the light of the printer state.
+- With source `none`, it is My color or Music.
+
+A preview or the color test adds a Stop button. A live error shows in the error text color.
 
 ### Customize printer lights page
 
@@ -551,10 +587,11 @@ Edits stay in a draft until Save. A Save bar shows with Unsaved changes, **Disca
 
 ### Device settings page
 
-The Settings tab opens **Device settings**. **Light data source** holds the source picker: Printer directly (recommended), Home Assistant, or None (My color or music). A new pick shows a Save button and saves only on Save. The mode then follows the source change rule in section 7. Under the picker are the controls of the saved source:
+The Settings tab opens **Device settings**. **Light data source** holds the source picker in this order: Printer directly (recommended), Home Assistant, Receiver (DDP compatible), and None (My color or music). The Receiver choice carries the note `WLED or another DDP sender streams colors to the light bar. Between streams the bar shows My color.` A new pick shows a Save button and saves only on Save. The mode then follows the source change rule in section 7. Under the picker are the controls of the saved source:
 
 - **Printer directly.** The printer and its link state, the address with **Find the printer address automatically** (default on) and the fixed IP field, the access code, the connection details under Advanced, and **Change printer**, which opens the Setup wizard at the printer step.
 - **Home Assistant.** The input topic, the age of the last status, and a link to the Home Assistant page.
+- **Receiver (DDP compatible).** One line, `Listening for DDP on UDP port 4048.`, and a WLED hint: in WLED, open LED Preferences, add a `DDP RGB (network)` output with this light bar's IP address, start 0, and length equal to the LED count.
 - **None, or a Bambu source without a printer.** A line that names what the bar shows, and **Connect a printer**.
 
 The **LED strip** section shows only with Advanced. It holds the number of LEDs (1 to 100), the color order with **Test**, Reverse direction, and the power limit (100 to 1,200 mA). It has its own Save and Discard. Test saves a changed strip first, then runs the 15 s color test.
@@ -563,7 +600,7 @@ The **LED strip** section shows only with Advanced. It holds the number of LEDs 
 
 ### Setup wizard
 
-The Setup wizard has four steps: select language, join Wi-Fi, connect the printer, and All set. The printer step picks the source, then binds the printer or configures HA input. With None, it says that the bar shows My color or music, set on the Lights page. The Beacon caption reads "Setup wizard" with the step number. The wizard hides the tabs and the Advanced switch. After the first setup, a close button in the header leaves it.
+The Setup wizard has four steps: select language, join Wi-Fi, connect the printer, and All set. The printer step picks the source, then binds the printer or configures HA input. With Receiver, the printer step completes without a printer. With None, it says that the bar shows My color or music, set on the Lights page. The Beacon caption reads "Setup wizard" with the step number. The wizard hides the tabs and the Advanced switch. After the first setup, a close button in the header leaves it.
 
 The Wi-Fi step shows a result or a timeout message within 20 seconds of the Join tap. It tells the user to stay on the hotspot and shows the numeric hotspot address. The hotspot stays on until setup is done, but a phone may leave it by itself once the light bar joins the home Wi-Fi, because the hotspot has no internet and the phone knows the home network. So the Wi-Fi step also tells the user to rejoin the home Wi-Fi and continue at the hostname or the new IP address. A setup page that opens while the light bar is already on Wi-Fi resumes at the printer step. A Join with unchanged settings sends the retry command. HA bar discovery is optional and does not block direct printer setup.
 
@@ -588,6 +625,7 @@ Ranked by their effect on implementation:
 3. **LED hardware and power, medium.** V1 channel order and actual current remain unverified. Count is 25 by owner measurement. Check color order and supply before release.
 4. **Peak RAM and RMT behavior — medium.** Large reports, TLS reconnect, two browsers, and OTA can overlap. Verify bounded parsing and heap headroom. C3 RMT has no DMA, so check flicker under Wi-Fi load. ([RMT limitations][rmt])
 5. **Music — low.** On the owner's unit, loud music peaked at about -12 dBFS with no clipping, and beats came at about 2.4 per second on 120–150 BPM music. Other rooms and speakers are not measured. The first window after boot measured a 5% low capture rate under Wi-Fi and TLS start-up load, so the analysis tolerates missed blocks.
+6. **WLED DDP output color — low.** The gamma of WLED DDP output is not verified on hardware. A stream skips the local gamma, so WLED output can look different from a local effect with the same color.
 
 ## 12. Decisions (decided 2026-10-10 and 2026-10-11)
 

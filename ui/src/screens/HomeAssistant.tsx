@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { cfg, screen, st } from '../store';
 import { saveCfg } from '../api/http';
-import type { Settings, State } from '../api/types';
+import { isPrinterSource, type Settings, type State } from '../api/types';
 import { cable, circleAlert, circleCheck, eyeOff, house, info, loaderCircle, tag } from '../icons';
 import { lastUpdate, fmtLeft } from '../lib/format';
 import { checkHa } from '../lib/haCheck';
@@ -22,7 +22,7 @@ type EntName = 'e_light' | 'e_mode' | 'e_idle_music' | 'e_speed' | 'e_standby' |
 type Msg = { text: string; tone: '' | 'ok' | 'bad' };
 
 /* Entities that HA discovery creates (API.md), with a function that returns the current value.
- * only limits an entity to the standalone bar (source none) or to a bar with a printer source. */
+ * only limits an entity to the standalone bar (source none) or to a bar with a printer source. The DDP receiver has neither. */
 const ENTS: { kind: EntKind; name: EntName; only?: 'standalone' | 'connected'; value: (s: State, c: Settings) => string | number }[] = [
   { kind: 'light', name: 'e_light', value: (s, c) => (s.light.power ? `${t('on')} · ${c.light.brightness}%` : t('off')) },
   { kind: 'select', name: 'e_mode', only: 'standalone', value: (_s, c) => t(c.light.mode === 'music' ? 'mode_music' : 'mode_manual') },
@@ -109,9 +109,9 @@ export function HomeAssistant(): JSX.Element | null {
   /* broker: the broker address with port; age: the age of the last printer status; srcText: the source line. */
   const broker = `${c.ha.host}:${c.ha.port}`;
   const age = s.printer.link === 'live' ? lastUpdate(s.printer.age_s) : t('lh_offline');
-  const srcText = t(c.source === 'ha' ? 'ha_src_used' : c.source === 'bambu' ? 'ha_src_bambu' : 'ha_src_none');
-  /* ents: the entities that discovery creates for this printer source. */
-  const ents = ENTS.filter(e => !e.only || (e.only === 'standalone') === (c.source === 'none'));
+  const srcText = t(c.source === 'ha' ? 'ha_src_used' : c.source === 'bambu' ? 'ha_src_bambu' : c.source === 'ddp' ? 'ha_src_ddp' : 'ha_src_none');
+  /* ents: the entities that discovery creates for this source: the mode select only with none, the idle music switch only with a printer source. */
+  const ents = ENTS.filter(e => !e.only || (e.only === 'standalone' ? c.source === 'none' : isPrinterSource(c.source)));
   return (
     <section class="screen" data-screen="ha" aria-labelledby="h-ha" hidden={screen.value !== 'ha'}>
       <h1 id="h-ha">{t('nav_ha')}</h1>

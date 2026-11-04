@@ -2,7 +2,7 @@
 
 `status` is the supported product in this repository. It replaces the stock firmware on the
 BIGTREETECH Panda Status V1 light bar. It shows Bambu Lab printer status on 25 LEDs and works with Home
-Assistant over MQTT.
+Assistant over MQTT. It also accepts colors from a WLED or other DDP sender.
 
 V1 facts:
 
@@ -102,6 +102,7 @@ device.
 | `../../components/pd_common/pd_ssdp.c` | Printer discovery and printer address follow (UDP 2021) |
 | `../../components/pd_common/pd_relay.c` | Printer-data sharing task: UDP socket, role changes, PKT send and receive |
 | `../../components/pd_common/pd_relay_logic.c` | Relay packet codec, serial filter, and role rules. Pure C, host-tested |
+| `../../components/pd_common/pd_ddp.c`, `../../components/pd_common/pd_ddp_parse.c` | DDP receiver on UDP 4048 and the pure packet parser |
 | `../../components/pd_common/pd_ha.c` | Home Assistant MQTT discovery, state, and commands |
 | `../../components/pd_common/pd_web.c` | Web server, REST API, WebSocket, OTA upload, captive redirects |
 | `../../components/pd_common/pd_ota_check.c` | Project-name check of an uploaded app image |

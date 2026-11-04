@@ -64,7 +64,7 @@ static const char *const s_relay_role_names[] = {
 };
 
 /** Wire names of the sources, indexed by pd_source_t. */
-static const char *const s_source_names[] = {"none", "bambu", "ha"};
+static const char *const s_source_names[] = {"none", "bambu", "ha", "ddp"};
 
 /** Wire names of the music effects, indexed by pd_music_fx_t. */
 static const char *const s_music_fx_names[PD_MFX_COUNT] = {

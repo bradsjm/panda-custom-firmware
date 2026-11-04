@@ -2,6 +2,7 @@
 """Local mock of the Panda Status device API for testing the web UI in a browser.
 
 Usage: python3 ui/devserver.py [--port 8080] [--setup] [--no-ws] [--phase printing] [--source none] [--mode music]
+                               [--stream on] [--link offline]
 
 It serves components/pd_common/www/index.html.gz (run `bun run build` in ui/ first) and fakes the HTTP API,
 the WebSocket /ws, and POST /ota from docs/API.md. It keeps all data in memory.
@@ -10,6 +11,8 @@ It is a development tool only and is not part of the firmware image.
 Test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, access code "00000000" is refused,
 broker host "bad" is not reachable.
 --source and --mode seed the stored source and light mode before the start-up migration, to test it.
+--stream on holds the fake DDP stream on for source ddp. Without it, no sender streams.
+--link holds the printer link of a printer source, for example offline to show the printer problem light.
 """
 import argparse
 import base64
@@ -50,8 +53,16 @@ DEFAULT_LIGHT = {
 }
 # Light modes from API.md.
 MODES = ("printer", "manual", "music")
+# Light data sources from API.md, in picker order.
+SOURCES = ("bambu", "ha", "ddp", "none")
 # Printer sources that connect a printer. With one of them the light mode must be printer.
 CONNECTED = ("bambu", "ha")
+# Printer link states that show the printer problem light in printer mode.
+PROBLEM_LINKS = ("offline", "auth_failed", "stale")
+# The fixed printer problem light: dim magenta breathing at a slow speed.
+PROBLEM_PROFILE = {"effect": "breathing", "color": "#ff00c0", "brightness": 35, "speed": 25, "speed_fan": False, "fill": False, "rest": "#000000"}
+# The fixed no-data light of printer mode: dim blue breathing while the link connects or the phase is unknown.
+UNKNOWN_PROFILE = {"effect": "breathing", "color": "#2870ff", "brightness": 20, "speed": 25, "speed_fan": False, "fill": False, "rest": "#000000"}
 # Music effects from API.md, in wire order.
 MUSIC_FXS = ("pulse", "level", "beat", "bloom", "rings", "flow", "spark")
 # Music palettes from API.md: the profile color, a hue step on each beat, or a drifting rainbow.
@@ -72,9 +83,11 @@ def check_profile(p: dict) -> None:
 
 def mode_error(source: str, mode: str) -> str:
     """Returns the plain error for a light mode that the source does not allow, or "" when the pair is valid.
-    A printer source needs mode printer; source none needs manual (My color) or music."""
+    A printer source needs mode printer; source ddp needs manual (My color); source none needs manual or music."""
     if source in CONNECTED and mode != "printer":
         return "light.mode must be printer while a printer source is set"
+    if source == "ddp" and mode != "manual":
+        return "light.mode must be manual while the source is ddp"
     if source not in CONNECTED and mode == "printer":
         return "light.mode must be manual or music while the source is none"
     return ""
@@ -82,12 +95,15 @@ def mode_error(source: str, mode: str) -> str:
 
 def migrate_light(cfg: dict) -> None:
     """Fixes a stored source and mode pair at start, like the planned firmware: a printer source with music becomes printer
-    with idle music on, a printer source with manual becomes printer, and source none with printer becomes manual."""
+    with idle music on, a printer source with manual becomes printer, source ddp with printer or music becomes manual,
+    and source none with printer becomes manual."""
     L = cfg["light"]
     if cfg["source"] in CONNECTED and L["mode"] == "music":
         L["mode"], L["idle_music"] = "printer", True
     elif cfg["source"] in CONNECTED and L["mode"] == "manual":
         L["mode"] = "printer"
+    elif cfg["source"] == "ddp" and L["mode"] != "manual":
+        L["mode"] = "manual"
     elif cfg["source"] not in CONNECTED and L["mode"] == "printer":
         L["mode"] = "manual"
 
@@ -190,6 +206,8 @@ class Mock:
     """Fake device: settings, simulated printer, light frame, log, scans, and timers."""
 
     follow = False  # True serves the printer data as if another Panda device relayed it.
+    stream_hold = False  # True when a fake DDP sender streams to source ddp.
+    link_hold = None  # A printer link state to report for a printer source, or None to simulate the link.
 
     def __init__(self, setup: bool, phase: str | None, source: str | None = None, mode: str | None = None):
         """Creates the fake device. source and mode seed the stored settings before the start-up migration."""
@@ -239,14 +257,20 @@ class Mock:
 
     def apply(self, doc: dict) -> list:
         """Merges a partial settings document. Returns the changed groups. Raises ValueError on bad input and then keeps the old settings.
-        A source change without light.mode sets the mode: printer for a printer source; manual for none, or music when it was music."""
+        A source change without light.mode sets the mode: printer for a printer source; manual for ddp; manual for none, or music when it was music."""
         saved = copy.deepcopy(self.cfg)  # Settings before the patch, restored when the patch is refused.
         try:
             changed = self.merge(doc)
             L = self.cfg["light"]
             mode_set = isinstance(doc.get("light"), dict) and "mode" in doc["light"]  # True when the patch names the mode.
             if "source" in changed and not mode_set:
-                L["mode"] = "printer" if self.cfg["source"] in CONNECTED else ("music" if saved["light"]["mode"] == "music" else "manual")
+                src = self.cfg["source"]  # The new source.
+                if src in CONNECTED:
+                    L["mode"] = "printer"
+                elif src == "ddp":
+                    L["mode"] = "manual"
+                else:
+                    L["mode"] = "music" if saved["light"]["mode"] == "music" else "manual"
                 if L != saved["light"] and "light" not in changed:
                     changed.append("light")
             err = mode_error(self.cfg["source"], L["mode"])
@@ -267,7 +291,7 @@ class Mock:
             if g not in self.cfg:
                 raise ValueError(f"Unknown setting {g}")
             if g == "source":
-                if v not in ("bambu", "ha", "none"):
+                if v not in SOURCES:
                     raise ValueError("Unknown source")
                 if v != self.cfg["source"]:
                     self.cfg["source"] = v
@@ -380,13 +404,14 @@ class Mock:
             nozzle, nozzle_target = max(31, 220 - (ct - 162) * 12), 0.0
         if src != "bambu":
             nozzle, nozzle_target = None, None  # The Home Assistant source supplies no temperatures.
-        live = self.link == "live" and src != "none"
+        link = self.link_hold or self.link  # The reported link: the held one, or the simulated one.
+        live = link == "live" and src in CONNECTED
         if not live:
-            phase = "unknown" if self.link != "stale" else phase
+            phase = "unknown" if link != "stale" else phase
         active = phase in ("printing", "paused")
         # Part-cooling fan: only the Bambu source reports it. It sweeps 0..100 while printing in Bambu's 0..15 steps.
         fan = None
-        if src == "bambu" and self.link in ("live", "stale"):
+        if src == "bambu" and link in ("live", "stale"):
             fan = round(round(7.5 + 7.5 * math.sin(2 * math.pi * t / 20)) * 100 / 15) if phase == "printing" else 0
         p = self.cfg["printer"]
         # Sharing role: a bound Bambu printer is connected directly, or followed from another Panda device in the mock.
@@ -394,7 +419,7 @@ class Mock:
         if src == "bambu" and p["serial"]:
             relay = "follow" if Mock.follow else "direct"
         return {
-            "source": src, "link": "off" if src == "none" else self.link, "phase": phase if src != "none" else "unknown",
+            "source": src, "link": link if src in CONNECTED else "off", "phase": phase if src in CONNECTED else "unknown",
             "progress": progress if active and live else (100 if phase == "finished" else None),
             "remaining_min": int((100 - (progress or 0)) * 1.6) if active else None,
             "layer": int((progress or 0) * 2.4) if active else None, "total_layers": 240 if active else None,
@@ -417,10 +442,19 @@ class Mock:
     def idle_music_on(self) -> bool:
         """Returns True when idle music is set: printer mode, a printer source, and light.idle_music on."""
         L = self.cfg["light"]
-        return L["mode"] == "printer" and self.cfg["source"] != "none" and L["idle_music"]
+        return L["mode"] == "printer" and self.cfg["source"] in CONNECTED and L["idle_music"]
+
+    def stream_on(self) -> bool:
+        """Returns True while the fake DDP stream drives the bar: source ddp, the power on, no color test or preview, and a sender that streams."""
+        L = self.cfg["light"]
+        if self.cfg["source"] != "ddp" or not L["power"] or self.preview or time.monotonic() < self.color_test_until:
+            return False
+        return Mock.stream_hold
 
     def light_state(self, pr: dict) -> str:
-        """Returns the light profile name for a printer phase."""
+        """Returns the light state like the firmware: idle with a link that is not live, else the profile name of the printer phase."""
+        if pr["link"] != "live":
+            return "idle"
         return {"preparing": "preparing", "printing": "printing", "paused": "paused", "finished": "finished", "failed": "error"}.get(pr["phase"], "idle")
 
     def frame(self, pr: dict) -> str:
@@ -437,12 +471,22 @@ class Mock:
         # My color (manual) and Music exist only without a printer source, so no printer error can show over them.
         if L["mode"] == "music" and not self.preview:
             return self.music_frame(n, t)
-        # Idle music replaces the idle light and the no-data light. A print, a finished print, and a printer error keep their presets.
-        no_data = pr["link"] != "live" or pr["phase"] == "unknown"
-        if self.idle_music_on() and not self.preview and (no_data or state == "idle"):
+        # A received DDP stream drives the bar with source ddp. Between streams the bar shows My color.
+        if self.stream_on():
+            return self.stream_frame(n, t)
+        printer_mode = L["mode"] == "printer" and not self.preview  # True when the printer status picks the light.
+        # A link that is not live already resolved the state to idle, so a retained error or finished phase cannot show here.
+        no_data = pr["link"] != "live" or pr["phase"] == "unknown"  # True without fresh printer data.
+        if printer_mode and pr["link"] in PROBLEM_LINKS:
+            prof = PROBLEM_PROFILE  # A printer link problem shows the magenta problem light.
+        elif printer_mode and no_data:
+            prof = UNKNOWN_PROFILE  # A connecting link or an unknown phase shows the dim blue light.
+        elif printer_mode and self.idle_music_on() and state == "idle":
+            # Idle music replaces only the Idle light. A print, a finished print, a printer error, and missing data keep their lights.
             return self.music_frame(n, t)
-        manual = not self.preview and L["mode"] == "manual"  # My color, unless a preview shows.
-        prof = L["manual"] if manual else L["states"][state]
+        else:
+            manual = not self.preview and L["mode"] == "manual"  # My color, unless a preview shows.
+            prof = L["manual"] if manual else L["states"][state]
         base = [int(prof["color"][i:i + 2], 16) for i in (1, 3, 5)]
         k = prof["brightness"] / 100 * L["brightness"] / 100
         # The effect position grows by the time step times the rate of the effective speed, so a speed change does not jump.
@@ -493,6 +537,18 @@ class Mock:
             if prof["fill"] and pct >= 0 and e not in ("temperature", "thermometer") and i >= round(n * pct / 100):
                 c = rest
             out.append("".join(f"{max(0, min(255, int(v * k))):02x}" for v in c))
+        if L["reverse"]:
+            out.reverse()
+        return "".join(out)
+
+    def stream_frame(self, n: int, t: float) -> str:
+        """Renders a fake DDP frame: a moving rainbow at the master brightness, without the profile brightness, like the firmware stream plan."""
+        L = self.cfg["light"]
+        k = L["brightness"] / 100  # Master brightness. Profile brightness does not apply to a stream.
+        out = []  # The pixels as hex rrggbb.
+        for i in range(n):
+            c = colorsys.hsv_to_rgb((i / n + t * 0.15) % 1, 1, 1)  # The sender's color for pixel i.
+            out.append("".join(f"{max(0, min(255, int(v * 255 * k))):02x}" for v in c))
         if L["reverse"]:
             out.reverse()
         return "".join(out)
@@ -588,9 +644,9 @@ class Mock:
         return {
             "uptime_s": int(now - T0),
             "printer": pr,
-            "light": {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": pr["phase"] == "finished",
+            "light": {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": self.light_state(pr) == "finished",
                       "preview": {"state": self.preview[0], "left_s": math.ceil(self.preview[1] - now)} if self.preview else None,
-                      "color_test": now < self.color_test_until, "mic": self.mic(), "frame": self.frame(pr)},
+                      "color_test": now < self.color_test_until, "mic": self.mic(), "stream": self.stream_on(), "frame": self.frame(pr)},
             "wifi": {"configured": bool(w["ssid"]), "connected": self.wifi["connected"], "ssid": w["ssid"] if self.wifi["connected"] else "",
                      "ip": "192.168.1.57" if self.wifi["connected"] else "", "rssi": -52 if self.wifi["connected"] else 0,
                      "since_s": int(self.wifi["since"] - T0) if self.wifi["connected"] else None,
@@ -630,7 +686,7 @@ class Mock:
             self.event("info", "Asked the printer for a full report")
         elif name == "lighting_reset":
             self.cfg["light"] = copy.deepcopy(DEFAULT_LIGHT)
-            migrate_light(self.cfg)  # The default mode is printer; source none needs My color (manual).
+            migrate_light(self.cfg)  # The default mode is printer; source none and source ddp need My color (manual).
             self.event("info", "Light settings reset")
         elif name == "factory_reset":
             self.__init__(True, self.fixed_phase)
@@ -839,11 +895,15 @@ if __name__ == "__main__":
     ap.add_argument("--setup", action="store_true", help="start as a fresh device that needs setup")
     ap.add_argument("--no-ws", action="store_true", help="refuse WebSocket connections to test polling")
     ap.add_argument("--phase", choices=["idle", "preparing", "printing", "paused", "finished", "failed"], help="hold one printer phase")
-    ap.add_argument("--source", choices=["bambu", "ha", "none"], help="stored printer source before the start-up migration")
+    ap.add_argument("--source", choices=list(SOURCES), help="stored light data source before the start-up migration")
     ap.add_argument("--mode", choices=list(MODES), help="stored light mode before the start-up migration")
     ap.add_argument("--follow", action="store_true", help="simulate a device that gets printer data from another Panda device")
+    ap.add_argument("--stream", choices=["on"], help="hold the fake DDP stream of source ddp on; without it no sender streams")
+    ap.add_argument("--link", choices=["connecting", "waiting", "stale", "offline", "auth_failed"], help="hold the printer link of a printer source")
     ARGS = ap.parse_args()
     Mock.follow = ARGS.follow
+    Mock.stream_hold = ARGS.stream == "on"
+    Mock.link_hold = ARGS.link
     MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
     print(f"Panda Status mock on http://127.0.0.1:{ARGS.port}/")
     ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()

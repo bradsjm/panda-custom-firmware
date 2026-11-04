@@ -182,7 +182,7 @@ static void rnd_settings(pd_settings_t *s, int scale) {
     rnd_text(s->ap_pass, rnd_len(PD_LEN_PASS - 1, 8, scale));
     rnd_ip(s->ap_ip, sizeof(s->ap_ip));
 
-    s->source = (pd_source_t)rnd_below(3);
+    s->source = (pd_source_t)rnd_below(4);
     rnd_text(s->pr_name, rnd_len(PD_LEN_NAME, 0, scale));
     rnd_text(s->pr_serial, rnd_len(PD_LEN_SERIAL, 0, scale));
     if (rnd_bool()) {
@@ -201,8 +201,10 @@ static void rnd_settings(pd_settings_t *s, int scale) {
     s->ha_discovery = rnd_bool();
 
     s->power = rnd_bool();
-    // Only a valid source and mode pair: printer with a printer source, manual or music without one.
-    s->mode = (s->source == PD_SRC_NONE) ? (pd_mode_t)(PD_MODE_MANUAL + rnd_below(2)) : PD_MODE_PRINTER;
+    // Only a valid source and mode pair: printer with a printer source, manual with ddp, manual or music with none.
+    if (s->source == PD_SRC_NONE) s->mode = (pd_mode_t)(PD_MODE_MANUAL + rnd_below(2));
+    else if (s->source == PD_SRC_DDP) s->mode = PD_MODE_MANUAL;
+    else s->mode = PD_MODE_PRINTER;
     s->brightness = (uint8_t)rnd_below(101);
     rnd_profile(&s->manual);
     for (st = 0; st < PD_ST_COUNT; st++) {
@@ -871,6 +873,7 @@ static void test_old_record_without_new_fields(void) {
 // Messages that the mode and source rules answer with.
 #define MSG_NEED_PRINTER "light.mode must be printer while a printer source is set"
 #define MSG_NEED_LOCAL "light.mode must be manual or music while the source is none"
+#define MSG_NEED_DDP "light.mode must be manual while the source is ddp"
 
 // Resets the flash and the settings, then sets the source and mode through the public patch.
 static void rules_setup(const char *source, const char *mode) {
@@ -903,6 +906,11 @@ static void accepted(const char *patch, pd_source_t src, pd_mode_t mode) {
     CHECK(s.source == src && s.mode == mode);
 }
 
+// Test justification. Contract: docs/API.md "Source and mode rules", the pair table and the exact error text.
+// Defect that fails the test: source ddp accepts printer or music (a check that treats ddp like none), the message
+// differs from "light.mode must be manual while the source is ddp", a refused patch changes a field, or an explicit
+// printer or music mode in a patch that changes the source to ddp is overridden by the source-change rule.
+// No stronger test: the existing pair cases cover only none, bambu, and ha, so no test reaches the ddp branch.
 static void test_mode_pairs(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s;
     // Valid pairs.
@@ -933,8 +941,22 @@ static void test_mode_pairs(void) {
     CHECK(strstr(err, "light.mode") != NULL);
     pd_settings_get(&s);
     CHECK(s.mode == PD_MODE_MUSIC);
+    // Source ddp allows only manual.
+    rules_setup("ddp", NULL);
+    accepted("{\"light\":{\"mode\":\"manual\"}}", PD_SRC_DDP, PD_MODE_MANUAL);
+    refused("{\"light\":{\"mode\":\"printer\"}}", MSG_NEED_DDP);
+    refused("{\"light\":{\"mode\":\"music\"}}", MSG_NEED_DDP);
+    rules_setup("none", "music");
+    refused("{\"source\":\"ddp\",\"light\":{\"mode\":\"printer\"}}", MSG_NEED_DDP);
+    rules_setup("bambu", NULL);
+    refused("{\"source\":\"ddp\",\"light\":{\"mode\":\"music\"}}", MSG_NEED_DDP);
 }
 
+// Test justification. Contract: docs/API.md "Source and mode rules", the source-change rule for ddp. Defect that
+// fails the test: a change from none with music to ddp keeps music (the old none rule), a change from a printer
+// source keeps printer, a change back to a printer source keeps manual, the change mask lacks PD_CHG_SOURCE so the
+// printer module never starts the receiver, or the mode is not saved. No stronger test: the existing cases never
+// set ddp, so they cannot see the ddp branch of the rule.
 static void test_source_change(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s;
     // Printer to none: manual. The report names the source and the light.
@@ -982,14 +1004,31 @@ static void test_source_change(void) {
     reboot();
     pd_settings_get(&s);
     CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MUSIC);
+    // None with music to ddp: manual, not music. The report names the source, which starts the receiver.
+    rules_setup("none", "music");
+    CHECK(apply("{\"source\":\"ddp\"}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK((mask & PD_CHG_SOURCE) != 0);
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL);
+    // Printer source to ddp: manual. Ddp back to a printer source: printer.
+    rules_setup("bambu", NULL);
+    accepted("{\"source\":\"ddp\"}", PD_SRC_DDP, PD_MODE_MANUAL);
+    accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
 }
 
+// Test justification. Contract: docs/API.md "Source and mode rules" (source change on a factory-fresh record) and
+// the setup wizard rule that ddp finishes the printer step. Defect that fails the test: the wizard patch that
+// holds device.setup_done and source ddp is refused, or the manual mode does not survive a reboot. No stronger
+// test: it is the only test that sends a device section together with the source on a factory-fresh record.
 static void test_setup_flow(void) {
-    static const char *const names[3] = {"none", "bambu", "ha"};
-    static const pd_source_t srcs[3] = {PD_SRC_NONE, PD_SRC_BAMBU, PD_SRC_HA};
+    static const char *const names[4] = {"none", "bambu", "ha", "ddp"};
+    static const pd_source_t srcs[4] = {PD_SRC_NONE, PD_SRC_BAMBU, PD_SRC_HA, PD_SRC_DDP};
     int i;
     // The first-run page patches the source on a factory-fresh record, with other fields beside it.
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
         char doc[160]; char err[96]; uint32_t mask = 0; pd_settings_t s;
         CHECK(pd_settings_factory_reset() == ESP_OK);
         reboot();
@@ -997,11 +1036,11 @@ static void test_setup_flow(void) {
         CHECK(apply(doc, true, &mask, err, sizeof(err)) == ESP_OK);
         pd_settings_get(&s);
         CHECK(s.source == srcs[i] && s.setup_done);
-        CHECK(s.mode == (srcs[i] == PD_SRC_NONE ? PD_MODE_MANUAL : PD_MODE_PRINTER));
+        CHECK(s.mode == ((srcs[i] == PD_SRC_NONE || srcs[i] == PD_SRC_DDP) ? PD_MODE_MANUAL : PD_MODE_PRINTER));
         reboot();
         pd_settings_get(&s);
         CHECK(s.source == srcs[i] && s.setup_done);
-        CHECK(s.mode == (srcs[i] == PD_SRC_NONE ? PD_MODE_MANUAL : PD_MODE_PRINTER));
+        CHECK(s.mode == ((srcs[i] == PD_SRC_NONE || srcs[i] == PD_SRC_DDP) ? PD_MODE_MANUAL : PD_MODE_PRINTER));
     }
 }
 
@@ -1016,6 +1055,10 @@ static void load_stored(const char *doc, pd_settings_t *s, int *writes) {
     pd_settings_get(s);
 }
 
+// Test justification. Contract: docs/API.md "Source and mode rules", the migration at load. Defect that fails the
+// test: a stored ddp record with printer, music, or no mode loads with that mode, the migrated record is not saved
+// once, the migration runs again at each boot, or a valid ddp/manual record is rewritten. No stronger test: the
+// existing cases name no ddp record, and the load path has its own migration function that only these cases reach.
 static void test_migration(void) {
     pd_settings_t s; int w; char *rec;
     // Printer source with music: printer with idle music on.
@@ -1057,6 +1100,21 @@ static void test_migration(void) {
     CHECK(s.mode == PD_MODE_PRINTER && !s.idle_music && w == 0);
     load_stored("{\"version\":1}", &s, &w);
     CHECK(s.mode == PD_MODE_PRINTER && w == 0);
+    // Source ddp with printer, music, or no mode: manual, saved once, and loaded again without a write.
+    load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"printer\"}}", &s, &w);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && w == 1);
+    rec = strdup(fake_nvs_text("psfw"));
+    CHECK(strstr(rec, "\"source\":\"ddp\"") != NULL && strstr(rec, "\"mode\":\"manual\"") != NULL);
+    free(rec);
+    w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL);
+    load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"music\"}}", &s, &w);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && w == 1);
+    load_stored("{\"version\":1,\"source\":\"ddp\"}", &s, &w);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && w == 1);
+    load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"manual\"}}", &s, &w);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && w == 0);
     // A failed migration write keeps the migrated settings and retries at the next flush.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     store_raw("{\"version\":1,\"source\":\"bambu\",\"light\":{\"mode\":\"music\"}}");
@@ -1073,6 +1131,10 @@ static void test_migration(void) {
     CHECK(s.mode == PD_MODE_PRINTER && s.idle_music);
 }
 
+// Test justification. Contract: docs/API.md "Source and mode rules", the reset lighting rule. Defect that fails the
+// test: a lighting reset with source ddp sets printer (the default mode), which the next load then migrates, or
+// the source or the manual mode is lost after a reboot. No stronger test: the existing cases reset only none, ha,
+// and bambu, so only this case reaches the ddp result of the reset rule.
 static void test_reset_lighting_rule(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s;
     // Source none: reset gives manual, not music and not printer.
@@ -1095,6 +1157,17 @@ static void test_reset_lighting_rule(void) {
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     pd_settings_get(&s);
     CHECK(s.source == PD_SRC_HA && s.mode == PD_MODE_PRINTER && s.brightness == 50 && !s.idle_music);
+    // Source ddp: reset gives manual and keeps the source.
+    rules_setup("ddp", NULL);
+    CHECK(apply("{\"light\":{\"brightness\":12,\"idle_music\":true,\"manual\":{\"speed\":5}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    g_cb_count = 0;
+    CHECK(pd_settings_reset_lighting() == ESP_OK);
+    CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && s.brightness == 50 && !s.idle_music && s.manual.speed == 50);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL);
     // Source none with the default mode from a factory-fresh record cannot occur, but a reset on none from manual keeps a valid pair.
     rules_setup("none", "manual");
     CHECK(pd_settings_reset_lighting() == ESP_OK);
@@ -1102,6 +1175,11 @@ static void test_reset_lighting_rule(void) {
     CHECK(s.mode == PD_MODE_MANUAL);
 }
 
+// Test justification. Contract: docs/API.md "Source and mode rules" (stored record of source ddp). The generator
+// rnd_storable_settings now draws ddp with manual, and the round trip stores and loads it. Defect that fails the test: a wire name
+// "ddp" that serializes to another source, or a valid ddp/manual record that the load path migrates or rejects.
+// No stronger test: the explicit migration cases load only hand-written records of ddp. Only this property test
+// round-trips every field together with ddp.
 static void test_sparse_property(void) {
     int iter;
     bool saw_max = false;

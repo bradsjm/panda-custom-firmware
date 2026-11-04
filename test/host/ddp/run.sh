@@ -1,0 +1,15 @@
+#!/bin/sh
+# Builds and runs the host tests of the pure DDP packet parser: header rules, pixel writes,
+# stream commits, and a generated-input loop. Needs only gcc.
+# Usage: test/host/ddp/run.sh
+set -e
+cd "$(dirname "$0")"
+OUT="${TMPDIR:-/tmp}/ps_ddp_host_test"
+SAN=""
+if echo 'int main(void){return 0;}' | gcc -fsanitize=address,undefined -x c - -o /dev/null 2>/dev/null; then
+    SAN="-fsanitize=address,undefined"
+fi
+gcc -std=gnu11 -g -O1 -Wall -Wextra $SAN \
+    -I stub -I ../../../components/pd_common \
+    test_ddp.c ../../../components/pd_common/pd_ddp_parse.c -lm -o "$OUT"
+"$OUT"

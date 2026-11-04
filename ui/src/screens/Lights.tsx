@@ -1,6 +1,7 @@
 /* The Lights page for everyday use: power, brightness, and Now showing, then the light settings that the printer source allows.
- * Without a printer source the user picks My color or Music. With one the bar always shows printer status: themes, a link to
- * Printer lights, and Between prints. Every change saves at once with a partial POST /api/settings, so the page has no Save bar. */
+ * With source none the user picks My color or Music. With ddp the page edits My color as the light between streams.
+ * With a printer source the bar always shows printer status: themes, a link to Printer lights, and Between prints.
+ * Every change saves at once with a partial POST /api/settings, so the page has no Save bar. */
 import type { JSX } from 'preact';
 import type { LightMode, Profile } from '../api/types';
 import { cmd } from '../api/http';
@@ -10,7 +11,7 @@ import { useAutoLight } from '../lib/autoLight';
 import { effSpeed, fxFrame, liveTemp } from '../lib/fx';
 import { nowShowing } from '../lib/now';
 import { THEMES } from '../lib/themes';
-import { cfg, connected, printerSet, screen, st } from '../store';
+import { cfg, connected, printerSet, receiver, screen, st } from '../store';
 import { Icon } from '../parts/Icon';
 import { LedStrip } from '../parts/LedStrip';
 import { MusicBlock } from '../parts/MusicBlock';
@@ -58,9 +59,13 @@ export function Lights(): JSX.Element | null {
   /* c, s: the settings and state documents. */
   const c = cfg.value, s = st.value;
   if (!c || !v) return null;
-  /* con: true with a printer source, so the bar shows printer status; choice: what the bar shows. */
+  /* con: true with a printer source, so the bar shows printer status; rx: true with the DDP receiver, which allows only My color;
+   * choice: what the bar shows. */
   const con = connected.value;
-  const choice: LightMode = con ? 'printer' : v.mode === 'music' ? 'music' : 'manual';
+  const rx = receiver.value;
+  const choice: LightMode = con ? 'printer' : !rx && v.mode === 'music' ? 'music' : 'manual';
+  /* manualTitle: the title of the My color editor, which reads Between streams with the receiver. */
+  const manualTitle = rx ? t('between_streams') : t('show_manual');
   /* im: true when Between prints is Music; meter: true when the music block shows on this screen. */
   const im = con && !!v.idle_music;
   const meter = (choice === 'music' || im) && screen.value === 'lights';
@@ -97,7 +102,7 @@ export function Lights(): JSX.Element | null {
           <NowRow />
         </div>
       </div>
-      {con
+      {con || rx
         ? null
         : (
           <div class="group">
@@ -150,12 +155,14 @@ export function Lights(): JSX.Element | null {
       {choice === 'manual'
         ? (
           <div class="group" id="manualGroup">
-            <h2>{t('show_manual')}</h2>
+            <h2>{manualTitle}</h2>
             <div class="panel">
               <div class="editor" id="manualEd">
                 <LedStrip n={20} class="mini edstrip" frame={(tm, pos) => fxFrame(v.manual, tm, 20, 60, pos(effSpeed(v.manual, fan)), tp)} />
                 <div class="form2">
-                  <ProfileFields p={v.manual} label={t('show_manual')} onChange={setManual} />
+                  <ProfileFields p={v.manual} label={manualTitle} onChange={setManual}>
+                    {rx ? <p class="hint full" id="betweenStreamsH">{t('between_streams_h')}</p> : null}
+                  </ProfileFields>
                 </div>
               </div>
             </div>

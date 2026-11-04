@@ -13,6 +13,8 @@ idf_component_register(
         "pd_ssdp.c"
         "pd_relay.c"
         "pd_relay_logic.c"
+        "pd_ddp.c"
+        "pd_ddp_parse.c"
         "pd_ha.c"
         "pd_web.c"
         "pd_app.c"

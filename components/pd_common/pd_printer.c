@@ -367,8 +367,8 @@ static void reconfigure(bool retry)
         s_epoch++;
         /* The new connection has to report its own phase before the link counts as live. */
         pd_bp_session_start(&s_bp);
-        if (cfg->source == PD_SRC_NONE) {
-            s_bp.snap.link = PD_LINK_OFF;
+        if (cfg->source == PD_SRC_NONE || cfg->source == PD_SRC_DDP) {
+            s_bp.snap.link = PD_LINK_OFF; /* Neither none nor ddp is a printer source. */
         } else if (cfg->source == PD_SRC_BAMBU) {
             s_bp.snap.link = bound ? PD_LINK_CONNECTING : PD_LINK_OFF;
         } else {
@@ -394,6 +394,7 @@ static void reconfigure(bool retry)
     }
     pd_bambu_apply(bound && direct, cfg->pr_ip, cfg->pr_serial, cfg->pr_code, retry);
     pd_relay_apply(bound, cfg->pr_serial, retry);
+    pd_ddp_apply(cfg->source == PD_SRC_DDP);
     free(cfg);
 }
 

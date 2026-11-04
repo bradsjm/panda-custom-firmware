@@ -1,6 +1,6 @@
 /* The settings-file rules: the accepted fields and the checks for an imported document. */
 import { t } from '../i18n';
-import { FXS, MODES, MUSIC_FXS, MUSIC_PALS, ORDERS, STATES } from '../api/types';
+import { FXS, MODES, MUSIC_FXS, MUSIC_PALS, ORDERS, SOURCES, STATES } from '../api/types';
 import { IPV4 } from './format';
 
 /* A spec that lists the allowed values or a numeric range. */
@@ -17,7 +17,8 @@ const isList = (s: Spec): s is ListSpec => typeof s === 'object' && Array.isArra
 export const SCHEMA: Fields = {
   device: { hostname: 'host', lang: ['en', 'zh'], setup_done: 'b' },
   wifi: { ssid: 's', password: 's', ap_mode: ['auto', 'always', 'off'], ap_ssid: 's', ap_password: 's', ap_ip: 'ip', password_set: 'x', ap_password_set: 'x' },
-  source: ['bambu', 'ha', 'none'],
+  /* The light data sources, including the DDP receiver. */
+  source: SOURCES,
   printer: { name: 's', serial: 's', ip: 'ip0', access_code: 's', model: 's', auto_address: 'b', access_code_set: 'x' },
   ha: { enabled: 'b', host: 's', port: [1, 65535], user: 's', password: 's', discovery: 'b', password_set: 'x' },
   /* The light section, with the music mode, the idle music switch, and the music profile with its palette. */

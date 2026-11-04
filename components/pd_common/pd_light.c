@@ -38,16 +38,24 @@ static const char *TAG = "ps_light";
 #define PD_DIAG_GAIN 51
 /** Largest progress jump that eases instead of snapping, in percent. */
 #define PD_PROGRESS_JUMP 25
+/** Duration in microseconds of one boot-check wipe, 500 ms. */
+#define PD_BOOT_WIPE_US 500000
+/** Duration in microseconds of the whole boot check: three wipes, 1.5 s. */
+#define PD_BOOT_US (3 * PD_BOOT_WIPE_US)
+/** Duration in microseconds in which one boot-check wipe fills the bar, 80 percent of the wipe. */
+#define PD_BOOT_FILL_US (PD_BOOT_WIPE_US * 4 / 5)
 
 /** What one frame shows. */
 typedef enum {
     PLAN_NONE = 0,   /**< No frame rendered yet. */
     PLAN_BLACK,      /**< Light off: power off or standby. */
+    PLAN_BOOT,       /**< Boot check: red, green, and blue wipes. */
     PLAN_OTA,        /**< OTA upload pattern. */
     PLAN_COLOR_TEST, /**< Channel-order test pattern. */
     PLAN_ERROR,      /**< Live printer error profile. */
     PLAN_PROFILE,    /**< One light profile. */
     PLAN_MUSIC,      /**< Music profile driven by the microphone. */
+    PLAN_STREAM,     /**< Pixels received from the DDP sender. */
 } plan_kind_t;
 
 /** One frame decision. */
@@ -58,6 +66,7 @@ typedef struct {
     uint8_t brightness;          /**< Profile brightness 0..100. */
     uint8_t gain;                /**< Extra intensity 0..255 applied after gamma. */
     uint32_t cfg_ver;            /**< Settings version that produced the profile. */
+    int64_t boot_us;             /**< Time in microseconds since the boot check started; PLAN_BOOT only. */
 } plan_t;
 
 /** Commands that other tasks send to the render task. */
@@ -149,12 +158,33 @@ static pd_rgb_t s_tx[PD_LED_MAX];
 static size_t s_tx_count;
 /** True when pixels past the configured count must be written dark once. */
 static bool s_clear_tail;
+/** True after the first rendered frame, when the boot check clock started. */
+static bool s_boot_started;
+/** True when the boot check is skipped because the bar booted powered off. */
+static bool s_boot_skip;
+/** esp_timer time in microseconds of the first rendered frame. */
+static int64_t s_boot_start_us;
+/** Latest received DDP frame, copied once per frame. Only the render task reads and writes it. */
+static pd_rgb_t s_stream_px[PD_LED_MAX];
+/** Number of pixels in s_stream_px, 0 when no stream is active. */
+static size_t s_stream_count;
 
 /** Dim blue breathing shown in printer mode while the link or the phase is unknown. */
 static const pd_profile_t k_unknown_profile = {
     .fx = PD_FX_BREATHING,
     .color = {.r = 0x28, .g = 0x70, .b = 0xff},
     .brightness = 20,
+    .speed = 25,
+    .speed_fan = false,
+    .fill = false,
+    .rest = {.r = 0, .g = 0, .b = 0},
+};
+
+/** Dim magenta breathing shown in printer mode while the printer link is lost. */
+static const pd_profile_t k_problem_profile = {
+    .fx = PD_FX_BREATHING,
+    .color = {.r = 0xff, .g = 0x00, .b = 0xc0},
+    .brightness = 35,
     .speed = 25,
     .speed_fan = false,
     .fill = false,
@@ -204,7 +234,7 @@ static bool status_equal(const pd_light_status_t *a, const pd_light_status_t *b)
     return a->power == b->power && a->standby == b->standby && a->state == b->state &&
            a->finish_hold == b->finish_hold && a->preview == b->preview &&
            a->preview_state == b->preview_state && a->preview_left_s == b->preview_left_s &&
-           a->color_test == b->color_test;
+           a->color_test == b->color_test && a->stream == b->stream;
 }
 
 /** Returns the whole seconds left until a deadline. */
@@ -419,7 +449,7 @@ static int update_progress(int target, int64_t now_us)
 }
 
 /** Resolves what the bar shows this frame, in the documented precedence order. */
-static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
+static void choose_plan(const light_cmd_t *cmd, bool standby, int64_t now_us, plan_t *out)
 {
     /* The state reported for the printer status. */
     pd_state_id_t st = PD_ST_IDLE;
@@ -441,6 +471,14 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
     /* Power off and standby win over every pattern. */
     if (!s_cfg.power || standby) {
         out->kind = PLAN_BLACK;
+        return;
+    }
+    /* The boot check runs once, for 1.5 s from the first rendered frame. A powered-off boot skipped it. */
+    if (s_boot_started && !s_boot_skip && now_us - s_boot_start_us < PD_BOOT_US) {
+        out->kind = PLAN_BOOT;
+        out->gain = PD_DIAG_GAIN;
+        out->state = PD_ST_IDLE;
+        out->boot_us = now_us - s_boot_start_us;
         return;
     }
     /* OTA and the channel-order test are diagnostics. */
@@ -481,17 +519,31 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, plan_t *out)
         out->state = PD_ST_FINISHED;
         return;
     }
+    /* A received DDP frame drives the bar. It keeps only the master brightness. */
+    if (s_cfg.source == PD_SRC_DDP && s_stream_count > 0) {
+        out->kind = PLAN_STREAM;
+        out->state = PD_ST_IDLE;
+        return;
+    }
+    /* A lost printer link shows the problem light: dim magenta breathing. */
+    if (printer_mode && (s_snap.link == PD_LINK_OFFLINE || s_snap.link == PD_LINK_AUTH_FAILED ||
+                         s_snap.link == PD_LINK_STALE)) {
+        out->profile = &k_problem_profile;
+        out->brightness = k_problem_profile.brightness;
+        out->state = PD_ST_IDLE;
+        return;
+    }
+    /* A link that is still connecting, or an unknown phase, shows the dim blue breathing. */
+    if (printer_mode && (s_snap.link != PD_LINK_LIVE || s_snap.phase == PD_PHASE_UNKNOWN)) {
+        out->profile = &k_unknown_profile;
+        out->brightness = k_unknown_profile.brightness;
+        out->state = PD_ST_IDLE;
+        return;
+    }
     /* Idle music replaces the idle and no-data lights of printer mode with the music render. */
     if (printer_mode && s_cfg.idle_music && st == PD_ST_IDLE) {
         out->kind = PLAN_MUSIC;
         out->brightness = s_cfg.music.brightness;
-        out->state = PD_ST_IDLE;
-        return;
-    }
-    /* A link that is not live, or an unknown phase, shows the dim blue breathing. */
-    if (printer_mode && (s_snap.link != PD_LINK_LIVE || s_snap.phase == PD_PHASE_UNKNOWN)) {
-        out->profile = &k_unknown_profile;
-        out->brightness = k_unknown_profile.brightness;
         out->state = PD_ST_IDLE;
         return;
     }
@@ -523,6 +575,36 @@ static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile
         out->count = n;
         memset(out->px, 0, n * sizeof(out->px[0]));
         break;
+    case PLAN_BOOT: {
+        /* Wipe index: 0 red, 1 green, 2 blue. */
+        uint32_t wipe = (uint32_t)(plan->boot_us / PD_BOOT_WIPE_US);
+        /* Time in microseconds into the current wipe. */
+        uint32_t into = (uint32_t)(plan->boot_us % PD_BOOT_WIPE_US);
+        /* Fill position of the wipe, capped so the whole bar keeps the color at the end. */
+        uint32_t ramp = into < PD_BOOT_FILL_US ? into : PD_BOOT_FILL_US;
+        /* Lit pixels of this wipe: at least one, and never past the bar. */
+        size_t filled = (size_t)(((uint64_t)ramp * n + (PD_BOOT_FILL_US - 1)) / PD_BOOT_FILL_US);
+
+        if (filled == 0) {
+            filled = 1;
+        }
+        if (filled > n) {
+            filled = n;
+        }
+        out->count = n;
+        memset(out->px, 0, n * sizeof(out->px[0]));
+        /* The index walks the lit part of the bar. */
+        for (size_t i = 0; i < filled; i++) {
+            if (wipe == 0) {
+                out->px[i].r = 255;
+            } else if (wipe == 1) {
+                out->px[i].g = 255;
+            } else {
+                out->px[i].b = 255;
+            }
+        }
+        break;
+    }
     case PLAN_OTA:
         /* A dim blue pixel on every other LED shows that an upload is running. */
         out->count = n;
@@ -553,6 +635,15 @@ static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile
         /* The music renderer runs every frame, because the sound level and beat sequence change. */
         pd_fx_music(out, n, &s_cfg.music, &s_audio, params->time_ms, &s_music_state);
         break;
+    case PLAN_STREAM: {
+        /* Received pixels that fit on the bar. */
+        size_t copy = s_stream_count < n ? s_stream_count : n;
+
+        out->count = n;
+        memset(out->px, 0, n * sizeof(out->px[0]));
+        memcpy(out->px, s_stream_px, copy * sizeof(out->px[0]));
+        break;
+    }
     case PLAN_ERROR:
     case PLAN_PROFILE:
     default:
@@ -581,11 +672,22 @@ static void write_strip(const plan_t *plan)
         mul = 255u;
     }
     lit.count = s_frame.count;
-    /* The index walks the frame for the gamma and brightness pass. */
-    for (size_t i = 0; i < lit.count; i++) {
-        lit.px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].r) * mul + 127u) / 255u);
-        lit.px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].g) * mul + 127u) / 255u);
-        lit.px[i].b = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].b) * mul + 127u) / 255u);
+    if (plan->kind == PLAN_STREAM) {
+        /* Received pixels are display values already, so the master brightness alone scales them. */
+        uint32_t master = (uint32_t)s_cfg.brightness * 255u / 100u;
+
+        for (size_t i = 0; i < lit.count; i++) {
+            lit.px[i].r = (uint8_t)(((uint32_t)s_frame.px[i].r * master + 127u) / 255u);
+            lit.px[i].g = (uint8_t)(((uint32_t)s_frame.px[i].g * master + 127u) / 255u);
+            lit.px[i].b = (uint8_t)(((uint32_t)s_frame.px[i].b * master + 127u) / 255u);
+        }
+    } else {
+        /* The index walks the frame for the gamma and brightness pass. */
+        for (size_t i = 0; i < lit.count; i++) {
+            lit.px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].r) * mul + 127u) / 255u);
+            lit.px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].g) * mul + 127u) / 255u);
+            lit.px[i].b = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].b) * mul + 127u) / 255u);
+        }
     }
     pd_fx_limit(&lit, s_cfg.current_ma);
 
@@ -651,7 +753,7 @@ static void write_strip(const plan_t *plan)
 }
 
 /** Stores the status of this frame and touches the state version when something changed. */
-static void publish_status(bool standby, pd_state_id_t state, int64_t now_us)
+static void publish_status(bool standby, pd_state_id_t state, bool stream, int64_t now_us)
 {
     /* The status built for this frame from the live command block. */
     pd_light_status_t next;
@@ -668,6 +770,7 @@ static void publish_status(bool standby, pd_state_id_t state, int64_t now_us)
     next.preview_state = s_cmd.preview_state;
     next.preview_left_s = s_cmd.preview ? seconds_left(s_cmd.preview_until_us, now_us) : 0;
     next.color_test = s_cmd.color_test;
+    next.stream = stream;
     changed = !status_equal(&s_status, &next);
     if (changed) {
         s_status = next;
@@ -706,6 +809,15 @@ static void render_once(int64_t now_us)
     pd_printer_get(&s_snap);
     /* The sound features are read once per frame, before the plan decision. */
     pd_audio_level(&s_audio);
+    /* The receiver frame is read once per frame into a static buffer, never on the task stack. */
+    s_stream_count = pd_ddp_frame(s_stream_px, PD_LED_MAX);
+    /* The boot check starts on the first rendered frame. Safe mode never starts this task, and a
+     * powered-off boot skips the check for good. */
+    if (!s_boot_started) {
+        s_boot_started = true;
+        s_boot_start_us = now_us;
+        s_boot_skip = !s_cfg.power;
+    }
 
     /* A new job, or a live error in printer mode, ends a running preview. */
     cancel_preview = s_snap.job_gen != s_pv_gen_seen ||
@@ -728,18 +840,20 @@ static void render_once(int64_t now_us)
     update_hold(now_us);
     standby = update_standby(&cmd, now_us);
     progress = update_progress(s_snap.progress, now_us);
-    choose_plan(&cmd, standby, &plan);
+    choose_plan(&cmd, standby, now_us, &plan);
 
     /* The music renderer starts a new stream when the plan enters music mode. */
     if (plan.kind == PLAN_MUSIC && s_prev_plan.kind != PLAN_MUSIC) {
         memset(&s_music_state, 0, sizeof(s_music_state));
     }
 
-    /* A profile, state, or settings change starts a crossfade unless an error is involved. */
+    /* A profile, state, or settings change starts a crossfade unless an error, the stream, or the boot check is involved. */
     changed = plan.kind != s_prev_plan.kind || plan.state != s_prev_plan.state ||
               plan.profile != s_prev_plan.profile || plan.cfg_ver != s_prev_plan.cfg_ver;
     if (changed) {
         if (plan.kind == PLAN_ERROR || s_prev_plan.kind == PLAN_ERROR ||
+            plan.kind == PLAN_STREAM || s_prev_plan.kind == PLAN_STREAM ||
+            s_prev_plan.kind == PLAN_BOOT ||
             s_prev_plan.kind == PLAN_NONE || s_frame.count != s_cfg.led_count) {
             s_fade_active = false;
         } else {
@@ -797,7 +911,7 @@ static void render_once(int64_t now_us)
     xSemaphoreGive(s_lock);
 
     write_strip(&plan);
-    publish_status(standby, plan.state, now_us);
+    publish_status(standby, plan.state, plan.kind == PLAN_STREAM, now_us);
 }
 
 /** Render task: draws one frame every 33 ms. */

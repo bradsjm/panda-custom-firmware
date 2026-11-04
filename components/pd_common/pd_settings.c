@@ -55,7 +55,7 @@ static const char *const s_modes[] = {"printer", "manual", "music"};
 /** Wire names of the LED channel orders, indexed by pd_color_order_t. */
 static const char *const s_orders[] = {"GRB", "RGB", "BRG", "RBG", "GBR", "BGR"};
 /** Wire names of the sources, indexed by pd_source_t. */
-static const char *const s_sources[] = {"none", "bambu", "ha"};
+static const char *const s_sources[] = {"none", "bambu", "ha", "ddp"};
 /** Wire names of the languages. */
 static const char *const s_langs[] = {"en", "zh"};
 
@@ -592,7 +592,10 @@ static const char *mode_error(pd_source_t src, pd_mode_t mode)
     if (source_connected(src) && mode != PD_MODE_PRINTER) {
         return "light.mode must be printer while a printer source is set";
     }
-    if (!source_connected(src) && mode == PD_MODE_PRINTER) {
+    if (src == PD_SRC_DDP && mode != PD_MODE_MANUAL) {
+        return "light.mode must be manual while the source is ddp";
+    }
+    if (src == PD_SRC_NONE && mode == PD_MODE_PRINTER) {
         return "light.mode must be manual or music while the source is none";
     }
     return NULL;
@@ -600,8 +603,9 @@ static const char *mode_error(pd_source_t src, pd_mode_t mode)
 
 /**
  * Fixes a source and mode pair that the rules refuse, as the load path needs. A printer source with
- * music becomes printer with idle music on, a printer source with manual becomes printer, and source
- * none with printer becomes manual. Returns true when s changed.
+ * music becomes printer with idle music on, a printer source with manual becomes printer, source
+ * none with printer becomes manual, and source ddp with printer or music becomes manual. Returns true
+ * when s changed.
  */
 static bool migrate_light(pd_settings_t *s)
 {
@@ -614,7 +618,11 @@ static bool migrate_light(pd_settings_t *s)
         s->mode = PD_MODE_PRINTER;
         return true;
     }
-    if (!source_connected(s->source) && s->mode == PD_MODE_PRINTER) {
+    if (s->source == PD_SRC_NONE && s->mode == PD_MODE_PRINTER) {
+        s->mode = PD_MODE_MANUAL;
+        return true;
+    }
+    if (s->source == PD_SRC_DDP && s->mode != PD_MODE_MANUAL) {
         s->mode = PD_MODE_MANUAL;
         return true;
     }
@@ -724,6 +732,8 @@ static bool patch_settings(pd_settings_t *s, const cJSON *root, char *err, size_
             /* A source change without light.mode picks the mode that the new source allows. */
             if (source_connected(s->source)) {
                 s->mode = PD_MODE_PRINTER;
+            } else if (s->source == PD_SRC_DDP) {
+                s->mode = PD_MODE_MANUAL; /* Source ddp allows only the manual mode. */
             } else {
                 s->mode = old_mode == PD_MODE_MUSIC ? PD_MODE_MUSIC : PD_MODE_MANUAL;
             }
@@ -1294,7 +1304,7 @@ esp_err_t pd_settings_reset_lighting(void)
     pd_settings_get(&cand);
     light_defaults(&cand);
     if (!source_connected(cand.source)) {
-        cand.mode = PD_MODE_MANUAL; /* The default mode is printer, which source none does not allow. */
+        cand.mode = PD_MODE_MANUAL; /* The default mode is printer, which source none and ddp do not allow. */
     }
     msg[0] = '\0';
     res = commit_candidate(&cand, true, &mask, msg, sizeof(msg));

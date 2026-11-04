@@ -6,7 +6,7 @@ import { lang, t } from '../i18n';
 import { bound, cfg, idleMusic, logAdd, manualMode, musicMode, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
-  cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer,
+  cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer, radioReceiver,
   refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
 import { lastUpdate, fmtLeft } from '../lib/format';
@@ -15,7 +15,7 @@ import { Lifecycle } from '../parts/Lifecycle';
 import { Note } from '../parts/Note';
 import { PowerSwitch } from '../parts/PowerSwitch';
 import { toast } from '../parts/Toast';
-import type { Link, Phase, PrinterState, Source } from '../api/types';
+import { isPrinterSource, type Link, type Phase, type PrinterState, type Source } from '../api/types';
 
 /* Text of the last "Printer moved" event that arrived while the page was open. */
 const moved = signal('');
@@ -38,12 +38,16 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   const P: PrinterState = s.printer;
   const ph: Phase = P.phase;
   const pct = P.progress;
-  if (src === 'none') {
+  if (src === 'none' || src === 'ddp') {
+    /* rx: true with the DDP receiver; file, why: the source line and the explanation, which depend on the source and the stream. */
+    const rx = src === 'ddp';
+    const file = rx ? 'h_ddp_file' : musicMode.value ? 'h_music_file' : 'h_manual_file';
+    const why = rx ? (s.light.stream ? 'now_stream_w' : 'now_between_streams_w') : musicMode.value ? 'h_music_p' : 'h_manual_p';
     return (
       <div id="hero" class="panel hero">
-        <p class="file">{t(musicMode.value ? 'h_music_file' : 'h_manual_file')}</p>
+        <p class="file">{t(file)}</p>
         <div class="hero-row"><h2>{t(s.light.power ? 'h_manual_on' : 'h_manual_off')}</h2></div>
-        <p style={{ color: 'var(--text-2)' }}>{t(musicMode.value ? 'h_music_p' : 'h_manual_p')}</p>
+        <p style={{ color: 'var(--text-2)' }}>{t(why)}</p>
         <div class="btns" style={{ padding: '16px 0 0' }}>
           <a class="btn primary" href="#lights"><Icon i={lightbulb} />{t('h_change_light')}</a>
           <a class="btn" href="#setup" onClick={() => (setupStep.value = 3)}><Icon i={printer} />{t('h_connect')}</a>
@@ -161,9 +165,10 @@ export function Status(): JSX.Element | null {
   /* s, c: the state and settings documents. */
   const s = st.value, c = cfg.value;
   if (!s || !c) return null;
-  /* P: the printer state; src: the data source; link: the link word; viaHA: HA source; name: the printer name. */
+  /* P: the printer state; src: the data source; link: the link word; viaHA: HA source; name: the printer name; ps: a printer source. */
   const P = s.printer, src = c.source, link = P.link, viaHA = src === 'ha';
   const name = P.name || c.printer.name || t('your_printer');
+  const ps = isPrinterSource(src);
   /* tone: the printer dot class. */
   const tone = ({ live: 'ok', connecting: '', waiting: '', stale: 'warn', offline: 'warn', auth_failed: 'bad', off: '' } as Record<Link, string>)[link] ?? '';
   /* now: the state the bar follows, when the data is live and the bar follows the printer; pct: the progress of that state. */
@@ -190,7 +195,7 @@ export function Status(): JSX.Element | null {
           ? <Note tone="warn" icon={circleAlert} title={t('n_ha_off_t')} body={t('n_ha_off_p')}>
             <div class="btns"><a class="btn sm" href="#ha">{t('nav_ha')}</a></div>
           </Note>
-          : src !== 'none' && (src === 'ha' || bound.value)
+          : viaHA || (src === 'bambu' && bound.value)
             ? link === 'auth_failed'
               ? (
                 <Note tone="bad" icon={lock} title={t('n_code_t')} body={t('n_code_p')}>
@@ -252,7 +257,7 @@ export function Status(): JSX.Element | null {
             : null}
       </div>
       <Hero src={src} link={link} />
-      <div class="group" data-adv-only data-needs-printer hidden={src === 'none'}>
+      <div class="group" data-adv-only data-needs-printer hidden={!ps}>
         <h2>{t('life_title')}</h2>
         <div class="panel">
           <div class="lifewrap"><div class="life" role="list" aria-label={t('life_title')}><Lifecycle prof={c.light.states} music={idleMusic.value ? c.light.music : undefined} now={now} pct={pct} /></div></div>
@@ -263,19 +268,19 @@ export function Status(): JSX.Element | null {
         <h2>{t('printer')}</h2>
         <div class="panel">
           <div class="row">
-            <Icon i={viaHA ? house : src === 'none' ? lightbulb : printer} />
+            <Icon i={viaHA ? house : src === 'ddp' ? radioReceiver : src === 'none' ? lightbulb : printer} />
             <div class="grow">
-              <b>{src === 'none' || (src === 'bambu' && !bound.value) ? t('no_printer') : name}</b>
-              <small>{src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [P.model || c.printer.model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
+              <b>{!ps || (src === 'bambu' && !bound.value) ? t('no_printer') : name}</b>
+              <small>{src === 'ddp' ? t('pm_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [P.model || c.printer.model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
             </div>
-            <span class={`dot ${src === 'none' ? '' : tone}`} />
-            <span class="val">{src === 'none' ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : t(viaHA && link === 'offline' ? 'lh_offline' : `l_${link}`)}</span>
+            <span class={`dot ${ps ? tone : ''}`} />
+            <span class="val">{!ps ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : t(viaHA && link === 'offline' ? 'lh_offline' : `l_${link}`)}</span>
           </div>
           <div class="row" data-adv-only>
             <Icon i={cable} />
             <div class="grow">
               <b>{t('src_title')}</b>
-              <small>{src === 'none' ? t('src_none') : src === 'bambu' && P.relay === 'follow' && P.relay_ip ? `${t('src_via', P.relay_ip)} · ${lastUpdate(P.age_s)}` : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
+              <small>{!ps ? t(`src_${src}`) : src === 'bambu' && P.relay === 'follow' && P.relay_ip ? `${t('src_via', P.relay_ip)} · ${lastUpdate(P.age_s)}` : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
             </div>
             <a class="btn sm" href="#device">{t('change')}</a>
           </div>

@@ -50,8 +50,8 @@ Values and ranges:
 |---|---|
 | `device.lang` | `"en"`, `"zh"` |
 | `wifi.ap_mode` | `"auto"`, `"always"`, `"off"` |
-| `source` | `"bambu"`, `"ha"`, `"none"` |
-| `light.mode` | `"printer"` while a printer source (`bambu` or `ha`) is set. `"manual"` (UI name My color) or `"music"` while `source` is `none`. See "Source and mode rules". |
+| `source` | `"bambu"`, `"ha"`, `"ddp"`, `"none"` |
+| `light.mode` | `"printer"` while a printer source (`bambu` or `ha`) is set. `"manual"` (UI name My color) while `source` is `ddp`. `"manual"` or `"music"` while `source` is `none`. See "Source and mode rules". |
 | `light.brightness` | 0..100 |
 | profile `effect` | `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `cylon` |
 | profile `brightness` | 0..100 |
@@ -59,7 +59,7 @@ Values and ranges:
 | profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it; the UI shows it for `preparing`, `printing`, and `paused`. |
 | `light.music.effect` | `pulse` (the whole bar follows the sound), `level` (a level bar with a falling peak pixel), `beat` (a flash on each beat), `bloom` (a level bar from the center to both ends), `rings` (each beat sends a ring from the center outward), `flow` (loudness colors stream from the center outward), `spark` (random sparks, denser when loud, a burst on each beat) |
 | `light.music.palette` | `fixed` (the profile color, default), `beat` (the hue steps on each beat), `rainbow` (the hue drifts through the wheel in about 16 s and steps on each beat) |
-| `light.idle_music` | `true`, `false` (default). Printer mode with a printer source: show the music profile instead of the idle and no-data lights (UI name Between prints). |
+| `light.idle_music` | `true`, `false` (default). Printer mode with a printer source and a live link: show the music profile instead of the idle light (UI name Between prints). It has no effect with `ddp`. |
 | `light.music.brightness` | 0..100 |
 | `light.music.speed` | 1..100. How fast the light falls after a sound: about 1.5 s at 1, about 80 ms at 100. |
 | `light.music.sensitivity` | 1..100. Scales the level after automatic gain: ×0.25 at 1, ×1 at 50, ×4 at 100. |
@@ -81,7 +81,7 @@ round trip. It honors `fill` like the other animated effects. Firmware older tha
 `cylon` and loads default settings, so switch profiles off it before a downgrade.
 
 Music mode captures from the microphone only while `light.power` is true, no OTA upload runs, and either `light.mode`
-is `music` or idle music applies (`light.mode` `printer`, `light.idle_music` true, `source` not `none`). With idle music the
+is `music` or idle music applies (`light.mode` `printer`, `light.idle_music` true, `source` `bambu` or `ha`). With idle music the
 microphone also stays on during a print. Music mode exists only with source none, so it shows no printer error. Music mode has
 no standby and no finished hold. While idle music shows music, standby does not apply and `light.state` reports `idle`.
 Preparing, printing, paused, finished, and errors show their profiles.
@@ -91,16 +91,18 @@ effects `bloom`, `rings`, `flow`, and `spark` and loads default settings, so swi
 
 ### Source and mode rules
 
-The printer data source decides the light mode. Settings validation refuses any other pair.
+The selected source decides the light mode. Settings validation refuses any other pair.
 
 | `source` | `light.mode` | Music |
 |---|---|---|
 | `none` | `manual` (My color) or `music` | The `music` mode. |
 | `bambu` or `ha` | `printer` | Only `light.idle_music` (Between prints). |
+| `ddp` | `manual` (My color) | None. The microphone stays off. |
 
 A `POST /api/settings` patch whose result holds another pair answers `400` with one of these messages, and it changes nothing:
 
 - `light.mode must be printer while a printer source is set`
+- `light.mode must be manual while the source is ddp`
 - `light.mode must be manual or music while the source is none`
 
 The check runs on the result of the whole patch, so one patch can set `source` and `light.mode` together.
@@ -109,16 +111,18 @@ A patch that changes `source` and does not set `light.mode` sets the mode:
 | New `source` | New `light.mode` |
 |---|---|
 | `bambu` or `ha` | `printer`. `light.idle_music` stays as it was. |
+| `ddp` | `manual`. This includes a change from `none` with `music`. |
 | `none` | `manual`, unless the old mode was `music`, which stays `music`. |
 
 The first-run setup page sets `source` this way. It does not need to send `light.mode`.
 The `lighting_reset` command resets all light settings to the defaults and then applies the same rule:
-`manual` for source `none`, `printer` for a printer source.
+`manual` for source `none` and `ddp`, `printer` for a printer source.
 
 At load, the firmware fixes a stored pair that the rules refuse, then saves the migrated record once: a printer source with
 `music` becomes `printer` with `light.idle_music` true, a printer source with `manual` becomes `printer`, and source `none`
-with `printer` becomes `manual`. Firmware older than 0.5.0 accepts every pair, so a record that 0.5.0 stores loads there
-without error. A printer source with `printer` mode and source `none` with `manual` or `music` need no change.
+with `printer` becomes `manual`. Source `ddp` with `printer` or `music` becomes `manual`. Firmware older than 0.5.0 accepts
+every pair, so a record that 0.5.0 stores loads there without error. A printer source with `printer` mode, source `none`
+with `manual` or `music`, and source `ddp` with `manual` need no change.
 
 Without credentials (`GET /api/settings`, default export), the secret fields are omitted and
 replaced by booleans: `wifi.password_set`, `wifi.ap_password_set`, `printer.access_code_set`, `ha.password_set`.
@@ -145,7 +149,7 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   },
   "light": {
     "power": true, "standby": false, "state": "printing", "finish_hold": false,
-    "preview": null, "color_test": false,
+    "preview": null, "color_test": false, "stream": false,
     "mic": "off", "frame": "ffffffffffff..."
   },
   "wifi": {
@@ -163,8 +167,9 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   waits for the first valid printer report; the first full report can take up to 5 minutes, because
   full-report requests are limited to one per 5 minutes.
 - `printer.phase`: `unknown`, `idle`, `preparing`, `printing`, `paused`, `finished`, `failed`.
-- `light.state`: `idle`, `preparing`, `printing`, `paused`, `finished`, `error`.
+- `light.state`: `idle`, `preparing`, `printing`, `paused`, `finished`, `error`. A stream, the boot check, and the printer problem light report `idle`.
 - `light.preview`: `null` or `{"state":"error","left_s":12}`.
+- `light.stream`: `true` while a received DDP frame drives the bar, else `false`. The field is always present.
 - `light.mic`: `off` (not capturing), `running`, or `failed` (the codec did not start).
 - `light.frame`: the current frame as lowercase hex `rrggbb` per LED, before gamma and channel order.
   The UI draws the bar from it. It is sent at most twice per second.
@@ -180,6 +185,69 @@ with `wifi.error` set. While first-use setup is not done (`setup_done` false) an
 attempt starts. After setup, background attempts wait while a hotspot client is connected and for 30 s after the
 last client leaves or the hotspot starts. The UI sends `wifi_retry` when a save changes nothing and the station is not connected.
 A settings or command body must arrive within about 5 s. A stalled body ends at the first receive timeout with `400`.
+
+## DDP receiver
+
+Source `ddp` shows colors from a Distributed Display Protocol (DDP) sender such as WLED. The bar is not a
+printer source in this mode: the printer link is `off`, and the Bambu adapter, HA printer input, relay, and
+SSDP address follow do not run. The receiver owns one UDP socket bound to `INADDR_ANY:4048`, and the socket
+exists only while the receiver runs.
+
+### Wire format
+
+Each datagram has a 10-byte header:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | Flags. |
+| 1 | 1 | Sequence number. |
+| 2 | 1 | Data type. |
+| 3 | 1 | Destination. |
+| 4 | 4 | Offset in the target buffer, in bytes, big-endian. |
+| 8 | 2 | Data length in bytes, big-endian. |
+
+Flag bits: version mask `0xC0`, version 1 `0x40`, push `0x01`, query `0x02`, reply `0x04`, storage `0x08`,
+timecode `0x10`. With the timecode flag, 4 more header bytes come before the data.
+
+Data types: RGB24 `0x0B`, RGBW32 `0x1B`, legacy `0x01`, undefined `0x00`. A pixel has 4 channels when
+`(data_type & 0x38) >> 3 == 3`, else 3.
+
+Destinations: `1` display, `255` all, `246` control, `250` config, `251` status. The receiver ignores
+destinations `246`, `250`, and `251`. Other destinations are accepted.
+
+### Accepted packets
+
+The receiver ignores a packet, with no change, when any of these is true:
+
+- The payload is shorter than 10 bytes.
+- The version bits are not `0x40`.
+- The query or reply flag is set.
+- The storage flag is set without the push flag.
+- The destination is `246`, `250`, or `251`.
+- The payload is shorter than the header, timecode bytes, and data length together.
+
+The first pixel index is `offset / channels`. The pixel count is `length / channels`. The receiver ignores a
+partial last pixel. Pixels at or above the configured LED count are ignored. A packet that writes no pixel
+below that count changes nothing.
+
+For RGBW, the receiver adds W to R, G, and B, and caps each channel at 255. A packet with the push flag
+publishes a complete frame. Without the push flag, the first packet of a stream publishes its pixels and the
+following packets only store them.
+
+Pixels that no packet wrote in the current stream are black.
+
+Stream pixels skip the local gamma. They keep master brightness, the current limit, reverse, and the color
+order. Profile brightness does not apply.
+
+### Timeout
+
+A stream ends 2.5 s after the last published frame. The next packet starts a new stream and clears the stored
+pixels. `light.stream` is `true` while a published frame is younger than 2.5 s.
+
+### WLED setup
+
+In WLED, open LED Preferences. Add a `DDP RGB (network)` output with this light bar's IP address, start `0`,
+and length equal to the configured LED count. WLED sends frames on UDP port 4048.
 
 ## HTTP endpoints
 
@@ -263,7 +331,7 @@ Every command counts as user activity and wakes the light from standby.
 | `{"cmd":"wifi_retry"}` | Start one Wi-Fi join attempt with the saved network now. Ignored while an attempt runs or the link is up. Answers an error when no network is saved. |
 | `{"cmd":"printer_scan"}` | Start a 6 s SSDP scan. |
 | `{"cmd":"refresh"}` | Request a full printer report, subject to the 5 min rule. |
-| `{"cmd":"lighting_reset"}` | Reset light settings to defaults, then set `light.mode` by the source: `manual` for `none`, `printer` otherwise. |
+| `{"cmd":"lighting_reset"}` | Reset light settings to defaults, then set `light.mode` by the source: `manual` for `none` and `ddp`, `printer` for `bambu` and `ha`. |
 | `{"cmd":"factory_reset"}` | Erase this firmware's settings and restart. |
 | `{"cmd":"restart"}` | Restart. |
 | `{"cmd":"boot_inactive"}` | Set the inactive slot as boot partition and restart. Refused when it is not a valid app. |
@@ -318,6 +386,7 @@ State payload:
 
 The example is the state with source `none`. With a printer source the state has `"color_mode":"brightness"` and
 no `color`, `effect`, `mode`, or `speed`. It has `"idle_music":"ON"` or `"OFF"`, which the state omits with source `none`.
+With source `ddp` the state is the same as with a printer source, but it has no `idle_music` field.
 
 In music mode the state reports `"mode":"music"`, the music effect (`Music pulse`, `Music level`, `Music beat`, `Music bloom`,
 `Music rings`, `Music flow`, or `Music spark`),
@@ -330,11 +399,12 @@ Light commands on `<base>/light/set` with source `none`:
 - In music mode, `color` and `brightness` write `music.color` and `music.brightness`, and the mode stays music.
 - In manual mode, a color writes `manual.color`, and brightness alone writes the master brightness.
 
-With a printer source the light takes `state` and `brightness` only, and brightness writes the master brightness.
+With a printer source or `ddp`, the light takes `state` and `brightness` only, and brightness writes the master brightness.
 
 A command that the current source does not allow is ignored with one log line and changes nothing:
 
 - With a printer source: a `color` or an `effect` on the light, `manual` or `music` on `<base>/mode/set`, and `<base>/speed/set`.
+- With `ddp`: the commands above are ignored, and `<base>/idle_music/set` changes nothing.
 - With source `none`: the effect `Printer status`, `printer` on `<base>/mode/set`, and `<base>/idle_music/set`.
 
 ### Discovery document
@@ -354,40 +424,42 @@ The root of the document sets `"availability":[{"topic":"<base>/availability"}]`
 No component sets `availability_topic`.
 The printer-data components `printer_state`, `progress`, `remaining`, and `stage` add
 `{"topic":"<base>/printer/availability"}` and set `"availability_mode":"all"`.
+With source `ddp` that topic reports `offline`, the same as with source `none`, because the printer link is `off`.
 Every component keeps its own `state_topic` `<base>/state`.
 
 Components. The document depends on the source:
 
 | Key | Platform | Name | Entity category | Source |
 |---|---|---|---|---|
-| `light` | `light` | `null`, so the entity uses the device name | none | both |
+| `light` | `light` | `null`, so the entity uses the device name | none | all |
 | `mode` | `select` | Mode | none | `none` only |
 | `speed` | `number` | Effect speed | `config` | `none` only |
-| `standby` | `number` | Standby timeout | `config` | both |
-| `reverse` | `switch` | Reverse | `config` | both |
+| `standby` | `number` | Standby timeout | `config` | all |
+| `reverse` | `switch` | Reverse | `config` | all |
 | `idle_music` | `switch` | Music when idle | `config` | `bambu` or `ha` only |
-| `printer_state` | `sensor` | Printer state | none | both |
-| `progress` | `sensor` | Progress | none | both |
-| `remaining` | `sensor` | Remaining time | none | both |
-| `stage` | `sensor` | Stage | none | both |
-| `printer_link` | `binary_sensor` | Printer connection | `diagnostic` | both |
-| `restart` | `button` | Restart | `config` | both |
-| `identify` | `button` | Identify | `config` | both |
-| `rssi` | `sensor` | Wi-Fi signal | `diagnostic` | both |
-| `ip` | `sensor` | IP address | `diagnostic` | both |
-| `last_restart` | `sensor` | Last restart | `diagnostic` | both |
+| `printer_state` | `sensor` | Printer state | none | all |
+| `progress` | `sensor` | Progress | none | all |
+| `remaining` | `sensor` | Remaining time | none | all |
+| `stage` | `sensor` | Stage | none | all |
+| `printer_link` | `binary_sensor` | Printer connection | `diagnostic` | all |
+| `restart` | `button` | Restart | `config` | all |
+| `identify` | `button` | Identify | `config` | all |
+| `rssi` | `sensor` | Wi-Fi signal | `diagnostic` | all |
+| `ip` | `sensor` | IP address | `diagnostic` | all |
+| `last_restart` | `sensor` | Last restart | `diagnostic` | all |
 
 Unique IDs are `panda_status_<id>_<key>`. With source `none`, the light has `supported_color_modes` `["rgb"]` and lists the
 effects `Static`, `Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, `Thermometer`,
 `Cylon`, `Music pulse`, `Music level`, `Music beat`, `Music bloom`, `Music rings`, `Music flow`, and `Music spark`.
 With a printer source, the light has `supported_color_modes` `["brightness"]` and no effect list.
+Source `ddp` is the same: brightness only and no effect list. It has no Mode select and no Music when idle switch.
 The Mode select (source `none` only) shows `My color` and `Music`. Its commands send `manual` or `music` on
 `<base>/mode/set`. The Effect speed number follows the active profile: the music speed in music mode, otherwise the manual speed.
 
 The firmware publishes the discovery document again when `source` changes, with the components of the new source. HA removes a single
 component of the device when the document lists it with its `platform` alone. So the firmware first publishes a document
-that lists the components the source does not have with their `platform` only (`mode` and `speed` with a printer source;
-`idle_music` with source `none`). It then publishes the document without them, which stays retained. It does the same at each
+that lists the components the source does not have with their `platform` only (`mode` and `speed` with a printer source or
+`ddp`; `idle_music` with source `none` or `ddp`). It then publishes the document without them, which stays retained. It does the same at each
 broker connection.
 Standby timeout uses the unit `min` and the device class `duration`.
 Printer state uses the device class `enum` with the options `idle`, `preparing`, `printing`,

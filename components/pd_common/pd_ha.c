@@ -103,10 +103,10 @@ static const char *const s_color_modes_rgb[] = {"rgb"};
 /** Number of entries in the table of color modes with source none. */
 static const size_t s_color_mode_rgb_count = sizeof(s_color_modes_rgb) / sizeof(s_color_modes_rgb[0]);
 
-/** Color modes advertised by the HA light entity with a printer source: on/off and brightness only. */
+/** Color modes advertised by the HA light entity with a printer source or ddp: on/off and brightness only. */
 static const char *const s_color_modes_brightness[] = {"brightness"};
 
-/** Number of entries in the table of color modes with a printer source. */
+/** Number of entries in the table of color modes with a printer source or ddp. */
 static const size_t s_color_mode_brightness_count =
     sizeof(s_color_modes_brightness) / sizeof(s_color_modes_brightness[0]);
 
@@ -365,8 +365,14 @@ static const char *ha_music_effect_display(pd_music_fx_t fx)
     return s_effect_names[index];
 }
 
-/** Returns true when a printer source is set, which gives the light only on/off and brightness. */
-static bool ha_connected(const pd_settings_t *settings)
+/** Returns true when the source is Bambu or Home Assistant, the only sources with a printer link, phases, and idle music. */
+static bool ha_printer_source(const pd_settings_t *settings)
+{
+    return settings->source == PD_SRC_BAMBU || settings->source == PD_SRC_HA;
+}
+
+/** Returns true when the light has on/off and brightness only, which is the case with a printer source or with ddp. */
+static bool ha_basic_light(const pd_settings_t *settings)
 {
     return settings->source != PD_SRC_NONE;
 }
@@ -527,14 +533,14 @@ static bool ha_cmd_light(const ha_msg_t *message)
         }
     }
 
-    if (ok && ha_connected(&settings) && (has_color || effect >= 0)) {
-        /* A printer source gives the light on/off and brightness only. */
+    if (ok && ha_basic_light(&settings) && (has_color || effect >= 0)) {
+        /* A printer source or ddp gives the light on/off and brightness only. */
         cJSON_Delete(root);
         cJSON_Delete(light);
-        ESP_LOGI(TAG, "Light command ignored: a printer source allows only on/off and brightness");
+        ESP_LOGI(TAG, "Light command ignored: this source allows only on/off and brightness");
         return false;
     }
-    if (ok && !ha_connected(&settings) && effect == 0) {
+    if (ok && !ha_basic_light(&settings) && effect == 0) {
         /* The Printer status effect needs a printer source. */
         cJSON_Delete(root);
         cJSON_Delete(light);
@@ -624,8 +630,8 @@ static bool ha_cmd_mode(const ha_msg_t *message)
         ESP_LOGD(TAG, "Mode command ignored: invalid value");
         return false;
     }
-    if (ha_connected(&settings) != (strcmp(mode, "printer") == 0)) {
-        /* Printer mode belongs to a printer source. My color and Music belong to source none. */
+    if (settings.source == PD_SRC_DDP || ha_printer_source(&settings) != (strcmp(mode, "printer") == 0)) {
+        /* Printer mode belongs to a printer source. My color and Music belong to source none. Source ddp has no mode select. */
         ESP_LOGI(TAG, "Mode command ignored: mode %s does not fit the current source", mode);
         return false;
     }
@@ -648,8 +654,8 @@ static bool ha_cmd_speed(const ha_msg_t *message)
     const char *section = NULL;  /* Name of the profile section. */
 
     pd_settings_get(&settings);
-    if (ha_connected(&settings)) {
-        ESP_LOGI(TAG, "Speed command ignored: a printer source has no effect speed");
+    if (ha_basic_light(&settings)) {
+        ESP_LOGI(TAG, "Speed command ignored: this source has no effect speed");
         return false;
     }
     section = settings.mode == PD_MODE_MUSIC ? "music" : "manual";
@@ -719,8 +725,8 @@ static bool ha_cmd_idle_music(const ha_msg_t *message)
     cJSON *light = NULL;     /* Settings light patch. */
     pd_settings_t settings;  /* Current settings, which decide whether idle music exists. */
     pd_settings_get(&settings);
-    if (!ha_connected(&settings)) {
-        ESP_LOGI(TAG, "Idle music command ignored: source none has no idle music");
+    if (!ha_printer_source(&settings)) {
+        ESP_LOGI(TAG, "Idle music command ignored: only a printer source has idle music");
         return false;
     }
     if (ha_text_equals(message->payload, "ON")) {
@@ -1088,8 +1094,8 @@ static char *ha_build_state(void)
     }
     ok = ha_add_str(root, "state", on ? "ON" : "OFF");
     ok = ok && ha_add_num(root, "brightness", brightness);
-    if (ha_connected(&settings)) {
-        /* A printer source gives the light on/off and brightness only. */
+    if (ha_basic_light(&settings)) {
+        /* A printer source or ddp gives the light on/off and brightness only. */
         ok = ok && ha_add_str(root, "color_mode", "brightness");
     } else {
         color_object = ok ? cJSON_AddObjectToObject(root, "color") : NULL;
@@ -1109,7 +1115,7 @@ static char *ha_build_state(void)
     }
     ok = ok && ha_add_num(root, "standby_min", settings.standby_min);
     ok = ok && ha_add_str(root, "reverse", settings.reverse ? "ON" : "OFF");
-    if (ha_connected(&settings)) {
+    if (ha_printer_source(&settings)) {
         ok = ok && ha_add_str(root, "idle_music", settings.idle_music ? "ON" : "OFF");
     }
     ok = ok && ha_add_bool(root, "standby", light.standby);
@@ -1200,7 +1206,7 @@ static bool ha_add_removal_stub(cJSON *components, const char *key, const char *
 /**
  * Builds all discovery components of the bar for the current source. Source none has the RGB light with
  * its effects, the Mode select, and the Effect speed number. A printer source has the brightness light
- * and the Music when idle switch. With removal_stubs set, each component that the source does not have is
+ * and the Music when idle switch. Source ddp has the brightness light only. With removal_stubs set, each component that the source does not have is
  * added with its platform only, so that HA removes it.
  */
 static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_stubs)
@@ -1213,7 +1219,8 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
     char command_topic[64];                   /* Command topic under construction. */
     char uid[48];                             /* Unique id under construction. */
     bool ok = true;                           /* True while every member was added. */
-    bool connected = ha_connected(settings);  /* True with a printer source. */
+    bool basic_light = ha_basic_light(settings);       /* True with a printer source or ddp: brightness light only. */
+    bool printer_source = ha_printer_source(settings); /* True with a printer source: the idle music switch exists. */
 
     if (components == NULL) {
         return NULL;
@@ -1230,12 +1237,12 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
          ha_add_null(component, "name") && ha_add_str(component, "unique_id", uid) &&
          ha_add_str(component, "schema", "json") && ha_add_bool(component, "brightness", true) &&
          ha_add_num(component, "brightness_scale", 255) &&
-         (connected ? ha_add_array(component, "supported_color_modes", s_color_modes_brightness,
+         (basic_light ? ha_add_array(component, "supported_color_modes", s_color_modes_brightness,
                                    s_color_mode_brightness_count)
                     : ha_add_array(component, "supported_color_modes", s_color_modes_rgb,
                                    s_color_mode_rgb_count)) &&
          /* The effect list skips "Printer status", which only a printer source has. */
-         (connected || (ha_add_bool(component, "effect", true) &&
+         (basic_light || (ha_add_bool(component, "effect", true) &&
                         ha_add_array(component, "effect_list", s_effect_names + 1, s_effect_count - 1))) &&
          ha_add_str(component, "command_topic", command_topic) &&
          ha_add_str(component, "state_topic", state_topic);
@@ -1244,7 +1251,7 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
         return NULL;
     }
 
-    if (!connected) {
+    if (!basic_light) {
         component = cJSON_AddObjectToObject(components, "mode");
         ha_unique_id(uid, sizeof(uid), "mode");
         ha_topic(command_topic, sizeof(command_topic), "/mode/set");
@@ -1268,7 +1275,7 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
         }
     }
 
-    if (!connected) {
+    if (!basic_light) {
         component = cJSON_AddObjectToObject(components, "speed");
         ha_unique_id(uid, sizeof(uid), "speed");
         ha_topic(command_topic, sizeof(command_topic), "/speed/set");
@@ -1329,7 +1336,7 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
         return NULL;
     }
 
-    if (connected) {
+    if (printer_source) {
         component = cJSON_AddObjectToObject(components, "idle_music");
         ha_unique_id(uid, sizeof(uid), "idle_music");
         ha_topic(command_topic, sizeof(command_topic), "/idle_music/set");
