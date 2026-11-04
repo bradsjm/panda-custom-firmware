@@ -625,7 +625,7 @@ Ranked by their effect on implementation:
 3. **LED hardware and power, medium.** V1 channel order and actual current remain unverified. Count is 25 by owner measurement. Check color order and supply before release.
 4. **Peak RAM and RMT behavior — medium.** Large reports, TLS reconnect, two browsers, and OTA can overlap. Verify bounded parsing and heap headroom. C3 RMT has no DMA, so check flicker under Wi-Fi load. ([RMT limitations][rmt])
 5. **Music — low.** On the owner's unit, loud music peaked at about -12 dBFS with no clipping, and beats came at about 2.4 per second on 120–150 BPM music. Other rooms and speakers are not measured. The first window after boot measured a 5% low capture rate under Wi-Fi and TLS start-up load, so the analysis tolerates missed blocks.
-6. **WLED DDP output color — low.** The gamma of WLED DDP output is not verified on hardware. A stream skips the local gamma, so WLED output can look different from a local effect with the same color.
+6. **WLED DDP output color — low.** WLED source (release `v16.0.1`, `main` at `6ee67de`) applies gamma 2.2 to every pixel in `WS2812FX::show()` before its outputs, and the DDP output sends those values unchanged, scaled by the WLED brightness. That matches the local gamma 2.2, so a stream skips the local gamma. Limits: with "Color Gamma correction" off in WLED, a stream looks washed out. When WLED relays another realtime sender, its default `no-gc` setting skips its gamma. On `main` after `v16.0.1`, ESP8266 builds with `WLED_DISABLE_GLOBAL_PIXELBUFFER` skip that gamma step. WLED brightness and the bar master brightness both scale a stream. The look on real LEDs is not verified. ([WLED show()][wled-show], [WLED DDP output][wled-ddp])
 
 ## 12. Decisions (decided 2026-10-10 and 2026-10-11)
 
@@ -659,6 +659,8 @@ Local V1 evidence: [hardware.md](hardware.md). External references supplied patt
 [db-parser]: https://github.com/justinh-rahb/dragon-core/blob/v0.35.2/components/dc_bambu/include/dc_bambu_parse.h
 [db-plan]: https://github.com/fbriceno97/DragonBreath/blob/main/plans/control-source-bambu-ha.md
 [db-source]: https://github.com/fbriceno97/DragonBreath/blob/main/docs/control-source.md
+[wled-show]: https://github.com/wled/WLED/blob/6ee67dec94f3cd3fb2b85b81abb9de380b924c48/wled00/FX_fcn.cpp#L1910-L1977
+[wled-ddp]: https://github.com/wled/WLED/blob/6ee67dec94f3cd3fb2b85b81abb9de380b924c48/wled00/udp.cpp#L817-L820
 [db-ha]: https://github.com/fbriceno97/DragonBreath/blob/71fe267d6700db8e96de07c9c7ef657a641431e1/components/pb_ha/pb_ha.c
 [db-discovery]: https://github.com/justinh-rahb/dragon-core/blob/v0.35.2/components/dc_bambu/dc_bambu_discovery.c
 [bambu-ports]: https://wiki.bambulab.com/en/general/printer-network-ports
