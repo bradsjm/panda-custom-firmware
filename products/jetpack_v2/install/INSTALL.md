@@ -29,7 +29,7 @@ Steps:
 4. Open `http://192.168.254.1/` and enter your Wi-Fi network on the maintenance page.
 5. Save `GET /api/diagnostics` and the three flash regions from the page links before any other update.
 
-The script refuses an image that is larger than 1152912 bytes, has the wrong project, or has the wrong
+The script refuses an image that is larger than the 1966080-byte app slot, has the wrong project, or has the wrong
 chip. The stock updater always answers HTTP 200, so the script reads the result from the stock WebSocket.
 It never repeats an upload by itself.
 

@@ -37,7 +37,7 @@ Keep this hobby project simple. Do not add authentication, signing, or encryptio
 |---|---|
 | `components/pd_common/` | Shared light firmware, module contracts, and embedded UI asset. |
 | `products/status/` | Supported V1 product: entrypoint, ESP-IDF project, partitions, config, install, and stock tools. |
-| `products/jetpack_v2/` | Next target. Maintenance firmware entrypoint, synthetic build partitions, config, install, and stock tools. |
+| `products/jetpack_v2/` | Next target. Maintenance firmware entrypoint, measured stock partitions, config, install, and stock tools. |
 | `ui/src/` | Preact screens, shared components, API client, signals, and translations. |
 | `test/host/` | Host C tests, ESP-IDF/FreeRTOS stubs, and parser fixtures. |
 | `test/tools/` | Offline product-helper and script tests with external-command stubs. |

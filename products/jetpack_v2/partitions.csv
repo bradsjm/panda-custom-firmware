@@ -1,9 +1,9 @@
-# Synthetic partition table for Panda Jetpack v2 build size checks only.
-# The device partition table is unknown (no USB flash dump is possible), so this table is not the stock layout.
-# Installs never write it. The maintenance firmware runs with the table already on the device.
-# app0 is the largest 4 KiB multiple that is not above the 1152912-byte stock image (0x119000 = 1150976 bytes).
+# Stock Panda Jetpack v2 partition table, read with GET /api/diagnostics on the owner's unit (products/jetpack_v2/README.md).
+# The app is built against it for size checks only. Installs never write this table.
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,   0x5000,
 otadata,  data, ota,      0xe000,   0x2000,
-app0,     app,  ota_0,    0x10000,  0x119000,
-app1,     app,  ota_1,    0x130000, 0x119000,
+app0,     app,  ota_0,    0x10000,  0x1e0000,
+app1,     app,  ota_1,    0x1f0000, 0x1e0000,
+spiffs,   data, spiffs,   0x3d0000, 0x2f000,
+coredump, data, coredump, 0x3ff000, 0x1000,

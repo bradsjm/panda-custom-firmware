@@ -21,8 +21,8 @@ HOST="${1:-}"
 AP_HOST="192.168.254.1"
 # App image written by tools/build.sh jetpack_v2.
 IMAGE="$HERE/dist/$PRODUCT/$PROJECT.bin"
-# Largest accepted image: the stock v1.0.0 image size, because the app slot size of the device is unknown.
-MAX_IMAGE_BYTES=1152912
+# Largest accepted image: the app slot size read from the owner's unit (0x1e0000, products/jetpack_v2/README.md).
+MAX_IMAGE_BYTES=1966080
 # ESP32-C3 chip ID in the image header. The stock image declares chip ID 5.
 CHIP_ID=5
 # Highest accepted minimum chip revision, which is v0.3 as the encoded major * 100 + minor value.
@@ -62,9 +62,9 @@ fi
 if [ "$IMG_REV" -gt "$MAX_MIN_REV" ]; then
     echo "ERROR: $IMAGE needs chip revision $IMG_REV or later, above the accepted maximum $MAX_MIN_REV (v0.3)."; exit 1
 fi
-# The device slot size is unknown. The stock image size is the only observed ceiling for the first install.
+# The stock updater refuses an image larger than its inactive slot, so this check fails early with a clear message.
 if [ "$IMG_SIZE" -gt "$MAX_IMAGE_BYTES" ]; then
-    echo "ERROR: $IMAGE is $IMG_SIZE bytes, above the $MAX_IMAGE_BYTES-byte limit (the stock image size)."; exit 1
+    echo "ERROR: $IMAGE is $IMG_SIZE bytes, above the $MAX_IMAGE_BYTES-byte limit (the app slot size)."; exit 1
 fi
 
 # Reads one string field from an /api/info document on stdin. A body that is not a JSON object gives an empty field.
@@ -109,8 +109,8 @@ if [ "$UPLOAD_RC" -ne 0 ]; then
 fi
 
 echo "upload reported ok. The device restarts into the maintenance firmware."
-echo "It opens the hotspot PandaJetpack-XXXX (password 987654321) because it has no saved Wi-Fi settings."
-echo "Join that hotspot from this computer to let the script confirm the install. Waiting up to 5 minutes ..."
+echo "It rejoins the home Wi-Fi with settings saved by an earlier install. Without them, it opens the hotspot"
+echo "PandaJetpack-XXXX (password 987654321): join it to let the script confirm the install. Waiting up to 5 minutes ..."
 # The WebSocket result does not prove the boot: wait until /api/info reports the uploaded version and build.
 # Shell time in seconds at which the wait ends.
 DEADLINE=$((SECONDS + 300))

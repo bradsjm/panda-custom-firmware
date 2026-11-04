@@ -508,10 +508,10 @@ t_eq "stock implementations moved out of tools/" "$([ -f "$ROOT/products/status/
 
 # ---- 11. Jetpack v2 stock install and restore ----------------------------------------------------------------------------
 # Contract: the first install checks the image head and the stock page before it contacts the stock updater. It refuses a
-# wrong project, a chip ID other than 5, a minimum revision above 3, and an image above the stock image size. It refuses
+# wrong project, a chip ID other than 5, a minimum revision above 3, and an image above the app slot size. It refuses
 # a device that answers /api/info and one whose page is not the stock page. Restore checks the pinned hash and the running
 # project before it uploads, and it needs HTTP 200 from the maintenance firmware.
-# Defect: an upload of an image the stock bootloader cannot boot, or of an image that does not fit the unknown slot. A
+# Defect: an upload of an image the stock bootloader cannot boot, or of an image that does not fit the app slot. A
 # second install upload would overwrite the only slot, so /api/info must stop it before the upload. A restore that skips
 # the hash could write any download to the device.
 # Gap: the WebSocket client is real, but the stock updater is replaced by curl stubs here, and section 12 uses a local
@@ -543,16 +543,20 @@ run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
 t_rc "Jetpack install refuses a minimum revision above 3" 1
 t_has "Jetpack install names the revision limit" "$OUT" "revision 4 or later, above the accepted maximum 3"
 t_nocalls "Jetpack install with a too-high revision makes no call"
-jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 3 1152913
+# Contract: the install refuses an image one byte above the measured 0x1e0000 app slot before any network call, and
+# accepts the exact slot size. Defect: a limit left at the old stock image size refuses valid images, and an off-by-one
+# or missing limit sends an oversized image to the stock updater. No other test covers it: the stock updater's own
+# size check and the build-time slot check in tools/build.sh do not run on this script's input.
+jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 3 1966081
 run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
-t_rc "Jetpack install refuses an image above the stock size" 1
-t_has "Jetpack install names the size limit" "$OUT" "1152913 bytes, above the 1152912-byte limit"
+t_rc "Jetpack install refuses an image above the slot size" 1
+t_has "Jetpack install names the size limit" "$OUT" "1966081 bytes, above the 1966080-byte limit"
 t_nocalls "Jetpack install with a too-large image makes no call"
-jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 3 1152912
+jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 3 1966080
 run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
-t_rc "Jetpack install passes the size check at the exact stock size" 1
+t_rc "Jetpack install passes the size check at the exact slot size" 1
 t_has "Jetpack install checks the device after the size check" "$OUT" "does not serve the stock Panda Jetpack page"
-t_lacks "Jetpack install does not refuse the stock size itself" "$OUT" "above the 1152912-byte limit"
+t_lacks "Jetpack install does not refuse the slot size itself" "$OUT" "above the 1966080-byte limit"
 jetimage "$JIMAGE" "$JPROJECT" 0.1.0 5 3 4096
 reset; export STUB_INFO_BEFORE="$(info_json "$JPROJECT" 0.1.0)"
 run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9

@@ -20,8 +20,8 @@ Install and return-to-stock steps are in [`install/INSTALL.md`](install/INSTALL.
 | Hostname | `pandajetpack`, so `pandajetpack.local`. |
 | Setup hotspot | `PandaJetpack-XXXX`, password `987654321`, address `192.168.254.1`. |
 | Settings | NVS namespace `psfw`, key `cfg`, as in `status`. Only the `device` and `wifi` groups take effect. Stock `app_nvs` stays unchanged. |
-| Partition table | `partitions.csv` is synthetic and serves build size checks only. Installs never write it. |
-| Image limit | `app0` is `0x119000` (1150976) bytes, the largest 4 KiB multiple not above the stock image size. |
+| Partition table | `partitions.csv` is the table read from the owner's unit. It serves build size checks only. Installs never write it. |
+| Image limit | `app0` is `0x1e0000` (1966080) bytes, the measured slot size. |
 
 HTTP routes:
 
@@ -260,6 +260,18 @@ Return to stock and second install, observed on 2026-11-04:
 4. `/api/settings` reported SSID `IOT` and `setup_done` true without the password value. `region=nvs` answered
    HTTP 400.
 
+Update cycle, observed on 2026-11-04 with 0.1.2 (905552 bytes, SHA-256
+`04e021ac0c5f5efe839d4960f4b4a9d2753c5eb695243102ec33c7c724f08237`), built against the measured table:
+
+1. `./tools/ota.sh jetpack_v2 panda-jetpack-blue.iot` updated 0.1.1 in `app1` to 0.1.2 in `app0`. This
+   overwrote stock. The Wi-Fi settings stayed. otadata entry 0 then held sequence 5.
+2. `./tools/restore-stock.sh jetpack_v2 panda-jetpack-blue.iot` wrote the hash-checked stock image to `app1`.
+   Stock started and rejoined the home Wi-Fi.
+3. `./tools/install-from-stock.sh jetpack_v2 panda-jetpack-blue.iot` wrote 0.1.2 to `app0`. The firmware rejoined
+   the home Wi-Fi with the `psfw` settings saved before, so no hotspot step was needed.
+
+End state: 0.1.2 runs from `app0`, and stock v1.0.0 is the valid inactive image in `app1`.
+
 `GET /api/diagnostics` on the maintenance firmware, observed:
 
 | Field | Value |
@@ -288,8 +300,7 @@ Partition table in use:
   possible if the `RX` and `TX` pads reach UART0 (inferred).
 - This table has the same offsets and sizes as the Panda Breath table in `docs/hardware.md`. This is a match on
   one unit, not evidence for another device.
-- The build table `partitions.csv` is still synthetic. Its `app0` limit of 1150976 bytes is below the device
-  slot of 1966080 bytes.
+- `partitions.csv` now holds this table, so builds check the image against the measured slot size.
 
 ## Current gaps
 
@@ -301,7 +312,7 @@ These items remain unknown:
 - The GPIO0 signal type and voltage.
 - The `app_nvs` record layouts.
 - Whether stock restarts by itself after an OTA upload.
-- A tested self-update, a return to stock after stock is overwritten, and the crash-loop fallback on the device.
+- The crash-loop fallback on the device.
 
 Light, fan, and printer functions need the open evidence above and a separate scope approval.
 
