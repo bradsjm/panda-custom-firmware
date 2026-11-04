@@ -69,7 +69,7 @@ export function Lights(): JSX.Element | null {
   /* im: true when Between prints is Music; meter: true when the music block shows on this screen. */
   const im = con && !!v.idle_music;
   const meter = (choice === 'music' || im) && screen.value === 'lights';
-  /* fan, tp: the live part-cooling fan and nozzle temperatures that the My color preview uses. */
+  /* fan, tp: the live part-cooling fan and heater temperatures that the My color preview uses. */
   const fan = s?.printer.link === 'live' ? s.printer.fan : null;
   const tp = liveTemp(s?.printer);
   /* setManual: saves the changed fields of My color, after the debounce when only sliders or colors changed. */

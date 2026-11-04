@@ -23,7 +23,7 @@ const STANDBY = [0, 5, 15, 30, 60, 120, 240];
 /* Finished-hold choices in minutes. */
 const HOLDS = [0, 5, 15, 30, 60, 120, 240];
 /* The printer states whose editor shows the follow-the-fan switch. */
-const FAN_STATES: readonly LightState[] = ['preparing', 'printing', 'paused'];
+const FAN_STATES: readonly LightState[] = ['preparing', 'heating', 'printing', 'paused'];
 
 /* The state that the editor shows, as stored in the browser. */
 const storedSel = prefs.get<LightState>('sel', 'printing');
@@ -106,13 +106,13 @@ export function PrinterLights(): JSX.Element | null {
   const moved = dirty && !same(base.value, c.light);
   /* now: the state the bar follows now, with fresh printer data. The tab exists only with a printer source, so the bar shows printer status. */
   const now: LightState | '' = s && s.printer.link === 'live' ? s.light.state : '';
-  /* id: the state that the editor shows; p: its draft profile; tempFx: it follows the nozzle temperature. */
+  /* id: the state that the editor shows; p: its draft profile; tempFx: it draws a temperature bar, which ignores fill. */
   const id = sel.value;
   const p = d.states[id];
   const tempFx = TEMP_FXS.includes(p.effect);
   /* fanOk: the Bambu source reports the part-cooling fan; fanEd: this state's editor offers the fan speed. */
   const fanOk = c.source === 'bambu';
-  const fanEd = FAN_STATES.includes(id) && !tempFx;
+  const fanEd = FAN_STATES.includes(id);
   /* im: true when Between prints is Music, so music replaces the Idle light and the Idle item has no editor. */
   const im = !!c.light.idle_music;
   return (

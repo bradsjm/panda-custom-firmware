@@ -92,6 +92,7 @@ static void light_defaults(pd_settings_t *s)
     set_profile(&s->manual, PD_FX_STATIC, 0xffffff, 100, 50, false, 0x000000);
     set_profile(&s->state[PD_ST_IDLE], PD_FX_BREATHING, 0xffffff, 25, 30, false, 0x000000);
     set_profile(&s->state[PD_ST_PREPARING], PD_FX_WAVE, 0xffb000, 70, 50, false, 0x000000);
+    set_profile(&s->state[PD_ST_HEATING], PD_FX_THERMOMETER, 0xffb000, 70, 50, false, 0x000000);
     set_profile(&s->state[PD_ST_PRINTING], PD_FX_STATIC, 0xffffff, 80, 50, true, 0x101010);
     set_profile(&s->state[PD_ST_PAUSED], PD_FX_BREATHING, 0xffb000, 70, 40, false, 0x000000);
     set_profile(&s->state[PD_ST_FINISHED], PD_FX_STATIC, 0x00c853, 80, 50, false, 0x000000);

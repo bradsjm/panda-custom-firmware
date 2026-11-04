@@ -45,6 +45,7 @@ DEFAULT_LIGHT = {
     "states": {
         "idle": {"effect": "breathing", "color": "#ffffff", "brightness": 25, "speed": 30, "speed_fan": False, "fill": False, "rest": "#000000"},
         "preparing": {"effect": "wave", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "heating": {"effect": "thermometer", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
         "printing": {"effect": "static", "color": "#ffffff", "brightness": 80, "speed": 50, "speed_fan": False, "fill": True, "rest": "#101010"},
         "paused": {"effect": "breathing", "color": "#ffb000", "brightness": 70, "speed": 40, "speed_fan": False, "fill": False, "rest": "#000000"},
         "finished": {"effect": "static", "color": "#00c853", "brightness": 80, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
@@ -180,9 +181,16 @@ def rate(speed: int) -> float:
     return min(1.0, 0.15 + speed / 100 * 0.9)
 
 
-def temp_rgb(c: float) -> list:
-    """Returns the color of a temperature in deg C: pure blue at 40 or below, pure red at 300 or above."""
-    return [v * 255 for v in colorsys.hsv_to_rgb(2 / 3 * (1 - max(0, min(1, (c - 40) / 260))), 1, 1)]
+def heater_heating(actual, target, cold: float) -> bool:
+    """Returns True when a heater has known readings and is more than 5 deg C under a target above its cold point."""
+    return (actual is not None and target is not None
+            and math.isfinite(actual) and math.isfinite(target)
+            and target > cold and target - actual > 5)
+
+
+def grad_rgb(k: float) -> list:
+    """Returns the temperature bar gradient at position k: pure blue at the first pixel toward pure red at the last, on the 256-step hue wheel."""
+    return [v * 255 for v in colorsys.hsv_to_rgb(172 / 256 * (1 - max(0, min(1, k))), 1, 1)]
 
 
 def defaults(setup: bool) -> dict:
@@ -402,8 +410,17 @@ class Mock:
             nozzle, nozzle_target = 220.0, 220.0
         else:
             nozzle, nozzle_target = max(31, 220 - (ct - 162) * 12), 0.0
+        # The bed heats up during preparing and holds while printing, so the mock shows the heating light.
+        if self.fixed_phase and phase in ("preparing", "printing", "paused"):
+            bed, bed_target = 60.0, 60.0
+        elif phase == "preparing":
+            bed, bed_target = 28 + 32 * min(1, ct / 12), 60.0
+        elif phase in ("printing", "paused"):
+            bed, bed_target = 60.0, 60.0
+        else:
+            bed, bed_target = 28.0, 0.0
         if src != "bambu":
-            nozzle, nozzle_target = None, None  # The Home Assistant source supplies no temperatures.
+            nozzle, nozzle_target = None, None  # The Home Assistant source supplies no nozzle temperatures.
         link = self.link_hold or self.link  # The reported link: the held one, or the simulated one.
         live = link == "live" and src in CONNECTED
         if not live:
@@ -424,7 +441,7 @@ class Mock:
             "remaining_min": int((100 - (progress or 0)) * 1.6) if active else None,
             "layer": int((progress or 0) * 2.4) if active else None, "total_layers": 240 if active else None,
             "nozzle": nozzle, "nozzle_target": nozzle_target,
-            "bed": 60.0 if active or phase == "preparing" else 28.0, "bed_target": 60.0 if active else 0.0,
+            "bed": bed, "bed_target": bed_target,
             "fan": fan,
             "stage": 2 if phase == "preparing" else 0, "stage_text": "Bed leveling" if phase == "preparing" else "",
             "error": phase == "failed", "warning": False, "print_error": 0,
@@ -452,10 +469,14 @@ class Mock:
         return Mock.stream_hold
 
     def light_state(self, pr: dict) -> str:
-        """Returns the light state like the firmware: idle with a link that is not live, else the profile name of the printer phase."""
+        """Returns the light state like the firmware: idle with a link that is not live, heating while a preparing heater is
+        more than 5 deg C under its target, else the profile name of the printer phase."""
         if pr["link"] != "live":
             return "idle"
-        return {"preparing": "preparing", "printing": "printing", "paused": "paused", "finished": "finished", "failed": "error"}.get(pr["phase"], "idle")
+        state = {"preparing": "preparing", "printing": "printing", "paused": "paused", "finished": "finished", "failed": "error"}.get(pr["phase"], "idle")
+        if state == "preparing" and (heater_heating(pr["nozzle"], pr["nozzle_target"], 40) or heater_heating(pr["bed"], pr["bed_target"], 25)):
+            return "heating"
+        return state
 
     def frame(self, pr: dict) -> str:
         """Renders the current LED frame as hex rrggbb per LED."""
@@ -494,24 +515,33 @@ class Mock:
         self.fx_at = t
         x = self.fx_pos
         pct = pr["progress"] if state == "printing" and pr["progress"] is not None else -1
-        # The temperature effects read the nozzle values and ignore the progress fill.
-        known = pr["link"] == "live" and pr["nozzle"] is not None
-        top = pr["nozzle_target"] if known and pr["nozzle_target"] is not None and pr["nozzle_target"] > 40 else 300.0
-        frac = max(0, min(1, (pr["nozzle"] - 40) / (top - 40))) if known else 0.0
-        lit = max(1, int(n * frac + 0.5))  # Rounded half up, like the UI preview.
-        rest = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]  # Color above the thermometer fill and of the progress fill.
+        # The temperature effects draw the same bar from their own heater and ignore the progress fill.
         e = prof["effect"]  # Effect of the selected profile.
+        bed = e == "thermometer"  # True for the bed source, False for the nozzle source.
+        cold, fallback = (25.0, 120.0) if bed else (40.0, 300.0)  # The cold point and fallback top of that heater.
+        actual = pr["bed"] if bed else pr["nozzle"]  # The actual temperature of that heater.
+        target = pr["bed_target"] if bed else pr["nozzle_target"]  # The target temperature of that heater.
+        known = pr["link"] == "live" and actual is not None and math.isfinite(actual)  # True when the actual temperature is known.
+        top = target if known and target is not None and math.isfinite(target) and target > cold else fallback  # The bar top, from the target or the fallback.
+        frac = max(0, min(1, (actual - cold) / (top - cold))) if known else 0.0  # The lit fraction of the bar.
+        lit = max(256, int(frac * n * 256)) if known else 0  # The lit length in 1/256 pixel units, at least one pixel.
+        full = lit >> 8  # The fully lit pixel count.
+        boundary = (lit & 0xff) / 256  # The lit fraction of the boundary pixel.
+        rest = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]  # Color above the fill boundary and of the progress fill.
         out = []
         for i in range(n):
-            if e == "temperature":
-                c = temp_rgb(pr["nozzle"]) if known else base
-            elif e == "thermometer":
+            if e in ("temperature", "thermometer"):
+                level = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(2 * math.pi * (i / n - x)))  # The wave level of this pixel, 0.25 to 1.
                 if not known:
-                    c = base
-                elif i < lit:
-                    c = temp_rgb(40 + (i + 0.5) / n * (top - 40))
+                    c = [v * level for v in base]
                 else:
-                    c = rest
+                    gc = [v * level for v in grad_rgb((i + 0.5) / n)]  # The waved gradient color of this pixel.
+                    if i < full:
+                        c = gc
+                    elif i == full:
+                        c = [gc[j] * boundary + rest[j] * (1 - boundary) for j in range(3)]
+                    else:
+                        c = rest
             elif e == "breathing":
                 c = [v * (0.15 + 0.85 * (0.5 - 0.5 * math.cos(2 * math.pi * x))) for v in base]
             elif e == "strobe":
@@ -523,7 +553,7 @@ class Mock:
             elif e == "color_cycle":
                 c = [v * 255 for v in colorsys.hsv_to_rgb((x * 0.2) % 1, 1, 1)]
             elif e == "rainbow":
-                c = [v * 255 for v in colorsys.hsv_to_rgb((i / n + x * 0.25) % 1, 1, 1)]
+                c = [v * 255 for v in colorsys.hsv_to_rgb((i / n - x * 0.25) % 1, 1, 1)]
             elif e == "cylon":
                 # Cylon: last: last LED index; s: unfolded head path; h: bouncing head; w: tail length; d: LEDs since the head passed i.
                 last = n - 1

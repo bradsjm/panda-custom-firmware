@@ -299,8 +299,31 @@ static bool live_error(void)
 }
 
 /**
+ * Margin in deg C by which a heater must be below its target to count as heating. A smaller gap is
+ * normal control ripple around a reached target.
+ */
+static const float k_heating_margin_c = 5.0f;
+
+/**
+ * Returns true when one heater is heating: its actual temperature and target are known, the target
+ * is above the cold point, and the heater is more than the margin below the target.
+ */
+static bool heater_heating(float actual, float target, float cold)
+{
+    return !isnan(actual) && !isnan(target) && target > cold && target - actual > k_heating_margin_c;
+}
+
+/** Returns true when the nozzle or the bed of the current snapshot is heating. */
+static bool printer_heating(void)
+{
+    return heater_heating(s_snap.nozzle, s_snap.nozzle_target, PD_FX_NOZZLE_COLD_C) ||
+           heater_heating(s_snap.bed, s_snap.bed_target, PD_FX_BED_COLD_C);
+}
+
+/**
  * Resolves the state that the printer mode shows this frame. Only a live link shows an error, the
- * finished hold, or a phase. Without a live link the unknown indication shows, which reports idle.
+ * finished hold, or a phase. The preparing phase shows heating while a heater is heating. Without a
+ * live link the unknown indication shows, which reports idle.
  */
 static pd_state_id_t resolve_state(void)
 {
@@ -314,7 +337,7 @@ static pd_state_id_t resolve_state(void)
         return PD_ST_FINISHED;
     }
     if (s_snap.phase == PD_PHASE_PREPARING) {
-        return PD_ST_PREPARING;
+        return printer_heating() ? PD_ST_HEATING : PD_ST_PREPARING;
     }
     if (s_snap.phase == PD_PHASE_PRINTING) {
         return PD_ST_PRINTING;
@@ -889,6 +912,8 @@ static void render_once(int64_t now_us)
     /* A stale or dead link keeps the last temperatures, which no longer describe the printer. */
     params.nozzle = s_snap.link == PD_LINK_LIVE ? s_snap.nozzle : NAN;
     params.nozzle_target = s_snap.link == PD_LINK_LIVE ? s_snap.nozzle_target : NAN;
+    params.bed = s_snap.link == PD_LINK_LIVE ? s_snap.bed : NAN;
+    params.bed_target = s_snap.link == PD_LINK_LIVE ? s_snap.bed_target : NAN;
     memset(&shown, 0, sizeof(shown));
     if ((plan.kind == PLAN_PROFILE || plan.kind == PLAN_ERROR) && plan.profile != NULL) {
         /* A stale or dead link keeps the last fan value, which no longer describes the printer. */

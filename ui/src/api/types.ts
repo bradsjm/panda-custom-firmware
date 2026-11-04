@@ -1,14 +1,14 @@
 /* Types for the device API in docs/API.md, limited to the fields that the UI reads. */
 
 /* Light profile names in lifecycle order. */
-export const STATES = ['idle', 'preparing', 'printing', 'paused', 'finished', 'error'] as const;
+export const STATES = ['idle', 'preparing', 'heating', 'printing', 'paused', 'finished', 'error'] as const;
 /* The printer state that one light profile belongs to. */
 export type LightState = typeof STATES[number];
 /* Effect names from API.md. */
 export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'temperature', 'thermometer', 'cylon'] as const;
 /* One light effect. */
 export type Fx = typeof FXS[number];
-/* The effects that follow the nozzle temperature instead of the profile speed and fill. */
+/* The effects that draw a temperature bar from a heater reading and ignore the progress fill. */
 export const TEMP_FXS: readonly Fx[] = ['temperature', 'thermometer'];
 /* Music effect names from API.md, in wire order. */
 export const MUSIC_FXS = ['pulse', 'level', 'beat', 'bloom', 'rings', 'flow', 'spark'] as const;

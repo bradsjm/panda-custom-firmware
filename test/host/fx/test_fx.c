@@ -323,140 +323,403 @@ static void test_strobe_speed_change(void)
     printf("strobe speed change ok\n");
 }
 
-/*
- * Temperature effects: the documented color scale, the thermometer fill, and the unknown-temperature
- * fallback.
- *
- * Justification. The contract is docs/API.md and docs/DESIGN.md section 7: a known nozzle
- * temperature gives blue at 40 deg C, red at 300 deg C, and a thermometer bar that fills by
- * (nozzle - 40) / (top - 40) with the temperature color of each LED; an unknown temperature gives the
- * profile color. The plausible defects are an off-by-one hue point (a cold nozzle shown non-blue), a
- * thermometer top taken from a zero or missing target, a wrong fill boundary, a thermometer that
- * ignores the rest color, and a fill profile that hides a temperature effect. No existing test covers
- * these: test_effects only checks the frame count, the untouched tail, and the old seven effects.
- */
-static void test_temperature(void)
+/* Returns 1 when two frames have the same count and pixels. */
+static int same_frame(const pd_fx_frame_t *a, const pd_fx_frame_t *b)
 {
+    return a->count == b->count && memcmp(a->px, b->px, a->count * sizeof(a->px[0])) == 0;
+}
+
+/* Returns the largest channel of a pixel. A gradient color has one channel at 255, so this is the wave level. */
+static int max_channel(const pd_fx_frame_t *frame, size_t index)
+{
+    int m = frame->px[index].r;
+
+    if (frame->px[index].g > m) {
+        m = frame->px[index].g;
+    }
+    if (frame->px[index].b > m) {
+        m = frame->px[index].b;
+    }
+    return m;
+}
+
+/* Renders one temperature effect on a 25-pixel bar with both heaters given. */
+static void render_temp(pd_fx_frame_t *frame, const pd_profile_t *profile, float nozzle, float nozzle_target,
+                        float bed, float bed_target, uint32_t time_ms)
+{
+    pd_fx_params_t in = {.count = 25, .time_ms = time_ms, .progress = -1, .nozzle = nozzle,
+                         .nozzle_target = nozzle_target, .bed = bed, .bed_target = bed_target};
+
+    pd_fx_render(frame, profile, &in);
+}
+
+/* Wave level of every pixel as the plain wave effect shows it for white, mapped to the 64..255 range of the bar. */
+static void wave_levels(int levels[25], uint32_t time_ms, uint8_t speed)
+{
+    pd_profile_t wave = solid_profile(PD_FX_WAVE, (pd_rgb_t){255, 255, 255}, speed);
     pd_fx_frame_t frame;
+    pd_fx_params_t in = {.count = 25, .time_ms = time_ms, .progress = -1};
+
+    pd_fx_render(&frame, &wave, &in);
+    for (size_t i = 0; i < 25; i++) {
+        levels[i] = 64 + frame.px[i].r * 191 / 255;
+    }
+}
+
+/* Scales one channel by a level like the engine does. */
+static uint8_t scaled(uint8_t value, int level)
+{
+    return (uint8_t)(((unsigned)value * (unsigned)level + 127u) / 255u);
+}
+
+/* Blends two channels like the engine does at Q8 boundary fraction frac (255 gives a). */
+static uint8_t blended(uint8_t a, uint8_t b, unsigned frac)
+{
+    return (uint8_t)(((unsigned)a * frac + (unsigned)b * (256u - frac)) >> 8);
+}
+
+/* One temperature source: its effect, cold point, a target, and temperatures at 1/2 and 1/4 of the bar to that target. */
+typedef struct {
+    pd_fx_t fx;      /* The effect that draws this source. */
+    float cold;      /* Cold point of the source in deg C. */
+    float target;    /* A target above the cold point. */
+    float half;      /* Temperature that fills half of the bar toward the target. */
+    float quarter;   /* Temperature that fills a quarter of the bar toward the target. */
+    float reached;   /* A target other than the first one, also above the cold point. */
+    float fb_half;   /* Temperature that fills half of the bar when the target is unknown. */
+} temp_source_t;
+
+static const temp_source_t k_sources[2] = {
+    {PD_FX_TEMPERATURE, 40.0f, 220.0f, 130.0f, 85.0f, 300.0f, 170.0f},
+    {PD_FX_THERMOMETER, 25.0f, 100.0f, 62.5f, 43.75f, 120.0f, 72.5f},
+};
+
+/* Renders a source with only its own heater known, so a bar that appears proves the source. */
+static void render_source(pd_fx_frame_t *frame, const temp_source_t *src, const pd_profile_t *profile, float actual,
+                          float target, uint32_t time_ms)
+{
+    if (src->fx == PD_FX_TEMPERATURE) {
+        render_temp(frame, profile, actual, target, NAN, NAN, time_ms);
+    } else {
+        render_temp(frame, profile, NAN, NAN, actual, target, time_ms);
+    }
+}
+
+/*
+ * Temperature effects: the temperature source of each effect.
+ *
+ * Justification. The contract is docs/API.md and docs/DESIGN.md section 7: `temperature` shows the nozzle
+ * (cold point 40 deg C, fallback top 300 deg C) and `thermometer` shows the bed (cold point 25 deg C,
+ * fallback top 120 deg C), and both draw the same bar from their own source. The plausible defects are an
+ * effect that still reads the nozzle after the rework (the thermometer ignoring a hot bed), the two
+ * effects swapped, a shared cold point or fallback top that gives the bed the nozzle scale, and a target at
+ * or below the cold point (heater off) taken as the top. No existing test covers these: the old tests only
+ * set the nozzle, so they cannot tell the sources apart.
+ */
+static void test_temperature_sources(void)
+{
+    pd_fx_frame_t a, b;
+    pd_rgb_t color = {10, 20, 30};
+    pd_profile_t tp = solid_profile(PD_FX_TEMPERATURE, color, 50);
+    pd_profile_t bp = solid_profile(PD_FX_THERMOMETER, color, 50);
+
+    /* The temperature effect ignores the bed, and follows the nozzle. */
+    render_temp(&a, &tp, 130.0f, 220.0f, 20.0f, 0.0f, 100);
+    render_temp(&b, &tp, 130.0f, 220.0f, 100.0f, 110.0f, 100);
+    CHECK(same_frame(&a, &b));
+    render_temp(&b, &tp, 60.0f, 220.0f, 20.0f, 0.0f, 100);
+    CHECK(!same_frame(&a, &b));
+
+    /* The thermometer ignores the nozzle, and follows the bed. */
+    render_temp(&a, &bp, 20.0f, 0.0f, 62.5f, 100.0f, 100);
+    render_temp(&b, &bp, 250.0f, 260.0f, 62.5f, 100.0f, 100);
+    CHECK(same_frame(&a, &b));
+    render_temp(&b, &bp, 20.0f, 0.0f, 40.0f, 100.0f, 100);
+    CHECK(!same_frame(&a, &b));
+
+    /* Each effect scales to its own heater: the same fraction of each scale gives the same bar. */
+    render_temp(&a, &tp, 130.0f, 220.0f, NAN, NAN, 100);
+    render_temp(&b, &bp, NAN, NAN, 62.5f, 100.0f, 100);
+    CHECK(same_frame(&a, &b));
+
+    /* An unknown actual temperature of the own source gives the profile color even when the other heater is known. */
+    render_temp(&a, &tp, NAN, 220.0f, 60.0f, 60.0f, 0);
+    render_temp(&b, &bp, 200.0f, 220.0f, NAN, 60.0f, 0);
+    for (size_t i = 0; i < 25; i++) {
+        /* A profile color of (10, 20, 30) keeps its channel order at every wave level. */
+        CHECK(a.px[i].b >= a.px[i].g && a.px[i].g >= a.px[i].r);
+        CHECK(b.px[i].b >= b.px[i].g && b.px[i].g >= b.px[i].r);
+    }
+    CHECK(same_frame(&a, &b));
+
+    /* A target at or below the cold point, or no target, uses the fallback top: half of it fills 12.5 pixels. */
+    for (size_t s = 0; s < 2; s++) {
+        const temp_source_t *src = &k_sources[s];
+        pd_profile_t p = solid_profile(src->fx, color, 50);
+        pd_fx_frame_t ref;
+
+        render_source(&ref, src, &p, src->fb_half, NAN, 100);
+        render_source(&a, src, &p, src->fb_half, 0.0f, 100);
+        render_source(&b, src, &p, src->fb_half, src->cold, 100);
+        CHECK(same_frame(&ref, &a) && same_frame(&ref, &b));
+        /* A bar of 12.5 pixels: 12 lit and a boundary pixel, then the rest color. */
+        CHECK(px_is(&ref, 13, 0, 0, 0) && px_is(&ref, 24, 0, 0, 0) && !px_is(&ref, 12, 0, 0, 0));
+        /* A target just above the cold point is a real target: halfway to it is half of the bar. */
+        render_source(&a, src, &p, src->cold + 1.0f, src->cold + 2.0f, 100);
+        render_source(&b, src, &p, src->half, src->target, 100);
+        CHECK(same_frame(&a, &b));
+    }
+    printf("temperature sources ok\n");
+}
+
+/*
+ * Temperature effects: the fill fraction, the boundary pixel, and the rest color.
+ *
+ * Justification. The contract is docs/DESIGN.md section 7: frac = clamp((actual - cold) / (top - cold), 0,
+ * 1), a known temperature lights at least one LED, the lit length uses Q8 boundary math (full pixels, one
+ * boundary pixel blended toward `rest` by the unlit fraction), and every pixel above the boundary shows
+ * `rest`. The plausible defects are an off-by-one boundary index, a boundary that is not blended or blended
+ * the wrong way, a bar that is empty at the cold point or below it, a bar that is not full at the target,
+ * a rest color that is not used above the boundary, and a boundary pixel that drops the wave. No existing
+ * test covers these for the bed source, and the old thermometer tests asserted the absolute-scale colors,
+ * which the contract replaces.
+ */
+static void test_temperature_fill(void)
+{
     pd_rgb_t color = {10, 20, 30};
 
-    /* The plain temperature effect shows one scale color on the whole bar. */
-    {
-        /* Temperature and the color the whole bar must show. */
-        static const struct {
-            float temp;
-            uint8_t r, g, b;
-        } cases[] = {
-            {20.0f, 0, 0, 255},   {40.0f, 0, 0, 255},  {170.0f, 0, 255, 0},
-            {300.0f, 255, 0, 0},  {350.0f, 255, 0, 0},
-        };
-        pd_profile_t profile = solid_profile(PD_FX_TEMPERATURE, color, 50);
+    for (size_t s = 0; s < 2; s++) {
+        const temp_source_t *src = &k_sources[s];
+        pd_profile_t p = solid_profile(src->fx, color, 50);
+        pd_fx_frame_t full, x;
+        pd_rgb_t rest = {5, 9, 13};
 
-        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-            pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = cases[c].temp};
-            pd_fx_render(&frame, &profile, &in);
-            for (size_t i = 0; i < 25; i++) {
-                CHECK(px_is(&frame, i, cases[c].r, cases[c].g, cases[c].b));
+        p.rest = rest;
+        render_source(&full, src, &p, src->target, src->target, 321);
+        /* A reached target fills the bar with colors, never the rest color. */
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(!px_is(&full, i, rest.r, rest.g, rest.b));
+        }
+
+        /* Half of the bar: 12 pixels, a boundary at 50 percent, then the rest color. */
+        render_source(&x, src, &p, src->half, src->target, 321);
+        for (size_t i = 0; i < 12; i++) {
+            CHECK(px_is(&x, i, full.px[i].r, full.px[i].g, full.px[i].b));
+        }
+        CHECK(px_is(&x, 12, blended(full.px[12].r, rest.r, 128), blended(full.px[12].g, rest.g, 128),
+                    blended(full.px[12].b, rest.b, 128)));
+        for (size_t i = 13; i < 25; i++) {
+            CHECK(px_is(&x, i, rest.r, rest.g, rest.b));
+        }
+
+        /* A quarter of the bar: 6 pixels, a boundary at 25 percent. */
+        render_source(&x, src, &p, src->quarter, src->target, 321);
+        for (size_t i = 0; i < 6; i++) {
+            CHECK(px_is(&x, i, full.px[i].r, full.px[i].g, full.px[i].b));
+        }
+        CHECK(px_is(&x, 6, blended(full.px[6].r, rest.r, 64), blended(full.px[6].g, rest.g, 64),
+                    blended(full.px[6].b, rest.b, 64)));
+        for (size_t i = 7; i < 25; i++) {
+            CHECK(px_is(&x, i, rest.r, rest.g, rest.b));
+        }
+
+        /* At the cold point and below it, and just above it, one pixel is lit and the next is the rest color. */
+        static const float below[] = {-50.0f, 0.0f, 0.001f};
+        for (size_t k = 0; k < sizeof(below) / sizeof(below[0]); k++) {
+            render_source(&x, src, &p, src->cold + below[k], src->target, 321);
+            CHECK(px_is(&x, 0, full.px[0].r, full.px[0].g, full.px[0].b));
+            for (size_t i = 1; i < 25; i++) {
+                CHECK(px_is(&x, i, rest.r, rest.g, rest.b));
             }
         }
+
+        /* At the target and above it, every pixel is lit like the full bar. */
+        render_source(&x, src, &p, src->target + 100.0f, src->target, 321);
+        CHECK(same_frame(&x, &full));
     }
+    printf("temperature fill ok\n");
+}
 
-    /* An unknown nozzle temperature keeps the profile color. */
-    {
-        pd_profile_t profile = solid_profile(PD_FX_TEMPERATURE, color, 50);
-        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = NAN};
-        pd_fx_render(&frame, &profile, &in);
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(px_is(&frame, i, 10, 20, 30));
+/*
+ * Temperature effects: the position gradient.
+ *
+ * Justification. The contract is docs/DESIGN.md section 7: the base color of LED i is the gradient at the
+ * bar position k = (i + 0.5) / n, hue 172 * (1 - k) on the 256-step wheel, blue at the first pixel and
+ * red at the last, and it depends on the position, not on the absolute temperature. The plausible defects
+ * are the old absolute scale (colors that shift with the temperature or the target), a reversed gradient,
+ * and a hue taken at the pixel edge instead of its center. test_temperature_fill catches a gradient that is
+ * stretched over the lit part only. No other test covers these: the old tests asserted colors for fixed
+ * temperatures.
+ */
+static void test_temperature_gradient(void)
+{
+    pd_rgb_t color = {10, 20, 30};
+
+    for (size_t s = 0; s < 2; s++) {
+        const temp_source_t *src = &k_sources[s];
+        pd_profile_t p = solid_profile(src->fx, color, 50);
+        pd_fx_frame_t full, other;
+
+        render_source(&full, src, &p, src->target, src->target, 700);
+        /* A different target gives the same colors for a reached target. */
+        render_source(&other, src, &p, src->reached, src->reached, 700);
+        CHECK(same_frame(&full, &other));
+        /* Blue at the first pixel (hue 169), green in the middle (hue 86), red at the last pixel (hue 3). */
+        CHECK(full.px[0].r == 0 && full.px[0].b > full.px[0].g);
+        CHECK(full.px[12].g > full.px[12].r && full.px[12].g > full.px[12].b);
+        CHECK(full.px[24].b == 0 && full.px[24].r > full.px[24].g);
+        /* Blue falls and red rises over the bar, measured against the wave level of each pixel. */
+        CHECK(full.px[0].b * 255 / max_channel(&full, 0) > full.px[8].b * 255 / max_channel(&full, 8));
+        CHECK(full.px[24].r * 255 / max_channel(&full, 24) > full.px[16].r * 255 / max_channel(&full, 16));
+    }
+    printf("temperature gradient ok\n");
+}
+
+/*
+ * Temperature effects: the wave animation.
+ *
+ * Justification. The contract is docs/DESIGN.md section 7: the lit part always animates with the wave of
+ * PD_FX_WAVE at the profile speed (offset = i*256/n - phase, moving from pixel 0 toward the last pixel),
+ * and scales each color by 64 + sine * 191 / 255, so the colors never go dark (about 25 percent at the
+ * lowest). The plausible defects are a static bar, a wave that runs toward pixel 0, a wave with another
+ * phase or spread than the wave effect, a level floor of zero (colors that go black), a floor that is
+ * not applied to the boundary, and a wave that ignores the speed. No existing test covers these: the old
+ * temperature effects did not animate at all.
+ */
+static void test_temperature_wave(void)
+{
+    pd_rgb_t color = {10, 20, 30};
+
+    for (size_t s = 0; s < 2; s++) {
+        const temp_source_t *src = &k_sources[s];
+        pd_profile_t p = solid_profile(src->fx, color, 50);
+        uint32_t period = pd_fx_period_ms(50);
+        pd_fx_frame_t frame, at0, at1;
+        int lowest = 255;
+
+        /* The level of each pixel (its largest channel) follows the wave effect at several times and speeds. */
+        static const uint32_t times[] = {0u, 1u, 333u, 1111u, 1999u, 123456u};
+        static const uint8_t speeds[] = {50u, 20u, 100u};
+        for (size_t k = 0; k < 3; k++) {
+            p.speed = speeds[k];
+            for (size_t t = 0; t < sizeof(times) / sizeof(times[0]); t++) {
+                int levels[25];
+                wave_levels(levels, times[t], speeds[k]);
+                render_source(&frame, src, &p, src->target, src->target, times[t]);
+                for (size_t i = 0; i < 25; i++) {
+                    CHECK(max_channel(&frame, i) == levels[i]);
+                }
+            }
+        }
+        p.speed = 50;
+
+        /* The floor: over a full period, no lit pixel falls below 64 of 255, and the dip reaches it. */
+        for (uint32_t t = 0; t < period; t += 7) {
+            render_source(&frame, src, &p, src->target, src->target, t);
+            for (size_t i = 0; i < 25; i++) {
+                int level = max_channel(&frame, i);
+                CHECK(level >= 64);
+                if (level < lowest) {
+                    lowest = level;
+                }
+            }
+        }
+        CHECK(lowest >= 64 && lowest <= 66);
+
+        /* The boundary pixel keeps the wave level: its unblended part never goes dark. */
+        render_source(&frame, src, &p, src->half, src->target, 0);
+        CHECK(!px_is(&frame, 12, 0, 0, 0));
+
+        /* The bar animates, and it repeats after one period. */
+        render_source(&at0, src, &p, src->target, src->target, 0);
+        render_source(&at1, src, &p, src->target, src->target, period / 4u);
+        CHECK(!same_frame(&at0, &at1));
+        render_source(&at1, src, &p, src->target, src->target, period);
+        CHECK(same_frame(&at0, &at1));
+
+        /* The wave moves toward the last pixel: a short time later the pattern matches the old one shifted up. */
+        render_source(&at1, src, &p, src->target, src->target, period / 16u);
+        {
+            int up = 0, down = 0;
+            for (size_t i = 3; i < 22; i++) {
+                int d_up = max_channel(&at1, i) - max_channel(&at0, i - 1);
+                int d_down = max_channel(&at1, i) - max_channel(&at0, i + 1);
+                up += d_up < 0 ? -d_up : d_up;
+                down += d_down < 0 ? -d_down : d_down;
+            }
+            CHECK(up < down);
+        }
+
+        /* A faster speed gives a different frame at the same time, and the period follows the speed. */
+        {
+            pd_profile_t fast = solid_profile(src->fx, color, 100);
+            render_source(&at0, src, &p, src->target, src->target, 300);
+            render_source(&at1, src, &fast, src->target, src->target, 300);
+            CHECK(!same_frame(&at0, &at1));
+            render_source(&at0, src, &fast, src->target, src->target, 0);
+            render_source(&at1, src, &fast, src->target, src->target, pd_fx_period_ms(100));
+            CHECK(same_frame(&at0, &at1));
         }
     }
+    printf("temperature wave ok\n");
+}
 
-    /* The progress fill does not apply to the temperature effects. */
-    {
-        pd_profile_t profile = solid_profile(PD_FX_TEMPERATURE, color, 50);
-        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = 47, .nozzle = 300.0f};
-        profile.fill = true;
-        pd_fx_render(&frame, &profile, &in);
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(px_is(&frame, i, 255, 0, 0));
+/*
+ * Temperature effects: an unknown temperature and the ignored fill option.
+ *
+ * Justification. The contract is docs/DESIGN.md section 7: with an unknown actual temperature the whole bar
+ * shows the profile `color` with the same wave and the same 25 percent floor, and both effects ignore
+ * `fill`. The plausible defects are a flat or black bar when the temperature is unknown (the old effect
+ * used a static fill), a missing floor on the fallback color, a rest color or a boundary that leaks into
+ * the unknown bar, a progress fill that cuts the bar, and a known target that still shapes the unknown
+ * bar. No existing test covers the wave and floor of the unknown bar or the fill option on the bed source.
+ */
+static void test_temperature_unknown_and_fill(void)
+{
+    pd_rgb_t color = {200, 100, 50};
+
+    for (size_t s = 0; s < 2; s++) {
+        const temp_source_t *src = &k_sources[s];
+        pd_profile_t p = solid_profile(src->fx, color, 50);
+        pd_fx_frame_t frame, other;
+        static const uint32_t times[] = {0u, 500u, 1234u, 1999u};
+
+        p.rest = (pd_rgb_t){9, 9, 9};
+        for (size_t t = 0; t < sizeof(times) / sizeof(times[0]); t++) {
+            int levels[25];
+            wave_levels(levels, times[t], 50);
+            /* The unknown bar is the profile color on every pixel, waved, with a known target of this source. */
+            render_source(&frame, src, &p, NAN, src->target, times[t]);
+            for (size_t i = 0; i < 25; i++) {
+                CHECK(px_is(&frame, i, scaled(color.r, levels[i]), scaled(color.g, levels[i]),
+                            scaled(color.b, levels[i])));
+            }
+            /* The target and the other heater do not change it. */
+            render_source(&other, src, &p, NAN, NAN, times[t]);
+            CHECK(same_frame(&frame, &other));
+        }
+
+        /* Both effects ignore fill: a fill profile with a known progress draws the same frame. */
+        for (int known = 0; known < 2; known++) {
+            pd_profile_t filled = p;
+            pd_fx_frame_t plain, with_fill;
+            float actual = known ? src->half : NAN;
+            pd_fx_params_t in = {.count = 25, .time_ms = 700, .progress = 47};
+
+            filled.fill = true;
+            if (src->fx == PD_FX_TEMPERATURE) {
+                in.nozzle = actual;
+                in.nozzle_target = src->target;
+            } else {
+                in.bed = actual;
+                in.bed_target = src->target;
+            }
+            pd_fx_render(&plain, &p, &in);
+            pd_fx_render(&with_fill, &filled, &in);
+            CHECK(same_frame(&plain, &with_fill));
         }
     }
-
-    /* The thermometer keeps the profile color while the temperature is unknown. */
-    {
-        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
-        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = NAN, .nozzle_target = 220.0f};
-        pd_fx_render(&frame, &profile, &in);
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(px_is(&frame, i, 10, 20, 30));
-        }
-    }
-
-    /* Half of a 40..220 scale fills 12.5 of 25 pixels: 12 lit, one blended boundary, then the rest. */
-    {
-        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
-        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 130.0f, .nozzle_target = 220.0f};
-        pd_fx_render(&frame, &profile, &in);
-        for (size_t i = 0; i < 12; i++) {
-            CHECK(!px_is(&frame, i, 0, 0, 0));
-        }
-        CHECK(px_is(&frame, 12, 0, 127, 77));
-        for (size_t i = 13; i < 25; i++) {
-            CHECK(px_is(&frame, i, 0, 0, 0));
-        }
-
-        /* The same fill uses the rest color above the boundary. */
-        profile.rest = (pd_rgb_t){5, 5, 5};
-        pd_fx_render(&frame, &profile, &in);
-        CHECK(px_is(&frame, 12, 2, 130, 79));
-        for (size_t i = 13; i < 25; i++) {
-            CHECK(px_is(&frame, i, 5, 5, 5));
-        }
-    }
-
-    /* A zero or missing target falls back to the 300 deg C scale. */
-    {
-        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
-        pd_fx_params_t off = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 170.0f, .nozzle_target = 0.0f};
-        pd_fx_params_t unknown = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 170.0f, .nozzle_target = NAN};
-
-        pd_fx_render(&frame, &profile, &off);
-        CHECK(px_is(&frame, 12, 0, 127, 0));
-        CHECK(px_is(&frame, 13, 0, 0, 0));
-        pd_fx_render(&frame, &profile, &unknown);
-        CHECK(px_is(&frame, 12, 0, 127, 0));
-    }
-
-    /* A cold nozzle lights one pixel and never uses the rest color on it. */
-    {
-        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
-        pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 20.0f, .nozzle_target = 220.0f};
-        pd_fx_render(&frame, &profile, &in);
-        CHECK(frame.px[0].r == 0 && frame.px[0].b == 255);
-        for (size_t i = 1; i < 25; i++) {
-            CHECK(px_is(&frame, i, 0, 0, 0));
-        }
-    }
-
-    /* A reached target lights every pixel and ends warm, not blue. */
-    {
-        pd_profile_t profile = solid_profile(PD_FX_THERMOMETER, color, 50);
-        pd_fx_params_t at = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 220.0f, .nozzle_target = 220.0f};
-        pd_fx_params_t over = {.count = 25, .time_ms = 0, .progress = -1, .nozzle = 250.0f, .nozzle_target = 220.0f};
-
-        pd_fx_render(&frame, &profile, &at);
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(!px_is(&frame, i, 0, 0, 0));
-        }
-        CHECK(frame.px[24].b == 0);
-        CHECK(frame.px[0].b == 255);
-        pd_fx_render(&frame, &profile, &over);
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(!px_is(&frame, i, 0, 0, 0));
-        }
-        CHECK(frame.px[24].b == 0);
-    }
-    printf("temperature effects ok\n");
+    printf("temperature unknown and fill ok\n");
 }
 
 /*
@@ -583,6 +846,63 @@ static void test_effects(void)
         CHECK(px_is(&frame, 11, 191, 191, 192));
         for (size_t i = 12; i < 25; i++) {
             CHECK(px_is(&frame, i, 1, 2, 3));
+        }
+    }
+
+    /*
+     * Wave with fill, and wave and rainbow direction. Contract: the UI preview (ui/src/lib/fx.ts) animates the effect
+     * on the done part of a fill bar and moves the wave crest and the rainbow from pixel 0 toward the last pixel. It
+     * fails if fill falls back to a static bar, if the effect leaks above the boundary, or if the wave or the rainbow
+     * runs toward pixel 0 again. The static fill test above cannot see these defects, because a static effect does
+     * not change over time, and test_effects checks only frame counts for the animated effects.
+     */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_WAVE, (pd_rgb_t){255, 255, 255}, 50);
+        pd_fx_params_t start = {.count = 25, .time_ms = 0, .progress = 47};
+        pd_fx_params_t later = start;
+        pd_fx_frame_t plain;
+        pd_fx_frame_t a;
+        size_t peak_a = 0;
+        size_t peak_b = 0;
+        bool moved = false;
+        later.time_ms = pd_fx_period_ms(50) / 8u;
+        /* Unfilled frames: the crest moves toward higher pixel indexes. */
+        pd_fx_render(&a, &profile, &start);
+        pd_fx_render(&plain, &profile, &later);
+        for (size_t i = 1; i < 25; i++) {
+            if (a.px[i].r > a.px[peak_a].r) peak_a = i;
+            if (plain.px[i].r > plain.px[peak_b].r) peak_b = i;
+        }
+        CHECK(peak_b > peak_a && peak_b - peak_a <= 4);
+        /* Filled frame: the done part matches the unfilled wave and animates; the rest stays the rest color. */
+        profile.fill = true;
+        profile.rest = (pd_rgb_t){1, 2, 3};
+        pd_fx_render(&frame, &profile, &later);
+        for (size_t i = 0; i < 11; i++) {
+            CHECK(px_is(&frame, i, plain.px[i].r, plain.px[i].g, plain.px[i].b));
+            moved = moved || frame.px[i].r != a.px[i].r;
+        }
+        CHECK(moved);
+        for (size_t i = 12; i < 25; i++) {
+            CHECK(px_is(&frame, i, 1, 2, 3));
+        }
+    }
+
+    /*
+     * Rainbow direction, justified by the contract above: the preview moves the rainbow toward the last pixel, and a
+     * rainbow that runs toward pixel 0 again fails here. A phase step of 32 on 16 pixels (16 hue steps each) shifts
+     * the pattern exactly 2 pixels up. No other test compares rainbow frames over time.
+     */
+    {
+        pd_profile_t profile = solid_profile(PD_FX_RAINBOW, (pd_rgb_t){255, 255, 255}, 50);
+        pd_fx_params_t start = {.count = 16, .time_ms = 0, .progress = -1};
+        pd_fx_params_t later = start;
+        pd_fx_frame_t a;
+        later.time_ms = (pd_fx_period_ms(50) * 32u + 255u) / 256u;
+        pd_fx_render(&a, &profile, &start);
+        pd_fx_render(&frame, &profile, &later);
+        for (size_t i = 0; i + 2 < 16; i++) {
+            CHECK(px_is(&frame, i + 2, a.px[i].r, a.px[i].g, a.px[i].b));
         }
     }
 
@@ -759,12 +1079,19 @@ static double circ_delta(double a, double b)
     return d;
 }
 
+/*
+ * Justification (changed list). The contract is docs/DESIGN.md section 7: the two temperature effects animate
+ * with the wave period, so a speed change (a fan that follows speed_fan) must keep their position in the
+ * cycle like the other animated effects. The plausible defect is a missing cycle length for them in the
+ * clock, which makes the wave jump on every speed step. No existing test covers it: the list held only the
+ * seven older animated effects, and the old temperature effects had no cycle.
+ */
 static void test_clock_continuity(void)
 {
     /* Speed steps, like a fan that rises and falls under a profile with a minimum. */
     static const uint8_t speeds[] = {20, 20, 20, 36, 52, 68, 84, 100, 100, 60, 25, 20, 20, 90, 20};
     static const pd_fx_t fxs[] = {PD_FX_BREATHING, PD_FX_STROBE, PD_FX_WAVE, PD_FX_MARQUEE, PD_FX_COLOR_CYCLE,
-                                  PD_FX_RAINBOW, PD_FX_CYLON};
+                                  PD_FX_RAINBOW, PD_FX_TEMPERATURE, PD_FX_THERMOMETER, PD_FX_CYLON};
 
     for (size_t k = 0; k < sizeof(fxs) / sizeof(fxs[0]); k++) {
         pd_fx_t fx = fxs[k];
@@ -1624,7 +1951,11 @@ int main(void)
     test_strobe();
     test_strobe_speed_change();
     test_effects();
-    test_temperature();
+    test_temperature_sources();
+    test_temperature_fill();
+    test_temperature_gradient();
+    test_temperature_wave();
+    test_temperature_unknown_and_fill();
     test_cylon();
     test_music_glow();
     test_music_pulse();

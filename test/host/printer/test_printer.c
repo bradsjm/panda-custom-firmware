@@ -92,6 +92,68 @@ static void test_phase_map(void)
     CHECK(pd_bp_phase_from_gcode_state("") == PD_PHASE_UNKNOWN);
 }
 
+/* Merges one inline JSON report and expects it to be merged. */
+static void merged_json(pd_bp_state_t *st, const char *j)
+{
+    CHECK(pd_bp_merge(st, j, strlen(j), NULL) == PD_BP_MERGED);
+}
+
+/*
+ * Contract: Bambu RUNNING at layer_num 0 is the start G-code (heating, homing, leveling), so the shared phase is
+ * preparing until layer 1, and implicit print_error recovery follows the reported gcode_state, not that refinement.
+ * Fails if RUNNING at layer 0 shows printing, if a layer-only delta does not re-derive the phase, if the start
+ * sequence counts as a second job, if a layer-only delta clears a live error, or if PREPARE to RUNNING no longer
+ * clears an old error. test_phase_map covers only the token table; test_print_error never crosses this refinement.
+ */
+static void test_start_sequence(void)
+{
+    pd_bp_state_t st;
+    uint32_t gen;
+    pd_bp_reset(&st);
+    /* Recorded P1S start: PREPARE carries the old job's layer, then RUNNING runs the start G-code at layer 0. */
+    merged_json(&st, "{\"print\":{\"gcode_state\":\"IDLE\",\"stg_cur\":255,\"layer_num\":500}}");
+    merged_json(&st, "{\"print\":{\"gcode_state\":\"PREPARE\",\"stg_cur\":77}}");
+    gen = st.snap.job_gen;
+    merged_json(&st, "{\"print\":{\"gcode_state\":\"RUNNING\",\"stg_cur\":255,\"layer_num\":0,\"mc_percent\":0}}");
+    CHECK(st.snap.phase == PD_PHASE_PREPARING && st.snap.job_gen == gen);
+    merged_json(&st, "{\"print\":{\"stg_cur\":2}}");
+    CHECK(st.snap.phase == PD_PHASE_PREPARING);
+    /* The first layer starts the print, in a delta without gcode_state. */
+    merged_json(&st, "{\"print\":{\"stg_cur\":0,\"layer_num\":1,\"mc_percent\":1}}");
+    CHECK(st.snap.phase == PD_PHASE_PRINTING && st.snap.job_gen == gen);
+    /* A filament change after layer 1 stays printing. */
+    merged_json(&st, "{\"print\":{\"stg_cur\":4,\"layer_num\":40}}");
+    CHECK(st.snap.phase == PD_PHASE_PRINTING);
+    /* A later gcode_state other than RUNNING ends the refinement. */
+    merged_json(&st, "{\"print\":{\"gcode_state\":\"FINISH\",\"stg_cur\":255}}");
+    merged_json(&st, "{\"print\":{\"layer_num\":0}}");
+    CHECK(st.snap.phase == PD_PHASE_FINISHED);
+
+    /* A layer-only delta keeps a live error; it is no protocol recovery. */
+    pd_bp_reset(&st);
+    merged_json(&st, "{\"print\":{\"gcode_state\":\"RUNNING\",\"layer_num\":0,\"print_error\":5}}");
+    merged_json(&st, "{\"print\":{\"layer_num\":1}}");
+    CHECK(st.snap.phase == PD_PHASE_PRINTING && st.snap.print_error == 5 && st.snap.error);
+    /* PREPARE to RUNNING at layer 0 is a fresh transition, so it clears an omitted old error. */
+    pd_bp_reset(&st);
+    merged_json(&st, "{\"print\":{\"gcode_state\":\"PREPARE\",\"print_error\":5}}");
+    merged_json(&st, "{\"print\":{\"gcode_state\":\"RUNNING\",\"layer_num\":0}}");
+    CHECK(st.snap.phase == PD_PHASE_PREPARING && st.snap.print_error == 0 && !st.snap.error);
+    /* A relay snapshot replaces a direct RUNNING, so the next direct RUNNING is a fresh recovery from its pause. */
+    {
+        pd_printer_snapshot_t peer;
+        pd_bp_reset(&st);
+        merged_json(&st, "{\"print\":{\"gcode_state\":\"RUNNING\",\"layer_num\":3}}");
+        peer = st.snap;
+        peer.phase = PD_PHASE_PAUSED;
+        peer.print_error = 5;
+        peer.error = true;
+        pd_bp_apply_peer(&st, &peer, false);
+        merged_json(&st, "{\"print\":{\"gcode_state\":\"RUNNING\",\"layer_num\":3}}");
+        CHECK(st.snap.phase == PD_PHASE_PRINTING && st.snap.print_error == 0 && !st.snap.error);
+    }
+}
+
 static void test_print_error(void)
 {
     pd_bp_state_t st;
@@ -757,6 +819,7 @@ int main(void)
 {
     test_full_and_delta();
     test_phase_map();
+    test_start_sequence();
     test_print_error();
     test_hms();
     test_finish_and_jobs();

@@ -164,11 +164,11 @@ static pd_rgb_t hue_rgb(uint8_t hue)
     return color;
 }
 
-/** Cold point of the temperature scale: 40 deg C shows pure blue. */
-static const float k_temp_cold = 40.0f;
+/** Top of the nozzle bar when the target is unknown or not above the cold point, in deg C. */
+static const float k_nozzle_top_c = 300.0f;
 
-/** Hot point of the temperature scale: 300 deg C and above shows pure red. */
-static const float k_temp_hot = 300.0f;
+/** Top of the bed bar when the target is unknown or not above the cold point, in deg C. */
+static const float k_bed_top_c = 120.0f;
 
 /** Hue of pure blue on the 256-step wheel. */
 static const uint8_t k_hue_blue = 172u;
@@ -185,20 +185,75 @@ static pd_rgb_t blend_q8(pd_rgb_t a, pd_rgb_t b, uint8_t frac)
     return out;
 }
 
-/** Returns the color of a temperature: blue at 40 deg C, red at 300 deg C, through the wheel. */
-static pd_rgb_t temp_color(float temp)
+/**
+ * Renders a temperature bar. The bar fills from pixel 0 toward the target, one blended boundary pixel, then the rest
+ * color. Each lit pixel shows its place on the bar as a blue-to-red gradient, scaled by a wave that moves toward the
+ * last pixel. An unknown actual temperature shows the profile color with the same wave on the whole bar.
+ */
+static void render_temp_bar(pd_fx_frame_t *out, const pd_profile_t *profile, float actual, float target, float cold,
+                            float fallback_top, uint8_t phase)
 {
-    /* Position on the scale, 0 at the cold point and 1 at the hot point. */
-    float k = (temp - k_temp_cold) / (k_temp_hot - k_temp_cold);
+    /* The pixel count of the frame. */
+    size_t n = out->count;
+    /* Top of the scale: the target when it is above the cold point, otherwise the fallback top. */
+    float top = (!isnan(target) && target > cold) ? target : fallback_top;
+    /* Filled fraction of the bar, 0 at the cold point and 1 at the top. */
+    float frac = 0.0f;
+    /* Lit length in 1/256 pixel units, so the boundary fraction stays exact. */
+    uint32_t lit_q8 = (uint32_t)n * 256u;
+    /* Number of fully lit pixels. */
+    size_t full;
+    /* Lit fraction of the boundary pixel, 0..255. */
+    uint8_t bfrac;
 
-    /* NaN and values below the cold point both give 0. */
-    if (!(k > 0.0f)) {
-        k = 0.0f;
+    if (!isnan(actual)) {
+        frac = (actual - cold) / (top - cold);
+        /* A value below the cold point, and NaN from an infinite input, give an empty bar. */
+        if (!(frac > 0.0f)) {
+            frac = 0.0f;
+        }
+        if (frac > 1.0f) {
+            frac = 1.0f;
+        }
+        lit_q8 = (uint32_t)(frac * (float)n * 256.0f);
+        /* A known temperature always lights the first pixel. */
+        if (lit_q8 < 256u) {
+            lit_q8 = 256u;
+        }
     }
-    if (k > 1.0f) {
-        k = 1.0f;
+    full = lit_q8 >> 8;
+    bfrac = (uint8_t)(lit_q8 & 0xFFu);
+    /* The index walks the valid pixels. */
+    for (size_t i = 0; i < out->count; i++) {
+        /* The phase offset of this pixel, the same spread and direction as the wave effect. */
+        uint8_t offset = (uint8_t)(((uint32_t)i * 256u) / n - phase);
+        /* The wave level of this pixel, 64..255, so the bar never goes dark. */
+        uint8_t level = (uint8_t)(64u + (uint32_t)k_sine[offset] * 191u / 255u);
+        /* The base color: the profile color when the temperature is unknown, else the gradient at this position. */
+        pd_rgb_t base = profile->color;
+        /* The waved color of this pixel. */
+        pd_rgb_t lit;
+
+        if (!isnan(actual)) {
+            /* Hue of the bar position k = (i + 0.5) / n: blue * (1 - k) rounded, blue at the first pixel, red at the last. */
+            uint32_t hue = ((uint32_t)k_hue_blue * (2u * (uint32_t)n - 2u * (uint32_t)i - 1u) + (uint32_t)n) /
+                           (2u * (uint32_t)n);
+
+            base = hue_rgb((uint8_t)hue);
+        }
+        lit.r = scale_u8(base.r, level);
+        lit.g = scale_u8(base.g, level);
+        lit.b = scale_u8(base.b, level);
+        if (i < full) {
+            out->px[i] = lit;
+        } else if (i == full) {
+            /* The boundary pixel blends its waved color with the rest color. */
+            out->px[i] = blend_q8(lit, profile->rest, bfrac);
+        } else {
+            /* Everything above the boundary uses the rest color. */
+            out->px[i] = profile->rest;
+        }
     }
-    return hue_rgb((uint8_t)((float)k_hue_blue * (1.0f - k) + 0.5f));
 }
 
 /** Returns the animation period of a speed value, clamped to 1..100. */
@@ -242,6 +297,8 @@ static uint32_t cycle_ms(pd_fx_t fx, uint8_t speed)
     case PD_FX_MARQUEE:
     case PD_FX_COLOR_CYCLE:
     case PD_FX_RAINBOW:
+    case PD_FX_TEMPERATURE:
+    case PD_FX_THERMOMETER:
     case PD_FX_CYLON:
         return period;
     case PD_FX_STROBE:
@@ -321,26 +378,17 @@ uint32_t pd_fx_clock_tick(pd_fx_clock_t *clock, uint32_t time_ms, pd_fx_t fx, ui
     return anim;
 }
 
-/** Renders a progress bar with full pixels, one boundary pixel, and the rest color. */
-void pd_fx_fill(pd_fx_frame_t *out, size_t count, pd_rgb_t color, pd_rgb_t rest, int progress)
+/**
+ * Masks a rendered frame to a progress bar: pixels below the boundary keep their color, the boundary pixel blends
+ * toward the rest color by its unlit fraction, and every pixel above it uses the rest color. progress is 0..100.
+ */
+static void fill_mask(pd_fx_frame_t *out, pd_rgb_t rest, int progress)
 {
-    /* The clamped pixel count. */
-    size_t n = clamp_count(count);
-    /* The clamped progress, with -1 kept for an unknown value. */
+    /* The pixel count of the rendered frame. */
+    size_t n = out->count;
+    /* The progress, clamped to 100. */
     int p = progress;
 
-    if (out == NULL) {
-        return;
-    }
-    out->count = n;
-    if (n == 0) {
-        return;
-    }
-    if (p < 0) {
-        /* Unknown progress shows the plain color, the same as the static effect. */
-        fill_color(out, color);
-        return;
-    }
     if (p > 100) {
         p = 100;
     }
@@ -352,17 +400,27 @@ void pd_fx_fill(pd_fx_frame_t *out, size_t count, pd_rgb_t color, pd_rgb_t rest,
     /* Lit fraction of the boundary pixel, 0..255. */
     uint8_t frac = (uint8_t)(lit_q8 & 0xFFu);
 
-    /* Paint the fully lit part with the main color. */
-    for (size_t i = 0; i < full; i++) {
-        out->px[i] = color;
-    }
     if (full < n) {
-        /* The boundary pixel blends the main color with the rest color by the fraction. */
-        out->px[full] = blend_q8(color, rest, frac);
+        /* The boundary pixel blends its rendered color with the rest color by the fraction. */
+        out->px[full] = blend_q8(out->px[full], rest, frac);
         /* Everything above the boundary uses the rest color. */
         for (size_t i = full + 1; i < n; i++) {
             out->px[i] = rest;
         }
+    }
+}
+
+/** Renders a progress bar with full pixels, one boundary pixel, and the rest color. */
+void pd_fx_fill(pd_fx_frame_t *out, size_t count, pd_rgb_t color, pd_rgb_t rest, int progress)
+{
+    if (out == NULL) {
+        return;
+    }
+    out->count = clamp_count(count);
+    /* The main color lights the bar; unknown progress keeps it plain, the same as the static effect. */
+    fill_color(out, color);
+    if (out->count > 0 && progress >= 0) {
+        fill_mask(out, rest, progress);
     }
 }
 
@@ -383,13 +441,6 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
     out->count = n;
     memset(out->px, 0, n * sizeof(out->px[0]));
     if (profile == NULL || params == NULL || n == 0) {
-        return;
-    }
-
-    /* A fill profile draws a progress bar, except for the temperature effects, which ignore fill. */
-    if (profile->fill && params->progress >= 0 && profile->fx != PD_FX_TEMPERATURE &&
-        profile->fx != PD_FX_THERMOMETER) {
-        pd_fx_fill(out, n, profile->color, profile->rest, params->progress);
         return;
     }
 
@@ -423,8 +474,8 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
     case PD_FX_WAVE: {
         /* The index walks the valid pixels. */
         for (size_t i = 0; i < n; i++) {
-            /* The phase offset of this pixel spreads one wave over the bar. */
-            uint8_t offset = (uint8_t)(phase + ((uint32_t)i * 256u) / n);
+            /* The phase offset of this pixel spreads one wave over the bar and moves it from pixel 0 to the last pixel, as in the UI preview. */
+            uint8_t offset = (uint8_t)(((uint32_t)i * 256u) / n - phase);
             /* The wave level at this pixel, 0..255. */
             uint8_t level = k_sine[offset];
             out->px[i].r = scale_u8(profile->color.r, level);
@@ -454,63 +505,21 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
     case PD_FX_RAINBOW: {
         /* The index walks the valid pixels. */
         for (size_t i = 0; i < n; i++) {
-            /* The hue offset of this pixel spreads one full wheel over the bar. */
-            uint8_t hue = (uint8_t)(phase + ((uint32_t)i * 256u) / n);
+            /* The hue offset of this pixel spreads one full wheel over the bar and moves it from pixel 0 to the last pixel. */
+            uint8_t hue = (uint8_t)(((uint32_t)i * 256u) / n - phase);
             out->px[i] = hue_rgb(hue);
         }
         break;
     }
     case PD_FX_TEMPERATURE:
-        fill_color(out, isnan(params->nozzle) ? profile->color : temp_color(params->nozzle));
+        /* The hotend bar: nozzle temperature toward the nozzle target. */
+        render_temp_bar(out, profile, params->nozzle, params->nozzle_target, PD_FX_NOZZLE_COLD_C, k_nozzle_top_c,
+                        phase);
         break;
-    case PD_FX_THERMOMETER: {
-        /* Top of the scale: the nozzle target when it is useful, otherwise the hot point. */
-        float top;
-        /* Filled fraction of the bar, 0 at the cold point and 1 at the top. */
-        float frac;
-        /* Lit length in 1/256 pixel units, so the boundary fraction stays exact. */
-        uint32_t lit_q8;
-        /* Number of fully lit pixels. */
-        size_t full;
-        /* Lit fraction of the boundary pixel, 0..255. */
-        uint8_t bfrac;
-
-        if (isnan(params->nozzle)) {
-            fill_color(out, profile->color);
-            break;
-        }
-        top = (!isnan(params->nozzle_target) && params->nozzle_target > k_temp_cold) ? params->nozzle_target
-                                                                                    : k_temp_hot;
-        frac = (params->nozzle - k_temp_cold) / (top - k_temp_cold);
-        if (!(frac > 0.0f)) {
-            frac = 0.0f;
-        }
-        if (frac > 1.0f) {
-            frac = 1.0f;
-        }
-        lit_q8 = (uint32_t)(frac * (float)n * 256.0f);
-        /* A known temperature always lights the first pixel. */
-        if (lit_q8 < 256u) {
-            lit_q8 = 256u;
-        }
-        full = lit_q8 >> 8;
-        bfrac = (uint8_t)(lit_q8 & 0xFFu);
-        /* Each lit pixel below the boundary shows the temperature it stands for. */
-        for (size_t i = 0; i < full; i++) {
-            out->px[i] = temp_color(k_temp_cold + ((float)i + 0.5f) / (float)n * (top - k_temp_cold));
-        }
-        if (full < n) {
-            /* The boundary pixel blends its own temperature color with the rest color. */
-            out->px[full] = blend_q8(
-                temp_color(k_temp_cold + ((float)full + 0.5f) / (float)n * (top - k_temp_cold)), profile->rest,
-                bfrac);
-            /* Everything above the boundary uses the rest color. */
-            for (size_t i = full + 1; i < n; i++) {
-                out->px[i] = profile->rest;
-            }
-        }
+    case PD_FX_THERMOMETER:
+        /* The bed bar: bed temperature toward the bed target. */
+        render_temp_bar(out, profile, params->bed, params->bed_target, PD_FX_BED_COLD_C, k_bed_top_c, phase);
         break;
-    }
     case PD_FX_CYLON: {
         /* Last LED index, so the head can reach both ends of the bar. */
         uint32_t last = (uint32_t)n - 1u;
@@ -561,6 +570,13 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
         /* An out-of-range effect value falls back to the plain color. */
         fill_color(out, profile->color);
         break;
+    }
+
+    /* A fill profile shows the effect only on the done part of the bar, except for the temperature effects, which
+     * ignore fill. */
+    if (profile->fill && params->progress >= 0 && profile->fx != PD_FX_TEMPERATURE &&
+        profile->fx != PD_FX_THERMOMETER) {
+        fill_mask(out, profile->rest, params->progress);
     }
 }
 

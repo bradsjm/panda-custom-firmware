@@ -385,6 +385,10 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
     bool chg = false;
     /* Phase before and after this report. */
     pd_phase_t old_phase = s->phase, new_phase = s->phase;
+    /* Phase of the last reported gcode_state, before the RUNNING refinement. Error recovery follows it. */
+    pd_phase_t old_reported = w->gcode_running ? PD_PHASE_PRINTING : old_phase;
+    /* Phase of the gcode_state in effect after this report. */
+    pd_phase_t reported = old_reported;
     /* A new job starts with this report. */
     bool new_job = false;
     /* Text of gcode_state. */
@@ -394,6 +398,9 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
 
     if (get_str(j, "gcode_state", gs, sizeof(gs)) == V_VALUE) {
         new_phase = pd_bp_phase_from_gcode_state(gs);
+        reported = new_phase;
+        /* Only RUNNING maps to printing, and that phase also covers the start G-code. */
+        w->gcode_running = new_phase == PD_PHASE_PRINTING;
         if (new_phase != PD_PHASE_UNKNOWN) {
             /* This session has now reported a phase of its own. */
             w->phase_fresh = true;
@@ -419,10 +426,6 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
         clear_job_values(s);
         chg = true;
     }
-    if (new_phase != old_phase) {
-        s->phase = new_phase;
-        chg = true;
-    }
 
     /* Integer members use a wide temporary because the snapshot fields are narrower. */
     int32_t tmp = s->progress;
@@ -440,6 +443,15 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
     merge_float(j, "bed_target_temper", &s->bed_target, &chg);
     merge_fan(j, &s->fan, &chg);
 
+    /* RUNNING at layer_num 0 is the start sequence: heating, homing, nozzle wipe, and leveling before layer 1. */
+    if (w->gcode_running) {
+        new_phase = s->layer == 0 ? PD_PHASE_PREPARING : PD_PHASE_PRINTING;
+    }
+    if (new_phase != old_phase) {
+        s->phase = new_phase;
+        chg = true;
+    }
+
     /* print_error: a valid value replaces. An omitted code clears on a fresh active transition. */
     double pe = 0;
     bool have_pe = false;
@@ -450,8 +462,8 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
             chg = true;
         }
     }
-    if (!have_pe && new_phase != old_phase && new_phase != PD_PHASE_UNKNOWN && new_phase != PD_PHASE_PAUSED &&
-        new_phase != PD_PHASE_FAILED && s->print_error != 0) {
+    if (!have_pe && reported != old_reported && reported != PD_PHASE_UNKNOWN && reported != PD_PHASE_PAUSED &&
+        reported != PD_PHASE_FAILED && s->print_error != 0) {
         s->print_error = 0;
         chg = true;
     }
@@ -623,6 +635,8 @@ bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool n
     pd_printer_snapshot_t *s = &st->snap;
     /* Change flag; a new job always counts as a change. */
     bool chg = new_job;
+    /* The peer phase replaces any gcode_state of an earlier direct session, so it no longer refines RUNNING. */
+    st->gcode_running = false;
     if (new_job) {
         /* Each device keeps its own job counter, so the sender's value is not copied. */
         s->job_gen++;

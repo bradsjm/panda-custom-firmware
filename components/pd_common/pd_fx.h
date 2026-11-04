@@ -27,7 +27,14 @@ typedef struct {
     int progress;        /**< Job progress 0..100, or -1 when unknown. */
     float nozzle;        /**< Nozzle temperature in deg C, or NAN when unknown. */
     float nozzle_target; /**< Nozzle target temperature in deg C, or NAN when unknown. */
+    float bed;           /**< Bed temperature in deg C, or NAN when unknown. */
+    float bed_target;    /**< Bed target temperature in deg C, or NAN when unknown. */
 } pd_fx_params_t;
+
+/** Cold point of the nozzle in deg C: a target at or below it counts as heater off. */
+#define PD_FX_NOZZLE_COLD_C 40.0f
+/** Cold point of the bed in deg C: a target at or below it counts as heater off. */
+#define PD_FX_BED_COLD_C 25.0f
 
 /** Returns the animation period in milliseconds for a speed value 1..100. */
 uint32_t pd_fx_period_ms(uint8_t speed);

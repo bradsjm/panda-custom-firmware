@@ -89,8 +89,8 @@ typedef enum {
 } pd_music_palette_t;
 
 /**
- * Light effects. The first seven match the stock firmware; the next two follow the nozzle
- * temperature; the last is the Cylon scanner. Order is the wire order.
+ * Light effects. The first seven match the stock firmware; the next two are temperature bars
+ * (hotend and bed); the last is the Cylon scanner. Order is the wire order.
  */
 typedef enum {
     PD_FX_STATIC = 0,
@@ -100,8 +100,8 @@ typedef enum {
     PD_FX_MARQUEE,
     PD_FX_COLOR_CYCLE,
     PD_FX_RAINBOW,
-    PD_FX_TEMPERATURE, /**< One color for the whole bar, from the nozzle temperature. */
-    PD_FX_THERMOMETER, /**< A bar toward the nozzle target, colored by temperature. */
+    PD_FX_TEMPERATURE, /**< A waving temperature bar from the hotend (nozzle) temperature and target. */
+    PD_FX_THERMOMETER, /**< A waving temperature bar from the bed temperature and target. */
     PD_FX_CYLON, /**< A Cylon scanner: one head sweeps back and forth with a fading tail. */
     PD_FX_COUNT,
 } pd_fx_t;
@@ -110,6 +110,7 @@ typedef enum {
 typedef enum {
     PD_ST_IDLE = 0,
     PD_ST_PREPARING,
+    PD_ST_HEATING, /**< The preparing phase while a heater is still heating up. */
     PD_ST_PRINTING,
     PD_ST_PAUSED,
     PD_ST_FINISHED,

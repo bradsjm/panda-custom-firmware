@@ -183,17 +183,19 @@ input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:
 .empty .ic{width:36px;height:36px;color:var(--text-3);margin-bottom:12px}
 .empty h2{font:600 20px/1.25 var(--face);margin-bottom:6px}.empty p{color:var(--text-3);max-width:40ch;margin:0 auto 16px}
 
-/* Print lifecycle diagram (from option B). Phone: vertical spine with a side branch. Wide: a row with a fork. */
+/* Print lifecycle diagram (from option B). Phone: vertical spine with a side branch. Wide: a row with a fork.
+   Heating joins the main spine between Preparing and Printing; Paused and Error keep their branches. */
 .lifewrap{container-type:inline-size;padding:16px}
 .life{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr);
- grid-template-areas:"idle . ." "preparing . ." "printing fork paused" ". fork error" "finished . ."}
+ grid-template-areas:"idle . ." "preparing . ." "heating . ." "printing fork paused" ". fork error" "finished . ."}
 .life::before{content:"";position:absolute;left:calc((100% - 24px)/4);top:24px;bottom:24px;border-left:2px solid var(--line-strong)}
 .fork{grid-area:fork;width:100%;height:100%;overflow:visible;fill:none;stroke:var(--line-strong);stroke-width:2;stroke-dasharray:4 3}
 .fork path{vector-effect:non-scaling-stroke}
 .fork.wide{display:none}
 /* Node: an opaque panel card, so the spine does not show through. Branch states have dashed borders. */
 .node{position:relative;z-index:1;display:grid;gap:6px;align-content:start;margin:6px 0;padding:9px 10px 10px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1);text-align:left;min-width:0;font:inherit;color:inherit;transition:border-color .15s ease-out,background-color .15s ease-out}
-.node[data-node=idle]{grid-area:idle}.node[data-node=preparing]{grid-area:preparing}.node[data-node=printing]{grid-area:printing}
+.node[data-node=idle]{grid-area:idle}.node[data-node=preparing]{grid-area:preparing}.node[data-node=heating]{grid-area:heating}
+.node[data-node=printing]{grid-area:printing}
 .node[data-node=paused]{grid-area:paused}.node[data-node=error]{grid-area:error}.node[data-node=finished]{grid-area:finished}
 .node[data-node=paused],.node[data-node=error]{border-style:dashed;border-color:var(--text-4)}
 .nh{display:flex;align-items:center;gap:6px;min-width:0}
@@ -212,9 +214,9 @@ button.node[aria-pressed=true] small{color:var(--text-2)}
 .node.pinned{outline:2px dashed var(--accent);outline-offset:4px}
 .lifenote{padding:0 16px 14px;margin-top:-4px}
 @container (min-width:560px){
- .life{grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:auto 22px auto;
-  grid-template-areas:"idle idle preparing preparing printing printing finished finished" ". . . fork fork fork fork ." ". . . paused paused error error ."}
- .life::before{left:12.5%;right:12.5%;top:21px;bottom:auto;border-left:0;border-top:2px solid var(--line-strong)}
+ .life{grid-template-columns:repeat(10,minmax(0,1fr));grid-template-rows:auto 22px auto;
+  grid-template-areas:"idle idle preparing preparing heating heating printing printing finished finished" ". . . . . fork fork fork fork ." ". . . . . paused paused error error ."}
+ .life::before{left:10%;right:10%;top:21px;bottom:auto;border-left:0;border-top:2px solid var(--line-strong)}
  .node{margin:0 8px}
  .fork.wide{display:block}.fork.narrow{display:none}
 }

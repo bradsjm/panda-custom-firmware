@@ -36,6 +36,7 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
     "states": {
       "idle":      { "effect": "breathing", "color": "#ffffff", "brightness": 25,  "speed": 30, "speed_fan": false, "fill": false, "rest": "#000000" },
       "preparing": { "effect": "wave",      "color": "#ffb000", "brightness": 70,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
+      "heating":   { "effect": "thermometer", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
       "printing":  { "effect": "static",    "color": "#ffffff", "brightness": 80,  "speed": 50, "speed_fan": false, "fill": true,  "rest": "#101010" },
       "paused":    { "effect": "breathing", "color": "#ffb000", "brightness": 70,  "speed": 40, "speed_fan": false, "fill": false, "rest": "#000000" },
       "finished":  { "effect": "static",    "color": "#00c853", "brightness": 80,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
@@ -72,13 +73,23 @@ Values and ranges:
 | `printer.ip`, `wifi.ap_ip` | dotted IPv4 or empty |
 | `ha.port` | 1..65535 |
 
-Temperature effects follow the nozzle temperature of the Bambu source; without it they show `color`.
-They ignore `fill`, `speed`, and `speed_fan`; `thermometer` uses `rest`.
+`temperature` (UI label Temperature (Hotend)) reads the nozzle (`nozzle`, `nozzle_target`), with cold point
+40 °C and fallback top 300 °C. `thermometer` (UI label Thermometer (Bed)) reads the bed (`bed`,
+`bed_target`), with cold point 25 °C and fallback top 120 °C. Both draw the same bar from their own source:
+the top is the target when it is known and above the cold point, otherwise the fallback top. The lit fraction
+is `clamp((actual - cold) / (top - cold), 0, 1)`, and at least one LED lights for a known temperature. The lit
+part shows a position gradient from blue at the first pixel to red at the last, not the absolute temperature,
+and it always animates with a wave at the profile speed. The boundary pixel blends toward `rest`. An unknown
+actual temperature shows the profile `color` with the same wave and the same 25% level floor. Both effects
+ignore `fill` and honor `speed` and `speed_fan`.
 Firmware older than 0.1.13 rejects these names and loads default settings, so switch profiles off them
-before a downgrade.
+before a downgrade. Firmware older than 0.7.0 does not know `heating`: it ignores `light.states.heating`, keeps
+the other settings, and drops the `heating` profile at its next save. It draws `temperature` and `thermometer`
+with the older nozzle color scale.
 
 `cylon` sweeps one lit head back and forth with a fading tail, in `color`. One `speed` period is one
-round trip. It honors `fill` like the other animated effects. Firmware older than 0.1.16 rejects
+round trip. It honors `fill` like the other animated effects: with a known progress, the effect runs on the done
+part of the bar and `rest` fills the remainder. Firmware older than 0.1.16 rejects
 `cylon` and loads default settings, so switch profiles off it before a downgrade.
 
 Music mode captures from the microphone only while `light.power` is true, no OTA upload runs, and either `light.mode`
@@ -168,7 +179,8 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   waits for the first valid printer report; the first full report can take up to 5 minutes, because
   full-report requests are limited to one per 5 minutes.
 - `printer.phase`: `unknown`, `idle`, `preparing`, `printing`, `paused`, `finished`, `failed`.
-- `light.state`: `idle`, `preparing`, `printing`, `paused`, `finished`, `error`. A stream, the boot check, and the printer problem light report `idle`.
+  With the Bambu source, `preparing` also covers `RUNNING` at `layer_num` 0, the start G-code before layer 1.
+- `light.state`: `idle`, `preparing`, `heating`, `printing`, `paused`, `finished`, `error`. A stream, the boot check, and the printer problem light report `idle`. `heating` is a light state only; `printer.phase` stays `preparing`.
 - `light.preview`: `null` or `{"state":"error","left_s":12}`.
 - `light.stream`: `true` while a received DDP frame drives the bar, else `false`. The field is always present.
 - `light.mic`: `off` (not capturing), `running`, or `failed` (the codec did not start).
@@ -450,8 +462,10 @@ Components. The document depends on the source:
 | `last_restart` | `sensor` | Last restart | `diagnostic` | all |
 
 Unique IDs are `panda_status_<id>_<key>`. With source `none`, the light has `supported_color_modes` `["rgb"]` and lists the
-effects `Static`, `Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature`, `Thermometer`,
+effects `Static`, `Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`, `Temperature (Hotend)`, `Thermometer (Bed)`,
 `Cylon`, `Music pulse`, `Music level`, `Music beat`, `Music bloom`, `Music rings`, `Music flow`, and `Music spark`.
+Firmware older than 0.7.0 names the two temperature effects `Temperature` and `Thermometer`. An HA automation
+that sends the old names must change to the new names.
 With a printer source, the light has `supported_color_modes` `["brightness"]` and no effect list.
 Source `ddp` is the same: brightness only and no effect list. It has no Mode select and no Music when idle switch.
 The Mode select (source `none` only) shows `My color` and `Music`. Its commands send `manual` or `music` on

@@ -23,15 +23,72 @@ export const sc = (c: RGB, k: number): RGB => [Math.round(c[0] * k), Math.round(
 /* Returns a CSS rgb() color. */
 export const rgb = (c: RGB): string => `rgb(${c[0]} ${c[1]} ${c[2]})`;
 
-/* The nozzle temperatures that the temperature effects preview with, or null when unknown. */
-export type Temp = { nozzle: number | null; target: number | null };
+/* The temperatures of both heaters that the temperature effects preview with; a value is null when unknown. */
+export type Temp = { nozzle: number | null; nozzle_target: number | null; bed: number | null; bed_target: number | null };
 
-/* Returns the color of a temperature: blue at 40 deg C, red at 300 deg C, through cyan, green, and yellow. */
-const tempColor = (c: number): RGB => hsv((2 / 3) * (1 - Math.max(0, Math.min(1, (c - 40) / 260))));
-
-/* Returns the live nozzle temperatures of the printer, or undefined unless the link is live and the nozzle is known. */
+/* Returns the live temperatures of both heaters, or undefined without a live printer link. */
 export function liveTemp(pr: PrinterState | undefined): Temp | undefined {
-  return pr?.link === 'live' && pr.nozzle !== null ? { nozzle: pr.nozzle, target: pr.nozzle_target } : undefined;
+  return pr?.link === 'live'
+    ? { nozzle: pr.nozzle, nozzle_target: pr.nozzle_target, bed: pr.bed, bed_target: pr.bed_target }
+    : undefined;
+}
+
+/* Returns true when a temperature value is a known number. */
+const knownTemp = (v: number | null): v is number => v !== null && Number.isFinite(v);
+
+/* Returns the temperature bar gradient at position k: hue 172 at the first pixel toward red at the last, on the 256-step wheel. */
+const gradColor = (k: number): RGB => hsv((172 / 256) * (1 - k));
+
+/* Returns the wave level of pixel i at the effect position x, 0.25 to 1, moving from the first pixel toward the last. */
+const waveLevel = (i: number, n: number, x: number): number => 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n - x)));
+
+/* Blends color a toward color b by t: 0 gives a and 1 gives b. */
+const blend = (a: RGB, b: RGB, t: number): RGB => [
+  Math.round(a[0] * (1 - t) + b[0] * t),
+  Math.round(a[1] * (1 - t) + b[1] * t),
+  Math.round(a[2] * (1 - t) + b[2] * t),
+];
+
+/* Returns the demo warm-up: the nozzle from 40 to 220 deg C and the bed from 25 to 60 deg C on one 12 s loop. */
+const demoTemp = (t: number): Temp => {
+  /* k: the loop position, 0 to 1. */
+  const k = (t / 12) % 1;
+  return { nozzle: 40 + 180 * k, nozzle_target: 220, bed: 25 + 35 * k, bed_target: 60 };
+};
+
+/* Renders the shared temperature bar from its own heater source: a position gradient with a wave, a Q8 boundary, and rest above. */
+function tempBar(p: Profile, temp: Temp, x: number, n: number): RGB[] {
+  /* bed: true for the bed source; cold: its cold point; fallback: its top without a useful target. */
+  const bed = p.effect === 'thermometer';
+  const cold = bed ? 25 : 40;
+  const fallback = bed ? 120 : 300;
+  /* actual, target: the readings of this effect's heater. */
+  const actual = bed ? temp.bed : temp.nozzle;
+  const target = bed ? temp.bed_target : temp.nozzle_target;
+  /* top: the known target above the cold point, otherwise the fallback top. */
+  const top = knownTemp(target) && target > cold ? target : fallback;
+  /* rest: the unlit color; out: the rendered frame. */
+  const rest = hex(p.rest || '#000000');
+  const out: RGB[] = [];
+  if (!knownTemp(actual)) {
+    /* An unknown temperature shows the profile color with the same wave across the whole bar. */
+    for (let i = 0; i < n; i++) out.push(sc(hex(p.color || '#ffffff'), waveLevel(i, n, x)));
+    return out;
+  }
+  /* frac: the lit fraction of the bar; lit: the lit length in 1/256 pixel units, at least one pixel. */
+  const frac = Math.max(0, Math.min(1, (actual - cold) / (top - cold)));
+  const lit = Math.max(256, Math.floor(frac * n * 256));
+  /* full: the fully lit pixel count; boundary: the boundary pixel's lit fraction, 0 to 1. */
+  const full = lit >> 8;
+  const boundary = (lit & 0xff) / 256;
+  for (let i = 0; i < n; i++) {
+    /* c: the lit gradient color of LED i with its wave. */
+    const c = sc(gradColor((i + 0.5) / n), waveLevel(i, n, x));
+    if (i < full) out.push(c);
+    else if (i === full) out.push(blend(c, rest, 1 - boundary));
+    else out.push(rest);
+  }
+  return out;
 }
 
 /* Returns the animation rate of a speed, 1 to 100, in effect cycles per second, capped at 1 so a strobe never flashes faster than 3 Hz. */
@@ -63,7 +120,7 @@ export function mkClock(): Clock {
   };
 }
 
-/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile speed. temp holds the nozzle temperatures; without them the temperature effects show a 12 s demo warm-up. */
+/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile speed. temp holds the live heater temperatures; without them the temperature effects show a 12 s demo warm-up. */
 export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number, temp?: Temp): RGB[] {
   /* out: the frame; base: the main color; b: brightness factor; x: the effect position; fill: progress fill on; lit: lit LED count. */
   const out: RGB[] = [];
@@ -72,37 +129,30 @@ export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number
   const x = pos ?? t * rate(p.speed);
   const fill = p.fill && pct >= 0 && !TEMP_FXS.includes(p.effect);
   const lit = Math.round(n * pct / 100);
-  /* tp: the preview temperatures: the live ones, or a demo warm-up from 40 deg C to 220 deg C on a 12 s loop. */
-  const tp: Temp = temp?.nozzle === null || temp === undefined
-    ? { nozzle: 40 + 180 * ((t / 12) % 1), target: 220 }
-    : temp;
-  /* nozzle: the preview nozzle temperature; top: the top of the thermometer scale, the hot point when the target is not useful. */
-  const nozzle = tp.nozzle as number;
-  const top = tp.target !== null && tp.target > 40 ? tp.target : 300;
-  /* frac: the filled fraction of the thermometer bar, 0 at the cold point and 1 at the top. */
-  const frac = Math.max(0, Math.min(1, (nozzle - 40) / (top - 40)));
-  /* warm: the lit LED count of the thermometer, at least one. */
-  const warm = Math.max(1, Math.round(n * frac));
+  /* tempFrame: the temperature bar of this effect, or null for the other effects. */
+  const tempFrame = TEMP_FXS.includes(p.effect) ? tempBar(p, temp ?? demoTemp(t), x, n) : null;
   for (let i = 0; i < n; i++) {
     /* c: the color of LED i. */
     let c: RGB;
-    switch (p.effect) {
-      case 'breathing': c = sc(base, 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(2 * Math.PI * x))); break;
-      case 'strobe': c = ((x * 3) % 1) < 0.5 ? base : [0, 0, 0]; break;
-      case 'wave': c = sc(base, 0.15 + 0.85 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n * 1.6 - x)))); break;
-      case 'marquee': c = Math.floor(i / 3 - x * 6) % 2 === 0 ? base : sc(base, 0.08); break;
-      case 'color_cycle': c = hsv((x * 0.2) % 1); break;
-      case 'rainbow': c = hsv(((i / n) + x * 0.25) % 1); break;
-      case 'temperature': c = tempColor(nozzle); break;
-      case 'thermometer': c = i < warm ? tempColor(40 + (i + 0.5) / n * (top - 40)) : hex(p.rest || '#000000'); break;
-      case 'cylon': {
-        /* L: last LED index; u: round-trip fraction; s: unfolded head path; h: head position; w: tail length; d: LEDs since the head passed i. */
-        const L = n - 1, u = ((x % 1) + 1) % 1, s = u * 2 * L, h = s <= L ? s : 2 * L - s, w = Math.max(1.5, 3 * L / 31);
-        const d = s >= 2 * L - i ? s - (2 * L - i) : s >= i ? s - i : s + i;
-        c = sc(base, Math.max(1 - Math.abs(h - i), Math.exp(-3 * d / w)) ** (1 / 2.2));
-        break;
+    if (tempFrame) {
+      c = tempFrame[i];
+    } else {
+      switch (p.effect) {
+        case 'breathing': c = sc(base, 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(2 * Math.PI * x))); break;
+        case 'strobe': c = ((x * 3) % 1) < 0.5 ? base : [0, 0, 0]; break;
+        case 'wave': c = sc(base, 0.15 + 0.85 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n * 1.6 - x)))); break;
+        case 'marquee': c = Math.floor(i / 3 - x * 6) % 2 === 0 ? base : sc(base, 0.08); break;
+        case 'color_cycle': c = hsv((x * 0.2) % 1); break;
+        case 'rainbow': c = hsv((((i / n) - x * 0.25) % 1 + 1) % 1); break;
+        case 'cylon': {
+          /* L: last LED index; u: round-trip fraction; s: unfolded head path; h: head position; w: tail length; d: LEDs since the head passed i. */
+          const L = n - 1, u = ((x % 1) + 1) % 1, s = u * 2 * L, h = s <= L ? s : 2 * L - s, w = Math.max(1.5, 3 * L / 31);
+          const d = s >= 2 * L - i ? s - (2 * L - i) : s >= i ? s - i : s + i;
+          c = sc(base, Math.max(1 - Math.abs(h - i), Math.exp(-3 * d / w)) ** (1 / 2.2));
+          break;
+        }
+        default: c = base;
       }
-      default: c = base;
     }
     if (fill && i >= lit) c = hex(p.rest || '#000000');
     out.push(sc(c, b));

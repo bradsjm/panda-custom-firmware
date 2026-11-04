@@ -247,6 +247,10 @@ static void rnd_storable_settings(pd_settings_t *s) {
 }
 
 // API.md default document, with the fake MAC suffix DAF0.
+// Justification (changed document). The contract is docs/API.md: the default export lists seven states, with
+// `heating` between `preparing` and `printing` as a thermometer profile. The plausible defects are a missing
+// or misplaced default, or a wrong default value. test_heating_state checks the fields and the order too, but
+// only this comparison covers the whole document.
 static const char *API_DEFAULTS =
 "{\"version\":1,\"device\":{\"hostname\":\"pandastatus\",\"lang\":\"en\",\"setup_done\":false},"
 "\"wifi\":{\"ssid\":\"\",\"password\":\"\",\"ap_mode\":\"auto\",\"ap_ssid\":\"PandaStatus-DAF0\","
@@ -261,6 +265,7 @@ static const char *API_DEFAULTS =
 "\"states\":{"
 "\"idle\":{\"effect\":\"breathing\",\"color\":\"#ffffff\",\"brightness\":25,\"speed\":30,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"preparing\":{\"effect\":\"wave\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"heating\":{\"effect\":\"thermometer\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"printing\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":80,\"speed\":50,\"fill\":true,\"speed_fan\":false,\"rest\":\"#101010\"},"
 "\"paused\":{\"effect\":\"breathing\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":40,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"finished\":{\"effect\":\"static\",\"color\":\"#00c853\",\"brightness\":80,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
@@ -518,6 +523,9 @@ static void test_persist_flags(void) {
     CHECK(s.brightness != 33 && s.manual.speed == 11);
 }
 
+// Justification (changed document). The contract is the 2 KiB record limit of docs/API.md: the worst-case record
+// must hold every state profile, now including `heating`. The plausible defect is a limit that the seventh
+// profile pushes over, which this record would show. No other test builds a record with every state changed.
 // Builds a document with every string at its full length. piece is the repeated text,
 // either "x" (plain) or "\\\"" (a quote that costs two bytes in the stored record).
 static void full_doc(char *doc, size_t cap, const char *piece) {
@@ -535,11 +543,15 @@ static void full_doc(char *doc, size_t cap, const char *piece) {
         "\"ha\":{\"enabled\":true,\"host\":\"%s\",\"port\":65535,\"user\":\"%s\",\"password\":\"%s\"},"
         "\"light\":{\"color_order\":\"GRB\",\"manual\":{\"effect\":\"color_cycle\",\"color\":\"#ffffff\",\"rest\":\"#ffffff\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"brightness\":100},"
         "\"states\":{\"idle\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"preparing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
-        "\"printing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"paused\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
+        "\"heating\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"printing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"paused\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
         "\"finished\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"error\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"}}}}",
         f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
 }
 
+// Justification (changed count). The contract is docs/API.md: every profile, including `heating`, carries
+// `speed_fan`. The plausible defect is a profile that the export or the patch loop skips, so the speed_fan
+// flag is missing from one state. The count of eight "speed_fan":false members (manual plus seven states)
+// and the PD_ST_COUNT loop catch it; no other test counts the member per profile.
 static void test_speed_fan(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s; char *before, *after; int i;
     // Factory defaults: every profile has speed_fan off.
@@ -550,7 +562,7 @@ static void test_speed_fan(void) {
     {
         char *j = json_now(false); const char *p = j; int n = 0;
         while ((p = strstr(p, "\"speed_fan\":false")) != NULL) { n++; p++; }
-        CHECK(n == 7);
+        CHECK(n == 8);   // manual plus the seven states; a missing heating profile makes it 7
         free(j);
     }
     // A patch sets one profile only and reports a light change.
@@ -868,6 +880,57 @@ static void test_old_record_without_new_fields(void) {
     want.music.palette = PD_MPAL_FIXED;
     want.idle_music = false;
     CHECK(same_settings(&s, &want));
+}
+
+// Light state `heating` (firmware 0.7.0).
+//
+// Justification. The contract is docs/API.md: the light states are idle, preparing, heating, printing,
+// paused, finished, error in that wire order, and `light.states.heating` defaults to a thermometer
+// profile (#ffb000, brightness 70, speed 50, no fill, rest #000000). The plausible defects are a state
+// inserted at the wrong enum slot (every later profile shifts on the wire), a name table that is one
+// entry short, a stored record
+// from before 0.7.0 that fails to load or loses the other profiles because "heating" is absent, and a
+// patch of the new state that is not validated or not persisted. The defaults test already checks the
+// default heating profile in its JSON document, but it does not name the order, and the old-record
+// test only drops the music palette and idle_music fields.
+static void test_heating_state(void) {
+    pd_settings_t s, want; char err[128]; uint32_t mask = 0; char *full, *old; cJSON *root, *states;
+    pd_state_id_t id = PD_ST_IDLE;
+    // Order and names.
+    CHECK(PD_ST_HEATING == PD_ST_PREPARING + 1 && PD_ST_PRINTING == PD_ST_HEATING + 1 && PD_ST_COUNT == 7);
+    CHECK(!strcmp(pd_state_name(PD_ST_HEATING), "heating"));
+    CHECK(pd_state_parse("heating", &id) && id == PD_ST_HEATING);
+    // A stored record without "heating" loads with the default heating profile and keeps the others.
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    reboot();
+    CHECK(apply("{\"light\":{\"states\":{\"preparing\":{\"speed\":77}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&want);
+    full = pd_settings_to_json(true);
+    root = cJSON_Parse(full);
+    CHECK(root != NULL);
+    states = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "light"), "states");
+    CHECK(states != NULL && cJSON_GetObjectItemCaseSensitive(states, "heating") != NULL);
+    cJSON_DeleteItemFromObjectCaseSensitive(states, "heating");
+    old = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    CHECK(old != NULL && strstr(old, "\"heating\"") == NULL);
+    store_raw(old);
+    cJSON_free(old);
+    free(full);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.state[PD_ST_PREPARING].speed == 77 && s.state[PD_ST_HEATING].fx == PD_FX_THERMOMETER);
+    CHECK(same_settings(&s, &want));
+    // A patch of the new state is validated, applied, and survives a reboot.
+    CHECK(apply("{\"light\":{\"states\":{\"heating\":{\"effect\":\"nope\"}}}}", true, &mask, err, sizeof(err)) != ESP_OK);
+    CHECK(strstr(err, "light.states.heating.effect") != NULL);
+    CHECK(apply("{\"light\":{\"states\":{\"heating\":{\"effect\":\"temperature\",\"speed\":20}}}}", true, &mask, err,
+                sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.state[PD_ST_HEATING].fx == PD_FX_TEMPERATURE && s.state[PD_ST_HEATING].speed == 20 &&
+          s.state[PD_ST_PREPARING].speed == 77 && s.state[PD_ST_PRINTING].speed == 50);
 }
 
 // Messages that the mode and source rules answer with.
@@ -1321,6 +1384,7 @@ int main(void) {
     test_max_strings_record();
     test_full_record();
     test_old_record_without_new_fields();
+    test_heating_state();
     test_sparse_property();
     printf("OK: %d checks passed\n", g_checks);
     return 0;

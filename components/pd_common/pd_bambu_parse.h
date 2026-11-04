@@ -41,6 +41,7 @@ typedef struct {
     bool hms_error;             /**< An HMS entry with severity fatal or serious is present. */
     bool hms_warning;           /**< An HMS entry with common or unknown severity is present. */
     bool phase_fresh;           /**< The current MQTT session has reported a valid gcode_state. */
+    bool gcode_running;         /**< The last gcode_state was RUNNING, so layer_num refines the phase. */
 } pd_bp_state_t;
 
 /** Fills a merge state with the "nothing known" snapshot. Keeps source and job_gen as zero. */

@@ -45,7 +45,7 @@ static const char *const s_fx_names[PD_FX_COUNT] = {
 
 /** Wire names of the light states, indexed by pd_state_id_t. */
 static const char *const s_state_names[PD_ST_COUNT] = {
-    "idle", "preparing", "printing", "paused", "finished", "error",
+    "idle", "preparing", "heating", "printing", "paused", "finished", "error",
 };
 
 /** Wire names of the phases, indexed by pd_phase_t. */

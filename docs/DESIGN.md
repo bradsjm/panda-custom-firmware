@@ -247,13 +247,20 @@ Where available, `print.msg == 0` identifies a full report and `1` a delta. `pus
 |---|---|
 | `IDLE` | Idle profile. |
 | `SLICING`, `DOWNLOAD`, `DOWNLOADING`, `PREPARE` | Preparing profile. |
-| `RUNNING` | Printing profile and progress fill. |
+| `RUNNING` with `layer_num` 0 | Preparing profile. The printer runs its start G-code: heating, homing, nozzle wipe, and bed leveling. Implicit `print_error` recovery follows the reported `gcode_state`, not this refinement. |
+| `RUNNING` from layer 1 | Printing profile and progress fill. A later stage, such as a filament change, stays printing. |
 | `PAUSE` | Paused profile. Preserve job progress. |
 | `FINISH` | Finished. Start the completion overlay only after an observed active job. |
 | `FAILED` with an explicit zero error and no serious HMS alert | Treat as a stopped job, then idle. Do not show success. |
 | Nonzero `print_error` | Error overlay. Explicit error data wins over the phase. |
 | HMS fatal/serious | Error overlay. Common alerts set a warning flag that shows in the UI and HA only. The first release has no warning light. Information stays in the UI. |
 | `INIT`, `OFFLINE`, unknown token, or stale source | Unknown, with a dim blue indication in Printer status mode. |
+
+**Heating.** In printer mode with a live link, when no error and no finished hold applies, `light.state` is `heating`
+instead of `preparing` when either heater is heating. A heater is heating when its actual and target temperatures
+are both known, the target is above that heater's cold point (40 °C for the nozzle, 25 °C for the bed), and
+`target - actual > 5 °C`. `heating` is a light state only: `printer.phase` stays `preparing`. All other phase
+rules are unchanged.
 
 Keep `stg_cur` as a detail beneath the phase. Known values can say “Bed leveling” or “Nozzle cleaning.” Unknown values display “Stage N.” Values 0 and 255 mean no special activity, not necessarily idle. Do not create stage-specific effects. ([Bambu protocol observations][bambu-protocol])
 
@@ -371,12 +378,13 @@ The selected source decides the light mode (`light.mode`):
 
 ### Profiles and effects
 
-Use four base profiles: **idle, preparing, printing, paused**. Use two overlay styles: **finished and error**. Each stores only effect, RGB color, brightness multiplier, and speed.
+Use five base profiles: **idle, preparing, heating, printing, paused**. Use two overlay styles: **finished and error**. Each stores only effect, RGB color, brightness multiplier, and speed.
 
 Default behavior:
 
 - Idle: dim white breathing.
 - Preparing: amber wave.
+- Heating: amber thermometer (bed).
 - Printing: white progress fill.
 - Paused: amber breathing.
 - Finished: green solid for 15 minutes, then idle lighting.
@@ -386,7 +394,11 @@ Default behavior:
 
 Keep the seven stock effects and add two temperature effects and one Cylon scanner. The Printing profile's fill option draws job progress, so there is no separate Progress effect. Speed maps to an animation period, not the renderer's frame rate.
 
-The two temperature effects follow the nozzle temperature; `temperature` shows one color for the whole bar on a scale from blue at 40 °C and below to pure red at 300 °C and above. The color is the hue wheel from blue through cyan, green, yellow, and orange: `k = clamp((T - 40) / 260, 0, 1)`, hue `172 × (1 - k)` on the 256-step wheel. `thermometer` fills a bar from the cold point toward the nozzle target. The top is `nozzle_target` when it is known and above 40 °C, otherwise 300 °C, so a heater that is off shows the cool-down on the full scale. The filled fraction is `clamp((nozzle - 40) / (top - 40), 0, 1)`, at least one LED. Each lit LED shows the color of the temperature it stands for, `40 + (i + 0.5) / n × (top - 40)`, and the boundary LED blends toward `rest`. A full bar means the target is reached. An unknown nozzle temperature, which covers the Home Assistant source, the None source, a link that is not live, and a link without a report, shows the profile `color` as a static fill. The live-link rule matches the part-cooling fan rule. Both effects ignore `fill`, `speed`, and `speed_fan`; `thermometer` uses `rest`. There is no smoothing: each frame follows the reported temperature.
+`wave`, `marquee`, and `rainbow` move from the first logical pixel toward the last, the same direction as the UI preview and the progress fill. Reverse mirrors that direction with the rest of the frame.
+
+With `fill`, the profile effect runs on the done part of the bar. The boundary pixel blends that effect color toward `rest`, and the part above it shows `rest`. A static effect gives the plain progress bar.
+
+The two temperature effects draw the same bar and differ only in their source. `temperature` (label **Temperature (Hotend)**) reads the nozzle and `nozzle_target`; its cold point is 40 °C and its fallback top is 300 °C. `thermometer` (label **Thermometer (Bed)**) reads the bed and `bed_target`; its cold point is 25 °C and its fallback top is 120 °C. The top is the target when it is known and above the cold point, otherwise the fallback top, so a heater that is off shows the cool-down on the full scale. The lit fraction is `clamp((actual - cold) / (top - cold), 0, 1)`, at least one LED for a known temperature. The lit length uses the usual Q8 boundary: full pixels, one blended boundary pixel, and `rest` above it. Each LED takes the gradient at its bar position `k = (i + 0.5) / n`: hue `172 × (1 - k)` on the 256-step wheel, from blue at the first pixel to red at the last. The color depends on position, not on the absolute temperature. The lit part always waves at the profile speed with the `PD_FX_WAVE` offset `i*256/n - phase`, so it moves from the first pixel toward the last. Each lit base color is scaled by `level = 64 + k_sine[offset] × 191 / 255`, about 25% to 100%, so the colors never go dark. The boundary pixel blends its waved color toward `rest` by the unlit fraction. An unknown actual temperature (NAN) shows the profile `color` with the same wave and the same 25% floor. Both effects ignore `fill` and honor `speed` and `speed_fan`. There is no smoothing: each frame follows the reported temperature.
 
 `cylon` copies the eye scanner of the 1978 Battlestar Galactica Cylon Centurion helmet. The prop had 32 incandescent lamps in one row, and the fourth lamp lit as the first one faded, so about 3 lamps glowed at once: a bright head and a tail that cooled behind it. ([Cylon helmet][cylon-helmet])
 

@@ -15,7 +15,7 @@ export function ProfileFields({ p, label, onChange, minSpeed, children }: {
 }): JSX.Element {
   /* set: sends one changed part of the profile to the caller. */
   const set = (patch: Partial<Profile>): void => onChange({ ...p, ...patch });
-  /* tempFx: true when the effect follows the nozzle temperature, so the speed field does not apply. */
+  /* tempFx: true when the effect draws a temperature bar, which ignores the progress fill. */
   const tempFx = TEMP_FXS.includes(p.effect);
   /* hint: the explanation of the temperature effect, which depends on the effect and on the printer source. */
   const hint: Key = cfg.value?.source !== 'bambu'
@@ -29,7 +29,7 @@ export function ProfileFields({ p, label, onChange, minSpeed, children }: {
           {FXS.map(k => <option key={k} value={k}>{fxName(k)}</option>)}
         </select>
       </label>
-      {/* A temperature effect needs the direct printer connection for a live reading; until then it shows the color. */}
+      {/* A temperature effect needs the direct printer connection for a live reading; until then it shows the profile color with the wave. */}
       {tempFx
         ? <p class="hint full">{t(hint)}</p>
         : null}
@@ -44,15 +44,11 @@ export function ProfileFields({ p, label, onChange, minSpeed, children }: {
         <span class="lbl">{t('brightness')} <output data-out="brightness">{p.brightness}%</output></span>
         <input type="range" min="0" max="100" value={p.brightness} data-k="brightness" onInput={e => set({ brightness: +e.currentTarget.value })} />
       </label>
+      <label>
+        <span class="lbl">{t(minSpeed ? 'speed_min' : 'speed')} <output data-out="speed">{p.speed}</output></span>
+        <input type="range" min="1" max="100" value={p.speed} data-k="speed" onInput={e => set({ speed: +e.currentTarget.value })} />
+      </label>
       {tempFx
-        ? null
-        : (
-          <label>
-            <span class="lbl">{t(minSpeed ? 'speed_min' : 'speed')} <output data-out="speed">{p.speed}</output></span>
-            <input type="range" min="1" max="100" value={p.speed} data-k="speed" onInput={e => set({ speed: +e.currentTarget.value })} />
-          </label>
-        )}
-      {p.effect === 'thermometer'
         ? (
           <label>
             <span class="lbl">{t('rest')}</span>

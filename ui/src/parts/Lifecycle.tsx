@@ -60,7 +60,7 @@ function Node({ id, prof, music, now, pick, sel, onPick, pct }: {
     : <div class={`node${isNow ? ' now' : ''}${pinned ? ' pinned' : ''}`} data-node={id} role="listitem" aria-current={isNow ? 'true' : undefined}>{inner}</div>;
 }
 
-/* The branch lines and all six lifecycle nodes. */
+/* The branch lines and all seven lifecycle nodes. */
 export function Lifecycle(props: {
   prof: Record<LightState, Profile>;
   music?: MusicProfile;
