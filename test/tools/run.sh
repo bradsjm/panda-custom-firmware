@@ -564,6 +564,12 @@ run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
 t_rc "Jetpack install refuses the maintenance page" 1
 t_has "Jetpack install names the stock page" "$OUT" "does not serve the stock Panda Jetpack page"
 t_lacks "Jetpack install does not upload to the maintenance page" "$OUT" "uploading to"
+# Defect: stock v1.0.0 answers /api/info with a 302 captive-portal body that curl reports as success. A check that
+# trusts any answer refuses every stock device. Port 1 on loopback refuses the upload connection at once.
+reset; export STUB_INFO_BEFORE="Redirect to the captive portal" STUB_STOCK_PAGE=1 STUB_STOCK_TITLE="Panda Jetpack"
+run / "$JET/tools/install-from-stock.sh" jetpack_v2 127.0.0.1:1
+t_lacks "Jetpack install does not treat the stock redirect as the maintenance firmware" "$OUT" "answers /api/info"
+t_has "Jetpack install accepts the stock device behind the redirect" "$OUT" "device: stock Panda Jetpack v1.0.0"
 reset
 run / "$JET/tools/restore-stock.sh" jetpack_v2 10.20.30.40
 t_rc "Jetpack restore refuses a wrong download hash" 1

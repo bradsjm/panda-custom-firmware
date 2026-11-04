@@ -67,14 +67,21 @@ if [ "$IMG_SIZE" -gt "$MAX_IMAGE_BYTES" ]; then
     echo "ERROR: $IMAGE is $IMG_SIZE bytes, above the $MAX_IMAGE_BYTES-byte limit (the stock image size)."; exit 1
 fi
 
-# Reads one string field from an /api/info document on stdin.
-info_field() { python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
+# Reads one string field from an /api/info document on stdin. A body that is not a JSON object gives an empty field.
+info_field() { python3 -c '
+import json, sys
+try:
+    v = json.load(sys.stdin).get(sys.argv[1])
+except (ValueError, AttributeError):
+    v = None
+print("" if v is None else v)' "$1"; }
 
 # Tells whether the stock v1.0.0 web page answers at one address. The maintenance page title differs, so this match is exact.
 is_stock() { local page; page=$(curl -fsS -m 10 --compressed "http://$1/" 2>/dev/null) && grep -q '<title>Panda Jetpack</title>' <<<"$page"; }
 
-# The maintenance firmware answers /api/info, the stock firmware does not. A device that answers it takes tools/ota.sh.
-if INFO=$(curl -fsS -m 5 "http://$HOST/api/info" 2>/dev/null); then
+# The maintenance firmware answers /api/info with its project. Stock v1.0.0 redirects it to the captive portal with
+# HTTP 302, which curl reports as success, so only an answer that names a project counts.
+if INFO=$(curl -fsS -m 5 "http://$HOST/api/info" 2>/dev/null) && [ -n "$(info_field project <<<"$INFO")" ]; then
     echo "ERROR: $HOST answers /api/info as $(info_field project <<<"$INFO") $(info_field version <<<"$INFO"). Use tools/ota.sh $PRODUCT $HOST."
     exit 1
 fi

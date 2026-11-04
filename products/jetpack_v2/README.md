@@ -225,19 +225,83 @@ Source: ESP-IDF v5.1.4 and v5.5.5 documentation and source.
 - After the first install, stock v1.0.0 stays in the other slot. The first self-update overwrites it. After
   that, the only return to stock is an OTA upload of `panda_jetpack_v1.0.0.bin`.
 
+### First install and device readout
+
+Device: the owner's unit `panda-jetpack-blue.iot`, stock `V1.0.0` (WebSocket `settings.fw_version`), on the home
+Wi-Fi. Date: 2026-11-04. Image: `panda_jetpack_open` 0.1.0, 905552 bytes, SHA-256
+`82e2fd425aa010b80d1fb6d150b68ca1d161c63ea38fc72be44a949c7827ab24`.
+
+Install, observed:
+
+1. Stock answers `GET /api/info` with `302` and the body `Redirect to the captive portal`.
+2. The stock `/ws` handshake returns 101 with a valid accept key. Stock first sends one 2862-byte text frame with
+   the roots `wifi`, `sta`, `ap`, `printer`, `settings`, and `block`.
+3. `./tools/install-from-stock.sh jetpack_v2 panda-jetpack-blue.iot` uploaded the image. Stock reported
+   `{"response":{"type":"ota_fw","ok":1}}`, and the script sent `{"settings":{"reset":1}}`.
+4. The maintenance firmware started under the stock bootloader and opened its setup hotspot. Its page reported
+   running slot `app1` and inactive slot `app0` with `panda_jetpack` `b33f507-dirty` (owner report).
+
+Stock therefore ran from `app0`, and the stock updater wrote `app1`. Whether stock restarts by itself after an
+upload is still unknown, because the script sends the restart.
+
+Defect found in 0.1.0: the maintenance page script did not parse, so none of its buttons worked. The shared
+upload handler ends without a semicolon, and the Wi-Fi script followed it directly. Version 0.1.1 fixes the join.
+
+Return to stock and second install, observed on 2026-11-04:
+
+1. `POST /api/command` with `{"cmd":"boot_inactive"}` on 0.1.0 restarted the device into stock in `app0`. Stock
+   rejoined the home Wi-Fi with its own `app_nvs` settings (owner report, then the stock page title on
+   `panda-jetpack-blue.iot`).
+2. `./tools/install-from-stock.sh jetpack_v2 panda-jetpack-blue.iot` installed 0.1.1 into `app1`. Stock
+   reported `ok:1`.
+3. The owner saved Wi-Fi on the 0.1.1 page. The script then confirmed `panda_jetpack_open` 0.1.1 on `app1` at
+   `panda-jetpack-blue.iot`. `/api/info` reported `inactive` as `panda_jetpack` `b33f507-dirty` with
+   `is_stock` true.
+4. `/api/settings` reported SSID `IOT` and `setup_done` true without the password value. `region=nvs` answered
+   HTTP 400.
+
+`GET /api/diagnostics` on the maintenance firmware, observed:
+
+| Field | Value |
+|---|---|
+| Chip | ESP32-C3, revision 101 (v1.1), one core |
+| Flash | 4194304 bytes |
+| Security | Secure boot, flash encryption, `DIS_DOWNLOAD_MODE`, `ENABLE_SECURITY_DOWNLOAD`, and `DIS_USB_SERIAL_JTAG` all off |
+| Boot slots | Running `app1`, boot `app1`, next update `app0` |
+| Bootloader | ESP-IDF v5.1.4-dirty, compiled Jul 29 2025 11:14:27, 23 s after the stock app. Checksum and hash valid. Minimum chip revision v0.3. No rollback or anti-rollback strings (rollback off, inferred). |
+| otadata | Entry 0: sequence 1, state 2 (VALID). Entry 1: sequence 2, state `0xFFFFFFFF` (UNDEFINED). Both valid. |
+| NVS | 630 entries: 114 used, 516 free, 390 available, 2 namespaces |
+
+Partition table in use:
+
+| Name | Type | Offset | Size |
+|---|---|---|---|
+| `nvs` | data, nvs | `0x9000` | `0x5000` |
+| `otadata` | data, ota | `0xe000` | `0x2000` |
+| `app0` | app, ota_0 | `0x10000` | `0x1e0000` (1920 KiB) |
+| `app1` | app, ota_1 | `0x1f0000` | `0x1e0000` (1920 KiB) |
+| `spiffs` | data, spiffs | `0x3d0000` | `0x2f000` |
+| `coredump` | data, coredump | `0x3ff000` | `0x1000` |
+
+- The otadata state `UNDEFINED` for the new image confirms that the stock updater runs without app rollback.
+- The eFuse flags leave ROM download mode and USB Serial/JTAG enabled. A wired UART recovery is therefore
+  possible if the `RX` and `TX` pads reach UART0 (inferred).
+- This table has the same offsets and sizes as the Panda Breath table in `docs/hardware.md`. This is a match on
+  one unit, not evidence for another device.
+- The build table `partitions.csv` is still synthetic. Its `app0` limit of 1150976 bytes is below the device
+  slot of 1966080 bytes.
+
 ## Current gaps
 
-These items remain unknown. The diagnostics routes are meant to close the first three items after the first
-install:
+These items remain unknown:
 
-- The partition table, the slot sizes, the otadata state, and the bootloader version and settings.
-- The chip revision, the module marking, and the eFuse state.
-- The switch functions, whether the `RX` and `TX` pads reach UART0, and whether ROM download mode works.
-- The LED part numbers, the power source, and the current limit of the PCBA.
+- The module marking and the LED part numbers.
+- The switch functions and whether the `RX` and `TX` pads reach UART0.
+- The power source and the current limit of the PCBA.
 - The GPIO0 signal type and voltage.
-- The `app_nvs` record layouts and the free NVS space.
-- The task that restarts the device after a stock OTA upload.
-- A tested install, self-update, return to stock, and crash-loop fallback.
+- The `app_nvs` record layouts.
+- Whether stock restarts by itself after an OTA upload.
+- A tested self-update, a return to stock after stock is overwritten, and the crash-loop fallback on the device.
 
 Light, fan, and printer functions need the open evidence above and a separate scope approval.
 

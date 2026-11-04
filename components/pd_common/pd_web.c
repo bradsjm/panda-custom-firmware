@@ -1684,9 +1684,12 @@ static const char s_maint_links[] =
     "<a href=/api/diagnostics/flash?region=partition_table>Partition table bytes</a><br>"
     "<a href=/api/diagnostics/flash?region=otadata>Boot selection (otadata) bytes</a></p>";
 
-/** Script of the maintenance page that adds the Wi-Fi scan and save buttons to the shared script. */
+/**
+ * Script of the maintenance page that adds the Wi-Fi scan and save buttons to the shared script.
+ * It starts with ";" because the shared script ends with a function expression and no semicolon.
+ */
 static const char s_maint_script[] =
-    "$('sc').onclick=function(){var x=new XMLHttpRequest();x.open('POST','/api/command');"
+    ";$('sc').onclick=function(){var x=new XMLHttpRequest();x.open('POST','/api/command');"
     "x.onload=function(){say('Scanning...');setTimeout(function(){var y=new XMLHttpRequest();"
     "y.open('GET','/api/wifi/scan');y.onload=function(){try{var d=$('n'),j=JSON.parse(y.responseText);d.innerHTML='';"
     "j.networks.forEach(function(n){var o=document.createElement('option');o.value=n.ssid;d.appendChild(o)});"
