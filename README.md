@@ -1,51 +1,102 @@
-# Panda Status replacement firmware
+# Panda custom firmware
 
-Community firmware for the BIGTREETECH Panda Status V1 light bar (ESP32-C3-MINI-1, 4 MB flash).
-It shows Bambu Lab printer status on the 25-LED strip and works with Home Assistant over MQTT.
+Community replacement firmware for BIGTREETECH Panda devices. This repository holds shared source and one
+directory per product. A directory or a mention in these notes is not a support claim.
 
-- Install over USB and return to stock: [`products/status/install/FLASHING.md`](products/status/install/FLASHING.md)
-- Design: [`docs/DESIGN.md`](docs/DESIGN.md)
-- Wire contract (API, WebSocket, settings JSON, HA topics): [`docs/API.md`](docs/API.md)
-- C module contract: [`components/pd_common/pd.h`](components/pd_common/pd.h)
-- V1 hardware facts and stock firmware analysis: [`docs/hardware.md`](docs/hardware.md)
+## Products
 
-Status: version 0.1.6 runs on the owner's V1 unit (2026-11-01) from `app0` under the stock bootloader.
-Checked on hardware: setup over the hotspot, 25 LEDs, GRB channel order, joining Wi-Fi, rejoining Wi-Fi after a
-reboot, rejoining after a host-name change, and recovery from a wrong Wi-Fi password over the hotspot.
-Not yet checked: a printer connection and Home Assistant.
+| Product | State | Details |
+|---|---|---|
+| `status` | Supported. The current product. | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md). |
+| `status_v2` | Next target. Documentation only. | Not buildable and not listed by the product helper. See [`products/status_v2/README.md`](products/status_v2/README.md). |
+| Panda Breath, PWR | Candidate future products. | Not supported. There is no product directory, build target, or install path. The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation. |
+
+The supported firmware version is `PROJECT_VER` in `products/status/CMakeLists.txt`. Do not copy the
+current version into another file.
+
+V1 hardware checks in this repository are historical. A check on 2026-11-01 used firmware version 0.1.6,
+which started from `app0` under the stock bootloader on the owner's unit. The checks covered setup over
+the hotspot, 25 LEDs, GRB order, Wi-Fi join and rejoin, and recovery from a wrong Wi-Fi password. A
+printer connection and Home Assistant were not checked. These observations do not verify the current
+version or another product.
+
+## Repository model
+
+Shared source:
+
+| Path | Content |
+|---|---|
+| `components/pd_common/` | Light firmware modules, `pd.h`, and the embedded UI asset. |
+| `ui/` | Preact and TypeScript UI, API client, mock server, and build. |
+| `test/host/` | Host C tests for shared logic and the status light firmware. |
+| `test/tools/` | Offline tests for the product helper and the root and V1 scripts. |
+| `tools/` | Root product-aware scripts and `tools/product.sh`. |
+| `docs/` | Status behavior, wire contract, and V1 hardware evidence. |
+
+Each product owns its directory under `products/<slug>/`:
+
+- The application entrypoint that supplies the `pd_product_t` descriptor.
+- `CMakeLists.txt` with the ESP-IDF project name and the only firmware version.
+- `product.conf` with the product default host. This file is data, not shell.
+- Partition table, `sdkconfig.defaults`, install files, and product-local stock tools.
+
+`tools/product.sh` is the product resolver. It exposes `product_list` and `product_load <slug>`.
+`product_load` sets `PRODUCT`, `PDIR`, `PROJECT`, `VERSION`, and `DEFAULT_HOST`. The slug must match
+`^[a-z][a-z0-9_]*$`. A product is resolvable only with both `products/<slug>/CMakeLists.txt` and
+`products/<slug>/product.conf`. `product.conf` is data, not shell, and needs exactly one `DEFAULT_HOST`
+line. The stable product list omits every directory without this metadata, so `status_v2` is excluded.
+Missing, duplicate, or unsafe metadata rejects the product before external work.
+
+The build also needs `partitions.csv` with an `app0` row and an `install/` directory. It uses that app
+slot and install layout. It writes `build/<product>` and
+`dist/<product>/<project>.bin`, then assembles an install ZIP from the product install files. For `status`,
+the image fits the 1984 KiB V1 `app0` slot and the package is `dist/status/panda_status_open-<version>.zip`.
 
 ## Build
 
-The build uses Docker and the official ESP-IDF v5.5.5 image, plus Bun on the host for the web UI.
+Use Docker with the official ESP-IDF v5.5.5 image. Use Bun on the host for the web UI.
 
 ```bash
-./tools/build.sh status            # builds the UI, then the Panda Status firmware
-./tools/build.sh status fullclean  # clean build
+./tools/build.sh status            # UI, firmware, size check, install ZIP
+./tools/build.sh status fullclean  # Clean firmware build
 ```
 
-The script writes `dist/status/panda_status_open.bin`, checks that it fits the 1984 KiB app slot, and assembles the
-install package `dist/status/panda_status_open-<version>.zip` with the files from `products/status/install/` and
-`SHA256SUMS.txt`. The version comes from `PROJECT_VER` in `products/status/CMakeLists.txt`. It is the only version.
-A new product needs only a new `products/<name>/` directory with the same layout.
+Build firmware only with `./tools/build.sh <product>`. Do not use `idf.py flash`: it writes the bootloader
+and the partition table.
+
+## Install and update
+
+Device writes require user authorization. A host is required for a first install. The network update and
+stock restore use the selected product default host when the host argument is absent. For `status`, that
+host is `pandastatus.local`.
 
 ```bash
-./tools/install-from-stock.sh 10.10.20.162   # one-time install over Wi-Fi on a device that still runs stock V2.0.0
-./tools/ota.sh status 10.10.20.162   # network update of a device that already runs this firmware
-./tools/restore-stock.sh 10.10.20.162   # return to stock V2.0.0 over Wi-Fi, from firmware 0.2.4 or later
+./tools/install-from-stock.sh status 10.10.20.162   # One-time install from V1 stock firmware V2.0.0
+./tools/ota.sh status 10.10.20.162                  # Update a device that runs this firmware
+./tools/restore-stock.sh status 10.10.20.162        # Return to stock V2.0.0 from 0.2.4 or later
 ```
 
-`install-from-stock.sh` sends `dist/status/panda_status_open.bin` to the stock updater. The stock app writes `app0`
-and keeps stock V2.0.0 in `app1`. The new firmware then opens its setup hotspot, and the script waits for
-`/api/info` on the old host or on `192.168.254.1`. It refuses a device that already runs this firmware.
+The root stock wrappers dispatch only to `products/<slug>/tools/install-from-stock.sh` and
+`products/<slug>/tools/restore-stock.sh`. They refuse an absent implementation before networking.
 
-`ota.sh` uploads `dist/status/panda_status_open.bin` to `POST /ota`, the same request as the web page. It refuses a
-device that runs another project, then waits until `/api/info` reports the uploaded version and build time.
-The host defaults to `pandastatus.local`.
+The V1 procedure is in [`products/status/install/FLASHING.md`](products/status/install/FLASHING.md). It
+covers the app-only writes, USB recovery, and the stock return conditions.
 
-`restore-stock.sh` downloads the stock V2.0.0 image, checks its SHA-256, and sends it to `POST /ota`, which writes
-the inactive app slot and restarts into stock. Stock keeps its own old settings in `app_nvs`, so it may rejoin the home Wi-Fi or open its hotspot.
+## Documentation
 
-## Host tests
+| Document | Scope |
+|---|---|
+| [`products/status/README.md`](products/status/README.md) | V1 onboarding, source map, partition layout, and recorded checks. |
+| [`products/status_v2/README.md`](products/status_v2/README.md) | Evidence needed before `status_v2` can become a target. |
+| [`docs/DESIGN.md`](docs/DESIGN.md) | Status light behavior, design decisions, and recovery limits. |
+| [`docs/API.md`](docs/API.md) | Status light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
+| [`docs/hardware.md`](docs/hardware.md) | V1 hardware facts, stock firmware analysis, and evidence limits. |
+| [`components/pd_common/pd.h`](components/pd_common/pd.h) | C module contract for the shared light firmware. |
+
+`docs/API.md` and `docs/DESIGN.md` describe the status light firmware only. `docs/hardware.md` records V1
+evidence only. They do not extend the status lighting API to another product, including PWR.
+
+## Tests
 
 ```bash
 bash test/host/fx/run.sh        # light effects, music effects, progress fill, gamma, current limit
@@ -55,51 +106,11 @@ bash test/host/relay/run.sh     # relay packets, serial filter, relay choice, ha
 bash test/host/settings/run.sh  # settings validation, secrets, NVS save, size limit
 bash test/host/ota/run.sh       # wrong-product check of the OTA image head
 bash test/host/bootguard/run.sh # crash-loop fallback rules
+bash test/tools/run.sh          # product metadata and script behavior with offline stubs
 ```
 
-The UI has a local mock server for browser testing: `python3 ui/devserver.py` (not part of the firmware image).
+The host tests cover shared C logic and the status light firmware. `test/tools/run.sh` covers the product
+helper and the root and V1 scripts. Its stubs replace Docker, network tools, and device calls.
 
-## Source layout
-
-| File | Owner and purpose |
-|---|---|
-| `products/status/main/app_main.c` | Panda Status V1 product descriptor and the call into the shared firmware |
-| `components/pd_common/pd_app.c` | Boot order and settings-change routing |
-| `components/pd_common/pd_state.c` | Name tables, state version, event log, restart helper |
-| `components/pd_common/pd_settings.c` | Settings JSON in NVS namespace `psfw` (stock `app_nvs` is never touched) |
-| `components/pd_common/pd_net.c` | Wi-Fi station and hotspot, captive DNS, mDNS, Wi-Fi scan |
-| `components/pd_common/pd_button.c` | BOOT button: short press toggles light, 5 s hold opens the hotspot |
-| `components/pd_common/pd_fx.c`, `pd_light.c` | Effect engine and 30 fps LED renderer on GPIO5 |
-| `components/pd_common/pd_printer.c` | Printer snapshot, source selection, stale rule, HA printer input |
-| `components/pd_common/pd_bambu.c`, `pd_bambu_parse.c` | Bambu LAN MQTT client and report parser |
-| `components/pd_common/pd_ssdp.c` | Printer discovery and printer address follow (UDP 2021) |
-| `components/pd_common/pd_relay.c` | Printer-data sharing task: UDP socket, role changes, PKT send and receive |
-| `components/pd_common/pd_relay_logic.c` | Relay packet codec, serial filter, and role rules. Pure C, host-tested |
-| `components/pd_common/pd_ha.c` | Home Assistant MQTT discovery, state, and commands |
-| `components/pd_common/pd_web.c` | Web server, REST API, WebSocket, OTA upload, captive redirects |
-| `components/pd_common/pd_ota_check.c` | Project-name check of an uploaded app image |
-| `components/pd_common/pd_bootguard.c`, `pd_bootguard_esp.c` | Crash-loop fallback: counts crash resets and boots the other slot after 3 |
-| `ui/` | Web UI source in Preact and TSX. `bun run build` writes `components/pd_common/www/index.html.gz`. |
-
-## Flash layout
-
-The firmware uses the stock V1 partition table without changes. Installs write only an app slot
-and, for USB installs, the OTA selection data. The bootloader, partition table, and NVS stay stock.
-
-| Partition | Offset | Size | Use |
-|---|---|---|---|
-| `nvs` | `0x9000` | 12 KiB | Stock records plus this firmware's `psfw` record |
-| `otadata` | `0xC000` | 8 KiB | Which app slot boots |
-| `app0` | `0x10000` | 1984 KiB | First USB install target |
-| `app1` | `0x200000` | 1984 KiB | Stock V2.0.0 on the owner's unit |
-
-The stock bootloader has app rollback off. A build that crashes at boot does not switch back by itself.
-Recovery is a USB write (see `products/status/install/FLASHING.md`).
-
-Do not use the `idf.py flash` command that the build prints. It writes the bootloader and partition table.
-
-## History
-
-This project started as an analysis of the stock firmware in the BIGTREETECH repository
-[bigtreetech/Panda_Status](https://github.com/bigtreetech/Panda_Status). The stock release images and the
-controller housing STL files stay there. `products/status/install/stock_otadata.bin` is the only stock-derived file here.
+The UI has a local mock server for browser testing: `python3 ui/devserver.py`. The mock is not part of the
+firmware image.

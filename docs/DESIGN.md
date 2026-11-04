@@ -1,5 +1,10 @@
 # Panda Status V1 replacement firmware
 
+**Scope.** This document covers only the supported `status` product, the Panda Status V1 light firmware.
+It records the behavior and decisions of that light product. `status_v2` is documentation only. Panda Breath and
+PWR are candidate future products with no support here. Their hardware, install path, and APIs need
+separate evidence and design. This document does not extend the lighting behavior or wire contract to PWR.
+
 **Initial design for review.** This document proposes behavior and interfaces. It does not authorize installation or contain firmware code.
 **Decisions (2026-10-10).** Approach C is chosen: selectable source, Bambu LAN default, HA optional, None manual. Music moves to the next phase. UI default is option A (Beacon) with option B's lifecycle diagram and subtle option C color and type.
 **Decisions (2026-10-11).** The V1 bar has 25 LEDs (owner count). Channel order was later confirmed as GRB (2026-11-01). First boot uses this firmware's defaults, with no stock settings import. Printer address follow defaults on.
@@ -263,11 +268,13 @@ Bambu link events in the event log name the printer IP and serial, for example "
 
 ### Sharing one printer connection
 
-Bambu P1S and A-series printers accept only a few LAN MQTT clients, and each Panda device opens one.
-Every product built from this repository therefore shares one connection per printer. One device
-(the relay) holds the MQTT session and broadcasts the normalized snapshot over UDP port 47474. The
-other devices (followers) apply it and do not connect. Any product can be the relay or a follower for
-any other, because the protocol lives in `pd_common` and has no product field.
+Bambu P1S and A-series printers accept only a few LAN MQTT clients. Each device that runs the MQTT
+client opens one connection.
+A build that includes the shared relay code joins one connection per printer. One device (the relay)
+holds the MQTT session and broadcasts the normalized snapshot over UDP port 47474. The other devices
+(followers) apply it and do not connect. Compatible builds can be the relay or a follower for one
+another because the protocol lives in `pd_common` and has no product field. This sharing covers printer
+data only. It does not extend the status lighting, settings, or wire contract to another product.
 
 The roles are off, listen, claim, direct, and follow. The newest protocol revision wins, then the
 lowest MAC. A relay change can leave a data gap of a few seconds; the other devices keep their last
@@ -470,7 +477,7 @@ A failed upload keeps the current app selected. Once writing starts, it may over
 
 After the first installation, stock V2.0.0 stays in `app1`. A **Boot inactive slot** action reads and shows that app's identity before changing the boot pointer. Label it Return to stock only if it actually contains `panda_status` and is valid.
 
-The first replacement self-update writes `app1` and overwrites stock. After that, return to stock over Wi-Fi works (since 0.2.4): `/ota` also accepts the stock `panda_status` image and writes it to the inactive slot, and `tools/restore-stock.sh` downloads that image and uploads it. Do not promise permanent one-click return. An image of another Panda product is refused. ([DragonBreath install/revert][db-changelog])
+The first replacement self-update writes `app1` and overwrites stock. After that, return to stock over Wi-Fi works (since 0.2.4): `/ota` also accepts the stock `panda_status` image and writes it to the inactive slot, and `./tools/restore-stock.sh status [host]` downloads that image and uploads it. Do not promise permanent one-click return. An image of another Panda product is refused. ([DragonBreath install/revert][db-changelog])
 
 The stock bootloader very likely has app rollback off. Stock V1.0.0 wrote its new-image state as `0xFFFFFFFF`, which ESP-IDF v5.3.1 writes only without rollback. The bootloader was built in the same session. So a replacement that crashes at boot does not return to the other slot by itself. Recovery is then a USB write of the backup app. Calling the ESP-IDF "mark app valid" function stays harmless and is not required. ([hardware.md: Bootloader and app slots](hardware.md#bootloader-and-app-slots), [ESP-IDF OTA][idf-ota])
 

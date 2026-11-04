@@ -1,4 +1,8 @@
-# Install Panda Status firmware
+# Install `status` firmware (Panda Status V1)
+
+**Scope.** These steps apply to the supported `status` product only. They use V1 offsets, V1 app slots, and
+the V1 stock baseline. Do not apply them to `status_v2` or to another device. The product argument is
+required. For `status`, `product.conf` sets `DEFAULT_HOST=pandastatus.local`.
 
 ## Over Wi-Fi from stock
 
@@ -7,7 +11,7 @@ From the repository, build and send it once:
 
 ```bash
 ./tools/build.sh status
-./tools/install-from-stock.sh 10.10.20.162   # the IP of the stock light bar
+./tools/install-from-stock.sh status 10.10.20.162   # the IP of the stock light bar
 ```
 
 The stock app writes the new app into `app0` and keeps V2.0.0 in `app1`, so **Return to stock** works later.
@@ -91,7 +95,7 @@ When a firmware update has overwritten `app1`, restore stock over Wi-Fi from the
 This needs firmware 0.2.4 or later:
 
 ```bash
-./tools/restore-stock.sh 10.10.20.162   # the IP of the light bar
+./tools/restore-stock.sh status 10.10.20.162   # the IP of the light bar
 ```
 
 The script downloads stock V2.0.0 from the BIGTREETECH repository and checks its SHA-256.

@@ -1,51 +1,197 @@
-# Panda Status open firmware
+# Repository Guidelines
 
-This repository holds replacement firmware for the BIGTREETECH Panda Status V1 light bar.
-The hardware is an ESP32-C3-MINI-1 with 4 MB flash. The firmware uses ESP-IDF v5.5.5 and has an embedded web UI.
-Read `README.md` for the build, tests, and source layout.
+## Project Overview
 
-## Key documents
+This repository holds community replacement firmware for BIGTREETECH Panda devices. The supported product
+today is `status`, the Panda Status V1 light bar: ESP32-C3-MINI-1, 4 MB flash, and 25 LEDs. It displays
+Bambu Lab printer status, supports Home Assistant over MQTT, and serves an embedded web UI.
 
-| Path | Content |
+The next target is `status_v2`. Its directory is documentation only and builds nothing. Panda Breath and
+PWR are candidate future products. They are not supported targets, and they have no build target or
+install path here. The Panda Breath comparison in `docs/hardware.md` is external context, not support.
+
+Keep this hobby project simple. Do not add authentication, signing, or encryption.
+
+## Architecture & Data Flow
+
+- `products/<slug>/main/` supplies a constant `pd_product_t` hardware descriptor and calls `pd_start()`.
+  The supported `status` product uses `products/status/main/app_main.c`.
+- `components/pd_common/pd_app.c` owns shared startup and routes settings-change masks to the affected modules.
+- `components/pd_common/pd.h` defines cross-module contracts. Use its public functions rather than another module's private state.
+- The light firmware in `components/pd_common/` is shared source for `status`. It does not define the behavior
+  of another product. Do not extend the status light API or settings to PWR or any other candidate.
+- Bambu MQTT, Home Assistant input, and UDP relay snapshots feed `pd_printer.c`, which owns source selection and stale-state handling.
+- `pd_light.c` converts the printer snapshot and settings into LED frames at 30 fps. `pd_fx.c` contains the effect logic.
+- `pd_web.c` exposes REST, WebSocket state, and OTA. The UI loads settings/state over HTTP, then follows WebSocket updates with polling fallback.
+- Settings updates follow `POST /api/settings` → validation and NVS save → `pd_settings_changed()` → subsystem reconfiguration.
+- `pd_settings.c` owns settings in NVS namespace `psfw`, key `cfg`. Stored JSON is a sparse patch over defaults.
+- FreeRTOS tasks own subsystem work. Shared state uses mutex-protected copy getters, task notifications, and an atomic state version.
+- The UI uses Preact, TypeScript, and module-level `@preact/signals`. Device settings stay on the device. Browser preferences use localStorage.
+- Pure logic stays separate from ESP-IDF I/O, as in the effect engine, Bambu parser, relay codec, and boot-guard rules.
+
+## Key Directories
+
+| Path | Purpose |
 |---|---|
-| `docs/DESIGN.md` | Behavior and decisions. Approach C is chosen. Music is deferred to the next phase. |
-| `docs/API.md` | HTTP, WebSocket, settings JSON, and Home Assistant topics. The UI and firmware must match it. |
-| `components/pd_common/pd.h` | C contract between the modules |
-| `docs/hardware.md` | V1 hardware facts, stock firmware analysis, partition table, and comparisons with other projects |
-| `products/status/install/FLASHING.md` | USB install and return to stock |
-| `.interface-design/system.md` | Visual design system for every product UI: tokens, type, components, and copy rules. |
+| `components/pd_common/` | Shared light firmware, module contracts, and embedded UI asset. |
+| `products/status/` | Supported V1 product: entrypoint, ESP-IDF project, partitions, config, install, and stock tools. |
+| `products/status_v2/` | Next target. Documentation only, with no build metadata. |
+| `ui/src/` | Preact screens, shared components, API client, signals, and translations. |
+| `test/host/` | Host C tests, ESP-IDF/FreeRTOS stubs, and parser fixtures. |
+| `test/tools/` | Offline product-helper and script tests with external-command stubs. |
+| `tools/` | Root product-aware build, OTA, stock-install, and stock-restore scripts. |
+| `docs/` | Status light behavior, wire contract, and V1 hardware evidence. |
 
-## Rules
+`build/`, `dist/`, `ui/dist/`, and `components/pd_common/www/index.html.gz` are generated outputs. Do not edit them as source.
 
-- Keep the project simple. It is a hobby light bar. Do not add authentication, signing, or encryption.
-- Every added or changed declaration in firmware or UI code needs a comment. Its first sentence is a one-line summary that ends with a period. Test files are exempt.
-- `PROJECT_VER` in `products/<product>/CMakeLists.txt` is the only version. Increase it for each build that goes on a device.
-- Build with `./tools/build.sh <product>` only. Do not use `idf.py flash`: it writes the bootloader and partition table.
-- Upload a build with `./tools/ota.sh <product> [host]` after `./tools/build.sh <product>`. It sends `dist/<product>/<project>.bin` to `POST /ota`, the same request as the web page. It refuses a device that runs another project, then waits until `/api/info` reports the new version and build time, and fails after 90 s. The host defaults to `pandastatus.local`.
-- Run the host tests after each change: `for t in test/host/*/run.sh; do bash "$t"; done`.
-- Test UI flows with `python3 ui/devserver.py`. Keep the mock in step with `docs/API.md`.
-- Update `docs/API.md` and `docs/DESIGN.md` when behavior or the wire contract changes.
+## Development Commands
+
+Run commands from the repository root unless shown otherwise.
+
+```bash
+./tools/build.sh status                 # UI, firmware, size check, install ZIP
+./tools/build.sh status fullclean       # Clean firmware build
+for t in test/host/*/run.sh; do bash "$t"; done
+bash test/tools/run.sh                  # Product metadata and script tests with offline stubs
+(cd ui && bun install --frozen-lockfile)
+(cd ui && bun run build)                # TypeScript check, Vite bundle, gzip pack
+python3 ui/devserver.py                 # Mock device at 127.0.0.1:8080
+(cd ui && bun run dev)                  # Vite UI; proxies API/WS to the mock
+```
+
+Build firmware only with `./tools/build.sh <product>`. Never use `idf.py flash`: it writes the bootloader and partition table.
+There is no configured lint script or UI test runner. `bun run build` includes `tsc --noEmit`.
+The mock serves the built page, so build the UI before testing that page.
+
+Device writes require user authorization. After an authorized build, use the network update by default:
+
+```bash
+./tools/ota.sh status [host]                  # Network update; host defaults to the product config
+./tools/install-from-stock.sh status <host>   # First install from stock V2.0.0
+./tools/restore-stock.sh status [host]        # Stock restore; open firmware >= 0.2.4
+```
+
+`ota.sh` sends `dist/<product>/<project>.bin` to `POST /ota` after `./tools/build.sh <product>`.
+It refuses another project and checks `/api/info` for the uploaded version and build time.
+It makes up to 30 checks at 3 s intervals, plus request time.
+
+`install-from-stock.sh` requires a product and a host. `ota.sh` and `restore-stock.sh` use the default host
+from the selected `product.conf` when the host argument is absent. For `status`, that host is
+`pandastatus.local`. Do not assume a global default from another product.
+
+### Product Metadata
+
+- A product is a directory under `products/`. Its slug matches `^[a-z][a-z0-9_]*$`.
+- A resolvable product has `products/<slug>/CMakeLists.txt` and `products/<slug>/product.conf`.
+  A directory without both files is not a build target. `products/status_v2/` is documentation only.
+- To build, a product also needs `partitions.csv` with an `app0` row and an `install/` directory.
+  `build.sh` rejects a product without them.
+- `tools/product.sh` is the product resolver. It exposes `product_list` and `product_load <slug>`.
+  `product_load` sets `PRODUCT`, `PDIR`, `PROJECT`, `VERSION`, and `DEFAULT_HOST`.
+- Treat `product.conf` as data. Never source it as shell. It needs exactly one `DEFAULT_HOST` line.
+  Missing, duplicate, or unsafe metadata rejects the product before any external work.
+- `product_list` is stable and lists only resolvable targets.
+- `products/<slug>/CMakeLists.txt` is the only identity and version source. Keep `project(...)` and
+  `set(PROJECT_VER "...")` in the forms that the product helper and build script parse.
+- Do not copy the project name or version into `product.conf` or a script.
+- The product owns its entrypoint, partitions, `sdkconfig.defaults`, install files, and stock tools under
+  `products/<slug>/`. Shared light firmware stays in `components/pd_common/`.
+- Root stock wrappers dispatch only to `products/<slug>/tools/install-from-stock.sh` and
+  `products/<slug>/tools/restore-stock.sh`. They refuse an absent implementation before networking.
+- Do not add a speculative capability system, placeholder firmware, or generic driver abstraction.
+  Documentation-only product directories are allowed. Add build metadata only for an implemented target.
+
+## Code Conventions & Common Patterns
+
+- Match the surrounding formatting. C APIs use `pd_<module>_<verb>`, file statics use `s_`, constants use `k_`, and macros use `PD_*`.
+- UI components and types use PascalCase. Helpers use camelCase. Wire names use lowercase snake_case.
+- Comment every added or changed firmware or UI declaration, including local variables. Test files are exempt.
+- Start each declaration comment with a one-line summary sentence that ends with a period.
+- Keep state with its owning module. Use existing copy getters and notifications instead of shared mutable globals.
+- Release state locks before cross-module callbacks. Settings callbacks run after the settings locks are released.
+- Use ESP-IDF error results and logging. Startup logs module failures without aborting all firmware.
+- HTTP failures use `{ok:false,error}` with an appropriate status. UI requests use async/await, request deadlines, and user-visible failure feedback.
+- Reuse the API client and live-update layer in `ui/src/api/`. Keep settings-save sequencing in the existing UI helpers.
+- Follow `.interface-design/system.md` for UI tokens, components, and copy. Its visual reference is `ui/style.css`.
+- Keep the `status` firmware, UI types, and mock consistent with `docs/API.md`.
+- When `status` behavior or its wire contract changes, update `docs/API.md` and `docs/DESIGN.md`.
+- Keep `docs/API.md`, `docs/DESIGN.md`, and `docs/hardware.md` scoped to the status light firmware and V1.
+  Do not claim that another product, including PWR, shares the status lighting API.
 - Do not copy code from DragonBreath, dragon-core, or PandaStatusOS. Use their patterns only.
-- Do not apply P2 or Panda Breath hardware values to V1 without V1 evidence.
-- Never write or erase the stock `app_nvs` records, the bootloader, or the partition table.
-- Do not commit flash dumps. They hold Wi-Fi and printer credentials. The only exception is `firmware/panda-status-factory-reset.bin`, a factory-reset dump with the stale printer data blanked.
-- Before you commit a new dump, check that it holds no Wi-Fi or printer details. A factory reset only marks old NVS records as erased: their data stays in flash.
+- Do not apply P2, Panda Breath, or `status_v2` hardware values to V1 without V1 evidence.
 
-## Device install facts
+## Important Files
 
-- A USB install writes `app0` (`0x10000`) and blank otadata (`0xc000`). The stock V2.0.0 app stays in `app1`.
-- A USB update writes only `app0`: `write-flash 0x10000 panda_status_open.bin`. Settings and the boot selection stay. Use it only when the open firmware already boots from `app0`.
-- Before any USB write, read otadata (`read-flash 0xc000 0x2000`). The two entries are in separate 4 KiB sectors: sequence at offset `0x0` and at `0x1000`. If the sector at `0x1000` holds sequence 2 (the `stock_otadata.bin` state), the bootloader starts stock `app1`. Then do a USB install, which also writes blank otadata.
-- An OTA update from the web page or `./tools/ota.sh` writes the inactive slot, which is `app1`. This overwrites the stock app.
-- The stock bootloader has app rollback off. A build that fails at boot needs a USB write to recover.
-- Settings live in NVS namespace `psfw`, key `cfg`. The Wi-Fi driver does not use NVS.
+| Path | Role |
+|---|---|
+| `README.md` | Multi-product entry point, build commands, and document map. |
+| `products/status/README.md` | V1 onboarding, build, install, layout, and recorded checks. |
+| `products/status_v2/README.md` | Next-target evidence checklist. Documentation only. |
+| `docs/DESIGN.md` | Status light behavior, design decisions, and recovery limits. |
+| `docs/API.md` | Status light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
+| `docs/hardware.md` | V1 hardware facts, stock firmware analysis, and evidence limits. |
+| `components/pd_common/pd.h` | Public C module contract and shared types. |
+| `components/pd_common/pd_state.c` | Wire-name tables, event log, state version, and restart helper. |
+| `components/pd_common/pd_settings.c` | Settings defaults, validation, migration, and NVS persistence. |
+| `components/pd_common/pd_bootguard*.c` | Crash-loop rules and ESP-IDF recovery integration. |
+| `products/<slug>/CMakeLists.txt` | Product identity and the only firmware version, `PROJECT_VER`. |
+| `products/status/product.conf` | Product default host. Data, not shell. |
+| `products/status/sdkconfig.defaults` | ESP32-C3 and ESP-IDF build settings. |
+| `products/status/partitions.csv` | Stock-layout copy for build-time size checks, not flashing. |
+| `products/status/install/FLASHING.md` | USB install, stock return, and recovery procedures. |
+| `ui/src/main.tsx`, `ui/src/store.ts` | UI startup and shared signal state. |
+| `ui/devserver.py` | In-memory mock of the device API and WebSocket. |
 
-## Device access
+## Runtime/Tooling Preferences
 
-- Use network updates (OTA from the web page or `./tools/ota.sh`) by default.
-- Use USB only when the user asks for direct device access.
-- The device is on USB on a remote host. Reach it with `ssh office-mac-mini`.
-- Run esptool on that host with `$HOME/.local/bin/uvx esptool --port /dev/cu.wchusbserial11320 <command>`. The port name can change: list `/dev/cu.wchusbserial*` on the host to confirm it.
-- Run `ssh office-mac-mini '<command>'` as one non-interactive command. There is no terminal, and a bare `ssh office-mac-mini` is cancelled.
-- esptool reads files from the remote host. Copy the image there first, for example with `scp dist/status/panda_status_open.bin office-mac-mini:/tmp/`.
-- The write rules in this file apply to remote USB access too.
+- Use the official Docker image `espressif/idf:v5.5.5` through the build script.
+- Use Bun and the committed `ui/bun.lock` for UI dependencies. The build uses `bun install --frozen-lockfile`.
+- Host tools include Bash, Python 3, GCC, Docker, and GNU command-line utilities used by `tools/build.sh`.
+- Increase `PROJECT_VER` in `products/<slug>/CMakeLists.txt` for each build that goes on a device.
+- Keep the `project(...)` and `set(PROJECT_VER "...")` forms compatible with the build script's parsers.
+- The `status` app must fit its V1 1984 KiB slot. A product uses the slot size in its own partition table.
+  The UI gzip has an 80 KiB target and a 100 KiB hard limit.
+
+### Device Safety and Access (V1 / status)
+
+These offsets, sizes, and procedures apply to `products/status` only. Do not apply them to `status_v2`
+or to any other product without new evidence.
+
+- Never write or erase stock `app_nvs` records, the bootloader, or the partition table. Never erase NVS for automatic recovery.
+- The V1 Wi-Fi driver does not use NVS. Preserve the stock records alongside this firmware's `psfw` settings.
+- A V1 USB install writes `app0` at `0x10000` and blank otadata at `0xc000`. Stock V2.0.0 stays in `app1`.
+- A USB update writes only `app0`: `write-flash 0x10000 panda_status_open.bin`.
+- Use that USB update only when open firmware already boots from `app0`. Settings and boot selection stay unchanged.
+- Before any USB write, read otadata with `read-flash 0xc000 0x2000`.
+- Its two entries occupy separate 4 KiB sectors, with sequences at offsets `0x0` and `0x1000`.
+- If the second sector holds sequence 2 (`stock_otadata.bin`), stock `app1` boots. Use a USB install with blank otadata instead.
+- OTA writes the inactive slot. The first self-update from `app0` overwrites stock in `app1`.
+- Stock bootloader rollback is off. The firmware boot guard cannot recover every boot failure. A failed boot can require USB recovery.
+- Use USB only when the user asks for direct device access. These remote-host steps apply to the owner's V1 unit.
+- Reach the remote USB host with `ssh office-mac-mini`.
+- Confirm the port by listing `/dev/cu.wchusbserial*` on that host.
+- Run esptool there with `$HOME/.local/bin/uvx esptool --port /dev/cu.wchusbserial11320 <command>` using the confirmed port.
+- Use one non-interactive command: `ssh office-mac-mini '<command>'`. A bare SSH session is cancelled.
+- Copy images to that host first, for example: `scp dist/status/panda_status_open.bin office-mac-mini:/tmp/`.
+- Apply all write restrictions to remote USB access too.
+- Do not commit flash dumps. They contain Wi-Fi and printer credentials.
+- The only exception is `firmware/panda-status-factory-reset.bin`, with stale printer data blanked.
+- Before committing a new dump, check that it contains no Wi-Fi or printer details.
+- Factory reset marks old NVS records erased but leaves their data in flash.
+
+## Testing & QA
+
+- Run all host tests after each change: `for t in test/host/*/run.sh; do bash "$t"; done`.
+- Run the offline tool tests after a change to product metadata or a script: `bash test/tools/run.sh`.
+- Host tests use standalone C programs with `CHECK` assertions, local stubs, and nonzero exit status on failure.
+- The tool tests use temporary repository fixtures and stubs for Docker, network tools, and device calls.
+- The current suites cover status effects, audio DSP, printer parsing/state, relay logic, settings/NVS,
+  OTA image checks, and boot-guard rules.
+- The tool tests cover product metadata, the root scripts, and the V1 stock scripts.
+- Runners use GCC warnings and, where configured, AddressSanitizer and UndefinedBehaviorSanitizer. Settings tests require sanitizer support.
+- The OTA suite tests synthetic images and checks the real image when `build/status/panda_status_open.bin` exists.
+- Test UI flows in a browser with `python3 ui/devserver.py`. Keep its mock behavior aligned with `docs/API.md`.
+- The mock supports setup and failure scenarios, including `wrongpass`, `hangpass`, access code `00000000`, and broker host `bad`.
+- No numeric coverage threshold is configured. Protect observable behavior and state transitions rather than implementation details.
+- Host tests and the mock do not verify target drivers, physical LEDs, printer connectivity, or Home Assistant integration on hardware.
+- No `status_v2` or other-product test suite exists. Do not report shared status tests as evidence for them.

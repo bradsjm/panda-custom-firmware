@@ -1,4 +1,9 @@
-# Panda Status firmware wire contract
+# Status light firmware wire contract
+
+**Scope.** This contract covers the `status` product, which is the Panda Status V1 light firmware, and the
+shared code it uses. It is not a repository-wide contract. `status_v2` is documentation only. Panda Breath
+and PWR are candidate future products with no support here. Do not assume that another product provides
+these endpoints, settings, topics, or lighting behavior. In particular, PWR does not share this lighting API.
 
 This file is the contract between the firmware modules, the web UI, and Home Assistant.
 `../components/pd_common/pd.h` is the C contract. Behavior is in [`DESIGN.md`](DESIGN.md).
@@ -190,7 +195,7 @@ A settings or command body must arrive within about 5 s. A stalled body ends at 
 | `GET /api/printers` | `{"busy":false,"printers":[{"serial","ip","model","name"}]}` |
 | `GET /api/log` | `{"seq":12,"events":[{"t":123,"level":"info","msg":"Printer moved to 192.168.1.63"}]}` |
 | `GET /api/audio` | Audio diagnostics for the music bring-up, see below. `?reset=1` clears the statistics. `?gain_db=N` also queues a microphone gain change (0, 6, … 42 dB). |
-| `POST /ota` | Raw app image. Header `OTA-Type: ota_fw`. Same contract as stock. |
+| `POST /ota` | Raw app image. Header `OTA-Type: ota_fw`. Same contract as the V1 stock updater. |
 | `GET /generate_204`, `/hotspot-detect.html`, other unknown non-API paths | `302` to `/` while the hotspot is on. |
 
 Unknown `/api/...` paths answer JSON `404`. Errors use `{"ok":false,"error":"plain words"}`.
@@ -198,7 +203,7 @@ Unknown `/api/...` paths answer JSON `404`. Errors use `{"ok":false,"error":"pla
 `POST /ota` answers `200 {"ok":true,"restart_ms":1500}` only after `esp_ota_end` and
 `esp_ota_set_boot_partition` succeed, then restarts. Failures answer `400` or `500` with an error.
 A missing or different `OTA-Type` answers `400`.
-The first 112 bytes of the image must belong to this device's ESP-IDF project (`panda_status_open`) or to its stock
+The first 112 bytes of the image must belong to this device's ESP-IDF project (`panda_status_open`) or to its V1 stock
 project (`panda_status`), so the device also accepts a stock image. Other images answer `400` before anything is
 written to flash, with `not an application image` or
 `image is for "<image project>", this device takes "<project>" or "<stock project>"`.
@@ -424,13 +429,15 @@ The bar marks the HA source stale after 60 s without a valid document.
 
 ## Panda device data sharing (UDP)
 
-Bambu P1S and A-series printers accept only a few LAN MQTT clients, and each Panda device opens one.
-Every product built from this repository therefore shares one connection per printer. One device (the
-relay) holds the Bambu LAN connection and broadcasts the normalized snapshot. The other devices
-(followers) apply it and do not connect. The relay sends to `255.255.255.255` on UDP port `47474`.
+Bambu P1S and A-series printers accept only a few LAN MQTT clients. Each device that runs the printer
+client opens one connection.
+A build that includes the shared relay code joins one connection per printer. One device (the relay)
+holds the Bambu LAN connection and broadcasts the normalized snapshot. The other devices (followers)
+apply it and do not connect. The relay sends to `255.255.255.255` on UDP port `47474`.
 Every packet names the printer serial, and a device drops every packet for another serial, so several
-printers work side by side. The protocol has no product field, so any product can be the relay or a
-follower for any other product.
+printers work side by side. The protocol has no product field, so compatible builds can be the relay or a
+follower for one another. This sharing covers printer data only. It does not extend this light, settings,
+HTTP, WebSocket, or Home Assistant contract to another product.
 
 All multi-byte values are little-endian.
 

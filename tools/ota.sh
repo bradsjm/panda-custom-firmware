@@ -2,19 +2,17 @@
 # Uploads a built app image to a running device over the network, then confirms that the device runs it.
 # It uses the same POST /ota contract as the web page (docs/API.md) and writes only the inactive app slot.
 # Usage: tools/ota.sh <product> [host]   (for example: tools/ota.sh status 10.10.20.162)
-#        The host defaults to pandastatus.local. Build first with tools/build.sh <product>.
+#        The host defaults to DEFAULT_HOST in products/<product>/product.conf. Build first with tools/build.sh <product>.
+#        The product and the image must name the same project, or the script stops before any network request.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-# Product directory name under products/.
-PRODUCT="${1:-}"
+# shellcheck source=tools/product.sh
+source "$HERE/tools/product.sh"
+[ "$#" -le 2 ] || { echo "Usage: $0 <product> [host]"; exit 1; }
+# Sets PRODUCT, PDIR, PROJECT (the image file stem), VERSION, and DEFAULT_HOST from products/<product>/.
+product_load "${1:-}" || exit 1
 # Device host name or IPv4 address.
-HOST="${2:-pandastatus.local}"
-PDIR="$HERE/products/$PRODUCT"
-if [ -z "$PRODUCT" ] || [ ! -f "$PDIR/CMakeLists.txt" ]; then
-    echo "ERROR: unknown product '$PRODUCT'. Known: $(ls "$HERE/products" | tr '\n' ' ')"; exit 1
-fi
-# ESP-IDF project name, which is also the image file stem.
-PROJECT=$(sed -nE 's/^project\(([A-Za-z0-9_]+)\)/\1/p' "$PDIR/CMakeLists.txt")
+HOST="${2:-$DEFAULT_HOST}"
 # App image written by tools/build.sh.
 IMAGE="$HERE/dist/$PRODUCT/$PROJECT.bin"
 [ -f "$IMAGE" ] || { echo "ERROR: $IMAGE not found. Run tools/build.sh $PRODUCT first."; exit 1; }
@@ -32,6 +30,10 @@ EOF
 )
 [ -n "${IMG_BUILD:-}" ] || { echo "ERROR: cannot read the app description from $IMAGE"; exit 1; }
 echo "image:  $IMG_PROJECT $IMG_VERSION, built $IMG_BUILD ($(stat -c %s "$IMAGE") bytes)"
+# The image must belong to the selected product. The image version need not equal the CMake version.
+if [ "$IMG_PROJECT" != "$PROJECT" ]; then
+    echo "ERROR: $IMAGE is for project $IMG_PROJECT, but product $PRODUCT builds $PROJECT. Run tools/build.sh $PRODUCT first."; exit 1
+fi
 
 # Reads one string field from an /api/info document on stdin.
 info_field() { python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }

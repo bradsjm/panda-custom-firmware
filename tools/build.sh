@@ -6,24 +6,22 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="espressif/idf:v5.5.5"
-# Product directory name under products/.
-PRODUCT="${1:-}"
-PDIR="$HERE/products/$PRODUCT"
-if [ -z "$PRODUCT" ] || [ ! -f "$PDIR/CMakeLists.txt" ]; then
-    echo "ERROR: unknown product '$PRODUCT'. Known: $(ls "$HERE/products" | tr '\n' ' ')"; exit 1
+# shellcheck source=tools/product.sh
+source "$HERE/tools/product.sh"
+# Sets PRODUCT, PDIR, PROJECT (the image and package file stem), and VERSION from products/<product>/.
+product_load "${1:-}" || exit 1
+# Size of the app0 slot from the product partition table.
+SLOT=0
+if [ -f "$PDIR/partitions.csv" ] && [ -d "$PDIR/install" ]; then
+    SLOT=$(( $(awk -F, '$1 ~ /^app0/ {gsub(/ /, "", $5); print $5}' "$PDIR/partitions.csv") ))
 fi
+[ "$SLOT" -gt 0 ] || { echo "ERROR: product '$PRODUCT' needs partitions.csv with an app0 row and an install/ directory"; exit 1; }
 (cd "$HERE/ui" && bun install --frozen-lockfile && bun run build)
 # idf.py actions for this run.
 ARGS="build"
 if [ "${2:-}" = "fullclean" ]; then ARGS="fullclean build"; fi
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$HERE":/project -w /project "$IMAGE" \
     bash -lc "idf.py -C products/$PRODUCT -B build/$PRODUCT $ARGS && idf.py -C products/$PRODUCT -B build/$PRODUCT size"
-# ESP-IDF project name, which is also the image and package file stem.
-PROJECT=$(sed -nE 's/^project\(([A-Za-z0-9_]+)\)/\1/p' "$PDIR/CMakeLists.txt")
-# The release version, read from the product CMakeLists.txt.
-VERSION=$(sed -nE 's/^set\(PROJECT_VER "([^"]+)"\)/\1/p' "$PDIR/CMakeLists.txt")
-# Size of the app0 slot from the product partition table.
-SLOT=$(( $(awk -F, '$1 ~ /^app0/ {gsub(/ /, "", $5); print $5}' "$PDIR/partitions.csv") ))
 OUT="$HERE/dist/$PRODUCT"
 rm -rf "$OUT"; mkdir -p "$OUT"
 cp "$HERE/build/$PRODUCT/$PROJECT.bin" "$OUT/"

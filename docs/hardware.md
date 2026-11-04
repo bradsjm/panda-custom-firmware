@@ -1,7 +1,12 @@
 # Panda Status V1 hardware and stock firmware
 
+**Scope.** This file records V1 evidence for the supported `status` product only. It is not evidence for
+`status_v2`, Panda Breath, PWR, or any other device. The P2 and Panda Breath sections compare external
+projects and their values do not apply here. Recorded checks are historical observations, not current-version
+validation.
+
 This file records what is known about the BIGTREETECH Panda Status V1 light bar and its stock firmware.
-The replacement firmware in this repository relies on these facts.
+The `status` light firmware relies on these facts.
 
 The V1 findings come from static analysis of the stock V2.0.0 image `panda_status_v1.0.3.bin` from
 [bigtreetech/Panda_Status](https://github.com/bigtreetech/Panda_Status) (folder `Firmware/v2.0.0/`), read-only
@@ -375,10 +380,10 @@ Namespace `phy`: `cal_data` (1904), `cal_mac` (6), `cal_version`. This is the Wi
 
 NVS space, measured with ESP-IDF `nvs_tool.py` on `firmware/panda-status-factory-reset.bin` (2026-11-03): 3 pages
 of 126 slots of 32 bytes, one page kept empty for compaction. The stock and calibration records use 118 slots, and
-101 erased slots are reclaimable. About 134 slots (4.2 KB) remain for this firmware's `psfw` record. NVS writes a
+101 erased slots are reclaimable. About 134 slots (4.2 KB) remain for the status firmware's `psfw` record. NVS writes a
 new copy before it erases the old one, so a save needs room for two copies.
-The stock V1 record layouts are not decoded, and their fields are probably shorter than this firmware's settings (the
-Panda Breath layout has a 16-byte broker host), so this firmware does not reuse them.
+The stock V1 record layouts are not decoded, and their fields are probably shorter than the status firmware's settings
+(the Panda Breath layout has a 16-byte broker host), so the status firmware does not reuse them.
 
 ## Not established for V1
 
