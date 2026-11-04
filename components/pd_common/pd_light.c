@@ -142,6 +142,10 @@ static pd_fx_frame_t s_fade_from;
 static bool s_fade_active;
 /** esp_timer time in microseconds when the crossfade started. */
 static int64_t s_fade_start_us;
+/** Output frame of the previous write: after gamma, brightness, gain, and reverse, before the current limit. */
+static pd_fx_frame_t s_out;
+/** Output frame held during a crossfade, in the same output space as s_out. */
+static pd_fx_frame_t s_out_from;
 /** Plan of the previous frame, used to detect a change. */
 static plan_t s_prev_plan;
 /** Animation clock of the rendered profile. Keeps the effect position when the effective speed changes. */
@@ -652,10 +656,14 @@ static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile
     }
 }
 
-/** Applies gamma, brightness, the current limit, the reverse flag, and the channel order. */
-static void write_strip(const plan_t *plan)
+/**
+ * Scales one frame with the gamma, brightness, and gain of its plan and applies the reverse flag.
+ * During a crossfade it blends that output with the held output frame, so each side keeps its own
+ * scaling. Then it applies the current limit and the channel order. fade_t 255 means no crossfade.
+ */
+static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t fade_t)
 {
-    /* The frame after gamma, brightness, and the current limit. */
+    /* The frame after gamma, brightness, reverse, the crossfade, and the current limit. */
     pd_fx_frame_t lit;
     /* Master brightness times profile brightness, 0..10000. */
     uint32_t pct = (uint32_t)s_cfg.brightness * plan->brightness;
@@ -665,43 +673,53 @@ static void write_strip(const plan_t *plan)
     pd_rgb_t arg[PD_LED_MAX];
     /* Byte position table of the selected color order. */
     const uint8_t *pos = k_order_pos[s_cfg.color_order];
+    /* True when the frame is mirrored. The color test is never mirrored, so its colors always read from the cable end. */
+    bool mirror = s_cfg.reverse && plan->kind != PLAN_COLOR_TEST;
 
     mul = mul * plan->gain / 255u;
     /* A corrupt profile brightness must not wrap the 8-bit channel math. */
     if (mul > 255u) {
         mul = 255u;
     }
-    lit.count = s_frame.count;
+    lit.count = frame->count;
     if (plan->kind == PLAN_STREAM) {
         /* Received pixels are display values already, so the master brightness alone scales them. */
         uint32_t master = (uint32_t)s_cfg.brightness * 255u / 100u;
 
         for (size_t i = 0; i < lit.count; i++) {
-            lit.px[i].r = (uint8_t)(((uint32_t)s_frame.px[i].r * master + 127u) / 255u);
-            lit.px[i].g = (uint8_t)(((uint32_t)s_frame.px[i].g * master + 127u) / 255u);
-            lit.px[i].b = (uint8_t)(((uint32_t)s_frame.px[i].b * master + 127u) / 255u);
+            /* The source pixel of this output position after the reverse flag. */
+            const pd_rgb_t *in = &frame->px[mirror ? lit.count - 1 - i : i];
+
+            lit.px[i].r = (uint8_t)(((uint32_t)in->r * master + 127u) / 255u);
+            lit.px[i].g = (uint8_t)(((uint32_t)in->g * master + 127u) / 255u);
+            lit.px[i].b = (uint8_t)(((uint32_t)in->b * master + 127u) / 255u);
         }
     } else {
         /* The index walks the frame for the gamma and brightness pass. */
         for (size_t i = 0; i < lit.count; i++) {
-            lit.px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].r) * mul + 127u) / 255u);
-            lit.px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].g) * mul + 127u) / 255u);
-            lit.px[i].b = (uint8_t)(((uint32_t)pd_fx_gamma(s_frame.px[i].b) * mul + 127u) / 255u);
+            /* The source pixel of this output position after the reverse flag. */
+            const pd_rgb_t *in = &frame->px[mirror ? lit.count - 1 - i : i];
+
+            lit.px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(in->r) * mul + 127u) / 255u);
+            lit.px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(in->g) * mul + 127u) / 255u);
+            lit.px[i].b = (uint8_t)(((uint32_t)pd_fx_gamma(in->b) * mul + 127u) / 255u);
         }
     }
+    /* During a crossfade, the held output keeps the scaling of the plan that produced it. */
+    if (fade_t < 255u && s_out_from.count == lit.count) {
+        pd_fx_crossfade(&lit, &s_out_from, &lit, fade_t);
+    }
+    s_out = lit;
     pd_fx_limit(&lit, s_cfg.current_ma);
 
-    /* The index walks the frame for the reverse and channel-order pass. */
+    /* The index walks the frame for the channel-order pass. */
     for (size_t i = 0; i < lit.count; i++) {
-        /* The source pixel, mirrored when the strip is reversed. The color test is never
-         * mirrored, so its colors always read from the cable end. */
-        size_t src = (s_cfg.reverse && plan->kind != PLAN_COLOR_TEST) ? lit.count - 1 - i : i;
         /* The wire bytes of the pixel before the driver layout. */
         uint8_t wire[3];
 
-        wire[pos[0]] = lit.px[src].r;
-        wire[pos[1]] = lit.px[src].g;
-        wire[pos[2]] = lit.px[src].b;
+        wire[pos[0]] = lit.px[i].r;
+        wire[pos[1]] = lit.px[i].g;
+        wire[pos[2]] = lit.px[i].b;
         /* The driver is configured for GRB, so byte 0 carries green and byte 1 red. */
         arg[i].r = wire[1];
         arg[i].g = wire[0];
@@ -804,6 +822,8 @@ static void render_once(int64_t now_us)
     pd_profile_t shown;
     /* The part-cooling fan percent for the speed, -1 unless the link is live and the fan is known. */
     int fan;
+    /* Blend weight of the new frame for this frame, 0..254 during a crossfade, 255 without one. */
+    uint8_t fade_t = 255;
 
     reload_settings();
     pd_printer_get(&s_snap);
@@ -847,17 +867,16 @@ static void render_once(int64_t now_us)
         memset(&s_music_state, 0, sizeof(s_music_state));
     }
 
-    /* A profile, state, or settings change starts a crossfade unless an error, the stream, or the boot check is involved. */
+    /* A profile, state, or settings change starts a crossfade unless an error is involved. */
     changed = plan.kind != s_prev_plan.kind || plan.state != s_prev_plan.state ||
               plan.profile != s_prev_plan.profile || plan.cfg_ver != s_prev_plan.cfg_ver;
     if (changed) {
         if (plan.kind == PLAN_ERROR || s_prev_plan.kind == PLAN_ERROR ||
-            plan.kind == PLAN_STREAM || s_prev_plan.kind == PLAN_STREAM ||
-            s_prev_plan.kind == PLAN_BOOT ||
             s_prev_plan.kind == PLAN_NONE || s_frame.count != s_cfg.led_count) {
             s_fade_active = false;
         } else {
             s_fade_from = s_frame;
+            s_out_from = s_out;
             s_fade_start_us = now_us;
             s_fade_active = true;
         }
@@ -896,9 +915,8 @@ static void render_once(int64_t now_us)
         if (elapsed >= PD_FADE_US || s_fade_from.count != target.count) {
             s_fade_active = false;
         } else {
-            /* Blend weight of the new frame, 0..255. */
-            uint8_t t = (uint8_t)(elapsed * 255u / PD_FADE_US);
-            pd_fx_crossfade(&s_frame, &s_fade_from, &target, t);
+            fade_t = (uint8_t)(elapsed * 255u / PD_FADE_US);
+            pd_fx_crossfade(&s_frame, &s_fade_from, &target, fade_t);
         }
     }
     if (!s_fade_active) {
@@ -910,7 +928,7 @@ static void render_once(int64_t now_us)
     s_pub_frame = s_frame;
     xSemaphoreGive(s_lock);
 
-    write_strip(&plan);
+    write_strip(&plan, &target, fade_t);
     publish_status(standby, plan.state, plan.kind == PLAN_STREAM, now_us);
 }
 

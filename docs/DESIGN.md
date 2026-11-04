@@ -391,9 +391,9 @@ The two temperature effects follow the nozzle temperature; `temperature` shows o
 
 The head moves on a triangle wave, so it bounces at both ends, and one `speed` period is one round trip. For the head position `h` and the LED index `i`, the warm-up glow is `lead = max(0, 1 - |h - i|)`. The distance `d` since the head last passed an LED gives the cooling tail `trail = exp(-3d / W)`, with the tail length `W = max(1.5, 3(n - 1) / 31)` LEDs: 3/32 of the bar, at least 1.5 LEDs. Each LED shows `max(lead, trail)^(1/2.2)` times `color`. The 1/2.2 power pre-compensates the gamma stage of the output chain, so the tail stays visible on the strip. The firmware uses a 134-entry cooling table and integer math, because the ESP32-C3 has no FPU and the host tests do not link the math library. Speed 60 gives about 1.5 s per round trip and looks like the screen sweep. The original sweep rate is not documented.
 
-Boot check: three wipes fill the bar from the first logical pixel to the last. The order is red, then green, then blue. Each wipe takes 500 ms, so the total is 1.5 s. The check starts on the first rendered frame after `pd_light_start` and runs once per boot. It uses `PD_DIAG_GAIN`, `led_count`, reverse, and the color order. When the power is off at boot, the bar stays black and the check is skipped. The check does not run in safe mode. The bar then switches at once to the next plan, without a crossfade, because a crossfade does not carry the low diagnostic intensity.
+Boot check: three wipes fill the bar from the first logical pixel to the last. The order is red, then green, then blue. Each wipe takes 500 ms, so the total is 1.5 s. The check starts on the first rendered frame after `pd_light_start` and runs once per boot. It uses `PD_DIAG_GAIN`, `led_count`, reverse, and the color order. When the power is off at boot, the bar stays black and the check is skipped. The check does not run in safe mode. The normal crossfade to the next plan follows.
 
-Receiver stream: pixels come from `pd_ddp_frame`. They skip the local gamma. They keep master brightness, the current limit, reverse, and the color order. Profile brightness does not apply. A change into or out of the stream switches at once without a crossfade.
+Receiver stream: pixels come from `pd_ddp_frame`. They skip the local gamma. They keep master brightness, the current limit, reverse, and the color order. Profile brightness does not apply. A change into or out of the stream uses the normal crossfade.
 
 Printer link problem: a fixed profile constant of dim magenta `0xff00c0`, breathing, brightness 35, slow speed. Its hue differs from every default profile in `pd_settings.c`. It shows for a printer source while the link is `offline`, `auth_failed`, or `stale`. A `connecting` or `waiting` link keeps the dim-blue breathing.
 
@@ -425,7 +425,7 @@ Apply these rules in this order. The first rule that matches drives the bar:
 
 Preview never changes the actual printer snapshot. Other modes have no printer data, so they never show a printer error. Standby applies only when idle. It does not disconnect Wi-Fi or stop status reception. For the boot check, the receiver stream, and the printer problem light, `light.state` reports `idle`.
 
-Apply output processing in this order: effect/progress/overlay, fade, gamma, master brightness, current limit, reversal, and channel mapping. A receiver stream skips the gamma stage. Generate a 256-entry gamma lookup table, initially using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gamma])
+Apply output processing in this order: effect/progress/overlay, gamma, brightness and gain, reversal, fade, current limit, and channel mapping. A receiver stream skips the gamma stage. The fade blends the output of the old and the new plan, so each side keeps its own brightness and gain, and a change from a dim diagnostic pattern or between profiles of different brightness does not jump. Generate a 256-entry gamma lookup table, initially using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gamma])
 
 ### LED count and power
 
