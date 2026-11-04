@@ -50,9 +50,9 @@ The Panda Jetpack v2 has no USB access (owner statement, 2026-11-03). Install, u
 to stock use only the network OTA path. There is no USB backup, USB restore, or USB recovery. The first
 install goes through the stock updater described below.
 
-The board has two tactile switches and may have UART pads (see "Board photos"). If the pads exist and ROM
-download mode is not disabled, a wired UART connection is a last-resort recovery path. This path is not
-verified. Do not plan a normal install or update on it.
+The main board has two tactile switches, one labeled `BOOT`, and edge pads labeled `RX` and `TX` (see
+"Board photos"). If these pads reach UART0 and ROM download mode is not disabled, a wired UART connection is
+a last-resort recovery path. This path is not verified. Do not plan a normal install or update on it.
 
 ## Required evidence
 
@@ -126,19 +126,31 @@ the stock image.
 
 ### Board photos
 
-Sources: an owner photo of the assembled unit (2026-11-03) and the wiki photos `install_16.jpg`,
-`install_19.webp`, and `install_20.webp`. All images are 500 to 643 pixels wide. Part markings are not
-readable at that resolution.
+Sources: the owner photos [`panda_jetpack_1.jpeg`](../../docs/images/panda_jetpack_1.jpeg) (front of the main
+board and the LED ring) and [`panda_jetpack_2.jpeg`](../../docs/images/panda_jetpack_2.jpeg) (back of the main
+board and the LED ring), dated 2026-11-04. Earlier sources: an owner photo of the assembled unit
+(2026-11-03) and the wiki photos `install_16.jpg`, `install_19.webp`, and `install_20.webp`. Module and IC
+part markings are not readable in any of them.
 
 - The main PCB holds a metal-can Espressif module with a PCB antenna, a `FAN` connector, and the toolhead
   cable (observed).
-- Two tactile switches sit next to the module (observed). They are probably BOOT on GPIO9 and RESET on EN
-  (inferred). The stock firmware reads only GPIO9 as a button.
-- A round LED board with about 12 LED positions sits behind the fan. It probably carries the 12-pixel string
-  on GPIO4 (inferred).
-- A separate light-cover strip has a cable at each end. It probably carries the 4-pixel string on GPIO5
-  (inferred).
-- UART pads, a USB data connection, and the module part number are not identified.
+- The main board silkscreen reads `BIGTREETECH Panda Jetpack V2.0` on its back (observed).
+- Two tactile switches sit next to the module. The lower one is labeled `BOOT` (observed). It is probably
+  GPIO9, and the unlabeled one is probably RESET on EN (inferred). The stock firmware reads only GPIO9 as a
+  button.
+- A round board labeled `Jetpack LED V2.0` carries 12 LEDs in a circle for the animations (observed, owner
+  statement). Two wires from the main-board connector `5V RGB` and two wires from a second 2-pin connector
+  reach its pads. The pads `VCC` and `GND` are readable. The stock image has exactly one 12-pixel string, on
+  GPIO4, so this ring is that string (inferred from the count).
+- The back of the main board carries 4 LEDs, numbered 1 to 4. They light the logo through the light cover
+  (observed, owner statement). The stock image has exactly one 4-pixel string, on GPIO5, so these LEDs are
+  that string (inferred from the count).
+- The left edge of the board back has pads labeled `RX` and `TX`, and an outline labeled `Clear` (observed).
+  Whether `RX` and `TX` reach GPIO20 and GPIO21, and whether `Clear` is a fitted switch, are unknown.
+- The front has three fan connectors with the silkscreen orders `PWM S VCC GND`, `PWM S GND VCC`, and
+  `VCC GND S PWM`, a `3.3V` indicator, and an inductor marked `150` (observed). The fan cable therefore
+  carries both a PWM line and a sense line (`S`). Which of them reaches GPIO0 is unknown.
+- No USB connector is fitted (observed).
 - On ESP32-C3, ROM download mode starts when GPIO9 is low at reset. It accepts UART0 (GPIO20 RX, GPIO21 TX)
   and USB Serial/JTAG (GPIO18, GPIO19). The stock image has no download-mode lockout string. That does not
   prove the eFuse state.
@@ -220,8 +232,8 @@ install:
 
 - The partition table, the slot sizes, the otadata state, and the bootloader version and settings.
 - The chip revision, the module marking, and the eFuse state.
-- The switch functions, the location of UART pads, and whether ROM download mode works.
-- The LED part number, the power source, and the current limit of the PCBA.
+- The switch functions, whether the `RX` and `TX` pads reach UART0, and whether ROM download mode works.
+- The LED part numbers, the power source, and the current limit of the PCBA.
 - The GPIO0 signal type and voltage.
 - The `app_nvs` record layouts and the free NVS space.
 - The task that restarts the device after a stock OTA upload.
