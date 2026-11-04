@@ -1,6 +1,6 @@
 # Panda Jetpack v2: light firmware
 
-Status: buildable light firmware, version 0.2.0, not yet installed on a device. It runs the same light
+Status: light firmware, version 0.2.0, installed and checked on the owner's unit (see "0.2.0 on the device"). It runs the same light
 firmware and embedded UI as `status`. It has a 12-pixel ring, a separate 4-pixel logo light, Home
 Assistant over MQTT, printer status, and network and device settings. It has no audio. The speed for
 `speed_fan` comes from the local PWM line on GPIO0.
@@ -309,6 +309,25 @@ the network and the owner's view from the front, outside the printer.
 
 A 300 ms walk step was too short to count the small ring pixels. That test used 1 s per step.
 
+### 0.2.0 on the device
+
+Device: the owner's unit, installed in the printer. Date: 2026-11-04. Image: `panda_jetpack_open` 0.2.0, 1267824
+bytes, SHA-256 `69542e041e2b2ffbe20974ded371330e7d6ea4f9acc7feeabcde8ab033ae8ef9`, installed with
+`./tools/ota.sh jetpack_v2 panda-jetpack-blue.iot` from 0.1.4. It runs from `app1`, and 0.1.4 stays in `app0`.
+
+| Check | Result | Label |
+|---|---|---|
+| Start | Not in safe mode. It kept the 0.1.x Wi-Fi settings and rejoined the home Wi-Fi. | observed |
+| `/api/info` | `features`: audio false, logo true, ring true, diagnostics true. 12 ring effects without `cylon`. 5 logo effects. `logo_count` 4. | observed |
+| Audio | `GET /api/audio` answered 404. The settings have no `music` or `idle_music`. | observed |
+| Diagnostics | `GET /api/diagnostics` answered 200. | observed |
+| Ring direction | A red `chase` at speed 20 runs clockwise from the top in the front view. | owner report |
+| Logo | `rainbow` on the 4 logo pixels changes color. | owner report |
+| Fan follow | With `speed_fan` on, the chase speeds up at fan 100% and slows down at fan off. | owner report |
+
+After the check, the settings went back to source `bambu`, printer mode, a static white My color profile, and a
+static white logo. Home Assistant, a printer connection, and the button were not checked on 0.2.0.
+
 `GET /api/diagnostics` with 0.1.x, observed:
 
 | Field | Value |
@@ -343,7 +362,7 @@ Partition table in use:
 
 These items remain unknown:
 
-- The 0.2.0 behavior on a device. The version is not installed.
+- Home Assistant with a broker, a printer connection, and the button on 0.2.0.
 - The module marking and the LED part numbers.
 - The switch functions and whether the `RX` and `TX` pads reach UART0. The button cannot be reached while the
   Jetpack is installed.
