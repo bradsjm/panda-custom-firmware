@@ -414,7 +414,7 @@ Every command counts as user activity and wakes the light from standby.
 | `{"cmd":"color_test"}` | Red, green, blue thirds at low brightness for 15 s. |
 | `{"cmd":"wifi_scan"}` | Start a Wi-Fi scan. |
 | `{"cmd":"wifi_retry"}` | Start one Wi-Fi join attempt with the saved network now. Ignored while an attempt runs or the link is up. Answers an error when no network is saved. |
-| `{"cmd":"printer_scan"}` | Start a 6 s SSDP scan. |
+| `{"cmd":"printer_scan"}` | Start a 6 s SSDP scan with search probes. The device listens on UDP 2021, 1990, and 1910 while Wi-Fi is up, so `GET /api/printers` also lists printers heard in the last 180 s. |
 | `{"cmd":"refresh"}` | Request a full printer report, subject to the 5 min rule. |
 | `{"cmd":"lighting_reset"}` | Reset light settings to defaults, then set `light.mode` by the source: `manual` for `none` and `ddp`, `printer` for `bambu` and `ha`. |
 | `{"cmd":"factory_reset"}` | Erase this firmware's settings and restart. |
