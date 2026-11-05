@@ -144,6 +144,16 @@ static void add_int_or_null(cJSON *object, const char *name, int32_t value)
     }
 }
 
+/** Adds an RSSI member in dBm, or null when the value is -128 (unknown). */
+static void add_rssi_or_null(cJSON *object, const char *name, int8_t dbm)
+{
+    if (dbm == INT8_MIN) {
+        cJSON_AddNullToObject(object, name);
+    } else {
+        cJSON_AddNumberToObject(object, name, (double)dbm);
+    }
+}
+
 /** Adds a float member, or null when the value is not finite. */
 static void add_float_or_null(cJSON *object, const char *name, float value)
 {
@@ -423,6 +433,8 @@ static char *build_state_json(bool with_type)
     add_string(node, "ip", settings.pr_ip);
     add_string(node, "relay", pd_relay_role_name(relay.role));
     add_string(node, "relay_ip", relay.peer_ip);
+    add_rssi_or_null(node, "relay_rssi", relay.peer_rssi);
+    add_rssi_or_null(node, "rssi_smooth", relay.self_rssi);
 
     node = cJSON_AddObjectToObject(root, "light");
     if (node == NULL) {

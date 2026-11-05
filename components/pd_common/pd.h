@@ -322,6 +322,8 @@ typedef enum {
 typedef struct {
     pd_relay_role_t role;    /**< Role of this device for its bound printer. */
     char peer_ip[PD_LEN_IP]; /**< Panda device whose data this device applies, empty when none. */
+    int8_t self_rssi;        /**< Smoothed station RSSI of this device in dBm, -128 when unknown. */
+    int8_t peer_rssi;        /**< RSSI of the followed relay in dBm as it reported it, -128 when unknown or none. */
 } pd_relay_status_t;
 
 /** Event log level. */

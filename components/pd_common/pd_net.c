@@ -968,6 +968,11 @@ esp_err_t pd_net_start(void)
         ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
         return err;
     }
+    /* Modem sleep drops broadcast frames, and the relay depends on them. The device is always powered, so it stays awake. */
+    err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi power save stays on: %s", esp_err_to_name(err));
+    }
 
     err = mdns_init();
     if (err == ESP_OK) {

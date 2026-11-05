@@ -156,7 +156,7 @@ void pd_printer_bambu_session_start(uint32_t epoch)
         return;
     }
     /* The last-known values stay in the snapshot. Only the phase freshness resets. */
-    pd_bp_session_start(&s_bp);
+    pd_bp_session_start(&s_bp, esp_timer_get_time());
     xSemaphoreGive(s_lock);
     change_link(epoch, true, PD_LINK_CONNECTING);
 }
@@ -366,7 +366,7 @@ static void reconfigure(bool retry)
     if (src_changed || target_changed) {
         s_epoch++;
         /* The new connection has to report its own phase before the link counts as live. */
-        pd_bp_session_start(&s_bp);
+        pd_bp_session_start(&s_bp, esp_timer_get_time());
         if (cfg->source == PD_SRC_NONE || cfg->source == PD_SRC_DDP) {
             s_bp.snap.link = PD_LINK_OFF; /* Neither none nor ddp is a printer source. */
         } else if (cfg->source == PD_SRC_BAMBU) {
@@ -378,7 +378,7 @@ static void reconfigure(bool retry)
         /* The relay changed the role: late callbacks drop, and a new direct session starts connecting. */
         s_epoch++;
         if (direct) {
-            pd_bp_session_start(&s_bp);
+            pd_bp_session_start(&s_bp, esp_timer_get_time());
         }
     }
     s_cur.source = cfg->source;

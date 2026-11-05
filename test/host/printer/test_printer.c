@@ -381,7 +381,7 @@ static void test_session_phase(void)
     CHECK(st.phase_fresh && st.snap.phase == PD_PHASE_PAUSED && st.snap.error);
     CHECK(pd_bp_link_after_report(&st, PD_LINK_CONNECTING) == PD_LINK_LIVE);
     /* A new session keeps the last-known values but drops the freshness. */
-    pd_bp_session_start(&st);
+    pd_bp_session_start(&st, 0);
     CHECK(!st.phase_fresh && st.snap.phase == PD_PHASE_PAUSED && st.snap.error);
     merged(&st, "delta_temps.json");
     CHECK(!st.phase_fresh && st.snap.phase == PD_PHASE_PAUSED && st.snap.error);
@@ -398,8 +398,59 @@ static void test_session_phase(void)
     CHECK(st.phase_fresh && st.snap.phase == PD_PHASE_IDLE);
     CHECK(pd_bp_link_after_report(&st, PD_LINK_STALE) == PD_LINK_LIVE);
     /* An ack does not touch the freshness. */
-    pd_bp_session_start(&st);
+    pd_bp_session_start(&st, 0);
     CHECK(merge(&st, "ack.json", NULL) == PD_BP_IGNORED && !st.phase_fresh);
+    /*
+     * Contract: a new session keeps the phase fresh only when it is already trusted (own gcode_state or a live
+     * relay snapshot), known, and backed by a report younger than PD_STALE_S. Defect: a relay takeover or short
+     * reconnect otherwise waits up to 5 min for a pushall, and a too-wide rule makes an untrusted phase look live
+     * after a delta without gcode_state. No other test covers it: the relay tests stub the printer module, and
+     * the session test above only checks a state without a report time.
+     */
+    /* A trusted phase with a recent report survives a reconnect. */
+    merged(&st, "state_idle.json");
+    CHECK(st.phase_fresh);
+    st.snap.phase = PD_PHASE_IDLE;
+    st.snap.last_report_us = 1000000;
+    pd_bp_session_start(&st, 1000000 + (int64_t)(PD_STALE_S - 1) * 1000000);
+    CHECK(st.phase_fresh);
+    CHECK(pd_bp_link_after_report(&st, PD_LINK_CONNECTING) == PD_LINK_LIVE);
+    /* An old report drops the trust. */
+    pd_bp_session_start(&st, 1000000 + (int64_t)PD_STALE_S * 1000000);
+    CHECK(!st.phase_fresh);
+    /* Untrusted phase, then a delta without gcode_state refreshes the report time: a reconnect stays untrusted. */
+    merged(&st, "delta_temps.json");
+    st.snap.last_report_us = 3000000;
+    pd_bp_session_start(&st, 4000000);
+    CHECK(!st.phase_fresh);
+    merged(&st, "delta_temps.json");
+    CHECK(pd_bp_link_after_report(&st, PD_LINK_CONNECTING) == PD_LINK_CONNECTING);
+    /* An unknown phase or a missing report time is never trusted. */
+    st.phase_fresh = true;
+    st.snap.phase = PD_PHASE_UNKNOWN;
+    pd_bp_session_start(&st, 2000000);
+    CHECK(!st.phase_fresh);
+    st.phase_fresh = true;
+    st.snap.phase = PD_PHASE_IDLE;
+    st.snap.last_report_us = 0;
+    pd_bp_session_start(&st, 2000000);
+    CHECK(!st.phase_fresh);
+    /* A takeover keeps the phase of a live relay, and not the phase of a relay that is still waiting. */
+    {
+        pd_printer_snapshot_t peer = st.snap;
+        peer.phase = PD_PHASE_PRINTING;
+        peer.link = PD_LINK_LIVE;
+        peer.last_report_us = 5000000;
+        pd_bp_apply_peer(&st, &peer, false);
+        st.snap.last_report_us = peer.last_report_us;
+        CHECK(st.phase_fresh && st.snap.phase == PD_PHASE_PRINTING);
+        pd_bp_session_start(&st, 6000000);
+        CHECK(st.phase_fresh);
+        peer.link = PD_LINK_WAITING;
+        pd_bp_apply_peer(&st, &peer, false);
+        pd_bp_session_start(&st, 6000000);
+        CHECK(!st.phase_fresh);
+    }
 }
 
 static void test_ha(void)

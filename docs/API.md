@@ -212,7 +212,7 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
     "stage": 0, "stage_text": "", "error": false, "warning": false, "print_error": 0,
     "job": "gridfinity_3x2.3mf", "age_s": 1, "full_wait_s": 0,
     "name": "Workshop P1S", "model": "C12", "serial": "01P00A3B1234567", "ip": "192.168.1.42",
-    "relay": "direct", "relay_ip": ""
+    "relay": "direct", "relay_ip": "", "relay_rssi": null, "rssi_smooth": -52
   },
   "light": {
     "power": true, "standby": false, "state": "printing", "finish_hold": false,
@@ -251,6 +251,10 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
 - `ha.base` uses the product `ha_id`. It is `panda_status/<id>` for `status` and `panda_jetpack/<id>` for `jetpack_v2`.
 - `printer.relay`: `off`, `listen`, `claim`, `direct`, or `follow`. See "Panda device data sharing (UDP)".
 - `printer.relay_ip`: the IPv4 address of the Panda device whose data this device shows, or `""`.
+- `printer.relay_rssi`: the smoothed Wi-Fi signal of that Panda device in dBm, as it reported it, or `null`
+  when no device is followed or it did not report one.
+- `printer.rssi_smooth`: the smoothed station signal of this device in dBm (average of about 8 s), or `null`
+  when unknown. `wifi.rssi` stays the raw reading.
 - `wifi.since_s` is the uptime in seconds when the current station link got its IP, or `null` when not connected.
   The UI notes it before a Wi-Fi save and reports a join only for a link with a different value.
 
@@ -643,11 +647,11 @@ All multi-byte values are little-endian.
 |---|---|---|
 | 0 | 4 | Magic ASCII `PDSR`. |
 | 4 | 1 | Protocol major version, `1`. A packet with another major version is dropped. |
-| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. |
+| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. Revision `2` adds the RSSI field. |
 | 6 | 1 | Type: `1` CLAIM, `2` SNAPSHOT, `3` REQUEST_FULL. |
 | 7 | 24 | Printer serial, zero-padded. The field must contain a zero byte and must not be empty. |
 | 31 | 6 | Station MAC of the sender. |
-| 37 | … | Body. Only SNAPSHOT has one. Extra bytes of the other types are ignored. |
+| 37 | … | Body. SNAPSHOT has the fields below. CLAIM and REQUEST_FULL carry only field 18 (RSSI). A revision 1 device sends no body for them and ignores the extra bytes. |
 
 ### SNAPSHOT body
 
@@ -673,10 +677,15 @@ device skips an unknown id by its length.
 | 14 | PRINT_ERROR | 4 | uint32, `0` when none. |
 | 15 | JOB_GEN | 4 | Job counter of the sender. |
 | 16 | JOB | 0..63 | Job name bytes, no terminator. |
+| 18 | RSSI | 1 | int8, the smoothed station RSSI of the sender in dBm, `-128` when unknown. Revision 2 and later. Written just before AGE_S. |
 | 17 | AGE_S | 2 | Seconds since the last valid report, `0xFFFF` when none. Always the last field. |
 
 A device rejects the whole packet when a field runs past the end, a known fixed-length field has
-another length, JOB is longer than 63 bytes, LINK or PHASE is above 6, or LINK is absent.
+another length (RSSI included), JOB is longer than 63 bytes, LINK or PHASE is above 6, or LINK is absent.
+
+A device reads field 18 from the body of every packet type. A missing field, a field whose length is
+not 1, or the value `-128` means the RSSI is unknown. An unknown RSSI ranks below every real value.
+A malformed field 18 rejects a SNAPSHOT but not a CLAIM or a REQUEST_FULL.
 
 ### Roles
 
@@ -684,18 +693,48 @@ another length, JOB is longer than 63 bytes, LINK or PHASE is above 6, or LINK i
 |---|---|
 | `off` | No printer is bound, or the station is down. |
 | `listen` | Waits 3 s plus up to 2 s of jitter after it becomes active, then claims or follows. |
-| `claim` | Sends CLAIM every 1 s and holds for at least 2 s. It connects after 3 s without a SNAPSHOT. |
+| `claim` | Sends CLAIM every 1 s and holds for at least 2 s. It connects after 5 s without a SNAPSHOT. |
 | `direct` | Holds the printer connection. It sends SNAPSHOT every 2 s and on each change, at most every 0.5 s. While its own link is connecting or waiting it sends CLAIM instead. |
 | `follow` | Applies the snapshot of the best device and does not connect. |
 
-The best rank wins: the higher protocol revision, then the lower MAC. A device becomes a follower of
-a device that ranks above it. A device with a rejected access code never claims. When the best
-device stops, the next device claims within a few seconds and the other devices keep their last data
-until its first SNAPSHOT arrives.
+Leader choice has two rules. The relay is the device with the best Wi-Fi signal, and a working relay
+is not replaced for a small difference.
+
+- Base order, for devices without a working relay: the higher protocol revision, then the higher
+  RSSI (unknown ranks lowest), then the lower MAC. A device becomes a follower of a device that ranks
+  above it. This order applies when the devices start, when the relay stops, and while a relay still
+  connects (link `connecting` or `waiting`).
+- A working relay (`direct` with link `live`, `stale`, or `offline`) is replaced only by a challenger
+  with the same or a higher revision. A higher revision wins at once. At the same revision the
+  challenger needs an RSSI of at least the relay RSSI plus `PD_RELAY_RSSI_MARGIN_DB` (6 dB), and the
+  relay must have been `direct` for at least `PD_RELAY_MIN_LEAD_US` (10 min).
+- A follower learns the relay RSSI from the SNAPSHOTs and counts the lead time from the first
+  SNAPSHOT of that relay MAC. It claims only after its own RSSI stayed at or above the relay RSSI plus
+  6 dB for `PD_RELAY_RSSI_HOLD_US` (60 s) without a break, and the relay has led for 10 min. A sample
+  below the margin restarts the 60 s.
+- The relay yields (`direct` to `follow`) when it hears a CLAIM that meets the same margin and lead
+  rule against its own RSSI. A CLAIM from a challenger below the margin does not displace it. The relay
+  keeps sending SNAPSHOTs and the claimant becomes a follower again when it hears them.
+- When two devices both send SNAPSHOTs, the higher revision and then the lower MAC keeps the
+  connection. The signal does not decide this case.
+
+A device with a rejected access code never claims. When the relay stops, the best remaining device by
+base order claims within a few seconds and the other devices keep their last data until its first
+SNAPSHOT arrives.
+
+A device counts a peer as gone 10 s after its last CLAIM or SNAPSHOT. Wi-Fi power save is off on every
+device, because modem sleep drops broadcast frames. A device that starts a printer session keeps the
+phase it already has when that phase came from a report younger than 60 s, from this device or from the
+relay it followed. The link then becomes `live` on the first report, so a takeover or a short reconnect
+does not wait up to 5 minutes for a pushall.
+
+Each device samples its station RSSI once per second and smooths it with an exponential average
+(weight 1/8). The first sample starts the average, and it restarts when the station goes down.
 
 `REQUEST_FULL` asks the relay for a fresh full report. The 5 minute rule of the printer still applies.
 
 To add a field, use the next unused id, write it just before AGE_S, and increase
-`PD_RELAY_PROTO_REV` by one. Older devices skip the new field. A newer device treats a field that an
+`PD_RELAY_PROTO_REV` by one. The field ids are not in write order: id 18 (RSSI) comes before id 17
+(AGE_S), which stays the last field. Older devices skip the new field. A newer device treats a field that an
 older relay does not send as unknown. Increase `PD_RELAY_PROTO_MAJOR` only for a change that older
 devices cannot parse.

@@ -40,7 +40,7 @@ typedef struct {
     char subtask[80];           /**< Last subtask_name value, to detect a new job. */
     bool hms_error;             /**< An HMS entry with severity fatal or serious is present. */
     bool hms_warning;           /**< An HMS entry with common or unknown severity is present. */
-    bool phase_fresh;           /**< The current MQTT session has reported a valid gcode_state. */
+    bool phase_fresh;           /**< The phase is trusted: a valid gcode_state in this session, a kept phase, or a live relay's snapshot. */
     bool gcode_running;         /**< The last gcode_state was RUNNING, so layer_num refines the phase. */
 } pd_bp_state_t;
 
@@ -53,10 +53,13 @@ void pd_bp_reset(pd_bp_state_t *st);
  */
 pd_bp_result_t pd_bp_merge(pd_bp_state_t *st, const char *json, size_t len, bool *changed);
 /**
- * Marks the start of a new MQTT session. The snapshot keeps its last-known values, but the phase
- * counts as stale until the session reports a valid gcode_state.
+ * Marks the start of a new MQTT session. The snapshot keeps its last-known values. The phase stays
+ * fresh only when it is already trusted (a gcode_state in this device's session, or a live relay's
+ * snapshot) and the last report is younger than PD_STALE_S at now_us. A takeover or a short reconnect
+ * then goes live on the first report instead of waiting for a pushall. Otherwise the phase counts as
+ * stale until the session reports a valid gcode_state.
  */
-void pd_bp_session_start(pd_bp_state_t *st);
+void pd_bp_session_start(pd_bp_state_t *st, int64_t now_us);
 /**
  * Returns the link after a merged report: LIVE once the session has a fresh phase, else `cur`
  * unchanged, so a delta without a phase cannot make old data live and a waiting link stays waiting.

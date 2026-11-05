@@ -357,9 +357,14 @@ void pd_bp_reset(pd_bp_state_t *st)
     st->snap.stage = -1;
 }
 
-void pd_bp_session_start(pd_bp_state_t *st)
+void pd_bp_session_start(pd_bp_state_t *st, int64_t now_us)
 {
-    st->phase_fresh = false;
+    /* A trusted phase with a report younger than PD_STALE_S still describes the printer. A phase that is no
+     * longer trusted stays untrusted, because a later delta without gcode_state does not confirm it. */
+    bool recent = st->phase_fresh && st->snap.phase != PD_PHASE_UNKNOWN && st->snap.last_report_us > 0 &&
+                  now_us - st->snap.last_report_us < (int64_t)PD_STALE_S * 1000000;
+
+    st->phase_fresh = recent;
 }
 
 pd_link_t pd_bp_link_after_report(const pd_bp_state_t *st, pd_link_t cur)
@@ -637,6 +642,8 @@ bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool n
     bool chg = new_job;
     /* The peer phase replaces any gcode_state of an earlier direct session, so it no longer refines RUNNING. */
     st->gcode_running = false;
+    /* The phase counts as trusted only while the relay's own link is live, so a takeover keeps only such a phase. */
+    st->phase_fresh = in->link == PD_LINK_LIVE && in->phase != PD_PHASE_UNKNOWN;
     if (new_job) {
         /* Each device keeps its own job counter, so the sender's value is not copied. */
         s->job_gen++;

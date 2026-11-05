@@ -327,8 +327,12 @@ another because the protocol lives in `pd_common` and has no product field. This
 data only. It does not add product data to the lighting, settings, or wire contract.
 
 The roles are off, listen, claim, direct, and follow. The newest protocol revision wins, then the
-lowest MAC. A relay change can leave a data gap of a few seconds. The other devices keep their last
-data on screen and apply the next snapshot. A device whose access code the printer rejected stands
+strongest smoothed Wi-Fi signal, then the lowest MAC, so the device with the best link holds the
+printer connection. A working relay is protected against flapping: a challenger of the same revision
+needs 6 dB more signal, 60 s of unbroken margin, and a relay that led for 10 min. A newer revision
+still wins at once. Followers learn the relay signal from its snapshots, and the relay learns a
+challenger signal from its CLAIM. A relay change can leave a data gap of a few seconds. The other
+devices keep their last data on screen and apply the next snapshot. A device whose access code the printer rejected stands
 back and never claims, so one bad access code cannot stop sharing.
 
 ### 2025 Bambu firmware note

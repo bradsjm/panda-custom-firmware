@@ -29,6 +29,14 @@ static const char *TAG = "ps_relay";
 #define SOCKET_RETRY_US 5000000LL
 /** Datagrams handled in one loop before the task sleeps again. */
 #define RECV_BATCH 8
+/** Time between two station RSSI samples, in microseconds. */
+#define RSSI_SAMPLE_US 1000000LL
+/** Fixed-point scale of the RSSI average: 8 fraction bits. */
+#define RSSI_Q 256
+/** The RSSI average moves by 1/RSSI_ALPHA_DIV of the difference per sample. */
+#define RSSI_ALPHA_DIV 8
+/** Bytes at the end of a SNAPSHOT that do not count as a data change: the RSSI and AGE_S fields. */
+#define SNAP_VOLATILE_TAIL 7
 
 /** Hand-over state between the printer owner and the relay task. */
 typedef struct {
@@ -45,6 +53,42 @@ static SemaphoreHandle_t s_lock;
 static shared_t s_shared;
 /** Relay task handle. */
 static TaskHandle_t s_task;
+
+/** Smoothed station RSSI of this device: exponential average in fixed point. */
+typedef struct {
+    bool seeded;      /**< The first sample was taken. */
+    int32_t avg_q;    /**< Average in dBm times RSSI_Q. */
+} rssi_filter_t;
+
+/** Forgets the average, so the next sample seeds it. */
+static void rssi_reset(rssi_filter_t *f)
+{
+    f->seeded = false;
+    f->avg_q = 0;
+}
+
+/** Adds one sample in dBm: the first one seeds the average, the next ones move it by 1/8. */
+static void rssi_add(rssi_filter_t *f, int8_t dbm)
+{
+    /* Sample in fixed point. */
+    int32_t x = (int32_t)dbm * RSSI_Q;
+    if (!f->seeded) {
+        f->avg_q = x;
+        f->seeded = true;
+    } else {
+        f->avg_q += (x - f->avg_q) / RSSI_ALPHA_DIV;
+    }
+}
+
+/** Returns the average rounded to dBm, or -128 while no sample was taken. */
+static int8_t rssi_value(const rssi_filter_t *f)
+{
+    if (!f->seeded) {
+        return (int8_t)PD_RELAY_RSSI_UNKNOWN;
+    }
+    /* Round half up on the fixed-point value; the shift floors for negative numbers too. */
+    return (int8_t)((f->avg_q + RSSI_Q / 2) >> 8);
+}
 
 /** Writes a dotted IPv4 address of a network-order value into buf and returns buf. */
 static const char *ip_text(uint32_t ip, char *buf, size_t len)
@@ -97,9 +141,12 @@ static void publish_status(const pd_relay_logic_t *rl, int64_t now_us)
     pd_relay_status_t st;
     memset(&st, 0, sizeof(st));
     st.role = rl->role;
+    st.self_rssi = rl->self.rssi;
+    st.peer_rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
     if ((rl->role == PD_RELAY_LISTEN || rl->role == PD_RELAY_CLAIM || rl->role == PD_RELAY_FOLLOW) &&
         pd_rl_peer_alive(rl, now_us)) {
         ip_text(rl->snap_ip, st.peer_ip, sizeof(st.peer_ip));
+        st.peer_rssi = rl->snap_from.rssi;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_shared.status = st;
@@ -173,6 +220,10 @@ static void relay_task(void *arg)
     uint32_t logged_ip = 0;
     /* Time of the last OFFLINE report while the station is down. */
     int64_t offline_us = 0;
+    /* Smoothed station RSSI and the time of its last sample. */
+    rssi_filter_t rssi;
+    int64_t rssi_us = 0;
+    rssi_reset(&rssi);
 
     for (;;) {
         /* Current time and the config copy from the printer owner. */
@@ -192,6 +243,19 @@ static void relay_task(void *arg)
         bool up = pd_net_sta_up();
         bool active = bound && up;
         pd_rl_config(&rl, active, serial, clear_lock, now, jitter);
+        if (!up) {
+            rssi_reset(&rssi);
+            rssi_us = 0;
+        } else if (rssi_us == 0 || now - rssi_us >= RSSI_SAMPLE_US) {
+            /* Station status for the signal strength; 0 means the driver has no value. */
+            pd_net_status_t net;
+            rssi_us = now;
+            pd_net_status(&net);
+            if (net.rssi != 0) {
+                rssi_add(&rssi, net.rssi);
+            }
+        }
+        pd_rl_set_rssi(&rl, rssi_value(&rssi), now);
         /* A station drop makes the role OFF: the client has to stop before the station returns. */
         sync_direct(&rl, &last_direct);
 
@@ -259,7 +323,8 @@ static void relay_task(void *arg)
         if (rl.role == PD_RELAY_DIRECT) {
             pd_printer_get(&snap);
             cur_len = pd_relay_encode(cur, sizeof(cur), PD_RELAY_T_SNAPSHOT, serial, &rl.self, &snap, now);
-            changed = cur_len > 4 && (cur_len != last_len || memcmp(cur, last, cur_len - 4) != 0);
+            changed = cur_len > SNAP_VOLATILE_TAIL &&
+                      (cur_len != last_len || memcmp(cur, last, cur_len - SNAP_VOLATILE_TAIL) != 0);
             send = pd_rl_tick(&rl, now, snap.link, changed);
         } else {
             send = pd_rl_tick(&rl, now, PD_LINK_OFF, false);
@@ -306,7 +371,9 @@ esp_err_t pd_relay_start(void)
     }
     memset(&s_shared, 0, sizeof(s_shared));
     s_shared.status.role = PD_RELAY_OFF;
-    if (xTaskCreate(relay_task, "ps_relay", 4096, NULL, 4, &s_task) != pdPASS) {
+    s_shared.status.self_rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
+    s_shared.status.peer_rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
+    if (xTaskCreate(relay_task, "ps_relay", 5120, NULL, 4, &s_task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -355,6 +422,8 @@ void pd_relay_status(pd_relay_status_t *out)
     if (!s_lock) {
         memset(out, 0, sizeof(*out));
         out->role = PD_RELAY_OFF;
+        out->self_rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
+        out->peer_rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
         return;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);

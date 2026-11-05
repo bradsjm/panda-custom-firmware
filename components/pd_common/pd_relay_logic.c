@@ -9,8 +9,10 @@
 
 #include "pd_relay.h"
 
-/** Bytes of a SNAPSHOT body other than the job name: the fixed TLVs and the two-byte JOB header. */
-#define SNAP_FIXED_LEN 79
+/** Bytes of the RSSI TLV: id, length, and the int8 value. */
+#define RSSI_TLV_LEN 3
+/** Bytes of a SNAPSHOT body other than the job name: the fixed TLVs (RSSI included) and the two-byte JOB header. */
+#define SNAP_FIXED_LEN (79 + RSSI_TLV_LEN)
 
 /** Writes a little-endian 16-bit value. */
 static void put_u16(uint8_t *p, uint16_t v)
@@ -98,7 +100,7 @@ static void put_tlv_f32(uint8_t *buf, size_t *o, uint8_t id, float v)
 size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const char *serial,
                        const pd_relay_rank_t *self, const pd_printer_snapshot_t *snap, int64_t now_us)
 {
-    /* A snapshot goes into the body; the other types have only a header. */
+    /* A snapshot goes into the body; the other types have only the RSSI field after the header. */
     bool with_snap = type == PD_RELAY_T_SNAPSHOT && snap != NULL;
     /* Length of the job name without its zero, at most 63. */
     size_t job_len = 0;
@@ -108,7 +110,7 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
         }
     }
     /* Length of the packet, and the write cursor. */
-    size_t need = PD_RELAY_HDR_LEN + (with_snap ? SNAP_FIXED_LEN + job_len : 0);
+    size_t need = PD_RELAY_HDR_LEN + (with_snap ? SNAP_FIXED_LEN + job_len : RSSI_TLV_LEN);
     size_t o;
     if (cap < need) {
         return 0;
@@ -130,11 +132,12 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
     }
     memcpy(buf + 7, serial, slen);
     memcpy(buf + 31, self->mac, sizeof(self->mac));
+    o = PD_RELAY_HDR_LEN;
     if (!with_snap) {
-        return PD_RELAY_HDR_LEN;
+        put_tlv_u8(buf, &o, PD_RELAY_TLV_RSSI, (uint8_t)self->rssi);
+        return o;
     }
 
-    o = PD_RELAY_HDR_LEN;
     put_tlv_u8(buf, &o, 1, (uint8_t)snap->link);
     put_tlv_u8(buf, &o, 2, (uint8_t)snap->phase);
     put_tlv_u8(buf, &o, 3, (uint8_t)snap->progress);
@@ -154,6 +157,7 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
     buf[o++] = (uint8_t)job_len;
     memcpy(buf + o, snap->job, job_len);
     o += job_len;
+    put_tlv_u8(buf, &o, PD_RELAY_TLV_RSSI, (uint8_t)self->rssi);
     /* Age of the last valid report, 0xFFFF when the sender has none. */
     uint16_t age = 0xFFFF;
     if (snap->last_report_us != 0) {
@@ -167,6 +171,26 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
     }
     put_tlv_u16(buf, &o, 17, age);
     return o;
+}
+
+/** Reads the RSSI field from the body of a packet. Returns PD_RELAY_RSSI_UNKNOWN when it is missing or malformed. */
+static int8_t body_rssi(const uint8_t *buf, size_t len)
+{
+    /* Read cursor over the body. */
+    size_t o = PD_RELAY_HDR_LEN;
+    while (len - o >= 2) {
+        /* Field id and value length. */
+        uint8_t id = buf[o];
+        uint8_t tl = buf[o + 1];
+        if (len - o - 2 < tl) {
+            break;
+        }
+        if (id == PD_RELAY_TLV_RSSI) {
+            return tl == 1 ? (int8_t)buf[o + 2] : (int8_t)PD_RELAY_RSSI_UNKNOWN;
+        }
+        o += 2u + tl;
+    }
+    return (int8_t)PD_RELAY_RSSI_UNKNOWN;
 }
 
 bool pd_relay_decode_hdr(const uint8_t *buf, size_t len, pd_relay_hdr_t *out)
@@ -184,6 +208,7 @@ bool pd_relay_decode_hdr(const uint8_t *buf, size_t len, pd_relay_hdr_t *out)
     }
     out->type = (pd_relay_type_t)buf[6];
     out->from.rev = buf[5];
+    out->from.rssi = body_rssi(buf, len);
     memcpy(out->from.mac, buf + 31, sizeof(out->from.mac));
     memset(out->serial, 0, sizeof(out->serial));
     memcpy(out->serial, buf + 7, (size_t)(zero - (buf + 7)));
@@ -328,6 +353,12 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
             memcpy(s.job, v, tl);
             s.job[tl] = 0;
             break;
+        case PD_RELAY_TLV_RSSI:
+            /* The value reaches the logic through the header; here only the length is checked. */
+            if (tl != 1) {
+                return false;
+            }
+            break;
         case 17:
             if (tl != 2) {
                 return false;
@@ -358,6 +389,24 @@ int pd_relay_rank_cmp(const pd_relay_rank_t *a, const pd_relay_rank_t *b)
     if (a->rev != b->rev) {
         return a->rev > b->rev ? 1 : -1;
     }
+    if (a->rssi != b->rssi) {
+        /* Unknown is -128, so it ranks below every real value without a special case. */
+        return a->rssi > b->rssi ? 1 : -1;
+    }
+    /* MAC order, where the lower address wins. */
+    int c = memcmp(a->mac, b->mac, sizeof(a->mac));
+    return c < 0 ? 1 : c > 0 ? -1 : 0;
+}
+
+/**
+ * Compares two ranks by revision and MAC only. Two devices that both hold a working relay use this
+ * order, so a fluctuating signal never decides which of them keeps the connection.
+ */
+static int rank_cmp_stable(const pd_relay_rank_t *a, const pd_relay_rank_t *b)
+{
+    if (a->rev != b->rev) {
+        return a->rev > b->rev ? 1 : -1;
+    }
     /* MAC order, where the lower address wins. */
     int c = memcmp(a->mac, b->mac, sizeof(a->mac));
     return c < 0 ? 1 : c > 0 ? -1 : 0;
@@ -368,7 +417,15 @@ void pd_rl_init(pd_relay_logic_t *rl, const uint8_t mac[6], uint8_t rev)
     memset(rl, 0, sizeof(*rl));
     memcpy(rl->self.mac, mac, sizeof(rl->self.mac));
     rl->self.rev = rev;
+    rl->self.rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
     rl->role = PD_RELAY_OFF;
+}
+
+/** Forgets the relay lead tracking and the RSSI hold timer. */
+static void reset_relay_track(pd_relay_logic_t *rl)
+{
+    rl->lead_valid = false;
+    rl->hold_since_us = 0;
 }
 
 void pd_rl_config(pd_relay_logic_t *rl, bool active, const char *serial, bool clear_lock, int64_t now_us,
@@ -382,6 +439,7 @@ void pd_rl_config(pd_relay_logic_t *rl, bool active, const char *serial, bool cl
         rl->best_valid = false;
         rl->snap_valid = false;
         rl->heard_snap_us = 0;
+        reset_relay_track(rl);
         rl->role = PD_RELAY_OFF;
         rl->role_since_us = now_us;
         rl->claim_sent_us = 0;
@@ -398,6 +456,7 @@ void pd_rl_config(pd_relay_logic_t *rl, bool active, const char *serial, bool cl
         rl->best_valid = false;
         rl->snap_valid = false;
         rl->heard_snap_us = 0;
+        reset_relay_track(rl);
         return;
     }
     if (rl->role == PD_RELAY_OFF) {
@@ -408,6 +467,49 @@ void pd_rl_config(pd_relay_logic_t *rl, bool active, const char *serial, bool cl
         rl->claim_sent_us = 0;
         rl->snap_sent_us = 0;
     }
+}
+
+/** Returns true when a SNAPSHOT of a working relay was applied within PD_RELAY_PEER_US. */
+static bool relay_present(const pd_relay_logic_t *rl, int64_t now_us)
+{
+    return rl->snap_valid && now_us - rl->snap_us <= PD_RELAY_PEER_US;
+}
+
+/** Restarts, keeps, or clears the hold timer from the current RSSI margin over the followed relay. */
+static void update_hold(pd_relay_logic_t *rl, int64_t now_us)
+{
+    /* Roles that can still decide to claim, and the margin of this sample. */
+    bool deciding = rl->role == PD_RELAY_LISTEN || rl->role == PD_RELAY_CLAIM || rl->role == PD_RELAY_FOLLOW;
+    bool margin = deciding && relay_present(rl, now_us) && rl->self.rev == rl->snap_from.rev &&
+                  rl->self.rssi != PD_RELAY_RSSI_UNKNOWN &&
+                  (int)rl->self.rssi >= (int)rl->snap_from.rssi + PD_RELAY_RSSI_MARGIN_DB;
+    if (!margin) {
+        rl->hold_since_us = 0;
+    } else if (rl->hold_since_us == 0) {
+        rl->hold_since_us = now_us;
+    }
+}
+
+void pd_rl_set_rssi(pd_relay_logic_t *rl, int8_t dbm, int64_t now_us)
+{
+    rl->self.rssi = dbm;
+    update_hold(rl, now_us);
+}
+
+/**
+ * Returns true when this device may take the connection from the working relay it follows: it has a
+ * higher revision (at once), or the same revision and the RSSI margin held for PD_RELAY_RSSI_HOLD_US
+ * while the relay led for at least PD_RELAY_MIN_LEAD_US. A lower revision never takes over.
+ */
+static bool may_take_over(const pd_relay_logic_t *rl, int64_t now_us)
+{
+    if (rl->self.rev != rl->snap_from.rev) {
+        return rl->self.rev > rl->snap_from.rev;
+    }
+    /* The relay led long enough, counted from its first SNAPSHOT. */
+    bool led = rl->lead_valid && memcmp(rl->lead_mac, rl->snap_from.mac, sizeof(rl->lead_mac)) == 0 &&
+               now_us - rl->lead_since_us >= PD_RELAY_MIN_LEAD_US;
+    return led && rl->hold_since_us != 0 && now_us - rl->hold_since_us >= PD_RELAY_RSSI_HOLD_US;
 }
 
 pd_relay_heard_t pd_rl_heard(pd_relay_logic_t *rl, const pd_relay_hdr_t *h, uint32_t ip, uint32_t peer_job_gen,
@@ -421,14 +523,16 @@ pd_relay_heard_t pd_rl_heard(pd_relay_logic_t *rl, const pd_relay_hdr_t *h, uint
         return PD_RELAY_HEARD_IGNORED;
     }
     if (h->type == PD_RELAY_T_CLAIM || h->type == PD_RELAY_T_SNAPSHOT) {
+        /* The same device keeps its slot, so a changed signal updates the stored rank. */
+        bool same = memcmp(h->from.mac, rl->best.mac, sizeof(rl->best.mac)) == 0;
         /* Track the best-ranked device for this serial. */
-        if (!rl->best_valid || now_us - rl->best_us > PD_RELAY_PEER_US ||
-            memcmp(h->from.mac, rl->best.mac, sizeof(rl->best.mac)) == 0 ||
+        if (!rl->best_valid || now_us - rl->best_us > PD_RELAY_PEER_US || same ||
             pd_relay_rank_cmp(&h->from, &rl->best) > 0) {
             rl->best = h->from;
             rl->best_ip = ip;
             rl->best_us = now_us;
             rl->best_valid = true;
+            rl->best_is_claim = h->type == PD_RELAY_T_CLAIM;
         }
     }
     switch (h->type) {
@@ -442,21 +546,54 @@ pd_relay_heard_t pd_rl_heard(pd_relay_logic_t *rl, const pd_relay_hdr_t *h, uint
         /* Apply the snapshot of the device that is allowed to send it. */
         if (rl->snap_valid && now_us - rl->snap_us <= PD_RELAY_PEER_US &&
             memcmp(h->from.mac, rl->snap_from.mac, sizeof(rl->snap_from.mac)) != 0 &&
-            pd_relay_rank_cmp(&h->from, &rl->snap_from) <= 0) {
+            rank_cmp_stable(&h->from, &rl->snap_from) <= 0) {
             return PD_RELAY_HEARD_RECORDED;
         }
         *new_job = rl->snap_valid && memcmp(h->from.mac, rl->snap_from.mac, sizeof(rl->snap_from.mac)) == 0 &&
                    peer_job_gen != rl->snap_job_gen;
+        /* The lead time starts at the first SNAPSHOT of this relay, or after it was silent. */
+        if (!rl->lead_valid || memcmp(rl->lead_mac, h->from.mac, sizeof(rl->lead_mac)) != 0 ||
+            now_us - rl->lead_last_us > PD_RELAY_PEER_US) {
+            memcpy(rl->lead_mac, h->from.mac, sizeof(rl->lead_mac));
+            rl->lead_since_us = now_us;
+            rl->lead_valid = true;
+        }
+        rl->lead_last_us = now_us;
         rl->snap_from = h->from;
         rl->snap_ip = ip;
         rl->snap_us = now_us;
         rl->snap_job_gen = peer_job_gen;
         rl->snap_valid = true;
+        update_hold(rl, now_us);
         return PD_RELAY_HEARD_APPLY;
     case PD_RELAY_T_REQUEST_FULL:
         return rl->role == PD_RELAY_DIRECT ? PD_RELAY_HEARD_REQUEST : PD_RELAY_HEARD_IGNORED;
     }
     return PD_RELAY_HEARD_IGNORED;
+}
+
+/**
+ * Returns true when the relay has to yield to the peer it heard last. A peer that sends SNAPSHOTs is
+ * another relay and loses by revision and MAC. A challenger that sends CLAIMs beats a working relay
+ * only by the revision, RSSI margin, and lead rules, and beats a relay that is still connecting by rank.
+ */
+static bool relay_yields(const pd_relay_logic_t *rl, int64_t now_us, bool working)
+{
+    if (!rl->best_valid || now_us - rl->best_us > PD_RELAY_PEER_US) {
+        return false;
+    }
+    if (!rl->best_is_claim) {
+        return rank_cmp_stable(&rl->best, &rl->self) > 0;
+    }
+    if (!working) {
+        return pd_relay_rank_cmp(&rl->best, &rl->self) > 0;
+    }
+    if (rl->best.rev != rl->self.rev) {
+        return rl->best.rev > rl->self.rev;
+    }
+    return rl->best.rssi != PD_RELAY_RSSI_UNKNOWN &&
+           (int)rl->best.rssi >= (int)rl->self.rssi + PD_RELAY_RSSI_MARGIN_DB &&
+           now_us - rl->role_since_us >= PD_RELAY_MIN_LEAD_US;
 }
 
 pd_relay_send_t pd_rl_tick(pd_relay_logic_t *rl, int64_t now_us, pd_link_t own_link, bool snap_changed)
@@ -465,18 +602,26 @@ pd_relay_send_t pd_rl_tick(pd_relay_logic_t *rl, int64_t now_us, pd_link_t own_l
     bool best_alive = rl->best_valid && now_us - rl->best_us <= PD_RELAY_PEER_US;
     bool outranked = best_alive && pd_relay_rank_cmp(&rl->best, &rl->self) > 0;
     bool quiet = rl->heard_snap_us == 0 || now_us - rl->heard_snap_us >= PD_RELAY_QUIET_US;
+    /* A working relay is heard: its SNAPSHOTs decide, not the base order. */
+    bool relay = relay_present(rl, now_us);
+    /* Own link works, so this device is a working relay in DIRECT. */
+    bool working = own_link == PD_LINK_LIVE || own_link == PD_LINK_STALE || own_link == PD_LINK_OFFLINE;
     /* Role before the rules, to detect a change. */
     pd_relay_role_t was = rl->role;
 
     if (rl->role == PD_RELAY_OFF) {
         return PD_RELAY_SEND_NONE;
     }
+    update_hold(rl, now_us);
     if (rl->role == PD_RELAY_LISTEN) {
         if (now_us >= rl->listen_until_us) {
-            rl->role = (rl->auth_lock || outranked) ? PD_RELAY_FOLLOW : PD_RELAY_CLAIM;
+            bool stand_back = relay ? !may_take_over(rl, now_us) : outranked;
+            rl->role = (rl->auth_lock || stand_back) ? PD_RELAY_FOLLOW : PD_RELAY_CLAIM;
         }
     } else if (rl->role == PD_RELAY_CLAIM) {
-        if (rl->auth_lock || outranked) {
+        /* A claimant that still hears a SNAPSHOT keeps claiming only while it may take the relay over. */
+        bool stand_back = (relay && !quiet) ? !may_take_over(rl, now_us) : outranked;
+        if (rl->auth_lock || stand_back) {
             rl->role = PD_RELAY_FOLLOW;
         } else if (now_us - rl->role_since_us >= PD_RELAY_CLAIM_HOLD_US && quiet) {
             rl->role = PD_RELAY_DIRECT;
@@ -485,10 +630,10 @@ pd_relay_send_t pd_rl_tick(pd_relay_logic_t *rl, int64_t now_us, pd_link_t own_l
         if (own_link == PD_LINK_AUTH_FAILED) {
             rl->auth_lock = true;
             rl->role = PD_RELAY_FOLLOW;
-        } else if (outranked) {
+        } else if (relay_yields(rl, now_us, working)) {
             rl->role = PD_RELAY_FOLLOW;
         }
-    } else if (rl->role == PD_RELAY_FOLLOW && !rl->auth_lock && !outranked) {
+    } else if (rl->role == PD_RELAY_FOLLOW && !rl->auth_lock && (relay ? may_take_over(rl, now_us) : !outranked)) {
         rl->role = PD_RELAY_CLAIM;
     }
     if (rl->role != was) {
@@ -506,8 +651,7 @@ pd_relay_send_t pd_rl_tick(pd_relay_logic_t *rl, int64_t now_us, pd_link_t own_l
         }
         return PD_RELAY_SEND_NONE;
     }
-    if (rl->role == PD_RELAY_DIRECT &&
-        (own_link == PD_LINK_LIVE || own_link == PD_LINK_STALE || own_link == PD_LINK_OFFLINE)) {
+    if (rl->role == PD_RELAY_DIRECT && working) {
         if (rl->snap_sent_us == 0 || now_us - rl->snap_sent_us >= PD_RELAY_SNAP_PERIOD_US ||
             (snap_changed && now_us - rl->snap_sent_us >= PD_RELAY_SNAP_MIN_US)) {
             rl->snap_sent_us = now_us;
