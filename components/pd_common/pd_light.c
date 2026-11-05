@@ -588,7 +588,7 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, int64_t now_us, pl
         return;
     }
     /* A received DDP frame drives the bar. It keeps only the master brightness. */
-    if (s_cfg.source == PD_SRC_DDP && s_stream_count > 0) {
+    if (s_cfg.printer.source == PD_SRC_DDP && s_stream_count > 0) {
         out->kind = PLAN_STREAM;
         out->state = PD_ST_IDLE;
         return;

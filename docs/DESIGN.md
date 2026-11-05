@@ -185,7 +185,7 @@ Use a few ordinary modules, not a framework:
 
 | Owner | Contract |
 |---|---|
-| `network` | Wi-Fi, setup hotspot, DNS, mDNS, and on-demand discovery. |
+| `network` | Wi-Fi, setup hotspot, captive DNS (runs only while the hotspot runs), mDNS, and on-demand discovery. |
 | `printer` | Selected adapter, bounded input parsing, partial merge, and link freshness. Produces `PrinterSnapshot`. |
 | `app` | Serializes UI, button, and HA commands. Owns settings and completion/standby timers. |
 | `light` | Reads a snapshot and renders frames. Owns the strip driver. No network calls. |
@@ -695,7 +695,7 @@ alive while one runs. The check runs in normal mode and in safe mode.
 | Power-on reset | Clear everything. | Clear everything. |
 | Healthy run (60 s, and the web server answered its liveness check in the last 20 s. Otherwise checked again every 10 s.) | Clear the count and the switch mark. | Clear the count and the switch mark, but stay in safe mode. |
 
-**Safe mode.** `pd_start()` branches on `pd_bootguard_safe_mode()` after the NVS init, `pd_bootguard_start()`, the event loop, `pd_state_init()`, and `pd_settings_init()`. Safe mode starts only the network (`pd_net_start()`, so the hotspot rules stay), a static LED pattern, and a safe web server. The light render task, printer, Home Assistant, audio, WebSocket push task, and button do not start. The pattern is dim amber (about 10% of full) on every fifth LED, written once. It respects the configured LED count and color order. The safe web server has its own route table: the recovery page at `GET /`, `GET /api/info` with `"safe_mode":true`, `POST /ota`, `POST /api/command` with only `restart` and `boot_inactive`, and the captive redirects (see [`API.md`](API.md)). The recovery page is plain HTML of about 2 KB with no external files. It shows the product, version, running slot, and the reason, and has a firmware upload, **Restart**, and **Boot other slot**. The event log shows `Safe mode: repeated crashes: panic, hang, task watchdog`, which names the last reset kinds.
+**Safe mode.** `pd_start()` branches on `pd_bootguard_safe_mode()` after the NVS init, `pd_bootguard_start()`, the event loop, `pd_state_init()`, and `pd_settings_init()`. Safe mode starts only the network (`pd_net_start()`, so the hotspot rules stay), a static LED pattern, and a safe web server. The light render task, printer, Home Assistant, audio, WebSocket push timer, and button do not start. The pattern is dim amber (about 10% of full) on every fifth LED, written once. It respects the configured LED count and color order. The safe web server has its own route table: the recovery page at `GET /`, `GET /api/info` with `"safe_mode":true`, `POST /ota`, `POST /api/command` with only `restart` and `boot_inactive`, and the captive redirects (see [`API.md`](API.md)). The recovery page is plain HTML of about 2 KB with no external files. It shows the product, version, running slot, and the reason, and has a firmware upload, **Restart**, and **Boot other slot**. The event log shows `Safe mode: repeated crashes: panic, hang, task watchdog`, which names the last reset kinds.
 
 Safe mode ends in three ways, and all three are software restarts. Thus the next boot is normal. The ways are
 a successful OTA upload (the existing restart), the **Restart** command, and 10 minutes without an OTA upload

@@ -1,6 +1,7 @@
 /**
  * Light extension Home Assistant parts: light, logo, mode, speed, standby, reverse, idle music, and identify
- * commands, the light state and logo state documents, the light discovery components, and the topic suffixes.
+ * commands, the printer input and availability, the light state, printer state, and logo state documents, the
+ * light and printer discovery components, and the topic suffixes.
  * The core Home Assistant module calls them through the pd_ext.h hooks.
  * Owner: light extension. Contract: pd_ext.h. The code was moved from pd_ha.c.
  */
@@ -18,6 +19,17 @@
 
 /** Log tag for every message from this module. It is the tag that pd_ha.c used before the split. */
 static const char *TAG = "ps_ha";
+
+/** Options of the HA Printer state sensor, in phase order. */
+static const char *const s_phase_options[] = {
+    "idle", "preparing", "printing", "paused", "finished", "failed",
+};
+
+/** Number of entries in the printer state option table. */
+static const size_t s_phase_option_count = sizeof(s_phase_options) / sizeof(s_phase_options[0]);
+
+/** Printer link included in the last printer-availability publish, or -1. */
+static int s_last_link = -1;
 
 /** Display names of the HA light effects, in effect order. */
 static const char *const s_effect_names[] = {
@@ -174,13 +186,13 @@ static size_t ha_effect_list(const char **out, bool logo)
 /** Returns true when the source is Bambu or Home Assistant, the only sources with a printer link, phases, and idle music. */
 static bool ha_printer_source(const pd_settings_t *settings)
 {
-    return settings->source == PD_SRC_BAMBU || settings->source == PD_SRC_HA;
+    return settings->printer.source == PD_SRC_BAMBU || settings->printer.source == PD_SRC_HA;
 }
 
 /** Returns true when the light has on/off and brightness only, which is the case with a printer source or with ddp. */
 static bool ha_basic_light(const pd_settings_t *settings)
 {
-    return settings->source != PD_SRC_NONE;
+    return settings->printer.source != PD_SRC_NONE;
 }
 
 /** Returns the wire name of a light mode used by the HA Mode select. */
@@ -549,7 +561,7 @@ static bool ha_cmd_mode(const char *payload)
         ESP_LOGD(TAG, "Mode command ignored: invalid value");
         return false;
     }
-    if (settings.source == PD_SRC_DDP || ha_printer_source(&settings) != (strcmp(mode, "printer") == 0)) {
+    if (settings.printer.source == PD_SRC_DDP || ha_printer_source(&settings) != (strcmp(mode, "printer") == 0)) {
         /* Printer mode belongs to a printer source. My color and Music belong to source none. Source ddp has no mode select. */
         ESP_LOGI(TAG, "Mode command ignored: mode %s does not fit the current source", mode);
         return false;
@@ -688,6 +700,16 @@ static bool ha_cmd_identify(const char *payload)
     return true;
 }
 
+/** Adds the bar and printer availability lists with mode "all" and reports success. */
+static bool ha_add_printer_availability(cJSON *object, const char *bar_topic,
+                                        const char *printer_topic)
+{
+    cJSON *list = cJSON_AddArrayToObject(object, "availability"); /* Availability list owned by object. */
+    return list != NULL && pd_ha_add_availability_entry(list, bar_topic) &&
+           pd_ha_add_availability_entry(list, printer_topic) &&
+           pd_ha_add_str(object, "availability_mode", "all");
+}
+
 /** Adds a removal stub for a component: only its platform, which tells HA to remove the entity. Returns false on failure. */
 static bool ha_add_removal_stub(cJSON *components, const char *key, const char *platform)
 {
@@ -732,6 +754,95 @@ char *pd_ext_ha_logo_state(void)
     }
     cJSON_Delete(root);
     return json;
+}
+
+/** Copies the printer snapshot at the position of the old printer getter of the state builder. */
+void pd_ext_ha_printer_capture(pd_ext_ha_capture_t *out)
+{
+    pd_printer_get(&out->printer);
+}
+
+/** Appends the printer object to the Home Assistant state document: phase, progress, remaining time, stage, link, name, ip, and last event. */
+bool pd_ext_ha_printer_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
+                            const char *last_event)
+{
+    const pd_printer_snapshot_t *printer = &capture->printer; /* Printer snapshot copied by the core. */
+    cJSON *printer_object = NULL;   /* Printer object. */
+    const char *stage = "";         /* Human-readable stage text. */
+    char stage_buf[48] = {0};       /* Buffer for the stage text. */
+    bool ok = true;                 /* True while the object is complete. */
+
+    if (printer->stage > 0 && printer->stage != 255) {
+        stage = pd_stage_text(printer->stage, stage_buf, sizeof(stage_buf));
+        if (stage == NULL) {
+            stage = "";
+        }
+    }
+    printer_object = cJSON_AddObjectToObject(root, "printer");
+    ok = printer_object != NULL;
+    ok = ok && pd_ha_add_str(printer_object, "phase", pd_phase_name(printer->phase));
+    if (printer->progress >= 0) {
+        ok = ok && pd_ha_add_num(printer_object, "progress", printer->progress);
+    } else {
+        ok = ok && pd_ha_add_null(printer_object, "progress");
+    }
+    if (printer->remaining_min >= 0) {
+        ok = ok && pd_ha_add_num(printer_object, "remaining_min", printer->remaining_min);
+    } else {
+        ok = ok && pd_ha_add_null(printer_object, "remaining_min");
+    }
+    ok = ok && pd_ha_add_str(printer_object, "stage", stage);
+    ok = ok && pd_ha_add_str(printer_object, "link", pd_link_name(printer->link));
+    ok = ok && pd_ha_add_str(printer_object, "name", settings->printer.pr_name);
+    ok = ok && pd_ha_add_str(printer_object, "ip", settings->printer.pr_ip);
+    ok = ok && pd_ha_add_str(printer_object, "last_event", last_event);
+    return ok;
+}
+
+/** Handles the printer input topic. Returns true for that topic, also when the message is retained or invalid. */
+bool pd_ext_ha_input(const char *suffix, const char *payload, size_t len, bool retained)
+{
+    if (strcmp(suffix, "/printer/input") != 0) {
+        return false;
+    }
+    if (retained) {
+        ESP_LOGD(TAG, "Ignored retained printer snapshot");
+        return true;
+    }
+    esp_err_t err = pd_printer_ha_input(payload, len); /* Snapshot result. */
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Printer snapshot rejected: %s", esp_err_to_name(err));
+    }
+    return true;
+}
+
+/** Marks the MQTT client as connected or disconnected for the Home Assistant printer source. */
+void pd_ext_ha_up(bool up)
+{
+    pd_printer_ha_up(up);
+}
+
+/** Publishes the printer-link availability when it changed, or when forced. */
+void pd_ext_ha_availability(bool force)
+{
+    pd_printer_snapshot_t snapshot; /* Current printer snapshot. */
+    char topic[64];                 /* Printer availability topic. */
+    const char *payload = NULL;     /* Availability word for the current link. */
+    pd_printer_get(&snapshot);
+    if (!force && s_last_link == (int)snapshot.link) {
+        return;
+    }
+    payload = snapshot.link == PD_LINK_LIVE ? "online" : "offline";
+    pd_ha_topic(topic, sizeof(topic), "/printer/availability");
+    if (pd_ha_publish(topic, payload, 1, 1)) {
+        s_last_link = (int)snapshot.link;
+    }
+}
+
+/** Forgets the last published printer-link availability. */
+void pd_ext_ha_reset(void)
+{
+    s_last_link = -1;
 }
 
 /** Copies the light status at the position of the old light status getter of the state builder. */
@@ -796,7 +907,98 @@ bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_e
     return ok;
 }
 
-/** Adds the light components, or the identify button, to the discovery component map. */
+/** Adds the printer state, progress, remaining time, stage, and printer connection components to the discovery component map. */
+static bool ha_printer_components(cJSON *components)
+{
+    cJSON *component = NULL;                  /* Component under construction. */
+    char state_topic[64];                     /* Shared state topic. */
+    char availability_topic[64];              /* Bar availability topic. */
+    char printer_availability_topic[64];      /* Printer availability topic. */
+    char uid[48];                             /* Unique id under construction. */
+    bool ok = true;                           /* True while every member was added. */
+
+    pd_ha_topic(state_topic, sizeof(state_topic), "/state");
+    pd_ha_topic(availability_topic, sizeof(availability_topic), "/availability");
+    pd_ha_topic(printer_availability_topic, sizeof(printer_availability_topic),
+             "/printer/availability");
+
+    component = cJSON_AddObjectToObject(components, "printer_state");
+    pd_ha_unique_id(uid, sizeof(uid), "printer_state");
+    ok = component != NULL && pd_ha_add_str(component, "platform", "sensor") &&
+         pd_ha_add_str(component, "name", "Printer state") &&
+         pd_ha_add_str(component, "unique_id", uid) &&
+         pd_ha_add_str(component, "state_topic", state_topic) &&
+         pd_ha_add_str(component, "device_class", "enum") &&
+         pd_ha_add_array(component, "options", s_phase_options, s_phase_option_count) &&
+         pd_ha_add_str(component, "value_template",
+                    "{{ None if value_json.printer.phase == 'unknown' "
+                    "else value_json.printer.phase }}") &&
+         ha_add_printer_availability(component, availability_topic,
+                                     printer_availability_topic);
+    if (!ok) {
+        return false;
+    }
+
+    component = cJSON_AddObjectToObject(components, "progress");
+    pd_ha_unique_id(uid, sizeof(uid), "progress");
+    ok = component != NULL && pd_ha_add_str(component, "platform", "sensor") &&
+         pd_ha_add_str(component, "name", "Progress") && pd_ha_add_str(component, "unique_id", uid) &&
+         pd_ha_add_str(component, "state_topic", state_topic) &&
+         pd_ha_add_str(component, "value_template", "{{ value_json.printer.progress }}") &&
+         pd_ha_add_str(component, "unit_of_measurement", "%") &&
+         pd_ha_add_str(component, "state_class", "measurement") &&
+         ha_add_printer_availability(component, availability_topic,
+                                     printer_availability_topic);
+    if (!ok) {
+        return false;
+    }
+
+    component = cJSON_AddObjectToObject(components, "remaining");
+    pd_ha_unique_id(uid, sizeof(uid), "remaining");
+    ok = component != NULL && pd_ha_add_str(component, "platform", "sensor") &&
+         pd_ha_add_str(component, "name", "Remaining time") &&
+         pd_ha_add_str(component, "unique_id", uid) &&
+         pd_ha_add_str(component, "state_topic", state_topic) &&
+         pd_ha_add_str(component, "value_template", "{{ value_json.printer.remaining_min }}") &&
+         pd_ha_add_str(component, "device_class", "duration") &&
+         pd_ha_add_str(component, "unit_of_measurement", "min") &&
+         ha_add_printer_availability(component, availability_topic,
+                                     printer_availability_topic);
+    if (!ok) {
+        return false;
+    }
+
+    component = cJSON_AddObjectToObject(components, "stage");
+    pd_ha_unique_id(uid, sizeof(uid), "stage");
+    ok = component != NULL && pd_ha_add_str(component, "platform", "sensor") &&
+         pd_ha_add_str(component, "name", "Stage") && pd_ha_add_str(component, "unique_id", uid) &&
+         pd_ha_add_str(component, "state_topic", state_topic) &&
+         pd_ha_add_str(component, "value_template", "{{ value_json.printer.stage }}") &&
+         ha_add_printer_availability(component, availability_topic,
+                                     printer_availability_topic);
+    if (!ok) {
+        return false;
+    }
+
+    component = cJSON_AddObjectToObject(components, "printer_link");
+    pd_ha_unique_id(uid, sizeof(uid), "printer_link");
+    ok = component != NULL && pd_ha_add_str(component, "platform", "binary_sensor") &&
+         pd_ha_add_str(component, "name", "Printer connection") &&
+         pd_ha_add_str(component, "unique_id", uid) &&
+         pd_ha_add_str(component, "state_topic", state_topic) &&
+         pd_ha_add_str(component, "device_class", "connectivity") &&
+         pd_ha_add_str(component, "entity_category", "diagnostic") &&
+         pd_ha_add_str(component, "value_template",
+                    "{{ 'ON' if value_json.printer.link == 'live' else 'OFF' }}") &&
+         pd_ha_add_str(component, "json_attributes_topic", state_topic) &&
+         pd_ha_add_str(component, "json_attributes_template", "{{ value_json.printer | tojson }}");
+    if (!ok) {
+        return false;
+    }
+    return true;
+}
+
+/** Adds the light components, the printer components, or the identify button to the discovery component map. */
 bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components, const pd_settings_t *settings,
                           bool removal_stubs)
 {
@@ -812,6 +1014,9 @@ bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components,
     const char *effects[HA_EFFECT_NAMES_MAX];          /* Effect names offered by one light. */
     size_t effect_count = 0;                           /* Number of entries in the effect list. */
 
+    if (stage == PD_EXT_HA_COMPONENTS_PRINTER) {
+        return ha_printer_components(components);
+    }
     if (stage == PD_EXT_HA_COMPONENTS_IDENTIFY) {
         component = cJSON_AddObjectToObject(components, "identify");
         pd_ha_unique_id(uid, sizeof(uid), "identify");
@@ -1017,24 +1222,35 @@ bool pd_ext_ha_command(const char *suffix, const char *payload, size_t len)
     return true;
 }
 
-/** Returns the light topic suffix at an index, or NULL when this product does not have it. */
-const char *pd_ext_ha_topic(size_t index)
+/** Returns the light and printer topic suffix at an index of one stage, an empty string for a slot that this product does not have, or NULL after the last slot. */
+const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index)
 {
-    /** Inbound topic suffixes of the light extension, relative to the base topic. */
-    static const char *const suffixes[] = {
-        "/light/set", "/mode/set", "/speed/set", "/standby/set", "/reverse/set",
-        "/idle_music/set", "/identify", "/logo/set", "/logo/speed/set",
+    /** Inbound topic suffixes before the restart topic, relative to the base topic. */
+    static const char *const before[] = {
+        "/light/set", "/mode/set", "/speed/set", "/standby/set", "/reverse/set", "/idle_music/set",
     };
+    /** Inbound topic suffixes after the restart topic, relative to the base topic. */
+    static const char *const after[] = {
+        "/identify", "/printer/input", "/logo/set", "/logo/speed/set",
+    };
+    const char *suffix = NULL; /* Suffix of the slot. */
 
-    if (index >= sizeof(suffixes) / sizeof(suffixes[0])) {
-        return NULL;
+    if (stage == PD_EXT_HA_TOPICS_BEFORE_RESTART) {
+        if (index >= sizeof(before) / sizeof(before[0])) {
+            return NULL;
+        }
+        suffix = before[index];
+    } else {
+        if (index >= sizeof(after) / sizeof(after[0])) {
+            return NULL;
+        }
+        suffix = after[index];
     }
-    if (!pd_product()->audio &&
-        (strcmp(suffixes[index], "/mode/set") == 0 || strcmp(suffixes[index], "/idle_music/set") == 0)) {
-        return NULL; /* A product without audio has no Mode select and no idle music switch. */
+    if (!pd_product()->audio && (strcmp(suffix, "/mode/set") == 0 || strcmp(suffix, "/idle_music/set") == 0)) {
+        return ""; /* A product without audio has no Mode select and no idle music switch. */
     }
-    if (pd_product()->logo == NULL && strncmp(suffixes[index], "/logo/", 6) == 0) {
-        return NULL; /* A product without a logo has no logo light. */
+    if (pd_product()->logo == NULL && strncmp(suffix, "/logo/", 6) == 0) {
+        return ""; /* A product without a logo has no logo light. */
     }
-    return suffixes[index];
+    return suffix;
 }

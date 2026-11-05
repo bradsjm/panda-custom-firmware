@@ -41,9 +41,7 @@ void pd_settings_changed(uint32_t mask)
     if ((mask & (PD_CHG_DEVICE | PD_CHG_WIFI)) != 0) {
         pd_net_apply(mask);
     }
-    if ((mask & (PD_CHG_SOURCE | PD_CHG_PRINTER)) != 0) {
-        pd_printer_apply(mask);
-    }
+    pd_ext_apply_printer(mask);
     if ((mask & (PD_CHG_DEVICE | PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HA)) != 0) {
         pd_ha_apply(mask);
     }
@@ -85,7 +83,7 @@ void pd_start(const pd_product_t *product)
     }
     pd_ext_start(PD_EXT_START_EARLY);
     check_start("network", pd_net_start());
-    check_start("printer", pd_printer_start());
+    pd_ext_start(PD_EXT_START_NETWORK_READY);
     check_start("home assistant", pd_ha_start());
     check_start("web server", pd_web_start());
     pd_ext_start(PD_EXT_START_LATE);

@@ -1,8 +1,11 @@
 /**
- * Light extension web parts: the light members of the state document, the light members of /api/info, the
- * light commands, and the audio route. The core web module calls them through the pd_ext.h hooks.
+ * Light extension web parts: the printer and light members of the state document, the light members of
+ * /api/info, the printer and light commands, the printer list route, and the audio route. The core web
+ * module calls them through the pd_ext.h hooks.
  * Owner: light extension. Contract: pd_ext.h. The code was moved from pd_web.c.
  */
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,10 +18,113 @@
 #include "pd_ext.h"
 #include "pd_web_internal.h"
 
+/** Largest number of discovered printers returned by the API. */
+#define PD_WEB_PRINTER_MAX 8
+
 /** Adds a string member, substituting an empty string for NULL. */
 static void add_string(cJSON *object, const char *name, const char *value)
 {
     cJSON_AddStringToObject(object, name, value != NULL ? value : "");
+}
+
+/** Adds an integer member, or null when the value is negative. */
+static void add_int_or_null(cJSON *object, const char *name, int32_t value)
+{
+    if (value < 0) {
+        cJSON_AddNullToObject(object, name);
+    } else {
+        cJSON_AddNumberToObject(object, name, (double)value);
+    }
+}
+
+/** Adds an RSSI member in dBm, or null when the value is -128 (unknown). */
+static void add_rssi_or_null(cJSON *object, const char *name, int8_t dbm)
+{
+    if (dbm == INT8_MIN) {
+        cJSON_AddNullToObject(object, name);
+    } else {
+        cJSON_AddNumberToObject(object, name, (double)dbm);
+    }
+}
+
+/** Adds a float member, or null when the value is not finite. */
+static void add_float_or_null(cJSON *object, const char *name, float value)
+{
+    if (isfinite(value)) {
+        cJSON_AddNumberToObject(object, name, (double)value);
+    } else {
+        cJSON_AddNullToObject(object, name);
+    }
+}
+
+/** Copies the printer snapshot at the position of the old printer getter. */
+void pd_ext_state_printer_capture(pd_ext_state_capture_t *out)
+{
+    pd_printer_get(&out->printer);
+}
+
+/** Copies the sharing status at the position of the old sharing getter. */
+void pd_ext_state_relay_capture(pd_ext_state_capture_t *out)
+{
+    pd_relay_status(&out->relay);
+}
+
+/** Appends the printer object to the state document. Returns false on a fatal allocation failure. */
+bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
+                               int64_t now_us)
+{
+    /* Printer snapshot copied by pd_ext_state_printer_capture(). */
+    const pd_printer_snapshot_t *printer = &capture->printer;
+    /* Sharing status copied by pd_ext_state_relay_capture(). */
+    const pd_relay_status_t *relay = &capture->relay;
+    /* Text of the current printer stage. */
+    char stage_text[32];
+    /* The printer object of the state document. */
+    cJSON *node;
+
+    node = cJSON_AddObjectToObject(root, "printer");
+    if (node == NULL) {
+        return false;
+    }
+    add_string(node, "source", pd_source_name(printer->source));
+    add_string(node, "link", pd_link_name(printer->link));
+    add_string(node, "phase", pd_phase_name(printer->phase));
+    add_int_or_null(node, "progress", printer->progress);
+    add_int_or_null(node, "fan", printer->fan);
+    add_int_or_null(node, "remaining_min", printer->remaining_min);
+    add_int_or_null(node, "layer", printer->layer);
+    add_int_or_null(node, "total_layers", printer->total_layers);
+    add_float_or_null(node, "nozzle", printer->nozzle);
+    add_float_or_null(node, "nozzle_target", printer->nozzle_target);
+    add_float_or_null(node, "bed", printer->bed);
+    add_float_or_null(node, "bed_target", printer->bed_target);
+    add_int_or_null(node, "stage", (int32_t)printer->stage);
+    add_string(node, "stage_text", pd_stage_text(printer->stage, stage_text, sizeof(stage_text)));
+    cJSON_AddBoolToObject(node, "error", printer->error);
+    cJSON_AddBoolToObject(node, "warning", printer->warning);
+    cJSON_AddNumberToObject(node, "print_error", (double)printer->print_error);
+    add_string(node, "job", printer->job);
+    if (printer->last_report_us <= 0) {
+        cJSON_AddNullToObject(node, "age_s");
+    } else {
+        /* Age of the last valid report in seconds, never negative. */
+        int64_t age_s = (now_us - printer->last_report_us) / 1000000;
+
+        if (age_s < 0) {
+            age_s = 0;
+        }
+        cJSON_AddNumberToObject(node, "age_s", (double)age_s);
+    }
+    cJSON_AddNumberToObject(node, "full_wait_s", (double)pd_printer_full_wait_s());
+    add_string(node, "name", settings->printer.pr_name);
+    add_string(node, "model", settings->printer.pr_model);
+    add_string(node, "serial", settings->printer.pr_serial);
+    add_string(node, "ip", settings->printer.pr_ip);
+    add_string(node, "relay", pd_relay_role_name(relay->role));
+    add_string(node, "relay_ip", relay->peer_ip);
+    add_rssi_or_null(node, "relay_rssi", relay->peer_rssi);
+    add_rssi_or_null(node, "rssi_smooth", relay->self_rssi);
+    return true;
 }
 
 /** Copies the light status at the position of the old light status getter. */
@@ -135,7 +241,7 @@ void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object)
     cJSON_AddNumberToObject(object, "logo_count", pd_product()->logo != NULL ? pd_product()->logo->count : 0);
 }
 
-/** Runs the light commands: power, preview, preview_stop, color_test, and lighting_reset. */
+/** Runs the light commands (power, preview, preview_stop, color_test, lighting_reset) and the printer commands (printer_scan, refresh). */
 bool pd_ext_command(const char *name, const cJSON *root, bool *ok, char *message, size_t message_size)
 {
     /* Result of the called function. */
@@ -200,6 +306,28 @@ bool pd_ext_command(const char *name, const cJSON *root, bool *ok, char *message
             snprintf(message, message_size, "cannot start the color test: %s",
                      esp_err_to_name(err));
         }
+    } else if (strcmp(name, "printer_scan") == 0) {
+        err = pd_printer_scan_start();
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            *ok = false;
+            snprintf(message, message_size, "cannot start the printer scan: %s",
+                     esp_err_to_name(err));
+        }
+    } else if (strcmp(name, "refresh") == 0) {
+        err = pd_printer_request_full();
+        if (err != ESP_OK) {
+            /* Seconds until a full report is allowed again. */
+            uint32_t wait_s = pd_printer_full_wait_s();
+
+            *ok = false;
+            if (wait_s > 0) {
+                snprintf(message, message_size, "full report not due for %u s",
+                         (unsigned)wait_s);
+            } else {
+                snprintf(message, message_size, "cannot request a full report: %s",
+                         esp_err_to_name(err));
+            }
+        }
     } else if (strcmp(name, "lighting_reset") == 0) {
         err = pd_settings_reset_lighting();
         if (err != ESP_OK) {
@@ -254,4 +382,55 @@ esp_err_t pd_ext_audio(httpd_req_t *req)
         }
     }
     return pd_web_send_json_owned(req, "200 OK", pd_audio_diag_json());
+}
+
+/** Serves GET /api/printers. */
+esp_err_t pd_ext_printers(httpd_req_t *req)
+{
+    /* Discovery results copied from the printer module. */
+    pd_found_printer_t *printers;
+    /* Number of results copied. */
+    size_t count;
+    /* True while a scan is running. */
+    bool busy = false;
+    /* Root of the response document. */
+    cJSON *root;
+    /* Printers array of the response document. */
+    cJSON *array;
+    /* Serialized response document. */
+    char *json;
+    /* Loop index over the results. */
+    size_t i;
+
+    printers = malloc(sizeof(*printers) * PD_WEB_PRINTER_MAX);
+    if (printers == NULL) {
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    count = pd_printer_scan_results(printers, PD_WEB_PRINTER_MAX, &busy);
+    root = cJSON_CreateObject();
+    if (root == NULL) {
+        free(printers);
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    cJSON_AddBoolToObject(root, "busy", busy);
+    array = cJSON_AddArrayToObject(root, "printers");
+    if (array != NULL) {
+        for (i = 0; i < count; i++) {
+            /* One printer record. */
+            cJSON *item = cJSON_CreateObject();
+
+            if (item == NULL) {
+                break;
+            }
+            add_string(item, "serial", printers[i].serial);
+            add_string(item, "ip", printers[i].ip);
+            add_string(item, "model", printers[i].model);
+            add_string(item, "name", printers[i].name);
+            cJSON_AddItemToArray(array, item);
+        }
+    }
+    free(printers);
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return pd_web_send_json_owned(req, "200 OK", json);
 }

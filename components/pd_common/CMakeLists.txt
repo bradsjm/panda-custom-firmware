@@ -18,9 +18,10 @@ set(PD_CORE_SRCS
 )
 
 # Light extension sources: the extension hooks, light settings, the light engine, and the printer, relay, DDP, and audio
-# modules that feed it. The printer modules stay here in phase 1 and the core still calls them.
+# modules that feed it. The core calls none of the printer modules directly: it reaches them only through the pd_ext.h hooks.
 set(PD_LIGHT_SRCS
     "pd_light_names.c"
+    "pd_printer_names.c"
     "pd_light_ext.c"
     "pd_light_settings.c"
     "pd_light_web.c"

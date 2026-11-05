@@ -208,7 +208,7 @@ static void ssdp_task(void *arg)
     for (;;) {
         pd_settings_get(&cfg);
         /* What the task has to do now. */
-        bool follow = cfg.source == PD_SRC_BAMBU && cfg.pr_serial[0] && cfg.auto_address;
+        bool follow = cfg.printer.source == PD_SRC_BAMBU && cfg.printer.pr_serial[0] && cfg.printer.auto_address;
         bool scanning = scan_active();
 
         if (!pd_net_sta_up()) {
@@ -286,7 +286,7 @@ static void ssdp_task(void *arg)
                 continue;
             }
             add_found(&f);
-            if (follow && strcasecmp(f.serial, cfg.pr_serial) == 0 && strcmp(f.ip, cfg.pr_ip) != 0) {
+            if (follow && strcasecmp(f.serial, cfg.printer.pr_serial) == 0 && strcmp(f.ip, cfg.printer.pr_ip) != 0) {
                 follow_move(&f);
             }
         }

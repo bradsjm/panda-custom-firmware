@@ -25,5 +25,9 @@ bool pd_ha_add_bool(cJSON *object, const char *key, bool value);
 bool pd_ha_add_null(cJSON *object, const char *key);
 /** Adds an array of strings to a JSON object and reports success. */
 bool pd_ha_add_array(cJSON *object, const char *key, const char *const *values, size_t count);
+/** Adds one {"topic":"..."} availability entry to a list and reports success. */
+bool pd_ha_add_availability_entry(cJSON *list, const char *topic);
 /** Schedules the debounced settings flush two seconds from now. */
 void pd_ha_defer_flush(void);
+/** Publishes one payload on a full topic and reports success. Call it from the publisher task only. */
+bool pd_ha_publish(const char *topic, const char *payload, int qos, int retain);

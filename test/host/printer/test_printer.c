@@ -511,10 +511,10 @@ static void test_ha(void)
 static void link_settings(pd_settings_t *cfg, pd_source_t source)
 {
     memset(cfg, 0, sizeof(*cfg));
-    cfg->source = source;
-    snprintf(cfg->pr_ip, sizeof cfg->pr_ip, "192.168.1.42");
-    snprintf(cfg->pr_serial, sizeof cfg->pr_serial, "01P00A3B1234567");
-    snprintf(cfg->pr_code, sizeof cfg->pr_code, "12345678");
+    cfg->printer.source = source;
+    snprintf(cfg->printer.pr_ip, sizeof cfg->printer.pr_ip, "192.168.1.42");
+    snprintf(cfg->printer.pr_serial, sizeof cfg->printer.pr_serial, "01P00A3B1234567");
+    snprintf(cfg->printer.pr_code, sizeof cfg->printer.pr_code, "12345678");
 }
 
 static void test_link_transitions(void)
@@ -681,7 +681,7 @@ static void test_relay_gate(void)
 
     /* The relay has not allowed the connection yet, so the client stays off. */
     link_settings(&cfg, PD_SRC_BAMBU);
-    snprintf(cfg.pr_serial, sizeof cfg.pr_serial, "01P00A3B7654321");
+    snprintf(cfg.printer.pr_serial, sizeof cfg.printer.pr_serial, "01P00A3B7654321");
     test_settings_set(&cfg);
     pd_printer_apply(PD_CHG_SOURCE | PD_CHG_PRINTER);
     test_printer_ticks(1);

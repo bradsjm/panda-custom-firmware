@@ -33,7 +33,8 @@ is the fixed vendor-key ESP-NOW CCMP that the Panda Touch link of PWR requires.
 - Core modules call the light code only through the `pd_ext_*` functions in `pd_ext.h`. The light
   extension implements them in `pd_light_ext.c`, `pd_light_settings.c`, `pd_light_web.c`, and
   `pd_light_ha.c`. Light types and APIs are in `pd_light.h`. Settings keep the light section in
-  `pd_settings_t.light`. Do not add new direct light calls to core modules.
+  `pd_settings_t.light`, and the printer section in `pd_settings_t.printer`. Core modules call no printer
+  module directly. Do not add new direct light or printer calls to core modules.
 - Bambu MQTT, Home Assistant input, and UDP relay snapshots feed `pd_printer.c`, which owns source selection and stale-state handling.
 - `pd_light.c` converts the printer snapshot and settings into LED frames at 30 fps. `pd_fx.c` contains the effect logic.
 - `pd_web.c` exposes REST, WebSocket state, and OTA. The UI loads settings/state over HTTP, then follows WebSocket updates with polling fallback.
@@ -151,7 +152,8 @@ from the selected `product.conf` when the host argument is absent. For `status`,
 | `docs/API.md` | Shared light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
 | `docs/hardware.md` | V1 hardware facts, stock firmware analysis, and evidence limits. |
 | `components/pd_common/pd.h` | Public C module contract and shared types. |
-| `components/pd_common/pd_state.c` | Wire-name tables, event log, state version, and restart helper. |
+| `components/pd_common/pd_state.c` | Event log, state version, activity, and restart helper. |
+| `components/pd_common/pd_printer_names.c` | Printer wire-name tables and stage texts. Light extension source. |
 | `components/pd_common/pd_settings.c` | Settings defaults, validation, migration, and NVS persistence. |
 | `components/pd_common/pd_bootguard*.c` | Crash-loop rules and ESP-IDF recovery integration. |
 | `products/<slug>/CMakeLists.txt` | Product identity and the only firmware version, `PROJECT_VER`. |

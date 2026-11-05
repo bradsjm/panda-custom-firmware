@@ -35,3 +35,23 @@ bool pd_codec_rd_u16(const cJSON *o, const char *pre, const char *key, int lo, i
 /** Reads an optional enum member given as one of names. Sets *dst to the index. */
 bool pd_codec_rd_enum(const cJSON *o, const char *pre, const char *key, const char *const *names,
                       size_t count, int *dst, verr_t *e);
+/** Returns true when s is a dotted IPv4 address with four decimal parts of 0..255. Fills parts when it is not NULL. */
+bool pd_codec_valid_ipv4(const char *s, int parts[4]);
+/**
+ * Reads an optional string member into a zero-padded buffer of cap bytes.
+ * The text needs minlen..cap-1 bytes and no control characters. An empty value passes when
+ * allow_empty is true.
+ */
+bool pd_codec_rd_str(const cJSON *o, const char *pre, const char *key, char *dst, size_t cap,
+                     size_t minlen, bool allow_empty, verr_t *e);
+/** Reads an optional secret member. An empty or absent value keeps the stored text. */
+bool pd_codec_rd_secret(const cJSON *o, const char *pre, const char *key, char *dst, size_t cap,
+                        size_t minlen, verr_t *e);
+/** Reads an optional IPv4 string member. Empty is allowed. ap selects the stricter hotspot rule. */
+bool pd_codec_rd_ip(const cJSON *o, const char *pre, const char *key, char *dst, size_t cap, bool ap,
+                    verr_t *e);
+/**
+ * Adds one secret to an object. With credentials the text is written under key. Without them
+ * the text is left out and a boolean "<key>_set" is written.
+ */
+bool pd_codec_add_secret(cJSON *o, const char *key, const char *value, bool credentials);

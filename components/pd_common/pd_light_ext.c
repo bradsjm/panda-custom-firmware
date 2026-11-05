@@ -32,6 +32,9 @@ void pd_ext_start(pd_ext_start_stage_t stage)
     case PD_EXT_START_EARLY:
         check_start("light", pd_light_start());
         break;
+    case PD_EXT_START_NETWORK_READY:
+        check_start("printer", pd_printer_start());
+        break;
     case PD_EXT_START_LATE:
         check_start("button", pd_button_start());
         if (product->audio) {
@@ -44,6 +47,13 @@ void pd_ext_start(pd_ext_start_stage_t stage)
     case PD_EXT_START_SAFE:
         check_start("safe LED pattern", pd_light_start_safe());
         break;
+    }
+}
+
+void pd_ext_apply_printer(uint32_t mask)
+{
+    if ((mask & (PD_CHG_SOURCE | PD_CHG_PRINTER)) != 0) {
+        pd_printer_apply(mask);
     }
 }
 

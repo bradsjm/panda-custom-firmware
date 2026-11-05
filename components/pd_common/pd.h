@@ -105,6 +105,17 @@ typedef enum {
     PD_AP_OFF = 2,    /**< Hotspot off. The 5 s button hold still opens it until restart. */
 } pd_ap_mode_t;
 
+/** Printer settings section: the selected source and the bound printer. The source is a root member of the settings document. */
+typedef struct {
+    pd_source_t source;               /**< Selected source: a printer source, none, or ddp. Default Bambu. */
+    char pr_name[PD_LEN_NAME];        /**< Bound printer display name. */
+    char pr_serial[PD_LEN_SERIAL];    /**< Bound printer serial. Empty means not bound. */
+    char pr_ip[PD_LEN_IP];            /**< Bound printer IPv4 address. */
+    char pr_code[PD_LEN_CODE];        /**< Printer LAN access code. */
+    char pr_model[PD_LEN_MODEL];      /**< Model code from SSDP, for display only. */
+    bool auto_address;                /**< Follow SSDP address changes. Default true. */
+} pd_printer_settings_t;
+
 /** All persisted settings. Stored as one JSON record in NVS namespace "psfw". */
 typedef struct {
     uint16_t version;                 /**< Settings schema version. Current value is 1. */
@@ -120,13 +131,7 @@ typedef struct {
     char ap_pass[PD_LEN_PASS];        /**< Hotspot password. Default PD_AP_PASS_DEFAULT. */
     char ap_ip[PD_LEN_IP];            /**< Hotspot IPv4 address. Default PD_AP_IP_DEFAULT. */
 
-    pd_source_t source;               /**< Selected source: a printer source, none, or ddp. Default Bambu. */
-    char pr_name[PD_LEN_NAME];        /**< Bound printer display name. */
-    char pr_serial[PD_LEN_SERIAL];    /**< Bound printer serial. Empty means not bound. */
-    char pr_ip[PD_LEN_IP];            /**< Bound printer IPv4 address. */
-    char pr_code[PD_LEN_CODE];        /**< Printer LAN access code. */
-    char pr_model[PD_LEN_MODEL];      /**< Model code from SSDP, for display only. */
-    bool auto_address;                /**< Follow SSDP address changes. Default true. */
+    pd_printer_settings_t printer;    /**< Printer settings section. Owned by the extension that uses a printer. */
 
     bool ha_enabled;                  /**< Connect to the Home Assistant MQTT broker. */
     char ha_host[PD_LEN_BROKER];      /**< Broker host name or IPv4 address. */
@@ -196,6 +201,20 @@ typedef struct {
     int8_t peer_rssi;        /**< RSSI of the followed relay in dBm as it reported it, -128 when unknown or none. */
 } pd_relay_status_t;
 
+/** Extension state for the state document: the light status and frame, the printer snapshot, and the sharing status, copied at their old getter positions. */
+typedef struct {
+    pd_light_status_t status;           /**< Light status copied from the light module. */
+    char frame_hex[PD_LED_MAX * 6 + 1]; /**< Hex form of the main LED frame, six characters per LED. */
+    pd_printer_snapshot_t printer;      /**< Printer snapshot copied from the printer module. */
+    pd_relay_status_t relay;            /**< Sharing status copied from the relay module. */
+} pd_ext_state_capture_t;
+
+/** Extension state for the Home Assistant state document, copied at the old getter positions. */
+typedef struct {
+    pd_light_status_t status;      /**< Light status copied from the light module. */
+    pd_printer_snapshot_t printer; /**< Printer snapshot copied from the printer module. */
+} pd_ext_ha_capture_t;
+
 /** Event log level. */
 typedef enum { PD_LOG_INFO = 0, PD_LOG_WARN, PD_LOG_ERROR } pd_log_level_t;
 
@@ -207,7 +226,7 @@ typedef struct {
 } pd_event_t;
 
 /* ------------------------------------------------------------------------------------------
- * Name tables (implemented in pd_state.c). Wire names used in JSON and HA.
+ * Name tables (implemented in pd_printer_names.c). Wire names used in JSON and HA.
  * ---------------------------------------------------------------------------------------- */
 
 /** Returns the wire name of a phase, for example "paused". */
@@ -263,7 +282,7 @@ esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip);
 
 /**
  * Called by pd_settings after an applied change. Implemented in pd_app.c. It dispatches to
- * pd_net_apply(), pd_printer_apply(), pd_ha_apply(), and pd_ext_apply() without blocking.
+ * pd_net_apply(), pd_ext_apply_printer(), pd_ha_apply(), and pd_ext_apply() without blocking.
  */
 void pd_settings_changed(uint32_t mask);
 
@@ -315,7 +334,7 @@ typedef struct {
     bool secure;            /**< True when a password is needed. */
 } pd_wifi_ap_t;
 
-/** Starts Wi-Fi station and hotspot per settings, the captive DNS, and mDNS. */
+/** Starts Wi-Fi station and hotspot per settings, the captive DNS while the hotspot runs, and mDNS. */
 esp_err_t pd_net_start(void);
 /** Applies changed Wi-Fi or device settings without blocking the caller. */
 void pd_net_apply(uint32_t mask);

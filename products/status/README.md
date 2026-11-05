@@ -92,9 +92,10 @@ device.
 |---|---|
 | `main/app_main.c` | V1 product descriptor and the call into the shared firmware |
 | `../../components/pd_common/pd_app.c` | Boot order and settings-change routing |
-| `../../components/pd_common/pd_state.c` | Name tables, state version, event log, restart helper |
+| `../../components/pd_common/pd_state.c` | State version, event log, activity, restart helper |
+| `../../components/pd_common/pd_printer_names.c` | Printer wire-name tables and stage texts |
 | `../../components/pd_common/pd_settings.c` | Settings JSON in NVS namespace `psfw` (stock `app_nvs` is never touched) |
-| `../../components/pd_common/pd_net.c` | Wi-Fi station and hotspot, captive DNS, mDNS, Wi-Fi scan |
+| `../../components/pd_common/pd_net.c` | Wi-Fi station and hotspot, captive DNS (only while the hotspot runs), mDNS, Wi-Fi scan |
 | `../../components/pd_common/pd_button.c` | BOOT button: short press toggles light, 5 s hold opens the hotspot |
 | `../../components/pd_common/pd_fx.c`, `../../components/pd_common/pd_light.c` | Effect engine and 30 fps LED renderer on GPIO5 |
 | `../../components/pd_common/pd_printer.c` | Printer snapshot, source selection, stale rule, HA printer input |

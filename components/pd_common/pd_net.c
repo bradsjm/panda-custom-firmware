@@ -13,7 +13,12 @@
  *
  * One task ("pd_net") evaluates the rules once per second and runs all Wi-Fi mode changes.
  * Event handlers only record facts and wake the task. Public functions never block on Wi-Fi.
+ *
+ * Captive DNS: the "ps_dns" task exists only while the hotspot runs. Only the startup code and then the
+ * manager task start or stop it. The hotspot-on path starts it, the hotspot-off path stops it before the
+ * mode change, and each manager pass starts it again when it is missing while the hotspot runs.
  */
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,6 +69,14 @@ static esp_netif_t *s_ap_netif;
 static TaskHandle_t s_task;
 /** True once pd_net_start() finished. */
 static bool s_started;
+/** True once the Wi-Fi driver started. The captive DNS needs it. Written by pd_net_start() only. */
+static bool s_driver_started;
+/** Handle of the captive DNS task, NULL while none runs. Written by pd_net_start() and the manager task only. */
+static TaskHandle_t s_dns_task;
+/** Set by the manager to ask the captive DNS task to close its socket and finish. */
+static atomic_bool s_dns_stop;
+/** Given by the captive DNS task once its socket is closed. Created once by pd_net_start(). */
+static SemaphoreHandle_t s_dns_done;
 
 /** Cached copy of the settings that this module uses. */
 static pd_settings_t s_cfg;
@@ -259,6 +272,11 @@ static void ap_configure_ip(const pd_settings_t *c)
     }
 }
 
+/** Starts the captive DNS task when the hotspot runs and none exists. Defined with the captive DNS code. */
+static bool dns_start(void);
+/** Stops the captive DNS task and waits until it is gone. Defined with the captive DNS code. */
+static void dns_stop(void);
+
 /** Turns the hotspot on or off by switching between APSTA and STA mode. */
 static void ap_set(bool on, const pd_settings_t *c)
 {
@@ -266,9 +284,11 @@ static void ap_set(bool on, const pd_settings_t *c)
     esp_err_t err;     /* Result of the driver calls. */
 
     if (!on) {
+        dns_stop(); /* The captive DNS ends before the mode change. */
         err = esp_wifi_set_mode(WIFI_MODE_STA);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "hotspot off failed: %s", esp_err_to_name(err));
+            dns_start(); /* The hotspot stays on, so its DNS must run. */
             return;
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -302,6 +322,7 @@ static void ap_set(bool on, const pd_settings_t *c)
     s_ap_quiet_us = esp_timer_get_time();
     xSemaphoreGive(s_lock);
     pd_log_event(PD_LOG_INFO, "Hotspot on: %s at %s", c->ap_ssid, ap_ip_text(c));
+    dns_start(); /* Does nothing before the Wi-Fi driver started. pd_net_start() starts the DNS then. */
 }
 
 /** Returns true when the hotspot should run now under the rules in the file header. */
@@ -784,6 +805,7 @@ static void net_tick(void)
         ap_set(want, &c);
         pd_state_touch();
     }
+    dns_start(); /* Creates a missing captive DNS task while the hotspot runs. */
 }
 
 /** Manager task: runs net_tick() once per second or when woken. */
@@ -853,39 +875,65 @@ static size_t dns_reply(const uint8_t *q, size_t qlen, const uint8_t ip[4], uint
     return n;
 }
 
-/** Captive DNS task: answers every A query from the hotspot subnet with the hotspot IP. */
+/** Longest wait of one captive DNS socket receive or send, in milliseconds. It bounds the time that a stop request needs. */
+#define DNS_SOCK_TIMEOUT_MS 200
+/** Wait between two captive DNS socket attempts, in milliseconds. */
+#define DNS_RETRY_MS 5000
+
+/**
+ * Captive DNS task: answers every A query from the hotspot subnet with the hotspot IP. It runs only while the
+ * hotspot runs. It owns its socket and closes it before it signals the stop request. After that it waits for the
+ * manager to delete it.
+ */
 static void dns_task(void *arg)
 {
     uint8_t buf[512];                 /* Query packet. */
     uint8_t out[560];                 /* Reply packet. */
     struct sockaddr_in addr;          /* Local bind address. */
     struct sockaddr_in from;          /* Sender of the query. */
+    struct timeval timeout;           /* Receive and send timeout of the socket. */
     socklen_t flen;                   /* Size of the sender address. */
-    int sock;                         /* UDP socket. */
+    int sock = -1;                    /* UDP socket. */
     int len;                          /* Bytes received. */
     size_t rlen;                      /* Reply length. */
+    int waited;                       /* Milliseconds waited in one retry pause. */
     esp_netif_ip_info_t info;         /* Hotspot address and mask. */
 
     (void)arg;
+    timeout.tv_sec = 0;
+    timeout.tv_usec = DNS_SOCK_TIMEOUT_MS * 1000;
     for (;;) {
+        if (atomic_load(&s_dns_stop)) {
+            break;
+        }
         sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
         if (sock >= 0) {
             memset(&addr, 0, sizeof(addr));
             addr.sin_family = AF_INET;
             addr.sin_port = htons(53);
             addr.sin_addr.s_addr = htonl(INADDR_ANY);
-            if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
+                setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
+                setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0) {
                 break;
             }
             close(sock);
+            sock = -1;
         }
         ESP_LOGW(TAG, "captive DNS socket failed, retrying");
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        for (waited = 0; waited < DNS_RETRY_MS && !atomic_load(&s_dns_stop); waited += DNS_SOCK_TIMEOUT_MS) {
+            vTaskDelay(pdMS_TO_TICKS(DNS_SOCK_TIMEOUT_MS));
+        }
     }
-    ESP_LOGI(TAG, "captive DNS on UDP 53");
-    for (;;) {
+    if (sock >= 0) {
+        ESP_LOGI(TAG, "captive DNS on UDP 53");
+    }
+    while (sock >= 0 && !atomic_load(&s_dns_stop)) {
         flen = sizeof(from);
         len = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &flen);
+        if (atomic_load(&s_dns_stop)) {
+            break;
+        }
         if (len <= 0 || !s_ap_on) {
             continue;
         }
@@ -897,9 +945,58 @@ static void dns_task(void *arg)
         }
         rlen = dns_reply(buf, (size_t)len, (const uint8_t *)&info.ip.addr, out, sizeof(out));
         if (rlen > 0) {
+            if (atomic_load(&s_dns_stop)) {
+                break;
+            }
             sendto(sock, out, rlen, 0, (struct sockaddr *)&from, flen);
         }
     }
+    if (sock >= 0) {
+        close(sock);
+    }
+    xSemaphoreGive(s_dns_done);
+    for (;;) {
+        vTaskSuspend(NULL); /* The manager deletes this task after it takes the semaphore. */
+    }
+}
+
+/**
+ * Starts the captive DNS task when the hotspot runs, the Wi-Fi driver started, and no DNS task exists. Returns false
+ * only when the task cannot be created. The caller is pd_net_start() or the manager task.
+ */
+static bool dns_start(void)
+{
+    TaskHandle_t task = NULL; /* Handle of the new task. */
+
+    if (s_dns_task != NULL || !s_ap_on || !s_driver_started) {
+        return true;
+    }
+    atomic_store(&s_dns_stop, false);
+    while (xSemaphoreTake(s_dns_done, 0) == pdTRUE) {
+        /* Drain a completion that no stop request took. */
+    }
+    if (xTaskCreate(dns_task, "ps_dns", 4096, NULL, 4, &task) != pdPASS) {
+        return false;
+    }
+    s_dns_task = task;
+    return true;
+}
+
+/**
+ * Stops the captive DNS task and waits until its socket is closed and the task is deleted. It holds no lock while it
+ * waits. The caller is the manager task.
+ */
+static void dns_stop(void)
+{
+    TaskHandle_t task = s_dns_task; /* Task to stop, or NULL. */
+
+    if (task == NULL) {
+        return;
+    }
+    atomic_store(&s_dns_stop, true);
+    xSemaphoreTake(s_dns_done, portMAX_DELAY);
+    vTaskDelete(task);
+    s_dns_task = NULL;
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -913,13 +1010,15 @@ esp_err_t pd_net_start(void)
     esp_err_t err;                                        /* Result of the setup calls. */
     bool ap_first;                                        /* Open the hotspot right at start. */
     int64_t now;                                          /* Current time. */
+    bool dns_ok = true;                                   /* False when the first captive DNS task could not be created. */
 
     if (s_started) {
         return ESP_OK;
     }
     pd_net_mac_id();
     s_lock = xSemaphoreCreateMutex();
-    if (s_lock == NULL) {
+    s_dns_done = xSemaphoreCreateBinary();
+    if (s_lock == NULL || s_dns_done == NULL) {
         return ESP_ERR_NO_MEM;
     }
     pd_settings_get(&c);
@@ -968,6 +1067,7 @@ esp_err_t pd_net_start(void)
         ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
         return err;
     }
+    s_driver_started = true;
     /* Modem sleep drops broadcast frames, and the relay depends on them. The device is always powered, so it stays awake. */
     err = esp_wifi_set_ps(WIFI_PS_NONE);
     if (err != ESP_OK) {
@@ -984,8 +1084,8 @@ esp_err_t pd_net_start(void)
     }
 
     s_started = true;
-    if (xTaskCreate(net_task, "ps_net", 4096, NULL, 5, &s_task) != pdPASS ||
-        xTaskCreate(dns_task, "ps_dns", 4096, NULL, 4, NULL) != pdPASS) {
+    dns_ok = dns_start(); /* Starts the captive DNS when the hotspot opened at start. The manager retries a failure. */
+    if (xTaskCreate(net_task, "ps_net", 4096, NULL, 5, &s_task) != pdPASS || !dns_ok) {
         ESP_LOGE(TAG, "cannot create the network tasks");
         return ESP_ERR_NO_MEM;
     }

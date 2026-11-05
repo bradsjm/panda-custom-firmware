@@ -73,7 +73,7 @@ static bool same_settings(const pd_settings_t *a, const pd_settings_t *b) {
     int st;
 #define SAME_TEXT(f) (strcmp(a->f, b->f) == 0)
     if (a->version != b->version || a->setup_done != b->setup_done || a->ap_mode != b->ap_mode ||
-        a->source != b->source || a->auto_address != b->auto_address ||
+        a->printer.source != b->printer.source || a->printer.auto_address != b->printer.auto_address ||
         a->ha_enabled != b->ha_enabled || a->ha_port != b->ha_port ||
         a->ha_discovery != b->ha_discovery || a->light.power != b->light.power || a->light.mode != b->light.mode ||
         a->light.brightness != b->light.brightness || a->light.idle_music != b->light.idle_music ||
@@ -83,8 +83,8 @@ static bool same_settings(const pd_settings_t *a, const pd_settings_t *b) {
         return false;
     }
     if (!SAME_TEXT(hostname) || !SAME_TEXT(lang) || !SAME_TEXT(sta_ssid) || !SAME_TEXT(sta_pass) ||
-        !SAME_TEXT(ap_ssid) || !SAME_TEXT(ap_pass) || !SAME_TEXT(ap_ip) || !SAME_TEXT(pr_name) ||
-        !SAME_TEXT(pr_serial) || !SAME_TEXT(pr_ip) || !SAME_TEXT(pr_code) || !SAME_TEXT(pr_model) ||
+        !SAME_TEXT(ap_ssid) || !SAME_TEXT(ap_pass) || !SAME_TEXT(ap_ip) || !SAME_TEXT(printer.pr_name) ||
+        !SAME_TEXT(printer.pr_serial) || !SAME_TEXT(printer.pr_ip) || !SAME_TEXT(printer.pr_code) || !SAME_TEXT(printer.pr_model) ||
         !SAME_TEXT(ha_host) || !SAME_TEXT(ha_user) || !SAME_TEXT(ha_pass)) {
         return false;
     }
@@ -203,15 +203,15 @@ static void rnd_settings(pd_settings_t *s, int scale) {
     rnd_text(s->ap_pass, rnd_len(PD_LEN_PASS - 1, 8, scale));
     rnd_ip(s->ap_ip, sizeof(s->ap_ip));
 
-    s->source = (pd_source_t)rnd_below(4);
-    rnd_text(s->pr_name, rnd_len(PD_LEN_NAME, 0, scale));
-    rnd_text(s->pr_serial, rnd_len(PD_LEN_SERIAL, 0, scale));
+    s->printer.source = (pd_source_t)rnd_below(4);
+    rnd_text(s->printer.pr_name, rnd_len(PD_LEN_NAME, 0, scale));
+    rnd_text(s->printer.pr_serial, rnd_len(PD_LEN_SERIAL, 0, scale));
     if (rnd_bool()) {
-        rnd_ip(s->pr_ip, sizeof(s->pr_ip));
+        rnd_ip(s->printer.pr_ip, sizeof(s->printer.pr_ip));
     }
-    rnd_text(s->pr_code, rnd_len(PD_LEN_CODE, 1, scale));
-    rnd_text(s->pr_model, rnd_len(PD_LEN_MODEL, 0, scale));
-    s->auto_address = rnd_bool();
+    rnd_text(s->printer.pr_code, rnd_len(PD_LEN_CODE, 1, scale));
+    rnd_text(s->printer.pr_model, rnd_len(PD_LEN_MODEL, 0, scale));
+    s->printer.auto_address = rnd_bool();
 
     s->ha_enabled = rnd_bool();
     // A document that enables Home Assistant needs a host, else validation refuses it.
@@ -223,8 +223,8 @@ static void rnd_settings(pd_settings_t *s, int scale) {
 
     s->light.power = rnd_bool();
     // Only a valid source and mode pair: printer with a printer source, manual with ddp, manual or music with none.
-    if (s->source == PD_SRC_NONE) s->light.mode = (pd_mode_t)(PD_MODE_MANUAL + rnd_below(2));
-    else if (s->source == PD_SRC_DDP) s->light.mode = PD_MODE_MANUAL;
+    if (s->printer.source == PD_SRC_NONE) s->light.mode = (pd_mode_t)(PD_MODE_MANUAL + rnd_below(2));
+    else if (s->printer.source == PD_SRC_DDP) s->light.mode = PD_MODE_MANUAL;
     else s->light.mode = PD_MODE_PRINTER;
     s->light.brightness = (uint8_t)rnd_below(101);
     rnd_profile(&s->light.manual);
@@ -510,7 +510,7 @@ static void test_secrets(void) {
     CHECK(s.sta_pass[0] == '\0' && !strcmp(s.ap_pass, "hotspot99"));
     // Restore a station password so the export checks below still see one.
     CHECK(apply("{\"wifi\":{\"password\":\"homepass1\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(s.pr_code, "abcd1234") && !strcmp(s.ha_pass, "mqttpw"));
+    CHECK(!strcmp(s.printer.pr_code, "abcd1234") && !strcmp(s.ha_pass, "mqttpw"));
     // Export without credentials omits every secret and writes *_set flags.
     pub = json_now(false);
     CHECK(!strstr(pub, "homepass1") && !strstr(pub, "hotspot99") && !strstr(pub, "abcd1234") && !strstr(pub, "mqttpw"));
@@ -679,7 +679,7 @@ static void test_resets(void) {
         CHECK(apply("{\"printer\":{\"auto_address\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
         // The refusals left the stored IP alone.
         pd_settings_get(&s);
-        CHECK(!strcmp(s.pr_ip, "192.168.1.9"));
+        CHECK(!strcmp(s.printer.pr_ip, "192.168.1.9"));
         // The matching serial is accepted, in any letter case.
         g_cb_count = 0;
         CHECK(pd_settings_set_printer_ip("01P00A", "192.168.1.63") == ESP_OK);
@@ -692,14 +692,14 @@ static void test_resets(void) {
     }
     reboot();
     pd_settings_get(&s);
-    CHECK(!strcmp(s.pr_ip, "192.168.1.63"));
+    CHECK(!strcmp(s.printer.pr_ip, "192.168.1.63"));
     // Factory reset erases psfw, restores defaults, and never opens another namespace.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     pd_settings_get(&s);
     CHECK(s.sta_ssid[0] == 0 && s.light.brightness == 50);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.sta_ssid[0] == 0 && s.pr_ip[0] == 0);
+    CHECK(s.sta_ssid[0] == 0 && s.printer.pr_ip[0] == 0);
     for (i = 0; i < fake_nvs_opened_n; i++) CHECK(!strcmp(fake_nvs_opened[i], "psfw"));
 }
 
@@ -838,9 +838,9 @@ static void test_max_strings_record(void) {
     pd_settings_get(&s);
     CHECK(strlen(s.hostname) == PD_LEN_HOST - 1 && strlen(s.sta_ssid) == PD_LEN_SSID - 1 &&
           strlen(s.sta_pass) == PD_LEN_PASS - 1 && strlen(s.ap_ssid) == PD_LEN_SSID - 1 &&
-          strlen(s.ap_pass) == PD_LEN_PASS - 2 && strlen(s.pr_name) == PD_LEN_NAME - 1 &&
-          strlen(s.pr_serial) == PD_LEN_SERIAL - 1 && strlen(s.pr_code) == PD_LEN_CODE - 1 &&
-          strlen(s.pr_model) == PD_LEN_MODEL - 1 && strlen(s.ha_host) == PD_LEN_BROKER - 1 &&
+          strlen(s.ap_pass) == PD_LEN_PASS - 2 && strlen(s.printer.pr_name) == PD_LEN_NAME - 1 &&
+          strlen(s.printer.pr_serial) == PD_LEN_SERIAL - 1 && strlen(s.printer.pr_code) == PD_LEN_CODE - 1 &&
+          strlen(s.printer.pr_model) == PD_LEN_MODEL - 1 && strlen(s.ha_host) == PD_LEN_BROKER - 1 &&
           strlen(s.ha_user) == PD_LEN_USER - 1 && strlen(s.ha_pass) == PD_LEN_PASS - 1);
 }
 
@@ -987,7 +987,7 @@ static void accepted(const char *patch, pd_source_t src, pd_mode_t mode) {
     char err[96]; uint32_t mask = 0; pd_settings_t s;
     CHECK(apply(patch, true, &mask, err, sizeof(err)) == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.source == src && s.light.mode == mode);
+    CHECK(s.printer.source == src && s.light.mode == mode);
 }
 
 // Test justification. Contract: docs/API.md "Source and mode rules", the pair table and the exact error text.
@@ -1048,7 +1048,7 @@ static void test_source_change(void) {
     CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == (PD_CHG_SOURCE | PD_CHG_LIGHT));
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL);
+    CHECK(s.printer.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL);
     // None to a printer source: printer.
     accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
     accepted("{\"source\":\"none\"}", PD_SRC_NONE, PD_MODE_MANUAL);
@@ -1087,16 +1087,16 @@ static void test_source_change(void) {
     accepted("{\"light\":{\"mode\":\"music\"}}", PD_SRC_NONE, PD_MODE_MUSIC);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_NONE && s.light.mode == PD_MODE_MUSIC);
+    CHECK(s.printer.source == PD_SRC_NONE && s.light.mode == PD_MODE_MUSIC);
     // None with music to ddp: manual, not music. The report names the source, which starts the receiver.
     rules_setup("none", "music");
     CHECK(apply("{\"source\":\"ddp\"}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK((mask & PD_CHG_SOURCE) != 0);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
     // Printer source to ddp: manual. Ddp back to a printer source: printer.
     rules_setup("bambu", NULL);
     accepted("{\"source\":\"ddp\"}", PD_SRC_DDP, PD_MODE_MANUAL);
@@ -1119,11 +1119,11 @@ static void test_setup_flow(void) {
         snprintf(doc, sizeof(doc), "{\"device\":{\"setup_done\":true},\"source\":\"%s\"}", names[i]);
         CHECK(apply(doc, true, &mask, err, sizeof(err)) == ESP_OK);
         pd_settings_get(&s);
-        CHECK(s.source == srcs[i] && s.setup_done);
+        CHECK(s.printer.source == srcs[i] && s.setup_done);
         CHECK(s.light.mode == ((srcs[i] == PD_SRC_NONE || srcs[i] == PD_SRC_DDP) ? PD_MODE_MANUAL : PD_MODE_PRINTER));
         reboot();
         pd_settings_get(&s);
-        CHECK(s.source == srcs[i] && s.setup_done);
+        CHECK(s.printer.source == srcs[i] && s.setup_done);
         CHECK(s.light.mode == ((srcs[i] == PD_SRC_NONE || srcs[i] == PD_SRC_DDP) ? PD_MODE_MANUAL : PD_MODE_PRINTER));
     }
 }
@@ -1147,7 +1147,7 @@ static void test_migration(void) {
     pd_settings_t s; int w; char *rec;
     // Printer source with music: printer with idle music on.
     load_stored("{\"version\":1,\"source\":\"bambu\",\"light\":{\"mode\":\"music\"}}", &s, &w);
-    CHECK(s.source == PD_SRC_BAMBU && s.light.mode == PD_MODE_PRINTER && s.light.idle_music && w == 1);
+    CHECK(s.printer.source == PD_SRC_BAMBU && s.light.mode == PD_MODE_PRINTER && s.light.idle_music && w == 1);
     rec = strdup(fake_nvs_text("psfw"));
     CHECK(strstr(rec, "\"mode\"") == NULL && strstr(rec, "\"idle_music\":true") != NULL);
     free(rec);
@@ -1158,7 +1158,7 @@ static void test_migration(void) {
     w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
     // Home Assistant source with music, and idle music already set.
     load_stored("{\"version\":1,\"source\":\"ha\",\"light\":{\"mode\":\"music\",\"idle_music\":true}}", &s, &w);
-    CHECK(s.source == PD_SRC_HA && s.light.mode == PD_MODE_PRINTER && s.light.idle_music && w == 1);
+    CHECK(s.printer.source == PD_SRC_HA && s.light.mode == PD_MODE_PRINTER && s.light.idle_music && w == 1);
     // Printer source with manual: printer, and idle_music stays off.
     load_stored("{\"version\":1,\"source\":\"ha\",\"light\":{\"mode\":\"manual\"}}", &s, &w);
     CHECK(s.light.mode == PD_MODE_PRINTER && !s.light.idle_music && w == 1);
@@ -1167,7 +1167,7 @@ static void test_migration(void) {
     free(rec);
     // The default mode is printer, so a record with source none and no mode gets manual.
     load_stored("{\"version\":1,\"source\":\"none\"}", &s, &w);
-    CHECK(s.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.printer.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL && w == 1);
     rec = strdup(fake_nvs_text("psfw"));
     CHECK(strstr(rec, "\"mode\":\"manual\"") != NULL);
     free(rec);
@@ -1186,19 +1186,19 @@ static void test_migration(void) {
     CHECK(s.light.mode == PD_MODE_PRINTER && w == 0);
     // Source ddp with printer, music, or no mode: manual, saved once, and loaded again without a write.
     load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"printer\"}}", &s, &w);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
     rec = strdup(fake_nvs_text("psfw"));
     CHECK(strstr(rec, "\"source\":\"ddp\"") != NULL && strstr(rec, "\"mode\":\"manual\"") != NULL);
     free(rec);
     w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
     load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"music\"}}", &s, &w);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
     load_stored("{\"version\":1,\"source\":\"ddp\"}", &s, &w);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
     load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"manual\"}}", &s, &w);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 0);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 0);
     // A failed migration write keeps the migrated settings and retries at the next flush.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     store_raw("{\"version\":1,\"source\":\"bambu\",\"light\":{\"mode\":\"music\"}}");
@@ -1228,7 +1228,7 @@ static void test_reset_lighting_rule(void) {
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL && s.light.brightness == 50 && !s.light.idle_music && s.light.manual.speed == 50);
+    CHECK(s.printer.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL && s.light.brightness == 50 && !s.light.idle_music && s.light.manual.speed == 50);
     reboot();
     pd_settings_get(&s);
     CHECK(s.light.mode == PD_MODE_MANUAL);
@@ -1240,7 +1240,7 @@ static void test_reset_lighting_rule(void) {
     CHECK(apply("{\"light\":{\"brightness\":12,\"idle_music\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_HA && s.light.mode == PD_MODE_PRINTER && s.light.brightness == 50 && !s.light.idle_music);
+    CHECK(s.printer.source == PD_SRC_HA && s.light.mode == PD_MODE_PRINTER && s.light.brightness == 50 && !s.light.idle_music);
     // Source ddp: reset gives manual and keeps the source.
     rules_setup("ddp", NULL);
     CHECK(apply("{\"light\":{\"brightness\":12,\"idle_music\":true,\"manual\":{\"speed\":5}}}", true, &mask, err, sizeof(err)) == ESP_OK);
@@ -1248,10 +1248,10 @@ static void test_reset_lighting_rule(void) {
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && s.light.brightness == 50 && !s.light.idle_music && s.light.manual.speed == 50);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && s.light.brightness == 50 && !s.light.idle_music && s.light.manual.speed == 50);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
+    CHECK(s.printer.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
     // Source none with the default mode from a factory-fresh record cannot occur, but a reset on none from manual keeps a valid pair.
     rules_setup("none", "manual");
     CHECK(pd_settings_reset_lighting() == ESP_OK);
@@ -1279,10 +1279,10 @@ static void test_sparse_property(void) {
                   strlen(cand.sta_pass) == PD_LEN_PASS - 1 ||
                   strlen(cand.ap_ssid) == PD_LEN_SSID - 1 ||
                   strlen(cand.ap_pass) == PD_LEN_PASS - 2 ||
-                  strlen(cand.pr_name) == PD_LEN_NAME - 1 ||
-                  strlen(cand.pr_serial) == PD_LEN_SERIAL - 1 ||
-                  strlen(cand.pr_code) == PD_LEN_CODE - 1 ||
-                  strlen(cand.pr_model) == PD_LEN_MODEL - 1 ||
+                  strlen(cand.printer.pr_name) == PD_LEN_NAME - 1 ||
+                  strlen(cand.printer.pr_serial) == PD_LEN_SERIAL - 1 ||
+                  strlen(cand.printer.pr_code) == PD_LEN_CODE - 1 ||
+                  strlen(cand.printer.pr_model) == PD_LEN_MODEL - 1 ||
                   strlen(cand.ha_host) == PD_LEN_BROKER - 1 ||
                   strlen(cand.ha_user) == PD_LEN_USER - 1 ||
                   strlen(cand.ha_pass) == PD_LEN_PASS - 1;

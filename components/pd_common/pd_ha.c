@@ -57,14 +57,6 @@ typedef struct {
     bool retain;    /**< True when the broker marked the message as retained. */
 } ha_msg_t;
 
-/** Options of the HA Printer state sensor, in phase order. */
-static const char *const s_phase_options[] = {
-    "idle", "preparing", "printing", "paused", "finished", "failed",
-};
-
-/** Number of entries in the printer state option table. */
-static const size_t s_phase_option_count = sizeof(s_phase_options) / sizeof(s_phase_options[0]);
-
 /** Guards the status block and the deferred-work flags. */
 static SemaphoreHandle_t s_lock;
 /** Queue of inbound messages for the publisher task. */
@@ -105,8 +97,6 @@ static int64_t s_last_state_try_us;
 static uint32_t s_last_state_version;
 /** Settings version included in the last successful state publish. */
 static uint32_t s_last_settings_version;
-/** Printer link included in the last printer-availability publish, or -1. */
-static int s_last_link = -1;
 /** Topic of the message being reassembled by the event handler. */
 static char s_rx_topic[64];
 /** Buffer of the message being reassembled by the event handler. */
@@ -249,7 +239,7 @@ bool pd_ha_add_array(cJSON *object, const char *key, const char *const *values, 
 }
 
 /** Adds one {"topic":"..."} availability entry to a list and reports success. */
-static bool ha_add_availability_entry(cJSON *list, const char *topic)
+bool pd_ha_add_availability_entry(cJSON *list, const char *topic)
 {
     cJSON *entry = cJSON_CreateObject(); /* New availability entry. */
     if (entry == NULL) {
@@ -260,16 +250,6 @@ static bool ha_add_availability_entry(cJSON *list, const char *topic)
         return false;
     }
     return true;
-}
-
-/** Adds the bar and printer availability lists with mode "all" and reports success. */
-static bool ha_add_printer_availability(cJSON *object, const char *bar_topic,
-                                        const char *printer_topic)
-{
-    cJSON *list = cJSON_AddArrayToObject(object, "availability"); /* Availability list owned by object. */
-    return list != NULL && ha_add_availability_entry(list, bar_topic) &&
-           ha_add_availability_entry(list, printer_topic) &&
-           pd_ha_add_str(object, "availability_mode", "all");
 }
 
 /** Schedules the debounced settings flush two seconds from now. */
@@ -325,22 +305,14 @@ static void ha_handle_message(const ha_msg_t *message)
         }
         return;
     }
-    if (ha_topic_is(message->topic, "/printer/input")) {
-        if (message->retain) {
-            ESP_LOGD(TAG, "Ignored retained printer snapshot");
-            return;
-        }
-        esp_err_t err = pd_printer_ha_input(message->payload, (size_t)message->len); /* Snapshot result. */
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "Printer snapshot rejected: %s", esp_err_to_name(err));
-        }
+    suffix = ha_topic_suffix(message->topic);
+    if (suffix != NULL && pd_ext_ha_input(suffix, message->payload, (size_t)message->len, message->retain)) {
         return;
     }
     if (message->retain) {
         ESP_LOGD(TAG, "Ignored retained command on %s", message->topic);
         return;
     }
-    suffix = ha_topic_suffix(message->topic);
     if (ha_topic_is(message->topic, "/restart")) {
         (void)ha_cmd_restart(message);
     } else if (suffix != NULL && pd_ext_ha_command(suffix, message->payload, (size_t)message->len)) {
@@ -485,7 +457,7 @@ static void ha_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             xSemaphoreGive(s_lock);
         }
         /* The publisher task requests the printer input subscription next, so the link can wait. */
-        pd_printer_ha_up(true);
+        pd_ext_ha_up(true);
         ESP_LOGI(TAG, "Broker connected");
         break;
     case MQTT_EVENT_DISCONNECTED:
@@ -494,7 +466,7 @@ static void ha_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_on_connect = false;
             xSemaphoreGive(s_lock);
         }
-        pd_printer_ha_up(false);
+        pd_ext_ha_up(false);
         ESP_LOGW(TAG, "Broker disconnected");
         break;
     case MQTT_EVENT_ERROR:
@@ -509,7 +481,7 @@ static void ha_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 }
 
 /** Publishes one payload and reports success. */
-static bool ha_publish(const char *topic, const char *payload, int qos, int retain)
+bool pd_ha_publish(const char *topic, const char *payload, int qos, int retain)
 {
     int message_id = -1; /* esp-mqtt message id, negative on failure. */
     if (s_client == NULL) {
@@ -528,56 +500,29 @@ static void ha_publish_availability(void)
 {
     char topic[64]; /* Availability topic. */
     pd_ha_topic(topic, sizeof(topic), "/availability");
-    (void)ha_publish(topic, "online", 1, 1);
-}
-
-/** Publishes the printer-link availability when it changed, or when forced. */
-static void ha_publish_printer_availability(bool force)
-{
-    pd_printer_snapshot_t snapshot; /* Current printer snapshot. */
-    char topic[64];                 /* Printer availability topic. */
-    const char *payload = NULL;     /* Availability word for the current link. */
-    pd_printer_get(&snapshot);
-    if (!force && s_last_link == (int)snapshot.link) {
-        return;
-    }
-    payload = snapshot.link == PD_LINK_LIVE ? "online" : "offline";
-    pd_ha_topic(topic, sizeof(topic), "/printer/availability");
-    if (ha_publish(topic, payload, 1, 1)) {
-        s_last_link = (int)snapshot.link;
-    }
+    (void)pd_ha_publish(topic, "online", 1, 1);
 }
 
 /** Builds a complete JSON state document for the HA state topic. */
 static char *ha_build_state(void)
 {
     pd_settings_t settings;         /* Snapshot of the current settings. */
-    pd_printer_snapshot_t printer;  /* Current printer snapshot. */
     pd_ext_ha_capture_t capture;    /* Extension state copied for the state document. */
     pd_net_status_t net;            /* Current network status. */
     cJSON *root = NULL;             /* State document root. */
-    cJSON *printer_object = NULL;   /* Printer object. */
     cJSON *system_object = NULL;    /* System object. */
     pd_event_t event = {0};         /* Newest event log entry. */
     size_t event_count = 0;         /* Number of copied event entries. */
-    const char *stage = "";         /* Human-readable stage text. */
-    char stage_buf[48] = {0};       /* Buffer for the stage text. */
     int64_t uptime_s = 0;           /* Whole seconds since boot. */
     bool ok = true;                 /* True while the document is complete. */
     char *json = NULL;              /* Serialized state document. */
 
     pd_settings_get(&settings);
-    pd_printer_get(&printer);
+    pd_ext_ha_printer_capture(&capture);
     pd_ext_ha_capture(&capture, &settings);
     pd_net_status(&net);
     uptime_s = esp_timer_get_time() / 1000000;
 
-    if (printer.stage > 0 && printer.stage != 255) {
-        stage = pd_stage_text(printer.stage, stage_buf, sizeof(stage_buf));
-        if (stage == NULL) {
-            stage = "";
-        }
-    }
     event_count = pd_log_get(&event, 1);
     event.msg[sizeof(event.msg) - 1] = '\0';
 
@@ -586,26 +531,7 @@ static char *ha_build_state(void)
         return NULL;
     }
     ok = pd_ext_ha_state_json(root, &settings, &capture);
-
-    printer_object = ok ? cJSON_AddObjectToObject(root, "printer") : NULL;
-    ok = ok && printer_object != NULL;
-    ok = ok && pd_ha_add_str(printer_object, "phase", pd_phase_name(printer.phase));
-    if (printer.progress >= 0) {
-        ok = ok && pd_ha_add_num(printer_object, "progress", printer.progress);
-    } else {
-        ok = ok && pd_ha_add_null(printer_object, "progress");
-    }
-    if (printer.remaining_min >= 0) {
-        ok = ok && pd_ha_add_num(printer_object, "remaining_min", printer.remaining_min);
-    } else {
-        ok = ok && pd_ha_add_null(printer_object, "remaining_min");
-    }
-    ok = ok && pd_ha_add_str(printer_object, "stage", stage);
-    ok = ok && pd_ha_add_str(printer_object, "link", pd_link_name(printer.link));
-    ok = ok && pd_ha_add_str(printer_object, "name", settings.pr_name);
-    ok = ok && pd_ha_add_str(printer_object, "ip", settings.pr_ip);
-    ok = ok && pd_ha_add_str(printer_object, "last_event",
-                          event_count > 0 ? event.msg : "");
+    ok = ok && pd_ext_ha_printer_json(root, &settings, &capture, event_count > 0 ? event.msg : "");
 
     system_object = ok ? cJSON_AddObjectToObject(root, "system") : NULL;
     ok = ok && system_object != NULL;
@@ -635,7 +561,7 @@ static bool ha_publish_state(void)
         return false;
     }
     pd_ha_topic(topic, sizeof(topic), "/state");
-    published = ha_publish(topic, json, 0, 1);
+    published = pd_ha_publish(topic, json, 0, 1);
     cJSON_free(json);
     if (published && pd_product()->logo != NULL) {
         json = pd_ext_ha_logo_state();
@@ -644,7 +570,7 @@ static bool ha_publish_state(void)
             return false;
         }
         pd_ha_topic(topic, sizeof(topic), "/logo/state");
-        published = ha_publish(topic, json, 0, 1);
+        published = pd_ha_publish(topic, json, 0, 1);
         cJSON_free(json);
     }
     return published;
@@ -686,8 +612,6 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
     cJSON *components = cJSON_CreateObject(); /* Component map. */
     cJSON *component = NULL;                  /* Component under construction. */
     char state_topic[64];                     /* Shared state topic. */
-    char availability_topic[64];              /* Bar availability topic. */
-    char printer_availability_topic[64];      /* Printer availability topic. */
     char command_topic[64];                   /* Command topic under construction. */
     char uid[48];                             /* Unique id under construction. */
     bool ok = true;                           /* True while every member was added. */
@@ -696,90 +620,13 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
         return NULL;
     }
     pd_ha_topic(state_topic, sizeof(state_topic), "/state");
-    pd_ha_topic(availability_topic, sizeof(availability_topic), "/availability");
-    pd_ha_topic(printer_availability_topic, sizeof(printer_availability_topic),
-             "/printer/availability");
 
     if (!pd_ext_ha_components(PD_EXT_HA_COMPONENTS_LIGHT, components, settings, removal_stubs)) {
         cJSON_Delete(components);
         return NULL;
     }
 
-    component = cJSON_AddObjectToObject(components, "printer_state");
-    pd_ha_unique_id(uid, sizeof(uid), "printer_state");
-    ok = component != NULL && pd_ha_add_str(component, "platform", "sensor") &&
-         pd_ha_add_str(component, "name", "Printer state") &&
-         pd_ha_add_str(component, "unique_id", uid) &&
-         pd_ha_add_str(component, "state_topic", state_topic) &&
-         pd_ha_add_str(component, "device_class", "enum") &&
-         pd_ha_add_array(component, "options", s_phase_options, s_phase_option_count) &&
-         pd_ha_add_str(component, "value_template",
-                    "{{ None if value_json.printer.phase == 'unknown' "
-                    "else value_json.printer.phase }}") &&
-         ha_add_printer_availability(component, availability_topic,
-                                     printer_availability_topic);
-    if (!ok) {
-        cJSON_Delete(components);
-        return NULL;
-    }
-
-    component = cJSON_AddObjectToObject(components, "progress");
-    pd_ha_unique_id(uid, sizeof(uid), "progress");
-    ok = component != NULL && pd_ha_add_str(component, "platform", "sensor") &&
-         pd_ha_add_str(component, "name", "Progress") && pd_ha_add_str(component, "unique_id", uid) &&
-         pd_ha_add_str(component, "state_topic", state_topic) &&
-         pd_ha_add_str(component, "value_template", "{{ value_json.printer.progress }}") &&
-         pd_ha_add_str(component, "unit_of_measurement", "%") &&
-         pd_ha_add_str(component, "state_class", "measurement") &&
-         ha_add_printer_availability(component, availability_topic,
-                                     printer_availability_topic);
-    if (!ok) {
-        cJSON_Delete(components);
-        return NULL;
-    }
-
-    component = cJSON_AddObjectToObject(components, "remaining");
-    pd_ha_unique_id(uid, sizeof(uid), "remaining");
-    ok = component != NULL && pd_ha_add_str(component, "platform", "sensor") &&
-         pd_ha_add_str(component, "name", "Remaining time") &&
-         pd_ha_add_str(component, "unique_id", uid) &&
-         pd_ha_add_str(component, "state_topic", state_topic) &&
-         pd_ha_add_str(component, "value_template", "{{ value_json.printer.remaining_min }}") &&
-         pd_ha_add_str(component, "device_class", "duration") &&
-         pd_ha_add_str(component, "unit_of_measurement", "min") &&
-         ha_add_printer_availability(component, availability_topic,
-                                     printer_availability_topic);
-    if (!ok) {
-        cJSON_Delete(components);
-        return NULL;
-    }
-
-    component = cJSON_AddObjectToObject(components, "stage");
-    pd_ha_unique_id(uid, sizeof(uid), "stage");
-    ok = component != NULL && pd_ha_add_str(component, "platform", "sensor") &&
-         pd_ha_add_str(component, "name", "Stage") && pd_ha_add_str(component, "unique_id", uid) &&
-         pd_ha_add_str(component, "state_topic", state_topic) &&
-         pd_ha_add_str(component, "value_template", "{{ value_json.printer.stage }}") &&
-         ha_add_printer_availability(component, availability_topic,
-                                     printer_availability_topic);
-    if (!ok) {
-        cJSON_Delete(components);
-        return NULL;
-    }
-
-    component = cJSON_AddObjectToObject(components, "printer_link");
-    pd_ha_unique_id(uid, sizeof(uid), "printer_link");
-    ok = component != NULL && pd_ha_add_str(component, "platform", "binary_sensor") &&
-         pd_ha_add_str(component, "name", "Printer connection") &&
-         pd_ha_add_str(component, "unique_id", uid) &&
-         pd_ha_add_str(component, "state_topic", state_topic) &&
-         pd_ha_add_str(component, "device_class", "connectivity") &&
-         pd_ha_add_str(component, "entity_category", "diagnostic") &&
-         pd_ha_add_str(component, "value_template",
-                    "{{ 'ON' if value_json.printer.link == 'live' else 'OFF' }}") &&
-         pd_ha_add_str(component, "json_attributes_topic", state_topic) &&
-         pd_ha_add_str(component, "json_attributes_template", "{{ value_json.printer | tojson }}");
-    if (!ok) {
+    if (!pd_ext_ha_components(PD_EXT_HA_COMPONENTS_PRINTER, components, settings, removal_stubs)) {
         cJSON_Delete(components);
         return NULL;
     }
@@ -925,7 +772,7 @@ static char *ha_build_discovery(bool removal_stubs)
     }
     if (ok) {
         availability = cJSON_AddArrayToObject(root, "availability");
-        ok = availability != NULL && ha_add_availability_entry(availability, availability_topic);
+        ok = availability != NULL && pd_ha_add_availability_entry(availability, availability_topic);
     }
     origin = ok ? cJSON_AddObjectToObject(root, "origin") : NULL;
     ok = ok && origin != NULL && pd_ha_add_str(origin, "name", pd_product()->ha_origin_name) &&
@@ -956,7 +803,7 @@ static bool ha_publish_discovery_document(bool removal_stubs)
         return false;
     }
     ha_discovery_topic(topic, sizeof(topic));
-    published = ha_publish(topic, json, 1, 1);
+    published = pd_ha_publish(topic, json, 1, 1);
     cJSON_free(json);
     return published;
 }
@@ -980,31 +827,19 @@ static bool ha_clear_discovery(void)
     char topic[64]; /* Discovery topic. */
     ha_discovery_topic(topic, sizeof(topic));
     ESP_LOGI(TAG, "Removing Home Assistant discovery");
-    return ha_publish(topic, "", 1, 1);
+    return pd_ha_publish(topic, "", 1, 1);
 }
 
-/** Subscribes to every inbound topic. */
-static void ha_subscribe_all(void)
+/** Subscribes to every topic suffix that the extension lists for one stage. An empty suffix is an unavailable slot and is skipped. */
+static void ha_subscribe_stage(pd_ext_ha_topics_stage_t stage)
 {
-    /**
-     * Inbound topic slots in subscription order. A NULL slot takes the next topic suffix of the extension,
-     * which lists /light/set, /mode/set, /speed/set, /standby/set, /reverse/set, /idle_music/set,
-     * /identify, /logo/set, and /logo/speed/set.
-     */
-    static const char *const slots[] = {
-        NULL, NULL, NULL, NULL, NULL, NULL, "/restart", NULL, "/printer/input", NULL, NULL,
-    };
     char topic[64]; /* Topic under construction. */
-    size_t index = 0; /* Loop index over the slots. */
-    size_t ext_index = 0; /* Index of the next extension topic suffix. */
-    for (index = 0; index < sizeof(slots) / sizeof(slots[0]); index++) {
+    size_t index = 0; /* Loop index over the extension topic suffixes. */
+    const char *suffix = NULL; /* Topic suffix of this slot. */
+    for (index = 0; (suffix = pd_ext_ha_topic(stage, index)) != NULL; index++) {
         int message_id = -1; /* Subscribe message id, negative on failure. */
-        const char *suffix = slots[index]; /* Topic suffix of this slot. */
-        if (suffix == NULL) {
-            suffix = pd_ext_ha_topic(ext_index++);
-            if (suffix == NULL) {
-                continue; /* The product does not have this extension topic. */
-            }
+        if (suffix[0] == '\0') {
+            continue; /* The product does not have this extension topic. */
         }
         pd_ha_topic(topic, sizeof(topic), suffix);
         message_id = esp_mqtt_client_subscribe(s_client, topic, 1);
@@ -1012,6 +847,20 @@ static void ha_subscribe_all(void)
             ESP_LOGW(TAG, "Subscribe to %s failed (%d)", topic, message_id);
         }
     }
+}
+
+/** Subscribes to every inbound topic: the extension topics before the restart topic, /restart, the rest of the extension topics, and the Home Assistant status. */
+static void ha_subscribe_all(void)
+{
+    char topic[64]; /* Topic under construction. */
+    int message_id = -1; /* Subscribe message id, negative on failure. */
+    ha_subscribe_stage(PD_EXT_HA_TOPICS_BEFORE_RESTART);
+    pd_ha_topic(topic, sizeof(topic), "/restart");
+    message_id = esp_mqtt_client_subscribe(s_client, topic, 1);
+    if (message_id < 0) {
+        ESP_LOGW(TAG, "Subscribe to %s failed (%d)", topic, message_id);
+    }
+    ha_subscribe_stage(PD_EXT_HA_TOPICS_AFTER_RESTART);
     int status_id = esp_mqtt_client_subscribe(s_client, "homeassistant/status", 1); /* Status subscription. */
     if (status_id < 0) {
         ESP_LOGW(TAG, "Subscribe to homeassistant/status failed (%d)", status_id);
@@ -1041,7 +890,7 @@ static void ha_on_connected(void)
     }
     ha_subscribe_all();
     ha_publish_state_if_due(true);
-    ha_publish_printer_availability(true);
+    pd_ext_ha_availability(true);
 }
 
 /** Creates and starts one esp-mqtt client from the given settings. */
@@ -1122,7 +971,7 @@ static void ha_client_stop(void)
     }
     s_client = NULL;
     s_last_state_try_us = 0;
-    s_last_link = -1;
+    pd_ext_ha_reset();
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_on_connect = false;
         s_status.connected = false;
@@ -1137,7 +986,7 @@ static void ha_client_stop(void)
         ESP_LOGW(TAG, "MQTT client destroy failed: %s", esp_err_to_name(err));
     }
     /* The client task has ended, so no later event can set the flag again. */
-    pd_printer_ha_up(false);
+    pd_ext_ha_up(false);
 }
 
 /** Starts or stops the client so that it matches the current settings and network. */
@@ -1267,7 +1116,7 @@ static void ha_tick(void)
             (void)ha_publish_discovery();
         }
     }
-    ha_publish_printer_availability(false);
+    pd_ext_ha_availability(false);
     ha_publish_state_if_due(force_state);
 }
 

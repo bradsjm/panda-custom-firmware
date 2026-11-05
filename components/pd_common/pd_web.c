@@ -2,7 +2,7 @@
  * Web server module: embedded UI, JSON API, WebSocket push, captive redirects, and OTA.
  * Owner: web. Contract: pd.h "Web server, API, WebSocket, OTA" and docs/API.md.
  */
-#include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -54,8 +54,6 @@ static const char *TAG = "ps_web";
 #define PD_WEB_DIAG_CHUNK 1024
 /** Largest number of Wi-Fi scan results returned by the API. */
 #define PD_WEB_SCAN_MAX 20
-/** Largest number of discovered printers returned by the API. */
-#define PD_WEB_PRINTER_MAX 8
 /** Number of entries in the shared event log. */
 #define PD_WEB_LOG_MAX 32
 /** Number of consecutive receive timeouts tolerated before an OTA body is rejected. */
@@ -64,7 +62,7 @@ static const char *TAG = "ps_web";
 #define PD_WEB_BODY_MS 5000
 /** Delay before a restart requested by the API or OTA, in milliseconds. */
 #define PD_WEB_RESTART_MS 1500
-/** Period of the WebSocket push task in milliseconds. */
+/** Period of the WebSocket push timer in milliseconds. */
 #define PD_WEB_PUSH_PERIOD_MS 250
 /** Minimum time between two state messages in microseconds. */
 #define PD_WEB_STATE_GAP_US 250000
@@ -80,20 +78,34 @@ static const char *TAG = "ps_web";
 
 /** Running HTTP server handle, NULL before pd_web_start(). */
 static httpd_handle_t s_server;
-/** Lock for the fields shared with the push task. NULL before pd_web_start(). */
+/** Lock for the client list. NULL before pd_web_start(). */
 static SemaphoreHandle_t s_lock;
 /** Tracked client socket numbers, oldest first. */
 static int s_ws_fds[PD_WEB_WS_MAX] = {-1, -1, -1};
 /** Number of valid entries in s_ws_fds. */
 static size_t s_ws_count;
-/** True while an OTA upload runs or a successful upload waits for the restart. */
-static bool s_ota_active;
+/** True while an OTA upload runs or a successful upload waits for the restart. Atomic: the push timer reads it without a lock. */
+static atomic_bool s_ota_active;
 /** WebSocket sends that failed since boot. Used only in the HTTP server task. */
 static uint32_t s_ws_send_fails;
-/** Longest queued work item in milliseconds since boot. Used only in the HTTP server task. */
+/** Longest push pass in milliseconds since boot. Used only in the HTTP server task. */
 static uint32_t s_work_max_ms;
-/** Sequence number of the last log document sent by the push task. */
+/** Sequence number of the last log document sent by the push work. Used only in the HTTP server task after start. */
 static uint32_t s_last_log_seq;
+/** esp_timer time of the last regular state send. Used only in the HTTP server task after start. */
+static int64_t s_push_last_state_us;
+/** esp_timer time of the last periodic state send, or of the last idle pass. Used only in the HTTP server task after start. */
+static int64_t s_push_last_periodic_us;
+/** State version at the last state send or idle pass. Used only in the HTTP server task after start. */
+static uint32_t s_push_version;
+/** Periodic push timer, NULL until the push starts. */
+static esp_timer_handle_t s_push_timer;
+/** True while the push timer may queue work. Atomic: the timer callback reads it without a lock. */
+static atomic_bool s_push_enabled;
+/** True from the moment the timer reserves one push work item until that item ends. Guarded by s_push_mux. */
+static bool s_push_pending;
+/** Critical section of s_push_pending. Held for a flag access only. */
+static portMUX_TYPE s_push_mux = portMUX_INITIALIZER_UNLOCKED;
 /** Millisecond time (low 32 bits) when the liveness work item last ran in the HTTP server task. */
 static volatile uint32_t s_live_ran_ms;
 /** True after the first liveness work item ran in the HTTP server task. */
@@ -134,36 +146,6 @@ static const char *log_level_name(pd_log_level_t level)
 static void add_string(cJSON *object, const char *name, const char *value)
 {
     cJSON_AddStringToObject(object, name, value != NULL ? value : "");
-}
-
-/** Adds an integer member, or null when the value is negative. */
-static void add_int_or_null(cJSON *object, const char *name, int32_t value)
-{
-    if (value < 0) {
-        cJSON_AddNullToObject(object, name);
-    } else {
-        cJSON_AddNumberToObject(object, name, (double)value);
-    }
-}
-
-/** Adds an RSSI member in dBm, or null when the value is -128 (unknown). */
-static void add_rssi_or_null(cJSON *object, const char *name, int8_t dbm)
-{
-    if (dbm == INT8_MIN) {
-        cJSON_AddNullToObject(object, name);
-    } else {
-        cJSON_AddNumberToObject(object, name, (double)dbm);
-    }
-}
-
-/** Adds a float member, or null when the value is not finite. */
-static void add_float_or_null(cJSON *object, const char *name, float value)
-{
-    if (isfinite(value)) {
-        cJSON_AddNumberToObject(object, name, (double)value);
-    } else {
-        cJSON_AddNullToObject(object, name);
-    }
 }
 
 /** Adds the "events" array of the event log to a JSON object. */
@@ -336,20 +318,14 @@ static esp_err_t read_body(httpd_req_t *req, char *buf, size_t cap, size_t *out_
 /** Builds the state document used by GET /api/state and the state WebSocket message. */
 static char *build_state_json(bool with_type)
 {
-    /* Printer snapshot copied from the printer module. */
-    pd_printer_snapshot_t printer;
     /* Extension state copied from the extension. */
     pd_ext_state_capture_t capture;
     /* Network status copied from the network module. */
     pd_net_status_t net;
     /* Home Assistant status copied from the HA module. */
     pd_ha_status_t ha;
-    /* Sharing status of the bound printer. */
-    pd_relay_status_t relay;
     /* Settings copied from the settings module. */
     pd_settings_t settings;
-    /* Text of the current printer stage. */
-    char stage_text[32];
     /* Current esp_timer time in microseconds. */
     int64_t now_us;
     /* Root of the state document. */
@@ -359,11 +335,11 @@ static char *build_state_json(bool with_type)
     /* Serialized state document. */
     char *json;
 
-    pd_printer_get(&printer);
+    pd_ext_state_printer_capture(&capture);
     pd_ext_state_status_capture(&capture);
     pd_net_status(&net);
     pd_ha_status(&ha);
-    pd_relay_status(&relay);
+    pd_ext_state_relay_capture(&capture);
     pd_settings_get(&settings);
     now_us = esp_timer_get_time();
 
@@ -378,49 +354,10 @@ static char *build_state_json(bool with_type)
     }
     cJSON_AddNumberToObject(root, "uptime_s", (double)(now_us / 1000000));
 
-    node = cJSON_AddObjectToObject(root, "printer");
-    if (node == NULL) {
+    if (!pd_ext_state_printer_json(root, &settings, &capture, now_us)) {
         cJSON_Delete(root);
         return NULL;
     }
-    add_string(node, "source", pd_source_name(printer.source));
-    add_string(node, "link", pd_link_name(printer.link));
-    add_string(node, "phase", pd_phase_name(printer.phase));
-    add_int_or_null(node, "progress", printer.progress);
-    add_int_or_null(node, "fan", printer.fan);
-    add_int_or_null(node, "remaining_min", printer.remaining_min);
-    add_int_or_null(node, "layer", printer.layer);
-    add_int_or_null(node, "total_layers", printer.total_layers);
-    add_float_or_null(node, "nozzle", printer.nozzle);
-    add_float_or_null(node, "nozzle_target", printer.nozzle_target);
-    add_float_or_null(node, "bed", printer.bed);
-    add_float_or_null(node, "bed_target", printer.bed_target);
-    add_int_or_null(node, "stage", (int32_t)printer.stage);
-    add_string(node, "stage_text", pd_stage_text(printer.stage, stage_text, sizeof(stage_text)));
-    cJSON_AddBoolToObject(node, "error", printer.error);
-    cJSON_AddBoolToObject(node, "warning", printer.warning);
-    cJSON_AddNumberToObject(node, "print_error", (double)printer.print_error);
-    add_string(node, "job", printer.job);
-    if (printer.last_report_us <= 0) {
-        cJSON_AddNullToObject(node, "age_s");
-    } else {
-        /* Age of the last valid report in seconds, never negative. */
-        int64_t age_s = (now_us - printer.last_report_us) / 1000000;
-
-        if (age_s < 0) {
-            age_s = 0;
-        }
-        cJSON_AddNumberToObject(node, "age_s", (double)age_s);
-    }
-    cJSON_AddNumberToObject(node, "full_wait_s", (double)pd_printer_full_wait_s());
-    add_string(node, "name", settings.pr_name);
-    add_string(node, "model", settings.pr_model);
-    add_string(node, "serial", settings.pr_serial);
-    add_string(node, "ip", settings.pr_ip);
-    add_string(node, "relay", pd_relay_role_name(relay.role));
-    add_string(node, "relay_ip", relay.peer_ip);
-    add_rssi_or_null(node, "relay_rssi", relay.peer_rssi);
-    add_rssi_or_null(node, "rssi_smooth", relay.self_rssi);
 
     if (!pd_ext_state_json(root, &capture)) {
         cJSON_Delete(root);
@@ -521,19 +458,6 @@ static char *build_log_json(bool with_type, bool full, uint32_t seq, uint32_t si
 /* ------------------------------------------------------------------------------------------
  * WebSocket client tracking and work items
  * ---------------------------------------------------------------------------------------- */
-
-/** Kinds of work that the push task hands to the HTTP server task. */
-typedef enum {
-    WS_OP_SCAN = 0, /**< Find new or closed clients and greet new clients. */
-    WS_OP_STATE,    /**< Send one state document to every client. */
-    WS_OP_LOG,      /**< Send one log document to every client. */
-} ws_op_t;
-
-/** One queued HTTP server work item. */
-typedef struct {
-    ws_op_t op; /**< Action for the HTTP server task. */
-    char *json; /**< Document for STATE and LOG, NULL for SCAN. */
-} ws_work_t;
 
 /** Sends one text WebSocket frame. Returns false on a socket error. */
 static bool ws_send_text(httpd_handle_t server, int fd, const char *json)
@@ -775,54 +699,6 @@ static void ws_scan_clients(httpd_handle_t server)
     free(log_json);
 }
 
-/** Runs one work item in the HTTP server task. */
-static void web_work_fn(void *arg)
-{
-    /* Work item supplied by the push task. */
-    ws_work_t *work = (ws_work_t *)arg;
-    /* Start of this work item, for the longest-work diagnostic. */
-    int64_t t0 = esp_timer_get_time();
-    /* Duration of this work item in milliseconds. */
-    uint32_t ms;
-
-    if (work == NULL) {
-        return;
-    }
-    if (work->op == WS_OP_SCAN) {
-        ws_scan_clients(s_server);
-    } else if (work->json != NULL) {
-        ws_broadcast(work->json);
-    }
-    free(work->json);
-    free(work);
-    ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
-    if (ms > s_work_max_ms) {
-        s_work_max_ms = ms;
-    }
-}
-
-/** Queues one work item. Takes ownership of json, also on failure. */
-static esp_err_t web_queue_work(ws_op_t op, char *json)
-{
-    /* Work item passed to the server task. */
-    ws_work_t *work = calloc(1, sizeof(*work));
-    /* Result of the queue call. */
-    esp_err_t err;
-
-    if (work == NULL) {
-        free(json);
-        return ESP_ERR_NO_MEM;
-    }
-    work->op = op;
-    work->json = json;
-    err = httpd_queue_work(s_server, web_work_fn, work);
-    if (err != ESP_OK) {
-        free(json);
-        free(work);
-    }
-    return err;
-}
-
 /* ------------------------------------------------------------------------------------------
  * OTA state
  * ---------------------------------------------------------------------------------------- */
@@ -834,8 +710,8 @@ static bool ota_flag_begin(void)
     bool started = false;
 
     if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        if (!s_ota_active) {
-            s_ota_active = true;
+        if (!atomic_load(&s_ota_active)) {
+            atomic_store(&s_ota_active, true);
             started = true;
         }
         xSemaphoreGive(s_lock);
@@ -847,7 +723,7 @@ static bool ota_flag_begin(void)
 static void ota_flag_clear(void)
 {
     if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        s_ota_active = false;
+        atomic_store(&s_ota_active, false);
         xSemaphoreGive(s_lock);
     }
 }
@@ -1268,28 +1144,6 @@ static esp_err_t handle_command(httpd_req_t *req)
         /* Handled by the shared commands. */
     } else if (pd_ext_command(name, root, &ok, message, sizeof(message))) {
         /* Handled by the extension commands. */
-    } else if (strcmp(name, "printer_scan") == 0) {
-        err = pd_printer_scan_start();
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            ok = false;
-            snprintf(message, sizeof(message), "cannot start the printer scan: %s",
-                     esp_err_to_name(err));
-        }
-    } else if (strcmp(name, "refresh") == 0) {
-        err = pd_printer_request_full();
-        if (err != ESP_OK) {
-            /* Seconds until a full report is allowed again. */
-            uint32_t wait_s = pd_printer_full_wait_s();
-
-            ok = false;
-            if (wait_s > 0) {
-                snprintf(message, sizeof(message), "full report not due for %u s",
-                         (unsigned)wait_s);
-            } else {
-                snprintf(message, sizeof(message), "cannot request a full report: %s",
-                         esp_err_to_name(err));
-            }
-        }
     } else if (strcmp(name, "factory_reset") == 0) {
         err = pd_settings_factory_reset();
         if (err != ESP_OK) {
@@ -1354,57 +1208,6 @@ static esp_err_t handle_wifi_scan(httpd_req_t *req)
         }
     }
     free(networks);
-    json = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    return pd_web_send_json_owned(req, "200 OK", json);
-}
-
-/** Serves GET /api/printers. */
-static esp_err_t handle_printers(httpd_req_t *req)
-{
-    /* Discovery results copied from the printer module. */
-    pd_found_printer_t *printers;
-    /* Number of results copied. */
-    size_t count;
-    /* True while a scan is running. */
-    bool busy = false;
-    /* Root of the response document. */
-    cJSON *root;
-    /* Printers array of the response document. */
-    cJSON *array;
-    /* Serialized response document. */
-    char *json;
-    /* Loop index over the results. */
-    size_t i;
-
-    printers = malloc(sizeof(*printers) * PD_WEB_PRINTER_MAX);
-    if (printers == NULL) {
-        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
-    }
-    count = pd_printer_scan_results(printers, PD_WEB_PRINTER_MAX, &busy);
-    root = cJSON_CreateObject();
-    if (root == NULL) {
-        free(printers);
-        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
-    }
-    cJSON_AddBoolToObject(root, "busy", busy);
-    array = cJSON_AddArrayToObject(root, "printers");
-    if (array != NULL) {
-        for (i = 0; i < count; i++) {
-            /* One printer record. */
-            cJSON *item = cJSON_CreateObject();
-
-            if (item == NULL) {
-                break;
-            }
-            add_string(item, "serial", printers[i].serial);
-            add_string(item, "ip", printers[i].ip);
-            add_string(item, "model", printers[i].model);
-            add_string(item, "name", printers[i].name);
-            cJSON_AddItemToArray(array, item);
-        }
-    }
-    free(printers);
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return pd_web_send_json_owned(req, "200 OK", json);
@@ -1829,7 +1632,7 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/settings", .method = HTTP_POST, .handler = handle_settings_post},
     {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
-    {.uri = "/api/printers", .method = HTTP_GET, .handler = handle_printers},
+    {.uri = "/api/printers", .method = HTTP_GET, .handler = pd_ext_printers},
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
     {.uri = "/api/audio", .method = HTTP_GET, .handler = pd_ext_audio},
     {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
@@ -1897,7 +1700,7 @@ static void live_tick(void *arg)
     esp_err_t err;
 
     (void)arg;
-    if (s_ota_active) {
+    if (atomic_load(&s_ota_active)) {
         /* An upload keeps the HTTP server task busy, so the work item cannot run. Count the task as alive. */
         s_live_ran_ms = now_ms;
         return;
@@ -1956,84 +1759,156 @@ static void live_start(bool safe)
  * ---------------------------------------------------------------------------------------- */
 
 /**
- * Push task. Detects client changes, sends the state document when the state version changes
- * (at most four times per second) and every five seconds, and sends only new log events.
+ * Push work. Runs in the HTTP server task, at most one item queued or running. Reconciles the clients and greets
+ * new ones, sends the state document when the state version changes (at most four times per second) and every five
+ * seconds, and sends only new log events. It clears the pending flag on every exit.
  */
-static void web_push_task(void *arg)
+static void web_push_work(void *arg)
 {
-    /* esp_timer time of the last state send. */
-    int64_t last_state_us;
-    /* esp_timer time of the last periodic state send. */
-    int64_t last_periodic_us;
-    /* esp_timer time of the next client scan. */
-    int64_t next_scan_us;
-    /* State version at the last send. */
-    uint32_t last_version;
+    /* Start of this pass, for the longest-pass diagnostic. */
+    int64_t t0 = esp_timer_get_time();
+    /* Current time. */
+    int64_t now_us;
+    /* Current state version. */
+    uint32_t version;
+    /* True when a client was tracked at entry, before the scan. */
+    bool had_clients;
+    /* True when the periodic refresh is due. */
+    bool periodic;
+    /* True when the state changed since the last send. */
+    bool changed;
+    /* Newest log sequence number. */
+    uint32_t seq;
+    /* Document for the WebSocket clients. */
+    char *json;
+    /* Duration of this pass in milliseconds. */
+    uint32_t ms;
 
     (void)arg;
-    last_state_us = esp_timer_get_time();
-    last_periodic_us = last_state_us;
-    next_scan_us = last_state_us;
-    last_version = pd_state_version();
-
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(PD_WEB_PUSH_PERIOD_MS));
-        if (pd_web_ota_active()) {
-            continue;
-        }
-        /* Current time and state version. */
-        int64_t now_us = esp_timer_get_time();
-        /* Current state version. */
-        uint32_t version = pd_state_version();
-
-        if (now_us >= next_scan_us) {
-            if (web_queue_work(WS_OP_SCAN, NULL) != ESP_OK) {
-                ESP_LOGD(TAG, "WebSocket scan work was not queued");
-            }
-            next_scan_us = now_us + (int64_t)PD_WEB_PUSH_PERIOD_MS * 1000;
-        }
-        if (!ws_has_clients()) {
-            last_version = version;
-            last_periodic_us = now_us;
-            s_last_log_seq = pd_log_seq();
-            continue;
-        }
-        /* True when the periodic refresh is due. */
-        bool periodic = (now_us - last_periodic_us) >= PD_WEB_STATE_REFRESH_US;
-        /* True when the state changed since the last send. */
-        bool changed = (version != last_version);
-
-        if ((changed || periodic) && (now_us - last_state_us) >= PD_WEB_STATE_GAP_US) {
-            /* State document for the WebSocket clients. */
-            char *json = build_state_json(true);
-
-            if (json != NULL && web_queue_work(WS_OP_STATE, json) == ESP_OK) {
-                last_state_us = now_us;
-                last_version = version;
+    if (s_server == NULL || !atomic_load(&s_push_enabled) || atomic_load(&s_ota_active)) {
+        portENTER_CRITICAL(&s_push_mux);
+        s_push_pending = false;
+        portEXIT_CRITICAL(&s_push_mux);
+        return;
+    }
+    now_us = t0;
+    version = pd_state_version();
+    had_clients = ws_has_clients();
+    ws_scan_clients(s_server);
+    if (!had_clients) {
+        s_push_version = version;
+        s_push_last_periodic_us = now_us;
+        s_last_log_seq = pd_log_seq();
+    } else {
+        periodic = (now_us - s_push_last_periodic_us) >= PD_WEB_STATE_REFRESH_US;
+        changed = (version != s_push_version);
+        if ((changed || periodic) && (now_us - s_push_last_state_us) >= PD_WEB_STATE_GAP_US) {
+            json = build_state_json(true);
+            if (json != NULL) {
+                ws_broadcast(json);
+                free(json);
+                s_push_last_state_us = now_us;
+                s_push_version = version;
                 if (periodic) {
-                    last_periodic_us = now_us;
+                    s_push_last_periodic_us = now_us;
                 }
             }
         }
-        /* Newest log sequence number. */
-        uint32_t seq = pd_log_seq();
-
+        seq = pd_log_seq();
         if (seq < s_last_log_seq) {
             /* The log was cleared. Send the full log so clients drop the old events. */
-            char *json = build_log_json(true, true, seq, 0);
-
-            if (json == NULL || web_queue_work(WS_OP_LOG, json) == ESP_OK) {
-                s_last_log_seq = seq;
+            json = build_log_json(true, true, seq, 0);
+            if (json != NULL) {
+                ws_broadcast(json);
+                free(json);
             }
+            s_last_log_seq = seq;
         } else if (seq > s_last_log_seq) {
             /* Log document with only the new events. */
-            char *json = build_log_json(true, false, seq, s_last_log_seq);
-
-            if (json != NULL && web_queue_work(WS_OP_LOG, json) == ESP_OK) {
+            json = build_log_json(true, false, seq, s_last_log_seq);
+            if (json != NULL) {
+                ws_broadcast(json);
+                free(json);
                 s_last_log_seq = seq;
             }
         }
     }
+    ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    if (ms > s_work_max_ms) {
+        s_work_max_ms = ms;
+    }
+    portENTER_CRITICAL(&s_push_mux);
+    s_push_pending = false;
+    portEXIT_CRITICAL(&s_push_mux);
+}
+
+/**
+ * Push timer callback. Runs in the esp_timer task and never blocks: it reserves the one pending slot and queues
+ * one push work item for the HTTP server task. A failed queue call frees the slot, so the next tick retries.
+ */
+static void web_push_tick(void *arg)
+{
+    /* True when this tick reserved the pending slot. */
+    bool reserved = false;
+    /* Result of the queue call. */
+    esp_err_t err;
+
+    (void)arg;
+    if (s_server == NULL || !atomic_load(&s_push_enabled) || atomic_load(&s_ota_active)) {
+        return;
+    }
+    portENTER_CRITICAL(&s_push_mux);
+    if (!s_push_pending) {
+        s_push_pending = true;
+        reserved = true;
+    }
+    portEXIT_CRITICAL(&s_push_mux);
+    if (!reserved) {
+        return;
+    }
+    err = httpd_queue_work(s_server, web_push_work, NULL);
+    if (err != ESP_OK) {
+        portENTER_CRITICAL(&s_push_mux);
+        s_push_pending = false;
+        portEXIT_CRITICAL(&s_push_mux);
+        ESP_LOGD(TAG, "WebSocket scan work was not queued");
+    }
+}
+
+/**
+ * Initializes the push clocks and starts the periodic push timer. Call it once, after the routes registered and
+ * before the liveness check. On failure it leaves the timer deleted and the push disabled.
+ */
+static esp_err_t web_push_start(void)
+{
+    /* Periodic timer description. */
+    esp_timer_create_args_t args = {
+        .callback = web_push_tick,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "ps_web_push",
+        .skip_unhandled_events = true,
+    };
+    /* Result of the timer calls. */
+    esp_err_t err;
+
+    s_last_log_seq = pd_log_seq();
+    s_push_last_state_us = esp_timer_get_time();
+    s_push_last_periodic_us = s_push_last_state_us;
+    s_push_version = pd_state_version();
+    s_push_pending = false;
+    atomic_store(&s_push_enabled, true);
+    err = esp_timer_create(&args, &s_push_timer);
+    if (err == ESP_OK) {
+        err = esp_timer_start_periodic(s_push_timer, (uint64_t)PD_WEB_PUSH_PERIOD_MS * 1000ULL);
+    }
+    if (err != ESP_OK) {
+        atomic_store(&s_push_enabled, false);
+        if (s_push_timer != NULL) {
+            esp_timer_delete(s_push_timer);
+            s_push_timer = NULL;
+        }
+    }
+    return err;
 }
 
 /** Returns true when a route is one of the read-only diagnostics routes. */
@@ -2097,7 +1972,7 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, bool diag
     return ESP_OK;
 }
 
-/** Starts the HTTP server, the WebSocket push task, and the liveness check. */
+/** Starts the HTTP server, the WebSocket push timer, and the liveness check. */
 esp_err_t pd_web_start(void)
 {
     /* Result of the start calls. */
@@ -2112,8 +1987,7 @@ esp_err_t pd_web_start(void)
     if (err != ESP_OK) {
         return err;
     }
-    s_last_log_seq = pd_log_seq();
-    if (xTaskCreate(web_push_task, "ps_web_push", 5120, NULL, 4, NULL) != pdPASS) {
+    if (web_push_start() != ESP_OK) {
         ESP_LOGE(TAG, "cannot start the WebSocket push task");
         httpd_stop(s_server);
         s_server = NULL;
@@ -2124,7 +1998,7 @@ esp_err_t pd_web_start(void)
     return ESP_OK;
 }
 
-/** Starts the safe-mode HTTP server and the liveness check. It starts no push task. */
+/** Starts the safe-mode HTTP server and the liveness check. It starts no push timer. */
 esp_err_t pd_web_start_safe(void)
 {
     /* Result of the start call. */
@@ -2151,7 +2025,7 @@ bool pd_web_ota_active(void)
     bool active = false;
 
     if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        active = s_ota_active;
+        active = atomic_load(&s_ota_active);
         xSemaphoreGive(s_lock);
     }
     return active;

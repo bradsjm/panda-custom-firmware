@@ -187,17 +187,6 @@ typedef struct {
     bool stream;                /**< True while a received DDP frame drives the bar. */
 } pd_light_status_t;
 
-/** Light state for the state document: the status and the main LED frame, copied at their old getter positions. */
-typedef struct {
-    pd_light_status_t status;           /**< Light status copied from the light module. */
-    char frame_hex[PD_LED_MAX * 6 + 1]; /**< Hex form of the main LED frame, six characters per LED. */
-} pd_ext_state_capture_t;
-
-/** Light state for the Home Assistant state document, copied at the old light getter position. */
-typedef struct {
-    pd_light_status_t status; /**< Light status copied from the light module. */
-} pd_ext_ha_capture_t;
-
 /** Initializes the LED driver on GPIO5 and starts the 30 fps render task. */
 esp_err_t pd_light_start(void);
 /**

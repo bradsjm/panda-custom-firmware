@@ -350,18 +350,18 @@ static void reconfigure(bool retry)
     pd_settings_get(cfg);
 
     /* The Bambu client needs a serial, an IP, and an access code. */
-    bool bound = cfg->source == PD_SRC_BAMBU && cfg->pr_serial[0] && cfg->pr_ip[0] && cfg->pr_code[0];
+    bool bound = cfg->printer.source == PD_SRC_BAMBU && cfg->printer.pr_serial[0] && cfg->printer.pr_ip[0] && cfg->printer.pr_code[0];
     /* Direct connection that the relay allows, read before the lock. */
     bool direct = s_direct;
     /* Change flags and the touch decision. */
     bool src_changed, target_changed, direct_changed, touch;
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    src_changed = cfg->source != s_cur.source || (cfg->source == PD_SRC_BAMBU && strcmp(cfg->pr_serial, s_cur.serial) != 0);
-    target_changed = cfg->source == PD_SRC_BAMBU &&
-                     (strcmp(cfg->pr_ip, s_cur.ip) != 0 || strcmp(cfg->pr_code, s_cur.code) != 0);
-    direct_changed = cfg->source == PD_SRC_BAMBU && direct != s_cur.direct;
-    if (retry && s_bp.snap.link == PD_LINK_AUTH_FAILED && cfg->source == PD_SRC_BAMBU) {
+    src_changed = cfg->printer.source != s_cur.source || (cfg->printer.source == PD_SRC_BAMBU && strcmp(cfg->printer.pr_serial, s_cur.serial) != 0);
+    target_changed = cfg->printer.source == PD_SRC_BAMBU &&
+                     (strcmp(cfg->printer.pr_ip, s_cur.ip) != 0 || strcmp(cfg->printer.pr_code, s_cur.code) != 0);
+    direct_changed = cfg->printer.source == PD_SRC_BAMBU && direct != s_cur.direct;
+    if (retry && s_bp.snap.link == PD_LINK_AUTH_FAILED && cfg->printer.source == PD_SRC_BAMBU) {
         target_changed = true;
     }
     if (src_changed) {
@@ -369,15 +369,15 @@ static void reconfigure(bool retry)
         uint32_t gen = s_bp.snap.job_gen + 1;
         pd_bp_reset(&s_bp);
         s_bp.snap.job_gen = gen;
-        s_bp.snap.source = cfg->source;
+        s_bp.snap.source = cfg->printer.source;
     }
     if (src_changed || target_changed) {
         s_epoch++;
         /* The new connection has to report its own phase before the link counts as live. */
         pd_bp_session_start(&s_bp, esp_timer_get_time());
-        if (cfg->source == PD_SRC_NONE || cfg->source == PD_SRC_DDP) {
+        if (cfg->printer.source == PD_SRC_NONE || cfg->printer.source == PD_SRC_DDP) {
             s_bp.snap.link = PD_LINK_OFF; /* Neither none nor ddp is a printer source. */
-        } else if (cfg->source == PD_SRC_BAMBU) {
+        } else if (cfg->printer.source == PD_SRC_BAMBU) {
             s_bp.snap.link = bound ? PD_LINK_CONNECTING : PD_LINK_OFF;
         } else {
             s_bp.snap.link = s_ha_up ? PD_LINK_WAITING : PD_LINK_CONNECTING;
@@ -389,10 +389,10 @@ static void reconfigure(bool retry)
             pd_bp_session_start(&s_bp, esp_timer_get_time());
         }
     }
-    s_cur.source = cfg->source;
-    snprintf(s_cur.serial, sizeof(s_cur.serial), "%s", cfg->pr_serial);
-    snprintf(s_cur.ip, sizeof(s_cur.ip), "%s", cfg->pr_ip);
-    snprintf(s_cur.code, sizeof(s_cur.code), "%s", cfg->pr_code);
+    s_cur.source = cfg->printer.source;
+    snprintf(s_cur.serial, sizeof(s_cur.serial), "%s", cfg->printer.pr_serial);
+    snprintf(s_cur.ip, sizeof(s_cur.ip), "%s", cfg->printer.pr_ip);
+    snprintf(s_cur.code, sizeof(s_cur.code), "%s", cfg->printer.pr_code);
     s_cur.direct = direct;
     touch = src_changed || target_changed || direct_changed;
     xSemaphoreGive(s_lock);
@@ -400,9 +400,9 @@ static void reconfigure(bool retry)
     if (touch) {
         pd_state_touch();
     }
-    pd_bambu_apply(bound && direct, cfg->pr_ip, cfg->pr_serial, cfg->pr_code, retry);
-    pd_relay_apply(bound, cfg->pr_serial, retry);
-    pd_ddp_apply(cfg->source == PD_SRC_DDP);
+    pd_bambu_apply(bound && direct, cfg->printer.pr_ip, cfg->printer.pr_serial, cfg->printer.pr_code, retry);
+    pd_relay_apply(bound, cfg->printer.pr_serial, retry);
+    pd_ddp_apply(cfg->printer.source == PD_SRC_DDP);
     free(cfg);
 }
 

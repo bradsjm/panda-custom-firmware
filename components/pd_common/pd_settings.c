@@ -12,7 +12,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "cJSON.h"
 #include "esp_log.h"
@@ -52,8 +51,6 @@ static bool s_dirty;
 
 /** Wire names of the hotspot modes, indexed by pd_ap_mode_t. */
 static const char *const s_ap_modes[] = {"auto", "always", "off"};
-/** Wire names of the sources, indexed by pd_source_t. */
-static const char *const s_sources[] = {"none", "bambu", "ha", "ddp"};
 /** Wire names of the languages. */
 static const char *const s_langs[] = {"en", "zh"};
 
@@ -77,8 +74,6 @@ void pd_settings_defaults(pd_settings_t *s)
     snprintf(s->ap_ssid, sizeof(s->ap_ssid), "%s%02X%02X", pd_product()->ap_ssid_prefix, mac[4], mac[5]);
     strcpy(s->ap_pass, PD_AP_PASS_DEFAULT);
     strcpy(s->ap_ip, PD_AP_IP_DEFAULT);
-    s->source = PD_SRC_BAMBU;
-    s->auto_address = true;
     s->ha_port = 1883;
     s->ha_discovery = true;
     pd_ext_settings_defaults(s);
@@ -87,55 +82,6 @@ void pd_settings_defaults(pd_settings_t *s)
 /* ------------------------------------------------------------------------------------------
  * Validation helpers
  * ---------------------------------------------------------------------------------------- */
-
-/** Returns true when s is a dotted IPv4 address with four decimal parts of 0..255. */
-static bool valid_ipv4(const char *s, int parts[4])
-{
-    int n = 0;       /* Number of parts read. */
-    int digits = 0;  /* Digits in the current part. */
-    int val = 0;     /* Value of the current part. */
-    int vals[4] = {0}; /* Parsed parts. */
-    const char *c;   /* Cursor into s. */
-
-    for (c = s;; c++) {
-        if (*c >= '0' && *c <= '9') {
-            val = val * 10 + (*c - '0');
-            if (++digits > 3 || val > 255) {
-                return false;
-            }
-        } else if (*c == '.' || *c == '\0') {
-            if (digits == 0 || n > 3) {
-                return false;
-            }
-            vals[n++] = val;
-            digits = 0;
-            val = 0;
-            if (*c == '\0') {
-                break;
-            }
-        } else {
-            return false;
-        }
-    }
-    if (n != 4) {
-        return false;
-    }
-    if (parts != NULL) {
-        memcpy(parts, vals, sizeof(vals));
-    }
-    return true;
-}
-
-/** Returns true when s is usable as a hotspot gateway: unicast, not loopback, host part 1..254. */
-static bool valid_ap_ip(const char *s)
-{
-    int p[4]; /* Parsed address parts. */
-
-    if (!valid_ipv4(s, p)) {
-        return false;
-    }
-    return p[0] >= 1 && p[0] <= 223 && p[0] != 127 && p[3] >= 1 && p[3] <= 254;
-}
 
 /** Returns true when s is a valid host name label list: letters, digits, hyphens, 1..31 chars. */
 static bool valid_hostname(const char *s)
@@ -155,83 +101,6 @@ static bool valid_hostname(const char *s)
     return true;
 }
 
-/**
- * Reads an optional string member into a zero-padded buffer of cap bytes.
- * The text needs minlen..cap-1 bytes and no control characters. An empty value passes when
- * allow_empty is true.
- */
-static bool rd_str(const cJSON *o, const char *pre, const char *key, char *dst, size_t cap,
-                   size_t minlen, bool allow_empty, verr_t *e)
-{
-    const cJSON *item = cJSON_GetObjectItemCaseSensitive(o, key); /* Member or NULL. */
-    const char *s;                                                /* Text of the member. */
-    size_t n;                                                     /* Length of the text. */
-    size_t i;                                                     /* Character index. */
-
-    if (item == NULL) {
-        return true;
-    }
-    if (!cJSON_IsString(item) || item->valuestring == NULL) {
-        return pd_codec_bad(e, "%s%s must be text", pre, key);
-    }
-    s = item->valuestring;
-    n = strlen(s);
-    if (n >= cap) {
-        return pd_codec_bad(e, "%s%s is too long (at most %d characters)", pre, key, (int)(cap - 1));
-    }
-    if (n == 0 && allow_empty) {
-        memset(dst, 0, cap);
-        return true;
-    }
-    if (n < minlen) {
-        return pd_codec_bad(e, "%s%s needs at least %d characters", pre, key, (int)minlen);
-    }
-    for (i = 0; i < n; i++) {
-        if ((unsigned char)s[i] < 0x20 || s[i] == 0x7f) {
-            return pd_codec_bad(e, "%s%s contains a control character", pre, key);
-        }
-    }
-    memset(dst, 0, cap);
-    memcpy(dst, s, n);
-    return true;
-}
-
-/** Reads an optional secret member. An empty or absent value keeps the stored text. */
-static bool rd_secret(const cJSON *o, const char *pre, const char *key, char *dst, size_t cap,
-                      size_t minlen, verr_t *e)
-{
-    const cJSON *item = cJSON_GetObjectItemCaseSensitive(o, key); /* Member or NULL. */
-
-    if (item == NULL) {
-        return true;
-    }
-    if (cJSON_IsString(item) && item->valuestring != NULL && item->valuestring[0] == '\0') {
-        return true;
-    }
-    return rd_str(o, pre, key, dst, cap, minlen, false, e);
-}
-
-/** Reads an optional IPv4 string member. Empty is allowed. ap selects the stricter hotspot rule. */
-static bool rd_ip(const cJSON *o, const char *pre, const char *key, char *dst, size_t cap, bool ap,
-                  verr_t *e)
-{
-    char tmp[PD_LEN_IP] = {0}; /* Candidate text, checked before it replaces dst. */
-    const cJSON *item = cJSON_GetObjectItemCaseSensitive(o, key); /* Member or NULL. */
-
-    if (item == NULL) {
-        return true;
-    }
-    if (!rd_str(o, pre, key, tmp, sizeof(tmp), 0, true, e)) {
-        return false;
-    }
-    if (tmp[0] != '\0' && !(ap ? valid_ap_ip(tmp) : valid_ipv4(tmp, NULL))) {
-        return pd_codec_bad(e, "%s%s must be an IPv4 address such as 192.168.1.20", pre, key);
-    }
-    memset(dst, 0, cap);
-    memcpy(dst, tmp, strlen(tmp));
-    return true;
-}
-
 /** Applies the "device" section of a patch. */
 static bool patch_device(pd_settings_t *s, const cJSON *sec, verr_t *e)
 {
@@ -241,7 +110,7 @@ static bool patch_device(pd_settings_t *s, const cJSON *sec, verr_t *e)
     if (sec == NULL) {
         return true;
     }
-    if (!rd_str(sec, "device.", "hostname", s->hostname, sizeof(s->hostname), 1, false, e)) {
+    if (!pd_codec_rd_str(sec, "device.", "hostname", s->hostname, sizeof(s->hostname), 1, false, e)) {
         return false;
     }
     if (!valid_hostname(s->hostname)) {
@@ -269,7 +138,7 @@ static bool patch_wifi(pd_settings_t *s, const cJSON *sec, verr_t *e)
         return true;
     }
     snprintf(old_ssid, sizeof(old_ssid), "%s", s->sta_ssid);
-    if (!rd_str(sec, "wifi.", "ssid", s->sta_ssid, sizeof(s->sta_ssid), 0, true, e)) {
+    if (!pd_codec_rd_str(sec, "wifi.", "ssid", s->sta_ssid, sizeof(s->sta_ssid), 0, true, e)) {
         return false;
     }
     /* A new network without a new password is an open network, so the old password must go. */
@@ -279,11 +148,11 @@ static bool patch_wifi(pd_settings_t *s, const cJSON *sec, verr_t *e)
             s->sta_pass[0] = '\0';
         }
     }
-    if (!rd_secret(sec, "wifi.", "password", s->sta_pass, sizeof(s->sta_pass), 8, e) ||
+    if (!pd_codec_rd_secret(sec, "wifi.", "password", s->sta_pass, sizeof(s->sta_pass), 8, e) ||
         !pd_codec_rd_enum(sec, "wifi.", "ap_mode", s_ap_modes, COUNT_OF(s_ap_modes), &mode, e) ||
-        !rd_str(sec, "wifi.", "ap_ssid", s->ap_ssid, sizeof(s->ap_ssid), 1, false, e) ||
-        !rd_secret(sec, "wifi.", "ap_password", s->ap_pass, sizeof(s->ap_pass) - 1, 8, e) ||
-        !rd_ip(sec, "wifi.", "ap_ip", s->ap_ip, sizeof(s->ap_ip), true, e)) {
+        !pd_codec_rd_str(sec, "wifi.", "ap_ssid", s->ap_ssid, sizeof(s->ap_ssid), 1, false, e) ||
+        !pd_codec_rd_secret(sec, "wifi.", "ap_password", s->ap_pass, sizeof(s->ap_pass) - 1, 8, e) ||
+        !pd_codec_rd_ip(sec, "wifi.", "ap_ip", s->ap_ip, sizeof(s->ap_ip), true, e)) {
         return false;
     }
     s->ap_mode = (pd_ap_mode_t)mode;
@@ -293,20 +162,6 @@ static bool patch_wifi(pd_settings_t *s, const cJSON *sec, verr_t *e)
     return true;
 }
 
-/** Applies the "printer" section of a patch. */
-static bool patch_printer(pd_settings_t *s, const cJSON *sec, verr_t *e)
-{
-    if (sec == NULL) {
-        return true;
-    }
-    return rd_str(sec, "printer.", "name", s->pr_name, sizeof(s->pr_name), 0, true, e) &&
-           rd_str(sec, "printer.", "serial", s->pr_serial, sizeof(s->pr_serial), 0, true, e) &&
-           rd_ip(sec, "printer.", "ip", s->pr_ip, sizeof(s->pr_ip), false, e) &&
-           rd_secret(sec, "printer.", "access_code", s->pr_code, sizeof(s->pr_code), 1, e) &&
-           rd_str(sec, "printer.", "model", s->pr_model, sizeof(s->pr_model), 0, true, e) &&
-           pd_codec_rd_bool(sec, "printer.", "auto_address", &s->auto_address, e);
-}
-
 /** Applies the "ha" section of a patch. */
 static bool patch_ha(pd_settings_t *s, const cJSON *sec, verr_t *e)
 {
@@ -314,10 +169,10 @@ static bool patch_ha(pd_settings_t *s, const cJSON *sec, verr_t *e)
         return true;
     }
     return pd_codec_rd_bool(sec, "ha.", "enabled", &s->ha_enabled, e) &&
-           rd_str(sec, "ha.", "host", s->ha_host, sizeof(s->ha_host), 0, true, e) &&
+           pd_codec_rd_str(sec, "ha.", "host", s->ha_host, sizeof(s->ha_host), 0, true, e) &&
            pd_codec_rd_u16(sec, "ha.", "port", 1, 65535, &s->ha_port, e) &&
-           rd_str(sec, "ha.", "user", s->ha_user, sizeof(s->ha_user), 0, true, e) &&
-           rd_secret(sec, "ha.", "password", s->ha_pass, sizeof(s->ha_pass), 1, e) &&
+           pd_codec_rd_str(sec, "ha.", "user", s->ha_user, sizeof(s->ha_user), 0, true, e) &&
+           pd_codec_rd_secret(sec, "ha.", "password", s->ha_pass, sizeof(s->ha_pass), 1, e) &&
            pd_codec_rd_bool(sec, "ha.", "discovery", &s->ha_discovery, e);
 }
 
@@ -348,21 +203,16 @@ static bool patch_settings(pd_settings_t *s, const cJSON *root, char *err, size_
         !pd_codec_rd_section(root, "wifi", &sec, &ve) || !patch_wifi(s, sec, &ve)) {
         return false;
     }
-    if (cJSON_GetObjectItemCaseSensitive(root, "source") != NULL) {
-        int src = (int)s->source; /* Source index. */
-        if (!pd_codec_rd_enum(root, "", "source", s_sources, COUNT_OF(s_sources), &src, &ve)) {
-            return false;
-        }
-        s->source = (pd_source_t)src;
+    if (!pd_ext_settings_patch(PD_EXT_SETTINGS_BEFORE_HA, s, &before, root, load, err, err_len)) {
+        return false;
     }
-    if (!pd_codec_rd_section(root, "printer", &sec, &ve) || !patch_printer(s, sec, &ve) ||
-        !pd_codec_rd_section(root, "ha", &sec, &ve) || !patch_ha(s, sec, &ve)) {
+    if (!pd_codec_rd_section(root, "ha", &sec, &ve) || !patch_ha(s, sec, &ve)) {
         return false;
     }
     if (s->ha_enabled && s->ha_host[0] == '\0') {
         return pd_codec_bad(&ve, "ha.host is needed when Home Assistant is enabled");
     }
-    if (!pd_ext_settings_patch(s, &before, root, load, err, err_len)) {
+    if (!pd_ext_settings_patch(PD_EXT_SETTINGS_AFTER_HA, s, &before, root, load, err, err_len)) {
         return false;
     }
     s->version = PD_SETTINGS_VERSION;
@@ -373,26 +223,11 @@ static bool patch_settings(pd_settings_t *s, const cJSON *root, char *err, size_
  * Serialization
  * ---------------------------------------------------------------------------------------- */
 
-/**
- * Adds one secret to an object. With credentials the text is written under key. Without them
- * the text is left out and a boolean "<key>_set" is written.
- */
-static bool add_secret(cJSON *o, const char *key, const char *value, bool credentials)
-{
-    char flag[32]; /* Name of the "_set" member. */
-
-    if (credentials) {
-        return cJSON_AddStringToObject(o, key, value) != NULL;
-    }
-    snprintf(flag, sizeof(flag), "%s_set", key);
-    return cJSON_AddBoolToObject(o, flag, value[0] != '\0') != NULL;
-}
-
 /** Builds the full settings document. Caller frees the result with cJSON_Delete(). */
 static cJSON *settings_tree(const pd_settings_t *s, bool credentials)
 {
     cJSON *root = cJSON_CreateObject(); /* Document root. */
-    cJSON *dev, *wifi, *pr, *ha; /* Section objects. */
+    cJSON *dev, *wifi, *ha; /* Section objects. */
     bool ok = root != NULL;             /* True while no allocation failed. */
 
     if (!ok) {
@@ -406,27 +241,21 @@ static cJSON *settings_tree(const pd_settings_t *s, bool credentials)
 
     wifi = cJSON_AddObjectToObject(root, "wifi");
     ok = ok && wifi != NULL && cJSON_AddStringToObject(wifi, "ssid", s->sta_ssid) &&
-         add_secret(wifi, "password", s->sta_pass, credentials) &&
+         pd_codec_add_secret(wifi, "password", s->sta_pass, credentials) &&
          cJSON_AddStringToObject(wifi, "ap_mode", s_ap_modes[s->ap_mode]) &&
          cJSON_AddStringToObject(wifi, "ap_ssid", s->ap_ssid) &&
-         add_secret(wifi, "ap_password", s->ap_pass, credentials) &&
+         pd_codec_add_secret(wifi, "ap_password", s->ap_pass, credentials) &&
          cJSON_AddStringToObject(wifi, "ap_ip", s->ap_ip);
 
-    ok = ok && cJSON_AddStringToObject(root, "source", s_sources[s->source]);
-
-    pr = cJSON_AddObjectToObject(root, "printer");
-    ok = ok && pr != NULL && cJSON_AddStringToObject(pr, "name", s->pr_name) &&
-         cJSON_AddStringToObject(pr, "serial", s->pr_serial) && cJSON_AddStringToObject(pr, "ip", s->pr_ip) &&
-         add_secret(pr, "access_code", s->pr_code, credentials) &&
-         cJSON_AddStringToObject(pr, "model", s->pr_model) && cJSON_AddBoolToObject(pr, "auto_address", s->auto_address);
+    ok = ok && pd_ext_settings_json(PD_EXT_SETTINGS_BEFORE_HA, root, s, credentials);
 
     ha = cJSON_AddObjectToObject(root, "ha");
     ok = ok && ha != NULL && cJSON_AddBoolToObject(ha, "enabled", s->ha_enabled) &&
          cJSON_AddStringToObject(ha, "host", s->ha_host) && cJSON_AddNumberToObject(ha, "port", s->ha_port) &&
-         cJSON_AddStringToObject(ha, "user", s->ha_user) && add_secret(ha, "password", s->ha_pass, credentials) &&
+         cJSON_AddStringToObject(ha, "user", s->ha_user) && pd_codec_add_secret(ha, "password", s->ha_pass, credentials) &&
          cJSON_AddBoolToObject(ha, "discovery", s->ha_discovery);
 
-    ok = ok && pd_ext_settings_json(root, s);
+    ok = ok && pd_ext_settings_json(PD_EXT_SETTINGS_AFTER_HA, root, s, credentials);
     if (!ok) {
         cJSON_Delete(root);
         return NULL;
@@ -527,13 +356,6 @@ static uint32_t diff_mask(const pd_settings_t *a, const pd_settings_t *b)
     if (strcmp(a->sta_ssid, b->sta_ssid) || strcmp(a->sta_pass, b->sta_pass) || a->ap_mode != b->ap_mode ||
         strcmp(a->ap_ssid, b->ap_ssid) || strcmp(a->ap_pass, b->ap_pass) || strcmp(a->ap_ip, b->ap_ip)) {
         m |= PD_CHG_WIFI;
-    }
-    if (a->source != b->source) {
-        m |= PD_CHG_SOURCE;
-    }
-    if (strcmp(a->pr_name, b->pr_name) || strcmp(a->pr_serial, b->pr_serial) || strcmp(a->pr_ip, b->pr_ip) ||
-        strcmp(a->pr_code, b->pr_code) || strcmp(a->pr_model, b->pr_model) || a->auto_address != b->auto_address) {
-        m |= PD_CHG_PRINTER;
     }
     if (a->ha_enabled != b->ha_enabled || strcmp(a->ha_host, b->ha_host) || a->ha_port != b->ha_port ||
         strcmp(a->ha_user, b->ha_user) || strcmp(a->ha_pass, b->ha_pass) || a->ha_discovery != b->ha_discovery) {
@@ -846,8 +668,7 @@ esp_err_t pd_settings_factory_reset(void)
     }
     xSemaphoreGive(s_wr);
     if (err == ESP_OK) {
-        pd_settings_changed(PD_CHG_DEVICE | PD_CHG_WIFI | PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HA |
-                            PD_EXT_SETTINGS_CHANGE_MASK);
+        pd_settings_changed(PD_CHG_DEVICE | PD_CHG_WIFI | PD_CHG_HA | PD_EXT_SETTINGS_CHANGE_MASK);
     }
     return err;
 }
@@ -856,29 +677,21 @@ esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip)
 {
     pd_settings_t cand;  /* Candidate record with the new printer IP. */
     uint32_t mask = 0;   /* Changed groups. */
-    esp_err_t res;       /* Result of the commit. */
+    bool changed = false; /* True when the extension changed the candidate. */
+    esp_err_t res;       /* Result of the hook or the commit. */
     char msg[96];        /* Error message, only logged. */
 
     if (s_lock == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (serial == NULL || ip == NULL || strlen(ip) >= PD_LEN_IP || !valid_ipv4(ip, NULL)) {
-        return ESP_ERR_INVALID_ARG;
-    }
     xSemaphoreTake(s_wr, portMAX_DELAY);
     pd_settings_get(&cand);
-    /* The record may have changed since SSDP matched the printer, so check it under the writer lock. */
-    if (cand.source != PD_SRC_BAMBU || !cand.auto_address || cand.pr_serial[0] == '\0' ||
-        strcasecmp(cand.pr_serial, serial) != 0) {
+    /* The record may have changed since SSDP matched the printer, so the extension checks it under the writer lock. */
+    res = pd_ext_settings_printer_ip(&cand, serial, ip, &changed);
+    if (res != ESP_OK || !changed) {
         xSemaphoreGive(s_wr);
-        return ESP_ERR_INVALID_STATE;
+        return res;
     }
-    if (strcmp(cand.pr_ip, ip) == 0) {
-        xSemaphoreGive(s_wr);
-        return ESP_OK;
-    }
-    memset(cand.pr_ip, 0, sizeof(cand.pr_ip));
-    memcpy(cand.pr_ip, ip, strlen(ip));
     msg[0] = '\0';
     res = commit_candidate(&cand, true, &mask, msg, sizeof(msg));
     xSemaphoreGive(s_wr);
