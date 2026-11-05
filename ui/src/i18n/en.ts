@@ -211,7 +211,7 @@ export const en = {
   cn_set_sig: 'Its Wi-Fi signal is {0}\u00a0dBm.',
   cn_set_sig_relay: 'Relay Wi-Fi signal: {0}\u00a0dBm.',
   cn_set_sig_cmp: 'Relay Wi-Fi signal: {0}\u00a0dBm, this device: {1}\u00a0dBm.',
-  cn_lead_hint: 'The Panda device with the best Wi-Fi signal holds the printer connection. A better device takes over after it is 6 dB stronger for a minute and the current relay has led for 10 minutes.',
+  cn_lead_hint: 'One Panda device keeps the printer connection. Another device takes over only when the relay signal is below -75 dBm and the other device is at least 6 dB stronger for a full minute, after the relay has led for 10 minutes, or when the relay cannot keep its printer connection.',
   pm_manual: 'The bar shows custom color',
   pm_music: 'The bar reacts to sound',
   pm_ha: 'Printer data from Home Assistant',

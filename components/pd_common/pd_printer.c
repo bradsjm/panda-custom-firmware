@@ -42,11 +42,11 @@ static struct {
 } s_cur;
 /** Housekeeping task handle. */
 static TaskHandle_t s_task;
-/** Set by pd_printer_apply when the task has to re-read the settings. */
+/** Set under s_lock by the task's producers when it has to re-read the settings. Cleared under s_lock by the task. */
 static volatile bool s_reconf;
-/** Set by pd_printer_apply when the change group includes the printer binding. */
+/** Set under s_lock with s_reconf when the change group includes the printer binding. */
 static volatile bool s_retry;
-/** True while the relay task allows the direct Bambu connection. */
+/** True while the relay task allows the direct Bambu connection. Written under s_lock, read by reconfigure(). */
 static volatile bool s_direct;
 
 /** Sets the link under the lock. Returns true on a change and gives the old value. Lock held. */
@@ -215,12 +215,20 @@ bool pd_printer_bambu_feed(uint32_t epoch, const char *json, size_t len)
 
 void pd_printer_relay_direct(bool direct)
 {
-    if (direct == s_direct) {
+    /* True when this call changes the role that the last reconfigure() saw. */
+    bool changed;
+    if (!s_lock) {
         return;
     }
-    s_direct = direct;
-    s_reconf = true;
-    if (s_task) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    changed = direct != s_direct;
+    if (changed) {
+        s_direct = direct;
+        /* The task consumes the request under the same lock, so this set cannot be lost. */
+        s_reconf = true;
+    }
+    xSemaphoreGive(s_lock);
+    if (changed && s_task) {
         xTaskNotifyGive(s_task);
     }
 }
@@ -404,11 +412,16 @@ static void printer_task(void *arg)
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(TICK_MS));
-        if (s_reconf) {
-            /* Retry flag captured before it is cleared. */
-            bool retry = s_retry;
-            s_reconf = false;
-            s_retry = false;
+        /* Reconfigure request and retry request. Both flags are read and cleared together under s_lock. */
+        bool reconf, retry;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        reconf = s_reconf;
+        retry = s_retry;
+        s_reconf = false;
+        s_retry = false;
+        xSemaphoreGive(s_lock);
+        if (reconf) {
+            /* Runs without the lock: reconfigure() takes it and calls other modules. */
             reconfigure(retry);
         }
 
@@ -472,10 +485,12 @@ void pd_printer_apply(uint32_t mask)
     if (!(mask & (PD_CHG_SOURCE | PD_CHG_PRINTER)) || !s_task) {
         return;
     }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
     if (mask & PD_CHG_PRINTER) {
         s_retry = true;
     }
     s_reconf = true;
+    xSemaphoreGive(s_lock);
     xTaskNotifyGive(s_task);
 }
 

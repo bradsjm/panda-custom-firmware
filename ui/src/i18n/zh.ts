@@ -212,7 +212,7 @@ export const zh: Partial<Record<Key, string>> = {
   cn_set_sig: '本设备 Wi-Fi 信号为 {0}\u00a0dBm。',
   cn_set_sig_relay: '中继 Wi-Fi 信号：{0}\u00a0dBm。',
   cn_set_sig_cmp: '中继 Wi-Fi 信号：{0}\u00a0dBm，本设备：{1}\u00a0dBm。',
-  cn_lead_hint: 'Wi-Fi 信号最好的 Panda 设备保持打印机连接。当另一台设备的信号连续一分钟强出 6 dB，且当前中继已领先 10 分钟后，该设备接管连接。',
+  cn_lead_hint: '由一台 Panda 设备保持打印机连接。只有当另一台设备比中继信号强至少 6 dB、中继信号低于 -75 dBm 且此优势持续满一分钟，并且中继已工作 10 分钟后，该设备才会接管连接；中继无法保持打印机连接时也会接管。',
   pm_manual: '灯条显示“我的颜色”',
   pm_music: '灯条随声音变化',
   pm_ha: '打印机数据来自 Home Assistant',

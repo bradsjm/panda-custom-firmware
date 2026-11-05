@@ -647,11 +647,11 @@ All multi-byte values are little-endian.
 |---|---|---|
 | 0 | 4 | Magic ASCII `PDSR`. |
 | 4 | 1 | Protocol major version, `1`. A packet with another major version is dropped. |
-| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. Revision `2` adds the RSSI field. |
+| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. Revision `2` adds the RSSI field. Revision `3` adds field 19 to CLAIM. |
 | 6 | 1 | Type: `1` CLAIM, `2` SNAPSHOT, `3` REQUEST_FULL. |
 | 7 | 24 | Printer serial, zero-padded. The field must contain a zero byte and must not be empty. |
 | 31 | 6 | Station MAC of the sender. |
-| 37 | … | Body. SNAPSHOT has the fields below. CLAIM and REQUEST_FULL carry only field 18 (RSSI). A revision 1 device sends no body for them and ignores the extra bytes. |
+| 37 | … | Body. SNAPSHOT has the fields below. CLAIM carries field 18 (RSSI) then field 19. REQUEST_FULL carries only field 18. A revision 1 device sends no body for CLAIM and REQUEST_FULL and ignores the extra bytes. |
 
 ### SNAPSHOT body
 
@@ -687,40 +687,87 @@ A device reads field 18 from the body of every packet type. A missing field, a f
 not 1, or the value `-128` means the RSSI is unknown. An unknown RSSI ranks below every real value.
 A malformed field 18 rejects a SNAPSHOT but not a CLAIM or a REQUEST_FULL.
 
+### CLAIM body
+
+A CLAIM carries field 18 (RSSI), then field 19.
+
+| Id | Name | Len | Value |
+|---|---|---|---|
+| 19 | ELECT | 2 | Byte 0: flags. Bit 0 `incumbent`; other bits are `0` when sent and ignored when received. Byte 1: int8 election RSSI in dBm, `-128` when unknown. |
+
+A revision 3 CLAIM always carries exactly one field 19. A revision 3 or later device rejects a CLAIM
+without exactly one valid field 19 of length 2. A `direct` device sets `incumbent` while its own link
+is connecting or waiting; every other CLAIM clears it. The election RSSI is the frozen score of the
+sender. SNAPSHOT and REQUEST_FULL do not carry field 19.
+
+A revision 1 or 2 CLAIM still decodes, with `incumbent` false and the election RSSI equal to its
+field 18 value. A SNAPSHOT always counts as incumbent evidence. An older build skips field 19 as an
+unknown id.
+
 ### Roles
 
 | Role | Behavior |
 |---|---|
-| `off` | No printer is bound, or the station is down. |
+| `off` | No printer is bound, the station is down, or the sharing socket is not open. |
 | `listen` | Waits 3 s plus up to 2 s of jitter after it becomes active, then claims or follows. |
 | `claim` | Sends CLAIM every 1 s and holds for at least 2 s. It connects after 5 s without a SNAPSHOT. |
-| `direct` | Holds the printer connection. It sends SNAPSHOT every 2 s and on each change, at most every 0.5 s. While its own link is connecting or waiting it sends CLAIM instead. |
-| `follow` | Applies the snapshot of the best device and does not connect. |
+| `direct` | Holds the printer connection. It sends SNAPSHOT every 2 s and on each change, at most every 0.5 s. While its own link is connecting or waiting it sends CLAIM every 1 s instead, marked `incumbent`. |
+| `follow` | Applies the snapshot of the relay it follows and does not connect. |
 
-Leader choice has two rules. The relay is the device with the best Wi-Fi signal, and a working relay
-is not replaced for a small difference.
+Leader choice uses two fixed orders. Neither order consults the live signal of a working relay, so a
+small signal difference never changes the relay.
 
-- Base order, for devices without a working relay: the higher protocol revision, then the higher
-  RSSI (unknown ranks lowest), then the lower MAC. A device becomes a follower of a device that ranks
-  above it. This order applies when the devices start, when the relay stops, and while a relay still
-  connects (link `connecting` or `waiting`).
-- A working relay (`direct` with link `live`, `stale`, or `offline`) is replaced only by a challenger
-  with the same or a higher revision. A higher revision wins at once. At the same revision the
-  challenger needs an RSSI of at least the relay RSSI plus `PD_RELAY_RSSI_MARGIN_DB` (6 dB), and the
-  relay must have been `direct` for at least `PD_RELAY_MIN_LEAD_US` (10 min).
-- A follower learns the relay RSSI from the SNAPSHOTs and counts the lead time from the first
-  SNAPSHOT of that relay MAC. It claims only after its own RSSI stayed at or above the relay RSSI plus
-  6 dB for `PD_RELAY_RSSI_HOLD_US` (60 s) without a break, and the relay has led for 10 min. A sample
-  below the margin restarts the 60 s.
-- The relay yields (`direct` to `follow`) when it hears a CLAIM that meets the same margin and lead
-  rule against its own RSSI. A CLAIM from a challenger below the margin does not displace it. The relay
-  keeps sending SNAPSHOTs and the claimant becomes a follower again when it hears them.
-- When two devices both send SNAPSHOTs, the higher revision and then the lower MAC keeps the
-  connection. The signal does not decide this case.
+- Candidate order C, for devices without a fresh incumbent: the higher protocol revision, then the
+  higher frozen election RSSI (unknown ranks lowest), then the lower MAC. A device freezes its score
+  from the current smoothed RSSI when its listen interval expires, and keeps it unchanged in
+  `follow`, `claim`, and `direct`. It refreshes and freezes the score again only at three events:
+  when a follower starts a qualified signal takeover, when a leader yields for signal, or when a
+  leader withdraws for health. The score clears on `off` and on a serial change.
+- Incumbent order I, for a heard SNAPSHOT or `incumbent` CLAIM: the higher protocol revision, then
+  the lower MAC. RSSI never takes part. A `direct` device that hears an incumbent above itself by
+  this order yields before any other record filtering, whatever its own link state. Two leaders
+  therefore keep the same one.
+- A device keeps two records: the best fresh (10 s) candidate by order C and the best fresh (10 s)
+  incumbent by order I, each with its IP and receive time. The same MAC refreshes its own record, and
+  a different MAC replaces a fresh record only when it ranks higher in that order. An incumbent
+  record also says whether its last packet was a SNAPSHOT (`working`) or a CLAIM (`connecting`).
+- At the end of `listen`, a device that is auth-locked or in hold-off follows. Otherwise it follows a
+  fresh incumbent unless signal takeover qualifies, or a fresh candidate that beats it by order C;
+  with neither it claims.
+- A `claim` device follows on an auth lock, on a fresh incumbent unless signal takeover qualifies, or
+  on a fresh candidate that beats it by order C. It connects after the 2 s hold and 5 s without any
+  SNAPSHOT.
+- A follower claims only when it is not auth-locked, not in hold-off, and either a fresh working
+  incumbent exists and signal takeover qualifies, or no fresh incumbent exists and no fresh
+  candidate beats it by order C. A follower never claims against a connecting incumbent.
+- A candidate never displaces a connecting or working incumbent by order C, and a higher revision
+  alone does not displace it either.
+- A follower starts a signal takeover only when the followed working relay is present, both current
+  RSSIs are known, the relay RSSI is strictly below `PD_RELAY_WEAK_DBM` (-75 dBm), and the own RSSI
+  is at least 6 dB above it. The margin must hold for 60 s without a break and the relay must have
+  led for 10 min (`PD_RELAY_MIN_LEAD_US`); one failing sample restarts the 60 s. The takeover also
+  requires that no fresh candidate beats the follower by candidate order C, using the follower's
+  current RSSI as the would-be score.
+- A `direct` device yields for signal on a fresh non-incumbent CLAIM of the same revision when both
+  current RSSIs are known, its own RSSI is strictly below -75 dBm, the claimant is at least 6 dB
+  above it, its own link is working (`live`, `stale`, or `offline`), and it has led for 10 min. It
+  then follows and refreshes its score.
+- Healthy means the own link is `live` or `waiting`; an established session can need up to 5 min for
+  its first full report. `connecting`, `stale`, `offline`, and `off` are unhealthy. A `direct` device
+  starts one timer at the first unhealthy sample and clears it on any healthy sample. At
+  min(`PD_RELAY_UNHEALTHY_US` (120 s) doubled once per earlier failure, `PD_RELAY_UNHEALTHY_MAX_US`
+  (1 h)) of continuous unhealthy time it follows, refreshes its score, sets a hold-off until 20 s
+  later (`PD_RELAY_HOLDOFF_US`), and adds one to its failure count, which saturates. An own `live`
+  link resets the failure count. The count and the hold-off survive an `off` caused by station or
+  socket loss and clear on a serial change or a retry.
 
-A device with a rejected access code never claims. When the relay stops, the best remaining device by
-base order claims within a few seconds and the other devices keep their last data until its first
-SNAPSHOT arrives.
+The rules cannot guarantee one printer session at every instant. A partition or lost broadcast can
+leave two devices connected for a short time; they converge after the packets arrive. A fleet with
+revision 2 and revision 3 devices gets the full rules only after every device runs revision 3.
+
+A device with a rejected access code follows and never claims. When the relay stops, the best
+remaining device by candidate order claims within a few seconds and the other devices keep their last
+data until its first SNAPSHOT arrives.
 
 A device counts a peer as gone 10 s after its last CLAIM or SNAPSHOT. Wi-Fi power save is off on every
 device, because modem sleep drops broadcast frames. A device that starts a printer session keeps the

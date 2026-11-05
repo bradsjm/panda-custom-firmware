@@ -311,7 +311,7 @@ typedef struct {
 
 /** Printer-data sharing role of this device for its bound printer. Order is the wire order of the state document. */
 typedef enum {
-    PD_RELAY_OFF = 0, /**< No printer is bound, or the station is down. */
+    PD_RELAY_OFF = 0, /**< No printer is bound, the station is down, or the sharing socket is not open. */
     PD_RELAY_LISTEN,  /**< Waiting out the listen time before it claims the connection. */
     PD_RELAY_CLAIM,   /**< Claiming the connection, waiting for other devices to stand back. */
     PD_RELAY_DIRECT,  /**< Holds the printer connection and sends the snapshot. */

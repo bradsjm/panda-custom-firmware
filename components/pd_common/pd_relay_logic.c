@@ -11,6 +11,10 @@
 
 /** Bytes of the RSSI TLV: id, length, and the int8 value. */
 #define RSSI_TLV_LEN 3
+/** Bytes of the ELECT TLV of a CLAIM: id, length, the flags byte, and the int8 election RSSI. */
+#define ELECT_TLV_LEN 4
+/** First protocol revision whose CLAIM carries the ELECT field. */
+#define ELECT_FIRST_REV 3
 /** Bytes of a SNAPSHOT body other than the job name: the fixed TLVs (RSSI included) and the two-byte JOB header. */
 #define SNAP_FIXED_LEN (79 + RSSI_TLV_LEN)
 
@@ -98,10 +102,16 @@ static void put_tlv_f32(uint8_t *buf, size_t *o, uint8_t id, float v)
 }
 
 size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const char *serial,
-                       const pd_relay_rank_t *self, const pd_printer_snapshot_t *snap, int64_t now_us)
+                       const pd_relay_rank_t *self, const pd_printer_snapshot_t *snap,
+                       const pd_relay_elect_t *elect, int64_t now_us)
 {
-    /* A snapshot goes into the body; the other types have only the RSSI field after the header. */
+    /* A snapshot goes into the body; the other types have only the RSSI field, and a CLAIM the ELECT field, after the header. */
     bool with_snap = type == PD_RELAY_T_SNAPSHOT && snap != NULL;
+    /* A CLAIM carries the ELECT field after the RSSI field. */
+    bool with_elect = type == PD_RELAY_T_CLAIM;
+    if (with_elect && elect == NULL) {
+        return 0;
+    }
     /* Length of the job name without its zero, at most 63. */
     size_t job_len = 0;
     if (with_snap) {
@@ -110,7 +120,8 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
         }
     }
     /* Length of the packet, and the write cursor. */
-    size_t need = PD_RELAY_HDR_LEN + (with_snap ? SNAP_FIXED_LEN + job_len : RSSI_TLV_LEN);
+    size_t need = PD_RELAY_HDR_LEN + (with_snap ? SNAP_FIXED_LEN + job_len : RSSI_TLV_LEN) +
+                  (with_elect ? ELECT_TLV_LEN : 0);
     size_t o;
     if (cap < need) {
         return 0;
@@ -135,6 +146,15 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
     o = PD_RELAY_HDR_LEN;
     if (!with_snap) {
         put_tlv_u8(buf, &o, PD_RELAY_TLV_RSSI, (uint8_t)self->rssi);
+        if (with_elect) {
+            /* Flags and election RSSI of this CLAIM. */
+            uint8_t flags = elect->incumbent ? PD_RELAY_ELECT_INCUMBENT : 0;
+            int8_t score = elect->rssi;
+            buf[o++] = PD_RELAY_TLV_ELECT;
+            buf[o++] = 2;
+            buf[o++] = flags;
+            buf[o++] = (uint8_t)score;
+        }
         return o;
     }
 
@@ -173,11 +193,26 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
     return o;
 }
 
-/** Reads the RSSI field from the body of a packet. Returns PD_RELAY_RSSI_UNKNOWN when it is missing or malformed. */
-static int8_t body_rssi(const uint8_t *buf, size_t len)
+/** Fields that the header decoder reads from the body of a packet. */
+typedef struct {
+    int8_t rssi;         /**< Value of the first RSSI field, PD_RELAY_RSSI_UNKNOWN when missing or malformed. */
+    bool rssi_seen;      /**< An RSSI field was found. */
+    unsigned elect_n;    /**< Number of ELECT fields, valid or not. */
+    bool elect_ok;       /**< Every ELECT field had length 2. */
+    uint8_t elect[2];    /**< Flags byte and election RSSI of the last ELECT field with length 2. */
+} body_fields_t;
+
+/** Scans the body of a packet for the RSSI and ELECT fields. A field that runs past the end stops the scan. */
+static void scan_body(const uint8_t *buf, size_t len, body_fields_t *out)
 {
     /* Read cursor over the body. */
     size_t o = PD_RELAY_HDR_LEN;
+    out->rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
+    out->rssi_seen = false;
+    out->elect_n = 0;
+    out->elect_ok = true;
+    out->elect[0] = 0;
+    out->elect[1] = 0;
     while (len - o >= 2) {
         /* Field id and value length. */
         uint8_t id = buf[o];
@@ -185,12 +220,20 @@ static int8_t body_rssi(const uint8_t *buf, size_t len)
         if (len - o - 2 < tl) {
             break;
         }
-        if (id == PD_RELAY_TLV_RSSI) {
-            return tl == 1 ? (int8_t)buf[o + 2] : (int8_t)PD_RELAY_RSSI_UNKNOWN;
+        if (id == PD_RELAY_TLV_RSSI && !out->rssi_seen) {
+            out->rssi_seen = true;
+            out->rssi = tl == 1 ? (int8_t)buf[o + 2] : (int8_t)PD_RELAY_RSSI_UNKNOWN;
+        } else if (id == PD_RELAY_TLV_ELECT) {
+            out->elect_n++;
+            if (tl == 2) {
+                out->elect[0] = buf[o + 2];
+                out->elect[1] = buf[o + 3];
+            } else {
+                out->elect_ok = false;
+            }
         }
         o += 2u + tl;
     }
-    return (int8_t)PD_RELAY_RSSI_UNKNOWN;
 }
 
 bool pd_relay_decode_hdr(const uint8_t *buf, size_t len, pd_relay_hdr_t *out)
@@ -206,10 +249,26 @@ bool pd_relay_decode_hdr(const uint8_t *buf, size_t len, pd_relay_hdr_t *out)
     if (zero == NULL || zero == buf + 7) {
         return false;
     }
+    /* Body fields: the RSSI and the ELECT field. */
+    body_fields_t body;
+    scan_body(buf, len, &body);
     out->type = (pd_relay_type_t)buf[6];
     out->from.rev = buf[5];
-    out->from.rssi = body_rssi(buf, len);
+    out->from.rssi = body.rssi;
     memcpy(out->from.mac, buf + 31, sizeof(out->from.mac));
+    out->elect.incumbent = false;
+    out->elect.rssi = body.rssi;
+    if (out->type == PD_RELAY_T_SNAPSHOT) {
+        /* A SNAPSHOT is always incumbent evidence. */
+        out->elect.incumbent = true;
+    } else if (out->type == PD_RELAY_T_CLAIM && buf[5] >= ELECT_FIRST_REV) {
+        /* A revision 3 CLAIM needs exactly one valid ELECT field. */
+        if (body.elect_n != 1 || !body.elect_ok) {
+            return false;
+        }
+        out->elect.incumbent = (body.elect[0] & PD_RELAY_ELECT_INCUMBENT) != 0;
+        out->elect.rssi = (int8_t)body.elect[1];
+    }
     memset(out->serial, 0, sizeof(out->serial));
     memcpy(out->serial, buf + 7, (size_t)(zero - (buf + 7)));
     return true;
@@ -398,11 +457,7 @@ int pd_relay_rank_cmp(const pd_relay_rank_t *a, const pd_relay_rank_t *b)
     return c < 0 ? 1 : c > 0 ? -1 : 0;
 }
 
-/**
- * Compares two ranks by revision and MAC only. Two devices that both hold a working relay use this
- * order, so a fluctuating signal never decides which of them keeps the connection.
- */
-static int rank_cmp_stable(const pd_relay_rank_t *a, const pd_relay_rank_t *b)
+int pd_relay_incumbent_cmp(const pd_relay_rank_t *a, const pd_relay_rank_t *b)
 {
     if (a->rev != b->rev) {
         return a->rev > b->rev ? 1 : -1;
@@ -428,18 +483,30 @@ static void reset_relay_track(pd_relay_logic_t *rl)
     rl->hold_since_us = 0;
 }
 
+/** Forgets every peer record, the frozen score, and the per-role timers. Health state stays. */
+static void reset_election(pd_relay_logic_t *rl)
+{
+    rl->cand.valid = false;
+    rl->inc.valid = false;
+    rl->snap_valid = false;
+    rl->heard_snap_us = 0;
+    rl->elect_valid = false;
+    rl->yield_pending = false;
+    rl->unhealthy_since_us = 0;
+    reset_relay_track(rl);
+}
+
 void pd_rl_config(pd_relay_logic_t *rl, bool active, const char *serial, bool clear_lock, int64_t now_us,
                   uint32_t jitter_us)
 {
     rl->active = active;
     if (strcasecmp(rl->serial, serial) != 0) {
-        /* Another printer: forget every peer and start the role decision again. */
+        /* Another printer: forget every peer, the score, and the health state, and start the role decision again. */
         snprintf(rl->serial, sizeof(rl->serial), "%s", serial);
         rl->auth_lock = false;
-        rl->best_valid = false;
-        rl->snap_valid = false;
-        rl->heard_snap_us = 0;
-        reset_relay_track(rl);
+        reset_election(rl);
+        rl->fail_count = 0;
+        rl->holdoff_until_us = 0;
         rl->role = PD_RELAY_OFF;
         rl->role_since_us = now_us;
         rl->claim_sent_us = 0;
@@ -447,16 +514,15 @@ void pd_rl_config(pd_relay_logic_t *rl, bool active, const char *serial, bool cl
     }
     if (clear_lock) {
         rl->auth_lock = false;
+        rl->fail_count = 0;
+        rl->holdoff_until_us = 0;
     }
     if (!active) {
         if (rl->role != PD_RELAY_OFF) {
             rl->role = PD_RELAY_OFF;
             rl->role_since_us = now_us;
         }
-        rl->best_valid = false;
-        rl->snap_valid = false;
-        rl->heard_snap_us = 0;
-        reset_relay_track(rl);
+        reset_election(rl);
         return;
     }
     if (rl->role == PD_RELAY_OFF) {
@@ -469,19 +535,44 @@ void pd_rl_config(pd_relay_logic_t *rl, bool active, const char *serial, bool cl
     }
 }
 
-/** Returns true when a SNAPSHOT of a working relay was applied within PD_RELAY_PEER_US. */
-static bool relay_present(const pd_relay_logic_t *rl, int64_t now_us)
+/** Returns true when the peer record holds a sender heard within PD_RELAY_PEER_US. */
+static bool peer_fresh(const pd_relay_peer_t *p, int64_t now_us)
 {
-    return rl->snap_valid && now_us - rl->snap_us <= PD_RELAY_PEER_US;
+    return p->valid && now_us - p->us <= PD_RELAY_PEER_US;
 }
 
-/** Restarts, keeps, or clears the hold timer from the current RSSI margin over the followed relay. */
+/** Returns the own rank for the candidate order, with the given election RSSI. */
+static pd_relay_rank_t self_candidate_rank(const pd_relay_logic_t *rl, int8_t score)
+{
+    /* Own rank with the score in place of the current RSSI. */
+    pd_relay_rank_t r = rl->self;
+    r.rssi = score;
+    return r;
+}
+
+/** Returns true when a fresh candidate beats a device with the given election RSSI by the candidate order. */
+static bool candidate_beats(const pd_relay_logic_t *rl, int64_t now_us, int8_t score)
+{
+    /* Own rank with the score under test. */
+    pd_relay_rank_t me = self_candidate_rank(rl, score);
+    return peer_fresh(&rl->cand, now_us) && pd_relay_rank_cmp(&rl->cand.rank, &me) > 0;
+}
+
+/** Freezes the election RSSI to the current smoothed RSSI. */
+static void freeze_score(pd_relay_logic_t *rl)
+{
+    rl->elect_rssi = rl->self.rssi;
+    rl->elect_valid = true;
+}
+
+/** Restarts, keeps, or clears the hold timer from the current signal takeover conditions over the followed relay. */
 static void update_hold(pd_relay_logic_t *rl, int64_t now_us)
 {
-    /* Roles that can still decide to claim, and the margin of this sample. */
+    /* Roles that can still decide to claim, and the signal conditions of this sample. */
     bool deciding = rl->role == PD_RELAY_LISTEN || rl->role == PD_RELAY_CLAIM || rl->role == PD_RELAY_FOLLOW;
-    bool margin = deciding && relay_present(rl, now_us) && rl->self.rev == rl->snap_from.rev &&
-                  rl->self.rssi != PD_RELAY_RSSI_UNKNOWN &&
+    bool margin = deciding && pd_rl_peer_alive(rl, now_us) && rl->self.rev == rl->snap_from.rev &&
+                  rl->self.rssi != PD_RELAY_RSSI_UNKNOWN && rl->snap_from.rssi != PD_RELAY_RSSI_UNKNOWN &&
+                  (int)rl->snap_from.rssi < PD_RELAY_WEAK_DBM &&
                   (int)rl->self.rssi >= (int)rl->snap_from.rssi + PD_RELAY_RSSI_MARGIN_DB;
     if (!margin) {
         rl->hold_since_us = 0;
@@ -497,19 +588,67 @@ void pd_rl_set_rssi(pd_relay_logic_t *rl, int8_t dbm, int64_t now_us)
 }
 
 /**
- * Returns true when this device may take the connection from the working relay it follows: it has a
- * higher revision (at once), or the same revision and the RSSI margin held for PD_RELAY_RSSI_HOLD_US
- * while the relay led for at least PD_RELAY_MIN_LEAD_US. A lower revision never takes over.
+ * Returns true when this device may take the connection from the working relay it follows: same
+ * revision, and the signal conditions held for PD_RELAY_RSSI_HOLD_US while the relay led for at
+ * least PD_RELAY_MIN_LEAD_US. A different revision never takes over by signal.
  */
 static bool may_take_over(const pd_relay_logic_t *rl, int64_t now_us)
 {
     if (rl->self.rev != rl->snap_from.rev) {
-        return rl->self.rev > rl->snap_from.rev;
+        return false;
     }
     /* The relay led long enough, counted from its first SNAPSHOT. */
     bool led = rl->lead_valid && memcmp(rl->lead_mac, rl->snap_from.mac, sizeof(rl->lead_mac)) == 0 &&
                now_us - rl->lead_since_us >= PD_RELAY_MIN_LEAD_US;
     return led && rl->hold_since_us != 0 && now_us - rl->hold_since_us >= PD_RELAY_RSSI_HOLD_US;
+}
+
+/** Returns true when a signal takeover qualifies: a fresh working incumbent is followed and may_take_over() holds. */
+static bool signal_takeover(const pd_relay_logic_t *rl, int64_t now_us)
+{
+    return pd_rl_peer_alive(rl, now_us) && peer_fresh(&rl->inc, now_us) && rl->inc.working && may_take_over(rl, now_us);
+}
+
+/**
+ * Returns true when a DIRECT device with a working link has to yield its connection for signal: a
+ * fresh same-revision candidate is at least PD_RELAY_RSSI_MARGIN_DB better, this device is below
+ * PD_RELAY_WEAK_DBM, and it led for PD_RELAY_MIN_LEAD_US.
+ */
+static bool signal_yields(const pd_relay_logic_t *rl, int64_t now_us, bool working)
+{
+    return working && peer_fresh(&rl->cand, now_us) && rl->cand.rank.rev == rl->self.rev &&
+           rl->cand.rssi != PD_RELAY_RSSI_UNKNOWN && rl->self.rssi != PD_RELAY_RSSI_UNKNOWN &&
+           (int)rl->self.rssi < PD_RELAY_WEAK_DBM &&
+           (int)rl->cand.rssi >= (int)rl->self.rssi + PD_RELAY_RSSI_MARGIN_DB &&
+           now_us - rl->role_since_us >= PD_RELAY_MIN_LEAD_US;
+}
+
+/** Returns the unhealthy deadline after fail_count failures: PD_RELAY_UNHEALTHY_US doubled per failure, at most the maximum. */
+static int64_t unhealthy_deadline_us(uint8_t fail_count)
+{
+    /* From the sixth failure on the doubled value is above the maximum, and the shift stays in range. */
+    if (fail_count >= 6) {
+        return PD_RELAY_UNHEALTHY_MAX_US;
+    }
+    /* Doubled deadline. */
+    int64_t d = PD_RELAY_UNHEALTHY_US << fail_count;
+    return d > PD_RELAY_UNHEALTHY_MAX_US ? PD_RELAY_UNHEALTHY_MAX_US : d;
+}
+
+/** Records one packet in a peer record: the same sender refreshes it, a better one or a stale record is replaced. */
+static void record_peer(pd_relay_peer_t *p, const pd_relay_rank_t *rank, int8_t rssi, uint32_t ip, bool working,
+                        int64_t now_us, bool better)
+{
+    /* The same device keeps its record, so a changed signal updates the stored values. */
+    bool same = p->valid && memcmp(rank->mac, p->rank.mac, sizeof(p->rank.mac)) == 0;
+    if (!p->valid || now_us - p->us > PD_RELAY_PEER_US || same || better) {
+        p->valid = true;
+        p->rank = *rank;
+        p->rssi = rssi;
+        p->ip = ip;
+        p->us = now_us;
+        p->working = working;
+    }
 }
 
 pd_relay_heard_t pd_rl_heard(pd_relay_logic_t *rl, const pd_relay_hdr_t *h, uint32_t ip, uint32_t peer_job_gen,
@@ -523,16 +662,21 @@ pd_relay_heard_t pd_rl_heard(pd_relay_logic_t *rl, const pd_relay_hdr_t *h, uint
         return PD_RELAY_HEARD_IGNORED;
     }
     if (h->type == PD_RELAY_T_CLAIM || h->type == PD_RELAY_T_SNAPSHOT) {
-        /* The same device keeps its slot, so a changed signal updates the stored rank. */
-        bool same = memcmp(h->from.mac, rl->best.mac, sizeof(rl->best.mac)) == 0;
-        /* Track the best-ranked device for this serial. */
-        if (!rl->best_valid || now_us - rl->best_us > PD_RELAY_PEER_US || same ||
-            pd_relay_rank_cmp(&h->from, &rl->best) > 0) {
-            rl->best = h->from;
-            rl->best_ip = ip;
-            rl->best_us = now_us;
-            rl->best_valid = true;
-            rl->best_is_claim = h->type == PD_RELAY_T_CLAIM;
+        /* A SNAPSHOT is always incumbent evidence; a CLAIM is incumbent only when it says so. */
+        bool incumbent = h->type == PD_RELAY_T_SNAPSHOT || h->elect.incumbent;
+        /* Rank of the sender for the record: its election RSSI for a candidate. */
+        pd_relay_rank_t rank = h->from;
+        if (incumbent) {
+            /* Every incumbent that beats this DIRECT device by order I counts, before any record filtering. */
+            if (rl->role == PD_RELAY_DIRECT && pd_relay_incumbent_cmp(&h->from, &rl->self) > 0) {
+                rl->yield_pending = true;
+            }
+            record_peer(&rl->inc, &rank, h->from.rssi, ip, h->type == PD_RELAY_T_SNAPSHOT, now_us,
+                        pd_relay_incumbent_cmp(&rank, &rl->inc.rank) > 0);
+        } else {
+            rank.rssi = h->elect.rssi;
+            record_peer(&rl->cand, &rank, h->from.rssi, ip, false, now_us,
+                        pd_relay_rank_cmp(&rank, &rl->cand.rank) > 0);
         }
     }
     switch (h->type) {
@@ -546,7 +690,7 @@ pd_relay_heard_t pd_rl_heard(pd_relay_logic_t *rl, const pd_relay_hdr_t *h, uint
         /* Apply the snapshot of the device that is allowed to send it. */
         if (rl->snap_valid && now_us - rl->snap_us <= PD_RELAY_PEER_US &&
             memcmp(h->from.mac, rl->snap_from.mac, sizeof(rl->snap_from.mac)) != 0 &&
-            rank_cmp_stable(&h->from, &rl->snap_from) <= 0) {
+            pd_relay_incumbent_cmp(&h->from, &rl->snap_from) <= 0) {
             return PD_RELAY_HEARD_RECORDED;
         }
         *new_job = rl->snap_valid && memcmp(h->from.mac, rl->snap_from.mac, sizeof(rl->snap_from.mac)) == 0 &&
@@ -573,73 +717,95 @@ pd_relay_heard_t pd_rl_heard(pd_relay_logic_t *rl, const pd_relay_hdr_t *h, uint
 }
 
 /**
- * Returns true when the relay has to yield to the peer it heard last. A peer that sends SNAPSHOTs is
- * another relay and loses by revision and MAC. A challenger that sends CLAIMs beats a working relay
- * only by the revision, RSSI margin, and lead rules, and beats a relay that is still connecting by rank.
+ * Runs the DIRECT rules in order: auth lock, a better incumbent, a qualified signal challenger,
+ * and the unhealthy deadline. Moves the role to FOLLOW when one of them applies.
  */
-static bool relay_yields(const pd_relay_logic_t *rl, int64_t now_us, bool working)
+static void direct_rules(pd_relay_logic_t *rl, int64_t now_us, pd_link_t own_link, bool working)
 {
-    if (!rl->best_valid || now_us - rl->best_us > PD_RELAY_PEER_US) {
-        return false;
+    /* Links that count as healthy: an established session, also while it waits for its first full report. */
+    bool healthy = own_link == PD_LINK_LIVE || own_link == PD_LINK_WAITING;
+    if (own_link == PD_LINK_AUTH_FAILED) {
+        rl->auth_lock = true;
+        rl->role = PD_RELAY_FOLLOW;
+        return;
     }
-    if (!rl->best_is_claim) {
-        return rank_cmp_stable(&rl->best, &rl->self) > 0;
+    if (own_link == PD_LINK_LIVE) {
+        rl->fail_count = 0;
     }
-    if (!working) {
-        return pd_relay_rank_cmp(&rl->best, &rl->self) > 0;
+    if (rl->yield_pending) {
+        rl->role = PD_RELAY_FOLLOW;
+        return;
     }
-    if (rl->best.rev != rl->self.rev) {
-        return rl->best.rev > rl->self.rev;
+    if (signal_yields(rl, now_us, working)) {
+        freeze_score(rl);
+        rl->role = PD_RELAY_FOLLOW;
+        return;
     }
-    return rl->best.rssi != PD_RELAY_RSSI_UNKNOWN &&
-           (int)rl->best.rssi >= (int)rl->self.rssi + PD_RELAY_RSSI_MARGIN_DB &&
-           now_us - rl->role_since_us >= PD_RELAY_MIN_LEAD_US;
+    if (healthy) {
+        rl->unhealthy_since_us = 0;
+    } else if (rl->unhealthy_since_us == 0) {
+        rl->unhealthy_since_us = now_us;
+    } else if (now_us - rl->unhealthy_since_us >= unhealthy_deadline_us(rl->fail_count)) {
+        /* Withdraw: refresh the score, stay away from the claim for a while, and count the failure. */
+        freeze_score(rl);
+        rl->holdoff_until_us = now_us + PD_RELAY_HOLDOFF_US;
+        if (rl->fail_count < UINT8_MAX) {
+            rl->fail_count++;
+        }
+        rl->role = PD_RELAY_FOLLOW;
+    }
 }
 
 pd_relay_send_t pd_rl_tick(pd_relay_logic_t *rl, int64_t now_us, pd_link_t own_link, bool snap_changed)
 {
-    /* Peer facts that every rule below uses. */
-    bool best_alive = rl->best_valid && now_us - rl->best_us <= PD_RELAY_PEER_US;
-    bool outranked = best_alive && pd_relay_rank_cmp(&rl->best, &rl->self) > 0;
-    bool quiet = rl->heard_snap_us == 0 || now_us - rl->heard_snap_us >= PD_RELAY_QUIET_US;
-    /* A working relay is heard: its SNAPSHOTs decide, not the base order. */
-    bool relay = relay_present(rl, now_us);
-    /* Own link works, so this device is a working relay in DIRECT. */
-    bool working = own_link == PD_LINK_LIVE || own_link == PD_LINK_STALE || own_link == PD_LINK_OFFLINE;
     /* Role before the rules, to detect a change. */
     pd_relay_role_t was = rl->role;
-
     if (rl->role == PD_RELAY_OFF) {
         return PD_RELAY_SEND_NONE;
     }
     update_hold(rl, now_us);
+    /* Peer facts that every rule below uses. */
+    bool inc_alive = peer_fresh(&rl->inc, now_us);
+    bool takeover = signal_takeover(rl, now_us);
+    bool holdoff = now_us < rl->holdoff_until_us;
+    bool quiet = rl->heard_snap_us == 0 || now_us - rl->heard_snap_us >= PD_RELAY_QUIET_US;
+    /* Own link works, so this device is a working relay in DIRECT. */
+    bool working = own_link == PD_LINK_LIVE || own_link == PD_LINK_STALE || own_link == PD_LINK_OFFLINE;
+
     if (rl->role == PD_RELAY_LISTEN) {
         if (now_us >= rl->listen_until_us) {
-            bool stand_back = relay ? !may_take_over(rl, now_us) : outranked;
-            rl->role = (rl->auth_lock || stand_back) ? PD_RELAY_FOLLOW : PD_RELAY_CLAIM;
+            freeze_score(rl);
+            /* Stand back for a lock, the hold-off, an incumbent that the signal does not displace, or a better candidate. */
+            bool stand_back = rl->auth_lock || holdoff || (inc_alive && !takeover) ||
+                              candidate_beats(rl, now_us, rl->elect_rssi);
+            rl->role = stand_back ? PD_RELAY_FOLLOW : PD_RELAY_CLAIM;
         }
     } else if (rl->role == PD_RELAY_CLAIM) {
-        /* A claimant that still hears a SNAPSHOT keeps claiming only while it may take the relay over. */
-        bool stand_back = (relay && !quiet) ? !may_take_over(rl, now_us) : outranked;
-        if (rl->auth_lock || stand_back) {
+        bool stand_back = rl->auth_lock || (inc_alive && !takeover) || candidate_beats(rl, now_us, rl->elect_rssi);
+        if (stand_back) {
             rl->role = PD_RELAY_FOLLOW;
         } else if (now_us - rl->role_since_us >= PD_RELAY_CLAIM_HOLD_US && quiet) {
             rl->role = PD_RELAY_DIRECT;
         }
     } else if (rl->role == PD_RELAY_DIRECT) {
-        if (own_link == PD_LINK_AUTH_FAILED) {
-            rl->auth_lock = true;
-            rl->role = PD_RELAY_FOLLOW;
-        } else if (relay_yields(rl, now_us, working)) {
-            rl->role = PD_RELAY_FOLLOW;
+        direct_rules(rl, now_us, own_link, working);
+    } else if (rl->role == PD_RELAY_FOLLOW && !rl->auth_lock && !holdoff) {
+        if (inc_alive) {
+            /* Only a signal takeover claims against an incumbent, and only with the score of this moment. */
+            if (takeover && !candidate_beats(rl, now_us, rl->self.rssi)) {
+                freeze_score(rl);
+                rl->role = PD_RELAY_CLAIM;
+            }
+        } else if (!candidate_beats(rl, now_us, rl->elect_rssi)) {
+            rl->role = PD_RELAY_CLAIM;
         }
-    } else if (rl->role == PD_RELAY_FOLLOW && !rl->auth_lock && (relay ? may_take_over(rl, now_us) : !outranked)) {
-        rl->role = PD_RELAY_CLAIM;
     }
     if (rl->role != was) {
         rl->role_since_us = now_us;
         rl->claim_sent_us = 0;
         rl->snap_sent_us = 0;
+        rl->unhealthy_since_us = 0;
+        rl->yield_pending = false;
     }
 
     if (rl->role == PD_RELAY_CLAIM ||
@@ -659,6 +825,12 @@ pd_relay_send_t pd_rl_tick(pd_relay_logic_t *rl, int64_t now_us, pd_link_t own_l
         }
     }
     return PD_RELAY_SEND_NONE;
+}
+
+void pd_rl_claim_elect(const pd_relay_logic_t *rl, pd_relay_elect_t *out)
+{
+    out->incumbent = rl->role == PD_RELAY_DIRECT;
+    out->rssi = rl->elect_valid ? rl->elect_rssi : (int8_t)PD_RELAY_RSSI_UNKNOWN;
 }
 
 bool pd_rl_peer_alive(const pd_relay_logic_t *rl, int64_t now_us)

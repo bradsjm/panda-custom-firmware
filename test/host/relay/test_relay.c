@@ -55,7 +55,7 @@ static size_t sample_packet(uint8_t *pkt, size_t cap, int64_t now_us)
     snprintf(s.job, sizeof(s.job), "x.3mf");
     s.job_gen = 9;
     s.last_report_us = now_us - 5000000;
-    return pd_relay_encode(pkt, cap, PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, now_us);
+    return pd_relay_encode(pkt, cap, PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now_us);
 }
 
 /* Checks that a decoded packet still holds the values of sample_packet(). */
@@ -129,7 +129,7 @@ static void test_codec(void)
 
     /* A short buffer is refused by the encoder. */
     CHECK(pd_relay_encode(pkt, PD_RELAY_HDR_LEN, PD_RELAY_T_SNAPSHOT, SERIAL_A, &(pd_relay_rank_t){.rev = 1},
-                          &s, now) == 0);
+                          &s, NULL, now) == 0);
 }
 
 static void test_codec_rejects(void)
@@ -414,6 +414,13 @@ static void sim_step(sim_t *s, int64_t now)
         p->from = i;
         p->hdr.type = send == PD_RELAY_SEND_CLAIM ? PD_RELAY_T_CLAIM : PD_RELAY_T_SNAPSHOT;
         p->hdr.from = n->rl.self;
+        if (send == PD_RELAY_SEND_CLAIM) {
+            /* The marker and the frozen score that the glue would put into field 19. */
+            pd_rl_claim_elect(&n->rl, &p->hdr.elect);
+        } else {
+            p->hdr.elect.incumbent = true;
+            p->hdr.elect.rssi = n->rl.self.rssi;
+        }
         memcpy(p->hdr.serial, n->serial, sizeof(p->hdr.serial));
         p->job_gen = n->job_gen;
     }
@@ -465,7 +472,7 @@ static void test_sim_two_printers(void)
     sim_t s;
     int64_t now = 1000000;
     sim_init(&s, 10);
-    /* Printer A: revisions 1, 2, 1 with MACs 0x10, 0x11, 0x12; node 1 ranks best. */
+    /* Printer A: revisions 1, 2, 1 with MACs 0x10, 0x11, 0x12; node 1 ranks best by the candidate order. */
     sim_add(&s, SERIAL_A, 1, 0x10);
     sim_add(&s, SERIAL_A, 2, 0x11);
     sim_add(&s, SERIAL_A, 1, 0x12);
@@ -484,13 +491,13 @@ static void test_sim_two_printers(void)
     CHECK(sim_direct(&s, SERIAL_A) == 1);
     CHECK(sim_direct_idx(&s, SERIAL_A) == 0);
 
-    /* Add a device with a higher revision: it takes over, and two DIRECT devices never coexist. */
+    /* Add a device with a higher revision: the working relay keeps the connection, and the newcomer follows. */
     int newcomer = s.count;
     sim_add(&s, SERIAL_A, 5, 0x30);
     sim_run(&s, &now, now + 15000000);
     CHECK(sim_direct(&s, SERIAL_A) == 1);
-    CHECK(sim_direct_idx(&s, SERIAL_A) == newcomer);
-    CHECK(s.n[0].rl.role == PD_RELAY_FOLLOW);
+    CHECK(sim_direct_idx(&s, SERIAL_A) == 0);
+    CHECK(s.n[newcomer].rl.role == PD_RELAY_FOLLOW);
     CHECK(sim_direct(&s, SERIAL_B) == 1);
 }
 
@@ -518,7 +525,7 @@ static void test_sim_auth_failed(void)
     CHECK(s.n[0].rl.role != PD_RELAY_DIRECT && s.n[0].rl.auth_lock);
 
     /* A retried access code clears the lock. The working relay keeps the role: a lower MAC alone
-     * no longer takes over a working relay (signal hysteresis). */
+     * never takes over a working relay. */
     pd_rl_config(&s.n[0].rl, true, SERIAL_A, true, now, 0);
     CHECK(!s.n[0].rl.auth_lock);
     sim_run(&s, &now, now + 15000000);
@@ -554,13 +561,16 @@ static void test_sim_loss(void)
     CHECK(sim_direct(&s, SERIAL_A) == 1);
 }
 
-/* ---- RSSI codec ---- */
+/* ---- RSSI and ELECT codec ---- */
 
-/* Contract: field 18 RSSI (int8 dBm) rides in SNAPSHOT before AGE_S, and after the 37-byte header in
- * CLAIM and REQUEST_FULL; AGE_S stays last; a revision-1 CLAIM (header only) decodes as unknown; a
- * malformed field 18 rejects a SNAPSHOT but never a CLAIM. Defect caught: RSSI lost or misplaced on
- * the wire, AGE_S moved, or a bad field 18 dropping a CLAIM. No stronger test exists: the packets
- * are the only interface between devices, so a byte-level test is the strongest one. */
+/* Contract: field 18 RSSI (int8 dBm) rides in every packet type: before AGE_S in a SNAPSHOT, after the
+ * header in CLAIM and REQUEST_FULL. A CLAIM then has field 19 (flags, election RSSI); SNAPSHOT and
+ * REQUEST_FULL never carry it. A revision 3 CLAIM without exactly one 2-byte field 19 is rejected;
+ * a revision 1 or 2 CLAIM decodes as non-incumbent with its field 18 as election RSSI; a SNAPSHOT
+ * decodes as incumbent; a malformed field 18 rejects a SNAPSHOT but never a CLAIM by itself. Defect
+ * caught: RSSI or ELECT lost, misplaced, or accepted when malformed, AGE_S moved, or legacy
+ * CLAIMs dropped. No stronger test exists: the packets are the only interface between devices, so a
+ * byte-level test is the strongest one. */
 static void test_codec_rssi(void)
 {
     const int64_t now = 100000000LL;
@@ -570,21 +580,80 @@ static void test_codec_rssi(void)
     pd_printer_snapshot_t s;
     uint32_t gen = 0;
     memcpy(self.mac, MAC_A, sizeof(self.mac));
-    CHECK(PD_RELAY_PROTO_REV == 2 && PD_RELAY_PROTO_MAJOR == 1);
+    CHECK(PD_RELAY_PROTO_REV == 3 && PD_RELAY_PROTO_MAJOR == 1 && PD_RELAY_TLV_ELECT == 19);
 
-    /* CLAIM and REQUEST_FULL: header plus exactly the RSSI field. */
-    pd_relay_type_t headers[2] = {PD_RELAY_T_CLAIM, PD_RELAY_T_REQUEST_FULL};
-    for (int i = 0; i < 2; i++) {
-        size_t len = pd_relay_encode(pkt, sizeof(pkt), headers[i], SERIAL_A, &self, NULL, now);
-        CHECK(len == PD_RELAY_HDR_LEN + 3);
-        CHECK(pkt[PD_RELAY_HDR_LEN] == 18 && pkt[PD_RELAY_HDR_LEN + 1] == 1);
-        CHECK((int8_t)pkt[PD_RELAY_HDR_LEN + 2] == -67);
-        CHECK(pd_relay_decode_hdr(pkt, len, &h));
-        CHECK(h.type == headers[i] && h.from.rssi == -67 && h.from.rev == PD_RELAY_PROTO_REV);
-        CHECK(pd_relay_encode(pkt, PD_RELAY_HDR_LEN + 2, headers[i], SERIAL_A, &self, NULL, now) == 0);
-    }
+    /* REQUEST_FULL: header plus exactly the RSSI field, and never field 19, whatever elect says. */
+    pd_relay_elect_t inc = {.incumbent = true, .rssi = -72};
+    size_t len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_REQUEST_FULL, SERIAL_A, &self, NULL, &inc, now);
+    CHECK(len == PD_RELAY_HDR_LEN + 3);
+    CHECK(pkt[PD_RELAY_HDR_LEN] == 18 && pkt[PD_RELAY_HDR_LEN + 1] == 1);
+    CHECK((int8_t)pkt[PD_RELAY_HDR_LEN + 2] == -67);
+    CHECK(find_tlv(pkt, len, 19) == 0);
+    CHECK(pd_relay_decode_hdr(pkt, len, &h));
+    CHECK(h.type == PD_RELAY_T_REQUEST_FULL && h.from.rssi == -67 && h.from.rev == PD_RELAY_PROTO_REV);
+    CHECK(!h.elect.incumbent);
+    CHECK(pd_relay_encode(pkt, PD_RELAY_HDR_LEN + 2, PD_RELAY_T_REQUEST_FULL, SERIAL_A, &self, NULL, NULL, now) == 0);
 
-    /* SNAPSHOT: RSSI just before AGE_S, AGE_S last, every other field intact. */
+    /* CLAIM: field 18, then field 19 with the incumbent bit and the election RSSI. */
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_CLAIM, SERIAL_A, &self, NULL, &inc, now);
+    CHECK(len == PD_RELAY_HDR_LEN + 3 + 4);
+    CHECK(pkt[PD_RELAY_HDR_LEN] == 18 && pkt[PD_RELAY_HDR_LEN + 1] == 1);
+    CHECK((int8_t)pkt[PD_RELAY_HDR_LEN + 2] == -67);
+    CHECK(pkt[PD_RELAY_HDR_LEN + 3] == 19 && pkt[PD_RELAY_HDR_LEN + 4] == 2);
+    CHECK(pkt[PD_RELAY_HDR_LEN + 5] == 1 && (int8_t)pkt[PD_RELAY_HDR_LEN + 6] == -72);
+    CHECK(pd_relay_decode_hdr(pkt, len, &h));
+    CHECK(h.type == PD_RELAY_T_CLAIM && h.from.rssi == -67 && h.from.rev == PD_RELAY_PROTO_REV);
+    CHECK(h.elect.incumbent && h.elect.rssi == -72);
+    CHECK(pd_relay_encode(pkt, len - 1, PD_RELAY_T_CLAIM, SERIAL_A, &self, NULL, &inc, now) == 0);
+
+    /* Flag bit 0 only: other bits are ignored on receive. */
+    pkt[PD_RELAY_HDR_LEN + 5] = 0xFE;
+    CHECK(pd_relay_decode_hdr(pkt, len, &h) && !h.elect.incumbent && h.elect.rssi == -72);
+    pkt[PD_RELAY_HDR_LEN + 5] = 0xFF;
+    CHECK(pd_relay_decode_hdr(pkt, len, &h) && h.elect.incumbent);
+
+    /* A non-incumbent CLAIM sends flags 0. */
+    inc.incumbent = false;
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_CLAIM, SERIAL_A, &self, NULL, &inc, now);
+    CHECK(pkt[PD_RELAY_HDR_LEN + 5] == 0);
+    CHECK(pd_relay_decode_hdr(pkt, len, &h) && !h.elect.incumbent && h.elect.rssi == -72);
+
+    /* Unknown (-128) survives the round trip, in field 18 and in field 19. */
+    inc.rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
+    pd_relay_rank_t blind = self;
+    blind.rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_CLAIM, SERIAL_A, &blind, NULL, &inc, now);
+    CHECK(pd_relay_decode_hdr(pkt, len, &h) && h.from.rssi == -128 && h.elect.rssi == -128);
+
+    /* A revision 3 CLAIM needs exactly one 2-byte field 19. */
+    inc.rssi = -72;
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_CLAIM, SERIAL_A, &self, NULL, &inc, now);
+    CHECK(!pd_relay_decode_hdr(pkt, PD_RELAY_HDR_LEN, &h));
+    CHECK(!pd_relay_decode_hdr(pkt, PD_RELAY_HDR_LEN + 3, &h));
+    uint8_t bad[PD_RELAY_MAX_PKT];
+    /* A duplicate field 19. */
+    memcpy(bad, pkt, len);
+    memcpy(bad + len, pkt + len - 4, 4);
+    CHECK(!pd_relay_decode_hdr(bad, len + 4, &h));
+    /* Field 19 of one byte, of three bytes, and cut short. */
+    memcpy(bad, pkt, len);
+    bad[PD_RELAY_HDR_LEN + 4] = 1;
+    CHECK(!pd_relay_decode_hdr(bad, len - 1, &h));
+    bad[PD_RELAY_HDR_LEN + 4] = 3;
+    bad[len] = 0;
+    CHECK(!pd_relay_decode_hdr(bad, len + 1, &h));
+    CHECK(!pd_relay_decode_hdr(pkt, len - 1, &h));
+
+    /* A revision 1 or 2 CLAIM has no field 19: non-incumbent, field 18 is its election RSSI. */
+    memcpy(bad, pkt, PD_RELAY_HDR_LEN + 3);
+    bad[5] = 2;
+    CHECK(pd_relay_decode_hdr(bad, PD_RELAY_HDR_LEN + 3, &h));
+    CHECK(h.from.rev == 2 && !h.elect.incumbent && h.elect.rssi == -67 && h.from.rssi == -67);
+    bad[5] = 1;
+    CHECK(pd_relay_decode_hdr(bad, PD_RELAY_HDR_LEN, &h));
+    CHECK(h.from.rev == 1 && h.from.rssi == -128 && !h.elect.incumbent && h.elect.rssi == -128);
+
+    /* SNAPSHOT: RSSI just before AGE_S, AGE_S last, no field 19, every other field intact. */
     pd_printer_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     snap.link = PD_LINK_LIVE;
@@ -603,31 +672,22 @@ static void test_codec_rssi(void)
     snprintf(snap.job, sizeof(snap.job), "x.3mf");
     snap.job_gen = 9;
     snap.last_report_us = now - 5000000;
-    size_t len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &snap, now);
+    inc.incumbent = true;
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &snap, &inc, now);
     size_t rssi_at = find_tlv(pkt, len, 18);
     size_t age_at = find_tlv(pkt, len, 17);
-    CHECK(rssi_at != 0 && age_at != 0);
+    CHECK(rssi_at != 0 && age_at != 0 && find_tlv(pkt, len, 19) == 0);
     CHECK(rssi_at + 3 == age_at && age_at + 4 == len);
     CHECK(pkt[rssi_at + 1] == 1 && (int8_t)pkt[rssi_at + 2] == -67);
     CHECK(pd_relay_decode_hdr(pkt, len, &h) && h.from.rssi == -67);
+    CHECK(h.type == PD_RELAY_T_SNAPSHOT && h.elect.incumbent);
     CHECK(pd_relay_decode_snapshot(pkt, len, now, &s, &gen));
     check_sample(&s, gen, now);
-    CHECK(pd_relay_encode(pkt, len - 1, PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &snap, now) == 0);
-
-    /* Unknown (-128) survives the round trip as unknown. */
-    self.rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
-    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_CLAIM, SERIAL_A, &self, NULL, now);
-    CHECK(pd_relay_decode_hdr(pkt, len, &h) && h.from.rssi == -128);
-
-    /* A revision-1 CLAIM has no body: it decodes, and its RSSI is unknown. */
-    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_CLAIM, SERIAL_A, &self, NULL, now);
-    pkt[5] = 1;
-    CHECK(pd_relay_decode_hdr(pkt, PD_RELAY_HDR_LEN, &h));
-    CHECK(h.from.rev == 1 && h.from.rssi == -128);
+    CHECK(pd_relay_encode(pkt, len - 1, PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &snap, NULL, now) == 0);
 
     /* A SNAPSHOT without field 18 (a revision-1 relay) decodes with unknown RSSI. */
     self.rssi = -50;
-    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &snap, now);
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &snap, NULL, now);
     uint8_t old[PD_RELAY_MAX_PKT];
     rssi_at = find_tlv(pkt, len, 18);
     memcpy(old, pkt, rssi_at);
@@ -635,9 +695,8 @@ static void test_codec_rssi(void)
     CHECK(pd_relay_decode_hdr(old, len - 3, &h) && h.from.rssi == -128);
     CHECK(pd_relay_decode_snapshot(old, len - 3, now, &s, &gen));
 
-    /* A malformed field 18 (length 2) rejects a SNAPSHOT but not a CLAIM. */
-    uint8_t bad[PD_RELAY_MAX_PKT];
-    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &snap, now);
+    /* A malformed field 18 (length 2) rejects a SNAPSHOT but not a CLAIM that has a valid field 19. */
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &snap, NULL, now);
     rssi_at = find_tlv(pkt, len, 18);
     memcpy(bad, pkt, rssi_at);
     bad[rssi_at] = 18;
@@ -647,19 +706,26 @@ static void test_codec_rssi(void)
     memcpy(bad + rssi_at + 4, pkt + rssi_at + 3, len - rssi_at - 3);
     CHECK(pd_relay_decode_hdr(bad, len + 1, &h) && h.from.rssi == -128);
     CHECK(!pd_relay_decode_snapshot(bad, len + 1, now, &s, &gen));
-    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_CLAIM, SERIAL_A, &self, NULL, now);
-    pkt[PD_RELAY_HDR_LEN + 1] = 2;
-    pkt[len++] = 0x00;
-    CHECK(pd_relay_decode_hdr(pkt, len, &h));
-    CHECK(h.type == PD_RELAY_T_CLAIM && h.from.rssi == -128);
-    /* A field 18 that claims more bytes than the packet holds is also unknown, not an error. */
-    pkt[PD_RELAY_HDR_LEN + 1] = 9;
-    CHECK(pd_relay_decode_hdr(pkt, len, &h) && h.from.rssi == -128);
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_CLAIM, SERIAL_A, &self, NULL, &inc, now);
+    memcpy(bad, pkt, PD_RELAY_HDR_LEN);
+    {
+        /* Body: field 18 with two bytes, then a valid field 19. */
+        const uint8_t body[] = {18, 2, 0xC4, 0x00, 19, 2, 0x01, 0xB8};
+        memcpy(bad + PD_RELAY_HDR_LEN, body, sizeof(body));
+    }
+    CHECK(pd_relay_decode_hdr(bad, PD_RELAY_HDR_LEN + 8, &h));
+    CHECK(h.type == PD_RELAY_T_CLAIM && h.from.rssi == -128 && h.elect.incumbent && h.elect.rssi == -72);
+    /* A field 18 that claims more bytes than the packet holds is also unknown, not an error, on a legacy CLAIM. */
+    bad[PD_RELAY_HDR_LEN + 1] = 9;
+    bad[5] = 2;
+    CHECK(pd_relay_decode_hdr(bad, PD_RELAY_HDR_LEN + 8, &h) && h.from.rssi == -128 && !h.elect.incumbent);
 }
 
-/* Contract: rank order is revision, then RSSI (unknown lowest), then lower MAC. Defect caught: RSSI
- * ignored, or unknown treated as 0 dBm (the best value). Covered only here, because the election
- * tests reach the order through timers and would hide a wrong tie-break. */
+/* Contract: candidate order C is revision, then frozen election RSSI (unknown lowest), then lower
+ * MAC; incumbent order I is revision, then lower MAC, and RSSI never takes part. The inputs of C are
+ * frozen election scores. Defect caught: RSSI ignored in C, unknown treated as 0 dBm (the best value),
+ * or RSSI leaking into I. Covered only here, because the election tests reach the orders through
+ * timers and would hide a wrong tie-break. */
 static void test_rank_rssi(void)
 {
     pd_relay_rank_t a = {.rev = 2, .rssi = -60, .mac = {0, 0, 0, 0, 0, 9}};
@@ -672,11 +738,16 @@ static void test_rank_rssi(void)
     CHECK(pd_relay_rank_cmp(&b, &unk) > 0 && pd_relay_rank_cmp(&unk, &b) < 0);
     CHECK(pd_relay_rank_cmp(&a, &old) > 0);
     CHECK(pd_relay_rank_cmp(&a2, &a) > 0);
+    /* Order I ignores the RSSI: the lower MAC wins although its RSSI is worse; a revision still dominates. */
+    CHECK(pd_relay_incumbent_cmp(&b, &a) > 0 && pd_relay_incumbent_cmp(&a, &b) < 0);
+    CHECK(pd_relay_incumbent_cmp(&b, &unk) == 0);
+    CHECK(pd_relay_incumbent_cmp(&a, &old) > 0 && pd_relay_incumbent_cmp(&old, &a) < 0);
 }
 
-/* ---- Hysteresis harness: one device against a scripted relay ---- */
+/* ---- Follower harness: one device against a scripted relay ---- */
 
-/* Sends a packet from a scripted peer into the logic and returns the heard result. */
+/* Sends a packet from a scripted peer into the logic and returns the heard result. A SNAPSHOT is
+ * incumbent evidence; a CLAIM sent here is a non-incumbent candidate with election RSSI = rssi. */
 static pd_relay_heard_t feed(pd_relay_logic_t *rl, pd_relay_type_t type, uint8_t mac_last, uint8_t rev, int8_t rssi,
                              int64_t now)
 {
@@ -686,10 +757,30 @@ static pd_relay_heard_t feed(pd_relay_logic_t *rl, pd_relay_type_t type, uint8_t
     h.type = type;
     h.from.rev = rev;
     h.from.rssi = rssi;
-    h.from.mac[0] = 0x18;
+    h.elect.incumbent = type == PD_RELAY_T_SNAPSHOT;
+    h.elect.rssi = rssi;
+    memcpy(h.from.mac, MAC_SELF, sizeof(h.from.mac));
     h.from.mac[5] = mac_last;
     snprintf(h.serial, sizeof(h.serial), "%s", SERIAL_A);
     return pd_rl_heard(rl, &h, 0x0A000001u, 1, now, &new_job);
+}
+
+/* Sends a CLAIM from a scripted peer with its current RSSI, its frozen election RSSI, and the incumbent marker. */
+static pd_relay_heard_t feed_claim(pd_relay_logic_t *rl, uint8_t mac_last, uint8_t rev, int8_t cur, int8_t elect,
+                                   bool incumbent, int64_t now)
+{
+    pd_relay_hdr_t h;
+    bool new_job;
+    memset(&h, 0, sizeof(h));
+    h.type = PD_RELAY_T_CLAIM;
+    h.from.rev = rev;
+    h.from.rssi = cur;
+    h.elect.incumbent = incumbent;
+    h.elect.rssi = elect;
+    memcpy(h.from.mac, MAC_SELF, sizeof(h.from.mac));
+    h.from.mac[5] = mac_last;
+    snprintf(h.serial, sizeof(h.serial), "%s", SERIAL_A);
+    return pd_rl_heard(rl, &h, 0x0A000000u | mac_last, 1, now, &new_job);
 }
 
 /* Follower under test and its scripted relay. The hold is counted between samples, so n samples
@@ -732,50 +823,52 @@ static void fol_run(fol_t *f, int seconds)
     }
 }
 
-/* Contract: a follower claims only after its RSSI held >= relay + 6 dB for 60 s while the relay led
- * for 10 min. Defect caught: claim at 5 dB, claim before 60 s, hold not reset by a weak sample,
- * claim before the relay led 10 min, or a higher revision that has to wait. No stronger test
- * exists: the hold and lead timers live in the pure logic and only these steps reach them. */
+/* Contract: a follower claims against a working relay only by signal: same revision, both RSSI known,
+ * relay RSSI < -75, own RSSI >= relay + 6 dB held for 60 s without a break, relay led 10 min. Defect
+ * caught: claim at 5 dB, claim before 60 s, hold not reset by a weak sample or a rising relay, claim
+ * before the relay led 10 min, a higher revision that takes over alone, or an unknown signal that
+ * qualifies. No stronger test exists: the hold and lead timers live in the pure logic and only these
+ * steps reach them. */
 static void test_hysteresis_follower(void)
 {
     fol_t f;
 
     /* 5 dB better never claims, even after a long time. */
-    fol_init(&f, 2, 2, -55, -60);
+    fol_init(&f, 2, 2, -75, -80);
     fol_run(&f, 1800);
     CHECK(!f.claimed && f.rl.role == PD_RELAY_FOLLOW);
 
     /* 6 dB better for 59 s does not claim; the 60th second does. The relay led 11 min before. */
-    fol_init(&f, 2, 2, -60, -60);
+    fol_init(&f, 2, 2, -80, -80);
     fol_run(&f, 660);
     CHECK(!f.claimed);
-    f.self_rssi = -54;
+    f.self_rssi = -74;
     fol_run(&f, 60);
     CHECK(!f.claimed && f.rl.role == PD_RELAY_FOLLOW);
     fol_run(&f, 1);
     CHECK(f.claimed && f.rl.role == PD_RELAY_CLAIM);
 
     /* One sample below the margin resets the hold: 40 s + break + 59 s does not claim, +60 s does. */
-    fol_init(&f, 2, 2, -60, -60);
+    fol_init(&f, 2, 2, -80, -80);
     fol_run(&f, 660);
-    f.self_rssi = -54;
+    f.self_rssi = -74;
     fol_run(&f, 40);
-    f.self_rssi = -55;
+    f.self_rssi = -75;
     fol_run(&f, 1);
-    f.self_rssi = -54;
+    f.self_rssi = -74;
     fol_run(&f, 60);
     CHECK(!f.claimed);
     fol_run(&f, 1);
     CHECK(f.claimed);
 
     /* The relay's own signal rising breaks the margin the same way. */
-    fol_init(&f, 2, 2, -60, -60);
+    fol_init(&f, 2, 2, -80, -80);
     fol_run(&f, 660);
-    f.self_rssi = -54;
+    f.self_rssi = -74;
     fol_run(&f, 40);
-    f.relay_rssi = -55;
+    f.relay_rssi = -79;
     fol_run(&f, 4);
-    f.relay_rssi = -60;
+    f.relay_rssi = -80;
     fol_run(&f, 56);
     CHECK(!f.claimed);
 
@@ -787,18 +880,24 @@ static void test_hysteresis_follower(void)
     fol_run(&f, 5);
     CHECK(f.claimed);
 
-    /* A higher revision wins at once, with a worse signal and no lead. */
+    /* A higher revision does not take over alone, with any signal: it follows. */
     fol_init(&f, 2, 1, -90, -40);
-    fol_run(&f, 10);
-    CHECK(f.claimed);
+    fol_run(&f, 1800);
+    CHECK(!f.claimed && f.rl.role == PD_RELAY_FOLLOW);
+    fol_init(&f, 2, 1, -30, -90);
+    fol_run(&f, 1800);
+    CHECK(!f.claimed && f.rl.role == PD_RELAY_FOLLOW);
 
     /* A lower revision never takes over, with a much better signal. */
     fol_init(&f, 1, 2, -30, -90);
     fol_run(&f, 1800);
     CHECK(!f.claimed);
 
-    /* An unknown own signal never qualifies. */
+    /* An unknown own signal never qualifies, and neither does an unknown relay signal. */
     fol_init(&f, 2, 2, (int8_t)PD_RELAY_RSSI_UNKNOWN, -90);
+    fol_run(&f, 1800);
+    CHECK(!f.claimed);
+    fol_init(&f, 2, 2, -30, (int8_t)PD_RELAY_RSSI_UNKNOWN);
     fol_run(&f, 1800);
     CHECK(!f.claimed);
 }
@@ -811,64 +910,70 @@ static void relay_init(fol_t *f, uint8_t rev, int8_t rssi)
     CHECK(run_to_direct(&f->rl, &f->now));
 }
 
-/* Contract: a working relay yields only to a CLAIM that is a higher revision, or the same revision
- * with RSSI >= own + 6 dB once the relay led 10 min; a CLAIM from a relay that is still connecting
- * follows the base order. Defect caught: yielding to a CLAIM below the margin, before the lead
- * time, to a lower revision, or never yielding to a qualified one. No stronger test exists: the
- * simulation tests cover the end result, not each boundary. */
+/* Contract: a DIRECT device yields to an incumbent that beats it by order I (revision, then lower
+ * MAC), whatever its own link or RSSI is, and for a SNAPSHOT or an incumbent CLAIM alike. It never
+ * yields for order C: a non-incumbent CLAIM that is a better signal, a better MAC, a higher
+ * revision, or 1 dB better while it still connects does not displace it. Defect caught: a connecting
+ * leader displaced by a candidate, a lower-ranked incumbent that makes the device yield, or a
+ * better incumbent that is ignored. No stronger test exists: the simulation tests cover the end
+ * result, not each branch of the yield rules. */
 static void test_relay_yield(void)
 {
     fol_t f;
+
+    /* Candidates never displace a working leader: not by signal, MAC, or revision. */
     relay_init(&f, 2, -60);
     CHECK(f.rl.role == PD_RELAY_DIRECT);
     int64_t direct_at = f.rl.role_since_us;
-
-    /* Before 10 min of lead, a much better challenger does not displace it. */
-    f.now = direct_at + 300000000LL;
-    feed(&f.rl, PD_RELAY_T_CLAIM, 0x02, 2, -30, f.now);
+    f.now = direct_at + 3600000000LL;
+    feed_claim(&f.rl, 0x02, 2, -20, -20, false, f.now);
+    feed_claim(&f.rl, 0x01, 3, -90, -90, false, f.now);
     pd_rl_tick(&f.rl, f.now, PD_LINK_LIVE, false);
     CHECK(f.rl.role == PD_RELAY_DIRECT);
 
-    /* After 10 min: 5 dB better is not enough, 6 dB is. */
-    f.now = direct_at + 600000000LL;
-    feed(&f.rl, PD_RELAY_T_CLAIM, 0x02, 2, -55, f.now);
-    CHECK(pd_rl_tick(&f.rl, f.now, PD_LINK_LIVE, false) != PD_RELAY_SEND_CLAIM);
-    CHECK(f.rl.role == PD_RELAY_DIRECT);
-    f.now += 1000000;
-    feed(&f.rl, PD_RELAY_T_CLAIM, 0x02, 2, -54, f.now);
-    pd_rl_tick(&f.rl, f.now, PD_LINK_STALE, false);
-    CHECK(f.rl.role == PD_RELAY_FOLLOW);
-
-    /* A relay whose link is OFFLINE still counts as working. */
-    relay_init(&f, 2, -60);
-    direct_at = f.rl.role_since_us;
-    f.now = direct_at + 300000000LL;
-    feed(&f.rl, PD_RELAY_T_CLAIM, 0x02, 2, -30, f.now);
-    pd_rl_tick(&f.rl, f.now, PD_LINK_OFFLINE, false);
-    CHECK(f.rl.role == PD_RELAY_DIRECT);
-
-    /* A higher revision wins at once. A lower revision never does. */
+    /* A leader that still connects is not displaced by a candidate either, not even 1 dB better. */
     relay_init(&f, 2, -60);
     f.now = f.rl.role_since_us + 2000000;
-    feed(&f.rl, PD_RELAY_T_CLAIM, 0x02, 1, -20, f.now);
-    pd_rl_tick(&f.rl, f.now, PD_LINK_LIVE, false);
-    CHECK(f.rl.role == PD_RELAY_DIRECT);
-    f.now += 1000000;
-    feed(&f.rl, PD_RELAY_T_CLAIM, 0x03, 3, -100, f.now);
-    pd_rl_tick(&f.rl, f.now, PD_LINK_LIVE, false);
-    CHECK(f.rl.role == PD_RELAY_FOLLOW);
-
-    /* A relay that still connects has no lead: the base order decides, so 1 dB better wins. */
-    relay_init(&f, 2, -60);
-    f.rl.role = PD_RELAY_DIRECT;
-    f.now = f.rl.role_since_us + 2000000;
-    feed(&f.rl, PD_RELAY_T_CLAIM, 0x02, 2, -61, f.now);
+    feed_claim(&f.rl, 0x02, 2, -59, -59, false, f.now);
     pd_rl_tick(&f.rl, f.now, PD_LINK_CONNECTING, false);
     CHECK(f.rl.role == PD_RELAY_DIRECT);
     f.now += 1000000;
-    feed(&f.rl, PD_RELAY_T_CLAIM, 0x02, 2, -59, f.now);
+    feed_claim(&f.rl, 0x02, 3, -40, -40, false, f.now);
     pd_rl_tick(&f.rl, f.now, PD_LINK_WAITING, false);
+    CHECK(f.rl.role == PD_RELAY_DIRECT);
+
+    /* An incumbent CLAIM with a lower MAC wins by order I, with any link of the own device. */
+    pd_link_t links[] = {PD_LINK_CONNECTING, PD_LINK_WAITING, PD_LINK_LIVE, PD_LINK_STALE, PD_LINK_OFFLINE};
+    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
+        relay_init(&f, 2, -60);
+        f.now = f.rl.role_since_us + 2000000;
+        feed_claim(&f.rl, 0x02, 2, -100, -100, true, f.now);
+        pd_rl_tick(&f.rl, f.now, links[i], false);
+        CHECK(f.rl.role == PD_RELAY_FOLLOW);
+        /* No score refresh and no hold-off for an order I yield. */
+        CHECK(f.rl.elect_rssi == -60 && f.rl.holdoff_until_us == 0 && f.rl.fail_count == 0);
+    }
+
+    /* A higher-revision incumbent wins although its MAC is higher; a SNAPSHOT counts like an incumbent CLAIM. */
+    relay_init(&f, 2, -60);
+    f.now = f.rl.role_since_us + 2000000;
+    feed_claim(&f.rl, 0xBB, 3, -100, -100, true, f.now);
+    pd_rl_tick(&f.rl, f.now, PD_LINK_LIVE, false);
     CHECK(f.rl.role == PD_RELAY_FOLLOW);
+    relay_init(&f, 2, -60);
+    f.now = f.rl.role_since_us + 2000000;
+    feed(&f.rl, PD_RELAY_T_SNAPSHOT, 0x02, 2, -100, f.now);
+    pd_rl_tick(&f.rl, f.now, PD_LINK_LIVE, false);
+    CHECK(f.rl.role == PD_RELAY_FOLLOW);
+
+    /* An incumbent with a higher MAC or a lower revision does not displace it, with a much better signal. */
+    relay_init(&f, 2, -60);
+    f.now = f.rl.role_since_us + 2000000;
+    feed_claim(&f.rl, 0xBB, 2, -20, -20, true, f.now);
+    feed_claim(&f.rl, 0x01, 1, -20, -20, true, f.now);
+    feed(&f.rl, PD_RELAY_T_SNAPSHOT, 0xBB, 2, -20, f.now);
+    pd_rl_tick(&f.rl, f.now, PD_LINK_CONNECTING, false);
+    CHECK(f.rl.role == PD_RELAY_DIRECT);
 
     /* A claimant that the relay did not displace stands back when it hears the SNAPSHOTs. */
     fol_t c;
@@ -883,6 +988,92 @@ static void test_relay_yield(void)
     feed(&c.rl, PD_RELAY_T_SNAPSHOT, 0x01, 2, -60, c.now);
     pd_rl_tick(&c.rl, c.now, PD_LINK_OFF, false);
     CHECK(c.rl.role == PD_RELAY_FOLLOW);
+
+    /* The same for a connecting incumbent: its CLAIM keeps a claimant from opening the connection. */
+    fol_init(&c, 2, 2, -55, -60);
+    pd_rl_set_rssi(&c.rl, -55, c.now);
+    pd_rl_config(&c.rl, true, SERIAL_A, false, c.now, 0);
+    for (int i = 0; i < 40 && c.rl.role != PD_RELAY_CLAIM; i++) {
+        pd_rl_tick(&c.rl, c.now, PD_LINK_OFF, false);
+        c.now += 100000;
+    }
+    CHECK(c.rl.role == PD_RELAY_CLAIM);
+    feed_claim(&c.rl, 0x05, 2, -90, -90, true, c.now);
+    pd_rl_tick(&c.rl, c.now, PD_LINK_OFF, false);
+    CHECK(c.rl.role == PD_RELAY_FOLLOW);
+    /* A follower never claims against a connecting incumbent, however good its signal is. */
+    for (int i = 0; i < 1800; i++) {
+        c.now += 1000000;
+        pd_rl_set_rssi(&c.rl, -30, c.now);
+        feed_claim(&c.rl, 0x05, 2, -90, -90, true, c.now);
+        pd_rl_tick(&c.rl, c.now, PD_LINK_OFF, false);
+    }
+    CHECK(c.rl.role == PD_RELAY_FOLLOW);
+}
+
+/* Contract: a signal handover needs every condition at its boundary. Follower side: relay RSSI < -75
+ * (-75 never, -76 yes), the 60 s hold met before the 600 s relay lead boundary (599 no, 600 yes),
+ * and the score refreshes to the current RSSI when the takeover starts. Leader side: own RSSI < -75,
+ * candidate >= own + 6 dB, same revision, working link, own tenure 600 s; the score refreshes when
+ * it yields. A healthy leader at -60 is never replaced by a -40 device. Defect caught: an off-by-one
+ * boundary, a missing condition, or a stale score. No stronger test exists: each boundary is a timer
+ * or threshold in the pure logic that only a one-device harness reaches exactly. */
+static bool leader_yields_to(int8_t own, int8_t cand, uint8_t cand_rev, int64_t tenure_us, pd_link_t link)
+{
+    fol_t f;
+    relay_init(&f, 2, own);
+    f.now = f.rl.role_since_us + tenure_us;
+    feed_claim(&f.rl, 0x02, cand_rev, cand, cand, false, f.now);
+    pd_rl_tick(&f.rl, f.now, link, false);
+    return f.rl.role == PD_RELAY_FOLLOW;
+}
+
+static void test_signal_boundaries(void)
+{
+    fol_t f;
+    const int64_t lead = 600000000LL;
+
+    /* Follower: relay -75 is not weak enough for any follower; -76 is. */
+    fol_init(&f, 2, 2, -30, -75);
+    fol_run(&f, 1800);
+    CHECK(!f.claimed);
+    /* Follower: the 600 s lead boundary, with the hold met long before. Score is frozen until the claim starts. */
+    fol_init(&f, 2, 2, -90, -76);
+    fol_run(&f, 300);
+    CHECK(f.rl.elect_valid && f.rl.elect_rssi == -90);
+    f.self_rssi = -30;
+    fol_run(&f, 300);
+    CHECK(!f.claimed && f.rl.elect_rssi == -90);
+    fol_run(&f, 1);
+    CHECK(f.claimed && f.rl.role == PD_RELAY_CLAIM && f.rl.elect_rssi == -30);
+    /* Leader: weak boundary -75 vs -76 with a candidate 6 dB better. */
+    CHECK(leader_yields_to(-76, -70, 2, lead, PD_LINK_LIVE));
+    CHECK(!leader_yields_to(-75, -69, 2, lead, PD_LINK_LIVE));
+    /* Leader: margin 5 vs 6 dB. */
+    CHECK(!leader_yields_to(-76, -71, 2, lead, PD_LINK_LIVE));
+    CHECK(leader_yields_to(-90, -84, 2, lead, PD_LINK_LIVE));
+    /* Leader: tenure 599 s vs 600 s. */
+    CHECK(!leader_yields_to(-76, -70, 2, lead - 1000000, PD_LINK_LIVE));
+    /* Leader: only a working link yields for signal. */
+    CHECK(leader_yields_to(-76, -70, 2, lead, PD_LINK_STALE));
+    CHECK(leader_yields_to(-76, -70, 2, lead, PD_LINK_OFFLINE));
+    CHECK(!leader_yields_to(-76, -70, 2, lead, PD_LINK_CONNECTING));
+    CHECK(!leader_yields_to(-76, -70, 2, lead, PD_LINK_WAITING));
+    /* Leader: another revision, an unknown own signal, or an unknown candidate signal never qualifies. */
+    CHECK(!leader_yields_to(-76, -70, 3, lead, PD_LINK_LIVE));
+    CHECK(!leader_yields_to((int8_t)PD_RELAY_RSSI_UNKNOWN, -40, 2, lead, PD_LINK_LIVE));
+    CHECK(!leader_yields_to(-90, (int8_t)PD_RELAY_RSSI_UNKNOWN, 2, lead, PD_LINK_LIVE));
+    /* A healthy leader at -60 keeps the connection against a -40 device, however long it leads. */
+    CHECK(!leader_yields_to(-60, -40, 2, 3600000000LL, PD_LINK_LIVE));
+
+    /* The yielding leader refreshes its score to the current RSSI, and does not wait for a hold-off. */
+    relay_init(&f, 2, -80);
+    CHECK(f.rl.elect_valid && f.rl.elect_rssi == -80);
+    pd_rl_set_rssi(&f.rl, -76, f.now);
+    f.now = f.rl.role_since_us + lead;
+    feed_claim(&f.rl, 0x02, 2, -70, -70, false, f.now);
+    pd_rl_tick(&f.rl, f.now, PD_LINK_LIVE, false);
+    CHECK(f.rl.role == PD_RELAY_FOLLOW && f.rl.elect_rssi == -76 && f.rl.holdoff_until_us == 0);
 }
 
 /* Sets the RSSI that a simulated device reports. */
@@ -891,8 +1082,8 @@ static void sim_rssi(sim_t *s, int idx, int dbm)
     s->n[idx].rssi = (int8_t)dbm;
 }
 
-/* Contract: among devices without a working relay the base order is revision, RSSI, MAC, with
- * unknown RSSI last. Defect caught: the lowest MAC winning over a better signal, equal RSSI not
+/* Contract: among devices without a working relay the candidate order is revision, frozen RSSI, MAC,
+ * with unknown RSSI last. Defect caught: the lowest MAC winning over a better signal, equal RSSI not
  * falling back to MAC, unknown RSSI winning, or RSSI beating a higher revision. No stronger test
  * exists: only the full bus shows the elected device. */
 static void test_sim_election_rssi(void)
@@ -900,7 +1091,7 @@ static void test_sim_election_rssi(void)
     sim_t s;
     int64_t now = 1000000;
 
-    /* The strongest signal wins, although it has the highest MAC. */
+    /* The strongest signal at the decision wins, although it has the highest MAC. */
     sim_init(&s, 10);
     sim_add(&s, SERIAL_A, 2, 0x10);
     sim_add(&s, SERIAL_A, 2, 0x11);
@@ -910,6 +1101,11 @@ static void test_sim_election_rssi(void)
     sim_rssi(&s, 2, -50);
     sim_run(&s, &now, now + 12000000);
     CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 2);
+    /* The score froze when LISTEN ended: a later change of the signal does not change it. */
+    CHECK(s.n[2].rl.elect_valid && s.n[2].rl.elect_rssi == -50 && s.n[0].rl.elect_rssi == -70);
+    sim_rssi(&s, 2, -90);
+    sim_run(&s, &now, now + 5000000);
+    CHECK(s.n[2].rl.elect_rssi == -50 && sim_direct_idx(&s, SERIAL_A) == 2);
 
     /* Equal signal: the lowest MAC. */
     now = 1000000;
@@ -943,16 +1139,18 @@ static void test_sim_election_rssi(void)
     CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 1);
 }
 
-/* Contract: the full takeover path. A follower 10 dB better waits for the 10 min lead and the 60 s
- * hold, then takes over without two DIRECT devices at the same time; the new relay is then safe from
- * flapping for 10 min even when the old one is much better. Defect caught: flapping leaders, a
- * takeover that never completes, or a split brain. No stronger test exists: it needs the roles,
- * timers, and packets of several devices together. */
+/* Contract: the full signal takeover path. A healthy leader keeps the connection against a far
+ * better device. When the leader drops below -75 dBm, a follower 6 dB better waits for the 60 s hold
+ * (the leader led more than 10 min) and takes over with one yield and no overlap; a follower that is
+ * not 6 dB better does not. The new leader then keeps the connection against the old one, which
+ * recovers to a much better signal. Defect caught: flapping leaders, a takeover that never
+ * completes, a healthy leader that is replaced, or a split brain. No stronger test exists: it needs
+ * the roles, timers, and packets of several devices together. */
 static void test_sim_takeover_and_flap(void)
 {
     sim_t s;
     int64_t now = 1000000;
-    sim_init(&s, 10);
+    sim_init(&s, 3);
     sim_add(&s, SERIAL_A, 2, 0x10);
     sim_add(&s, SERIAL_A, 2, 0x11);
     sim_add(&s, SERIAL_A, 2, 0x12);
@@ -962,30 +1160,33 @@ static void test_sim_takeover_and_flap(void)
     sim_run(&s, &now, now + 15000000);
     CHECK(sim_direct_idx(&s, SERIAL_A) == 0);
 
-    /* Device 1 becomes 10 dB better after 11 min: it needs the 60 s hold. */
+    /* After 11 min device 1 is 30 dB better than the healthy leader: nothing changes. */
     sim_run(&s, &now, now + 660000000LL);
-    CHECK(sim_direct_idx(&s, SERIAL_A) == 0);
     sim_rssi(&s, 1, -40);
+    sim_run(&s, &now, now + 300000000LL);
+    CHECK(sim_direct_idx(&s, SERIAL_A) == 0 && s.n[1].rl.role == PD_RELAY_FOLLOW);
+
+    /* The leader drops to -80. Device 2 at -75 is only 5 dB better and stays a follower. Device 1 holds 60 s first. */
+    sim_rssi(&s, 0, -80);
     sim_run(&s, &now, now + 55000000);
     CHECK(sim_direct_idx(&s, SERIAL_A) == 0 && s.n[1].rl.role == PD_RELAY_FOLLOW);
     sim_run(&s, &now, now + 25000000);
     CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 1);
     CHECK(s.n[0].rl.role == PD_RELAY_FOLLOW && s.n[2].rl.role == PD_RELAY_FOLLOW);
+    /* The yield refreshed the score of the old leader to its current signal. */
+    CHECK(s.n[0].rl.elect_rssi == -80);
 
-    /* The old relay is 20 dB better again: the new relay led for less than 10 min, so it stays. */
+    /* The old leader recovers to -20 dB: the new leader is healthy and above -75, so it stays, however long it leads. */
     sim_rssi(&s, 0, -20);
-    sim_run(&s, &now, now + 540000000LL);
+    sim_run(&s, &now, now + 1500000000LL);
     CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 1);
-
-    /* After the lead time and the hold, it does take over, again with a single relay. */
-    sim_run(&s, &now, now + 150000000LL);
-    CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 0);
 }
 
-/* Contract: when the relay disappears, the best remaining device by base order (RSSI) takes over
- * within the existing timings (about 10 s). Defect caught: a vanished relay that blocks the
- * election because followers still wait for the hysteresis rules. No stronger test exists: only
- * the bus covers the timers of the whole loss path. */
+/* Contract: when the relay disappears, the best remaining device by the candidate order (frozen
+ * RSSI) takes over within the existing timings (about 10 s), even when a follower's current signal
+ * is better by then. Defect caught: a vanished relay that blocks the election, or a current signal
+ * that replaces the frozen score. No stronger test exists: only the bus covers the timers of the
+ * whole loss path. */
 static void test_sim_relay_loss_rssi(void)
 {
     sim_t s;
@@ -999,10 +1200,269 @@ static void test_sim_relay_loss_rssi(void)
     sim_rssi(&s, 2, -60);
     sim_run(&s, &now, now + 15000000);
     CHECK(sim_direct_idx(&s, SERIAL_A) == 0);
+    /* Device 1 gets a much better signal after the election. Its frozen score stays at -80. */
+    sim_rssi(&s, 1, -30);
+    sim_run(&s, &now, now + 5000000);
+    CHECK(s.n[1].rl.elect_rssi == -80 && sim_direct_idx(&s, SERIAL_A) == 0);
     s.n[0].gone = true;
     sim_run(&s, &now, now + 12000000);
     CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 2);
     CHECK(s.n[1].rl.role == PD_RELAY_FOLLOW);
+}
+
+/* Contract: two same-revision devices 1 dB apart, with opposing +-3 dB noise, keep one DIRECT identity
+ * through a 30 s connect (CONNECTING) and the WAITING phase that follows: no swap, no second DIRECT,
+ * no role change of the follower. Defect caught: the connecting leader replaced because the signal
+ * order flipped (the long-connect churn). No stronger test exists: it needs two devices, their
+ * packets, and noisy RSSI over time. */
+static void test_sim_long_connect_noise(void)
+{
+    sim_t s;
+    int64_t now = 1000000;
+    sim_init(&s, 0);
+    sim_add(&s, SERIAL_A, 3, 0x10);
+    sim_add(&s, SERIAL_A, 3, 0x11);
+    s.n[0].forced = PD_LINK_CONNECTING;
+    s.n[1].forced = PD_LINK_CONNECTING;
+    int leader = -1;
+    int64_t connecting_until = 0;
+    int64_t end = now + 120000000LL;
+    for (int step = 0; now < end; step++) {
+        /* Opposing noise: device 0 sits at -60 + 3 * sign and device 1 at -61 - 3 * sign, flipping every second. */
+        int sign = ((step / 10) % 2 == 0) ? 1 : -1;
+        sim_rssi(&s, 0, -60 + 3 * sign);
+        sim_rssi(&s, 1, -61 - 3 * sign);
+        sim_step(&s, now);
+        now += STEP_US;
+        if (leader < 0 && sim_direct_idx(&s, SERIAL_A) >= 0) {
+            leader = sim_direct_idx(&s, SERIAL_A);
+            connecting_until = now + 30000000LL;
+        }
+        if (leader >= 0) {
+            CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == leader);
+            CHECK(s.n[1 - leader].rl.role == PD_RELAY_FOLLOW);
+            /* After 30 s the link has an established session that waits for its first full report. */
+            if (now >= connecting_until) {
+                s.n[leader].forced = PD_LINK_WAITING;
+            }
+        }
+    }
+    CHECK(leader >= 0);
+}
+
+/* Starts one simulated device directly as DIRECT with the given signal, as after a partition, with its score frozen. */
+static void sim_seed_direct(sim_t *s, int idx, int64_t now)
+{
+    node_t *n = &s->n[idx];
+    pd_rl_config(&n->rl, true, n->serial, false, now, 0);
+    pd_rl_set_rssi(&n->rl, n->rssi, now);
+    n->rl.role = PD_RELAY_DIRECT;
+    n->rl.role_since_us = now;
+    n->rl.elect_valid = true;
+    n->rl.elect_rssi = n->rssi;
+}
+
+/* Contract: three devices at -60/MAC3, -64/MAC2, -68/MAC1. Candidate order C has one maximum (MAC3)
+ * for every arrival order of their CLAIMs, whatever their current RSSI is; incumbent order I picks
+ * MAC1. A cold start elects MAC3. Seeded as three DIRECT devices (a rejoined partition), they
+ * converge to MAC1 alone, and no third record hides a better incumbent. Defect caught: an order that
+ * depends on arrival order (not transitive), or a better incumbent masked by another record. No
+ * stronger test exists: the orders, the records, and the yield rule meet only on the bus. */
+static void test_three_device_order(void)
+{
+    pd_relay_rank_t r1 = {.rev = 3, .rssi = -68, .mac = {0x18, 0, 0, 0, 0, 1}};
+    pd_relay_rank_t r2 = {.rev = 3, .rssi = -64, .mac = {0x18, 0, 0, 0, 0, 2}};
+    pd_relay_rank_t r3 = {.rev = 3, .rssi = -60, .mac = {0x18, 0, 0, 0, 0, 3}};
+    CHECK(pd_relay_rank_cmp(&r3, &r2) > 0 && pd_relay_rank_cmp(&r2, &r1) > 0 && pd_relay_rank_cmp(&r3, &r1) > 0);
+    CHECK(pd_relay_rank_cmp(&r2, &r3) < 0 && pd_relay_rank_cmp(&r1, &r2) < 0 && pd_relay_rank_cmp(&r1, &r3) < 0);
+    CHECK(pd_relay_incumbent_cmp(&r1, &r2) > 0 && pd_relay_incumbent_cmp(&r2, &r3) > 0 &&
+          pd_relay_incumbent_cmp(&r1, &r3) > 0);
+
+    /* Every arrival order of the three CLAIMs gives the same record; current RSSI is unrelated to the score. */
+    static const int perm[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    const uint8_t mac_last[3] = {1, 2, 3};
+    const int8_t score[3] = {-68, -64, -60};
+    const int8_t current[3] = {-50, -90, -70};
+    for (int p = 0; p < 6; p++) {
+        pd_relay_logic_t cand;
+        pd_relay_logic_t incumbent;
+        int64_t t = 1000000;
+        pd_rl_init(&cand, MAC_SELF, 3);
+        pd_rl_init(&incumbent, MAC_SELF, 3);
+        pd_rl_config(&cand, true, SERIAL_A, false, t, 0);
+        pd_rl_config(&incumbent, true, SERIAL_A, false, t, 0);
+        for (int k = 0; k < 3; k++) {
+            int d = perm[p][k];
+            feed_claim(&cand, mac_last[d], 3, current[d], score[d], false, t);
+            feed_claim(&incumbent, mac_last[d], 3, current[d], score[d], true, t);
+            t += 100000;
+        }
+        CHECK(cand.cand.valid && cand.cand.rank.mac[5] == 3 && cand.cand.rank.rssi == -60 && cand.cand.rssi == -70);
+        CHECK(!cand.inc.valid);
+        CHECK(incumbent.inc.valid && incumbent.inc.rank.mac[5] == 1 && !incumbent.cand.valid);
+        /* The same sender refreshes its record: MAC3's new current RSSI replaces the old one. */
+        feed_claim(&cand, 3, 3, -100, -60, false, t);
+        CHECK(cand.cand.rank.mac[5] == 3 && cand.cand.rssi == -100);
+    }
+
+    /* Cold start: all three claim; the best frozen score, MAC3, is the only DIRECT device. */
+    sim_t s;
+    int64_t now = 1000000;
+    sim_init(&s, 0);
+    sim_add(&s, SERIAL_A, 3, 1);
+    sim_add(&s, SERIAL_A, 3, 2);
+    sim_add(&s, SERIAL_A, 3, 3);
+    sim_rssi(&s, 0, -68);
+    sim_rssi(&s, 1, -64);
+    sim_rssi(&s, 2, -60);
+    sim_run(&s, &now, now + 15000000);
+    CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 2);
+    sim_run(&s, &now, now + 120000000LL);
+    CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 2);
+
+    /* Rejoin: all three are DIRECT at once. Incumbent order I leaves MAC1 alone, with a short overlap. */
+    now = 1000000;
+    sim_init(&s, 3);
+    sim_add(&s, SERIAL_A, 3, 1);
+    sim_add(&s, SERIAL_A, 3, 2);
+    sim_add(&s, SERIAL_A, 3, 3);
+    sim_rssi(&s, 0, -68);
+    sim_rssi(&s, 1, -64);
+    sim_rssi(&s, 2, -60);
+    for (int i = 0; i < 3; i++) {
+        sim_seed_direct(&s, i, now);
+    }
+    sim_run(&s, &now, now + 10000000);
+    CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 0);
+    sim_run(&s, &now, now + 300000000LL);
+    CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 0);
+    CHECK(s.n[1].rl.role == PD_RELAY_FOLLOW && s.n[2].rl.role == PD_RELAY_FOLLOW);
+}
+
+/* One DIRECT-to-other transition seen by sim_run_log. */
+typedef struct {
+    int64_t t[64];        /* Time of each withdrawal. */
+    int64_t dur[64];      /* How long that device was DIRECT. */
+    int node[64];         /* Which device left DIRECT. */
+    int n;                /* Number of withdrawals. */
+    int64_t enter[MAX_NODES]; /* Time each device became DIRECT. */
+    bool was[MAX_NODES];  /* Each device was DIRECT after the last step. */
+} wlog_t;
+
+/* Runs the simulation like sim_run and records every time a device leaves DIRECT. */
+static void sim_run_log(sim_t *s, int64_t *now, int64_t until, wlog_t *log)
+{
+    while (*now < until) {
+        sim_step(s, *now);
+        *now += STEP_US;
+        for (int i = 0; i < s->count; i++) {
+            bool direct = s->n[i].rl.role == PD_RELAY_DIRECT;
+            if (direct && !log->was[i]) {
+                log->enter[i] = *now;
+            } else if (!direct && log->was[i] && log->n < 64) {
+                log->t[log->n] = *now;
+                log->dur[log->n] = *now - log->enter[i];
+                log->node[log->n] = i;
+                log->n++;
+            }
+            log->was[i] = direct;
+        }
+    }
+}
+
+/* Contract: health withdrawal is a continuous-unhealthy deadline of 120 s doubled per failure (cap 1 h),
+ * then FOLLOW, a 20 s hold-off, and a failure count that only a LIVE link, a retry, or a serial change
+ * clears. (a) A preferred device that stays CONNECTING hands the connection to a device that can go
+ * LIVE and never displaces it afterwards. (b) A lone CONNECTING device withdraws at 120 s, claims again
+ * after the hold-off, and then waits 240 s; the count survives an OFF/active cycle and a retry clears
+ * it. (c) WAITING is healthy, even for 4 min. (d) Three devices that are all CONNECTING for 1 h
+ * rotate rarely and ever more slowly, with at most one DIRECT at a time. Defect caught: endless
+ * rapid rotation, a leader that is displaced by the failed device, a withdrawal while waiting for
+ * the first report, or a lost failure count. No stronger test exists: it needs timers over hours
+ * and several devices. */
+static void test_sim_health(void)
+{
+    sim_t s;
+    wlog_t log;
+    int64_t now;
+
+    /* (a) The preferred device 0 (best signal) stays CONNECTING; device 1 can go LIVE. */
+    now = 1000000;
+    memset(&log, 0, sizeof(log));
+    sim_init(&s, 2);
+    sim_add(&s, SERIAL_A, 3, 0x10);
+    sim_add(&s, SERIAL_A, 3, 0x11);
+    sim_rssi(&s, 0, -50);
+    sim_rssi(&s, 1, -60);
+    s.n[0].forced = PD_LINK_CONNECTING;
+    sim_run_log(&s, &now, now + 100000000LL, &log);
+    CHECK(sim_direct_idx(&s, SERIAL_A) == 0 && log.n == 0);
+    sim_run_log(&s, &now, now + 60000000LL, &log);
+    /* After the deadline, device 0 withdrew once and the other device leads. */
+    CHECK(log.n == 1 && log.node[0] == 0 && log.dur[0] >= 120000000LL && log.dur[0] <= 121000000LL);
+    CHECK(s.n[0].rl.fail_count == 1 && s.n[0].rl.role == PD_RELAY_FOLLOW);
+    CHECK(sim_direct(&s, SERIAL_A) == 1 && sim_direct_idx(&s, SERIAL_A) == 1);
+    /* It stays that way: the withdrawn device never displaces a working leader. */
+    sim_run_log(&s, &now, now + 3600000000LL, &log);
+    CHECK(log.n == 1 && sim_direct_idx(&s, SERIAL_A) == 1 && s.n[0].rl.role == PD_RELAY_FOLLOW);
+    CHECK(s.n[1].rl.fail_count == 0);
+
+    /* (b) A lone device that stays CONNECTING. */
+    now = 1000000;
+    memset(&log, 0, sizeof(log));
+    sim_init(&s, 2);
+    sim_add(&s, SERIAL_A, 3, 0x10);
+    s.n[0].forced = PD_LINK_CONNECTING;
+    sim_run_log(&s, &now, now + 130000000LL, &log);
+    CHECK(log.n == 1 && log.dur[0] >= 120000000LL && log.dur[0] <= 121000000LL);
+    CHECK(s.n[0].rl.fail_count == 1 && s.n[0].rl.role == PD_RELAY_FOLLOW);
+    /* The failure count and the hold-off survive a station loss; the score is cleared and listened again. */
+    int64_t holdoff = s.n[0].rl.holdoff_until_us;
+    pd_rl_config(&s.n[0].rl, false, SERIAL_A, false, now, 0);
+    CHECK(s.n[0].rl.role == PD_RELAY_OFF && !s.n[0].rl.elect_valid && s.n[0].rl.fail_count == 1);
+    CHECK(s.n[0].rl.holdoff_until_us == holdoff && holdoff > now);
+    /* It claims again after the 20 s hold-off, and the next deadline is 240 s. */
+    sim_run_log(&s, &now, now + 600000000LL, &log);
+    CHECK(log.n == 2);
+    CHECK(log.t[1] - log.t[0] >= 240000000LL + 20000000LL && log.dur[1] >= 240000000LL && log.dur[1] <= 241000000LL);
+    CHECK(s.n[0].rl.fail_count == 2);
+    /* A retry clears the count and the hold-off; a LIVE link clears the count too. */
+    pd_rl_config(&s.n[0].rl, true, SERIAL_A, true, now, 0);
+    CHECK(s.n[0].rl.fail_count == 0 && s.n[0].rl.holdoff_until_us == 0);
+    s.n[0].forced = PD_LINK_OFF;
+    sim_run_log(&s, &now, now + 40000000LL, &log);
+    CHECK(sim_direct_idx(&s, SERIAL_A) == 0 && s.n[0].rl.fail_count == 0);
+
+    /* (c) WAITING is healthy: 4 min of WAITING never withdraws. */
+    now = 1000000;
+    memset(&log, 0, sizeof(log));
+    sim_init(&s, 2);
+    sim_add(&s, SERIAL_A, 3, 0x10);
+    s.n[0].forced = PD_LINK_WAITING;
+    sim_run_log(&s, &now, now + 300000000LL, &log);
+    CHECK(log.n == 0 && sim_direct_idx(&s, SERIAL_A) == 0 && s.n[0].rl.fail_count == 0);
+
+    /* (d) Three devices, all CONNECTING for 1 h. */
+    now = 1000000;
+    memset(&log, 0, sizeof(log));
+    sim_init(&s, 2);
+    sim_add(&s, SERIAL_A, 3, 0x10);
+    sim_add(&s, SERIAL_A, 3, 0x11);
+    sim_add(&s, SERIAL_A, 3, 0x12);
+    sim_rssi(&s, 0, -50);
+    sim_rssi(&s, 1, -60);
+    sim_rssi(&s, 2, -70);
+    for (int i = 0; i < 3; i++) {
+        s.n[i].forced = PD_LINK_CONNECTING;
+    }
+    sim_run_log(&s, &now, now + 3600000000LL, &log);
+    CHECK(log.n >= 3 && log.n < 20);
+    /* The gaps between withdrawals grow: the last one is much longer than the first. */
+    CHECK(log.n >= 2 && log.t[log.n - 1] - log.t[log.n - 2] >= 4 * (log.t[1] - log.t[0]));
+    /* Longer deadlines: no withdrawal is earlier than the first deadline. */
+    for (int i = 0; i < log.n; i++) {
+        CHECK(log.dur[i] >= 120000000LL);
+    }
 }
 
 int main(void)
@@ -1014,9 +1474,13 @@ int main(void)
     test_rank_rssi();
     test_hysteresis_follower();
     test_relay_yield();
+    test_signal_boundaries();
     test_sim_election_rssi();
     test_sim_takeover_and_flap();
     test_sim_relay_loss_rssi();
+    test_sim_long_connect_noise();
+    test_three_device_order();
+    test_sim_health();
     test_serial_filter();
     test_sim_two_printers();
     test_sim_auth_failed();

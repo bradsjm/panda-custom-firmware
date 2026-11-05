@@ -326,12 +326,16 @@ holds the MQTT session and broadcasts the normalized snapshot over UDP port 4747
 another because the protocol lives in `pd_common` and has no product field. This sharing covers printer
 data only. It does not add product data to the lighting, settings, or wire contract.
 
-The roles are off, listen, claim, direct, and follow. The newest protocol revision wins, then the
-strongest smoothed Wi-Fi signal, then the lowest MAC, so the device with the best link holds the
-printer connection. A working relay is protected against flapping: a challenger of the same revision
-needs 6 dB more signal, 60 s of unbroken margin, and a relay that led for 10 min. A newer revision
-still wins at once. Followers learn the relay signal from its snapshots, and the relay learns a
-challenger signal from its CLAIM. A relay change can leave a data gap of a few seconds. The other
+The roles are off, listen, claim, direct, and follow. Exactly one device should hold the printer
+connection, and a stable relay with an adequate signal serves better than the strongest signal at
+every moment, because each handover costs a data gap. Candidates rank by protocol revision, then by a
+frozen election RSSI, then by MAC; the score freezes when the listen interval ends, so small signal
+differences never swap the leader. A working relay keeps the connection unless its signal stays
+below -75 dBm while a same-revision device holds 6 dB more for 60 s and the relay has served 10 min,
+or its printer link stays unhealthy for 2 min, a limit that doubles after each failed attempt. A
+higher revision does not take over at once.
+Followers learn the relay signal from its snapshots, and the relay learns a challenger signal from
+its CLAIM. A relay change can leave a data gap of a few seconds. The other
 devices keep their last data on screen and apply the next snapshot. A device whose access code the printer rejected stands
 back and never claims, so one bad access code cannot stop sharing.
 

@@ -162,6 +162,49 @@ static void sync_direct(const pd_relay_logic_t *rl, bool *last_direct)
     }
 }
 
+/**
+ * Logs one event when the role moved into OFF, DIRECT, or FOLLOW, and updates *prev.
+ * LISTEN and CLAIM entries are not logged, and a role that did not change is not logged.
+ */
+static void log_role_change(const pd_relay_logic_t *rl, pd_relay_role_t *prev, const char *serial, int64_t now_us)
+{
+    /* New role, and the previous role that the message names. */
+    pd_relay_role_t role = rl->role;
+    pd_relay_role_t was = *prev;
+    *prev = role;
+    if (role == was || (role != PD_RELAY_OFF && role != PD_RELAY_DIRECT && role != PD_RELAY_FOLLOW)) {
+        return;
+    }
+    /* Text of the peer address, empty when no peer is known. */
+    char peer[PD_LEN_IP] = "";
+    /* Signal that the peer reported, unknown when no live sender. */
+    int8_t peer_rssi = (int8_t)PD_RELAY_RSSI_UNKNOWN;
+    if (pd_rl_peer_alive(rl, now_us)) {
+        ip_text(rl->snap_ip, peer, sizeof(peer));
+        peer_rssi = rl->snap_from.rssi;
+    } else if (rl->inc.valid && now_us - rl->inc.us <= PD_RELAY_PEER_US && rl->inc.ip != 0) {
+        ip_text(rl->inc.ip, peer, sizeof(peer));
+        peer_rssi = rl->inc.rssi;
+    } else if (rl->cand.valid && now_us - rl->cand.us <= PD_RELAY_PEER_US && rl->cand.ip != 0) {
+        ip_text(rl->cand.ip, peer, sizeof(peer));
+        peer_rssi = rl->cand.rssi;
+    }
+    /* Peer part of the message: address and both signals, or only the own signal. */
+    char detail[PD_LEN_IP + 32] = "";
+    if (peer[0] != 0) {
+        snprintf(detail, sizeof(detail), " peer %s %d/%d dBm", peer, rl->self.rssi, peer_rssi);
+    } else {
+        snprintf(detail, sizeof(detail), " %d dBm", rl->self.rssi);
+    }
+    if (rl->auth_lock && role == PD_RELAY_FOLLOW) {
+        pd_log_event(PD_LOG_INFO, "Relay %s->%s%s SN %s access code rejected", pd_relay_role_name(was),
+                     pd_relay_role_name(role), detail, serial);
+    } else {
+        pd_log_event(PD_LOG_INFO, "Relay %s->%s%s SN %s", pd_relay_role_name(was), pd_relay_role_name(role), detail,
+                     serial);
+    }
+}
+
 /** Handles one received datagram. Called without the lock. */
 static void handle_packet(pd_relay_logic_t *rl, const uint8_t *buf, size_t len, uint32_t ip, int64_t now_us,
                           uint32_t *logged_ip)
@@ -201,6 +244,8 @@ static void relay_task(void *arg)
     /* Socket descriptor, -1 when closed. Retry time after a socket failure. */
     int sock = -1;
     int64_t open_retry_us = 0;
+    /* A socket fault was reported, so the 5 s retries stay quiet until a socket opens again. */
+    bool sock_fault_logged = false;
     /* Receive buffer, the source address, and its length. */
     uint8_t buf[PD_RELAY_MAX_PKT];
     struct sockaddr_in from;
@@ -239,9 +284,30 @@ static void relay_task(void *arg)
         s_shared.want_request = false;
         xSemaphoreGive(s_lock);
 
-        /* Station and socket state. */
+        /* Station state and whether the bound printer allows a sharing socket. */
         bool up = pd_net_sta_up();
-        bool active = bound && up;
+        bool allow_socket = bound && up;
+
+        /* Open or close the socket before the role decision, so its result gates the election. */
+        if (!allow_socket) {
+            if (sock >= 0) {
+                close(sock);
+                sock = -1;
+            }
+        } else if (sock < 0 && (open_retry_us == 0 || now >= open_retry_us)) {
+            sock = open_socket();
+            open_retry_us = sock < 0 ? now + SOCKET_RETRY_US : 0;
+            if (sock < 0) {
+                if (!sock_fault_logged) {
+                    sock_fault_logged = true;
+                    pd_log_event(PD_LOG_WARN, "Relay socket failed to open; sharing paused");
+                }
+            } else {
+                sock_fault_logged = false;
+            }
+        }
+        /* The role logic has no authority without the socket that carries the election. */
+        bool active = allow_socket && sock >= 0;
         pd_rl_config(&rl, active, serial, clear_lock, now, jitter);
         if (!up) {
             rssi_reset(&rssi);
@@ -256,7 +322,7 @@ static void relay_task(void *arg)
             }
         }
         pd_rl_set_rssi(&rl, rssi_value(&rssi), now);
-        /* A station drop makes the role OFF: the client has to stop before the station returns. */
+        /* A lost station or socket makes the role OFF: the client has to stop before they return. */
         sync_direct(&rl, &last_direct);
 
         /* The disabled Bambu client no longer reports a station drop, so report it here. */
@@ -268,17 +334,10 @@ static void relay_task(void *arg)
         }
 
         if (!active) {
-            if (sock >= 0) {
-                close(sock);
-                sock = -1;
-            }
-        } else if (sock < 0 && (open_retry_us == 0 || now >= open_retry_us)) {
-            sock = open_socket();
-            open_retry_us = sock < 0 ? now + SOCKET_RETRY_US : 0;
-        }
-        if (!active || sock < 0) {
             pd_rl_tick(&rl, now, PD_LINK_OFF, false);
             sync_direct(&rl, &last_direct);
+            /* A lost station or socket reaches the log here as one OFF entry. */
+            log_role_change(&rl, &prev, serial, now);
             publish_status(&rl, now);
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
             continue;
@@ -293,6 +352,10 @@ static void relay_task(void *arg)
             if (n < 0) {
                 if (i == 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
                     ESP_LOGW(TAG, "recvfrom failed: errno %d", errno);
+                    if (!sock_fault_logged) {
+                        sock_fault_logged = true;
+                        pd_log_event(PD_LOG_WARN, "Relay socket receive failed; sharing paused");
+                    }
                     close(sock);
                     sock = -1;
                     open_retry_us = now + SOCKET_RETRY_US;
@@ -311,7 +374,7 @@ static void relay_task(void *arg)
         }
 
         if (want_request) {
-            send_packet(sock, buf, pd_relay_encode(buf, sizeof(buf), PD_RELAY_T_REQUEST_FULL, serial, &rl.self, NULL, now));
+            send_packet(sock, buf, pd_relay_encode(buf, sizeof(buf), PD_RELAY_T_REQUEST_FULL, serial, &rl.self, NULL, NULL, now));
         }
 
         /* Snapshot of the direct connection, the send decision, and the packet itself. */
@@ -322,7 +385,7 @@ static void relay_task(void *arg)
         pd_relay_send_t send;
         if (rl.role == PD_RELAY_DIRECT) {
             pd_printer_get(&snap);
-            cur_len = pd_relay_encode(cur, sizeof(cur), PD_RELAY_T_SNAPSHOT, serial, &rl.self, &snap, now);
+            cur_len = pd_relay_encode(cur, sizeof(cur), PD_RELAY_T_SNAPSHOT, serial, &rl.self, &snap, NULL, now);
             changed = cur_len > SNAP_VOLATILE_TAIL &&
                       (cur_len != last_len || memcmp(cur, last, cur_len - SNAP_VOLATILE_TAIL) != 0);
             send = pd_rl_tick(&rl, now, snap.link, changed);
@@ -330,7 +393,10 @@ static void relay_task(void *arg)
             send = pd_rl_tick(&rl, now, PD_LINK_OFF, false);
         }
         if (send == PD_RELAY_SEND_CLAIM) {
-            send_packet(sock, buf, pd_relay_encode(buf, sizeof(buf), PD_RELAY_T_CLAIM, serial, &rl.self, NULL, now));
+            /* Incumbent flag and frozen election RSSI that the role logic chose for this CLAIM. */
+            pd_relay_elect_t elect;
+            pd_rl_claim_elect(&rl, &elect);
+            send_packet(sock, buf, pd_relay_encode(buf, sizeof(buf), PD_RELAY_T_CLAIM, serial, &rl.self, NULL, &elect, now));
         } else if (send == PD_RELAY_SEND_SNAPSHOT && cur_len > 0) {
             send_packet(sock, cur, cur_len);
             memcpy(last, cur, cur_len);
@@ -339,12 +405,7 @@ static void relay_task(void *arg)
 
         /* Role effects. */
         sync_direct(&rl, &last_direct);
-        if (prev == PD_RELAY_DIRECT && rl.role == PD_RELAY_FOLLOW && !rl.auth_lock) {
-            /* Address of the device that took the connection over. */
-            char addr[PD_LEN_IP];
-            pd_log_event(PD_LOG_INFO, "Panda device %s takes over the printer connection (SN %s)",
-                         ip_text(rl.best_ip, addr, sizeof(addr)), serial);
-        }
+        log_role_change(&rl, &prev, serial, now);
         if (rl.role == PD_RELAY_DIRECT || rl.role == PD_RELAY_OFF) {
             logged_ip = 0;
         }
@@ -355,7 +416,6 @@ static void relay_task(void *arg)
                 pd_printer_bambu_link(pd_printer_bambu_epoch(), PD_LINK_AUTH_FAILED);
             }
         }
-        prev = rl.role;
         publish_status(&rl, now);
     }
 }
