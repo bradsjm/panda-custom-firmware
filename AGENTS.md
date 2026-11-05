@@ -12,8 +12,11 @@ network and device settings. It has no audio. The fan speed uses a local PWM inp
 buildable but not yet installed on a device. The device has no USB access. Panda Breath and PWR are
 candidate future products. They are not supported targets, and they have no build target or install
 path here. The Panda Breath comparison in `docs/hardware.md` is external context, not support.
+`products/pwr/` holds PWR research notes (`README.md`) and the approved replacement-firmware design
+(`DESIGN.md`). PWR has no build target yet.
 
-Keep this hobby project simple. Do not add authentication, signing, or encryption.
+Keep this hobby project simple. Do not add authentication, signing, or encryption. The one exception
+is the fixed vendor-key ESP-NOW CCMP that the Panda Touch link of PWR requires.
 
 ## Architecture & Data Flow
 
@@ -24,6 +27,9 @@ Keep this hobby project simple. Do not add authentication, signing, or encryptio
 - The light firmware in `components/pd_common/` is shared source for `status` and `jetpack_v2`. It does
   not define the behavior of PWR or another candidate product. Do not extend the lighting API or settings
   to PWR or any other candidate.
+- PWR uses the shared core (boot guard, network, settings store, web, OTA, HA MQTT) with its own power
+  API and settings, as `products/pwr/DESIGN.md` describes. The core selects one product family at
+  build time: light or power.
 - Bambu MQTT, Home Assistant input, and UDP relay snapshots feed `pd_printer.c`, which owns source selection and stale-state handling.
 - `pd_light.c` converts the printer snapshot and settings into LED frames at 30 fps. `pd_fx.c` contains the effect logic.
 - `pd_web.c` exposes REST, WebSocket state, and OTA. The UI loads settings/state over HTTP, then follows WebSocket updates with polling fallback.
@@ -40,6 +46,7 @@ Keep this hobby project simple. Do not add authentication, signing, or encryptio
 | `components/pd_common/` | Shared light firmware, module contracts, and embedded UI asset. |
 | `products/status/` | Supported V1 product: entrypoint, ESP-IDF project, partitions, config, install, and stock tools. |
 | `products/jetpack_v2/` | Jetpack v2 light firmware entrypoint, measured stock partitions, config, install, and stock tools. |
+| `products/pwr/` | Documentation-only PWR research and the replacement-firmware design. |
 | `ui/src/` | Preact screens, shared components, API client, signals, and translations. |
 | `test/host/` | Host C tests, ESP-IDF/FreeRTOS stubs, and parser fixtures. |
 | `test/tools/` | Offline product-helper and script tests with external-command stubs. |
@@ -99,10 +106,12 @@ from the selected `product.conf` when the host argument is absent. For `status`,
   `set(PROJECT_VER "...")` in the forms that the product helper and build script parse.
 - Do not copy the project name or version into `product.conf` or a script.
 - The product owns its entrypoint, partitions, `sdkconfig.defaults`, install files, and stock tools under
-  `products/<slug>/`. Shared light firmware stays in `components/pd_common/`.
+  `products/<slug>/`. The shared core and the light extension stay in `components/pd_common/`. PWR code
+  stays in `products/pwr/main/`.
 - Root stock wrappers dispatch only to `products/<slug>/tools/install-from-stock.sh` and
   `products/<slug>/tools/restore-stock.sh`. They refuse an absent implementation before networking.
 - Do not add a speculative capability system, placeholder firmware, or generic driver abstraction.
+  The two implemented product families, light and power, are the only allowed family selection.
   Documentation-only product directories are allowed. Add build metadata only for an implemented target.
 
 ## Code Conventions & Common Patterns
@@ -117,9 +126,11 @@ from the selected `product.conf` when the host argument is absent. For `status`,
 - HTTP failures use `{ok:false,error}` with an appropriate status. UI requests use async/await, request deadlines, and user-visible failure feedback.
 - Reuse the API client and live-update layer in `ui/src/api/`. Keep settings-save sequencing in the existing UI helpers.
 - Follow `.interface-design/system.md` for UI tokens, components, and copy. Its visual reference is `ui/style.css`.
-- Keep the shared light firmware, UI types, and mock consistent with `docs/API.md`.
+- Keep the shared light firmware, UI types, and mock consistent with `docs/API.md`. Keep the power parts
+  consistent with `products/pwr/API.md` once PWR is implemented.
 - When shared light behavior or its wire contract changes, update `docs/API.md` and `docs/DESIGN.md`.
 - Keep `docs/API.md` and `docs/DESIGN.md` scoped to the shared light firmware for `status` and `jetpack_v2`.
+  The PWR power contract goes in `products/pwr/API.md`.
   Keep `docs/hardware.md` scoped to V1. Do not claim that PWR or another candidate product shares the
   lighting API.
 - Do not copy code from DragonBreath, dragon-core, or PandaStatusOS. Use their patterns only.
@@ -175,6 +186,8 @@ or to any other product without new evidence.
 - Use USB only when the user asks for direct device access. These remote-host steps apply to the owner's V1 unit.
 - Reach the remote USB host with `ssh office-mac-mini`.
 - Confirm the port by listing `/dev/cu.wchusbserial*` on that host.
+- The PWR has used the same port name, `/dev/cu.wchusbserial11320`. Run `esptool chip-id` before any
+  write. ESP32-C3 is V1. ESP32-C2 is PWR. Do not apply V1 offsets to PWR.
 - Run esptool there with `$HOME/.local/bin/uvx esptool --port /dev/cu.wchusbserial11320 <command>` using the confirmed port.
 - Use one non-interactive command: `ssh office-mac-mini '<command>'`. A bare SSH session is cancelled.
 - Copy images to that host first, for example: `scp dist/status/panda_status_open.bin office-mac-mini:/tmp/`.
@@ -183,6 +196,23 @@ or to any other product without new evidence.
 - The only exception is `firmware/panda-status-factory-reset.bin`, with stale printer data blanked.
 - Before committing a new dump, check that it contains no Wi-Fi or printer details.
 - Factory reset marks old NVS records erased but leaves their data in flash.
+
+### Device Safety and Access (PWR)
+
+These facts apply to the owner's Panda PWR only. Evidence: `products/pwr/README.md` and
+`products/pwr/DESIGN.md` section 13.
+
+- Run `esptool chip-id` before any other command. PWR is ESP32-C2. V1 is ESP32-C3. Do not apply V1
+  offsets to PWR.
+- Layout: NVS `0x9000` size `0x5000`, otadata `0xe000` size `0x2000`, `app0` `0x10000` and `app1`
+  `0x150000`, each `0x140000`. An app image must fit `0x140000` bytes.
+- Stock bootloader: ESP-IDF v5.1.1, no secure boot, no flash encryption, no rollback. Never write the
+  bootloader or the partition table.
+- Never erase NVS. It holds the stock namespaces `nvs` and `phy`.
+- The no-USB install path is a raw POST of the image to stock `/setotadata`. It writes the inactive
+  slot and sets it as boot; a power cycle starts it.
+- PWR switches mains. Do not switch the relay with a load connected unless the user asks.
+- Do not commit PWR flash dumps. NVS holds Wi-Fi details and Panda Touch bind records.
 
 ## Testing & QA
 

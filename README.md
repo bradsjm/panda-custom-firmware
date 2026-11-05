@@ -9,7 +9,7 @@ directory per product. A directory or a mention in these notes is not a support 
 |---|---|---|
 | `status` | Supported. The current product. | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md). |
 | `jetpack_v2` | Panda Jetpack v2. Light firmware, version 0.2.0, installed and checked on the owner's unit. | Shared light firmware with a 12-pixel ring and a separate 4-pixel logo light. It shows printer status, works with Home Assistant over MQTT, and keeps network and device settings. It has no audio. The fan speed uses a local PWM input, and read-only diagnostics are on. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md). |
-| Panda Breath, PWR | Candidate future products. | Not supported. There is no product directory, build target, or install path. The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation. |
+| Panda Breath, PWR | Candidate future products. | Not supported. There is no build target or install path. PWR has a documentation-only directory with stock firmware and Panda Touch link research: [`products/pwr/README.md`](products/pwr/README.md). The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation. |
 
 Each product version is `PROJECT_VER` in its own `CMakeLists.txt`. Do not copy the current version into
 another file.
@@ -91,6 +91,7 @@ covers the app-only writes, USB recovery, and the stock return conditions.
 |---|---|
 | [`products/status/README.md`](products/status/README.md) | V1 onboarding, source map, partition layout, and recorded checks. |
 | [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md) | Jetpack v2 light firmware, its product facts, and the recorded device evidence. |
+| [`products/pwr/README.md`](products/pwr/README.md) | PWR stock firmware, ESP-NOW Panda Touch link, bind sequence, and NVS records. Research only. |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Shared light behavior, product differences, design decisions, and recovery limits. |
 | [`docs/API.md`](docs/API.md) | Shared light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
 | [`docs/hardware.md`](docs/hardware.md) | V1 hardware facts, stock firmware analysis, and evidence limits. |
