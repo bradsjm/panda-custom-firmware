@@ -10,6 +10,7 @@ import {
   refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
 import { lastUpdate, fmtLeft } from '../lib/format';
+import { connText, linkWord, type ConnText } from '../lib/conn';
 import { Icon } from '../parts/Icon';
 import { Lifecycle } from '../parts/Lifecycle';
 import { Note } from '../parts/Note';
@@ -19,6 +20,21 @@ import { isPrinterSource, type Link, type Phase, type PrinterState, type Source 
 
 /* Text of the last "Printer moved" event that arrived while the page was open. */
 const moved = signal('');
+
+/* The Connection row: how this device gets printer data, with a link to the followed device and a link to the settings. */
+function ConnRow({ c }: { c: Pick<ConnText, 'icon' | 'spin' | 'pre' | 'ip' | 'post' | 'detail'> }): JSX.Element {
+  return (
+    <div class="row nowrow connrow" id="connRow">
+      <Icon i={c.icon} spin={c.spin} />
+      <div class="grow">
+        <span class="nowlbl">{t('connection')}</span>
+        <span class="nowline"><b id="connTitle">{c.pre}{c.ip ? <a href={`http://${c.ip}/`}>{c.ip}</a> : null}{c.post}</b></span>
+        <small id="connDetail">{c.detail}</small>
+      </div>
+      <a class="btn sm" href="#device">{t('change')}</a>
+    </div>
+  );
+}
 
 /* One temperature fact, or nothing when the value is unknown. */
 function Temp({ icon, label, v, tg }: { icon: string; label: string; v: number | null; tg: number | null }): JSX.Element | null {
@@ -169,6 +185,8 @@ export function Status(): JSX.Element | null {
   const P = s.printer, src = c.source, link = P.link, viaHA = src === 'ha';
   const name = P.name || c.printer.name || t('your_printer');
   const ps = isPrinterSource(src);
+  /* relayed: a bound Bambu printer, whose data path depends on the sharing role. */
+  const relayed = src === 'bambu' && bound.value;
   /* tone: the printer dot class. */
   const tone = ({ live: 'ok', connecting: '', waiting: '', stale: 'warn', offline: 'warn', auth_failed: 'bad', off: '' } as Record<Link, string>)[link] ?? '';
   /* now: the state the bar follows, when the data is live and the bar follows the printer; pct: the progress of that state. */
@@ -252,7 +270,10 @@ export function Status(): JSX.Element | null {
                     </Note>
                   )
                 : link === 'connecting' || link === 'waiting'
-                  ? <div class="note info" role="status"><Icon i={loaderCircle} spin /><div><p><b>{viaHA ? t('n_conn_ha') : link === 'waiting' ? t('l_waiting') : t('n_conn', name)}</b></p></div></div>
+                  ? relayed && P.relay === 'direct' && link === 'waiting'
+                    /* The relay is connected and waits for the full report; its followers keep their last data meanwhile. */
+                    ? <div class="note info" role="status"><Icon i={loaderCircle} spin /><div><p><b>{t('n_wait_full_t', name)}</b></p><p>{t('n_wait_full_p')}</p></div></div>
+                    : <div class="note info" role="status"><Icon i={loaderCircle} spin /><div><p><b>{viaHA ? t('n_conn_ha') : link === 'waiting' ? t('l_waiting') : t('n_conn', name)}</b></p></div></div>
                   : null
             : null}
       </div>
@@ -274,16 +295,23 @@ export function Status(): JSX.Element | null {
               <small>{src === 'ddp' ? t('pm_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [P.model || c.printer.model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
             </div>
             <span class={`dot ${ps ? tone : ''}`} />
-            <span class="val">{!ps ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : t(viaHA && link === 'offline' ? 'lh_offline' : `l_${link}`)}</span>
+            <span class="val">{!ps ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : viaHA && link === 'offline' ? t('lh_offline') : linkWord(P, link, src === 'bambu')}</span>
           </div>
-          <div class="row" data-adv-only>
-            <Icon i={cable} />
-            <div class="grow">
-              <b>{t('src_title')}</b>
-              <small>{!ps ? t(`src_${src}`) : src === 'bambu' && P.relay === 'follow' && P.relay_ip ? `${t('src_via', P.relay_ip)} · ${lastUpdate(P.age_s)}` : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
-            </div>
-            <a class="btn sm" href="#device">{t('change')}</a>
-          </div>
+          {/* A bound Bambu printer and Home Assistant show the data path always; the other sources keep the Advanced source row. */}
+          {relayed
+            ? <ConnRow c={connText(P, true, P.ip || c.printer.ip, 'status')} />
+            : viaHA
+              ? <ConnRow c={{ icon: house, spin: false, pre: t('cn_ha_t'), ip: '', post: '', detail: lastUpdate(P.age_s, true) }} />
+              : (
+                <div class="row" data-adv-only>
+                  <Icon i={cable} />
+                  <div class="grow">
+                    <b>{t('src_title')}</b>
+                    <small>{!ps ? t(`src_${src}`) : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
+                  </div>
+                  <a class="btn sm" href="#device">{t('change')}</a>
+                </div>
+              )}
           <div class="row">
             <Icon i={power} />
             {/* A ring product names its main light the ring; with a logo, the hint says that the logo has its own switch. */}

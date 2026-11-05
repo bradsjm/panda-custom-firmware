@@ -16,6 +16,7 @@ import { HostLink } from '../parts/HostLink';
 import { WifiPicker, joiningSsid } from '../parts/WifiPicker';
 import { Automation } from '../parts/Automation';
 import { checkHa } from '../lib/haCheck';
+import { connText } from '../lib/conn';
 import { toast } from '../parts/Toast';
 import type { FoundPrinter, PrinterScan, Source } from '../api/types';
 
@@ -142,6 +143,15 @@ export function Setup(): JSX.Element | null {
     || (suSrc.value === 'ha' && (suHaSaved.value || (c.source === 'ha' && c.ha.enabled)));
   /* name: the printer name for the summary. */
   const name = c.printer.name || t('your_printer');
+  /* sumBambu: the summary of a bound Bambu printer, named by the sharing role: direct, through a Panda device, or the current relay phase. */
+  const sumBambu = ((): string => {
+    /* P: the printer state. */
+    const P = s.printer;
+    if (P.relay === 'direct') return t('sum_bambu', name);
+    if (P.relay === 'follow') return P.relay_ip ? t('sum_bambu_via', name, P.relay_ip) : t('sum_bambu_any', name);
+    /* A relay phase uses the title of the Status screen Connection row. */
+    return t('sum_bambu_phase', name, connText(P, bound.value, P.ip || c.printer.ip, 'status').pre);
+  })();
   /* pick: selects a search result, or the manual fields for null. */
   const pick = (i: number | null): void => {
     suPicked.value = i === null ? null : suFound.value?.[i] ?? null;
@@ -454,7 +464,7 @@ export function Setup(): JSX.Element | null {
           </p>
           <div class="panel">
             <div class="row"><Icon i={wifi} /><div class="grow">{t('wifi')}</div><span class="val" id="sumWifi">{W.connected ? W.ssid : c.wifi.ssid || t('wifi_none')}</span></div>
-            <div class="row"><Icon i={printer} /><div class="grow">{t('su_sum_src')}</div><span class="val" id="sumSrc">{c.source === 'bambu' ? (bound.value ? t('sum_bambu', name) : t('sum_nobind')) : t(c.source === 'ha' ? 'sum_ha' : c.source === 'ddp' ? 'sum_ddp' : 'sum_none')}</span></div>
+            <div class="row"><Icon i={printer} /><div class="grow">{t('su_sum_src')}</div><span class="val" id="sumSrc">{c.source === 'bambu' ? (bound.value ? sumBambu : t('sum_nobind')) : t(c.source === 'ha' ? 'sum_ha' : c.source === 'ddp' ? 'sum_ddp' : 'sum_none')}</span></div>
           </div>
           <p class="msg bad" id="finishMsg" role="alert" style={{ 'margin-top': '12px' }}>{suFinishMsg.value}</p>
         </div>

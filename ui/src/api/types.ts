@@ -168,6 +168,10 @@ export interface PrinterState {
   relay: Relay;
   /* The Panda device whose printer data this device shows, or "". */
   relay_ip: string;
+  /* The smoothed Wi-Fi signal of the relay that this device follows, in dBm, or null when unknown. Absent on older firmware. */
+  relay_rssi?: number | null;
+  /* The smoothed Wi-Fi signal of this device, in dBm, or null when unknown. Absent on older firmware. */
+  rssi_smooth?: number | null;
 }
 
 /* State document from GET /api/state and the WebSocket state message. */

@@ -11,6 +11,7 @@ import {
   trash2, triangleAlert, upload, wifi, wifiOff,
 } from '../icons';
 import { bars, lastUpdate, fmtClock, fmtUp, IPV4 } from '../lib/format';
+import { connText } from '../lib/conn';
 import { SCHEMA, checkObj } from '../lib/settingsFile';
 import { DDP_PORT, GROUPS, type Group, type Source } from '../api/types';
 import { ask } from '../parts/Confirm';
@@ -526,10 +527,22 @@ export function Device(): JSX.Element | null {
                     <small class="msg bad" id="devCodeE" role="alert">{devCodeErr}</small>
                   </label>
                   {/* The connection details are for troubleshooting, so they need Advanced. */}
-                  <div class="row topline" data-adv-only="">
-                    <div class="grow"><b>{t('connection')}</b><small class="mono">{t('conn_bambu', s.printer.ip || c.printer.ip || t('unknown').toLowerCase())}</small></div>
-                    <span class="val">{lastUpdate(s.printer.age_s)}</span>
-                  </div>
+                  {(() => {
+                    /* cn: the connection text of the sharing role, in the same words as the Status screen. */
+                    const cn = connText(s.printer, bound.value, s.printer.ip || c.printer.ip, 'settings');
+                    return (
+                      <div class="row topline connrow" data-adv-only="" id="devConn">
+                        <div class="grow">
+                          <b>{t('connection')}</b>
+                          <small class={cn.mono ? 'mono' : undefined}>{cn.pre}{cn.ip ? <a href={`http://${cn.ip}/`}>{cn.ip}</a> : null}{cn.post}</small>
+                          <small>{cn.detail}</small>
+                        </div>
+                        <span class="val">{lastUpdate(s.printer.age_s)}</span>
+                      </div>
+                    );
+                  })()}
+                  {/* The leader rule explains why this device or another one holds the printer connection. */}
+                  <p class="hint pad" data-adv-only="" id="devConnHint">{t('cn_lead_hint')}</p>
                   <div class="btns topline">
                     <a class="btn sm" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('pr_change')}</a>
                   </div>

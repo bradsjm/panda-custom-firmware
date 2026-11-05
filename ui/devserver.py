@@ -2,7 +2,7 @@
 """Local mock of the Panda Status device API for testing the web UI in a browser.
 
 Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack] [--setup] [--no-ws] [--phase printing] [--source none]
-                               [--mode music] [--stream on] [--link offline]
+                               [--mode music] [--stream on] [--link offline] [--relay follow]
 
 It serves components/pd_common/www/index.html.gz (run `bun run build` in ui/ first) and fakes the HTTP API,
 the WebSocket /ws, and POST /ota from docs/API.md. It keeps all data in memory.
@@ -13,6 +13,9 @@ broker host "bad" is not reachable.
 --source and --mode seed the stored source and light mode before the start-up migration, to test it.
 --stream on holds the fake DDP stream on for source ddp. Without it, no sender streams.
 --link holds the printer link of a printer source, for example offline to show the printer problem light.
+--relay holds the sharing role of a bound Bambu printer: direct (the default), follow (data from the fake Panda device
+192.168.1.60), follow_wait (a follower without relay data yet), listen, claim, or off. --follow is the same as --relay follow.
+Without --link, follow_wait, listen, and claim report the link connecting, and off reports it offline.
 --product jetpack serves the Panda Jetpack: a 12-pixel ring with the chase effects, a 4-pixel logo light in light.logo and
 state light.logo_frame, and no audio (no music settings, no light.mic, and GET /api/audio returns 404). The default is status.
 """
@@ -325,6 +328,7 @@ class Mock:
     follow = False  # True serves the printer data as if another Panda device relayed it.
     stream_hold = False  # True when a fake DDP sender streams to source ddp.
     link_hold = None  # A printer link state to report for a printer source, or None to simulate the link.
+    relay_hold = None  # A sharing role to report for a bound Bambu printer, or None for direct (or follow with --follow).
 
     def __init__(self, setup: bool, phase: str | None, source: str | None = None, mode: str | None = None):
         """Creates the fake device. source and mode seed the stored settings before the start-up migration."""
@@ -542,7 +546,12 @@ class Mock:
             bed, bed_target = 28.0, 0.0
         if src != "bambu":
             nozzle, nozzle_target = None, None  # The Home Assistant source supplies no nozzle temperatures.
-        link = self.link_hold or self.link  # The reported link: the held one, or the simulated one.
+        p = self.cfg["printer"]
+        # Sharing role: a bound Bambu printer is connected directly, or follows another Panda device, or holds a relay phase.
+        role = (Mock.relay_hold or ("follow" if Mock.follow else "direct")) if src == "bambu" and p["serial"] else "off"
+        # A relay phase without data: the link connects, and a device without Wi-Fi is offline, unless --link holds it.
+        phase_link = {"follow_wait": "connecting", "listen": "connecting", "claim": "connecting", "off": "offline"}.get(role) if src == "bambu" and p["serial"] else None
+        link = self.link_hold or phase_link or self.link  # The reported link: the held one, the relay phase one, or the simulated one.
         live = link == "live" and src in CONNECTED
         if not live:
             phase = "unknown" if link != "stale" else phase
@@ -551,11 +560,10 @@ class Mock:
         fan = None
         if src == "bambu" and link in ("live", "stale"):
             fan = round(round(7.5 + 7.5 * math.sin(2 * math.pi * t / 20)) * 100 / 15) if phase == "printing" else 0
-        p = self.cfg["printer"]
-        # Sharing role: a bound Bambu printer is connected directly, or followed from another Panda device in the mock.
-        relay = "off"
-        if src == "bambu" and p["serial"]:
-            relay = "follow" if Mock.follow else "direct"
+        relay = "follow" if role == "follow_wait" else role  # The wire role: a follower without relay data is still follow.
+        # Smoothed signals: a follower knows the relay signal from its packets, and a sharing device knows its own signal.
+        relay_rssi = -55 if role == "follow" else None  # The followed relay's smoothed signal in dBm, or None when unknown.
+        rssi_smooth = {"follow": -67, "direct": -55}.get(role)  # This device's smoothed signal in dBm, or None when unknown.
         return {
             "source": src, "link": link if src in CONNECTED else "off", "phase": phase if src in CONNECTED else "unknown",
             "progress": progress if active and live else (100 if phase == "finished" else None),
@@ -569,7 +577,8 @@ class Mock:
             "job": "gridfinity_3x2.3mf" if active or phase in ("preparing", "finished") else "",
             "age_s": 1 if live else None, "full_wait_s": 0,
             "name": p["name"], "model": p["model"], "serial": p["serial"], "ip": p["ip"] or ("192.168.1.42" if p["serial"] else ""),
-            "relay": relay, "relay_ip": "192.168.1.60" if relay == "follow" else "",
+            "relay": relay, "relay_ip": "192.168.1.60" if role == "follow" else "",
+            "relay_rssi": relay_rssi, "rssi_smooth": rssi_smooth,
         }
 
     def mic(self) -> str:
@@ -1097,12 +1106,14 @@ if __name__ == "__main__":
     ap.add_argument("--mode", choices=list(MODES), help="stored light mode before the start-up migration")
     ap.add_argument("--follow", action="store_true", help="simulate a device that gets printer data from another Panda device")
     ap.add_argument("--stream", choices=["on"], help="hold the fake DDP stream of source ddp on; without it no sender streams")
+    ap.add_argument("--relay", choices=["direct", "follow", "follow_wait", "listen", "claim", "off"], help="hold the sharing role of a bound Bambu printer")
     ap.add_argument("--link", choices=["connecting", "waiting", "stale", "offline", "auth_failed"], help="hold the printer link of a printer source")
     ARGS = ap.parse_args()
     PRODUCT = PRODUCTS[ARGS.product]
     Mock.follow = ARGS.follow
     Mock.stream_hold = ARGS.stream == "on"
     Mock.link_hold = ARGS.link
+    Mock.relay_hold = ARGS.relay
     MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
     print(f"{PRODUCT['name']} mock on http://127.0.0.1:{ARGS.port}/")
     ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()

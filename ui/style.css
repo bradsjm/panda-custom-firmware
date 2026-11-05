@@ -339,6 +339,8 @@ html[data-ready] .loading{display:none}
 /* Wi-Fi join box, inline links, check list, log levels and warning chip. */
 .joinbox{margin-top:12px}
 .joinbox a,.lead a,.hint a{color:var(--text);text-decoration-color:var(--accent);text-underline-offset:3px}
+/* The relay address link in a Connection row: primary text with an accent underline, like the hint links. */
+.connrow .grow a{color:var(--text);text-decoration-color:var(--accent);text-underline-offset:3px}
 .chk{list-style:none;margin:8px 0;padding:0}
 .chk li{padding:4px 0;border-top:1px solid var(--line)}
 .log .e{color:var(--bad-text)}
