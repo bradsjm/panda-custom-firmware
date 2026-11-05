@@ -1,9 +1,9 @@
 /**
  * Selected product extension interface. The core calls these functions at fixed points. This build links
- * exactly one implementation, the light extension (pd_light_*.c). The interface holds ordinary functions,
- * not callbacks or tables.
- * Owner: core. Implemented by the light extension in pd_light_ext.c, pd_light_settings.c, pd_light_web.c, and
- * pd_light_ha.c.
+ * exactly one implementation: the light extension (pd_light_*.c) in a light build, or the power extension
+ * (products/pwr/main) in a power build. The interface holds ordinary functions, not callbacks or tables.
+ * Owner: core. The light extension implements it in pd_light_ext.c, pd_light_settings.c, pd_light_web.c, and
+ * pd_light_ha.c. The power extension implements it in the product main component.
  */
 #pragma once
 
@@ -18,7 +18,18 @@
 typedef struct httpd_req httpd_req_t;
 
 /** Settings change bits that belong to the extension. Factory reset reports them with the core bits. */
+#ifdef PD_FAMILY_LIGHT
 #define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_LIGHT)
+#else
+#define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_POWER | PD_CHG_TOUCH)
+#endif
+
+/** Result of one extension API command: the outcome, the HTTP status class, and the error text. */
+typedef struct {
+    bool ok;        /**< True when the command succeeded or is pending. */
+    unsigned status; /**< HTTP status: 200 done, 202 pending, or 400, 404, 409, 503 for a failure. Light uses 200 and 400 only. */
+    char error[96]; /**< Plain-language reason of a failure, empty on success. */
+} pd_ext_command_result_t;
 
 /** Startup stages in which the core asks the extension to start its modules. */
 typedef enum {
@@ -36,13 +47,14 @@ typedef enum {
 
 /** Parts of the /api/info document that the extension adds. */
 typedef enum {
-    PD_EXT_INFO_FEATURES, /**< Members of the "features" object. */
-    PD_EXT_INFO_FIELDS    /**< Members of the document root. */
+    PD_EXT_INFO_FEATURES, /**< Members of the "features" object, before the core diagnostics member. */
+    PD_EXT_INFO_FIELDS,   /**< Members of the document root. */
+    PD_EXT_INFO_FAMILY    /**< The "light", "power", and "touch" members of the "features" object, after the core diagnostics member. */
 } pd_ext_info_stage_t;
 
 /** Parts of the Home Assistant discovery components that the extension adds. */
 typedef enum {
-    PD_EXT_HA_COMPONENTS_LIGHT,    /**< The light components, before the printer components. */
+    PD_EXT_HA_COMPONENTS_LIGHT,    /**< The components of the primary family (light or power), before the printer components. */
     PD_EXT_HA_COMPONENTS_PRINTER,  /**< The printer components, between the light components and the restart button. */
     PD_EXT_HA_COMPONENTS_IDENTIFY  /**< The identify button, after the restart button. */
 } pd_ext_ha_components_stage_t;
@@ -95,12 +107,18 @@ bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ex
 bool pd_ext_state_json(cJSON *root, pd_ext_state_capture_t *capture);
 /** Appends the extension members of one stage to the /api/info document. */
 void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object);
-/** Runs one extension API command. Returns true when the name is recognized, even when the command failed. */
-bool pd_ext_command(const char *name, const cJSON *root, bool *ok, char *message, size_t message_size);
-/** Serves GET /api/printers: the printers found by the last discovery scan. */
+/**
+ * Runs one extension API command. Returns true when the name is recognized, even when the command failed. The core
+ * sets *result to success (ok true, status 200, empty error) before the call. A recognized command that fails sets
+ * ok false, a status, and an error text.
+ */
+bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t *result);
+#ifdef PD_FAMILY_LIGHT
+/** Serves GET /api/printers: the printers found by the last discovery scan. Light family only. */
 esp_err_t pd_ext_printers(httpd_req_t *req);
-/** Serves the extension audio route. */
+/** Serves the extension audio route. Light family only. */
 esp_err_t pd_ext_audio(httpd_req_t *req);
+#endif
 
 /** Copies the printer snapshot for the Home Assistant state document, at the position of the old printer getter. */
 void pd_ext_ha_printer_capture(pd_ext_ha_capture_t *out);
@@ -111,7 +129,7 @@ bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_e
 /** Appends the printer object to the Home Assistant state document. last_event is the newest event text that the core copied. Returns false on allocation failure. */
 bool pd_ext_ha_printer_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
                             const char *last_event);
-/** Builds the Home Assistant logo state document, or returns NULL when the product has no logo or on failure. */
+/** Builds the Home Assistant logo state document, or returns NULL when the product has no logo or on failure. The core calls it in the light family only. */
 char *pd_ext_ha_logo_state(void);
 /** Adds the extension discovery components of one stage. Returns false on allocation failure. */
 bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components, const pd_settings_t *settings,
@@ -134,7 +152,24 @@ void pd_ext_ha_reset(void);
  * have, or NULL after the last slot of the stage.
  */
 const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index);
-/** Tells the extension that an OTA upload starts or ends. */
+/**
+ * Tells the extension that an OTA upload starts or ends. On the power family the start call is a handshake: it closes
+ * output-setting admission, pauses the owner, checkpoints its records, and returns after the owner acknowledged or a
+ * bounded wait ended. A failed checkpoint is logged and does not stop the upload. The light family only notes the mode.
+ */
 void pd_ext_ota(bool active);
 /** Runs the extension action of a short button press. */
 void pd_ext_button_short(void);
+
+#ifdef PD_FAMILY_POWER
+/**
+ * Settings admission of the power family, step one. The settings store calls it with its writer lock held after it
+ * validated a candidate and before it writes anything. cur is the current record, which the writer lock keeps stable,
+ * and cand is the candidate. It refuses a candidate that changes an output setting while an OTA upload runs: it returns ESP_ERR_NOT_ALLOWED and fills
+ * err. On success it holds one permission token that excludes the OTA start until pd_ext_settings_release(). It never
+ * waits for the power owner task, so it cannot deadlock with the owner's own settings writes.
+ */
+esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *cand, char *err, size_t err_len);
+/** Settings admission of the power family, step two: releases the token that pd_ext_settings_admit() took. Call it after the commit, also after a failed commit. */
+void pd_ext_settings_release(void);
+#endif

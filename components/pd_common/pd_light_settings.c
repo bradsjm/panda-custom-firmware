@@ -389,7 +389,7 @@ static bool patch_light_section(pd_settings_t *s, const pd_settings_t *before, c
     return true;
 }
 
-/** Applies the source and printer members before the Home Assistant section, or the light section after it. */
+/** Applies the source and printer members before the Home Assistant section, or the light section after it. After the light section it refuses a power section. */
 bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *s, const pd_settings_t *before,
                            const cJSON *root, bool load, char *err, size_t err_len)
 {
@@ -398,7 +398,14 @@ bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *s, cons
     if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
         return patch_source_printer(s, root, &ve);
     }
-    return patch_light_section(s, before, root, load, &ve);
+    if (!patch_light_section(s, before, root, load, &ve)) {
+        return false;
+    }
+    /* The power section belongs to the other product family. Any value is refused, also null and an empty object. */
+    if (cJSON_GetObjectItemCaseSensitive(root, "pwr") != NULL) {
+        return pd_codec_bad(&ve, "pwr is not a setting of this product");
+    }
+    return true;
 }
 
 /* ------------------------------------------------------------------------------------------

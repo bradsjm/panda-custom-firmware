@@ -1,7 +1,15 @@
 # Panda PWR replacement firmware — design
 
-Status: design proposal. Nothing in this document is implemented. PWR remains a candidate product
-until an implementation passes the acceptance gates in [Implementation plan](#14-implementation-plan).
+Status: implemented through the phase 3 software, not validated on hardware. PWR remains an
+experimental product until an implementation passes the acceptance gates in
+[Implementation plan](#14-implementation-plan).
+
+Phases 0 to 2 are done. Phase 3 software is implemented in this worktree: packaging, the PWR product
+target, the power settings and API, the owner and persistence units, the meter driver, and protection.
+Section 14 lists the checks that passed and the ones that did not run. Feasibility gate 1 is pending;
+the owner deferred it. No device ran this firmware.
+
+This document describes the target behavior. Where phase 3 defers a function, the text says so.
 
 The hardware and stock-protocol evidence is in [README.md](README.md). The spike reports that this
 design relies on are summarized in [Spike results](#15-spike-results).
@@ -117,21 +125,44 @@ extension functions:
 New change bits: `PD_CHG_POWER = 1u << 6`, `PD_CHG_TOUCH = 1u << 7`. Existing bits keep their
 meaning.
 
+Family selection is a CMake decision:
+
+- Each product `CMakeLists.txt` sets `set(PD_FAMILY light)` or `set(PD_FAMILY power)` before the
+  ESP-IDF project include. The `pd_common` component rejects an unset or other value.
+- The core sources build for both families. The light sources build only for `light`, and a power
+  build embeds no light asset.
+- The component exports exactly one PUBLIC definition, `PD_FAMILY_LIGHT=1` or `PD_FAMILY_POWER=1`,
+  and a power build adds the product main directory to the include path.
+- `pd.h` refuses a build with both or neither definition. The descriptor `family` value is constant
+  metadata; `pd_start` refuses a mismatch before any family output can energize.
+
+The core header keeps the core scalar types, lengths, settings, network, HA, and log contracts.
+Printer enums, structures, name and discovery APIs, and the printer settings type move to the
+light-only `pd_printer.h`, which `pd.h` includes in a light build only. `pd_light.h` stays light-only.
+The settings struct keeps `printer` and `light` in their current positions for light and holds only
+`pwr` after `ha` for power. The capture structs hold the light records or a power snapshot as the
+family requires.
+
 ### 5.2 PWR modules
 
 | File | Owner of | Notes |
 |---|---|---|
 | `app_main.c` | Product descriptor | Family `power`, hostname `pandapwr`, AP prefix `PandaPWR-`, HA id `panda_pwr`, stock project names `panda_pwr` and `espnow_example`. |
 | `pwr_board.h` | Pin constants | Section 4. |
-| `pwr_control.c` | Relay, USB1, follow, countdown, auto power-off | One task. Bounded command queue. Single writer of GPIO7 and GPIO18. |
-| `pwr_meter.c` | HLW8110 driver, energy total | No task: polled from `pwr_control` at 1 s. |
-| `pwr_touch.c` | ESP-NOW link to the Panda Touch | Callback copies frames to the `pwr_control` queue. No own task. |
-| `pwr_indicator.c` | Status LED | Blocked by gap G1. |
-| `pwr_ext.c` | Extension functions of section 5.1 | Settings codec, JSON, HA components, commands. |
+| `pwr_control.c`, `pwr_control_logic.c` | Relay, USB1, follow, countdown, auto power-off | One task. Bounded command queue, admitted with a deadline and a completion slot. Single writer of GPIO7 and GPIO18. The logic unit is pure and host-tested. |
+| `pwr_meter.c`, `pwr_meter_logic.c` | HLW8110 driver and energy total | No task: polled from `pwr_control` at 1 s, at most one UART transaction between queue and trip checks. The logic unit holds the frame codec, conversions, and energy modes. |
+| `pwr_protect.c` | P1, P1b, P2, P4, P5, P7, P8, profile | Pure. Called from the owner loop with an explicit time and settings. |
+| `pwr_persist.c` | Record write planning and the ESP adapter | Pure plan, then NVS set and commit. `relay_last`, `protect_trip`, and energy records. |
+| `pwr_settings.c` | `pwr` settings codec | Pure. Defaults, patch, JSON, diff, family rejection, and the OTA output gate. |
+| `pwr_types.h` | Pure power types | Settings, snapshot, commands, meter samples, protection and persistence state. Never includes `pd.h` or an ESP-IDF header. |
+| `pwr_ext.c` | Extension functions of section 5.1 | Startup stages, settings stage calls, OTA gate, button hook. |
+| `pwr_web.c` | State and web extension parts | The `power` state object, the `features` flags, and the API commands. |
+| `pwr_ha.c` | Home Assistant extension parts | Discovery components, state `config`, command topics, and payload checks. |
+| `pwr_touch.c` | ESP-NOW link to the Panda Touch | Phase 4. Not present in phase 3. |
+| `pwr_indicator.c` | Status LED | Phase 4 or later, blocked by gap G1. Not present in phase 3. |
 
-`pwr_control` is the only task the power extension adds. The meter poll, the Touch frame handling,
-the countdown tick, and the auto power-off check run in it. This keeps the RAM cost to one stack
-(section 10).
+`pwr_control` is the only task the power extension adds. The meter poll, the countdown tick, and the
+protection check run in it. This keeps the RAM cost to one stack (section 10).
 
 ### 5.3 Startup
 
@@ -142,7 +173,7 @@ the countdown tick, and the auto power-off check run in it. This keeps the RAM c
    `relay_boot`. Protection runs from the first meter sample after the relay switches on.
 5. Core: network, HA, web. Command producers start only after step 4, so every command finds the
    power owner running.
-6. Extension: ESP-NOW and the Touch link when a peer is stored.
+6. Extension: ESP-NOW and the Touch link when a peer is stored. Phase 3 has no Touch link.
 7. Boot guard arms after startup, as today.
 
 With `relay_boot: last`, a boot after a crash or a power cut restores the saved relay state.
@@ -208,6 +239,10 @@ When the Touch link is lost, a countdown that the Touch started pauses, and it r
 returns. A paused countdown never switches the relay. The stock behavior on link loss is not known.
 A countdown started from HA or the web UI does not depend on the Touch link.
 
+Phase 3 has no Touch producer. The owner keeps the pause reason bits and the source field for phase 4,
+but only Home Assistant and the web UI start or cancel a countdown. The API rejects the deferred
+Touch command names as unknown.
+
 ### 6.4 Relay persistence for `relay_boot: last`
 
 1. A missing or unreadable `relay_last` record means off.
@@ -232,6 +267,11 @@ set is empty. A Touch reconnect during an upload clears `touch_lost` but not `ot
 upload, `ota` is cleared. After the reboot, `relay_boot` applies as on any boot.
 
 ### 6.6 Indicator and button
+
+Phase 3 has no indicator and no button input. The descriptor sets `button_gpio` to -1, and the
+firmware neither configures nor reads GPIO6. Gap G12 covers the polarity and pull measurement.
+The logical button command source and the short-press hook exist for tests and phase 4; no GPIO
+producer calls them. Do not claim a working button or indicator in a phase 3 build.
 
 Button (GPIO6), new timings chosen for this firmware. Debounce 50 ms. A gesture acts on release,
 and only the longest reached threshold acts. A hold never toggles the relay.
@@ -261,7 +301,7 @@ stops while the firmware is hung until the watchdog restarts it.
 |---|---|---|---|
 | P1 | Overpower | Power at or above `limit_w` for `limit_s` seconds | `limit_w` unset (check off), `limit_s` 30 |
 | P1b | Sustained elevated load | Power at or above `sustained_w` for `sustained_min` minutes | Off until set |
-| P2 | Current ceiling | RMS current at or above 8.1 A (the 9 A rated load current of the IEC-C13 output, from the manual, minus 10 %) for 5 s. Not configurable. The 5 s delay is provisional until an inrush measurement of the combined load. | Always on |
+| P2 | Current ceiling | RMS current at or above 8.1 A (the 9 A rated load current of the IEC-C13 output, from the manual, minus 10 %) for 5 s. Not configurable. The 5 s delay is provisional until an inrush measurement of the combined load. A transient of five samples that ends before 5 elapsed seconds does not trip; the check uses elapsed time, not a sample count. | Always on |
 | P7 | Emergency off | Command `protect_trip` from HA or the web UI | Available |
 
 The owner's mains is 110 V. There, 8.1 A is about 890 W. The owner saw about 550 W (about 5 A)
@@ -347,18 +387,31 @@ conversion are in [README.md](README.md#power-metering).
    driver never clears it, so a failed or repeated read cannot count pulses twice. If the stock
    EMUCON2 value puts the chip in read-clear mode, each read is the difference itself, and a lost
    response loses those pulses (gap G16). Keep the remainder below 1 mWh in RAM.
+
+   The pure unit has three explicit modes: unknown, running 24-bit, and read-clear 24-bit. Host
+   tests cover the wrap, repeat, first-baseline, lost-response, remainder, and reset rules. The
+   production build stays in unknown until the counter semantics are verified. In that mode the
+   meter still reports instantaneous values and protection still runs, but no pulse is added.
 6. Energy persistence: the total lives in RAM in mWh. The **reported** total is the last value
    written to NVS key `energy` in `psfw`. A write happens when the last write is at least 60 s old
    and the RAM total is either 10 Wh above the reported total, or above it at all and the last write
    is 30 minutes old. One extra write happens before an OTA reboot. So the reported total never
    decreases (R6). A power loss loses the unwritten part. A failed write keeps the old reported
    total and retries at the next check.
-7. Expose `meter_valid` and `meter_age_s`.
+   The reported total is available only while counting is verified and the committed record is
+   readable. It is null when the record is unreadable; an explicit reset repairs the record, but the
+   value stays null in phase 3 because counting is gated off. Never report the RAM total as if it
+   were committed.
+7. Expose `meter_valid` and `meter_age_s`. An absent or stale value is null, never zero.
 
 The 0.51 constant, the current scale, and HFConst are taken from stock. Accuracy is checked
 against a reference meter in the hardware gate (gap G5).
 
 ## 8. Panda Touch link
+
+Phase 3 does not implement this section. A phase 3 build has no ESP-NOW link, no bind procedure, and
+no Touch commands or subscriptions. Section 11.1 lists the deferred command names, which answer 404.
+The link design stays here for phase 4.
 
 ### 8.1 Protocol summary
 
@@ -478,7 +531,11 @@ the channel itself.
 ## 9. Settings
 
 The PWR settings record is the core record plus a `pwr` section, stored as today in `psfw`/`cfg`
-as a sparse patch. A light build rejects `pwr`. A PWR build rejects `light`.
+as a sparse patch. A light build rejects a root `pwr` member, even when it is null or empty, with
+`pwr is not a setting of this product`. A power build rejects `light`, `source`, and `printer` with
+`<key> is not a setting of this product`. The before-validation rule is deliberate: a stored record
+of the other family falls back through the existing invalid-record handling and is not erased.
+Unknown root members are still ignored; the rule covers only the absent family members.
 
 ```json
 "pwr": {
@@ -499,6 +556,8 @@ as a sparse patch. A light build rejects `pwr`. A PWR build rejects `light`.
 | Field | Range | Default |
 |---|---|---|
 | `relay_boot` | `off`, `on`, `last` | `last` |
+| `usb1_follow` | bool | `false` |
+| `auto_off` | bool | `false` |
 | `countdown_s` | 1..86400 | 60 |
 | `auto_off_bed_c`, `auto_off_nozzle_c` | 0..127 | 0 |
 | `touch.link_priority` | `wifi`, `touch` | `wifi` |
@@ -600,17 +659,20 @@ Consequences:
 The core routes stay: `/`, `/ws`, `/ota`, `/api/settings`, `/api/info`, `/api/state`,
 `/api/command`, scans, log, captive probes. Light-only routes and fields are absent in a PWR build.
 
-`/api/info` adds `"features": {"light": false, "power": true, "touch": true}`. The light products
-send `{"light": true, "power": false, "touch": false}`. This is the only addition to the light wire
+`/api/info` adds `"light": false, "power": true, "touch": false` to the `features` object in phase 3,
+after the core `diagnostics` member. A power build has no `audio`, `logo`, or `ring` member. The
+light products send `"light": true, "power": false, "touch": false`. Phase 4 changes the PWR `touch`
+value to true when the link exists. Existing keys and their order do not change. This is the only addition to the light wire
 contract (R11). The UI treats a missing `features` object as a light product, so older firmware keeps
 working with a newer UI.
 
-`/api/state` adds:
+`/api/state` adds one `power` member:
 
 ```json
 "power": {
   "relay": false, "usb1": false, "usb1_follow": false, "auto_off": false,
   "countdown": "idle", "countdown_left_s": null,
+  "relay_persist_ok": true,
   "meter": {"valid": false, "age_s": null, "voltage_v": null, "current_a": null,
             "power_w": null, "energy_kwh": null, "frequency_hz": null},
   "touch": {"state": "disabled", "peer": null, "last_rx_s": null},
@@ -622,16 +684,22 @@ working with a newer UI.
 
 `trip` is `{"check": "P1", "value": 1234, "unit": "W", "uptime_s": 5678}` while the trip is latched,
 and the last trip stays in the event log after a reset. `persist_ok` is false while the lockout write
-is failing. `alerts` lists active `welded_relay` and `meter_fail` alerts.
+is failing. `relay_persist_ok` is false while a failed off write of `relay_last` is retried (G18).
+`alerts` lists active `welded_relay` and `meter_fail` alerts. `energy_kwh` is null in phase 3 because
+counting is gated off (G16). The full field list is normative in [API.md](API.md).
 
-`/api/command` names: `relay_set`, `usb1_set`, `countdown_start`, `countdown_cancel`, `energy_reset`,
-`touch_bind_start`, `touch_unbind`, `protect_trip`, `protect_profile_reset`. `relay_set` with `on`
-clears a lockout. Errors use `{ok:false,error}`: 400 for bad input, 409 for a
-follow conflict or a running OTA, 503 when the command expired or the queue is full (nothing
-changed), 202 `pending` when it started but did not complete within 500 ms, 404 for a command the
-product does not have.
+`/api/command` names in phase 3: `relay_set`, `usb1_set`, `follow_set`, `auto_off_set`,
+`countdown_start`, `countdown_cancel`, `energy_reset`, `protect_trip`, `protect_profile_reset`.
+`relay_set` with `on` clears a lockout. The deferred `touch_bind_start` and `touch_unbind` answer
+404. Errors use `{ok:false,error}`: 400 for bad input, 409 for a follow conflict, a relay-off
+countdown start, or a running OTA, 503 when the command expired, the queue is full, or a record
+write failed (nothing changed or the output changed but the result is not durable), 202 `pending`
+when it started but did not complete within 500 ms, 404 for a command the product does not have.
+The exact payloads, errors, and HA mapping are in [API.md](API.md).
 
 ### 11.2 UI
+
+Phase 3 has no power page. This section describes the phase 5 UI.
 
 - Keep: setup wizard, Wi-Fi, HA broker, device, OTA, log, language, theme.
 - Hide in a PWR build: lights screens, light profiles, strip settings, music, DDP, previews, printer
@@ -656,22 +724,26 @@ Device discovery as today, product id `panda_pwr`. Light components are absent.
 | USB1 follows relay | switch, config | |
 | Auto power-off | switch, config | |
 | Voltage, current, power, frequency | sensor, measurement | Unavailable when the meter is not valid |
-| Energy | sensor, `total_increasing`, kWh | The persisted total, updated at each checkpoint (section 7) |
+| Energy | sensor, `total_increasing`, kWh | The committed total. Unavailable in phase 3 because counting is gated off (G16); the value is null, not zero. |
 | Countdown duration | number, config, s | |
 | Countdown remaining | sensor, s | |
 | Start countdown, cancel countdown | button | |
 | Reset energy | button, config | Same as the Touch "RST Usage". HA treats the drop as a meter reset. |
-| Auto power-off bed limit, nozzle limit | number, config, °C | Used only by the Touch |
+| Auto power-off bed limit, nozzle limit | number, config, °C | Stored and echoed in phase 3. Used only by the phase 4 Touch. |
 | Overpower limit, sustained-load limit | number, config, W | Empty means off |
 | Overpower time, sustained-load time | number, config, s and min | |
 | Protection tripped | binary sensor, problem | On while the trip is latched. Attributes: check, value and unit, uptime, `persist_ok`. |
 | Protection alert | sensor, diagnostic | `none`, `welded_relay`, or `meter_fail` |
 | Emergency off | button | Trips and locks out like P1 |
 
-The Touch link state is shown in the web UI only.
+Phase 3 has no Touch link, so no Touch entity and no link state exist. The link state is shown in the
+web UI in phase 4.
 
-These entities give Home Assistant the same controls and values as the Touch. No printer entities
-exist in the PWR build.
+The discovery document uses the existing device envelope: `homeassistant/device/panda_pwr_<mac12>/config`.
+The state topic is `panda_pwr/<mac12>/state` and the availability topic with the last will is
+`panda_pwr/<mac12>/availability`. The exact object ids, command topics, payloads, units, and
+availability rules are normative in [API.md](API.md). No printer, light, identify, or Touch entity
+exists in the phase 3 PWR build.
 
 ## 13. Install, update, and recovery
 
@@ -706,10 +778,26 @@ Each phase ends with the stated gate. Device writes need user approval.
 | 0 | Approve the AGENTS.md changes of section 16 and the decisions D1 to D9 | Done 2026-11-05 |
 | 1 | Extract core and light extension. No behavior change. | Done 2026-11-05: Status and Jetpack v2 build, all host tests pass, settings and payload differential comparison identical. |
 | 2 | Let the core build without `pd_printer`, `pd_bambu`, `pd_ssdp`, and `pd_relay`. Run `ps_dns` only with the hotspot. Move web push to httpd work. | Done 2026-11-05: host tests pass, the core links without printer objects, settings and payload comparison identical, Status 0.7.9 checked on hardware. The captive portal on hardware is still to check. |
-| 3 | Packaging: let `tools/build.sh` handle an `install/` directory with no extra `.bin` files. PWR target: metadata, partitions, power extension without Touch, meter driver, protection. | `bash test/tools/run.sh` passes. `./tools/build.sh pwr` passes. Host tests for the settings codec, control state machine, command deadlines, relay persistence, energy wrap, meter conversion, and each protection check with generated power traces: trip timing, the 5-sample inrush filter, lockout across reboot with each `relay_boot` value, lockout clear by each source, trip during OTA. Feasibility gate 1 (section 10.2). |
+| 3 | Packaging: let `tools/build.sh` handle an `install/` directory with no extra `.bin` files. PWR target: metadata, partitions, power extension without Touch, meter driver, protection. | Software: `bash test/tools/run.sh` passes; `./tools/build.sh pwr` passes; host tests for the settings codec, control state machine, command deadlines, relay persistence, energy wrap, meter conversion, and each protection check with generated power traces: trip timing, the 5 s inrush delay (including a five-sample transient test), lockout across reboot with each `relay_boot` value, lockout clear by each source, and trip during OTA. The light builds and differentials stay unchanged. Hardware: feasibility gate 1 (section 10.2) is pending; the owner deferred it. |
 | 4 | Touch link | Envelope and frame host tests with the observed CRC vector. Bench test with the real Touch: bind with channel stepping, reconnect after reboot, unbind, the access-point policy of section 8.3 on a multi-AP network, and G22. Feasibility gate 2. |
 | 5 | UI Power screen and mock | Browser check against the mock. Gzip ≤ 80 KiB. |
 | 6 | Hardware gate on the owner's PWR. G2 first, with no mains load. | R1 to R10 and R12 checked. P1 and P2 tripped with a resistive test load, not the printer. |
+
+### Phase 3 software results
+
+The table records the checks that ran in this worktree. It is not a hardware result.
+
+| Check | Observed result |
+|---|---|
+| Packaging and offline tool tests | `bash test/tools/run.sh`: 745 passed, 0 failed. |
+| Power host suites | `pwr_settings` 166, `pwr_control` 5,487, `pwr_meter` 294, `pwr_persist` 185, and `pwr_protect` 290 checks; all pass. |
+| Existing host suites | The eight light suites pass: audio, bootguard, ddp, fx, ota, printer, relay, settings. |
+| Light builds | `./tools/build.sh status fullclean` and `./tools/build.sh jetpack_v2 fullclean` pass. |
+| PWR build | `./tools/build.sh pwr fullclean` passes with no warning. Image 927,376 B of the 1,310,720 B slot (70.7%); DIRAM 89,746 B used, 101,598 B free; flash code 704,088 B, flash data 161,232 B. The ELF has no light, printer, Bambu, SSDP, DDP, audio, or LED-strip symbol. |
+| Light settings differential | 397,934 lines byte-identical to commit `0760d60`. The only allowed differences are root `pwr` rejections: 262 API cases and one stored record. |
+| Light web and HA differential | HA documents byte-identical. `/api/info` differs only by the three appended `features` members. |
+| Feasibility gate 1 | Not run. It needs an authorized device session with no mains load. |
+| Hardware checks | None. The relay, USB1 output, HLW8110 UART, and protection timing are unverified on a device. |
 
 ## 15. Spike results
 
@@ -728,8 +816,8 @@ repository.
 
 ## 16. Repository rule changes
 
-Approved 2026-11-05. Applied to AGENTS.md, except the change from documentation-only to an
-experimental target, which phase 3 makes when it registers the PWR build:
+Approved 2026-11-05. Applied to AGENTS.md in phase 3, including the change from documentation-only
+to an experimental target:
 
 | Rule | Change |
 |---|---|
@@ -739,7 +827,7 @@ experimental target, which phase 3 makes when it registers the PWR build:
 | "Do not add a speculative capability system." | Permit the two implemented families, light and power. Keep the ban otherwise. |
 | `docs/API.md`, `docs/DESIGN.md` scope | Keep light scope. Add `products/pwr/API.md` for the power contract. |
 | Device safety section | Add a PWR section: chip check, slots, otadata at 0xe000, HTTP install path. |
-| PWR listed as documentation-only (overview, Key Directories) | Change to an experimental target when phase 3 registers it. |
+| PWR listed as documentation-only (overview, Key Directories) | Changed to an experimental target in phase 3. |
 | UI types and mock aligned with `docs/API.md` | Align the light parts with `docs/API.md` and the power parts with `products/pwr/API.md`. |
 
 ## 17. Open gaps
@@ -761,10 +849,10 @@ experimental target, which phase 3 makes when it registers the PWR build:
 | G13 | Resolved 2026-11-05: cmd 3 carries the bed (index 0) and nozzle (index 1) limits as °C × 2. The low bit was always 0; its meaning is unknown. | — | — |
 | G14 | HLW8110 coefficient checksum register | Meter self-check | Datasheet or stock decode |
 | G15 | Station behavior while `pd_net` steps channels for binding, and the access-point selection of section 8.3 on a multi-AP network | Pairing, link after roam | Phase 4 bench test |
-| G16 | Energy_PA counter mode (read-clear or running) under the stock EMUCON2 value, and its width. In read-clear mode, a lost UART response loses pulses; the accepted loss must be decided, or EMUCON2 changed to a running counter. | Energy correctness | Datasheet, or read the register twice on the bench without clearing |
+| G16 | Energy_PA counter mode (read-clear or running) under the stock EMUCON2 value, and its width. In read-clear mode, a lost UART response loses pulses; the accepted loss must be decided, or EMUCON2 changed to a running counter. Phase 3 implements the three explicit modes and host-tests them, but the production build stays in unknown. No pulse is added, so `energy_kwh` is null and the HA energy sensor is unavailable. | Energy correctness | Datasheet, or read the register twice on the bench without clearing |
 | G17 | Wi-Fi responsiveness during OTA and NVS writes with Wi-Fi code out of IRAM | R7 configuration | Feasibility gates 1 and 2 |
-| G18 | A failed off write with `relay_boot: last` can restore on after a crash | R1 with `last` | Decide whether a second record or a different default is needed after bench tests of NVS write failures |
+| G18 | A failed off write with `relay_boot: last` can restore on after a crash. Phase 3 implements the immediate off, the off record before the command result, `power.relay_persist_ok`, and the 5 s retry. The restore-on risk remains. | R1 with `last` | Decide whether a second record or a different default is needed after bench tests of NVS write failures |
 | G19 | Resolved 2026-11-05: the manual (v1.01) rates the IEC-C13 output at 9 A load current. The 3 A in the FCC report is not the load rating. | — | — |
 | G20 | HLW8110 hardware overcurrent or overpower interrupt: stock writes register 0x1D and an interrupt enable value. Whether the interrupt pin reaches a GPIO is not known. | Faster trip than 1 s polling (optional) | Board inspection, or decode stock register meanings |
-| G21 | Trip-to-flash window: a power cut between the relay switching off and the lockout write (milliseconds), or a failed write, leaves no record. With `relay_boot` `on`, or `last` with the saved state still on, the next boot switches the relay on. | R12 | Decide after bench tests whether to write a "relay on" session marker before switching on, so that a boot without a clean off record needs an explicit on |
+| G21 | Trip-to-flash window: a power cut between the relay switching off and the lockout write (milliseconds), or a failed write, leaves no record. With `relay_boot` `on`, or `last` with the saved state still on, the next boot switches the relay on. Phase 3 implements the latch, the versioned record, generation invalidation, and the retries. The window remains; no session marker was added. | R12 | Decide after bench tests whether to write a "relay on" session marker before switching on, so that a boot without a clean off record needs an explicit on |
 | G22 | The Touch message that starts or pauses the countdown during a print job | Touch-driven auto power-off | Emulator session during a real print with auto power-off on |

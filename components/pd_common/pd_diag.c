@@ -20,6 +20,7 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_secure_boot.h"
+#include "soc/soc_caps.h"
 #include "nvs.h"
 
 #include "pd.h"
@@ -87,7 +88,12 @@ static void add_security(cJSON *root)
     cJSON_AddBoolToObject(node, "flash_encryption", esp_flash_encryption_enabled());
     cJSON_AddBoolToObject(node, "dis_download_mode", esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE));
     cJSON_AddBoolToObject(node, "enable_security_download", esp_efuse_read_field_bit(ESP_EFUSE_ENABLE_SECURITY_DOWNLOAD));
+#if SOC_USB_SERIAL_JTAG_SUPPORTED
     cJSON_AddBoolToObject(node, "dis_usb_serial_jtag", esp_efuse_read_field_bit(ESP_EFUSE_DIS_USB_SERIAL_JTAG));
+#else
+    /* The chip has no USB Serial/JTAG controller and its eFuse table has no such field. */
+    cJSON_AddBoolToObject(node, "dis_usb_serial_jtag", false);
+#endif
 }
 
 /** Adds every partition of the table the device runs with. */

@@ -1,0 +1,455 @@
+/**
+ * Pure power types shared by the PWR extension, the core settings seam, and the host tests.
+ * Holds the settings record, the coherent state snapshot, and the data types of the pure units
+ * (control logic, protection, meter logic, persistence). Pure C: only stdint, stdbool, and stddef.
+ * It must never include pd.h, FreeRTOS, cJSON, NVS, UART, or GPIO headers.
+ * Owner: PWR logic. Contract: /tmp/pwr-spikes/phase3-contract.md sections 5 to 7.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ------------------------------------------------------------------------------------------
+ * Settings (DESIGN.md section 9)
+ * ---------------------------------------------------------------------------------------- */
+
+/** Boot policy for the relay. The wire names are "off", "on", and "last". */
+typedef enum {
+    PWR_BOOT_OFF = 0, /**< The relay stays off after boot. */
+    PWR_BOOT_ON,      /**< The relay switches on after boot, unless a lockout exists. */
+    PWR_BOOT_LAST     /**< The relay restores the last stored state, unless a lockout exists. */
+} pwr_relay_boot_t;
+
+/** Channel preference when Wi-Fi and the Touch link disagree. The wire names are "wifi" and "touch". */
+typedef enum {
+    PWR_LINK_WIFI = 0, /**< Keep Wi-Fi. */
+    PWR_LINK_TOUCH     /**< Keep the Touch link. */
+} pwr_link_priority_t;
+
+/** Protection settings. A zero limit_w or sustained_w means the check is off (JSON null). */
+typedef struct {
+    double limit_w;          /**< P1 power limit in watts, 0 = off, else 10..3000. */
+    uint16_t limit_s;        /**< P1 delay in seconds, 5..600. */
+    double sustained_w;      /**< P1b sustained power in watts, 0 = off, else 10..3000. */
+    uint16_t sustained_min;  /**< P1b delay in minutes, 1..240. */
+    bool meter_fail_off;     /**< P8 trips the relay when the meter stays invalid. */
+    uint16_t meter_fail_min; /**< P8 trip delay in minutes, 1..120. */
+} pwr_protect_settings_t;
+
+/** The "pwr" settings section. Stored as a sparse patch over defaults by the core. */
+typedef struct {
+    pwr_relay_boot_t relay_boot;       /**< Boot policy, default PWR_BOOT_LAST. */
+    bool usb1_follow;                  /**< USB1 follows the relay. */
+    bool auto_off;                     /**< Stored and echoed only. */
+    uint32_t countdown_s;              /**< Countdown duration, 1..86400, default 60. */
+    uint8_t auto_off_bed_c;            /**< Stored and echoed only, 0..127. */
+    uint8_t auto_off_nozzle_c;         /**< Stored and echoed only, 0..127. */
+    pwr_link_priority_t link_priority; /**< Touch preference, stored only until the Touch link exists. */
+    pwr_protect_settings_t protect;    /**< Protection settings. */
+} pwr_settings_t;
+
+/** Settings change bits of the codec. They equal PD_CHG_POWER and PD_CHG_TOUCH of pd.h. */
+#define PWR_CHG_POWER (1u << 6)
+/** Settings change bit of the Touch preference; equals PD_CHG_TOUCH. */
+#define PWR_CHG_TOUCH (1u << 7)
+
+/* ------------------------------------------------------------------------------------------
+ * Checks, trips, alerts
+ * ---------------------------------------------------------------------------------------- */
+
+/** Protection check identifiers. The wire names are "P1", "P1b", "P2", "P4", "P7", "P8". */
+typedef enum {
+    PWR_CHECK_NONE = 0,   /**< No check. */
+    PWR_CHECK_P1 = 1,     /**< Overpower. */
+    PWR_CHECK_P1B = 2,    /**< Sustained elevated load. */
+    PWR_CHECK_P2 = 3,     /**< Current ceiling. */
+    PWR_CHECK_P4 = 4,     /**< Lockout record that could not be read. The cause is unknown. */
+    PWR_CHECK_P7 = 5,     /**< Emergency off command. */
+    PWR_CHECK_P8 = 6      /**< Meter failure fail-off. */
+} pwr_check_t;
+
+/** Unit of a trip value. The wire names are "none", "W", "A", and "s". */
+typedef enum {
+    PWR_UNIT_NONE = 0, /**< No value. */
+    PWR_UNIT_W,        /**< Watts. */
+    PWR_UNIT_A,        /**< Amperes. */
+    PWR_UNIT_S         /**< Seconds. */
+} pwr_unit_t;
+
+/** Alert bits, in the reporting order of the state document. */
+#define PWR_ALERT_WELDED_RELAY (1u << 0)
+/** Alert bit of a meter that stays invalid while the relay is on (P8). */
+#define PWR_ALERT_METER_FAIL (1u << 1)
+
+/** One trip request. It is data only and carries no I/O. */
+typedef struct {
+    bool trip;           /**< True when the relay must switch off now. */
+    pwr_check_t check;   /**< Check that caused the trip. */
+    double value;        /**< Measured value that met the condition. */
+    pwr_unit_t unit;     /**< Unit of value. */
+    int64_t uptime_us;   /**< Monotonic time of the trip. */
+} pwr_trip_request_t;
+
+/** One latched trip. Serialized explicitly by pwr_persist, never by struct layout. */
+typedef struct {
+    uint32_t generation; /**< Trip generation, nonzero. */
+    pwr_check_t check;   /**< Check that caused the trip. */
+    pwr_unit_t unit;     /**< Unit of value. */
+    int32_t value_milli; /**< Value in thousandths of the unit. */
+    uint32_t uptime_s;   /**< Uptime of the trip in whole seconds. */
+} pwr_trip_record_t;
+
+/* ------------------------------------------------------------------------------------------
+ * Meter data
+ * ---------------------------------------------------------------------------------------- */
+
+/** Factory coefficients, read once from the chip. All four must be nonzero. */
+typedef struct {
+    uint16_t rms_iac;  /**< Register 0x70. */
+    uint16_t rms_uc;   /**< Register 0x72. */
+    uint16_t power_pac; /**< Register 0x73. */
+    uint16_t energy_ac; /**< Register 0x76. */
+} pwr_coefficients_t;
+
+/** Raw register values of one poll, after the frame codec removed the framing. */
+typedef struct {
+    uint32_t rms_u;  /**< Register 0x26, 24 bits. */
+    uint32_t rms_i;  /**< Register 0x24, 24 bits. */
+    int32_t power;   /**< Register 0x2C, signed 32 bits. */
+    uint32_t freq;   /**< Register 0x23, divisor of the frequency formula. */
+} pwr_raw_sample_t;
+
+/** One decoded measurement set that protection consumes. */
+typedef struct {
+    bool valid;         /**< True when current_a and power_w are fresh and complete. */
+    int64_t ts_us;      /**< Monotonic time at which the sample completed. */
+    double voltage_v;   /**< Volts. */
+    double current_a;   /**< Amperes. */
+    double power_w;     /**< Watts, absolute. */
+    double frequency_hz; /**< Hertz. */
+} pwr_sample_t;
+
+/** Energy counter modes. Phase 3 production stays in PWR_ENERGY_UNKNOWN (gap G16). */
+typedef enum {
+    PWR_ENERGY_UNKNOWN = 0, /**< Counter semantics unverified: no pulse is added. */
+    PWR_ENERGY_RUNNING24,   /**< 24-bit free-running counter: delta modulo 2^24, never cleared. */
+    PWR_ENERGY_READ_CLEAR24 /**< Counter clears on read: each successful read is the delta. */
+} pwr_energy_mode_t;
+
+/** RAM energy accumulator. The reported total lives in pwr_persist_state_t. */
+typedef struct {
+    pwr_energy_mode_t mode; /**< Counter mode. */
+    bool have_baseline;     /**< True after the first running-mode read. */
+    uint32_t last_count;    /**< Previous 24-bit count in running mode. */
+    uint64_t total_mwh;     /**< RAM total in milliwatt hours. */
+    uint64_t remainder;     /**< Sub-mWh remainder in units of 1/PWR_ENERGY_DEN mWh. */
+    bool degraded;          /**< A failed read in read-clear mode may have lost pulses. */
+    uint32_t lost_reads;    /**< Number of failed read-clear reads. */
+} pwr_energy_t;
+
+/** Denominator of the energy remainder: 2^29 * 51. One mWh is this many units. */
+#define PWR_ENERGY_DEN (((uint64_t)1 << 29) * 51u)
+
+/* ------------------------------------------------------------------------------------------
+ * Commands and results
+ * ---------------------------------------------------------------------------------------- */
+
+/** Command producers. */
+typedef enum {
+    PWR_SRC_WEB = 0, /**< HTTP API. */
+    PWR_SRC_HA,      /**< Home Assistant MQTT. */
+    PWR_SRC_BUTTON,  /**< Physical button (deferred, logical source only). */
+    PWR_SRC_TOUCH,   /**< Panda Touch (deferred, logical source only). */
+    PWR_SRC_AUTO     /**< Owner internal: countdown expiry. Never a command producer. */
+} pwr_cmd_source_t;
+
+/** Command kinds the owner executes. */
+typedef enum {
+    PWR_CMD_RELAY_SET = 0,   /**< Set the relay to `on`. */
+    PWR_CMD_USB1_SET,        /**< Set USB1 to `on`. */
+    PWR_CMD_FOLLOW_SET,      /**< Set usb1_follow to `on`. */
+    PWR_CMD_AUTO_OFF_SET,    /**< Set auto_off to `on`. */
+    PWR_CMD_COUNTDOWN_START, /**< Start or restart the countdown with `seconds`. */
+    PWR_CMD_COUNTDOWN_CANCEL,/**< Cancel the countdown. */
+    PWR_CMD_ENERGY_RESET,    /**< Reset the energy total. */
+    PWR_CMD_PROFILE_RESET    /**< Reset the RAM profile. */
+} pwr_cmd_kind_t;
+
+/** One command record. It holds its payload by value and no pointer to a caller. */
+typedef struct {
+    pwr_cmd_kind_t kind;           /**< Command kind. */
+    pwr_cmd_source_t source;       /**< Producer. */
+    bool on;                       /**< Payload of the set commands. */
+    uint32_t seconds;              /**< Payload of countdown_start, 1..86400. */
+    int64_t queued_at_us;          /**< Monotonic admission time. */
+    int64_t deadline_us;           /**< queued_at_us + PWR_CMD_DEADLINE_US. */
+    uint64_t admission_sequence;   /**< Order of admission. */
+    uint32_t observed_trip_generation; /**< Admission epoch seen at admission (pwr_logic_t.admission_epoch). */
+    uint16_t completion_slot_id;   /**< Completion slot, or PWR_SLOT_NONE. */
+    uint32_t completion_generation; /**< Generation of the slot at admission. */
+} pwr_command_t;
+
+/** Command deadline after admission, in microseconds. */
+#define PWR_CMD_DEADLINE_US 400000
+/** Longest wait of an HTTP or HA waiter, in microseconds. */
+#define PWR_CMD_WAIT_US 500000
+/** Queue depth of the owner. */
+#define PWR_QUEUE_DEPTH 8
+/** Number of completion slots: 8 queued, 1 executing, 1 producer reservation. */
+#define PWR_SLOT_COUNT 10
+/** Slot id of a command without a waiter. */
+#define PWR_SLOT_NONE 0xFFFFu
+
+/** Reason codes of a result. */
+typedef enum {
+    PWR_REASON_OK = 0,        /**< Completed. */
+    PWR_REASON_PENDING,       /**< Started, not complete when the waiter stopped waiting (202). */
+    PWR_REASON_BAD_INPUT,     /**< Malformed payload (400). */
+    PWR_REASON_UNKNOWN,       /**< Command the product does not have (404). */
+    PWR_REASON_FOLLOW,        /**< USB1 command while usb1_follow is on (409). */
+    PWR_REASON_OTA,           /**< Output command or output setting during OTA (409). */
+    PWR_REASON_RELAY_OFF,     /**< Countdown start while the relay is off (409). */
+    PWR_REASON_BUSY,          /**< Queue or slot pool full (503). */
+    PWR_REASON_EXPIRED,       /**< Deadline passed before the start; nothing changed (503). */
+    PWR_REASON_PRETRIP,       /**< ON admitted before a trip; discarded, nothing changed (503). */
+    PWR_REASON_NOT_READY,     /**< Owner not running: init failure or safe mode (503). */
+    PWR_REASON_PERSIST_FAILED /**< Output already changed, record write failed (503). */
+} pwr_reason_t;
+
+/** Result of one command. status is 200, 202, 400, 404, 409, or 503. */
+typedef struct {
+    uint16_t status;      /**< HTTP status. */
+    pwr_reason_t reason;  /**< Reason code. */
+} pwr_result_t;
+
+/** Log event codes the owner turns into event-log text. */
+typedef enum {
+    PWR_LOG_NONE = 0,    /**< No event. */
+    PWR_LOG_RELAY,       /**< Relay changed; log_on and log_source say how. */
+    PWR_LOG_TRIP,        /**< Trip latched. */
+    PWR_LOG_TRIP_CLEAR,  /**< Explicit ON cleared a lockout; log_source says who. */
+    PWR_LOG_COUNTDOWN    /**< Countdown reached zero. */
+} pwr_log_event_t;
+
+/** Output and bookkeeping requests of one logic call. Fixed data only, never callbacks. */
+typedef struct {
+    bool relay_apply;           /**< Drive GPIO7 to relay_on now, even when unchanged. */
+    bool relay_on;              /**< Target relay level. */
+    bool usb1_apply;            /**< Drive GPIO18 to usb1_on now. */
+    bool usb1_on;               /**< Target USB1 level. */
+    bool settings_apply;        /**< Save `settings` through the settings store. */
+    pwr_settings_t settings;    /**< Settings to save. */
+    bool persist_relay;         /**< Call pwr_persist_relay_changed(relay_on). */
+    bool persist_trip_set;      /**< Write trip_record as the lockout record. */
+    pwr_trip_record_t trip_record; /**< Record of persist_trip_set. */
+    bool persist_trip_clear;    /**< Delete the lockout record of trip_clear_generation. */
+    uint32_t trip_clear_generation; /**< Generation of the record to delete. */
+    bool energy_reset;          /**< Start an explicit energy reset. */
+    bool profile_reset;         /**< Reset the RAM profile. */
+    bool publish;               /**< Mark the state dirty. */
+    pwr_log_event_t log;        /**< Event to log. */
+    pwr_cmd_source_t log_source; /**< Source of the logged event. */
+    bool log_on;                /**< Relay level of a PWR_LOG_RELAY event. */
+} pwr_effects_t;
+
+/* ------------------------------------------------------------------------------------------
+ * Records, owner logic state
+ * ---------------------------------------------------------------------------------------- */
+
+/** State of one stored record at boot. */
+typedef enum {
+    PWR_REC_MISSING = 0, /**< Key absent. */
+    PWR_REC_OK,          /**< Key present and valid. */
+    PWR_REC_ERROR        /**< Key present but unreadable, malformed, or unsupported. */
+} pwr_rec_state_t;
+
+/** Everything the owner read from the psfw namespace at boot, plus the boot environment. */
+typedef struct {
+    pwr_rec_state_t relay_last_state; /**< relay_last record. */
+    bool relay_last_on;               /**< Value of relay_last when OK. */
+    pwr_rec_state_t trip_state;       /**< protect_trip record. */
+    pwr_trip_record_t trip;           /**< Record when OK. */
+    pwr_rec_state_t energy_state;     /**< energy record. */
+    uint64_t energy_mwh;              /**< Value of energy when OK. */
+    bool safe_mode;                   /**< Safe mode: outputs stay as early init left them. */
+    bool init_failed;                 /**< Owner startup failed: outputs off, commands 503. */
+} pwr_boot_records_t;
+
+/** Countdown states. The wire names are "idle", "running", and "paused". */
+typedef enum {
+    PWR_CD_IDLE = 0, /**< No countdown. */
+    PWR_CD_RUNNING,  /**< Counting down. */
+    PWR_CD_PAUSED    /**< Paused by at least one effective reason. */
+} pwr_cd_state_t;
+
+/** Pause reason bits. Phase 3 has no Touch producer, but the bits and ownership rules exist. */
+#define PWR_PAUSE_TOUCH_LOST (1u << 0)
+/** Pause reason: the Touch paused the countdown by command. */
+#define PWR_PAUSE_TOUCH_CMD (1u << 1)
+/** Pause reason: an OTA upload runs. */
+#define PWR_PAUSE_OTA (1u << 2)
+
+/** Owner logic state. Exclusively accessed by the owner task. */
+typedef struct {
+    pwr_settings_t settings;       /**< Settings the logic runs with. */
+    bool ready;                    /**< False in safe mode and after an init failure. */
+    bool relay;                    /**< Relay level. */
+    bool usb1;                     /**< USB1 level. */
+    bool ota;                      /**< OTA gate. */
+    pwr_cd_state_t cd;             /**< Countdown state. */
+    int64_t cd_remaining_us;       /**< Remaining duration when not running; at run start when running. */
+    int64_t cd_run_start_us;       /**< Monotonic start of the current running span. */
+    pwr_cmd_source_t cd_source;    /**< Producer that owns the countdown. */
+    uint32_t pause_reasons;        /**< PWR_PAUSE_* bits set by the producers. */
+    bool lockout;                  /**< RAM trip latch. */
+    pwr_trip_record_t trip;        /**< Latched trip, valid while lockout. */
+    bool trip_known;               /**< True when trip holds a real record (false for an unreadable record). */
+    uint32_t trip_generation;      /**< Generation of the latest trip. */
+    uint32_t admission_epoch;      /**< Epoch that new command admissions observe: advances at every latch and at every serviced emergency. */
+    bool emergency_pending;        /**< Emergency request. Owner task only: the adapter moves its atomic request flag here before each logic call. */
+    pwr_effects_t boot_effects;    /**< Effects of the boot policy, to be applied once by the owner. */
+} pwr_logic_t;
+
+/* ------------------------------------------------------------------------------------------
+ * Protection state
+ * ---------------------------------------------------------------------------------------- */
+
+/** One elapsed-time timer. */
+typedef struct {
+    bool have_ts;        /**< True after the first qualifying sample. */
+    int64_t last_ts_us;  /**< Timestamp of the previous qualifying sample. */
+    int64_t accrued_us;  /**< Accrued qualifying time. */
+} pwr_timer_t;
+
+/** Entries of the one-minute average. */
+#define PWR_AVG_ENTRIES 60
+
+/** One average entry. */
+typedef struct {
+    int64_t ts_us;  /**< Sample time. */
+    double power_w; /**< Sample power. */
+} pwr_avg_entry_t;
+
+/** RAM profile readout. */
+typedef struct {
+    bool peak_valid;          /**< True after a valid sample. */
+    double peak_w;            /**< Highest valid power. */
+    double above_limit_s;     /**< Longest qualifying time at or above limit_w. */
+    double above_sustained_min; /**< Longest qualifying time at or above sustained_w. */
+    bool avg_valid;           /**< True when an average exists. */
+    double avg_1m_w;          /**< Time-weighted one-minute average. */
+} pwr_profile_t;
+
+/** Protection state. */
+typedef struct {
+    pwr_protect_settings_t cfg; /**< Active protection settings. */
+    bool relay_on;              /**< Relay state seen by protection. */
+    int64_t relay_on_us;        /**< Time of the last relay-on edge. */
+    bool have_sample_ts;        /**< True after the first valid sample. */
+    int64_t last_sample_ts_us;  /**< Timestamp of the newest counted sample. */
+    bool have_valid;            /**< True after a valid sample since boot. */
+    int64_t last_valid_us;      /**< Timestamp of the newest valid sample. */
+    pwr_timer_t p1, p1b, p2, p5; /**< Safety timers. */
+    pwr_timer_t prof_limit, prof_sust; /**< Profile timers, independent of the safety timers. */
+    int64_t prof_limit_max_us;  /**< Longest accrued profile time at limit_w. */
+    int64_t prof_sust_max_us;   /**< Longest accrued profile time at sustained_w. */
+    bool have_peak;             /**< True after a valid sample. */
+    double peak_w;              /**< Highest valid power. */
+    pwr_avg_entry_t ring[PWR_AVG_ENTRIES]; /**< Valid samples, oldest first from ring_start. */
+    uint8_t ring_start;         /**< Index of the oldest entry. */
+    uint8_t ring_count;         /**< Number of entries. */
+    uint32_t alerts;            /**< PWR_ALERT_* bits, as of the latest call. */
+} pwr_protect_t;
+
+/* ------------------------------------------------------------------------------------------
+ * Persistence state
+ * ---------------------------------------------------------------------------------------- */
+
+/** Kinds of record write. */
+typedef enum {
+    PWR_WRITE_NONE = 0,    /**< Nothing due. */
+    PWR_WRITE_TRIP_SET,    /**< Write the lockout record. */
+    PWR_WRITE_TRIP_CLEAR,  /**< Delete the lockout record. */
+    PWR_WRITE_RELAY_LAST,  /**< Write relay_last. */
+    PWR_WRITE_ENERGY,      /**< Write a checkpoint of the energy total. */
+    PWR_WRITE_ENERGY_RESET /**< Write zero as the energy total. */
+} pwr_write_kind_t;
+
+/** One planned record write. The values are immutable and carry the generation that created them. */
+typedef struct {
+    pwr_write_kind_t kind;       /**< Kind of write, PWR_WRITE_NONE when nothing is due. */
+    uint64_t generation;         /**< Generation of the plan. Stale completions are ignored. */
+    bool relay_on;               /**< Value of PWR_WRITE_RELAY_LAST. */
+    pwr_trip_record_t trip;      /**< Value of PWR_WRITE_TRIP_SET. */
+    uint32_t trip_generation;    /**< Trip generation of a TRIP_SET or TRIP_CLEAR plan. */
+    uint64_t energy_mwh;         /**< Value of an energy write. */
+    bool ota;                    /**< True when the plan is an OTA checkpoint write. */
+} pwr_write_plan_t;
+
+/** Persistence scheduling state. The adapter performs the NVS set and commit. */
+typedef struct {
+    /* relay_last */
+    bool relay_dirty;       /**< A relay_last write is pending. */
+    bool relay_value;       /**< Value to write. */
+    int64_t relay_due_us;   /**< Earliest time of the write. */
+    uint64_t relay_gen;     /**< Generation of the pending value. */
+    bool relay_fail;        /**< The latest write of the pending value failed. */
+    /* lockout record */
+    pwr_write_kind_t trip_kind; /**< PWR_WRITE_NONE, TRIP_SET, or TRIP_CLEAR, pending. */
+    pwr_trip_record_t trip_rec; /**< Record of a pending TRIP_SET. */
+    uint32_t trip_gen;      /**< Trip generation of the pending write. */
+    int64_t trip_due_us;    /**< Earliest time of the next attempt. */
+    bool trip_persist_ok;   /**< False while the lockout write or delete is failing. */
+    /* energy */
+    bool energy_valid;      /**< False when the stored record is unreadable, until an explicit reset. */
+    uint64_t energy_reported_mwh; /**< Last committed total. */
+    uint64_t energy_ram_mwh; /**< Latest RAM total. */
+    int64_t energy_last_ok_us; /**< Time of the last successful write or boot. */
+    int64_t energy_last_attempt_us; /**< Time of the last attempt, successful or not. */
+    bool energy_attempted;  /**< True after the first attempt. */
+    uint64_t energy_gen;    /**< Counter of energy plans. */
+    bool ota_relay_done;    /**< The OTA relay checkpoint was attempted. */
+    bool ota_energy_done;   /**< The OTA energy checkpoint was attempted. */
+} pwr_persist_state_t;
+
+/* ------------------------------------------------------------------------------------------
+ * State snapshot
+ * ---------------------------------------------------------------------------------------- */
+
+/** One coherent copy of the power state for /api/state, WebSocket, and Home Assistant. */
+typedef struct {
+    int64_t captured_at_us;        /**< Monotonic time of the capture. Ages use this value. */
+    bool ready;                    /**< Owner running. False means commands answer 503. */
+    bool relay;                    /**< Relay level. */
+    bool usb1;                     /**< USB1 level. */
+    bool usb1_follow;              /**< Follow setting. */
+    bool auto_off;                 /**< Auto-off setting (stored only). */
+    pwr_cd_state_t countdown;      /**< Countdown state. */
+    bool countdown_left_valid;     /**< False when idle. */
+    uint32_t countdown_left_s;     /**< Remaining seconds, rounded up. */
+    uint32_t pause_reasons;        /**< Effective pause reason bits of the running countdown. */
+    bool ota;                      /**< OTA gate active. */
+    bool meter_valid;              /**< Current, voltage, power, and frequency all fresh. */
+    bool meter_age_valid;          /**< False when no field has ever been read. */
+    uint32_t meter_age_ms;         /**< Age of the oldest of the four fields. */
+    bool voltage_ok, current_ok, power_ok, frequency_ok; /**< Per-field freshness. */
+    double voltage_v, current_a, power_w, frequency_hz;  /**< Fresh values. */
+    bool energy_kwh_valid;         /**< The committed total is readable. */
+    double energy_kwh;             /**< Committed total in kWh, never the RAM total. */
+    bool energy_counting;          /**< Counter mode verified and not degraded. False in phase 3. */
+    bool energy_degraded;          /**< A read-clear read failed. */
+    bool lockout;                  /**< RAM trip latch. */
+    bool trip_present;             /**< A trip record is displayed. */
+    bool trip_known;               /**< False for a lockout whose record was unreadable. */
+    pwr_check_t trip_check;        /**< Check of the displayed trip. */
+    double trip_value;             /**< Value of the displayed trip. */
+    pwr_unit_t trip_unit;          /**< Unit of the displayed trip. */
+    uint32_t trip_uptime_s;        /**< Uptime of the displayed trip. */
+    uint32_t trip_generation;      /**< Generation of the latest trip. */
+    uint32_t alerts;               /**< PWR_ALERT_* bits. */
+    bool persist_ok;               /**< protect.persist_ok: false while a lockout write is failing. */
+    bool relay_persist_ok;         /**< False while an off write of relay_last is failing (G18). */
+    pwr_profile_t profile;         /**< RAM profile. */
+} pwr_snapshot_t;

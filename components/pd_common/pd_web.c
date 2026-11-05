@@ -25,15 +25,22 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#ifdef PD_FAMILY_POWER
+#include "esp_app_format.h"
+#include "esp_chip_info.h"
+#endif
+
 #include "pd.h"
 #include "pd_ext.h"
 #include "pd_web_internal.h"
 #include "pd_ota_check.h"
 
+#ifdef PD_FAMILY_LIGHT
 /** First byte of the gzip-compressed UI image embedded from www/index.html.gz. */
 extern const uint8_t index_html_gz_start[] asm("_binary_index_html_gz_start");
 /** One past the last byte of the gzip-compressed UI image. */
 extern const uint8_t index_html_gz_end[] asm("_binary_index_html_gz_end");
+#endif
 
 /** Log tag of this module. */
 static const char *TAG = "ps_web";
@@ -41,7 +48,11 @@ static const char *TAG = "ps_web";
 /** Number of WebSocket clients the server tracks. */
 #define PD_WEB_WS_MAX 3
 /** Number of client sockets the HTTP server holds at once. */
+#ifdef PD_FAMILY_POWER
+#define PD_WEB_HTTPD_SOCKETS 3
+#else
 #define PD_WEB_HTTPD_SOCKETS 7
+#endif
 /** Largest accepted settings request body in bytes. */
 #define PD_WEB_BODY_MAX 4096
 /** Largest accepted command request body in bytes. */
@@ -54,6 +65,12 @@ static const char *TAG = "ps_web";
 #define PD_WEB_DIAG_CHUNK 1024
 /** Largest number of Wi-Fi scan results returned by the API. */
 #define PD_WEB_SCAN_MAX 20
+/** HTTP status of an unknown command: 400 on the light family (unchanged wire), 404 on the power family. */
+#ifdef PD_FAMILY_LIGHT
+#define PD_WEB_UNKNOWN_COMMAND_STATUS 400u
+#else
+#define PD_WEB_UNKNOWN_COMMAND_STATUS 404u
+#endif
 /** Number of entries in the shared event log. */
 #define PD_WEB_LOG_MAX 32
 /** Number of consecutive receive timeouts tolerated before an OTA body is rejected. */
@@ -122,8 +139,13 @@ static const struct {
     uint32_t mask;    /**< Change bit from pd.h. */
     const char *name; /**< Group name from API.md. */
 } s_change_groups[] = {
+#ifdef PD_FAMILY_LIGHT
     {PD_CHG_DEVICE, "device"},   {PD_CHG_WIFI, "wifi"},     {PD_CHG_SOURCE, "source"},
     {PD_CHG_PRINTER, "printer"}, {PD_CHG_HA, "ha"},         {PD_CHG_LIGHT, "light"},
+#else
+    {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
+    {PD_CHG_POWER, "power"},   {PD_CHG_TOUCH, "touch"},
+#endif
 };
 
 /** Wire names of the event log levels, indexed by pd_log_level_t. */
@@ -260,13 +282,28 @@ esp_err_t pd_web_send_json_owned(httpd_req_t *req, const char *status, char *jso
     return err;
 }
 
-/** Sends the small success document used by the command endpoint. */
-static esp_err_t send_ok(httpd_req_t *req)
+/** Sends the small success document used by the command endpoint, or the pending document for status 202. */
+static esp_err_t send_ok(httpd_req_t *req, unsigned status)
 {
-    httpd_resp_set_status(req, "200 OK");
+    httpd_resp_set_status(req, status == 202u ? "202 Accepted" : "200 OK");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_sendstr(req, "{\"ok\":true}");
+    return httpd_resp_sendstr(req, status == 202u ? "{\"ok\":true,\"pending\":true}" : "{\"ok\":true}");
+}
+
+/** Returns the HTTP status line of a failed command status. Any status without a line here is a 400. */
+static const char *failure_status_line(unsigned status)
+{
+    switch (status) {
+    case 404u:
+        return "404 Not Found";
+    case 409u:
+        return "409 Conflict";
+    case 503u:
+        return "503 Service Unavailable";
+    default:
+        return "400 Bad Request";
+    }
 }
 
 /** Asks the HTTP server to close the connection after the response. */
@@ -747,6 +784,7 @@ static bool inactive_app(const esp_partition_t **inactive, esp_app_desc_t *desc)
  * HTTP handlers
  * ---------------------------------------------------------------------------------------- */
 
+#ifdef PD_FAMILY_LIGHT
 /** Serves the gzip-compressed UI from flash in small chunks. */
 static esp_err_t handle_root(httpd_req_t *req)
 {
@@ -775,6 +813,7 @@ static esp_err_t handle_root(httpd_req_t *req)
     }
     return httpd_resp_send_chunk(req, NULL, 0);
 }
+#endif
 
 /**
  * Handles a frame sent by a WebSocket client.
@@ -884,7 +923,8 @@ static esp_err_t handle_info(httpd_req_t *req)
             add_string(node, "version", inactive_version);
             cJSON_AddBoolToObject(node, "valid", true);
             cJSON_AddBoolToObject(node, "is_stock",
-                                  strcmp(inactive_project, pd_product()->stock_project) == 0);
+                                  pd_ota_is_stock(inactive_project, pd_product()->stock_project,
+                                                  pd_product()->stock_project_alt));
         }
     } else {
         cJSON_AddNullToObject(root, "inactive");
@@ -901,6 +941,7 @@ static esp_err_t handle_info(httpd_req_t *req)
     if (features != NULL) {
         pd_ext_info_json(PD_EXT_INFO_FEATURES, features);
         cJSON_AddBoolToObject(features, "diagnostics", pd_product()->diagnostics);
+        pd_ext_info_json(PD_EXT_INFO_FAMILY, features);
     }
     pd_ext_info_json(PD_EXT_INFO_FIELDS, root);
     json = cJSON_PrintUnformatted(root);
@@ -972,6 +1013,12 @@ static esp_err_t handle_settings_post(httpd_req_t *req)
     }
     err = pd_settings_apply_json(body, length, true, &changed, message, sizeof(message));
     free(body);
+#ifdef PD_FAMILY_POWER
+    if (err == ESP_ERR_NOT_ALLOWED) {
+        /* The power owner gate refused an output setting during an update: a conflict, not bad input. */
+        return pd_web_send_error(req, "409 Conflict", message[0] != '\0' ? message : "settings rejected");
+    }
+#endif
     if (err != ESP_OK) {
         return pd_web_send_error(req, "400 Bad Request",
                           message[0] != '\0' ? message : "settings rejected");
@@ -1066,19 +1113,21 @@ static bool command_boot_inactive(char *message, size_t message_size, uint32_t *
 }
 
 /**
- * Ends a command request: frees the parsed document, sends the error or the success document, and schedules the
- * restart after a successful response.
+ * Ends a command request: frees the parsed document, sends the error or the success document with the status of
+ * the result, and schedules the restart after a successful response.
  */
-static esp_err_t command_finish(httpd_req_t *req, cJSON *root, bool ok, const char *message, uint32_t restart_ms)
+static esp_err_t command_finish(httpd_req_t *req, cJSON *root, const pd_ext_command_result_t *result,
+                                uint32_t restart_ms)
 {
     /* Result of the send call. */
     esp_err_t err;
 
     cJSON_Delete(root);
-    if (!ok) {
-        return pd_web_send_error(req, "400 Bad Request", message[0] != '\0' ? message : "command failed");
+    if (!result->ok) {
+        return pd_web_send_error(req, failure_status_line(result->status),
+                                 result->error[0] != '\0' ? result->error : "command failed");
     }
-    err = send_ok(req);
+    err = send_ok(req, result->status);
     if (restart_ms > 0) {
         pd_restart_later(restart_ms);
     }
@@ -1126,10 +1175,8 @@ static esp_err_t handle_command(httpd_req_t *req)
     cJSON *root;
     /* Command name, valid until the document is deleted. */
     const char *name;
-    /* False when the command was refused. */
-    bool ok = true;
-    /* Reason for a refused command. */
-    char message[96] = "";
+    /* Outcome of the command: success until a branch fails it. */
+    pd_ext_command_result_t result = {.ok = true, .status = 200u, .error = ""};
     /* Restart delay requested by the command, zero for none. */
     uint32_t restart_ms = 0;
     /* Result of the called function. */
@@ -1140,15 +1187,20 @@ static esp_err_t handle_command(httpd_req_t *req)
     }
     pd_activity();
 
-    if (command_shared(name, &ok, message, sizeof(message), &restart_ms)) {
+    if (command_shared(name, &result.ok, result.error, sizeof(result.error), &restart_ms)) {
         /* Handled by the shared commands. */
-    } else if (pd_ext_command(name, root, &ok, message, sizeof(message))) {
+    } else if (pd_ext_command(name, root, &result)) {
         /* Handled by the extension commands. */
     } else if (strcmp(name, "factory_reset") == 0) {
         err = pd_settings_factory_reset();
         if (err != ESP_OK) {
-            ok = false;
-            snprintf(message, sizeof(message), "cannot erase the settings: %s",
+            result.ok = false;
+#ifdef PD_FAMILY_POWER
+            if (err == ESP_ERR_NOT_ALLOWED) {
+                result.status = 409u; /* The owner gate refused output settings during an update. */
+            }
+#endif
+            snprintf(result.error, sizeof(result.error), "cannot erase the settings: %s",
                      esp_err_to_name(err));
         } else {
             pd_log_event(PD_LOG_INFO, "Factory reset requested");
@@ -1157,10 +1209,15 @@ static esp_err_t handle_command(httpd_req_t *req)
     } else if (strcmp(name, "log_clear") == 0) {
         pd_log_clear();
     } else {
-        ok = false;
-        snprintf(message, sizeof(message), "unknown command");
+        result.ok = false;
+        result.status = PD_WEB_UNKNOWN_COMMAND_STATUS;
+        snprintf(result.error, sizeof(result.error), "unknown command");
     }
-    return command_finish(req, root, ok, message, restart_ms);
+    /* A failure of a shared command carries no status of its own: it is a 400. */
+    if (!result.ok && result.status < 400u) {
+        result.status = 400u;
+    }
+    return command_finish(req, root, &result, restart_ms);
 }
 
 /** Serves GET /api/wifi/scan. */
@@ -1283,10 +1340,17 @@ static const char s_page_head2[] =
     "button,input{font:inherit;margin:.3em 0}button{padding:.5em 1em}progress{width:100%}"
     "dt{font-weight:600}dd{margin:0 0 .5em}</style></head><body>";
 
+/** Device noun of the recovery page texts. */
+#ifdef PD_FAMILY_LIGHT
+#define PD_WEB_DEVICE_NOUN "light bar"
+#else
+#define PD_WEB_DEVICE_NOUN "power switch"
+#endif
+
 /** Heading and introduction of the recovery page. */
 static const char s_safe_intro[] =
     "<h1>Recovery mode</h1>"
-    "<p>The light bar started in safe mode. Upload a firmware file to repair it.</p>";
+    "<p>The " PD_WEB_DEVICE_NOUN " started in safe mode. Upload a firmware file to repair it.</p>";
 
 /** Upload form and restart buttons of the recovery page. */
 static const char s_page_actions[] =
@@ -1351,7 +1415,7 @@ static esp_err_t handle_safe_root(httpd_req_t *req)
     char status[320];
     /* Page pieces in send order. */
     const char *const parts[] = {s_page_head1, "Recovery mode", s_page_head2, s_safe_intro, status,
-                                 s_page_actions, s_page_script_open, s_page_script_a, "light bar",
+                                 s_page_actions, s_page_script_open, s_page_script_a, PD_WEB_DEVICE_NOUN,
                                  s_page_script_b, s_page_end, NULL};
 
     snprintf(status, sizeof(status),
@@ -1361,6 +1425,36 @@ static esp_err_t handle_safe_root(httpd_req_t *req)
              pd_bootguard_safe_reason());
     return send_page(req, parts);
 }
+
+#ifdef PD_FAMILY_POWER
+/** Heading and introduction of the power maintenance page that serves GET / in normal mode. */
+static const char s_maintenance_intro[] =
+    "<h1>Panda PWR (experimental)</h1>"
+    "<p>This firmware has an API and Home Assistant only. It has no settings page yet: set Wi-Fi, Home Assistant, "
+    "and the power settings with the API (products/pwr/API.md). Use this page to upload a firmware file, restart, "
+    "or boot the other slot.</p>";
+
+/** Serves GET / on the power family: the maintenance page with the product, version, and running slot. */
+static esp_err_t handle_root(httpd_req_t *req)
+{
+    /* Description of the running application. */
+    const esp_app_desc_t *desc = esp_app_get_description();
+    /* Running application partition. */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    /* Status list built from the running values. */
+    char status[224];
+    /* Page pieces in send order. */
+    const char *const parts[] = {s_page_head1, "Panda PWR", s_page_head2, s_maintenance_intro, status,
+                                 s_page_actions, s_page_script_open, s_page_script_a, PD_WEB_DEVICE_NOUN,
+                                 s_page_script_b, s_page_end, NULL};
+
+    snprintf(status, sizeof(status),
+             "<dl><dt>Product</dt><dd>%.32s</dd><dt>Version</dt><dd>%.32s</dd>"
+             "<dt>Running slot</dt><dd>%.16s</dd></dl>",
+             pd_product()->name, desc != NULL ? desc->version : "", running != NULL ? running->label : "");
+    return send_page(req, parts);
+}
+#endif
 
 /** Serves GET /api/diagnostics: the read-only device report. */
 static esp_err_t handle_diagnostics(httpd_req_t *req)
@@ -1417,6 +1511,23 @@ static esp_err_t handle_diagnostics_flash(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
+/**
+ * Returns the chip that an uploaded image must target. The light family takes any chip, as before. The power family
+ * is ESP32-C2 only and checks the image header against the running chip revision.
+ */
+static pd_ota_chip_t ota_required_chip(void)
+{
+#ifdef PD_FAMILY_LIGHT
+    return (pd_ota_chip_t){.chip_id = PD_OTA_CHIP_ANY, .revision = 0};
+#else
+    /* Running chip description. */
+    esp_chip_info_t info;
+
+    esp_chip_info(&info);
+    return (pd_ota_chip_t){.chip_id = (uint16_t)ESP_CHIP_ID_ESP32C2, .revision = info.revision};
+#endif
+}
+
 /** Serves POST /ota with the stock app-only upload contract. */
 static esp_err_t handle_ota(httpd_req_t *req)
 {
@@ -1436,6 +1547,8 @@ static esp_err_t handle_ota(httpd_req_t *req)
     size_t written = 0;
     /* First bytes of the image, held until the project name can be checked. */
     uint8_t head[PD_OTA_HEAD_LEN];
+    /* Chip that the image header must name. */
+    pd_ota_chip_t ota_chip = ota_required_chip();
     /* Bytes stored in head. */
     size_t head_len = 0;
     /* Consecutive receive timeouts. */
@@ -1518,8 +1631,9 @@ static esp_err_t handle_ota(httpd_req_t *req)
             if (head_len < PD_OTA_HEAD_LEN) {
                 continue;
             }
-            if (!pd_ota_check_head(head, head_len, esp_app_get_description()->project_name,
-                                   pd_product()->stock_project, message, sizeof(message))) {
+            if (!pd_ota_check_head_ex(head, head_len, esp_app_get_description()->project_name,
+                                      pd_product()->stock_project, pd_product()->stock_project_alt, &ota_chip,
+                                      message, sizeof(message))) {
                 err = ESP_ERR_INVALID_ARG;
                 status = "400 Bad Request";
                 break;
@@ -1632,9 +1746,13 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/settings", .method = HTTP_POST, .handler = handle_settings_post},
     {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
+#ifdef PD_FAMILY_LIGHT
     {.uri = "/api/printers", .method = HTTP_GET, .handler = pd_ext_printers},
+#endif
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
+#ifdef PD_FAMILY_LIGHT
     {.uri = "/api/audio", .method = HTTP_GET, .handler = pd_ext_audio},
+#endif
     {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
     {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
     {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},

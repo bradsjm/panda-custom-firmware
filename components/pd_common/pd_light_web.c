@@ -226,6 +226,12 @@ void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object)
         cJSON_AddBoolToObject(object, "ring", pd_product()->ring);
         return;
     }
+    if (stage == PD_EXT_INFO_FAMILY) {
+        cJSON_AddBoolToObject(object, "light", true);
+        cJSON_AddBoolToObject(object, "power", false);
+        cJSON_AddBoolToObject(object, "touch", false);
+        return;
+    }
     list = cJSON_AddArrayToObject(object, "effects");
     for (fx = 0; list != NULL && fx < PD_FX_COUNT; fx++) {
         if ((pd_product()->fx_mask & PD_FX_BIT(fx)) != 0) {
@@ -241,8 +247,8 @@ void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object)
     cJSON_AddNumberToObject(object, "logo_count", pd_product()->logo != NULL ? pd_product()->logo->count : 0);
 }
 
-/** Runs the light commands (power, preview, preview_stop, color_test, lighting_reset) and the printer commands (printer_scan, refresh). */
-bool pd_ext_command(const char *name, const cJSON *root, bool *ok, char *message, size_t message_size)
+/** Runs the light commands (power, preview, preview_stop, color_test, lighting_reset) and the printer commands (printer_scan, refresh). Returns true when the name is recognized. */
+static bool run_command(const char *name, const cJSON *root, bool *ok, char *message, size_t message_size)
 {
     /* Result of the called function. */
     esp_err_t err;
@@ -339,6 +345,18 @@ bool pd_ext_command(const char *name, const cJSON *root, bool *ok, char *message
         return false;
     }
     return true;
+}
+
+bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t *result)
+{
+    /* False when the command failed. */
+    bool ok = true;
+    /* True when the name is recognized. */
+    bool known = run_command(name, root, &ok, result->error, sizeof(result->error));
+
+    result->ok = ok;
+    result->status = ok ? 200u : 400u;
+    return known;
 }
 
 /** Serves GET /api/audio, or a 404 on a product without audio. ?reset=1 clears the statistics first; ?gain_db=N also queues a gain change. */

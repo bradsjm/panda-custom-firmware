@@ -13,6 +13,6 @@ if echo 'int main(void){return 0;}' | "$CC" -fsanitize=address,undefined -x c - 
     SAN="-fsanitize=address,undefined"
 fi
 "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror $SAN \
-    -I "$MAIN" -I "$HERE/stub" \
+    -DPD_FAMILY_LIGHT=1 -I "$MAIN" -I "$HERE/stub" \
     "$MAIN/pd_fx.c" "$HERE/test_fx.c" -o "$OUT/ps_fx_test"
 "$OUT/ps_fx_test"

@@ -10,6 +10,6 @@ if echo 'int main(void){return 0;}' | gcc -fsanitize=address,undefined -x c - -o
     SAN="-fsanitize=address,undefined"
 fi
 gcc -std=gnu11 -g -O1 -Wall -Wextra $SAN \
-    -I stub -I ../../../components/pd_common \
+    -DPD_FAMILY_LIGHT=1 -I stub -I ../../../components/pd_common \
     test_ddp.c ../../../components/pd_common/pd_ddp_parse.c -lm -o "$OUT"
 "$OUT"

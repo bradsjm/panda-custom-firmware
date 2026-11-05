@@ -566,7 +566,18 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
         return ESP_ERR_INVALID_ARG;
     }
     cJSON_Delete(root);
+#ifdef PD_FAMILY_POWER
+    /* The owner gate decides before any write. The token excludes an OTA start until the commit ends. */
+    res = pd_ext_settings_admit(&s_cur, &cand, err, err_len); /* s_cur is stable: every writer holds s_wr. */
+    if (res != ESP_OK) {
+        xSemaphoreGive(s_wr);
+        return res;
+    }
+#endif
     res = commit_candidate(&cand, persist, &mask, err, err_len);
+#ifdef PD_FAMILY_POWER
+    pd_ext_settings_release();
+#endif
     xSemaphoreGive(s_wr);
 
     if (res == ESP_OK && mask != 0) {
@@ -613,6 +624,7 @@ esp_err_t pd_settings_flush(void)
     return res;
 }
 
+#ifdef PD_FAMILY_LIGHT
 esp_err_t pd_settings_reset_lighting(void)
 {
     pd_settings_t cand;  /* Candidate record with default light settings. */
@@ -636,28 +648,50 @@ esp_err_t pd_settings_reset_lighting(void)
     }
     return res;
 }
+#endif
 
 esp_err_t pd_settings_factory_reset(void)
 {
     nvs_handle_t h;        /* NVS handle of the namespace. */
     esp_err_t err;         /* Result of the NVS calls. */
     pd_settings_t defs;    /* Default record. */
+#ifdef PD_FAMILY_POWER
+    char msg[96];          /* Refusal text of the owner gate, only logged. */
+#endif
 
     if (s_lock == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_wr, portMAX_DELAY);
+    pd_settings_defaults(&defs);
+#ifdef PD_FAMILY_POWER
+    /* The defaults can change an output setting, so the owner gate decides first. The token lasts to the end of the reset. */
+    err = pd_ext_settings_admit(&s_cur, &defs, msg, sizeof(msg)); /* s_cur is stable: every writer holds s_wr. */
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "factory reset refused: %s", msg);
+        xSemaphoreGive(s_wr);
+        return err;
+    }
+#endif
     err = nvs_open(PD_NVS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
+#ifdef PD_FAMILY_POWER
+        /* The power records (relay_last, energy, protect_trip) live in the same namespace. A factory reset must not
+         * clear a protection lockout or the energy total, so it deletes the settings record only. */
+        err = nvs_erase_key(h, PD_NVS_KEY);
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        }
+#else
         /* Only the namespace "psfw" is erased. The stock namespace is never opened. */
         err = nvs_erase_all(h);
+#endif
         if (err == ESP_OK) {
             err = nvs_commit(h);
         }
         nvs_close(h);
     }
     if (err == ESP_OK) {
-        pd_settings_defaults(&defs);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_cur = defs;
         s_version++;
@@ -666,6 +700,9 @@ esp_err_t pd_settings_factory_reset(void)
     } else {
         ESP_LOGE(TAG, "factory reset failed: %s", esp_err_to_name(err));
     }
+#ifdef PD_FAMILY_POWER
+    pd_ext_settings_release();
+#endif
     xSemaphoreGive(s_wr);
     if (err == ESP_OK) {
         pd_settings_changed(PD_CHG_DEVICE | PD_CHG_WIFI | PD_CHG_HA | PD_EXT_SETTINGS_CHANGE_MASK);
@@ -673,6 +710,7 @@ esp_err_t pd_settings_factory_reset(void)
     return err;
 }
 
+#ifdef PD_FAMILY_LIGHT
 esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip)
 {
     pd_settings_t cand;  /* Candidate record with the new printer IP. */
@@ -702,3 +740,4 @@ esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip)
     }
     return res;
 }
+#endif

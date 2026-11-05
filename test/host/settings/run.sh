@@ -8,7 +8,7 @@ MAIN="$HERE/../../../components/pd_common"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -I"$HERE/stubs" -I"$HERE/vendor" -I"$MAIN" \
+    -DPD_FAMILY_LIGHT=1 -I"$HERE/stubs" -I"$HERE/vendor" -I"$MAIN" \
     "$HERE/test_settings.c" "$MAIN/pd_state.c" "$MAIN/pd_settings_codec.c" "$MAIN/pd_light_settings.c" "$MAIN/pd_light_names.c" "$MAIN/pd_printer_names.c" "$HERE/stubs/stubs.c" "$HERE/vendor/cJSON.c" \
     -lm -o "$OUT/test_settings"
 "$OUT/test_settings"

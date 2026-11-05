@@ -1,0 +1,950 @@
+/* Host tests for pwr_protect.c and its trip path through pwr_control_logic.c and pwr_persist.c, driven by generated
+ * power traces in the owner-loop simulator. Every trace runs on a generated monotonic clock. Physical button and
+ * Touch are only logical command sources here. */
+#include <string.h>
+
+#include "pwr_sim.h"
+
+/* Boots with the relay on and the given protection settings. */
+static void boot_on(sim_t *s, double limit_w, int limit_s, double sustained_w, int sustained_min)
+{
+    sim_new(s);
+    s->cfg.relay_boot = PWR_BOOT_ON;
+    s->cfg.protect.limit_w = limit_w;
+    s->cfg.protect.limit_s = (uint16_t)limit_s;
+    s->cfg.protect.sustained_w = sustained_w;
+    s->cfg.protect.sustained_min = (uint16_t)sustained_min;
+    sim_boot(s, false, false);
+}
+
+/* Feeds n samples of constant current and power at 1 Hz starting at t0 + 0 s. Returns the index of the sample at which
+ * the relay went off, or -1 when it never did. */
+static int trace(sim_t *s, int64_t t0, int n, double a, double w)
+{
+    for (int i = 0; i < n; i++) {
+        sim_sample(s, t0 + US(i), a, w);
+        if (!s->gpio_relay) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int64_t T0(sim_t *s) { return s->now + US(1); }
+
+/* ---------------------------------------------------------------- P2 */
+
+static void test_p2_boundaries_elapsed_not_samples(void)
+{
+    sim_t s;
+    int idx;
+    /* 1 Hz samples at t=0..4 do not trip; t=5 trips. */
+    boot_on(&s, 0, 30, 0, 20);
+    idx = trace(&s, T0(&s), 100, 8.1, 100);
+    CHECK(idx == 5);
+    CHECK(s.trips == 1 && s.l.lockout && s.l.trip.check == PWR_CHECK_P2 && s.l.trip.unit == PWR_UNIT_A && s.l.trip.value_milli == 8100);
+    /* Just below the ceiling never trips. */
+    boot_on(&s, 0, 30, 0, 20);
+    CHECK(trace(&s, T0(&s), 200, 8.0999, 100) == -1 && s.trips == 0);
+    /* P2 is always on, with no power limit configured. */
+    boot_on(&s, 0, 30, 0, 20);
+    CHECK(trace(&s, T0(&s), 6, 20.0, 5) == 5);
+}
+
+static void test_p2_five_sample_inrush_filter(void)
+{
+    sim_t s;
+    int64_t t0;
+    /* A five-sample transient (t=0..4) ending before 5 elapsed seconds is rejected. */
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i < 5; i++) sim_sample(&s, t0 + US(i), 12.0, 1300);
+    CHECK(s.gpio_relay && s.trips == 0);
+    sim_sample(&s, t0 + US(5), 0.4, 40);              /* Back to normal at the sixth sample: the timer resets. */
+    CHECK(s.gpio_relay && s.trips == 0 && s.p.p2.accrued_us == 0);
+    /* Another five-sample burst does not add to the first one. */
+    for (int i = 6; i < 11; i++) sim_sample(&s, t0 + US(i), 12.0, 1300);
+    CHECK(s.gpio_relay);
+    /* The sixth sample of a sustained overload trips. */
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i < 5; i++) { sim_sample(&s, t0 + US(i), 8.5, 900); CHECK(s.gpio_relay); }
+    sim_sample(&s, t0 + US(5), 8.5, 900);
+    CHECK(!s.gpio_relay && s.trips == 1);
+}
+
+static void test_p2_dip_resets_timer(void)
+{
+    sim_t s;
+    boot_on(&s, 0, 30, 0, 20);
+    int64_t t0 = T0(&s);
+    for (int i = 0; i < 4; i++) sim_sample(&s, t0 + US(i), 9.0, 990);
+    sim_sample(&s, t0 + US(4), 8.0, 880);             /* One valid sample below the ceiling resets. */
+    for (int i = 5; i < 9; i++) sim_sample(&s, t0 + US(i), 9.0, 990);
+    CHECK(s.gpio_relay);
+    sim_sample(&s, t0 + US(9), 9.0, 990);
+    CHECK(s.gpio_relay);                              /* 4 s since the new start. */
+    sim_sample(&s, t0 + US(10), 9.0, 990);
+    CHECK(!s.gpio_relay);                             /* 5 s since the restart at t=5. */
+}
+
+/* ---------------------------------------------------------------- P1 and P1b */
+
+static void test_p1_threshold_equality_and_below_resets(void)
+{
+    sim_t s;
+    int64_t t0;
+    boot_on(&s, 500, 30, 0, 20);
+    CHECK(trace(&s, T0(&s), 31, 3.0, 500.0) == 30);                 /* >= limit_w for limit_s: trips at t=30. */
+    CHECK(s.l.trip.check == PWR_CHECK_P1 && s.l.trip.unit == PWR_UNIT_W && s.l.trip.value_milli == 500000);
+    boot_on(&s, 500, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i < 30; i++) sim_sample(&s, t0 + US(i), 3.0, 500.0);    /* t=0..29: accrued 29 s. */
+    CHECK(s.gpio_relay);
+    sim_sample(&s, t0 + US(30), 3.0, 500.0);                                 /* t=30: accrued 30 s. */
+    CHECK(!s.gpio_relay);
+    /* Just below the limit resets the timer: 29 s above, one below, then 30 s of timing again. */
+    boot_on(&s, 500, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i < 30; i++) sim_sample(&s, t0 + US(i), 3.0, 500.0);
+    sim_sample(&s, t0 + US(30), 3.0, 499.99);                                /* Below: reset. */
+    for (int i = 31; i < 61; i++) sim_sample(&s, t0 + US(i), 3.0, 500.0);    /* t=31..60: accrued 29 s. */
+    CHECK(s.gpio_relay && s.trips == 0);
+    sim_sample(&s, t0 + US(61), 3.0, 500.0);                                 /* Timer began at t=31: 30 s at t=61. */
+    CHECK(!s.gpio_relay);
+}
+
+static void test_p1_limit_s_extremes_and_disabled(void)
+{
+    sim_t s;
+    boot_on(&s, 10, 5, 0, 20);
+    CHECK(trace(&s, T0(&s), 20, 0.1, 10.0) == 5);                         /* Minimum delay and minimum limit. */
+    boot_on(&s, 3000, 600, 0, 20);
+    CHECK(trace(&s, T0(&s), 601, 7.0, 3000.0) == 600);
+    boot_on(&s, 0, 5, 0, 20);                                             /* limit_w off: 7 A is below P2, any power passes. */
+    CHECK(trace(&s, T0(&s), 2000, 7.0, 1500.0) == -1 && s.trips == 0);
+}
+
+static void test_p1b_sustained(void)
+{
+    sim_t s;
+    boot_on(&s, 0, 30, 300, 1);
+    CHECK(trace(&s, T0(&s), 100, 2.0, 300.0) == 60);                      /* 1 min. */
+    CHECK(s.l.trip.check == PWR_CHECK_P1B && s.l.trip.value_milli == 300000);
+    boot_on(&s, 0, 30, 300, 1);
+    CHECK(trace(&s, T0(&s), 100, 2.0, 299.9) == -1);                      /* Below: nothing. */
+    /* Default 20 minutes. */
+    boot_on(&s, 0, 30, 300, 20);
+    CHECK(trace(&s, T0(&s), 1300, 2.0, 400.0) == 1200);
+    /* A heat-up that ends in time resets: 59 s above, a dip, 59 s above. */
+    boot_on(&s, 0, 30, 300, 1);
+    {
+        int64_t t0 = T0(&s);
+        for (int i = 0; i < 60; i++) sim_sample(&s, t0 + US(i), 2.0, 350.0);
+        sim_sample(&s, t0 + US(60), 1.0, 100.0);
+        for (int i = 61; i < 120; i++) sim_sample(&s, t0 + US(i), 2.0, 350.0);
+        CHECK(s.gpio_relay && s.trips == 0);
+    }
+}
+
+static void test_simultaneous_checks_priority(void)
+{
+    sim_t s;
+    /* P2 before P1: both due at t=5. */
+    boot_on(&s, 100, 5, 0, 20);
+    CHECK(trace(&s, T0(&s), 10, 9.0, 500.0) == 5);
+    CHECK(s.l.trip.check == PWR_CHECK_P2);
+    /* P1 before P1b: both due at t=60. */
+    boot_on(&s, 100, 60, 100, 1);
+    CHECK(trace(&s, T0(&s), 100, 1.0, 500.0) == 60);
+    CHECK(s.l.trip.check == PWR_CHECK_P1);
+    /* P2 before P1b. */
+    boot_on(&s, 0, 30, 100, 1);
+    {
+        int64_t t0 = T0(&s);
+        for (int i = 0; i <= 60; i++) sim_sample(&s, t0 + US(i), 1.0, 200.0);   /* P1b due at t=60 but P2 not active. */
+        CHECK(!s.gpio_relay && s.l.trip.check == PWR_CHECK_P1B);
+    }
+    /* The first latched reason is kept: a later check or emergency cannot replace it. */
+    boot_on(&s, 100, 5, 0, 20);
+    trace(&s, T0(&s), 10, 1.0, 500.0);
+    CHECK(s.l.trip.check == PWR_CHECK_P1 && s.trips == 1);
+    {
+        pwr_trip_record_t first = s.l.trip;
+        pwr_effects_t fx;
+        pwr_logic_emergency_request(&s.l);
+        pwr_logic_tick(&s.l, s.now + US(1), &fx);
+        sim_apply(&s, &fx);
+        CHECK(memcmp(&first, &s.l.trip, sizeof(first)) == 0 && s.trips == 1 && !fx.persist_trip_set);
+        CHECK(fx.relay_apply && !fx.relay_on);                              /* The output is driven off again. */
+        CHECK(s.l.trip_generation == first.generation);
+    }
+}
+
+/* ---------------------------------------------------------------- timer rules */
+
+static void test_repeated_stale_invalid_samples(void)
+{
+    sim_t s;
+    pwr_sample_t x;
+    int64_t t0;
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i < 4; i++) sim_sample(&s, t0 + US(i), 9.0, 900);       /* Accrued 3 s. */
+    CHECK(s.p.p2.accrued_us == US(3));
+    /* A repeated timestamp adds nothing. */
+    sim_sample(&s, t0 + US(3), 9.0, 900);
+    CHECK(s.p.p2.accrued_us == US(3));
+    /* An older timestamp adds nothing and, even when it is below the threshold, does not reset. */
+    x = smp(t0 + US(1), 0.1, 10);
+    s.now = t0 + US(3.5);
+    sim_iter(&s, &x);
+    CHECK(s.p.p2.accrued_us == US(3) && s.gpio_relay);
+    /* An invalid sample neither adds nor resets. */
+    x = smp(t0 + US(4), 9.0, 900);
+    x.valid = false;
+    s.now = t0 + US(4);
+    sim_iter(&s, &x);
+    CHECK(s.p.p2.accrued_us == US(3));
+    x = smp(t0 + US(4), 0.1, 10);
+    x.valid = false;
+    sim_iter(&s, &x);
+    CHECK(s.p.p2.accrued_us == US(3) && s.p.p2.have_ts);                   /* Unknown is never treated as zero. */
+    /* The next valid sample is 2 s after the last counted one: over the tolerance, adds nothing, rebases. */
+    sim_sample(&s, t0 + US(5), 9.0, 900);
+    CHECK(s.p.p2.accrued_us == US(3));
+    sim_sample(&s, t0 + US(6), 9.0, 900);
+    CHECK(s.p.p2.accrued_us == US(4) && s.gpio_relay);
+    sim_sample(&s, t0 + US(7), 9.0, 900);
+    CHECK(!s.gpio_relay);                                                  /* 3 s + 1 s + 1 s = 5 s at t=7. */
+}
+
+static void test_jitter_intervals_use_elapsed_time(void)
+{
+    sim_t s;
+    /* Irregular spacing within the tolerance: accrued time equals real elapsed time. */
+    static const double ts[] = {0, 1.4, 2.0, 2.6, 4.1, 4.9, 5.0, 6.0};
+    boot_on(&s, 0, 30, 0, 20);
+    int64_t t0 = T0(&s);
+    int trip_at = -1;
+    for (size_t i = 0; i < sizeof(ts) / sizeof(ts[0]); i++) {
+        sim_sample(&s, t0 + US(ts[i]), 9.0, 900);
+        if (!s.gpio_relay && trip_at < 0) trip_at = (int)i;
+    }
+    CHECK(trip_at == 6);                                                    /* First sample at 5.0 s: accrued exactly 5 s. */
+    /* A gap of exactly 1.5 s counts; 1.5 s plus 1 us does not. */
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    sim_sample(&s, t0, 9.0, 900);
+    sim_sample(&s, t0 + 1500000, 9.0, 900);
+    CHECK(s.p.p2.accrued_us == 1500000);
+    sim_sample(&s, t0 + 1500000 + 1500001, 9.0, 900);
+    CHECK(s.p.p2.accrued_us == 1500000);
+    /* Fast samples (0.2 s) add their real elapsed time, not one second each. */
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i <= 20; i++) sim_sample(&s, t0 + 200000 * i, 9.0, 900);  /* 4 s of fast samples. */
+    CHECK(s.gpio_relay && s.p.p2.accrued_us == US(4));
+    sim_sample(&s, t0 + US(5), 9.0, 900);
+    CHECK(!s.gpio_relay);                                                   /* 4.0 s at t=4 plus 1.0 s: 5 s elapsed at t=5. */
+}
+
+static void test_outage_never_trips_instantly(void)
+{
+    sim_t s;
+    int64_t t0;
+    pwr_sample_t bad;
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    sim_sample(&s, t0, 9.0, 900);                                           /* First qualifying sample. */
+    /* 60 s of invalid data, then a qualifying sample: the interval across the outage is not added. */
+    for (int i = 1; i < 60; i++) {
+        bad = smp(t0 + US(i), 0, 0);
+        bad.valid = false;
+        s.now = t0 + US(i);
+        sim_iter(&s, &bad);
+    }
+    sim_sample(&s, t0 + US(60), 9.0, 900);
+    CHECK(s.gpio_relay && s.p.p2.accrued_us == 0);
+    for (int i = 61; i < 65; i++) { sim_sample(&s, t0 + US(i), 9.0, 900); CHECK(s.gpio_relay); }
+    sim_sample(&s, t0 + US(65), 9.0, 900);
+    CHECK(!s.gpio_relay);
+    /* Accrued time survives an outage: 3 s before, 60 s outage, 2 s after trips at the right moment. */
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i <= 3; i++) sim_sample(&s, t0 + US(i), 9.0, 900);
+    CHECK(s.p.p2.accrued_us == US(3));
+    sim_sample(&s, t0 + US(63), 9.0, 900);
+    CHECK(s.p.p2.accrued_us == US(3) && s.gpio_relay);
+    sim_sample(&s, t0 + US(64), 9.0, 900);
+    CHECK(s.gpio_relay);
+    sim_sample(&s, t0 + US(65), 9.0, 900);
+    CHECK(!s.gpio_relay);                                                   /* 3 + 1 + 1 = 5 s. */
+}
+
+static void test_relay_edge_and_setting_change_reset_timers(void)
+{
+    sim_t s;
+    int64_t t0;
+    pwr_protect_settings_t c;
+    boot_on(&s, 500, 30, 400, 1);
+    t0 = T0(&s);
+    for (int i = 0; i < 4; i++) sim_sample(&s, t0 + US(i), 9.0, 600);
+    CHECK(s.p.p2.accrued_us == US(3) && s.p.p1.accrued_us == US(3) && s.p.p1b.accrued_us == US(3));
+    /* Setting change of P1 only resets P1 (and its profile), not P2 or P1b. */
+    c = s.cfg.protect;
+    c.limit_w = 600;
+    pwr_protect_reconfigure(&s.p, &c, s.now);
+    CHECK(s.p.p1.accrued_us == 0 && !s.p.p1.have_ts && s.p.p2.accrued_us == US(3) && s.p.p1b.accrued_us == US(3));
+    c.limit_s = 31;
+    pwr_protect_reconfigure(&s.p, &c, s.now);
+    CHECK(s.p.p1.accrued_us == 0);
+    c.sustained_min = 2;
+    pwr_protect_reconfigure(&s.p, &c, s.now);
+    CHECK(s.p.p1b.accrued_us == 0 && s.p.p2.accrued_us == US(3));
+    c.meter_fail_off = true;                                                /* Unrelated settings keep every timer. */
+    pwr_protect_reconfigure(&s.p, &c, s.now);
+    CHECK(s.p.p2.accrued_us == US(3));
+    /* A relay edge off and on resets all of them. */
+    pwr_protect_relay_edge(&s.p, false, s.now);
+    pwr_protect_relay_edge(&s.p, true, s.now);
+    CHECK(s.p.p2.accrued_us == 0 && !s.p.p2.have_ts);
+}
+
+/* ---------------------------------------------------------------- P4 lockout, clearing, generations */
+
+/* Trips P2 in the simulator and returns the generation of the trip. */
+static uint32_t trip_p2(sim_t *s)
+{
+    int64_t t0 = s->now + US(1);
+    for (int i = 0; i < 6; i++) sim_sample(s, t0 + US(i), 9.0, 900);
+    return s->l.trip_generation;
+}
+
+static void test_lockout_across_reboot_each_relay_boot_mode(void)
+{
+    for (int mode = 0; mode < 3; mode++) {
+        sim_t s;
+        uint32_t gen;
+        boot_on(&s, 0, 30, 0, 20);
+        gen = trip_p2(&s);
+        CHECK(gen == 1 && s.nvs.trip_present && s.nvs.trip_len == PWR_TRIP_BLOB_LEN && !s.nvs.relay_val);
+        CHECK(s.ps.trip_kind == PWR_WRITE_NONE && pwr_persist_trip_ok(&s.ps));
+        s.cfg.relay_boot = (pwr_relay_boot_t)mode;
+        sim_boot(&s, false, false);
+        CHECK(!s.gpio_relay && !s.l.relay && s.l.lockout && s.l.trip_known);       /* Lockout overrides every relay_boot value. */
+        CHECK(s.l.trip.check == PWR_CHECK_P2 && s.l.trip.value_milli == 9000 && s.l.trip_generation == 1);
+        /* No automatic path clears it: ticks, countdown, OTA, and idle time. */
+        for (int i = 0; i < 100; i++) { s.now += US(1); sim_iter(&s, NULL); }
+        pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
+        pwr_logic_pause(&s.l, PWR_PAUSE_OTA, false, s.now);
+        CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 5).status == 409);
+        CHECK(!s.gpio_relay && s.l.lockout && s.nvs.trip_present);
+    }
+}
+
+static void test_malformed_and_unreadable_lockout_records_fail_closed(void)
+{
+    sim_t base;
+    boot_on(&base, 0, 30, 0, 20);
+    trip_p2(&base);
+    for (int variant = 0; variant < 6; variant++) {
+        for (int mode = 0; mode < 3; mode++) {
+            sim_t s = base;
+            s.cfg.relay_boot = (pwr_relay_boot_t)mode;
+            switch (variant) {
+            case 0: s.nvs.trip_blob[5] ^= 0x80; break;                    /* Damaged payload (CRC fails). */
+            case 1: s.nvs.trip_len = PWR_TRIP_BLOB_LEN - 1; break;        /* Truncated. */
+            case 2: s.nvs.trip_len = PWR_TRIP_BLOB_LEN + 1; break;        /* Too long. */
+            case 3: s.nvs.trip_blob[1] = 2; break;                        /* Unsupported version. */
+            case 4: s.nvs.trip_error = true; break;                       /* NVS read error. */
+            default: memset(s.nvs.trip_blob, 0, sizeof(s.nvs.trip_blob)); break;   /* Blank blob. */
+            }
+            s.now += US(10);
+            sim_boot(&s, false, false);
+            CHECK(!s.gpio_relay && s.l.lockout && !s.l.trip_known);
+            CHECK(s.l.trip.check == PWR_CHECK_P4);
+        }
+    }
+    /* Missing record: no lockout, relay_boot rules. */
+    {
+        sim_t s = base;
+        s.nvs.trip_present = false;
+        s.cfg.relay_boot = PWR_BOOT_ON;
+        sim_boot(&s, false, false);
+        CHECK(s.gpio_relay && !s.l.lockout);
+    }
+}
+
+static void test_clear_by_each_source(void)
+{
+    const pwr_cmd_source_t srcs[] = {PWR_SRC_WEB, PWR_SRC_HA, PWR_SRC_BUTTON, PWR_SRC_TOUCH};
+    for (size_t i = 0; i < 4; i++) {
+        sim_t s;
+        pwr_result_t r;
+        boot_on(&s, 0, 30, 0, 20);
+        trip_p2(&s);
+        CHECK(s.l.lockout && !s.gpio_relay);
+        r = sim_cmd(&s, PWR_CMD_RELAY_SET, srcs[i], true, 0);              /* Admitted after the trip. */
+        CHECK(r.status == 200 && s.gpio_relay && s.l.relay && !s.l.lockout);
+        CHECK(s.trip_clears == 1 && s.last_clear_source == srcs[i]);       /* The log names the source. */
+        CHECK(!s.nvs.trip_present && s.ps.trip_kind == PWR_WRITE_NONE);    /* Record deleted. */
+        CHECK(s.l.trip_generation == 1);
+        /* The next trip is a new generation. */
+        s.now += US(10);
+        trip_p2(&s);
+        CHECK(s.l.lockout && s.l.trip_generation == 2 && s.nvs.trip_present);
+        CHECK(pwr_trip_decode(s.nvs.trip_blob, s.nvs.trip_len, &(pwr_trip_record_t){0}) == PWR_REC_OK);
+    }
+    /* Clearing a lockout read at boot. */
+    {
+        sim_t s;
+        boot_on(&s, 0, 30, 0, 20);
+        trip_p2(&s);
+        sim_boot(&s, false, false);
+        CHECK(s.l.lockout && s.nvs.trip_present);
+        CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_TOUCH, true, 0).status == 200);
+        CHECK(s.gpio_relay && !s.nvs.trip_present && s.trip_clears == 1 && s.last_clear_source == PWR_SRC_TOUCH);
+        sim_boot(&s, false, false);
+        CHECK(!s.l.lockout);                                                  /* Next boot: no lockout. */
+    }
+    /* An OFF command does not clear a lockout. */
+    {
+        sim_t s;
+        boot_on(&s, 0, 30, 0, 20);
+        trip_p2(&s);
+        CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0).status == 200);
+        CHECK(s.l.lockout && s.nvs.trip_present && s.trip_clears == 0);
+    }
+}
+
+static void test_pretrip_queued_on_cannot_clear_trip(void)
+{
+    const pwr_cmd_source_t srcs[] = {PWR_SRC_WEB, PWR_SRC_HA, PWR_SRC_BUTTON, PWR_SRC_TOUCH};
+    for (size_t i = 0; i < 4; i++) {
+        sim_t s;
+        pwr_command_t c;
+        pwr_result_t rej, r;
+        int64_t t0;
+        boot_on(&s, 0, 30, 0, 20);
+        t0 = T0(&s);
+        for (int k = 0; k < 5; k++) sim_sample(&s, t0 + US(k), 9.0, 900);        /* P2 accrued 4 s: one second to the trip. */
+        /* An ON is admitted 300 ms before the trip sample and waits in the queue (not yet executed). */
+        s.now = t0 + US(4.7);
+        CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, srcs[i], true, 0, s.now, PWR_SLOT_NONE, 0, &rej));
+        {
+            pwr_sample_t x = smp(t0 + US(5), 9.0, 900);
+            pwr_trip_request_t req;
+            pwr_effects_t fx;
+            s.now = t0 + US(5);
+            pwr_protect_sample(&s.p, &x, true, s.now, &req);
+            CHECK(req.trip && req.check == PWR_CHECK_P2);
+            memset(&fx, 0, sizeof(fx));
+            pwr_logic_trip(&s.l, &req, s.now, &fx);
+            sim_apply(&s, &fx);
+        }
+        CHECK(s.l.lockout && !s.gpio_relay);
+        /* The owner now starts the queued ON: it is still inside its 400 ms, but it predates the trip. */
+        CHECK(pwr_hub_next(&s.hub, s.now, &c));
+        r = sim_exec(&s, &c);
+        CHECK(r.status == 503 && r.reason == PWR_REASON_PRETRIP);
+        CHECK(s.l.lockout && !s.gpio_relay && !s.l.relay && s.trip_clears == 0 && s.nvs.trip_present);
+        /* An ON admitted after the trip works. */
+        CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, srcs[i], true, 0).status == 200);
+        CHECK(s.gpio_relay && !s.l.lockout && s.trip_clears == 1 && s.last_clear_source == srcs[i]);
+    }
+}
+
+static void test_failed_lockout_write_and_retry(void)
+{
+    sim_t s;
+    pwr_snapshot_t snap;
+    boot_on(&s, 0, 30, 0, 20);
+    s.fail_trip = true;
+    trip_p2(&s);
+    CHECK(!s.gpio_relay && s.l.lockout);                                      /* The trip is latched in RAM regardless. */
+    CHECK(!s.nvs.trip_present && !pwr_persist_trip_ok(&s.ps));
+    CHECK(s.writes_relay >= 1 && !s.nvs.relay_val);                            /* relay_last off still lands. */
+    pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now, &snap);
+    CHECK(snap.lockout && snap.trip_present && snap.trip_check == PWR_CHECK_P2 && !snap.persist_ok && snap.relay_persist_ok);
+    {
+        int attempts = s.trip_attempts;
+        for (int i = 1; i <= 14; i++) { s.now += US(1); sim_iter(&s, NULL); }
+        CHECK(s.trip_attempts == attempts + 2);                               /* Every 5 s: 2 retries in 14 s. */
+    }
+    s.fail_trip = false;
+    for (int i = 0; i < 6; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.nvs.trip_present && pwr_persist_trip_ok(&s.ps));
+    {
+        pwr_trip_record_t rec;
+        CHECK(pwr_trip_decode(s.nvs.trip_blob, s.nvs.trip_len, &rec) == PWR_REC_OK && rec.generation == 1 && rec.check == PWR_CHECK_P2);
+    }
+}
+
+static void test_g21_window_trip_not_yet_written_then_power_cut(void)
+{
+    /* Retained risk: the trip is latched in RAM before flash; a power cut inside that window loses the lockout. */
+    sim_t s;
+    boot_on(&s, 0, 30, 0, 20);
+    s.fail_trip = true;
+    s.fail_relay = true;
+    trip_p2(&s);
+    CHECK(!s.nvs.trip_present && s.nvs.relay_present == false);
+    s.cfg.relay_boot = PWR_BOOT_ON;
+    sim_boot(&s, false, false);
+    CHECK(s.gpio_relay && !s.l.lockout);                                      /* Documented G21 window, not claimed closed. */
+}
+
+static void test_failed_lockout_delete_locks_out_next_boot(void)
+{
+    sim_t s;
+    pwr_snapshot_t snap;
+    boot_on(&s, 0, 30, 0, 20);
+    trip_p2(&s);
+    s.fail_trip = true;
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);   /* On for this boot. */
+    CHECK(s.gpio_relay && !s.l.lockout && s.nvs.trip_present && !pwr_persist_trip_ok(&s.ps));
+    pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now, &snap);
+    CHECK(!snap.lockout && !snap.persist_ok);
+    sim_boot(&s, false, false);
+    CHECK(s.l.lockout && !s.gpio_relay);                                       /* The next boot locks out. */
+    /* Once the flash works again, an explicit ON clears the record and the following boot is free. */
+    s.fail_trip = false;
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_HA, true, 0).status == 200 && !s.nvs.trip_present);
+    s.cfg.relay_boot = PWR_BOOT_ON;
+    sim_boot(&s, false, false);
+    CHECK(!s.l.lockout && s.gpio_relay);
+}
+
+static void test_generation_race_stale_retry_cannot_erase_or_resurrect(void)
+{
+    sim_t s;
+    pwr_trip_record_t rec;
+    boot_on(&s, 0, 30, 0, 20);
+    s.fail_trip = true;
+    trip_p2(&s);                                                              /* Generation 1, write failing. */
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);   /* Clear of generation 1 (delete failing too). */
+    CHECK(s.gpio_relay && !s.l.lockout);
+    s.now += US(2);
+    trip_p2(&s);                                                              /* Generation 2 before any write succeeded. */
+    CHECK(s.l.trip_generation == 2 && s.ps.trip_kind == PWR_WRITE_TRIP_SET && s.ps.trip_gen == 2);
+    s.fail_trip = false;
+    for (int i = 0; i < 12; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.nvs.trip_present && pwr_trip_decode(s.nvs.trip_blob, s.nvs.trip_len, &rec) == PWR_REC_OK && rec.generation == 2);
+    CHECK(pwr_persist_trip_ok(&s.ps));
+    sim_boot(&s, false, false);
+    CHECK(s.l.lockout && s.l.trip_generation == 2);                           /* The old clear never erased the newer lockout. */
+}
+
+/* ---------------------------------------------------------------- P5 */
+
+static void test_p5_welded_relay_alert(void)
+{
+    sim_t s;
+    int64_t t0;
+    pwr_sample_t x;
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_OFF;
+    sim_boot(&s, false, false);
+    t0 = T0(&s);
+    /* Relay off, current above 0.05 A: alert after 3 continuous valid seconds, never a trip. */
+    for (int i = 0; i < 3; i++) { sim_sample(&s, t0 + US(i), 0.06, 14); CHECK(pwr_protect_alerts(&s.p, t0 + US(i)) == 0); }
+    sim_sample(&s, t0 + US(3), 0.06, 14);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_WELDED_RELAY);
+    CHECK(s.trips == 0 && !s.l.lockout && !s.gpio_relay);
+    /* The alert persists while the condition holds and clears when it stops. */
+    sim_sample(&s, t0 + US(4), 0.06, 14);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_WELDED_RELAY);
+    sim_sample(&s, t0 + US(5), 0.05, 12);                                       /* Exactly 0.05 A is not above. */
+    CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
+    /* Threshold: 0.05 exactly never accrues. */
+    for (int i = 6; i < 30; i++) sim_sample(&s, t0 + US(i), 0.05, 12);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
+    /* Same timer rules: invalid does not reset, stale does not add. */
+    for (int i = 30; i < 33; i++) sim_sample(&s, t0 + US(i), 0.2, 40);
+    x = smp(t0 + US(33), 0.0, 0);
+    x.valid = false;
+    s.now = t0 + US(33);
+    sim_iter(&s, &x);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
+    sim_sample(&s, t0 + US(34), 0.2, 40);                                       /* Gap 2 s: adds 0, rebases. */
+    CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
+    sim_sample(&s, t0 + US(35), 0.2, 40);                                       /* 2 s kept from before the gap + 1 s. */
+    CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_WELDED_RELAY);
+    /* A relay edge resets it: switching on clears the alert. */
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
+    CHECK(PWR_ALERT_WELDED_RELAY < PWR_ALERT_METER_FAIL);                       /* Reporting order: welded first. */
+}
+
+/* ---------------------------------------------------------------- P7 */
+
+static void test_p7_with_full_queue_and_ota(void)
+{
+    sim_t s;
+    pwr_result_t rej;
+    pwr_snapshot_t snap;
+    int ok = 0;
+    boot_on(&s, 0, 30, 0, 20);
+    s.cfg.usb1_follow = true;
+    sim_boot(&s, false, false);
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 500);
+    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
+    for (int i = 0; i < 12; i++) {
+        if (pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_HA, i % 2, 0, s.now, PWR_SLOT_NONE, 0, &rej)) ok++;
+    }
+    CHECK(ok == 8 && s.hub.q_count == 8);                                       /* The queue is full. */
+    s.now += US(10);                                                            /* Everything in it is past its deadline. */
+    pwr_logic_emergency_request(&s.l);
+    sim_iter(&s, NULL);                                                         /* Emergency needs no slot, no deadline. */
+    CHECK(!s.gpio_relay && !s.gpio_usb && s.l.lockout && s.l.trip.check == PWR_CHECK_P7 && s.trips == 1);
+    CHECK(s.l.cd == PWR_CD_IDLE && s.l.ota);                                    /* Trip during OTA cancels the countdown, gate stays. */
+    CHECK(s.nvs.trip_present && !s.nvs.relay_val);                              /* Both records written during the OTA. */
+    pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now, &snap);
+    CHECK(snap.lockout && snap.trip_check == PWR_CHECK_P7 && snap.trip_unit == PWR_UNIT_NONE && snap.persist_ok && snap.ota);
+    /* While the gate is closed an ON is refused; after it opens the ON clears the lockout. */
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 409);
+    CHECK(!s.gpio_relay && s.l.lockout);
+    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, false, s.now);
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200 && s.gpio_relay && !s.l.lockout);
+}
+
+static void test_p7_with_relay_already_off_still_latches(void)
+{
+    sim_t s;
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_OFF;
+    sim_boot(&s, false, false);
+    pwr_logic_emergency_request(&s.l);
+    sim_iter(&s, NULL);
+    CHECK(s.l.lockout && s.trips == 1 && s.nvs.trip_present && !s.gpio_relay);
+    /* The automatic builder yields the same P7 request. */
+    {
+        pwr_trip_request_t req;
+        pwr_protect_emergency(&s.p, US(3), &req);
+        CHECK(req.trip && req.check == PWR_CHECK_P7 && req.unit == PWR_UNIT_NONE && req.uptime_us == US(3));
+    }
+}
+
+static void test_trip_effects_order_and_follow(void)
+{
+    sim_t s;
+    pwr_effects_t fx;
+    pwr_trip_request_t req = {.trip = true, .check = PWR_CHECK_P1, .value = 1234.5678, .unit = PWR_UNIT_W, .uptime_us = US(5678.9)};
+    boot_on(&s, 0, 30, 0, 20);
+    sim_cmd(&s, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 100);
+    CHECK(s.gpio_usb);
+    memset(&fx, 0, sizeof(fx));
+    pwr_logic_trip(&s.l, &req, s.now, &fx);
+    sim_apply(&s, &fx);
+    CHECK(fx.relay_apply && !fx.relay_on);                                       /* Relay off is the first effect. */
+    CHECK(!fx.usb1_apply && s.l.usb1 && s.gpio_usb);                             /* USB1 follows only with follow on. */
+    CHECK(fx.persist_trip_set && fx.trip_record.check == PWR_CHECK_P1 && fx.trip_record.value_milli == 1234568);
+    CHECK(fx.trip_record.uptime_s == 5678 && fx.trip_record.generation == 1 && fx.persist_relay && !fx.relay_on);
+    CHECK(fx.publish && fx.log == PWR_LOG_TRIP);
+    CHECK(s.l.cd == PWR_CD_IDLE && !s.l.relay);
+    /* With follow on, USB1 goes off too. */
+    sim_cmd(&s, PWR_CMD_FOLLOW_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    CHECK(s.gpio_usb && s.gpio_relay);
+    memset(&fx, 0, sizeof(fx));
+    req.check = PWR_CHECK_P2;
+    pwr_logic_trip(&s.l, &req, s.now, &fx);
+    CHECK(fx.usb1_apply && !fx.usb1_on && !s.l.usb1);
+    CHECK(fx.persist_trip_set && fx.trip_record.generation == 2);
+    /* A trip value beyond int32 saturates instead of wrapping. */
+    {
+        sim_t u;
+        pwr_effects_t fx2;
+        pwr_trip_request_t big = {.trip = true, .check = PWR_CHECK_P8, .value = 1e12, .unit = PWR_UNIT_S, .uptime_us = US(1)};
+        boot_on(&u, 0, 30, 0, 20);
+        memset(&fx2, 0, sizeof(fx2));
+        pwr_logic_trip(&u.l, &big, u.now, &fx2);
+        CHECK(fx2.trip_record.value_milli == INT32_MAX);
+    }
+}
+
+/* ---------------------------------------------------------------- P8 */
+
+static void test_p8_first_valid_missing_alert_at_60s(void)
+{
+    sim_t s;
+    int64_t t_on;
+    boot_on(&s, 0, 30, 0, 20);
+    t_on = s.now;                                                               /* Relay on at boot: the baseline. */
+    CHECK(pwr_protect_alerts(&s.p, t_on + US(59.999999)) == 0);
+    CHECK(pwr_protect_alerts(&s.p, t_on + US(60)) == PWR_ALERT_METER_FAIL);
+    s.now = t_on + US(60);
+    sim_iter(&s, NULL);
+    CHECK(s.p.alerts == PWR_ALERT_METER_FAIL && s.gpio_relay);                  /* Alert only: meter_fail_off is off. */
+    for (int i = 0; i < 5000; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.gpio_relay && s.trips == 0);
+    /* A new valid sample clears it. */
+    sim_sample(&s, s.now + US(1), 0.5, 100);
+    CHECK(s.p.alerts == 0);
+    /* A repeated or stale sample does not refresh the age. */
+    {
+        int64_t base = s.now;
+        s.now = base + US(70);
+        sim_iter(&s, NULL);
+        CHECK(s.p.alerts == PWR_ALERT_METER_FAIL);
+        {
+            pwr_sample_t again = smp(base, 0.5, 100);                            /* Same timestamp as the newest counted sample. */
+            sim_iter(&s, &again);
+            CHECK(s.p.alerts == PWR_ALERT_METER_FAIL);
+            again = smp(base - US(5), 0.5, 100);                                 /* Older still. */
+            sim_iter(&s, &again);
+            CHECK(s.p.alerts == PWR_ALERT_METER_FAIL);
+        }
+    }
+    /* Relay off clears it; a new relay-on edge restarts the baseline. */
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0).status == 200);
+    CHECK(s.p.alerts == 0);
+    s.now += US(100);
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
+    CHECK(pwr_protect_alerts(&s.p, s.now + US(59)) == 0 && pwr_protect_alerts(&s.p, s.now + US(60)) == PWR_ALERT_METER_FAIL);
+}
+
+static void test_p8_fail_off_trips_without_valid_samples(void)
+{
+    sim_t s;
+    int64_t t_on;
+    /* meter_fail_min=1: trips 60 s after the relay came on, with no sample ever delivered. */
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_ON;
+    s.cfg.protect.meter_fail_off = true;
+    s.cfg.protect.meter_fail_min = 1;
+    sim_boot(&s, false, false);
+    t_on = s.now;
+    s.now = t_on + US(59);
+    sim_iter(&s, NULL);
+    CHECK(s.gpio_relay);
+    s.now = t_on + US(60);
+    sim_iter(&s, NULL);
+    CHECK(!s.gpio_relay && s.l.lockout && s.l.trip.check == PWR_CHECK_P8 && s.l.trip.unit == PWR_UNIT_S && s.l.trip.value_milli == 60000);
+    /* Default 10 min, with samples that stop. */
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_ON;
+    s.cfg.protect.meter_fail_off = true;
+    sim_boot(&s, false, false);
+    t_on = s.now;
+    for (int i = 1; i <= 100; i++) sim_sample(&s, t_on + US(i), 0.5, 100);
+    CHECK(s.gpio_relay);
+    s.now = t_on + US(100) + US(599);
+    sim_iter(&s, NULL);
+    CHECK(s.gpio_relay);
+    s.now = t_on + US(100) + US(600);
+    sim_iter(&s, NULL);
+    CHECK(!s.gpio_relay && s.l.trip.check == PWR_CHECK_P8);
+    /* Continuous valid samples never trip, however long. */
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_ON;
+    s.cfg.protect.meter_fail_off = true;
+    s.cfg.protect.meter_fail_min = 1;
+    sim_boot(&s, false, false);
+    t_on = s.now;
+    for (int i = 1; i <= 3000; i++) sim_sample(&s, t_on + US(i), 0.5, 100);
+    CHECK(s.gpio_relay && s.trips == 0);
+}
+
+static void test_p8_baseline_ignores_samples_from_before_relay_on(void)
+{
+    sim_t s;
+    int64_t t0;
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_OFF;
+    s.cfg.protect.meter_fail_off = true;
+    s.cfg.protect.meter_fail_min = 1;
+    sim_boot(&s, false, false);
+    t0 = s.now;
+    for (int i = 1; i <= 10; i++) sim_sample(&s, t0 + US(i), 0.0, 0);            /* Valid samples while off. */
+    s.now = t0 + US(500);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    s.now += US(59);
+    sim_iter(&s, NULL);
+    CHECK(s.gpio_relay);                                                         /* The old samples do not make the age 490 s. */
+    s.now += US(1);
+    sim_iter(&s, NULL);
+    CHECK(!s.gpio_relay && s.l.trip.check == PWR_CHECK_P8);
+}
+
+/* ---------------------------------------------------------------- safe mode */
+
+static void test_safe_mode_runs_no_protection(void)
+{
+    sim_t s;
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_ON;
+    sim_boot(&s, true, false);
+    CHECK(!s.gpio_relay);
+    for (int i = 0; i < 100; i++) sim_sample(&s, s.now + US(1), 15.0, 3000);
+    CHECK(s.trips == 0 && !s.l.lockout && s.writes_trip == 0 && s.writes_relay == 0 && s.trip_attempts == 0);
+}
+
+/* ---------------------------------------------------------------- profile */
+
+static void test_profile_peak_and_durations(void)
+{
+    sim_t s;
+    pwr_profile_t pr;
+    int64_t t0;
+    boot_on(&s, 200, 600, 100, 240);                                             /* Long delays: no trip during the trace. */
+    t0 = T0(&s);
+    pwr_protect_profile(&s.p, t0, &pr);
+    CHECK(!pr.peak_valid && !pr.avg_valid && pr.above_limit_s == 0 && pr.above_sustained_min == 0);
+    /* 100 W for 10 s, 300 W for 40 s, 150 W for 5 s, then 300 W for 20 s. */
+    int i = 0;
+    for (; i < 10; i++) sim_sample(&s, t0 + US(i), 0.5, 100);
+    for (; i < 50; i++) sim_sample(&s, t0 + US(i), 1.5, 300);
+    for (; i < 55; i++) sim_sample(&s, t0 + US(i), 0.8, 150);
+    for (; i < 75; i++) sim_sample(&s, t0 + US(i), 1.5, 300);
+    pwr_protect_profile(&s.p, t0 + US(74), &pr);
+    CHECK(pr.peak_valid && pr.peak_w == 300);
+    CHECK_NEAR(pr.above_limit_s, 39.0, 1e-9);                                    /* Longest run at >=200 W: t=10..49. */
+    CHECK_NEAR(pr.above_sustained_min, 74.0 / 60.0, 1e-9);                       /* Every sample is >= 100 W: 74 s of accrued time. */
+}
+
+static void test_profile_sustained_duration_and_reset_on_setting_change(void)
+{
+    sim_t s;
+    pwr_profile_t pr;
+    int64_t t0;
+    pwr_protect_settings_t c;
+    boot_on(&s, 200, 600, 100, 240);
+    t0 = T0(&s);
+    for (int i = 0; i < 31; i++) sim_sample(&s, t0 + US(i), 1.5, 300);          /* 30 s above both. */
+    for (int i = 31; i < 41; i++) sim_sample(&s, t0 + US(i), 0.2, 50);          /* Dip below both. */
+    for (int i = 41; i < 51; i++) sim_sample(&s, t0 + US(i), 1.5, 300);         /* A shorter run. */
+    pwr_protect_profile(&s.p, t0 + US(50), &pr);
+    CHECK_NEAR(pr.above_limit_s, 30.0, 1e-9);                                    /* Longest run is kept. */
+    CHECK_NEAR(pr.above_sustained_min, 0.5, 1e-9);
+    /* Changing limit_w resets the limit profile and leaves the sustained profile. */
+    c = s.cfg.protect;
+    c.limit_w = 250;
+    pwr_protect_reconfigure(&s.p, &c, s.now);
+    pwr_protect_profile(&s.p, t0 + US(50), &pr);
+    CHECK(pr.above_limit_s == 0 && pr.above_sustained_min > 0.4);
+    c.sustained_w = 120;
+    pwr_protect_reconfigure(&s.p, &c, s.now);
+    pwr_protect_profile(&s.p, t0 + US(50), &pr);
+    CHECK(pr.above_sustained_min == 0 && pr.peak_valid && pr.peak_w == 300);     /* Peak is not a check setting. */
+}
+
+static void test_profile_average_excludes_missing_data(void)
+{
+    sim_t s;
+    pwr_profile_t pr;
+    int64_t t0;
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i <= 10; i++) sim_sample(&s, t0 + US(i), 0.5, 100);
+    for (int i = 40; i <= 50; i++) sim_sample(&s, t0 + US(i), 1.0, 200);
+    pwr_protect_profile(&s.p, t0 + US(50), &pr);
+    CHECK(pr.avg_valid);
+    CHECK_NEAR(pr.avg_1m_w, 150.0, 1e-9);                                        /* The 30 s gap is excluded, not filled with zero. */
+    /* The same average one second later: still within the window. */
+    pwr_protect_profile(&s.p, t0 + US(51), &pr);
+    CHECK(pr.avg_valid && fabs(pr.avg_1m_w - 150.0) < 1e-9);
+    /* After more than a minute without data the average is null. */
+    pwr_protect_profile(&s.p, t0 + US(50) + US(60), &pr);
+    CHECK(!pr.avg_valid);
+    /* A single sample is its own average. */
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    sim_sample(&s, t0, 0.5, 123);
+    pwr_protect_profile(&s.p, t0 + US(1), &pr);
+    CHECK(pr.avg_valid && pr.avg_1m_w == 123);
+    /* A rising ramp: 1 W per second for 30 s weights each second equally. */
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 1; i <= 30; i++) sim_sample(&s, t0 + US(i), 0.5, 10.0 * i);
+    pwr_protect_profile(&s.p, t0 + US(30), &pr);
+    CHECK_NEAR(pr.avg_1m_w, 160.0, 1e-9);                                        /* 29 one-second intervals valued 20, 30, ..., 300: mean 160. */
+}
+
+static void test_profile_ring_is_bounded(void)
+{
+    sim_t s;
+    pwr_profile_t pr;
+    int64_t t0;
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i < 500; i++) sim_sample(&s, t0 + US(i), 0.5, 100 + (i % 7));
+    CHECK(s.p.ring_count == PWR_AVG_ENTRIES && PWR_AVG_ENTRIES == 60);
+    pwr_protect_profile(&s.p, t0 + US(499), &pr);
+    CHECK(pr.avg_valid && pr.avg_1m_w >= 100 && pr.avg_1m_w <= 106);
+}
+
+static void test_profile_reset_leaves_safety_state(void)
+{
+    sim_t s;
+    pwr_profile_t pr;
+    int64_t t0;
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int i = 0; i < 4; i++) sim_sample(&s, t0 + US(i), 9.0, 900);           /* P2 accrued 3 s. */
+    CHECK(sim_cmd(&s, PWR_CMD_PROFILE_RESET, PWR_SRC_WEB, false, 0).status == 200);
+    pwr_protect_profile(&s.p, s.now, &pr);
+    CHECK(!pr.peak_valid && !pr.avg_valid && pr.above_limit_s == 0 && s.p.ring_count == 0);
+    CHECK(s.p.p2.accrued_us == US(3) && s.gpio_relay);                           /* The safety timer survives. */
+    sim_sample(&s, t0 + US(4), 9.0, 900);
+    sim_sample(&s, t0 + US(5), 9.0, 900);
+    sim_sample(&s, t0 + US(6), 9.0, 900);
+    CHECK(!s.gpio_relay);                                                        /* Trips on schedule: 3 + 3 s. */
+    /* A profile reset never unlatches a lockout. */
+    CHECK(sim_cmd(&s, PWR_CMD_PROFILE_RESET, PWR_SRC_WEB, false, 0).status == 200);
+    CHECK(s.l.lockout && s.nvs.trip_present);
+}
+
+static void test_profile_ignores_invalid_samples(void)
+{
+    sim_t s;
+    pwr_sample_t x;
+    pwr_profile_t pr;
+    boot_on(&s, 0, 30, 0, 20);
+    sim_sample(&s, s.now + US(1), 0.5, 100);
+    x = smp(s.now + US(1), 9.0, 99999);
+    x.valid = false;
+    sim_iter(&s, &x);
+    pwr_protect_profile(&s.p, s.now + US(1), &pr);
+    CHECK(pr.peak_w == 100 && s.p.ring_count == 1 && s.gpio_relay);
+}
+
+int main(void)
+{
+    RUN(test_p2_boundaries_elapsed_not_samples);
+    RUN(test_p2_five_sample_inrush_filter);
+    RUN(test_p2_dip_resets_timer);
+    RUN(test_p1_threshold_equality_and_below_resets);
+    RUN(test_p1_limit_s_extremes_and_disabled);
+    RUN(test_p1b_sustained);
+    RUN(test_simultaneous_checks_priority);
+    RUN(test_repeated_stale_invalid_samples);
+    RUN(test_jitter_intervals_use_elapsed_time);
+    RUN(test_outage_never_trips_instantly);
+    RUN(test_relay_edge_and_setting_change_reset_timers);
+    RUN(test_lockout_across_reboot_each_relay_boot_mode);
+    RUN(test_malformed_and_unreadable_lockout_records_fail_closed);
+    RUN(test_clear_by_each_source);
+    RUN(test_pretrip_queued_on_cannot_clear_trip);
+    RUN(test_failed_lockout_write_and_retry);
+    RUN(test_g21_window_trip_not_yet_written_then_power_cut);
+    RUN(test_failed_lockout_delete_locks_out_next_boot);
+    RUN(test_generation_race_stale_retry_cannot_erase_or_resurrect);
+    RUN(test_p5_welded_relay_alert);
+    RUN(test_p7_with_full_queue_and_ota);
+    RUN(test_p7_with_relay_already_off_still_latches);
+    RUN(test_trip_effects_order_and_follow);
+    RUN(test_p8_first_valid_missing_alert_at_60s);
+    RUN(test_p8_fail_off_trips_without_valid_samples);
+    RUN(test_p8_baseline_ignores_samples_from_before_relay_on);
+    RUN(test_safe_mode_runs_no_protection);
+    RUN(test_profile_peak_and_durations);
+    RUN(test_profile_sustained_duration_and_reset_on_setting_change);
+    RUN(test_profile_average_excludes_missing_data);
+    RUN(test_profile_ring_is_bounded);
+    RUN(test_profile_reset_leaves_safety_state);
+    RUN(test_profile_ignores_invalid_samples);
+    REPORT();
+}

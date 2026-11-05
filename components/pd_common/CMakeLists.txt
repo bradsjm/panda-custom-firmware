@@ -1,5 +1,18 @@
 # Shared code of all Panda products: a core (settings, state, network, button, Home Assistant, diagnostics, web, boot guard)
-# and the light extension (light, printer, relay, DDP, audio). Both are linked statically into every product.
+# and the light extension (light, printer, relay, DDP, audio). The core links into every product. The light extension
+# links into the light family only. A power product supplies its own extension in its main component.
+# Each product CMakeLists.txt sets PD_FAMILY to light or power before it includes the ESP-IDF project file.
+
+# ESP-IDF reads every component CMakeLists.txt once in an early expansion pass that runs without the project
+# variables. The family is checked and used only in the real configuration pass.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    if(NOT DEFINED PD_FAMILY)
+        message(FATAL_ERROR "PD_FAMILY is not set. Add set(PD_FAMILY light) or set(PD_FAMILY power) before the project include.")
+    endif()
+    if(NOT (PD_FAMILY STREQUAL "light" OR PD_FAMILY STREQUAL "power"))
+        message(FATAL_ERROR "PD_FAMILY is '${PD_FAMILY}'. It must be exactly 'light' or 'power'.")
+    endif()
+endif()
 
 # Core sources: shared by every product family.
 set(PD_CORE_SRCS
@@ -41,14 +54,33 @@ set(PD_LIGHT_SRCS
     "pd_audio_dsp.c"
 )
 
+# Sources, family, and embedded UI asset of the selected family. The early expansion pass takes the light set, which
+# has the same REQUIRES as the power set.
+set(PD_SRCS ${PD_CORE_SRCS})
+set(PD_EMBED_FILES "")
+if(CMAKE_BUILD_EARLY_EXPANSION OR PD_FAMILY STREQUAL "light")
+    list(APPEND PD_SRCS ${PD_LIGHT_SRCS})
+    set(PD_EMBED_FILES "www/index.html.gz")
+endif()
+
 idf_component_register(
-    SRCS
-        ${PD_CORE_SRCS}
-        ${PD_LIGHT_SRCS}
+    SRCS ${PD_SRCS}
     INCLUDE_DIRS "."
     REQUIRES
         esp_wifi esp_netif esp_event nvs_flash esp_http_server mqtt esp_timer
         app_update esp_partition driver json esp_app_format lwip spi_flash
         efuse bootloader_support esp_hw_support
-    EMBED_FILES "www/index.html.gz"
+    EMBED_FILES ${PD_EMBED_FILES}
 )
+
+# Exactly one family macro for every source that includes pd.h. The power family also puts the product main
+# directory on the include path, because pd.h includes pwr_types.h from it.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    if(PD_FAMILY STREQUAL "light")
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_LIGHT=1)
+    else()
+        idf_build_get_property(project_dir PROJECT_DIR)
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_POWER=1)
+        target_include_directories(${COMPONENT_LIB} PUBLIC "${project_dir}/main")
+    endif()
+endif()

@@ -42,10 +42,28 @@ static const char *TAG = "ps_ha";
 #define HA_FLUSH_DELAY_US 2000000
 /** Delay before another client start attempt after a failure, in microseconds. */
 #define HA_START_RETRY_US 5000000
-/** Publisher task stack size, in bytes. */
+/** Publisher task stack size, in bytes. The power family builds smaller documents and needs less. */
+#ifdef PD_FAMILY_LIGHT
 #define HA_TASK_STACK 8192
+#else
+#define HA_TASK_STACK 4096
+#endif
 /** Publisher task priority. */
 #define HA_TASK_PRIORITY 4
+/**
+ * Settings change bits that make pd_ha_apply act. The power bits are not listed: a power or Touch change reaches
+ * Home Assistant through the state version that pd_settings_changed() advances, and it needs neither a broker
+ * restart nor a new discovery document.
+ */
+#ifdef PD_FAMILY_LIGHT
+#define HA_APPLY_MASK (PD_CHG_HA | PD_CHG_DEVICE | PD_CHG_SOURCE)
+/** Settings change bits that publish the device discovery again. */
+#define HA_DISCOVERY_MASK (PD_CHG_DEVICE | PD_CHG_SOURCE)
+#else
+#define HA_APPLY_MASK (PD_CHG_HA | PD_CHG_DEVICE)
+/** Settings change bits that publish the device discovery again. */
+#define HA_DISCOVERY_MASK PD_CHG_DEVICE
+#endif
 /** Base of the device-based discovery topic. */
 #define HA_DISCOVERY_PREFIX "homeassistant/device"
 
@@ -563,6 +581,7 @@ static bool ha_publish_state(void)
     pd_ha_topic(topic, sizeof(topic), "/state");
     published = pd_ha_publish(topic, json, 0, 1);
     cJSON_free(json);
+#ifdef PD_FAMILY_LIGHT
     if (published && pd_product()->logo != NULL) {
         json = pd_ext_ha_logo_state();
         if (json == NULL) {
@@ -573,6 +592,7 @@ static bool ha_publish_state(void)
         published = pd_ha_publish(topic, json, 0, 1);
         cJSON_free(json);
     }
+#endif
     return published;
 }
 
@@ -1172,10 +1192,17 @@ esp_err_t pd_ha_start(void)
     return ESP_OK;
 }
 
+#ifdef PD_FAMILY_POWER
+size_t pd_ha_stack_high_water(void)
+{
+    return s_task != NULL ? (size_t)uxTaskGetStackHighWaterMark(s_task) : 0u; /* Bytes: the RISC-V port counts stack in bytes. */
+}
+#endif
+
 /** Applies HA and device setting changes without blocking the caller. */
 void pd_ha_apply(uint32_t mask)
 {
-    if ((mask & (PD_CHG_HA | PD_CHG_DEVICE | PD_CHG_SOURCE)) == 0) {
+    if ((mask & HA_APPLY_MASK) == 0) {
         return;
     }
     if ((mask & PD_CHG_HA) != 0 && s_lock != NULL &&
@@ -1184,7 +1211,7 @@ void pd_ha_apply(uint32_t mask)
         xSemaphoreGive(s_lock);
     }
     /* A source change swaps components, so the device discovery is published again. */
-    if ((mask & (PD_CHG_DEVICE | PD_CHG_SOURCE)) != 0 && s_lock != NULL &&
+    if ((mask & HA_DISCOVERY_MASK) != 0 && s_lock != NULL &&
         xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_republish_discovery = true;
         xSemaphoreGive(s_lock);

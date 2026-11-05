@@ -16,6 +16,13 @@
 /** Log tag of this module. */
 static const char *TAG = "ps_main";
 
+/** Settings change bits that reach the Home Assistant module. */
+#ifdef PD_FAMILY_LIGHT
+#define APP_HA_MASK (PD_CHG_DEVICE | PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HA)
+#else
+#define APP_HA_MASK (PD_CHG_DEVICE | PD_CHG_HA)
+#endif
+
 /** Logs a failed start of one module. The firmware keeps running without that module. */
 static void check_start(const char *name, esp_err_t err)
 {
@@ -25,8 +32,8 @@ static void check_start(const char *name, esp_err_t err)
 }
 
 /**
- * Starts the only modules that safe mode runs: the network, a static LED pattern, and the safe web server.
- * The light render task, printer, Home Assistant, audio, WebSocket push, and button stay off.
+ * Starts the only modules that safe mode runs: the network, the extension safe stage, and the safe web server.
+ * The extension owner tasks, printer, Home Assistant, audio, WebSocket push, and button stay off.
  */
 static void start_safe_mode(void)
 {
@@ -42,7 +49,7 @@ void pd_settings_changed(uint32_t mask)
         pd_net_apply(mask);
     }
     pd_ext_apply_printer(mask);
-    if ((mask & (PD_CHG_DEVICE | PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HA)) != 0) {
+    if ((mask & APP_HA_MASK) != 0) {
         pd_ha_apply(mask);
     }
     pd_ext_apply(mask);
@@ -54,6 +61,12 @@ void pd_start(const pd_product_t *product)
     const esp_partition_t *running; /* Partition this image runs from. */
     esp_err_t err;                  /* Result of the setup calls. */
 
+    /* The CMake family selection decides what is linked. A descriptor of the other family would run the wrong
+     * extension, so refuse it before any module starts. */
+    if (product->family != PD_FAMILY_ID_BUILD) {
+        ESP_LOGE(TAG, "product descriptor family does not match this firmware build, not starting");
+        return;
+    }
     pd_product_set(product);
 
     /* Never erase the NVS partition: it also holds the stock firmware's records. */

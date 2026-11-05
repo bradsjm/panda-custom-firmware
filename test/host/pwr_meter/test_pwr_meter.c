@@ -1,0 +1,517 @@
+/* Host tests for pwr_meter_logic.c.
+ *
+ * Framing status. CONFIRMED by products/pwr/README.md#power-metering: a write frame is 0xA5, the register with bit 7
+ * set, the data, and an inverted byte-sum checksum; the four special command bytes; the five init writes. NOT
+ * CONFIRMED in this repository (see pwr_meter_logic.h): whether 0xA5 enters the sum, data byte order, the read
+ * request, the reply layout, and special-command framing. The tests of the confirmed layout and of malformed-frame
+ * rejection are normative. The group "unconfirmed reply layout" only checks that the codec agrees with itself; it
+ * does not claim that the stock chip answers this way. Conversion vectors come from the README formulas, computed
+ * independently with exact fractions (Python fractions module) at authoring time. */
+#include <string.h>
+
+#include "pwr_meter_logic.h"
+#include "pwr_test.h"
+
+static const pwr_coefficients_t COEF = {.rms_iac = 0x4D2A, .rms_uc = 0x9C40, .power_pac = 0x6A0B, .energy_ac = 0x5E31};
+
+/* ---------------------------------------------------------------- frame codec */
+
+static void test_write_frame_layout_confirmed(void)
+{
+    uint8_t f[PWR_HLW_WRITE_MAX];
+    const uint8_t syscon[2] = {0x0A, 0x04};
+    size_t n = pwr_hlw_encode_write(0x00, syscon, 2, f);
+    CHECK(n == 5);
+    CHECK(f[0] == 0xA5);
+    CHECK(f[1] == 0x80); /* Register 0x00 with bit 7 set. */
+    CHECK(f[2] == 0x0A && f[3] == 0x04);
+    CHECK(f[4] == 0xCC); /* ~(A5 + 80 + 0A + 04) = ~0x133 low byte = 0xCC. */
+    /* Inverted byte sum: the sum of all frame bytes including the checksum is 0xFF modulo 256. */
+    {
+        unsigned sum = 0;
+        for (size_t i = 0; i < n; i++) sum += f[i];
+        CHECK((sum & 0xFF) == 0xFF);
+    }
+}
+
+static void test_write_frames_of_every_init_register(void)
+{
+    size_t count = 0;
+    const pwr_hlw_init_reg_t *t = pwr_hlw_init_table(&count);
+    CHECK(count == 5);
+    CHECK(t[0].reg == 0x00 && t[0].value == 0x0A04);
+    CHECK(t[1].reg == 0x01 && t[1].value == 0x0181);
+    CHECK(t[2].reg == 0x13 && t[2].value == 0x046D);
+    CHECK(t[3].reg == 0x1D && t[3].value == 0x3219);
+    CHECK(t[4].reg == 0x40 && t[4].value == 0x4680);
+    for (size_t k = 0; k < count; k++) {
+        uint8_t f[PWR_HLW_WRITE_MAX], d[2] = {(uint8_t)(t[k].value >> 8), (uint8_t)t[k].value};
+        unsigned sum = 0;
+        size_t n = pwr_hlw_encode_write(t[k].reg, d, 2, f);
+        CHECK(n == 5 && f[0] == 0xA5 && (f[1] & 0x80) != 0 && (f[1] & 0x7F) == t[k].reg);
+        for (size_t i = 0; i < n; i++) sum += f[i];
+        CHECK((sum & 0xFF) == 0xFF);
+    }
+}
+
+static void test_write_frame_bad_length(void)
+{
+    uint8_t f[PWR_HLW_WRITE_MAX] = {0}, d[5] = {1, 2, 3, 4, 5};
+    CHECK(pwr_hlw_encode_write(0x00, d, 0, f) == 0);
+    CHECK(pwr_hlw_encode_write(0x00, d, 5, f) == 0);
+    CHECK(pwr_hlw_encode_write(0x00, NULL, 2, f) == 0);
+    CHECK(pwr_hlw_encode_write(0x00, d, 4, f) == 7);
+    CHECK(pwr_hlw_encode_write(0x00, d, 1, f) == 4);
+}
+
+static void test_special_command_bytes_confirmed(void)
+{
+    CHECK(PWR_HLW_CMD_WRITE_ENABLE == 0xE5);
+    CHECK(PWR_HLW_CMD_WRITE_PROTECT == 0xDC);
+    CHECK(PWR_HLW_CMD_CHANNEL_A == 0x5A);
+    CHECK(PWR_HLW_CMD_RESET == 0x96);
+}
+
+static void test_reply_rejects_malformed(void)
+{
+    /* Rejection holds under any checksum rule: the value stays untouched. */
+    uint8_t good[4], flipped[4];
+    uint32_t v = 0xDEADBEEF;
+    uint8_t body[3] = {0x12, 0x34, 0x56};
+    uint8_t chk;
+    /* Build a reply under the codec's own rule to have a valid base, then damage it. */
+    {
+        unsigned sum = 0xA5 + 0x24 + 0x12 + 0x34 + 0x56;
+        chk = (uint8_t)~sum;
+    }
+    memcpy(good, body, 3);
+    good[3] = chk;
+    CHECK(pwr_hlw_decode_reply(0x24, good, 4, 3, &v) && v == 0x123456);
+    v = 0xDEADBEEF;
+    CHECK(!pwr_hlw_decode_reply(0x24, good, 3, 3, &v) && v == 0xDEADBEEF);   /* Too short. */
+    CHECK(!pwr_hlw_decode_reply(0x24, good, 5, 3, &v) && v == 0xDEADBEEF);   /* Too long. */
+    CHECK(!pwr_hlw_decode_reply(0x24, good, 4, 0, &v));                      /* Bad data length. */
+    CHECK(!pwr_hlw_decode_reply(0x24, good, 4, 5, &v));
+    CHECK(!pwr_hlw_decode_reply(0x24, NULL, 4, 3, &v));
+    CHECK(!pwr_hlw_decode_reply(0x24, good, 4, 3, NULL));
+    for (int i = 0; i < 4; i++) {
+        memcpy(flipped, good, 4);
+        flipped[i] ^= 0x01;
+        CHECK(!pwr_hlw_decode_reply(0x24, flipped, 4, 3, &v) && v == 0xDEADBEEF); /* Any single-bit damage. */
+    }
+    CHECK(!pwr_hlw_decode_reply(0x26, good, 4, 3, &v)); /* Reply of another register does not verify. */
+    /* Swapped data bytes do not verify either unless the sum happens to be equal; these two differ. */
+    {
+        uint8_t swapped[4] = {0x12, 0x56, 0x34, chk};
+        CHECK(pwr_hlw_decode_reply(0x24, swapped, 4, 3, &v)); /* Same byte sum: a sum checksum cannot see a swap. */
+    }
+}
+
+static void test_reply_roundtrip_unconfirmed_layout(void)
+{
+    /* UNCONFIRMED layout: data bytes most significant first, checksum = ~(A5 + reg + data). Self-consistency only. */
+    uint8_t f2[3] = {0x1B, 0xE8, 0}, f3[4] = {0x80, 0x00, 0x01, 0}, f4[5] = {0xFF, 0xFF, 0xFF, 0xFE, 0};
+    uint32_t v = 0;
+    f2[2] = (uint8_t)~(0xA5 + 0x23 + 0x1B + 0xE8);
+    f3[3] = (uint8_t)~(0xA5 + 0x24 + 0x80 + 0x00 + 0x01);
+    f4[4] = (uint8_t)~(0xA5 + 0x2C + 0xFF + 0xFF + 0xFF + 0xFE);
+    CHECK(pwr_hlw_decode_reply(0x23, f2, 3, 2, &v) && v == 0x1BE8);
+    CHECK(pwr_hlw_decode_reply(0x24, f3, 4, 3, &v) && v == 0x800001);
+    CHECK(pwr_hlw_decode_reply(0x2C, f4, 5, 4, &v) && v == 0xFFFFFFFEu);
+    {
+        uint8_t rq[2];
+        CHECK(pwr_hlw_encode_read(0x70, rq) == 2 && rq[0] == 0xA5 && rq[1] == 0x70);
+    }
+}
+
+/* ---------------------------------------------------------------- conversion */
+
+static void test_golden_vectors(void)
+{
+    double v;
+    CHECK(pwr_conv_voltage(0x123456, COEF.rms_uc, &v)); CHECK_NEAR(v, 223.09359382180605, 1e-9);
+    CHECK(pwr_conv_current(0x123456, COEF.rms_iac, &v)); CHECK_NEAR(v, 2.8094566683769227, 1e-12);
+    CHECK(pwr_conv_voltage(0x7FFFFF, COEF.rms_uc, &v)); CHECK_NEAR(v, 1568.627263985428, 1e-8);
+    CHECK(pwr_conv_current(0x7FFFFF, COEF.rms_iac, &v)); CHECK_NEAR(v, 19.753997645139695, 1e-10);
+    CHECK(pwr_conv_voltage(0x000001, COEF.rms_uc, &v)); CHECK_NEAR(v, 0.0001869949640012255, 1e-15);
+    CHECK(pwr_conv_current(0x000001, COEF.rms_iac, &v)); CHECK_NEAR(v, 2.354860305786133e-06, 1e-18);
+    CHECK(pwr_conv_power(1000000, COEF.power_pac, &v)); CHECK_NEAR(v, 24.78687640498666, 1e-10);
+    CHECK(pwr_conv_power(-1000000, COEF.power_pac, &v)); CHECK_NEAR(v, 24.78687640498666, 1e-10);
+    CHECK(pwr_conv_frequency(8949, &v)); CHECK_NEAR(v, 49.99923175773829, 1e-10);
+    CHECK(pwr_conv_frequency(7144, &v)); CHECK_NEAR(v, 62.63201637737962, 1e-10);
+    CHECK(pwr_conv_frequency(1, &v)); CHECK_NEAR(v, 447443.125, 1e-9);
+    CHECK(pwr_conv_frequency(0xFFFF, &v)); CHECK_NEAR(v, 6.827544441901274, 1e-12);
+}
+
+static void test_rms_flag_is_measured_zero(void)
+{
+    double v = 99;
+    /* Bit 23 set returns a measured 0, not an invalid sample. */
+    CHECK(pwr_conv_voltage(0x800000, COEF.rms_uc, &v) && v == 0.0);
+    v = 99;
+    CHECK(pwr_conv_current(0xFFFFFF, COEF.rms_iac, &v) && v == 0.0);
+    v = 99;
+    CHECK(pwr_conv_voltage(0, COEF.rms_uc, &v) && v == 0.0);
+    v = 99;
+    CHECK(pwr_conv_current(0xFF800000u, COEF.rms_iac, &v) && v == 0.0); /* Bits above 24 are masked first. */
+}
+
+static void test_signed_power_extremes(void)
+{
+    double v;
+    CHECK(pwr_conv_power(INT32_MAX, COEF.power_pac, &v)); CHECK_NEAR(v, 53229.41173991901, 1e-6);
+    CHECK(pwr_conv_power(INT32_MIN, COEF.power_pac, &v)); CHECK_NEAR(v, 53229.41176470588, 1e-6); /* No abs(INT32_MIN) overflow. */
+    CHECK(pwr_conv_power(0, COEF.power_pac, &v) && v == 0.0);
+    CHECK(pwr_conv_power(-1, COEF.power_pac, &v)); CHECK_NEAR(v, 2.478687640498666e-05, 1e-16);
+    CHECK(v > 0);
+    CHECK(pwr_conv_power(INT32_MIN, 0xFFFF, &v) && v > 0 && isfinite(v));
+}
+
+static void test_zero_coefficients_and_divisor(void)
+{
+    double v = 7;
+    pwr_raw_sample_t raw = {.rms_u = 0x100000, .rms_i = 0x100000, .power = 100000, .freq = 8949};
+    pwr_sample_t out, snap;
+    pwr_coefficients_t c = COEF;
+    CHECK(!pwr_conv_voltage(1, 0, &v) && v == 7);
+    CHECK(!pwr_conv_current(1, 0, &v) && v == 7);
+    CHECK(!pwr_conv_power(1, 0, &v) && v == 7);
+    CHECK(!pwr_conv_frequency(0, &v) && v == 7);
+    memset(&out, 0x5A, sizeof(out));
+    snap = out;
+    CHECK(pwr_meter_decode(&raw, &c, &out) && out.valid);
+    out = snap;
+    c = COEF; c.rms_uc = 0;
+    CHECK(!pwr_meter_decode(&raw, &c, &out) && memcmp(&out, &snap, sizeof(out)) == 0);
+    c = COEF; c.rms_iac = 0;
+    CHECK(!pwr_meter_decode(&raw, &c, &out));
+    c = COEF; c.power_pac = 0;
+    CHECK(!pwr_meter_decode(&raw, &c, &out));
+    raw.freq = 0;
+    CHECK(!pwr_meter_decode(&raw, &COEF, &out) && memcmp(&out, &snap, sizeof(out)) == 0);
+    CHECK(!pwr_coef_valid(&(pwr_coefficients_t){0x4D2A, 0x9C40, 0x6A0B, 0}));
+    CHECK(!pwr_coef_valid(&(pwr_coefficients_t){0, 0x9C40, 0x6A0B, 1}));
+    CHECK(pwr_coef_valid(&COEF));
+}
+
+static void test_full_decode(void)
+{
+    pwr_raw_sample_t raw = {.rms_u = 0x123456, .rms_i = 0x123456, .power = -1000000, .freq = 8949};
+    pwr_sample_t s;
+    CHECK(pwr_meter_decode(&raw, &COEF, &s));
+    CHECK(s.valid);
+    CHECK_NEAR(s.voltage_v, 223.09359382180605, 1e-9);
+    CHECK_NEAR(s.current_a, 2.8094566683769227, 1e-12);
+    CHECK_NEAR(s.power_w, 24.78687640498666, 1e-10);
+    CHECK_NEAR(s.frequency_hz, 49.99923175773829, 1e-10);
+}
+
+/* ---------------------------------------------------------------- init retry, readback */
+
+static void test_readback_and_init_retry(void)
+{
+    pwr_meter_init_t m;
+    pwr_meter_init_reset(&m);
+    CHECK(pwr_meter_init_due(&m, 0));
+    CHECK(pwr_hlw_readback_ok(0x0A04, 0x0A04));
+    CHECK(!pwr_hlw_readback_ok(0x0A04, 0x0A05));   /* Readback mismatch fails the init. */
+    CHECK(!pwr_hlw_readback_ok(0x0A04, 0x10A04));  /* No truncation to 16 bits. */
+    /* A UART timeout, a readback mismatch, and a zero coefficient all fail the attempt the same way. */
+    pwr_meter_init_failed(&m, US(10));
+    CHECK(!m.ok && m.failures == 1 && m.retry_at_us == US(11));
+    CHECK(!pwr_meter_init_due(&m, US(10.5)) && pwr_meter_init_due(&m, US(11)));
+    pwr_meter_init_failed(&m, US(11));
+    CHECK(m.retry_at_us == US(13));
+    pwr_meter_init_failed(&m, US(13));
+    CHECK(m.retry_at_us == US(17));
+    pwr_meter_init_failed(&m, US(17));
+    CHECK(m.retry_at_us == US(22)); /* Bounded at 5 s. */
+    for (int i = 0; i < 100; i++) pwr_meter_init_failed(&m, US(100));
+    CHECK(m.retry_at_us == US(105));
+    pwr_meter_init_succeeded(&m);
+    CHECK(m.ok && m.failures == 0 && !pwr_meter_init_due(&m, US(1000)));
+    pwr_meter_init_failed(&m, US(200));
+    CHECK(m.failures == 1 && m.retry_at_us == US(201));
+}
+
+/* ---------------------------------------------------------------- freshness */
+
+static void fill_all(pwr_meter_view_t *v, int64_t ts)
+{
+    pwr_meter_view_begin_cycle(v);
+    pwr_meter_view_store(v, PWR_FIELD_FREQUENCY, 50.0, ts);
+    pwr_meter_view_store(v, PWR_FIELD_CURRENT, 1.5, ts);
+    pwr_meter_view_store(v, PWR_FIELD_VOLTAGE, 230.0, ts);
+    pwr_meter_view_store(v, PWR_FIELD_POWER, 345.0, ts);
+}
+
+static void test_field_age_exactly_3s(void)
+{
+    pwr_meter_view_t v;
+    double x;
+    pwr_meter_view_init(&v);
+    fill_all(&v, US(100));
+    CHECK(pwr_meter_view_fresh(&v, PWR_FIELD_CURRENT, US(100), &x) && x == 1.5);
+    CHECK(pwr_meter_view_fresh(&v, PWR_FIELD_CURRENT, US(100) + 2999999, &x));
+    CHECK(!pwr_meter_view_fresh(&v, PWR_FIELD_CURRENT, US(103), &x));     /* Age exactly 3 s: stale. */
+    CHECK(!pwr_meter_view_fresh(&v, PWR_FIELD_CURRENT, US(103) + 1, &x));
+    CHECK(pwr_meter_view_valid(&v, US(102.999999)));
+    CHECK(!pwr_meter_view_valid(&v, US(103)));
+}
+
+static void test_per_field_ages_and_no_fabricated_aggregate(void)
+{
+    pwr_meter_view_t v;
+    int64_t age;
+    pwr_meter_view_init(&v);
+    CHECK(!pwr_meter_view_valid(&v, US(1)));              /* Nothing read: not valid. */
+    CHECK(!pwr_meter_view_age_us(&v, US(1), &age));
+    fill_all(&v, US(100));
+    /* The voltage field is refreshed later; the power field never again. */
+    pwr_meter_view_begin_cycle(&v);
+    pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 231.0, US(102));
+    pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 1.6, US(102));
+    pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 50.1, US(102));
+    CHECK(pwr_meter_view_valid(&v, US(102.5)));
+    CHECK(!pwr_meter_view_valid(&v, US(103)));            /* Power is exactly 3 s old: aggregate invalid. */
+    CHECK(!pwr_meter_view_fresh(&v, PWR_FIELD_POWER, US(103), NULL));
+    CHECK(pwr_meter_view_fresh(&v, PWR_FIELD_VOLTAGE, US(103), NULL));
+    CHECK(pwr_meter_view_age_us(&v, US(103), &age) && age == US(3));
+    /* A failed read stores nothing and never writes zero. */
+    {
+        double x = -1;
+        CHECK(pwr_meter_view_fresh(&v, PWR_FIELD_CURRENT, US(103), &x) && x == 1.6);
+    }
+    /* Each field alone can be the stale one. */
+    for (int f = 0; f < PWR_FIELD_COUNT; f++) {
+        pwr_meter_view_init(&v);
+        fill_all(&v, US(200));
+        pwr_meter_view_begin_cycle(&v);
+        for (int g = 0; g < PWR_FIELD_COUNT; g++) {
+            if (g != f) pwr_meter_view_store(&v, (pwr_field_t)g, 1.0, US(202));
+        }
+        CHECK(pwr_meter_view_valid(&v, US(202.9)));
+        CHECK(!pwr_meter_view_valid(&v, US(203)));
+    }
+}
+
+static void test_uart_timeout_sequence(void)
+{
+    /* Polls at 1 Hz; from t=5 every transaction times out. The aggregate expires at the 3 s boundary and no
+     * zero is ever published. */
+    pwr_meter_view_t v;
+    pwr_sample_t s;
+    pwr_meter_view_init(&v);
+    for (int t = 0; t <= 4; t++) {
+        fill_all(&v, US(t));
+        CHECK(pwr_meter_view_take_sample(&v, US(t), &s) && s.valid);
+        CHECK(pwr_meter_view_valid(&v, US(t)));
+    }
+    for (int t = 5; t <= 9; t++) {
+        pwr_meter_view_begin_cycle(&v); /* Every read timed out: nothing stored. */
+        CHECK(!pwr_meter_view_take_sample(&v, US(t), &s));
+        if (t < 7) {
+            CHECK(pwr_meter_view_valid(&v, US(t)));      /* Last good values are at most 2.x s old. */
+        } else {
+            CHECK(!pwr_meter_view_valid(&v, US(t)));     /* Age 3 s at t=7. */
+        }
+    }
+    {
+        double x;
+        CHECK(!pwr_meter_view_fresh(&v, PWR_FIELD_POWER, US(9), &x));
+    }
+}
+
+static void test_take_sample_rules(void)
+{
+    pwr_meter_view_t v;
+    pwr_sample_t s;
+    pwr_meter_view_init(&v);
+    CHECK(!pwr_meter_view_take_sample(&v, US(1), &s));
+    /* A cycle with current but no power completes no sample (no partially refreshed old power). */
+    pwr_meter_view_begin_cycle(&v);
+    pwr_meter_view_store(&v, PWR_FIELD_POWER, 100.0, US(1));
+    pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 0.5, US(1));
+    CHECK(pwr_meter_view_take_sample(&v, US(1), &s) && s.power_w == 100.0 && s.current_a == 0.5 && s.ts_us == US(1));
+    CHECK(!pwr_meter_view_take_sample(&v, US(1), &s));    /* Consumed. */
+    pwr_meter_view_begin_cycle(&v);
+    pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 0.6, US(2));
+    CHECK(!pwr_meter_view_take_sample(&v, US(2), &s));    /* Old power is still fresh but not new. */
+    pwr_meter_view_store(&v, PWR_FIELD_POWER, 110.0, US(2.2));
+    CHECK(pwr_meter_view_take_sample(&v, US(2.2), &s) && s.ts_us == US(2.2));
+    CHECK(s.voltage_v == 0 && s.frequency_hz == 0);       /* Not required, absent values stay zero-filled in the struct only. */
+    /* Voltage and frequency join when fresh. */
+    pwr_meter_view_begin_cycle(&v);
+    pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 229.0, US(3));
+    pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 49.9, US(3));
+    pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 0.7, US(3));
+    pwr_meter_view_store(&v, PWR_FIELD_POWER, 120.0, US(3));
+    CHECK(pwr_meter_view_take_sample(&v, US(3), &s) && s.voltage_v == 229.0 && s.frequency_hz == 49.9);
+    /* A stale in-cycle field cannot make a sample. */
+    pwr_meter_view_begin_cycle(&v);
+    pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 0.8, US(4));
+    pwr_meter_view_store(&v, PWR_FIELD_POWER, 130.0, US(4));
+    CHECK(!pwr_meter_view_take_sample(&v, US(7.5), &s));
+}
+
+/* ---------------------------------------------------------------- energy */
+
+static void test_delta24_wrap(void)
+{
+    CHECK(pwr_energy_delta24(0xFFFFFE, 0x000002) == 4);
+    CHECK(pwr_energy_delta24(5, 5) == 0);
+    CHECK(pwr_energy_delta24(0, 0) == 0);
+    CHECK(pwr_energy_delta24(0xFFFFFF, 0) == 1);
+    CHECK(pwr_energy_delta24(0, 0xFFFFFF) == 0xFFFFFF);
+    CHECK(pwr_energy_delta24(100, 99) == 0xFFFFFF);          /* A step back reads as a near-full wrap. */
+    CHECK(pwr_energy_delta24(0x1FFFFFE, 0x2000002) == 4);    /* Upper bits are ignored. */
+}
+
+static void test_running_mode(void)
+{
+    pwr_energy_t e;
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    CHECK(!e.have_baseline);
+    CHECK(pwr_energy_poll(&e, true, 0xFFFFFE, COEF.energy_ac) == 0);  /* First read: baseline, adds 0. */
+    CHECK(e.have_baseline && e.total_mwh == 0 && e.remainder == 0);
+    CHECK(pwr_energy_poll(&e, true, 0xFFFFFE, COEF.energy_ac) == 0);  /* Repeated read: 0. */
+    CHECK(pwr_energy_poll(&e, true, 0x000002, COEF.energy_ac) == 4);  /* Wrap: delta 4. */
+    CHECK(pwr_energy_poll(&e, true, 0x000002, COEF.energy_ac) == 0);
+    {
+        uint64_t t = e.total_mwh, r = e.remainder;
+        CHECK(pwr_energy_poll(&e, false, 0, COEF.energy_ac) == 0);    /* Failed read changes nothing, loses nothing. */
+        CHECK(e.total_mwh == t && e.remainder == r && e.have_baseline && e.last_count == 2);
+    }
+    CHECK(pwr_energy_poll(&e, true, 0x000007, COEF.energy_ac) == 5);  /* The next success covers the gap. */
+    CHECK(pwr_energy_counting(&e) && !e.degraded);
+    /* The driver never clears the counter: a running poll has no side effect on the baseline except last_count. */
+    CHECK(e.mode == PWR_ENERGY_RUNNING24);
+}
+
+static void test_read_clear_mode(void)
+{
+    pwr_energy_t e;
+    pwr_energy_init(&e, PWR_ENERGY_READ_CLEAR24);
+    /* The first read is a delta, not a baseline. */
+    CHECK(pwr_energy_poll(&e, true, 10, COEF.energy_ac) == 10);
+    CHECK(pwr_energy_poll(&e, true, 10, COEF.energy_ac) == 10);       /* Same value twice: both count, each read cleared the chip. */
+    CHECK(pwr_energy_poll(&e, true, 0, COEF.energy_ac) == 0);
+    CHECK(pwr_energy_counting(&e));
+    {
+        pwr_energy_t ref;
+        pwr_energy_init(&ref, PWR_ENERGY_UNKNOWN);
+        pwr_energy_add(&ref, 20, COEF.energy_ac);
+        CHECK(e.total_mwh == ref.total_mwh && e.remainder == ref.remainder);
+    }
+    /* A failed read may have cleared the chip: degraded, counted, never retried as exactly-once. */
+    {
+        uint64_t t = e.total_mwh;
+        CHECK(pwr_energy_poll(&e, false, 0, COEF.energy_ac) == 0);
+        CHECK(e.degraded && e.lost_reads == 1 && e.total_mwh == t && !pwr_energy_counting(&e));
+        CHECK(pwr_energy_poll(&e, false, 0, COEF.energy_ac) == 0 && e.lost_reads == 2);
+    }
+    CHECK(pwr_energy_poll(&e, true, 3, COEF.energy_ac) == 3 && e.degraded); /* Still degraded after a good read. */
+    pwr_energy_reset(&e);
+    CHECK(!e.degraded && e.lost_reads == 0 && e.total_mwh == 0 && pwr_energy_counting(&e));
+}
+
+static void test_unknown_mode_gate(void)
+{
+    pwr_energy_t e;
+    pwr_energy_init(&e, PWR_ENERGY_UNKNOWN);
+    CHECK(pwr_energy_poll(&e, true, 1000, COEF.energy_ac) == 0);
+    CHECK(pwr_energy_poll(&e, true, 2000, COEF.energy_ac) == 0);
+    CHECK(pwr_energy_poll(&e, true, 3000000, COEF.energy_ac) == 0);
+    CHECK(pwr_energy_poll(&e, false, 0, COEF.energy_ac) == 0);
+    CHECK(e.total_mwh == 0 && e.remainder == 0 && !e.have_baseline && !e.degraded && e.lost_reads == 0);
+    CHECK(e.mode == PWR_ENERGY_UNKNOWN);           /* Never guessed from samples. */
+    CHECK(!pwr_energy_counting(&e));
+}
+
+static void test_fraction_remainder_exact(void)
+{
+    /* Compare against exact 128-bit arithmetic for several coefficients and pulse counts. */
+    const uint16_t acs[] = {1, 0x5E31, 0xFFFF, 12345};
+    const uint32_t pulses[] = {1, 7, 1000, 123456, 0xFFFFFF};
+    for (size_t a = 0; a < sizeof(acs) / sizeof(acs[0]); a++) {
+        for (size_t p = 0; p < sizeof(pulses) / sizeof(pulses[0]); p++) {
+            pwr_energy_t e;
+            unsigned __int128 num = (unsigned __int128)pulses[p] * acs[a] * 100000000ull;
+            pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+            CHECK(pwr_energy_add(&e, pulses[p], acs[a]));
+            CHECK((unsigned __int128)e.total_mwh == num / PWR_ENERGY_DEN);
+            CHECK((unsigned __int128)e.remainder == num % PWR_ENERGY_DEN);
+            CHECK(e.remainder < PWR_ENERGY_DEN);
+        }
+    }
+    /* Splitting the pulses into many calls gives the same total and remainder. */
+    {
+        pwr_energy_t one, many;
+        pwr_energy_init(&one, PWR_ENERGY_RUNNING24);
+        pwr_energy_init(&many, PWR_ENERGY_RUNNING24);
+        pwr_energy_add(&one, 1000000, 1);
+        for (int i = 0; i < 1000; i++) pwr_energy_add(&many, 1000, 1);
+        CHECK(one.total_mwh == many.total_mwh && one.remainder == many.remainder);
+        /* One pulse of EnergyAC=1 is below 1 mWh: a million pulses carry the remainder across many calls. */
+        CHECK(one.total_mwh == (uint64_t)(1000000ull * 100000000ull / PWR_ENERGY_DEN));
+    }
+    /* A single pulse of a large coefficient reaches whole mWh plus remainder. */
+    {
+        pwr_energy_t e;
+        pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+        CHECK(pwr_energy_add(&e, 1, 0xFFFF));
+        CHECK(e.total_mwh == 0xFFFFull * 100000000ull / PWR_ENERGY_DEN);
+        CHECK(e.total_mwh > 0 && e.remainder > 0);
+        CHECK(!pwr_energy_add(&e, 1, 0));
+    }
+    /* Pulses above 24 bits (never produced by the reader) still do not overflow. */
+    {
+        pwr_energy_t e;
+        unsigned __int128 num = (unsigned __int128)0xFFFFFFFFu * 0xFFFF * 100000000ull;
+        pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+        CHECK(pwr_energy_add(&e, 0xFFFFFFFFu, 0xFFFF));
+        CHECK((unsigned __int128)e.total_mwh == num / PWR_ENERGY_DEN && (unsigned __int128)e.remainder == num % PWR_ENERGY_DEN);
+    }
+}
+
+static void test_energy_reset_clears_baseline(void)
+{
+    pwr_energy_t e;
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    pwr_energy_poll(&e, true, 100, COEF.energy_ac);
+    pwr_energy_poll(&e, true, 5000, COEF.energy_ac);
+    CHECK(e.total_mwh > 0);
+    pwr_energy_reset(&e);
+    CHECK(e.total_mwh == 0 && e.remainder == 0 && !e.have_baseline);
+    /* Pulses counted before the reset cannot return: the next read is a fresh baseline. */
+    CHECK(pwr_energy_poll(&e, true, 9000, COEF.energy_ac) == 0);
+    CHECK(e.total_mwh == 0);
+    CHECK(e.mode == PWR_ENERGY_RUNNING24);
+}
+
+int main(void)
+{
+    RUN(test_write_frame_layout_confirmed);
+    RUN(test_write_frames_of_every_init_register);
+    RUN(test_write_frame_bad_length);
+    RUN(test_special_command_bytes_confirmed);
+    RUN(test_reply_rejects_malformed);
+    RUN(test_reply_roundtrip_unconfirmed_layout);
+    RUN(test_golden_vectors);
+    RUN(test_rms_flag_is_measured_zero);
+    RUN(test_signed_power_extremes);
+    RUN(test_zero_coefficients_and_divisor);
+    RUN(test_full_decode);
+    RUN(test_readback_and_init_retry);
+    RUN(test_field_age_exactly_3s);
+    RUN(test_per_field_ages_and_no_fabricated_aggregate);
+    RUN(test_uart_timeout_sequence);
+    RUN(test_take_sample_rules);
+    RUN(test_delta24_wrap);
+    RUN(test_running_mode);
+    RUN(test_read_clear_mode);
+    RUN(test_unknown_mode_gate);
+    RUN(test_fraction_remainder_exact);
+    RUN(test_energy_reset_clears_baseline);
+    REPORT();
+}

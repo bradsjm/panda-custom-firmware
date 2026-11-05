@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Builds and runs the host tests of the pure PWR control logic: relay, USB1, follow, countdown, pause reasons,
+# boot policy, command queue and deadlines, completion slots, source labels, OTA gate, and the state snapshot.
+# Needs only gcc.
+# Usage: test/host/pwr_control/run.sh
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PWR="$HERE/../../../products/pwr/main"
+OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
+gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I"$PWR" -I"$HERE/../pwr_common" \
+    "$HERE/test_pwr_control.c" "$PWR/pwr_control_logic.c" "$PWR/pwr_persist.c" "$PWR/pwr_protect.c" \
+    "$PWR/pwr_meter_logic.c" -lm -o "$OUT/test_pwr_control"
+"$OUT/test_pwr_control"

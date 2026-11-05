@@ -16,6 +16,7 @@ static const pd_logo_hw_t k_logo = {
  * input on GPIO0, no audio (products/jetpack_v2/README.md).
  */
 static const pd_product_t k_product = {
+    .family = PD_FAMILY_ID_LIGHT,
     .name = "Panda Jetpack",
     .model = "Panda Jetpack v2",
     .stock_project = "panda_jetpack",

@@ -4,10 +4,10 @@
 `status` is the Panda Status V1 light bar. `jetpack_v2` is the Panda Jetpack v2 ring and logo light.
 The two products run the same firmware and embedded UI. The product differences section lists the values
 that the `pd_product_t` descriptor sets. Sections that describe the V1 hardware or the V1 stock firmware
-apply to `status`. The other sections describe the shared firmware. Panda Breath and PWR are candidate
-future products with no support here.
-Their hardware, install path, and APIs need separate evidence and design. This document does not extend
-the lighting behavior or wire contract to PWR.
+apply to `status`. The other sections describe the shared firmware. Panda Breath is a candidate
+future product with no support here. PWR is an experimental power product with its own design in
+[`../products/pwr/DESIGN.md`](../products/pwr/DESIGN.md). Its hardware, install path, and API need
+separate evidence. This document does not extend the lighting behavior or wire contract to PWR.
 
 **Initial design for review.** This document proposes behavior and interfaces. It does not authorize installation or contain firmware code.
 **Decisions (2026-10-10).** Approach C is chosen: selectable source, Bambu LAN default, HA optional, None manual. Music moves to the next phase. UI default is option A (Beacon) with option B's lifecycle diagram and subtle option C color and type.
@@ -198,6 +198,25 @@ Source changes stop the old adapter, clear its snapshot, and then start the new 
 Callbacks never perform LED writes or wait for application work. No MQTT or HTTP operation runs under the shared state lock. The renderer copies its inputs before driver calls. These rules use PandaStatusOS's documented deadlock lessons. ([PandaStatusOS architecture][pso-arch])
 
 Release acceptance requires the app to fit the V1 OTA slot of `0x1F0000` bytes (2,031,616 bytes). Target at least 50 KiB free heap and a 32 KiB largest free block under peak load. Those are proposed measurement targets, not observed results.
+
+### Build families and headers
+
+The shared component builds two product families from one source tree. Each product
+`CMakeLists.txt` sets `PD_FAMILY` to `light` or `power` before the ESP-IDF project include. The
+component rejects an unset or other value, builds the core for both families, builds the light
+sources only for `light`, and embeds the light UI asset only in a light build. It exports exactly one
+PUBLIC definition, `PD_FAMILY_LIGHT=1` or `PD_FAMILY_POWER=1`. A power build also adds the product
+main directory to the include path for `pwr_types.h`. The descriptor `family` member is constant
+metadata; the firmware refuses a descriptor that does not match the build family before any family
+output can energize.
+
+`pd.h` keeps the core scalar types, lengths, settings, network, Home Assistant, and log contracts.
+The printer enums, structures, printer settings type, and printer name and data APIs moved to the
+light-only `pd_printer.h`, which `pd.h` includes in a light build after its length constants.
+`pd_light.h` stays light-only. The settings struct keeps the `printer` and `light` members in their
+current positions for a light build and holds only `pwr` after `ha` for a power build. The extension
+capture structs hold the light records or a power snapshot as the family requires. Status and
+Jetpack v2 keep their settings, behavior, and wire bytes.
 
 ## 4. Technology choices
 

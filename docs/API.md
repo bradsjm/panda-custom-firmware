@@ -3,9 +3,11 @@
 **Scope.** This contract covers the shared light firmware for the `status` and `jetpack_v2` products.
 `status` is the Panda Status V1 light bar. `jetpack_v2` is the Panda Jetpack v2 ring and logo light.
 The `pd_product_t` descriptor in each product selects the differences. This is not a repository-wide
-contract. Panda Breath and PWR are candidate future products with no support here.
-Do not assume that another product provides these endpoints, settings, topics, or lighting behavior.
-In particular, PWR does not share this lighting API.
+contract. Panda Breath is a candidate future product with no support here. Do not assume that another
+product provides these endpoints, settings, topics, or lighting behavior. In particular, PWR does not
+share this lighting API. PWR is an experimental product with its own contract in
+[`../products/pwr/API.md`](../products/pwr/API.md). That document covers its power routes, settings,
+commands, and Home Assistant entities.
 
 The two products use these values:
 
@@ -75,6 +77,18 @@ The logo pixel count is fixed by the product. `logo_count` reports it. `light.le
 `light.logo.effect` must be in `logo_effects`. A name outside the list answers `400` with
 `light.logo.effect must be one of: <names>`. A missing `effect` member is refused when the stored effect is
 not offered, with `light.logo.effect is not offered by this product`.
+
+The `pwr` settings section belongs to the power family. A light build rejects a root `pwr` member on
+`POST /api/settings`, even when the value is null or empty:
+
+```json
+{"ok":false,"error":"pwr is not a setting of this product"}
+```
+
+The status is `400`, and the patch changes nothing. A stored record with a root `pwr` member is
+rejected at load and falls back to the defaults without erasing the record. This is the only new
+settings rejection in a light build. Unknown root members other than the absent family members keep
+their old behavior.
 
 Values and ranges:
 
@@ -335,7 +349,7 @@ and length equal to the configured LED count. WLED sends frames on UDP port 4048
 | Method and path | Purpose |
 |---|---|
 | `GET /` | The UI, `Content-Encoding: gzip`, served from flash. |
-| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","safe_mode":false,"inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12},"features":{"audio":true,"logo":false,"ring":false,"diagnostics":false},"effects":["static","breathing","strobe","wave","marquee","color_cycle","rainbow","temperature","thermometer","cylon"],"logo_effects":[],"logo_count":0}`. `safe_mode` is `true` when the firmware booted into safe mode, see below. `inactive` is `null` when empty or invalid. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest WebSocket push pass in ms. A pass runs in the HTTP server task and includes the state and log document builds. |
+| `GET /api/info` | `{"product","version","project","build","idf","mac","chip","running":"app0","safe_mode":false,"inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12},"features":{"audio":true,"logo":false,"ring":false,"diagnostics":false,"light":true,"power":false,"touch":false},"effects":["static","breathing","strobe","wave","marquee","color_cycle","rainbow","temperature","thermometer","cylon"],"logo_effects":[],"logo_count":0}`. `safe_mode` is `true` when the firmware booted into safe mode, see below. `inactive` is `null` when empty or invalid. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest WebSocket push pass in ms. A pass runs in the HTTP server task and includes the state and log document builds. |
 | `GET /api/state` | State document. |
 | `GET /api/settings` | Settings document without credentials. `?credentials=1` includes them. |
 | `POST /api/settings` | Partial settings document. |
@@ -354,7 +368,11 @@ and length equal to the configured LED count. WLED sends frames on UDP port 4048
 - `effects`: the main-string effect names in enum order.
 - `logo_effects`: the logo effect names in enum order. It is empty without a logo.
 - `logo_count`: the logo pixel count. It is 0 without a logo.
-- `features`: the `audio`, `logo`, `ring`, and `diagnostics` booleans.
+- `features`: the `audio`, `logo`, `ring`, `diagnostics`, `light`, `power`, and `touch` booleans.
+  The last three come after `diagnostics` in that order. A light product sends
+  `"light":true,"power":false,"touch":false`. The other two values describe the power family and its
+  deferred Touch link; see [`../products/pwr/API.md`](../products/pwr/API.md). An older reader keeps
+  working because the existing keys and their order do not change.
 
 `GET /api/hardware` is removed. The maintenance page and the `led_test` command are removed.
 

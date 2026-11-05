@@ -1542,6 +1542,65 @@ static void test_status_no_logo_keeps_music(void) {
     use_product(&k_test_product);
 }
 
+// The light family refuses a root "pwr" section on the API path and on the load path, and changes nothing.
+static void test_pwr_section_rejected(void) {
+    static const char *bad[] = {
+        "{\"pwr\":{}}", "{\"pwr\":null}", "{\"pwr\":{\"relay_boot\":\"on\"}}", "{\"pwr\":1}", "{\"pwr\":[]}",
+        "{\"pwr\":\"x\"}", "{\"pwr\":false}", "{\"device\":{\"lang\":\"zh\"},\"pwr\":{}}",
+        "{\"light\":{\"brightness\":10},\"pwr\":null}", "{\"pwr\":{},\"light\":{\"brightness\":10}}",
+        "{\"source\":\"none\",\"pwr\":{}}", "{\"ha\":{\"port\":1884},\"pwr\":{}}",
+    };
+    static const char *first_error[][2] = {
+        {"{\"light\":{\"brightness\":101},\"pwr\":{}}", "brightness"},
+        {"{\"device\":{\"hostname\":\"bad name\"},\"pwr\":{}}", "hostname"},
+        {"{\"source\":\"cloud\",\"pwr\":null}", "source"},
+    };
+    char err[96]; uint32_t mask = 7; char *before, *after; size_t i; uint32_t v; pd_settings_t s; int writes;
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    reboot();
+    v = pd_settings_version();
+    before = json_now(true);
+    writes = fake_nvs_writes;
+    g_cb_count = 0;
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        mask = 7; err[0] = 0;
+        CHECK(apply(bad[i], true, &mask, err, sizeof(err)) != ESP_OK);
+        CHECK(mask == 0 && !strcmp(err, "pwr is not a setting of this product"));
+    }
+    // An invalid member that the light family already checked keeps its own error ahead of the pwr rule.
+    for (i = 0; i < sizeof(first_error) / sizeof(first_error[0]); i++) {
+        mask = 7; err[0] = 0;
+        CHECK(apply(first_error[i][0], true, &mask, err, sizeof(err)) != ESP_OK);
+        CHECK(mask == 0 && strstr(err, first_error[i][1]) != NULL && strstr(err, "pwr") == NULL);
+    }
+    // The same refusal without flash writes (the HA debounce path) and with the credentials view unchanged.
+    CHECK(apply("{\"pwr\":{}}", false, &mask, err, sizeof(err)) != ESP_OK && mask == 0);
+    after = json_now(true);
+    CHECK(!strcmp(before, after));
+    CHECK(strstr(after, "pwr") == NULL);
+    CHECK(g_cb_count == 0 && pd_settings_version() == v && fake_nvs_writes == writes);
+    free(before); free(after);
+    // A document without pwr still applies.
+    CHECK(apply("{\"light\":{\"brightness\":11}}", true, &mask, err, sizeof(err)) == ESP_OK && mask == PD_CHG_LIGHT);
+
+    // Load path: a stored record with pwr is invalid as a whole and falls back to the defaults without a flash write.
+    CHECK(apply("{\"light\":{\"brightness\":12}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    writes = fake_nvs_writes;
+    store_raw("{\"light\":{\"brightness\":77},\"pwr\":{\"relay_boot\":\"on\"}}");
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 50);
+    store_raw("{\"light\":{\"brightness\":77},\"pwr\":null}");
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 50);
+    store_raw("{\"light\":{\"brightness\":77}}");
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 77);
+    CHECK(fake_nvs_writes == writes + 3);  // Only the three store_raw calls wrote. Loading never writes.
+}
+
 int main(void) {
     pd_product_set(&k_test_product);
     test_names_and_log();
@@ -1573,6 +1632,7 @@ int main(void) {
     test_jetpack_logo();
     test_jetpack_no_audio();
     test_status_no_logo_keeps_music();
+    test_pwr_section_rejected();
     printf("OK: %d checks passed\n", g_checks);
     return 0;
 }

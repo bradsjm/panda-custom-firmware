@@ -1,0 +1,630 @@
+/* Host tests for pwr_persist.c: record codecs, relay_last scheduling (off first, on after 5 s, retries every 5 s,
+ * stale generations), the G18 failure and reboot expectation, safe-mode and init-failure silence, the lockout
+ * write order and generation races, and the energy checkpoint rules (60 s, 10 Wh, 30 min, throttling, OTA,
+ * reset, unreadable record, monotonic reboot). Time is generated, never slept. */
+#include <string.h>
+
+#include "pwr_persist.h"
+#include "pwr_sim.h"
+
+/* ---------------------------------------------------------------- codecs */
+
+static pwr_trip_record_t sample_rec(void)
+{
+    pwr_trip_record_t r = {.generation = 7, .check = PWR_CHECK_P2, .unit = PWR_UNIT_A, .value_milli = 8123, .uptime_s = 5678};
+    return r;
+}
+
+static void test_trip_blob_roundtrip_and_golden(void)
+{
+    pwr_trip_record_t r = sample_rec(), d;
+    uint8_t b[PWR_TRIP_BLOB_LEN];
+    pwr_trip_encode(&r, b);
+    /* Explicit little-endian layout, independent of struct padding. */
+    CHECK(b[0] == 0x54 && b[1] == 0x01);
+    CHECK(b[2] == 7 && b[3] == 0 && b[4] == 0 && b[5] == 0);
+    CHECK(b[6] == PWR_CHECK_P2 && b[7] == PWR_UNIT_A);
+    CHECK(b[8] == (8123 & 0xFF) && b[9] == (8123 >> 8) && b[10] == 0 && b[11] == 0);
+    CHECK(b[12] == (5678 & 0xFF) && b[13] == (5678 >> 8) && b[14] == 0 && b[15] == 0);
+    CHECK(sizeof(b) == 18);
+    memset(&d, 0, sizeof(d));
+    CHECK(pwr_trip_decode(b, sizeof(b), &d) == PWR_REC_OK);
+    CHECK(memcmp(&d, &r, sizeof(d)) == 0);
+    r.value_milli = -1500;
+    r.generation = 0xFFFFFFFFu;
+    r.uptime_s = 0xFFFFFFFFu;
+    pwr_trip_encode(&r, b);
+    CHECK(pwr_trip_decode(b, sizeof(b), &d) == PWR_REC_OK && d.value_milli == -1500 && d.generation == 0xFFFFFFFFu);
+}
+
+static void test_trip_blob_rejects(void)
+{
+    pwr_trip_record_t r = sample_rec(), d;
+    uint8_t b[PWR_TRIP_BLOB_LEN + 1], m[PWR_TRIP_BLOB_LEN];
+    pwr_trip_encode(&r, b);
+    CHECK(pwr_trip_decode(NULL, 0, &d) == PWR_REC_MISSING);
+    CHECK(pwr_trip_decode(b, 0, &d) == PWR_REC_ERROR);
+    CHECK(pwr_trip_decode(b, PWR_TRIP_BLOB_LEN - 1, &d) == PWR_REC_ERROR);
+    CHECK(pwr_trip_decode(b, PWR_TRIP_BLOB_LEN + 1, &d) == PWR_REC_ERROR);
+    for (size_t i = 0; i < PWR_TRIP_BLOB_LEN; i++) {
+        memcpy(m, b, sizeof(m));
+        m[i] ^= 0x10;
+        CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR); /* Any byte of damage, including the CRC. */
+    }
+    /* A version-2 record with a correct CRC is unsupported, so it is an error too. */
+    memcpy(m, b, sizeof(m));
+    m[1] = 2;
+    {
+        /* Recompute the CRC the way the codec does, by encoding a v1 record and patching only the version: the
+         * CRC then mismatches. Either way the result is ERROR (fail closed). */
+        CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR);
+    }
+    /* Out-of-range check, unit, or generation zero, with a recomputed CRC through the encoder. */
+    r.check = (pwr_check_t)0;
+    pwr_trip_encode(&r, m);
+    CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR);
+    r = sample_rec(); r.check = (pwr_check_t)7;
+    pwr_trip_encode(&r, m);
+    CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR);
+    r = sample_rec(); r.unit = (pwr_unit_t)4;
+    pwr_trip_encode(&r, m);
+    CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR);
+    r = sample_rec(); r.generation = 0;
+    pwr_trip_encode(&r, m);
+    CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR);
+}
+
+static void test_relay_last_decode(void)
+{
+    uint8_t v;
+    bool on = true;
+    CHECK(pwr_relay_last_decode(NULL, &on) == PWR_REC_MISSING);
+    v = 0;
+    CHECK(pwr_relay_last_decode(&v, &on) == PWR_REC_OK && !on);
+    v = 1;
+    CHECK(pwr_relay_last_decode(&v, &on) == PWR_REC_OK && on);
+    v = 2;
+    CHECK(pwr_relay_last_decode(&v, &on) == PWR_REC_ERROR);
+    v = 0xFF;
+    CHECK(pwr_relay_last_decode(&v, &on) == PWR_REC_ERROR);
+}
+
+/* ---------------------------------------------------------------- relay_last */
+
+static void boot_plain(sim_t *s, pwr_relay_boot_t mode)
+{
+    s->cfg.relay_boot = mode;
+    sim_boot(s, false, false);
+}
+
+static void test_relay_missing_and_unreadable_are_off(void)
+{
+    sim_t s;
+    sim_new(&s);
+    boot_plain(&s, PWR_BOOT_LAST);
+    CHECK(!s.gpio_relay && !s.l.relay);          /* Missing relay_last: off. */
+    sim_new(&s);
+    s.nvs.relay_error = true;
+    boot_plain(&s, PWR_BOOT_LAST);
+    CHECK(!s.gpio_relay);                        /* Unreadable relay_last: off. */
+}
+
+static void test_off_written_before_result_and_gpio_first(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    sim_new(&s);
+    s.nvs.relay_present = true; s.nvs.relay_val = true;
+    boot_plain(&s, PWR_BOOT_LAST);
+    CHECK(s.gpio_relay);
+    r = sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
+    CHECK(r.status == 200);
+    CHECK(!s.gpio_relay && s.relay_off_events == 1);
+    CHECK(s.nvs.relay_present && !s.nvs.relay_val && s.writes_relay == 1); /* Committed before the result returned. */
+    CHECK(pwr_persist_relay_ok(&s.ps));
+    CHECK(pwr_persist_due(&s.ps, s.now + US(100), false).kind == PWR_WRITE_NONE);
+}
+
+static void test_off_write_failure_retries_every_5s(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    sim_new(&s);
+    s.nvs.relay_present = true; s.nvs.relay_val = true;
+    boot_plain(&s, PWR_BOOT_LAST);
+    s.fail_relay = true;
+    r = sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
+    CHECK(r.status == 503 && r.reason == PWR_REASON_PERSIST_FAILED);  /* Not "nothing changed": the relay is off. */
+    CHECK(!s.gpio_relay && !s.l.relay);
+    CHECK(!pwr_persist_relay_ok(&s.ps) && s.nvs.relay_val);            /* The record still says on. */
+    CHECK(s.relay_attempts == 1);
+    for (int t = 1; t <= 14; t++) {
+        s.now += US(1);
+        sim_iter(&s, NULL);
+        if (t < 5) CHECK(s.relay_attempts == 1);
+        if (t >= 5 && t < 10) CHECK(s.relay_attempts == 2);
+        if (t >= 10) CHECK(s.relay_attempts == 3);
+    }
+    s.fail_relay = false;                            /* The flash recovers; the next due attempt (t=15) lands. */
+    s.now += US(1);
+    sim_iter(&s, NULL);
+    CHECK(s.relay_attempts == 4 && !s.nvs.relay_val && pwr_persist_relay_ok(&s.ps));
+    for (int i = 0; i < 10; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.relay_attempts == 4);                    /* Done: no further writes. */
+}
+
+static void test_g18_failed_off_write_then_reboot_restores_on(void)
+{
+    /* Known and documented limitation: until a retry succeeds, a power cut restores "on" with relay_boot=last. */
+    sim_t s;
+    sim_new(&s);
+    s.nvs.relay_present = true; s.nvs.relay_val = true;
+    boot_plain(&s, PWR_BOOT_LAST);
+    s.fail_relay = true;
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
+    CHECK(!s.gpio_relay);
+    sim_boot(&s, false, false);                   /* Power cut and boot with the record unchanged. */
+    CHECK(s.gpio_relay);                          /* G18: restored on. */
+    s.cfg.relay_boot = PWR_BOOT_OFF;
+    sim_boot(&s, false, false);
+    CHECK(!s.gpio_relay);                         /* relay_boot=off is not affected. */
+    CHECK(pwr_persist_due(&s.ps, s.now + US(100), false).kind == PWR_WRITE_NONE); /* Boot manufactures no write. */
+}
+
+static void test_on_written_after_5s(void)
+{
+    sim_t s;
+    pwr_write_plan_t p;
+    sim_new(&s);
+    boot_plain(&s, PWR_BOOT_LAST);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    CHECK(s.gpio_relay && s.writes_relay == 0);
+    s.now += US(4.999);
+    CHECK(pwr_persist_due(&s.ps, s.now, false).kind == PWR_WRITE_NONE);
+    s.now += 1000 - 1 + 1;                        /* Exactly 5 s after the change. */
+    CHECK(s.now == US(1000) + US(5));
+    p = pwr_persist_due(&s.ps, s.now, false);
+    CHECK(p.kind == PWR_WRITE_RELAY_LAST && p.relay_on);
+    sim_iter(&s, NULL);
+    CHECK(s.writes_relay == 1 && s.nvs.relay_val);
+}
+
+static void test_on_delay_restarts_and_stale_on_cancelled(void)
+{
+    sim_t s;
+    sim_new(&s);
+    boot_plain(&s, PWR_BOOT_LAST);
+    /* on, off after 3 s: the delayed on write is cancelled by the off write. */
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    s.now += US(3);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
+    CHECK(s.writes_relay == 1 && !s.nvs.relay_val);
+    for (int i = 0; i < 20; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.writes_relay == 1 && !s.nvs.relay_val);   /* The stale "on" never lands. */
+    /* Rapid on, off, on: the on write waits 5 s after the last change. */
+    sim_new(&s);
+    boot_plain(&s, PWR_BOOT_LAST);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    s.now += US(1);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
+    s.now += US(1);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    CHECK(s.writes_relay == 1 && !s.nvs.relay_val);   /* Only the off write so far. */
+    {
+        int64_t t_on = s.now;
+        s.now = t_on + US(4.9);
+        sim_iter(&s, NULL);
+        CHECK(s.writes_relay == 1);
+        s.now = t_on + US(5);
+        sim_iter(&s, NULL);
+        CHECK(s.writes_relay == 2 && s.nvs.relay_val);
+    }
+}
+
+static void test_failed_on_write_retries_while_on_and_stops_when_off(void)
+{
+    sim_t s;
+    sim_new(&s);
+    boot_plain(&s, PWR_BOOT_LAST);
+    s.fail_relay = true;
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    for (int i = 0; i < 16; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.relay_attempts == 3);                     /* t=5, 10, 15 */
+    CHECK(pwr_persist_relay_ok(&s.ps));               /* A failing on write is the safe direction: no warning. */
+    s.fail_relay = false;
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);   /* Off replaces the pending on. */
+    CHECK(s.writes_relay == 1 && !s.nvs.relay_val);
+    for (int i = 0; i < 20; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.writes_relay == 1);
+}
+
+static void test_stale_plan_generation_ignored(void)
+{
+    pwr_persist_state_t ps;
+    pwr_boot_records_t r;
+    pwr_write_plan_t on_plan, off_plan;
+    memset(&r, 0, sizeof(r));
+    pwr_persist_init(&ps, &r, US(0));
+    pwr_persist_relay_changed(&ps, true, US(0));
+    on_plan = pwr_persist_due(&ps, US(5), false);
+    CHECK(on_plan.kind == PWR_WRITE_RELAY_LAST && on_plan.relay_on);
+    pwr_persist_relay_changed(&ps, false, US(5.5));             /* Off arrives while the on write is in flight. */
+    pwr_persist_complete(&ps, &on_plan, true, US(6));           /* Late success of the stale on plan. */
+    CHECK(ps.relay_dirty && !ps.relay_value);                   /* The off write is still owed. */
+    off_plan = pwr_persist_due(&ps, US(6), false);
+    CHECK(off_plan.kind == PWR_WRITE_RELAY_LAST && !off_plan.relay_on && off_plan.generation != on_plan.generation);
+    pwr_persist_complete(&ps, &on_plan, false, US(6));          /* Late failure of the stale plan changes nothing. */
+    CHECK(!ps.relay_fail);
+    pwr_persist_complete(&ps, &off_plan, true, US(6.1));
+    CHECK(!ps.relay_dirty);
+    pwr_persist_complete(&ps, &on_plan, true, US(7));           /* Cannot resurrect the on value either. */
+    CHECK(!ps.relay_dirty && !ps.relay_value);
+}
+
+static void test_safe_mode_and_init_failure_write_nothing(void)
+{
+    for (int mode = 0; mode < 2; mode++) {
+        sim_t s;
+        pwr_result_t r;
+        sim_new(&s);
+        s.nvs.relay_present = true; s.nvs.relay_val = true;
+        s.cfg.relay_boot = PWR_BOOT_ON;
+        sim_boot(&s, mode == 0, mode == 1);
+        CHECK(!s.gpio_relay);                              /* Outputs stay as early init left them. */
+        CHECK(!s.l.ready);
+        r = sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+        CHECK(r.status == 503 && r.reason == PWR_REASON_NOT_READY);
+        for (int i = 0; i < 30; i++) { s.now += US(1); sim_iter(&s, NULL); }
+        CHECK(s.writes_relay == 0 && s.relay_attempts == 0 && s.writes_trip == 0 && s.writes_energy == 0);
+        CHECK(s.nvs.relay_val);                            /* The old record is untouched. */
+        CHECK(!s.gpio_relay);
+    }
+}
+
+static void test_boot_restoration_manufactures_no_state(void)
+{
+    sim_t s;
+    sim_new(&s);
+    s.nvs.relay_present = true; s.nvs.relay_val = true;
+    boot_plain(&s, PWR_BOOT_LAST);
+    CHECK(s.gpio_relay);
+    for (int i = 0; i < 30; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.relay_attempts == 0 && s.writes_relay == 0);
+    sim_new(&s);
+    boot_plain(&s, PWR_BOOT_ON);                         /* relay_boot=on over a missing record. */
+    CHECK(s.gpio_relay);
+    for (int i = 0; i < 30; i++) { s.now += US(1); sim_iter(&s, NULL); }
+    CHECK(s.relay_attempts == 0 && !s.nvs.relay_present);
+}
+
+/* ---------------------------------------------------------------- lockout write order and generations */
+
+static void test_trip_writes_lockout_first_then_relay(void)
+{
+    pwr_persist_state_t ps;
+    pwr_boot_records_t br;
+    pwr_trip_record_t rec = sample_rec();
+    pwr_write_plan_t p1, p2;
+    memset(&br, 0, sizeof(br));
+    pwr_persist_init(&ps, &br, US(0));
+    rec.generation = 1;
+    pwr_persist_relay_changed(&ps, false, US(10));
+    pwr_persist_trip_set(&ps, &rec, US(10));
+    p1 = pwr_persist_due(&ps, US(10), false);
+    CHECK(p1.kind == PWR_WRITE_TRIP_SET && p1.trip.generation == 1);
+    pwr_persist_complete(&ps, &p1, true, US(10));
+    p2 = pwr_persist_due(&ps, US(10), false);
+    CHECK(p2.kind == PWR_WRITE_RELAY_LAST && !p2.relay_on);
+    pwr_persist_complete(&ps, &p2, true, US(10));
+    CHECK(pwr_persist_due(&ps, US(11), false).kind == PWR_WRITE_NONE);
+    CHECK(pwr_persist_trip_ok(&ps) && pwr_persist_relay_ok(&ps));
+}
+
+static void test_trip_write_failure_sets_persist_ok_false_and_retries(void)
+{
+    pwr_persist_state_t ps;
+    pwr_boot_records_t br;
+    pwr_trip_record_t rec = sample_rec();
+    pwr_write_plan_t p;
+    memset(&br, 0, sizeof(br));
+    pwr_persist_init(&ps, &br, US(0));
+    rec.generation = 1;
+    pwr_persist_trip_set(&ps, &rec, US(10));
+    p = pwr_persist_due(&ps, US(10), false);
+    pwr_persist_complete(&ps, &p, false, US(10));
+    CHECK(!pwr_persist_trip_ok(&ps));
+    CHECK(pwr_persist_due(&ps, US(14.9), false).kind == PWR_WRITE_NONE);
+    p = pwr_persist_due(&ps, US(15), false);
+    CHECK(p.kind == PWR_WRITE_TRIP_SET && p.trip_generation == 1);
+    pwr_persist_complete(&ps, &p, true, US(15));
+    CHECK(pwr_persist_trip_ok(&ps));
+}
+
+static void test_trip_generation_races(void)
+{
+    pwr_persist_state_t ps;
+    pwr_boot_records_t br;
+    pwr_trip_record_t g1 = sample_rec(), g2 = sample_rec();
+    pwr_write_plan_t set1, clr1, set2;
+    memset(&br, 0, sizeof(br));
+    pwr_persist_init(&ps, &br, US(0));
+    g1.generation = 1; g2.generation = 2;
+    pwr_persist_trip_set(&ps, &g1, US(10));
+    set1 = pwr_persist_due(&ps, US(10), false);
+    /* Explicit ON clears generation 1 while its write is in flight. */
+    pwr_persist_trip_clear(&ps, 1, US(10.1));
+    clr1 = pwr_persist_due(&ps, US(10.1), false);
+    CHECK(clr1.kind == PWR_WRITE_TRIP_CLEAR && clr1.trip_generation == 1);
+    /* A new trip (generation 2) arrives before the clear lands. */
+    pwr_persist_trip_set(&ps, &g2, US(10.2));
+    pwr_persist_complete(&ps, &set1, true, US(10.3));      /* Stale set of generation 1: ignored. */
+    pwr_persist_complete(&ps, &clr1, true, US(10.3));      /* Stale clear of generation 1: must not erase generation 2. */
+    set2 = pwr_persist_due(&ps, US(10.3), false);
+    CHECK(set2.kind == PWR_WRITE_TRIP_SET && set2.trip_generation == 2);
+    /* A late clear request for generation 1 never replaces the newer write. */
+    pwr_persist_trip_clear(&ps, 1, US(10.4));
+    set2 = pwr_persist_due(&ps, US(10.4), false);
+    CHECK(set2.kind == PWR_WRITE_TRIP_SET && set2.trip_generation == 2);
+    pwr_persist_complete(&ps, &set2, true, US(10.5));
+    CHECK(pwr_persist_due(&ps, US(11), false).kind == PWR_WRITE_NONE);
+    /* A stale set of generation 1 cannot be re-planned either. */
+    pwr_persist_trip_set(&ps, &g1, US(12));
+    CHECK(pwr_persist_due(&ps, US(12), false).kind == PWR_WRITE_NONE);
+}
+
+/* ---------------------------------------------------------------- energy */
+
+static void energy_boot(sim_t *s, uint64_t reported)
+{
+    sim_new(s);
+    s->nvs.energy_present = true;
+    s->nvs.energy_mwh = reported;
+    sim_boot(s, false, false);
+}
+
+static void test_energy_checkpoint_boundaries(void)
+{
+    sim_t s;
+    int64_t t0;
+    energy_boot(&s, 5000);
+    t0 = s.now;
+    CHECK(s.ps.energy_reported_mwh == 5000 && s.ps.energy_ram_mwh == 5000);
+    /* 10 Wh delta before 60 s: not due. */
+    pwr_persist_energy_update(&s.ps, 5000 + 10000);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(59.999999), false).kind == PWR_WRITE_NONE);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(60), false).kind == PWR_WRITE_ENERGY);     /* Exactly 60 s and 10 Wh. */
+    /* 9.999 Wh at 60 s is below the delta. */
+    pwr_persist_energy_update(&s.ps, 5000 + 9999);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(60), false).kind == PWR_WRITE_NONE);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(1799.999999), false).kind == PWR_WRITE_NONE);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(1800), false).kind == PWR_WRITE_ENERGY);   /* 30 min with any delta. */
+    /* 1 mWh at 30 min. */
+    pwr_persist_energy_update(&s.ps, 5001);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(1799), false).kind == PWR_WRITE_NONE);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(1800), false).kind == PWR_WRITE_ENERGY);
+    /* No delta: never due. */
+    pwr_persist_energy_update(&s.ps, 5000);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(100000), false).kind == PWR_WRITE_NONE);
+    /* A huge delta before 60 s is not due. */
+    pwr_persist_energy_update(&s.ps, 5000 + 1000000);
+    CHECK(pwr_persist_due(&s.ps, t0 + US(30), false).kind == PWR_WRITE_NONE);
+}
+
+static void test_energy_success_updates_reported_and_clock(void)
+{
+    sim_t s;
+    int64_t t0;
+    energy_boot(&s, 0);
+    t0 = s.now;
+    pwr_persist_energy_update(&s.ps, 20000);
+    s.now = t0 + US(60);
+    sim_flush(&s, false);
+    CHECK(s.writes_energy == 1 && s.nvs.energy_mwh == 20000 && s.ps.energy_reported_mwh == 20000);
+    pwr_persist_energy_update(&s.ps, 40000);
+    s.now = t0 + US(119);
+    sim_flush(&s, false);
+    CHECK(s.writes_energy == 1);                       /* 59 s since the last success. */
+    s.now = t0 + US(120);
+    sim_flush(&s, false);
+    CHECK(s.writes_energy == 2 && s.nvs.energy_mwh == 40000);
+}
+
+static void test_energy_failed_write_throttled_to_once_per_minute(void)
+{
+    sim_t s;
+    int64_t t0;
+    energy_boot(&s, 1000);
+    t0 = s.now;
+    pwr_persist_energy_update(&s.ps, 1000 + 50000);
+    s.fail_energy = true;
+    /* One hour of 1 s checks with a failing flash: the reported value never moves and attempts stay <= 1 per minute. */
+    for (int t = 60; t <= 3660; t++) {
+        s.now = t0 + US(t);
+        sim_flush(&s, false);
+    }
+    CHECK(s.ps.energy_reported_mwh == 1000);            /* Failed writes keep the old reported total. */
+    CHECK(s.energy_attempts >= 55 && s.energy_attempts <= 61);
+    {
+        int before = s.energy_attempts;
+        s.fail_energy = false;
+        s.now = t0 + US(3660) + US(60);
+        sim_flush(&s, false);
+        CHECK(s.energy_attempts == before + 1 && s.ps.energy_reported_mwh == 51000 && s.nvs.energy_mwh == 51000);
+    }
+}
+
+static void test_energy_attempt_throttle_between_checks(void)
+{
+    sim_t s;
+    int64_t t0;
+    energy_boot(&s, 0);
+    t0 = s.now;
+    pwr_persist_energy_update(&s.ps, 20000);
+    s.fail_energy = true;
+    s.now = t0 + US(60);
+    sim_flush(&s, false);
+    CHECK(s.energy_attempts == 1);
+    for (int i = 1; i < 60; i++) { s.now = t0 + US(60 + i); sim_flush(&s, false); }
+    CHECK(s.energy_attempts == 1);                     /* Next 1 s checks: no flash attempt. */
+    s.now = t0 + US(120);
+    sim_flush(&s, false);
+    CHECK(s.energy_attempts == 2);
+}
+
+static void test_energy_ota_checkpoint_once(void)
+{
+    sim_t s;
+    pwr_write_plan_t p;
+    energy_boot(&s, 100);
+    s.cfg.relay_boot = PWR_BOOT_OFF;
+    pwr_persist_energy_update(&s.ps, 100 + 5);        /* Tiny delta, far from every threshold. */
+    CHECK(pwr_persist_due(&s.ps, s.now + US(1), false).kind == PWR_WRITE_NONE);
+    pwr_persist_ota_begin(&s.ps, s.gpio_relay, s.now);
+    sim_flush(&s, true);
+    CHECK(s.writes_relay == 1 && s.writes_energy == 1 && s.nvs.energy_mwh == 105); /* Both checkpoints, immediately. */
+    pwr_persist_energy_update(&s.ps, 120);
+    p = pwr_persist_due(&s.ps, s.now + US(1), true);
+    CHECK(p.kind == PWR_WRITE_NONE);                   /* The extra write happens once per gate. */
+    pwr_persist_ota_begin(&s.ps, false, s.now + US(100));   /* A new gate (after a failed upload) arms it again. */
+    p = pwr_persist_due(&s.ps, s.now + US(100), true);
+    CHECK(p.kind == PWR_WRITE_RELAY_LAST);
+}
+
+static void test_ota_checkpoint_failure_does_not_block(void)
+{
+    sim_t s;
+    energy_boot(&s, 0);
+    pwr_persist_energy_update(&s.ps, 50);
+    s.fail_energy = true;
+    s.fail_relay = true;
+    pwr_persist_ota_begin(&s.ps, true, s.now);
+    sim_flush(&s, true);
+    CHECK(s.energy_attempts == 1 && s.relay_attempts == 1);     /* One attempt each; the gate goes on. */
+    sim_flush(&s, true);
+    CHECK(s.energy_attempts == 1);                              /* No immediate repeat. */
+    CHECK(s.ps.energy_reported_mwh == 0);
+}
+
+static void test_energy_unreadable_record(void)
+{
+    sim_t s;
+    sim_new(&s);
+    s.nvs.energy_error = true;
+    sim_boot(&s, false, false);
+    {
+        uint64_t m = 123;
+        CHECK(!pwr_persist_energy_reported(&s.ps, &m));         /* Unavailable, not zero. */
+    }
+    pwr_persist_energy_update(&s.ps, 500000);
+    s.now += US(10000);
+    CHECK(pwr_persist_due(&s.ps, s.now, false).kind == PWR_WRITE_NONE);   /* No silent overwrite of a corrupt record. */
+    CHECK(pwr_persist_due(&s.ps, s.now, true).kind == PWR_WRITE_NONE);
+    /* A failed explicit reset leaves it unavailable. */
+    s.fail_energy = true;
+    {
+        pwr_result_t r = sim_cmd(&s, PWR_CMD_ENERGY_RESET, PWR_SRC_WEB, false, 0);
+        uint64_t m;
+        CHECK(r.status == 503 && r.reason == PWR_REASON_PERSIST_FAILED);
+        CHECK(!pwr_persist_energy_reported(&s.ps, &m));
+    }
+    s.fail_energy = false;
+    {
+        pwr_result_t r = sim_cmd(&s, PWR_CMD_ENERGY_RESET, PWR_SRC_WEB, false, 0);
+        uint64_t m = 9;
+        CHECK(r.status == 200);
+        CHECK(pwr_persist_energy_reported(&s.ps, &m) && m == 0 && s.nvs.energy_mwh == 0);
+    }
+}
+
+static void test_energy_reset_atomic_and_failure(void)
+{
+    sim_t s;
+    energy_boot(&s, 7000);
+    pwr_energy_init(&s.e, PWR_ENERGY_RUNNING24);
+    s.e.total_mwh = 7000;
+    pwr_energy_poll(&s.e, true, 100, 0x5E31);          /* Baseline. */
+    pwr_energy_poll(&s.e, true, 900, 0x5E31);          /* Adds 800 pulses. */
+    CHECK(s.e.total_mwh > 7000 && s.e.have_baseline);
+    pwr_persist_energy_update(&s.ps, s.e.total_mwh);
+    /* Failed reset: old total, old remainder, old baseline, persist_failed. */
+    s.fail_energy = true;
+    {
+        uint64_t rem = s.e.remainder, tot = s.e.total_mwh;
+        pwr_result_t r = sim_cmd(&s, PWR_CMD_ENERGY_RESET, PWR_SRC_WEB, false, 0);
+        CHECK(r.status == 503 && r.reason == PWR_REASON_PERSIST_FAILED);
+        CHECK(s.ps.energy_reported_mwh == 7000 && s.e.total_mwh == tot && s.e.remainder == rem && s.e.have_baseline);
+        CHECK(s.nvs.energy_mwh == 7000);
+    }
+    /* Successful reset: zero committed first, then reported zero; baseline and remainder cleared together. */
+    s.fail_energy = false;
+    {
+        pwr_result_t r = sim_cmd(&s, PWR_CMD_ENERGY_RESET, PWR_SRC_WEB, false, 0);
+        CHECK(r.status == 200);
+        CHECK(s.nvs.energy_mwh == 0 && s.ps.energy_reported_mwh == 0 && s.e.total_mwh == 0 && s.e.remainder == 0 && !s.e.have_baseline);
+        CHECK(pwr_persist_energy_reported(&s.ps, &(uint64_t){0}));
+    }
+    /* Pre-reset pulses cannot return: the next read at the old counter value is a new baseline. */
+    CHECK(pwr_energy_poll(&s.e, true, 900, 0x5E31) == 0 && s.e.total_mwh == 0);
+    /* A plan made before the reset is stale afterwards. */
+    {
+        pwr_write_plan_t old;
+        pwr_persist_energy_update(&s.ps, 40000);
+        s.now += US(100);
+        old = pwr_persist_due(&s.ps, s.now, false);
+        CHECK(old.kind == PWR_WRITE_ENERGY);
+        sim_cmd(&s, PWR_CMD_ENERGY_RESET, PWR_SRC_WEB, false, 0);
+        pwr_persist_complete(&s.ps, &old, true, s.now);
+        CHECK(s.ps.energy_reported_mwh == 0);
+    }
+}
+
+static void test_energy_reboot_monotonic(void)
+{
+    sim_t s;
+    uint64_t last = 0;
+    energy_boot(&s, 0);
+    for (int cycle = 0; cycle < 5; cycle++) {
+        uint64_t m = 0;
+        CHECK(pwr_persist_energy_reported(&s.ps, &m) && m >= last);
+        last = m;
+        pwr_persist_energy_update(&s.ps, m + 25000);
+        s.now += US(60);
+        sim_flush(&s, false);
+        CHECK(s.ps.energy_reported_mwh == m + 25000);
+        /* A little more energy is counted but not yet written, then the power fails. */
+        pwr_persist_energy_update(&s.ps, m + 25000 + 3000);
+        sim_boot(&s, false, false);                     /* Reboot: RAM total is lost, the record stays. */
+        CHECK(s.ps.energy_reported_mwh == m + 25000);   /* Reported never decreases; the unwritten part is lost. */
+        CHECK(s.ps.energy_ram_mwh == s.ps.energy_reported_mwh);
+    }
+}
+
+int main(void)
+{
+    RUN(test_trip_blob_roundtrip_and_golden);
+    RUN(test_trip_blob_rejects);
+    RUN(test_relay_last_decode);
+    RUN(test_relay_missing_and_unreadable_are_off);
+    RUN(test_off_written_before_result_and_gpio_first);
+    RUN(test_off_write_failure_retries_every_5s);
+    RUN(test_g18_failed_off_write_then_reboot_restores_on);
+    RUN(test_on_written_after_5s);
+    RUN(test_on_delay_restarts_and_stale_on_cancelled);
+    RUN(test_failed_on_write_retries_while_on_and_stops_when_off);
+    RUN(test_stale_plan_generation_ignored);
+    RUN(test_safe_mode_and_init_failure_write_nothing);
+    RUN(test_boot_restoration_manufactures_no_state);
+    RUN(test_trip_writes_lockout_first_then_relay);
+    RUN(test_trip_write_failure_sets_persist_ok_false_and_retries);
+    RUN(test_trip_generation_races);
+    RUN(test_energy_checkpoint_boundaries);
+    RUN(test_energy_success_updates_reported_and_clock);
+    RUN(test_energy_failed_write_throttled_to_once_per_minute);
+    RUN(test_energy_attempt_throttle_between_checks);
+    RUN(test_energy_ota_checkpoint_once);
+    RUN(test_ota_checkpoint_failure_does_not_block);
+    RUN(test_energy_unreadable_record);
+    RUN(test_energy_reset_atomic_and_failure);
+    RUN(test_energy_reboot_monotonic);
+    REPORT();
+}

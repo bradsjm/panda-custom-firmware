@@ -1,7 +1,18 @@
 ## Managed components. Versions pinned for reproducible builds.
 dependencies:
   idf: ">=5.5.0"
-  espressif/led_strip: "3.1.1"
   espressif/mdns: "1.14.1"
-  espressif/json_parser: "2.0.0"
-  espressif/esp_codec_dev: "1.6.2"
+  # The light engine, the Bambu report parser, and the microphone input need these. The ESP32-C2 has no RMT
+  # peripheral and its I2S backend of esp_codec_dev does not compile, so no ESP32-C2 product takes them.
+  espressif/led_strip:
+    version: "3.1.1"
+    rules:
+      - if: "target != esp32c2"
+  espressif/json_parser:
+    version: "2.0.0"
+    rules:
+      - if: "target != esp32c2"
+  espressif/esp_codec_dev:
+    version: "1.6.2"
+    rules:
+      - if: "target != esp32c2"

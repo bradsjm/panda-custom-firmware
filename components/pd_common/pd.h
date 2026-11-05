@@ -11,30 +11,61 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+
+/* The family macro comes from the pd_common CMake export. Exactly one of the two must be set. */
+#if defined(PD_FAMILY_LIGHT) && defined(PD_FAMILY_POWER)
+#error "PD_FAMILY_LIGHT and PD_FAMILY_POWER are both set"
+#elif !defined(PD_FAMILY_LIGHT) && !defined(PD_FAMILY_POWER)
+#error "Set PD_FAMILY to light or power in the product CMakeLists.txt"
+#endif
+
+#ifdef PD_FAMILY_LIGHT
 #include "pd_light.h"
+#else
+#include "pwr_types.h"
+#endif
 
 /* ------------------------------------------------------------------------------------------
  * Build identity and fixed hardware
  * ---------------------------------------------------------------------------------------- */
 
+/** Product family of a descriptor. The CMake family selection decides what is linked; the descriptor only states it. */
+typedef enum {
+    PD_FAMILY_ID_LIGHT = 0, /**< Light products: the light, printer, relay, DDP, and audio extension. */
+    PD_FAMILY_ID_POWER = 1, /**< Power products: the relay and USB output, meter, and protection extension. */
+} pd_family_t;
+
+/** Family constant of this build. A descriptor whose family differs from it is refused at startup. */
+#ifdef PD_FAMILY_LIGHT
+#define PD_FAMILY_ID_BUILD PD_FAMILY_ID_LIGHT
+#else
+#define PD_FAMILY_ID_BUILD PD_FAMILY_ID_POWER
+#endif
+
 /** Product identity and hardware values. One constant instance lives in each product's app_main.c. */
 typedef struct {
+    pd_family_t family;           /**< Product family. Constant metadata that must match the build family. */
     const char *name;             /**< Display name: boot log, /api/info "product", mDNS instance, HA device name. */
     const char *model;            /**< HA device model. */
     const char *stock_project;    /**< ESP-IDF project name of the stock firmware; marks the inactive slot as stock. */
+    const char *stock_project_alt; /**< Second stock project name that an update and the inactive slot accept, NULL for none. */
     const char *hostname_default; /**< Factory hostname. */
     const char *ap_ssid_prefix;   /**< Factory hotspot SSID prefix; four MAC hex digits follow. */
     const char *ha_id;            /**< HA prefix of the base topic, discovery topic, device id, and unique ids. */
     const char *ha_origin_name;   /**< HA discovery origin name. */
     const char *ha_origin_url;    /**< HA discovery origin URL. */
+#ifdef PD_FAMILY_LIGHT
     int led_gpio;                 /**< WS2812 data GPIO. */
-    int button_gpio;              /**< BOOT button GPIO, active low with internal pull-up. */
+#endif
+    int button_gpio;              /**< BOOT button GPIO, active low with internal pull-up, -1 for none. */
+#ifdef PD_FAMILY_LIGHT
     uint8_t led_count_default;    /**< Factory LED count, 1..PD_LED_MAX. */
     uint32_t fx_mask;             /**< Effects the main string offers in every profile, one PD_FX_BIT() per effect. */
     bool ring;                    /**< True when the main string is a closed ring. The UI draws it as a circle. */
     bool audio;                   /**< True when the product has the microphone: music mode, music settings, audio API. */
     const pd_logo_hw_t *logo;     /**< Logo string, NULL when the product has none. */
     int fan_gpio;                 /**< Part-cooling fan PWM input for the fan speed, -1 to use the printer report. */
+#endif
     bool diagnostics;             /**< True to serve the read-only GET /api/diagnostics routes. */
 } pd_product_t;
 
@@ -52,36 +83,6 @@ void pd_start(const pd_product_t *product);
 /* ------------------------------------------------------------------------------------------
  * Shared value types
  * ---------------------------------------------------------------------------------------- */
-
-/** Selected source. Bambu and Home Assistant are printer sources and update the printer snapshot. DDP is not a printer source. */
-typedef enum {
-    PD_SRC_NONE = 0,  /**< No printer. The bar shows the manual light. */
-    PD_SRC_BAMBU = 1, /**< Direct Bambu LAN MQTT connection. Default. */
-    PD_SRC_HA = 2,    /**< Snapshots published by a Home Assistant automation. */
-    PD_SRC_DDP = 3,   /**< DDP receiver. A DDP sender streams colors to the bar. No printer link. */
-} pd_source_t;
-
-/** Normalized printer phase. Seven values, see DESIGN.md section 5. */
-typedef enum {
-    PD_PHASE_UNKNOWN = 0,
-    PD_PHASE_IDLE,
-    PD_PHASE_PREPARING,
-    PD_PHASE_PRINTING,
-    PD_PHASE_PAUSED,
-    PD_PHASE_FINISHED,
-    PD_PHASE_FAILED,
-} pd_phase_t;
-
-/** Printer-data link status for the selected source. */
-typedef enum {
-    PD_LINK_OFF = 0,      /**< Source is None, or no printer is bound. */
-    PD_LINK_CONNECTING,   /**< Connecting to the data source. */
-    PD_LINK_LIVE,         /**< A valid report arrived less than 60 s ago. */
-    PD_LINK_STALE,        /**< Connected, but no valid report for 60 s. */
-    PD_LINK_OFFLINE,      /**< Printer unreachable or the HA snapshot says offline. */
-    PD_LINK_AUTH_FAILED,  /**< The printer rejected the access code. */
-    PD_LINK_WAITING,      /**< Connected to the data source, waiting for the first valid report. */
-} pd_link_t;
 
 /** Longest stored string lengths, including the terminating zero. */
 enum {
@@ -105,16 +106,9 @@ typedef enum {
     PD_AP_OFF = 2,    /**< Hotspot off. The 5 s button hold still opens it until restart. */
 } pd_ap_mode_t;
 
-/** Printer settings section: the selected source and the bound printer. The source is a root member of the settings document. */
-typedef struct {
-    pd_source_t source;               /**< Selected source: a printer source, none, or ddp. Default Bambu. */
-    char pr_name[PD_LEN_NAME];        /**< Bound printer display name. */
-    char pr_serial[PD_LEN_SERIAL];    /**< Bound printer serial. Empty means not bound. */
-    char pr_ip[PD_LEN_IP];            /**< Bound printer IPv4 address. */
-    char pr_code[PD_LEN_CODE];        /**< Printer LAN access code. */
-    char pr_model[PD_LEN_MODEL];      /**< Model code from SSDP, for display only. */
-    bool auto_address;                /**< Follow SSDP address changes. Default true. */
-} pd_printer_settings_t;
+#ifdef PD_FAMILY_LIGHT
+#include "pd_printer.h"
+#endif
 
 /** All persisted settings. Stored as one JSON record in NVS namespace "psfw". */
 typedef struct {
@@ -131,7 +125,9 @@ typedef struct {
     char ap_pass[PD_LEN_PASS];        /**< Hotspot password. Default PD_AP_PASS_DEFAULT. */
     char ap_ip[PD_LEN_IP];            /**< Hotspot IPv4 address. Default PD_AP_IP_DEFAULT. */
 
+#ifdef PD_FAMILY_LIGHT
     pd_printer_settings_t printer;    /**< Printer settings section. Owned by the extension that uses a printer. */
+#endif
 
     bool ha_enabled;                  /**< Connect to the Home Assistant MQTT broker. */
     char ha_host[PD_LEN_BROKER];      /**< Broker host name or IPv4 address. */
@@ -140,7 +136,11 @@ typedef struct {
     char ha_pass[PD_LEN_PASS];        /**< Broker password. */
     bool ha_discovery;                /**< Publish HA discovery. Default true. */
 
+#ifdef PD_FAMILY_LIGHT
     pd_light_settings_t light;        /**< Light settings section. Owned by the light extension. */
+#else
+    pwr_settings_t pwr;               /**< Power settings section. Owned by the power extension. */
+#endif
 } pd_settings_t;
 
 /** Change groups reported by settings updates. Modules restart only what changed. */
@@ -151,56 +151,11 @@ enum {
     PD_CHG_PRINTER = 1u << 3,  /**< Printer binding, IP, access code, auto_address. */
     PD_CHG_HA = 1u << 4,       /**< Broker connection or discovery settings. */
     PD_CHG_LIGHT = 1u << 5,    /**< Any light setting. */
+    PD_CHG_POWER = 1u << 6,    /**< Any power setting except the Touch preference. */
+    PD_CHG_TOUCH = 1u << 7,    /**< The Touch link preference of a power product. */
 };
 
-/** Printer snapshot. Unknown numeric values use -1 (integers) or NAN (floats). */
-typedef struct {
-    pd_source_t source;      /**< Source that produced this snapshot. */
-    pd_link_t link;          /**< Link status. */
-    pd_phase_t phase;        /**< Normalized phase. */
-    int8_t progress;         /**< 0..100, or -1. */
-    int8_t fan;              /**< Part-cooling fan 0..100 percent, or -1. */
-    int32_t remaining_min;   /**< Minutes left, or -1. */
-    int32_t layer;           /**< Current layer, or -1. */
-    int32_t total_layers;    /**< Total layers, or -1. */
-    float nozzle;            /**< Nozzle temperature in deg C, or NAN. */
-    float nozzle_target;     /**< Nozzle target, or NAN. */
-    float bed;               /**< Bed temperature, or NAN. */
-    float bed_target;        /**< Bed target, or NAN. */
-    int16_t stage;           /**< Raw stg_cur, or -1. 0 and 255 mean no special activity. */
-    bool error;              /**< Live error: print_error nonzero or HMS fatal/serious. */
-    bool warning;            /**< Live warning: HMS common or unknown severity. */
-    uint32_t print_error;    /**< Raw print_error, 0 when none. */
-    char job[64];            /**< Job or file name, empty when unknown. */
-    uint32_t job_gen;        /**< Increments on each new job. Lets the light reset its hold. */
-    int64_t last_report_us;  /**< esp_timer time of the last valid report, 0 when none. */
-} pd_printer_snapshot_t;
-
-/** One discovered printer from an SSDP scan. */
-typedef struct {
-    char serial[PD_LEN_SERIAL]; /**< From USN. */
-    char ip[PD_LEN_IP];         /**< From Location. */
-    char model[PD_LEN_MODEL];   /**< From DevModel.bambu.com. */
-    char name[PD_LEN_NAME];     /**< From DevName.bambu.com. */
-} pd_found_printer_t;
-
-/** Printer-data sharing role of this device for its bound printer. Order is the wire order of the state document. */
-typedef enum {
-    PD_RELAY_OFF = 0, /**< No printer is bound, the station is down, or the sharing socket is not open. */
-    PD_RELAY_LISTEN,  /**< Waiting out the listen time before it claims the connection. */
-    PD_RELAY_CLAIM,   /**< Claiming the connection, waiting for other devices to stand back. */
-    PD_RELAY_DIRECT,  /**< Holds the printer connection and sends the snapshot. */
-    PD_RELAY_FOLLOW,  /**< Applies the snapshot of another Panda device and does not connect. */
-} pd_relay_role_t;
-
-/** Sharing status for the UI. */
-typedef struct {
-    pd_relay_role_t role;    /**< Role of this device for its bound printer. */
-    char peer_ip[PD_LEN_IP]; /**< Panda device whose data this device applies, empty when none. */
-    int8_t self_rssi;        /**< Smoothed station RSSI of this device in dBm, -128 when unknown. */
-    int8_t peer_rssi;        /**< RSSI of the followed relay in dBm as it reported it, -128 when unknown or none. */
-} pd_relay_status_t;
-
+#ifdef PD_FAMILY_LIGHT
 /** Extension state for the state document: the light status and frame, the printer snapshot, and the sharing status, copied at their old getter positions. */
 typedef struct {
     pd_light_status_t status;           /**< Light status copied from the light module. */
@@ -214,6 +169,17 @@ typedef struct {
     pd_light_status_t status;      /**< Light status copied from the light module. */
     pd_printer_snapshot_t printer; /**< Printer snapshot copied from the printer module. */
 } pd_ext_ha_capture_t;
+#else
+/** Extension state for the state document: one coherent power snapshot. */
+typedef struct {
+    pwr_snapshot_t power; /**< Power snapshot copied from the power module. */
+} pd_ext_state_capture_t;
+
+/** Extension state for the Home Assistant state document: one coherent power snapshot. */
+typedef struct {
+    pwr_snapshot_t power; /**< Power snapshot copied from the power module. */
+} pd_ext_ha_capture_t;
+#endif
 
 /** Event log level. */
 typedef enum { PD_LOG_INFO = 0, PD_LOG_WARN, PD_LOG_ERROR } pd_log_level_t;
@@ -224,23 +190,6 @@ typedef struct {
     pd_log_level_t level;  /**< Severity. */
     char msg[96];          /**< Plain-language message. */
 } pd_event_t;
-
-/* ------------------------------------------------------------------------------------------
- * Name tables (implemented in pd_printer_names.c). Wire names used in JSON and HA.
- * ---------------------------------------------------------------------------------------- */
-
-/** Returns the wire name of a phase, for example "paused". */
-const char *pd_phase_name(pd_phase_t p);
-/** Parses a phase wire name. Returns false for an unknown name. */
-bool pd_phase_parse(const char *name, pd_phase_t *out);
-/** Returns the wire name of a link status, for example "auth_failed". */
-const char *pd_link_name(pd_link_t l);
-/** Returns the wire name of a sharing role, for example "follow". */
-const char *pd_relay_role_name(pd_relay_role_t r);
-/** Returns the wire name of a source: "none", "bambu", "ha", or "ddp". */
-const char *pd_source_name(pd_source_t s);
-/** Returns a human-readable stage text for stg_cur, or "Stage N" when unknown. Writes into buf. */
-const char *pd_stage_text(int16_t stage, char *buf, size_t len);
 
 /* ------------------------------------------------------------------------------------------
  * Settings (pd_settings.c, owner: core)
@@ -273,12 +222,14 @@ char *pd_settings_to_json(bool credentials);
 esp_err_t pd_settings_flush(void);
 /** Erases this firmware's settings namespace only. Stock app_nvs stays untouched. */
 esp_err_t pd_settings_factory_reset(void);
+#ifdef PD_FAMILY_LIGHT
 /**
  * Saves a new printer IP after an SSDP address change. Applies it only when the source is Bambu,
  * auto_address is on, and the bound serial equals `serial`; else returns ESP_ERR_INVALID_STATE
- * and changes nothing. Writes flash only on change.
+ * and changes nothing. Writes flash only on change. Light family only.
  */
 esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip);
+#endif
 
 /**
  * Called by pd_settings after an applied change. Implemented in pd_app.c. It dispatches to
@@ -361,39 +312,6 @@ const char *pd_net_mac_id(void);
 esp_err_t pd_button_start(void);
 
 /* ------------------------------------------------------------------------------------------
- * Printer data (pd_printer.c, pd_bambu.c, pd_bambu_parse.c, pd_ssdp.c, owner: printer)
- * ---------------------------------------------------------------------------------------- */
-
-/** Starts the selected source and the SSDP address follower. */
-esp_err_t pd_printer_start(void);
-/** Applies source or printer setting changes. Non-blocking. */
-void pd_printer_apply(uint32_t mask);
-/** Copies the snapshot. The link field already reflects the 60 s stale rule. */
-void pd_printer_get(pd_printer_snapshot_t *out);
-/** Requests a full report from the printer, subject to the 5 min minimum interval. */
-esp_err_t pd_printer_request_full(void);
-/** Seconds until another full report may be requested, 0 when allowed now. */
-uint32_t pd_printer_full_wait_s(void);
-/**
- * Applies one Home Assistant snapshot (docs/API.md "HA printer input"). Called by pd_ha.
- * Ignored unless the source is HA. Returns ESP_ERR_INVALID_ARG for an invalid document.
- */
-esp_err_t pd_printer_ha_input(const char *json, size_t len);
-/**
- * Marks the HA MQTT client as connected or disconnected.
- * When the source is HA, a CONNECTING or WAITING link becomes WAITING while the client is up and
- * CONNECTING when it is down. Ignored when the source is not HA.
- */
-void pd_printer_ha_up(bool up);
-/** Starts a 6 s SSDP discovery scan. Results arrive in pd_printer_scan_results(). */
-esp_err_t pd_printer_scan_start(void);
-/** Copies up to max discovered printers. Returns the count. *busy is true while scanning. */
-size_t pd_printer_scan_results(pd_found_printer_t *out, size_t max, bool *busy);
-
-/** Copies the sharing status (pd_relay.c). peer_ip is the Panda device whose data this device applies, empty when none. */
-void pd_relay_status(pd_relay_status_t *out);
-
-/* ------------------------------------------------------------------------------------------
  * Home Assistant (pd_ha.c, owner: ha)
  * ---------------------------------------------------------------------------------------- */
 
@@ -411,6 +329,10 @@ esp_err_t pd_ha_start(void);
 void pd_ha_apply(uint32_t mask);
 /** Copies the HA status. */
 void pd_ha_status(pd_ha_status_t *out);
+#ifdef PD_FAMILY_POWER
+/** Returns the lowest free stack of the HA publisher task in bytes, or 0 while that task does not run. Power family only, for the heap and stack log. */
+size_t pd_ha_stack_high_water(void);
+#endif
 
 /* ------------------------------------------------------------------------------------------
  * Web server, API, WebSocket, OTA (pd_web.c, owner: web)

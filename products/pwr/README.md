@@ -1,11 +1,99 @@
-# Panda PWR research notes
+# Panda PWR
 
-Panda PWR is a candidate future product. It is not supported. This directory holds only documents. It
-has no `CMakeLists.txt`, no `product.conf`, no build target, and no install path. The shared light
-firmware and its API do not apply to PWR.
+Panda PWR (`pwr`) is an experimental ESP32-C2 power product. It is not supported hardware, and the
+built firmware has not run on a PWR. This directory holds the phase 3 implementation, its wire
+contract, the design, the install procedure, and the recorded stock research.
 
-These notes record the stock firmware analysis and the device checks from 2026-11-04 and 2026-11-05.
-Each finding states whether it was observed on the owner's unit, read from a vendor image, or inferred.
+Phase 3 provides the shared core, the AC relay and USB1 outputs, the HLW8110 meter, protection, the
+power settings, the HTTP and WebSocket API, and Home Assistant. It does not provide the Panda Touch
+link, a button input, an indicator light, a power page, or verified energy counting.
+
+## Documents
+
+| Document | Content |
+|---|---|
+| [API.md](API.md) | Normative phase 3 HTTP, WebSocket, settings, command, and Home Assistant contract. |
+| [DESIGN.md](DESIGN.md) | Hardware contract, power control, protection, meter, settings, and phase status. |
+| [install/INSTALL.md](install/INSTALL.md) | First install from stock, update, stock restore, and the G2 no-load rule. |
+| This file | Source map, build and test entry, and the recorded stock firmware research. |
+
+## Source map
+
+| File | Owns |
+|---|---|
+| `main/app_main.c` | Product descriptor and the first output-safe GPIO calls. |
+| `main/pwr_board.h` | Board pin constants. |
+| `main/pwr_ext.c` | Startup stages, settings routing, the OTA gate, and the button hook. |
+| `main/pwr_web.c` | The `power` state object, the `features` flags, and the API commands. |
+| `main/pwr_ha.c` | Home Assistant discovery, state, command topics, and payload checks. |
+| `main/pwr_control.c` | The one power task: relay, USB1, follow, countdown, meter poll, persistence, protection. |
+| `main/pwr_control_logic.c` | Pure control state machine, command queue, deadlines, and countdown. |
+| `main/pwr_meter.c` | HLW8110 UART driver and the ESP adapter of the meter. |
+| `main/pwr_meter_logic.c` | Pure frame codec, conversions, and energy accumulation modes. |
+| `main/pwr_protect.c` | Pure P1, P1b, P2, P4, P5, P7, P8 checks, profile, and trip data. |
+| `main/pwr_persist.c` | Pure write planning for `relay_last`, `protect_trip`, and energy; the ESP adapter stores the records. |
+| `main/pwr_settings.c` | Codec of the `pwr` settings section, family rejection, and the OTA output gate. |
+| `main/pwr_types.h` | Pure power types shared by those units and the core seam. |
+
+The shared core lives in `components/pd_common/`. The product `CMakeLists.txt` sets `PD_FAMILY power`.
+The core then links the power extension instead of the light extension, and `pd.h` exposes
+`pd_settings_t.pwr` instead of `printer` and `light`.
+
+## Build, test, and package
+
+Run commands from the repository root. The build uses the Docker image
+`espressif/idf:v5.5.5`. The power build embeds no UI asset and skips the Bun step.
+
+```bash
+./tools/build.sh pwr                 # Firmware and install ZIP
+./tools/build.sh pwr fullclean       # Clean firmware build
+for t in test/host/pwr_*/run.sh; do bash "$t"; done
+bash test/tools/run.sh
+```
+
+`build.sh` writes `build/pwr` and `dist/pwr/panda_pwr_open.bin`, then assembles the install ZIP from
+`install/` and the app image. The app must fit `0x140000` bytes (1,310,720 bytes). A docs-only
+`install/` directory is supported: the package then has no auxiliary binary.
+
+The install directory holds no binary and no USB recovery file. [`install/INSTALL.md`](install/INSTALL.md)
+describes the stock `/setotadata` first install, the manual power cycle, the `/ota` update, and the
+stock restore. Device writes need the owner's approval.
+
+## API and Home Assistant
+
+[API.md](API.md) is the normative contract. The normal build registers `/`, `/ws`, `/ota`,
+`/api/settings`, `/api/info`, `/api/state`, `/api/command`, `/api/wifi/scan`, `/api/log`, and the
+captive probes. The root page is a small maintenance page; there is no setup wizard and no power page.
+Wi-Fi and Home Assistant are set with `POST /api/settings`. The light-only printers, audio, and
+diagnostics routes, and the stock `/set`, `/get_power`, `/cmd`, and `/update_ele_data` routes, are
+absent.
+
+Home Assistant uses the device discovery topic and the base topic `panda_pwr/<mac12>`. The entity
+names, topics, payloads, and units are in [API.md](API.md).
+
+## Phase 3 status
+
+The software gate is recorded only for checks that ran in this worktree. No check ran on a device.
+
+| Check | Observed result |
+|---|---|
+| Power host suites | `pwr_settings`, `pwr_control`, `pwr_meter`, `pwr_persist`, and `pwr_protect` pass. |
+| Existing host suites | The eight light suites pass. |
+| Offline tool tests | `bash test/tools/run.sh` passes, including the PWR metadata, install, and restore cases. |
+| Light products | `./tools/build.sh status` and `./tools/build.sh jetpack_v2` pass on a clean build. |
+| PWR build | `./tools/build.sh pwr fullclean` passes with no warning. The image is 927,376 B of the 1,310,720 B slot (70.7%). DIRAM uses 89,746 B and leaves 101,598 B. The ELF has no light, printer, Bambu, SSDP, DDP, audio, or LED-strip symbol. |
+| Light wire differential | Settings and HA documents are unchanged. `/api/info` only appends the three `features` flags. |
+| Feasibility gate 1 | Not run. It needs an authorized device session with no mains load. |
+| Meter energy (G16) | Gated off. The counter mode stays unknown, so the reported energy is unavailable. |
+
+The gate 1 procedure is in [DESIGN.md](DESIGN.md) section 10.2. A build, a host test, or an offline
+script test does not prove that the firmware boots, that the relay or USB1 output behaves, or that
+the meter wiring is correct.
+
+The sections below record the stock firmware analysis and the device checks from 2026-11-04 and
+2026-11-05. They are historical evidence from the vendor images and the owner's unit. They are not
+results of this firmware. Each finding states whether it was observed on the owner's unit, read from
+a vendor image, or inferred.
 
 ## Sources
 

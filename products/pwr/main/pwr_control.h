@@ -1,0 +1,50 @@
+/**
+ * PWR owner: the one task that owns GPIO7 and GPIO18 after app_main set them off. It runs the command queue with
+ * deadlines, the countdown, the protection checks, the meter poll, the record persistence, and the OTA gate. Other tasks
+ * reach it only through the functions below, which use the pure units in pwr_control_logic.h. The owner never waits
+ * for MQTT or the network before it writes flash.
+ * Owner: PWR integration. Contract: phase3-contract.md sections 3, 5, 6, and 10.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "cJSON.h"
+#include "esp_err.h"
+
+#include "pwr_control_logic.h"
+#include "pwr_types.h"
+
+/**
+ * Starts the owner at the early startup stage: creates its resources and task, reads the three records, initializes
+ * the meter driver, applies the boot policy, and waits for the owner to acknowledge. Returns ESP_OK when the owner
+ * runs. On a failure it returns an error, both outputs stay off, and every command gets 503.
+ */
+esp_err_t pwr_control_start(void);
+/** Returns true while the owner runs and accepts commands. False in safe mode and after a failed start. */
+bool pwr_control_ready(void);
+/** Copies the newest coherent power snapshot. Returns an all-zero snapshot (ready false) while the owner does not run. */
+void pwr_control_snapshot(pwr_snapshot_t *out);
+/**
+ * Submits one command and waits at most 500 ms for its result (HTTP and Home Assistant callers). Returns 200 done,
+ * 202 pending (started, not complete), or 400, 409, 503 for a refusal. Nothing changed after a 503 busy or expired result.
+ */
+pwr_result_t pwr_control_command(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds);
+/** Submits one command without a waiter (button and Touch producers). Returns 202 when admitted, else the refusal. */
+pwr_result_t pwr_control_command_async(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds);
+/**
+ * Requests the emergency off (P7). It sets an atomic flag, so it never waits for a queue slot, and then waits at most
+ * 500 ms until the owner latched the trip. Returns 200 when latched, 202 when the owner did not finish in time.
+ */
+pwr_result_t pwr_control_emergency(pwr_cmd_source_t source);
+/** Tells the owner that power or Touch settings changed. Sets a flag and wakes the owner, so it never blocks and never loses a change. */
+void pwr_control_settings_changed(void);
+/** Runs the OTA gate handshake. See pd_ext_ota() in pd_ext.h. */
+void pwr_control_ota(bool active);
+/** Returns the plain-language error text of a refused or failed result. The text is empty for 200 and 202. */
+const char *pwr_result_text(pwr_result_t result);
+
+/** Appends the "power" object of one snapshot to root. Used for /api/state, the WebSocket, and the Home Assistant state. Returns false on allocation failure. */
+bool pwr_state_add_json(cJSON *root, const pwr_snapshot_t *snapshot);

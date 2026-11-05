@@ -1,6 +1,7 @@
 /**
- * Private helpers of the Home Assistant module that the extension Home Assistant code uses. Private to
- * components/pd_common. Owner: ha. Implemented in pd_ha.c.
+ * Private helpers of the Home Assistant module that the extension Home Assistant code uses: the light extension in
+ * this component and the power extension in products/pwr/main. Not part of the public interface. Owner: ha.
+ * Implemented in pd_ha.c.
  */
 #pragma once
 

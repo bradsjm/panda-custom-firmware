@@ -6,6 +6,8 @@
 # the network, Docker, or the real dist/ and build/ folders. Rejection cases also assert that the stub log is empty.
 # gen_corpus.py writes a corpus of product.conf and CMakeLists.txt files with expected results from an independent model.
 # fake_stock_ws.py serves the stock Jetpack v2 /ws and POST /ota flow on 127.0.0.1 for the upload client tests.
+# Sections 9b and 13 cover the family-aware packaging and the PWR product files, install, and restore scripts. They send
+# SIGTERM to a script whose curl stub hangs, and they use synthetic ESP32-C2 images with valid checksums.
 # Justification rule: each numbered group names the contract it protects, a plausible defect it detects, and the stronger
 # coverage that is absent. test/host/ota/test_ota.c builds a synthetic image head and checks the project field only.
 # It therefore validates image-head handling only. For shell code, these tests are the only coverage for product
@@ -52,8 +54,25 @@ case "$url" in
         if [ -e "$STUB_DIR/uploaded" ]; then body="${STUB_INFO_AFTER:-}"; else body="${STUB_INFO_BEFORE:-}"; fi
         [ -n "$body" ] || exit 22
         printf '%s' "$body"; exit 0 ;;
-    */ota) : >"$STUB_DIR/uploaded"; printf '{}\n%s' "${STUB_OTA_CODE:-200}"; exit 0 ;;
-    https://*) if [ -n "$out" ]; then echo stock-image >"$out"; fi; exit 0 ;;
+    */get_state)
+        if [ -e "$STUB_DIR/uploaded" ]; then body="${STUB_STATE_AFTER:-}"; else body="${STUB_STATE_BEFORE:-}"; fi
+        [ -n "$body" ] || exit 22
+        printf '%s' "$body"; exit 0 ;;
+    */setotadata | */ota)
+        # STUB_HANG blocks until the test signals the script. STUB_CURL_RC is a curl failure, for example 28 for a timeout.
+        if [ -n "${STUB_HANG:-}" ]; then
+            : >"$STUB_DIR/hang"
+            for ((i = 0; i < 300; i++)); do PATH="$REAL_PATH" sleep 0.1; done
+            exit 0
+        fi
+        if [ -n "${STUB_CURL_RC:-}" ]; then exit "$STUB_CURL_RC"; fi
+        : >"$STUB_DIR/uploaded"
+        case "$url" in
+            */setotadata) printf '%s\n%s' "${STUB_SETOTA_BODY-update succeed}" "${STUB_OTA_CODE:-200}" ;;
+            *) printf '{}\n%s' "${STUB_OTA_CODE:-200}" ;;
+        esac
+        exit 0 ;;
+    https://*) if [ -n "$out" ]; then if [ -n "${STUB_DL_FILE:-}" ]; then cp "$STUB_DL_FILE" "$out"; else echo stock-image >"$out"; fi; fi; exit 0 ;;
     */) if [ "${STUB_STOCK_PAGE:-0}" = 1 ]; then echo "<title>${STUB_STOCK_TITLE:-Panda Status V1}</title>"; exit 0; fi; exit 22 ;;
 esac
 exit 22
@@ -84,8 +103,9 @@ chmod +x "$STUBS"/*
 
 # Clears the stub log, the upload flag, and the STUB_* answers.
 reset() {
-    : >"$STUB_LOG"; rm -f "$STUB_DIR/uploaded"
+    : >"$STUB_LOG"; rm -f "$STUB_DIR/uploaded" "$STUB_DIR/hang"
     unset STUB_INFO_BEFORE STUB_INFO_AFTER STUB_STOCK_PAGE STUB_STOCK_TITLE STUB_OTA_CODE STUB_SHA STUB_BUILD_OUT STUB_BUILD_SIZE
+    unset STUB_STATE_BEFORE STUB_STATE_AFTER STUB_SETOTA_BODY STUB_CURL_RC STUB_HANG STUB_DL_FILE
 }
 # Runs a command in a directory with the stubs first on PATH. Sets OUT (stdout and stderr) and RC.
 run() { local cwd="$1"; shift; OUT=$(cd "$cwd" && PATH="$STUBS:$REAL_PATH" timeout 30 "$@" 2>&1); RC=$?; }
@@ -486,6 +506,94 @@ t_has "checksums cover the image" "$(cat "$B/dist/alpha/SHA256SUMS.txt")" "alpha
 reset; export STUB_BUILD_OUT="$B/build/alpha/alpha_fw.bin" STUB_BUILD_SIZE=5000
 run / "$B/tools/build.sh" alpha; t_rc "build refuses an image larger than app0" 1; t_has "build names the size error" "$OUT" "does not fit the app slot"
 
+# ---- 9b. build script: install files, checksum order, family, slot boundary ----------------------------------------------
+# Contract: SHA256SUMS.txt lists the app image and then each install/*.bin file in byte order. The ZIP holds the app image,
+# every install file in byte order, and SHA256SUMS.txt last. A product whose install/ folder holds only documents, or
+# nothing, still packages. A name with a space or a leading - is one name. A product with set(PD_FAMILY power) skips the Bun
+# UI build and a light product, or a product without the line, still runs it. A malformed PD_FAMILY line stops the build
+# before bun or docker. An image of exactly the app0 size packages and one more byte fails.
+# Defect: ls-based lists that fail on a documents-only folder or split a name at a space, a locale-dependent order that
+# changes the checksum file between hosts, an off-by-one in the slot check, or a Bun run for a family without a web UI.
+# Gap: docker and bun are stubs, so no CMake or real UI build runs. The comparison with the old script ran once against
+# git 0760d60 and is not repeated here: the expected order below comes from an independent Python model.
+# Writes a product with the power family: add_family_product <repo> <name> <project> <family line> <app0 size> .
+add_family_product() {
+    add_product "$1" "$2" "$3" 1.0.0 "$2.local"
+    printf 'cmake_minimum_required(VERSION 3.16)\nset(PROJECT_VER "1.0.0")\n%s\ninclude($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(%s)\n' "$4" "$3" >"$1/products/$2/CMakeLists.txt"
+    printf 'Name,Type,SubType,Offset,Size\nnvs,data,nvs,0x9000,0x5000\napp0,app,ota_0,0x10000,%s\n' "$5" >"$1/products/$2/partitions.csv"
+}
+# Lists the entries of a ZIP, one per line, in archive order.
+zip_names() { python3 -c 'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$1"; }
+G=$(new_repo)
+add_family_product "$G" docsonly docs_fw "set(PD_FAMILY power)" 0x140000; rm -f "$G/products/docsonly/install/"*; echo "steps" >"$G/products/docsonly/install/INSTALL.md"
+add_family_product "$G" emptyinst empty_fw "set(PD_FAMILY power)" 0x140000; rm -f "$G/products/emptyinst/install/"*
+add_family_product "$G" multi multi_fw "set(PD_FAMILY light)" 0x140000
+rm -f "$G/products/multi/install/"*
+for n in b.bin a.bin Z.md "z last.bin" "-dash.bin" "mid dle.md" boot.bin; do printf 'content of %s\n' "$n" >"$G/products/multi/install/$n"; done
+reset; export STUB_BUILD_OUT="$G/build/docsonly/docs_fw.bin" STUB_BUILD_SIZE=100
+run / "$G/tools/build.sh" docsonly; LOG=$(cat "$STUB_LOG")
+t_rc "docs-only install folder packages" 0
+t_eq "docs-only package lists the app image alone in the checksums" "$(awk '{print $2}' "$G/dist/docsonly/SHA256SUMS.txt")" "docs_fw.bin"
+t_eq "docs-only zip holds the app, the document, and the checksums in order" "$(zip_names "$G/dist/docsonly/docs_fw-1.0.0.zip" | paste -sd, -)" "docs_fw.bin,INSTALL.md,SHA256SUMS.txt"
+t_eq "docs-only dist folder holds the same files" "$(cd "$G/dist/docsonly" && LC_ALL=C ls | paste -sd, -)" "INSTALL.md,SHA256SUMS.txt,docs_fw-1.0.0.zip,docs_fw.bin"
+t_eq "docs-only checksum is the real hash of the image" "$(cut -d' ' -f1 "$G/dist/docsonly/SHA256SUMS.txt")" "$(PATH="$REAL_PATH" sha256sum "$G/dist/docsonly/docs_fw.bin" | cut -d' ' -f1)"
+t_lacks "power product runs no Bun" "$LOG" "bun"; t_has "power product still runs the container build" "$LOG" "docker run"
+reset; export STUB_BUILD_OUT="$G/build/emptyinst/empty_fw.bin" STUB_BUILD_SIZE=100
+run / "$G/tools/build.sh" emptyinst
+t_rc "empty install folder packages" 0
+t_eq "empty install zip holds the app and the checksums" "$(zip_names "$G/dist/emptyinst/empty_fw-1.0.0.zip" | paste -sd, -)" "empty_fw.bin,SHA256SUMS.txt"
+t_eq "empty install checksums list the app" "$(awk '{print $2}' "$G/dist/emptyinst/SHA256SUMS.txt")" "empty_fw.bin"
+reset; export STUB_BUILD_OUT="$G/build/multi/multi_fw.bin" STUB_BUILD_SIZE=100
+run / "$G/tools/build.sh" multi; LOG=$(cat "$STUB_LOG")
+t_rc "multi-file install packages" 0; t_has "light family still runs Bun" "$LOG" "bun install --frozen-lockfile"
+# Independent model of the byte order: bytes sort, not the locale.
+EXP_ZIP=$(python3 -c 'import os,sys; fs=sorted(os.listdir(sys.argv[1]), key=lambda n: n.encode()); print(",".join(["multi_fw.bin"]+fs+["SHA256SUMS.txt"]))' "$G/products/multi/install")
+EXP_SUMS=$(python3 -c 'import os,sys; fs=sorted((n for n in os.listdir(sys.argv[1]) if n.endswith(".bin")), key=lambda n: n.encode()); print(",".join(["multi_fw.bin"]+fs))' "$G/products/multi/install")
+t_eq "zip entries follow the byte order of the install files" "$(zip_names "$G/dist/multi/multi_fw-1.0.0.zip" | paste -sd, -)" "$EXP_ZIP"
+t_eq "zip order is explicit: app, -dash.bin, Z.md, a.bin, b.bin, boot.bin, mid dle.md, z last.bin, checksums" "$EXP_ZIP" "multi_fw.bin,-dash.bin,Z.md,a.bin,b.bin,boot.bin,mid dle.md,z last.bin,SHA256SUMS.txt"
+t_eq "checksum names follow the byte order of the .bin files and skip documents" "$(sed 's/^[0-9a-f]*  //' "$G/dist/multi/SHA256SUMS.txt" | paste -sd, -)" "$EXP_SUMS"
+t_eq "checksum file has one 64-digit hash per listed name" "$(grep -cE '^[0-9a-f]{64}  [^ ]' "$G/dist/multi/SHA256SUMS.txt")" "6"
+BADSUM=0
+while IFS= read -r L; do
+    H=${L%%  *}; N=${L#*  }
+    [ "$H" = "$(PATH="$REAL_PATH" sha256sum -- "$G/dist/multi/$N" | cut -d' ' -f1)" ] || BADSUM=$((BADSUM + 1))
+done <"$G/dist/multi/SHA256SUMS.txt"
+t_eq "every listed hash matches its file in dist, including names with a space or a leading dash" "$BADSUM" "0"
+t_eq "the zip holds the install files unchanged" "$(python3 - "$G/dist/multi/multi_fw-1.0.0.zip" "$G/products/multi/install" <<'PY'
+import os, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1]); d = sys.argv[2]; bad = 0
+for n in os.listdir(d): bad += z.read(n) != open(os.path.join(d, n), "rb").read()
+print(bad)
+PY
+)" "0"
+# Slot boundary: the power app0 size 0x140000 is 1310720 bytes.
+add_family_product "$G" slot slot_fw "set(PD_FAMILY power)" 0x140000; rm -f "$G/products/slot/install/"*; echo x >"$G/products/slot/install/INSTALL.md"
+reset; export STUB_BUILD_OUT="$G/build/slot/slot_fw.bin" STUB_BUILD_SIZE=1310720
+run / "$G/tools/build.sh" slot
+t_rc "image of exactly the app0 size packages" 0; t_has "boundary report names 100 percent" "$OUT" "app image: 1310720 bytes of 1310720 slot bytes (100%)"
+reset; export STUB_BUILD_OUT="$G/build/slot/slot_fw.bin" STUB_BUILD_SIZE=1310721
+run / "$G/tools/build.sh" slot
+t_rc "image one byte over the app0 size fails" 1; t_has "one byte over names the size error" "$OUT" "does not fit the app slot"
+t_eq "oversized image leaves no package" "$([ -e "$G/dist/slot/SHA256SUMS.txt" ] && echo found || echo none)" "none"
+# A malformed or repeated family line stops the build before bun or docker.
+for variant in 'set(PD_FAMILY "power")' 'set(PD_FAMILY gas)' 'set(PD_FAMILY)' 'set(PD_FAMILY power extra)' 'set(PD_FAMILY power) # note'; do
+    rm -rf "$G/products/famx"; add_family_product "$G" famx famx_fw "$variant" 0x140000
+    reset; run / "$G/tools/build.sh" famx
+    t_rc "build refuses the family line [$variant]" 1; t_has "family line [$variant] names the rule" "$OUT" "PD_FAMILY"
+    t_nocalls "family line [$variant] makes no bun or docker call"
+done
+rm -rf "$G/products/famx"; add_family_product "$G" famx famx_fw "set(PD_FAMILY power)
+set(PD_FAMILY light)" 0x140000
+reset; run / "$G/tools/build.sh" famx
+t_rc "build refuses two family lines" 1; t_has "two family lines name the rule" "$OUT" "more than one"; t_nocalls "two family lines make no call"
+# A valid line with extra spaces is accepted, and light stays on the Bun path.
+rm -rf "$G/products/famx"; add_family_product "$G" famx famx_fw "set(PD_FAMILY  light)" 0x140000
+reset; export STUB_BUILD_OUT="$G/build/famx/famx_fw.bin" STUB_BUILD_SIZE=100
+run / "$G/tools/build.sh" famx; t_rc "spaced family line builds" 0; t_has "spaced light family runs Bun" "$(cat "$STUB_LOG")" "bun run build"
+# Malformed product metadata stops before any external work, also for a power product.
+rm -rf "$G/products/famx"; add_family_product "$G" famx famx_fw "set(PD_FAMILY power)" 0x140000; printf 'DEFAULT_HOST = x\n' >"$G/products/famx/product.conf"
+reset; run / "$G/tools/build.sh" famx; t_rc "power product with bad metadata is refused" 1; t_nocalls "bad power metadata makes no call"
+
 # ---- 10. real repository -------------------------------------------------------------------------------------------------
 # Contract: the real repository loads status and lists the implemented targets, including the Jetpack v2 maintenance
 # firmware. It keeps stock network code in products/<product>/tools instead of tools/.
@@ -660,6 +768,344 @@ t_rc "stock_ws exits 5 when no result arrives" 5
 wait "$FAKE_PID" 2>/dev/null || true
 t_eq "stock_ws sends no restart after a timeout" "$(fake_value "$TMP/ws-quiet" reset)" "no"
 t_eq "the fake device saw no protocol error on a timeout" "$(fake_value "$TMP/ws-quiet" error)" ""
+
+# ---- 13. PWR metadata, packaging, stock install and restore --------------------------------------------------------------
+# Contract: the real products/pwr metadata resolves to project panda_pwr_open, version 0.1.0, host pandapwr.local. Its
+# partition table has the five stock rows, and its install folder holds documents only. The first install checks the image
+# (C2 chip, revision, flash setting, size, checksums, project) before any network call. It probes the stock /get_state, and
+# it refuses an open /api/info answer and any unrecognized stock answer. It sends one raw POST to /setotadata, needs HTTP 200
+# and the exact text `update succeed`, and then tells the owner to power-cycle by hand. The restore checks the pinned
+# SHA-256 and the stock image header first, then needs /api/info of this project on esp32c2, sends POST /ota with
+# OTA-Type: ota_fw, and reports a missing stock answer as not confirmed. No script restarts the device, calls a flash
+# tool, or repeats an upload.
+# Defect: an upload before the image check, an install on a device that already runs the open firmware (it would overwrite
+# the only other slot), a stock answer accepted by any 200, a partial or wrong upload reported as success, a claim that the
+# new firmware boots, an automatic restart, a repeated upload, or a restore without the pinned hash. A wrong image or device
+# would be written, or a failed write would look like success.
+# Gap: curl is a stub, so TLS, real timing, and the stock device are untested. The images are synthetic with a valid
+# checksum and SHA-256, not a build output. No test downloads the real stock file: the pinned hash was taken once from the
+# published file (HTTP 200, 795056 bytes) and image_check.py accepted that file. Nothing here approves a device write.
+PW=$(new_repo); mkdir -p "$PW/products/pwr"
+cp -r "$ROOT/products/pwr/CMakeLists.txt" "$ROOT/products/pwr/product.conf" "$ROOT/products/pwr/partitions.csv" \
+    "$ROOT/products/pwr/install" "$ROOT/products/pwr/tools" "$PW/products/pwr/"
+PWPROJECT="panda_pwr_open"; PWIMAGE="$PW/dist/pwr/$PWPROJECT.bin"
+PWPINNED="0244421e663c5fc0c8251cc2b87692bf366ae99db6e78102baf6a3aa669801ec"
+STOCK_STATE='{"fw_version":"08a40b2-dirty Jan 13 2025 12:30:28","connected":"1","ap_ssid":"PandaPWR_ABCDE","ap_pwd":"SECRET-AP-PW","sta_ip":"10.0.0.8"}'
+# Writes an ESP32 app image with a valid segment checksum and appended SHA-256, and with the header fields the PWR checks.
+# pwrimage <file> <project> <chip> <min rev> <max rev> <size> [corruption: none|checksum|sha|nohash|nodesc] [mode] [params]
+pwrimage() {
+    mkdir -p "$(dirname "$1")"
+    python3 - "$@" <<'PY'
+import hashlib, struct, sys
+path, project, chip, minrev, maxrev, size = sys.argv[1:7]
+corrupt = sys.argv[7] if len(sys.argv) > 7 else "none"
+mode = int(sys.argv[8], 0) if len(sys.argv) > 8 else 2
+params = int(sys.argv[9], 0) if len(sys.argv) > 9 else 0x2F
+size = int(size)
+total = (size - 32) // 16 * 16
+data = bytearray(total - 33)
+if corrupt != "nodesc":
+    struct.pack_into("<I", data, 0, 0xABCD5432)
+for off, val in ((0x10, "1.2.3"), (0x30, project), (0x50, "19:00:00"), (0x60, "Nov 3 2026")):
+    data[off:off + len(val)] = val.encode()
+head = bytearray(24)
+head[0], head[1], head[2], head[3] = 0xE9, 1, mode, params
+struct.pack_into("<H", head, 12, int(chip))
+struct.pack_into("<H", head, 15, int(minrev))
+struct.pack_into("<H", head, 17, int(maxrev))
+head[23] = 0 if corrupt == "nohash" else 1
+seg = struct.pack("<II", 0x3C000020, len(data)) + bytes(data)
+chk = 0xEF
+for b in data:
+    chk ^= b
+body = bytes(head) + seg
+body += bytes(total - 1 - len(body)) + bytes([chk ^ 0xFF if corrupt == "checksum" else chk])
+digest = hashlib.sha256(body).digest()
+if corrupt == "sha":
+    digest = bytes([digest[0] ^ 1]) + digest[1:]
+out = body + digest
+out += bytes(size - len(out))
+open(path, "wb").write(out)
+PY
+}
+# Checks each rule of the real PWR files.
+t_eq "real list includes pwr" "$(bash -c 'source "$1/tools/product.sh"; product_list | grep -c "^pwr$"' _ "$ROOT")" "1"
+sh_in "$PW" "product_load pwr; $SHOW"
+t_eq "real pwr metadata" "$OUT" "pwr|$PW/products/pwr|$PWPROJECT|0.1.0|pandapwr.local"
+t_eq "pwr product.conf has exactly one setting line" "$(grep -vE '^(#|$)' "$ROOT/products/pwr/product.conf")" "DEFAULT_HOST=pandapwr.local"
+t_eq "pwr partition rows are the stock rows" "$(grep -vE '^(#|$)' "$ROOT/products/pwr/partitions.csv" | paste -sd' ' -)" \
+    "nvs,data,nvs,0x9000,0x5000 otadata,data,ota,0xe000,0x2000 app0,app,ota_0,0x10000,0x140000 app1,app,ota_1,0x150000,0x140000 spiffs,data,spiffs,0x290000,0x170000"
+t_eq "pwr install folder holds only INSTALL.md" "$(cd "$ROOT/products/pwr/install" && LC_ALL=C ls -A | paste -sd, -)" "INSTALL.md"
+t_has "pwr CMake sets the power family" "$(cat "$ROOT/products/pwr/CMakeLists.txt")" "set(PD_FAMILY power)"
+SDK="$ROOT/products/pwr/sdkconfig.defaults"
+t_eq "sdkconfig.defaults assigns each key once" "$(grep -oE '^CONFIG_[A-Z0-9_]+' "$SDK" | sort | uniq -d | paste -sd, -)" ""
+for kv in 'CONFIG_IDF_TARGET="esp32c2"' CONFIG_XTAL_FREQ_26=y CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y CONFIG_ESPTOOLPY_FLASHMODE_DIO=y \
+    CONFIG_ESPTOOLPY_FLASHFREQ_60M=y CONFIG_MMU_PAGE_SIZE_64KB=y CONFIG_ESP32C2_REV_MIN_1=y CONFIG_PARTITION_TABLE_CUSTOM=y \
+    'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"' CONFIG_COMPILER_OPTIMIZATION_SIZE=y CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n \
+    CONFIG_HTTPD_WS_SUPPORT=y CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024 CONFIG_HTTPD_MAX_URI_LEN=512 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y \
+    CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n \
+    CONFIG_ESP_TASK_WDT_INIT=y CONFIG_ESP_TASK_WDT_PANIC=y CONFIG_ESP_TASK_WDT_TIMEOUT_S=5 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y \
+    CONFIG_LOG_DEFAULT_LEVEL_INFO=y CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096 \
+    CONFIG_LWIP_IPV6=n CONFIG_LWIP_MAX_SOCKETS=8 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=2880 CONFIG_LWIP_TCP_WND_DEFAULT=2880 \
+    CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=6 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=6 \
+    CONFIG_ESP_WIFI_RX_BA_WIN=6 CONFIG_ESP_WIFI_IRAM_OPT=n CONFIG_ESP_WIFI_RX_IRAM_OPT=n CONFIG_FREERTOS_IN_IRAM=y \
+    CONFIG_ESP_SYSTEM_IN_IRAM=y CONFIG_SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM=y CONFIG_SPI_FLASH_AUTO_SUSPEND=y; do
+    t_eq "sdkconfig.defaults has $kv" "$(grep -cxF "$kv" "$SDK")" "1"
+done
+for k in CONFIG_ESP_TLS_INSECURE CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY CONFIG_ESPTOOLPY_FLASHFREQ_80M CONFIG_IDF_TARGET_ESP32C3 \
+    CONFIG_ESP_TASK_WDT_EN=n CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y; do
+    t_eq "sdkconfig.defaults does not set $k" "$(grep -cE "^$k" "$SDK")" "0"
+done
+
+# Real PWR files through the build script: no Bun, one image, documents only in the package.
+reset; export STUB_BUILD_OUT="$PW/build/pwr/$PWPROJECT.bin" STUB_BUILD_SIZE=1310720
+run / "$PW/tools/build.sh" pwr fullclean; LOG=$(cat "$STUB_LOG")
+t_rc "real pwr metadata builds through the script" 0; t_lacks "real pwr build runs no Bun" "$LOG" "bun"
+t_has "real pwr build reports the full slot" "$OUT" "app image: 1310720 bytes of 1310720 slot bytes (100%)"
+t_has "real pwr build names the package" "$OUT" "package: dist/pwr/$PWPROJECT-0.1.0.zip"
+t_eq "real pwr zip holds the image, the install document, and the checksums" "$(zip_names "$PW/dist/pwr/$PWPROJECT-0.1.0.zip" | paste -sd, -)" "$PWPROJECT.bin,INSTALL.md,SHA256SUMS.txt"
+t_eq "real pwr checksums list the image only" "$(awk '{print $2}' "$PW/dist/pwr/SHA256SUMS.txt")" "$PWPROJECT.bin"
+t_has "real pwr build passes the container build the product folder" "$LOG" "idf.py -C products/pwr -B build/pwr"
+reset; export STUB_BUILD_OUT="$PW/build/pwr/$PWPROJECT.bin" STUB_BUILD_SIZE=1310721
+run / "$PW/tools/build.sh" pwr; t_rc "real pwr build refuses one byte over app0" 1; t_has "real pwr oversize names the slot" "$OUT" "does not fit the app slot"
+
+# -- first install ----------------------------------------------------------------------------------------------------------
+INST="$PW/tools/install-from-stock.sh"
+reset
+run "$DECOY" "$INST" pwr; t_rc "pwr install needs a host" 1; t_has "pwr install usage" "$OUT" "Usage"; t_nocalls "pwr install without a host makes no call"
+run / bash "$PW/products/pwr/tools/install-from-stock.sh"; t_rc "pwr local install needs a host" 1; t_nocalls "pwr local install without a host makes no call"
+run / bash "$PW/products/pwr/tools/install-from-stock.sh" ''; t_rc "pwr local install refuses an empty host" 1; t_nocalls "empty pwr host makes no call"
+run / bash "$PW/products/pwr/tools/install-from-stock.sh" h extra; t_rc "pwr local install refuses extra arguments" 1; t_nocalls "extra pwr argument makes no call"
+for bad in 'a/b' '-x' 'h;x' 'h h' '10.0.0.1/ota' 'h?x' 'h@x' 'h:99999999'; do
+    run / bash "$PW/products/pwr/tools/install-from-stock.sh" "$bad"
+    t_rc "pwr install refuses the host [$bad]" 1; t_has "pwr host [$bad] names the rule" "$OUT" "not a host name or IPv4 address"; t_nocalls "pwr host [$bad] makes no call"
+done
+pwrimage "$PWIMAGE" "$PWPROJECT" 12 100 299 4096
+rm -f "$PWIMAGE"; run / "$INST" pwr 10.0.0.8
+t_rc "pwr install without an image" 1; t_has "pwr install names the missing image" "$OUT" "$PWPROJECT.bin not found"; t_nocalls "missing pwr image makes no call"
+# Every image rule stops before any network call. Each row: description, then the pwrimage arguments after the file name.
+while IFS='|' read -r desc args want; do
+    [ -n "$desc" ] || continue
+    reset; eval "pwrimage \"\$PWIMAGE\" $args"
+    run / "$INST" pwr 10.0.0.8
+    t_rc "pwr install refuses $desc" 1; t_has "pwr install $desc names the rule" "$OUT" "$want"; t_nocalls "pwr install $desc makes no call"
+done <<'EOT'
+an image of another project|other_fw 12 100 299 4096|is for project other_fw, but panda_pwr_open is expected
+the stock project|panda_pwr 12 100 299 4096|is for project panda_pwr, but panda_pwr_open is expected
+an ESP32-C3 image|panda_pwr_open 5 100 299 4096|declares chip ID 5, but Panda PWR is chip ID 12
+chip ID 0|panda_pwr_open 0 100 299 4096|declares chip ID 0
+a minimum revision above v1.2|panda_pwr_open 12 103 299 4096|needs chip revision 103 or later
+a maximum revision below v1.2|panda_pwr_open 12 100 101 4096|supports chip revision 101 at most
+a flash mode other than DIO|panda_pwr_open 12 100 299 4096 none 3 0x2F|flash mode 0x03
+flash parameters of 2 MB|panda_pwr_open 12 100 299 4096 none 2 0x1F|flash parameters 0x1f
+a missing appended hash|panda_pwr_open 12 100 299 4096 nohash|no appended SHA-256
+a missing app description|panda_pwr_open 12 100 299 4096 nodesc|no app description
+a bad segment checksum|panda_pwr_open 12 100 299 4096 checksum|bad segment checksum
+a bad appended SHA-256|panda_pwr_open 12 100 299 4096 sha|bad appended SHA-256
+an image one byte above the app slot|panda_pwr_open 12 100 299 1310721|1310721 bytes, above the 1310720-byte limit
+EOT
+reset; head -c 256 /dev/zero >"$PWIMAGE"; run / "$INST" pwr 10.0.0.8
+t_rc "pwr install refuses a zero image" 1; t_has "pwr install names the missing header" "$OUT" "no ESP32 app image header"; t_nocalls "zero pwr image makes no call"
+reset; printf '\xe9' >"$PWIMAGE"; run / "$INST" pwr 10.0.0.8
+t_rc "pwr install refuses a one-byte image" 1; t_nocalls "one-byte pwr image makes no call"
+# An image of exactly the slot size passes the image rules. The device check, which fails here, comes next.
+reset; pwrimage "$PWIMAGE" "$PWPROJECT" 12 100 299 1310720
+run / "$INST" pwr 10.0.0.8
+t_rc "pwr install passes the image rules at the exact slot size" 1; t_has "pwr install reaches the device check" "$OUT" "is not the stock Panda PWR answer"
+t_lacks "pwr install does not refuse the slot size itself" "$OUT" "-byte limit"; t_lacks "pwr install sends nothing after a failed device check" "$(cat "$STUB_LOG")" "-X POST"
+# The device checks.
+pwrimage "$PWIMAGE" "$PWPROJECT" 12 100 299 8192
+reset; export STUB_INFO_BEFORE="$(info_json "$PWPROJECT" 0.1.0)" STUB_STATE_BEFORE="$STOCK_STATE"
+run / "$INST" pwr 10.0.0.8; LOG=$(cat "$STUB_LOG")
+t_rc "pwr install refuses a device that answers /api/info as the open firmware" 1; t_has "pwr install sends it to the update path" "$OUT" "Use tools/ota.sh pwr 10.0.0.8"
+t_lacks "pwr install does not probe that device for stock" "$LOG" "get_state"; t_lacks "pwr install does not upload to that device" "$LOG" "-X POST"
+for body in '{"fw_version":"x"}' '{"fw_version":"x","ap_ssid":"a"}' '{"fw_version":1,"ap_ssid":"a","sta_ip":"b"}' '[1,2]' 'not json' '"text"' '<html>captive portal</html>' '{}' 'null'; do
+    reset; export STUB_STATE_BEFORE="$body"
+    run / "$INST" pwr 10.0.0.8; LOG=$(cat "$STUB_LOG")
+    t_rc "pwr install refuses the /get_state answer [$body]" 1; t_has "pwr install names the stock probe [$body]" "$OUT" "is not the stock Panda PWR answer"
+    t_lacks "pwr install uploads nothing after [$body]" "$LOG" "-X POST"
+done
+reset; run / "$INST" pwr 10.0.0.8; LOG=$(cat "$STUB_LOG")
+t_rc "pwr install refuses a device without /get_state" 1; t_lacks "pwr install uploads nothing without /get_state" "$LOG" "-X POST"
+# Success: a stock device, one raw upload to /setotadata, no restart.
+reset; export STUB_STATE_BEFORE="$STOCK_STATE" STUB_INFO_BEFORE="Redirect to the captive portal"
+run / "$INST" pwr 10.0.0.8; LOG=$(cat "$STUB_LOG")
+t_rc "pwr install of a stock device succeeds" 0
+t_has "pwr install reports the stock version only" "$OUT" "device: stock Panda PWR firmware 08a40b2-dirty Jan 13 2025 12:30:28 at 10.0.0.8"
+t_lacks "pwr install does not print the SoftAP password" "$OUT" "SECRET-AP-PW"; t_lacks "pwr install does not log the SoftAP password" "$LOG" "SECRET-AP-PW"
+t_has "pwr install uploads raw to /setotadata" "$LOG" "-X POST -H Content-Type: application/octet-stream --data-binary @$PWIMAGE http://10.0.0.8/setotadata"
+t_has "pwr install bounds the upload at 300 seconds" "$LOG" "-m 300 -w"
+t_lacks "pwr install sends no OTA-Type header" "$LOG" "OTA-Type"; t_lacks "pwr install sends no multipart form" "$LOG" " -F "; t_lacks "pwr install sends no form flag" "$LOG" "--form"
+t_eq "pwr install sends exactly one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+BEFORE=${LOG%%-X POST*}; t_has "pwr install probes /get_state before the upload" "$BEFORE" "http://10.0.0.8/get_state"
+t_has "pwr install checks /api/info before the upload" "$BEFORE" "http://10.0.0.8/api/info"
+t_has "pwr install says the slot is selected" "$OUT" "selected the inactive slot"
+t_has "pwr install asks for a manual power cycle" "$OUT" "power-cycle the PWR by hand"
+t_has "pwr install says it did not check the boot" "$OUT" "has NOT confirmed that the open firmware boots"
+t_lacks "pwr install does not claim a running firmware" "$OUT" "running:"; t_lacks "pwr install does not claim a successful boot" "$OUT" "booted"
+t_lacks "pwr install does not restart the device" "$LOG" "restart"; t_lacks "pwr install calls no reset route" "$LOG" "/cmd"
+t_lacks "pwr install never uses the stock form route" "$LOG" "/set "; t_lacks "pwr install never uses the stock OTA route of the open firmware" "$LOG" "/ota"
+t_lacks "pwr install calls no flash tool" "$LOG" "esptool"; t_lacks "pwr install calls no remote shell" "$LOG" "ssh"
+# The same flow through the root dispatcher with the default product script.
+reset; export STUB_STATE_BEFORE="$STOCK_STATE"
+run / "$PW/tools/install-from-stock.sh" pwr 10.0.0.9; t_rc "pwr install through the dispatcher succeeds" 0
+t_has "pwr dispatcher forwards the host" "$(cat "$STUB_LOG")" "http://10.0.0.9/setotadata"
+# Failed or partial uploads: no success text, no repeated upload.
+while IFS='|' read -r desc code body want; do
+    [ -n "$desc" ] || continue
+    reset; export STUB_STATE_BEFORE="$STOCK_STATE" STUB_OTA_CODE="$code" STUB_SETOTA_BODY="$body"
+    run / "$INST" pwr 10.0.0.8
+    t_rc "pwr install reports $desc as an error" 1; t_has "pwr install $desc names the problem" "$OUT" "$want"
+    t_lacks "pwr install $desc does not print the success text" "$OUT" "upload accepted"; t_lacks "pwr install $desc does not ask for the power cycle" "$OUT" "Next: power-cycle"
+    t_eq "pwr install $desc sends one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+done <<'EOT'
+HTTP 500|500|update succeed|answered HTTP 500
+HTTP 404|404|not found|answered HTTP 404
+HTTP 200 with another text|200|update failed|exact text 'update succeed'
+HTTP 200 with no text|200||exact text 'update succeed'
+HTTP 200 with the text and a trailing space|200|update succeed |exact text 'update succeed'
+HTTP 200 with the text in capitals|200|UPDATE SUCCEED|exact text 'update succeed'
+HTTP 200 with a longer text|200|update succeed now|exact text 'update succeed'
+EOT
+# A body of two lines is not the exact text either. The table above cannot hold a newline.
+reset; export STUB_STATE_BEFORE="$STOCK_STATE" STUB_SETOTA_BODY=$'update succeed\nupdate succeed'
+run / "$INST" pwr 10.0.0.8
+t_rc "pwr install reports a two-line 200 body as an error" 1; t_has "pwr install two-line body names the problem" "$OUT" "exact text 'update succeed'"
+t_lacks "pwr install two-line body does not print the success text" "$OUT" "upload accepted"
+for rc in 28 7 52 56 18; do
+    reset; export STUB_STATE_BEFORE="$STOCK_STATE" STUB_CURL_RC="$rc"
+    run / "$INST" pwr 10.0.0.8
+    t_rc "pwr install reports curl exit $rc as an error" 1; t_has "pwr install curl $rc says the result is unknown" "$OUT" "curl exit $rc"
+    t_has "pwr install curl $rc warns against an early power cycle" "$OUT" "Do not power-cycle yet"
+    t_lacks "pwr install curl $rc prints no success text" "$OUT" "upload accepted"; t_lacks "pwr install curl $rc calls no flash tool" "$(cat "$STUB_LOG")" "esptool"
+done
+# Interruption: SIGTERM to the process group while the upload runs. Sets OUT and RC.
+# run_signal <marker> <cwd> <command ...>: starts the command in its own session, waits for the marker, sends SIGTERM to the group.
+run_signal() {
+    local marker="$1" cwd="$2"; shift 2
+    OUT=$(cd "$cwd" && PATH="$STUBS:$REAL_PATH" python3 - "$marker" "$@" <<'PY' 2>&1
+import os, signal, subprocess, sys, time
+marker, cmd = sys.argv[1], sys.argv[2:]
+p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, text=True)
+end = time.monotonic() + 15
+while time.monotonic() < end and not os.path.exists(marker):
+    time.sleep(0.02)
+os.killpg(p.pid, signal.SIGTERM)
+try:
+    out, _ = p.communicate(timeout=20)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL); out, _ = p.communicate(); out += "TIMEOUT\n"
+print(out, end=""); print("RC=%d" % p.returncode)
+PY
+    )
+    RC=${OUT##*RC=}; OUT=${OUT%RC=*}
+}
+reset; export STUB_STATE_BEFORE="$STOCK_STATE" STUB_HANG=1
+run_signal "$STUB_DIR/hang" / "$INST" pwr 10.0.0.8; LOG=$(cat "$STUB_LOG")
+t_rc "pwr install exits 143 after SIGTERM during the upload" 143
+t_has "pwr install reports the interruption" "$OUT" "INTERRUPTED"; t_has "pwr install says it did not restart the device" "$OUT" "did not restart the device and will not repeat the upload"
+t_lacks "pwr install does not print the success text after SIGTERM" "$OUT" "upload accepted"
+t_eq "pwr install made one upload before SIGTERM" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"; t_lacks "pwr install calls no flash tool after SIGTERM" "$LOG" "esptool"
+
+# -- restore ----------------------------------------------------------------------------------------------------------------
+RST="$PW/tools/restore-stock.sh"
+STOCKIMG="$TMP/pwr-stock-like.bin"; pwrimage "$STOCKIMG" panda_pwr 12 100 199 795056
+PWTMP="$TMP/pwrtmp"; mkdir -p "$PWTMP"; export TMPDIR="$PWTMP"
+leftovers() { find "$PWTMP" -name 'panda-pwr-stock.*' | wc -l | tr -d ' '; }
+reset; run / bash "$PW/products/pwr/tools/restore-stock.sh" h extra; t_rc "pwr restore refuses extra arguments" 1; t_nocalls "extra pwr restore argument makes no call"
+for bad in 'a/b' '-x' 'h;x' 'h h'; do
+    reset; run / "$RST" pwr "$bad"; t_rc "pwr restore refuses the host [$bad]" 1; t_nocalls "pwr restore host [$bad] makes no call"
+done
+reset; export STUB_DL_FILE="$STOCKIMG"
+run / "$RST" pwr 10.0.0.8; LOG=$(cat "$STUB_LOG")
+t_rc "pwr restore refuses a wrong download hash" 1; t_has "pwr restore names the hash error" "$OUT" "SHA-256"
+t_lacks "pwr restore does not contact the device after a bad hash" "$LOG" "10.0.0.8"; t_eq "pwr restore removes its temporary file after a bad hash" "$(leftovers)" "0"
+t_has "pwr restore downloads only from the pinned URL over https" "$LOG" "--proto =https -m 300 -o"
+t_has "pwr restore uses the published URL" "$LOG" "https://raw.githubusercontent.com/bigtreetech/PandaPWR/master/Firmware/1.0.0.1/panda_pwr-v1.0.0.1.bin"
+# With the pinned hash accepted by the stub, the image header rules still stop the restore before any device call.
+while IFS='|' read -r desc args want; do
+    [ -n "$desc" ] || continue
+    reset; eval "pwrimage \"\$TMP/bad-stock.bin\" $args"; export STUB_DL_FILE="$TMP/bad-stock.bin" STUB_SHA="$PWPINNED"
+    run / "$RST" pwr 10.0.0.8; LOG=$(cat "$STUB_LOG")
+    t_rc "pwr restore refuses $desc" 1; t_has "pwr restore $desc names the rule" "$OUT" "$want"
+    t_lacks "pwr restore $desc does not contact the device" "$LOG" "10.0.0.8"; t_eq "pwr restore $desc removes its temporary file" "$(leftovers)" "0"
+done <<'EOT'
+an image of another project|panda_pwr_open 12 100 199 4096|is for project panda_pwr_open, but panda_pwr is expected
+an ESP32-C3 image|panda_pwr 5 100 199 4096|declares chip ID 5
+a minimum revision above v1.2|panda_pwr 12 103 199 4096|needs chip revision 103
+a bad segment checksum|panda_pwr 12 100 199 4096 checksum|bad segment checksum
+a bad appended SHA-256|panda_pwr 12 100 199 4096 sha|bad appended SHA-256
+an image above the app slot|panda_pwr 12 100 199 1310721|above the 1310720-byte limit
+EOT
+reset; export STUB_DL_FILE="$TMP/bad-stock.bin" STUB_SHA="$PWPINNED"; printf 'stock-image\n' >"$TMP/bad-stock.bin"
+run / "$RST" pwr 10.0.0.8; t_rc "pwr restore refuses a download that is no image" 1; t_lacks "pwr restore does not contact the device for a text file" "$(cat "$STUB_LOG")" "10.0.0.8"
+# Device identity.
+export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED"
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED"
+run / "$RST" pwr 10.0.0.8; t_rc "pwr restore needs /api/info" 1; t_has "pwr restore names the missing answer" "$OUT" "did not answer"; t_lacks "pwr restore does not upload without /api/info" "$(cat "$STUB_LOG")" "-X POST"
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$(info_json other_fw 1.0.0)"
+run / "$RST" pwr 10.0.0.8; t_rc "pwr restore refuses a device that runs another project" 1; t_has "pwr restore names the needed project" "$OUT" "the script needs $PWPROJECT"
+t_lacks "pwr restore does not upload to that device" "$(cat "$STUB_LOG")" "-X POST"
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE='{"project":"panda_pwr_open","version":"0.1.0","chip":"esp32c3","running":"app0"}'
+run / "$RST" pwr 10.0.0.8; t_rc "pwr restore refuses another chip" 1; t_has "pwr restore names the chip" "$OUT" "reports chip 'esp32c3'"
+t_lacks "pwr restore does not upload for another chip" "$(cat "$STUB_LOG")" "-X POST"
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE='{"project":"panda_pwr_open","version":"0.1.0","running":"app0"}'
+run / "$RST" pwr 10.0.0.8; t_rc "pwr restore refuses a device with no chip field" 1; t_lacks "pwr restore does not upload without a chip" "$(cat "$STUB_LOG")" "-X POST"
+# Success with the default host, then with an explicit host.
+OPENINFO='{"project":"panda_pwr_open","version":"0.1.0","chip":"esp32c2","running":"app0","build":"Nov 3 2026 19:00:00"}'
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_STATE_AFTER="$STOCK_STATE"
+run "$DECOY" "$RST" pwr; LOG=$(cat "$STUB_LOG")
+t_rc "pwr restore with the default host succeeds" 0; t_has "pwr restore uses the pwr default host" "$LOG" "http://pandapwr.local/api/info"
+t_has "pwr restore uploads to /ota of the default host" "$LOG" "-X POST -H OTA-Type: ota_fw -H Content-Type: application/octet-stream --data-binary @"; t_has "pwr restore posts to the default host" "$LOG" "http://pandapwr.local/ota"
+t_has "pwr restore bounds the upload at 300 seconds" "$LOG" "-m 300 -w"
+t_has "pwr restore reports stock" "$OUT" "running: stock Panda PWR firmware at pandapwr.local"; t_lacks "pwr restore does not print the SoftAP password" "$OUT$LOG" "SECRET-AP-PW"
+BEFORE=${LOG%%-X POST*}; t_lacks "pwr restore probes the stock page only after the upload" "$BEFORE" "get_state"
+t_eq "pwr restore sends exactly one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"; t_lacks "pwr restore never uses /setotadata" "$LOG" "setotadata"
+t_has "pwr restore says the image is verified" "$OUT" "verified (sha256 and image header ok)"; t_eq "pwr restore removes its temporary file" "$(leftovers)" "0"
+t_lacks "pwr restore calls no flash tool" "$LOG" "esptool"; t_lacks "pwr restore calls no remote shell" "$LOG" "ssh"
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_STATE_AFTER="$STOCK_STATE"
+run / "$RST" pwr 10.9.8.7; LOG=$(cat "$STUB_LOG")
+t_rc "pwr restore with an explicit host succeeds" 0; t_has "pwr restore uses the explicit host" "$LOG" "http://10.9.8.7/ota"; t_lacks "pwr restore does not use the default host" "$LOG" "pandapwr.local"
+# Upload errors and the missing stock answer.
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_STATE_AFTER="$STOCK_STATE" STUB_OTA_CODE=500
+run / "$RST" pwr 10.9.8.7; t_rc "pwr restore reports an upload error" 1; t_has "pwr restore prints the HTTP status" "$OUT" "HTTP 500"
+t_lacks "pwr restore does not wait after an error" "$(cat "$STUB_LOG")" "get_state"; t_eq "pwr restore removes its temporary file after an error" "$(leftovers)" "0"
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_STATE_AFTER="$STOCK_STATE" STUB_CURL_RC=28
+run / "$RST" pwr 10.9.8.7; t_rc "pwr restore reports a curl timeout" 1; t_has "pwr restore says the result is unknown" "$OUT" "result is unknown"; t_lacks "pwr restore does not claim stock after a timeout" "$OUT" "running:"
+# The 300 s wait is fixed in the script. The timeout cases run a fixture copy whose assignment is rewritten to 1 s.
+RSTSCRIPT="$PW/products/pwr/tools/restore-stock.sh"; cp "$RSTSCRIPT" "$RSTSCRIPT.orig"
+sed -i 's/^WAIT_SECONDS=300$/WAIT_SECONDS=1/' "$RSTSCRIPT"
+t_eq "restore fixture wait is rewritten to 1 s" "$(grep -c '^WAIT_SECONDS=1$' "$RSTSCRIPT")" "1"
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO"
+run / "$RST" pwr 10.9.8.7; LOG=$(cat "$STUB_LOG")
+t_rc "pwr restore without a stock answer exits 1" 1; t_has "pwr restore reports the result as not confirmed" "$OUT" "NOT CONFIRMED"
+t_has "pwr restore says that the timeout is not a proof of failure" "$OUT" "does not prove that the restore failed"; t_has "pwr restore keeps the recovery hint" "$OUT" "PandaPWR_XXXXX"
+t_lacks "pwr restore does not claim stock after a timeout wait" "$OUT" "running:"; t_eq "pwr restore sent one upload before the wait" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+t_has "pwr restore probed /get_state during the wait" "$LOG" "http://10.9.8.7/get_state"; t_lacks "pwr restore calls no flash tool during the wait" "$LOG" "esptool"
+for body in '{"fw_version":"x"}' 'not json' '<html>captive portal</html>'; do
+    reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_STATE_AFTER="$body"
+    run / "$RST" pwr 10.9.8.7; t_rc "pwr restore does not accept the stock probe answer [$body]" 1; t_has "pwr restore [$body] stays unconfirmed" "$OUT" "NOT CONFIRMED"
+done
+mv "$RSTSCRIPT.orig" "$RSTSCRIPT"
+t_eq "restore fixture wait is back to 300 s" "$(grep -c '^WAIT_SECONDS=300$' "$RSTSCRIPT")" "1"
+# Interruption of the restore upload removes the temporary file.
+reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_HANG=1
+run_signal "$STUB_DIR/hang" / "$RST" pwr 10.9.8.7; LOG=$(cat "$STUB_LOG")
+t_rc "pwr restore exits 143 after SIGTERM during the upload" 143; t_has "pwr restore reports the interruption" "$OUT" "INTERRUPTED"
+t_eq "pwr restore removes its temporary file after SIGTERM" "$(leftovers)" "0"; t_eq "pwr restore made one upload before SIGTERM" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+t_lacks "pwr restore calls no flash tool after SIGTERM" "$LOG" "esptool"
+unset TMPDIR; reset
+# Static rules for both scripts: no flash tool, no remote shell, no direct flash-region command, one pinned hash and URL.
+for k in install-from-stock restore-stock; do
+    CODE=$(grep -vE '^[[:space:]]*(#|echo)' "$ROOT/products/pwr/tools/$k.sh")
+    t_eq "pwr $k calls no flash tool, remote shell, or restart" "$(grep -cE 'esptool|write.flash|erase|idf\.py|[[:space:]]ssh |scp |wget|reboot|esp_restart|/cmd' <<<"$CODE")" "0"
+    t_eq "pwr $k posts exactly one upload" "$(grep -c -- '-X POST' <<<"$CODE")" "1"
+    t_eq "pwr $k never repeats an upload in a loop" "$(grep -cE '^[[:space:]]*(for|while|until)[^#]*(-X POST|setotadata|/ota)' <<<"$CODE")" "0"
+done
+t_has "pwr restore keeps the pinned hash" "$(cat "$ROOT/products/pwr/tools/restore-stock.sh")" "STOCK_SHA=\"$PWPINNED\""
+t_eq "pwr restore pins one URL" "$(grep -c 'raw.githubusercontent.com/bigtreetech/PandaPWR/master/Firmware/1.0.0.1/panda_pwr-v1.0.0.1.bin' "$ROOT/products/pwr/tools/restore-stock.sh")" "1"
+t_eq "pwr install holds no download URL" "$(grep -c 'https://' "$ROOT/products/pwr/tools/install-from-stock.sh")" "0"
+t_eq "pwr scripts reference no Jetpack or Status access point address" "$(grep -c '192.168.254.1' "$ROOT/products/pwr/tools/install-from-stock.sh" "$ROOT/products/pwr/tools/restore-stock.sh" | grep -vc ':0$')" "0"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]
