@@ -75,11 +75,11 @@ static bool same_settings(const pd_settings_t *a, const pd_settings_t *b) {
     if (a->version != b->version || a->setup_done != b->setup_done || a->ap_mode != b->ap_mode ||
         a->source != b->source || a->auto_address != b->auto_address ||
         a->ha_enabled != b->ha_enabled || a->ha_port != b->ha_port ||
-        a->ha_discovery != b->ha_discovery || a->power != b->power || a->mode != b->mode ||
-        a->brightness != b->brightness || a->idle_music != b->idle_music ||
-        a->reverse != b->reverse || a->standby_min != b->standby_min ||
-        a->finish_hold_min != b->finish_hold_min || a->led_count != b->led_count ||
-        a->color_order != b->color_order || a->current_ma != b->current_ma) {
+        a->ha_discovery != b->ha_discovery || a->light.power != b->light.power || a->light.mode != b->light.mode ||
+        a->light.brightness != b->light.brightness || a->light.idle_music != b->light.idle_music ||
+        a->light.reverse != b->light.reverse || a->light.standby_min != b->light.standby_min ||
+        a->light.finish_hold_min != b->light.finish_hold_min || a->light.led_count != b->light.led_count ||
+        a->light.color_order != b->light.color_order || a->light.current_ma != b->light.current_ma) {
         return false;
     }
     if (!SAME_TEXT(hostname) || !SAME_TEXT(lang) || !SAME_TEXT(sta_ssid) || !SAME_TEXT(sta_pass) ||
@@ -89,11 +89,11 @@ static bool same_settings(const pd_settings_t *a, const pd_settings_t *b) {
         return false;
     }
 #undef SAME_TEXT
-    if (!same_profile(&a->manual, &b->manual) || !same_music(&a->music, &b->music)) {
+    if (!same_profile(&a->light.manual, &b->light.manual) || !same_music(&a->light.music, &b->light.music)) {
         return false;
     }
     for (st = 0; st < PD_ST_COUNT; st++) {
-        if (!same_profile(&a->state[st], &b->state[st])) {
+        if (!same_profile(&a->light.state[st], &b->light.state[st])) {
             return false;
         }
     }
@@ -221,31 +221,31 @@ static void rnd_settings(pd_settings_t *s, int scale) {
     rnd_text(s->ha_pass, rnd_len(PD_LEN_PASS, 1, scale));
     s->ha_discovery = rnd_bool();
 
-    s->power = rnd_bool();
+    s->light.power = rnd_bool();
     // Only a valid source and mode pair: printer with a printer source, manual with ddp, manual or music with none.
-    if (s->source == PD_SRC_NONE) s->mode = (pd_mode_t)(PD_MODE_MANUAL + rnd_below(2));
-    else if (s->source == PD_SRC_DDP) s->mode = PD_MODE_MANUAL;
-    else s->mode = PD_MODE_PRINTER;
-    s->brightness = (uint8_t)rnd_below(101);
-    rnd_profile(&s->manual);
+    if (s->source == PD_SRC_NONE) s->light.mode = (pd_mode_t)(PD_MODE_MANUAL + rnd_below(2));
+    else if (s->source == PD_SRC_DDP) s->light.mode = PD_MODE_MANUAL;
+    else s->light.mode = PD_MODE_PRINTER;
+    s->light.brightness = (uint8_t)rnd_below(101);
+    rnd_profile(&s->light.manual);
     for (st = 0; st < PD_ST_COUNT; st++) {
-        rnd_profile(&s->state[st]);
+        rnd_profile(&s->light.state[st]);
     }
-    s->music.fx = (pd_music_fx_t)rnd_below(PD_MFX_COUNT);
-    s->music.color.r = (uint8_t)rnd_below(256);
-    s->music.color.g = (uint8_t)rnd_below(256);
-    s->music.color.b = (uint8_t)rnd_below(256);
-    s->music.palette = (pd_music_palette_t)rnd_below(PD_MPAL_COUNT);
-    s->music.brightness = (uint8_t)rnd_below(101);
-    s->music.speed = (uint8_t)(1 + rnd_below(100));
-    s->music.sensitivity = (uint8_t)(1 + rnd_below(100));
-    s->idle_music = rnd_bool();
-    s->reverse = rnd_bool();
-    s->standby_min = rnd_bool() ? 0 : (uint16_t)(5 + rnd_below(236));
-    s->finish_hold_min = (uint16_t)rnd_below(241);
-    s->led_count = (uint8_t)(1 + rnd_below(PD_LED_MAX));
-    s->color_order = (pd_color_order_t)rnd_below(6);
-    s->current_ma = (uint16_t)(100 + rnd_below(1101));
+    s->light.music.fx = (pd_music_fx_t)rnd_below(PD_MFX_COUNT);
+    s->light.music.color.r = (uint8_t)rnd_below(256);
+    s->light.music.color.g = (uint8_t)rnd_below(256);
+    s->light.music.color.b = (uint8_t)rnd_below(256);
+    s->light.music.palette = (pd_music_palette_t)rnd_below(PD_MPAL_COUNT);
+    s->light.music.brightness = (uint8_t)rnd_below(101);
+    s->light.music.speed = (uint8_t)(1 + rnd_below(100));
+    s->light.music.sensitivity = (uint8_t)(1 + rnd_below(100));
+    s->light.idle_music = rnd_bool();
+    s->light.reverse = rnd_bool();
+    s->light.standby_min = rnd_bool() ? 0 : (uint16_t)(5 + rnd_below(236));
+    s->light.finish_hold_min = (uint16_t)rnd_below(241);
+    s->light.led_count = (uint8_t)(1 + rnd_below(PD_LED_MAX));
+    s->light.color_order = (pd_color_order_t)rnd_below(6);
+    s->light.current_ma = (uint16_t)(100 + rnd_below(1101));
 }
 
 // Generates settings whose sparse record fits PD_RECORD_MAX. A draw with long texts for every
@@ -299,11 +299,11 @@ static void test_defaults(void) {
     CHECK(pd_settings_init() == ESP_OK);
     pd_settings_get(&s);
     CHECK(!strcmp(s.ap_ssid, "PandaStatus-DAF0"));
-    CHECK(s.led_count == 25 && s.brightness == 50 && s.current_ma == 600 && s.ha_port == 1883);
-    CHECK(s.music.fx == PD_MFX_PULSE && s.music.color.r == 0x00 && s.music.color.g == 0xb0 &&
-          s.music.color.b == 0xff && s.music.palette == PD_MPAL_FIXED && s.music.brightness == 100 &&
-          s.music.speed == 50 && s.music.sensitivity == 50);
-    CHECK(!s.idle_music);
+    CHECK(s.light.led_count == 25 && s.light.brightness == 50 && s.light.current_ma == 600 && s.ha_port == 1883);
+    CHECK(s.light.music.fx == PD_MFX_PULSE && s.light.music.color.r == 0x00 && s.light.music.color.g == 0xb0 &&
+          s.light.music.color.b == 0xff && s.light.music.palette == PD_MPAL_FIXED && s.light.music.brightness == 100 &&
+          s.light.music.speed == 50 && s.light.music.sensitivity == 50);
+    CHECK(!s.light.idle_music);
     CHECK(fake_nvs_writes == 0);               // first boot writes nothing
     j = json_now(true);
     a = cJSON_Parse(j);
@@ -396,15 +396,15 @@ static void test_music(void) {
     CHECK(apply("{\"light\":{\"mode\":\"music\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_MUSIC);
+    CHECK(s.light.mode == PD_MODE_MUSIC);
     // The whole music section applies and reports one light change.
     CHECK(apply("{\"light\":{\"music\":{\"effect\":\"beat\",\"color\":\"#123456\",\"palette\":\"beat\","
                 "\"brightness\":70,\"speed\":90,\"sensitivity\":10}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.music.fx == PD_MFX_BEAT && s.music.color.r == 0x12 && s.music.color.g == 0x34 &&
-          s.music.color.b == 0x56 && s.music.palette == PD_MPAL_BEAT && s.music.brightness == 70 &&
-          s.music.speed == 90 && s.music.sensitivity == 10);
+    CHECK(s.light.music.fx == PD_MFX_BEAT && s.light.music.color.r == 0x12 && s.light.music.color.g == 0x34 &&
+          s.light.music.color.b == 0x56 && s.light.music.palette == PD_MPAL_BEAT && s.light.music.brightness == 70 &&
+          s.light.music.speed == 90 && s.light.music.sensitivity == 10);
     // The export lists the music section after manual and the mode name, with the palette.
     before = json_now(true);
     CHECK(strstr(before, "\"music\":{\"effect\":\"beat\",\"color\":\"#123456\",\"palette\":\"beat\","
@@ -425,24 +425,24 @@ static void test_music(void) {
     // Absent music fields keep their value.
     CHECK(apply("{\"light\":{\"music\":{\"speed\":33}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.music.speed == 33 && s.music.fx == PD_MFX_BEAT && s.music.brightness == 70 &&
-          s.music.color.r == 0x12 && s.music.palette == PD_MPAL_BEAT);
+    CHECK(s.light.music.speed == 33 && s.light.music.fx == PD_MFX_BEAT && s.light.music.brightness == 70 &&
+          s.light.music.color.r == 0x12 && s.light.music.palette == PD_MPAL_BEAT);
     // The palette is a light change and survives a reboot.
     CHECK(apply("{\"light\":{\"music\":{\"palette\":\"rainbow\"}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.music.palette == PD_MPAL_RAINBOW && s.music.fx == PD_MFX_BEAT);
+    CHECK(s.light.music.palette == PD_MPAL_RAINBOW && s.light.music.fx == PD_MFX_BEAT);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.music.palette == PD_MPAL_RAINBOW);
+    CHECK(s.light.music.palette == PD_MPAL_RAINBOW);
     // idle_music is a light change and survives a reboot.
     CHECK(apply("{\"light\":{\"idle_music\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.idle_music);
+    CHECK(s.light.idle_music);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.idle_music && s.music.palette == PD_MPAL_RAINBOW);
+    CHECK(s.light.idle_music && s.light.music.palette == PD_MPAL_RAINBOW);
     // The same values again change nothing.
     CHECK(apply("{\"light\":{\"idle_music\":true,\"music\":{\"palette\":\"rainbow\"}}}", true, &mask,
                 err, sizeof(err)) == ESP_OK);
@@ -537,11 +537,11 @@ static void test_persist_flags(void) {
     CHECK(apply("{\"light\":{\"brightness\":33}}", true, &mask, err, sizeof(err)) != ESP_OK);
     CHECK(mask == 0 && strstr(err, "Not saved") != NULL);
     pd_settings_get(&s);
-    CHECK(s.brightness != 33);
+    CHECK(s.light.brightness != 33);
     fake_nvs_fail_write = 0;
     reboot();
     pd_settings_get(&s);
-    CHECK(s.brightness != 33 && s.manual.speed == 11);
+    CHECK(s.light.brightness != 33 && s.light.manual.speed == 11);
 }
 
 // Justification (changed document). The contract is the 2 KiB record limit of docs/API.md: the worst-case record
@@ -577,8 +577,8 @@ static void test_speed_fan(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s; char *before, *after; int i;
     // Factory defaults: every profile has speed_fan off.
     pd_settings_defaults(&s);
-    CHECK(!s.manual.speed_fan);
-    for (i = 0; i < PD_ST_COUNT; i++) CHECK(!s.state[i].speed_fan);
+    CHECK(!s.light.manual.speed_fan);
+    for (i = 0; i < PD_ST_COUNT; i++) CHECK(!s.light.state[i].speed_fan);
     // The export lists the field in every profile.
     {
         char *j = json_now(false); const char *p = j; int n = 0;
@@ -590,15 +590,15 @@ static void test_speed_fan(void) {
     CHECK(apply("{\"light\":{\"states\":{\"printing\":{\"speed_fan\":true}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.state[PD_ST_PRINTING].speed_fan && !s.state[PD_ST_PAUSED].speed_fan && !s.manual.speed_fan);
-    CHECK(s.state[PD_ST_PRINTING].speed == 50 && s.state[PD_ST_PRINTING].fill);   // other fields stay
+    CHECK(s.light.state[PD_ST_PRINTING].speed_fan && !s.light.state[PD_ST_PAUSED].speed_fan && !s.light.manual.speed_fan);
+    CHECK(s.light.state[PD_ST_PRINTING].speed == 50 && s.light.state[PD_ST_PRINTING].fill);   // other fields stay
     // The same value again changes nothing.
     CHECK(apply("{\"light\":{\"states\":{\"printing\":{\"speed_fan\":true}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == 0);
     // A patch without the field keeps it.
     CHECK(apply("{\"light\":{\"states\":{\"printing\":{\"speed\":20}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.state[PD_ST_PRINTING].speed_fan && s.state[PD_ST_PRINTING].speed == 20);
+    CHECK(s.light.state[PD_ST_PRINTING].speed_fan && s.light.state[PD_ST_PRINTING].speed == 20);
     // Survives a reboot and a round trip of the export.
     CHECK(apply("{\"light\":{\"manual\":{\"speed_fan\":true},\"states\":{\"preparing\":{\"speed_fan\":true},\"paused\":{\"speed_fan\":true}}}}",
                 true, &mask, err, sizeof(err)) == ESP_OK);
@@ -607,15 +607,15 @@ static void test_speed_fan(void) {
     after = json_now(true);
     CHECK(!strcmp(before, after));
     pd_settings_get(&s);
-    CHECK(s.manual.speed_fan && s.state[PD_ST_PREPARING].speed_fan && s.state[PD_ST_PRINTING].speed_fan &&
-          s.state[PD_ST_PAUSED].speed_fan && !s.state[PD_ST_IDLE].speed_fan && !s.state[PD_ST_FINISHED].speed_fan &&
-          !s.state[PD_ST_ERROR].speed_fan);
+    CHECK(s.light.manual.speed_fan && s.light.state[PD_ST_PREPARING].speed_fan && s.light.state[PD_ST_PRINTING].speed_fan &&
+          s.light.state[PD_ST_PAUSED].speed_fan && !s.light.state[PD_ST_IDLE].speed_fan && !s.light.state[PD_ST_FINISHED].speed_fan &&
+          !s.light.state[PD_ST_ERROR].speed_fan);
     CHECK(apply(after, true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
     // Turning it off is a change too.
     CHECK(apply("{\"light\":{\"manual\":{\"speed_fan\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(!s.manual.speed_fan);
+    CHECK(!s.light.manual.speed_fan);
     free(before); free(after);
 }
 
@@ -649,11 +649,11 @@ static void test_resets(void) {
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.brightness == 50 && !s.reverse && s.led_count == 25 && !strcmp(s.sta_ssid, "Keep"));
-    CHECK(s.music.fx == PD_MFX_PULSE && s.music.color.r == 0x00 && s.music.color.g == 0xb0 &&
-          s.music.color.b == 0xff && s.music.palette == PD_MPAL_FIXED && s.music.brightness == 100 &&
-          s.music.speed == 50 && s.music.sensitivity == 50);
-    CHECK(!s.idle_music);
+    CHECK(s.light.brightness == 50 && !s.light.reverse && s.light.led_count == 25 && !strcmp(s.sta_ssid, "Keep"));
+    CHECK(s.light.music.fx == PD_MFX_PULSE && s.light.music.color.r == 0x00 && s.light.music.color.g == 0xb0 &&
+          s.light.music.color.b == 0xff && s.light.music.palette == PD_MPAL_FIXED && s.light.music.brightness == 100 &&
+          s.light.music.speed == 50 && s.light.music.sensitivity == 50);
+    CHECK(!s.light.idle_music);
     // Printer IP: bind a printer first. Invalid input is rejected, and a refused update changes nothing.
     CHECK(apply("{\"source\":\"bambu\",\"printer\":{\"serial\":\"01P00A\",\"ip\":\"192.168.1.9\","
                 "\"access_code\":\"12345678\",\"auto_address\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
@@ -696,7 +696,7 @@ static void test_resets(void) {
     // Factory reset erases psfw, restores defaults, and never opens another namespace.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.sta_ssid[0] == 0 && s.brightness == 50);
+    CHECK(s.sta_ssid[0] == 0 && s.light.brightness == 50);
     reboot();
     pd_settings_get(&s);
     CHECK(s.sta_ssid[0] == 0 && s.pr_ip[0] == 0);
@@ -710,11 +710,11 @@ static void test_bad_stored_record(void) {
     CHECK(nvs_set_str(h, "cfg", "{\"light\":{\"brightness\":999}}") == ESP_OK);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.brightness == 50);
+    CHECK(s.light.brightness == 50);
     CHECK(nvs_set_str(h, "cfg", "garbage") == ESP_OK);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.brightness == 50);
+    CHECK(s.light.brightness == 50);
 }
 
 static void test_music_missing(void) {
@@ -737,10 +737,10 @@ static void test_music_missing(void) {
     free(full);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.music.fx == PD_MFX_PULSE && s.music.color.r == 0x00 && s.music.color.g == 0xb0 &&
-          s.music.color.b == 0xff && s.music.palette == PD_MPAL_FIXED && s.music.brightness == 100 &&
-          s.music.speed == 50 && s.music.sensitivity == 50);
-    CHECK(!s.idle_music);
+    CHECK(s.light.music.fx == PD_MFX_PULSE && s.light.music.color.r == 0x00 && s.light.music.color.g == 0xb0 &&
+          s.light.music.color.b == 0xff && s.light.music.palette == PD_MPAL_FIXED && s.light.music.brightness == 100 &&
+          s.light.music.speed == 50 && s.light.music.sensitivity == 50);
+    CHECK(!s.light.idle_music);
 }
 
 // Writes a document straight into the fake flash, as an older firmware or a hand edit would.
@@ -897,9 +897,9 @@ static void test_old_record_without_new_fields(void) {
     free(full);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.music.palette == PD_MPAL_FIXED && !s.idle_music);
-    want.music.palette = PD_MPAL_FIXED;
-    want.idle_music = false;
+    CHECK(s.light.music.palette == PD_MPAL_FIXED && !s.light.idle_music);
+    want.light.music.palette = PD_MPAL_FIXED;
+    want.light.idle_music = false;
     CHECK(same_settings(&s, &want));
 }
 
@@ -940,7 +940,7 @@ static void test_heating_state(void) {
     free(full);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.state[PD_ST_PREPARING].speed == 77 && s.state[PD_ST_HEATING].fx == PD_FX_THERMOMETER);
+    CHECK(s.light.state[PD_ST_PREPARING].speed == 77 && s.light.state[PD_ST_HEATING].fx == PD_FX_THERMOMETER);
     CHECK(same_settings(&s, &want));
     // A patch of the new state is validated, applied, and survives a reboot.
     CHECK(apply("{\"light\":{\"states\":{\"heating\":{\"effect\":\"nope\"}}}}", true, &mask, err, sizeof(err)) != ESP_OK);
@@ -950,8 +950,8 @@ static void test_heating_state(void) {
     CHECK(mask == PD_CHG_LIGHT);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.state[PD_ST_HEATING].fx == PD_FX_TEMPERATURE && s.state[PD_ST_HEATING].speed == 20 &&
-          s.state[PD_ST_PREPARING].speed == 77 && s.state[PD_ST_PRINTING].speed == 50);
+    CHECK(s.light.state[PD_ST_HEATING].fx == PD_FX_TEMPERATURE && s.light.state[PD_ST_HEATING].speed == 20 &&
+          s.light.state[PD_ST_PREPARING].speed == 77 && s.light.state[PD_ST_PRINTING].speed == 50);
 }
 
 // Messages that the mode and source rules answer with.
@@ -987,7 +987,7 @@ static void accepted(const char *patch, pd_source_t src, pd_mode_t mode) {
     char err[96]; uint32_t mask = 0; pd_settings_t s;
     CHECK(apply(patch, true, &mask, err, sizeof(err)) == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.source == src && s.mode == mode);
+    CHECK(s.source == src && s.light.mode == mode);
 }
 
 // Test justification. Contract: docs/API.md "Source and mode rules", the pair table and the exact error text.
@@ -1024,7 +1024,7 @@ static void test_mode_pairs(void) {
     CHECK(apply("{\"light\":{\"mode\":\"disco\"}}", true, &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
     CHECK(strstr(err, "light.mode") != NULL);
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_MUSIC);
+    CHECK(s.light.mode == PD_MODE_MUSIC);
     // Source ddp allows only manual.
     rules_setup("ddp", NULL);
     accepted("{\"light\":{\"mode\":\"manual\"}}", PD_SRC_DDP, PD_MODE_MANUAL);
@@ -1048,7 +1048,7 @@ static void test_source_change(void) {
     CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == (PD_CHG_SOURCE | PD_CHG_LIGHT));
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MANUAL);
+    CHECK(s.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL);
     // None to a printer source: printer.
     accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
     accepted("{\"source\":\"none\"}", PD_SRC_NONE, PD_MODE_MANUAL);
@@ -1057,26 +1057,26 @@ static void test_source_change(void) {
     accepted("{\"light\":{\"idle_music\":true}}", PD_SRC_BAMBU, PD_MODE_PRINTER);
     accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
     pd_settings_get(&s);
-    CHECK(s.idle_music);
+    CHECK(s.light.idle_music);
     // Connected to none from printer: manual, and idle_music stays as it was.
     accepted("{\"source\":\"none\"}", PD_SRC_NONE, PD_MODE_MANUAL);
     pd_settings_get(&s);
-    CHECK(s.idle_music);
+    CHECK(s.light.idle_music);
     // Music stays music when the source stays none, also when the patch repeats the source.
     accepted("{\"light\":{\"mode\":\"music\"}}", PD_SRC_NONE, PD_MODE_MUSIC);
     CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_MUSIC);
+    CHECK(s.light.mode == PD_MODE_MUSIC);
     // Music to a printer source: printer, and idle_music is not changed by the rule.
     rules_setup("none", "music");
     accepted("{\"source\":\"bambu\"}", PD_SRC_BAMBU, PD_MODE_PRINTER);
     pd_settings_get(&s);
-    CHECK(!s.idle_music);
+    CHECK(!s.light.idle_music);
     rules_setup("none", "music");
     accepted("{\"light\":{\"idle_music\":true}}", PD_SRC_NONE, PD_MODE_MUSIC);
     accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
     pd_settings_get(&s);
-    CHECK(s.idle_music);
+    CHECK(s.light.idle_music);
     // A patch that names the mode wins over the rule when the pair is valid.
     rules_setup("bambu", NULL);
     accepted("{\"source\":\"none\",\"light\":{\"mode\":\"music\"}}", PD_SRC_NONE, PD_MODE_MUSIC);
@@ -1087,16 +1087,16 @@ static void test_source_change(void) {
     accepted("{\"light\":{\"mode\":\"music\"}}", PD_SRC_NONE, PD_MODE_MUSIC);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MUSIC);
+    CHECK(s.source == PD_SRC_NONE && s.light.mode == PD_MODE_MUSIC);
     // None with music to ddp: manual, not music. The report names the source, which starts the receiver.
     rules_setup("none", "music");
     CHECK(apply("{\"source\":\"ddp\"}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK((mask & PD_CHG_SOURCE) != 0);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
     // Printer source to ddp: manual. Ddp back to a printer source: printer.
     rules_setup("bambu", NULL);
     accepted("{\"source\":\"ddp\"}", PD_SRC_DDP, PD_MODE_MANUAL);
@@ -1120,11 +1120,11 @@ static void test_setup_flow(void) {
         CHECK(apply(doc, true, &mask, err, sizeof(err)) == ESP_OK);
         pd_settings_get(&s);
         CHECK(s.source == srcs[i] && s.setup_done);
-        CHECK(s.mode == ((srcs[i] == PD_SRC_NONE || srcs[i] == PD_SRC_DDP) ? PD_MODE_MANUAL : PD_MODE_PRINTER));
+        CHECK(s.light.mode == ((srcs[i] == PD_SRC_NONE || srcs[i] == PD_SRC_DDP) ? PD_MODE_MANUAL : PD_MODE_PRINTER));
         reboot();
         pd_settings_get(&s);
         CHECK(s.source == srcs[i] && s.setup_done);
-        CHECK(s.mode == ((srcs[i] == PD_SRC_NONE || srcs[i] == PD_SRC_DDP) ? PD_MODE_MANUAL : PD_MODE_PRINTER));
+        CHECK(s.light.mode == ((srcs[i] == PD_SRC_NONE || srcs[i] == PD_SRC_DDP) ? PD_MODE_MANUAL : PD_MODE_PRINTER));
     }
 }
 
@@ -1147,58 +1147,58 @@ static void test_migration(void) {
     pd_settings_t s; int w; char *rec;
     // Printer source with music: printer with idle music on.
     load_stored("{\"version\":1,\"source\":\"bambu\",\"light\":{\"mode\":\"music\"}}", &s, &w);
-    CHECK(s.source == PD_SRC_BAMBU && s.mode == PD_MODE_PRINTER && s.idle_music && w == 1);
+    CHECK(s.source == PD_SRC_BAMBU && s.light.mode == PD_MODE_PRINTER && s.light.idle_music && w == 1);
     rec = strdup(fake_nvs_text("psfw"));
     CHECK(strstr(rec, "\"mode\"") == NULL && strstr(rec, "\"idle_music\":true") != NULL);
     free(rec);
     // The migrated record loads without another write.
     reboot();
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_PRINTER && s.idle_music);
+    CHECK(s.light.mode == PD_MODE_PRINTER && s.light.idle_music);
     w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
     // Home Assistant source with music, and idle music already set.
     load_stored("{\"version\":1,\"source\":\"ha\",\"light\":{\"mode\":\"music\",\"idle_music\":true}}", &s, &w);
-    CHECK(s.source == PD_SRC_HA && s.mode == PD_MODE_PRINTER && s.idle_music && w == 1);
+    CHECK(s.source == PD_SRC_HA && s.light.mode == PD_MODE_PRINTER && s.light.idle_music && w == 1);
     // Printer source with manual: printer, and idle_music stays off.
     load_stored("{\"version\":1,\"source\":\"ha\",\"light\":{\"mode\":\"manual\"}}", &s, &w);
-    CHECK(s.mode == PD_MODE_PRINTER && !s.idle_music && w == 1);
+    CHECK(s.light.mode == PD_MODE_PRINTER && !s.light.idle_music && w == 1);
     rec = strdup(fake_nvs_text("psfw"));
     CHECK(strstr(rec, "\"mode\"") == NULL);
     free(rec);
     // The default mode is printer, so a record with source none and no mode gets manual.
     load_stored("{\"version\":1,\"source\":\"none\"}", &s, &w);
-    CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL && w == 1);
     rec = strdup(fake_nvs_text("psfw"));
     CHECK(strstr(rec, "\"mode\":\"manual\"") != NULL);
     free(rec);
     w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
     // Source none with an explicit printer mode: manual.
     load_stored("{\"version\":1,\"source\":\"none\",\"light\":{\"mode\":\"printer\"}}", &s, &w);
-    CHECK(s.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.light.mode == PD_MODE_MANUAL && w == 1);
     // Valid pairs are not migrated and cause no write.
     load_stored("{\"version\":1,\"source\":\"none\",\"light\":{\"mode\":\"music\"}}", &s, &w);
-    CHECK(s.mode == PD_MODE_MUSIC && w == 0);
+    CHECK(s.light.mode == PD_MODE_MUSIC && w == 0);
     load_stored("{\"version\":1,\"source\":\"none\",\"light\":{\"mode\":\"manual\"}}", &s, &w);
-    CHECK(s.mode == PD_MODE_MANUAL && w == 0);
+    CHECK(s.light.mode == PD_MODE_MANUAL && w == 0);
     load_stored("{\"version\":1,\"source\":\"bambu\"}", &s, &w);
-    CHECK(s.mode == PD_MODE_PRINTER && !s.idle_music && w == 0);
+    CHECK(s.light.mode == PD_MODE_PRINTER && !s.light.idle_music && w == 0);
     load_stored("{\"version\":1}", &s, &w);
-    CHECK(s.mode == PD_MODE_PRINTER && w == 0);
+    CHECK(s.light.mode == PD_MODE_PRINTER && w == 0);
     // Source ddp with printer, music, or no mode: manual, saved once, and loaded again without a write.
     load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"printer\"}}", &s, &w);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
     rec = strdup(fake_nvs_text("psfw"));
     CHECK(strstr(rec, "\"source\":\"ddp\"") != NULL && strstr(rec, "\"mode\":\"manual\"") != NULL);
     free(rec);
     w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
     load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"music\"}}", &s, &w);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
     load_stored("{\"version\":1,\"source\":\"ddp\"}", &s, &w);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && w == 1);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 1);
     load_stored("{\"version\":1,\"source\":\"ddp\",\"light\":{\"mode\":\"manual\"}}", &s, &w);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && w == 0);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && w == 0);
     // A failed migration write keeps the migrated settings and retries at the next flush.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     store_raw("{\"version\":1,\"source\":\"bambu\",\"light\":{\"mode\":\"music\"}}");
@@ -1206,13 +1206,13 @@ static void test_migration(void) {
     reboot();
     fake_nvs_fail_write = 0;
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_PRINTER && s.idle_music && s_dirty);
+    CHECK(s.light.mode == PD_MODE_PRINTER && s.light.idle_music && s_dirty);
     w = fake_nvs_writes;
     CHECK(pd_settings_flush() == ESP_OK);
     CHECK(fake_nvs_writes == w + 1 && !s_dirty);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_PRINTER && s.idle_music);
+    CHECK(s.light.mode == PD_MODE_PRINTER && s.light.idle_music);
 }
 
 // Test justification. Contract: docs/API.md "Source and mode rules", the reset lighting rule. Defect that fails the
@@ -1228,10 +1228,10 @@ static void test_reset_lighting_rule(void) {
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_NONE && s.mode == PD_MODE_MANUAL && s.brightness == 50 && !s.idle_music && s.manual.speed == 50);
+    CHECK(s.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL && s.light.brightness == 50 && !s.light.idle_music && s.light.manual.speed == 50);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_MANUAL);
+    CHECK(s.light.mode == PD_MODE_MANUAL);
     // A second reset changes nothing.
     g_cb_count = 0;
     CHECK(pd_settings_reset_lighting() == ESP_OK && g_cb_count == 0);
@@ -1240,7 +1240,7 @@ static void test_reset_lighting_rule(void) {
     CHECK(apply("{\"light\":{\"brightness\":12,\"idle_music\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_HA && s.mode == PD_MODE_PRINTER && s.brightness == 50 && !s.idle_music);
+    CHECK(s.source == PD_SRC_HA && s.light.mode == PD_MODE_PRINTER && s.light.brightness == 50 && !s.light.idle_music);
     // Source ddp: reset gives manual and keeps the source.
     rules_setup("ddp", NULL);
     CHECK(apply("{\"light\":{\"brightness\":12,\"idle_music\":true,\"manual\":{\"speed\":5}}}", true, &mask, err, sizeof(err)) == ESP_OK);
@@ -1248,15 +1248,15 @@ static void test_reset_lighting_rule(void) {
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL && s.brightness == 50 && !s.idle_music && s.manual.speed == 50);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL && s.light.brightness == 50 && !s.light.idle_music && s.light.manual.speed == 50);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.source == PD_SRC_DDP && s.mode == PD_MODE_MANUAL);
+    CHECK(s.source == PD_SRC_DDP && s.light.mode == PD_MODE_MANUAL);
     // Source none with the default mode from a factory-fresh record cannot occur, but a reset on none from manual keeps a valid pair.
     rules_setup("none", "manual");
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_MANUAL);
+    CHECK(s.light.mode == PD_MODE_MANUAL);
 }
 
 // Test justification. Contract: docs/API.md "Source and mode rules" (stored record of source ddp). The generator
@@ -1416,7 +1416,7 @@ static void test_status_effect_mask(void) {
                 &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.manual.fx == PD_FX_CYLON && s.state[PD_ST_PAUSED].fx == PD_FX_CYLON);
+    CHECK(s.light.manual.fx == PD_FX_CYLON && s.light.state[PD_ST_PAUSED].fx == PD_FX_CYLON);
 }
 
 // Justification. Contract: jetpack-light-contract.md "Settings": the Jetpack mask has the chase effects and no cylon,
@@ -1434,12 +1434,12 @@ static void test_jetpack_effect_mask(void) {
                 "\"idle\":{\"effect\":\"rainbow_chase\"}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.manual.fx == PD_FX_CHASE && s.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE &&
-          s.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE);
+    CHECK(s.light.manual.fx == PD_FX_CHASE && s.light.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE &&
+          s.light.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE);
     // The new effects survive a reboot through the sparse record.
     reboot();
     pd_settings_get(&s);
-    CHECK(s.manual.fx == PD_FX_CHASE && s.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE);
+    CHECK(s.light.manual.fx == PD_FX_CHASE && s.light.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE);
 }
 
 // Justification. Contract: jetpack-light-contract.md "Settings": light.logo is {power, effect, color, brightness,
@@ -1453,8 +1453,8 @@ static void test_jetpack_logo(void) {
     char err[128]; uint32_t mask = 0; pd_settings_t s, got; char *doc, *rec;
     use_product(&k_jet_product);
     pd_settings_get(&s);
-    CHECK(s.logo.power && s.logo.fx == PD_FX_STATIC && s.logo.color.r == 0xff && s.logo.color.g == 0xff &&
-          s.logo.color.b == 0xff && s.logo.brightness == 50 && s.logo.speed == 50);
+    CHECK(s.light.logo.power && s.light.logo.fx == PD_FX_STATIC && s.light.logo.color.r == 0xff && s.light.logo.color.g == 0xff &&
+          s.light.logo.color.b == 0xff && s.light.logo.brightness == 50 && s.light.logo.speed == 50);
     doc = json_now(true);
     CHECK(strstr(doc, "\"logo\":{\"power\":true,\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":50,"
                       "\"speed\":50}") != NULL);
@@ -1468,7 +1468,7 @@ static void test_jetpack_logo(void) {
     CHECK(mask == PD_CHG_LIGHT);
     CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"logo\":{\"power\":false}}}"));
     pd_settings_get(&s);
-    CHECK(!s.logo.power && s.logo.fx == PD_FX_STATIC);
+    CHECK(!s.light.logo.power && s.light.logo.fx == PD_FX_STATIC);
     // An unchanged patch reports nothing.
     CHECK(apply("{\"light\":{\"logo\":{\"power\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
     // The whole group round-trips through the NVS record.
@@ -1480,8 +1480,8 @@ static void test_jetpack_logo(void) {
                                      "\"speed\":13}") != NULL);
     reboot();
     pd_settings_get(&got);
-    CHECK(got.logo.power && got.logo.fx == PD_FX_RAINBOW && got.logo.color.r == 0x12 && got.logo.color.g == 0xab &&
-          got.logo.color.b == 0x56 && got.logo.brightness == 77 && got.logo.speed == 13);
+    CHECK(got.light.logo.power && got.light.logo.fx == PD_FX_RAINBOW && got.light.logo.color.r == 0x12 && got.light.logo.color.g == 0xab &&
+          got.light.logo.color.b == 0x56 && got.light.logo.brightness == 77 && got.light.logo.speed == 13);
     // A logo effect outside the logo mask fails, including main-string effects, and leaves the settings unchanged.
     CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"wave\"}}}"));
     CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"chase\"}}}"));
@@ -1513,7 +1513,7 @@ static void test_jetpack_no_audio(void) {
     // Switching the source to none still works and picks manual, never music.
     CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_MANUAL && !s.idle_music);
+    CHECK(s.light.mode == PD_MODE_MANUAL && !s.light.idle_music);
     doc = (char *)fake_nvs_text("psfw");
     CHECK(doc != NULL && strstr(doc, "music") == NULL);
 }
@@ -1535,10 +1535,10 @@ static void test_status_no_logo_keeps_music(void) {
     CHECK(apply("{\"source\":\"none\",\"light\":{\"mode\":\"music\",\"music\":{\"effect\":\"beat\"}}}", true, &mask,
                 err, sizeof(err)) == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.mode == PD_MODE_MUSIC && s.music.fx == PD_MFX_BEAT);
+    CHECK(s.light.mode == PD_MODE_MUSIC && s.light.music.fx == PD_MFX_BEAT);
     CHECK(apply("{\"source\":\"bambu\",\"light\":{\"idle_music\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
     pd_settings_get(&s);
-    CHECK(s.idle_music);
+    CHECK(s.light.idle_music);
     use_product(&k_test_product);
 }
 

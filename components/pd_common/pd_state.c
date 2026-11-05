@@ -37,17 +37,6 @@ const pd_product_t *pd_product(void)
  * Name tables
  * ---------------------------------------------------------------------------------------- */
 
-/** Wire names of the effects, indexed by pd_fx_t. */
-static const char *const s_fx_names[PD_FX_COUNT] = {
-    "static", "breathing", "strobe", "wave", "marquee", "color_cycle", "rainbow", "temperature",
-    "thermometer", "cylon", "chase", "twin_chase", "rainbow_chase",
-};
-
-/** Wire names of the light states, indexed by pd_state_id_t. */
-static const char *const s_state_names[PD_ST_COUNT] = {
-    "idle", "preparing", "heating", "printing", "paused", "finished", "error",
-};
-
 /** Wire names of the phases, indexed by pd_phase_t. */
 static const char *const s_phase_names[] = {
     "unknown", "idle", "preparing", "printing", "paused", "finished", "failed",
@@ -65,14 +54,6 @@ static const char *const s_relay_role_names[] = {
 
 /** Wire names of the sources, indexed by pd_source_t. */
 static const char *const s_source_names[] = {"none", "bambu", "ha", "ddp"};
-
-/** Wire names of the music effects, indexed by pd_music_fx_t. */
-static const char *const s_music_fx_names[PD_MFX_COUNT] = {
-    "pulse", "level", "beat", "bloom", "rings", "flow", "spark",
-};
-
-/** Wire names of the music palettes, indexed by pd_music_palette_t. */
-static const char *const s_music_palette_names[PD_MPAL_COUNT] = {"fixed", "beat", "rainbow"};
 
 /** Number of elements of a static array. */
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
@@ -94,38 +75,6 @@ static int name_index(const char *const *table, size_t count, const char *name)
         }
     }
     return -1;
-}
-
-const char *pd_fx_name(pd_fx_t fx)
-{
-    return ((unsigned)fx < PD_FX_COUNT) ? s_fx_names[fx] : "static";
-}
-
-bool pd_fx_parse(const char *name, pd_fx_t *out)
-{
-    int idx = name_index(s_fx_names, PD_FX_COUNT, name); /* Table index or -1. */
-
-    if (idx < 0 || out == NULL) {
-        return false;
-    }
-    *out = (pd_fx_t)idx;
-    return true;
-}
-
-const char *pd_state_name(pd_state_id_t st)
-{
-    return ((unsigned)st < PD_ST_COUNT) ? s_state_names[st] : "idle";
-}
-
-bool pd_state_parse(const char *name, pd_state_id_t *out)
-{
-    int idx = name_index(s_state_names, PD_ST_COUNT, name); /* Table index or -1. */
-
-    if (idx < 0 || out == NULL) {
-        return false;
-    }
-    *out = (pd_state_id_t)idx;
-    return true;
 }
 
 const char *pd_phase_name(pd_phase_t p)
@@ -157,40 +106,6 @@ const char *pd_relay_role_name(pd_relay_role_t r)
 const char *pd_source_name(pd_source_t s)
 {
     return ((unsigned)s < COUNT_OF(s_source_names)) ? s_source_names[s] : "none";
-}
-
-const char *pd_music_fx_name(pd_music_fx_t fx)
-{
-    return ((unsigned)fx < PD_MFX_COUNT) ? s_music_fx_names[fx] : "pulse";
-}
-
-bool pd_music_fx_parse(const char *name, pd_music_fx_t *out)
-{
-    int idx = name_index(s_music_fx_names, PD_MFX_COUNT, name); /* Table index or -1. */
-
-    if (idx < 0 || out == NULL) {
-        return false;
-    }
-    *out = (pd_music_fx_t)idx;
-    return true;
-}
-
-/** Returns the wire name of a music palette, or "fixed" for an out-of-range value. */
-const char *pd_music_palette_name(pd_music_palette_t pal)
-{
-    return ((unsigned)pal < PD_MPAL_COUNT) ? s_music_palette_names[pal] : "fixed";
-}
-
-/** Parses a music palette wire name. Returns false for an unknown name. */
-bool pd_music_palette_parse(const char *name, pd_music_palette_t *out)
-{
-    int idx = name_index(s_music_palette_names, PD_MPAL_COUNT, name); /* Table index or -1. */
-
-    if (idx < 0 || out == NULL) {
-        return false;
-    }
-    *out = (pd_music_palette_t)idx;
-    return true;
 }
 
 /** One known Bambu stg_cur value and its plain-language text. */

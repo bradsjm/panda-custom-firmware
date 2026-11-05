@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 
 #include "pd.h"
+#include "pd_ext.h"
 
 /** Log tag of this module. */
 static const char *TAG = "ps_button";
@@ -24,31 +25,6 @@ static const char *TAG = "ps_button";
 #define SHORT_PRESS_US (1000LL * 1000LL)
 /** A press held this long opens the hotspot, in microseconds. */
 #define LONG_PRESS_US (5000LL * 1000LL)
-
-/** Toggles the master light power through the settings path, so it is saved and propagated. */
-static void toggle_power(void)
-{
-    pd_settings_t s;        /* Current settings. */
-    pd_light_status_t ls;   /* Current light status. */
-    char json[40];          /* Patch document. */
-    char err[96];           /* Validation message. */
-    uint32_t mask = 0;      /* Changed groups, not used here. */
-    esp_err_t res;          /* Result of the settings call. */
-
-    pd_settings_get(&s);
-    pd_light_status(&ls);
-    pd_activity();
-    if (s.power && ls.standby) {
-        return; /* The activity call woke the light from standby. That is the whole action. */
-    }
-    snprintf(json, sizeof(json), "{\"light\":{\"power\":%s}}", s.power ? "false" : "true");
-    res = pd_settings_apply_json(json, strlen(json), true, &mask, err, sizeof(err));
-    if (res != ESP_OK) {
-        ESP_LOGW(TAG, "power toggle failed: %s", err);
-    } else {
-        ESP_LOGI(TAG, "light power %s", s.power ? "off" : "on");
-    }
-}
 
 /** Button task: polls the pin, debounces it, and reacts to press length. */
 static void button_task(void *arg)
@@ -88,7 +64,7 @@ static void button_task(void *arg)
             if (ignore) {
                 ignore = false;
             } else if (!hold_done && held < SHORT_PRESS_US) {
-                toggle_power();
+                pd_ext_button_short();
             }
             continue;
         }

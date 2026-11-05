@@ -11,6 +11,7 @@
 #include "nvs_flash.h"
 
 #include "pd.h"
+#include "pd_ext.h"
 
 /** Log tag of this module. */
 static const char *TAG = "ps_main";
@@ -31,7 +32,7 @@ static void start_safe_mode(void)
 {
     ESP_LOGW(TAG, "safe mode: %s", pd_bootguard_safe_reason());
     check_start("network", pd_net_start());
-    check_start("safe LED pattern", pd_light_start_safe());
+    pd_ext_start(PD_EXT_START_SAFE);
     check_start("safe web server", pd_web_start_safe());
 }
 
@@ -46,9 +47,7 @@ void pd_settings_changed(uint32_t mask)
     if ((mask & (PD_CHG_DEVICE | PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HA)) != 0) {
         pd_ha_apply(mask);
     }
-    if ((mask & (PD_CHG_LIGHT | PD_CHG_SOURCE)) != 0) {
-        pd_light_apply();
-    }
+    pd_ext_apply(mask);
     pd_state_touch();
 }
 
@@ -84,18 +83,12 @@ void pd_start(const pd_product_t *product)
                      esp_app_get_description()->version);
         return;
     }
-    check_start("light", pd_light_start());
+    pd_ext_start(PD_EXT_START_EARLY);
     check_start("network", pd_net_start());
     check_start("printer", pd_printer_start());
     check_start("home assistant", pd_ha_start());
     check_start("web server", pd_web_start());
-    check_start("button", pd_button_start());
-    if (product->audio) {
-        check_start("audio", pd_audio_start());
-    }
-    if (product->fan_gpio >= 0) {
-        check_start("fan", pd_fan_start());
-    }
+    pd_ext_start(PD_EXT_START_LATE);
     pd_bootguard_arm();
     pd_log_event(PD_LOG_INFO, "Started %s %s", product->name, esp_app_get_description()->version);
 }

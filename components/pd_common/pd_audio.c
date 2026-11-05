@@ -488,8 +488,8 @@ static void audio_task(void *arg)
         }
         /* Each loop checks settings and OTA. A block is 16 ms, well inside the 200 ms bound.
          * Printer mode always has a printer source, so idle music needs no source check. */
-        want = cfg.power && !pd_web_ota_active() &&
-               (cfg.mode == PD_MODE_MUSIC || (cfg.mode == PD_MODE_PRINTER && cfg.idle_music));
+        want = cfg.light.power && !pd_web_ota_active() &&
+               (cfg.light.mode == PD_MODE_MUSIC || (cfg.light.mode == PD_MODE_PRINTER && cfg.light.idle_music));
 
         if (capturing && !want) {
             stop_capture(dev);

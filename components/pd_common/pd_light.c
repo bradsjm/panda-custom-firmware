@@ -233,43 +233,43 @@ static const uint8_t k_order_pos[6][3] = {
 static void sanitize_settings(pd_settings_t *cfg)
 {
     /* The strip driver holds PD_LED_MAX pixels. */
-    if (cfg->led_count < 1) {
-        cfg->led_count = 1;
+    if (cfg->light.led_count < 1) {
+        cfg->light.led_count = 1;
     }
-    if (cfg->led_count > PD_LED_MAX) {
-        cfg->led_count = PD_LED_MAX;
+    if (cfg->light.led_count > PD_LED_MAX) {
+        cfg->light.led_count = PD_LED_MAX;
     }
     /* The percentage fields are 0..100. */
-    if (cfg->brightness > 100) {
-        cfg->brightness = 100;
+    if (cfg->light.brightness > 100) {
+        cfg->light.brightness = 100;
     }
     /* The current budget range from the wire contract. */
-    if (cfg->current_ma < 100) {
-        cfg->current_ma = 100;
+    if (cfg->light.current_ma < 100) {
+        cfg->light.current_ma = 100;
     }
-    if (cfg->current_ma > 1200) {
-        cfg->current_ma = 1200;
+    if (cfg->light.current_ma > 1200) {
+        cfg->light.current_ma = 1200;
     }
     /* An unknown channel order falls back to the stock order. */
-    if (cfg->color_order > PD_ORDER_BGR) {
-        cfg->color_order = PD_ORDER_GRB;
+    if (cfg->light.color_order > PD_ORDER_BGR) {
+        cfg->light.color_order = PD_ORDER_GRB;
     }
     /* Without a microphone, music mode and idle music never render. Manual mode takes over. */
     if (!pd_product()->audio) {
-        cfg->idle_music = false;
-        if (cfg->mode == PD_MODE_MUSIC) {
-            cfg->mode = PD_MODE_MANUAL;
+        cfg->light.idle_music = false;
+        if (cfg->light.mode == PD_MODE_MUSIC) {
+            cfg->light.mode = PD_MODE_MANUAL;
         }
     }
     /* The logo percentage is 0..100 and its speed is 1..100. */
-    if (cfg->logo.brightness > 100) {
-        cfg->logo.brightness = 100;
+    if (cfg->light.logo.brightness > 100) {
+        cfg->light.logo.brightness = 100;
     }
-    if (cfg->logo.speed < 1) {
-        cfg->logo.speed = 1;
+    if (cfg->light.logo.speed < 1) {
+        cfg->light.logo.speed = 1;
     }
-    if (cfg->logo.speed > 100) {
-        cfg->logo.speed = 100;
+    if (cfg->light.logo.speed > 100) {
+        cfg->light.logo.speed = 100;
     }
 }
 
@@ -322,7 +322,7 @@ static void reload_settings(void)
     sanitize_settings(&cfg);
 
     /* A different pixel count invalidates the frame that is on the strip. */
-    if (cfg.led_count != s_cfg.led_count) {
+    if (cfg.light.led_count != s_cfg.light.led_count) {
         s_tx_count = 0;
         /* The driver sends its whole buffer, so pixels past a smaller count must be cleared. */
         s_clear_tail = true;
@@ -330,7 +330,7 @@ static void reload_settings(void)
     s_cfg = cfg;
     s_cfg_ver = ver;
     ESP_LOGD(TAG, "settings v%u: %u LEDs, brightness %u, %u mA", (unsigned)ver,
-             (unsigned)cfg.led_count, (unsigned)cfg.brightness, (unsigned)cfg.current_ma);
+             (unsigned)cfg.light.led_count, (unsigned)cfg.light.brightness, (unsigned)cfg.light.current_ma);
 }
 
 /** Returns true when the printer reports an error over a live link. A retained error of a dead link does not count. */
@@ -368,7 +368,7 @@ static bool printer_heating(void)
  */
 static pd_state_id_t resolve_state(void)
 {
-    if (s_cfg.mode != PD_MODE_PRINTER || s_snap.link != PD_LINK_LIVE) {
+    if (s_cfg.light.mode != PD_MODE_PRINTER || s_snap.link != PD_LINK_LIVE) {
         return PD_ST_IDLE;
     }
     if (s_snap.error) {
@@ -397,7 +397,7 @@ static void update_hold(int64_t now_us)
                   s_snap.phase == PD_PHASE_PAUSED;
 
     /* Music and manual modes have no finished hold. */
-    if (s_cfg.mode != PD_MODE_PRINTER) {
+    if (s_cfg.light.mode != PD_MODE_PRINTER) {
         s_hold = false;
     }
 
@@ -414,14 +414,14 @@ static void update_hold(int64_t now_us)
     }
 
     /* A hold starts only on the change to finished after the same job was seen active. */
-    if (s_cfg.mode == PD_MODE_PRINTER && !s_hold && s_cfg.finish_hold_min > 0 &&
+    if (s_cfg.light.mode == PD_MODE_PRINTER && !s_hold && s_cfg.light.finish_hold_min > 0 &&
         s_prev_phase != PD_PHASE_FINISHED &&
         s_snap.phase == PD_PHASE_FINISHED && s_active_seen && s_snap.job_gen == s_active_gen &&
         !live_error()) {
         s_hold = true;
         s_hold_gen = s_snap.job_gen;
-        s_hold_end_us = now_us + (int64_t)s_cfg.finish_hold_min * 60 * 1000000;
-        ESP_LOGI(TAG, "finished hold started for %u min", (unsigned)s_cfg.finish_hold_min);
+        s_hold_end_us = now_us + (int64_t)s_cfg.light.finish_hold_min * 60 * 1000000;
+        ESP_LOGI(TAG, "finished hold started for %u min", (unsigned)s_cfg.light.finish_hold_min);
     }
     s_prev_phase = s_snap.phase;
 }
@@ -444,8 +444,8 @@ static bool update_standby(const light_cmd_t *cmd, int64_t now_us)
         s_awake_us = now_us;
     }
     /* A power change wakes the light. */
-    if (s_cfg.power != s_prev_power) {
-        s_prev_power = s_cfg.power;
+    if (s_cfg.light.power != s_prev_power) {
+        s_prev_power = s_cfg.light.power;
         s_awake_us = now_us;
     }
     /* A running job, a running hold, or a live error keeps the light awake. */
@@ -454,18 +454,18 @@ static bool update_standby(const light_cmd_t *cmd, int64_t now_us)
     }
 
     /* Standby is a printer-mode behavior with a bound printer. */
-    if (s_cfg.mode != PD_MODE_PRINTER || s_cfg.standby_min == 0) {
+    if (s_cfg.light.mode != PD_MODE_PRINTER || s_cfg.light.standby_min == 0) {
         return false;
     }
     /* Idle music shows the music render instead of a sleeping idle light. */
-    if (s_cfg.idle_music) {
+    if (s_cfg.light.idle_music) {
         return false;
     }
     /* Only an idle light without a preview sleeps. This includes a finished or failed printer after the hold. */
     if (resolve_state() != PD_ST_IDLE || cmd->preview) {
         return false;
     }
-    return now_us - s_awake_us >= (int64_t)s_cfg.standby_min * 60 * 1000000;
+    return now_us - s_awake_us >= (int64_t)s_cfg.light.standby_min * 60 * 1000000;
 }
 
 /** Returns the eased progress of this frame, or -1 when the printer reports no progress. */
@@ -522,9 +522,9 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, int64_t now_us, pl
     /* The state reported for the printer status. */
     pd_state_id_t st = PD_ST_IDLE;
     /* True in printer status mode. */
-    bool printer_mode = s_cfg.mode == PD_MODE_PRINTER;
+    bool printer_mode = s_cfg.light.mode == PD_MODE_PRINTER;
     /* True in music mode. */
-    bool music_mode = s_cfg.mode == PD_MODE_MUSIC;
+    bool music_mode = s_cfg.light.mode == PD_MODE_MUSIC;
 
     memset(out, 0, sizeof(*out));
     out->kind = PLAN_PROFILE;
@@ -537,7 +537,7 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, int64_t now_us, pl
     out->state = st;
 
     /* Power off and standby win over every pattern. */
-    if (!s_cfg.power || standby) {
+    if (!s_cfg.light.power || standby) {
         out->kind = PLAN_BLACK;
         return;
     }
@@ -563,13 +563,13 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, int64_t now_us, pl
     /* A live error exists only in printer mode. It wins over a preview, the finished hold, and idle music. */
     if (printer_mode && st == PD_ST_ERROR) {
         out->kind = PLAN_ERROR;
-        out->profile = &s_cfg.state[PD_ST_ERROR];
-        out->brightness = s_cfg.state[PD_ST_ERROR].brightness;
+        out->profile = &s_cfg.light.state[PD_ST_ERROR];
+        out->brightness = s_cfg.light.state[PD_ST_ERROR].brightness;
         out->state = PD_ST_ERROR;
         return;
     }
     if (cmd->preview) {
-        out->profile = &s_cfg.state[cmd->preview_state];
+        out->profile = &s_cfg.light.state[cmd->preview_state];
         out->brightness = out->profile->brightness;
         out->state = cmd->preview_state;
         return;
@@ -577,12 +577,12 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, int64_t now_us, pl
     /* Music mode has no printer source, so it shows no error. It follows the microphone and has no standby. */
     if (music_mode) {
         out->kind = PLAN_MUSIC;
-        out->brightness = s_cfg.music.brightness;
+        out->brightness = s_cfg.light.music.brightness;
         out->state = PD_ST_IDLE;
         return;
     }
     if (printer_mode && st == PD_ST_FINISHED) {
-        out->profile = &s_cfg.state[PD_ST_FINISHED];
+        out->profile = &s_cfg.light.state[PD_ST_FINISHED];
         out->brightness = out->profile->brightness;
         out->state = PD_ST_FINISHED;
         return;
@@ -609,21 +609,21 @@ static void choose_plan(const light_cmd_t *cmd, bool standby, int64_t now_us, pl
         return;
     }
     /* Idle music replaces the idle and no-data lights of printer mode with the music render. */
-    if (printer_mode && s_cfg.idle_music && st == PD_ST_IDLE) {
+    if (printer_mode && s_cfg.light.idle_music && st == PD_ST_IDLE) {
         out->kind = PLAN_MUSIC;
-        out->brightness = s_cfg.music.brightness;
+        out->brightness = s_cfg.light.music.brightness;
         out->state = PD_ST_IDLE;
         return;
     }
     /* A known printer phase uses its own profile; finished and failed fall back to idle. */
     if (printer_mode) {
-        out->profile = &s_cfg.state[st];
+        out->profile = &s_cfg.light.state[st];
         out->brightness = out->profile->brightness;
         return;
     }
     /* Manual mode (My color) uses the manual profile. It exists only without a printer source. */
-    out->profile = &s_cfg.manual;
-    out->brightness = s_cfg.manual.brightness;
+    out->profile = &s_cfg.light.manual;
+    out->brightness = s_cfg.light.manual.brightness;
     out->state = PD_ST_IDLE;
 }
 
@@ -632,7 +632,7 @@ static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile
                         const pd_fx_params_t *params)
 {
     /* The pixel count from the settings. */
-    size_t n = s_cfg.led_count;
+    size_t n = s_cfg.light.led_count;
     /* The first pixel of the green third of the color test. */
     size_t green_start;
     /* The first pixel of the blue third of the color test. */
@@ -701,7 +701,7 @@ static void render_plan(pd_fx_frame_t *out, const plan_t *plan, const pd_profile
         break;
     case PLAN_MUSIC:
         /* The music renderer runs every frame, because the sound level and beat sequence change. */
-        pd_fx_music(out, n, &s_cfg.music, &s_audio, params->time_ms, &s_music_state);
+        pd_fx_music(out, n, &s_cfg.light.music, &s_audio, params->time_ms, &s_music_state);
         break;
     case PLAN_STREAM: {
         /* Received pixels that fit on the bar. */
@@ -772,7 +772,7 @@ static void limit_strings(pd_fx_frame_t *ring, pd_fx_frame_t *logo)
     /* Channel sum of both strings. */
     uint32_t units = frame_units(ring) + frame_units(logo);
     /* Highest channel sum that fits the budget: 20 mA per 255 units in each channel. */
-    uint32_t limit_units = ((uint32_t)s_cfg.current_ma * 255u) / 20u;
+    uint32_t limit_units = ((uint32_t)s_cfg.light.current_ma * 255u) / 20u;
 
     if (units == 0 || units <= limit_units) {
         return;
@@ -807,13 +807,13 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
     /* The frame after gamma, brightness, reverse, the crossfade, and the current limit. */
     pd_fx_frame_t lit;
     /* Master brightness times profile brightness, 0..10000. */
-    uint32_t pct = (uint32_t)s_cfg.brightness * plan->brightness;
+    uint32_t pct = (uint32_t)s_cfg.light.brightness * plan->brightness;
     /* Channel multiplier, 0..255. */
     uint32_t mul = pct * 255u / 10000u;
     /* Driver arguments after the channel-order mapping. */
     pd_rgb_t arg[PD_LED_MAX];
     /* Byte position table of the selected color order. */
-    const uint8_t *pos = k_order_pos[s_cfg.color_order];
+    const uint8_t *pos = k_order_pos[s_cfg.light.color_order];
     /* True when the frame keeps the physical order. A bar's color test is never mapped, so its colors always read from the cable end. A ring's color test follows the ring map, which keeps each third contiguous on the wire. */
     bool direct = plan->kind == PLAN_COLOR_TEST && !pd_product()->ring;
 
@@ -825,11 +825,11 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
     lit.count = frame->count;
     if (plan->kind == PLAN_STREAM) {
         /* Received pixels are display values already, so the master brightness alone scales them. */
-        uint32_t master = (uint32_t)s_cfg.brightness * 255u / 100u;
+        uint32_t master = (uint32_t)s_cfg.light.brightness * 255u / 100u;
 
         for (size_t i = 0; i < lit.count; i++) {
             /* The source pixel of this output position after the reverse flag and the ring wiring. */
-            const pd_rgb_t *in = &frame->px[direct ? i : source_pixel(i, lit.count, s_cfg.reverse)];
+            const pd_rgb_t *in = &frame->px[direct ? i : source_pixel(i, lit.count, s_cfg.light.reverse)];
 
             lit.px[i].r = (uint8_t)(((uint32_t)in->r * master + 127u) / 255u);
             lit.px[i].g = (uint8_t)(((uint32_t)in->g * master + 127u) / 255u);
@@ -839,7 +839,7 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
         /* The index walks the frame for the gamma and brightness pass. */
         for (size_t i = 0; i < lit.count; i++) {
             /* The source pixel of this output position after the reverse flag and the ring wiring. */
-            const pd_rgb_t *in = &frame->px[direct ? i : source_pixel(i, lit.count, s_cfg.reverse)];
+            const pd_rgb_t *in = &frame->px[direct ? i : source_pixel(i, lit.count, s_cfg.light.reverse)];
 
             lit.px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(in->r) * mul + 127u) / 255u);
             lit.px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(in->g) * mul + 127u) / 255u);
@@ -852,7 +852,7 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
     }
     s_out = lit;
     if (logo_count() == 0) {
-        pd_fx_limit(&lit, s_cfg.current_ma);
+        pd_fx_limit(&lit, s_cfg.light.current_ma);
     } else {
         /* One factor for the ring and the logo; the limited logo stays in s_logo_out for write_logo(). */
         limit_strings(&lit, &s_logo_out);
@@ -937,17 +937,17 @@ static void render_logo(const light_cmd_t *cmd, int64_t now_us)
     if (n == 0) {
         return;
     }
-    dark = !s_cfg.logo.power || cmd->ota || cmd->color_test;
+    dark = !s_cfg.light.logo.power || cmd->ota || cmd->color_test;
     if (dark) {
         s_logo_frame.count = n;
         memset(s_logo_frame.px, 0, n * sizeof(s_logo_frame.px[0]));
         pd_fx_clock_break(&s_logo_clock);
     } else {
         memset(&prof, 0, sizeof(prof));
-        prof.fx = s_cfg.logo.fx;
-        prof.color = s_cfg.logo.color;
+        prof.fx = s_cfg.light.logo.fx;
+        prof.color = s_cfg.light.logo.color;
         prof.brightness = 100;
-        prof.speed = pd_fx_effective_speed(s_cfg.logo.speed, false, -1);
+        prof.speed = pd_fx_effective_speed(s_cfg.light.logo.speed, false, -1);
         params.count = n;
         params.time_ms = pd_fx_clock_tick(&s_logo_clock, (uint32_t)(now_us / 1000), prof.fx, prof.speed);
         params.progress = -1;
@@ -958,7 +958,7 @@ static void render_logo(const light_cmd_t *cmd, int64_t now_us)
         pd_fx_render(&s_logo_frame, &prof, &params);
     }
 
-    mul = (uint32_t)s_cfg.logo.brightness * 255u / 100u;
+    mul = (uint32_t)s_cfg.light.logo.brightness * 255u / 100u;
     s_logo_out.count = s_logo_frame.count;
     /* The index walks the logo for the gamma and brightness pass. */
     for (size_t i = 0; i < s_logo_out.count; i++) {
@@ -979,7 +979,7 @@ static void write_logo(void)
     /* Driver arguments after the channel-order mapping. */
     pd_rgb_t arg[PD_LED_MAX];
     /* Byte position table of the selected color order. */
-    const uint8_t *pos = k_order_pos[s_cfg.color_order];
+    const uint8_t *pos = k_order_pos[s_cfg.light.color_order];
     /* Pixel count of the logo frame. */
     size_t n = s_logo_out.count;
     /* Result of the strip refresh. */
@@ -1033,7 +1033,7 @@ static void publish_status(bool standby, pd_state_id_t state, bool stream, int64
 
     memset(&next, 0, sizeof(next));
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    next.power = s_cfg.power;
+    next.power = s_cfg.light.power;
     next.standby = standby;
     next.state = state;
     next.finish_hold = s_hold;
@@ -1093,12 +1093,12 @@ static void render_once(int64_t now_us)
     if (!s_boot_started) {
         s_boot_started = true;
         s_boot_start_us = now_us;
-        s_boot_skip = !s_cfg.power;
+        s_boot_skip = !s_cfg.light.power;
     }
 
     /* A new job, or a live error in printer mode, ends a running preview. */
     cancel_preview = s_snap.job_gen != s_pv_gen_seen ||
-                     (s_cfg.mode == PD_MODE_PRINTER && live_error() && !s_pv_error_seen);
+                     (s_cfg.light.mode == PD_MODE_PRINTER && live_error() && !s_pv_error_seen);
     s_pv_gen_seen = s_snap.job_gen;
     s_pv_error_seen = live_error();
 
@@ -1129,7 +1129,7 @@ static void render_once(int64_t now_us)
               plan.profile != s_prev_plan.profile || plan.cfg_ver != s_prev_plan.cfg_ver;
     if (changed) {
         if (plan.kind == PLAN_ERROR || s_prev_plan.kind == PLAN_ERROR ||
-            s_prev_plan.kind == PLAN_NONE || s_frame.count != s_cfg.led_count) {
+            s_prev_plan.kind == PLAN_NONE || s_frame.count != s_cfg.light.led_count) {
             s_fade_active = false;
         } else {
             s_fade_from = s_frame;
@@ -1140,7 +1140,7 @@ static void render_once(int64_t now_us)
     }
     s_prev_plan = plan;
 
-    params.count = s_cfg.led_count;
+    params.count = s_cfg.light.led_count;
     params.time_ms = (uint32_t)(now_us / 1000);
     params.progress = progress;
     /* A stale or dead link keeps the last temperatures, which no longer describe the printer. */
@@ -1294,14 +1294,14 @@ esp_err_t pd_light_start(void)
     sanitize_settings(&cfg);
     s_cfg = cfg;
     s_cfg_ver = pd_settings_version();
-    s_prev_power = cfg.power;
+    s_prev_power = cfg.light.power;
     s_awake_us = esp_timer_get_time();
     s_prog_shown = -1.0f;
     s_prog_target = -1.0f;
     s_prog_gen = 0;
     s_pub_frame.count = 0;
     /* The first status is valid before the render task draws its first frame. */
-    s_status.power = cfg.power;
+    s_status.power = cfg.light.power;
     s_status.state = PD_ST_IDLE;
 
     if (xTaskCreate(render_task, "ps_light", 4096, NULL, 4, &s_task) != pdPASS) {
@@ -1320,7 +1320,7 @@ esp_err_t pd_light_start(void)
         s_lock = NULL;
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "strip on GPIO%d, %u pixels, %u fps", pd_product()->led_gpio, (unsigned)cfg.led_count,
+    ESP_LOGI(TAG, "strip on GPIO%d, %u pixels, %u fps", pd_product()->led_gpio, (unsigned)cfg.light.led_count,
              (unsigned)PD_LIGHT_FPS);
     if (s_logo_strip != NULL) {
         ESP_LOGI(TAG, "logo strip on GPIO%d, %u pixels", pd_product()->logo->gpio, (unsigned)logo_count());
@@ -1373,15 +1373,15 @@ esp_err_t pd_light_start_safe(void)
     }
     pd_settings_get(&cfg);
     sanitize_settings(&cfg);
-    pos = k_order_pos[cfg.color_order];
+    pos = k_order_pos[cfg.light.color_order];
     wire[pos[0]] = PD_SAFE_RED;
     wire[pos[1]] = PD_SAFE_GREEN;
     wire[pos[2]] = 0;
     /* The index walks the whole driver buffer, so pixels past the LED count stay dark. */
     for (size_t i = 0; i < PD_LED_MAX; i++) {
         /* True for every fifth logical pixel inside the configured count. A bar ignores the reverse flag here, as before. */
-        bool lit = i < cfg.led_count &&
-                   (source_pixel(i, cfg.led_count, pd_product()->ring && cfg.reverse) % PD_SAFE_STEP) == 0;
+        bool lit = i < cfg.light.led_count &&
+                   (source_pixel(i, cfg.light.led_count, pd_product()->ring && cfg.light.reverse) % PD_SAFE_STEP) == 0;
 
         /* The driver is configured for GRB, so byte 0 carries green and byte 1 red. */
         err = led_strip_set_pixel(s_strip, i, lit ? wire[1] : 0, lit ? wire[0] : 0, lit ? wire[2] : 0);
@@ -1403,7 +1403,7 @@ esp_err_t pd_light_start_safe(void)
             ESP_LOGW(TAG, "logo clear failed: %s", esp_err_to_name(err));
         }
     }
-    ESP_LOGI(TAG, "safe-mode pattern on GPIO%d, %u pixels", pd_product()->led_gpio, (unsigned)cfg.led_count);
+    ESP_LOGI(TAG, "safe-mode pattern on GPIO%d, %u pixels", pd_product()->led_gpio, (unsigned)cfg.light.led_count);
     return ESP_OK;
 }
 

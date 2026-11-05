@@ -26,6 +26,8 @@
 #include "freertos/task.h"
 
 #include "pd.h"
+#include "pd_ext.h"
+#include "pd_web_internal.h"
 #include "pd_ota_check.h"
 
 /** First byte of the gzip-compressed UI image embedded from www/index.html.gz. */
@@ -233,7 +235,7 @@ static void log_changed_groups(uint32_t mask)
  * ---------------------------------------------------------------------------------------- */
 
 /** Sends a JSON error document with the given HTTP status line. */
-static esp_err_t send_error(httpd_req_t *req, const char *status, const char *message)
+esp_err_t pd_web_send_error(httpd_req_t *req, const char *status, const char *message)
 {
     /* Error document under construction. */
     cJSON *root = cJSON_CreateObject();
@@ -260,13 +262,13 @@ static esp_err_t send_error(httpd_req_t *req, const char *status, const char *me
 }
 
 /** Sends one JSON document and frees it. NULL turns into a 500 error. */
-static esp_err_t send_json_owned(httpd_req_t *req, const char *status, char *json)
+esp_err_t pd_web_send_json_owned(httpd_req_t *req, const char *status, char *json)
 {
     /* Result of the send call. */
     esp_err_t err;
 
     if (json == NULL) {
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, "application/json");
@@ -336,8 +338,8 @@ static char *build_state_json(bool with_type)
 {
     /* Printer snapshot copied from the printer module. */
     pd_printer_snapshot_t printer;
-    /* Light status copied from the light module. */
-    pd_light_status_t light;
+    /* Extension state copied from the extension. */
+    pd_ext_state_capture_t capture;
     /* Network status copied from the network module. */
     pd_net_status_t net;
     /* Home Assistant status copied from the HA module. */
@@ -346,18 +348,10 @@ static char *build_state_json(bool with_type)
     pd_relay_status_t relay;
     /* Settings copied from the settings module. */
     pd_settings_t settings;
-    /* Current LED frame copied from the light module. */
-    pd_rgb_t pixels[PD_LED_MAX];
-    /* Hex form of the current LED frame, six characters per LED. */
-    char frame_hex[PD_LED_MAX * 6 + 1];
     /* Text of the current printer stage. */
     char stage_text[32];
     /* Current esp_timer time in microseconds. */
     int64_t now_us;
-    /* LED count returned by the light module. */
-    size_t led_count;
-    /* Loop index over the LED frame. */
-    size_t i;
     /* Root of the state document. */
     cJSON *root;
     /* One nested object of the state document. */
@@ -366,22 +360,14 @@ static char *build_state_json(bool with_type)
     char *json;
 
     pd_printer_get(&printer);
-    pd_light_status(&light);
+    pd_ext_state_status_capture(&capture);
     pd_net_status(&net);
     pd_ha_status(&ha);
     pd_relay_status(&relay);
     pd_settings_get(&settings);
     now_us = esp_timer_get_time();
 
-    led_count = pd_light_frame(pixels, PD_LED_MAX);
-    if (led_count > PD_LED_MAX) {
-        led_count = PD_LED_MAX;
-    }
-    for (i = 0; i < led_count; i++) {
-        snprintf(&frame_hex[i * 6], 7, "%02x%02x%02x", (unsigned)pixels[i].r,
-                 (unsigned)pixels[i].g, (unsigned)pixels[i].b);
-    }
-    frame_hex[led_count * 6] = '\0';
+    pd_ext_state_frame_capture(&capture);
 
     root = cJSON_CreateObject();
     if (root == NULL) {
@@ -436,45 +422,9 @@ static char *build_state_json(bool with_type)
     add_rssi_or_null(node, "relay_rssi", relay.peer_rssi);
     add_rssi_or_null(node, "rssi_smooth", relay.self_rssi);
 
-    node = cJSON_AddObjectToObject(root, "light");
-    if (node == NULL) {
+    if (!pd_ext_state_json(root, &capture)) {
         cJSON_Delete(root);
         return NULL;
-    }
-    cJSON_AddBoolToObject(node, "power", light.power);
-    cJSON_AddBoolToObject(node, "standby", light.standby);
-    add_string(node, "state", pd_state_name(light.state));
-    cJSON_AddBoolToObject(node, "finish_hold", light.finish_hold);
-    if (light.preview) {
-        /* Preview description inside the light object. */
-        cJSON *preview = cJSON_AddObjectToObject(node, "preview");
-
-        if (preview != NULL) {
-            add_string(preview, "state", pd_state_name(light.preview_state));
-            cJSON_AddNumberToObject(preview, "left_s", (double)light.preview_left_s);
-        }
-    } else {
-        cJSON_AddNullToObject(node, "preview");
-    }
-    cJSON_AddBoolToObject(node, "color_test", light.color_test);
-    cJSON_AddBoolToObject(node, "stream", light.stream);
-    if (pd_product()->audio) {
-        /* Microphone status for music mode: "off", "running", or "failed". */
-        add_string(node, "mic", pd_audio_state());
-    }
-    add_string(node, "frame", frame_hex);
-    if (pd_product()->logo != NULL) {
-        /* Logo frame, converted into the same buffers after the ring frame was copied into the document. */
-        led_count = pd_light_logo_frame(pixels, PD_LED_MAX);
-        if (led_count > PD_LED_MAX) {
-            led_count = PD_LED_MAX;
-        }
-        for (i = 0; i < led_count; i++) {
-            snprintf(&frame_hex[i * 6], 7, "%02x%02x%02x", (unsigned)pixels[i].r,
-                     (unsigned)pixels[i].g, (unsigned)pixels[i].b);
-        }
-        frame_hex[led_count * 6] = '\0';
-        add_string(node, "logo_frame", frame_hex);
     }
 
     node = cJSON_AddObjectToObject(root, "wifi");
@@ -983,7 +933,7 @@ static esp_err_t handle_ws_frame(httpd_req_t *req)
 /** Serves GET /api/state. */
 static esp_err_t handle_state(httpd_req_t *req)
 {
-    return send_json_owned(req, "200 OK", build_state_json(false));
+    return pd_web_send_json_owned(req, "200 OK", build_state_json(false));
 }
 
 /** Serves GET /api/info. */
@@ -1017,10 +967,6 @@ static esp_err_t handle_info(httpd_req_t *req)
     cJSON *node;
     /* Product features object. */
     cJSON *features;
-    /* Effect name list of the main string or of the logo. */
-    cJSON *list;
-    /* Effect index for the name lists. */
-    int fx;
     /* Serialized info document. */
     char *json;
 
@@ -1039,7 +985,7 @@ static esp_err_t handle_info(httpd_req_t *req)
 
     root = cJSON_CreateObject();
     if (root == NULL) {
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     add_string(root, "product", pd_product()->name);
     add_string(root, "version", desc != NULL ? desc->version : "");
@@ -1077,27 +1023,13 @@ static esp_err_t handle_info(httpd_req_t *req)
     }
     features = cJSON_AddObjectToObject(root, "features");
     if (features != NULL) {
-        cJSON_AddBoolToObject(features, "audio", pd_product()->audio);
-        cJSON_AddBoolToObject(features, "logo", pd_product()->logo != NULL);
-        cJSON_AddBoolToObject(features, "ring", pd_product()->ring);
+        pd_ext_info_json(PD_EXT_INFO_FEATURES, features);
         cJSON_AddBoolToObject(features, "diagnostics", pd_product()->diagnostics);
     }
-    list = cJSON_AddArrayToObject(root, "effects");
-    for (fx = 0; list != NULL && fx < PD_FX_COUNT; fx++) {
-        if ((pd_product()->fx_mask & PD_FX_BIT(fx)) != 0) {
-            cJSON_AddItemToArray(list, cJSON_CreateString(pd_fx_name((pd_fx_t)fx)));
-        }
-    }
-    list = cJSON_AddArrayToObject(root, "logo_effects");
-    for (fx = 0; list != NULL && pd_product()->logo != NULL && fx < PD_FX_COUNT; fx++) {
-        if ((pd_product()->logo->fx_mask & PD_FX_BIT(fx)) != 0) {
-            cJSON_AddItemToArray(list, cJSON_CreateString(pd_fx_name((pd_fx_t)fx)));
-        }
-    }
-    cJSON_AddNumberToObject(root, "logo_count", pd_product()->logo != NULL ? pd_product()->logo->count : 0);
+    pd_ext_info_json(PD_EXT_INFO_FIELDS, root);
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    return send_json_owned(req, "200 OK", json);
+    return pd_web_send_json_owned(req, "200 OK", json);
 }
 
 /** Serves GET /api/settings. */
@@ -1127,7 +1059,7 @@ static esp_err_t handle_settings_get(httpd_req_t *req)
         }
     }
     json = pd_settings_to_json(include);
-    return send_json_owned(req, "200 OK", json);
+    return pd_web_send_json_owned(req, "200 OK", json);
 }
 
 /** Serves POST /api/settings. */
@@ -1150,35 +1082,35 @@ static esp_err_t handle_settings_post(httpd_req_t *req)
 
     if (req->content_len > PD_WEB_BODY_MAX) {
         close_connection(req);
-        return send_error(req, "400 Bad Request", "settings document is larger than 4 KiB");
+        return pd_web_send_error(req, "400 Bad Request", "settings document is larger than 4 KiB");
     }
     body = malloc(PD_WEB_BODY_MAX + 1);
     if (body == NULL) {
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     err = read_body(req, body, PD_WEB_BODY_MAX + 1, &length);
     if (err != ESP_OK) {
         free(body);
         close_connection(req);
-        return send_error(req, "400 Bad Request", "cannot read the settings document");
+        return pd_web_send_error(req, "400 Bad Request", "cannot read the settings document");
     }
     err = pd_settings_apply_json(body, length, true, &changed, message, sizeof(message));
     free(body);
     if (err != ESP_OK) {
-        return send_error(req, "400 Bad Request",
+        return pd_web_send_error(req, "400 Bad Request",
                           message[0] != '\0' ? message : "settings rejected");
     }
 
     root = cJSON_CreateObject();
     if (root == NULL) {
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     log_changed_groups(changed);
     cJSON_AddBoolToObject(root, "ok", true);
     add_changed_groups(root, changed);
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    return send_json_owned(req, "200 OK", json);
+    return pd_web_send_json_owned(req, "200 OK", json);
 }
 
 /**
@@ -1199,31 +1131,31 @@ static bool command_read(httpd_req_t *req, cJSON **root, const char **name, esp_
 
     if (req->content_len > PD_WEB_CMD_MAX) {
         close_connection(req);
-        *sent = send_error(req, "400 Bad Request", "command is larger than 1 KiB");
+        *sent = pd_web_send_error(req, "400 Bad Request", "command is larger than 1 KiB");
         return false;
     }
     body = malloc(PD_WEB_CMD_MAX + 1);
     if (body == NULL) {
-        *sent = send_error(req, "500 Internal Server Error", "out of memory");
+        *sent = pd_web_send_error(req, "500 Internal Server Error", "out of memory");
         return false;
     }
     err = read_body(req, body, PD_WEB_CMD_MAX + 1, &length);
     if (err != ESP_OK) {
         free(body);
         close_connection(req);
-        *sent = send_error(req, "400 Bad Request", "cannot read the command");
+        *sent = pd_web_send_error(req, "400 Bad Request", "cannot read the command");
         return false;
     }
     *root = cJSON_ParseWithLength(body, length);
     free(body);
     if (*root == NULL) {
-        *sent = send_error(req, "400 Bad Request", "invalid JSON");
+        *sent = pd_web_send_error(req, "400 Bad Request", "invalid JSON");
         return false;
     }
     cmd = cJSON_GetObjectItemCaseSensitive(*root, "cmd");
     if (!cJSON_IsString(cmd) || cmd->valuestring == NULL) {
         cJSON_Delete(*root);
-        *sent = send_error(req, "400 Bad Request", "missing cmd field");
+        *sent = pd_web_send_error(req, "400 Bad Request", "missing cmd field");
         return false;
     }
     *name = cmd->valuestring;
@@ -1268,7 +1200,7 @@ static esp_err_t command_finish(httpd_req_t *req, cJSON *root, bool ok, const ch
 
     cJSON_Delete(root);
     if (!ok) {
-        return send_error(req, "400 Bad Request", message[0] != '\0' ? message : "command failed");
+        return pd_web_send_error(req, "400 Bad Request", message[0] != '\0' ? message : "command failed");
     }
     err = send_ok(req);
     if (restart_ms > 0) {
@@ -1334,65 +1266,8 @@ static esp_err_t handle_command(httpd_req_t *req)
 
     if (command_shared(name, &ok, message, sizeof(message), &restart_ms)) {
         /* Handled by the shared commands. */
-    } else if (strcmp(name, "power") == 0) {
-        /* The on member of a power command. */
-        cJSON *on = cJSON_GetObjectItemCaseSensitive(root, "on");
-
-        if (!cJSON_IsBool(on)) {
-            ok = false;
-            snprintf(message, sizeof(message), "power needs a boolean on field");
-        } else {
-            /* Partial settings document for the light group. */
-            char patch[48];
-            /* Change mask returned by the settings module. */
-            uint32_t changed = 0;
-
-            snprintf(patch, sizeof(patch), "{\"light\":{\"power\":%s}}",
-                     cJSON_IsTrue(on) ? "true" : "false");
-            err = pd_settings_apply_json(patch, strlen(patch), true, &changed, message,
-                                         sizeof(message));
-            if (err != ESP_OK) {
-                ok = false;
-            }
-        }
-    } else if (strcmp(name, "preview") == 0) {
-        /* The state member of a preview command. */
-        cJSON *state = cJSON_GetObjectItemCaseSensitive(root, "state");
-        /* The seconds member of a preview command. */
-        cJSON *seconds = cJSON_GetObjectItemCaseSensitive(root, "seconds");
-        /* Parsed light state. */
-        pd_state_id_t state_id = PD_ST_IDLE;
-        /* Preview duration in seconds. */
-        int value = 15;
-
-        if (!cJSON_IsString(state) || !pd_state_parse(state->valuestring, &state_id)) {
-            ok = false;
-            snprintf(message, sizeof(message), "unknown light state");
-        } else {
-            if (cJSON_IsNumber(seconds)) {
-                value = seconds->valueint;
-            }
-            if (value < 1 || value > 60) {
-                ok = false;
-                snprintf(message, sizeof(message), "preview seconds must be 1 to 60");
-            } else {
-                err = pd_light_preview(state_id, (uint16_t)value);
-                if (err != ESP_OK) {
-                    ok = false;
-                    snprintf(message, sizeof(message), "cannot start the preview: %s",
-                             esp_err_to_name(err));
-                }
-            }
-        }
-    } else if (strcmp(name, "preview_stop") == 0) {
-        pd_light_preview_stop();
-    } else if (strcmp(name, "color_test") == 0) {
-        err = pd_light_color_test();
-        if (err != ESP_OK) {
-            ok = false;
-            snprintf(message, sizeof(message), "cannot start the color test: %s",
-                     esp_err_to_name(err));
-        }
+    } else if (pd_ext_command(name, root, &ok, message, sizeof(message))) {
+        /* Handled by the extension commands. */
     } else if (strcmp(name, "printer_scan") == 0) {
         err = pd_printer_scan_start();
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
@@ -1414,13 +1289,6 @@ static esp_err_t handle_command(httpd_req_t *req)
                 snprintf(message, sizeof(message), "cannot request a full report: %s",
                          esp_err_to_name(err));
             }
-        }
-    } else if (strcmp(name, "lighting_reset") == 0) {
-        err = pd_settings_reset_lighting();
-        if (err != ESP_OK) {
-            ok = false;
-            snprintf(message, sizeof(message), "cannot reset the lighting: %s",
-                     esp_err_to_name(err));
         }
     } else if (strcmp(name, "factory_reset") == 0) {
         err = pd_settings_factory_reset();
@@ -1461,13 +1329,13 @@ static esp_err_t handle_wifi_scan(httpd_req_t *req)
 
     networks = malloc(sizeof(*networks) * PD_WEB_SCAN_MAX);
     if (networks == NULL) {
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     count = pd_net_scan_results(networks, PD_WEB_SCAN_MAX, &busy);
     root = cJSON_CreateObject();
     if (root == NULL) {
         free(networks);
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     cJSON_AddBoolToObject(root, "busy", busy);
     array = cJSON_AddArrayToObject(root, "networks");
@@ -1488,7 +1356,7 @@ static esp_err_t handle_wifi_scan(httpd_req_t *req)
     free(networks);
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    return send_json_owned(req, "200 OK", json);
+    return pd_web_send_json_owned(req, "200 OK", json);
 }
 
 /** Serves GET /api/printers. */
@@ -1511,13 +1379,13 @@ static esp_err_t handle_printers(httpd_req_t *req)
 
     printers = malloc(sizeof(*printers) * PD_WEB_PRINTER_MAX);
     if (printers == NULL) {
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     count = pd_printer_scan_results(printers, PD_WEB_PRINTER_MAX, &busy);
     root = cJSON_CreateObject();
     if (root == NULL) {
         free(printers);
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     cJSON_AddBoolToObject(root, "busy", busy);
     array = cJSON_AddArrayToObject(root, "printers");
@@ -1539,56 +1407,13 @@ static esp_err_t handle_printers(httpd_req_t *req)
     free(printers);
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    return send_json_owned(req, "200 OK", json);
+    return pd_web_send_json_owned(req, "200 OK", json);
 }
 
 /** Serves GET /api/log. */
 static esp_err_t handle_log(httpd_req_t *req)
 {
-    return send_json_owned(req, "200 OK", build_log_json(false, true, pd_log_seq(), 0));
-}
-
-/** Serves GET /api/audio, or a 404 on a product without audio. ?reset=1 clears the statistics first; ?gain_db=N also queues a gain change. */
-static esp_err_t handle_audio(httpd_req_t *req)
-{
-    /* Query string copy. Both keys fit; a longer query is rejected. */
-    char query[64] = "";
-    /* Value of the gain_db key. */
-    char gain[8] = "";
-    /* Value of the reset key. */
-    char reset[4] = "";
-    /* Requested gain in dB, -1 when absent. */
-    long gain_db = -1;
-    /* Text after the parsed gain number. */
-    char *end = NULL;
-    /* Result of the query and reset calls. */
-    esp_err_t err;
-
-    if (!pd_product()->audio) {
-        return send_error(req, "404 Not Found", "this product has no audio");
-    }
-    err = httpd_req_get_url_query_str(req, query, sizeof(query));
-    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-        return send_error(req, "400 Bad Request", "query is too long");
-    }
-    err = httpd_query_key_value(query, "gain_db", gain, sizeof(gain));
-    if (err == ESP_OK) {
-        gain_db = strtol(gain, &end, 10);
-    }
-    if ((err != ESP_OK && err != ESP_ERR_NOT_FOUND) || (err == ESP_OK && (end == gain || *end != '\0' || gain_db < 0))) {
-        return send_error(req, "400 Bad Request", "gain_db must be 0, 6, 12, 18, 24, 30, 36, or 42");
-    }
-    httpd_query_key_value(query, "reset", reset, sizeof(reset));
-    if (gain_db >= 0 || strcmp(reset, "1") == 0) {
-        err = pd_audio_reset((int)(gain_db > 42 ? 43 : gain_db));
-        if (err == ESP_ERR_INVALID_ARG) {
-            return send_error(req, "400 Bad Request", "gain_db must be 0, 6, 12, 18, 24, 30, 36, or 42");
-        }
-        if (err != ESP_OK) {
-            return send_error(req, "409 Conflict", "audio capture is not running");
-        }
-    }
-    return send_json_owned(req, "200 OK", pd_audio_diag_json());
+    return pd_web_send_json_owned(req, "200 OK", build_log_json(false, true, pd_log_seq(), 0));
 }
 
 /** Sends a 302 redirect to the given location. */
@@ -1626,7 +1451,7 @@ static esp_err_t handle_api_not_found(httpd_req_t *req)
     if (req->content_len > 0) {
         close_connection(req);
     }
-    return send_error(req, "404 Not Found", "unknown API path");
+    return pd_web_send_error(req, "404 Not Found", "unknown API path");
 }
 
 /** Answers unknown non-API GET paths, with a captive redirect while the hotspot runs. */
@@ -1737,7 +1562,7 @@ static esp_err_t handle_safe_root(httpd_req_t *req)
 /** Serves GET /api/diagnostics: the read-only device report. */
 static esp_err_t handle_diagnostics(httpd_req_t *req)
 {
-    return send_json_owned(req, "200 OK", pd_diag_json());
+    return pd_web_send_json_owned(req, "200 OK", pd_diag_json());
 }
 
 /** Serves GET /api/diagnostics/flash?region=...: raw bytes of the bootloader, partition table, or otadata region. */
@@ -1761,11 +1586,11 @@ static esp_err_t handle_diagnostics_flash(httpd_req_t *req)
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
         httpd_query_key_value(query, "region", region, sizeof(region)) != ESP_OK ||
         !pd_diag_region(region, &offset, &size)) {
-        return send_error(req, "400 Bad Request", "region must be bootloader, partition_table, or otadata");
+        return pd_web_send_error(req, "400 Bad Request", "region must be bootloader, partition_table, or otadata");
     }
     buffer = malloc(PD_WEB_DIAG_CHUNK);
     if (buffer == NULL) {
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -1826,30 +1651,30 @@ static esp_err_t handle_ota(httpd_req_t *req)
         httpd_req_get_hdr_value_str(req, "OTA-Type", ota_type, sizeof(ota_type)) != ESP_OK ||
         strcmp(ota_type, "ota_fw") != 0) {
         close_connection(req);
-        return send_error(req, "400 Bad Request", "missing or wrong OTA-Type header");
+        return pd_web_send_error(req, "400 Bad Request", "missing or wrong OTA-Type header");
     }
 
     update = esp_ota_get_next_update_partition(NULL);
     if (update == NULL) {
         close_connection(req);
-        return send_error(req, "500 Internal Server Error", "no inactive application slot");
+        return pd_web_send_error(req, "500 Internal Server Error", "no inactive application slot");
     }
     if (req->content_len > update->size) {
         close_connection(req);
-        return send_error(req, "400 Bad Request", "image is larger than the inactive slot");
+        return pd_web_send_error(req, "400 Bad Request", "image is larger than the inactive slot");
     }
     if (!ota_flag_begin()) {
         close_connection(req);
-        return send_error(req, "400 Bad Request", "an update is already running");
+        return pd_web_send_error(req, "400 Bad Request", "an update is already running");
     }
 
-    pd_light_ota_mode(true);
+    pd_ext_ota(true);
     buffer = malloc(PD_WEB_OTA_BUF);
     if (buffer == NULL) {
         ota_flag_clear();
-        pd_light_ota_mode(false);
+        pd_ext_ota(false);
         close_connection(req);
-        return send_error(req, "500 Internal Server Error", "out of memory");
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
 
     err = ESP_OK;
@@ -1970,12 +1795,12 @@ static esp_err_t handle_ota(httpd_req_t *req)
             }
         }
         free(buffer);
-        pd_light_ota_mode(false);
+        pd_ext_ota(false);
         ota_flag_clear();
         pd_log_event(PD_LOG_ERROR, "Firmware update failed: %s",
                      message[0] != '\0' ? message : "unknown error");
         close_connection(req);
-        return send_error(req, status, message[0] != '\0' ? message : "firmware update failed");
+        return pd_web_send_error(req, status, message[0] != '\0' ? message : "firmware update failed");
     }
 
     free(buffer);
@@ -2006,7 +1831,7 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
     {.uri = "/api/printers", .method = HTTP_GET, .handler = handle_printers},
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
-    {.uri = "/api/audio", .method = HTTP_GET, .handler = handle_audio},
+    {.uri = "/api/audio", .method = HTTP_GET, .handler = pd_ext_audio},
     {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
     {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
     {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},

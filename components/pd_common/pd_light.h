@@ -1,0 +1,282 @@
+/**
+ * Light types and light module contracts: effects, profiles, light states, LED limits, light status,
+ * the engine, fan, DDP receiver, and audio input.
+ *
+ * Standalone: this header does not include pd.h. pd.h includes it, so every module that includes
+ * pd.h still sees these declarations. Owner: light extension.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+
+/** Second LED string of a product: a small logo light with its own profile. */
+typedef struct {
+    int gpio;         /**< WS2812 data GPIO of the logo string. */
+    uint8_t count;    /**< Fixed logo pixel count, 1..PD_LED_MAX. Not a setting. */
+    uint32_t fx_mask; /**< Effects the logo offers, one PD_FX_BIT() per effect. */
+} pd_logo_hw_t;
+
+/** Largest LED count accepted by settings. */
+#define PD_LED_MAX 100
+
+/** Light mode. Order is the wire order. */
+typedef enum {
+    PD_MODE_PRINTER = 0, /**< Per-state profiles follow the printer phase. Needed with a printer source (Bambu or Home Assistant). */
+    PD_MODE_MANUAL = 1,  /**< One manual profile (My color). Only with source none or ddp. */
+    PD_MODE_MUSIC = 2,   /**< The music profile follows the microphone. Only with source none. */
+} pd_mode_t;
+
+/** Music effects. Order is the wire order: "pulse", "level", "beat", "bloom", "rings", "flow", "spark". */
+typedef enum {
+    PD_MFX_PULSE = 0, /**< The whole bar follows the sound level. */
+    PD_MFX_LEVEL,     /**< A level bar from the strip start, with a falling peak pixel. */
+    PD_MFX_BEAT,      /**< A flash on each beat that fades. */
+    PD_MFX_BLOOM,     /**< A level bar from the center outward to both ends, with a hue gradient toward the ends. */
+    PD_MFX_RINGS,     /**< Each beat sends a ring from the center outward to both ends. */
+    PD_MFX_FLOW,      /**< Pixels colored by loudness stream from the center outward to both ends. */
+    PD_MFX_SPARK,     /**< Random sparks: denser when loud, a burst on each beat, each spark fades. */
+    PD_MFX_COUNT,
+} pd_music_fx_t;
+
+/** Base color source of every music effect. Order is the wire order: "fixed", "beat", "rainbow". */
+typedef enum {
+    PD_MPAL_FIXED = 0, /**< The profile color. */
+    PD_MPAL_BEAT,      /**< The profile color with its hue stepped on each beat. */
+    PD_MPAL_RAINBOW,   /**< The hue drifts through the wheel over time, with a step on each beat. */
+    PD_MPAL_COUNT,
+} pd_music_palette_t;
+
+/**
+ * Light effects. The first seven match the stock firmware; the next two are temperature bars
+ * (hotend and bed); the last is the Cylon scanner. Order is the wire order.
+ */
+typedef enum {
+    PD_FX_STATIC = 0,
+    PD_FX_BREATHING,
+    PD_FX_STROBE,
+    PD_FX_WAVE,
+    PD_FX_MARQUEE,
+    PD_FX_COLOR_CYCLE,
+    PD_FX_RAINBOW,
+    PD_FX_TEMPERATURE, /**< A waving temperature bar from the hotend (nozzle) temperature and target. */
+    PD_FX_THERMOMETER, /**< A waving temperature bar from the bed temperature and target. */
+    PD_FX_CYLON, /**< A Cylon scanner: one head sweeps back and forth with a fading tail. */
+    PD_FX_CHASE, /**< One head with a fading tail runs from pixel 0 to the last pixel and wraps, once per period. */
+    PD_FX_TWIN_CHASE, /**< Two chase heads half a strip apart. */
+    PD_FX_RAINBOW_CHASE, /**< A chase whose color turns once through the hue wheel per period. */
+    PD_FX_COUNT,
+} pd_fx_t;
+
+/** Bit of one effect in a product effect mask. */
+#define PD_FX_BIT(fx) (1u << (unsigned)(fx))
+/** Effects of the Panda Status V1 bar: static through cylon. */
+#define PD_FX_MASK_STATUS ((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u)
+
+/** Light states that own an editable profile. Order is the wire order. */
+typedef enum {
+    PD_ST_IDLE = 0,
+    PD_ST_PREPARING,
+    PD_ST_HEATING, /**< The preparing phase while a heater is still heating up. */
+    PD_ST_PRINTING,
+    PD_ST_PAUSED,
+    PD_ST_FINISHED,
+    PD_ST_ERROR,
+    PD_ST_COUNT,
+} pd_state_id_t;
+
+/** One 8-bit RGB color. */
+typedef struct {
+    uint8_t r; /**< Red channel. */
+    uint8_t g; /**< Green channel. */
+    uint8_t b; /**< Blue channel. */
+} pd_rgb_t;
+
+/** One light profile: what the bar shows for one state or for manual mode. */
+typedef struct {
+    pd_fx_t fx;          /**< Effect. */
+    pd_rgb_t color;      /**< Main color. */
+    uint8_t brightness;  /**< Profile brightness, 0..100 percent of the master brightness. */
+    uint8_t speed;       /**< Animation speed, 1..100. Maps to an animation period. */
+    bool speed_fan;      /**< Follow the printer part-cooling fan: speed is then the minimum. */
+    bool fill;           /**< Printing only: fill the bar with job progress when known. */
+    pd_rgb_t rest;       /**< Printing fill only: color of the part not done yet. */
+} pd_profile_t;
+
+/** The music-mode profile. */
+typedef struct {
+    pd_music_fx_t fx;    /**< Music effect. */
+    pd_rgb_t color;      /**< Main color, and the start hue of the beat and rainbow palettes. */
+    pd_music_palette_t palette; /**< Base color source. */
+    uint8_t brightness;  /**< Profile brightness, 0..100 percent of the master brightness. */
+    uint8_t speed;       /**< Response speed 1..100: how fast the light falls after a sound. */
+    uint8_t sensitivity; /**< 1..100. 50 maps typical music to the full range; higher reacts to quieter sound. */
+} pd_music_t;
+
+/** LED channel order on the wire. Stock and P2 use GRB; V1 order is not yet confirmed. */
+typedef enum {
+    PD_ORDER_GRB = 0,
+    PD_ORDER_RGB,
+    PD_ORDER_BRG,
+    PD_ORDER_RBG,
+    PD_ORDER_GBR,
+    PD_ORDER_BGR,
+} pd_color_order_t;
+
+/** Light settings section of the persisted settings. Stored under the "light" key of the settings record. */
+typedef struct {
+    bool power;                       /**< Master light on/off. */
+    pd_mode_t mode;                   /**< Printer with a printer source, manual or music with source none, manual with source ddp. */
+    uint8_t brightness;               /**< Master brightness 0..100. Default 50. */
+    pd_profile_t manual;              /**< Manual-mode profile. */
+    pd_profile_t state[PD_ST_COUNT];  /**< Per-state profiles for printer status mode. */
+    pd_music_t music;                 /**< Music-mode profile. */
+    struct {
+        bool power;                   /**< Logo on/off, independent of the master power. Default true. */
+        pd_fx_t fx;                   /**< Logo effect, one of the product logo fx_mask. Default static. */
+        pd_rgb_t color;               /**< Logo color. Default #ffffff. */
+        uint8_t brightness;           /**< Logo brightness 0..100 of full scale. Default 50. */
+        uint8_t speed;                /**< Logo animation speed 1..100. Default 50. */
+    } logo;                           /**< Logo light. Used and exposed only when pd_product()->logo is set. */
+    bool idle_music;                  /**< Printer mode: show the music profile instead of the idle and no-data lights. Default false. */
+    bool reverse;                     /**< Reverse the strip direction. */
+    uint16_t standby_min;             /**< Idle minutes before standby. 0 disables. Default 120. */
+    uint16_t finish_hold_min;         /**< Finished-light hold in minutes. Default 15. */
+    uint8_t led_count;                /**< LED count 1..PD_LED_MAX. Default 25. */
+    pd_color_order_t color_order;     /**< LED channel order. Default GRB. */
+    uint16_t current_ma;              /**< LED current budget, 100..1200 mA. Default 600. */
+} pd_light_settings_t;
+
+/* ------------------------------------------------------------------------------------------
+ * Name tables (implemented in pd_light_names.c). Wire names used in JSON and HA.
+ * ---------------------------------------------------------------------------------------- */
+
+/** Returns the wire name of an effect, for example "breathing". */
+const char *pd_fx_name(pd_fx_t fx);
+/** Parses an effect wire name. Returns false for an unknown name. */
+bool pd_fx_parse(const char *name, pd_fx_t *out);
+/** Returns the wire name of a light state, for example "printing". */
+const char *pd_state_name(pd_state_id_t st);
+/** Parses a light state wire name. Returns false for an unknown name. */
+bool pd_state_parse(const char *name, pd_state_id_t *out);
+/** Returns the wire name of a music effect, for example "pulse". */
+const char *pd_music_fx_name(pd_music_fx_t fx);
+/** Parses a music effect wire name. Returns false for an unknown name. */
+bool pd_music_fx_parse(const char *name, pd_music_fx_t *out);
+/** Returns the wire name of a music palette, for example "rainbow". */
+const char *pd_music_palette_name(pd_music_palette_t pal);
+/** Parses a music palette wire name. Returns false for an unknown name. */
+bool pd_music_palette_parse(const char *name, pd_music_palette_t *out);
+
+/* ------------------------------------------------------------------------------------------
+ * Light engine (pd_light.c and pd_fx.c, owner: light)
+ * ---------------------------------------------------------------------------------------- */
+
+/** Light status for the UI and HA. */
+typedef struct {
+    bool power;                 /**< Master power setting. */
+    bool standby;               /**< Standby is active (light off while idle). */
+    pd_state_id_t state;        /**< Profile the bar shows now in printer mode. */
+    bool finish_hold;           /**< The finished hold is running. */
+    bool preview;               /**< A preview is running. */
+    pd_state_id_t preview_state;/**< State being previewed. */
+    uint16_t preview_left_s;    /**< Seconds left in the preview. */
+    bool color_test;            /**< The channel-order test is running. */
+    bool stream;                /**< True while a received DDP frame drives the bar. */
+} pd_light_status_t;
+
+/** Light state for the state document: the status and the main LED frame, copied at their old getter positions. */
+typedef struct {
+    pd_light_status_t status;           /**< Light status copied from the light module. */
+    char frame_hex[PD_LED_MAX * 6 + 1]; /**< Hex form of the main LED frame, six characters per LED. */
+} pd_ext_state_capture_t;
+
+/** Light state for the Home Assistant state document, copied at the old light getter position. */
+typedef struct {
+    pd_light_status_t status; /**< Light status copied from the light module. */
+} pd_ext_ha_capture_t;
+
+/** Initializes the LED driver on GPIO5 and starts the 30 fps render task. */
+esp_err_t pd_light_start(void);
+/**
+ * Initializes the LED driver and writes one static safe-mode frame, without the render task.
+ * The frame is dim amber on every fifth LED. It uses the configured LED count and color order.
+ */
+esp_err_t pd_light_start_safe(void);
+/** Reloads light settings. Non-blocking. */
+void pd_light_apply(void);
+/** Copies the light status. */
+void pd_light_status(pd_light_status_t *out);
+/** Shows one state for the given seconds (1..60). Does not change settings or the snapshot. */
+esp_err_t pd_light_preview(pd_state_id_t st, uint16_t seconds);
+/** Stops a running preview or color test. */
+void pd_light_preview_stop(void);
+/** Shows red, green, and blue thirds at low brightness for 15 s to check channel order. */
+esp_err_t pd_light_color_test(void);
+/** Shows a static low-brightness pattern while an OTA upload runs. Pass false to resume. */
+void pd_light_ota_mode(bool on);
+/** Copies the current frame as RGB after effects, before gamma and order. Returns the LED count. */
+size_t pd_light_frame(pd_rgb_t *out, size_t max);
+/** Copies the current logo frame as RGB after effects, before gamma and order. Returns 0 without a logo. */
+size_t pd_light_logo_frame(pd_rgb_t *out, size_t max);
+
+/** Resets only the light group to defaults, sets the mode by the source (manual for none and ddp, else printer), and saves. */
+esp_err_t pd_settings_reset_lighting(void);
+
+/* ------------------------------------------------------------------------------------------
+ * Local fan speed (pd_fan.c, owner: light). Used only when pd_product()->fan_gpio >= 0.
+ * ---------------------------------------------------------------------------------------- */
+
+/** Starts the PWM duty measurement on pd_product()->fan_gpio. Returns ESP_ERR_NOT_SUPPORTED when it is -1. */
+esp_err_t pd_fan_start(void);
+/** Returns the measured fan PWM duty as 0..100 percent, or -1 when not started. A steady low is 0, a steady high 100. */
+int pd_fan_percent(void);
+
+/* ------------------------------------------------------------------------------------------
+ * DDP receiver (pd_ddp.c, owner: ddp)
+ * ---------------------------------------------------------------------------------------- */
+
+/** UDP port of the DDP receiver. WLED and other DDP senders use 4048. */
+#define PD_DDP_PORT 4048
+/** Time in microseconds after the last committed frame when the stream ends. Matches the WLED default of 2.5 s. */
+#define PD_DDP_TIMEOUT_US 2500000LL
+
+/** Starts the receiver when on is true, else stops it and clears its frames. Non-blocking. Idempotent. */
+void pd_ddp_apply(bool on);
+/**
+ * Copies the latest committed frame when it is less than PD_DDP_TIMEOUT_US old.
+ * Copies min(max, PD_LED_MAX) pixels and returns that count. Returns 0 when no stream is active.
+ */
+size_t pd_ddp_frame(pd_rgb_t *out, size_t max);
+
+/* ------------------------------------------------------------------------------------------
+ * Audio input (pd_audio.c, pd_audio_dsp.c, owner: audio). Microphone capture, sound features, diagnostics.
+ * ---------------------------------------------------------------------------------------- */
+
+/** Starts the audio task. It finds the codec at boot and captures with the power on in music mode or with idle music. */
+esp_err_t pd_audio_start(void);
+/**
+ * Clears the level statistics now. A gain_db other than -1 also queues a microphone gain change
+ * (0..42 dB in 6 dB steps); the audio task applies it before its next block and starts a new window.
+ * Returns ESP_ERR_INVALID_ARG for an unsupported gain and ESP_ERR_INVALID_STATE when capture is not running.
+ */
+esp_err_t pd_audio_reset(int gain_db);
+/** Returns the GET /api/audio document (docs/API.md). Caller frees it with free(). NULL when out of memory. */
+char *pd_audio_diag_json(void);
+
+/** Sound features for the light engine, updated once per 16 ms audio block. */
+typedef struct {
+    bool live;         /**< True while capture runs and the values are fresh. */
+    uint8_t level;     /**< Sound level after automatic gain and the noise gate, on a square-root scale, 0..255. */
+    uint32_t beat_seq; /**< Increments on each detected beat. Compare with the last seen value. */
+} pd_audio_level_t;
+
+/** Copies the latest sound features. Lock-free for the render task; never blocks. */
+void pd_audio_level(pd_audio_level_t *out);
+/**
+ * Returns the microphone status for the state document: "off" (not in music mode, power off, or
+ * an OTA upload runs), "running", or "failed" (the codec did not start).
+ */
+const char *pd_audio_state(void);
