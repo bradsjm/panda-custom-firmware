@@ -3,6 +3,7 @@ import type { CSSProperties, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Fx } from '../api/types';
 import { addPainter, mkClock, paint, paintRing, visible, type RGB } from '../lib/fx';
+import { cfg, features } from '../store';
 
 /* A strip of n LEDs. frame returns the colors for one time in seconds; pos turns a speed and an effect into this strip's continuous effect position.
  * ring draws the LEDs as a closed ring, pixel 0 at the top and clockwise, or anti-clockwise with the reverse setting. */
@@ -28,4 +29,19 @@ export function LedStrip({ n, frame, class: cls, style, ring }: {
     else paint(el, f);
   }), []);
   return <span class={cls} ref={ref} style={style} aria-hidden="true">{Array.from({ length: n }, (_, i) => <i key={i} />)}</span>;
+}
+
+/* A preview of the product's main LEDs: a ring of the product LED count on a ring product, or a 20-LED strip on a bar product.
+ * frame returns the colors for one time in seconds and the LED count. class adds to the ring or mini class of the drawn form. */
+export function LightPreview({ frame, class: cls }: {
+  frame: (tm: number, pos: (speed: number, fx?: Fx) => number, n: number) => RGB[];
+  class: string;
+}): JSX.Element {
+  /* ring: true on a ring product; n: the LED count of the product; rev: true when the ring runs anti-clockwise. */
+  const ring = features.value.ring;
+  const n = ring ? cfg.value?.light.led_count || 12 : 20;
+  const rev = !!cfg.value?.light.reverse;
+  return ring
+    ? <LedStrip key="ring" n={n} class={`ring ${cls}`} ring={{ reverse: rev }} frame={(tm, pos) => frame(tm, pos, n)} />
+    : <LedStrip key="bar" n={20} class={`mini ${cls}`} frame={(tm, pos) => frame(tm, pos, 20)} />;
 }

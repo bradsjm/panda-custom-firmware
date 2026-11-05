@@ -754,6 +754,8 @@ The top panel holds the **Light bar** power switch, **Brightness**, and the **No
   the title **Between streams**. The hint is `Set brightness to 0 to keep the bar dark between streams.`
   There is no My color or Music choice.
 
+On a ring product, the My color and theme card previews draw a ring of the product LED count instead of the strip.
+
 Every change on the Lights page saves at once with a partial `POST /api/settings`, so the page has no Save button. Sliders and color pickers save 500 ms after the last move. An edited control keeps the user's value until its save ends, so a state update does not move it under the finger. A save status in the Beacon caption shows Saving…, then Saved for 2 s or Not saved for 5 s. A refused change also shows a "Not saved: <reason>" toast, and the control returns to the saved value.
 
 **Now showing** names what drives the bar, its effect, and one sentence that tells why. It follows the firmware precedence of section 7.
@@ -767,9 +769,11 @@ Every change on the Lights page saves at once with a partial `POST /api/settings
 
 A preview or the color test adds a Stop button. A live error shows in the error text color.
 
+For the Now showing kinds preview, state, hold, error, and manual, the Beacon animates the active settings profile in the browser at 30 fps with the preview engine. It uses the same speed, print progress, and heater inputs as the device. The device sends `light.frame` only with other state messages, so drawing those frames would make fast effects run backward. The Beacon draws `light.frame` for every other kind. A `speed_fan` profile uses `printer.fan` in the Beacon and in all previews. On `jetpack_v2` the device uses its local fan input instead, so the drawn speed is an approximation there.
+
 ### Customize printer lights page
 
-The Lights page link opens it. A **Back to Lights** link sits above the title. Without a configured printer the page address opens Lights. The page has no theme cards. It holds an info note, **Each printer state**, and **Timers** (Finished hold and Standby after idle). Each printer state uses the lifecycle diagram as a state picker. The editor of the picked state sits under it, with **Preview on device**.
+The Lights page link opens it. A **Back to Lights** link sits above the title. Without a configured printer the page address opens Lights. The page has no theme cards. It holds an info note, **Each printer state**, and **Timers** (Finished hold and Standby after idle). Each printer state uses the lifecycle diagram as a state picker. On a ring product, each node previews its state on a ring of the product LED count instead of the mini strip. The editor of the picked state sits under it, with **Preview on device**.
 
 When Between prints is Music, the Idle node reads **Music mode** and previews the music color. Its editor is replaced by one line with a link to the Lights page.
 
@@ -818,7 +822,7 @@ Live preview has two parts: a browser strip preview and an explicit **Preview on
 
 Use `/api/info`, `/api/state`, `/api/settings`, and `/api/command` as the small HTTP interface. Preview is a command. `/ws` sends confirmed state changes and preview results. Settings requests validate the complete change before applying it. API paths return JSON errors, not captive redirects. Browser reconnect starts with a full snapshot. The exact contract is in [`API.md`](API.md).
 
-Keep all assets local. Forms need labels, visible connection/save results, and usable keyboard and touch controls. Firmware sends the current LED frame at most twice per second in the state message, so the UI can draw the bar. It does not stream every rendered frame.
+Keep all assets local. Forms need labels, visible connection/save results, and usable keyboard and touch controls. Firmware includes the current LED frame in each state message, but a changed frame alone sends no message. It does not stream every rendered frame.
 
 The chosen look is option A (Beacon) as the default. It adds option B's print lifecycle diagram. The 2026-11-02 restyle replaced option C's warm color and serif type with a cool neutral system. This document defines behavior, not visual design. The visual system, with its tokens, type, components, and copy rules, is in [`../.interface-design/system.md`](../.interface-design/system.md).
 

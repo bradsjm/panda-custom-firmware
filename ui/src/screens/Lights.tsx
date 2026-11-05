@@ -16,7 +16,7 @@ import { nowShowing } from '../lib/now';
 import { THEMES } from '../lib/themes';
 import { cfg, connected, features, info, logoFxs, printerSet, receiver, screen, st } from '../store';
 import { Icon } from '../parts/Icon';
-import { LedStrip } from '../parts/LedStrip';
+import { LedStrip, LightPreview } from '../parts/LedStrip';
 import { MusicBlock } from '../parts/MusicBlock';
 import { PowerSwitch } from '../parts/PowerSwitch';
 import { ProfileFields } from '../parts/ProfileFields';
@@ -165,8 +165,6 @@ export function Lights(): JSX.Element | null {
   /* fan, tp: the live part-cooling fan and heater temperatures that the My color preview uses. */
   const fan = s?.printer.link === 'live' ? s.printer.fan : null;
   const tp = liveTemp(s?.printer);
-  /* n: the LED count of the ring preview. */
-  const n = v.led_count || 12;
   /* setManual: saves the changed fields of My color, after the debounce when only sliders or colors changed. */
   const setManual = (np: Profile): void => {
     /* keys: the changed fields. */
@@ -261,10 +259,8 @@ export function Lights(): JSX.Element | null {
             <h2>{manualTitle}</h2>
             <div class="panel">
               <div class="editor" id="manualEd">
-                {/* A ring product previews My color on a ring of its LED count; the bar previews on a 20-LED strip. */}
-                {f.ring
-                  ? <LedStrip key="ring" n={n} class="ring ringmini edstrip" ring={{ reverse: v.reverse }} frame={(tm, pos) => fxFrame(v.manual, tm, n, 60, pos(effSpeed(v.manual, fan), v.manual.effect), tp)} />
-                  : <LedStrip key="bar" n={20} class="mini edstrip" frame={(tm, pos) => fxFrame(v.manual, tm, 20, 60, pos(effSpeed(v.manual, fan), v.manual.effect), tp)} />}
+                {/* My color previews on the product form: a ring of its LED count, or a 20-LED strip. */}
+                <LightPreview class="ringmini edstrip" frame={(tm, pos, n) => fxFrame(v.manual, tm, n, 60, pos(effSpeed(v.manual, fan), v.manual.effect), tp)} />
                 <div class="form2">
                   <ProfileFields p={v.manual} label={manualTitle} onChange={setManual}>
                     {rx ? <p class="hint full" id="betweenStreamsH">{t('between_streams_h')}</p> : null}

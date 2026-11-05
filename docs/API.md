@@ -241,9 +241,12 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
 - `light.mic`: `off` (not capturing), `running`, or `failed` (the codec did not start). Present only with
   audio. The field is omitted when `features.audio` is false.
 - `light.frame`: the current main-string frame as lowercase hex `rrggbb` per LED, before gamma and channel order.
-  The UI draws the bar or ring from it. It is sent at most twice per second.
+  For the Now showing kinds preview, state, hold, error, and manual, the UI animates the active settings
+  profile locally instead. It draws `light.frame` for every other kind. A changed frame alone sends no message:
+  the frame arrives only with state documents, sent on another state change (at most 4 per second), with the
+  5 s WebSocket refresh, or by `GET /api/state`.
 - `light.logo_frame`: present only with a logo. The logo frame as lowercase hex `rrggbb` per logo pixel,
-  before gamma and channel order. It uses the same format as `light.frame` and is sent at most twice per second.
+  before gamma and channel order. It uses the same format and timing as `light.frame`.
 - `age_s` is `null` when no report arrived yet.
 - `printer.fan`: the part-cooling fan, 0..100 percent, or `null` when unknown. The Bambu source reads `print.cooling_fan_speed` (0..15) and keeps the last known value like other partial-report fields. It is always `null` with the HA source.
 - On `jetpack_v2`, the light speed for `speed_fan` uses the local PWM measurement on GPIO0. `printer.fan`

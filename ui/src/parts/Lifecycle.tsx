@@ -6,7 +6,7 @@ import { t } from '../i18n';
 import { effSpeed, fxFrame, liveTemp, type RGB } from '../lib/fx';
 import { fxName } from '../lib/format';
 import { pv, st } from '../store';
-import { LedStrip } from './LedStrip';
+import { LightPreview } from './LedStrip';
 
 /* Branch lines: a side branch on phones, a fork on wide panels. */
 const FORK = (
@@ -34,13 +34,13 @@ function Node({ id, prof, music, now, pick, sel, onPick, pct }: {
   const isNow = now === id;
   const pinned = pv.value?.state === id;
   const prog = id === 'printing' && pct >= 0 ? <span class="prog" style={{ '--p': `${pct}%` }} aria-hidden="true" /> : null;
-  /* frame: the mini strip animation for this state, at the speed the bar would use with the live part-cooling fan and the live temperatures. */
-  const frame = (tm: number, pos: (speed: number, fx?: Fx) => number): RGB[] => {
+  /* frame: the preview animation for this state and its LED count, at the speed the bar would use with the live part-cooling fan and the live temperatures. */
+  const frame = (tm: number, pos: (speed: number, fx?: Fx) => number, n: number): RGB[] => {
     /* pr: the printer state, read on each tick. */
     const pr = st.peek()?.printer;
     /* fan: the part-cooling fan percent, which only a live link reports. */
     const fan = pr?.link === 'live' ? pr.fan : null;
-    return fxFrame(c, tm, 20, id === 'printing' ? 60 : -1, pos(effSpeed(c, fan), c.effect), liveTemp(pr));
+    return fxFrame(c, tm, n, id === 'printing' ? 60 : -1, pos(effSpeed(c, fan), c.effect), liveTemp(pr));
   };
   /* inner: the node content, shared by the button and the list item. */
   const inner = (
@@ -50,7 +50,7 @@ function Node({ id, prof, music, now, pick, sel, onPick, pct }: {
         {id === 'paused' || id === 'error' ? <span class="vh">{t('life_branch')}</span> : null}
         {isNow ? <span class="nowtag">{t('now')}</span> : null}
       </span>
-      <LedStrip n={20} frame={frame} class="mini" />
+      <LightPreview class="ringnode" frame={frame} />
       <small data-sum={id}>{`${mu ? t(`mfx_${mu.effect}`) : fxName(c.effect)} · ${c.brightness}%`}</small>
       {prog}
     </>

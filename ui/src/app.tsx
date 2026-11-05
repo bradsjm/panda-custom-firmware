@@ -2,7 +2,7 @@
 import type { JSX } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { lang, t, type Key } from './i18n';
-import { adv, cfg, isDark, printerSet, productName, ready, scheme, screen, setAdvanced, toggleScheme, type Screen } from './store';
+import { adv, cfg, features, isDark, printerSet, productName, ready, scheme, screen, setAdvanced, toggleScheme, type Screen } from './store';
 import {
   activity, house, loaderCircle, lightbulb, moon, settings, slidersHorizontal, sun, x,
 } from './icons';
@@ -28,6 +28,12 @@ const TABS: { id: Screen; icon: string; label: Key }[] = [
 ];
 /* The color-scheme meta element that the head script also sets. */
 const themeMeta = document.querySelector('meta[name="color-scheme"]') as HTMLMetaElement;
+/* The favicon link from the page head. */
+const favicon = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+/* The ring favicon: the round housing and hairline of the bar icon, a dark center, and 12 lit blue segments with a blurred glow. */
+const RING_ICON = `data:image/svg+xml,${encodeURIComponent(
+  "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='h' x2='0' y2='1'><stop offset='0' stop-color='#2B2E33'/><stop offset='.6' stop-color='#121316'/></linearGradient><filter id='g' x='-50%' y='-50%' width='200%' height='200%'><feGaussianBlur stdDeviation='1.2'/></filter></defs><circle cx='16' cy='16' r='15' fill='url(#h)' stroke='#fff' stroke-opacity='.16'/><circle cx='16' cy='16' r='8.5' fill='#0B0C0E'/><g fill='none' stroke='#3D84F7' stroke-width='2.6' stroke-dasharray='4 2.02' transform='rotate(-90 16 16)'><circle cx='16' cy='16' r='11.5' opacity='.55' filter='url(#g)'/><circle cx='16' cy='16' r='11.5'/></g></svg>",
+)}`;
 
 /* Shows one screen by id. An unknown id goes to Status. Printer lights without a configured printer goes to Lights, and the URL follows. */
 export function go(id: string): void {
@@ -59,6 +65,10 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (ready.value) document.documentElement.dataset.ready = '';
   }, [ready.value]);
+  /* A ring product replaces the bar favicon of the page head with the ring icon. */
+  useEffect(() => {
+    if (features.value.ring) favicon?.setAttribute('href', RING_ICON);
+  }, [features.value.ring]);
   useEffect(() => {
     if (screen.value === 'plights' && cfg.value && !printerSet.value) go('plights');
   }, [printerSet.value]);

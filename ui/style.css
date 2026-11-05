@@ -438,9 +438,17 @@ html[data-ready] .loading{display:none}
 .ring i{position:absolute;left:50%;top:50%;width:clamp(2px,calc(var(--circ) / var(--n,12) - 3px),8px);height:10px;
  transform:translate(-50%,-50%) rotate(var(--a,0deg)) translateY(calc(-1 * var(--r)));border-radius:3px;background:var(--c,#050505);box-shadow:0 0 9px 1px var(--c,transparent)}
 .ringhouse .ring i{transition:background-color .45s linear,box-shadow .45s linear}
+/* A Beacon drawing that animates a profile locally has no color transition, so the 30 fps frames stay sharp. */
+.strip[data-local] i,.ringhouse .ring[data-local] i{transition:none}
 /* The ring preview at the top of an editor. */
 .ring.ringmini{position:relative;width:88px;height:88px;margin:0 0 12px;border-radius:50%;background:#121316;--r:33px;--circ:207px}
 .ring.ringmini i{height:12px;box-shadow:none}
+/* The ring preview in a lifecycle node: a small dark ring centered between the stage name and the summary. */
+.ring.ringnode{position:relative;width:36px;height:36px;margin:0 auto;border-radius:50%;background:#121316;--r:13px;--circ:82px}
+.ring.ringnode i{height:7px;box-shadow:none}
+/* The ring preview in a theme card: a medium dark ring with the theme's Printing light. */
+.ring.ringcard{position:relative;width:56px;height:56px;margin:0;border-radius:50%;background:#121316;--r:21px;--circ:132px}
+.ring.ringcard i{height:9px;box-shadow:none}
 /* The drawn logo light: a small dark pill with its LEDs in a row, pixel 0 on the left. */
 .logohouse{width:52px;height:20px;padding:5px 7px;border-radius:10px;background:linear-gradient(#2B2E33,#121316 60%);box-shadow:0 0 0 1px rgb(0 0 0/.5)}
 /* The live logo preview in the Logo editor. */
