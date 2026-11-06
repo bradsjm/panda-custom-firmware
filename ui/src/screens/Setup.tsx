@@ -535,7 +535,10 @@ export function Setup(): JSX.Element | null {
                     aria-describedby="bSnE"
                     aria-invalid={suSnErr.value ? 'true' : undefined}
                     value={suSn.value}
-                    onInput={e => (suSn.value = e.currentTarget.value)}
+                    onInput={e => {
+                      suSn.value = e.currentTarget.value;
+                      suSnErr.value = '';
+                    }}
                   />
                   <small class="msg bad" id="bSnE" role="alert">{suSnErr.value}</small>
                 </div>
@@ -548,7 +551,10 @@ export function Setup(): JSX.Element | null {
                       suIpErr.value = '';
                     }}
                     ip={suIp.value}
-                    onIp={v => (suIp.value = v)}
+                    onIp={v => {
+                      suIp.value = v;
+                      suIpErr.value = '';
+                    }}
                     error={suIpErr.value}
                   />
                 </div>
@@ -566,7 +572,11 @@ export function Setup(): JSX.Element | null {
                   aria-describedby={codeKeep ? 'codeHelp codeKeep codeErr' : 'codeHelp codeErr'}
                   aria-invalid={suCodeErr.value ? 'true' : undefined}
                   value={suCode.value}
-                  onInput={e => (suCode.value = e.currentTarget.value)}
+                  onInput={e => {
+                    suCode.value = e.currentTarget.value;
+                    /* A typed code clears a length error. A refusal stays until the next Connect, because it states what the printer answered and places the help. */
+                    if (!suCodeRefused.value) suCodeErr.value = '';
+                  }}
                 />
                 <small class="hint" id="codeHelp" style={{ 'margin-top': '6px' }}>{t('code_help')}</small>
                 {/* The short Saved placeholder needs this hint, which tells that an empty field keeps the saved access code. */}
@@ -664,7 +674,7 @@ export function Setup(): JSX.Element | null {
                 if (!ok) {
                   suHaWait.value = null;
                   suHaBusy.value = false;
-                  suHaMsg.value = { text: st.value?.ha.error || t('ha_cant'), tone: 'bad' };
+                  suHaMsg.value = { text: st.value?.ha.error ? t('ha_line_bad', st.value.ha.error.replace(/\.$/, '')) : t('ha_cant'), tone: 'bad' };
                   return;
                 }
                 suHaMsg.value = { text: t('ha_wait_status'), tone: '' };

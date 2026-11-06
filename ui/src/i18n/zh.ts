@@ -509,6 +509,8 @@ export const zh: Partial<Record<Key, string>> = {
   wifi_pass_open: '开放网络请留空',
   wifi_pass_need: '请输入 Wi-Fi 密码。',
   wifi_pass_len: 'Wi-Fi 密码为 8 到 63 个字符。',
+  /* 热点密码的长度错误，指热点而不是家庭 Wi-Fi。 */
+  ap_pass_len: '热点密码为 8 到 63 个字符。',
   wifi_now: '已连接 {0}',
   wifi_now_p: '地址 {0}。如需更换网络，请选择其他网络。',
   wifi_again: '重新选择',

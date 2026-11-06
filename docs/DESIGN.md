@@ -942,7 +942,7 @@ holds the stock firmware, and **Boot the other version** otherwise.
 A saved password or access code shows the placeholder **Saved**, and a hint tells that an empty field keeps the
 saved value. A field with a hint or an error is a `div.field` with a `label.lbl` that names its control and
 holds only the field name; hints and errors sit outside the label and describe the field. An edit of a field
-clears its own error, so an error never stays after the form returns to the saved values.
+clears its own error, so an error never stays after the form returns to the saved values. One exception: in setup, the printer's refusal of an access code stays until the next Connect, because it states the printer's answer.
 
 The **Hotspot** form and the **Hostname** form use the save line too: Save is disabled until a field differs from
 the saved value, and an empty hotspot password keeps the saved one. Discard returns the form to the saved values and

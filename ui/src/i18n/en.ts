@@ -516,6 +516,8 @@ export const en = {
   wifi_pass_open: 'Leave empty for an open network',
   wifi_pass_need: 'Enter the Wi-Fi password.',
   wifi_pass_len: 'Wi-Fi password must have 8 to 63 characters.',
+  /* The length error of the hotspot password, which names the hotspot, not the home Wi-Fi. */
+  ap_pass_len: 'Hotspot password must have 8 to 63 characters.',
   wifi_now: 'Connected to {0}',
   wifi_now_p: 'Address {0}. To change the network, pick another one.',
   wifi_again: 'Pick again',

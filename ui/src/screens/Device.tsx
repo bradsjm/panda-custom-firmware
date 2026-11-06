@@ -274,7 +274,7 @@ export function Device(): JSX.Element | null {
     /* errs: the error of each field in page order, or an empty string for a right field. */
     const errs: [string, string][] = [
       ['apSsid', w.ap_ssid ? '' : t('ap_name_need')],
-      ['apPass', pw && (pw.length < 8 || pw.length > 63) ? t('wifi_pass_len') : ''],
+      ['apPass', pw && (pw.length < 8 || pw.length > 63) ? t('ap_pass_len') : ''],
       ['apIp', IPV4.test(w.ap_ip) ? '' : t('ip_bad')],
     ];
     setApSsidErr(errs[0][1]);

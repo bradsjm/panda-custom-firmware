@@ -83,7 +83,7 @@ async function connectHa(): Promise<void> {
     ok = !!deviceState.value?.ha.connected;
   }
   haBusy.value = false;
-  haMsg.value = ok ? { text: t('ps_ha_ok'), tone: 'ok' } : { text: `${(deviceState.value?.ha.error || t('ha_cant')).replace(/\.?$/, '.')} ${t('ps_ha_later')}`, tone: 'bad' };
+  haMsg.value = ok ? { text: t('ps_ha_ok'), tone: 'ok' } : { text: `${deviceState.value?.ha.error ? t('ha_line_bad', deviceState.value.ha.error.replace(/\.$/, '')) : t('ha_cant')} ${t('ps_ha_later')}`, tone: 'bad' };
   refocus(ok ? 'psNext' : 'psHaGo');
 }
 
