@@ -336,6 +336,10 @@ export const en = {
   sensitivity_h: 'Higher values react to quieter sound.',
   theme: 'Theme',
   theme_custom: 'Current printer lights match no theme (selecting a theme replaces them).',
+  /* The confirm dialog of a theme pick when the printer lights match no theme. {0} is the theme name. */
+  theme_ask_t: 'Replace your printer lights?',
+  theme_ask_p: 'The {0} theme replaces the light of each printer state. Your current lights are not kept.',
+  theme_ask_yes: 'Replace lights',
   th_classic: 'Classic',
   th_classic_n: 'White while printing, amber pauses, red errors',
   th_calm: 'Calm',

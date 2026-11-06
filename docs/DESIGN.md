@@ -814,7 +814,7 @@ The top panel holds the **Light bar** power switch, **Brightness**, and the **No
 - **Standalone** (source None). **What the bar shows** offers **Custom color** or **Music**. Custom color shows a
   preview strip and the effect, color, brightness, and speed fields. Music shows the music block. It has the
   microphone state, a live level meter with a beat mark, and the music profile fields.
-- **Connected** (Bambu or HA source). The bar always shows printer status, so the page has no mode choice. It shows the four theme cards (Classic, Calm, Party, Work light) and a **Customize printer lights** link. The link shows only with a configured printer: a Bambu source with a serial, or the HA source. When the printer lights match no theme, no card is checked and a hint says that a theme replaces them. **Between prints** is a wide segmented control with **Idle light** and **Music**. Music shows the music block in the same panel.
+- **Connected** (Bambu or HA source). The bar always shows printer status, so the page has no mode choice. It shows the four theme cards (Classic, Calm, Party, Work light) and a **Customize printer lights** link. The link shows only with a configured printer: a Bambu source with a serial, or the HA source. When the printer lights match no theme, no card is current and a hint says that a theme replaces them. **Between prints** is a wide segmented control with **Idle light** and **Music**. Music shows the music block in the same panel.
 - **Receiver** (source `ddp`). The bar shows colors from a DDP sender. The page shows the Custom color fields under
   the title **Between streams**. The hint is `Set brightness to 0 to keep the bar dark between streams.`
   There is no Custom color or Music choice.
@@ -823,15 +823,22 @@ On a ring product, the Custom color and theme card previews draw a ring of the p
 
 The speed field hides for the Solid effect, which does not move, in every profile editor and in the logo editor.
 
-In the Connected case, the theme cards are a radio group labelled by the **Theme** heading. Each card previews its
-Idle, Printing, and Error light, and each preview carries its state name. One card is in the Tab order: the checked
-card, or the first card when none is checked. The arrow keys move to the previous or next card, wrap at the ends,
-and check it at once; that pick saves after the focus rests on the card for 600 ms, or at once when the focus leaves
-the group or the page changes. Space, Enter, a click, and a tap check and save at once. A pick offers **Undo** in a
-toast that stays 8 s. Picks made while that toast shows form one run, and Undo saves back the lights from before the
-first pick, then moves the focus to the checked card, or to the first card when the lights match no theme. After the
-toast closes, the next pick starts a new run. A pick of the theme that already matches the saved lights shows no
-toast. A toast with an action closes when the page changes, because the action belongs to the page that showed it.
+In the Connected case, each theme card is a button that applies a theme preset. The cards are a group labelled by
+the **Theme** heading. Each card previews its Idle, Printing, and Error light, and each preview carries its state
+name. Every card is in the Tab order. Space, Enter, a click, and a tap pick the card. The card whose theme matches the
+saved printer lights is the current card (`aria-current`) and has the selected look.
+
+- When the lights match a theme, a pick of another theme saves at once and offers **Undo** in a toast that stays 8 s.
+- When the lights match no theme, a pick first opens a confirm dialog, **Replace your printer lights?**, with the
+  danger action **Replace lights**, because the theme replaces the custom lights and the device keeps no copy.
+  **Cancel** and Escape change nothing and return the focus to the card. **Replace lights** saves the theme, offers
+  Undo, and returns the focus to the card. A confirm after the page has changed saves nothing.
+- A pick of the theme that already matches the saved lights changes nothing and shows no toast.
+
+Picks made while the Undo toast shows form one run, and Undo saves back the lights from before the first pick, then
+moves the focus to the card that matches them, or to the first card when they match no theme. After the toast
+closes, the next pick starts a new run. A toast with an action closes when the page changes, because the action
+belongs to the page that showed it.
 While the Undo toast shows, the Customize printer lights link stays clear of it: each size change of the page checks
 again, and the page scrolls up only by the overlap plus 8px.
 

@@ -1,24 +1,33 @@
-/* The printer theme cards of the Lights page: one choice, so the cards are a radio group. A click, a tap, Space, or Enter saves the
- * pick at once; the Arrow keys check a card at once and save it after a short rest. */
+/* The printer theme cards of the Lights page. Each card is a button that applies its theme preset; the card that matches the printer
+ * lights is marked current. When the lights match no theme, a pick first asks before it replaces them. */
 import { Fragment, type JSX } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { effect } from '@preact/signals';
+import { useRef } from 'preact/hooks';
 import type { LightState, Profile } from '../api/types';
 import { t } from '../i18n';
 import { THEME_IDS, THEMES, themeOf, type ThemeId } from '../lib/themes';
 import { features, screen } from '../store';
+import { ask } from './Confirm';
 import { LedStrip, LightPreview } from './LedStrip';
 import { nodeFrame } from './Lifecycle';
 
-/* How long the focus rests on a card after an Arrow key before the pick saves, in milliseconds. */
-const REST_MS = 600;
 /* The printer states that each card previews, in order: the light between prints, during a print, and on an error. */
 const CARD_STATES: readonly LightState[] = ['idle', 'printing', 'error'];
 /* The LED count of a card preview strip on a bar product, so the strip fits a two-column phone card. */
 const CARD_LEDS = 10;
 
-/* Moves the focus to the card in the Tab order inside root: the checked card, or the first card when no card is checked. */
-export function focusThemeTab(root: ParentNode = document): void {
-  root.querySelector<HTMLElement>('.themes [role="radio"][tabindex="0"]')?.focus();
+/* Moves the focus to a theme card inside root: the current card, or the first card when the printer lights match no theme. */
+export function focusThemeCard(root: ParentNode = document): void {
+  (root.querySelector<HTMLElement>('.themes [aria-current="true"]') ?? root.querySelector<HTMLElement>('.themes .theme'))?.focus();
+}
+
+/* Runs back once the confirm dialog has closed. A card outside an open modal dialog cannot take the focus, and a button answer
+ * resolves the question one frame before the dialog closes; an Escape answer resolves after the close. */
+function afterDialog(back: () => void): void {
+  /* d: the confirm dialog element of Confirm.tsx. */
+  const d = document.getElementById('dlg');
+  if (d instanceof HTMLDialogElement && d.open) d.addEventListener('close', back, { once: true });
+  else back();
 }
 
 /* The three state previews of one theme card: a mini strip or a small ring per state, each with the state name. The names repeat
@@ -44,91 +53,60 @@ function CardStates({ tid }: { tid: ThemeId }): JSX.Element {
   );
 }
 
-/* The four theme cards as a radio group. A card is checked when the given states match its theme; custom states check no card and
- * show a hint. labelledBy is the id of the visible group heading that names the group; without it the group takes the Theme label.
- * Only one card is in the Tab order: the checked card, or the first card when no card is checked. The Arrow keys move the focus to
- * the previous or next card, wrapping at the ends, and check it at once, as native radio buttons do. The pick saves after the focus
- * rests on that card for REST_MS, or at once when the focus leaves the group, the group unmounts, or Space, Enter, a click, or a tap
- * picks a card. A pick of the theme that already matches calls no onPick. onPick takes quiet true only for the save at unmount, when
- * the page has changed and an Undo toast would belong to the old page. */
+/* The four theme cards as a group of buttons that apply a preset. labelledBy is the id of the visible group heading that names the
+ * group; without it the group takes the Theme label. Every card is in the Tab order, and Space, Enter, a click, or a tap picks it.
+ * The card whose theme matches the given states carries aria-current; custom states mark no card and show a hint. A pick of the
+ * theme that already matches calls no onPick. A pick with matching states calls onPick at once. A pick with custom states opens the
+ * confirm dialog first: Cancel or Escape changes nothing, and Replace lights calls onPick. Either answer returns the focus to the card. */
 export function ThemeCards({ states, onPick, labelledBy }: {
   states: Record<LightState, Profile>;
-  onPick: (id: ThemeId, quiet?: boolean) => void;
+  onPick: (id: ThemeId) => void;
   labelledBy?: string;
 }): JSX.Element {
   /* th: the theme that matches the saved states, or "" for custom states. */
   const th = themeOf(states);
-  /* pend: the card that an Arrow key checked and that waits for its save, or null; setPend re-renders with it. */
-  const [pend, setPend] = useState<ThemeId | null>(null);
-  /* pendRef: the waiting card without a render delay, for the focus, timer, and unmount handlers. */
-  const pendRef = useRef<ThemeId | null>(null);
-  /* timer: the rest timer of the waiting card, or 0. */
-  const timer = useRef(0);
-  /* latest: the matching theme and onPick of the current render, so a timer or the unmount does not use old values. */
+  /* latest: the matching theme and onPick of the current render, so the answer of the confirm dialog does not use old values. */
   const latest = useRef({ th, onPick });
   latest.current = { th, onPick };
-  /* shown: the checked card: the waiting card, else the theme that matches; tab: the card that the Tab key reaches. */
-  const shown: ThemeId | '' = pend ?? th;
-  const tab: ThemeId = shown || THEME_IDS[0];
-  /* commit: stops the rest timer, clears the waiting card, and saves a pick unless it already matches.
-   * A save after the user left the Lights page is quiet, because screens stay mounted and only hide, so no Undo toast follows to the next page. */
-  const commit = (id: ThemeId): void => {
-    clearTimeout(timer.current);
-    timer.current = 0;
-    pendRef.current = null;
-    setPend(null);
-    if (id !== latest.current.th) latest.current.onPick(id, screen.peek() !== 'lights');
-  };
-  /* The group unmounts with a waiting card only when its Lights tab content is replaced (for example a logo tab switch) inside the rest time; that pick still saves, quietly. */
-  useEffect(() => () => {
-    /* p: the waiting card at unmount. */
-    const p = pendRef.current;
-    clearTimeout(timer.current);
-    if (p && p !== latest.current.th) latest.current.onPick(p, true);
-  }, []);
-  /* onKey: moves the focus to the previous or next card for an Arrow key, checks that card, and restarts the rest timer.
-   * Other keys keep their default, so Space and Enter click the card. */
-  const onKey = (e: KeyboardEvent, tid: ThemeId): void => {
-    /* step: -1 for the previous card, 1 for the next card, or 0 for another key. */
-    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
-    if (!step) return;
-    e.preventDefault();
-    /* to: the card to move to; group: the radio group of the key event. */
-    const to = THEME_IDS[(THEME_IDS.indexOf(tid) + step + THEME_IDS.length) % THEME_IDS.length];
-    const group = (e.currentTarget as HTMLElement).parentElement;
-    pendRef.current = to;
-    setPend(to);
-    group?.querySelector<HTMLElement>(`[data-theme="${to}"]`)?.focus();
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => commit(to), REST_MS);
-  };
-  /* onLeave: saves the waiting card at once when the focus leaves the group. A move between cards keeps the timer. */
-  const onLeave = (e: FocusEvent): void => {
-    /* p: the waiting card. */
-    const p = pendRef.current;
-    if (p && !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) commit(p);
+  /* pick: applies the theme of a card, after the confirm dialog when the states are custom. A confirm applies nothing when the page
+   * changed at any time while the question was open, even if the user came back to Lights, because the question then belongs to a
+   * page view that is gone and its Undo toast would not match the page. */
+  const pick = async (tid: ThemeId, card: HTMLElement): Promise<void> => {
+    if (tid === latest.current.th) return;
+    if (!latest.current.th) {
+      /* left: true once the page changes while the question is open; stop: ends that watch when the question resolves. The effect
+       * runs once at once with the current screen, which is Lights, so only a later change sets left. */
+      let left = false;
+      const stop = effect(() => {
+        if (screen.value !== 'lights') left = true;
+      });
+      /* ok: true when the user confirms that the theme replaces the custom lights. */
+      const ok = await ask(t('theme_ask_t'), [t('theme_ask_p', t(`th_${tid}`))], t('theme_ask_yes'), true);
+      stop();
+      afterDialog(() => {
+        if (card.isConnected) card.focus();
+      });
+      if (!ok || left) return;
+    }
+    latest.current.onPick(tid);
   };
   return (
     <>
       <div
         class="themes"
-        role="radiogroup"
+        role="group"
         aria-labelledby={labelledBy}
         aria-label={labelledBy ? undefined : t('theme')}
-        aria-describedby={shown ? undefined : 'themeCustomH'}
-        onFocusOut={onLeave}
+        aria-describedby={th ? undefined : 'themeCustomH'}
       >
         {THEME_IDS.map(tid => (
           <button
             key={tid}
             type="button"
-            role="radio"
             class="theme"
             data-theme={tid}
-            aria-checked={shown === tid}
-            tabIndex={tid === tab ? 0 : -1}
-            onClick={() => commit(tid)}
-            onKeyDown={e => onKey(e, tid)}
+            aria-current={th === tid ? 'true' : undefined}
+            onClick={e => void pick(tid, e.currentTarget)}
           >
             <CardStates tid={tid} />
             <b>{t(`th_${tid}`)}</b>
@@ -136,7 +114,7 @@ export function ThemeCards({ states, onPick, labelledBy }: {
           </button>
         ))}
       </div>
-      {shown ? null : <p class="hint" id="themeCustomH" data-custom-hint style={{ margin: '8px 4px 0' }}>{t('theme_custom')}</p>}
+      {th ? null : <p class="hint" id="themeCustomH" data-custom-hint style={{ margin: '8px 4px 0' }}>{t('theme_custom')}</p>}
     </>
   );
 }

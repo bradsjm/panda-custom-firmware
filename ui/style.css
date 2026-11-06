@@ -266,11 +266,11 @@ button.node[aria-pressed=true] small{color:var(--text-2)}
 @media (min-width:640px){.themes{grid-template-columns:repeat(4,1fr)}}
 .theme{text-align:left;padding:12px;border-radius:var(--r-lg);border:0;background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow-1),0 0 0 1px var(--line);transition:box-shadow .15s ease-out,background-color .15s ease-out}
 .theme:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}
-/* Selected theme card. The cards are a radio group, so the checked state carries the selection. */
-.theme[aria-checked=true]{background:var(--accent-fill);box-shadow:var(--shadow-1),0 0 0 1.5px var(--accent)}
+/* Current theme card. The cards are action buttons, so aria-current marks the card whose theme matches the printer lights. */
+.theme[aria-current=true]{background:var(--accent-fill);box-shadow:var(--shadow-1),0 0 0 1.5px var(--accent)}
 .theme b{font:600 15px/1.25 var(--face)}.theme small{color:var(--text-3);font-size:12px;line-height:1.35}
-/* Description on a selected theme card. It uses --text-2 on the accent fill. */
-.theme[aria-checked=true] small{color:var(--text-2)}
+/* Description on the current theme card. It uses --text-2 on the accent fill. */
+.theme[aria-current=true] small{color:var(--text-2)}
 /* Mini strip: a small dark copy of the bar. */
 .mini{display:flex;gap:2px;height:12px;padding:3px 5px;border-radius:var(--r-sm);background:#121316}
 .mini i{flex:1;border-radius:2px;background:var(--c,#050505)}

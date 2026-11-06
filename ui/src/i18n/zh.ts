@@ -336,6 +336,10 @@ export const zh: Partial<Record<Key, string>> = {
   sensitivity_h: '越高，越小的声音也能引起反应。',
   theme: '主题',
   theme_custom: '你的打印机灯光不匹配任何主题。选择主题会替换它们。',
+  /* The confirm dialog of a theme pick when the printer lights match no theme. {0} is the theme name. */
+  theme_ask_t: '替换你的打印机灯光？',
+  theme_ask_p: '“{0}”主题会替换每个打印机状态的灯光。当前灯光不会保留。',
+  theme_ask_yes: '替换灯光',
   th_classic: '经典',
   th_classic_n: '打印时白色，暂停琥珀色，错误红色',
   th_calm: '柔和',

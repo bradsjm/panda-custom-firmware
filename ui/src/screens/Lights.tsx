@@ -21,7 +21,7 @@ import { previewFrame } from '../parts/Lifecycle';
 import { MusicBlock } from '../parts/MusicBlock';
 import { PowerSwitch } from '../parts/PowerSwitch';
 import { ProfileFields, usesSpeed } from '../parts/ProfileFields';
-import { focusThemeTab, ThemeCards } from '../parts/ThemeCards';
+import { focusThemeCard, ThemeCards } from '../parts/ThemeCards';
 import { keepClearOfToast, toast, toastShows, type ToastAction } from '../parts/Toast';
 
 /* The theme picks of one run, from the first pick until its Undo toast closes: the Undo action that shows, and the printer lights
@@ -181,18 +181,17 @@ export function Lights(): JSX.Element | null {
     if (!keys.length) return;
     set({ manual: Object.fromEntries(keys.map(k => [k, np[k]])) }, keys.every(k => SLOW_KEYS.includes(k)));
   };
-  /* pickTheme: saves the states of a theme, then offers Undo. ThemeCards calls it once per committed pick: at once for a click,
-   * a tap, Space, or Enter, and after a short rest for the Arrow keys. Picks made while the Undo toast shows form one run, and Undo
-   * saves back the states from before the first pick of the run, then moves the focus to the card in the Tab order: the checked
-   * card, or the first card for custom states. After the toast closes, the next pick starts a new run.
-   * A pick of the theme that already matches changes nothing, so it has no toast. quiet saves without a toast: ThemeCards sets it
-   * for a pick that saves after the page has changed, because an Undo toast closes with its page. When the toast covers the
-   * Customize printer lights link under the cards, the page scrolls up just enough to show the link above the toast. */
-  const pickTheme = (id: ThemeId, quiet?: boolean): void => {
+  /* pickTheme: saves the states of a theme, then offers Undo. ThemeCards calls it once per pick: at once when the printer lights
+   * match a theme, or after the user confirms that the theme replaces custom lights. Picks made while the Undo toast shows form
+   * one run, and Undo saves back the states from before the first pick of the run, then moves the focus to the card that matches
+   * them, or to the first card for custom states. After the toast closes, the next pick starts a new run.
+   * A pick of the theme that already matches changes nothing, so it has no toast. When the toast covers the Customize printer
+   * lights link under the cards, the page scrolls up just enough to show the link above the toast. */
+  const pickTheme = (id: ThemeId): void => {
     /* prev: the printer lights before the pick. */
     const prev = v.states;
     set({ states: THEMES[id].states });
-    if (quiet || themeOf(prev) === id) return;
+    if (themeOf(prev) === id) return;
     /* from: the Undo target, kept from the run while its toast shows; act: the Undo action of the new toast. */
     const from = themeRun && toastShows(themeRun.act) ? themeRun.from : prev;
     const act: ToastAction = {
@@ -200,8 +199,9 @@ export function Lights(): JSX.Element | null {
       run: () => {
         themeRun = null;
         set({ states: from });
-        /* The toast puts the focus back on the card that opened it; after the render, the restored tab stop takes the focus. */
-        requestAnimationFrame(() => focusThemeTab(document.getElementById('themeGroup') ?? document));
+        /* The toast puts the focus back on the card that opened it; after the render, the card that matches the restored lights
+         * takes the focus, or the first card for custom lights. */
+        requestAnimationFrame(() => focusThemeCard(document.getElementById('themeGroup') ?? document));
       },
     };
     themeRun = { act, from };
@@ -258,7 +258,7 @@ export function Lights(): JSX.Element | null {
         ? (
           <>
             <div class="group" id="themeGroup">
-              {/* The theme heading. Its id names the theme radio group. */}
+              {/* The theme heading. Its id names the group of theme cards. */}
               <h2 id="themeL">{t('theme')}</h2>
               <ThemeCards states={v.states} onPick={pickTheme} labelledBy="themeL" />
               {/* The Printer lights tab needs a configured printer, so the link hides for a direct source without a printer. */}
