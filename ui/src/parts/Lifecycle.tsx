@@ -1,10 +1,10 @@
 /* The print lifecycle diagram: a list on Status, whose nodes link to their editor when a printer is configured, and a state picker
- * on Customize Printer lights.
+ * on Customize Printer lights from a 592px panel. Below it, Customize Printer lights uses the compact state chips (StateChips).
  * With Between prints Music, the Idle node reads Music mode and previews the music color. */
 import type { JSX } from 'preact';
 import { TEMP_FXS, type Fx, type LightState, type MusicProfile, type Profile } from '../api/types';
 import { t } from '../i18n';
-import { effSpeed, fxFrame, hex, liveTemp, RM, type RGB } from '../lib/fx';
+import { effSpeed, fxFrame, hex, lift, liveTemp, rgb, RM, sc, type RGB } from '../lib/fx';
 import { fxName } from '../lib/format';
 import { pv, st } from '../store';
 import { LightPreview } from './LedStrip';
@@ -18,6 +18,10 @@ const NODE_ORDER: readonly LightState[] = ['idle', 'preparing', 'heating', 'prin
 const DARK_FXS: readonly Fx[] = ['breathing', 'strobe'];
 /* The preview brightness floor of a dark-phase effect, as a share of the profile color. */
 const FLOOR = 0.25;
+/* The effects whose hue does not come from the profile color. Their chip swatch shows a hue wheel. */
+const HUE_FXS: readonly Fx[] = ['color_cycle', 'rainbow', 'rainbow_chase'];
+/* The swatch of an effect in HUE_FXS: a fixed hue wheel. */
+const HUE_WHEEL = 'conic-gradient(#f33,#fd3,#3f6,#3df,#36f,#f3f,#f33)';
 
 /* Branch lines: a side branch on phones, a fork on wide panels. */
 const FORK = (
@@ -68,6 +72,43 @@ export function previewFrame(c: Profile, pct: number): (tm: number, pos: (speed:
 /* Returns the small-preview animation of a state profile (previewFrame). Printing shows a 60% progress fill. */
 export function nodeFrame(id: LightState, c: Profile): (tm: number, pos: (speed: number, fx?: Fx) => number, n: number) => RGB[] {
   return previewFrame(c, id === 'printing' ? 60 : -1);
+}
+
+/* Returns the CSS background of the still LED swatch of a profile: the main color at the device brightness, lifted as the drawn
+ * device lifts it, a hue wheel for an effect that ignores the color, or an off LED at brightness 0. */
+export function swatch(c: Profile): string {
+  if (c.brightness <= 0) return '#050505';
+  if (HUE_FXS.includes(c.effect)) return HUE_WHEEL;
+  return rgb(lift([sc(hex(c.color || '#ffffff'), 0.3 + 0.7 * c.brightness / 100)])[0]);
+}
+
+/* The compact state picker of Customize printer lights below a 592px panel: one row of seven chips in NODE_ORDER, each with a still
+ * LED swatch of the state light and the state name. A chip is a pressed button that only picks the shown editor; it saves nothing.
+ * music turns the Idle chip into Music mode; now marks the current state with the Now tag. */
+export function StateChips({ prof, music, now, sel, onPick }: {
+  prof: Record<LightState, Profile>;
+  music?: MusicProfile;
+  now: LightState | '';
+  sel: LightState;
+  onPick: (s: LightState) => void;
+}): JSX.Element {
+  return (
+    <div class="chips" id="lifeChips" role="group" aria-label={t('life_pick')}>
+      {NODE_ORDER.map(id => {
+        /* name: the shown state name, Music mode for the Idle chip in Music mode. */
+        const name = id === 'idle' && music ? t('life_music') : t(`st_${id}`);
+        return (
+          <button key={id} type="button" class="chip" data-chip={id} aria-pressed={sel === id} onClick={() => onPick(id)}>
+            <i class="sw" style={{ '--c': swatch(nodeProfile(id, prof, music)) }} aria-hidden="true" />
+            <b>{name}</b>
+            {/* The hidden branch note, as on the diagram nodes, so a branch chip reads "Paused (can happen while printing)". */}
+            {id === 'paused' || id === 'error' ? <span class="vh">{t('life_branch')}</span> : null}
+            {now === id ? <span class="nowtag">{t('now')}</span> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 /* One lifecycle node. pick renders a button that calls onPick. Without pick, edit renders a link to Customize printer lights that

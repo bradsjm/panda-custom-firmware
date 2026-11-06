@@ -11,10 +11,9 @@ import { fmtDur, fmtVal } from '../lib/power';
 import { checkHa } from '../lib/haCheck';
 import { Automation, Topic } from '../parts/Automation';
 import { Icon } from '../parts/Icon';
-import { Note } from '../parts/Note';
+import { Checks, Note } from '../parts/Note';
 import { PasswordInput } from '../parts/PasswordInput';
 import { SaveLine } from '../parts/SaveLine';
-import { toast } from '../parts/Toast';
 
 /* Kinds of entities that Home Assistant discovery creates. */
 type EntKind = 'light' | 'select' | 'number' | 'switch' | 'sensor' | 'button' | 'binary';
@@ -95,9 +94,9 @@ export function HomeAssistant(): JSX.Element | null {
    * busy: true while the save runs. */
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
-  /* hostErr: the inline host error; portBad: true when the port is marked invalid; m: the status line. */
+  /* hostErr: the inline host error; portErr: the inline port error; m: the status line. */
   const [hostErr, setHostErr] = useState('');
-  const [portBad, setPortBad] = useState(false);
+  const [portErr, setPortErr] = useState('');
   const [m, setM] = useState<Msg>({ text: '', tone: '' });
   /* track: the broker state after the last successful save, or null when the line has nothing to follow. */
   const [track, setTrack] = useState<Track | null>(null);
@@ -162,30 +161,23 @@ export function HomeAssistant(): JSX.Element | null {
     fill();
     setDirty(false);
     setHostErr('');
-    setPortBad(false);
+    setPortErr('');
     setM({ text: '', tone: '' });
     setTrack(null);
     document.getElementById('haEn')?.focus();
   }
 
-  /* Saves the broker settings. */
+  /* Saves the broker settings. A field error shows under its field, which takes the focus, and the save stops. */
   async function save(e: TargetedSubmitEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
     /* r: the check answer. */
     const r = checkHa({ host, port, user, pass }, en);
-    if ('field' in r && r.field === 'host') {
-      setHostErr(r.error);
-      hostRef.current?.focus();
-      return;
-    }
-    if (en) setHostErr('');
+    setHostErr('field' in r && r.field === 'host' ? r.error : '');
+    setPortErr('field' in r && r.field === 'port' ? r.error : '');
     if ('field' in r) {
-      toast(t('port_bad'));
-      setPortBad(true);
-      portRef.current?.focus();
+      (r.field === 'host' ? hostRef : portRef).current?.focus();
       return;
     }
-    setPortBad(false);
     setBusy(true);
     setM({ text: '', tone: '' });
     /* pre: the broker state key before the save. */
@@ -216,7 +208,7 @@ export function HomeAssistant(): JSX.Element | null {
     && (!e.need || features.value[e.need]));
   /* line: the status line beside Save. A failed save request shows its error. After a save, the line follows the live broker
    * state: a neutral Connecting line with a spinner, the green Connected line only for a confirmed connection, and the broker
-   * error in the bad tone. A save that turns Home Assistant off shows a neutral Saved line. */
+   * error in the bad tone, as the cause and the broker error. A save that turns Home Assistant off shows a neutral Saved line. */
   const line: { text: string; tone: '' | 'ok' | 'bad'; spin: boolean } = m.text
     ? { ...m, spin: false }
     : !track
@@ -226,8 +218,11 @@ export function HomeAssistant(): JSX.Element | null {
         : track.settled && s.ha.connected
           ? { text: t('ha_n_ok_t', broker), tone: 'ok', spin: false }
           : track.settled && s.ha.error
-            ? { text: s.ha.error, tone: 'bad', spin: false }
+            ? { text: t('ha_line_bad', s.ha.error.replace(/\.$/, '')), tone: 'bad', spin: false }
             : { text: t('ha_n_conn', broker), tone: '', spin: true };
+  /* brokerBad: true when the line shows a broker error after a save, so the What to check list shows under the save line too,
+   * next to the cause; a failed save request is no broker problem and gets no list. */
+  const brokerBad = !m.text && line.tone === 'bad';
   /* n: the number of discovered entities. */
   const n = pc ? PENTS.length : ents.length;
   return (
@@ -291,7 +286,9 @@ export function HomeAssistant(): JSX.Element | null {
               onChange={e => setEn(e.currentTarget.checked)}
             />
           </div>
-          {/* Each label element holds only the field name; hints and errors sit outside it and describe the field. */}
+          {/* Each label element holds only the field name; hints and errors sit outside it and describe the field. An edit of a
+            * field clears its error, as in setup: an error kept after the form returns to the saved values would stay, because Save
+            * and Discard then hide. */}
           <div class="field topline">
             <label class="lbl" for="haHost">{t('ha_host')}</label>
             <input
@@ -304,7 +301,10 @@ export function HomeAssistant(): JSX.Element | null {
               aria-invalid={hostErr ? 'true' : undefined}
               ref={hostRef}
               value={host}
-              onInput={e => setHost(e.currentTarget.value)}
+              onInput={e => {
+                setHost(e.currentTarget.value);
+                setHostErr('');
+              }}
             />
             <small class="msg bad" id="haHostE" role="alert">{hostErr}</small>
           </div>
@@ -316,16 +316,22 @@ export function HomeAssistant(): JSX.Element | null {
                 id="haPort"
                 min={1}
                 max={65535}
-                aria-invalid={portBad ? 'true' : undefined}
+                aria-describedby="haPortE"
+                aria-invalid={portErr ? 'true' : undefined}
                 ref={portRef}
                 value={port}
-                onInput={e => setPort(e.currentTarget.value)}
+                onInput={e => {
+                  setPort(e.currentTarget.value);
+                  setPortErr('');
+                }}
               />
             </label>
             <label>
               <span class="lbl">{t('user')}</span>
               <input type="text" id="haUser" autoComplete="off" value={user} onInput={e => setUser(e.currentTarget.value)} />
             </label>
+            {/* The port error spans both columns under the port and user fields, so it does not wrap in the narrow port column. */}
+            <small class="msg bad" id="haPortE" role="alert">{portErr}</small>
           </div>
           <div class="field topline">
             <label class="lbl" for="haPass">{t('password')}</label>
@@ -377,6 +383,9 @@ export function HomeAssistant(): JSX.Element | null {
               {line.spin ? <Icon i={loaderCircle} spin /> : null}{line.text}
             </span>
           </SaveLine>
+          {/* A broker error after a save repeats the checks of the top note under the save line, where the cause shows. The list
+            * starts collapsed, so the page never opens two lists at once. */}
+          {brokerBad ? <Checks items={[t('ha_help_1'), t('ha_help_2'), t('ha_help_3')]} /> : null}
         </form>
       </div>
       <div class="group" id="haInput" hidden={lc?.source !== 'ha'}>

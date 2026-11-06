@@ -771,9 +771,15 @@ broker form.
 
 After a save, the status line beside Save follows the broker state: **Connecting…** with a spinner in the neutral
 text color, the connected line in green only for a confirmed connection, the broker error in red, and a neutral
-**Saved** line when the save turns Home Assistant off. A broker failure note carries a collapsed **What to check**
-disclosure. In the Advanced source row, **Change** opens Settings at Light data source and moves the focus to that
-heading.
+**Saved** line when the save turns Home Assistant off. The broker error line names the cause and the broker error:
+`Can't reach the MQTT broker: <error>.` A collapsed **What to check** disclosure sits under that line, next to the
+cause, and lists the same checks as the note at the top of the page. A failed save request shows its own error with
+no checks list, because a refused request is no broker problem.
+
+A broker address or port error shows under its field and is not a toast. The port error spans both columns of the
+port and user row, so it does not wrap in the narrow port column. The field takes the focus and links to its error
+with `aria-describedby`; a new check or an edit of the field clears its error. In the Advanced source row, **Change** opens
+Settings at Light data source and moves the focus to that heading.
 
 ### Status page
 
@@ -862,16 +868,25 @@ For the Now showing kinds preview, state, hold, error, and manual, the Beacon an
 ### Customize printer lights page
 
 The Lights page link opens it. A **Back to Lights** link sits above the title. Without a configured printer the
-page address opens Lights. The page has no theme cards. It holds an info note, **Each printer state**, and
-**Timers** (Finished hold and Standby after idle). Each printer state uses the lifecycle diagram as a state picker.
-On a ring product, each node previews its state on a ring of the product LED count instead of the mini strip.
+page address opens Lights. The page has no theme cards. It holds an info note, the **Each printer state** group, and
+**Timers** (Finished hold and Standby after idle). The note reads `Each printer state has its own light.` While
+Between prints is Music, it adds that music replaces only the Idle light.
 
-The editor of the picked state sits under it. Under the editor heading, a preview shows the light of that state on
+The state picker follows the panel width. From a 592 px panel, the lifecycle diagram is the state picker. Below 592 px, a
+sticky row of state chips replaces the diagram: seven 44 px chips in the diagram order (Idle, Preparing, Heating,
+Printing, Paused, Error, Finished), each with a still LED swatch of the state light, the state name, and the Now tag on
+the current state. A chip is a pressed button (`aria-pressed`) that picks the editor and saves nothing. The swatch shows
+a hue wheel for an effect that ignores the color, and an off LED at brightness 0. The row stays stuck under the Beacon
+while the editor scrolls, and the chips scroll sideways inside it. The picked chip stays whole when Undo changes appears
+and narrows the row. On a ring product, each diagram node previews its state on a ring of the product LED count instead
+of the mini strip.
+
+The editor of the picked state sits under the picker. Under the editor heading, a preview shows the light of that state on
 the product form, a ring of the product LED count or a 20-LED strip, with the live fan and heater inputs and the
 60% progress fill of Printing. It follows each edit. For Idle with Between prints set to Music, it draws the music
 color pulse. **Preview on device** sits under the fields.
 
-When Between prints is Music, the Idle node reads **Music mode** and previews the music color. Its editor is replaced by one line with a link to the Lights page.
+When Between prints is Music, the Idle node and chip read **Music mode** and preview the music color. Its editor is replaced by one line with a link to the Lights page.
 
 Every edit saves at once, as on the Lights page, so the page has no Save button. A select or a switch saves on
 change. A slider or a color drag saves 500 ms after the last move, and closing the color picker saves at once. The
@@ -879,17 +894,19 @@ Beacon save status applies: Saving…, then Saved for 2 s or Not saved for 5 s. 
 saved: <reason>" toast and the control returns to the saved value. An edited control keeps the user's value until
 its save ends, so a state update does not move it under the finger.
 
-**Undo changes** sits in the back-link row while the lights or the timers differ from the settings that the page
-showed when it opened. It saves those opening lights and timers back at once, then hides and moves the focus to the
-page heading. Every opening of the page takes a new snapshot, so Undo changes covers that visit only. Below 380 px the
-button shows the short word **Undo** with its icon, while its name stays **Undo changes**; the back link and the
-button keep one line. The back-link row keeps its height when the button shows or hides.
+**Undo changes** shows while the lights or the timers differ from the settings that the page showed when it opened.
+It saves those opening lights and timers back at once, then hides. On a narrow panel it sits at the trailing end of
+the chip row, keeps its place while the chips scroll, and shows the short word **Undo**; below 400 px it shows only
+its icon in a 44 px square. On a wide panel it sits in the back-link row, and below 380 px it shows the short word
+**Undo** with its icon. Its name stays **Undo changes** at every width. The back link and the button keep one line, and
+the back-link row keeps its height when the button shows or hides. Undo moves the focus to the picked chip on a narrow
+panel, and to the page heading on a wide one. Every opening of the page takes a new snapshot, so Undo changes covers
+that visit only.
 
-While the lifecycle picker shows its vertical spine, a pick scrolls that state's editor into view and moves
-the focus to its heading. **Back to states** in the editor returns to the picked node and moves the focus back
-to it. The two **Timers** selects share one width, so they align and the longest choice fits. With reduced motion
-both scrolls are instant and every preview shows one still frame: Breathing stills at its peak and Strobe in its
-on phase, so a preview never reads as off.
+A pick on a narrow panel scrolls the page up just enough that the new editor starts under the chip row. A pick on a
+wide panel does not scroll, because the editor follows the diagram in the same panel. The two **Timers** selects share
+one width, so they align and the longest choice fits. With reduced motion every scroll is instant and every preview
+shows one still frame: Breathing stills at its peak and Strobe in its on phase, so a preview never reads as off.
 
 ### Device settings page
 
@@ -923,14 +940,17 @@ The **Other app slot** row shows only with Advanced. A valid slot adds a button:
 holds the stock firmware, and **Boot the other version** otherwise.
 
 A saved password or access code shows the placeholder **Saved**, and a hint tells that an empty field keeps the
-saved value. A field with a hint or an error is a `div.field` with a `label.lbl` that names its control and holds
-only the field name; hints and errors sit outside the label and describe the field.
+saved value. A field with a hint or an error is a `div.field` with a `label.lbl` that names its control and
+holds only the field name; hints and errors sit outside the label and describe the field. An edit of a field
+clears its own error, so an error never stays after the form returns to the saved values.
 
 The **Hotspot** form and the **Hostname** form use the save line too: Save is disabled until a field differs from
 the saved value, and an empty hotspot password keeps the saved one. Discard returns the form to the saved values and
-moves the focus to the first field. The hotspot save line carries its consequence hint after the unsaved hint.
+moves the focus to the first field. The hotspot save line carries its consequence hint after the unsaved hint. A
+wrong hotspot name, password, or address shows its error under its field, and one save shows every wrong field at
+once, so no error of an earlier save stays beside a field that is now right. The first wrong field takes the focus.
 
-The Wi-Fi group holds **Run the setup wizard again** under the network controls; the link opens the wizard at step 1. **Restart or reset** holds Restart, **Reset lighting**, and Factory reset. Reset lighting keeps the danger look of Factory reset and sets every light setting, the LED strip included, to its default, then sets the mode from the source (section 7).
+The Wi-Fi group holds **Run the setup wizard again** under the network controls; the link opens the wizard at step 1. A join shows a wait note with the `N s of M s` counter against 20 s, then the joined result or the timeout note. **Restart or reset** holds Restart, **Reset lighting**, and Factory reset. Reset lighting keeps the danger look of Factory reset and sets every light setting, the LED strip included, to its default, then sets the mode from the source (section 7).
 
 ### Setup wizard
 
@@ -943,16 +963,31 @@ the summary, so the radio group stays reachable by Tab; opening the disclosure s
 The step picks the source, then binds the printer or configures HA input. With Receiver or None, the printer step completes without a printer. With None, it says that the bar shows the custom color or music, set on the Lights page. The Beacon caption reads "Setup wizard"; the step number shows above the step title. The wizard hides the tabs and the Advanced switch. After the first setup, a close button in the header leaves it.
 
 Each step has one primary button. Step 2 offers Next only while the bar is on the configured network. Otherwise
-it offers a secondary **Skip** that opens step 3. **Pick again** reopens the join form with the typed network name
-and password. After a successful join, step 2 hides the network list, shows the joined network result with
+it offers a secondary **Set up Wi-Fi later** that opens step 3. While that button shows, the consequence hint
+`Without Wi-Fi the light bar cannot reach the printer or Home Assistant.` sits above the navigation row and
+describes the button; the ring product names the device. **Pick again** reopens the join form with the typed network
+name and password. After a successful join, step 2 hides the network list, shows the joined network result with
 **Change network**, and moves the focus to Next in view. **Change network** shows the list again with no network
 picked and moves the focus to the first row. A Join hides the form with the focused Join button, so the wait note
 takes the focus and scrolls into view; the note keeps the focus when it turns into the result.
 
+Each wait shows a counter `N s of M s` with its status: in the Wi-Fi wait note beside the title, and beside the bind,
+broker, and first-update status lines. The deadlines are 20 s for the Wi-Fi join, 20 s for the printer bind, 15 s
+for the broker connect, and 20 s for the first update from the automation. The counter stays out of the live region,
+so a screen reader does not read each second. The status region speaks the time limit once with the start of the
+wait, as `Time limit N s.`
+
 Step 3 offers Next only when the picked source is complete. Receiver and None save the source on Next. Home Assistant needs the broker connection from this step, or an enabled HA source. A Bambu printer needs a live link to the bound printer. A bound Bambu printer without a live link adds the secondary **Continue without a connection**, which opens step 4; after a refusal that button becomes a text link under the What to check list. A refused access code moves the focus to the access code field and is not offered as a value to keep: the
 form shows no **Saved** placeholder and no keep hint, and an empty retry returns the 8-character error. During and after the first Connect, and after a refusal, the access code field shows no keep hint, because only a live link proves a saved code. After a bind attempt without a refusal, the status line follows the printer link, so a wait result can later read as the live or the refused result. After the wait, the focus moves to **Next** on a live link and back to **Connect** otherwise.
 
-Step 4 shows one row for Wi-Fi and one row for the printer data. The row labels are bold. Each row keeps the status dot and, when the row did not succeed, a **Change** button on the label line. **Change** opens the failed step. The result text below the label wraps. **Go to status** is primary when both rows succeed. When a row failed it is secondary, so the **Change** buttons stand out. The title reads **Setup complete** when both rows succeed and **Setup not complete** otherwise. When both rows succeed, the lead starts with `The light bar now shows the printer state. Pick a theme on the Lights page.`, or the ring on a ring product; with another source it names the color or stream. When setup is not complete, the lead starts with `Use Change to fix a failed item now, or fix it later on the Settings page.`
+A wrong broker address or port in the Home Assistant form shows its error under its field, and the field takes the
+focus. The field links to its error with `aria-describedby`, the port error spans both columns of the port and user
+row, and the status line stays clear so it does not repeat the error. No field error on this step is a toast.
+
+Step 4 shows one row for Wi-Fi and one row for the printer data. The row labels are bold. Each row keeps the status dot and, when the row did not succeed, a **Change** button on the label line. **Change** opens the failed step. The result text below the label wraps. When both rows succeed, the primary button opens the page that the lead names: **Pick a theme** with a Bambu or HA source, and **Go to Lights** with None, each with a secondary **Go to status**. With Receiver, **Go to status** stays the primary button. When a row failed, the finish button is secondary, so the **Change** buttons stand out. The two buttons sit in one group at the right and wrap into stacked buttons of equal width when they do not fit beside Back. The title reads **Setup complete** when both rows succeed and **Setup not complete** otherwise. When both rows succeed, the lead starts with `The light bar now shows the printer state. Pick a theme on the Lights page.`, or the ring on a ring product; with another source it names the color or stream. When setup is not complete, the lead starts with `Use Change to fix a failed item now, or fix it later on the Settings page.`
+
+The lead ends with the page address: the host name link and, while the device is on Wi-Fi, the numeric address as a
+second link, because some Android browsers do not resolve `.local` names.
 
 While the saved Bambu printer link is `offline`, `auth_failed`, or `stale`, step 3 and step 4 show the hint `The bar breathes magenta when the printer is offline, sends no updates, or refuses the access code.` The ring product names the ring. In step 3 the hint sits beside the bind result while the form is open, under the found printers while the form is closed, and at the end of the step when another source is picked. A `connecting` or `waiting` link shows no hint, because the bar shows the dim-blue breathing.
 

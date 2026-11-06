@@ -66,13 +66,24 @@ html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
 .brand{min-width:0}.brand i{flex:none}
 .bname{display:flex;flex-direction:column;min-width:0}
 .bname .host{font:400 12px/1.3 var(--mono);color:var(--text-3);overflow:hidden;text-overflow:ellipsis}
+/* The product name shortens with an ellipsis, like the hostname, when the header row has no room left for it. */
+.bname .pname{overflow:hidden;text-overflow:ellipsis}
 /* Header icon button: a secondary button in a 44px square. */
 .iconbtn{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);cursor:pointer;flex:none;transition:background-color .15s ease-out}
 .iconbtn:hover{background:var(--fill)}
+/* The Advanced switch area takes the free width of the header row and is a size container, so the word shows only where it fits.
+   Its minimum is the icon, the 8px gap and the 48px switch. The brand shortens only after the word has given way to the icon. */
+.advwrap{flex:1 1 0;min-width:76px;display:flex;justify-content:flex-end;container:adv/inline-size}
 .advsw{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--text-2);cursor:pointer}
-/* The Advanced icon shows only on narrow phones, where it replaces the word so the brand keeps its room. */
-.advsw .ic{display:none}
-@media (max-width:359px){.advsw>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.advsw .ic{display:block}.top{gap:8px}}
+/* By default the sliders icon replaces the word, which stays hidden for screen readers, so a web view without container queries
+   never overlaps the brand. */
+.advsw>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* The word shows when the free width holds it with a margin for wide fallback fonts: 128px for "Advanced" (word up to 72px, gap,
+   switch), 88px for the two Chinese characters. */
+@container adv (min-width:128px){.advsw>span{position:static;width:auto;height:auto;overflow:visible;clip-path:none}.advsw .ic{display:none}}
+@container adv (min-width:88px){html[lang=zh-CN] .advsw>span{position:static;width:auto;height:auto;overflow:visible;clip-path:none}html[lang=zh-CN] .advsw .ic{display:none}}
+/* Below 360px the header items sit 8px apart, so the brand keeps more of its name. */
+@media (max-width:359px){.top{gap:8px}}
 /* Tabs: a bottom bar on a phone. The active label and icon use the accent text color. A two-word label wraps between its words to two centered lines. */
 .tabs a{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:2px;padding:6px 0;min-width:0;color:var(--text-3);text-decoration:none;font-size:12px;line-height:1.25;font-weight:600;border-radius:var(--r-md);text-align:center}
 /* The phone tab bar: one equal column per shown tab, so four or five tabs share the full width from 320px. */
@@ -89,8 +100,8 @@ html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
  .tabs a[aria-current=page]{background:var(--accent-fill);color:var(--accent-text)}
  .brand{margin-right:16px}.tabs{margin-right:auto}
 }
-/* Setup hides the navigation and the Advanced switch. */
-html[data-screen=setup] .tabs,html[data-screen=setup] .advsw{display:none}
+/* Setup hides the navigation and the Advanced switch area, so the area does not keep its minimum width. */
+html[data-screen=setup] .tabs,html[data-screen=setup] .advwrap{display:none}
 html[data-screen=setup] body{padding-bottom:24px}
 html[data-screen=setup] .brand{margin-right:auto}
 
@@ -138,7 +149,12 @@ main{max-width:880px;margin:0 auto;padding:20px 16px 32px}
 .field{display:block;padding:12px 16px}
 .panel>.field+.field{border-top:1px solid var(--line)}
 .field>span,.lbl{display:block;font-size:13px;font-weight:600;color:var(--text-2);margin-bottom:6px}
-.pair{display:grid;grid-template-columns:110px 1fr;gap:12px;padding:12px 16px;border-top:1px solid var(--line)}
+/* Two fields side by side, such as host and port. The row gap is 0, so the empty error row under them adds no space. */
+.pair{display:grid;grid-template-columns:110px 1fr;gap:0 12px;padding:12px 16px;border-top:1px solid var(--line)}
+/* The error of a field pair spans both columns, not only the narrow port column. */
+.pair>.msg{grid-column:1/-1}
+/* A shown field error sits 6px under its field, like a field hint. An empty error, which stays as a live region, keeps 0 height. */
+.field>.msg:not(:empty),.pair>.msg:not(:empty){margin-top:6px}
 /* Text inputs and selects: panel color, strong hairline, 16px text so iOS does not zoom. */
 input[type=text],input[type=password],input[type=number],select{width:100%;min-height:44px;padding:10px 12px;font-size:16px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);transition:border-color .15s ease-out}
 select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%237A808A' stroke-width='2'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;padding-right:34px}
@@ -383,6 +399,17 @@ dialog .btns{padding:20px 0 0;justify-content:flex-end}
 .sig i{width:3px;background:var(--text-4);border-radius:1px}.sig i.on{background:var(--text)}
 .sig i:nth-child(1){height:4px}.sig i:nth-child(2){height:7px}.sig i:nth-child(3){height:10px}.sig i:nth-child(4){height:14px}
 .navrow{display:flex;justify-content:space-between;gap:8px;margin-top:24px}
+/* The navigation row keeps Back at its own height when the right group wraps to two lines. */
+.navrow{align-items:flex-start}
+/* The right group of a navigation row, such as Go to status and Pick a theme. When it does not fit beside Back, it wraps into
+   stacked buttons of equal width instead of overflowing. */
+.navend{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;min-width:0}
+/* A button in the right group fills its line when the group wraps. */
+.navend>.btn{flex:1 1 auto}
+/* A one-line consequence hint right above the navigation row, such as the Set up Wi-Fi later hint. */
+.navhint{margin:24px 4px 0}
+/* The navigation row under a consequence hint sits close to it. */
+.navhint+.navrow{margin-top:8px}
 .big2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .big2 button{padding:24px 12px;font:600 20px/1.25 var(--face);border-radius:var(--r-lg);border:0;background:var(--panel);box-shadow:var(--shadow-1),0 0 0 1px var(--line);cursor:pointer;transition:box-shadow .15s ease-out}
 .big2 button:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}
@@ -390,6 +417,8 @@ dialog .btns{padding:20px 0 0;justify-content:flex-end}
 /* Inline status messages. */
 .msg{display:block;font-size:14px;color:var(--text-2)}
 .msg.bad{color:var(--bad-text);font-weight:600}.msg.ok{color:var(--ok-text);font-weight:600}
+/* A wait counter, such as "8 s of 20 s": tabular digits keep its width each second. It follows .msg, so its color wins there. */
+.secs,.msg.secs{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--text-3)}
 /* An icon or a spinner at the start of a status line sits on the text baseline at text size. */
 .msg>.ic{width:16px;height:16px;vertical-align:-3px;margin-right:6px}
 
@@ -523,12 +552,35 @@ html[data-ready] .loading{display:none}
 @media (max-width:379px){.pagebar .txt-long{display:none}.pagebar .txt-short{display:inline}}
 /* The page title under the top row has no top margin. */
 .screen>.pagebar+h1{margin-top:0}
-/* Back to states: a back link button at the top of the Customize printer lights editor. It returns to the picked node. */
-.backstates{border:0;background:none;font:inherit;font-weight:600;cursor:pointer;margin:-8px 0 4px -6px}
-/* The state picker panel is a size container. Its .life block is 32px narrower, so 592px here is the 560px spine limit of .lifewrap.
-   Back to states shows only with the vertical spine, where the editor sits below the tall picker. */
-.lifepanel{container:lifepanel/inline-size}
-@container lifepanel (min-width:592px){.backstates{display:none}}
+/* The state chip row of Customize printer lights below a 592px panel. It sticks under the Beacon, spans the screen over the 16px
+   side padding of main, and has the opaque canvas fill with a bottom hairline, so the editor scrolls under it. */
+.chiprow{position:sticky;top:var(--beacon-h,89px);z-index:5;display:flex;align-items:center;margin:0 -16px 12px;padding:4px 0;background:var(--canvas);border-bottom:1px solid var(--line)}
+/* The chip scroller: one row of chips that scrolls sideways to the screen edge. The 4px block padding keeps the focus ring inside
+   the clip; a thin scrollbar in the hairline color stays for mouse users. It is the containing block of the hidden chip text
+   (.vh), so that text stays inside the clip and does not widen the page. */
+.chips{position:relative;flex:1 1 auto;min-width:0;display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;padding:4px 16px;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+/* A state chip: a 44px secondary control with the LED swatch and the state name, like a picker node in one line. */
+.chip{flex:none;display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1);font:inherit;font-size:14px;color:var(--text-2);white-space:nowrap;cursor:pointer;transition:border-color .15s ease-out,background-color .15s ease-out}
+/* The state name in the chip. */
+.chip b{font-weight:600}
+/* Chip hover, as on a picker node. */
+.chip:hover{border-color:var(--text-3)}
+/* Branch states keep the dashed border of their diagram nodes. */
+.chip[data-chip=paused],.chip[data-chip=error]{border-style:dashed;border-color:var(--text-4)}
+/* The picked chip: the picked node look, an accent border and the accent fill, with dashes kept on a branch chip. */
+.chip[aria-pressed=true]{border-width:1.5px;border-color:var(--accent);background:var(--accent-fill);color:var(--text)}
+/* The LED swatch: the still state light as one LED in the dark housing ring of the drawn device, in both themes. */
+.chip .sw{flex:none;width:12px;height:12px;border-radius:50%;background:var(--c,#050505);box-shadow:0 0 0 2px #121316}
+/* The Now tag in a chip sits right after the name. */
+.chip .nowtag{margin-left:0}
+/* Undo changes at the trailing end of the chip row. It keeps its place while the chips scroll, and shows the short word Undo. */
+.chiprow>.btn{flex:none;margin:0 16px 0 4px;padding-block:0}
+/* The chip row shows the short word, not Undo changes. */
+.chiprow .txt-long{display:none}
+/* Below 400px Undo changes shows only its icon in a 44px square, so more chips stay in view. Its name and tooltip stay. */
+@media (max-width:399px){.chiprow .txt-short{display:none}.chiprow>.btn{width:44px;padding:0}}
+/* With the chip row, a focus move or scrollIntoView also clears the row, which --chips-h measures (PrinterLights.tsx). */
+html[data-screen=plights]:has(.chiprow){scroll-padding-top:calc(var(--beacon-h,89px) + var(--chips-h,61px) + 8px)}
 /* A disabled stepper button: dimmed with no hover change. */
 .stepper button:disabled{opacity:.45;cursor:not-allowed;background:none}
 /* Ring products (features.ring): the drawn ring and logo sit beside the caption in the Beacon. */

@@ -91,7 +91,8 @@ export function Device(): JSX.Element | null {
   const [apSsid, setApSsid] = useState('');
   const [apPass, setApPass] = useState('');
   const [apIp, setApIp] = useState('');
-  const [apSsidBad, setApSsidBad] = useState(false);
+  /* apSsidErr: the inline hotspot name error; apPassErr, apIpErr: the inline password and address errors. */
+  const [apSsidErr, setApSsidErr] = useState('');
   const [apPassErr, setApPassErr] = useState('');
   const [apIpErr, setApIpErr] = useState('');
   const [apDirty, setApDirty] = useState(false);
@@ -222,7 +223,7 @@ export function Device(): JSX.Element | null {
     grpWifi: wifiOpen || (!W.connected && !!W.error),
     grpSrc: light && pendIds.has('grpSrc'),
     grpStrip: light && pendIds.has('grpStrip'),
-    grpAp: (apDirty && apChanged) || busy === 'ap' || apSsidBad || !!apPassErr || !!apIpErr,
+    grpAp: (apDirty && apChanged) || busy === 'ap' || !!apSsidErr || !!apPassErr || !!apIpErr,
     grpHost: (hostDirty && hostChanged) || busy === 'host' || !!hostErr,
     grpFw: fwMeter || !goOff || fwNote.tone === 'bad',
     grpFile: impNote.tone === 'bad',
@@ -263,31 +264,28 @@ export function Device(): JSX.Element | null {
     }
     setBusy('');
   };
-  /* Saves the hotspot settings after the old checks. */
+  /* Saves the hotspot settings after the field checks. Every field error shows under its field at once, and the first wrong
+   * field takes the focus, so no error of an earlier save stays beside a field that is now right. */
   const submitAp = async (e: TargetedSubmitEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     /* w: the hotspot settings; pw: the new password, or empty to keep. */
     const w: { ap_mode: string; ap_ssid: string; ap_ip: string; ap_password?: string } = { ap_mode: apMode, ap_ssid: apSsid.trim(), ap_ip: apIp.trim() };
     const pw = apPass;
-    if (!w.ap_ssid) {
-      setApSsidBad(true);
-      document.getElementById('apSsid')?.focus();
-      toast(t('ap_name_need'));
+    /* errs: the error of each field in page order, or an empty string for a right field. */
+    const errs: [string, string][] = [
+      ['apSsid', w.ap_ssid ? '' : t('ap_name_need')],
+      ['apPass', pw && (pw.length < 8 || pw.length > 63) ? t('wifi_pass_len') : ''],
+      ['apIp', IPV4.test(w.ap_ip) ? '' : t('ip_bad')],
+    ];
+    setApSsidErr(errs[0][1]);
+    setApPassErr(errs[1][1]);
+    setApIpErr(errs[2][1]);
+    /* bad: the first wrong field, or undefined when every field is right. */
+    const bad = errs.find(([, m]) => m);
+    if (bad) {
+      document.getElementById(bad[0])?.focus();
       return;
     }
-    setApSsidBad(false);
-    if (pw && (pw.length < 8 || pw.length > 63)) {
-      setApPassErr(t('wifi_pass_len'));
-      document.getElementById('apPass')?.focus();
-      return;
-    }
-    setApPassErr('');
-    if (!IPV4.test(w.ap_ip)) {
-      setApIpErr(t('ip_bad'));
-      document.getElementById('apIp')?.focus();
-      return;
-    }
-    setApIpErr('');
     if (pw) w.ap_password = pw;
     setBusy('ap');
     try {
@@ -575,18 +573,21 @@ export function Device(): JSX.Element | null {
           </div>
           <div class="field">
             <label class="lbl" for="apSsid">{t('ap_name')}</label>
-            <input type="text" id="apSsid" autoComplete="off" maxLength={32} aria-invalid={apSsidBad ? 'true' : undefined} value={apSsid} onInput={e => setApSsid(e.currentTarget.value)} />
+            {/* The name error under the field describes it, as the hostname error does. An edit of a hotspot field clears its error:
+              * an error kept after the form returns to the saved values would stay, because Save and Discard then hide. */}
+            <input type="text" id="apSsid" autoComplete="off" maxLength={32} aria-describedby="apSsidE" aria-invalid={apSsidErr ? 'true' : undefined} value={apSsid} onInput={e => { setApSsid(e.currentTarget.value); setApSsidErr(''); }} />
+            <small class="msg bad" id="apSsidE" role="alert">{apSsidErr}</small>
           </div>
           <div class="field">
             <label class="lbl" for="apPass">{t('ap_pass')}</label>
-            <PasswordInput id="apPass" value={apPass} onInput={v => setApPass(v)} placeholder={c.wifi.ap_password_set ? t('pw_keep') : ''} autocomplete="new-password" describedBy={c.wifi.ap_password_set ? 'apPassH apPassE' : 'apPassE'} invalid={!!apPassErr} />
+            <PasswordInput id="apPass" value={apPass} onInput={v => { setApPass(v); setApPassErr(''); }} placeholder={c.wifi.ap_password_set ? t('pw_keep') : ''} autocomplete="new-password" describedBy={c.wifi.ap_password_set ? 'apPassH apPassE' : 'apPassE'} invalid={!!apPassErr} />
             {/* The short Saved placeholder needs this hint, which tells that an empty field keeps the saved hotspot password. */}
             {c.wifi.ap_password_set ? <small class="hint fieldhint" id="apPassH">{t('pw_keep_h')}</small> : null}
             <small class="msg bad" id="apPassE" role="alert">{apPassErr}</small>
           </div>
           <div class="field" data-adv-only="">
             <label class="lbl" for="apIp">{t('ap_ip')}</label>
-            <input type="text" id="apIp" class="mono" inputMode="decimal" autoComplete="off" aria-describedby="apIpE" aria-invalid={apIpErr ? 'true' : undefined} value={apIp} onInput={e => setApIp(e.currentTarget.value)} />
+            <input type="text" id="apIp" class="mono" inputMode="decimal" autoComplete="off" aria-describedby="apIpE" aria-invalid={apIpErr ? 'true' : undefined} value={apIp} onInput={e => { setApIp(e.currentTarget.value); setApIpErr(''); }} />
             <small class="msg bad" id="apIpE" role="alert">{apIpErr}</small>
           </div>
           {/* The consequence hint stays after the unsaved hint, because it applies to every save of this form. */}
@@ -599,7 +600,7 @@ export function Device(): JSX.Element | null {
               setApSsid(c.wifi.ap_ssid);
               setApIp(c.wifi.ap_ip);
               setApPass('');
-              setApSsidBad(false);
+              setApSsidErr('');
               setApPassErr('');
               setApIpErr('');
               setApDirty(false);
@@ -616,6 +617,7 @@ export function Device(): JSX.Element | null {
           {/* The label element holds only the field name; the address hint and the error describe the field. */}
           <div class="field">
             <label class="lbl" for="hostIn">{t('hostname')}</label>
+            {/* An edit clears the hostname error, as on the hotspot fields. */}
             <input
               type="text"
               class="mono"
@@ -625,7 +627,10 @@ export function Device(): JSX.Element | null {
               aria-describedby="hostH hostE"
               aria-invalid={hostErr ? 'true' : undefined}
               value={hostIn}
-              onInput={e => setHostIn(e.currentTarget.value)}
+              onInput={e => {
+                setHostIn(e.currentTarget.value);
+                setHostErr('');
+              }}
             />
             <small class="hint fieldhint" id="hostH"><span>{t('host_open')}</span> <a class="mono" id="hostUrl" href={hostUrl}>{hostUrl}</a></small>
             <small class="msg bad" id="hostE" role="alert">{hostErr}</small>

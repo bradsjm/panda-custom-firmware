@@ -123,14 +123,18 @@ export function App(): JSX.Element {
       {/* The skip link moves the focus into <main>. It handles the click itself, because the router reads the address hash. */}
       <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>{t('skip_main')}</a>
       <header class="top">
-        <div class="brand"><i aria-hidden="true" /><span class="bname">{name}{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
+        {/* The product name and the hostname each shorten with an ellipsis when the row has no room left (style.css). */}
+        <div class="brand"><i aria-hidden="true" /><span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         {isWide ? nav : null}
-        {/* On narrow phones an icon with a tooltip replaces the word; the hidden word still names the switch. */}
-        <label class="advsw" title={t('advanced')}>
-          <Icon i={slidersHorizontal} />
-          <span>{t('advanced')}</span>
-          <input type="checkbox" role="switch" checked={adv.value} onChange={e => setAdvanced(e.currentTarget.checked)} />
-        </label>
+        {/* advwrap takes the free width of the row, so the word shows only where it fits and the icon with a tooltip replaces it
+          * otherwise; the hidden word still names the switch. The label keeps its own width, so the free space is not clickable. */}
+        <div class="advwrap">
+          <label class="advsw" title={t('advanced')}>
+            <Icon i={slidersHorizontal} />
+            <span>{t('advanced')}</span>
+            <input type="checkbox" role="switch" checked={adv.value} onChange={e => setAdvanced(e.currentTarget.checked)} />
+          </label>
+        </div>
         <a
           class="iconbtn"
           href="#device"

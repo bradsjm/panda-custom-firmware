@@ -60,6 +60,8 @@ const fresh = (): Picker => ({
 
 /* Matches the reduced motion preference, so the scroll to the wait note is instant. */
 const RM = matchMedia('(prefers-reduced-motion: reduce)');
+/* The join deadline in seconds. The wait note counts up to it, and the timeout note shows when it passes. */
+const JOIN_S = 20;
 
 /* The state of each picker, keyed by the picker id. */
 const pickers: Record<PickerKey, Signal<Picker>> = { dev: signal(fresh()), su: signal(fresh()) };
@@ -352,7 +354,7 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
         </div>
       );
     }
-    if (age >= 20000) {
+    if (age >= JOIN_S * 1000) {
       /* The timeout note names the action, and the collapsed checks after it list the documented causes. */
       return (
         <div class="note bad" role="alert" tabIndex={-1}>
@@ -365,12 +367,20 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
         </div>
       );
     }
-    /* The wait note takes the focus when the join starts (see the waitFocus effect). */
+    /* secs: the whole seconds since the save, at most the deadline. The 1 s join tick rerenders the note. */
+    const secs = Math.min(JOIN_S, Math.floor(age / 1000));
+    /* The wait note takes the focus when the join starts (see the waitFocus effect). The counter is aria-hidden, so the status
+     * region speaks only the start and the result; the hidden time limit after it is static and speaks once with the start. */
     return (
       <div class="note info" role="status" id={`${p}Wait`} tabIndex={-1}>
         <Icon i={loaderCircle} spin />
         <div>
-          <p><b>{t('joining', joining)}</b></p><p>{t('joining_p')} <a class="mono" href={ap}>{ap}</a></p>
+          <p>
+            <b>{t('joining', joining)}</b> <span class="secs" id={`${p}Secs`} aria-hidden="true">{t('wait_secs', secs, JOIN_S)}</span>
+            {/* The leading space separates the hidden time limit from the title for screen readers. */}
+            <span class="vh"> {t('wait_limit', JOIN_S)}</span>
+          </p>
+          <p>{t('joining_p')} <a class="mono" href={ap}>{ap}</a></p>
           {id === 'su' ? <p>{p2[0]}<a class="mono" href={host}>{host}</a>{p2[1] ?? ''}</p> : null}
         </div>
       </div>

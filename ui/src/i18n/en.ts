@@ -62,6 +62,10 @@ export const en = {
   clear: 'Clear',
   connect: 'Connect',
   connecting: 'Connecting…',
+  /* The elapsed time of a wait against its fixed deadline. It shows beside a wait status and stays out of its live region. */
+  wait_secs: '{0} s of {1} s',
+  /* The deadline of a wait, for screen readers. It is announced once with the start of the wait. */
+  wait_limit: 'Time limit {0} s.',
   back: 'Back',
   next: 'Next',
   skip: 'Skip',
@@ -290,12 +294,13 @@ export const en = {
   between_streams_h_ring: 'Brightness 0 keeps the ring dark between streams.',
   pl_customize: 'Customize printer lights',
   back_lights: 'Back to Lights',
-  back_states: 'Back to states',
   life_music: 'Music mode',
   pl_idle_music: 'Between prints is set to Music.',
   pl_idle_music_go: 'Change it on the Lights page',
-  pl_note: 'These lights follow the printer. With Between prints set to Music, music replaces only the Idle light.',
-  pl_note_noaudio: 'Each printer state has its own light.',
+  /* The Customize printer lights note while Between prints is Idle light. */
+  pl_note: 'Each printer state has its own light.',
+  /* The Customize printer lights note while Between prints is Music. */
+  pl_note_music: 'Each printer state has its own light. Music replaces only the Idle light (Between prints set to Music).',
   auto_failed: 'Not saved: {0}',
   auto_not_saved: 'Not saved',
   mic: 'Microphone',
@@ -519,6 +524,8 @@ export const en = {
   joining: 'Joining {0}…',
   joining_p: 'Stay connected to the light bar hotspot. If this page stops responding, open',
   joining_p_ring: 'Stay connected to the device hotspot. If this page stops responding, open',
+  /* The ring and power variants of the join title exist because the Chinese title names the light bar; the English one names no device. */
+  joining_ring: 'Joining {0}…',
   joining_p2: 'If your device switches from the hotspot to your Wi-Fi, open {0} to continue the setup.',
   join_ok: 'Joined {0}',
   join_ok_p: 'Open the light bar on your network at',
@@ -657,6 +664,12 @@ export const en = {
   su2_title: 'Join your Wi-Fi',
   su2_lead: 'Pick the network your printer uses. The light bar works with 2.4 GHz networks only.',
   su2_lead_ring: 'Pick the network your printer uses. The device works with 2.4 GHz networks only.',
+  /* The step 2 button that continues without a joined network. */
+  su_wifi_later: 'Set up Wi-Fi later',
+  /* The consequence of setup without a joined network. It shows near the Set up Wi-Fi later button. */
+  su_wifi_later_h: 'Without Wi-Fi the light bar cannot reach the printer or Home Assistant.',
+  /* The consequence hint on a ring product. */
+  su_wifi_later_h_ring: 'Without Wi-Fi the device cannot reach the printer or Home Assistant.',
   su3_title: 'Connect your printer',
   su3_lead: 'Choose where the light bar gets the printer data. Use Printer directly (Bambu Lab) unless Home Assistant already tracks the printer.',
   su3_lead_ring: 'Choose where the device gets the printer data. Use Printer directly (Bambu Lab) unless Home Assistant already tracks the printer.',
@@ -700,6 +713,8 @@ export const en = {
   su_ha_help_ring: 'Home Assistant sends printer updates to the device. This requires the MQTT broker in Home Assistant and one automation. The automation sends an update on each print state change and every 30 s.',
   ha_connecting: 'Connecting to the broker…',
   ha_cant: 'Can\'t reach the broker. Check the address and that the Mosquitto add-on is running.',
+  /* The save line status after a save when the broker returns an error; {0} is the broker error without its end period. */
+  ha_line_bad: 'Can\'t reach the MQTT broker: {0}.',
   ha_wait_status: 'Connected to the broker. Waiting for the first update from the automation…',
   ha_got: 'Update received. The printer is {0}.',
   ha_nostat: 'No update yet. Add the automation in Home Assistant now, or continue and add it later.',
@@ -712,6 +727,10 @@ export const en = {
   su4_title: 'Setup complete',
   su4_title_bad: 'Setup not complete',
   su4_open: 'Open this page any time at',
+  /* The step 4 primary button after a complete setup with a printer source. It opens the theme cards on the Lights page. */
+  su_pick_theme: 'Pick a theme',
+  /* The step 4 primary button after a complete setup with no data source. It opens the Lights page. */
+  su_go_lights: 'Go to Lights',
   su_sum_src: 'Light data source',
   sum_bambu: '{0}, directly',
   sum_bambu_via: '{0}, through Panda device {1}',
@@ -875,6 +894,7 @@ export const en = {
   err_http_power: 'The device returned error {0}.',
   wifi_none_p_power: 'The device runs its own hotspot',
   wifi_none_found_power: 'No networks found. Move the device closer to the router, or enter the network name.',
+  joining_power: 'Joining {0}…',
   joining_p_power: 'Stay connected to the device hotspot. If this page stops responding, open',
   join_ok_p_power: 'Open the device on your network at',
   chk_wifi_band_power: 'The network uses 2.4 GHz (the device does not support 5 GHz networks).',

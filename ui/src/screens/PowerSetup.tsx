@@ -22,6 +22,9 @@ const pass = signal('');
 const dirty = signal(false);
 const haBusy = signal(false);
 const haMsg = signal<{ text: string; tone: '' | 'ok' | 'bad' }>({ text: '', tone: '' });
+/* The broker host and port field errors, shown under their fields. */
+const hostErr = signal('');
+const portErr = signal('');
 const wifiSaved = signal(false);
 const finBusy = signal(false);
 const finMsg = signal('');
@@ -51,8 +54,13 @@ function joined(): void {
 async function connectHa(): Promise<void> {
   /* o: the broker settings, or the field that failed. */
   const o = checkHa({ host: host.value, port: port.value, user: user.value, pass: pass.value }, true);
+  /* A new check replaces the field errors of the last one. */
+  hostErr.value = '';
+  portErr.value = '';
   if (!('ha' in o)) {
-    haMsg.value = { text: o.error, tone: 'bad' };
+    /* The error shows under the field that failed, which takes the focus. The status line clears, so it does not repeat it. */
+    haMsg.value = { text: '', tone: '' };
+    (o.field === 'host' ? hostErr : portErr).value = o.error;
     document.getElementById(o.field === 'host' ? 'psHost' : 'psPort')?.focus();
     return;
   }
@@ -157,14 +165,46 @@ export function PowerSetup(): JSX.Element | null {
               void connectHa();
             }}
           >
-            {/* Each label element holds only its field name, as on the other settings forms. */}
+            {/* Each label element holds only its field name, as on the other settings forms; the error sits outside it and describes the
+              * field. */}
             <div class="field">
               <label class="lbl" for="psHost">{t('ha_host')}</label>
-              <input type="text" id="psHost" inputMode="url" autoComplete="off" placeholder={t('ha_host_ph')} value={host.value} onInput={e => (host.value = e.currentTarget.value)} />
+              <input
+                type="text"
+                id="psHost"
+                inputMode="url"
+                autoComplete="off"
+                placeholder={t('ha_host_ph')}
+                aria-describedby="psHostE"
+                aria-invalid={hostErr.value ? 'true' : undefined}
+                value={host.value}
+                onInput={e => {
+                  host.value = e.currentTarget.value;
+                  hostErr.value = '';
+                }}
+              />
+              <small class="msg bad" id="psHostE" role="alert">{hostErr.value}</small>
             </div>
+            {/* The port error spans the pair under both fields and describes the port field. */}
             <div class="pair">
-              <div><label class="lbl" for="psPort">{t('port')}</label><input type="number" id="psPort" min={1} max={65535} value={port.value} onInput={e => (port.value = e.currentTarget.value)} /></div>
+              <div>
+                <label class="lbl" for="psPort">{t('port')}</label>
+                <input
+                  type="number"
+                  id="psPort"
+                  min={1}
+                  max={65535}
+                  aria-describedby="psPortE"
+                  aria-invalid={portErr.value ? 'true' : undefined}
+                  value={port.value}
+                  onInput={e => {
+                    port.value = e.currentTarget.value;
+                    portErr.value = '';
+                  }}
+                />
+              </div>
               <div><label class="lbl" for="psUser">{t('user')}</label><input type="text" id="psUser" autoComplete="off" value={user.value} onInput={e => (user.value = e.currentTarget.value)} /></div>
+              <small class="msg bad" id="psPortE" role="alert">{portErr.value}</small>
             </div>
             {/* The label holds only the field name, so the eye button and the keep hint sit outside it. */}
             <div class="field topline">

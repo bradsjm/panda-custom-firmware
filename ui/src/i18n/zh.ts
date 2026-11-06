@@ -63,6 +63,10 @@ export const zh: Partial<Record<Key, string>> = {
   clear: '清除',
   connect: '连接',
   connecting: '正在连接…',
+  /* The elapsed time of a wait against its fixed deadline. */
+  wait_secs: '{0} 秒 / {1} 秒',
+  /* The deadline of a wait, for screen readers. */
+  wait_limit: '限时 {0} 秒。',
   back: '返回',
   next: '下一步',
   skip: '跳过',
@@ -290,12 +294,13 @@ export const zh: Partial<Record<Key, string>> = {
   between_streams_h_ring: '将亮度设为 0，可在传输间隙保持灯环熄灭。',
   pl_customize: '自定义打印机灯光',
   back_lights: '返回灯光',
-  back_states: '返回状态',
   life_music: '音乐模式',
   pl_idle_music: '打印间隙播放音乐。',
   pl_idle_music_go: '在灯光页面更改',
-  pl_note: '这些灯光跟随打印机。“打印间隙”设为音乐时，音乐只替换空闲灯光。',
-  pl_note_noaudio: '每个打印机状态都有自己的灯光。',
+  /* The Customize printer lights note while Between prints is Idle light. */
+  pl_note: '每个打印机状态都有自己的灯光。',
+  /* The Customize printer lights note while Between prints is Music. */
+  pl_note_music: '每个打印机状态都有自己的灯光。音乐只替换空闲灯光（“打印间隙”设为音乐）。',
   auto_failed: '未保存：{0}',
   auto_not_saved: '未保存',
   mic: '麦克风',
@@ -512,6 +517,8 @@ export const zh: Partial<Record<Key, string>> = {
   joining: '灯条正在加入 {0}…',
   joining_p: '请保持手机连接灯条的热点。如果此页面不再响应，请打开',
   joining_p_ring: '请保持手机连接设备的热点。如果此页面不再响应，请打开',
+  /* The ring variant of the join title names the device, not the light bar. */
+  joining_ring: '设备正在加入 {0}…',
   joining_p2: '如果手机自动离开热点并连上你自己的 Wi-Fi，这是正常的。请在那里打开 {0} 继续设置。',
   join_ok: '已加入 {0}',
   join_ok_p: '在你的网络中打开灯条：',
@@ -649,6 +656,12 @@ export const zh: Partial<Record<Key, string>> = {
   su2_title: '加入你的 Wi-Fi',
   su2_lead: '选择打印机使用的网络。灯条只支持 2.4 GHz 网络。',
   su2_lead_ring: '选择打印机使用的网络。设备只支持 2.4 GHz 网络。',
+  /* The step 2 button that continues without a joined network. */
+  su_wifi_later: '稍后设置 Wi-Fi',
+  /* The consequence of setup without a joined network. */
+  su_wifi_later_h: '没有 Wi-Fi，灯条无法连接打印机或 Home Assistant。',
+  /* The consequence hint on a ring product. */
+  su_wifi_later_h_ring: '没有 Wi-Fi，设备无法连接打印机或 Home Assistant。',
   su3_title: '连接你的打印机',
   su3_lead: '选择灯条获取打印机数据的方式。除非 Home Assistant 已在监控打印机，否则请选择“直接连接打印机（拓竹）”。',
   su3_lead_ring: '选择设备获取打印机数据的方式。除非 Home Assistant 已在监控打印机，否则请选择“直接连接打印机（拓竹）”。',
@@ -692,6 +705,8 @@ export const zh: Partial<Record<Key, string>> = {
   su_ha_help_ring: 'Home Assistant 将打印机更新发送给设备。你需要 Home Assistant 中的 MQTT 代理和一个小的自动化。自动化在打印状态变化时以及每 30 秒发送一次更新。',
   ha_connecting: '正在连接代理…',
   ha_cant: '无法连接代理。请检查地址，并确认 Mosquitto 加载项在运行。',
+  /* The save line status after a save when the broker returns an error. */
+  ha_line_bad: '无法连接 MQTT 代理：{0}。',
   ha_wait_status: '已连接代理，正在等待自动化发送的第一次更新…',
   ha_got: '已收到更新。打印机：{0}。',
   ha_nostat: '暂无更新。请在 Home Assistant 中添加自动化。你可以继续，灯条稍后会收到更新。',
@@ -704,6 +719,10 @@ export const zh: Partial<Record<Key, string>> = {
   su4_title: '设置完成',
   su4_title_bad: '设置未完成',
   su4_open: '随时在此地址打开本页：',
+  /* The step 4 primary button after a complete setup with a printer source. */
+  su_pick_theme: '选择主题',
+  /* The step 4 primary button after a complete setup with no data source. */
+  su_go_lights: '打开灯光页面',
   su_sum_src: '灯光数据源',
   sum_bambu: '{0}，直接连接',
   sum_bambu_via: '{0}，经由 Panda 设备 {1}',
@@ -867,6 +886,8 @@ export const zh: Partial<Record<Key, string>> = {
   err_http_power: '设备返回错误 {0}。',
   wifi_none_p_power: '设备正在运行自己的热点',
   wifi_none_found_power: '未找到网络。请靠近一些，或手动输入名称。',
+  /* The power variant of the join title names the device, not the light bar. */
+  joining_power: '设备正在加入 {0}…',
   joining_p_power: '请保持手机连接设备的热点。如果此页面不再响应，请打开',
   join_ok_p_power: '在你的网络中打开设备：',
   chk_wifi_band_power: '网络使用 2.4 GHz（设备不支持 5 GHz 网络）。',

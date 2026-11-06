@@ -34,6 +34,12 @@ const suBindOpen = signal(false);
 /* True while the bind or broker form waits for the device. */
 const suBindBusy = signal(false);
 const suNextBusy = signal(false);
+/* The step 4 finish button that saves: status, lights, or an empty string. Only that button shows the saving text. */
+const suFinishTo = signal<'' | 'status' | 'lights'>('');
+/* The bind wait deadline in seconds: the wait polls the link once a second this many times. */
+const BIND_S = 20;
+/* The whole seconds of the running bind wait, or null outside it. The counter beside the bind status line shows it. */
+const suBindSec = signal<number | null>(null);
 /* The typed bind-form values and their inline errors. */
 const suName = signal('');
 const suSn = signal('');
@@ -66,6 +72,14 @@ const suHaDirty = signal(false);
 /* True while the broker form waits for the device. */
 const suHaBusy = signal(false);
 const suHaMsg = signal<{ text: string; tone: '' | 'ok' | 'bad' }>({ text: '', tone: '' });
+/* The inline errors of the broker address and port fields. */
+const suHaHostErr = signal('');
+const suHaPortErr = signal('');
+/* The broker connect deadline and the first update deadline in seconds. The broker form polls once a second this many times. */
+const HA_CONN_S = 15;
+const HA_STAT_S = 20;
+/* The running broker wait: its whole seconds and its deadline, or null outside a wait. The counter beside the broker status shows it. */
+const suHaWait = signal<{ n: number; of: number } | null>(null);
 /* The finish error line. */
 const suFinishMsg = signal('');
 /* True after the step 2 join succeeded, until Next shows and takes the focus. */
@@ -290,6 +304,22 @@ export function Setup(): JSX.Element | null {
   })();
   /* done: every step 4 row succeeded, so the title says that setup is complete. */
   const done = wifiRow.tone === 'ok' && srcRow.tone === 'ok';
+  /* toLights: the complete setup lead points to the Lights page, as it does for a printer source and for no source, so the step 4
+   * primary button opens it and Go to status becomes the secondary button. The DDP lead names no page, so Go to status stays primary. */
+  const toLights = done && c.source !== 'ddp';
+  /* finish: saves the end of setup, then opens the given page. A failed save shows its error under the summary. */
+  const finish = async (to: 'status' | 'lights'): Promise<void> => {
+    suNextBusy.value = true;
+    suFinishTo.value = to;
+    try {
+      await saveCfg({ device: { setup_done: true } });
+      location.hash = '#' + to;
+    } catch (err) {
+      suFinishMsg.value = (err as Error).message;
+    }
+    suNextBusy.value = false;
+    suFinishTo.value = '';
+  };
   /* sumRow: one step 4 row with its icon, label, dot, result, and a Change button back to its step when it did not succeed.
    * The sumrow class keeps the dot and Change on the label line, so the result text wraps instead of the button. */
   const sumRow = (id: string, icon: string, label: string, row: SumRow, back: number): JSX.Element => (
@@ -448,11 +478,14 @@ export function Setup(): JSX.Element | null {
                 suBindMsg.value = { text: t('pr_connecting', p.name), tone: '' };
                 /* r: the result of waiting: "live", "auth", or "" after the timeout. */
                 let r = '';
-                for (let i = 0; i < 20 && !r; i++) {
+                suBindSec.value = 0;
+                for (let i = 0; i < BIND_S && !r; i++) {
                   await new Promise(done => setTimeout(done, 1000));
+                  suBindSec.value = i + 1;
                   if (st.value?.printer.link === 'auth_failed') r = 'auth';
                   else if (st.value?.printer.link === 'live' && (!st.value?.printer.serial || st.value.printer.serial === p.serial)) r = 'live';
                 }
+                suBindSec.value = null;
                 suBindBusy.value = false;
                 if (r === 'auth') {
                   suBindMsg.value = { text: '', tone: '' };
@@ -547,7 +580,13 @@ export function Setup(): JSX.Element | null {
                   {suBindBusy.value ? <Icon i={loaderCircle} spin /> : null}
                   <span>{suBindBusy.value ? t('connecting') : t('connect')}</span>
                 </button>
-                <span class={`msg${bindMsg.tone ? ' ' + bindMsg.tone : ''}`} id="bindMsg" role="status">{bindMsg.text}</span>
+                {/* The status region speaks the wait start with its static time limit, then the result. The counter sits outside it. */}
+                <span class={`msg${bindMsg.tone ? ' ' + bindMsg.tone : ''}`} id="bindMsg" role="status">
+                  {bindMsg.text}
+                  {suBindSec.value !== null ? <span class="vh"> {t('wait_limit', BIND_S)}</span> : null}
+                </span>
+                {/* The elapsed seconds of the bind wait against its deadline. It is aria-hidden, so the count is not announced. */}
+                {suBindSec.value !== null ? <span class="msg secs" id="bindSecs" aria-hidden="true">{t('wait_secs', suBindSec.value, BIND_S)}</span> : null}
               </div>
               {errHere ? null : bindHelp}
               {inForm ? noLinkLink : null}
@@ -592,9 +631,14 @@ export function Setup(): JSX.Element | null {
                 e.preventDefault();
                 /* o: the broker settings, or the field that failed. */
                 const o = checkHa({ host: suHaHost.value, port: suHaPort.value, user: suHaUser.value, pass: suHaPass.value }, true);
+                /* A new check replaces the field errors of the last one. */
+                suHaHostErr.value = '';
+                suHaPortErr.value = '';
                 if (!('ha' in o)) {
-                  if (o.field === 'port') toast(t('port_bad'));
-                  suHaMsg.value = { text: t('ha_host_need'), tone: 'bad' };
+                  /* The error shows under the field that failed, which takes the focus. The status line clears, so it does not repeat it. */
+                  suHaMsg.value = { text: '', tone: '' };
+                  if (o.field === 'port') fieldErr(o.error, suHaPortErr, 'suHaPort');
+                  else fieldErr(o.error, suHaHostErr, 'suHaHost');
                   return;
                 }
                 suHaBusy.value = true;
@@ -611,17 +655,26 @@ export function Setup(): JSX.Element | null {
                 suHaMsg.value = { text: t('ha_connecting'), tone: '' };
                 /* ok: the broker connection is up. */
                 let ok = false;
-                for (let i = 0; i < 15 && !ok; i++) {
+                suHaWait.value = { n: 0, of: HA_CONN_S };
+                for (let i = 0; i < HA_CONN_S && !ok; i++) {
                   await new Promise(r => setTimeout(r, 1000));
+                  suHaWait.value = { n: i + 1, of: HA_CONN_S };
                   ok = !!st.value?.ha.connected;
                 }
                 if (!ok) {
+                  suHaWait.value = null;
                   suHaBusy.value = false;
                   suHaMsg.value = { text: st.value?.ha.error || t('ha_cant'), tone: 'bad' };
                   return;
                 }
                 suHaMsg.value = { text: t('ha_wait_status'), tone: '' };
-                for (let i = 0; i < 20 && st.value?.printer.link !== 'live'; i++) await new Promise(r => setTimeout(r, 1000));
+                /* The first update wait counts against its own deadline. */
+                suHaWait.value = { n: 0, of: HA_STAT_S };
+                for (let i = 0; i < HA_STAT_S && st.value?.printer.link !== 'live'; i++) {
+                  await new Promise(r => setTimeout(r, 1000));
+                  suHaWait.value = { n: i + 1, of: HA_STAT_S };
+                }
+                suHaWait.value = null;
                 suHaBusy.value = false;
                 /* live: the printer status now arrives through the broker. */
                 const live = st.value?.printer.link === 'live';
@@ -629,13 +682,45 @@ export function Setup(): JSX.Element | null {
               }}
             >
               <p class="helptext">{t('su_ha_help')}</p>
-              <label class="field">
-                <span>{t('ha_host')}</span>
-                <input type="text" id="suHaHost" inputMode="url" autoComplete="off" placeholder={t('ha_host_ph')} value={suHaHost.value} onInput={e => (suHaHost.value = e.currentTarget.value)} />
-              </label>
+              {/* The label element holds only the field name; the error sits outside it and describes the field. */}
+              <div class="field">
+                <label class="lbl" for="suHaHost">{t('ha_host')}</label>
+                <input
+                  type="text"
+                  id="suHaHost"
+                  inputMode="url"
+                  autoComplete="off"
+                  placeholder={t('ha_host_ph')}
+                  aria-describedby="suHaHostE"
+                  aria-invalid={suHaHostErr.value ? 'true' : undefined}
+                  value={suHaHost.value}
+                  onInput={e => {
+                    suHaHost.value = e.currentTarget.value;
+                    suHaHostErr.value = '';
+                  }}
+                />
+                <small class="msg bad" id="suHaHostE" role="alert">{suHaHostErr.value}</small>
+              </div>
+              {/* The port error spans the pair under both fields and describes the port field. */}
               <div class="pair">
-                <label><span class="lbl">{t('port')}</span><input type="number" id="suHaPort" min={1} max={65535} value={suHaPort.value} onInput={e => (suHaPort.value = e.currentTarget.value)} /></label>
+                <label>
+                  <span class="lbl">{t('port')}</span>
+                  <input
+                    type="number"
+                    id="suHaPort"
+                    min={1}
+                    max={65535}
+                    aria-describedby="suHaPortE"
+                    aria-invalid={suHaPortErr.value ? 'true' : undefined}
+                    value={suHaPort.value}
+                    onInput={e => {
+                      suHaPort.value = e.currentTarget.value;
+                      suHaPortErr.value = '';
+                    }}
+                  />
+                </label>
                 <label><span class="lbl">{t('user')}</span><input type="text" id="suHaUser" autoComplete="off" value={suHaUser.value} onInput={e => (suHaUser.value = e.currentTarget.value)} /></label>
+                <small class="msg bad" id="suHaPortE" role="alert">{suHaPortErr.value}</small>
               </div>
               {/* The label holds only the field name, so the eye button and the hint sit outside it. */}
               <div class="field" style={{ 'border-top': '1px solid var(--line)' }}>
@@ -658,7 +743,13 @@ export function Setup(): JSX.Element | null {
                   {suHaBusy.value ? <Icon i={loaderCircle} spin /> : null}
                   <span>{suHaBusy.value ? t('connecting') : t('connect')}</span>
                 </button>
-                <span class={`msg${suHaMsg.value.tone ? ' ' + suHaMsg.value.tone : ''}`} id="suHaMsg" role="status">{suHaMsg.value.text}</span>
+                {/* The status region speaks each wait start with its static time limit, then the result. The counter sits outside it. */}
+                <span class={`msg${suHaMsg.value.tone ? ' ' + suHaMsg.value.tone : ''}`} id="suHaMsg" role="status">
+                  {suHaMsg.value.text}
+                  {suHaWait.value ? <span class="vh"> {t('wait_limit', suHaWait.value.of)}</span> : null}
+                </span>
+                {/* The elapsed seconds of the broker wait against its deadline. It is aria-hidden, so the count is not announced. */}
+                {suHaWait.value ? <span class="msg secs" id="suHaSecs" aria-hidden="true">{t('wait_secs', suHaWait.value.n, suHaWait.value.of)}</span> : null}
               </div>
             </form>
           </div>
@@ -684,6 +775,8 @@ export function Setup(): JSX.Element | null {
           <p class="lead">
             {/* A complete printer setup states what the bar shows now. */}
             <span id="sumLead">{!done ? t('sum_lead_bad') : c.source === 'none' ? t('sum_lead_none') : c.source === 'ddp' ? t('sum_lead_ddp') : t('sum_lead')}</span> {t('su4_open')} <HostLink />
+            {/* The numeric address follows the host name, because some Android browsers do not resolve .local names. */}
+            {W.connected && W.ip ? <> · <a class="mono" id="sumIp" href={`http://${W.ip}/`}>{`http://${W.ip}/`}</a></> : null}
           </p>
           <div class="panel">
             {sumRow('sumWifi', wifi, t('wifi'), wifiRow, 2)}
@@ -693,63 +786,74 @@ export function Setup(): JSX.Element | null {
           <p class="msg bad" id="finishMsg" role="alert" style={{ 'margin-top': '12px' }}>{suFinishMsg.value}</p>
         </div>
 
+        {/* While Set up Wi-Fi later shows, its consequence shows above the navigation row and describes the button. */}
+        {step === 2 && !wifiOk ? <p class="hint navhint" id="suSkipH">{t('su_wifi_later_h')}</p> : null}
         <div class="navrow">
           <button class="btn" type="button" id="suBack" style={{ visibility: step === 1 ? 'hidden' : undefined }} onClick={() => suGo(step - 1)}>
             <Icon i={chevronLeft} /><span>{t('back')}</span>
           </button>
-          {/* Without a joined network, step 2 offers a secondary Skip in place of Next. */}
-          {step === 2 && !wifiOk
-            ? (
-              <button class="btn" type="button" id="suSkip" onClick={() => suGo(3)}>
-                <span>{t('skip')}</span><Icon i={chevronRight} />
-              </button>
-            )
-            : null}
-          {/* Without a live link, step 3 offers a secondary button that continues without a connection. After a refusal the text link
-            * under the What to check list replaces it. */}
-          {step === 3 && noLink && !refusedStop
-            ? (
-              <button class="btn" type="button" id="suNoLink" onClick={() => suGo(4)}>
-                <span>{t('su_nolink')}</span><Icon i={chevronRight} />
-              </button>
-            )
-            : null}
-          {/* Next is secondary while the step 2 join form shows. "Go to status" on step 4 is secondary when a row failed, so its Change buttons lead. */}
-          <button
-            class={`btn${(step === 2 && joinFormOpen('su')) || (step === STEPS && !done) ? '' : ' primary'}`}
-            type="button"
-            id="suNext"
-            hidden={(step === 2 && !wifiOk) || (step === 3 && !ok3)}
-            disabled={suNextBusy.value}
-            onClick={async () => {
-              /* chosen: the source picked in step 3. None and the DDP receiver save when the user goes on, since they have no form. */
-              const chosen = suSrc.value;
-              if (step === 3 && (chosen === 'none' || chosen === 'ddp') && c.source !== chosen) {
-                try {
-                  await saveCfg({ source: chosen });
-                } catch (err) {
-                  toast((err as Error).message);
+          {/* The forward buttons share one group at the right, which wraps into stacked buttons when two do not fit beside Back. */}
+          <div class="navend">
+            {/* Without a joined network, step 2 offers a secondary Set up Wi-Fi later in place of Next. */}
+            {step === 2 && !wifiOk
+              ? (
+                <button class="btn" type="button" id="suSkip" aria-describedby="suSkipH" onClick={() => suGo(3)}>
+                  <span>{t('su_wifi_later')}</span><Icon i={chevronRight} />
+                </button>
+              )
+              : null}
+            {/* Without a live link, step 3 offers a secondary button that continues without a connection. After a refusal the text link
+              * under the What to check list replaces it. */}
+            {step === 3 && noLink && !refusedStop
+              ? (
+                <button class="btn" type="button" id="suNoLink" onClick={() => suGo(4)}>
+                  <span>{t('su_nolink')}</span><Icon i={chevronRight} />
+                </button>
+              )
+              : null}
+            {/* When the step 4 lead points to the Lights page, Go to status is the secondary finish button before the primary one. */}
+            {step === STEPS && toLights
+              ? (
+                <button class="btn" type="button" id="suStatus" disabled={suNextBusy.value} onClick={() => finish('status')}>
+                  <span>{suFinishTo.value === 'status' ? t('saving') : t('finish')}</span>
+                </button>
+              )
+              : null}
+            {/* Next is secondary while the step 2 join form shows. The step 4 finish button is secondary when a row failed, so its Change
+              * buttons lead. After a complete setup it opens the Lights page when the lead points there, else the Status page. */}
+            <button
+              class={`btn${(step === 2 && joinFormOpen('su')) || (step === STEPS && !done) ? '' : ' primary'}`}
+              type="button"
+              id="suNext"
+              hidden={(step === 2 && !wifiOk) || (step === 3 && !ok3)}
+              disabled={suNextBusy.value}
+              onClick={async () => {
+                /* chosen: the source picked in step 3. None and the DDP receiver save when the user goes on, since they have no form. */
+                const chosen = suSrc.value;
+                if (step === 3 && (chosen === 'none' || chosen === 'ddp') && c.source !== chosen) {
+                  try {
+                    await saveCfg({ source: chosen });
+                  } catch (err) {
+                    toast((err as Error).message);
+                    return;
+                  }
+                }
+                if (step === STEPS) {
+                  await finish(toLights ? 'lights' : 'status');
                   return;
                 }
-              }
-              if (step === STEPS) {
-                suNextBusy.value = true;
-                try {
-                  await saveCfg({ device: { setup_done: true } });
-                  suNextBusy.value = false;
-                  location.hash = '#status';
-                } catch (err) {
-                  suNextBusy.value = false;
-                  suFinishMsg.value = (err as Error).message;
-                }
-                return;
-              }
-              suGo(step + 1);
-            }}
-          >
-            <span>{suNextBusy.value ? t('saving') : t(step === STEPS ? 'finish' : 'next')}</span>
-            <Icon i={chevronRight} />
-          </button>
+                suGo(step + 1);
+              }}
+            >
+              {/* label: the saving text while this button saves, else Next or the finish label of the step 4 destination. */}
+              <span>
+                {suNextBusy.value && suFinishTo.value !== 'status'
+                  ? t('saving')
+                  : step !== STEPS ? t('next') : !toLights ? t('finish') : c.source === 'none' ? t('su_go_lights') : t('su_pick_theme')}
+              </span>
+              <Icon i={chevronRight} />
+            </button>
+          </div>
         </div>
       </div>
     </section>
