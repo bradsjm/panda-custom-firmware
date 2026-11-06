@@ -16,6 +16,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
@@ -23,11 +24,14 @@
 #include "pd.h"
 #include "pd_ext.h"
 #include "pwr_board.h"
+#include "pwr_button.h"
 #include "pwr_control.h"
+#include "pwr_indicator.h"
 #include "pwr_meter.h"
 #include "pwr_persist.h"
 #include "pwr_protect.h"
 #include "pwr_settings.h"
+#include "pwr_touch.h"
 
 /** Log tag of the owner. */
 static const char *TAG = "pwr_ctl";
@@ -56,8 +60,16 @@ static const char *TAG = "pwr_ctl";
 #define HEAP_LOG_PERIOD_US 5000000
 /** Owner idle wake period in milliseconds. */
 #define IDLE_WAKE_MS 100
+/** Longest owner sleep while a button press is in progress, in milliseconds. */
+#define BUTTON_WAIT_MS 20
 /** Largest number of persistence plans one flush runs. */
 #define FLUSH_GUARD 6
+/** Depth of the Touch receive queue. */
+#define TOUCH_RXQ_DEPTH 8
+/** Largest number of received Touch messages the owner handles per iteration. */
+#define TOUCH_RX_BUDGET 2
+/** Shortest wait before a Touch timer wake in milliseconds, so a timer that stays due cannot spin the owner. */
+#define TOUCH_MIN_WAIT_MS 2
 
 /** Lock of the command queue and completion slots. */
 static SemaphoreHandle_t s_hub_lock;
@@ -95,6 +107,37 @@ static bool s_emerg_taken;
 static uint32_t s_hub_epoch;
 /** Command that the owner executes now, so a settings save writes only that command's field (owner task only). */
 static pwr_cmd_kind_t s_cmd_kind;
+
+/** One queued Touch message with the admission epoch that held when its callback ran. */
+typedef struct {
+    pwr_touch_rx_t rx; /**< Copied message and metadata. */
+    uint32_t epoch;    /**< Admission epoch at the callback, so a trip after the arrival still discards an ON. */
+} touch_item_t;
+
+/** Touch receive queue. Created once by the adapter before ESP-NOW starts; NULL until then. */
+static QueueHandle_t s_rxq;
+/** Scratch of the receive callback (the ESP-NOW callbacks run in one task). Spares that task's stack. */
+static touch_item_t s_cb_item;
+/** Scratch item of the owner (owner task only). */
+static touch_item_t s_item;
+/** Count of Touch messages dropped because the queue was full or absent. */
+static atomic_uint s_rx_dropped;
+/** Admission epoch published for the receive callback. */
+static atomic_uint s_epoch_pub;
+/** True after the network started (set at NETWORK_READY). */
+static atomic_bool s_net_ready;
+/** True after the owner tried to start the Touch adapter (owner task only). */
+static bool s_touch_tried;
+/** Owner effects scratch of the adapter calls (owner task only). */
+static pwr_touch_owner_fx_t s_tfx;
+/** Snapshot scratch for the status reply (owner task only). */
+static pwr_snapshot_t s_tsnap;
+/** Network status scratch for the status reply (owner task only). */
+static pd_net_status_t s_tnet;
+/** Rx drop count as last logged (owner task only). */
+static unsigned s_rx_dropped_logged;
+/** Time of the last drop notice (owner task only). */
+static int64_t s_rx_drop_log_us;
 
 /** Owner logic state (owner task only). */
 static pwr_logic_t s_l;
@@ -208,6 +251,14 @@ const char *pwr_result_text(pwr_result_t result)
         return "power control is not running";
     case PWR_REASON_PERSIST_FAILED:
         return "persist_failed: the output changed but the record was not saved, retrying";
+    case PWR_REASON_TOUCH_UNAVAILABLE:
+        return "the Touch link is not available";
+    case PWR_REASON_TOUCH_ERASE_PENDING:
+        return "the Touch is unbound at runtime, but removing its stored record is pending; a restart can restore it";
+    case PWR_REASON_AUTO_OFF_OFF:
+        return "auto power-off is off";
+    case PWR_REASON_COUNTDOWN_OTHER:
+        return "another countdown is running";
     default:
         return "command failed";
     }
@@ -365,8 +416,8 @@ static void gpio_usb(bool on)
 }
 
 /**
- * Saves the one setting that the running command changed: usb1_follow for follow_set, auto_off for auto_off_set. A sparse
- * patch of that field only keeps a concurrent API change of any other setting. Returns true when the store accepted and
+ * Saves the one setting that the running command changed: usb1_follow, auto_off, a temperature limit, or the countdown
+ * duration. A sparse patch of that field only keeps a concurrent API change of any other setting. Returns true when the store accepted and
  * wrote it.
  */
 static bool save_settings(const pwr_settings_t *want)
@@ -376,10 +427,23 @@ static bool save_settings(const pwr_settings_t *want)
     uint32_t mask = 0;   /* Changed groups. */
     esp_err_t err;       /* Result of the store. */
 
-    if (s_cmd_kind == PWR_CMD_FOLLOW_SET) {
+    switch (s_cmd_kind) {
+    case PWR_CMD_FOLLOW_SET:
         snprintf(json, sizeof(json), "{\"pwr\":{\"usb1_follow\":%s}}", want->usb1_follow ? "true" : "false");
-    } else {
+        break;
+    case PWR_CMD_BED_LIMIT_SET:
+        snprintf(json, sizeof(json), "{\"pwr\":{\"auto_off_bed_c\":%u}}", (unsigned)want->auto_off_bed_c);
+        break;
+    case PWR_CMD_NOZZLE_LIMIT_SET:
+        snprintf(json, sizeof(json), "{\"pwr\":{\"auto_off_nozzle_c\":%u}}", (unsigned)want->auto_off_nozzle_c);
+        break;
+    case PWR_CMD_DURATION_SET:
+        snprintf(json, sizeof(json), "{\"pwr\":{\"countdown_s\":%u}}", (unsigned)want->countdown_s);
+        break;
+    case PWR_CMD_AUTO_OFF_SET:
+    default:
         snprintf(json, sizeof(json), "{\"pwr\":{\"auto_off\":%s}}", want->auto_off ? "true" : "false");
+        break;
     }
     err = pd_settings_apply_json(json, strlen(json), true, &mask, err_text, sizeof(err_text));
     if (err != ESP_OK) {
@@ -434,6 +498,9 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
         pwr_persist_relay_changed(&s_ps, fx->relay_on, now);
     }
     if (fx->settings_apply) {
+        if (fx->settings_auto_off_only) {
+            s_cmd_kind = PWR_CMD_AUTO_OFF_SET; /* Countdown completion: save the auto_off field, not the last command's field. */
+        }
         s_settings_save_ok = save_settings(&fx->settings);
         /* Whatever the store holds now is the truth: it drops a failed change and takes a sibling field that the API changed. */
         reconcile_settings(true);
@@ -473,6 +540,7 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
     if (s_hub_epoch != s_l.admission_epoch) {
         /* Every latch and every serviced emergency advances the epoch: an ON admitted before it can no longer run. */
         s_hub_epoch = s_l.admission_epoch;
+        atomic_store(&s_epoch_pub, s_hub_epoch);
         xSemaphoreTake(s_hub_lock, portMAX_DELAY);
         pwr_hub_set_trip_generation(&s_hub, s_hub_epoch);
         xSemaphoreGive(s_hub_lock);
@@ -533,6 +601,220 @@ static void flush_persist(void)
     }
 }
 
+/* ------------------------------------------------------------------------------------------
+ * Touch link (owner side)
+ * ---------------------------------------------------------------------------------------- */
+
+/** Drains the command queue. Owner task only. */
+static void drain_queue(void);
+
+/**
+ * Admits one decoded Touch mutation to the command hub with source TOUCH. The deadline is 400 ms after the callback
+ * arrival, so a message that waited in the receive queue cannot outlive its window. The observed admission epoch is the
+ * one stamped at the callback. Returns true when the hub took the command. Owner task only.
+ */
+static bool touch_admit(pwr_cmd_kind_t kind, bool on, uint32_t value, int64_t arrival_us, uint32_t epoch)
+{
+    pwr_result_t rejected;                  /* Refusal of the hub. */
+    uint32_t keep;                          /* Epoch the hub observes for other producers. */
+    bool ok;                                /* True when the hub took the command. */
+    int64_t now = esp_timer_get_time();     /* Admission time. */
+
+    if (s_ota_gate || s_l.ota) {
+        ESP_LOGW(TAG, "Touch command ignored: a firmware update is running");
+        return false;
+    }
+    if (arrival_us + PWR_CMD_DEADLINE_US <= now) {
+        ESP_LOGW(TAG, "Touch command expired before admission, nothing changed");
+        return false;
+    }
+    xSemaphoreTake(s_hub_lock, portMAX_DELAY);
+    keep = s_hub.trip_generation;
+    s_hub.trip_generation = epoch;
+    ok = pwr_hub_submit(&s_hub, kind, PWR_SRC_TOUCH, on, value, arrival_us, PWR_SLOT_NONE, 0, &rejected);
+    s_hub.trip_generation = keep;
+    xSemaphoreGive(s_hub_lock);
+    if (!ok) {
+        ESP_LOGW(TAG, "Touch command dropped: the command queue is full");
+    }
+    return ok;
+}
+
+/** Offers the credentials of a Touch to the settings store. They are used only when no network is saved. Never logged. */
+static void touch_credentials(pwr_touch_credentials_t *cred)
+{
+    bool applied = false; /* True when the store saved the network. */
+    esp_err_t err;        /* Result of the store. */
+
+    if (cred->ssid[0] == '\0') {
+        pd_log_event(PD_LOG_INFO, "Touch Wi-Fi credentials ignored: they are empty");
+    } else {
+        err = pd_settings_apply_wifi_if_unset(cred->ssid, cred->password, &applied);
+        if (err != ESP_OK) {
+            pd_log_event(PD_LOG_WARN, "Touch Wi-Fi credentials not saved");
+        } else if (applied) {
+            pd_log_event(PD_LOG_INFO, "Touch Wi-Fi credentials saved");
+        } else {
+            pd_log_event(PD_LOG_INFO, "Touch Wi-Fi credentials ignored: a network is already saved");
+        }
+    }
+    memset(cred, 0, sizeof(*cred));
+}
+
+/**
+ * Applies the owner effects of one adapter call: the pause bit, the publish flag, the diagnostic, and the decoded
+ * action. epoch is the admission epoch of the message. Returns true when a command entered the hub. Owner task only.
+ */
+static bool touch_apply(pwr_touch_owner_fx_t *fx, int64_t now, uint32_t epoch)
+{
+    bool admitted = false; /* True when a command entered the hub. */
+    pwr_touch_action_t *a = &fx->action; /* Decoded action. */
+
+    if (fx->pause_update) {
+        pwr_logic_pause(&s_l, PWR_PAUSE_TOUCH_LOST, fx->touch_lost, now);
+        s_publish = true;
+    }
+    if (fx->publish) {
+        s_publish = true;
+    }
+    pwr_touch_log_diag(&fx->diag, now);
+    if (!fx->has_action) {
+        return false;
+    }
+    switch (a->kind) {
+    case PWR_TOUCH_ACT_RELAY:
+        admitted = touch_admit(PWR_CMD_RELAY_SET, a->on, 0, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_AUTO_OFF:
+        admitted = touch_admit(PWR_CMD_AUTO_OFF_SET, a->on, 0, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_USB1:
+        admitted = touch_admit(PWR_CMD_USB1_SET, a->on, 0, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_FOLLOW:
+        admitted = touch_admit(PWR_CMD_FOLLOW_SET, a->on, 0, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_CD_START:
+        admitted = touch_admit(PWR_CMD_TOUCH_CD_START, false, 0, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_CD_PAUSE:
+        admitted = touch_admit(PWR_CMD_TOUCH_CD_PAUSE, false, 0, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_CD_CANCEL:
+        admitted = touch_admit(PWR_CMD_TOUCH_CD_CANCEL, false, 0, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_BED_LIMIT:
+        admitted = touch_admit(PWR_CMD_BED_LIMIT_SET, false, a->degrees_c, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_NOZZLE_LIMIT:
+        admitted = touch_admit(PWR_CMD_NOZZLE_LIMIT_SET, false, a->degrees_c, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_DURATION:
+        admitted = touch_admit(PWR_CMD_DURATION_SET, false, a->seconds, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_ENERGY_RESET:
+        admitted = touch_admit(PWR_CMD_ENERGY_RESET, false, 0, a->arrival_us, epoch);
+        break;
+    case PWR_TOUCH_ACT_CREDENTIALS:
+        if (pwr_touch_action_expired(a, esp_timer_get_time())) {
+            /* The same 400 ms admission window as every other Touch mutation: a late record saves nothing. */
+            pd_log_event(PD_LOG_INFO, "Touch Wi-Fi credentials ignored: the message expired");
+            memset(&a->cred, 0, sizeof(a->cred));
+        } else {
+            touch_credentials(&a->cred);
+        }
+        break;
+    case PWR_TOUCH_ACT_NONE:
+    default:
+        break;
+    }
+    fx->has_action = false;
+    return admitted;
+}
+
+/** Refreshes the snapshot and the station address that the status reply uses. The latest safety pass has run. Owner task only. */
+static void touch_status_refresh(int64_t now)
+{
+    static char ip[PD_LEN_IP]; /* Station IP text of the reply (owner task only). */
+
+    pwr_snapshot_build(&s_l, &s_p, &s_ps, &s_m.energy, &s_m.view, now, &s_tsnap);
+    pd_net_status(&s_tnet);
+    snprintf(ip, sizeof(ip), "%s", s_tnet.sta_connected && s_tnet.sta_ip[0] != '\0' ? s_tnet.sta_ip : "0.0.0.0");
+    pwr_touch_status_source(&s_tsnap, &s_l.settings, ip);
+}
+
+/** Starts the adapter once after NETWORK_READY, runs the due link timers, and handles a bounded number of messages. */
+static void touch_service(void)
+{
+    int64_t now = esp_timer_get_time(); /* Time of the service. */
+    int budget = TOUCH_RX_BUDGET;       /* Messages left for this iteration. */
+    esp_err_t err;                      /* Result of the adapter start. */
+
+    if (!s_touch_tried && atomic_load(&s_net_ready)) {
+        s_touch_tried = true;
+        memset(&s_tfx, 0, sizeof(s_tfx));
+        err = pwr_touch_start(s_l.settings.link_priority == PWR_LINK_TOUCH);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Touch link did not start: %s; relay and protection are unaffected", esp_err_to_name(err));
+            pd_log_event(PD_LOG_WARN, "Touch link did not start");
+        }
+        s_publish = true;
+    }
+    if (!pwr_touch_running()) {
+        return;
+    }
+    memset(&s_tfx, 0, sizeof(s_tfx));
+    pwr_touch_step(now, &s_tfx);
+    (void)touch_apply(&s_tfx, now, s_hub_epoch);
+    while (budget-- > 0 && s_rxq != NULL && xQueueReceive(s_rxq, &s_item, 0) == pdTRUE) {
+        now = esp_timer_get_time();
+        touch_status_refresh(now);
+        memset(&s_tfx, 0, sizeof(s_tfx));
+        pwr_touch_handle_rx(&s_item.rx, now, &s_tfx);
+        if (touch_apply(&s_tfx, now, s_item.epoch)) {
+            drain_queue(); /* The next poll must report the state this command made. */
+        }
+    }
+    if (atomic_load(&s_rx_dropped) != s_rx_dropped_logged && esp_timer_get_time() - s_rx_drop_log_us >= 5000000LL) {
+        s_rx_dropped_logged = atomic_load(&s_rx_dropped);
+        s_rx_drop_log_us = esp_timer_get_time();
+        ESP_LOGW(TAG, "Touch receive messages dropped so far: %u", s_rx_dropped_logged);
+        pd_log_event(PD_LOG_WARN, "Touch messages were dropped: the receive queue was full or unavailable");
+    }
+}
+
+/** Executes a bind start after the logic admitted it. Returns the command result. Owner task only. */
+static pwr_result_t touch_exec_bind(void)
+{
+    pwr_touch_cmd_result_t r = pwr_touch_bind_start(esp_timer_get_time(), &s_tfx); /* Adapter result. */
+
+    (void)touch_apply(&s_tfx, esp_timer_get_time(), s_hub_epoch);
+    s_publish = true;
+    if (r != PWR_TOUCH_CMD_OK) {
+        return pwr_result_make(503, PWR_REASON_TOUCH_UNAVAILABLE);
+    }
+    pd_log_event(PD_LOG_INFO, "Touch bind window open");
+    return pwr_result_make(200, PWR_REASON_OK);
+}
+
+/** Executes an unbind after the logic admitted it. Returns the command result. Owner task only. */
+static pwr_result_t touch_exec_unbind(void)
+{
+    pwr_touch_cmd_result_t r = pwr_touch_unbind(esp_timer_get_time(), &s_tfx); /* Adapter result. */
+
+    (void)touch_apply(&s_tfx, esp_timer_get_time(), s_hub_epoch);
+    s_publish = true;
+    if (r == PWR_TOUCH_CMD_UNAVAILABLE) {
+        return pwr_result_make(503, PWR_REASON_TOUCH_UNAVAILABLE);
+    }
+    if (r == PWR_TOUCH_CMD_ERASE_PENDING) {
+        pd_log_event(PD_LOG_WARN, "Touch unbound, removing the stored record is pending");
+        return pwr_result_make(503, PWR_REASON_TOUCH_ERASE_PENDING);
+    }
+    pd_log_event(PD_LOG_INFO, "Touch unbound");
+    return pwr_result_make(200, PWR_REASON_OK);
+}
+
 /** Executes one command taken from the queue and completes its slot. Owner task only. */
 static void exec_command(const pwr_command_t *cmd)
 {
@@ -547,6 +829,11 @@ static void exec_command(const pwr_command_t *cmd)
     res = pwr_logic_command(&s_l, cmd, now, &fx);
     apply_fx(&fx, now);
     emergency_ack();
+    if (res.status == 200 && cmd->kind == PWR_CMD_TOUCH_BIND_START) {
+        res = touch_exec_bind();
+    } else if (res.status == 200 && cmd->kind == PWR_CMD_TOUCH_UNBIND) {
+        res = touch_exec_unbind();
+    }
     if (res.status == 200 && fx.persist_relay) {
         flush_persist(); /* An off change commits before the result returns. */
         if (!fx.relay_on && !pwr_persist_relay_ok(&s_ps)) {
@@ -558,6 +845,12 @@ static void exec_command(const pwr_command_t *cmd)
     }
     if (res.status == 200 && fx.settings_apply && !s_settings_save_ok) {
         res = pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
+    }
+    if (cmd->source == PWR_SRC_TOUCH && res.status != 200 && res.status != 202) {
+        pd_log_event(PD_LOG_INFO, "Touch command ignored: %s", pwr_result_text(res)); /* Includes a countdown start without auto-off. */
+    } else if (cmd->kind == PWR_CMD_TOUCH_CD_START || cmd->kind == PWR_CMD_TOUCH_CD_PAUSE || cmd->kind == PWR_CMD_TOUCH_CD_CANCEL) {
+        pd_log_event(PD_LOG_INFO, "Touch countdown %s", cmd->kind == PWR_CMD_TOUCH_CD_START   ? "start or resume"
+                                                         : cmd->kind == PWR_CMD_TOUCH_CD_PAUSE ? "pause" : "cancel");
     }
     xSemaphoreTake(s_hub_lock, portMAX_DELAY);
     pwr_hub_finish(&s_hub, cmd, res);
@@ -613,6 +906,7 @@ static __attribute__((noinline)) void reconcile_settings(bool force)
     pd_settings_t stored;   /* Current settings. */
     pwr_effects_t fx;       /* Effects of the new settings. */
     int64_t now;            /* Time of the change. */
+    pwr_link_priority_t priority; /* Link priority before the change. */
     bool dirty = atomic_exchange(&s_settings_dirty, false); /* A settings change was announced. */
 
     if (!dirty && !force) {
@@ -623,10 +917,16 @@ static __attribute__((noinline)) void reconcile_settings(bool force)
         return;
     }
     now = esp_timer_get_time();
+    priority = s_l.settings.link_priority;
     pwr_logic_apply_settings(&s_l, &stored.pwr, now, &fx);
     apply_fx(&fx, now);
     pwr_protect_reconfigure(&s_p, &stored.pwr.protect, now);
     s_publish = true;
+    if (pwr_touch_running() && stored.pwr.link_priority != priority) {
+        memset(&s_tfx, 0, sizeof(s_tfx));
+        pwr_touch_preference(stored.pwr.link_priority == PWR_LINK_TOUCH, now, &s_tfx);
+        (void)touch_apply(&s_tfx, now, s_hub_epoch);
+    }
 }
 
 /** Builds and publishes the snapshot, touches the state when something visible changed, and logs failure transitions. */
@@ -638,6 +938,7 @@ static void publish_snapshot(bool force)
     bool changed;                       /* True when a visible field changed. */
 
     pwr_snapshot_build(&s_l, &s_p, &s_ps, &s_m.energy, &s_m.view, now, &next);
+    pwr_touch_snapshot(&next.touch, now);
     xSemaphoreTake(s_snap_lock, portMAX_DELAY);
     prev = s_snap;
     s_snap = next;
@@ -648,7 +949,13 @@ static void publish_snapshot(bool force)
               prev.countdown != next.countdown || prev.countdown_left_s != next.countdown_left_s ||
               prev.ota != next.ota || prev.energy_kwh_valid != next.energy_kwh_valid ||
               prev.voltage_ok != next.voltage_ok || prev.current_ok != next.current_ok ||
-              prev.power_ok != next.power_ok || prev.frequency_ok != next.frequency_ok;
+              prev.power_ok != next.power_ok || prev.frequency_ok != next.frequency_ok ||
+              prev.touch.state != next.touch.state || prev.touch.have_peer != next.touch.have_peer ||
+              memcmp(prev.touch.peer, next.touch.peer, sizeof(prev.touch.peer)) != 0 ||
+              prev.touch.have_rx != next.touch.have_rx || prev.touch.channel != next.touch.channel ||
+              prev.touch.wifi_channel != next.touch.wifi_channel ||
+              prev.touch.channel_conflict != next.touch.channel_conflict ||
+              prev.touch.persist_ok != next.touch.persist_ok || prev.touch.error != next.touch.error;
     if (changed) {
         s_publish = false;
         pd_state_touch();
@@ -666,7 +973,7 @@ static void publish_snapshot(bool force)
     s_logged_trip_fail = !next.persist_ok;
 }
 
-/** One owner iteration. Order: OTA, settings, safety, commands, one meter transaction, persistence, publish. */
+/** One owner iteration. Order: OTA, settings, safety, Touch link, commands, one meter transaction, persistence, publish. */
 static void iteration(void)
 {
     pwr_sample_t sample;                /* Sample of a finished poll cycle. */
@@ -676,6 +983,8 @@ static void iteration(void)
     reconcile_ota();
     reconcile_settings(false);
     safety_pass(NULL);
+    touch_service(); /* Bounded: link timers and at most TOUCH_RX_BUDGET messages. */
+    pwr_button_service(esp_timer_get_time()); /* One GPIO read and the action of a finished press. */
     drain_queue();
 
     have_sample = pwr_meter_step(&s_m, esp_timer_get_time(), &sample);
@@ -690,6 +999,7 @@ static void iteration(void)
 
     now = esp_timer_get_time();
     publish_snapshot(false);
+    pwr_indicator_update(&s_snap, now); /* The owner is the only writer of s_snap, so it reads it without the lock. */
     if (now >= s_next_heap_log_us) {
         s_next_heap_log_us = now + HEAP_LOG_PERIOD_US;
         log_heap(s_l.ota ? "ota" : "run");
@@ -716,6 +1026,7 @@ static void owner_boot(void)
     xSemaphoreTake(s_hub_lock, portMAX_DELAY);
     pwr_hub_init(&s_hub);
     s_hub_epoch = s_l.admission_epoch;
+    atomic_store(&s_epoch_pub, s_hub_epoch);
     pwr_hub_set_trip_generation(&s_hub, s_hub_epoch);
     xSemaphoreGive(s_hub_lock);
     err = pwr_meter_open(&s_m);
@@ -729,9 +1040,39 @@ static void owner_boot(void)
     }
     s_next_heap_log_us = now + HEAP_LOG_PERIOD_US;
     publish_snapshot(true);
+    pwr_button_start();
+    pwr_indicator_start(); /* After the first snapshot, so that the first frame shows the boot state (a lockout shows red). */
+    pwr_indicator_update(&s_snap, esp_timer_get_time());
     ESP_LOGI(TAG, "owner started: relay %s, lockout %s", s_gpio_relay ? "on" : "off", s_l.lockout ? "yes" : "no");
     s_ready = true;
     xSemaphoreGive(s_ack);
+}
+
+/** Returns the longest time the owner may sleep: the meter or idle period, shortened by a queued Touch message or a Touch timer. */
+static uint32_t owner_wait_ms(void)
+{
+    uint32_t ms = pwr_meter_busy(&s_m) ? WAIT_POLL_MS : IDLE_WAKE_MS; /* Sleep without a Touch timer. */
+    int64_t now = esp_timer_get_time();                               /* Current time. */
+    int64_t due = pwr_touch_deadline(now);                            /* Earliest Touch timer. */
+    int64_t left;                                                     /* Milliseconds until the Touch timer. */
+
+    if (pwr_button_busy() && ms > BUTTON_WAIT_MS) {
+        ms = BUTTON_WAIT_MS; /* A press is in progress: sample often enough for the 50 ms debounce. */
+    }
+
+    if (s_rxq != NULL && uxQueueMessagesWaiting(s_rxq) > 0) {
+        return 1; /* A message waits beyond this iteration's budget. */
+    }
+    if (due != INT64_MAX) {
+        left = (due - now + 999) / 1000;
+        if (left < TOUCH_MIN_WAIT_MS) {
+            left = TOUCH_MIN_WAIT_MS;
+        }
+        if (left < (int64_t)ms) {
+            ms = (uint32_t)left;
+        }
+    }
+    return ms;
 }
 
 /** Owner task body. */
@@ -740,7 +1081,7 @@ static void owner_task(void *arg)
     (void)arg;
     owner_boot();
     for (;;) {
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(pwr_meter_busy(&s_m) ? WAIT_POLL_MS : IDLE_WAKE_MS));
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(owner_wait_ms()));
         iteration();
     }
 }
@@ -790,6 +1131,16 @@ void pwr_control_snapshot(pwr_snapshot_t *out)
 /* ------------------------------------------------------------------------------------------
  * Producer side
  * ---------------------------------------------------------------------------------------- */
+
+void pwr_control_wake_from_isr(void)
+{
+    BaseType_t woken = pdFALSE; /* True when a higher priority task became ready. */
+
+    if (s_task != NULL) {
+        vTaskNotifyGiveFromISR(s_task, &woken);
+        portYIELD_FROM_ISR(woken);
+    }
+}
 
 /** Wakes the owner. */
 static void wake_owner(void)
@@ -871,6 +1222,41 @@ pwr_result_t pwr_control_emergency(pwr_cmd_source_t source)
         }
         vTaskDelay(pdMS_TO_TICKS(WAIT_POLL_MS));
     }
+}
+
+esp_err_t pwr_control_touch_rx_open(void)
+{
+    if (s_rxq == NULL) {
+        s_rxq = xQueueCreate(TOUCH_RXQ_DEPTH, sizeof(touch_item_t));
+    }
+    return s_rxq != NULL ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+void pwr_control_touch_rx_drop(void)
+{
+    atomic_fetch_add(&s_rx_dropped, 1u);
+}
+
+esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx)
+{
+    if (s_rxq == NULL || rx == NULL) {
+        atomic_fetch_add(&s_rx_dropped, 1u);
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_cb_item.rx = *rx;
+    s_cb_item.epoch = atomic_load(&s_epoch_pub);
+    if (xQueueSend(s_rxq, &s_cb_item, 0) != pdTRUE) {
+        atomic_fetch_add(&s_rx_dropped, 1u); /* The new message is dropped: the queue keeps the older ones. */
+        return ESP_ERR_NO_MEM;
+    }
+    wake_owner();
+    return ESP_OK;
+}
+
+void pwr_control_touch_network_ready(void)
+{
+    atomic_store(&s_net_ready, true);
+    wake_owner();
 }
 
 void pwr_control_settings_changed(void)

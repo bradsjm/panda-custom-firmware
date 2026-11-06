@@ -651,6 +651,110 @@ static void test_emergency_during_lockout_invalidates_queued_on(void)
     CHECK(r.status == 200 && s.gpio_relay && !s.l.lockout);
 }
 
+/* ---------------------------------------------------------------- Touch-origin owner commands (phase 4) */
+
+/* Justification. Invariant: the Touch limit and duration commands change only their own stored field, never start a
+ * countdown, never touch an output, and are refused during OTA. Defect it catches: mapping a duration or limit command
+ * onto countdown_start (the contract forbids it) or rewriting a sibling setting. Why no existing test covers it:
+ * these command kinds are new in phase 4. */
+static void test_touch_limit_and_duration_commands(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    uint8_t nozzle;
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    nozzle = s.l.settings.auto_off_nozzle_c;
+    r = sim_cmd(&s, PWR_CMD_BED_LIMIT_SET, PWR_SRC_TOUCH, false, 20);
+    CHECK(r.status == 200 && s.last_fx.settings_apply && s.l.settings.auto_off_bed_c == 20);
+    CHECK(s.l.settings.auto_off_nozzle_c == nozzle && s.l.cd == PWR_CD_IDLE && !s.last_fx.relay_apply);
+    r = sim_cmd(&s, PWR_CMD_NOZZLE_LIMIT_SET, PWR_SRC_TOUCH, false, 50);
+    CHECK(r.status == 200 && s.l.settings.auto_off_nozzle_c == 50 && s.l.settings.auto_off_bed_c == 20);
+    r = sim_cmd(&s, PWR_CMD_BED_LIMIT_SET, PWR_SRC_TOUCH, false, 127);
+    CHECK(r.status == 200 && s.l.settings.auto_off_bed_c == 127);
+    r = sim_cmd(&s, PWR_CMD_BED_LIMIT_SET, PWR_SRC_TOUCH, false, 128);
+    CHECK(r.status == 400 && r.reason == PWR_REASON_BAD_INPUT && s.l.settings.auto_off_bed_c == 127 && !s.last_fx.settings_apply);
+    r = sim_cmd(&s, PWR_CMD_NOZZLE_LIMIT_SET, PWR_SRC_TOUCH, false, 128);
+    CHECK(r.status == 400 && s.l.settings.auto_off_nozzle_c == 50);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 120);
+    CHECK(r.status == 200 && s.l.settings.countdown_s == 120 && s.l.cd == PWR_CD_IDLE && s.last_fx.settings_apply);
+    CHECK(s.l.relay && s.gpio_relay);                                  /* No output effect and no countdown start. */
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 86400);
+    CHECK(r.status == 200 && s.l.settings.countdown_s == 86400);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 400 && s.l.settings.countdown_s == 86400);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 86401);
+    CHECK(r.status == 400 && s.l.settings.countdown_s == 86400);
+    /* A running HA countdown keeps its remaining time when the duration setting changes. */
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_HA, false, 30);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 60);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_RUNNING && s.l.cd_remaining_us == 30 * 1000000LL);
+    /* OTA refuses all three. */
+    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
+    r = sim_cmd(&s, PWR_CMD_BED_LIMIT_SET, PWR_SRC_TOUCH, false, 20); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
+    r = sim_cmd(&s, PWR_CMD_NOZZLE_LIMIT_SET, PWR_SRC_TOUCH, false, 20); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 20); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_BIND_START, PWR_SRC_WEB, false, 0); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_UNBIND, PWR_SRC_HA, false, 0); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
+}
+
+/* Justification. Invariant: the bind and unbind commands pass the logic without any power effect, so the owner runs the
+ * link change only after the OTA gate, deadline, and emergency checks. Defect it catches: a command kind that reaches the
+ * logic default (404) or changes the relay. Why no existing test covers it: the kinds are new in phase 4. */
+static void test_touch_link_commands_have_no_power_effect(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_BIND_START, PWR_SRC_WEB, false, 0);
+    CHECK(r.status == 200 && !s.last_fx.relay_apply && !s.last_fx.settings_apply && !s.last_fx.persist_relay);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_UNBIND, PWR_SRC_HA, false, 0);
+    CHECK(r.status == 200 && !s.last_fx.relay_apply && !s.last_fx.settings_apply && s.gpio_relay);
+}
+
+/* Justification. Invariant: a Touch mutation admitted from the receive queue keeps its callback arrival time for the
+ * 400 ms deadline and the admission epoch of the callback, so neither waiting in the queue nor a trip in between lets an
+ * old ON run. Defect it catches: measuring the deadline from dequeue time, or observing the epoch at dequeue so that an ON
+ * received before a trip clears that trip. Why no existing test covers it: phase 3 had no queue before the hub. */
+static void test_touch_admission_uses_arrival_time_and_epoch(void)
+{
+    sim_t s;
+    pwr_result_t rej;
+    pwr_command_t c;
+    pwr_effects_t fx;
+    pwr_result_t r;
+    uint32_t keep;
+    uint32_t old_epoch;
+    pwr_trip_request_t req;
+    fresh(&s);
+    /* Deadline: admitted with the arrival time 399.999 ms ago is still valid, 400 ms ago has expired. */
+    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_TOUCH, true, 0, s.now - 399999, PWR_SLOT_NONE, 0, &rej));
+    CHECK(pwr_hub_next(&s.hub, s.now, &c) && c.source == PWR_SRC_TOUCH && c.deadline_us == s.now - 399999 + PWR_CMD_DEADLINE_US);
+    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_TOUCH, true, 0, s.now - 400000, PWR_SLOT_NONE, 0, &rej));
+    CHECK(!pwr_hub_next(&s.hub, s.now, &c));                           /* Expired in the queue, nothing runs. */
+    /* Epoch: the callback saw epoch E, then a trip advanced it to E+1 before the owner admitted the ON. */
+    old_epoch = s.l.admission_epoch;
+    memset(&req, 0, sizeof(req));
+    req.trip = true; req.check = PWR_CHECK_P1; req.unit = PWR_UNIT_W; req.value = 900; req.uptime_us = s.now;
+    memset(&fx, 0, sizeof(fx));
+    pwr_logic_trip(&s.l, &req, s.now, &fx);
+    sim_apply(&s, &fx);
+    CHECK(s.l.admission_epoch == old_epoch + 1 && s.hub.trip_generation == s.l.admission_epoch);
+    keep = s.hub.trip_generation;
+    s.hub.trip_generation = old_epoch;                                  /* The owner stamps the callback epoch for this admission. */
+    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_TOUCH, true, 0, s.now, PWR_SLOT_NONE, 0, &rej));
+    s.hub.trip_generation = keep;
+    CHECK(s.hub.trip_generation == old_epoch + 1);                      /* Other producers still observe the current epoch. */
+    CHECK(pwr_hub_next(&s.hub, s.now, &c) && c.observed_trip_generation == old_epoch);
+    r = pwr_logic_command(&s.l, &c, s.now, &fx);
+    sim_apply(&s, &fx);
+    CHECK(r.status == 503 && r.reason == PWR_REASON_PRETRIP && s.l.lockout && !s.gpio_relay);
+    /* An explicit Touch ON that arrived after the trip clears the lockout like any other explicit source. */
+    r = sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_TOUCH, true, 0);
+    CHECK(r.status == 200 && s.gpio_relay && !s.l.lockout);
+}
+
 /* ---------------------------------------------------------------- snapshot */
 
 static void test_snapshot_fields_and_ages(void)
@@ -715,6 +819,186 @@ static void test_snapshot_pause_and_ota(void)
     CHECK(snap.persist_ok && snap.relay_persist_ok && !snap.lockout && !snap.trip_present && snap.alerts == 0);
 }
 
+
+/* ---------------------------------------------------------------- button toggle */
+
+/* Invariant: a button toggle switches the relay to the opposite of the owner state at execution time, never of an older
+ * snapshot, and it keeps every relay_set gate (OTA, trip epoch for the ON direction, deadline). Defect: a toggle that reads
+ * the published snapshot, so a Touch command or a trip earlier in the same owner iteration makes it switch to the wrong level
+ * (for example an extra ON after the Touch already switched on). The older tests only cover relay_set with an explicit level. */
+static void test_button_toggle_uses_current_state(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    pwr_command_t c;
+    pwr_result_t rej;
+    pwr_effects_t fx;
+    pwr_trip_request_t req;
+    fresh(&s);
+    /* The published snapshot says relay off. A Touch ON and then the button toggle are queued in this order; both run in one iteration. */
+    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_TOUCH, true, 0, s.now, PWR_SLOT_NONE, 0, &rej));
+    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, s.now, PWR_SLOT_NONE, 0, &rej));
+    CHECK(pwr_hub_next(&s.hub, s.now, &c));
+    r = sim_exec(&s, &c);
+    CHECK(r.status == 200 && s.gpio_relay);                                 /* The Touch ON ran. */
+    CHECK(pwr_hub_next(&s.hub, s.now, &c));
+    r = sim_exec(&s, &c);
+    CHECK(r.status == 200 && !s.gpio_relay && !s.l.relay);                  /* The toggle switched the relay OFF, not ON again. */
+    r = sim_cmd(&s, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0);
+    CHECK(r.status == 200 && s.gpio_relay);                                 /* Off to on. */
+    r = sim_cmd(&s, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0);
+    CHECK(r.status == 200 && !s.gpio_relay);                                /* On to off, and a running countdown ends with it. */
+    /* A toggle during an OTA is refused and changes nothing. */
+    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
+    r = sim_cmd(&s, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0);
+    CHECK(r.status == 409 && r.reason == PWR_REASON_OTA && !s.gpio_relay);
+    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, false, s.now);
+    /* A toggle admitted before a trip cannot clear it: after the trip the target is ON, and the epoch refuses it. */
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, s.now, PWR_SLOT_NONE, 0, &rej));
+    memset(&req, 0, sizeof(req));
+    req.trip = true;
+    req.check = PWR_CHECK_P1;
+    req.unit = PWR_UNIT_W;
+    req.value = 900;
+    req.uptime_us = s.now;
+    memset(&fx, 0, sizeof(fx));
+    pwr_logic_trip(&s.l, &req, s.now, &fx);
+    sim_apply(&s, &fx);
+    CHECK(s.l.lockout && !s.gpio_relay);
+    CHECK(pwr_hub_next(&s.hub, s.now, &c));
+    r = sim_exec(&s, &c);
+    CHECK(r.status == 503 && r.reason == PWR_REASON_PRETRIP && !s.gpio_relay && s.l.lockout);
+    /* A toggle admitted after the trip is an explicit on and clears the lockout. */
+    r = sim_cmd(&s, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0);
+    CHECK(r.status == 200 && s.gpio_relay && !s.l.lockout);
+    /* An expired toggle does nothing. */
+    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, s.now, PWR_SLOT_NONE, 0, &rej));
+    s.now += PWR_CMD_DEADLINE_US + 1;
+    CHECK(!pwr_hub_next(&s.hub, s.now, &c) && s.gpio_relay);
+}
+
+/* ---------------------------------------------------------------- Touch countdown control (cmd 2 selector 2, G22) */
+
+/* Invariants of the Touch countdown (decoded from the stock image, bench confirmation pending): a start needs auto_off, a
+ * pause keeps the remaining time and a resume continues from it, a cancel (or auto_off off) ends only a Touch-owned
+ * countdown, an API or Home Assistant countdown is never touched, and a finished Touch countdown clears auto_off and saves that
+ * one field, so the Touch shows it off. Defects: a countdown that starts without auto_off, a pause that reloads the time, a Touch
+ * cancel that stops an HA countdown, or a completion that leaves auto_off on. The older tests only cover the generic start. */
+static void test_touch_countdown_control(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    pwr_effects_t fx;
+    int64_t t0;
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 409 && r.reason == PWR_REASON_AUTO_OFF_OFF && s.l.cd == PWR_CD_IDLE);   /* Needs auto_off. */
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, true, 0);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    t0 = s.now;
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_RUNNING && s.l.cd_source == PWR_SRC_TOUCH);
+    CHECK(pwr_logic_countdown_left_us(&s.l, t0) == US(60));                                   /* The configured countdown_s. */
+    /* A second start does not restart a running Touch countdown. */
+    CHECK(pwr_logic_countdown_left_us(&s.l, t0 + US(10)) == US(50));
+    s.now = t0 + US(10);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 200 && pwr_logic_countdown_left_us(&s.l, s.now) == US(50));
+    /* Pause keeps the remaining time. */
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_PAUSE, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_PAUSED && (s.l.pause_reasons & PWR_PAUSE_TOUCH_CMD));
+    CHECK(pwr_logic_countdown_left_us(&s.l, s.now + US(500)) == US(50));
+    s.now += US(500);
+    pwr_logic_tick(&s.l, s.now, &fx);
+    CHECK(!fx.relay_apply && s.l.relay);                                                      /* A paused countdown never expires. */
+    /* Resume continues from the remaining time. */
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_RUNNING && !(s.l.pause_reasons & PWR_PAUSE_TOUCH_CMD));
+    CHECK(pwr_logic_countdown_left_us(&s.l, s.now) == US(50) && pwr_logic_countdown_left_us(&s.l, s.now + US(20)) == US(30));
+    /* Cancel by value 0 or 2 (the same command): idle, auto_off unchanged. */
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_CANCEL, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_IDLE);
+    CHECK(s.l.settings.auto_off);
+    /* Auto-off off ends a Touch countdown, from any source. */
+    sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(s.l.cd == PWR_CD_RUNNING);
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_WEB, false, 0);
+    CHECK(s.l.cd == PWR_CD_IDLE && !s.l.settings.auto_off);
+    /* The relay must be on to start. */
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, true, 0);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 409 && r.reason == PWR_REASON_RELAY_OFF);
+    /* Pause and cancel with nothing to act on change nothing and answer 200. */
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_PAUSE, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_IDLE && !(s.l.pause_reasons & PWR_PAUSE_TOUCH_CMD));
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_CANCEL, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_IDLE);
+}
+
+static void test_touch_countdown_leaves_api_countdown_alone(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, true, 0);
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_HA, false, 100);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 409 && r.reason == PWR_REASON_COUNTDOWN_OTHER && s.l.cd_source == PWR_SRC_HA);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_PAUSE, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_RUNNING);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_CANCEL, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_RUNNING && pwr_logic_countdown_left_us(&s.l, s.now) == US(100));
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, false, 0);                              /* Auto-off off does not stop an HA countdown. */
+    CHECK(s.l.cd == PWR_CD_RUNNING);
+    /* A Touch countdown during an OTA is refused. */
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_HA, false, 0);
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, true, 0);
+    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_PAUSE, PWR_SRC_TOUCH, false, 0);
+    CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
+}
+
+static void test_touch_countdown_completion_clears_auto_off(void)
+{
+    sim_t s;
+    pwr_effects_t fx;
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, true, 0);
+    sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 5);
+    sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    s.now += US(4);
+    pwr_logic_tick(&s.l, s.now, &fx);
+    CHECK(!fx.relay_apply && s.l.cd == PWR_CD_RUNNING);
+    s.now += US(2);
+    pwr_logic_tick(&s.l, s.now, &fx);
+    CHECK(fx.relay_apply && !fx.relay_on && s.l.cd == PWR_CD_IDLE && !s.l.relay);              /* Relay off, as before. */
+    CHECK(fx.settings_apply && fx.settings_auto_off_only && !fx.settings.auto_off && !s.l.settings.auto_off);
+    CHECK(fx.settings.countdown_s == 5);                                                       /* The duration stays. */
+    sim_apply(&s, &fx);
+    CHECK(!s.cfg.auto_off && s.cfg.countdown_s == 5);
+    /* An HA countdown that finishes leaves auto_off as it is. */
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, true, 0);
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_HA, false, 3);
+    s.now += US(4);
+    pwr_logic_tick(&s.l, s.now, &fx);
+    CHECK(fx.relay_apply && !fx.settings_apply && s.l.settings.auto_off);
+    /* A pause reason of a finished countdown does not carry to the next Touch countdown. */
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    sim_cmd(&s, PWR_CMD_TOUCH_CD_PAUSE, PWR_SRC_TOUCH, false, 0);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);                                    /* Relay off ends the countdown. */
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(s.l.cd == PWR_CD_RUNNING && !(s.l.pause_reasons & PWR_PAUSE_TOUCH_CMD));
+}
+
 int main(void)
 {
     RUN(test_relay_usb_follow);
@@ -724,6 +1008,10 @@ int main(void)
     RUN(test_countdown_zero_and_time_base);
     RUN(test_pause_reason_combinations);
     RUN(test_ota_pause_reaches_zero_only_after_resume);
+    RUN(test_button_toggle_uses_current_state);
+    RUN(test_touch_countdown_control);
+    RUN(test_touch_countdown_leaves_api_countdown_alone);
+    RUN(test_touch_countdown_completion_clears_auto_off);
     RUN(test_ota_blocks_output_commands);
     RUN(test_all_relay_boot_modes_against_all_records);
     RUN(test_boot_usb_follows_when_enabled);
@@ -741,6 +1029,9 @@ int main(void)
     RUN(test_source_labels_in_effects);
     RUN(test_pending_emergency_runs_before_command);
     RUN(test_emergency_during_lockout_invalidates_queued_on);
+    RUN(test_touch_limit_and_duration_commands);
+    RUN(test_touch_link_commands_have_no_power_effect);
+    RUN(test_touch_admission_uses_arrival_time_and_epoch);
     RUN(test_snapshot_fields_and_ages);
     RUN(test_snapshot_pause_and_ota);
     REPORT();

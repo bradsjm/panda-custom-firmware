@@ -7,9 +7,11 @@ holds no binary file except the app image, and it has no USB files.
 ## Status
 
 - The firmware is experimental. It has not run on a PWR. No hardware gate has passed.
-- The firmware has an API and a Home Assistant interface only. It has no Panda Touch link, no button input,
-  no indicator light, and no power page. The root page `/` is a small maintenance page.
-- You set up Wi-Fi and Home Assistant with `POST /api/settings`. The normal `pwr` build has no setup wizard.
+- The firmware has an API, a Home Assistant interface, a Panda Touch link (S3 bench result only), and the shared
+  web UI at `/`. It drives the status LED (decoded from the stock image, not seen on a device) and a button on GPIO10 (decoded, pressed level not measured).
+- You set up Wi-Fi and Home Assistant in the setup wizard of the UI at the hotspot address, or with
+  `POST /api/settings`. Finish the wizard (or send `device.setup_done:true`) so that the hotspot closes after the
+  join and the next boot joins without the 30 s hotspot wait.
 - The description of the API is in `products/pwr/API.md`.
 
 ## Before you start

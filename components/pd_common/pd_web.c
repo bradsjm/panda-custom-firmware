@@ -35,12 +35,10 @@
 #include "pd_web_internal.h"
 #include "pd_ota_check.h"
 
-#ifdef PD_FAMILY_LIGHT
-/** First byte of the gzip-compressed UI image embedded from www/index.html.gz. */
+/** First byte of the gzip-compressed UI image embedded from www/index.html.gz. Both families embed it. */
 extern const uint8_t index_html_gz_start[] asm("_binary_index_html_gz_start");
 /** One past the last byte of the gzip-compressed UI image. */
 extern const uint8_t index_html_gz_end[] asm("_binary_index_html_gz_end");
-#endif
 
 /** Log tag of this module. */
 static const char *TAG = "ps_web";
@@ -784,8 +782,7 @@ static bool inactive_app(const esp_partition_t **inactive, esp_app_desc_t *desc)
  * HTTP handlers
  * ---------------------------------------------------------------------------------------- */
 
-#ifdef PD_FAMILY_LIGHT
-/** Serves the gzip-compressed UI from flash in small chunks. */
+/** Serves the gzip-compressed UI from flash in small chunks. Normal mode of both families; safe mode serves the recovery page. */
 static esp_err_t handle_root(httpd_req_t *req)
 {
     /* Total size of the embedded UI image. */
@@ -813,7 +810,6 @@ static esp_err_t handle_root(httpd_req_t *req)
     }
     return httpd_resp_send_chunk(req, NULL, 0);
 }
-#endif
 
 /**
  * Handles a frame sent by a WebSocket client.
@@ -1425,36 +1421,6 @@ static esp_err_t handle_safe_root(httpd_req_t *req)
              pd_bootguard_safe_reason());
     return send_page(req, parts);
 }
-
-#ifdef PD_FAMILY_POWER
-/** Heading and introduction of the power maintenance page that serves GET / in normal mode. */
-static const char s_maintenance_intro[] =
-    "<h1>Panda PWR (experimental)</h1>"
-    "<p>This firmware has an API and Home Assistant only. It has no settings page yet: set Wi-Fi, Home Assistant, "
-    "and the power settings with the API (products/pwr/API.md). Use this page to upload a firmware file, restart, "
-    "or boot the other slot.</p>";
-
-/** Serves GET / on the power family: the maintenance page with the product, version, and running slot. */
-static esp_err_t handle_root(httpd_req_t *req)
-{
-    /* Description of the running application. */
-    const esp_app_desc_t *desc = esp_app_get_description();
-    /* Running application partition. */
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    /* Status list built from the running values. */
-    char status[224];
-    /* Page pieces in send order. */
-    const char *const parts[] = {s_page_head1, "Panda PWR", s_page_head2, s_maintenance_intro, status,
-                                 s_page_actions, s_page_script_open, s_page_script_a, PD_WEB_DEVICE_NOUN,
-                                 s_page_script_b, s_page_end, NULL};
-
-    snprintf(status, sizeof(status),
-             "<dl><dt>Product</dt><dd>%.32s</dd><dt>Version</dt><dd>%.32s</dd>"
-             "<dt>Running slot</dt><dd>%.16s</dd></dl>",
-             pd_product()->name, desc != NULL ? desc->version : "", running != NULL ? running->label : "");
-    return send_page(req, parts);
-}
-#endif
 
 /** Serves GET /api/diagnostics: the read-only device report. */
 static esp_err_t handle_diagnostics(httpd_req_t *req)

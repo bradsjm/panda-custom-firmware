@@ -1,48 +1,62 @@
-/* The page shell: header, the Beacon, the six screens, the toast, and the confirm dialog. */
+/* The page shell: header, the Beacon of a light product, the screens of the resolved family, the toast, and the confirm dialog. */
 import type { JSX } from 'preact';
-import { useEffect } from 'preact/hooks';
+import { signal } from '@preact/signals';
+import { useEffect, useRef } from 'preact/hooks';
 import { lang, t, type Key } from './i18n';
-import { adv, cfg, features, isDark, printerSet, productName, ready, scheme, screen, setAdvanced, toggleScheme, type Screen } from './store';
+import { adv, cfg, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, setAdvanced, toggleScheme, trackHeight, type Screen } from './store';
 import {
-  activity, house, loaderCircle, lightbulb, moon, settings, slidersHorizontal, sun, x,
+  activity, circleAlert, house, loaderCircle, lightbulb, moon, power, settings, slidersHorizontal, sun, x,
 } from './icons';
+import { allowedScreen } from './lib/capabilities';
 import { Beacon } from './parts/Beacon';
 import { Confirm } from './parts/Confirm';
 import { Icon } from './parts/Icon';
+import { Note } from './parts/Note';
 import { Toast } from './parts/Toast';
 import { Device } from './screens/Device';
 import { HomeAssistant } from './screens/HomeAssistant';
 import { Lights } from './screens/Lights';
+import { Power } from './screens/Power';
+import { PowerSetup } from './screens/PowerSetup';
 import { PrinterLights } from './screens/PrinterLights';
 import { Setup } from './screens/Setup';
 import { Status } from './screens/Status';
 
-/* The page ids that the router accepts. */
-const SCREENS: Screen[] = ['status', 'lights', 'plights', 'ha', 'device', 'setup'];
-/* The tabs in header order. Customize Printer lights (plights) has no tab: the Lights page links to it. */
+/* The light tabs in header order. Customize Printer lights (plights) has no tab: the Lights page links to it. */
 const TABS: { id: Screen; icon: string; label: Key }[] = [
   { id: 'status', icon: activity, label: 'nav_status' },
   { id: 'lights', icon: lightbulb, label: 'nav_lights' },
   { id: 'ha', icon: house, label: 'nav_ha' },
   { id: 'device', icon: settings, label: 'nav_device' },
 ];
+/* The power tabs in header order. */
+const PTABS: { id: Screen; icon: string; label: Key }[] = [{ id: 'power', icon: power, label: 'nav_power' }, TABS[2], TABS[3]];
 /* The color-scheme meta element that the head script also sets. */
 const themeMeta = document.querySelector('meta[name="color-scheme"]') as HTMLMetaElement;
 /* The favicon link from the page head. */
 const favicon = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+/* The desktop layout query: from 900px the tabs sit in the header row (style.css). */
+const WIDE_MQ = matchMedia('(min-width: 900px)');
+/* True from 900px. Below it the tab bar renders after <main>, so the focus order matches the bar at the bottom of the screen. */
+const wide = signal(WIDE_MQ.matches);
+/* Follows the layout query. Older web views have only addListener. */
+const onWide = (e: MediaQueryListEvent): void => { wide.value = e.matches; };
+if (typeof WIDE_MQ.addEventListener === 'function') WIDE_MQ.addEventListener('change', onWide);
+else WIDE_MQ.addListener(onWide);
 /* The ring favicon: the round housing and hairline of the bar icon, a dark center, and 12 lit blue segments with a blurred glow. */
 const RING_ICON = `data:image/svg+xml,${encodeURIComponent(
   "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='h' x2='0' y2='1'><stop offset='0' stop-color='#2B2E33'/><stop offset='.6' stop-color='#121316'/></linearGradient><filter id='g' x='-50%' y='-50%' width='200%' height='200%'><feGaussianBlur stdDeviation='1.2'/></filter></defs><circle cx='16' cy='16' r='15' fill='url(#h)' stroke='#fff' stroke-opacity='.16'/><circle cx='16' cy='16' r='8.5' fill='#0B0C0E'/><g fill='none' stroke='#3D84F7' stroke-width='2.6' stroke-dasharray='4 2.02' transform='rotate(-90 16 16)'><circle cx='16' cy='16' r='11.5' opacity='.55' filter='url(#g)'/><circle cx='16' cy='16' r='11.5'/></g></svg>",
 )}`;
 
-/* Shows one screen by id. An unknown id goes to Status. Printer lights without a configured printer goes to Lights, and the URL follows. */
+/* Shows one screen by id. An id that the family does not permit goes to the family home, and the URL follows.
+ * Printer lights without a configured printer goes to Lights. While the family is loading, the id waits for the next call. */
 export function go(id: string): void {
-  /* to: the known screen id. */
-  let to: Screen = (SCREENS as string[]).includes(id) ? (id as Screen) : 'status';
-  if (to === 'plights' && cfg.value && !printerSet.value) {
-    to = 'lights';
-    history.replaceState(null, '', '#lights');
-  }
+  /* fam: the resolved family; to: the permitted screen id. */
+  const fam = family.value;
+  if (fam === 'loading') return;
+  let to = allowedScreen(id, fam) as Screen;
+  if (to === 'plights' && cfg.value && !printerSet.value) to = 'lights';
+  if (to !== id) history.replaceState(null, '', '#' + to);
   screen.value = to;
   scrollTo(0, 0);
 }
@@ -50,6 +64,11 @@ addEventListener('hashchange', () => go(location.hash.slice(1)));
 
 /* The whole page. */
 export function App(): JSX.Element {
+  /* tabsRef: the tab bar, whose height sets the bottom scroll padding on a phone; isWide: the tabs sit in the header row. */
+  const tabsRef = useRef<HTMLElement>(null);
+  const isWide = wide.value;
+  /* Publishes the tab bar height as --tabs-h. Two-line labels and the safe area change it. The bar remounts when the layout changes. */
+  useEffect(() => (tabsRef.current ? trackHeight(tabsRef.current, '--tabs-h') : undefined), [isWide]);
   useEffect(() => {
     document.documentElement.dataset.screen = screen.value;
   }, [screen.value]);
@@ -62,9 +81,12 @@ export function App(): JSX.Element {
   useEffect(() => {
     themeMeta.content = scheme.value === 'system' ? 'light dark' : scheme.value;
   }, [scheme.value]);
+  /* fam: the resolved family, which picks the tabs and the mounted screens. */
+  const fam = family.value;
   useEffect(() => {
-    if (ready.value) document.documentElement.dataset.ready = '';
-  }, [ready.value]);
+    document.documentElement.dataset.family = fam;
+    if (ready.value && fam !== 'loading') document.documentElement.dataset.ready = '';
+  }, [fam, ready.value]);
   /* A ring product replaces the bar favicon of the page head with the ring icon. */
   useEffect(() => {
     if (features.value.ring) favicon?.setAttribute('href', RING_ICON);
@@ -73,28 +95,36 @@ export function App(): JSX.Element {
     if (screen.value === 'plights' && cfg.value && !printerSet.value) go('plights');
   }, [printerSet.value]);
   /* host: the saved hostname, which tells several bars apart; name: the product name from /api/info, "" until it arrives. */
-  const host = cfg.value?.device.hostname ?? '';
+  const host = deviceCfg.value?.device.hostname ?? '';
   const name = productName.value;
   useEffect(() => {
     /* The static page title stays until both parts are known, so the title never reads the product name alone. */
     if (host && name) document.title = `${host} · ${name}`;
   }, [host, name]);
-  /* dark: true when the page shows the dark theme; schemeLabel: the label of the theme button. */
+  /* dark: true when the page shows the dark appearance; schemeLabel: the label of the appearance button. */
   const dark = isDark.value;
   const schemeLabel = t(dark ? 'to_light' : 'to_dark');
+  /* tabs: the tabs of the resolved family; an unsupported product keeps Home Assistant and Settings; none while loading. */
+  const tabs = fam === 'power' ? PTABS : fam === 'light' ? TABS : fam === 'bad' ? TABS.slice(2) : [];
+  /* The tab navigation. From 900px it renders in the header row; below it renders after <main> as the fixed bottom bar. */
+  const nav = (
+    <nav class="tabs" aria-label={t('nav_main')} ref={tabsRef}>
+      {/* The Lights tab stays marked on its Customize Printer lights sub-page. */}
+      {tabs.map(tab => (
+        <a key={tab.id} href={`#${tab.id}`} aria-current={screen.value === tab.id || (tab.id === 'lights' && screen.value === 'plights') ? 'page' : undefined}>
+          <Icon i={tab.icon} />
+          <span>{t(tab.label)}</span>
+        </a>
+      ))}
+    </nav>
+  );
   return (
     <>
+      {/* The skip link moves the focus into <main>. It handles the click itself, because the router reads the address hash. */}
+      <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>{t('skip_main')}</a>
       <header class="top">
         <div class="brand"><i aria-hidden="true" /><span class="bname">{name}{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
-        <nav class="tabs" aria-label={t('nav_main')}>
-          {/* The Lights tab stays marked on its Customize Printer lights sub-page. */}
-          {TABS.map(tab => (
-            <a key={tab.id} href={`#${tab.id}`} aria-current={screen.value === tab.id || (tab.id === 'lights' && screen.value === 'plights') ? 'page' : undefined}>
-              <Icon i={tab.icon} />
-              <span>{t(tab.label)}</span>
-            </a>
-          ))}
-        </nav>
+        {isWide ? nav : null}
         {/* On narrow phones an icon with a tooltip replaces the word; the hidden word still names the switch. */}
         <label class="advsw" title={t('advanced')}>
           <Icon i={slidersHorizontal} />
@@ -105,7 +135,7 @@ export function App(): JSX.Element {
           class="iconbtn"
           href="#device"
           id="suLeave"
-          hidden={!(screen.value === 'setup' && !!cfg.value?.device.setup_done)}
+          hidden={!(screen.value === 'setup' && !!deviceCfg.value?.device.setup_done)}
           aria-label={t('setup_leave')}
           title={t('setup_leave')}
         >
@@ -115,16 +145,25 @@ export function App(): JSX.Element {
           <Icon i={dark ? sun : moon} />
         </button>
       </header>
-      <Beacon />
-      <main>
+      {fam === 'light' ? <Beacon /> : null}
+      <main id="main" tabIndex={-1}>
         <div class="loading" id="boot"><Icon i={loaderCircle} spin /><span>{t('loading')}</span></div>
-        <Status />
-        <Lights />
-        <PrinterLights />
-        <HomeAssistant />
-        <Device />
-        <Setup />
+        {fam === 'bad' ? <Note tone="bad" icon={circleAlert} title={t('fam_bad_t')} body={t('fam_bad_p')} /> : null}
+        {fam === 'light'
+          ? (
+            <>
+              <Status />
+              <Lights />
+              <PrinterLights />
+            </>
+          )
+          : null}
+        {fam === 'power' ? <Power /> : null}
+        {fam === 'loading' ? null : <HomeAssistant />}
+        {fam === 'loading' ? null : <Device />}
+        {fam === 'light' ? <Setup /> : fam === 'power' ? <PowerSetup /> : null}
       </main>
+      {isWide ? null : nav}
       <Toast />
       <Confirm />
     </>

@@ -12,6 +12,7 @@
 #include "pd.h"
 #include "pd_ext.h"
 #include "pwr_control.h"
+#include "pwr_indicator.h"
 #include "pwr_settings.h"
 
 /** Log tag of the startup stages. */
@@ -31,10 +32,17 @@ void pd_ext_start(pd_ext_start_stage_t stage)
         }
         break;
     case PD_EXT_START_NETWORK_READY:
-    case PD_EXT_START_LATE:
+        /* The owner starts the Touch adapter. A flag and a wake-up only: no radio call runs in this hook. */
+        pwr_control_touch_network_ready();
+        break;
     case PD_EXT_START_SAFE:
+        /* Safe mode starts no owner, no Touch link, and no automation: the outputs stay as app_main left them. The LED shows
+         * nothing: one dark frame clears a colour that the LED kept from before the restart. */
+        pwr_indicator_safe_off();
+        break;
+    case PD_EXT_START_LATE:
     default:
-        break; /* Safe mode starts no owner and no automation: the outputs stay as app_main left them. */
+        break;
     }
 }
 
@@ -91,9 +99,6 @@ void pd_ext_ota(bool active)
 
 void pd_ext_button_short(void)
 {
-    pwr_snapshot_t snap; /* Current state, which decides the toggle. */
-
-    /* No GPIO6 producer exists until gap G12 is resolved, so the core never calls this. The logical source stays testable. */
-    pwr_control_snapshot(&snap);
-    (void)pwr_control_command_async(PWR_CMD_RELAY_SET, PWR_SRC_BUTTON, !snap.relay, 0);
+    /* Called by pwr_button.c for a short press of the GPIO10 button. The owner picks the target when it executes the toggle. */
+    (void)pwr_control_command_async(PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0);
 }

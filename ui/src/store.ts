@@ -1,6 +1,7 @@
 /* UI state for the whole page: browser preferences, the device documents, and the current screen. */
 import { computed, signal } from '@preact/signals';
-import { FXS, STATUS_FXS, isPrinterSource, type Features, type Fx, type Info, type LightState, type LogEvent, type Settings, type State } from './api/types';
+import { FXS, STATUS_FXS, isPrinterSource, type DeviceSettings, type DeviceState, type Features, type Fx, type Info, type LightState, type LogEvent } from './api/types';
+import { isLightCfg, isLightState, isPowerCfg, isPowerState, resolveCaps, resolveFamily } from './lib/capabilities';
 
 /* Browser storage for UI preferences only: theme, Advanced, selected state, language. Device settings live on the device. */
 export const prefs = {
@@ -23,12 +24,24 @@ export const prefs = {
   },
 };
 
-/* Settings document from GET /api/settings, without credentials. */
-export const cfg = signal<Settings | null>(null);
-/* Latest state document from the WebSocket or GET /api/state. */
-export const st = signal<State | null>(null);
+/* Settings document of either family from GET /api/settings, without credentials. The only owner of the raw settings. */
+export const deviceCfg = signal<DeviceSettings | null>(null);
+/* Latest state document of either family from the WebSocket or GET /api/state. The only owner of the raw state. */
+export const deviceState = signal<DeviceState | null>(null);
+/* The light settings view, or null when the document is not a light document. */
+export const cfg = computed(() => (isLightCfg(deviceCfg.value) ? deviceCfg.value : null));
+/* The light state view, or null when the document is not a light document. */
+export const st = computed(() => (isLightState(deviceState.value) ? deviceState.value : null));
+/* The power settings view, or null when the document is not a power document. */
+export const powerCfg = computed(() => (isPowerCfg(deviceCfg.value) ? deviceCfg.value : null));
+/* The power state view, or null when the document is not a power document. */
+export const powerState = computed(() => (isPowerState(deviceState.value) ? deviceState.value : null));
 /* Firmware identity from GET /api/info. */
 export const info = signal<Info | null>(null);
+/* The resolved product family. It decides the routes and which screens mount. */
+export const family = computed(() => resolveFamily(info.value?.features, !!info.value, deviceCfg.value, deviceState.value));
+/* True when a power product reports the Panda Touch link capability. */
+export const hasTouch = computed(() => family.value === 'power' && !!resolveCaps(info.value?.features)?.touch);
 /* The capabilities of a Panda Status, used before /api/info arrives and for a firmware without the features field. */
 const STATUS_FEATURES: Features = { audio: true, logo: false, ring: false, diagnostics: false };
 /* The product capabilities from /api/info. */
@@ -56,12 +69,18 @@ export const reach = signal(true);
 /* True once settings and state have arrived. */
 export const ready = signal(false);
 
-/* The page that shows. "plights" is the Printer lights tab. */
-export type Screen = 'status' | 'lights' | 'plights' | 'ha' | 'device' | 'setup';
+/* The page that shows. "plights" is the Printer lights tab. "power" is the home of a power product. */
+export type Screen = 'status' | 'lights' | 'plights' | 'ha' | 'device' | 'setup' | 'power';
 /* The page that shows now. */
 export const screen = signal<Screen>('status');
 /* The setup step to show, set by navigation links and startup recovery. */
 export const setupStep = signal(1);
+/* The Device settings group heading id to open next, set by a link on another page before it navigates to #device; Device settings opens that group, scrolls to it, focuses its heading, and clears the value. */
+export const devSection = signal<string | null>(null);
+/* Requests a Device settings group for a plain primary click only, so a click that opens a new tab or window leaves no request behind in this tab. */
+export function linkDevSection(e: MouseEvent, id: string): void {
+  if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) devSection.value = id;
+}
 /* Number of setup steps. The LED count and color order are firmware defaults, so setup does not ask for them. */
 export const SETUP_STEPS = 4;
 
@@ -108,13 +127,13 @@ export function toggleScheme(): void {
 
 /* True with a printer source (bambu or ha). The bar then always shows printer status (light.mode printer). */
 export const connected = computed(() => !!cfg.value && isPrinterSource(cfg.value.source));
-/* True with the DDP receiver source. The bar then shows received frames, and My color between streams. */
+/* True with the DDP receiver source. The bar then shows received frames, and the custom color between streams. */
 export const receiver = computed(() => cfg.value?.source === 'ddp');
 /* True when the bar reacts to the microphone full time. Music mode exists only with source none. */
 export const musicMode = computed(() => features.value.audio && cfg.value?.source === 'none' && cfg.value.light.mode === 'music');
 /* True when printer mode plays music while the printer is idle with live data. It needs a printer source and idle_music on. */
 export const idleMusic = computed(() => features.value.audio && connected.value && !!cfg.value?.light.idle_music);
-/* True when the bar shows My color (the manual profile). It exists without a printer source: the default with none, and between streams with ddp. */
+/* True when the bar shows the custom color (the manual profile). It exists without a printer source: the default with none, and between streams with ddp. */
 export const manualMode = computed(() => !!cfg.value && !connected.value && !musicMode.value);
 /* True when a direct printer is bound. */
 export const bound = computed(() => !!cfg.value && !!(cfg.value.printer.serial || cfg.value.printer.ip));
@@ -130,3 +149,19 @@ export const otaRun = signal(false);
 export const pv = signal<{ state: LightState; until: number } | null>(null);
 /* Whole seconds until the device preview ends. The Beacon counts it down. */
 export const pvLeft = signal(0);
+
+/* Publishes the rendered height of an element as a root CSS custom property in px and keeps it current. Returns the cleanup.
+ * style.css reads these properties for the scroll padding, so a focused control does not land under a sticky or fixed bar.
+ * A hidden element measures 0. Without ResizeObserver the CSS fallback heights apply. */
+export function trackHeight(el: Element, name: string): () => void {
+  /* root: the inline style of the page root, which every rule inherits from. */
+  const root = document.documentElement.style;
+  if (typeof ResizeObserver === 'undefined') return () => undefined;
+  /* ro: reports each change of the element box, also the change to 0 when it hides. */
+  const ro = new ResizeObserver(() => root.setProperty(name, `${el.getBoundingClientRect().height}px`));
+  ro.observe(el);
+  return () => {
+    ro.disconnect();
+    root.removeProperty(name);
+  };
+}

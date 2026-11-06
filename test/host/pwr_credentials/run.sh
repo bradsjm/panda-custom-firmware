@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Builds and runs the host tests of the power-family settings store seam pd_settings_apply_wifi_if_unset(): the atomic
+# empty-network save that the Panda Touch credential record uses. It compiles pd_settings.c with PD_FAMILY_POWER, the
+# PWR settings codec, and the ESP-IDF stubs of the settings suite. Needs only gcc.
+# Usage: test/host/pwr_credentials/run.sh
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$HERE/../../.."
+PWR="$ROOT/products/pwr/main"
+CORE="$ROOT/components/pd_common"
+SET="$HERE/../settings"
+OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
+gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -DPD_FAMILY_POWER=1 -I"$HERE/stubs" -I"$SET/stubs" -I"$SET/vendor" -I"$CORE" -I"$PWR" -I"$HERE/../pwr_common" \
+    "$HERE/test_pwr_credentials.c" "$CORE/pd_settings.c" "$CORE/pd_settings_codec.c" "$CORE/pd_state.c" \
+    "$PWR/pwr_settings.c" "$SET/stubs/stubs.c" "$SET/vendor/cJSON.c" -lm -o "$OUT/test_pwr_credentials"
+"$OUT/test_pwr_credentials"

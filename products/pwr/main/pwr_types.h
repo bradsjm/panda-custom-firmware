@@ -131,7 +131,7 @@ typedef struct {
     double frequency_hz; /**< Hertz. */
 } pwr_sample_t;
 
-/** Energy counter modes. Phase 3 production stays in PWR_ENERGY_UNKNOWN (gap G16). */
+/** Energy counter modes. Production runs PWR_ENERGY_RUNNING24 (stock EMUCON2 0x046D, datasheet bit 10), and UNKNOWN when HFConst differs from the assumed value. */
 typedef enum {
     PWR_ENERGY_UNKNOWN = 0, /**< Counter semantics unverified: no pulse is added. */
     PWR_ENERGY_RUNNING24,   /**< 24-bit free-running counter: delta modulo 2^24, never cleared. */
@@ -174,7 +174,16 @@ typedef enum {
     PWR_CMD_COUNTDOWN_START, /**< Start or restart the countdown with `seconds`. */
     PWR_CMD_COUNTDOWN_CANCEL,/**< Cancel the countdown. */
     PWR_CMD_ENERGY_RESET,    /**< Reset the energy total. */
-    PWR_CMD_PROFILE_RESET    /**< Reset the RAM profile. */
+    PWR_CMD_PROFILE_RESET,   /**< Reset the RAM profile. */
+    PWR_CMD_BED_LIMIT_SET,   /**< Set the bed limit auto_off_bed_c to `seconds` (degrees C, 0..127). */
+    PWR_CMD_NOZZLE_LIMIT_SET,/**< Set the nozzle limit auto_off_nozzle_c to `seconds` (degrees C, 0..127). */
+    PWR_CMD_DURATION_SET,    /**< Set the countdown duration countdown_s to `seconds` (1..86400). Never starts a countdown. */
+    PWR_CMD_TOUCH_BIND_START,/**< Open the Panda Touch bind window. The owner executes it after the logic accepted it. */
+    PWR_CMD_TOUCH_UNBIND,    /**< Unbind the Panda Touch. The owner executes it after the logic accepted it. */
+    PWR_CMD_TOUCH_CD_START,  /**< Touch cmd 2 selector 2 value 1: start or resume the Touch-owned countdown (needs auto_off). */
+    PWR_CMD_TOUCH_CD_PAUSE,  /**< Touch cmd 2 selector 2 value 3: pause the Touch-owned countdown, keeping the remaining time. */
+    PWR_CMD_TOUCH_CD_CANCEL, /**< Touch cmd 2 selector 2 value 0 or 2: cancel the Touch-owned countdown. */
+    PWR_CMD_RELAY_TOGGLE     /**< Button short press: the owner switches the relay to the opposite of its state at execution time. */
 } pwr_cmd_kind_t;
 
 /** One command record. It holds its payload by value and no pointer to a caller. */
@@ -215,7 +224,11 @@ typedef enum {
     PWR_REASON_EXPIRED,       /**< Deadline passed before the start; nothing changed (503). */
     PWR_REASON_PRETRIP,       /**< ON admitted before a trip; discarded, nothing changed (503). */
     PWR_REASON_NOT_READY,     /**< Owner not running: init failure or safe mode (503). */
-    PWR_REASON_PERSIST_FAILED /**< Output already changed, record write failed (503). */
+    PWR_REASON_PERSIST_FAILED,/**< Output already changed, record write failed (503). */
+    PWR_REASON_TOUCH_UNAVAILABLE, /**< Touch link not running, or a peer install is in flight (503). */
+    PWR_REASON_TOUCH_ERASE_PENDING, /**< Runtime unbound, but the peer record removal is pending (503). */
+    PWR_REASON_AUTO_OFF_OFF,  /**< Touch countdown start while auto_off is off (409). */
+    PWR_REASON_COUNTDOWN_OTHER /**< Touch countdown start while an API or Home Assistant countdown runs (409). */
 } pwr_reason_t;
 
 /** Result of one command. status is 200, 202, 400, 404, 409, or 503. */
@@ -240,6 +253,7 @@ typedef struct {
     bool usb1_apply;            /**< Drive GPIO18 to usb1_on now. */
     bool usb1_on;               /**< Target USB1 level. */
     bool settings_apply;        /**< Save `settings` through the settings store. */
+    bool settings_auto_off_only; /**< The save is the auto_off field alone, whatever command ran last (Touch countdown completion). */
     pwr_settings_t settings;    /**< Settings to save. */
     bool persist_relay;         /**< Call pwr_persist_relay_changed(relay_on). */
     bool persist_trip_set;      /**< Write trip_record as the lockout record. */
@@ -284,7 +298,7 @@ typedef enum {
     PWR_CD_PAUSED    /**< Paused by at least one effective reason. */
 } pwr_cd_state_t;
 
-/** Pause reason bits. Phase 3 has no Touch producer, but the bits and ownership rules exist. */
+/** Pause reason bits. The Touch link and the Touch commands pause only a countdown that the Touch started. */
 #define PWR_PAUSE_TOUCH_LOST (1u << 0)
 /** Pause reason: the Touch paused the countdown by command. */
 #define PWR_PAUSE_TOUCH_CMD (1u << 1)
@@ -415,6 +429,43 @@ typedef struct {
 } pwr_persist_state_t;
 
 /* ------------------------------------------------------------------------------------------
+ * Panda Touch link (pure types shared by pwr_touch_logic, the owner, and the state serializer)
+ * ---------------------------------------------------------------------------------------- */
+
+/** Panda Touch link states. The wire names are "disabled", "binding", "hello", "linked", and "lost". */
+typedef enum {
+    PWR_TOUCH_DISABLED = 0, /**< No peer and no radio resources. */
+    PWR_TOUCH_BINDING,      /**< Bind window: the radio steps through the legal channels and advertises. */
+    PWR_TOUCH_HELLO,        /**< Encrypted peer installed, handshake until the first poll. */
+    PWR_TOUCH_LINKED,       /**< The peer polls and the link is supervised. */
+    PWR_TOUCH_LOST          /**< No admitted peer frame for 10 s; the peer is kept. */
+} pwr_touch_state_t;
+
+/** Stable error classes of the Touch link. The text is in pwr_touch_error_text. */
+typedef enum {
+    PWR_TOUCH_ERR_NONE = 0,   /**< No error. */
+    PWR_TOUCH_ERR_TRANSPORT,  /**< ESP-NOW or peer installation failed. */
+    PWR_TOUCH_ERR_ERASE,      /**< Runtime unbound, but the peer record removal is pending. */
+    PWR_TOUCH_ERR_PERSIST,    /**< The peer record write is pending. */
+    PWR_TOUCH_ERR_CONFLICT,   /**< Wi-Fi and the Touch channel differ. */
+    PWR_TOUCH_ERR_LOST        /**< The Touch link is lost. */
+} pwr_touch_error_t;
+
+/** Copy of the Touch link state for /api/state, WebSocket, and Home Assistant. */
+typedef struct {
+    pwr_touch_state_t state;   /**< Link state. */
+    bool have_peer;            /**< A runtime selected peer exists. */
+    uint8_t peer[6];           /**< Selected peer address, valid when have_peer. */
+    bool have_rx;              /**< At least one peer frame was admitted. */
+    uint32_t last_rx_age_ds;   /**< Age of the last admitted peer frame in tenths of a second, rounded. */
+    uint8_t channel;           /**< Stored or runtime Touch channel. */
+    uint8_t wifi_channel;      /**< Associated station channel, 0 when unassociated. */
+    bool channel_conflict;     /**< Wi-Fi and the Touch cannot share a channel. */
+    bool persist_ok;           /**< False while a bind or unbind record operation is not durable. */
+    pwr_touch_error_t error;   /**< Highest-priority error, PWR_TOUCH_ERR_NONE when none. */
+} pwr_touch_snapshot_t;
+
+/* ------------------------------------------------------------------------------------------
  * State snapshot
  * ---------------------------------------------------------------------------------------- */
 
@@ -438,7 +489,7 @@ typedef struct {
     double voltage_v, current_a, power_w, frequency_hz;  /**< Fresh values. */
     bool energy_kwh_valid;         /**< The committed total is readable. */
     double energy_kwh;             /**< Committed total in kWh, never the RAM total. */
-    bool energy_counting;          /**< Counter mode verified and not degraded. False in phase 3. */
+    bool energy_counting;          /**< Counter mode verified and not degraded. */
     bool energy_degraded;          /**< A read-clear read failed. */
     bool lockout;                  /**< RAM trip latch. */
     bool trip_present;             /**< A trip record is displayed. */
@@ -452,4 +503,5 @@ typedef struct {
     bool persist_ok;               /**< protect.persist_ok: false while a lockout write is failing. */
     bool relay_persist_ok;         /**< False while an off write of relay_last is failing (G18). */
     pwr_profile_t profile;         /**< RAM profile. */
+    pwr_touch_snapshot_t touch;    /**< Panda Touch link state, copied by the owner. */
 } pwr_snapshot_t;

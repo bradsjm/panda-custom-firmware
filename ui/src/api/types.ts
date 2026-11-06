@@ -50,10 +50,12 @@ export type Link = typeof LINKS[number];
 export const RELAYS = ['off', 'listen', 'claim', 'direct', 'follow'] as const;
 /* One sharing role. */
 export type Relay = typeof RELAYS[number];
-/* Settings groups whose changes the device reports. */
+/* Settings groups whose changes a light device reports. */
 export const GROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'light'] as const;
-/* One settings group name. */
-export type Group = typeof GROUPS[number];
+/* Settings groups whose changes a power device reports. power covers pwr except the Touch preference, which is touch. */
+export const PGROUPS = ['device', 'wifi', 'ha', 'power', 'touch'] as const;
+/* One settings change-group name of either family. */
+export type Group = typeof GROUPS[number] | typeof PGROUPS[number];
 /* Signal bar counts. */
 export type Signal = 1 | 2 | 3 | 4;
 
@@ -89,7 +91,7 @@ export interface MusicProfile {
 /* The light part of the settings document. */
 export interface LightSettings {
   power: boolean;
-  /* What the bar shows: printer with a printer source; My color (manual) or music with none; manual with ddp. */
+  /* What the bar shows: printer with a printer source; the custom color (manual) or music with none; manual with ddp. */
   mode: LightMode;
   /* Printer mode with a printer source: true shows the music profile instead of the Idle light. Absent on a product without audio. */
   idle_music?: boolean;
@@ -122,21 +124,55 @@ export interface LogoSettings {
   speed: number;
 }
 
-/* Settings document from GET /api/settings, without credentials. */
-export interface Settings {
+/* The settings members that every product family shares. */
+export interface CoreSettings {
   version: number;
   device: { hostname: string; lang: 'en' | 'zh'; setup_done: boolean };
   wifi: {
     ssid: string; ap_mode: 'auto' | 'always' | 'off'; ap_ssid: string; ap_ip: string;
     password_set: boolean; ap_password_set: boolean;
   };
+  ha: { enabled: boolean; host: string; port: number; user: string; discovery: boolean; password_set: boolean };
+}
+
+/* Settings document of a light product from GET /api/settings, without credentials. */
+export interface Settings extends CoreSettings {
   source: Source;
   printer: {
     name: string; serial: string; ip: string; model: string; auto_address: boolean; access_code_set: boolean;
   };
-  ha: { enabled: boolean; host: string; port: number; user: string; discovery: boolean; password_set: boolean };
   light: LightSettings;
 }
+
+/* The protection settings of a power product. A null limit is off. */
+export interface ProtectSettings {
+  limit_w: number | null;
+  limit_s: number;
+  sustained_w: number | null;
+  sustained_min: number;
+  meter_fail_off: boolean;
+  meter_fail_min: number;
+}
+
+/* The pwr section of a power settings document (products/pwr/API.md). */
+export interface PwrSettings {
+  relay_boot: 'off' | 'on' | 'last';
+  usb1_follow: boolean;
+  auto_off: boolean;
+  countdown_s: number;
+  auto_off_bed_c: number;
+  auto_off_nozzle_c: number;
+  touch: { link_priority: 'wifi' | 'touch' };
+  protect: ProtectSettings;
+}
+
+/* Settings document of a power product from GET /api/settings, without credentials. */
+export interface PowerSettings extends CoreSettings {
+  pwr: PwrSettings;
+}
+
+/* The settings document of either family. */
+export type DeviceSettings = Settings | PowerSettings;
 
 /* The printer part of the state document. */
 export interface PrinterState {
@@ -174,9 +210,20 @@ export interface PrinterState {
   rssi_smooth?: number | null;
 }
 
-/* State document from GET /api/state and the WebSocket state message. */
-export interface State {
+/* The state members that every product family shares. */
+export interface CoreState {
   uptime_s: number;
+  wifi: {
+    configured: boolean; connected: boolean; ssid: string; ip: string; rssi: number; since_s: number | null;
+    error: string; ap_on: boolean; ap_ip: string; ap_ssid: string;
+  };
+  ha: { enabled: boolean; connected: boolean; error: string; base: string };
+  setup_done: boolean;
+  log_seq: number;
+}
+
+/* State document of a light product from GET /api/state and the WebSocket state message. */
+export interface State extends CoreState {
   printer: PrinterState;
   light: {
     power: boolean;
@@ -194,14 +241,46 @@ export interface State {
     /* The logo frame as hex rrggbb per logo pixel, pixel 0 on the left. Present only on a product with a logo. */
     logo_frame?: string;
   };
-  wifi: {
-    configured: boolean; connected: boolean; ssid: string; ip: string; rssi: number; since_s: number | null;
-    error: string; ap_on: boolean; ap_ip: string; ap_ssid: string;
-  };
-  ha: { enabled: boolean; connected: boolean; error: string; base: string };
-  setup_done: boolean;
-  log_seq: number;
 }
+
+/* A latched protection trip. A P4 record that cannot be read and a P7 trip have a null value. */
+export interface Trip {
+  check: string;
+  value: number | null;
+  unit: string;
+  uptime_s: number | null;
+}
+
+/* The power member of a power state document (products/pwr/API.md). Null values are unavailable, never zero. */
+export interface PowerSnap {
+  relay: boolean;
+  usb1: boolean;
+  usb1_follow: boolean;
+  auto_off: boolean;
+  countdown: 'idle' | 'running' | 'paused';
+  countdown_left_s: number | null;
+  meter: {
+    valid: boolean; age_s: number | null; voltage_v: number | null; current_a: number | null;
+    power_w: number | null; energy_kwh: number | null; frequency_hz: number | null;
+  };
+  touch: {
+    state: 'disabled' | 'binding' | 'hello' | 'linked' | 'lost'; peer: string | null; last_rx_s: number | null;
+    channel: number | null; wifi_channel: number | null; channel_conflict: boolean; persist_ok: boolean; error: string;
+  };
+  protect: {
+    lockout: boolean; trip: Trip | null; alerts: string[]; persist_ok: boolean;
+    profile: { peak_w: number | null; above_limit_s: number; above_sustained_min: number; avg_1m_w: number | null };
+  };
+  relay_persist_ok: boolean;
+}
+
+/* State document of a power product from GET /api/state and the WebSocket state message. */
+export interface PowerState extends CoreState {
+  power: PowerSnap;
+}
+
+/* The state document of either family. */
+export type DeviceState = State | PowerState;
 
 /* One app slot beside the running one. */
 interface Slot {
@@ -222,6 +301,12 @@ export interface Features {
   ring: boolean;
   /* True when the diagnostics routes exist. */
   diagnostics: boolean;
+  /* The light family flag. Absent on older light firmware. */
+  light?: boolean;
+  /* The power family flag. */
+  power?: boolean;
+  /* True when the Panda Touch link exists. It does not change with the link state. */
+  touch?: boolean;
 }
 
 /* Firmware identity and capabilities from GET /api/info. */
@@ -286,6 +371,12 @@ export interface PrinterScan {
 export interface SaveAnswer {
   ok: boolean;
   changed?: Group[];
+}
+
+/* The answer of POST /api/command. pending: the command started and continues; a later state shows the result. */
+export interface CommandAnswer {
+  ok: boolean;
+  pending?: boolean;
 }
 
 /* GET /api/audio answer, limited to the fields that the music level meter reads. */

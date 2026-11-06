@@ -1,7 +1,7 @@
 /* Device API access from docs/API.md. Every failure becomes an Error with plain words. */
 import { t } from '../i18n';
-import { cfg, info, log } from '../store';
-import type { Info, LogDocument, SaveAnswer, Settings } from './types';
+import { deviceCfg, deviceState, info, log } from '../store';
+import type { CommandAnswer, DeviceSettings, DeviceState, Info, LogDocument, SaveAnswer } from './types';
 
 /* Calls one device endpoint and returns its JSON.
  * Every call ends within 8 s, body included, so a lost hotspot or a restarting device never leaves a spinner running. */
@@ -36,20 +36,24 @@ export const get = <T,>(p: string): Promise<T> => api<T>(p);
 /* Sends a JSON POST to a device endpoint. */
 export const post = <T,>(p: string, b: unknown): Promise<T> =>
   api<T>(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
-/* Sends one command to /api/command. */
-export const cmd = (c: string, x: Record<string, unknown> = {}): Promise<{ ok: boolean }> => post('/api/command', { cmd: c, ...x });
+/* Sends one command to /api/command. A 202 answer resolves with pending true: the command continues. */
+export const cmd = (c: string, x: Record<string, unknown> = {}): Promise<CommandAnswer> => post('/api/command', { cmd: c, ...x });
 
 /* Loads the settings document. */
-export async function loadCfg(): Promise<Settings> {
-  cfg.value = await get<Settings>('/api/settings');
-  return cfg.value;
+export async function loadCfg(): Promise<DeviceSettings> {
+  deviceCfg.value = await get<DeviceSettings>('/api/settings');
+  return deviceCfg.value;
 }
 /* Reloads the settings document and replaces it only when it changed, so open forms and drafts see no new object without a change.
- * The Lights pages call it on a timer, because the state document does not report settings changes from Home Assistant. */
+ * The Lights and Power pages call it on a timer, because the state document does not report settings changes from Home Assistant. */
 export async function refreshCfg(): Promise<void> {
   /* n: the new settings document. */
-  const n = await get<Settings>('/api/settings');
-  if (JSON.stringify(n) !== JSON.stringify(cfg.value)) cfg.value = n;
+  const n = await get<DeviceSettings>('/api/settings');
+  if (JSON.stringify(n) !== JSON.stringify(deviceCfg.value)) deviceCfg.value = n;
+}
+/* Reads the state document once, for a command result that the next live message would show later. */
+export async function loadState(): Promise<void> {
+  deviceState.value = await get<DeviceState>('/api/state');
 }
 /* Saves a partial settings document, then reloads the settings. Returns the device answer. */
 export async function saveCfg(patch: object): Promise<SaveAnswer> {

@@ -3,15 +3,20 @@
  * accumulator with explicit counter modes. No UART, no timing source: callers pass monotonic microseconds.
  * Owner: PWR logic. Contract: phase3-contract.md section 6; stock formulas in products/pwr/README.md#power-metering.
  *
- * Frame facts. CONFIRMED by README.md#power-metering (decoded from stock 1.0.0.1): UART1 9600 8E1; a write
- * frame is 0xA5, the register address with bit 7 set, the data bytes, and a checksum that is the inverted
- * byte sum; special commands 0xE5 (write enable), 0xDC (write protect), 0x5A (channel A), 0x96 (reset).
- * NOT CONFIRMED in this repository (they follow the public HLW8110 command layout and need a bench or
- * decode check before first hardware use): whether 0xA5 is part of the checksum sum (this code includes
- * it), the data byte order inside a write frame and in a reply (this code uses most significant byte
- * first), the two-byte read request 0xA5 + register, the reply layout "data bytes + checksum" with checksum
- * equal to the inverted sum of 0xA5, the register address, and the data bytes, and the framing of the
- * special commands (not provided here). Tests cover only the confirmed layout plus malformed-frame rejection.
+ * Frame facts. Confirmed by the stock decode (README.md#power-metering, 1.0.0.1) and by the vendor datasheet
+ * (hiliwi HLW8110/HLW8112, EN REV 1.00 section 12.2 and CN REV 2.0 section 11.2; research in the phase 5 meter
+ * report): UART 9600 8E1; a write frame is 0xA5, the register address with bit 7 set, the data bytes most
+ * significant byte first, and a checksum that is the inverted byte sum with 0xA5 included; a read request is 0xA5
+ * and the register address; the reply is the data bytes (most significant first) and the checksum, with no echo
+ * of 0xA5 or the address, and the checksum covers 0xA5, the address, and the data; the special commands are
+ * 0xA5 0xEA <byte> <checksum> with 0xE5 (write enable), 0xDC (write protect), 0x5A (channel A), 0x96 (reset).
+ * The datasheet examples (write 0x1234 to 0x02 = A5 82 12 34 92; read 0x02 = 0x1000 replies 10 00 48) are
+ * golden vectors in the host test. No bench run has confirmed them on the real part.
+ *
+ * Coefficient checksum (register 0x6F, gap G14) is not used. The vendor text disagrees with itself: the CN formula masks
+ * 8 bits and lists RmsUC twice and no PowerPBC, the EN formula takes the low two bytes. The four coefficients are checked
+ * for zero only, and the stock writes (including the SYSCON reset default and the IE value that reaches no pin) are kept
+ * for parity with the stock firmware.
  */
 #pragma once
 
@@ -80,9 +85,9 @@ void pwr_meter_init_succeeded(pwr_meter_init_t *m);
 /** Returns true when the owner should attempt the init now. */
 bool pwr_meter_init_due(const pwr_meter_init_t *m, int64_t now_us);
 
-/** Converts a 24-bit RMS register to volts. A set bit 23 is a measured zero. Returns false for a zero coefficient. */
+/** Converts a 24-bit RMS register to volts. In AC mode (DC_MODE 0, the stock EMUCON) a set bit 23 is a measured zero (CN REV 2.0 section 8.3.4). Returns false for a zero coefficient. */
 bool pwr_conv_voltage(uint32_t raw24, uint16_t rms_uc, double *out);
-/** Converts a 24-bit RMS register to amperes. A set bit 23 is a measured zero. Returns false for a zero coefficient. */
+/** Converts a 24-bit RMS register to amperes. In AC mode (DC_MODE 0, the stock EMUCON) a set bit 23 is a measured zero (CN REV 2.0 section 8.3.4). Returns false for a zero coefficient. */
 bool pwr_conv_current(uint32_t raw24, uint16_t rms_iac, double *out);
 /** Converts the signed power register to watts using the absolute value. Returns false for a zero coefficient. */
 bool pwr_conv_power(int32_t raw, uint16_t power_pac, double *out);
@@ -136,12 +141,26 @@ bool pwr_meter_view_take_sample(pwr_meter_view_t *v, int64_t now_us, pwr_sample_
 void pwr_energy_init(pwr_energy_t *e, pwr_energy_mode_t mode);
 /** Returns the number of pulses between two 24-bit counts: (current - previous) modulo 2^24. */
 uint32_t pwr_energy_delta24(uint32_t previous, uint32_t current);
+/** Register that holds HFConst, the pulse constant that the energy formula assumes to be PWR_HLW_HFCONST_ASSUMED. */
+#define PWR_HLW_REG_HFCONST 0x02
+/** The HFConst value (the chip reset default, never written by the stock or by this driver) behind PWR_ENERGY_DEN. */
+#define PWR_HLW_HFCONST_ASSUMED 0x1000
+/**
+ * Returns the energy mode for an HFConst read: PWR_ENERGY_RUNNING24 for the assumed value, else PWR_ENERGY_UNKNOWN.
+ * The energy formula has no HFConst term, so another value would give a wrong total. The meter and protection stay in
+ * service; only energy counting stops, and the reported total stays at its committed value.
+ */
+pwr_energy_mode_t pwr_hfconst_energy_mode(uint32_t hfconst);
+/** Discards the running-mode baseline, so the next read sets a new one and adds nothing. Call after every meter init: a chip reset zeroes the counter. */
+void pwr_energy_rebase(pwr_energy_t *e);
 /** Adds pulses at energy_ac to the RAM total in mWh with an exact sub-mWh remainder. Returns false for a zero coefficient. */
 bool pwr_energy_add(pwr_energy_t *e, uint32_t pulses, uint16_t energy_ac);
 /**
  * Handles one poll of the energy counter. ok is false for a failed or malformed read. In PWR_ENERGY_UNKNOWN
  * nothing is added. In running mode the first read sets the baseline and adds nothing, a failed read changes
- * nothing, and later reads add the modulo delta. In read-clear mode each successful read is the delta, and a
+ * nothing, and later reads add the modulo delta. A delta of 2^23 or more is a backward step (the counter is unsigned
+ * and the stock Pmode 00 subtracts reverse or noise pulses): it adds nothing and moves the baseline to the new count.
+ * In read-clear mode each successful read is the delta, and a
  * failed read sets the degraded flag and counts a lost read. Returns the pulses added.
  */
 uint32_t pwr_energy_poll(pwr_energy_t *e, bool ok, uint32_t raw24, uint16_t energy_ac);

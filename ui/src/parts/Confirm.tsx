@@ -23,7 +23,8 @@ export function ask(title: string, body: ComponentChildren[], yes: string, dange
   });
 }
 
-/* The confirm dialog. A close, by Escape or by a button, answers false unless a button already answered. */
+/* The confirm dialog. The title names it and the body describes it. A close, by Escape or by a button, answers false unless a button
+ * already answered. */
 export function Confirm(): JSX.Element {
   /* a: the open question. */
   const a = pending.value;
@@ -44,7 +45,7 @@ export function Confirm(): JSX.Element {
     cur?.resolve(v);
   };
   return (
-    <dialog id="dlg" ref={ref} aria-labelledby="dlgT" onClose={() => done(false)}>
+    <dialog id="dlg" ref={ref} aria-labelledby="dlgT" aria-describedby="dlgP" onClose={() => done(false)}>
       <h2 id="dlgT">{a?.title}</h2>
       <div id="dlgP">{a?.body.map(x => (typeof x === 'string' ? <p>{x}</p> : x))}</div>
       <div class="btns">

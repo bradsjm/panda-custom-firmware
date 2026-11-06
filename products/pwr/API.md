@@ -1,4 +1,4 @@
-# Panda PWR phase 3 API
+# Panda PWR API
 
 **Scope.** This is the wire contract of the experimental `pwr` product: an ESP32-C2 Panda PWR with
 the shared core and the power extension. It covers the HTTP routes, the settings document, the state
@@ -8,10 +8,11 @@ This contract does not apply to `status` or `jetpack_v2`. Their contract is
 [`../../docs/API.md`](../../docs/API.md). Do not send light or printer settings to a PWR, and do not
 send `pwr` settings to a light product.
 
-Phase 3 has an API and a Home Assistant interface only. It has no settings page, no setup wizard, no
-Panda Touch link, no button input, no indicator light, and no power page. The root page is a
-maintenance page. The firmware has not run on a PWR. See [`README.md`](README.md) for the source map
-and the phase status, and [`DESIGN.md`](DESIGN.md) for the design and the safety gaps.
+Phase 4 adds the Panda Touch ESP-NOW link to the phase 3 API and Home Assistant interface. Phase 5 serves
+the shared web UI at `/` in normal mode: a Power page with the protection settings, the shared Wi-Fi, Home
+Assistant, and device settings, and a PWR setup wizard. The API itself is unchanged. The firmware has no
+a button on GPIO10 and the status LED, which have no API. The built firmware has not run on a PWR. See [`README.md`](README.md)
+for the source map and the phase status, and [`DESIGN.md`](DESIGN.md) for the design and the safety gaps.
 
 This document is the normative contract for the firmware. It uses `panda_pwr` as the HA id and
 `<mac12>` as the station MAC in 12 lowercase hex digits. Topics and ids in a real device use its own
@@ -34,11 +35,11 @@ MAC.
 object ends with these members after `diagnostics`:
 
 ```json
-"features": {"light": false, "power": true, "touch": false}
+"features": {"light": false, "power": true, "touch": true}
 ```
 
-Phase 3 sends `touch` false. Phase 4 changes it to true when the Touch link exists. The light
-products send `light` true and the other two false.
+Phase 4 sends `touch` true. It is a capability flag of this build. It does not change with the
+link state: read `power.touch.state` for that. The light products send `light` true and the other two false.
 
 ## HTTP endpoints
 
@@ -46,7 +47,7 @@ The normal server registers these routes. The method and path are exact.
 
 | Method and path | Purpose |
 |---|---|
-| `GET /` | Maintenance page: product, version, running slot, firmware upload, restart, and boot the other slot. It does not serve the light UI. |
+| `GET /` | The shared gzip web UI (`Content-Encoding: gzip`), the same file that the light products serve. In safe mode: the small recovery page. |
 | `GET /ws` | WebSocket. Sends `state` and `log` messages. |
 | `POST /ota` | Raw app image with `OTA-Type: ota_fw`. See "OTA gate". |
 | `GET /api/info` | Product, version, project, build, chip, running slot, inactive slot, web counters, and the features object. |
@@ -64,9 +65,9 @@ These routes are absent and answer JSON `404 {"ok":false,"error":"unknown API pa
 are absent too: `/set`, `/get_power`, `/cmd`, `/update_ele_data`, `/get_state`, `/getaplist`, and
 `/config`. There is no stock fallback.
 
-`GET /` answers a maintenance page. It is not the light UI and it embeds no UI asset. It offers a
-firmware upload, **Restart**, and **Boot other slot**, and it says that Wi-Fi, Home Assistant, and the
-power settings use this API.
+`GET /` serves the one gzip UI bundle that the light products embed too. The page reads `GET /api/info` and
+shows the screens that `features` allows: with `power` true it shows Power, Home Assistant, and Settings, with
+no light, printer, music, or strip screen. See "Web UI". The page needs no other asset and no network access.
 
 ### Safe mode
 
@@ -80,8 +81,9 @@ Safe mode keeps its existing restricted route table:
 | `POST /api/command` | Only `restart` and `boot_inactive` work. Every other name answers `400 {"ok":false,"error":"not available in safe mode"}`. |
 | Captive probes | Same redirects as in normal mode. |
 
-Every other path, including `/api/state`, `/api/settings`, and `/ws`, answers JSON `404`. The power
-owner does not start in safe mode. The outputs stay as the early initialization left them: relay off
+Every other `/api/` path, including `/api/state` and `/api/settings`, answers JSON `404`. `/ws` and other
+paths answer the captive redirect while the hotspot is on and a plain `404` otherwise. The power
+owner does not start in safe mode. Safe mode never serves the shared UI. The outputs stay as the early initialization left them: relay off
 and USB1 off. Safe mode writes no relay or energy record.
 
 A settings or command body must arrive within about 5 s. A stalled body ends at the first receive
@@ -148,8 +150,12 @@ A power document has the core members and one `pwr` section. It has no `source`,
 Reject wrong types, a fraction for an integer field, NaN, infinity, an unknown enum value, and a
 malformed section. The whole patch is atomic: a rejected patch changes no setting and no output.
 
-`pwr.touch.link_priority` is stored and echoed for phase 4. Phase 3 has no Touch radio action, and the
-Touch command names answer `404`.
+`pwr.touch.link_priority` decides what happens when the saved Wi-Fi network and the Touch link need
+different radio channels. A bound Touch peer keeps its stored channel. With `wifi`, a station on another
+channel stays connected, the conflict is reported, and the Touch link can be lost. With `touch`, the
+station does not join an access point off the Touch channel, and the radio stays on that channel. The
+setup hotspot shares the held channel. A change of the setting takes effect at once and keeps the peer.
+It never erases the saved network or forces the hotspot on.
 
 `pwr.auto_off` and the two `auto_off_*_c` limits are stored and echoed. The PWR does not act on them.
 They do not start a countdown. A countdown starts only from an explicit command.
@@ -224,7 +230,16 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
       "energy_kwh": null,
       "frequency_hz": null
     },
-    "touch": {"state": "disabled", "peer": null, "last_rx_s": null},
+    "touch": {
+      "state": "disabled",
+      "peer": null,
+      "last_rx_s": null,
+      "channel": null,
+      "wifi_channel": null,
+      "channel_conflict": false,
+      "persist_ok": true,
+      "error": ""
+    },
     "protect": {
       "lockout": false,
       "trip": null,
@@ -283,7 +298,9 @@ error, or a failed read invalidates the affected values; it does not produce zer
 ### Countdown
 
 `countdown_start` sets `running`. The remaining time decreases only while no pause reason is active.
-A pause reason is `ota` in phase 3; `touch_lost` and `touch_cmd` exist for phase 4. Relay-off
+A pause reason is `ota`, `touch_lost`, or `touch_cmd`. The two Touch reasons pause only a countdown that
+the Touch started. The Touch starts, pauses, resumes, and cancels its own countdown with cmd 2 selector 2 (see "Panda
+Touch link", gap G22). A countdown from the API or Home Assistant ignores both Touch reasons. Relay-off
 cancels a running countdown. An explicit countdown cancel returns to `idle`. A countdown that reaches
 zero switches the relay off and reports `idle` with `countdown_left_s` null.
 
@@ -331,14 +348,17 @@ waits at most 500 ms for a result.
 | `energy_reset` | none | Commits zero as the energy total. Answers `409` during an OTA and `503` with `persist_failed` when the zero write fails. |
 | `protect_trip` | none | Emergency off. Latches P7 like an automatic trip. It bypasses the queue, so it works during an OTA and with a full queue. |
 | `protect_profile_reset` | none | Clears the RAM profile. It works during an OTA. |
+| `touch_bind_start` | none | Opens the Touch bind window (120 s when the station is up and kept on its channel, 15 s per legal channel when it is not, 195 s for 13 channels) and answers `200` when the owner accepts it, not when pairing succeeds. A window that is already open stays as it is and answers `200` without a longer deadline. Answers `409` during an OTA and `503` when the Touch link is not running or a peer install is in flight. |
+| `touch_unbind` | none | Sends one best-effort unbind message to the peer, removes the peers, erases the stored peer record, and releases the radio channel. Answers `200` when the Touch is unbound and no record remains, including when nothing was bound. Answers `503` when the runtime is unbound but the record removal failed, with the text that a restart can restore the old peer. Answers `409` during an OTA. |
 
 `on` must be a boolean. Otherwise the command answers `400` with `on must be true or false`.
 `seconds` must be a whole number from 1 to 86400. Otherwise the command answers `400` with
 `seconds must be a whole number from 1 to 86400`. A malformed document answers `400` with
 `invalid JSON`. A document without a string `cmd` answers `400` with `missing cmd field`.
 
-The deferred Touch names `touch_bind_start` and `touch_unbind` answer `404` in phase 3. Any unknown
-name also answers `404 {"ok":false,"error":"unknown command"}`.
+A Touch command answers `202` only when the owner still executes it after 500 ms, `503` for an owner or
+transport that is not available, a full queue, or an expired request, and `400` in safe mode. Any
+unknown name answers `404 {"ok":false,"error":"unknown command"}`.
 
 The shared commands `restart`, `boot_inactive`, `wifi_scan`, `wifi_retry`, `log_clear`, and
 `factory_reset` keep their core behavior. `factory_reset` deletes only the settings record. The
@@ -387,7 +407,7 @@ The power extension publishes 23 components, in this discovery order:
 | `current` | sensor, measurement | Current | `power.meter.current_a`, A | Unavailable while the value is null |
 | `power` | sensor, measurement | Power | `power.meter.power_w`, W | Unavailable while the value is null |
 | `frequency` | sensor, measurement | Frequency | `power.meter.frequency_hz`, Hz | Unavailable while the value is null |
-| `energy` | sensor, `total_increasing` | Energy | `power.meter.energy_kwh`, kWh | Unavailable while the value is null; it is null in phase 3 (G16) |
+| `energy` | sensor, `total_increasing` | Energy | `power.meter.energy_kwh`, kWh | Unavailable while the value is null (an unreadable record, see "Energy") |
 | `countdown_s` | number, config | Countdown duration | `config.countdown_s`, s | `<base>/countdown_s/set`, 1..86400 |
 | `countdown_left` | sensor | Countdown remaining | `power.countdown_left_s`, s | None |
 | `start_countdown` | button | Start countdown | None | `<base>/start_countdown/press` |
@@ -408,7 +428,7 @@ The power extension publishes 23 components, in this discovery order:
 and energy sensors add the condition that their own value is not null. An unavailable entity keeps
 its last value in Home Assistant until the state changes again.
 
-The 15 subscribed command topics are exact, with no wildcard:
+The 17 subscribed command topics are exact, with no wildcard:
 
 ```
 <base>/relay/set
@@ -426,9 +446,12 @@ The 15 subscribed command topics are exact, with no wildcard:
 <base>/cancel_countdown/press
 <base>/energy_reset/press
 <base>/protect_trip/press
+<base>/touch_bind_start/press
+<base>/touch_unbind/press
 ```
 
-The core adds `<base>/restart`. No printer, light, identify, logo, or Touch topic exists.
+The core adds `<base>/restart`. No printer, light, identify, or logo topic exists. The two Touch topics
+follow `protect_trip/press` and take the payload `PRESS`.
 
 A switch payload is `ON` or `OFF`, with case ignored and surrounding spaces removed. A button
 payload is `PRESS`. A number payload is a complete finite decimal with no trailing text. The value
@@ -452,7 +475,9 @@ The state topic publishes one document with three members:
             "countdown": "idle", "countdown_left_s": null,
             "meter": {"valid": false, "age_s": null, "voltage_v": null, "current_a": null,
                       "power_w": null, "energy_kwh": null, "frequency_hz": null},
-            "touch": {"state": "disabled", "peer": null, "last_rx_s": null},
+            "touch": {"state": "disabled", "peer": null, "last_rx_s": null, "channel": null,
+                      "wifi_channel": null, "channel_conflict": false, "persist_ok": true,
+                      "error": ""},
             "protect": {"lockout": false, "trip": null, "alerts": [], "persist_ok": true,
                         "profile": {"peak_w": null, "above_limit_s": 0,
                                     "above_sustained_min": 0, "avg_1m_w": null}},
@@ -468,27 +493,149 @@ entities with the stored settings. An unset `limit_w` or `sustained_w` is null, 
 shows the unknown state. `system.rssi` is null while the station is down.
 
 The discovery document has no removal stubs: every power entity exists in every source and every
-mode, so the stub pass adds nothing and the second pass carries all 23 components.
+mode, so the stub pass adds nothing and the second pass carries all 27 components.
 
-The light entities, identify, printer input, and the Touch link do not exist in this build. The
-restart button and the shared Wi-Fi signal, IP address, and last-restart diagnostics remain.
+The 27 components are the 23 of phase 3, then four appended Touch components: `touch_state` (a diagnostic
+enum sensor of `power.touch.state`, with the channels, conflict, age, persistence flag, and error as
+attributes), `touch_problem` (a diagnostic problem binary sensor, true for `lost`, a channel conflict, a
+nonempty error, or a failed persistence), and the config buttons `touch_bind_start` and `touch_unbind`.
+The light entities, identify, and printer input do not exist in this build. The restart button and the
+shared Wi-Fi signal, IP address, and last-restart diagnostics remain.
+
+## Panda Touch link
+
+The Touch link is an ESP-NOW link on the radio channel of the station. It uses the fixed vendor key of the
+stock firmware, which is the one approved exception to the no-encryption rule. Only the discovery
+advertisement is plaintext. The link runs in the power owner task and never changes a relay or USB1 output
+by itself: a Touch command goes through the same owner admission as an API command, with source `Touch`,
+a 400 ms deadline from the message arrival, the trip epoch, and the OTA gate. Evidence labels below:
+**verified** means seen with the clean-room emulator and a real Touch, **observed** means seen in recorded
+traffic, **inferred** means a design choice or a static decode. The firmware has run on an ESP32-S3 bench build only, not on a PWR.
+
+### State object
+
+`power.touch` has these members, in this order:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `state` | string | `disabled`, `binding`, `hello`, `linked`, or `lost`. |
+| `peer` | string or null | The selected peer address as lowercase colon-separated hex, for example `aa:bb:cc:dd:ee:ff`. During a replacement bind it keeps the old peer until the candidate is accepted. Kept in `lost`. Null after a runtime unbind. |
+| `last_rx_s` | number or null | Age of the last admitted peer frame in seconds, rounded to 0.1. Null before any frame. It updates with each state publication. |
+| `channel` | integer or null | The stored or runtime Touch channel. |
+| `wifi_channel` | integer or null | The channel of the associated station. Null when it is not associated. |
+| `channel_conflict` | bool | The Wi-Fi network and the Touch channel differ and cannot coexist. |
+| `persist_ok` | bool | False while the current bind or unbind record operation is not durable. It describes the current request, not proof that no old peer record remains on flash. |
+| `error` | string | Empty, or a stable text for a transport failure, a pending record write or erase, a channel conflict, or a lost link. |
+
+`lost` means no admitted peer frame for 10 s. It is the supervision timer of this firmware, not a measured
+Touch offline threshold. The Touch itself shows stale values, not an offline state. The link recovers on
+the next admitted frame.
+
+### Binding and unbinding
+
+- `touch_bind_start` opens a bind window with one of two modes. If the station is up when it starts, the
+  station stays connected, the radio does not change channel, and the firmware advertises on the station
+  channel every 2 s for 120 s. Otherwise the radio steps through the legal channels of the country in
+  the order 1, 6, 11, then the rest ascending. It dwells 15 s on each channel after the network manager
+  confirmed it and advertises every 2 s. The window is the number of legal channels times 15 s (195 s for
+  13). Stepping stops joins and scans, the setup hotspot follows the channel, so a browser or Home
+  Assistant can disconnect, and Wi-Fi scans answer busy. These values replace the earlier 3 s dwell and
+  120 s window, which failed on the bench: a person needs 10 s or more to accept the prompt on the Touch.
+  Every message received while binding is logged at INFO with the admission result. No encrypted peer is
+  installed during the window, so the reply of an already paired Touch is not dropped; a window that ends without
+  a reply installs the previous peer again. A local unbind during a replacement window sends no unbind message.
+  The first plaintext bind reply from a unicast peer on a legal channel is accepted. The peer address comes
+  from the receive metadata. The stored channel is the channel of the reply.
+- After the reply the firmware installs the encrypted peer, sends the hello (`04/04`), then the link-up
+  pair (`05/05`, `08/05`) after the credentials or after 1 s, and persists the record. The Touch then polls
+  about once per second and the firmware answers each poll with the 67-byte status frame. A window that
+  ends without a reply restores the previous peer, or `disabled` without one. No automatic rediscovery
+  follows. Moving the Touch to another channel needs a new bind window.
+- The peer record is the eight-byte versioned blob `psfw/touch_peer`. A missing record means unbound. A
+  malformed or unreadable record disables the link with a notice and is never erased at boot. If the write
+  fails, the candidate stays live in this boot with `persist_ok` false and the write retries every 5 s. If
+  the erase fails, the runtime stays unbound, `persist_ok` is false, and a restart can restore the old
+  peer until the erase commits.
+- `touch_unbind` sends the unbind message (`04/05` with the body `5A A5`) once, then removes the peers.
+  Whether the Touch removes its entry after a locally sent unbind is inferred, not observed. An unbind
+  from the Touch (same message, exact two-byte body) unbinds the firmware the same way.
+- Wi-Fi credentials: the Touch can send a 103-byte record (SSID 33, password 65, two more fields that
+  are ignored) as raw `04/04`, raw `03/05`, or a framed command 8. It arrives only on the first bind. The
+  firmware saves the network only when no station SSID is stored, in one settings transaction, so it
+  never overwrites a network saved by the API. It never sets `setup_done`. The credentials are never
+  logged. A stored network gives an event-log notice and nothing else.
+
+### Messages and commands
+
+An application message has a 12-byte envelope (type, sender state, recipient magic, sender class, flags,
+destination, body length) and a body. The firmware accepts only the envelope shapes in the design, from the
+selected peer, with the exact lengths. AA frames are `AA cmd n data CRC-low CRC-high 5A A5` with CRC-16/MODBUS,
+low byte first (verified). A rejected message has no effect and does not refresh the link timer.
+
+| Touch command | Firmware action | Evidence |
+|---|---|---|
+| 1 poll | Reply with the 67-byte status frame | verified |
+| 2 selectors 0, 1, 3, 4 with 0 or 1 | `relay_set`, `auto_off_set`, `usb1_set`, `follow_set` | 0 to 3 verified, 4 inferred |
+| 2 selector 2 value 1 | Start or resume a Touch-owned countdown of `countdown_s`. Needs `auto_off` on, else it is refused and logged. A running Touch countdown is not restarted, and an API or Home Assistant countdown stays untouched. | decoded, bench pending (G22) |
+| 2 selector 2 value 3 | Pause the Touch-owned countdown (reason `touch_cmd`), keeping the remaining time | decoded, bench pending |
+| 2 selector 2 value 0 or 2 | Cancel the Touch-owned countdown | decoded, bench pending |
+| 2 selector 2 above 3 | Accepted and ignored | decoded |
+| 2 selector 1 value 0 | Auto-off off. It also ends a Touch-owned countdown. | decoded |
+| 3 index 0 or 1 | Bed or nozzle limit in degrees C: bits 1 to 7 of the value (the value shifted right by one) | observed |
+| 3 with bit 0 set | Same as bit 0 clear: the limit is bits 1 to 7. Bit 0 is a per-channel flag of unknown use; it is ignored and stored nowhere, and the status frame echoes the limit with bit 0 clear | decoded |
+| 4 four-byte duration, 1 to 86400 | Saves `pwr.countdown_s`. It never starts a countdown | verified examples |
+| 5 | Energy reset. It is not an unbind | observed |
+| 8 | Credential record, same policy as above | inferred |
+
+The status frame holds the relay in bit 0 of byte 0, the station IPv4 text (`0.0.0.0` while the station is
+down), voltage, current, power, energy, and frequency as little-endian float32, the relay, auto-off, mode,
+USB1, and follow bytes, the two limits multiplied by 2, and the duration twice. Mode is 2 while a peer is
+bound. An unavailable or non-finite value is zero in the frame and null in HTTP and Home Assistant. Energy
+is the committed total in the frame, and zero while it is null. The frame carries no lockout, trip, persistence, or
+channel conflict bit: the Touch cannot show them. An explicit Touch relay on after a trip clears the
+lockout under the same rules as the API. A TX failure never rolls back a command, and no command
+acknowledgement exists: the next poll shows the accepted state.
+
+The Touch countdown control is decoded from the stock image and has no bench confirmation (gap G22). When a Touch-owned
+countdown reaches zero, the relay goes off and `pwr.auto_off` is cleared and saved (stock parity); the change group
+`power` shows in the event log, not as an API answer. The countdown unit is seconds here, while the stock counts 0.1 s
+ticks, so the stock unit is an open bench item. The status frame is unchanged: it carries the duration twice and mode 2
+while a peer is bound, and it does not show a running Touch countdown. The link loss pause (`touch_lost`) applies only to
+a countdown that the Touch started.
+
+### Failure semantics
+
+| Failure | Result |
+|---|---|
+| ESP-NOW or the peer install fails | `error` is the transport text. Relay and protection are not affected. Commands answer `503`. |
+| Receive queue full | The new message is dropped and counted. The owner logs one throttled notice. |
+| Unknown or malformed message | No effect. A throttled serial line and at most one event-log notice per class every 5 s. Raw records and credentials are never printed. |
+| Channel conflict, priority `wifi` | The station stays on its channel. `channel_conflict` is true and the Touch link can become `lost`. |
+| Channel conflict, priority `touch` | The station does not join. The radio stays on the Touch channel. |
+| OTA | Output commands from the Touch are refused. Polls, status replies, and link supervision continue. |
 
 ## Energy
 
 The energy value follows one rule: report only a committed total that is readable and verified.
 
 - `power.meter.energy_kwh` is the last successful commit of the `energy` record, in kWh, and only
-  while energy counting is verified. It is never the RAM total.
-- Phase 3 keeps the counter mode unknown (gap G16). No pulse is added, so `energy_kwh` is always
-  `null` and the HA energy sensor is unavailable. Instantaneous values and protection still work.
+  while energy counting is on and the record is readable. It is never the RAM total. A device with no
+  record reports `0`.
+- The firmware counts with the HLW8110 `Energy_PA` register as a free-running 24-bit counter. The stock
+  EMUCON2 value `0x046D` sets `EPA_CA`, so a read does not clear it (datasheet EMUCON2 bit 10; bench
+  confirmation still open, gap G16). The first read after every meter init, including a recovery after a
+  silent chip, only sets a new baseline and adds nothing. A step of the counter backward by 2^23 or more
+  (the chip subtracts reverse or noise pulses with Pmode 00) adds nothing and moves the baseline.
+- The energy formula assumes HFConst 0x1000, the chip default. The meter reads register 0x02 at each init.
+  Another value turns energy counting off and logs an error; the meter and protection stay in service and
+  `energy_kwh` stays at the last committed total.
 - When the stored record is unreadable, the value is null. An explicit `energy_reset` repairs the
-  record, but the value stays null in phase 3 because counting is off. The firmware does not
-  silently reset a corrupt record.
+  record and the value becomes `0`. The firmware does not silently reset a corrupt record.
 - The record is written when at least 60 s passed since the last success and the RAM total is at
   least 10 Wh above the committed total, or when it is above at all and 30 minutes passed. One extra
   write happens before an OTA reboot.
 - An explicit reset commits zero before it reports zero. A failed reset keeps the old value and
-  reports `persist_failed`. With counting off, the reported value remains null after either result.
+  reports `persist_failed`.
 - A failed write keeps the old reported value and retries on a later check. Flash attempts are
   limited to at most one per minute.
 
@@ -516,7 +663,7 @@ false and retries every 5 s for that generation.
 At boot, a valid lockout record blocks `relay_boot` `on` and `last`. A missing record means no
 lockout. An unreadable, malformed, or unsupported-version record is fail-closed: it blocks the
 outputs and reports P4. An explicit on command admitted after the trip from the web API, Home
-Assistant, the logical button, or the phase 4 Touch clears the latch and the record and switches the
+Assistant, the logical button, or the Touch clears the latch and the record and switches the
 relay on. The event log names the source. No automatic path clears a lockout.
 
 Gap G21 remains: a power cut between the relay switching off and the lockout write, or a failed
@@ -549,20 +696,94 @@ While an upload runs:
 A protection trip during an upload is subject to the same lockout rules. A trip test on a live load
 is not part of phase 3.
 
-## Not in phase 3
+## Web UI
 
-- Panda Touch link, bind, unbind, status frame, and the `touch_*` commands.
-- Physical button input on GPIO6. The descriptor sets `button_gpio` to -1, and no code configures or
-  reads the pin. The logical button source exists for tests and phase 4.
-- Indicator light. Gap G1 is open.
-- Power page, setup wizard, and embedded light UI. The root page is a maintenance page.
-- Verified energy counting. Gap G16 gates it off.
+`GET /` serves one offline page (about 66 KB gzip at the time of writing; the build fails above 98,304 bytes).
+The page guards its routes by `GET /api/info` `features`, never by the product name:
+
+| Feature | Screens |
+|---|---|
+| `power` true | Power (`#power`), Home Assistant, Settings, and the PWR setup wizard. |
+| `touch` true | The Touch panel inside Power. It does not depend on the link state, so a lost link can still be unbound. |
+| `light` true | The light Status, Lights, Home Assistant, Settings, and the light setup wizard. A PWR never sends it. |
+
+The page uses only the routes of this document: `GET /api/info`, `/api/state`, `/api/settings`, `/api/log`,
+`/api/wifi/scan`, `POST /api/settings`, `POST /api/command`, `POST /ota`, and `GET /ws`. It sends no light or
+printer request. A `202` is shown as pending and is never replayed. After a transport error or a `503` it
+reads `GET /api/state`, because an output can already have changed.
+
+### Power page
+
+The Power tab opens a page titled **Power**, with the same shell as the light product and no Beacon. Its panels
+come in this order: **Outputs**, **Meter**, **Countdown**, **Auto power-off**, **Protection**, then **Panda Touch**
+when the device reports the `touch` feature.
+
+- **Outputs.** A **Relay** switch, a **USB1** switch that is disabled while **USB1 follows relay** is on, the
+  **USB1 follows relay** switch, and a **Relay after restart** select with Off, On, and **Last state**. Each row keeps
+  its own status line for a pending or failed command.
+- **Meter.** The live power reading with its freshness and the age of the oldest reading, then **Voltage**,
+  **Current**, **Frequency**, and **Energy** facts and a small **Reset energy** button with a confirm dialog. An
+  unavailable energy total adds a hint that names the reset as the repair.
+- **Countdown.** The state line (Idle, Running, or Paused) with the time left while one runs, a **Duration** field in
+  seconds with its error under it, **Start countdown** or **Restart countdown**, **Cancel countdown** while one runs,
+  and **Save as default**. The hint under the state names what switches the relay off.
+- **Auto power-off.** The switch, then the **Bed limit** and **Hotend limit** fields in °C. The fields and the switch
+  use one save line: a primary **Save**, disabled until a field differs from the saved value, a **Discard** that shows
+  only with a change, and the hint **Unsaved changes**. When the saved values change elsewhere during an edit, the
+  hint reads **Changed elsewhere** in the warning color and **Reload** replaces Discard.
+- **Protection.** **Overpower limit** with the limit in W and the **Overpower time** in s, **Sustained-load limit**
+  with the limit in W and the **Sustained-load time** in min, and **Off on meter failure** with the meter failure time
+  in min. Each row has a hint; the limit hints name the recorded peak and the longest time above the limit. One save
+  line covers the group, with the same Changed elsewhere and Reload behavior. Below it sit a small **Reset profile**
+  button and a danger **Emergency off** button, each with its own confirm dialog and status line.
+- **Panda Touch.** Shown while the `touch` feature is on. It reports the link state and the last message, offers
+  **Pair Touch** with its 195 s window hint, **Unpair** with a confirm dialog, and a **Channel priority** choice
+  between Wi-Fi and Touch with the matching hint.
+
+### Device settings page
+
+The Settings tab opens **Device settings**. Each group is a collapsible section whose summary shows the group name
+and a one-line current value; every group starts collapsed, except a group that holds a waiting change or a visible
+error, and a deep link opens its group and moves the focus to the heading. The power product shows Wi-Fi, Hotspot, Network name, Appearance and language, Firmware, Settings file,
+the event log under Advanced, and Restart or reset. It has no Light data source, no LED strip group, and no Reset
+lighting button; Factory reset keeps its danger look and its confirm text names the power settings.
+
+### Setup wizard
+
+The wizard has four stages: language, Wi-Fi, Home Assistant (optional), and finish. It has no printer or light
+stage. It saves Wi-Fi with `{"wifi":{...}}` and the broker with `{"ha":{...}}`, never with a `source` member.
+**Finish** sends `{"device":{"setup_done":true}}` and waits for the answer. The flag is stored on the device, not
+in the browser, so a reload or a restart keeps the setup done. A failed save keeps the wizard on Finish.
+
+`setup_done` decides the hotspot. With `wifi.ap_mode` `auto`, a saved network, and `setup_done` true, the next
+boot starts in station mode with no hotspot and joins at once. While `setup_done` is false, the hotspot stays on
+and a background join waits until the hotspot has had no client for 30 s. After a join, a completed auto setup
+keeps the hotspot while a client is on it and for 30 s after the address, then turns it off. Reconnect to the
+station address of the device after that. `ap_mode` `always`, `ap_mode` `off`, no saved network, a running bind
+window, and a Touch channel conflict are exceptions. The Touch can save a network on the first bind but never
+sets `setup_done`, so the wizard resumes at Home Assistant when the station is already connected.
+
+### Development mock
+
+`python3 ui/devserver.py --product pwr` serves the built page and fakes this API in memory, with the settings
+rules, the change groups, the family rejections, and the command statuses 200, 202, 400, 404, 409, and 503.
+`--setup` starts a fresh device. `--pwr-scenario` selects a fixture (for example `tripped`, `touch-lost`,
+`pending`, or `ota`), and `--pwr-safe-mode` serves the recovery fixture. The fixtures are not API routes. The mock models
+the route table and the status semantics only: it does not model the radio, the meter, or any hardware timing.
+
+## Not implemented
+
+- Bench confirmation of the Touch countdown control (gap G22) and of the button level on GPIO10 (gap G12). The button
+  has no API: a short press toggles the relay, a hold of 3 to 10 s opens the Touch bind window, and a hold over 10 s opens
+  the hotspot until restart (DESIGN section 6.6).
+- Hardware confirmation of the status LED (gap G1): the pin, bus, and encoding are decoded from the stock image, and the colour order and part are inferred.
+- Bench confirmation of energy counting (gap G16): the datasheet says the counter is free-running, but no device has run it.
 - USB recovery. The install package has no USB file or procedure.
 - Hardware validation of any kind. Feasibility gate 1 has not run.
 
 ## Limits and non-guarantees
 
-- Phase 3 has no hardware result. The relay and USB1 behavior, the meter wiring, and the protection
+- Phases 3 and 4 have no hardware result. The relay and USB1 behavior, the meter wiring, and the protection
   timing are unverified on a device.
 - The firmware protection is a backup to the breaker, the printer and heater protections, and a
   smoke alarm. It is not a fire-safety certification. It samples once per second and cannot clear a

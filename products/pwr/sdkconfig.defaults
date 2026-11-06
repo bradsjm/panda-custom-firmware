@@ -52,3 +52,6 @@ CONFIG_ESP_SYSTEM_IN_IRAM=y
 CONFIG_SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM=y
 # Lets Wi-Fi interrupts run during a flash write. Pairs with the Wi-Fi IRAM options off. Check on hardware (gap G17).
 CONFIG_SPI_FLASH_AUTO_SUSPEND=y
+
+# The status LED uses SPI2 with polling transfers only (pwr_indicator.c), so its interrupt handler stays in flash and saves IRAM.
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n

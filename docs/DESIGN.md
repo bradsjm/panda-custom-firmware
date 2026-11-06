@@ -204,7 +204,7 @@ Release acceptance requires the app to fit the V1 OTA slot of `0x1F0000` bytes (
 The shared component builds two product families from one source tree. Each product
 `CMakeLists.txt` sets `PD_FAMILY` to `light` or `power` before the ESP-IDF project include. The
 component rejects an unset or other value, builds the core for both families, builds the light
-sources only for `light`, and embeds the light UI asset only in a light build. It exports exactly one
+sources only for `light`, and embeds the one shared UI asset in both families. It exports exactly one
 PUBLIC definition, `PD_FAMILY_LIGHT=1` or `PD_FAMILY_POWER=1`. A power build also adds the product
 main directory to the include path for `pwr_types.h`. The descriptor `family` member is constant
 metadata; the firmware refuses a descriptor that does not match the build family before any family
@@ -256,7 +256,7 @@ These capabilities come from the projects' own documentation. ([Preact][preact],
 
 **Use Preact with Vite.** The page is typed TSX with one store of signals, and the screens are components. `vite-plugin-singlefile` inlines the script and the stylesheet into one HTML file, `ui/pack.cjs` gzips it into `components/pd_common/www/index.html.gz`, and the firmware embeds that file. The build needs Bun on the host for `bun install` and `bun run build`. No CDN, remote fonts, framework router, or service worker is needed.
 
-Target **80 KiB gzip**, with **100 KiB as the initial ceiling** for all HTML, JavaScript, CSS, icons, and text tables. Serve bytes from flash without expanding them into device RAM. The stock V2 UI is 62,952 bytes compressed, so this is a reasonable target, not a proven replacement size. ([hardware.md](hardware.md#web-ui))
+Limit **96 KiB gzip** (98,304 bytes), enforced by `ui/pack.cjs` for the one bundle that the light and power products both embed (raised from 80 KiB on 2026-11-06, when the light UI redesign joined the power UI), for all HTML, JavaScript, CSS, icons, and text tables. Serve bytes from flash without expanding them into device RAM. The stock V2 UI is 62,952 bytes compressed, so this is a reasonable target, not a proven replacement size. ([hardware.md](hardware.md#web-ui))
 
 ## 5. Printer integration
 
@@ -450,9 +450,9 @@ The selected source decides the light mode (`light.mode`):
 
 | Source | Light mode | Music |
 |---|---|---|
-| `none` (standalone) | `manual` (UI name **My color**) or `music` | Music mode |
+| `none` (standalone) | `manual` (UI name **Custom color**) or `music` | Music mode |
 | `bambu` or `ha` (connected) | `printer` | Only `light.idle_music` (UI name **Between prints**) |
-| `ddp` (receiver) | `manual` (UI name **My color**) | None. The microphone stays off. |
+| `ddp` (receiver) | `manual` (UI name **Custom color**) | None. The microphone stays off. |
 
 - **Validation.** Settings validation rejects every other pair with HTTP 400. The messages are `light.mode must be printer while a printer source is set`, `light.mode must be manual while the source is ddp`, and `light.mode must be manual or music while the source is none`. A rejected patch changes nothing.
 - **Source change.** A patch that changes `source` and does not set `light.mode` also sets the mode. A printer source gives `printer`, and `idle_music` keeps its value. Source `ddp` gives `manual`, also after source `none` with `music`. Source `none` gives `manual`, but an old `music` mode stays `music`.
@@ -460,7 +460,7 @@ The selected source decides the light mode (`light.mode`):
 - **Reset lighting.** All light settings go back to the defaults. Then the same rule sets the mode: `manual` for source `none` and `ddp`, `printer` for a printer source.
 - **No audio.** A product without audio has no music mode. The music entry in the table does not apply to `jetpack_v2`.
 - **Errors.** A live printer error can occur only in printer mode, because only a printer source gives printer data.
-- **Idle light with `ddp`.** `light.idle_music` has no effect. The light between streams is the My color profile (`light.manual`). Set its profile brightness to `0` to keep the bar dark between streams.
+- **Idle light with `ddp`.** `light.idle_music` has no effect. The light between streams is the Custom color profile (`light.manual`). Set its profile brightness to `0` to keep the bar dark between streams.
 
 ### Profiles and effects
 
@@ -554,7 +554,7 @@ Apply these rules in this order. The first rule that matches drives the bar:
 10. The printer link problem: printer mode and link `offline`, `auth_failed`, or `stale`.
 11. The unknown dim-blue breathing: printer mode and link not live, or phase unknown. This comes before idle music.
 12. Idle music.
-13. The known printer state profile, or My color.
+13. The known printer state profile, or Custom color.
 
 Preview never changes the actual printer snapshot. Other modes have no printer data, so they never show a printer error. Standby applies only when idle. It does not disconnect Wi-Fi or stop status reception. For the boot check, the receiver stream, and the printer problem light, `light.state` reports `idle`.
 
@@ -723,7 +723,8 @@ in progress. A running upload postpones the 10 minute restart.
 **History.** The firmware saves each crash, hang, and switch in NVS namespace `psfw`, key `boots`. It keeps the
 last 5 and writes only on a bad boot. At start it replays them into the event log, for example
 `Earlier restart: hang in 0.4.0 (app0)`. Brownout resets are logged but do not count. The Device settings page
-shows **Boot the other version** for any valid inactive slot. It keeps **Return to stock** for the stock app.
+shows **Boot the other version** for any valid inactive slot under Advanced. It keeps **Return to stock** for
+the stock app.
 
 Limits: a crash before `pd_bootguard_start()` runs is not counted by this code. This includes early init and a
 bad image that the bootloader cannot load. The bootloader already tries the other slot for an image it cannot
@@ -754,37 +755,98 @@ The UI has four tabs and one first-run flow, the **Setup wizard**:
 
 | Tab | Content |
 |---|---|
-| Status | Notes, printer phase, progress, remaining time, temperatures, source and link status, the print lifecycle, and printer details. Without a printer source it says that the bar shows My color, music, or a DDP stream, with links to Lights and to printer setup. |
+| Status | Notes, printer phase, progress, remaining time, temperatures, source and link status, the print lifecycle, and printer details. Without a printer source it says that the bar shows the custom color, music, or a DDP stream, with links to Lights and to printer setup. |
 | Lights | Power, brightness, Now showing, and the light settings that the data source allows. A link opens the Customize printer lights page. |
 | Home Assistant | Broker connection, discovery, the entities that HA will see, and the automation for the HA source. |
-| Settings | The Device settings page: Wi-Fi, Light data source, LED strip, hotspot, hostname, look and language, firmware, settings file, log, and restart or reset. |
+| Settings | The Device settings page: Wi-Fi, Light data source, LED strip, hotspot, hostname, Appearance and language, firmware, settings file, log, and restart or reset. |
 
 On a phone the tabs are a bottom bar with an icon over each label. From 900 px they are text tabs in the header. The Customize printer lights page has no tab. The Lights tab stays marked while it shows.
+
+Every settings form uses one save line: a 44 px primary **Save**, disabled until a field or switch differs from the
+saved value, with a spinner in Save while the save runs. While a change waits, **Discard** and the hint **Unsaved
+changes** join the line and leave it with the change; Discard returns the form to the saved values and moves the
+focus to the first field or switch. An empty password or access code keeps the saved one, a hint under the field
+tells so, and a typed value counts as a change because the saved one never shows. The Home Assistant page has one
+broker form.
+
+After a save, the status line beside Save follows the broker state: **Connecting…** with a spinner in the neutral
+text color, the connected line in green only for a confirmed connection, the broker error in red, and a neutral
+**Saved** line when the save turns Home Assistant off. A broker failure note carries a collapsed **What to check**
+disclosure. In the Advanced source row, **Change** opens Settings at Light data source and moves the focus to that
+heading.
+
+### Status page
+
+The page reads the notes, the state panel, the light power switch in its own panel, the printer group, then the
+lifecycle diagram. This order holds at every width, so a phone shows the printer and the connection without a scroll
+past the vertical spine. The power panel is named by the light, so the printer group holds only printer facts. The
+facts name the heater **Hotend**, the light state **Idle**, and the remaining time reads **ends at <time>** with the
+arrival time. The lifecycle group shows without Advanced. It needs a printer source. With a
+configured printer, each
+node is a link that opens that state's editor on the Customize printer lights page, and the diagram is a group
+of links rather than a list.
+
+The Connection row of a bound Bambu printer shows the link word and the last update. Advanced adds the sharing
+role, the relay address when another device relays, the sharing detail, the signal, and a collapsed
+**How the relay is chosen** disclosure.
+
+The Printer row shows the model by its product name, once: the model is left out when the printer name already
+contains it. It drops a link value that the Connection row already names, so the row keeps only the status dot.
+The **Change** links of the Connection row and the source row open Settings at Light data source and move the focus
+to that heading; their screen-reader names read **Change printer connection** and **Change light data source**. On the
+Home Assistant page, the Change link of the Printer data from Home Assistant row carries the same name and tooltip,
+**Change light data source**.
+Paused and Error carry the hidden parenthetical `(can happen while printing)`.
+
+With an unknown print phase, the phase line under the state word follows the link: a live link waits for the first
+report, an `offline`, `auth_failed`, or `stale` link reads `The bar breathes magenta until the printer data
+returns.` (the ring on a ring product), and another link says that the bar shows the Idle light until the first
+print state arrives.
+
+The failure notes end with a collapsed **What to check** disclosure after their action. An offline printer lists
+that the printer is on and on the same Wi-Fi, the fixed-address check when the address is fixed, and the LAN access
+check. A refused access code lists the code check and the LAN access check.
 
 ### Lights page
 
 The top panel holds the **Light bar** power switch, **Brightness**, and the **Now showing** row. The rest of the page follows the data source and its mode rules (section 7, Modes and the data source):
 
-- **Standalone** (source None). **What the bar shows** offers **My color** or **Music**. My color shows a
+- **Standalone** (source None). **What the bar shows** offers **Custom color** or **Music**. Custom color shows a
   preview strip and the effect, color, brightness, and speed fields. Music shows the music block. It has the
   microphone state, a live level meter with a beat mark, and the music profile fields.
-- **Connected** (Bambu or HA source). The bar always shows printer status, so the page has no mode choice. It shows the four theme cards (Classic, Calm, Party, Work light) and a **Customize printer lights** link. The link shows only with a configured printer: a Bambu source with a serial, or the HA source. When the printer lights match no theme, no card is selected and a hint says that a theme replaces them. **Between prints** is a wide segmented control with **Idle light** and **Music**. Music shows the music block in the same panel.
-- **Receiver** (source `ddp`). The bar shows colors from a DDP sender. The page shows the My color fields under
+- **Connected** (Bambu or HA source). The bar always shows printer status, so the page has no mode choice. It shows the four theme cards (Classic, Calm, Party, Work light) and a **Customize printer lights** link. The link shows only with a configured printer: a Bambu source with a serial, or the HA source. When the printer lights match no theme, no card is checked and a hint says that a theme replaces them. **Between prints** is a wide segmented control with **Idle light** and **Music**. Music shows the music block in the same panel.
+- **Receiver** (source `ddp`). The bar shows colors from a DDP sender. The page shows the Custom color fields under
   the title **Between streams**. The hint is `Set brightness to 0 to keep the bar dark between streams.`
-  There is no My color or Music choice.
+  There is no Custom color or Music choice.
 
-On a ring product, the My color and theme card previews draw a ring of the product LED count instead of the strip.
+On a ring product, the Custom color and theme card previews draw a ring of the product LED count instead of the strip.
+
+The speed field hides for the Solid effect, which does not move, in every profile editor and in the logo editor.
+
+In the Connected case, the theme cards are a radio group labelled by the **Theme** heading. Each card previews its
+Idle, Printing, and Error light, and each preview carries its state name. One card is in the Tab order: the checked
+card, or the first card when none is checked. The arrow keys move to the previous or next card, wrap at the ends,
+and check it at once; that pick saves after the focus rests on the card for 600 ms, or at once when the focus leaves
+the group or the page changes. Space, Enter, a click, and a tap check and save at once. A pick offers **Undo** in a
+toast that stays 8 s. Picks made while that toast shows form one run, and Undo saves back the lights from before the
+first pick, then moves the focus to the checked card, or to the first card when the lights match no theme. After the
+toast closes, the next pick starts a new run. A pick of the theme that already matches the saved lights shows no
+toast. A toast with an action closes when the page changes, because the action belongs to the page that showed it.
+While the Undo toast shows, the Customize printer lights link stays clear of it: each size change of the page checks
+again, and the page scrolls up only by the overlap plus 8px.
 
 Every change on the Lights page saves at once with a partial `POST /api/settings`, so the page has no Save button. Sliders and color pickers save 500 ms after the last move. An edited control keeps the user's value until its save ends, so a state update does not move it under the finger. A save status in the Beacon caption shows Saving…, then Saved for 2 s or Not saved for 5 s. A refused change also shows a "Not saved: <reason>" toast, and the control returns to the saved value.
 
 **Now showing** names what drives the bar, its effect, and one sentence that tells why. It follows the firmware precedence of section 7.
 
 - With source `ddp` and `light.stream` true, it names **Receiver** and the reason `A DDP sender is streaming colors.`
-- With source `ddp` and no stream, it names **My color** and the reason `No stream. The bar shows My color.`
+- With source `ddp` and no stream, it names **Custom color** and the reason `No stream. The bar shows the custom color.`
 - With a printer source and link `offline`, `auth_failed`, or `stale`, it names the printer problem light and uses the existing link reason text. That light is magenta breathing.
 - With a printer source, the chosen light is a live error, Music between prints, the Finished hold, the Idle
   light without printer data, or the light of the printer state.
-- With source `none`, it is My color or Music.
+- With source `none`, it is Custom color or Music.
+
+On a ring product, the reason for a printer state reads `The ring color follows the printer state.` The state name and the effect do not change.
 
 A preview or the color test adds a Stop button. A live error shows in the error text color.
 
@@ -792,35 +854,100 @@ For the Now showing kinds preview, state, hold, error, and manual, the Beacon an
 
 ### Customize printer lights page
 
-The Lights page link opens it. A **Back to Lights** link sits above the title. Without a configured printer the page address opens Lights. The page has no theme cards. It holds an info note, **Each printer state**, and **Timers** (Finished hold and Standby after idle). Each printer state uses the lifecycle diagram as a state picker. On a ring product, each node previews its state on a ring of the product LED count instead of the mini strip. The editor of the picked state sits under it, with **Preview on device**.
+The Lights page link opens it. A **Back to Lights** link sits above the title. Without a configured printer the
+page address opens Lights. The page has no theme cards. It holds an info note, **Each printer state**, and
+**Timers** (Finished hold and Standby after idle). Each printer state uses the lifecycle diagram as a state picker.
+On a ring product, each node previews its state on a ring of the product LED count instead of the mini strip.
+
+The editor of the picked state sits under it. Under the editor heading, a preview shows the light of that state on
+the product form, a ring of the product LED count or a 20-LED strip, with the live fan and heater inputs and the
+60% progress fill of Printing. It follows each edit. For Idle with Between prints set to Music, it draws the music
+color pulse. **Preview on device** sits under the fields.
 
 When Between prints is Music, the Idle node reads **Music mode** and previews the music color. Its editor is replaced by one line with a link to the Lights page.
 
-Edits stay in a draft until Save. A Save bar shows with Unsaved changes, **Discard**, and **Save**. The saved
-settings can change elsewhere during an edit, for example in another browser or from HA. Then the bar reads
-**Changed elsewhere** and offers **Reload** in place of Discard. Save still writes the draft.
+Every edit saves at once, as on the Lights page, so the page has no Save button. A select or a switch saves on
+change. A slider or a color drag saves 500 ms after the last move, and closing the color picker saves at once. The
+Beacon save status applies: Saving…, then Saved for 2 s or Not saved for 5 s. A refused change shows the "Not
+saved: <reason>" toast and the control returns to the saved value. An edited control keeps the user's value until
+its save ends, so a state update does not move it under the finger.
+
+**Undo changes** sits in the back-link row while the lights or the timers differ from the settings that the page
+showed when it opened. It saves those opening lights and timers back at once, then hides and moves the focus to the
+page heading. Every opening of the page takes a new snapshot, so Undo changes covers that visit only. Below 380 px the
+button shows the short word **Undo** with its icon, while its name stays **Undo changes**; the back link and the
+button keep one line. The back-link row keeps its height when the button shows or hides.
+
+While the lifecycle picker shows its vertical spine, a pick scrolls that state's editor into view and moves
+the focus to its heading. **Back to states** in the editor returns to the picked node and moves the focus back
+to it. The two **Timers** selects share one width, so they align and the longest choice fits. With reduced motion
+both scrolls are instant and every preview shows one still frame: Breathing stills at its peak and Strobe in its
+on phase, so a preview never reads as off.
 
 ### Device settings page
 
-The Settings tab opens **Device settings**. **Light data source** holds the source picker in this order: Printer directly (recommended), Home Assistant, Receiver (DDP compatible), and None (My color or music). The Receiver choice carries the note `WLED or another DDP sender streams colors to the light bar. Between streams the bar shows My color.` A new pick shows a Save button and saves only on Save. The mode then follows the source change rule in section 7. Under the picker are the controls of the saved source:
+The Settings tab opens **Device settings**. Each group is a native collapsible section. Its summary row shows the
+group name and a one-line current value, such as the joined network or the saved source, with a chevron that turns
+down while the group is open. The list of summaries is the page index. Every group starts collapsed; a group stays
+open when the page shows again if it holds a waiting change, a chosen firmware file, a running action, or a visible error, and a deep link
+from another page opens its group and moves the focus to its heading. A group that Advanced hides gives way to the
+nearest shown group. The color scheme control is **Appearance**, with System, Light, and Dark; the header theme button switches light and dark appearance.
+
+**Light data source** holds the source picker in this order: Printer directly (Bambu Lab) with the recommended tag, Home Assistant, Receiver (DDP compatible), and None (custom color or music). The Receiver choice carries the note `Receives colors from WLED or another DDP sender (shows the custom color between streams).` A new pick shows the save line: a primary Save, Discard, and the hint **Unsaved changes**; the line hides once the
+pick matches the saved source again. Save saves only on Save. Discard returns the picker to the saved source and
+moves the focus to it. The mode then follows the source change rule in section 7. Under the picker are the controls of the saved source:
 
 - **Printer directly.** The page shows the printer and its link state, the address, and the access code. The
-  address has **Find the printer address automatically** (default on) and a fixed IP field. The page also shows
-  the connection details under Advanced and **Change printer**. That button opens the Setup wizard at the
-  printer step.
+  address has **Find the printer address automatically** (default on) and a fixed IP field. Its hint reads
+  `Finds the printer again when its address changes (printer on the same Wi-Fi).` The fixed IP save line is
+  disabled until the address differs from the saved one, and it sits under the field. The access code save line is
+  disabled until a code is typed, because the saved code never shows; Discard clears the field. The page also shows
+  the connection details under Advanced and **Change printer**. That button opens the Setup wizard at the printer
+  step.
 - **Home Assistant.** The input topic, the age of the last status, and a link to the Home Assistant page.
 - **Receiver (DDP compatible).** The page shows one line, `Listening for DDP on UDP port 4048.`, and a WLED
   hint. In WLED, open LED Preferences. Add a `DDP RGB (network)` output with this light bar's IP address,
   start 0, and length equal to the LED count.
 - **None, or a Bambu source without a printer.** A line that names what the bar shows, and **Connect a printer**.
 
-The **LED strip** section shows only with Advanced. It holds the number of LEDs (1 to 100), the color order with **Test**, Reverse direction, and the power limit (100 to 1,200 mA). It has its own Save and Discard. Test saves a changed strip first, then runs the 15 s color test.
+The **LED strip** section shows only with Advanced. On a ring product it reads **LED ring**. It holds the number of LEDs (1 to 100), the color order with **Test**, Reverse direction, and the power limit (100 to 1,200 mA). It has its own save line: a primary Save, a Discard that shows only with changes, and the hint **Unsaved strip changes** (**Unsaved ring changes** on a ring product) while a change waits. Test saves a changed strip first, then runs the 15 s color test. The LED count hint names the product count, 25 on the bar and 12 on the ring. The power limit hint names the LED count and the full-white draw at 60 mA per LED; on a ring product it says that the ring dims all colors to stay under the limit.
 
-**Restart or reset** holds Restart, **Reset lighting**, Factory reset, and **Run the setup wizard again**. Reset lighting sets every light setting, the LED strip included, to its default and then sets the mode from the source (section 7).
+The **Other app slot** row shows only with Advanced. A valid slot adds a button: **Return to stock** when the slot
+holds the stock firmware, and **Boot the other version** otherwise.
+
+A saved password or access code shows the placeholder **Saved**, and a hint tells that an empty field keeps the
+saved value. A field with a hint or an error is a `div.field` with a `label.lbl` that names its control and holds
+only the field name; hints and errors sit outside the label and describe the field.
+
+The **Hotspot** form and the **Hostname** form use the save line too: Save is disabled until a field differs from
+the saved value, and an empty hotspot password keeps the saved one. Discard returns the form to the saved values and
+moves the focus to the first field. The hotspot save line carries its consequence hint after the unsaved hint.
+
+The Wi-Fi group holds **Run the setup wizard again** under the network controls; the link opens the wizard at step 1. **Restart or reset** holds Restart, **Reset lighting**, and Factory reset. Reset lighting keeps the danger look of Factory reset and sets every light setting, the LED strip included, to its default, then sets the mode from the source (section 7).
 
 ### Setup wizard
 
-The Setup wizard has four steps: select language, join Wi-Fi, connect the printer, and All set. The printer step picks the source, then binds the printer or configures HA input. With Receiver, the printer step completes without a printer. With None, it says that the bar shows My color or music, set on the Lights page. The Beacon caption reads "Setup wizard" with the step number. The wizard hides the tabs and the Advanced switch. After the first setup, a close button in the header leaves it.
+The Setup wizard has four steps: select language, join Wi-Fi, connect the printer, and the result summary. Step 1 says what setup needs: the Wi-Fi password and, for a direct printer connection, the printer access code, which is on the printer screen. The
+printer step shows the direct printer choice first, with its found printers under it; each found printer shows
+its model by its product name, such as P1S. Home Assistant, Receiver, and None sit in a collapsed
+**Other data sources** disclosure. It opens when one of them is the picked source and closes when Printer
+directly is picked. If the user closes it while one of them is picked, that choice alone shows in a panel under
+the summary, so the radio group stays reachable by Tab; opening the disclosure shows all three choices inside.
+The step picks the source, then binds the printer or configures HA input. With Receiver or None, the printer step completes without a printer. With None, it says that the bar shows the custom color or music, set on the Lights page. The Beacon caption reads "Setup wizard"; the step number shows above the step title. The wizard hides the tabs and the Advanced switch. After the first setup, a close button in the header leaves it.
+
+Each step has one primary button. Step 2 offers Next only while the bar is on the configured network. Otherwise
+it offers a secondary **Skip** that opens step 3. **Pick again** reopens the join form with the typed network name
+and password. After a successful join, step 2 hides the network list, shows the joined network result with
+**Change network**, and moves the focus to Next in view. **Change network** shows the list again with no network
+picked and moves the focus to the first row. A Join hides the form with the focused Join button, so the wait note
+takes the focus and scrolls into view; the note keeps the focus when it turns into the result.
+
+Step 3 offers Next only when the picked source is complete. Receiver and None save the source on Next. Home Assistant needs the broker connection from this step, or an enabled HA source. A Bambu printer needs a live link to the bound printer. A bound Bambu printer without a live link adds the secondary **Continue without a connection**, which opens step 4; after a refusal that button becomes a text link under the What to check list. A refused access code moves the focus to the access code field and is not offered as a value to keep: the
+form shows no **Saved** placeholder and no keep hint, and an empty retry returns the 8-character error. During and after the first Connect, and after a refusal, the access code field shows no keep hint, because only a live link proves a saved code. After a bind attempt without a refusal, the status line follows the printer link, so a wait result can later read as the live or the refused result. After the wait, the focus moves to **Next** on a live link and back to **Connect** otherwise.
+
+Step 4 shows one row for Wi-Fi and one row for the printer data. The row labels are bold. Each row keeps the status dot and, when the row did not succeed, a **Change** button on the label line. **Change** opens the failed step. The result text below the label wraps. **Go to status** is primary when both rows succeed. When a row failed it is secondary, so the **Change** buttons stand out. The title reads **Setup complete** when both rows succeed and **Setup not complete** otherwise. When both rows succeed, the lead starts with `The light bar now shows the printer state. Pick a theme on the Lights page.`, or the ring on a ring product; with another source it names the color or stream. When setup is not complete, the lead starts with `Use Change to fix a failed item now, or fix it later on the Settings page.`
+
+While the saved Bambu printer link is `offline`, `auth_failed`, or `stale`, step 3 and step 4 show the hint `The bar breathes magenta when the printer is offline, sends no updates, or refuses the access code.` The ring product names the ring. In step 3 the hint sits beside the bind result while the form is open, under the found printers while the form is closed, and at the end of the step when another source is picked. A `connecting` or `waiting` link shows no hint, because the bar shows the dim-blue breathing.
 
 The Wi-Fi step shows a result or a timeout message within 20 seconds of the Join tap. It tells the user to
 stay on the hotspot and shows the numeric hotspot address. The hotspot stays on until setup is done. A phone
@@ -830,14 +957,23 @@ continue at the hostname or the new IP address. A setup page that opens while th
 Wi-Fi resumes at the printer step. A Join with unchanged settings sends the retry command. HA bar discovery
 is optional and does not block direct printer setup.
 
+A failed join of a network with a password reopens the join form with the network name and password kept, the
+focus on the password field, and the error under it. A wrong password reads `Wrong password. Check it and join again.`
+and lists the 2.4 GHz and password checks. A failed join of an open network shows the error note with
+**Pick again**. The form that reopens after a failure shows no **Saved** placeholder and no keep hint, and an
+empty password asks for the password. A refused access code on Setup and Status, that error note, the timeout note,
+and the offline printer note each offer a collapsed **What to check** disclosure after their text or action. It
+lists the 2.4 GHz, password, and router checks that apply to a Wi-Fi failure; the code and LAN access checks for a
+refused access code; and the printer, fixed-address, and LAN access checks for an offline printer.
+
 ### Advanced and preview
 
-The header **Advanced** switch shows troubleshooting details and rare settings. These are printer details on
-Status, the HA base topic and source row, the printer connection details, the LED strip section, the hotspot
-address, firmware details, and the event log. Normal controls stay visible. No essential setup depends on
-Advanced.
+The header **Advanced** switch shows troubleshooting details and rare settings. These are the source row and
+the relay rule on Status, the HA base topic and source row, the printer connection details, the LED strip
+section, the hotspot address, firmware details, the other app slot row, and the event log. Normal controls stay
+visible. No essential setup depends on Advanced.
 
-Live preview has two parts: a browser strip preview and an explicit **Preview on device** action. Device preview lasts 15 seconds and has a Stop action in the Beacon and in Now showing. A new job or live error cancels it. The preview command never writes settings or publishes a fake printer state to HA. The Preview on device button saves a changed draft first.
+Live preview has two parts: a browser strip preview and an explicit **Preview on device** action. Device preview lasts 15 seconds and has a Stop action in the Beacon and in Now showing. A new job or live error cancels it. The preview command never writes settings or publishes a fake printer state to HA.
 
 Use `/api/info`, `/api/state`, `/api/settings`, and `/api/command` as the small HTTP interface. Preview is a command. `/ws` sends confirmed state changes and preview results. Settings requests validate the complete change before applying it. API paths return JSON errors, not captive redirects. Browser reconnect starts with a full snapshot. The exact contract is in [`API.md`](API.md).
 

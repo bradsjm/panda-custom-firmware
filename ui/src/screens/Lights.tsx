@@ -1,27 +1,32 @@
 /* The Lights page for everyday use: power, brightness, and Now showing, then the light settings that the printer source allows.
- * With source none the user picks My color or Music. With ddp the page edits My color as the light between streams.
+ * With source none the user picks Custom color or Music. With ddp the page edits the custom color as the light between streams.
  * With a printer source the bar always shows printer status: themes, a link to Printer lights, and Between prints.
  * A product with a logo light splits the page into Ring and Logo tabs. Without audio, music mode and Between prints hide.
  * Every change saves at once with a partial POST /api/settings, so the page has no Save bar. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import type { Fx, LightMode, LogoSettings, Profile } from '../api/types';
+import type { Fx, LightMode, LightSettings, LogoSettings, Profile } from '../api/types';
 import { cmd } from '../api/http';
 import { t } from '../i18n';
 import { audioLines, chevronRight, eye, lightbulb, power, square } from '../icons';
 import { useAutoLight, type LightPatch } from '../lib/autoLight';
-import { effSpeed, fxFrame, lift, liveTemp, parseFrame } from '../lib/fx';
+import { lift, parseFrame } from '../lib/fx';
 import { fxName } from '../lib/format';
 import { nowShowing } from '../lib/now';
-import { THEMES } from '../lib/themes';
+import { THEMES, themeOf, type ThemeId } from '../lib/themes';
 import { cfg, connected, features, info, logoFxs, printerSet, receiver, screen, st } from '../store';
 import { Icon } from '../parts/Icon';
 import { LedStrip, LightPreview } from '../parts/LedStrip';
+import { previewFrame } from '../parts/Lifecycle';
 import { MusicBlock } from '../parts/MusicBlock';
 import { PowerSwitch } from '../parts/PowerSwitch';
-import { ProfileFields } from '../parts/ProfileFields';
-import { ThemeCards } from '../parts/ThemeCards';
-import { toast } from '../parts/Toast';
+import { ProfileFields, usesSpeed } from '../parts/ProfileFields';
+import { focusThemeTab, ThemeCards } from '../parts/ThemeCards';
+import { keepClearOfToast, toast, toastShows, type ToastAction } from '../parts/Toast';
+
+/* The theme picks of one run, from the first pick until its Undo toast closes: the Undo action that shows, and the printer lights
+ * before the first pick, which that Undo restores. Null when no theme toast shows. */
+let themeRun: { act: ToastAction; from: LightSettings['states'] } | null = null;
 
 /* The choices of what the bar shows without a printer source, in order, with their icons. */
 const CHOICES: { k: 'manual' | 'music'; icon: string }[] = [
@@ -62,7 +67,8 @@ const TABS: readonly LightsTab[] = ['ring', 'logo'];
 /* The open view. */
 const tab = signal<LightsTab>('ring');
 
-/* The Ring and Logo tabs. Arrow keys, Home, and End move between them, as in the WAI-ARIA tabs pattern. */
+/* The Ring and Logo tabs, drawn as text tabs on a hairline (.ltabs), so they differ from a segmented mode toggle. Arrow keys,
+ * Home, and End move between them, as in the WAI-ARIA tabs pattern. */
 function LightTabs({ ringLabel }: { ringLabel: string }): JSX.Element {
   /* onKey: moves to the previous, next, first, or last tab and focuses it. */
   const onKey = (e: KeyboardEvent): void => {
@@ -77,7 +83,7 @@ function LightTabs({ ringLabel }: { ringLabel: string }): JSX.Element {
     document.getElementById(`lt-${TABS[to]}`)?.focus();
   };
   return (
-    <div class="seg ltabs" role="tablist" aria-labelledby="h-lights">
+    <div class="ltabs" role="tablist" aria-labelledby="h-lights">
       {TABS.map(k => (
         <button
           key={k}
@@ -109,9 +115,10 @@ function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: bo
           <div class="grow"><b id="logoL">{t('logo')}</b><small>{t('logo_h')}</small></div>
           <input type="checkbox" role="switch" id="logoPower" aria-label={t('logo_on')} checked={lg.power} onChange={e => set({ logo: { power: e.currentTarget.checked } })} />
         </div>
+        {/* The slider takes its name from the label word and its spoken value from aria-valuetext, so the visible output stays silent. */}
         <label class="field">
-          <span><span>{t('brightness')}</span> <output>{lg.brightness}%</output></span>
-          <input type="range" min="0" max="100" id="logoBri" value={lg.brightness} onInput={e => set({ logo: { brightness: +e.currentTarget.value } }, true)} />
+          <span><span id="logoBriL">{t('brightness')}</span> <output aria-hidden="true">{lg.brightness}%</output></span>
+          <input type="range" min="0" max="100" id="logoBri" value={lg.brightness} aria-labelledby="logoBriL" aria-valuetext={`${lg.brightness}%`} onInput={e => set({ logo: { brightness: +e.currentTarget.value } }, true)} />
         </label>
         <div class="editor" id="logoEd">
           {/* The preview shows the live logo frame from the device, pixel 0 on the left, with dim values lifted like the drawn light. */}
@@ -130,10 +137,15 @@ function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: bo
                 <span class="mono" data-hex>{lg.color}</span>
               </span>
             </label>
-            <label>
-              <span class="lbl">{t('speed')} <output>{lg.speed}</output></span>
-              <input type="range" min="1" max="100" value={lg.speed} data-lk="speed" onInput={e => set({ logo: { speed: +e.currentTarget.value } }, true)} />
-            </label>
+            {/* The logo speed hides for an effect without motion, as in the profile fields. */}
+            {usesSpeed(lg.effect)
+              ? (
+                <label>
+                  <span class="lbl"><span id="logoSpdL">{t('speed')}</span> <output aria-hidden="true">{lg.speed}</output></span>
+                  <input type="range" min="1" max="100" value={lg.speed} data-lk="speed" aria-labelledby="logoSpdL" onInput={e => set({ logo: { speed: +e.currentTarget.value } }, true)} />
+                </label>
+              )
+              : null}
           </div>
         </div>
       </div>
@@ -152,25 +164,49 @@ export function Lights(): JSX.Element | null {
   const f = features.value;
   const audio = f.audio;
   const ringLabel = t(f.ring ? 'ring' : 'light_bar');
-  /* con: true with a printer source, so the bar shows printer status; rx: true with the DDP receiver, which allows only My color;
+  /* con: true with a printer source, so the bar shows printer status; rx: true with the DDP receiver, which allows only the custom color;
    * choice: what the bar shows. */
   const con = connected.value;
   const rx = receiver.value;
   const choice: LightMode = con ? 'printer' : !rx && audio && v.mode === 'music' ? 'music' : 'manual';
-  /* manualTitle: the title of the My color editor, which reads Between streams with the receiver. */
+  /* manualTitle: the title of the custom color editor, which reads Between streams with the receiver. */
   const manualTitle = rx ? t('between_streams') : t('show_manual');
   /* im: true when Between prints is Music; meter: true when the music block shows on this screen. */
   const im = audio && con && !!v.idle_music;
   const meter = (choice === 'music' || im) && screen.value === 'lights' && (!f.logo || tab.value === 'ring');
-  /* fan, tp: the live part-cooling fan and heater temperatures that the My color preview uses. */
-  const fan = s?.printer.link === 'live' ? s.printer.fan : null;
-  const tp = liveTemp(s?.printer);
-  /* setManual: saves the changed fields of My color, after the debounce when only sliders or colors changed. */
+  /* setManual: saves the changed fields of the custom color, after the debounce when only sliders or colors changed. */
   const setManual = (np: Profile): void => {
     /* keys: the changed fields. */
     const keys = (Object.keys(np) as (keyof Profile)[]).filter(k => np[k] !== v.manual[k]);
     if (!keys.length) return;
     set({ manual: Object.fromEntries(keys.map(k => [k, np[k]])) }, keys.every(k => SLOW_KEYS.includes(k)));
+  };
+  /* pickTheme: saves the states of a theme, then offers Undo. ThemeCards calls it once per committed pick: at once for a click,
+   * a tap, Space, or Enter, and after a short rest for the Arrow keys. Picks made while the Undo toast shows form one run, and Undo
+   * saves back the states from before the first pick of the run, then moves the focus to the card in the Tab order: the checked
+   * card, or the first card for custom states. After the toast closes, the next pick starts a new run.
+   * A pick of the theme that already matches changes nothing, so it has no toast. quiet saves without a toast: ThemeCards sets it
+   * for a pick that saves after the page has changed, because an Undo toast closes with its page. When the toast covers the
+   * Customize printer lights link under the cards, the page scrolls up just enough to show the link above the toast. */
+  const pickTheme = (id: ThemeId, quiet?: boolean): void => {
+    /* prev: the printer lights before the pick. */
+    const prev = v.states;
+    set({ states: THEMES[id].states });
+    if (quiet || themeOf(prev) === id) return;
+    /* from: the Undo target, kept from the run while its toast shows; act: the Undo action of the new toast. */
+    const from = themeRun && toastShows(themeRun.act) ? themeRun.from : prev;
+    const act: ToastAction = {
+      label: t('undo'),
+      run: () => {
+        themeRun = null;
+        set({ states: from });
+        /* The toast puts the focus back on the card that opened it; after the render, the restored tab stop takes the focus. */
+        requestAnimationFrame(() => focusThemeTab(document.getElementById('themeGroup') ?? document));
+      },
+    };
+    themeRun = { act, from };
+    toast(t('theme_applied', t(`th_${id}`)), act);
+    keepClearOfToast(document.getElementById('toPlights'));
   };
   /* music: the shared music block with the live microphone state, or null on a product without audio. */
   const music = audio && v.music
@@ -191,13 +227,14 @@ export function Lights(): JSX.Element | null {
         <div class="panel">
           <div class="row"><Icon i={power} /><div class="grow"><b>{ringLabel}</b></div><PowerSwitch label={f.ring ? t('ring_on') : undefined} /></div>
           <label class="field" id="briField">
-            <span><span>{t('brightness')}</span> <output id="briOut">{v.brightness}%</output></span>
-            <input type="range" min="0" max="100" id="bri" value={v.brightness} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
+            {/* The slider takes its name from the label word and its spoken value from aria-valuetext, so the visible output stays silent. */}
+            <span><span id="briL">{t('brightness')}</span> <output id="briOut" aria-hidden="true">{v.brightness}%</output></span>
+            <input type="range" min="0" max="100" id="bri" value={v.brightness} aria-labelledby="briL" aria-valuetext={`${v.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
           </label>
           <NowRow />
         </div>
       </div>
-      {/* Without audio, My color is the only choice, so the picker hides. */}
+      {/* Without audio, Custom color is the only choice, so the picker hides. */}
       {con || rx || !audio
         ? null
         : (
@@ -221,8 +258,9 @@ export function Lights(): JSX.Element | null {
         ? (
           <>
             <div class="group" id="themeGroup">
-              <h2>{t('theme')}</h2>
-              <ThemeCards states={v.states} onPick={id => set({ states: THEMES[id].states })} />
+              {/* The theme heading. Its id names the theme radio group. */}
+              <h2 id="themeL">{t('theme')}</h2>
+              <ThemeCards states={v.states} onPick={pickTheme} labelledBy="themeL" />
               {/* The Printer lights tab needs a configured printer, so the link hides for a direct source without a printer. */}
               {printerSet.value
                 ? (
@@ -259,8 +297,9 @@ export function Lights(): JSX.Element | null {
             <h2>{manualTitle}</h2>
             <div class="panel">
               <div class="editor" id="manualEd">
-                {/* My color previews on the product form: a ring of its LED count, or a 20-LED strip. */}
-                <LightPreview class="ringmini edstrip" frame={(tm, pos, n) => fxFrame(v.manual, tm, n, 60, pos(effSpeed(v.manual, fan), v.manual.effect), tp)} />
+                {/* Custom color previews on the product form: a ring of its LED count, or a 20-LED strip, with the small-preview
+                  * brightness floor and the live fan and temperatures (previewFrame). */}
+                <LightPreview class="ringmini edstrip" frame={previewFrame(v.manual, 60)} />
                 <div class="form2">
                   <ProfileFields p={v.manual} label={manualTitle} onChange={setManual}>
                     {rx ? <p class="hint full" id="betweenStreamsH">{t('between_streams_h')}</p> : null}

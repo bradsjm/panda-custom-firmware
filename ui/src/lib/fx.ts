@@ -4,8 +4,8 @@ import { TEMP_FXS, type Fx, type Profile, type PrinterState } from '../api/types
 /* One color as red, green, and blue, 0 to 255. */
 export type RGB = [number, number, number];
 
-/* Converts "#rrggbb" to [r, g, b]. */
-const hex = (h: string): RGB => [1, 3, 5].map(i => parseInt(String(h).slice(i, i + 2), 16) || 0) as RGB;
+/* Converts "#rrggbb" to [r, g, b]. Exported for the preview brightness floor of Lifecycle.tsx. */
+export const hex = (h: string): RGB => [1, 3, 5].map(i => parseInt(String(h).slice(i, i + 2), 16) || 0) as RGB;
 
 /* Converts hue, saturation, and value (0 to 1) to [r, g, b]. */
 const hsv = (h: number, s = 1, v = 1): RGB => {
@@ -268,8 +268,8 @@ export function paintRing(el: HTMLElement, frame: RGB[], reverse: boolean): void
   for (let i = 0; i < n; i++) (el.children[i] as HTMLElement).style.setProperty('--a', `${((reverse ? -360 : 360) * i) / n}deg`);
 }
 
-/* Media query for reduced motion. With it, previews show one still frame. */
-const RM = matchMedia('(prefers-reduced-motion: reduce)');
+/* Media query for reduced motion. With it, previews show one still frame. Exported so a preview can pick a still position that shows the light on. */
+export const RM = matchMedia('(prefers-reduced-motion: reduce)');
 /* Functions that paint preview strips on each animation tick. */
 const painters: ((tm: number) => void)[] = [];
 /* Time of the last painted tick. */

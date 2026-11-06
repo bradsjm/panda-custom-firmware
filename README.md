@@ -9,7 +9,7 @@ directory per product. A directory or a mention in these notes is not a support 
 |---|---|---|
 | `status` | Supported. The current product. | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md). |
 | `jetpack_v2` | Panda Jetpack v2. Light firmware, version 0.2.0, installed and checked on the owner's unit. | Shared light firmware with a 12-pixel ring and a separate 4-pixel logo light. It shows printer status, works with Home Assistant over MQTT, and keeps network and device settings. It has no audio. The fan speed uses a local PWM input, and read-only diagnostics are on. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md). |
-| `pwr` | Experimental power firmware. Not supported hardware. Built, but not run on a device. | Panda PWR on ESP32-C2: AC relay and USB1 output, HLW8110 metering, protection, and the shared core. Phase 3 has an API and a Home Assistant interface only. It has no Panda Touch link, button input, indicator light, or power page, and its root page is a maintenance page. It has no hardware validation and no capacity for a mains load until gap G2 passes. See [`products/pwr/README.md`](products/pwr/README.md) and its [API contract](products/pwr/API.md). |
+| `pwr` | Experimental power firmware. Not supported hardware. Built, but not run on a device. | Panda PWR on ESP32-C2: AC relay and USB1 output, HLW8110 metering, protection, and the shared core. Phase 5 has an API, a Home Assistant interface, a Panda Touch ESP-NOW link that has an ESP32-S3 bench result only, and the shared web UI with a Power page and a PWR setup wizard. It drives a status LED (decoded from the stock image, not seen on a device) and a button on GPIO10 (neither seen on a device). It has no hardware validation and no capacity for a mains load until gap G2 passes. See [`products/pwr/README.md`](products/pwr/README.md) and its [API contract](products/pwr/API.md). |
 | Panda Breath | Candidate future product. | Not supported. There is no build target or install path. The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation. |
 
 Each product version is `PROJECT_VER` in its own `CMakeLists.txt`. Do not copy the current version into
@@ -27,7 +27,7 @@ Shared source:
 
 | Path | Content |
 |---|---|
-| `components/pd_common/` | Shared core for both families, the light extension, `pd.h`, `pd_printer.h`, and the embedded light UI asset. |
+| `components/pd_common/` | Shared core for both families, the light extension, `pd.h`, `pd_printer.h`, and the shared embedded UI asset. |
 | `ui/` | Preact and TypeScript UI, API client, mock server, and build. |
 | `test/host/` | Host C tests for shared logic, the light firmware, and the power units. |
 | `test/tools/` | Offline tests for the product helper and the root, V1, and PWR scripts. |
@@ -65,13 +65,13 @@ Use Docker with the official ESP-IDF v5.5.5 image. Use Bun on the host for the w
 ```bash
 ./tools/build.sh status            # UI, firmware, size check, install ZIP
 ./tools/build.sh status fullclean  # Clean firmware build
-./tools/build.sh pwr               # Experimental ESP32-C2 power build; no UI asset
+./tools/build.sh pwr               # Experimental ESP32-C2 power build; embeds the shared UI
 ```
 
 Build firmware only with `./tools/build.sh <product>`. Do not use `idf.py flash`: it writes the bootloader
 and the partition table.
 
-The power build embeds no UI asset and skips the Bun step. `pwr` is experimental: a build is not a
+Every build, `pwr` included, runs the Bun UI build first, because both families embed the one shared gzip UI (at most 98,304 bytes). `pwr` is experimental: a build is not a
 hardware result, and it is not approval to write a device.
 
 ## Install and update
@@ -106,7 +106,7 @@ covers the app-only writes, USB recovery, and the stock return conditions.
 | [`products/status/README.md`](products/status/README.md) | V1 onboarding, source map, partition layout, and recorded checks. |
 | [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md) | Jetpack v2 light firmware, its product facts, and the recorded device evidence. |
 | [`products/pwr/README.md`](products/pwr/README.md) | PWR experimental status, source map, build and test entry, and recorded stock research. |
-| [`products/pwr/API.md`](products/pwr/API.md) | Normative phase 3 power HTTP, WebSocket, settings, command, and Home Assistant contract. |
+| [`products/pwr/API.md`](products/pwr/API.md) | Normative power HTTP, WebSocket, settings, command, Touch link, web UI, and Home Assistant contract. |
 | [`products/pwr/DESIGN.md`](products/pwr/DESIGN.md) | PWR design, phase status, safety rules, and open gaps. |
 | [`products/pwr/install/INSTALL.md`](products/pwr/install/INSTALL.md) | PWR first install, update, and stock restore. |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Shared light behavior, product differences, design decisions, and recovery limits. |
@@ -142,5 +142,5 @@ helper and the root, V1, and PWR scripts. Its stubs replace Docker, network tool
 The power suites run on the host only. They do not verify the HLW8110 driver, the relay or USB1
 output, the energy counter mode, or protection timing on a load.
 
-The UI has a local mock server for browser testing: `python3 ui/devserver.py`. The mock accepts the
+The UI has a local mock server for browser testing: `python3 ui/devserver.py`, or `python3 ui/devserver.py --product pwr` for the power family. The mock accepts the
 `ddp` source with its mode rule and reports `light.stream`. The mock is not part of the firmware image.

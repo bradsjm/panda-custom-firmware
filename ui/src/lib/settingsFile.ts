@@ -13,14 +13,19 @@ export type Spec = string | ListSpec | Fields;
 /* Tells a list spec from a fields spec. */
 const isList = (s: Spec): s is ListSpec => typeof s === 'object' && Array.isArray(s);
 
-/* Accepted settings fields. A string is a type, an array of strings is a choice list, an array of two numbers is a range. */
-export const SCHEMA: Fields = {
+/* The settings fields that both families share. */
+const CORE: Fields = {
   device: { hostname: 'host', lang: ['en', 'zh'], setup_done: 'b' },
   wifi: { ssid: 's', password: 's', ap_mode: ['auto', 'always', 'off'], ap_ssid: 's', ap_password: 's', ap_ip: 'ip', password_set: 'x', ap_password_set: 'x' },
+  ha: { enabled: 'b', host: 's', port: [1, 65535], user: 's', password: 's', discovery: 'b', password_set: 'x' },
+};
+
+/* Accepted light settings fields. A string is a type, an array of strings is a choice list, an array of two numbers is a range. */
+export const SCHEMA: Fields = {
+  ...CORE,
   /* The light data sources, including the DDP receiver. */
   source: SOURCES,
   printer: { name: 's', serial: 's', ip: 'ip0', access_code: 's', model: 's', auto_address: 'b', access_code_set: 'x' },
-  ha: { enabled: 'b', host: 's', port: [1, 65535], user: 's', password: 's', discovery: 'b', password_set: 'x' },
   /* The light section, with the music mode, the idle music switch, the music profile with its palette, and the logo light. */
   light: {
     power: 'b', mode: MODES, idle_music: 'b', brightness: [0, 100], reverse: 'b', standby_min: 'standby', finish_hold_min: [0, 240], led_count: [1, 100], color_order: ORDERS, current_ma: [100, 1200], manual: 'prof',
@@ -29,6 +34,24 @@ export const SCHEMA: Fields = {
     states: 'states',
   },
 };
+
+/* Accepted power settings fields from products/pwr/API.md. 'w' is a power limit: null, or a finite number from 10 to 3000 W. */
+export const PSCHEMA: Fields = {
+  ...CORE,
+  pwr: {
+    relay_boot: ['off', 'on', 'last'], usb1_follow: 'b', auto_off: 'b', countdown_s: [1, 86400], auto_off_bed_c: [0, 127], auto_off_nozzle_c: [0, 127],
+    touch: { link_priority: ['wifi', 'touch'] },
+    protect: { limit_w: 'w', limit_s: [5, 600], sustained_w: 'w', sustained_min: [1, 240], meter_fail_off: 'b', meter_fail_min: [1, 120] },
+  },
+};
+
+/* Returns true when a value from a file differs from the saved value at the same path. Objects compare only the keys of the file value. */
+export function differs(a: unknown, b: unknown): boolean {
+  if (a && typeof a === 'object' && !Array.isArray(a)) {
+    return Object.keys(a).some(k => differs((a as Record<string, unknown>)[k], b && typeof b === 'object' ? (b as Record<string, unknown>)[k] : undefined));
+  }
+  return a !== b;
+}
 
 /* Profile fields. speed_fan is optional, like every field of an imported profile. */
 export const PROF: Fields = { effect: FXS, color: 'col', brightness: [0, 100], speed: [1, 100], speed_fan: 'b', fill: 'b', rest: 'col' };
@@ -52,6 +75,10 @@ export function checkVal(path: string, spec: Spec, v: unknown): unknown {
   }
   if (spec === 'b') {
     if (typeof v !== 'boolean') bad();
+    return v;
+  }
+  if (spec === 'w') {
+    if (v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 10 || v > 3000)) bad();
     return v;
   }
   if (spec === 's') {

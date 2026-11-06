@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Local mock of the Panda Status device API for testing the web UI in a browser.
 
-Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack] [--setup] [--no-ws] [--phase printing] [--source none]
+Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack|pwr] [--setup] [--no-ws] [--phase printing] [--source none]
                                [--mode music] [--stream on] [--link offline] [--relay follow]
+                               [--pwr-scenario tripped] [--pwr-safe-mode] [--touch-pair-after 8] [--ap-clients 0]
 
 It serves components/pd_common/www/index.html.gz (run `bun run build` in ui/ first) and fakes the HTTP API,
 the WebSocket /ws, and POST /ota from docs/API.md. It keeps all data in memory.
@@ -18,6 +19,14 @@ broker host "bad" is not reachable.
 Without --link, follow_wait, listen, and claim report the link connecting, and off reports it offline.
 --product jetpack serves the Panda Jetpack: a 12-pixel ring with the chase effects, a 4-pixel logo light in light.logo and
 state light.logo_frame, and no audio (no music settings, no light.mic, and GET /api/audio returns 404). The default is status.
+--product pwr serves the Panda PWR power family of products/pwr/API.md: the power state and settings, the power commands with their
+200, 202, 400, 404, 409, and 503 answers, the Touch link, and the setup flow, with no light or printer documents. The light options
+do not apply to it. --pwr-scenario selects a development fixture: normal, meter-unavailable, meter-stale, meter-zero, tripped, alerts,
+persist-failed, touch-binding, touch-lost, channel-conflict, ota, pending, busy, expired, owner-unavailable, trip-first, or
+unbind-persist-failed. The fixtures are not API routes. --pwr-safe-mode serves the recovery page and the restricted safe-mode route
+table. --touch-pair-after sets when the fake Touch answers a bind window. --ap-clients sets the clients on the hotspot, which hold an
+auto hotspot open after setup. The mock models the status codes and the route table, not the radio, the meter, or hardware timing.
+Power test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, and broker host "bad" is not reachable.
 """
 import argparse
 import base64
@@ -85,13 +94,18 @@ CHASE_FXS = ("chase", "twin_chase", "rainbow_chase")
 PRODUCTS = {
     "status": {"name": "Panda Status", "project": "panda_status_ng", "hostname": "pandastatus", "ap_ssid": "PandaStatus-DAF0",
                "ha_id": "panda_status", "led_count": 25,
-               "features": {"audio": True, "logo": False, "ring": False, "diagnostics": False},
+               "features": {"audio": True, "logo": False, "ring": False, "diagnostics": False, "light": True, "power": False, "touch": False},
                "effects": STATUS_FXS, "logo_effects": [], "logo_count": 0},
     "jetpack": {"name": "Panda Jetpack", "project": "panda_jetpack_ng", "hostname": "pandajetpack", "ap_ssid": "PandaJetpack-DAF0",
                 "ha_id": "panda_jetpack", "led_count": 12,
-                "features": {"audio": False, "logo": True, "ring": True, "diagnostics": True},
+                "features": {"audio": False, "logo": True, "ring": True, "diagnostics": True, "light": True, "power": False, "touch": False},
                 "effects": [fx for fx in STATUS_FXS if fx != "cylon"] + list(CHASE_FXS),
                 "logo_effects": ["static", "breathing", "strobe", "color_cycle", "rainbow"], "logo_count": 4},
+    # The power family has no light members: /api/info carries the core identity and the family flags only (see PowerMock.info()).
+    "pwr": {"name": "Panda PWR", "project": "panda_pwr_open", "hostname": "pandapwr", "ap_ssid": "PandaPWR-DAF0",
+            "ha_id": "panda_pwr", "led_count": 0,
+            "features": {"diagnostics": False, "light": False, "power": True, "touch": True},
+            "effects": [], "logo_effects": [], "logo_count": 0},
 }
 # The served product, set from --product at start.
 PRODUCT = PRODUCTS["status"]
@@ -182,7 +196,7 @@ def chase_frame(e: str, base: list, u: float, n: int) -> list:
 
 def mode_error(source: str, mode: str) -> str:
     """Returns the plain error for a light mode that the source does not allow, or "" when the pair is valid.
-    A printer source needs mode printer; source ddp needs manual (My color); source none needs manual or music."""
+    A printer source needs mode printer; source ddp needs manual (Custom color); source none needs manual or music."""
     if source in CONNECTED and mode != "printer":
         return "light.mode must be printer while a printer source is set"
     if source == "ddp" and mode != "manual":
@@ -408,6 +422,8 @@ class Mock:
     def merge(self, doc: dict) -> list:
         """Merges a partial settings document into the settings and checks each value. Returns the changed groups."""
         changed = []
+        if "pwr" in doc:
+            raise ValueError("pwr is not a setting of this product")  # The power section belongs to the power family only.
         for g, v in doc.items():
             if g == "version":
                 continue
@@ -621,10 +637,10 @@ class Mock:
         if not L["power"]:
             return "000000" * n
         state = self.preview[0] if self.preview else self.light_state(pr)
-        # My color (manual) and Music exist only without a printer source, so no printer error can show over them.
+        # Custom color (manual) and Music exist only without a printer source, so no printer error can show over them.
         if L["mode"] == "music" and not self.preview:
             return self.music_frame(n, t)
-        # A received DDP stream drives the bar with source ddp. Between streams the bar shows My color.
+        # A received DDP stream drives the bar with source ddp. Between streams the bar shows the custom color.
         if self.stream_on():
             return self.stream_frame(n, t)
         printer_mode = L["mode"] == "printer" and not self.preview  # True when the printer status picks the light.
@@ -638,7 +654,7 @@ class Mock:
             # Idle music replaces only the Idle light. A print, a finished print, a printer error, and missing data keep their lights.
             return self.music_frame(n, t)
         else:
-            manual = not self.preview and L["mode"] == "manual"  # My color, unless a preview shows.
+            manual = not self.preview and L["mode"] == "manual"  # The custom color, unless a preview shows.
             prof = L["manual"] if manual else L["states"][state]
         base = [int(prof["color"][i:i + 2], 16) for i in (1, 3, 5)]
         k = prof["brightness"] / 100 * L["brightness"] / 100
@@ -888,7 +904,7 @@ class Mock:
             self.event("info", "Asked the printer for a full report")
         elif name == "lighting_reset":
             self.cfg["light"] = default_light()
-            migrate_light(self.cfg)  # The default mode is printer; source none and source ddp need My color (manual).
+            migrate_light(self.cfg)  # The default mode is printer; source none and source ddp need the custom color (manual).
             self.event("info", "Light settings reset")
         elif name == "factory_reset":
             self.__init__(True, self.fixed_phase)
@@ -902,8 +918,886 @@ class Mock:
             raise ValueError("Unknown command")
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Power family mock (--product pwr): products/pwr/API.md. It shares no light or printer document with the light Mock.
+# ---------------------------------------------------------------------------------------------------------------------
+
+# The wire text of the three persistence failures of a command, as pwr_result_text() words them.
+PWR_PERSIST_TEXT = "persist_failed: the output changed but the record was not saved, retrying"
+# The text of a Touch unbind that left the stored peer record in place.
+PWR_ERASE_TEXT = "the Touch is unbound at runtime, but removing its stored record is pending; a restart can restore it"
+# The Touch error text that goes with a pending record erase.
+PWR_TOUCH_ERASE_ERROR = "Touch unbound; record removal pending, a reboot can restore the old peer"
+# The largest app image of the PWR slots in bytes.
+PWR_APP_MAX = 0x140000
+# The synthetic Touch peer address of the fixtures. It is a locally administered address, not a real device.
+PWR_PEER = "02:50:41:4e:44:41"
+# Seconds that the hotspot of an auto setup waits before it comes on after the station went down (AP_ON_DELAY_US).
+PWR_AP_ON_DELAY = 15.0
+# Seconds of quiet that the hotspot keeps after an IP address or a client (AP_OFF_DELAY_US).
+PWR_AP_OFF_DELAY = 30.0
+# The deterministic fixtures of --pwr-scenario, in help order.
+PWR_SCENARIOS = ("normal", "meter-unavailable", "meter-stale", "meter-zero", "tripped", "alerts", "persist-failed", "touch-binding",
+                 "touch-lost", "channel-conflict", "ota", "pending", "busy", "expired", "owner-unavailable", "trip-first",
+                 "unbind-persist-failed")
+# The commands that the power owner runs, as the HTTP layer admits them.
+PWR_OWNER_COMMANDS = ("relay_set", "usb1_set", "follow_set", "auto_off_set", "countdown_start", "countdown_cancel", "energy_reset",
+                      "protect_trip", "protect_profile_reset", "touch_bind_start", "touch_unbind")
+# The commands that need a boolean "on" member.
+PWR_ON_COMMANDS = ("relay_set", "usb1_set", "follow_set", "auto_off_set")
+# Root settings members of the light family, which a power build refuses by key presence.
+PWR_FOREIGN_KEYS = ("light", "source", "printer")
+# The small recovery page of the safe-mode fixture. It is not the shared UI.
+PWR_SAFE_PAGE = ("<!doctype html><html><head><meta charset=utf-8><title>Panda PWR recovery</title></head><body><h1>Recovery mode</h1>"
+                 "<p>The power switch started in safe mode (mock fixture). Upload a firmware file to repair it.</p>"
+                 "<input type=file id=f accept=.bin> <button id=u>Upload</button> <button id=r>Restart</button> "
+                 "<button id=b>Boot other slot</button></body></html>")
+
+
+class MockHttpError(Exception):
+    """An HTTP error answer of the power mock: the status and the plain message that the firmware sends."""
+
+    def __init__(self, status: int, message: str):
+        """Creates the error from an HTTP status and its message."""
+        super().__init__(message)
+        self.status = status  # The HTTP status code.
+        self.message = message  # The text of the error member.
+
+
+def pwr_reject_constant(name: str):
+    """Refuses the NaN and Infinity literals that Python accepts and the firmware JSON parser does not."""
+    raise ValueError(name)
+
+
+def pwr_defaults(setup: bool) -> dict:
+    """Returns the settings document of a power device with the API.md defaults. setup=True gives a fresh device; otherwise the
+    device has a saved network and a broker, as a configured unit, and keeps every pwr default."""
+    return {
+        "version": 1,
+        "device": {"hostname": "pandapwr", "lang": "en", "setup_done": not setup},
+        "wifi": {"ssid": "" if setup else "Workshop-2G", "password": "" if setup else "secret123", "ap_mode": "auto",
+                 "ap_ssid": "PandaPWR-DAF0", "ap_password": "987654321", "ap_ip": "192.168.254.1"},
+        "ha": {"enabled": not setup, "host": "" if setup else "192.168.1.10", "port": 1883, "user": "" if setup else "panda",
+               "password": "" if setup else "mqttpass", "discovery": True},
+        "pwr": {"relay_boot": "last", "usb1_follow": False, "auto_off": False, "countdown_s": 60, "auto_off_bed_c": 0,
+                "auto_off_nozzle_c": 0, "touch": {"link_priority": "wifi"},
+                "protect": {"limit_w": None, "limit_s": 30, "sustained_w": None, "sustained_min": 20, "meter_fail_off": False,
+                            "meter_fail_min": 10}},
+    }
+
+
+def pwr_section(parent: dict, key: str):
+    """Returns the object member key of parent, or None when it is absent. Raises ValueError for a member that is not an object."""
+    if key not in parent:
+        return None
+    if not isinstance(parent[key], dict):
+        raise ValueError(f'"{key}" must be an object')
+    return parent[key]
+
+
+def pwr_is_number(v) -> bool:
+    """Returns True for a finite JSON number. A boolean is not a number."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def pwr_whole(v):
+    """Returns a whole-valued number as an int, so JSON shows 5 and not 5.0."""
+    return int(v) if isinstance(v, float) and v == math.floor(v) else v
+
+
+def pwr_bool(sec: dict, pre: str, key: str, cur):
+    """Returns the boolean member key of sec, or cur when absent. Raises ValueError for another type."""
+    if key not in sec:
+        return cur
+    if not isinstance(sec[key], bool):
+        raise ValueError(f"{pre}{key} must be true or false")
+    return sec[key]
+
+
+def pwr_uint(sec: dict, pre: str, key: str, lo: int, hi: int, cur):
+    """Returns the whole number member key of sec in lo..hi, or cur when absent. Raises ValueError for a fraction, a non-number, or a
+    value out of range, like the firmware rd_uint."""
+    if key not in sec:
+        return cur
+    v = sec[key]
+    if not pwr_is_number(v) or v != math.floor(v) or not lo <= v <= hi:
+        raise ValueError(f"{pre}{key} must be a whole number from {lo} to {hi}")
+    return int(v)
+
+
+def pwr_limit(sec: dict, pre: str, key: str, cur):
+    """Returns the protection power member key of sec: None (off) or a finite number 10..3000, or cur when absent."""
+    if key not in sec:
+        return cur
+    v = sec[key]
+    if v is None:
+        return None
+    if not pwr_is_number(v) or not 10 <= v <= 3000:
+        raise ValueError(f"{pre}{key} must be null or a number from 10 to 3000")
+    return pwr_whole(v)
+
+
+def pwr_enum(sec: dict, pre: str, key: str, names: tuple, cur):
+    """Returns the member key of sec when it is one of names, or cur when absent. Raises ValueError otherwise."""
+    if key not in sec:
+        return cur
+    if not isinstance(sec[key], str) or sec[key] not in names:
+        raise ValueError(f"{pre}{key} must be one of: " + ", ".join(names))
+    return sec[key]
+
+
+def pwr_text(sec: dict, pre: str, key: str, cap: int, minlen: int, cur, allow_empty: bool = False, secret: bool = False):
+    """Returns the text member key of sec, or cur when absent. cap is the buffer size, so the text holds at most cap - 1 characters.
+    A secret keeps cur for an empty text. Raises ValueError for the firmware codec reasons."""
+    if key not in sec:
+        return cur
+    v = sec[key]
+    if not isinstance(v, str):
+        raise ValueError(f"{pre}{key} must be text")
+    if secret and v == "":
+        return cur
+    if len(v.encode()) >= cap:
+        raise ValueError(f"{pre}{key} is too long (at most {cap - 1} characters)")
+    if v == "" and allow_empty:
+        return ""
+    if len(v) < minlen:
+        raise ValueError(f"{pre}{key} needs at least {minlen} characters")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in v):
+        raise ValueError(f"{pre}{key} contains a control character")
+    return v
+
+
+def pwr_ipv4(sec: dict, pre: str, key: str, cur):
+    """Returns the IPv4 member key of sec (empty allowed), or cur when absent. Raises ValueError for another text."""
+    v = pwr_text(sec, pre, key, 16, 0, cur, allow_empty=True)
+    if v and (v.count(".") != 3 or any(not p.isdigit() or int(p) > 255 or (len(p) > 1 and p[0] == "0") for p in v.split("."))):
+        raise ValueError(f"{pre}{key} must be an IPv4 address such as 192.168.1.20")
+    return v
+
+
+def pwr_patch(cfg: dict, doc) -> None:
+    """Applies a settings patch to cfg in place, in the order and with the rules of the firmware. Raises ValueError with the firmware
+    message on the first bad member. The caller passes a copy, because cfg can be partly changed on failure."""
+    if not isinstance(doc, dict):
+        raise ValueError("Settings must be a JSON object")
+    if "version" in doc:
+        ver = doc["version"]
+        if not pwr_is_number(ver) or ver != math.floor(ver) or not 0 <= ver <= 100000:
+            raise ValueError("version must be a whole number from 0 to 100000")
+        if ver != 1:
+            raise ValueError(f"This settings file version ({int(ver)}) is not supported")
+    sec = pwr_section(doc, "device")
+    if sec is not None:
+        d = cfg["device"]  # The device group of the candidate.
+        d["hostname"] = pwr_text(sec, "device.", "hostname", 32, 1, d["hostname"])
+        if not d["hostname"] or any(not (ch.isascii() and (ch.isalnum() or ch == "-")) for ch in d["hostname"]):
+            raise ValueError("device.hostname may use letters, digits, and hyphens only")
+        d["lang"] = pwr_enum(sec, "device.", "lang", ("en", "zh"), d["lang"])
+        d["setup_done"] = pwr_bool(sec, "device.", "setup_done", d["setup_done"])
+    sec = pwr_section(doc, "wifi")
+    if sec is not None:
+        w = cfg["wifi"]  # The Wi-Fi group of the candidate.
+        old = w["ssid"]  # The station network before the patch.
+        w["ssid"] = pwr_text(sec, "wifi.", "ssid", 33, 0, w["ssid"], allow_empty=True)
+        if w["ssid"] != old and not (isinstance(sec.get("password"), str) and sec["password"]):
+            w["password"] = ""  # A new network without a new password is an open network.
+        w["password"] = pwr_text(sec, "wifi.", "password", 65, 8, w["password"], secret=True)
+        w["ap_mode"] = pwr_enum(sec, "wifi.", "ap_mode", ("auto", "always", "off"), w["ap_mode"])
+        w["ap_ssid"] = pwr_text(sec, "wifi.", "ap_ssid", 33, 1, w["ap_ssid"])
+        w["ap_password"] = pwr_text(sec, "wifi.", "ap_password", 64, 8, w["ap_password"], secret=True)
+        w["ap_ip"] = pwr_ipv4(sec, "wifi.", "ap_ip", w["ap_ip"]) or "192.168.254.1"
+    for key in PWR_FOREIGN_KEYS:
+        if key in doc:  # Key presence decides, even for null or an empty value.
+            raise ValueError(f"{key} is not a setting of this product")
+    sec = pwr_section(doc, "ha")
+    if sec is not None:
+        h = cfg["ha"]  # The broker group of the candidate.
+        h["enabled"] = pwr_bool(sec, "ha.", "enabled", h["enabled"])
+        h["host"] = pwr_text(sec, "ha.", "host", 64, 0, h["host"], allow_empty=True)
+        h["port"] = pwr_uint(sec, "ha.", "port", 1, 65535, h["port"])
+        h["user"] = pwr_text(sec, "ha.", "user", 64, 0, h["user"], allow_empty=True)
+        h["password"] = pwr_text(sec, "ha.", "password", 65, 1, h["password"], secret=True)
+        h["discovery"] = pwr_bool(sec, "ha.", "discovery", h["discovery"])
+    if cfg["ha"]["enabled"] and not cfg["ha"]["host"]:
+        raise ValueError("ha.host is needed when Home Assistant is enabled")
+    sec = pwr_section(doc, "pwr")
+    if sec is not None:
+        p = cfg["pwr"]  # The power group of the candidate.
+        p["relay_boot"] = pwr_enum(sec, "pwr.", "relay_boot", ("off", "on", "last"), p["relay_boot"])
+        p["usb1_follow"] = pwr_bool(sec, "pwr.", "usb1_follow", p["usb1_follow"])
+        p["auto_off"] = pwr_bool(sec, "pwr.", "auto_off", p["auto_off"])
+        p["countdown_s"] = pwr_uint(sec, "pwr.", "countdown_s", 1, 86400, p["countdown_s"])
+        p["auto_off_bed_c"] = pwr_uint(sec, "pwr.", "auto_off_bed_c", 0, 127, p["auto_off_bed_c"])
+        p["auto_off_nozzle_c"] = pwr_uint(sec, "pwr.", "auto_off_nozzle_c", 0, 127, p["auto_off_nozzle_c"])
+        t = pwr_section(sec, "touch")
+        if t is not None:
+            p["touch"]["link_priority"] = pwr_enum(t, "pwr.touch.", "link_priority", ("wifi", "touch"), p["touch"]["link_priority"])
+        r = pwr_section(sec, "protect")
+        if r is not None:
+            q = p["protect"]  # The protection group of the candidate.
+            q["limit_w"] = pwr_limit(r, "pwr.protect.", "limit_w", q["limit_w"])
+            q["limit_s"] = pwr_uint(r, "pwr.protect.", "limit_s", 5, 600, q["limit_s"])
+            q["sustained_w"] = pwr_limit(r, "pwr.protect.", "sustained_w", q["sustained_w"])
+            q["sustained_min"] = pwr_uint(r, "pwr.protect.", "sustained_min", 1, 240, q["sustained_min"])
+            q["meter_fail_off"] = pwr_bool(r, "pwr.protect.", "meter_fail_off", q["meter_fail_off"])
+            q["meter_fail_min"] = pwr_uint(r, "pwr.protect.", "meter_fail_min", 1, 120, q["meter_fail_min"])
+    cfg["version"] = 1
+
+
+def pwr_changed_groups(old: dict, new: dict) -> list:
+    """Returns the change groups between two settings documents, in the firmware order: device, wifi, ha, power, touch.
+    power covers every pwr field except the Touch preference; touch covers only pwr.touch.link_priority."""
+    out = [g for g in ("device", "wifi", "ha") if old[g] != new[g]]
+    strip = lambda p: {k: v for k, v in p.items() if k != "touch"}  # The pwr group without the Touch preference.
+    if strip(old["pwr"]) != strip(new["pwr"]):
+        out.append("power")
+    if old["pwr"]["touch"] != new["pwr"]["touch"]:
+        out.append("touch")
+    return out
+
+
+def pwr_num(v, scale: float):
+    """Rounds a wire number to a scale (10, 100, 1000, ...) like the firmware, or passes None through."""
+    return None if v is None else pwr_whole(round(v * scale) / scale)
+
+
+class PowerMock:
+    """Fake power device: settings, outputs, countdown, meter, protection, Touch link, Wi-Fi and broker state, log, and fixtures.
+    It models the route and status semantics of products/pwr/API.md, not hardware timing or the radio."""
+
+    def __init__(self, setup: bool = False, scenario: str = "normal", safe_mode: bool = False, clock=time.monotonic,
+                 pair_after: float = 8.0):
+        """Creates the fake device. scenario selects a fixture of PWR_SCENARIOS, safe_mode starts the recovery fixture, clock is a
+        monotonic clock in seconds that a test can replace, and pair_after is the seconds into a bind window after which a fake
+        Touch answers (0 never answers, so the window ends without a reply)."""
+        self.clock = clock  # The monotonic clock of every timer.
+        self.t0 = clock()  # Start time for the up time.
+        self.pair_after = pair_after  # Seconds until the fake Touch answers a bind window, or 0.
+        self.safe_mode = safe_mode  # True serves the recovery page and the restricted route table.
+        self.cfg = pwr_defaults(setup)  # Settings with credentials.
+        self.log = []  # Event log entries.
+        self.seq = 0  # Newest log sequence number.
+        self.version = "1.0.0"  # Running firmware version.
+        self.build = "20261101-1"  # Running build id.
+        self.down_until = 0.0  # The fake device is "restarting" until this time.
+        self.scan_wifi_until = 0.0  # End time of a Wi-Fi scan.
+        self.wifi = {"connected": False, "error": "", "join_at": 0.0, "drop_at": 0.0, "since": self.t0, "down_since": self.t0,
+                     "ip_since": self.t0, "background": False}  # Station state.
+        self.ha = {"connected": False, "error": "", "at": 0.0}  # Broker state.
+        self.ap_on = False  # True while the hotspot runs.
+        self.ap_clients = 1 if setup else 0  # Clients on the hotspot: a phone runs the setup of a fresh device.
+        self.quiet_since = self.t0  # Time of the last hotspot change or client.
+        self.ota = False  # True while a firmware upload runs, which gates the extension commands.
+        self.fault = None  # An owner fault that every owner command meets: pending, busy, expired, owner-unavailable, or trip-first.
+        self.persist_fail = False  # True makes every record write fail, so the persistence flags stay false.
+        self.unbind_persist_fail = False  # True makes the next Touch unbind leave the stored peer record in place.
+        self.meter_mode = "normal"  # The meter fixture: normal, unavailable, stale, zero, or welded.
+        self.deferred = []  # Pending owner commands as [due time, name, on, seconds]; a 202 answer left them running.
+        self.relay = False  # The relay level.
+        self.usb1 = False  # The USB1 level.
+        self.relay_last = False  # The stored relay_last record.
+        self.relay_persist_ok = True  # False while a failed relay_last write is retried.
+        self.cd = {"state": "idle", "left": 0.0, "at": 0.0}  # The countdown: state, seconds left at the time at.
+        self.lockout = False  # True while a trip is latched.
+        self.trip_info = None  # The latched trip as {"check","value","unit","uptime_s"}, or None.
+        self.trip_record = None  # The stored lockout record, or None.
+        self.protect_persist_ok = True  # False while a lockout write or delete is retried.
+        self.alerts = []  # The active protection alerts.
+        self.profile = self.blank_profile()  # The RAM profile.
+        self.above = {"limit": None, "sustained": None}  # Start times of the current runs above each limit: the safety timers of P1 and P1b.
+        self.prof_above = {"limit": None, "sustained": None}  # Start times of the runs that the RAM profile measures, apart from the safety timers.
+        self.energy_ram_mwh = 0.0  # The RAM energy total in mWh, which the fake meter counts while power flows.
+        self.energy_mwh = 0.0  # The committed energy record in mWh: the only value that the API reports.
+        self.energy_valid = True  # False when the stored energy record is unreadable; energy_kwh is null until an explicit reset.
+        self.energy_at = clock()  # Time of the last energy integration.
+        self.epoch = 0  # Trip generation: a trip advances it, and an ON command admitted before the trip is discarded.
+        self.touch = {"state": "disabled", "peer": None, "stored_peer": None, "channel": None, "wifi_channel": 6, "conflict": False,
+                      "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "lost_age": None}  # Touch link.
+        self.event("info", f"Started Panda PWR {self.version}")
+        if not setup:
+            self.wifi.update(connected=True, ip_since=self.t0 - 3600)
+            self.ha["connected"] = True
+            self.event("info", "Connected to Workshop-2G, IP 192.168.1.57")
+        self.update_ap(clock())
+        if scenario != "normal":
+            self.apply_scenario(scenario)
+
+    # ----- helpers -----
+
+    @staticmethod
+    def blank_profile() -> dict:
+        """Returns an empty RAM profile."""
+        return {"peak_w": None, "above_limit_s": 0.0, "above_sustained_min": 0.0, "avg_1m_w": None}
+
+    def now(self) -> float:
+        """Returns the mock clock time."""
+        return self.clock()
+
+    def uptime(self) -> int:
+        """Returns the whole seconds since the start."""
+        return int(self.now() - self.t0)
+
+    def event(self, level: str, msg: str) -> None:
+        """Adds one event to the log."""
+        self.seq += 1
+        self.log.append({"t": self.uptime(), "level": level, "msg": msg, "seq": self.seq})
+        del self.log[:-32]
+
+    def settings(self, creds: bool) -> dict:
+        """Returns the settings document, with or without credentials. Without them each secret becomes a *_set boolean in its place."""
+        d = copy.deepcopy(self.cfg)
+        if not creds:
+            for g, keys in (("wifi", ("password", "ap_password")), ("ha", ("password",))):
+                out = {}
+                for k, v in d[g].items():
+                    if k in keys:
+                        out[k + "_set"] = bool(v)
+                    else:
+                        out[k] = v
+                d[g] = out
+        return d
+
+    # ----- fixtures -----
+
+    def apply_scenario(self, name: str) -> None:
+        """Puts the device into the named development fixture. Unknown names raise ValueError."""
+        if name not in PWR_SCENARIOS:
+            raise ValueError(f"Unknown scenario {name}")
+        now = self.now()
+        t = self.touch
+        if name in ("meter-unavailable", "meter-stale", "meter-zero"):
+            self.meter_mode = name.split("-")[1]
+            self.set_relay(True)
+        elif name in ("tripped", "persist-failed"):
+            self.cfg["pwr"]["protect"].update(limit_w=1500, limit_s=30)
+            self.profile.update(peak_w=1520.3, above_limit_s=31.0, avg_1m_w=1498.2)
+            self.trip("P1", 1520.3, "W")
+            if name == "persist-failed":
+                self.persist_fail = True
+                self.relay_persist_ok = False
+                self.protect_persist_ok = False
+                self.trip_record = None
+                self.link_peer(now)
+                t.update(state="linked", persist_ok=False, error="Touch peer not saved")
+        elif name == "alerts":
+            self.meter_mode = "welded"
+            self.alerts = ["welded_relay"]
+        elif name == "touch-binding":
+            t.update(state="binding", bind_at=now, bind_until=now + 120.0)
+        elif name in ("touch-lost", "channel-conflict"):
+            self.link_peer(now)
+            t.update(state="lost", lost_age=31.4, error="Touch link lost")
+            if name == "channel-conflict":
+                t.update(wifi_channel=11, conflict=True, error="Touch channel differs from Wi-Fi")
+        elif name == "ota":
+            self.set_relay(True)
+            self.cd = {"state": "running", "left": 600.0, "at": now}
+            self.ota = True
+        elif name == "unbind-persist-failed":
+            self.link_peer(now)
+            t["state"] = "linked"
+            self.unbind_persist_fail = True
+        elif name in ("pending", "busy", "expired", "owner-unavailable", "trip-first"):
+            self.fault = name
+        self.event("info", f"Fixture {name}")
+
+    def set_fixture(self, **kw) -> None:
+        """Sets named development fixtures for tests: meter_mode, fault, ota, persist_fail, unbind_persist_fail, energy_valid, and ap_clients. Unknown
+        names or values raise ValueError, so a typo cannot pass silently."""
+        known = {"meter_mode": ("normal", "unavailable", "stale", "zero", "welded"),
+                 "fault": (None, "pending", "busy", "expired", "owner-unavailable", "trip-first"),
+                 "ota": (True, False), "persist_fail": (True, False), "unbind_persist_fail": (True, False),
+                 "energy_valid": (True, False)}
+        for k, v in kw.items():
+            if k == "ap_clients":
+                if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                    raise ValueError("ap_clients must be a whole number of 0 or more")
+            elif k not in known or v not in known[k]:
+                raise ValueError(f"Unknown fixture {k}={v!r}")
+            setattr(self, k, v)
+
+    def link_peer(self, now: float) -> None:
+        """Gives the fake Touch link a peer, a channel, and a stored record."""
+        t = self.touch
+        t.update(peer=PWR_PEER, stored_peer=PWR_PEER, channel=6, wifi_channel=6 if self.wifi["connected"] else None, state="hello",
+                 link_at=now + 1.0, conflict=False, error="", persist_ok=True)
+
+    # ----- outputs, countdown, protection -----
+
+    def set_relay(self, on: bool) -> bool:
+        """Switches the relay and, with follow on, USB1. Off cancels the countdown. Returns False when the relay_last write failed;
+        the output has changed anyway and the write is retried, like the firmware."""
+        self.relay = on
+        if self.cfg["pwr"]["usb1_follow"]:
+            self.usb1 = on
+        if not on:
+            self.cd = {"state": "idle", "left": 0.0, "at": 0.0}
+        if self.persist_fail:
+            self.relay_persist_ok = False
+            return False
+        self.relay_last = on
+        self.relay_persist_ok = True
+        return True
+
+    def trip(self, check: str, value, unit: str) -> None:
+        """Latches a trip: the relay goes off, the countdown ends, and the lockout and its record are set. A failed record write keeps
+        protect.persist_ok false."""
+        self.set_relay(False)
+        self.epoch += 1
+        self.lockout = True
+        self.trip_info = {"check": check, "value": value, "unit": unit, "uptime_s": self.uptime()}
+        if self.persist_fail:
+            self.protect_persist_ok = False
+        else:
+            self.trip_record = dict(self.trip_info)
+            self.protect_persist_ok = True
+        self.event("warn", f"Protection trip {check}: relay off, lockout set")
+
+    def clear_trip(self, source: str) -> None:
+        """Clears the lockout and its record. The source goes to the event log."""
+        self.lockout = False
+        self.trip_info = None
+        if self.persist_fail:
+            self.protect_persist_ok = False
+        else:
+            self.trip_record = None
+            self.protect_persist_ok = True
+        self.event("info", f"Lockout cleared by relay on ({source})")
+
+    def countdown_left(self, now: float):
+        """Returns the whole seconds left of a running or paused countdown, rounded up, or None when idle."""
+        if self.cd["state"] == "idle":
+            return None
+        left = self.cd["left"]
+        if self.cd["state"] == "running":
+            left -= now - self.cd["at"]
+        return max(0, math.ceil(left))
+
+    def load_w(self, now: float) -> float:
+        """Returns the fake load of the relay output in watts: a steady 118 W with a slow wobble."""
+        return 118.4 + 2.0 * math.sin(now - self.t0)
+
+    def meter(self, now: float) -> dict:
+        """Returns the meter object of the fixture, rounded like the wire: scale 10 V, 1000 A, 10 W, 100 Hz, 10 age. Energy is the
+        committed total in kWh (0 on a new record), or null while the stored record is unreadable."""
+        mode = self.meter_mode
+        if mode == "unavailable":
+            vals = dict(valid=False, age_s=None, voltage_v=None, current_a=None, power_w=None, frequency_hz=None)
+        elif mode == "stale":
+            # A fresh voltage and frequency next to a stale current and power: the aggregate is invalid and the age is the oldest value.
+            vals = dict(valid=False, age_s=4.2, voltage_v=229.8, current_a=None, power_w=None, frequency_hz=50.0)
+        elif mode == "zero":
+            vals = dict(valid=True, age_s=0.4, voltage_v=230.1, current_a=0.0, power_w=0.0, frequency_hz=50.0)
+        elif mode == "welded":
+            vals = dict(valid=True, age_s=0.4, voltage_v=230.2, current_a=0.158, power_w=36.2, frequency_hz=50.01)
+        else:
+            watts = self.load_w(now) if self.relay else 0.0  # The load; a relay that is off measures zero.
+            vals = dict(valid=True, age_s=0.4, voltage_v=230.2, current_a=watts / 230.2, power_w=watts, frequency_hz=50.01)
+        return {"valid": vals["valid"], "age_s": pwr_num(vals["age_s"], 10), "voltage_v": pwr_num(vals["voltage_v"], 10),
+                "current_a": pwr_num(vals["current_a"], 1000), "power_w": pwr_num(vals["power_w"], 10),
+                "energy_kwh": pwr_num(self.energy_mwh / 1e6, 1e6) if self.energy_valid else None,
+                "frequency_hz": pwr_num(vals["frequency_hz"], 100)}
+
+    def touch_doc(self, now: float) -> dict:
+        """Returns the power.touch object. The age of the last frame cycles while the link is up."""
+        t = self.touch
+        age = round(now % 1.0, 1) if t["state"] == "linked" else (t["lost_age"] if t["state"] == "lost" else None)
+        wifi_ch = t["wifi_channel"] if self.wifi["connected"] else None
+        return {"state": t["state"], "peer": t["peer"], "last_rx_s": age, "channel": t["channel"] if t["peer"] else None,
+                "wifi_channel": wifi_ch, "channel_conflict": t["conflict"], "persist_ok": t["persist_ok"], "error": t["error"]}
+
+    def power_doc(self, now: float) -> dict:
+        """Returns the power member of the state document: the one snapshot of HTTP and WebSocket."""
+        p = self.cfg["pwr"]
+        pr = self.profile
+        left = self.countdown_left(now)
+        trip = None
+        if self.trip_info:
+            ti = self.trip_info
+            trip = {"check": ti["check"], "value": pwr_num(ti["value"], 1000), "unit": ti["unit"], "uptime_s": ti["uptime_s"]}
+        return {"relay": self.relay, "usb1": self.usb1, "usb1_follow": p["usb1_follow"], "auto_off": p["auto_off"],
+                "countdown": self.cd["state"], "countdown_left_s": left, "meter": self.meter(now), "touch": self.touch_doc(now),
+                "protect": {"lockout": self.lockout, "trip": trip, "alerts": list(self.alerts), "persist_ok": self.protect_persist_ok,
+                            "profile": {"peak_w": pwr_num(pr["peak_w"], 10), "above_limit_s": pwr_num(pr["above_limit_s"], 10),
+                                        "above_sustained_min": pwr_num(pr["above_sustained_min"], 100),
+                                        "avg_1m_w": pwr_num(pr["avg_1m_w"], 10)}},
+                "relay_persist_ok": self.relay_persist_ok}
+
+    def state(self) -> dict:
+        """Returns the state document. HTTP and WebSocket both call it, so they agree."""
+        self.tick()
+        now = self.now()
+        w = self.cfg["wifi"]
+        return {
+            "uptime_s": self.uptime(),
+            "power": self.power_doc(now),
+            "wifi": {"configured": bool(w["ssid"]), "connected": self.wifi["connected"], "ssid": w["ssid"] if self.wifi["connected"] else "",
+                     "ip": "192.168.1.57" if self.wifi["connected"] else "", "rssi": -52 if self.wifi["connected"] else 0,
+                     "since_s": int(self.wifi["since"] - self.t0) if self.wifi["connected"] else None,
+                     "error": self.wifi["error"], "ap_on": self.ap_on, "ap_ip": w["ap_ip"], "ap_ssid": w["ap_ssid"]},
+            "ha": {"enabled": self.cfg["ha"]["enabled"], "connected": self.ha["connected"] and self.cfg["ha"]["enabled"],
+                   "error": self.ha["error"], "base": "panda_pwr/188b0eafdaf0"},
+            "setup_done": self.cfg["device"]["setup_done"],
+            "log_seq": self.seq,
+        }
+
+    def info(self) -> dict:
+        """Returns the /api/info document: the core members, no light members, and the power features."""
+        return {"product": PRODUCTS["pwr"]["name"], "version": self.version, "project": PRODUCTS["pwr"]["project"], "build": self.build,
+                "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C2 rev 2.0", "running": "app0", "safe_mode": self.safe_mode,
+                "inactive": {"label": "app1", "project": "panda_pwr", "version": "V1.0.0", "valid": True, "is_stock": True},
+                "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "features": dict(PRODUCTS["pwr"]["features"])}
+
+    # ----- timers -----
+
+    def update_ap(self, now: float) -> None:
+        """Applies the hotspot rules of pd_net.c ap_wanted(): always and off are fixed; an auto hotspot stays on while the setup or the
+        station is missing, and after an address for 30 s or while a client is on it."""
+        w = self.cfg["wifi"]
+        if w["ap_mode"] == "always":
+            want = True
+        elif w["ap_mode"] == "off":
+            want = False
+        elif not w["ssid"] or not self.cfg["device"]["setup_done"]:
+            want = True
+        elif not self.wifi["connected"]:
+            want = self.ap_on or now - self.wifi["down_since"] >= PWR_AP_ON_DELAY
+        else:
+            want = self.ap_on and (self.ap_clients > 0 or now - self.wifi["ip_since"] < PWR_AP_OFF_DELAY)
+        if want and not self.ap_on:
+            self.quiet_since = now
+        if self.ap_clients > 0:
+            self.quiet_since = now
+        self.ap_on = want
+
+    def tick(self) -> None:
+        """Advances every timer: Wi-Fi join, broker connect, countdown, deferred commands, protection, and the Touch link."""
+        now = self.now()
+        wf = self.wifi
+        if wf["drop_at"] and now >= wf["drop_at"]:
+            wf["drop_at"] = 0.0
+            wf.update(connected=False, down_since=now)
+        if wf["join_at"] and now >= wf["join_at"]:
+            # A background join waits for a quiet hotspot, like pd_netpol_background_join_ok().
+            held = wf["background"] and self.ap_on and (self.ap_clients > 0 or now - self.quiet_since < PWR_AP_OFF_DELAY)
+            if not held:
+                wf["join_at"] = 0.0
+                if self.cfg["wifi"]["password"] == "hangpass":
+                    pass  # A hanging network: no address and no error, so only the page deadline ends the wait.
+                elif self.cfg["wifi"]["password"] == "wrongpass":
+                    wf["error"] = "Wrong password"
+                    self.event("warn", f"Could not join {self.cfg['wifi']['ssid']}: wrong password")
+                else:
+                    wf.update(connected=True, since=now, ip_since=now)
+                    self.event("info", f"Connected to {self.cfg['wifi']['ssid']}, IP 192.168.1.57")
+        self.update_ap(now)
+        if self.ha["at"] and now >= self.ha["at"]:
+            self.ha["at"] = 0.0
+            if not self.cfg["ha"]["enabled"]:
+                self.ha["connected"] = False
+            elif self.cfg["ha"]["host"] == "bad":
+                self.ha["error"] = "Connection refused"
+            else:
+                self.ha["connected"] = True
+                self.event("info", f"Connected to MQTT broker {self.cfg['ha']['host']}")
+        self.tick_outputs(now)
+        self.tick_touch(now)
+        if not self.persist_fail:  # A retry of a failed write succeeds once the fault is gone, and it writes the runtime state.
+            if not self.relay_persist_ok:
+                self.relay_last = self.relay  # The stored relay_last follows the relay as it is now, not as it was at the failure.
+                self.relay_persist_ok = True
+            if not self.protect_persist_ok:
+                self.trip_record = dict(self.trip_info) if self.lockout else None  # The lockout record follows the lockout.
+                self.protect_persist_ok = True
+            if self.touch["error"] == "Touch peer not saved":
+                self.touch.update(persist_ok=True, error="")
+
+    def true_power_w(self, now: float) -> float:
+        """Returns the power that the fake chip pulses count in watts: the fixture load, even when the UART readings are unavailable."""
+        if self.meter_mode == "welded":
+            return 36.2
+        return self.load_w(now) if self.relay and self.meter_mode != "zero" else 0.0
+
+    def tick_energy(self, now: float) -> None:
+        """Integrates the RAM energy total and commits it like the persistence rule: when it is 10 Wh above the committed total and the
+        write works. The 60 s and 30 min intervals of the firmware are not modeled. A failed write keeps the old reported value."""
+        dt = max(0.0, now - self.energy_at)
+        self.energy_at = now
+        self.energy_ram_mwh += self.true_power_w(now) * dt / 3.6
+        if self.energy_valid and not self.persist_fail and self.energy_ram_mwh - self.energy_mwh >= 10000.0:
+            self.energy_mwh = self.energy_ram_mwh
+
+    def tick_outputs(self, now: float) -> None:
+        """Runs the deferred owner commands, the countdown, the energy total, the meter profile, and the stored P1 and P1b checks."""
+        self.tick_energy(now)
+        for item in [d for d in self.deferred if now >= d[0]]:
+            self.deferred.remove(item)
+            try:
+                self.owner_run(item[1], item[2], item[3], item[4])
+            except MockHttpError as e:
+                self.event("warn", f"Command {item[1]} refused: {e.message}")
+        cd = self.cd
+        if cd["state"] == "running" and self.ota:
+            cd.update(left=max(0.0, cd["left"] - (now - cd["at"])), at=now, state="paused")
+        elif cd["state"] == "paused" and not self.ota:
+            cd.update(at=now, state="running")
+        elif cd["state"] == "running":
+            left = cd["left"] - (now - cd["at"])
+            if left <= 0:
+                self.event("info", "Countdown ended: relay off")
+                self.set_relay(False)
+            else:
+                cd.update(left=left, at=now)
+        m = self.meter(now)
+        if not (self.relay and m["valid"]):
+            self.above.update(limit=None, sustained=None)
+            self.prof_above.update(limit=None, sustained=None)
+            return
+        w = m["power_w"]
+        pr = self.profile
+        pr["peak_w"] = w if pr["peak_w"] is None else max(pr["peak_w"], w)
+        pr["avg_1m_w"] = w  # The mock keeps the current reading as the one-minute average.
+        prot = self.cfg["pwr"]["protect"]
+        for key, wkey, field in (("limit", "limit_w", "above_limit_s"), ("sustained", "sustained_w", "above_sustained_min")):
+            if prot[wkey] is None or w < prot[wkey]:
+                self.above[key] = self.prof_above[key] = None
+                continue
+            if self.above[key] is None:
+                self.above[key] = now
+            if self.prof_above[key] is None:
+                self.prof_above[key] = now
+            run = now - self.prof_above[key]  # Seconds in the profile run above the limit.
+            pr[field] = max(pr[field], run if key == "limit" else run / 60.0)
+            safety = now - self.above[key]  # Seconds on the safety timer, which a profile reset does not touch.
+            if safety >= (prot["limit_s"] if key == "limit" else prot["sustained_min"] * 60.0) and not self.lockout:
+                self.trip("P1" if key == "limit" else "P1b", w, "W")
+
+    def tick_touch(self, now: float) -> None:
+        """Advances the Touch fixture: a bind window ends or a fake Touch answers, a hello becomes linked."""
+        t = self.touch
+        if t["state"] == "binding":
+            if self.pair_after and now >= t["bind_at"] + self.pair_after:
+                self.link_peer(now)
+                t["channel"] = t["wifi_channel"] if self.wifi["connected"] and t["wifi_channel"] else 6
+                if self.persist_fail:
+                    t.update(persist_ok=False, error="Touch peer not saved")
+                self.event("info", "Touch bound")
+            elif now >= t["bind_until"]:
+                t.update(state="hello" if t["peer"] else "disabled")
+                t["link_at"] = now + 1.0 if t["peer"] else 0.0
+                self.event("info", "Touch bind window ended without a reply")
+        if t["state"] == "hello" and now >= t["link_at"]:
+            t["state"] = "linked"
+
+    # ----- settings -----
+
+    def apply(self, doc) -> list:
+        """Validates a settings patch on a deep copy, then commits it. Returns the changed groups. Raises ValueError (400) for a bad
+        member and MockHttpError (409) for an output setting during an OTA; a rejected patch changes nothing."""
+        cand = copy.deepcopy(self.cfg)
+        pwr_patch(cand, doc)
+        old = self.cfg["pwr"]
+        new = cand["pwr"]
+        if self.ota and any(old[k] != new[k] for k in ("usb1_follow", "auto_off", "relay_boot")):
+            raise MockHttpError(409, "ota: output settings cannot change during an update")
+        changed = pwr_changed_groups(self.cfg, cand)
+        self.cfg = cand
+        now = self.now()
+        if "wifi" in changed and self.cfg["wifi"]["ssid"]:
+            # Like the device, the old link stays up for about a second after the save, and an explicit join starts at once.
+            self.wifi.update(error="", join_at=now + 4, drop_at=now + 1, background=False)
+            self.event("info", f"Joining {self.cfg['wifi']['ssid']}")
+        if "ha" in changed:
+            self.ha = {"connected": False, "error": "", "at": now + 2}
+        if "power" in changed and new["usb1_follow"]:
+            self.usb1 = self.relay
+        self.update_ap(now)
+        return changed
+
+    # ----- commands -----
+
+    def command(self, doc) -> tuple:
+        """Runs one POST /api/command body. Returns (status, body) for 200 and 202 and raises MockHttpError for every error status."""
+        if not isinstance(doc, dict) or not isinstance(doc.get("cmd"), str):
+            raise MockHttpError(400, "missing cmd field")
+        name = doc["cmd"]
+        now = self.now()
+        if self.safe_mode and name not in ("restart", "boot_inactive"):
+            raise MockHttpError(400, "not available in safe mode")
+        if name in ("restart", "boot_inactive"):
+            self.event("info", "Restart" if name == "restart" else "Boot slot set to app1")
+            self.restart()
+            return 200, {"ok": True}
+        if name == "wifi_scan":
+            self.scan_wifi_until = now + 2.5
+            return 200, {"ok": True}
+        if name == "wifi_retry":
+            if not self.cfg["wifi"]["ssid"]:
+                raise MockHttpError(400, "no Wi-Fi network is saved")
+            if not self.wifi["connected"] and not self.wifi["join_at"]:
+                self.wifi.update(error="", join_at=now + 4, background=False)
+                self.event("info", f"Joining {self.cfg['wifi']['ssid']} (retry)")
+            return 200, {"ok": True}
+        if name in PWR_OWNER_COMMANDS:
+            return self.owner_command(name, doc)
+        if name == "factory_reset":
+            if self.ota:
+                raise MockHttpError(409, "cannot erase the settings: ESP_ERR_NOT_ALLOWED")
+            self.cfg = pwr_defaults(True)
+            self.ap_clients = 1
+            self.event("info", "Factory reset requested")
+            self.restart()
+            return 200, {"ok": True}
+        if name == "log_clear":
+            self.log.clear()
+            return 200, {"ok": True}
+        raise MockHttpError(404, "unknown command")
+
+    def owner_command(self, name: str, doc: dict) -> tuple:
+        """Parses the payload of an owner command (400), then admits it as the power owner does: a fault fixture, an immediate answer
+        or a 202 with a deferred run. protect_trip bypasses the queue and the OTA gate."""
+        on = False
+        seconds = 0
+        if name in PWR_ON_COMMANDS:
+            if not isinstance(doc.get("on"), bool):
+                raise MockHttpError(400, "on must be true or false")
+            on = doc["on"]
+        if name == "countdown_start":
+            s = doc.get("seconds")
+            if not pwr_is_number(s) or s != math.floor(s) or not 1 <= s <= 86400:
+                raise MockHttpError(400, "seconds must be a whole number from 1 to 86400")
+            seconds = int(s)
+        fault = self.fault
+        if fault == "owner-unavailable":
+            raise MockHttpError(503, "power control is not running")
+        if name != "protect_trip":
+            if fault == "busy":
+                raise MockHttpError(503, "busy, nothing changed")
+            if fault == "expired":
+                raise MockHttpError(503, "busy, the command expired before it started, nothing changed")
+            if fault == "trip-first" and name == "relay_set" and on:
+                raise MockHttpError(503, "a protection trip came first, nothing changed")
+            if fault == "pending":
+                self.owner_check(name)  # A conflict is known at once; only an accepted command stays pending.
+                self.deferred.append([self.now() + 1.5, name, on, seconds, self.epoch])
+                return 202, {"ok": True, "pending": True}
+        self.owner_run(name, on, seconds)
+        return 200, {"ok": True}
+
+    def owner_check(self, name: str) -> None:
+        """Raises the 409 conflicts of an owner command: the OTA gate, USB1 under follow, and a countdown start with the relay off."""
+        if name in ("protect_trip", "protect_profile_reset"):
+            return
+        if self.ota:
+            raise MockHttpError(409, "a firmware update is running")
+        if name == "usb1_set" and self.cfg["pwr"]["usb1_follow"]:
+            raise MockHttpError(409, "USB1 follows the relay (usb1_follow is on)")
+        if name == "countdown_start" and not self.relay:
+            raise MockHttpError(409, "the relay is off")
+
+    def owner_run(self, name: str, on: bool, seconds: int, epoch: int | None = None) -> None:
+        """Executes an admitted owner command. epoch is the trip generation at admission (None for a command that runs at once).
+        Raises MockHttpError for a 409, for a 503 when a trip came first (a relay on admitted before a trip is discarded), or for a 503 after
+        the output has already changed."""
+        now = self.now()
+        if name == "relay_set" and on and epoch is not None and epoch != self.epoch:
+            raise MockHttpError(503, "a protection trip came first, nothing changed")
+        self.owner_check(name)
+        p = self.cfg["pwr"]
+        if name == "relay_set":
+            if on and self.lockout:
+                self.clear_trip("web")
+            if not self.set_relay(on) and not on:
+                raise MockHttpError(503, PWR_PERSIST_TEXT)
+        elif name == "usb1_set":
+            self.usb1 = on
+        elif name == "follow_set":
+            p["usb1_follow"] = on
+            if on:
+                self.usb1 = self.relay
+        elif name == "auto_off_set":
+            p["auto_off"] = on
+        elif name == "countdown_start":
+            self.cd = {"state": "running", "left": float(seconds), "at": now}
+        elif name == "countdown_cancel":
+            self.cd = {"state": "idle", "left": 0.0, "at": 0.0}
+        elif name == "energy_reset":
+            if self.persist_fail:
+                raise MockHttpError(503, PWR_PERSIST_TEXT)  # The old committed value stays.
+            self.energy_ram_mwh = self.energy_mwh = 0.0
+            self.energy_valid = True  # An explicit reset repairs an unreadable record.
+        elif name == "protect_trip":
+            self.trip("P7", None, "none")
+        elif name == "protect_profile_reset":
+            self.profile = self.blank_profile()  # The profile only; the safety timers in self.above keep running.
+            self.prof_above.update(limit=None, sustained=None)
+        elif name == "touch_bind_start":
+            self.touch_bind(now)
+        elif name == "touch_unbind":
+            self.touch_unbind()
+
+    def touch_bind(self, now: float) -> None:
+        """Opens a Touch bind window: 120 s with the station up, 195 s while it sweeps the channels. An open window stays as it is."""
+        t = self.touch
+        if t["state"] == "binding":
+            return
+        window = 120.0 if self.wifi["connected"] else 195.0
+        t.update(state="binding", bind_at=now, bind_until=now + window, error="")
+        self.event("info", f"Touch bind window open for {int(window)} s")
+
+    def touch_unbind(self) -> None:
+        """Unbinds the Touch at runtime. A failed record erase keeps the stored peer, so a restart brings it back; it answers 503."""
+        t = self.touch
+        t.update(state="disabled", peer=None, channel=None, conflict=False, lost_age=None, bind_until=0.0, error="")
+        if self.unbind_persist_fail and t["stored_peer"]:
+            t.update(persist_ok=False, error=PWR_TOUCH_ERASE_ERROR)
+            self.event("warn", "Touch unbound; the stored record was not erased")
+            raise MockHttpError(503, PWR_ERASE_TEXT)
+        t.update(stored_peer=None, persist_ok=True)
+        self.event("info", "Touch unbound")
+
+    # ----- restart -----
+
+    def restart(self) -> None:
+        """Simulates a restart: the device is down for 5 s, and the boot recomputes the outputs, the hotspot, the join, and the Touch
+        link from the stored settings and records. Settings, relay_last, the lockout record, and the Touch peer record survive."""
+        now = self.now()
+        self.down_until = now + 5
+        p = self.cfg["pwr"]
+        self.lockout = self.trip_record is not None
+        self.trip_info = dict(self.trip_record) if self.trip_record else None
+        self.protect_persist_ok = True
+        self.relay_persist_ok = True
+        self.alerts = []
+        self.deferred = []
+        self.cd = {"state": "idle", "left": 0.0, "at": 0.0}
+        self.profile = self.blank_profile()
+        self.above.update(limit=None, sustained=None)
+        self.prof_above.update(limit=None, sustained=None)
+        self.energy_ram_mwh = self.energy_mwh  # A restart loses the uncommitted energy and boots from the record.
+        self.energy_at = now
+        self.ota = False
+        boot = p["relay_boot"]
+        self.relay = False if self.lockout else (boot == "on" or (boot == "last" and self.relay_last))
+        self.usb1 = self.relay if p["usb1_follow"] else False
+        t = self.touch
+        t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0)
+        if t["peer"]:
+            t.update(state="hello", link_at=now + 6.0, channel=t["channel"] or 6)
+        else:
+            t.update(state="disabled", channel=None)
+        # Network: a saved network of a completed auto setup skips the hotspot-first start and its quiet wait.
+        w = self.cfg["wifi"]
+        self.ha.update(connected=False, error="", at=now + 8 if self.cfg["ha"]["enabled"] else 0.0)
+        self.wifi.update(connected=False, error="", drop_at=0.0, down_since=now, join_at=0.0, background=False)
+        self.ap_on = w["ap_mode"] == "always" or (w["ap_mode"] == "auto" and (not w["ssid"] or not self.cfg["device"]["setup_done"]))
+        self.quiet_since = now
+        if w["ssid"]:
+            self.wifi.update(join_at=now + 6.0, background=True)
+
+
 # The fake device.
-MOCK: Mock
+MOCK: Mock | PowerMock
 
 
 def ws_frame(text: str) -> bytes:
@@ -943,9 +1837,101 @@ class Handler(BaseHTTPRequestHandler):
         """Reads the request body."""
         return self.rfile.read(int(self.headers.get("Content-Length") or 0))
 
+    def send_text(self, code: int, text: str, headers: dict | None = None) -> None:
+        """Sends a plain or HTML text answer with optional extra headers."""
+        body = text.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_redirect(self) -> None:
+        """Answers 302 like the captive handlers of the power firmware: to the hotspot address while the hotspot runs, else to /."""
+        w = MOCK.cfg["wifi"]
+        self.send_text(302, "", {"Location": f"http://{w['ap_ip']}/" if MOCK.ap_on else "/"})
+
+    def power_get(self, u) -> None:
+        """Serves a GET of the power mock: the shared page or the safe-mode recovery page at /, the API of the normal route table or
+        the restricted safe-mode table, the captive probes, and JSON 404 for an absent API path."""
+        m = MOCK  # The power mock.
+        if u.path == "/":
+            if m.safe_mode:
+                return self.send_text(200, PWR_SAFE_PAGE)
+            if not PAGE.exists():
+                return self.send_text(503, "UI not built: run bun run build in ui/")
+            data = PAGE.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if u.path == "/ws" and not m.safe_mode:
+            return self.websocket()
+        if self.down():
+            return
+        with LOCK:
+            m.tick()
+            if u.path in ("/generate_204", "/gen_204", "/hotspot-detect.html", "/connecttest.txt", "/ncsi.txt"):
+                return self.send_redirect()
+            if u.path == "/api/info":
+                return self.send_json(200, m.info())
+            if not m.safe_mode:
+                if u.path == "/api/state":
+                    return self.send_json(200, m.state())
+                if u.path == "/api/settings":
+                    return self.send_json(200, m.settings(parse_qs(u.query).get("credentials") == ["1"]))
+                if u.path == "/api/log":
+                    return self.send_json(200, {"seq": m.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in m.log]})
+                if u.path == "/api/wifi/scan":
+                    busy = m.now() < m.scan_wifi_until
+                    nets = [] if busy else [{"ssid": "Workshop-2G", "rssi": -48, "secure": True}, {"ssid": "HomeNet", "rssi": -61, "secure": True},
+                                            {"ssid": "Garage_IoT", "rssi": -70, "secure": True}, {"ssid": "Guest", "rssi": -74, "secure": False},
+                                            {"ssid": "HomeNet", "rssi": -80, "secure": True}, {"ssid": "", "rssi": -85, "secure": True}]
+                    return self.send_json(200, {"busy": busy, "networks": nets})
+            if u.path.startswith("/api/"):
+                # /api/printers, /api/audio, /api/diagnostics, and every other absent route answer a JSON 404; so does the whole
+                # state, settings, and log API of the safe-mode table.
+                return self.send_json(404, {"ok": False, "error": "unknown API path"})
+            if m.ap_on:
+                return self.send_redirect()
+        self.send_text(404, "Not found")
+
+    def power_post(self, u) -> None:
+        """Serves a POST of the power mock: settings and commands, with the firmware status codes. Everything else is a JSON 404."""
+        m = MOCK  # The power mock.
+        raw = self.body()
+        if self.down():
+            return
+        if u.path in ("/api/settings", "/api/command") and not (m.safe_mode and u.path == "/api/settings"):
+            settings = u.path == "/api/settings"  # True for the settings route.
+            try:
+                doc = json.loads(raw, parse_constant=pwr_reject_constant)
+            except ValueError:
+                return self.send_json(400, {"ok": False, "error": "Settings are not valid JSON" if settings else "invalid JSON"})
+            with LOCK:
+                try:
+                    if settings:
+                        return self.send_json(200, {"ok": True, "changed": m.apply(doc)})
+                    status, body = m.command(doc)
+                    return self.send_json(status, body)
+                except MockHttpError as e:
+                    return self.send_json(e.status, {"ok": False, "error": e.message})
+                except ValueError as e:
+                    return self.send_json(400, {"ok": False, "error": str(e)})
+        self.send_json(404, {"ok": False, "error": "unknown API path"})
+
     def do_GET(self):
         """Handles GET requests."""
         u = urlparse(self.path)
+        if isinstance(MOCK, PowerMock):
+            return self.power_get(u)
         if u.path == "/":
             data = PAGE.read_bytes()
             self.send_response(200)
@@ -1016,11 +2002,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": "Missing OTA-Type ota_fw"})
             if not data or data[0] != 0xE9:
                 return self.send_json(400, {"ok": False, "error": "Not an app image"})
+            if isinstance(MOCK, PowerMock) and len(data) > PWR_APP_MAX:
+                return self.send_json(400, {"ok": False, "error": "The image is larger than the app slot"})
             with LOCK:
                 MOCK.version, MOCK.build = "1.0.1", f"20261101-{random.randint(2, 99)}"
                 MOCK.event("info", f"Firmware update written, {len(data)} bytes")
                 MOCK.down_until = time.monotonic() + 5
+                if isinstance(MOCK, PowerMock):
+                    MOCK.restart()  # The new boot recomputes the outputs from the stored records.
             return self.send_json(200, {"ok": True, "restart_ms": 1500})
+        if isinstance(MOCK, PowerMock):
+            return self.power_post(u)
         if self.down():
             return
         try:
@@ -1108,12 +2100,26 @@ if __name__ == "__main__":
     ap.add_argument("--stream", choices=["on"], help="hold the fake DDP stream of source ddp on; without it no sender streams")
     ap.add_argument("--relay", choices=["direct", "follow", "follow_wait", "listen", "claim", "off"], help="hold the sharing role of a bound Bambu printer")
     ap.add_argument("--link", choices=["connecting", "waiting", "stale", "offline", "auth_failed"], help="hold the printer link of a printer source")
+    ap.add_argument("--pwr-scenario", choices=PWR_SCENARIOS, default="normal", help="power fixture of --product pwr, for example tripped or touch-lost")
+    ap.add_argument("--pwr-safe-mode", action="store_true", help="serve the safe-mode recovery fixture of --product pwr")
+    ap.add_argument("--touch-pair-after", type=float, default=8.0, help="seconds into a Touch bind window after which the fake Touch answers; 0 never")
+    ap.add_argument("--ap-clients", type=int, help="clients on the hotspot of --product pwr; the default is 1 with --setup, else 0")
     ARGS = ap.parse_args()
     PRODUCT = PRODUCTS[ARGS.product]
-    Mock.follow = ARGS.follow
-    Mock.stream_hold = ARGS.stream == "on"
-    Mock.link_hold = ARGS.link
-    Mock.relay_hold = ARGS.relay
-    MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
+    if ARGS.product == "pwr":
+        light_args = [a for a in ("phase", "source", "mode", "stream", "relay", "link") if getattr(ARGS, a)] + (["follow"] if ARGS.follow else [])
+        if light_args:
+            ap.error("--" + ", --".join(light_args) + " are light options and do not apply to --product pwr")
+        MOCK = PowerMock(ARGS.setup, ARGS.pwr_scenario, ARGS.pwr_safe_mode, pair_after=ARGS.touch_pair_after)
+        if ARGS.ap_clients is not None:
+            MOCK.ap_clients = ARGS.ap_clients
+    else:
+        if ARGS.pwr_scenario != "normal" or ARGS.pwr_safe_mode:
+            ap.error("--pwr-scenario and --pwr-safe-mode apply to --product pwr only")
+        Mock.follow = ARGS.follow
+        Mock.stream_hold = ARGS.stream == "on"
+        Mock.link_hold = ARGS.link
+        Mock.relay_hold = ARGS.relay
+        MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
     print(f"{PRODUCT['name']} mock on http://127.0.0.1:{ARGS.port}/")
     ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()

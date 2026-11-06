@@ -13,9 +13,9 @@ buildable but not yet installed on a device. The device has no USB access.
 
 Panda PWR (`pwr`) is an experimental, buildable power target on an ESP32-C2. It is not supported
 hardware, and the built firmware has not run on a PWR. It uses the shared core, a relay and USB1
-output, an HLW8110 meter, and protection. It has an API and a Home Assistant interface only. Phase 3
-has no Panda Touch link, button input, indicator light, or power page, and its root page is a small
-maintenance page. `products/pwr/DESIGN.md` holds the design and phase status, and
+output, an HLW8110 meter, and protection. It has an API, a Home Assistant interface, and a Panda Touch
+ESP-NOW link with an ESP32-S3 bench result only. Phase 5 serves the shared web UI with a Power page and a PWR setup wizard, and the
+firmware has a status LED driver and a GPIO10 button (both unverified on hardware). `products/pwr/DESIGN.md` holds the design and phase status, and
 `products/pwr/API.md` is its wire contract. `products/pwr/README.md` keeps the recorded stock
 firmware and Panda Touch research.
 
@@ -65,7 +65,7 @@ is the fixed vendor-key ESP-NOW CCMP that the Panda Touch link of PWR requires.
 
 | Path | Purpose |
 |---|---|
-| `components/pd_common/` | Shared core for both families, the light extension, module contracts, `pd_printer.h`, and the embedded light UI asset. |
+| `components/pd_common/` | Shared core for both families, the light extension, module contracts, `pd_printer.h`, and the shared embedded UI asset. |
 | `products/status/` | Supported V1 product: entrypoint, ESP-IDF project, partitions, config, install, and stock tools. |
 | `products/jetpack_v2/` | Jetpack v2 light firmware entrypoint, measured stock partitions, config, install, and stock tools. |
 | `products/pwr/` | Experimental ESP32-C2 power target: entrypoint, power API, settings, meter and protection code, install notes, and recorded stock research. |
@@ -84,19 +84,22 @@ Run commands from the repository root unless shown otherwise.
 ```bash
 ./tools/build.sh status                 # UI, firmware, size check, install ZIP
 ./tools/build.sh status fullclean       # Clean firmware build
-./tools/build.sh pwr                    # Experimental ESP32-C2 power build; no UI asset
+./tools/build.sh pwr                    # Experimental ESP32-C2 power build; embeds the shared UI
 for t in test/host/*/run.sh; do bash "$t"; done
 bash test/tools/run.sh                  # Product metadata and script tests with offline stubs
 (cd ui && bun install --frozen-lockfile)
 (cd ui && bun run build)                # TypeScript check, Vite bundle, gzip pack
 python3 ui/devserver.py                 # Mock device at 127.0.0.1:8080
+python3 ui/devserver.py --product pwr   # Power-family mock (--setup, --pwr-scenario, --pwr-safe-mode)
+python3 -m unittest discover -s ui -p 'test_devserver.py'   # Mock tests
+(cd ui && bun test src/lib)             # UI unit tests (capabilities, power helpers)
 (cd ui && bun run dev)                  # Vite UI; proxies API/WS to the mock
 ```
 
 Build firmware only with `./tools/build.sh <product>`. Never use `idf.py flash`: it writes the bootloader and partition table.
 The `pwr` build is experimental. A successful build is not a hardware result, and it does not approve
 a device write. PWR has no device approval in this repository until the owner gives it separately.
-There is no configured lint script or UI test runner. `bun run build` includes `tsc --noEmit`.
+There is no configured lint script or package test script. `bun run build` includes `tsc --noEmit`, and `bun test src/lib` runs the UI unit tests.
 The mock serves the built page, so build the UI before testing that page.
 
 Device writes require user authorization. After an authorized build, use the network update by default:
@@ -173,7 +176,7 @@ The PWR install procedure is in `products/pwr/install/INSTALL.md`.
 | `products/status/README.md` | V1 onboarding, build, install, layout, and recorded checks. |
 | `products/jetpack_v2/README.md` | Light firmware, product facts, HTTP routes, and recorded device evidence. |
 | `products/pwr/README.md` | PWR experimental status, source map, build and install entry, and recorded stock research. |
-| `products/pwr/API.md` | Normative phase 3 power HTTP, WebSocket, settings, command, and Home Assistant contract. |
+| `products/pwr/API.md` | Normative power HTTP, WebSocket, settings, command, Touch link, web UI, and Home Assistant contract. |
 | `products/pwr/DESIGN.md` | PWR design, phase status, safety rules, and open gaps. |
 | `products/pwr/install/INSTALL.md` | PWR first install, update, and stock restore procedure. |
 | `docs/DESIGN.md` | Shared light behavior, product differences, design decisions, and recovery limits. |
@@ -190,7 +193,9 @@ The PWR install procedure is in `products/pwr/install/INSTALL.md`.
 | `products/status/sdkconfig.defaults` | ESP32-C3 and ESP-IDF build settings. |
 | `products/status/partitions.csv` | Stock-layout copy for build-time size checks, not flashing. |
 | `products/status/install/FLASHING.md` | USB install, stock return, and recovery procedures. |
-| `products/pwr/main/pwr_ext.c` | Power startup stages, settings routing, OTA gate, and button hook. |
+| `products/pwr/main/pwr_touch.c` | Panda Touch ESP-NOW adapter: vendor keys, peers, receive and send, `touch_peer` record. The only file with the key bytes. |
+| `products/pwr/main/pwr_touch_logic.c` | Pure Touch link logic: codecs, admission, state machine, bind timeline. |
+| `products/pwr/main/pwr_ext.c` | Power startup stages, settings routing, OTA gate, and short-press hook. |
 | `products/pwr/main/pwr_web.c` | Power state JSON, `/api/info` family flags, and API commands. |
 | `products/pwr/main/pwr_ha.c` | Power Home Assistant discovery, state, and command topics. |
 | `products/pwr/main/pwr_control.c` | Power owner task: relay, USB1, follow, countdown, meter poll, persistence, protection. |
@@ -205,7 +210,7 @@ The PWR install procedure is in `products/pwr/install/INSTALL.md`.
 - Increase `PROJECT_VER` in `products/<slug>/CMakeLists.txt` for each build that goes on a device.
 - Keep the `project(...)` and `set(PROJECT_VER "...")` forms compatible with the build script's parsers.
 - The `status` app must fit its V1 1984 KiB slot. A product uses the slot size in its own partition table.
-  The UI gzip has an 80 KiB target and a 100 KiB hard limit.
+  The UI gzip is one bundle for both families, and `ui/pack.cjs` fails the build above 96 KiB (98,304 bytes).
 
 ### Device Safety and Access (V1 / status)
 
@@ -266,6 +271,7 @@ These facts apply to the owner's Panda PWR only. Evidence: `products/pwr/README.
 - The tool tests use temporary repository fixtures and stubs for Docker, network tools, and device calls.
 - The current suites cover light effects, audio DSP, printer parsing/state, relay logic, settings/NVS,
   OTA image checks, and boot-guard rules.
+- The mock tests (`ui/test_devserver.py`) cover the power mock: settings rules, command statuses, countdown, Touch fixtures, setup and hotspot rules, and the route table. They test semantics, not hardware.
 - The power suites cover the power settings codec, the control state machine and command deadlines,
   relay persistence, energy wrap and mode gates, meter conversion, and every protection check.
 - The tool tests cover product metadata, the root scripts, the V1 stock scripts, and the PWR
@@ -274,6 +280,7 @@ These facts apply to the owner's Panda PWR only. Evidence: `products/pwr/README.
 - The OTA suite tests synthetic images and checks the real image when `build/status/panda_status_open.bin` exists.
 - Test UI flows in a browser with `python3 ui/devserver.py`. Keep its mock behavior aligned with `docs/API.md`.
 - The mock supports setup and failure scenarios, including `wrongpass`, `hangpass`, access code `00000000`, and broker host `bad`.
+- `--product pwr` keeps the power mock aligned with `products/pwr/API.md`. It has fixtures (`--pwr-scenario`) and a safe-mode recovery fixture; they are not API routes.
 - No numeric coverage threshold is configured. Protect observable behavior and state transitions rather than implementation details.
 - Host tests and the mock do not verify target drivers, physical LEDs, printer connectivity, or Home Assistant integration on hardware.
 - The power host suites do not verify the HLW8110 driver on hardware, the relay or USB1 output, the

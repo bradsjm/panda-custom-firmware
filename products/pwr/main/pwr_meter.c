@@ -63,7 +63,7 @@ esp_err_t pwr_meter_open(pwr_meter_t *m)
 
     memset(m, 0, sizeof(*m));
     pwr_meter_view_init(&m->view);
-    pwr_energy_init(&m->energy, PWR_ENERGY_UNKNOWN);
+    pwr_energy_init(&m->energy, PWR_ENERGY_RUNNING24); /* Stock EMUCON2 0x046D sets EPA_CA: free-running (datasheet EMUCON2 bit 10). */
     pwr_meter_init_reset(&m->init);
     m->phase = PWR_METER_PHASE_IDLE;
     err = uart_driver_install(PWR_METER_UART, METER_RX_BUF, 0, 0, NULL, 0);
@@ -160,7 +160,8 @@ static void init_step(pwr_meter_t *m)
     size_t protect = write_end;               /* Step of the write protect command. */
     size_t read_first = protect + 1;          /* First readback step. */
     size_t coef_first = read_first + count;   /* First coefficient step. */
-    size_t total = coef_first + 4;            /* Number of steps. */
+    size_t hf_step = coef_first + 4;          /* Step of the HFConst read. */
+    size_t total = hf_step + 1;               /* Number of steps. */
 
     if (s == 0) {
         if (!hlw_command(PWR_HLW_CMD_RESET)) {
@@ -195,6 +196,16 @@ static void init_step(pwr_meter_t *m)
             init_fail(m, "register readback");
             return;
         }
+    } else if (s == hf_step) {
+        if (!hlw_read(PWR_HLW_REG_HFCONST, 2, &value)) {
+            init_fail(m, "HFConst read");
+            return;
+        }
+        m->energy.mode = pwr_hfconst_energy_mode(value); /* The energy formula assumes the reset default. */
+        if (m->energy.mode != PWR_ENERGY_RUNNING24) {
+            ESP_LOGE(TAG, "HFConst is 0x%04x, not 0x%04x: energy counting is off, the meter stays in service", (unsigned)value,
+                     (unsigned)PWR_HLW_HFCONST_ASSUMED);
+        }
     } else {
         uint16_t *dst[4] = {&m->coef.rms_iac, &m->coef.rms_uc, &m->coef.power_pac, &m->coef.energy_ac}; /* Targets. */
 
@@ -212,6 +223,7 @@ static void init_step(pwr_meter_t *m)
             return;
         }
         pwr_meter_init_succeeded(&m->init);
+        pwr_energy_rebase(&m->energy); /* The chip reset zeroed the counter: the first read after init is a new baseline. */
         m->fail_log = 0;
         m->phase = PWR_METER_PHASE_POLL;
         m->step = 0;

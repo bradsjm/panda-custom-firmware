@@ -57,10 +57,13 @@ set(PD_LIGHT_SRCS
 # Sources, family, and embedded UI asset of the selected family. The early expansion pass takes the light set, which
 # has the same REQUIRES as the power set.
 set(PD_SRCS ${PD_CORE_SRCS})
-set(PD_EMBED_FILES "")
+# Both families embed the one shared UI bundle. build.sh builds it before every firmware build.
+set(PD_EMBED_FILES "www/index.html.gz")
 if(CMAKE_BUILD_EARLY_EXPANSION OR PD_FAMILY STREQUAL "light")
     list(APPEND PD_SRCS ${PD_LIGHT_SRCS})
-    set(PD_EMBED_FILES "www/index.html.gz")
+elseif(PD_FAMILY STREQUAL "power")
+    # Pure Touch channel and access-point policy of pd_net.c. Only the power family builds it.
+    list(APPEND PD_SRCS "pd_net_policy.c")
 endif()
 
 idf_component_register(

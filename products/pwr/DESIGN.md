@@ -1,6 +1,6 @@
 # Panda PWR replacement firmware — design
 
-Status: implemented through the phase 3 software, not validated on hardware. PWR remains an
+Status: implemented through the phase 5 software, not validated on hardware. PWR remains an
 experimental product until an implementation passes the acceptance gates in
 [Implementation plan](#14-implementation-plan).
 
@@ -9,7 +9,17 @@ target, the power settings and API, the owner and persistence units, the meter d
 Section 14 lists the checks that passed and the ones that did not run. Feasibility gate 1 is pending;
 the owner deferred it. No device ran this firmware.
 
-This document describes the target behavior. Where phase 3 defers a function, the text says so.
+Phase 4 software is implemented in this worktree: the Panda Touch ESP-NOW link, the power-only
+channel and access-point policy of `pd_net`, the Touch state, commands, and Home Assistant entities, and
+the atomic credential save. Gate 2 is deferred: no ESP32-C2 board exists, and an ESP32-S3 result cannot
+satisfy the C2 heap, flash-cache, OTA coexistence, or output-safety gates. The integrated firmware ran on an ESP32-S3
+bench build only (section 14, Phase 4 S3 bench evidence); it has not run on a PWR or an ESP32-C2. Gap G22 is decoded from the stock image and implemented, with bench confirmation pending (section 6.3).
+
+Phase 5 software is implemented in this worktree: the shared gzip web UI served at `/` in normal mode, the Power
+page with the Protection panel and the Touch panel, the PWR setup wizard (which saves `setup_done`), and the
+`--product pwr` mock. It adds no firmware logic beyond the meter energy follow-ups of section 7 (running counter mode, re-init rebase, backward-step rule, and an HFConst check) and the status LED of section 6.6. No browser, build, or host result is a hardware result.
+
+This document describes the target behavior. Where a phase defers a function, the text says so.
 
 The hardware and stock-protocol evidence is in [README.md](README.md). The spike reports that this
 design relies on are summarized in [Spike results](#15-spike-results).
@@ -67,7 +77,7 @@ Non-goals:
 | D5 | Touch Wi-Fi details (step 2 of section 8.1, or cmd 8) | Accept them only when no station network is saved. Otherwise ignore them and show a notice. | Decided 2026-11-05 |
 | D6 | Touch HTTP fallback (`/get_power`, `/cmd`, mDNS `pwr_<mac>.local`) | Leave it out of the first version. Add it if hardware tests show ESP-NOW loss. | Decided 2026-11-05 |
 | D7 | Stock work mode (LAN or Touch) | Not a mode. The web UI, HA, and the Touch work at the same time. The status frame reports mode 2 while a Touch is bound and mode 1 otherwise. | Decided 2026-11-05 |
-| D8 | One UI bundle or two | One bundle with product capability flags. Split per family only if the gzip exceeds 80 KiB. | Decided 2026-11-05 |
+| D8 | One UI bundle or two | One bundle with product capability flags. Split per family only if the gzip exceeds 96 KiB. The gate was 80 KiB until the light UI redesign joined the power UI at about 89 KiB. | Decided 2026-11-05, gate raised 2026-11-06 |
 | D9 | ESP-NOW encryption | Use the vendor fixed-key CCMP. It is required for compatibility. AGENTS.md has the exception. | Decided 2026-11-05 |
 
 ## 4. Hardware contract
@@ -76,9 +86,10 @@ Non-goals:
 |---|---|---|---|
 | AC relay | GPIO7 | Active low. Songle SRD-05VDC-SL-B. | Decoded, FCC photo |
 | USB1 switch | GPIO18 | Active high | Decoded |
-| Button | GPIO6 | Input. Polarity and pull not decoded (gap G12). | Decoded |
+| Button | GPIO10 | Input with the internal pull-up, active low, sampled every 1 ms by the stock firmware (hold marks 0.8, 2, 5, 8 s). The pressed level is decoded, not measured (gap G12). | Decoded |
+| GPIO6 | Not the button | The stock firmware writes the relay (GPIO7) only after a level change on GPIO6 with mains in range (45 to 65 Hz, at least 10 V). Probably a mains zero-cross or feedback input (inferred). The stock relay write is therefore synchronized to GPIO6 edges; this firmware switches GPIO7 directly and does not configure or read GPIO6. | Decoded, role inferred |
 | Meter | UART1, TX GPIO2, RX GPIO3 | HLW8110 command set, 9600 8E1 | Decoded |
-| Status LED | Unknown | Stock drives an RGB color with five effect modes. No LEDC, RMT, or LED `gpio_config` exists in the stock image. | Gap G1 |
+| Status LED | GPIO4, one WS2812-style RGB pixel through SPI2 (MOSI only, 6 MHz, one SPI byte per LED bit: `0xF0` for one, `0xC0` for zero), colour order G, R, B | Decoded from the stock colour hook (it sends the channels green, red, blue). The part is inferred. Gap G1 |
 | USB serial | WCH bridge on USB-C | Flashing and recovery | Observed |
 | Chip | ESP32-C2 v1.2, 26 MHz crystal, 4 MB DIO 60 MHz | Secure boot and flash encryption off | Observed |
 
@@ -129,8 +140,8 @@ Family selection is a CMake decision:
 
 - Each product `CMakeLists.txt` sets `set(PD_FAMILY light)` or `set(PD_FAMILY power)` before the
   ESP-IDF project include. The `pd_common` component rejects an unset or other value.
-- The core sources build for both families. The light sources build only for `light`, and a power
-  build embeds no light asset.
+- The core sources build for both families. The light sources build only for `light`. Both families
+  embed the one shared gzip UI (`www/index.html.gz`), and `build.sh` builds it for every product.
 - The component exports exactly one PUBLIC definition, `PD_FAMILY_LIGHT=1` or `PD_FAMILY_POWER=1`,
   and a power build adds the product main directory to the include path.
 - `pd.h` refuses a build with both or neither definition. The descriptor `family` value is constant
@@ -158,8 +169,9 @@ family requires.
 | `pwr_ext.c` | Extension functions of section 5.1 | Startup stages, settings stage calls, OTA gate, button hook. |
 | `pwr_web.c` | State and web extension parts | The `power` state object, the `features` flags, and the API commands. |
 | `pwr_ha.c` | Home Assistant extension parts | Discovery components, state `config`, command topics, and payload checks. |
-| `pwr_touch.c` | ESP-NOW link to the Panda Touch | Phase 4. Not present in phase 3. |
-| `pwr_indicator.c` | Status LED | Phase 4 or later, blocked by gap G1. Not present in phase 3. |
+| `pwr_touch.c`, `pwr_touch.h` | ESP-NOW adapter of the Touch link | Phase 4. ESP-NOW registration, the vendor keys (the only place), peers, receive and send copying, and the `psfw/touch_peer` record. Creates no task. |
+| `pwr_touch_logic.c`, `pwr_touch_logic.h` | Pure Touch link logic | Phase 4. Envelope and AA codecs, admission rules, command decoding, the status payload, the link state machine, bind timeline, and record codec. No ESP-IDF call. |
+| `pwr_indicator.c`, `pwr_indicator_logic.c` | Status LED | Phase 5. The driver (SPI2 polling, no task, called from the owner iteration) and the pure state priority, colour pattern, and WS2812 encoding. |
 
 `pwr_control` is the only task the power extension adds. The meter poll, the countdown tick, and the
 protection check run in it. This keeps the RAM cost to one stack (section 10).
@@ -173,7 +185,9 @@ protection check run in it. This keeps the RAM cost to one stack (section 10).
    `relay_boot`. Protection runs from the first meter sample after the relay switches on.
 5. Core: network, HA, web. Command producers start only after step 4, so every command finds the
    power owner running.
-6. Extension: ESP-NOW and the Touch link when a peer is stored. Phase 3 has no Touch link.
+6. Extension: after NETWORK_READY the extension only sets a flag and wakes the owner. The owner then starts
+   the Touch adapter: it reads the stored peer record, and it starts ESP-NOW only for a stored peer or a
+   bind request.
 7. Boot guard arms after startup, as today.
 
 With `relay_boot: last`, a boot after a crash or a power cut restores the saved relay state.
@@ -225,8 +239,15 @@ The PWR has no printer data, so it never starts a countdown on its own. It runs 
 the relay switches off at zero. The countdown is started, paused, and cancelled by:
 
 - **The Touch**, which decides from its own printer connection, using its bed and nozzle limits
-  (cmd 3) and the duration (cmd 4). It offers no start control without a print job. The message
-  that starts the countdown during a print was not observed (gap G22).
+  (cmd 3) and the duration (cmd 4). The control is cmd 2 selector 2, decoded from the stock image (gap G22; a
+  bench confirmation with a real print job is pending): value 1 starts or resumes a Touch-owned countdown of
+  `countdown_s`, value 3 pauses it with the remaining time kept (pause reason `touch_cmd`), and values 0 and 2
+  cancel it. A start needs `auto_off` on; without it the command is refused and logged. A start with the relay off
+  is refused, a running Touch countdown is not restarted, and a countdown of the API or Home Assistant is left
+  alone. Cmd 2 selector 1 value 0 (auto-off off) also ends a Touch countdown. When a Touch countdown reaches zero,
+  the relay goes off and `auto_off` is cleared and saved as that one field (stock parity: the Touch then shows
+  auto-off off). The stock firmware counts 0.1 s ticks and the Touch sends 60, so the stock duration unit is
+  unresolved; this firmware uses seconds (bench item).
 - **Home Assistant**, through the start and cancel buttons, for example from a user automation on
   printer state.
 - **The web UI.**
@@ -239,9 +260,9 @@ When the Touch link is lost, a countdown that the Touch started pauses, and it r
 returns. A paused countdown never switches the relay. The stock behavior on link loss is not known.
 A countdown started from HA or the web UI does not depend on the Touch link.
 
-Phase 3 has no Touch producer. The owner keeps the pause reason bits and the source field for phase 4,
-but only Home Assistant and the web UI start or cancel a countdown. The API rejects the deferred
-Touch command names as unknown.
+The Touch link is a producer of relay, USB1, follow, auto-off, limit, duration, energy-reset, and countdown
+commands (start or resume, pause, cancel). The owner sets `touch_lost` while a Touch-owned countdown has no
+linked peer. Home Assistant and the web UI start and cancel their own countdowns, and the Touch cannot stop those.
 
 ### 6.4 Relay persistence for `relay_boot: last`
 
@@ -268,24 +289,44 @@ upload, `ota` is cleared. After the reboot, `relay_boot` applies as on any boot.
 
 ### 6.6 Indicator and button
 
-Phase 3 has no indicator and no button input. The descriptor sets `button_gpio` to -1, and the
-firmware neither configures nor reads GPIO6. Gap G12 covers the polarity and pull measurement.
-The logical button command source and the short-press hook exist for tests and phase 4; no GPIO
-producer calls them. Do not claim a working button or indicator in a phase 3 build.
+The status LED and the button are implemented (below). Neither has run on a device: do not claim a verified button or
+indicator in any build.
 
-Button (GPIO6), new timings chosen for this firmware. Debounce 50 ms. A gesture acts on release,
-and only the longest reached threshold acts. A hold never toggles the relay.
+Button (GPIO10, gap G12), new timings chosen for this firmware. The pin is an input with the internal pull-up and is
+active low, as the stock firmware configures it; the pressed level is decoded, not measured. The owner task polls it
+(a both-edge GPIO interrupt only wakes the owner), and the button creates no task. The descriptor `button_gpio` is 10 and
+the core starts no button task for the power family. Debounce 50 ms (the press length excludes it). A gesture acts on
+release, and only the press length decides. A hold never toggles the relay. A press that is already held at boot is
+ignored until it is released. GPIO6 is not configured.
 
 | Gesture | Action |
 |---|---|
-| Press under 1 s | Toggle relay |
-| Hold 3 to 10 s | Touch bind mode for 60 s |
-| Hold over 10 s | Hotspot recovery (same as the light products' AP action) |
+| Press under 1 s | Toggle relay: the owner command `relay_toggle` (source `BUTTON`) takes the opposite of the owner state at execution time, so an earlier Touch command or a trip in the same iteration cannot make it switch to the wrong level. It keeps the `relay_set` gates (OTA, deadline, and the trip epoch for the on direction); an explicit on clears a lockout, as every producer |
+| Press 1 s to under 3 s | Nothing |
+| Hold 3 to 10 s | Touch bind window (the standard window of section 8.3, not 60 s) |
+| Hold over 10 s | Hotspot opened until restart (same as the light products' AP action) |
 
 The stock 8 s factory reset is not copied. Factory reset stays in the web UI.
 
-Indicator states, once gap G1 is closed: off, relay on, bind mode, Touch link error, hotspot, OTA.
-A protection trip has its own indicator state.
+Indicator (gap G1, decoded and implemented, unverified on hardware). One dim RGB pixel on GPIO4, driven from the
+owner iteration at most every 100 ms and only when the colour changes. The highest state in this order shows:
+
+| State | Pattern | Condition |
+|---|---|---|
+| Trip | steady red | A protection lockout is latched. |
+| Alert | red blink, 1 Hz | A meter failure or welded-relay alert is active. |
+| OTA | blue pulse, 1.5 s | A firmware update runs. |
+| Bind | blue blink, 2 Hz | The Touch bind window is open. |
+| Hotspot | white slow blink, 2 s | The hotspot runs and the station has no IP (setup open or network lost). |
+| Link error | steady amber | The Touch link is lost, or Wi-Fi and the Touch channel conflict. |
+| Relay on | steady green | The relay is on. |
+| Off | dark | None of the above. |
+
+The brightest channel is 40 of 255. A lit higher state hides the relay state by design; read the API for the output. The
+stock `GPIO4` colour order is G, R, B in the encoder and is one constant in `pwr_indicator_logic.c`. Safe mode starts no
+owner: it sends one dark frame, so no colour from before the restart stays lit, then releases the pin and the bus. The LED
+never changes an output, and a failed bus start only leaves the LED unlit. The SPI master interrupt handler is kept out
+of IRAM (`CONFIG_SPI_MASTER_ISR_IN_IRAM=n`) because only polling transfers run.
 
 ### 6.7 Protection
 
@@ -383,24 +424,31 @@ conversion are in [README.md](README.md#power-metering).
    timeout. Use the stock formulas, including the 0.51 board constant.
 4. Validity by age: a value is valid while its last good sample is under 3 s old.
 5. Energy: read the 24-bit Energy_PA pulse count and add the difference to the previous reading,
-   modulo 2^24, converted with `EnergyAC / 2^29 / 0.51` kWh per pulse. With a running counter the
-   driver never clears it, so a failed or repeated read cannot count pulses twice. If the stock
-   EMUCON2 value puts the chip in read-clear mode, each read is the difference itself, and a lost
-   response loses those pulses (gap G16). Keep the remainder below 1 mWh in RAM.
+   modulo 2^24, converted with `EnergyAC / 2^29 / 0.51` kWh per pulse. The stock EMUCON2 value
+   `0x046D` sets `EPA_CA` (datasheet EMUCON2 bit 10), so the counter is free-running and the driver
+   never clears it: a failed or repeated read cannot count pulses twice (gap G16, resolved by the
+   datasheet; bench confirmation open). Keep the remainder below 1 mWh in RAM.
 
-   The pure unit has three explicit modes: unknown, running 24-bit, and read-clear 24-bit. Host
-   tests cover the wrap, repeat, first-baseline, lost-response, remainder, and reset rules. The
-   production build stays in unknown until the counter semantics are verified. In that mode the
-   meter still reports instantaneous values and protection still runs, but no pulse is added.
+   The pure unit has three explicit modes: unknown, running 24-bit, and read-clear 24-bit. Production
+   runs the running mode. Three rules guard it:
+   - **Re-init rebase.** A chip reset zeroes `Energy_PA`. After every successful init (boot or dead-cycle
+     recovery) the baseline is discarded, so the first read adds nothing and no jump of 2^24 pulses occurs.
+   - **Backward step.** With the stock `Pmode` 00 the unsigned counter can step backward on reverse or noise
+     pulses. A modulo delta of 2^23 or more adds nothing and moves the baseline; a real forward wrap adds.
+   - **HFConst.** The formula has no HFConst term and assumes the chip default 0x1000. Init reads register
+     0x02. Another value turns energy counting off (mode unknown) and logs an error; the meter and protection
+     stay in service, because an energy mismatch must not blind the protection.
+   Host tests cover the wrap, repeat, first-baseline, rebase, backward step, HFConst, remainder, and reset rules.
+   Datasheet frame examples are golden vectors. The coefficient checksum 0x6F stays unused (gap G14).
 6. Energy persistence: the total lives in RAM in mWh. The **reported** total is the last value
    written to NVS key `energy` in `psfw`. A write happens when the last write is at least 60 s old
    and the RAM total is either 10 Wh above the reported total, or above it at all and the last write
    is 30 minutes old. One extra write happens before an OTA reboot. So the reported total never
    decreases (R6). A power loss loses the unwritten part. A failed write keeps the old reported
    total and retries at the next check.
-   The reported total is available only while counting is verified and the committed record is
-   readable. It is null when the record is unreadable; an explicit reset repairs the record, but the
-   value stays null in phase 3 because counting is gated off. Never report the RAM total as if it
+   The reported total is available only while the committed record is readable (a device with no
+   record reports 0). It is null when the record is unreadable; an explicit reset repairs the record
+   and the value becomes 0. Never report the RAM total as if it
    were committed.
 7. Expose `meter_valid` and `meter_age_s`. An absent or stale value is null, never zero.
 
@@ -409,9 +457,10 @@ against a reference meter in the hardware gate (gap G5).
 
 ## 8. Panda Touch link
 
-Phase 3 does not implement this section. A phase 3 build has no ESP-NOW link, no bind procedure, and
-no Touch commands or subscriptions. Section 11.1 lists the deferred command names, which answer 404.
-The link design stays here for phase 4.
+Phase 4 implements this section in software (`pwr_touch.c`, `pwr_touch_logic.c`, and the power-only seam
+of `pd_net`). It is not validated on a PWR or an ESP32-C2. The pure logic has more than 92,000 host checks. The adapter,
+the network manager integration, and the owner integration ran on an ESP32-S3 bench build (section 14). The bind window lengths of section 8.3
+(120 s with the station kept, 15 s per legal channel otherwise) take precedence over the older 60 s button description. The button (GPIO10, section 6.6) opens that standard window.
 
 ### 8.1 Protocol summary
 
@@ -450,8 +499,8 @@ Commands:
 | cmd | Direction | Data | PWR action |
 |---|---|---|---|
 | 1 | Touch → PWR, every 1 s | none | Reply with the status frame (cmd 1, 60 bytes). **Verified** |
-| 2 | Touch → PWR | selector, value | 0 relay, 1 auto power-off, 2 work mode, 3 USB1, 4 USB1 follow. **Verified** for 0, 1, 2, 3. The Touch sent selector 2 value 0 together with relay off. |
-| 3 | Touch → PWR | index, value | Auto power-off temperature limits. Index 0 bed, index 1 nozzle. Value = °C × 2, low bit a flag (0 in all tests). **Observed**: bed 20 °C sent `00 28`, nozzle 50 °C sent `01 64`. |
+| 2 | Touch → PWR | selector, value | 0 relay, 1 auto power-off, 2 countdown control, 3 USB1, 4 USB1 follow. **Verified** for 0, 1, 2, 3. The Touch sent selector 2 value 0 together with relay off. Selector 2 is **decoded** from the stock image (setter at 0x42007b10): value 1 starts or resumes the countdown, 3 pauses it keeping the remaining value, and 0 and 2 stop it and reload the duration. Bench confirmation pending (G22). |
+| 3 | Touch → PWR | index, value | Auto power-off temperature limits. Index 0 bed, index 1 nozzle. Value = °C × 2 plus a per-channel flag in bit 0: the Touch builds `(limit << 1) | flag` and its default push sends flag 1 for the nozzle (decoded; the flag meaning is unknown; 0 in all bench tests). The PWR stores the limit from bits 1 to 7 whether the flag is 0 or 1, ignores the flag, stores it nowhere, and echoes the limit with the flag clear. **Observed**: bed 20 °C sent `00 28`, nozzle 50 °C sent `01 64`. |
 | 4 | Touch → PWR | u32 LE seconds | Countdown duration A and B. **Verified** with 60 s. |
 | 5 | Touch → PWR | none | Reset energy usage (Touch "RST Usage"). **Observed** 6 s after the user pressed it; matches the stock `reset_usage` command. |
 | 8 | Touch → PWR | AA-framed Wi-Fi details | A second path for the step 2 data, used by the Touch Wi-Fi code. Not seen in the test. |
@@ -471,7 +520,7 @@ Status frame payload (60 bytes):
 | State | Behavior |
 |---|---|
 | `disabled` | No ESP-NOW. Default when no peer is stored. |
-| `binding` | Broadcast peer, channel stepping with one advertisement per channel step (section 8.3), for 120 s or until a reply. Entered by the button or the UI. Bind replies are accepted only in this state. On timeout, return to the previous state (`disabled`, or `hello` with the old peer). |
+| `binding` | Broadcast peer and advertisements every 2 s (section 8.3), for 120 s when the station is up and kept on its channel, or for 15 s per legal channel (195 s for 13 channels) when the station is not up, or until a reply. Entered by the button or the UI. Bind replies are accepted only in this state. On timeout, return to the previous state (`disabled`, or `hello` with the old peer). |
 | `hello` | Encrypted peer added. Send step 1. Send step 3 when step 2 arrives or after 1 s. Repeat steps 1 and 3 every 5 s until the first poll. |
 | `linked` | Answer cmd 1. Apply cmd 2 to 5 through `pwr_control`. Send the keepalive every 5 s. On the unbind message, delete the peer and go to `disabled`. |
 | `lost` | No frame for 10 s. Keep the peer, show a notice in the web UI and HA. Return to `linked` on the next frame. The Touch itself shows no offline state: in a 2-minute silence it kept showing the last values (**Observed**). |
@@ -503,11 +552,26 @@ channel at any time. The stock firmware has the same limitation.
 `pd_net` stays the only owner of the channel. `pwr_touch` asks it for these actions and never sets
 the channel itself.
 
-1. **Pairing finds the Touch channel.** In `binding`, `pd_net` steps through the channels allowed
-   by the configured country and advertises on each, 3 s per channel, so that a user's accept tap
-   reaches the PWR. Station traffic pauses while this runs. The channel of the bind reply is stored
-   with the peer. **Observed** with 0.5 s per channel: the bind worked on channel 1, but the user had
-   to accept three times, because two replies arrived while the emulator was on other channels.
+1. **Pairing finds the Touch channel.** The bind window has two modes, chosen when it starts.
+   - *Station up.* The station is not disconnected and the radio does not change channel. The window
+     advertises on the station channel every 2 s for 120 s. `pwr_touch` sends `pd_net` a release request
+     (no constraint), so joins and scans continue as usual. The Touch normally sits on the access
+     point channel, so the reply arrives on it.
+   - *Station not up.* `pwr_touch` steps through the channels allowed by the configured country in the
+     order 1, 6, 11, then the remaining legal channels ascending. It dwells 15 s on each channel after
+     `pd_net` confirmed it and advertises every 2 s inside the dwell. The window is the number of legal
+     channels times 15 s (195 s for 13). Station joins and scans are stopped while it runs.
+   While the window waits for a plaintext reply no encrypted ESP-NOW peer is installed: ESP-NOW drops a plaintext
+   frame from the address of an installed encrypted peer. A bind that replaces a linked Touch therefore removes
+   its encrypted peer when the window opens, and installs it again if the window ends without a reply. The adapter
+   also removes every encrypted peer found in the driver when it adds the broadcast peer.
+   The channel of the bind reply is stored with the peer. **Observed** with 0.5 s per channel on the
+   emulator: the bind worked on channel 1, but the user had to accept three times, because two replies
+   arrived while the emulator was on other channels. **Observed** on the S3 bench build with 3 s per
+   channel: the user accepted three times and nothing bound, because a person needs 10 s or more to
+   accept and the radio had left the channel. The 15 s dwell and the keep mode replace the 3 s dwell
+   after that bench failure. The new values are not yet bench-tested. Every message received while
+   binding is logged at INFO with its admission result, the receive channel, and the last two source bytes.
 2. **Prefer an access point on the Touch channel.** After pairing, and at each station connect,
    `pd_net` scans for the saved SSID and connects to an access point on the stored Touch channel when
    one exists.
@@ -522,11 +586,14 @@ the channel itself.
 5. **No station network yet (hotspot setup).** The Wi-Fi details from step 2 are saved as the station
    network and the PWR joins it (D5). The password is stored like any station password and never
    logged. The Touch sent them on the first bind only, so they cannot replace the setup wizard.
+   `setup_done` stays false after a Touch credential save (the wizard of phase 5 sets it), so the background join
+   gate of `pd_net` ignores it in the power family: after a restart a saved network is joined when no client is on the hotspot and it was
+   quiet for 30 s. A bench restart with a stored peer and an always-on hotspot never rejoined before this fix.
 
 ### 8.4 What is not implemented
 
 - Stock HTTP routes for the Touch fallback (D6).
-- Work-mode switching. cmd 2 selector 2 is accepted and ignored.
+- Work-mode switching. cmd 2 selector 2 is the countdown control, not a work mode.
 
 ## 9. Settings
 
@@ -659,10 +726,9 @@ Consequences:
 The core routes stay: `/`, `/ws`, `/ota`, `/api/settings`, `/api/info`, `/api/state`,
 `/api/command`, scans, log, captive probes. Light-only routes and fields are absent in a PWR build.
 
-`/api/info` adds `"light": false, "power": true, "touch": false` to the `features` object in phase 3,
-after the core `diagnostics` member. A power build has no `audio`, `logo`, or `ring` member. The
-light products send `"light": true, "power": false, "touch": false`. Phase 4 changes the PWR `touch`
-value to true when the link exists. Existing keys and their order do not change. This is the only addition to the light wire
+`/api/info` adds `"light": false, "power": true, "touch": true` to the `features` object in phase 4,
+after the core `diagnostics` member. `touch` is a capability flag, not a link state. A power build has no `audio`, `logo`, or `ring` member. The
+light products send `"light": true, "power": false, "touch": false`. Existing keys and their order do not change. This is the only addition to the light wire
 contract (R11). The UI treats a missing `features` object as a light product, so older firmware keeps
 working with a newer UI.
 
@@ -685,13 +751,12 @@ working with a newer UI.
 `trip` is `{"check": "P1", "value": 1234, "unit": "W", "uptime_s": 5678}` while the trip is latched,
 and the last trip stays in the event log after a reset. `persist_ok` is false while the lockout write
 is failing. `relay_persist_ok` is false while a failed off write of `relay_last` is retried (G18).
-`alerts` lists active `welded_relay` and `meter_fail` alerts. `energy_kwh` is null in phase 3 because
-counting is gated off (G16). The full field list is normative in [API.md](API.md).
+`alerts` lists active `welded_relay` and `meter_fail` alerts. `energy_kwh` is the committed total (`0` with
+no record), and null only while the stored record is unreadable. The full field list is normative in [API.md](API.md).
 
 `/api/command` names in phase 3: `relay_set`, `usb1_set`, `follow_set`, `auto_off_set`,
-`countdown_start`, `countdown_cancel`, `energy_reset`, `protect_trip`, `protect_profile_reset`.
-`relay_set` with `on` clears a lockout. The deferred `touch_bind_start` and `touch_unbind` answer
-404. Errors use `{ok:false,error}`: 400 for bad input, 409 for a follow conflict, a relay-off
+`countdown_start`, `countdown_cancel`, `energy_reset`, `protect_trip`, `protect_profile_reset`,
+`touch_bind_start`, `touch_unbind`. `relay_set` with `on` clears a lockout. Errors use `{ok:false,error}`: 400 for bad input, 409 for a follow conflict, a relay-off
 countdown start, or a running OTA, 503 when the command expired, the queue is full, or a record
 write failed (nothing changed or the output changed but the result is not durable), 202 `pending`
 when it started but did not complete within 500 ms, 404 for a command the product does not have.
@@ -699,7 +764,7 @@ The exact payloads, errors, and HA mapping are in [API.md](API.md).
 
 ### 11.2 UI
 
-Phase 3 has no power page. This section describes the phase 5 UI.
+Phase 5 implements this section: one shared bundle, guarded by `/api/info.features`.
 
 - Keep: setup wizard, Wi-Fi, HA broker, device, OTA, log, language, theme.
 - Hide in a PWR build: lights screens, light profiles, strip settings, music, DDP, previews, printer
@@ -711,7 +776,7 @@ Phase 3 has no power page. This section describes the phase 5 UI.
 - Guard navigation by capability, not only the tab list.
 - The mock server gains `--product pwr` with the same rejections as the firmware.
 
-Gate: the UI gzip stays at or below 80 KiB. The current asset is about 65 KiB.
+Gate: the UI gzip stays at or below 96 KiB (98,304 B). `ui/pack.cjs` fails the build above it.
 
 ## 12. Home Assistant
 
@@ -724,26 +789,27 @@ Device discovery as today, product id `panda_pwr`. Light components are absent.
 | USB1 follows relay | switch, config | |
 | Auto power-off | switch, config | |
 | Voltage, current, power, frequency | sensor, measurement | Unavailable when the meter is not valid |
-| Energy | sensor, `total_increasing`, kWh | The committed total. Unavailable in phase 3 because counting is gated off (G16); the value is null, not zero. |
+| Energy | sensor, `total_increasing`, kWh | The committed total. Unavailable (null, not zero) only while the stored record is unreadable. |
 | Countdown duration | number, config, s | |
 | Countdown remaining | sensor, s | |
 | Start countdown, cancel countdown | button | |
 | Reset energy | button, config | Same as the Touch "RST Usage". HA treats the drop as a meter reset. |
-| Auto power-off bed limit, nozzle limit | number, config, °C | Stored and echoed in phase 3. Used only by the phase 4 Touch. |
+| Auto power-off bed limit, nozzle limit | number, config, °C | Stored and echoed. The Touch can set them (command 3). The PWR does not act on them. |
 | Overpower limit, sustained-load limit | number, config, W | Empty means off |
 | Overpower time, sustained-load time | number, config, s and min | |
 | Protection tripped | binary sensor, problem | On while the trip is latched. Attributes: check, value and unit, uptime, `persist_ok`. |
 | Protection alert | sensor, diagnostic | `none`, `welded_relay`, or `meter_fail` |
 | Emergency off | button | Trips and locks out like P1 |
 
-Phase 3 has no Touch link, so no Touch entity and no link state exist. The link state is shown in the
-web UI in phase 4.
+Phase 4 appends four Touch components after the 23: `touch_state` (diagnostic enum sensor with the channels,
+conflict, age, persistence flag, and error as attributes), `touch_problem` (diagnostic problem binary sensor),
+and the config buttons `touch_bind_start` and `touch_unbind`. The web UI link state is part of phase 5.
 
 The discovery document uses the existing device envelope: `homeassistant/device/panda_pwr_<mac12>/config`.
 The state topic is `panda_pwr/<mac12>/state` and the availability topic with the last will is
 `panda_pwr/<mac12>/availability`. The exact object ids, command topics, payloads, units, and
-availability rules are normative in [API.md](API.md). No printer, light, identify, or Touch entity
-exists in the phase 3 PWR build.
+availability rules are normative in [API.md](API.md). No printer, light, or identify entity
+exists in the PWR build.
 
 ## 13. Install, update, and recovery
 
@@ -779,8 +845,8 @@ Each phase ends with the stated gate. Device writes need user approval.
 | 1 | Extract core and light extension. No behavior change. | Done 2026-11-05: Status and Jetpack v2 build, all host tests pass, settings and payload differential comparison identical. |
 | 2 | Let the core build without `pd_printer`, `pd_bambu`, `pd_ssdp`, and `pd_relay`. Run `ps_dns` only with the hotspot. Move web push to httpd work. | Done 2026-11-05: host tests pass, the core links without printer objects, settings and payload comparison identical, Status 0.7.9 checked on hardware. The captive portal on hardware is still to check. |
 | 3 | Packaging: let `tools/build.sh` handle an `install/` directory with no extra `.bin` files. PWR target: metadata, partitions, power extension without Touch, meter driver, protection. | Software: `bash test/tools/run.sh` passes; `./tools/build.sh pwr` passes; host tests for the settings codec, control state machine, command deadlines, relay persistence, energy wrap, meter conversion, and each protection check with generated power traces: trip timing, the 5 s inrush delay (including a five-sample transient test), lockout across reboot with each `relay_boot` value, lockout clear by each source, and trip during OTA. The light builds and differentials stay unchanged. Hardware: feasibility gate 1 (section 10.2) is pending; the owner deferred it. |
-| 4 | Touch link | Envelope and frame host tests with the observed CRC vector. Bench test with the real Touch: bind with channel stepping, reconnect after reboot, unbind, the access-point policy of section 8.3 on a multi-AP network, and G22. Feasibility gate 2. |
-| 5 | UI Power screen and mock | Browser check against the mock. Gzip ≤ 80 KiB. |
+| 4 | Touch link. Software done in this worktree; bench and gate 2 are not run. | Envelope and frame host tests with the observed CRC vector. Bench test with the real Touch: bind with channel stepping, reconnect after reboot, unbind, the access-point policy of section 8.3 on a multi-AP network, and G22. Feasibility gate 2. |
+| 5 | UI Power screen and mock. Software done in this worktree. | Browser check against the mock. Gzip ≤ 96 KiB. Results: Phase 5 software results below. |
 | 6 | Hardware gate on the owner's PWR. G2 first, with no mains load. | R1 to R10 and R12 checked. P1 and P2 tripped with a resistive test load, not the printer. |
 
 ### Phase 3 software results
@@ -798,6 +864,63 @@ The table records the checks that ran in this worktree. It is not a hardware res
 | Light web and HA differential | HA documents byte-identical. `/api/info` differs only by the three appended `features` members. |
 | Feasibility gate 1 | Not run. It needs an authorized device session with no mains load. |
 | Hardware checks | None. The relay, USB1 output, HLW8110 UART, and protection timing are unverified on a device. |
+
+### Phase 4 software results
+
+The table records the checks that ran in this worktree. It is not a hardware result.
+
+| Check | Observed result |
+|---|---|
+| Host suites | All 16 suites pass. New in phase 4: `pwr_touch` (92,307 checks), `pwr_netpolicy` (2,616), and `pwr_credentials` (29). `pwr_control` grew to 5,526 checks. |
+| Offline tool tests | `bash test/tools/run.sh`: 741 passed, 0 failed. |
+| PWR build | `./tools/build.sh pwr` passes with no warning (fullclean first, incremental after the review fixes). Image 962,448 B of the 1,310,720 B slot (73.4%), 35,072 B more than phase 3. DIRAM 93,434 B used, 97,910 B free: 3,688 B more used than phase 3 (89,746 B used, 101,598 B free). The ELF has no light, printer, or audio object. |
+| Light builds | `status` 1,278,384 B and `jetpack_v2` 1,278,416 B pass with no warning. Neither ELF has a Touch, ESP-NOW application, network-policy, or credential-helper object. |
+| Light isolation | The light preprocessor output of `pd_settings.c` (which includes `pd.h`) is byte-identical to commit `64fa933`. The `pd_net.c` isolation proof is in the Phase4Net report. |
+| Owner stack | Static estimate only: the deepest new owner path (credential save) uses about 1.5 KB of own frames in the 4 KB stack, less than the existing deepest path. Library frames and the runtime high-water mark are unmeasured. |
+| Not run | Feasibility gate 2, the remaining bench steps of the contract (conflict, hold, roam), G22, and any check on a PWR or an ESP32-C2. |
+
+### Phase 4 S3 bench evidence
+
+Observed on an ESP32-S3 development board running the real power-family core and the real PWR Touch modules, with
+a scratch application that replaces the output pins and the meter (no load, no mains, no PWR). This is S3 evidence
+only. It says nothing about the ESP32-C2 heap, flash cache, OTA coexistence, or output safety, so feasibility gate 2
+stays deferred. Network names and addresses are not recorded here.
+
+| Item | Observed result |
+|---|---|
+| First bind, sweep mode (station not up) | One accept on the Touch. The reply was admitted, the Touch credentials were saved (no network was stored), the station joined, and the link reached `linked`. The earlier 3 s dwell failed on the bench (three accepts, no bind, because a person needs 10 s or more); the 15 s dwell and the 2 s advertisements fixed it. |
+| Bind with the station kept (station up) | One accept. The reply arrived 10 s and 46 s into the 120 s window. |
+| Touch commands | Relay, USB1, auto-off, and follow worked, and USB1 was refused while follow was on. Cmd 3 with 20 and 50 degrees C, cmd 4 with 120 s, and cmd 5 (energy reset, no unbind) worked. |
+| Restart reconnect | The relay was restored by `relay_boot` `last`. The link returned without pairing. Wi-Fi joined 35 s after boot and picked the access point on the Touch channel out of two access points with the same name (G15, partly). |
+| Remote unbind then rebind | The Touch-side unbind removed the peer, and a rebind without a restart worked. |
+| Local unbind (reciprocal unbind) | The Touch removed the PWR from its own list by itself, so the Touch handles a locally sent unbind message. A restart stayed `disabled`. |
+| Link loss and OTA gate | Loss at 10 s and recovery worked. During the OTA gate, output commands answered 409 and polling continued. |
+| Touch credential resend | The Touch sent the cmd 8 credential record again about 2 minutes after a reconnect. The firmware ignored it correctly (a network was already saved). |
+| Owner stack | The owner task kept at least 896 B of its 4096 B stack free for the whole bench (no crash). The HA task kept 1416 to 1704 B free. This margin is on the S3 with the bench build. It must be re-measured on the ESP32-C2 at gate 2, and the owner stack should not be reduced. |
+
+Three defects were found and fixed on this bench: the 3 s dwell, the missing background join after a restart, and the
+encrypted peer that stayed installed while a bind window waited for a plaintext reply. The first two are described in
+section 8.3 and the third in the same section. In the phase 4 build the firmware kept the setup hotspot on,
+because `setup_done` stayed false without a wizard. For the same reason a saved network was joined in the background
+about 30 s after boot (the hotspot quiet delay), not at once. The phase 5 wizard saves `setup_done`, which ends both
+effects for a completed setup (a Touch-only credential save still behaves as described).
+
+### Phase 5 software results
+
+The table records the checks that ran in this worktree. It is not a hardware result. The browser acceptance runs
+(contract section 12) are recorded by the UI owner and are not repeated here.
+
+| Check | Observed result |
+|---|---|
+| Shared UI bundle | `index.html.gz` 77,577 B gzip (raw 244,046 B), against the 81,920 B gate of that time; the gate is now 98,304 B (D8). The baseline at the start of phase 5 was 67,464 B. |
+| PWR build | `./tools/build.sh pwr fullclean` passes with no warning. Image 1,071,984 B of 1,310,720 B (81.8%), 238,736 B free, after the meter follow-ups, the status LED driver, the button, and the Touch countdown control. Phase 4 was 962,448 B: +106,560 B, of which the gzip embed is +77,577 B and the SPI master driver with the LED code about +29 KB. DIRAM 96,972 B used, 94,372 B free (phase 4: 93,434 B used, 97,910 B free; the SPI driver adds 3,324 B once its interrupt handler is out of IRAM, `CONFIG_SPI_MASTER_ISR_IN_IRAM=n`; with the default it added 10,108 B). One `index_html_gz` embed; the ELF has no light, printer, or audio object. |
+| Light builds | `status` 1,288,464 B and `jetpack_v2` 1,288,496 B pass with no warning (measured with the 77,542 B gzip; the later 35 B gzip growth is the only change). Against a build of the `HEAD` tree with the 67,464 B gzip (1,278,400 B and 1,278,416 B) the growth is 10,064 B and 10,080 B, which is the gzip growth (10,078 B) within link padding. |
+| Light isolation | The light preprocessor output (`gcc -E -P` with the `status` compile flags, blank lines removed) of `pd_web.c`, `pd_net.c`, `pd_settings.c`, `pd_app.c`, and `pd_ha.c` is byte-identical to a `git archive HEAD` tree; `jetpack_v2` is identical for `pd_web.c`, `pd_net.c`, and `pd_settings.c`. |
+| Host suites | All 18 pass, including the new `pwr_indicator` (4,726 checks: priority, colours, encoding) and `pwr_button` (2,158 checks: gestures, boot press, debounce); `pwr_control` grew to 5,572 checks (including the button toggle) (Touch countdown start, pause, resume, cancel, completion) and `pwr_touch` to 92,569 (cmd 3 flag 0 and flag 1 both store the limit). `pwr_meter` grew to 324 checks with the meter follow-ups (datasheet frame vectors, rebase, backward step, HFConst). |
+| Offline tool tests | `bash test/tools/run.sh`: 743 passed, 0 failed. They now require the Bun UI build for `pwr`, before the container build. |
+| Mock tests | `python3 -m unittest discover -s ui -p 'test_devserver.py'`: 49 passed. They cover the power mock only: settings rules, command statuses, countdown, Touch fixtures, setup and hotspot rules, and the HTTP route table with the safe-mode table. |
+| UI unit tests | `cd ui && bun test src/lib`: 7 passed. |
+| Not run | Any check on a PWR or an ESP32-C2, the normal-root gzip response and the HTTP socket budget (3 sockets with 3 WebSocket clients) on a device, G2, G16, G18, G21, G22. |
 
 ## 15. Spike results
 
@@ -834,7 +957,7 @@ to an experimental target:
 
 | ID | Gap | Blocks | Next step |
 |---|---|---|---|
-| G1 | Status LED pin and driver | Indicator | Photograph the board near the module, or probe pins while stock firmware changes color |
+| G1 | Decoded and implemented, unverified on hardware. Stock drives GPIO4 as a WS2812-style pixel through SPI2: MOSI only, 6 MHz, one SPI byte per LED bit (`0xF0` one, `0xC0` zero), 24 bytes per pixel in the order G, R, B (colour hook at 0x4200b93a). The stock decode report's "three SPI bits per LED bit" is wrong: the loop writes one byte per bit. Open: the real LED part and colour order, and the brightness on the board. | Indicator | Look at the LED while the firmware shows each state, with no mains load |
 | G2 | Relay state during reset and boot ROM | R1 | Bench check with the relay load disconnected |
 | G3 | Status byte 0 bit meaning. Bit 0 = relay worked in the test. Bits for other states are not known. | Exact stock parity | Compare against the stock PWR with the Touch |
 | G4 | C2 runtime heap | R7 | Phase 3 feasibility gate, on an ESP32-C2 development board or the PWR with approval |
@@ -843,16 +966,16 @@ to an experimental target:
 | G7 | Resolved 2026-11-05: the Touch shows no offline state; it kept the last values during a 2-minute silence. The PWR-per-Touch limit stays unknown and does not block. | — | — |
 | G8 | IDF 5.5.5 app boot under the stock bootloader | R10 | First bench install |
 | G9 | Resolved 2026-11-05: cmd 5 is reset energy usage. Unbind is a separate message (`04 05`, body `5A A5`). | — | — |
-| G10 | Resolved 2026-11-05: after a reboot, re-adding the stored peer and sending step 1 restored polling in 20 ms. | — | — |
-| G11 | Partly resolved 2026-11-05: channel stepping found the Touch on channel 1. The dwell per channel must allow for the user's accept delay (section 8.3). Bind from hotspot mode is not tested separately. | Pairing UX | Phase 4 bench test with 3 s per channel |
-| G12 | Button polarity and pull on GPIO6 | Button driver | Read the pin level with the stock firmware, pressed and released |
-| G13 | Resolved 2026-11-05: cmd 3 carries the bed (index 0) and nozzle (index 1) limits as °C × 2. The low bit was always 0; its meaning is unknown. | — | — |
-| G14 | HLW8110 coefficient checksum register | Meter self-check | Datasheet or stock decode |
-| G15 | Station behavior while `pd_net` steps channels for binding, and the access-point selection of section 8.3 on a multi-AP network | Pairing, link after roam | Phase 4 bench test |
-| G16 | Energy_PA counter mode (read-clear or running) under the stock EMUCON2 value, and its width. In read-clear mode, a lost UART response loses pulses; the accepted loss must be decided, or EMUCON2 changed to a running counter. Phase 3 implements the three explicit modes and host-tests them, but the production build stays in unknown. No pulse is added, so `energy_kwh` is null and the HA energy sensor is unavailable. | Energy correctness | Datasheet, or read the register twice on the bench without clearing |
+| G10 | Resolved 2026-11-05: after a reboot, re-adding the stored peer and sending step 1 restored polling in 20 ms. S3 bench with this firmware: the link returned without pairing after a restart (the join of Wi-Fi followed at 35 s). | — | — |
+| G11 | Partly resolved 2026-11-05: channel stepping found the Touch on channel 1. The dwell per channel must allow for the user's accept delay (section 8.3); the 3 s dwell failed on the bench and was replaced by 15 s. S3 bench: sweep mode bound with one accept (first bind, credentials saved), and the station-kept mode bound with one accept (reply 10 s and 46 s into the window). Bind from hotspot mode with no saved network is the first-bind case above. | Pairing UX | Resolved on the S3 bench for both modes; repeat on the real PWR at phase 6 |
+| G12 | Resolved by the decode, bench check pending. The user button is GPIO10: an input with the internal pull-up, sampled every 1 ms, active low (stock hold marks 0.8, 2, 5, and 8 s; no debounce and no 3 s or 8 s gesture in the stock button path). GPIO6 is probably a mains zero-cross or feedback input, and the stock relay write waits for a GPIO6 edge; this firmware does not use GPIO6. Implemented on GPIO10 with the gestures of section 6.6. Open: the pressed level on the board, the role of GPIO6, and the stock GPIO10 boot flag. | Button | Read GPIO10 with the stock firmware, pressed and released, with no mains load |
+| G13 | Resolved 2026-11-05: cmd 3 carries the bed (index 0) and nozzle (index 1) limits as °C × 2 plus a per-channel flag in bit 0. The flag was always 0 in the bench tests; the Touch code sends 1 for the nozzle by default, its meaning is unknown, and the PWR ignores it. | — | — |
+| G14 | Open (formula ambiguous). The checksum is register 0x6F, two bytes, read-only, seed 0xFFFF over the coefficient registers 0x70 to 0x77 (datasheet EN REV 1.00 section 9.6.4, CN REV 2.0 section 8.7.4). The vendor text disagrees with itself: the CN formula masks 8 bits and lists RmsUC twice and no PowerPBC; the EN formula takes the low two bytes. The driver checks the four coefficients for zero only. | Meter self-check | Bench: read 0x70 to 0x77 and 0x6F once and test the candidate formulas offline |
+| G15 | Station behavior while `pd_net` steps channels for binding, and the access-point selection of section 8.3 on a multi-AP network. Phase 4 implements the policy and tests the pure selection; S3 bench: with two access points of the same name, the station chose the one on the Touch channel after a restart, and the sweep mode bound with the hotspot on. Conflict, hold, and roam recovery were not exercised. | Pairing, link after roam | Phase 4 bench test of conflict, hold, and roam on the real PWR | Pairing, link after roam | Phase 4 bench test |
+| G16 | Resolved by the datasheet; bench confirmation open. `Energy_PA` is 24-bit unsigned, and EMUCON2 bit 10 `EPA_CA` selects clear-on-read. The stock value `0x046D` sets it, so the counter is free-running and production uses the running mode. Re-init rebase, backward-step handling, and an HFConst check guard the total. Still to confirm on a device: read 0x28 twice 5 s apart with and without a small load, which also settles the stock README note that the stock driver "clears the chip counter" (it cannot clear a read-only register; likely its own RAM step or `PFCnt_PA`). Reverse-power behavior (`Pmode` 00) is inferred from the register text, not measured. | Energy correctness | Bench read of 0x28 as described |
 | G17 | Wi-Fi responsiveness during OTA and NVS writes with Wi-Fi code out of IRAM | R7 configuration | Feasibility gates 1 and 2 |
 | G18 | A failed off write with `relay_boot: last` can restore on after a crash. Phase 3 implements the immediate off, the off record before the command result, `power.relay_persist_ok`, and the 5 s retry. The restore-on risk remains. | R1 with `last` | Decide whether a second record or a different default is needed after bench tests of NVS write failures |
 | G19 | Resolved 2026-11-05: the manual (v1.01) rates the IEC-C13 output at 9 A load current. The 3 A in the FCC report is not the load rating. | — | — |
-| G20 | HLW8110 hardware overcurrent or overpower interrupt: stock writes register 0x1D and an interrupt enable value. Whether the interrupt pin reaches a GPIO is not known. | Faster trip than 1 s polling (optional) | Board inspection, or decode stock register meanings |
+| G20 | Resolved: not available. Register 0x1D selects the INT1/INT2 pin functions (stock 0x3219: INT1 voltage zero-crossing, INT2 PFB pulse), not an interrupt mask. The stock IE value 0x4680 enables overload and overcurrent interrupts, but the four threshold registers 0x19 to 0x1C keep the disabled reset value 0xFFFF, and the HLW8110 (SOP-8) has no INT pins at all. No hardware trip path exists; 1 s polling and the software checks are the only protection. The two writes stay for stock parity and are not protection. | — | — |
 | G21 | Trip-to-flash window: a power cut between the relay switching off and the lockout write (milliseconds), or a failed write, leaves no record. With `relay_boot` `on`, or `last` with the saved state still on, the next boot switches the relay on. Phase 3 implements the latch, the versioned record, generation invalidation, and the retries. The window remains; no session marker was added. | R12 | Decide after bench tests whether to write a "relay on" session marker before switching on, so that a boot without a clean off record needs an explicit on |
-| G22 | The Touch message that starts or pauses the countdown during a print job | Touch-driven auto power-off | Emulator session during a real print with auto power-off on |
+| G22 | Decoded from the stock image, implemented, bench confirmation pending. Cmd 2 selector 2 is the countdown control: 1 start or resume, 3 pause (remaining kept), 0 and 2 cancel. The stock countdown needs auto-off on, decrements `pwr_config[16]` every 100 ms, clears the power bit and auto-off at zero, and has no printer, temperature, or meter input (the cmd 3 limits are stored and echoed only). Implemented: start needs `auto_off`, pause and resume keep the remaining time, cancel, and completion clears `auto_off`. Open: the stock unit (0.1 s ticks against the Touch's 60; this firmware uses seconds), whether the Touch shows its countdown from the status frame mode byte (the stock byte is the countdown control, and this firmware reports mode 2 while a peer is bound), and the meaning of the cmd 3 per-channel flag (bit 0; the Touch sends flag 1 for the nozzle, and this firmware stores the limit and ignores the flag). | Touch-driven auto power-off | Emulator or scratch bench session during a real print with auto power-off on |

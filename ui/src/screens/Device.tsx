@@ -1,51 +1,91 @@
-/* The Device Setup page: Wi-Fi, the light data source with its printer, LED strip, hotspot, hostname, look, firmware, settings file, log, and resets. */
+/* The Device Setup page: Wi-Fi, the light-only source and LED strip groups, hotspot, hostname, look, firmware, settings file, log,
+ * and resets. Each group is a collapsible section. */
 import { Fragment, type JSX, type TargetedEvent, type TargetedSubmitEvent } from 'preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
 import {
-  bound, cfg, info, log, musicMode, otaRun, scheme, screen, setScheme, setupStep, st, sysDarkMode,
+  adv, cfg, devSection, deviceCfg, deviceState, family, info, log, otaRun, powerCfg, scheme, screen, setScheme, setupStep, sysDarkMode,
 } from '../store';
 import { cmd, get, loadCfg, loadInfo, saveCfg } from '../api/http';
 import {
-  chevronRight, cpu, download, fileUp, globe, history, house, lightbulb, pencil, printer, radioReceiver, rotateCcw, save, search, sun,
-  trash2, triangleAlert, upload, wifi, wifiOff,
+  chevronRight, cpu, download, fileUp, globe, history, lightbulb, pencil, rotateCcw, save, sun, trash2, triangleAlert, upload, wifi,
+  wifiOff,
 } from '../icons';
-import { bars, lastUpdate, fmtClock, fmtUp, IPV4 } from '../lib/format';
-import { connText } from '../lib/conn';
-import { SCHEMA, checkObj } from '../lib/settingsFile';
-import { DDP_PORT, GROUPS, type Group, type Source } from '../api/types';
+import { bars, fmtClock, fmtUp, IPV4 } from '../lib/format';
+import { PSCHEMA, SCHEMA, checkObj, differs } from '../lib/settingsFile';
+import { GROUPS, type Group } from '../api/types';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
+import { LightDeviceSettings } from '../parts/LightDeviceSettings';
 import { PasswordInput } from '../parts/PasswordInput';
-import { PrinterAddress, ipError } from '../parts/PrinterAddress';
-import { SourcePicker } from '../parts/SourcePicker';
-import { StripSettings } from '../parts/StripSettings';
-import { haTopic } from '../parts/Automation';
+import { SaveLine } from '../parts/SaveLine';
+import { Section, withOpen } from '../parts/Section';
 import { WifiPicker } from '../parts/WifiPicker';
 import { toast } from '../parts/Toast';
 
 /* A status line: its text and its tone. */
 type Status = { text: string; tone: '' | 'ok' | 'bad' };
+/* The form whose save runs, or an empty string: the hotspot or the hostname. The light part holds the source forms. */
+type Busy = '' | 'ap' | 'host';
 
-/* Largest app image that fits one app slot (0x1F0000 bytes). */
+/* Largest app image that fits one app slot: 0x1F0000 bytes on a light product. */
 const SLOT_MAX = 0x1f0000;
+/* Largest app image that fits one app slot on a power product: 0x140000 bytes. */
+const PSLOT_MAX = 0x140000;
 
 /* Returns true when the value names a settings group. */
 const isGroup = (g: string): g is Group => GROUPS.some(x => x === g);
+
+/* The page groups in page order: the heading id, true for a group that needs Advanced, and true for a group that only a light
+ * product has. A deep link to a group that Advanced or the product family hides uses this order to find the nearest shown group. */
+const SECTIONS: { id: string; adv?: boolean; light?: boolean }[] = [
+  { id: 'grpWifi' },
+  { id: 'grpSrc', light: true },
+  { id: 'grpStrip', adv: true, light: true },
+  { id: 'grpAp' },
+  { id: 'grpHost' },
+  { id: 'grpLook' },
+  { id: 'grpFw' },
+  { id: 'grpFile' },
+  { id: 'grpLog', adv: true },
+  { id: 'grpReset' },
+];
+/* Media query for reduced motion. With it, the scroll to a group is instant. */
+const RM = matchMedia('(prefers-reduced-motion: reduce)');
+
+/* Opens a group, scrolls its summary row to the top of the view, and moves the focus to its heading. The group opens before the
+ * focus moves, so the scroll reaches the open group. The page root scroll padding keeps the summary row clear of the Beacon. The
+ * heading takes tabindex -1 only for this focus move and drops it on blur, so a click on the heading text focuses the summary,
+ * which Enter and Space toggle. */
+function scrollToGroup(id: string): void {
+  /* h: the group heading; d: the disclosure that holds it. */
+  const h = document.getElementById(id);
+  if (!h) return;
+  const d = h.closest('details');
+  if (d) d.open = true;
+  (d ?? h).scrollIntoView({ block: 'start', behavior: RM.matches ? 'instant' : 'smooth' });
+  h.tabIndex = -1;
+  h.addEventListener('blur', () => h.removeAttribute('tabindex'), { once: true });
+  h.focus({ preventScroll: true });
+}
+
+/* Returns the heading id to open for a requested group. A group that Advanced or the product family hides gives way to the next
+ * shown group in page order, or to the last shown group when none follows. */
+function shownGroup(id: string, advOn: boolean, lightOn: boolean): string {
+  /* i: the index of the requested group; shown: true for a group that shows with the current Advanced switch and family. */
+  const i = SECTIONS.findIndex(g => g.id === id);
+  const shown = (g: { adv?: boolean; light?: boolean }): boolean => (!g.adv || advOn) && (!g.light || lightOn);
+  if (i < 0 || shown(SECTIONS[i])) return id;
+  /* next, prev: the nearest shown group after and before the requested one. */
+  const next = SECTIONS.slice(i + 1).find(shown);
+  const prev = SECTIONS.slice(0, i).reverse().find(shown);
+  return (next ?? prev ?? SECTIONS[0]).id;
+}
 
 /* The Device Setup page. */
 export function Device(): JSX.Element | null {
   /* True while the network picker shows. */
   const [wifiOpen, setWifiOpen] = useState(false);
-  /* The access code being typed and its error. */
-  const [devCode, setDevCode] = useState('');
-  const [devCodeErr, setDevCodeErr] = useState('');
-  /* The printer address mode, the address being edited, and its error. */
-  const [devAuto, setDevAuto] = useState(false);
-  const [devIp, setDevIp] = useState('');
-  const [devIpErr, setDevIpErr] = useState('');
-  /* The source picked in the printer-data picker, or null to follow the settings. */
-  const [devSrc, setDevSrc] = useState<Source | null>(null);
   /* The hotspot form: its fields, errors, and edited flag. */
   const [apMode, setApMode] = useState('auto');
   const [apSsid, setApSsid] = useState('');
@@ -59,6 +99,8 @@ export function Device(): JSX.Element | null {
   const [hostIn, setHostIn] = useState('');
   const [hostErr, setHostErr] = useState('');
   const [hostDirty, setHostDirty] = useState(false);
+  /* The form whose save runs, so its Save shows the saving state and cannot run twice. */
+  const [busy, setBusy] = useState<Busy>('');
   /* True while the exported settings include passwords and access codes. */
   const [expCred, setExpCred] = useState(false);
   /* The firmware status line, the meter, the progress, and the disabled controls. */
@@ -77,18 +119,19 @@ export function Device(): JSX.Element | null {
   const logEl = useRef<HTMLPreElement>(null);
   /* True while the log shows its last line. */
   const logEnd = useRef(true);
+  /* The open groups by heading id. Every group starts collapsed. */
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(() => new Set());
+  /* The light groups with pending work by heading id, as the light part reports them: a source group with a waiting change, a
+   * running save, or a visible error, and an LED strip group with a waiting change, a save, or a color test. */
+  const [pendIds, setPendIds] = useState<ReadonlySet<string>>(() => new Set());
+  /* The groups that stay open when the page shows: each has a waiting change, a running action, or a visible error. Each render
+   * that has the settings and state sets it. */
+  const keepOpen = useRef<ReadonlySet<string>>(new Set());
   /* Resets the settings forms when the settings reload or the language changes. */
   useLayoutEffect(() => {
-    /* nc, ns: the new settings and state documents. */
-    const nc = cfg.value;
-    const ns = st.value;
+    /* nc: the new settings document. */
+    const nc = deviceCfg.value;
     if (!nc) return;
-    setDevAuto(nc.printer.auto_address);
-    setDevIp((ns && ns.printer.ip) || nc.printer.ip);
-    setDevIpErr('');
-    setDevCode('');
-    setDevCodeErr('');
-    setDevSrc(nc.source);
     if (!apDirty) {
       setApMode(nc.wifi.ap_mode);
       setApSsid(nc.wifi.ap_ssid);
@@ -96,32 +139,60 @@ export function Device(): JSX.Element | null {
       setApPass('');
     }
     if (!hostDirty) setHostIn(nc.device.hostname);
-  }, [cfg.value, lang.value]);
-  /* Follows the state's printer address while the address is automatic. */
+  }, [deviceCfg.value, lang.value]);
+  /* sc: the saved settings; apChanged, hostChanged: true when the hotspot or hostname form differs from them. The fields compare
+   * as the save sends them, and an empty hotspot password keeps the saved one, so only a typed password is a change. */
+  const sc = deviceCfg.value;
+  const apChanged = !!sc && (apMode !== sc.wifi.ap_mode || apSsid.trim() !== sc.wifi.ap_ssid || apIp.trim() !== sc.wifi.ap_ip || apPass !== '');
+  const hostChanged = !!sc && hostIn.trim().toLowerCase() !== sc.device.hostname;
+  /* Follows the saved settings again when the edits return a form to the saved values, as the LED strip section does. */
   useLayoutEffect(() => {
-    if (!devAuto) return;
-    /* ns, nc: the current state and settings documents. */
-    const ns = st.value, nc = cfg.value;
-    if (!ns || !nc) return;
-    setDevIp(ns.printer.ip || nc.printer.ip);
-  }, [st.value]);
+    if (apDirty && !apChanged) setApDirty(false);
+  }, [apChanged, apDirty]);
+  useLayoutEffect(() => {
+    if (hostDirty && !hostChanged) setHostDirty(false);
+  }, [hostChanged, hostDirty]);
   /* Keeps the log scrolled to its end when it was there. */
   useLayoutEffect(() => {
     /* el: the log element. */
     const el = logEl.current;
     if (el && logEnd.current) el.scrollTop = el.scrollHeight;
   }, [log.value]);
-  /* c, s: the settings and state documents. */
-  const c = cfg.value, s = st.value;
+  /* onDev: true when this render shows the page. The effect reads this render's value, not the live signal, because Preact runs
+   * a pending effect before the next render: the effect of the render that set the request, while the page was still hidden,
+   * otherwise saw the new screen and focused a hidden heading. light: true on a light product, which alone has the source and
+   * LED strip groups. */
+  const onDev = screen.value === 'device';
+  const light = family.value === 'light';
+  /* Collapses every group when the page shows, except the groups in keepOpen. This effect comes before the deep link effect, so
+   * a requested group opens after the collapse in the same render. */
+  useEffect(() => {
+    if (!onDev) return;
+    /* keep: the groups that stay open. */
+    const keep = keepOpen.current;
+    setOpenIds(o => (o.size === keep.size && [...o].every(id => keep.has(id)) ? o : new Set(keep)));
+  }, [onDev]);
+  /* Opens the group that a link on another page requested once this page shows: it opens the group, or the nearest shown group
+   * when Advanced or the product family hides it, scrolls to it, focuses its heading, and clears the request. The effect runs
+   * after the render that unhides the page, so it follows the scroll to the top of the router. */
+  useEffect(() => {
+    /* want: the requested heading id; id: the heading id of the group that opens. */
+    const want = devSection.value;
+    if (!want || !onDev || !deviceCfg.value || !deviceState.value) return;
+    devSection.value = null;
+    const id = shownGroup(want, adv.value, light);
+    setOpenIds(o => withOpen(o, id, true));
+    scrollToGroup(id);
+  }, [onDev, devSection.value, deviceCfg.value, deviceState.value, light]);
+  /* c, s: the core settings and state documents; pw: true on a power product. */
+  const c = deviceCfg.value, s = deviceState.value;
+  const pw = family.value === 'power';
   if (!c || !s) return null;
-  /* W: the Wi-Fi state; inf: the firmware identity; src: the shown source. */
+  /* W: the Wi-Fi state; inf: the firmware identity. */
   const W = s.wifi;
   const inf = info.value;
-  const src = devSrc ?? c.source;
-  /* topic: the MQTT topic that the light bar expects from Home Assistant. */
-  const topic = haTopic();
   /* hostname: the hostname in the field or the saved one; hostUrl: this page on the local network. */
-  const hostname = (hostIn.trim() || c.device.hostname || 'pandastatus').toLowerCase();
+  const hostname = (hostIn.trim() || c.device.hostname).toLowerCase();
   const hostUrl = `http://${hostname}.local/`;
   /* wfName: the network name; wfMeta: the line under it; wfTone: the dot class. */
   const wfName = W.connected ? W.ssid : W.configured ? (c.wifi.ssid || t('wifi_saved')) : t('wifi_none');
@@ -142,63 +213,34 @@ export function Device(): JSX.Element | null {
       ? `${slot.label}: ${slot.project} ${slot.version}${slot.is_stock ? ' · ' + t('slot_stock') : ''}${slot.valid ? '' : ' · ' + t('slot_invalid')}`
       : t('slot_empty')
     : '';
+  /* The groups that stay open when the page shows. A group stays open with a waiting change, a running action, or a visible
+   * error: the open Wi-Fi picker, which holds the join, or a Wi-Fi error; the light groups that report pending work; a changed or
+   * saving hotspot or hostname form, or its errors; a chosen firmware file, the upload, or a firmware error; a settings import
+   * error; and a restart or reset result. A form counts as changed only after an edit: on the first render with the settings, as
+   * on a page load at #device, its fields still hold their start values until the reset effect fills them. */
+  keepOpen.current = new Set(Object.entries({
+    grpWifi: wifiOpen || (!W.connected && !!W.error),
+    grpSrc: light && pendIds.has('grpSrc'),
+    grpStrip: light && pendIds.has('grpStrip'),
+    grpAp: (apDirty && apChanged) || busy === 'ap' || apSsidBad || !!apPassErr || !!apIpErr,
+    grpHost: (hostDirty && hostChanged) || busy === 'host' || !!hostErr,
+    grpFw: fwMeter || !goOff || fwNote.tone === 'bad',
+    grpFile: impNote.tone === 'bad',
+    grpReset: resetMsg !== '',
+  }).filter(([, on]) => on).map(([id]) => id));
+  /* The one-line current value of each group summary. Wi-Fi: the joined network, or the connection state. Hotspot: the saved
+   * hotspot mode. Network: the saved address name. Appearance and language: the appearance choice and the UI language. Firmware:
+   * the running version. Log: the event count. The light part gives the values of its own groups. */
+  const sumWifi = W.connected ? W.ssid : W.configured ? t('wifi_notconn') : t('wifi_none');
+  const sumAp = t(`ap_${c.wifi.ap_mode}`);
+  const sumHost = `${c.device.hostname}.local`;
+  const sumLook = `${t(`scheme_${scheme.value}`)} · ${lang.value === 'zh' ? '中文' : 'English'}`;
+  /* nLog: the number of events in the log. */
+  const nLog = log.value.ev.length;
+  const sumLog = nLog === 0 ? t('log_none') : nLog === 1 ? t('log_n_one') : t('log_n', nLog);
+  /* Opens or closes one group; each disclosure reports its toggles here. */
+  const toggle = (id: string, on: boolean): void => setOpenIds(o => withOpen(o, id, on));
 
-  /* Saves the access code when it has eight characters. */
-  const saveCode = async (): Promise<void> => {
-    /* v: the new access code. */
-    const v = devCode.trim();
-    if (v.length !== 8) {
-      setDevCodeErr(t('code_len'));
-      document.getElementById('devCode')?.focus();
-      return;
-    }
-    setDevCodeErr('');
-    try {
-      await saveCfg({ printer: { access_code: v } });
-      toast(t('code_saved'));
-    } catch (e) {
-      toast((e as Error).message);
-    }
-  };
-  /* Saves the automatic-address switch. */
-  const toggleAuto = async (auto: boolean): Promise<void> => {
-    setDevAuto(auto);
-    setDevIpErr('');
-    try {
-      await saveCfg({ printer: { auto_address: auto } });
-      toast(auto ? t('auto_on') : t('auto_off', cfg.value?.printer.ip ?? ''));
-    } catch (e) {
-      toast((e as Error).message);
-    }
-  };
-  /* Saves the fixed printer address when it is valid. */
-  const saveIp = async (): Promise<void> => {
-    /* err: the address error. */
-    const err = ipError(devIp, devAuto);
-    if (err) {
-      setDevIpErr(err);
-      document.getElementById('devIp')?.focus();
-      return;
-    }
-    setDevIpErr('');
-    /* v: the fixed address. */
-    const v = devIp.trim();
-    try {
-      await saveCfg({ printer: { ip: v } });
-      toast(t('ip_saved', v));
-    } catch (e) {
-      toast((e as Error).message);
-    }
-  };
-  /* Saves the picked printer-data source. */
-  const saveSrc = async (): Promise<void> => {
-    try {
-      await saveCfg({ source: src });
-      toast(t('src_saved', t(`src_${src}`)));
-    } catch (e) {
-      toast((e as Error).message);
-    }
-  };
   /* Saves the hostname when it matches the allowed form. */
   const submitHost = async (e: TargetedSubmitEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
@@ -210,14 +252,16 @@ export function Device(): JSX.Element | null {
       return;
     }
     setHostErr('');
+    setBusy('host');
     try {
       await saveCfg({ device: { hostname: h } });
       setHostDirty(false);
-      setHostIn(cfg.value?.device.hostname ?? h);
+      setHostIn(deviceCfg.value?.device.hostname ?? h);
       toast(t('host_saved', h));
     } catch (err) {
       toast((err as Error).message);
     }
+    setBusy('');
   };
   /* Saves the hotspot settings after the old checks. */
   const submitAp = async (e: TargetedSubmitEvent<HTMLFormElement>): Promise<void> => {
@@ -245,12 +289,13 @@ export function Device(): JSX.Element | null {
     }
     setApIpErr('');
     if (pw) w.ap_password = pw;
+    setBusy('ap');
     try {
       await saveCfg({ wifi: w });
       setApDirty(false);
       setApPass('');
       /* nc: the reloaded settings. */
-      const nc = cfg.value;
+      const nc = deviceCfg.value;
       if (nc) {
         setApMode(nc.wifi.ap_mode);
         setApSsid(nc.wifi.ap_ssid);
@@ -260,6 +305,7 @@ export function Device(): JSX.Element | null {
     } catch (err) {
       toast((err as Error).message);
     }
+    setBusy('');
   };
   /* Downloads the settings document as a JSON file. */
   const exportFile = async (): Promise<void> => {
@@ -268,7 +314,7 @@ export function Device(): JSX.Element | null {
       const doc = await get<Record<string, unknown>>('/api/settings' + (expCred ? '?credentials=1' : ''));
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }));
-      a.download = `panda-status-${c.device.hostname}.json`;
+      a.download = `panda-${pw ? 'pwr' : 'status'}-${c.device.hostname}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -293,17 +339,26 @@ export function Device(): JSX.Element | null {
       const rest: Record<string, unknown> = { ...fields };
       if (rest.version !== 1) throw new Error(t('imp_version'));
       delete rest.version;
-      doc = checkObj('', SCHEMA, rest);
+      /* A file of the other product family fails before any save. */
+      if (pw ? ['light', 'source', 'printer'].some(k => k in rest) : 'pwr' in rest) throw new Error(t('imp_family'));
+      doc = checkObj('', pw ? PSCHEMA : SCHEMA, rest);
     } catch (err) {
       setImpNote({ text: err instanceof SyntaxError ? t('imp_json') : (err as Error).message, tone: 'bad' });
       return;
     }
-    /* groups: the settings groups by name, for the comparison. */
-    const groups = c as unknown as Record<Group, Record<string, unknown>>;
-    const changed = Object.keys(doc).filter(isGroup).filter(g => {
+    /* lc, pc: the light and power settings views; groups: the light settings groups by name, for the comparison. */
+    const lc = cfg.value, pc = powerCfg.value;
+    const groups = lc as unknown as Record<Group, Record<string, unknown>>;
+    /* fp: the pwr section of the file. Its Touch preference is the touch change group, the other fields are the power group. */
+    const fp = (doc.pwr ?? {}) as Record<string, unknown>;
+    const { touch: ft, ...fpw } = fp;
+    const changed: Group[] = pc
+      ? [...(['device', 'wifi', 'ha'] as const).filter(g => g in doc && differs(doc[g], pc[g])),
+        ...(differs(fpw, pc.pwr) ? ['power' as const] : []), ...(ft !== undefined && differs(ft, pc.pwr.touch) ? ['touch' as const] : [])]
+      : !lc ? [] : Object.keys(doc).filter(isGroup).filter(g => {
       /* next: the group in the file; nextFields: its values; prev: the group on the device. */
       const next = doc[g];
-      if (g === 'source') return JSON.stringify(next) !== JSON.stringify(c.source);
+      if (g === 'source') return JSON.stringify(next) !== JSON.stringify(lc.source);
       const nextFields = next as Record<string, unknown>;
       const prev = groups[g];
       /* now: the group as the device holds it, for the compared keys. */
@@ -337,9 +392,9 @@ export function Device(): JSX.Element | null {
       toast((e as Error).message);
     }
   };
-  /* Confirms and sends one restart or reset command. */
+  /* Confirms and sends one restart or reset command. A power product gets its own factory reset text. */
   const runCmd = async (k: 'restart' | 'lighting_reset' | 'factory_reset'): Promise<void> => {
-    if (!await ask(t(`cf_${k}_t`), [t(`cf_${k}_p`)], t(`cf_${k}_yes`), k !== 'restart')) return;
+    if (!await ask(t(`cf_${k}_t`), [t(pw && k === 'factory_reset' ? 'cf_freset_pwr' : `cf_${k}_p`)], t(`cf_${k}_yes`), k !== 'restart')) return;
     try {
       await cmd(k);
       setResetMsg(t(`cf_${k}_done`, c.wifi.ap_ssid));
@@ -443,7 +498,7 @@ export function Device(): JSX.Element | null {
     otaRun.value = true;
     x.send(f);
   };
-  /* Checks the chosen file, then asks before installing it. */
+  /* Checks the chosen file, then asks before installing it. The slot size limit depends on the product family. */
   const install = async (): Promise<void> => {
     /* f: the chosen file; head: its first byte. */
     const f = fileRef.current?.files?.[0];
@@ -453,7 +508,7 @@ export function Device(): JSX.Element | null {
       setFwNote({ text: t('fw_not_app'), tone: 'bad' });
       return;
     }
-    if (f.size > SLOT_MAX) {
+    if (f.size > (pw ? PSLOT_MAX : SLOT_MAX)) {
       setFwNote({ text: t('fw_too_big'), tone: 'bad' });
       return;
     }
@@ -463,8 +518,9 @@ export function Device(): JSX.Element | null {
   return (
     <section class="screen" data-screen="device" aria-labelledby="h-dev" hidden={screen.value !== 'device'}>
       <h1 id="h-dev">{t('dev_title')}</h1>
-      <div class="group">
-        <h2>{t('wifi')}</h2>
+      {/* Each group is a collapsed disclosure whose summary names the group and its current value, so the list of summaries is
+        * the page index. */}
+      <Section id="grpWifi" title={t('wifi')} value={sumWifi} open={openIds.has('grpWifi')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
             <svg class="ic" id="wfIc" viewBox="0 0 24 24" dangerouslySetInnerHTML={{ __html: W.connected ? wifi : wifiOff }} />
@@ -478,124 +534,18 @@ export function Device(): JSX.Element | null {
           </div>
         </div>
         <div id="wfPick" style={{ 'margin-top': '12px' }} hidden={!wifiOpen}>
-          {wifiOpen ? <WifiPicker id="dev" onDone={() => { /* the Device Setup page needs no done step */ }} /> : null}
+          {wifiOpen ? <WifiPicker id="dev" /> : null}
         </div>
-      </div>
-      {/* The light data source: the source picker with its Save, then the details of the saved source. */}
-      <div class="group" id="srcGroup">
-        <h2>{t('src_title')}</h2>
-        <div class="panel" id="devPrinter">
-          <div id="devSrc"><SourcePicker name="src-dev" value={src} onPick={v => setDevSrc(v)} /></div>
-          <div class="btns topline" hidden={src === c.source}>
-            <button class="btn sm primary" type="button" id="devSrcSave" onClick={() => { void saveSrc(); }}><span>{t('save')}</span></button>
-          </div>
-          <div id="devSrcDetail" class="srcdetail">
-            {c.source === 'bambu' && bound.value
-              ? (
-                <>
-                  <div class="row">
-                    <Icon i={printer} />
-                    <div class="grow"><b>{c.printer.name || t('your_printer')}</b><small class="mono">{[c.printer.model, c.printer.serial].filter(Boolean).join(' · ')}</small></div>
-                    <span class="val">{t(`l_${s.printer.link}`)}</span>
-                  </div>
-                  <PrinterAddress
-                    id="dev"
-                    auto={devAuto}
-                    onAuto={v => { void toggleAuto(v); }}
-                    ip={devIp}
-                    onIp={v => setDevIp(v)}
-                    error={devIpErr}
-                    onSave={() => { void saveIp(); }}
-                  />
-                  <label class="field topline">
-                    <span>{t('code')}</span>
-                    <span class="pw">
-                      <input
-                        type="text"
-                        id="devCode"
-                        class="mono"
-                        maxLength={8}
-                        autoComplete="off"
-                        placeholder={c.printer.access_code_set ? t('pw_keep') : t('code_ph')}
-                        aria-describedby="devCodeE"
-                        aria-invalid={devCodeErr ? 'true' : undefined}
-                        value={devCode}
-                        onInput={e => setDevCode(e.currentTarget.value)}
-                      />
-                      <button class="btn" type="button" id="devCodeSave" onClick={() => { void saveCode(); }}>{t('save')}</button>
-                    </span>
-                    <small class="msg bad" id="devCodeE" role="alert">{devCodeErr}</small>
-                  </label>
-                  {/* The connection details are for troubleshooting, so they need Advanced. */}
-                  {(() => {
-                    /* cn: the connection text of the sharing role, in the same words as the Status screen. */
-                    const cn = connText(s.printer, bound.value, s.printer.ip || c.printer.ip, 'settings');
-                    return (
-                      <div class="row topline connrow" data-adv-only="" id="devConn">
-                        <div class="grow">
-                          <b>{t('connection')}</b>
-                          <small class={cn.mono ? 'mono' : undefined}>{cn.pre}{cn.ip ? <a href={`http://${cn.ip}/`}>{cn.ip}</a> : null}{cn.post}</small>
-                          <small>{cn.detail}</small>
-                        </div>
-                        <span class="val">{lastUpdate(s.printer.age_s)}</span>
-                      </div>
-                    );
-                  })()}
-                  {/* The leader rule explains why this device or another one holds the printer connection. */}
-                  <p class="hint pad" data-adv-only="" id="devConnHint">{t('cn_lead_hint')}</p>
-                  <div class="btns topline">
-                    <a class="btn sm" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('pr_change')}</a>
-                  </div>
-                </>
-              )
-              : c.source === 'ha'
-                ? (
-                  <>
-                    <div class="row">
-                      <Icon i={house} />
-                      <div class="grow"><b>{t('topic')}</b><small class="mono" data-topic="">{topic}</small></div>
-                      <span class="val">{s.printer.link === 'live' ? lastUpdate(s.printer.age_s) : t('lh_offline')}</span>
-                    </div>
-                    <p class="hint pad">{t('ha_rule')}</p>
-                    <div class="btns topline">
-                      <a class="btn sm" href="#ha"><span>{t('nav_ha')}</span><Icon i={chevronRight} /></a>
-                    </div>
-                  </>
-                )
-                : c.source === 'ddp'
-                  ? (
-                    <>
-                      {/* The receiver: the listening port, then what to enter in WLED with this bar's address and LED count. */}
-                      <div class="row" id="ddpRow">
-                        <Icon i={radioReceiver} />
-                        <div class="grow"><b>{t('src_ddp')}</b><small id="ddpListen">{t('ddp_listen', DDP_PORT)}</small></div>
-                      </div>
-                      <p class="hint pad" id="ddpWled">{t('ddp_wled', W.ip || W.ap_ip, c.light.led_count)}</p>
-                      <div class="btns topline">
-                        <a class="btn sm" href="#lights"><span>{t('nav_lights')}</span><Icon i={chevronRight} /></a>
-                      </div>
-                    </>
-                  )
-                  : (
-                    <>
-                      <div class="row">
-                        <Icon i={lightbulb} />
-                        <div class="grow"><b>{t('no_printer')}</b><small>{t(c.source === 'none' ? (musicMode.value ? 'pm_music' : 'pm_manual') : 'pm_setup')}</small></div>
-                      </div>
-                      <div class="btns topline">
-                        <a class="btn sm primary" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('h_connect')}</a>
-                      </div>
-                    </>
-                  )}
-          </div>
+        {/* The setup wizard link sits after the network controls, because the wizard starts with the Wi-Fi join. It uses the
+          * right-aligned small link button of the Lights page. */}
+        <div class="linkrow">
+          <a class="btn sm" href="#setup" data-setup-step="1" onClick={() => (setupStep.value = 1)}><span>{t('setup_again')}</span><Icon i={chevronRight} /></a>
         </div>
-      </div>
-      <div class="group" data-adv-only="" id="stripGroup">
-        <h2>{t('strip')}</h2>
-        <StripSettings />
-      </div>
-      <div class="group">
-        <h2>{t('hotspot')}</h2>
+      </Section>
+      {/* The light data source and LED strip groups exist only on a light product. The light part reports the pending work of
+        * each group, so the page keeps that group open when it shows again. */}
+      {light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={(id, on) => setPendIds(o => withOpen(o, id, on))} /> : null}
+      <Section id="grpAp" title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
         <form
           class="panel"
           id="apForm"
@@ -605,61 +555,90 @@ export function Device(): JSX.Element | null {
           onChange={() => setApDirty(true)}
           onSubmit={e => { void submitAp(e); }}
         >
-          <label class="field">
-            <span>{t('ap_mode')}</span>
-            <select id="apMode" value={apMode} onChange={e => setApMode(e.currentTarget.value)}>
+          {/* Each label element holds only the field name; hints and errors sit outside it and describe the field. */}
+          <div class="field">
+            <label class="lbl" for="apMode">{t('ap_mode')}</label>
+            {/* The select reads the input event, which fires before the form's handler, so the form's render cannot reset the pick.
+              * It reads the change event too, for a web view that fires no input event on a select. */}
+            <select
+              id="apMode"
+              aria-describedby="apModeH"
+              value={apMode}
+              onInput={e => setApMode(e.currentTarget.value)}
+              onChange={e => setApMode(e.currentTarget.value)}
+            >
               <option value="auto">{t('ap_auto')}</option>
               <option value="always">{t('ap_always')}</option>
               <option value="off">{t('ap_off')}</option>
             </select>
-            <small class="hint" style={{ 'margin-top': '6px' }}>{t('ap_hint')}</small>
-          </label>
-          <label class="field">
-            <span>{t('ap_name')}</span>
+            <small class="hint fieldhint" id="apModeH">{t('ap_hint')}</small>
+          </div>
+          <div class="field">
+            <label class="lbl" for="apSsid">{t('ap_name')}</label>
             <input type="text" id="apSsid" autoComplete="off" maxLength={32} aria-invalid={apSsidBad ? 'true' : undefined} value={apSsid} onInput={e => setApSsid(e.currentTarget.value)} />
-          </label>
-          <label class="field">
-            <span>{t('ap_pass')}</span>
-            <PasswordInput id="apPass" value={apPass} onInput={v => setApPass(v)} placeholder={c.wifi.ap_password_set ? t('pw_keep') : ''} autocomplete="new-password" describedBy="apPassE" invalid={!!apPassErr} />
+          </div>
+          <div class="field">
+            <label class="lbl" for="apPass">{t('ap_pass')}</label>
+            <PasswordInput id="apPass" value={apPass} onInput={v => setApPass(v)} placeholder={c.wifi.ap_password_set ? t('pw_keep') : ''} autocomplete="new-password" describedBy={c.wifi.ap_password_set ? 'apPassH apPassE' : 'apPassE'} invalid={!!apPassErr} />
+            {/* The short Saved placeholder needs this hint, which tells that an empty field keeps the saved hotspot password. */}
+            {c.wifi.ap_password_set ? <small class="hint fieldhint" id="apPassH">{t('pw_keep_h')}</small> : null}
             <small class="msg bad" id="apPassE" role="alert">{apPassErr}</small>
-          </label>
-          <label class="field" data-adv-only="">
-            <span>{t('ap_ip')}</span>
+          </div>
+          <div class="field" data-adv-only="">
+            <label class="lbl" for="apIp">{t('ap_ip')}</label>
             <input type="text" id="apIp" class="mono" inputMode="decimal" autoComplete="off" aria-describedby="apIpE" aria-invalid={apIpErr ? 'true' : undefined} value={apIp} onInput={e => setApIp(e.currentTarget.value)} />
             <small class="msg bad" id="apIpE" role="alert">{apIpErr}</small>
-          </label>
-          <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-            <button class="btn primary sm" type="submit"><span>{t('save')}</span></button>
-            <span class="hint">{t('ap_save_hint')}</span>
           </div>
+          {/* The consequence hint stays after the unsaved hint, because it applies to every save of this form. */}
+          <SaveLine
+            id="ap"
+            changed={apChanged}
+            busy={busy === 'ap'}
+            onDiscard={() => {
+              setApMode(c.wifi.ap_mode);
+              setApSsid(c.wifi.ap_ssid);
+              setApIp(c.wifi.ap_ip);
+              setApPass('');
+              setApSsidBad(false);
+              setApPassErr('');
+              setApIpErr('');
+              setApDirty(false);
+              /* The Discard button hides once the change is gone, so the focus moves to the first field. */
+              document.getElementById('apMode')?.focus();
+            }}
+          >
+            <span class="hint">{t('ap_save_hint')}</span>
+          </SaveLine>
         </form>
-      </div>
-      <div class="group">
-        <h2>{t('netname')}</h2>
+      </Section>
+      <Section id="grpHost" title={t('netname')} value={sumHost} open={openIds.has('grpHost')} onToggle={toggle}>
         <form class="panel" id="hostForm" data-form="" noValidate onInput={() => setHostDirty(true)} onChange={() => setHostDirty(true)} onSubmit={e => { void submitHost(e); }}>
-          <label class="field">
-            <span>{t('hostname')}</span>
-            <span class="pw">
-              <input
-                type="text"
-                class="mono"
-                id="hostIn"
-                autoComplete="off"
-                maxLength={31}
-                aria-describedby="hostE"
-                aria-invalid={hostErr ? 'true' : undefined}
-                value={hostIn}
-                onInput={e => setHostIn(e.currentTarget.value)}
-              />
-              <button class="btn" type="submit">{t('save')}</button>
-            </span>
-            <small class="hint" style={{ 'margin-top': '6px' }}><span>{t('host_open')}</span> <a class="mono" id="hostUrl" href={hostUrl}>{hostUrl}</a></small>
+          {/* The label element holds only the field name; the address hint and the error describe the field. */}
+          <div class="field">
+            <label class="lbl" for="hostIn">{t('hostname')}</label>
+            <input
+              type="text"
+              class="mono"
+              id="hostIn"
+              autoComplete="off"
+              maxLength={31}
+              aria-describedby="hostH hostE"
+              aria-invalid={hostErr ? 'true' : undefined}
+              value={hostIn}
+              onInput={e => setHostIn(e.currentTarget.value)}
+            />
+            <small class="hint fieldhint" id="hostH"><span>{t('host_open')}</span> <a class="mono" id="hostUrl" href={hostUrl}>{hostUrl}</a></small>
             <small class="msg bad" id="hostE" role="alert">{hostErr}</small>
-          </label>
+          </div>
+          <SaveLine
+            id="host"
+            changed={hostChanged}
+            busy={busy === 'host'}
+            onDiscard={() => { setHostIn(c.device.hostname); setHostErr(''); setHostDirty(false); document.getElementById('hostIn')?.focus(); }}
+          />
         </form>
-      </div>
-      <div class="group">
-        <h2>{t('look')}</h2>
+      </Section>
+      <Section id="grpLook" title={t('look')} value={sumLook} open={openIds.has('grpLook')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
             <Icon i={globe} />
@@ -679,13 +658,13 @@ export function Device(): JSX.Element | null {
             </div>
           </div>
         </div>
-      </div>
-      <div class="group">
-        <h2>{t('firmware')}</h2>
+      </Section>
+      <Section id="grpFw" title={t('firmware')} value={fwVer} open={openIds.has('grpFw')} onToggle={toggle}>
         <div class="panel">
           <div class="row"><Icon i={cpu} /><div class="grow"><b id="fwVer">{fwVer}</b><small id="fwMeta">{fwMeta}</small></div></div>
           <div class="row" data-adv-only=""><div class="grow"><b>{t('fw_details')}</b><small class="mono" id="fwDet">{fwDet}</small></div></div>
-          <div class="row">
+          {/* The other app slot and its boot button are for recovery, so they need Advanced. */}
+          <div class="row" data-adv-only="">
             <Icon i={history} />
             <div class="grow"><b>{t('fw_other')}</b><small id="slotMeta">{slotText}</small></div>
             <button class="btn sm" type="button" id="stockBtn" hidden={!(slot && slot.valid)} onClick={() => { void stock(); }}>
@@ -705,9 +684,8 @@ export function Device(): JSX.Element | null {
             <span class={`msg${fwNote.tone ? ' ' + fwNote.tone : ''}`} id="fwMsg" role="status">{fwNote.text}</span>
           </div>
         </div>
-      </div>
-      <div class="group">
-        <h2>{t('sfile')}</h2>
+      </Section>
+      <Section id="grpFile" title={t('sfile')} open={openIds.has('grpFile')} onToggle={toggle}>
         <div class="panel">
           <div class="row"><Icon i={save} /><div class="grow"><b>{t('sfile_title')}</b><small>{t('sfile_hint')}</small></div></div>
           <div class="row">
@@ -723,9 +701,8 @@ export function Device(): JSX.Element | null {
             <span class={`msg${impNote.tone ? ' ' + impNote.tone : ''}`} id="impMsg" role="status">{impNote.text}</span>
           </div>
         </div>
-      </div>
-      <div class="group" data-adv-only="">
-        <h2>{t('log')}</h2>
+      </Section>
+      <Section id="grpLog" title={t('log')} value={sumLog} open={openIds.has('grpLog')} onToggle={toggle} adv>
         <div class="panel">
           <div class="row">
             <div class="grow"><b>{t('log_title')}</b><small id="logMeta">{logMeta}</small></div>
@@ -755,19 +732,19 @@ export function Device(): JSX.Element | null {
               : t('log_empty')}
           </pre>
         </div>
-      </div>
-      <div class="group">
-        <h2>{t('reset_title')}</h2>
+      </Section>
+      <Section id="grpReset" title={t('reset_title')} open={openIds.has('grpReset')} onToggle={toggle}>
         <div class="panel">
           <div class="btns">
             <button class="btn" type="button" data-confirm="restart" onClick={() => { void runCmd('restart'); }}><Icon i={rotateCcw} /><span>{t('restart')}</span></button>
-            <button class="btn" type="button" data-confirm="lighting_reset" onClick={() => { void runCmd('lighting_reset'); }}><Icon i={lightbulb} /><span>{t('lreset')}</span></button>
+            {/* Reset lighting returns every light setting to its default, so it uses the danger look of Factory reset. A power
+              * product has no light settings, so it has no Reset lighting. */}
+            {pw ? null : <button class="btn danger" type="button" data-confirm="lighting_reset" onClick={() => { void runCmd('lighting_reset'); }}><Icon i={lightbulb} /><span>{t('lreset')}</span></button>}
             <button class="btn danger" type="button" data-confirm="factory_reset" onClick={() => { void runCmd('factory_reset'); }}><Icon i={triangleAlert} /><span>{t('freset')}</span></button>
-            <a class="btn" href="#setup" data-setup-step="1" onClick={() => (setupStep.value = 1)}>{t('setup_again')}</a>
           </div>
           <p class="hint" id="resetMsg" role="status" style={{ padding: '0 16px 12px' }}>{resetMsg}</p>
         </div>
-      </div>
+      </Section>
     </section>
   );
 }

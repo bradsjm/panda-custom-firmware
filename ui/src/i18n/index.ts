@@ -2,7 +2,7 @@
 import { signal } from '@preact/signals';
 import { en } from './en';
 import { zh } from './zh';
-import { cfg, prefs } from '../store';
+import { deviceCfg, family, features, prefs } from '../store';
 import { saveCfg } from '../api/http';
 import { toast } from '../parts/Toast';
 
@@ -12,10 +12,19 @@ export type Key = keyof typeof en;
 /* Current UI language code. Components that call t() re-render when it changes. */
 export const lang = signal<'en' | 'zh'>('en');
 
-/* Returns the string for a key in the current language, with {0}, {1} replaced by the arguments. */
+/* Returns the string for a key in the current language, with {0}, {1} replaced by the arguments.
+ * On a power product the key's `_power` variant replaces it when that variant exists, so shared screens name the device, not a
+ * light. Otherwise, on a product without audio the key's `_noaudio` variant replaces it when that variant exists, and on a ring
+ * product the key's `_ring` variant does. Product copy thus needs no call-site choice.
+ * A key whose `_ring` variant already names no music has no `_noaudio` variant, because the only light product without audio is
+ * a ring. The power product has no audio either, but the `_noaudio` keys belong to light screens that never mount on it. */
 export function t(k: Key, ...a: (string | number)[]): string {
+  /* f: the product capabilities; pk, nk, rk: the power, no-audio, and ring variants of the key. */
+  const f = features.value, pk = `${k}_power`, nk = `${k}_noaudio`, rk = `${k}_ring`;
+  /* key: the key to look up: the power variant, then the no-audio variant, then the ring variant, then the key itself. */
+  const key: Key = family.value === 'power' && pk in en ? (pk as Key) : !f.audio && nk in en ? (nk as Key) : f.ring && rk in en ? (rk as Key) : k;
   /* s: the template, English when the current language has no entry. */
-  const s = (lang.value === 'zh' ? zh[k] : undefined) ?? en[k] ?? k;
+  const s = (lang.value === 'zh' ? zh[key] : undefined) ?? en[key] ?? key;
   return a.length ? s.replace(/\{(\d)\}/g, (_, i: string) => String(a[+i] ?? '')) : s;
 }
 
@@ -23,7 +32,7 @@ export function t(k: Key, ...a: (string | number)[]): string {
 export function setLang(l: string, save?: boolean): void {
   lang.value = l === 'zh' ? 'zh' : 'en';
   prefs.set('lang', lang.value);
-  if (save && cfg.value && cfg.value.device.lang !== lang.value) {
+  if (save && deviceCfg.value && deviceCfg.value.device.lang !== lang.value) {
     saveCfg({ device: { lang: lang.value } }).catch(e => toast((e as Error).message));
   }
 }

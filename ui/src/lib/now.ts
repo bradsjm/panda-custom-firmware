@@ -1,5 +1,5 @@
 /* What the light bar shows now and why, from the state document and the settings, in the firmware precedence order.
- * With source none the bar shows My color or Music. With ddp it shows the received stream, or My color between streams.
+ * With source none the bar shows the custom color or Music. With ddp it shows the received stream, or the custom color between streams.
  * With a printer source it always shows printer status: a link problem shows the problem light, missing data shows the
  * no-data light, and Between prints Music replaces only the Idle light. */
 import { computed } from '@preact/signals';
@@ -18,7 +18,7 @@ const PROBLEM_LINKS: readonly Link[] = ['offline', 'auth_failed', 'stale'];
 export interface NowShowing {
   /* The source that drives the bar. */
   kind: NowKind;
-  /* The bold name, such as a state name, My color, or Music. */
+  /* The bold name, such as a state name, Custom color, or Music. */
   title: string;
   /* The effect name and its details, or empty. */
   detail: string;
@@ -75,5 +75,6 @@ export const nowShowing = computed((): NowShowing | null => {
   }
   if (!live) return one('nodata', t(`st_${L.state}`), fx, t('now_nodata_w'));
   if (idleMusic.value && L.state === 'idle') return one('idle_music', t('now_idle_music'), t(`mfx_${c.light.music?.effect ?? 'pulse'}`), t('now_idle_music_w'));
+  /* A ring product names its main light the ring. */
   return one('state', t(`st_${L.state}`), fx, t('now_state_w'));
 });

@@ -213,6 +213,15 @@ void pd_settings_defaults(pd_settings_t *s);
  */
 esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uint32_t *changed_mask,
                                  char *err, size_t err_len);
+#ifdef PD_FAMILY_POWER
+/**
+ * Saves a Wi-Fi network only when no station SSID is stored. The check and the save run under the writer lock of the
+ * settings store, so a concurrent API save is never overwritten. The patch passes the normal validation. It changes
+ * only wifi.ssid and wifi.password and never sets setup_done. *applied is true only when the network was saved. A
+ * stored network, or a validation failure, leaves the settings unchanged and sets *applied false. Power family only.
+ */
+esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password, bool *applied);
+#endif
 /**
  * Serializes settings to JSON. With credentials=false, password and access-code fields are
  * omitted and "<field>_set" booleans are written instead. Caller frees the result with free().
@@ -303,6 +312,57 @@ void pd_net_force_ap(void);
 bool pd_net_sta_up(void);
 /** Returns the 12-hex-digit lowercase station MAC string used in IDs, for example "188b0eafdaf0". */
 const char *pd_net_mac_id(void);
+
+#ifdef PD_FAMILY_POWER
+#include "pd_net_policy.h"
+
+/** Channel ownership that the Panda Touch link asks of the network manager. The values match pd_netpol_mode_t. */
+typedef enum {
+    PD_NET_TOUCH_RELEASE = 0, /**< Remove every Touch constraint. The normal network policy resumes. */
+    PD_NET_TOUCH_BIND,        /**< Exclusive binding: no joins or scans, the radio sits on the requested channel. */
+    PD_NET_TOUCH_BOUND,       /**< A peer is bound: the station prefers the stored Touch channel. */
+} pd_net_touch_mode_t;
+
+/** Request from the Touch link. The manager keeps the latest one and acts on it in its own task. */
+typedef struct {
+    uint32_t generation;       /**< Request generation, echoed in pd_net_touch_status_t.generation. */
+    pd_net_touch_mode_t mode;  /**< Requested channel ownership. */
+    uint8_t channel;           /**< Requested dwell channel (bind) or stored Touch channel (bound). Ignored for release. */
+    bool prefer_touch;         /**< The Touch link wins a channel conflict. False: Wi-Fi wins. */
+    bool reconcile_ap;         /**< One-shot: ask for one access-point reconciliation. Rate limited by the network backoff. */
+} pd_net_touch_request_t;
+
+/** Phase of the AP selection and channel manager. */
+typedef pd_netpol_phase_t pd_net_touch_phase_t;
+
+/** Failure of the Touch channel manager. */
+typedef pd_netpol_err_t pd_net_touch_err_t;
+
+/** Copy of the Touch channel manager state. */
+typedef struct {
+    uint32_t generation;        /**< Generation of the last request that the manager acted on. */
+    bool ready;                 /**< The requested channel state is in place (bind: acknowledged, bound: accepted). */
+    pd_net_touch_err_t error;   /**< Channel failure: none, illegal channel, or the driver refused the change. */
+    uint8_t channel;            /**< Primary channel of the radio now, 0 when unknown. */
+    uint8_t station_channel;    /**< Channel of the associated station, 0 when not associated. */
+    bool station_up;            /**< The station has an IP address. Never synthetic. */
+    uint8_t legal[PD_NETPOL_CH_MAX]; /**< Legal channels of the country setting, in order. */
+    uint8_t legal_count;        /**< Number of valid entries in legal. */
+    bool binding;               /**< Exclusive binding is active. */
+    pd_net_touch_phase_t phase; /**< AP selection phase. */
+    bool conflict;              /**< A matching access point exists, but none on the Touch channel. */
+    uint8_t conflict_target;    /**< Touch channel while conflict is set, else 0. */
+    uint8_t conflict_actual;    /**< Station or strongest matching access-point channel while conflict is set, else 0. */
+} pd_net_touch_status_t;
+
+/**
+ * Stores the latest Touch request and wakes the network manager. Never blocks on Wi-Fi. A release removes only the
+ * Touch constraints. Entering bound, or changing its channel or priority, reconciles the access point at once.
+ */
+void pd_net_touch_request(const pd_net_touch_request_t *request);
+/** Copies the Touch channel manager status. Zeroed before the network started. */
+void pd_net_touch_status(pd_net_touch_status_t *out);
+#endif
 
 /* ------------------------------------------------------------------------------------------
  * Button (pd_button.c, owner: core)

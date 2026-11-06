@@ -589,6 +589,62 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
     return res;
 }
 
+#ifdef PD_FAMILY_POWER
+esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password, bool *applied)
+{
+    pd_settings_t cand;      /* Candidate record: copy of the current one plus the network. */
+    cJSON *root;             /* Patch document. */
+    cJSON *wifi;             /* The "wifi" section of the patch. */
+    uint32_t mask = 0;       /* Changed groups. */
+    esp_err_t res;           /* Result of the gate or the commit. */
+    char err[96];            /* Validation message, only logged. */
+
+    if (applied != NULL) {
+        *applied = false;
+    }
+    if (s_lock == NULL || ssid == NULL || password == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    root = cJSON_CreateObject();
+    wifi = root != NULL ? cJSON_AddObjectToObject(root, "wifi") : NULL;
+    if (wifi == NULL || cJSON_AddStringToObject(wifi, "ssid", ssid) == NULL ||
+        cJSON_AddStringToObject(wifi, "password", password) == NULL) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    err[0] = '\0';
+    xSemaphoreTake(s_wr, portMAX_DELAY);
+    pd_settings_get(&cand);
+    if (cand.sta_ssid[0] != '\0') {
+        xSemaphoreGive(s_wr); /* A network exists: nothing changes. */
+        cJSON_Delete(root);
+        return ESP_OK;
+    }
+    if (!patch_settings(&cand, root, err, sizeof(err), false)) {
+        xSemaphoreGive(s_wr);
+        cJSON_Delete(root);
+        ESP_LOGW(TAG, "offered network not saved: %s", err);
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON_Delete(root);
+    res = pd_ext_settings_admit(&s_cur, &cand, err, sizeof(err)); /* s_cur is stable: every writer holds s_wr. */
+    if (res != ESP_OK) {
+        xSemaphoreGive(s_wr);
+        return res;
+    }
+    res = commit_candidate(&cand, true, &mask, err, sizeof(err));
+    pd_ext_settings_release();
+    xSemaphoreGive(s_wr);
+    if (res == ESP_OK && mask != 0) {
+        if (applied != NULL) {
+            *applied = true;
+        }
+        pd_settings_changed(mask);
+    }
+    return res;
+}
+#endif
+
 char *pd_settings_to_json(bool credentials)
 {
     pd_settings_t snap; /* Snapshot of the current settings. */

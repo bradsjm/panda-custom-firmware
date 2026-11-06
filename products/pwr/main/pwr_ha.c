@@ -4,7 +4,7 @@
  * the contract of products/pwr/API.md.
  *
  * Memory: the discovery components are built as one raw JSON text each (cJSON_AddRawToObject), not as a tree of nodes,
- * because a node tree of 23 components would cost several times the text size on the ESP32-C2.
+ * because a node tree of 27 components would cost several times the text size on the ESP32-C2.
  * Owner: PWR integration. Contract: phase3-contract.md section 7, DESIGN.md section 12.
  */
 #include <math.h>
@@ -48,7 +48,7 @@ typedef struct {
 /** Template of a binary sensor member. */
 #define ON_OFF(expr) "{{ 'ON' if " expr " else 'OFF' }}"
 
-/** The 23 power components in discovery order. The ids are final. */
+/** The 27 power components in discovery order: the 23 of phase 3, then the four Touch components. The ids are final. */
 static const ha_component_t s_components[] = {
     {"relay", "switch", "Relay", ON_OFF("value_json.power.relay"), "/relay/set", SWITCH_EXTRA, NULL},
     {"usb1", "switch", "USB1", ON_OFF("value_json.power.usb1"), "/usb1/set", SWITCH_EXTRA,
@@ -121,6 +121,22 @@ static const ha_component_t s_components[] = {
      "\"entity_category\":\"diagnostic\"",
      NULL},
     {"protect_trip", "button", "Emergency off", NULL, "/protect_trip/press", "\"payload_press\":\"PRESS\"", NULL},
+    {"touch_state", "sensor", "Touch link", "{{ value_json.power.touch.state }}", NULL,
+     "\"device_class\":\"enum\",\"options\":[\"disabled\",\"binding\",\"hello\",\"linked\",\"lost\"],"
+     "\"entity_category\":\"diagnostic\","
+     "\"json_attributes_template\":\"{% set t = value_json.power.touch %}"
+     "{{ {'channel': t.channel, 'wifi_channel': t.wifi_channel, 'channel_conflict': t.channel_conflict, "
+     "'last_rx_s': t.last_rx_s, 'persist_ok': t.persist_ok, 'error': t.error} | tojson }}\"",
+     NULL},
+    {"touch_problem", "binary_sensor", "Touch link problem",
+     ON_OFF("value_json.power.touch.state == 'lost' or value_json.power.touch.channel_conflict or "
+            "value_json.power.touch.error != '' or not value_json.power.touch.persist_ok"),
+     NULL, "\"payload_on\":\"ON\",\"payload_off\":\"OFF\",\"device_class\":\"problem\",\"entity_category\":\"diagnostic\"",
+     NULL},
+    {"touch_bind_start", "button", "Touch bind", NULL, "/touch_bind_start/press",
+     "\"payload_press\":\"PRESS\"," CONFIG_EXTRA, NULL},
+    {"touch_unbind", "button", "Touch unbind", NULL, "/touch_unbind/press", "\"payload_press\":\"PRESS\"," CONFIG_EXTRA,
+     NULL},
 };
 /** Number of power components. */
 #define COMPONENT_COUNT (sizeof(s_components) / sizeof(s_components[0]))
@@ -307,6 +323,8 @@ static const ha_topic_t s_topics[] = {
     {"/cancel_countdown/press", HA_PRESS, PWR_CMD_COUNTDOWN_CANCEL, NULL, NULL, 0, 0, false, false},
     {"/energy_reset/press", HA_PRESS, PWR_CMD_ENERGY_RESET, NULL, NULL, 0, 0, false, false},
     {"/protect_trip/press", HA_PRESS, PWR_CMD_RELAY_SET, NULL, NULL, 0, 0, false, false},
+    {"/touch_bind_start/press", HA_PRESS, PWR_CMD_TOUCH_BIND_START, NULL, NULL, 0, 0, false, false},
+    {"/touch_unbind/press", HA_PRESS, PWR_CMD_TOUCH_UNBIND, NULL, NULL, 0, 0, false, false},
 };
 /** Number of inbound topics. */
 #define TOPIC_COUNT (sizeof(s_topics) / sizeof(s_topics[0]))

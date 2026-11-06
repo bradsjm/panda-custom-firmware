@@ -1,27 +1,38 @@
-/* The Status page: the notes, the big state panel, the lifecycle diagram, and the printer rows. */
+/* The Status page: the notes, the big state panel, the printer rows, and the lifecycle diagram. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
-import { bound, cfg, features, idleMusic, logAdd, manualMode, musicMode, screen, setupStep, st } from '../store';
+import { adv, bound, cfg, linkDevSection, features, idleMusic, logAdd, manualMode, musicMode, printerSet, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
   cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer, radioReceiver,
   refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
-import { lastUpdate, fmtLeft } from '../lib/format';
+import { lastUpdate, fmtLeft, modelName } from '../lib/format';
 import { connText, linkWord, type ConnText } from '../lib/conn';
 import { Icon } from '../parts/Icon';
 import { Lifecycle } from '../parts/Lifecycle';
-import { Note } from '../parts/Note';
+import { Checks, Note } from '../parts/Note';
 import { PowerSwitch } from '../parts/PowerSwitch';
 import { toast } from '../parts/Toast';
+import { pickState } from './PrinterLights';
 import { isPrinterSource, type Link, type Phase, type PrinterState, type Source } from '../api/types';
 
 /* Text of the last "Printer moved" event that arrived while the page was open. */
 const moved = signal('');
 
-/* The Connection row: how this device gets printer data, with a link to the followed device and a link to the settings. */
+/* Opens the Light data source group of Device settings: a link calls it on click before it navigates to #device. */
+const toSrc = (e: MouseEvent): void => linkDevSection(e, 'grpSrc');
+
+/* Returns the link word of a Bambu printer without Advanced: it names a direct or a shared path but not the relay address. */
+function plainLink(P: PrinterState, link: Link): string {
+  if (link !== 'live') return linkWord(P, link, true);
+  return P.relay === 'follow' ? t('l_live_via_any') : linkWord(P, link, true);
+}
+
+/* The Connection row: how this device gets printer data, with a link to the followed device and a link to the Light data source
+ * settings. The link name says what changes. An empty detail shows no detail line. */
 function ConnRow({ c }: { c: Pick<ConnText, 'icon' | 'spin' | 'pre' | 'ip' | 'post' | 'detail'> }): JSX.Element {
   return (
     <div class="row nowrow connrow" id="connRow">
@@ -29,9 +40,9 @@ function ConnRow({ c }: { c: Pick<ConnText, 'icon' | 'spin' | 'pre' | 'ip' | 'po
       <div class="grow">
         <span class="nowlbl">{t('connection')}</span>
         <span class="nowline"><b id="connTitle">{c.pre}{c.ip ? <a href={`http://${c.ip}/`}>{c.ip}</a> : null}{c.post}</b></span>
-        <small id="connDetail">{c.detail}</small>
+        {c.detail ? <small id="connDetail">{c.detail}</small> : null}
       </div>
-      <a class="btn sm" href="#device">{t('change')}</a>
+      <a class="btn sm" href="#device" aria-label={t('chg_conn')} title={t('chg_conn')} onClick={toSrc}>{t('change')}</a>
     </div>
   );
 }
@@ -93,7 +104,8 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
     finished: t('sub_finished'),
     idle: t('sub_idle'),
     failed: t('sub_failed'),
-    unknown: link === 'live' ? t('sub_unknown') : t('sub_unknown_off'),
+    /* A live link waits for its first report; a problem link shows the magenta problem light (pd_light.c); other links show the Idle light. */
+    unknown: link === 'live' ? t('sub_unknown') : link === 'offline' || link === 'auth_failed' || link === 'stale' ? t('sub_unknown_problem') : t('sub_unknown_off'),
   };
   /* line: the plain text under the state word. */
   const line = P.error
@@ -110,8 +122,8 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
     );
   }
   if (showJob && P.remaining_min !== null) {
-    /* end: the clock time when the print ends. */
-    const end = new Date(Date.now() + P.remaining_min * 60000).toLocaleTimeString(lang.value === 'zh' ? 'zh-CN' : [], { hour: '2-digit', minute: '2-digit' });
+    /* end: the clock time when the print ends. The hour has no leading zero ("1:54 AM"), so the line fits one line of a fact column. */
+    const end = new Date(Date.now() + P.remaining_min * 60000).toLocaleTimeString(lang.value === 'zh' ? 'zh-CN' : [], { hour: 'numeric', minute: '2-digit' });
     facts.push(
       <div key="left">
         <dt><Icon i={clock} />{t('time_left')}</dt>
@@ -192,6 +204,18 @@ export function Status(): JSX.Element | null {
   /* now: the state the bar follows, when the data is live and the bar follows the printer; pct: the progress of that state. */
   const now = link === 'live' && !manualMode.value && !musicMode.value ? s.light.state : '';
   const pct = now && (P.phase === 'printing' || P.phase === 'paused') && P.progress !== null ? P.progress : -1;
+  /* full: the Connection row of a bound Bambu printer with the sharing role, the addresses, and the signal, or null.
+   * cn: the shown row. It is full with Advanced, and without Advanced only the link word and the last update. */
+  const full = relayed ? connText(P, true, P.ip || c.printer.ip, 'status') : null;
+  const cn = full && !adv.value ? { ...full, pre: `${plainLink(P, link)} · ${lastUpdate(P.age_s)}`, ip: '', post: '', detail: '' } : full;
+  /* dupLink: the Connection row already names the link (the plain link word, or with Advanced the live path), so the Printer row
+   * drops its link value and keeps only the dot. A failed link with Advanced keeps the value, because the row then names the role. */
+  const dupLink = !!cn && (!adv.value || link === 'live');
+  /* model: the printer model by its product name, left out when the printer name already contains it, so the model shows once. */
+  const model0 = modelName(P.model || c.printer.model);
+  const model = model0 && !name.toLowerCase().includes(model0.toLowerCase()) ? model0 : '';
+  /* edit: the lifecycle nodes link to their editor only when the Customize printer lights page exists, as on the Lights page. */
+  const edit = printerSet.value;
   return (
     <section class="screen" data-screen="status" aria-labelledby="h-status" hidden={screen.value !== 'status'}>
       <h1 id="h-status" class="vh">{t('nav_status')}</h1>
@@ -252,6 +276,8 @@ export function Status(): JSX.Element | null {
                     />
                     <button class="btn sm primary" type="submit" disabled={saving}>{t('code_save')}</button>
                   </form>
+                  {/* The direct printer link lists the documented causes of a refused code after the code form. */}
+                  {src === 'bambu' ? <Checks items={[t('chk_code_new'), t('chk_lan')]} /> : null}
                 </Note>
               )
               : link === 'offline' || link === 'stale'
@@ -262,11 +288,14 @@ export function Status(): JSX.Element | null {
                     </Note>
                   )
                   : (
-                    <Note tone="warn" icon={wifiOff} title={t('n_off_t', name)} body={t('n_off_p', lastUpdate(P.age_s, true)) + (c.printer.auto_address ? '' : ' ' + t('n_off_fixed'))}>
+                    /* The body keeps the last update and the bar light; the checks after the actions list the causes, with the address
+                     * check only for a fixed address. */
+                    <Note tone="warn" icon={wifiOff} title={t('n_off_t', name)} body={t('n_off_p', lastUpdate(P.age_s, true))}>
                       <div class="btns">
                         <Retry />
-                        <a class="btn sm" href="#device">{t('pr_settings')}</a>
+                        <a class="btn sm" href="#device" onClick={toSrc}>{t('pr_settings')}</a>
                       </div>
+                      <Checks items={[t('chk_pr_on'), c.printer.auto_address ? '' : t('n_off_fixed'), t('chk_lan')]} />
                     </Note>
                   )
                 : link === 'connecting' || link === 'waiting'
@@ -278,13 +307,19 @@ export function Status(): JSX.Element | null {
             : null}
       </div>
       <Hero src={src} link={link} />
-      <div class="group" data-adv-only data-needs-printer hidden={!ps}>
-        <h2>{t('life_title')}</h2>
+      {/* The light power switch sits directly under the hero in its own panel, named by the light, so the printer group holds only
+        * printer facts. A ring product names its main light the ring; with a logo, the hint says that the logo has its own switch. */}
+      <div class="group" id="powerGroup">
         <div class="panel">
-          <div class="lifewrap"><div class="life" role="list" aria-label={t('life_title')}><Lifecycle prof={c.light.states} music={idleMusic.value ? c.light.music : undefined} now={now} pct={pct} /></div></div>
-          <p class="hint lifenote">{t('life_note_s')}</p>
+          <div class="row">
+            <Icon i={power} />
+            <div class="grow"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b><small>{t(features.value.logo ? 'ring_power_hint' : 'power_hint')}</small></div>
+            <PowerSwitch label={features.value.ring ? t('ring_on') : undefined} />
+          </div>
         </div>
       </div>
+      {/* The printer group comes before the lifecycle, so a phone shows the printer and the connection without a scroll past the
+        * tall vertical spine. One order serves every width. */}
       <div class="group">
         <h2>{t('printer')}</h2>
         <div class="panel">
@@ -292,14 +327,30 @@ export function Status(): JSX.Element | null {
             <Icon i={viaHA ? house : src === 'ddp' ? radioReceiver : src === 'none' ? lightbulb : printer} />
             <div class="grow">
               <b>{!ps || (src === 'bambu' && !bound.value) ? t('no_printer') : name}</b>
-              <small>{src === 'ddp' ? t('pm_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [P.model || c.printer.model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
+              <small>{src === 'ddp' ? t('pm_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
             </div>
             <span class={`dot ${ps ? tone : ''}`} />
-            <span class="val">{!ps ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : viaHA && link === 'offline' ? t('lh_offline') : linkWord(P, link, src === 'bambu')}</span>
+            {/* The address of a followed relay shows only with Advanced. A link value that the Connection row repeats is left out. */}
+            {dupLink
+              ? null
+              : <span class="val">{!ps ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : viaHA && link === 'offline' ? t('lh_offline') : src === 'bambu' && !adv.value ? plainLink(P, link) : linkWord(P, link, src === 'bambu')}</span>}
           </div>
           {/* A bound Bambu printer and Home Assistant show the data path always; the other sources keep the Advanced source row. */}
-          {relayed
-            ? <ConnRow c={connText(P, true, P.ip || c.printer.ip, 'status')} />
+          {cn
+            ? (
+              <>
+                <ConnRow c={cn} />
+                {/* With Advanced the leader rule is one click away and stays collapsed, so the row stays short. */}
+                {adv.value
+                  ? (
+                    <details class="how" id="connRule">
+                      <summary>{t('cn_lead_more')}</summary>
+                      <p class="hint">{t('cn_lead_hint')}</p>
+                    </details>
+                  )
+                  : null}
+              </>
+            )
             : viaHA
               ? <ConnRow c={{ icon: house, spin: false, pre: t('cn_ha_t'), ip: '', post: '', detail: lastUpdate(P.age_s, true) }} />
               : (
@@ -309,15 +360,22 @@ export function Status(): JSX.Element | null {
                     <b>{t('src_title')}</b>
                     <small>{!ps ? t(`src_${src}`) : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
                   </div>
-                  <a class="btn sm" href="#device">{t('change')}</a>
+                  {/* The link opens the Light data source group, and its name says what changes. */}
+                  <a class="btn sm" href="#device" aria-label={t('chg_src')} title={t('chg_src')} onClick={toSrc}>{t('change')}</a>
                 </div>
               )}
-          <div class="row">
-            <Icon i={power} />
-            {/* A ring product names its main light the ring; with a logo, the hint says that the logo has its own switch. */}
-            <div class="grow"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b><small>{t(features.value.logo ? 'ring_power_hint' : 'power_hint')}</small></div>
-            <PowerSwitch label={features.value.ring ? t('ring_on') : undefined} />
+        </div>
+      </div>
+      <div class="group" data-needs-printer hidden={!ps}>
+        <h2>{t('life_title')}</h2>
+        <div class="panel">
+          {/* Linked nodes are links, not list items, so the diagram is a group then. */}
+          <div class="lifewrap">
+            <div class="life" role={edit ? 'group' : 'list'} aria-label={t('life_title')}>
+              <Lifecycle prof={c.light.states} music={idleMusic.value ? c.light.music : undefined} now={now} pct={pct} edit={edit ? pickState : undefined} />
+            </div>
           </div>
+          <p class="hint lifenote">{t(edit ? 'life_note_l' : 'life_note_s')}</p>
         </div>
       </div>
     </section>

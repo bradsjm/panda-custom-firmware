@@ -1,18 +1,28 @@
 # Panda PWR
 
 Panda PWR (`pwr`) is an experimental ESP32-C2 power product. It is not supported hardware, and the
-built firmware has not run on a PWR. This directory holds the phase 3 implementation, its wire
+built firmware has not run on a PWR. This directory holds the phase 3 to 5 implementation, its wire
 contract, the design, the install procedure, and the recorded stock research.
 
-Phase 3 provides the shared core, the AC relay and USB1 outputs, the HLW8110 meter, protection, the
-power settings, the HTTP and WebSocket API, and Home Assistant. It does not provide the Panda Touch
-link, a button input, an indicator light, a power page, or verified energy counting.
+Phases 3 and 4 provide the shared core, the AC relay and USB1 outputs, the HLW8110 meter, protection, the
+power settings, the HTTP and WebSocket API, Home Assistant, and the Panda Touch ESP-NOW link (bind, unbind,
+status replies, and the Touch commands for relay, USB1, follow, auto-off, limits, duration, and energy
+reset). Phase 5 serves the shared web UI: a Power page with the protection settings, the shared Wi-Fi, Home
+Assistant, and device settings, and a PWR setup wizard. The firmware drives the status LED
+(decoded from the stock image, not seen on a device) and counts energy from the free-running meter counter (not
+confirmed on a device), reads a button on GPIO10, and runs the Touch countdown control that is decoded from the stock
+image (gap G22, bench confirmation pending). The Touch link has an ESP32-S3 bench result only and no ESP32-C2 gate 2 result.
+
+Source map of the phase 4 files in `main/`: `pwr_touch.c` and `pwr_touch.h` (ESP-NOW adapter, vendor keys,
+peers, record), `pwr_touch_logic.c` and `pwr_touch_logic.h` (pure link logic). The shared core adds the
+power-only network seam in `pd_net.c` and `pd_net_policy.c`, and the atomic credential save in
+`pd_settings.c`.
 
 ## Documents
 
 | Document | Content |
 |---|---|
-| [API.md](API.md) | Normative phase 3 HTTP, WebSocket, settings, command, and Home Assistant contract. |
+| [API.md](API.md) | Normative HTTP, WebSocket, settings, command, Touch link, web UI, and Home Assistant contract. |
 | [DESIGN.md](DESIGN.md) | Hardware contract, power control, protection, meter, settings, and phase status. |
 | [install/INSTALL.md](install/INSTALL.md) | First install from stock, update, stock restore, and the G2 no-load rule. |
 | This file | Source map, build and test entry, and the recorded stock firmware research. |
@@ -23,7 +33,9 @@ link, a button input, an indicator light, a power page, or verified energy count
 |---|---|
 | `main/app_main.c` | Product descriptor and the first output-safe GPIO calls. |
 | `main/pwr_board.h` | Board pin constants. |
-| `main/pwr_ext.c` | Startup stages, settings routing, the OTA gate, and the button hook. |
+| `main/pwr_ext.c` | Startup stages, settings routing, the OTA gate, and the short-press hook. |
+| `main/pwr_button.c`, `main/pwr_button_logic.c` | The GPIO10 button: pin and interrupt wake-up, and the pure debounce and gesture classifier. |
+| `main/pwr_indicator.c`, `main/pwr_indicator_logic.c` | The status LED on GPIO4 and its pure state and colour logic. |
 | `main/pwr_web.c` | The `power` state object, the `features` flags, and the API commands. |
 | `main/pwr_ha.c` | Home Assistant discovery, state, command topics, and payload checks. |
 | `main/pwr_control.c` | The one power task: relay, USB1, follow, countdown, meter poll, persistence, protection. |
@@ -42,13 +54,15 @@ The core then links the power extension instead of the light extension, and `pd.
 ## Build, test, and package
 
 Run commands from the repository root. The build uses the Docker image
-`espressif/idf:v5.5.5`. The power build embeds no UI asset and skips the Bun step.
+`espressif/idf:v5.5.5`. The power build embeds the shared gzip UI, so `build.sh` runs the Bun UI build first.
 
 ```bash
 ./tools/build.sh pwr                 # Firmware and install ZIP
 ./tools/build.sh pwr fullclean       # Clean firmware build
 for t in test/host/pwr_*/run.sh; do bash "$t"; done
 bash test/tools/run.sh
+python3 -m unittest discover -s ui -p 'test_devserver.py'   # Mock of the power API
+python3 ui/devserver.py --product pwr                        # Browser mock; run bun run build in ui/ first
 ```
 
 `build.sh` writes `build/pwr` and `dist/pwr/panda_pwr_open.bin`, then assembles the install ZIP from
@@ -63,13 +77,38 @@ stock restore. Device writes need the owner's approval.
 
 [API.md](API.md) is the normative contract. The normal build registers `/`, `/ws`, `/ota`,
 `/api/settings`, `/api/info`, `/api/state`, `/api/command`, `/api/wifi/scan`, `/api/log`, and the
-captive probes. The root page is a small maintenance page; there is no setup wizard and no power page.
-Wi-Fi and Home Assistant are set with `POST /api/settings`. The light-only printers, audio, and
+captive probes. In normal mode `/` is the shared gzip web UI with the Power page and the PWR setup wizard;
+safe mode keeps the small recovery page. Wi-Fi and Home Assistant are set in that UI or with `POST /api/settings`. The light-only printers, audio, and
 diagnostics routes, and the stock `/set`, `/get_power`, `/cmd`, and `/update_ele_data` routes, are
 absent.
 
 Home Assistant uses the device discovery topic and the base topic `panda_pwr/<mac12>`. The entity
 names, topics, payloads, and units are in [API.md](API.md).
+
+## Phase 5 software status
+
+Checks that ran in this worktree. No check ran on a device.
+
+| Check | Observed result |
+|---|---|
+| Shared UI | 77,577 B gzip at phase 5, gate 98,304 B (`ui/pack.cjs` fails above it; 81,920 B until D8 was revised). |
+| PWR build | `./tools/build.sh pwr fullclean`: no warning. Image 1,071,984 B of 1,310,720 B (238,736 B free), with the status LED, the button, and the Touch countdown. DIRAM 96,972 B used, 94,372 B free. |
+| Light builds | `status` 1,288,464 B and `jetpack_v2` 1,288,496 B: growth equals the gzip growth within padding. Light preprocessor output of the changed core files is identical to `HEAD`. |
+| Tests | 18 host suites (the new `pwr_indicator` and `pwr_button` among them), 743 offline tool checks, 49 mock tests, and 7 UI unit tests pass. |
+| Not run | Any PWR or ESP32-C2 check, including the device HTTP socket budget with the UI page. |
+
+## Phase 4 software status
+
+Checks that ran in this worktree. No check ran on a device. Gate 2 is deferred: no ESP32-C2 board exists.
+
+| Check | Observed result |
+|---|---|
+| Host suites | All 16 pass, including `pwr_touch`, `pwr_netpolicy`, and `pwr_credentials`. |
+| Offline tool tests | `bash test/tools/run.sh`: 741 passed. |
+| PWR build | No warning. Image 962,448 B of 1,310,720 B (+35,072 B). DIRAM 93,434 B used, 97,910 B free. |
+| Light builds | `status` and `jetpack_v2` pass with no warning and no Touch or ESP-NOW application object. |
+| S3 bench | Observed on an ESP32-S3 with the scratch bench application (not the C2, no load): bind in both modes with one accept, Touch commands, restart reconnect with the access point on the Touch channel chosen out of two, remote and local unbind (the Touch removes the PWR itself after a local unbind), link loss at 10 s with recovery, the OTA gate, and credentials ignored on a Touch resend. The owner task kept at least 896 B of its 4096 B stack free. Details: [DESIGN.md](DESIGN.md) section 14. |
+| Not run | Gate 2 (C2), G22, conflict, hold, and roam on a real network, and any check on a PWR. |
 
 ## Phase 3 status
 
@@ -84,7 +123,7 @@ The software gate is recorded only for checks that ran in this worktree. No chec
 | PWR build | `./tools/build.sh pwr fullclean` passes with no warning. The image is 927,376 B of the 1,310,720 B slot (70.7%). DIRAM uses 89,746 B and leaves 101,598 B. The ELF has no light, printer, Bambu, SSDP, DDP, audio, or LED-strip symbol. |
 | Light wire differential | Settings and HA documents are unchanged. `/api/info` only appends the three `features` flags. |
 | Feasibility gate 1 | Not run. It needs an authorized device session with no mains load. |
-| Meter energy (G16) | Gated off. The counter mode stays unknown, so the reported energy is unavailable. |
+| Meter energy (G16) | Phase 3: gated off, energy null. Since the meter follow-up the production mode is the free-running 24-bit counter (datasheet EMUCON2 bit 10); the bench confirmation is open. |
 
 The gate 1 procedure is in [DESIGN.md](DESIGN.md) section 10.2. A build, a host test, or an offline
 script test does not prove that the firmware boots, that the relay or USB1 output behaves, or that
@@ -142,7 +181,9 @@ Part markings below are read from those photos.
 | Antenna | PCB antenna on the module, 1 dBi peak | Test report |
 
 Decoded from `gpio_config` in the 1.0.0.1 image: relay GPIO7 (active low), USB1 GPIO18 (active high),
-button GPIO6 (input). The status LED pin and driver are not decoded.
+button GPIO6 (input). This first decode of GPIO6 as the button was wrong: a later decode (phase 5) found the user button on
+GPIO10 (input with the internal pull-up, active low) and the status LED on GPIO4 (one WS2812-style pixel on SPI2). GPIO6
+is probably a mains zero-cross or feedback input that synchronizes the stock relay write (inferred).
 
 Button actions from the manual:
 
@@ -194,9 +235,13 @@ Notes:
 - A 24-bit reading with bit 23 set returns 0 V or 0 A. Power uses the absolute value of the signed
   32-bit register.
 - The code also multiplies by 1000 and divides by 1000 in each path. These steps cancel.
-- The energy formula has no HFConst factor. It is correct only when HFConst is the chip default.
-- The driver adds an energy step to a running total when the step is at least 0.001 kWh, then clears
-  the chip counter.
+- The energy formula has no HFConst factor. It is correct only when HFConst is the chip default. The open firmware
+  reads register 0x02 at init and turns energy counting off for any other value.
+- The decode says the driver adds an energy step to a running total when the step is at least 0.001 kWh, then
+  clears the chip counter. This conflicts with the datasheet: the stock EMUCON2 `0x046D` has `EPA_CA` set, so
+  reading `Energy_PA` does not clear it, and the register is read-only. The decoded "clear" probably refers to the
+  stock RAM accounting or to `PFCnt_PA`; that is an inference. The open firmware treats the counter as free-running
+  (datasheet EMUCON2 bit 10). A bench read of register 0x28 twice settles it (gap G16).
 - The NVS key `power` holds a 4-byte float. The observed value 0.00213 matches an energy total in kWh.
   This is inferred.
 
@@ -366,8 +411,9 @@ Notes:
 - The default `esp_bind` has MAC `ff:ff:ff:ff:ff:ff` and state 1.
 - Byte 108 is not a reliable bind flag. It was 2 on a bound unit and 1 after an unbind. A successful
   re-bind on 2026-11-05 then left `esp_bind` unchanged at state 1.
-- `pwr_config` byte 2 changed from 1 to 2 at that bind. It is probably the work mode: 1 for LAN
-  standalone, 2 for Panda Touch.
+- `pwr_config` byte 2 changed from 1 to 2 at that bind. The phase 5 decode shows that this byte is the stock countdown
+  control (1 run, 2 pause by the Touch, 3 pause by the web), set by cmd 2 selector 2. The earlier reading as a work mode
+  was an inference; the Touch showed no difference for it.
 - NVS keeps erased copies of older records. A flash dump can expose earlier Wi-Fi passwords.
 
 ## Device access on the owner's setup
@@ -399,5 +445,5 @@ reply, and that bind did not complete. The cause was not isolated.
 
 ## Open questions
 
-- Header byte 4 (flags), and the low bit of the cmd 3 value.
+- Header byte 4 (flags), and the meaning of the cmd 3 per-channel flag (bit 0 of the value byte; the limit is bits 1 to 7, and the open firmware ignores the flag).
 - Meaning of `esp_bind` byte 108 and the full `pwr_config` layout.

@@ -1,4 +1,4 @@
-/* Small formatters for distances, times, and signal strength. */
+/* Small formatters for distances, times, signal strength, and printer model names. */
 import { t } from '../i18n';
 import type { Fx, Signal } from '../api/types';
 
@@ -39,3 +39,18 @@ export const bars = (r: number): Signal => (r > -55 ? 4 : r > -65 ? 3 : r > -75 
 
 /* Returns the display name of an effect. */
 export const fxName = (k: Fx): string => t(`fx_${k}`);
+
+/* Bambu Lab model codes that the printer reports, mapped to the names that people know. */
+const MODELS: Record<string, string> = {
+  'BL-P001': 'X1 Carbon',
+  '3DPrinter-X1-Carbon': 'X1 Carbon',
+  'BL-P002': 'X1',
+  C11: 'P1P',
+  C12: 'P1S',
+  C13: 'X1E',
+  N1: 'A1 mini',
+  N2S: 'A1',
+};
+
+/* Returns the known name of a Bambu Lab model code, or the code itself when it is unknown. An empty code stays empty. */
+export const modelName = (code: string): string => (Object.prototype.hasOwnProperty.call(MODELS, code) ? MODELS[code] : code);

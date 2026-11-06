@@ -97,7 +97,7 @@ Values and ranges:
 | `device.lang` | `"en"`, `"zh"` |
 | `wifi.ap_mode` | `"auto"`, `"always"`, `"off"` |
 | `source` | `"bambu"`, `"ha"`, `"ddp"`, `"none"` |
-| `light.mode` | `"printer"` while a printer source (`bambu` or `ha`) is set. `"manual"` (UI name My color) while `source` is `ddp`. `"manual"` or `"music"` while `source` is `none`. See "Source and mode rules". |
+| `light.mode` | `"printer"` while a printer source (`bambu` or `ha`) is set. `"manual"` (UI name Custom color) while `source` is `ddp`. `"manual"` or `"music"` while `source` is `none`. See "Source and mode rules". |
 | `light.brightness` | 0..100 |
 | profile `effect` | A name from `/api/info.effects`. The names are `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `cylon`, `chase`, `twin_chase`, and `rainbow_chase`. Each product accepts only its own list. |
 | profile `brightness` | 0..100 |
@@ -175,9 +175,9 @@ The selected source decides the light mode. Settings validation refuses any othe
 
 | `source` | `light.mode` | Music |
 |---|---|---|
-| `none` | `manual` (My color) or `music` | The `music` mode. |
+| `none` | `manual` (Custom color) or `music` | The `music` mode. |
 | `bambu` or `ha` | `printer` | Only `light.idle_music` (Between prints). |
-| `ddp` | `manual` (My color) | None. The microphone stays off. |
+| `ddp` | `manual` (Custom color) | None. The microphone stays off. |
 
 A `POST /api/settings` patch whose result holds another pair answers `400` with one of these messages, and it changes nothing:
 

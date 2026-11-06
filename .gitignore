@@ -15,3 +15,5 @@ ui/dist/
 # Flash dumps can hold Wi-Fi and printer credentials.
 *backup*.bin
 nvs*.bin
+# Python bytecode of the mock tests.
+__pycache__/

@@ -15,6 +15,7 @@
 #include "esp_err.h"
 
 #include "pwr_control_logic.h"
+#include "pwr_touch_logic.h"
 #include "pwr_types.h"
 
 /**
@@ -41,8 +42,22 @@ pwr_result_t pwr_control_command_async(pwr_cmd_kind_t kind, pwr_cmd_source_t sou
 pwr_result_t pwr_control_emergency(pwr_cmd_source_t source);
 /** Tells the owner that power or Touch settings changed. Sets a flag and wakes the owner, so it never blocks and never loses a change. */
 void pwr_control_settings_changed(void);
+/** Wakes the owner from an interrupt handler (the button edge). It never blocks. */
+void pwr_control_wake_from_isr(void);
 /** Runs the OTA gate handshake. See pd_ext_ota() in pd_ext.h. */
 void pwr_control_ota(bool active);
+/**
+ * Copies one received Touch message into the owner queue. Called by the ESP-NOW receive callback: it never blocks,
+ * never allocates, and never touches settings or outputs. Returns ESP_OK, ESP_ERR_NO_MEM when the queue is full (the
+ * new message is dropped and counted), or ESP_ERR_INVALID_STATE when the queue does not exist.
+ */
+esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx);
+/** Counts one message that the receive callback dropped before the copy (null metadata or a bad length). */
+void pwr_control_touch_rx_drop(void);
+/** Creates the Touch receive queue once. Returns ESP_OK when it exists. Called by the adapter before ESP-NOW starts. */
+esp_err_t pwr_control_touch_rx_open(void);
+/** Tells the owner that the network started. Sets a flag and wakes the owner, which starts the Touch adapter. */
+void pwr_control_touch_network_ready(void);
 /** Returns the plain-language error text of a refused or failed result. The text is empty for 200 and 202. */
 const char *pwr_result_text(pwr_result_t result);
 

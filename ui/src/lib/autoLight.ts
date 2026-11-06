@@ -1,15 +1,19 @@
-/* At-once saving of light settings for the Lights page: partial POSTs, a 500 ms debounce for sliders and colors, and pinned controls while the user edits. */
+/* At-once saving of light settings for the Lights and Customize printer lights pages: partial POSTs, a 500 ms debounce for sliders
+ * and colors, and pinned controls while the user edits. */
 import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { LightSettings } from '../api/types';
+import type { LightSettings, Profile } from '../api/types';
 import { saveCfg } from '../api/http';
 import { t } from '../i18n';
 import { toast } from '../parts/Toast';
 import { cfg } from '../store';
 
-/* A partial light settings change. Nested profiles and the optional music and logo groups may also be partial, as POST /api/settings allows. */
+/* A partial light settings change. Nested profiles, the optional music and logo groups, and each printer state profile in states may
+ * also be partial, as POST /api/settings allows. */
 export type LightPatch = {
-  [K in keyof LightSettings]?: NonNullable<LightSettings[K]> extends object ? Partial<NonNullable<LightSettings[K]>> : LightSettings[K]
+  [K in keyof LightSettings]?: K extends 'states'
+    ? { [S in keyof LightSettings['states']]?: Partial<Profile> }
+    : NonNullable<LightSettings[K]> extends object ? Partial<NonNullable<LightSettings[K]>> : LightSettings[K]
 };
 
 /* The state of the last at-once save, which the Beacon shows as a small status. */
@@ -38,12 +42,13 @@ function merge<T>(a: T, b: unknown): T {
   return out as T;
 }
 
-/* The light settings that the page shows and a setter that saves each change at once.
+/* The light settings that the page shows, a setter that saves each change at once, and a call that ends a waiting debounce.
  * Edited fields stay pinned to the user's value until no drag, no debounce, and no save is pending, so a state update
  * from the server never moves a control under the finger. Other fields follow the live settings. */
 export function useAutoLight(): {
   v: LightSettings | null;
   set: (p: LightPatch, slow?: boolean) => void;
+  now: () => void;
   hold: () => void;
 } {
   /* bump: re-renders after an edit or a settle. */
@@ -109,6 +114,10 @@ export function useAutoLight(): {
       S.timer = 0;
       if (slow) S.timer = setTimeout(() => void flush(), SLOW_MS);
       else void flush();
+    },
+    /* Sends a change that waits for its debounce at once, for a committed pick such as a closed color picker. */
+    now: () => {
+      if (S.timer) void flush();
     },
     hold: () => {
       S.hold = true;

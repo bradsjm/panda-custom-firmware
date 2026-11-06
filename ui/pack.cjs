@@ -4,9 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
-// Gzip size target and hard ceiling in bytes.
-const TARGET = 80 * 1024;
-const CEILING = 100 * 1024;
+// Gzip size limit in bytes (96 KiB). Both product families embed this one bundle, so a larger page fails the build.
+const TARGET = 96 * 1024;
 
 /* Reads an HTML file, gzips it at the top level, and writes it to outPath. Prints the sizes and throws on a bad page. */
 module.exports = function pack(htmlPath, outPath) {
@@ -20,7 +19,6 @@ module.exports = function pack(htmlPath, outPath) {
   const gz = zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 9 });
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, gz);
-  console.log(`${path.basename(outPath)}: raw ${html.length} bytes, gzip ${gz.length} bytes (${(gz.length / 1024).toFixed(1)} KiB, target ${TARGET / 1024} KiB, ceiling ${CEILING / 1024} KiB)`);
-  if (gz.length > TARGET) console.warn(`Warning: the page is above the ${TARGET / 1024} KiB target.`);
-  if (gz.length > CEILING) throw new Error('The page is larger than the 100 KiB ceiling.');
+  console.log(`${path.basename(outPath)}: raw ${html.length} bytes, gzip ${gz.length} bytes (${(gz.length / 1024).toFixed(1)} KiB, limit ${TARGET / 1024} KiB)`);
+  if (gz.length > TARGET) throw new Error(`The shared UI bundle is ${gz.length} bytes gzip, above the ${TARGET} byte limit that the light and power firmware both embed.`);
 };

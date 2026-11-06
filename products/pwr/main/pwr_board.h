@@ -27,5 +27,18 @@
 /** Meter UART baud rate. The frame format is 8 data bits, even parity, 1 stop bit. */
 #define PWR_METER_BAUD 9600
 
-/** GPIO of the button. Unused: gap G12 is open, so no code configures or reads this pin. */
-#define PWR_PIN_BUTTON 6
+/** GPIO of the user button: input with the internal pull-up (stock gpio_config), sampled every 1 ms by the stock firmware. */
+#define PWR_PIN_BUTTON 10
+/** Level of PWR_PIN_BUTTON while the button is pressed: low (decoded: the stock input is active low). Not yet measured on a device. */
+#define PWR_BUTTON_LEVEL_PRESSED 0
+/**
+ * GPIO6 is NOT the button. The stock firmware writes the relay only after a level change on GPIO6 with mains in range, so it
+ * is probably a mains zero-cross or feedback input (inferred). This firmware switches the relay directly and neither
+ * configures nor reads GPIO6. The define documents the pin and is used by no code.
+ */
+#define PWR_PIN_GPIO6_UNUSED 6
+
+/** GPIO of the status LED data line (SPI2 MOSI), decoded from the stock 1.0.0.1 image (gap G1). */
+#define PWR_PIN_LED 4
+/** SPI host that drives the LED: SPI2, host id 1. */
+#define PWR_LED_SPI_HOST SPI2_HOST

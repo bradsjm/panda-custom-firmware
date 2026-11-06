@@ -1,9 +1,14 @@
 /* The effect, color, brightness, and speed fields of one light profile. */
 import type { ComponentChildren, JSX } from 'preact';
+import { useId } from 'preact/hooks';
 import { TEMP_FXS, type Fx, type Profile } from '../api/types';
 import { t, type Key } from '../i18n';
 import { fxName } from '../lib/format';
 import { cfg, mainFxs } from '../store';
+
+/* Returns true when an effect moves at the effect speed, so its speed controls apply.
+ * In pd_fx_render only PD_FX_STATIC draws without the animation period. */
+export const usesSpeed = (fx: Fx): boolean => fx !== 'static';
 
 /* The four profile fields, plus the caller's extra fields. With minSpeed, the speed field is labelled as the slowest speed. */
 export function ProfileFields({ p, label, onChange, minSpeed, children }: {
@@ -21,6 +26,8 @@ export function ProfileFields({ p, label, onChange, minSpeed, children }: {
   const hint: Key = cfg.value?.source !== 'bambu'
     ? 'fx_temp_off'
     : p.effect === 'thermometer' ? 'fx_thermometer_hint' : 'fx_temperature_hint';
+  /* uid: a prefix that keeps the label ids unique when two profile editors are mounted at once. */
+  const uid = useId();
   return (
     <>
       <label>
@@ -40,14 +47,20 @@ export function ProfileFields({ p, label, onChange, minSpeed, children }: {
           <span class="mono" data-hex>{p.color}</span>
         </span>
       </label>
+      {/* Each slider takes its name from the label word and its spoken value from aria-valuetext, so the visible output stays silent. */}
       <label>
-        <span class="lbl">{t('brightness')} <output data-out="brightness">{p.brightness}%</output></span>
-        <input type="range" min="0" max="100" value={p.brightness} data-k="brightness" onInput={e => set({ brightness: +e.currentTarget.value })} />
+        <span class="lbl"><span id={`${uid}-bri`}>{t('brightness')}</span> <output data-out="brightness" aria-hidden="true">{p.brightness}%</output></span>
+        <input type="range" min="0" max="100" value={p.brightness} data-k="brightness" aria-labelledby={`${uid}-bri`} aria-valuetext={`${p.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value })} />
       </label>
-      <label>
-        <span class="lbl">{t(minSpeed ? 'speed_min' : 'speed')} <output data-out="speed">{p.speed}</output></span>
-        <input type="range" min="1" max="100" value={p.speed} data-k="speed" onInput={e => set({ speed: +e.currentTarget.value })} />
-      </label>
+      {/* The effect speed does nothing for an effect without motion, so its slider hides. */}
+      {usesSpeed(p.effect)
+        ? (
+          <label>
+            <span class="lbl"><span id={`${uid}-spd`}>{t(minSpeed ? 'speed_min' : 'speed')}</span> <output data-out="speed" aria-hidden="true">{p.speed}</output></span>
+            <input type="range" min="1" max="100" value={p.speed} data-k="speed" aria-labelledby={`${uid}-spd`} onInput={e => set({ speed: +e.currentTarget.value })} />
+          </label>
+        )
+        : null}
       {tempFx
         ? (
           <label>

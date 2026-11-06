@@ -3,7 +3,8 @@
 # the app image, the files from products/<product>/install/, SHA256SUMS.txt, and <project>-<version>.zip.
 # SHA256SUMS.txt lists the app image and then each install/*.bin file. A product with only documents in install/ lists
 # the app image alone. The ZIP holds the app image, every install file, and SHA256SUMS.txt, in that order.
-# The Bun UI build runs for light products only. A product with `set(PD_FAMILY power)` embeds no web UI asset.
+# The Bun UI build runs for every product. Both families embed the one shared gzip UI, so a clean build never depends on a
+# leftover components/pd_common/www/index.html.gz.
 # Usage: tools/build.sh <product>            (build, for example: tools/build.sh status)
 #        tools/build.sh <product> fullclean  (remove build output first)
 set -euo pipefail
@@ -35,8 +36,8 @@ if [ -f "$PDIR/partitions.csv" ] && [ -d "$PDIR/install" ]; then
     SLOT=$(( $(awk -F, '$1 ~ /^app0/ {gsub(/ /, "", $5); print $5}' "$PDIR/partitions.csv") ))
 fi
 [ "$SLOT" -gt 0 ] || { echo "ERROR: product '$PRODUCT' needs partitions.csv with an app0 row and an install/ directory"; exit 1; }
-# The power family embeds no light web UI asset, so it needs no Bun build.
-if [ "$FAMILY" != power ]; then (cd "$HERE/ui" && bun install --frozen-lockfile && bun run build); fi
+# Shared UI: both families embed the gzip that this build writes.
+(cd "$HERE/ui" && bun install --frozen-lockfile && bun run build)
 # idf.py actions for this run.
 ARGS="build"
 if [ "${2:-}" = "fullclean" ]; then ARGS="fullclean build"; fi

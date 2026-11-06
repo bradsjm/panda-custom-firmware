@@ -66,6 +66,9 @@ bool pwr_hlw_decode_reply(uint8_t reg, const uint8_t *frame, size_t frame_len, s
     return true;
 }
 
+/** Smallest modulo delta that counts as a backward step: half of the 24-bit range. */
+#define PWR_ENERGY_BACKWARD_DELTA 0x800000u
+
 /** Stock init values, from the decoded 1.0.0.1 driver (README.md#power-metering). */
 static const pwr_hlw_init_reg_t s_init_table[] = {
     {0x00, 0x0A04}, /* SYSCON. */
@@ -317,6 +320,19 @@ uint32_t pwr_energy_delta24(uint32_t previous, uint32_t current)
     return (current - previous) & 0xFFFFFFu;
 }
 
+/** Returns the energy mode for an HFConst read. */
+pwr_energy_mode_t pwr_hfconst_energy_mode(uint32_t hfconst)
+{
+    return hfconst == PWR_HLW_HFCONST_ASSUMED ? PWR_ENERGY_RUNNING24 : PWR_ENERGY_UNKNOWN;
+}
+
+/** Discards the running-mode baseline. */
+void pwr_energy_rebase(pwr_energy_t *e)
+{
+    e->have_baseline = false;
+    e->last_count = 0;
+}
+
 /** Adds pulses to the RAM total with an exact remainder. */
 bool pwr_energy_add(pwr_energy_t *e, uint32_t pulses, uint16_t energy_ac)
 {
@@ -358,6 +374,9 @@ uint32_t pwr_energy_poll(pwr_energy_t *e, bool ok, uint32_t raw24, uint16_t ener
         }
         pulses = pwr_energy_delta24(e->last_count, raw24);
         e->last_count = raw24;
+        if (pulses >= PWR_ENERGY_BACKWARD_DELTA) {
+            return 0; /* The unsigned counter stepped back: a modulo delta this large is not forward energy. The baseline moved. */
+        }
         break;
     case PWR_ENERGY_READ_CLEAR24:
         if (!ok) {

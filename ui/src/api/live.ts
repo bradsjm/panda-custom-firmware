@@ -1,14 +1,14 @@
 /* Live connection: WebSocket with backoff, polling while it is down. */
-import { log, logAdd, reach, st } from '../store';
-import type { LogEvent, State } from './types';
+import { deviceState, log, logAdd, reach } from '../store';
+import type { DeviceState, LogEvent } from './types';
 import { get, loadCfg, loadInfo, loadLog } from './http';
 
 /* Connection state: socket, open flag, retry count, poll timer, first-log flag, last message time, watchdog started. */
 const LIVE = { ws: null as WebSocket | null, up: false, tries: 0, poll: 0, fresh: false, seen: 0, watching: false };
 
 /* Takes a new state document. */
-function setState(s: State): void {
-  st.value = s;
+function setState(s: DeviceState): void {
+  deviceState.value = s;
   if (!LIVE.up && s.log_seq !== log.value.seq) {
     loadLog().catch(() => {
       /* retried with the next poll */
@@ -70,7 +70,7 @@ function wsOpen(): void {
     }
     if (m.type === 'state') {
       delete m.type;
-      setState(m as unknown as State);
+      setState(m as unknown as DeviceState);
     } else if (m.type === 'log') takeLog(m as unknown as { seq: number; events: LogEvent[] });
   };
   ws.onclose = () => {
@@ -105,7 +105,7 @@ function pollStop(): void {
 /* Reads the state once while the WebSocket is down. */
 async function pollState(): Promise<void> {
   try {
-    setState(await get<State>('/api/state'));
+    setState(await get<DeviceState>('/api/state'));
     setReach(true);
   } catch {
     setReach(false);

@@ -13,6 +13,7 @@
 #include "pd.h"
 #include "pd_ext.h"
 #include "pwr_control.h"
+#include "pwr_touch_logic.h"
 
 /** Largest countdown in seconds. */
 #define CMD_COUNTDOWN_MAX 86400
@@ -124,11 +125,34 @@ static bool add_protect(cJSON *power, const pwr_snapshot_t *s)
            add_num_or_null(profile, "avg_1m_w", s->profile.avg_valid, s->profile.avg_1m_w, 10.0);
 }
 
+/** Adds the touch object of the snapshot. The first three members keep their order. Returns false on allocation failure. */
+static bool add_touch(cJSON *power, const pwr_snapshot_t *s)
+{
+    cJSON *touch = cJSON_AddObjectToObject(power, "touch"); /* Touch object. */
+    const pwr_touch_snapshot_t *t = &s->touch;               /* Copied link state. */
+    char peer[18];                                           /* Peer address text. */
+    bool ok = touch != NULL;                                 /* True while no allocation failed. */
+
+    ok = ok && cJSON_AddStringToObject(touch, "state", pwr_touch_state_name(t->state)) != NULL;
+    if (ok && t->have_peer) {
+        snprintf(peer, sizeof(peer), "%02x:%02x:%02x:%02x:%02x:%02x", t->peer[0], t->peer[1], t->peer[2], t->peer[3],
+                 t->peer[4], t->peer[5]);
+        ok = cJSON_AddStringToObject(touch, "peer", peer) != NULL;
+    } else if (ok) {
+        ok = cJSON_AddNullToObject(touch, "peer") != NULL;
+    }
+    return ok && add_num_or_null(touch, "last_rx_s", t->have_rx, (double)t->last_rx_age_ds / 10.0, 10.0) &&
+           add_num_or_null(touch, "channel", t->have_peer, (double)t->channel, 1.0) &&
+           add_num_or_null(touch, "wifi_channel", t->wifi_channel != 0u, (double)t->wifi_channel, 1.0) &&
+           cJSON_AddBoolToObject(touch, "channel_conflict", t->channel_conflict) != NULL &&
+           cJSON_AddBoolToObject(touch, "persist_ok", t->persist_ok) != NULL &&
+           cJSON_AddStringToObject(touch, "error", pwr_touch_error_text(t->error)) != NULL;
+}
+
 bool pwr_state_add_json(cJSON *root, const pwr_snapshot_t *s)
 {
     static const char *const cd_names[] = {"idle", "running", "paused"}; /* Wire names of pwr_cd_state_t. */
     cJSON *power = cJSON_AddObjectToObject(root, "power"); /* Power object. */
-    cJSON *touch;                                          /* Touch object. */
     bool ok = power != NULL;                               /* True while no allocation failed. */
 
     ok = ok && cJSON_AddBoolToObject(power, "relay", s->relay) != NULL &&
@@ -138,10 +162,7 @@ bool pwr_state_add_json(cJSON *root, const pwr_snapshot_t *s)
          cJSON_AddStringToObject(power, "countdown", cd_names[(unsigned)s->countdown <= 2u ? (unsigned)s->countdown : 0u]) != NULL &&
          add_num_or_null(power, "countdown_left_s", s->countdown_left_valid, (double)s->countdown_left_s, 1.0) &&
          add_meter(power, s);
-    /* The Touch link is a later phase: the object keeps the designed shape with the disabled state. */
-    touch = ok ? cJSON_AddObjectToObject(power, "touch") : NULL;
-    ok = ok && touch != NULL && cJSON_AddStringToObject(touch, "state", "disabled") != NULL &&
-         cJSON_AddNullToObject(touch, "peer") != NULL && cJSON_AddNullToObject(touch, "last_rx_s") != NULL;
+    ok = ok && add_touch(power, s);
     ok = ok && add_protect(power, s) && cJSON_AddBoolToObject(power, "relay_persist_ok", s->relay_persist_ok) != NULL;
     return ok;
 }
@@ -184,10 +205,10 @@ bool pd_ext_state_json(cJSON *root, pd_ext_state_capture_t *capture)
 void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object)
 {
     if (stage == PD_EXT_INFO_FAMILY) {
-        /* Implemented functions only: phase 3 has no Touch link, so touch stays false. */
+        /* Implemented functions only: the Touch link is a capability of this build, independent of a linked peer. */
         cJSON_AddBoolToObject(object, "light", false);
         cJSON_AddBoolToObject(object, "power", true);
-        cJSON_AddBoolToObject(object, "touch", false);
+        cJSON_AddBoolToObject(object, "touch", true);
     }
 }
 
@@ -264,8 +285,12 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
         kind = PWR_CMD_ENERGY_RESET;
     } else if (strcmp(name, "protect_profile_reset") == 0) {
         kind = PWR_CMD_PROFILE_RESET;
+    } else if (strcmp(name, "touch_bind_start") == 0) {
+        kind = PWR_CMD_TOUCH_BIND_START;
+    } else if (strcmp(name, "touch_unbind") == 0) {
+        kind = PWR_CMD_TOUCH_UNBIND;
     } else {
-        return false; /* Includes the Touch commands: the core answers 404. */
+        return false; /* The core answers 404. */
     }
     /* Parse before enqueue: a malformed payload never reaches the owner. */
     if ((kind == PWR_CMD_RELAY_SET || kind == PWR_CMD_USB1_SET || kind == PWR_CMD_FOLLOW_SET ||

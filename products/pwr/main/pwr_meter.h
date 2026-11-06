@@ -28,7 +28,7 @@ typedef struct {
     pwr_meter_init_t init;      /**< Retry state of the init. */
     pwr_coefficients_t coef;    /**< Factory coefficients, valid after a verified init. */
     pwr_meter_view_t view;      /**< Per-field values and timestamps. */
-    pwr_energy_t energy;        /**< Energy accumulator. Phase 3 keeps the counter mode unknown (gap G16). */
+    pwr_energy_t energy;        /**< Energy accumulator. Running (free-running 24-bit) unless HFConst differs from the assumed value. */
     pwr_meter_phase_t phase;    /**< Step machine phase. */
     uint8_t step;               /**< Step inside the init sequence or the poll cycle. */
     int64_t next_us;            /**< Earliest time of the next transaction. */

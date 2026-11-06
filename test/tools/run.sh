@@ -509,11 +509,12 @@ run / "$B/tools/build.sh" alpha; t_rc "build refuses an image larger than app0" 
 # ---- 9b. build script: install files, checksum order, family, slot boundary ----------------------------------------------
 # Contract: SHA256SUMS.txt lists the app image and then each install/*.bin file in byte order. The ZIP holds the app image,
 # every install file in byte order, and SHA256SUMS.txt last. A product whose install/ folder holds only documents, or
-# nothing, still packages. A name with a space or a leading - is one name. A product with set(PD_FAMILY power) skips the Bun
-# UI build and a light product, or a product without the line, still runs it. A malformed PD_FAMILY line stops the build
-# before bun or docker. An image of exactly the app0 size packages and one more byte fails.
+# nothing, still packages. A name with a space or a leading - is one name. Every product, power included, runs the Bun UI
+# build before the container build, because both families embed the one shared gzip UI. A malformed PD_FAMILY line stops
+# the build before bun or docker. An image of exactly the app0 size packages and one more byte fails.
 # Defect: ls-based lists that fail on a documents-only folder or split a name at a space, a locale-dependent order that
-# changes the checksum file between hosts, an off-by-one in the slot check, or a Bun run for a family without a web UI.
+# changes the checksum file between hosts, an off-by-one in the slot check, or a power build that skips the Bun run and
+# embeds a leftover gzip.
 # Gap: docker and bun are stubs, so no CMake or real UI build runs. The comparison with the old script ran once against
 # git 0760d60 and is not repeated here: the expected order below comes from an independent Python model.
 # Writes a product with the power family: add_family_product <repo> <name> <project> <family line> <app0 size> .
@@ -537,7 +538,12 @@ t_eq "docs-only package lists the app image alone in the checksums" "$(awk '{pri
 t_eq "docs-only zip holds the app, the document, and the checksums in order" "$(zip_names "$G/dist/docsonly/docs_fw-1.0.0.zip" | paste -sd, -)" "docs_fw.bin,INSTALL.md,SHA256SUMS.txt"
 t_eq "docs-only dist folder holds the same files" "$(cd "$G/dist/docsonly" && LC_ALL=C ls | paste -sd, -)" "INSTALL.md,SHA256SUMS.txt,docs_fw-1.0.0.zip,docs_fw.bin"
 t_eq "docs-only checksum is the real hash of the image" "$(cut -d' ' -f1 "$G/dist/docsonly/SHA256SUMS.txt")" "$(PATH="$REAL_PATH" sha256sum "$G/dist/docsonly/docs_fw.bin" | cut -d' ' -f1)"
-t_lacks "power product runs no Bun" "$LOG" "bun"; t_has "power product still runs the container build" "$LOG" "docker run"
+# Invariant: the power family embeds the shared gzip, so build.sh must produce it before the container reads it. Defect: a
+# power build that skips Bun (the phase 4 rule these checks replace) or runs it after docker embeds a stale or missing gzip.
+# No stronger test covers it: the light checks below only see the light family, and docker is a stub, so order is the evidence.
+t_has "power product runs the Bun UI build" "$LOG" "bun install --frozen-lockfile"; t_has "power product runs the Bun bundle" "$LOG" "bun run build"
+t_has "power product still runs the container build" "$LOG" "docker run"
+t_eq "power product builds the UI before the container" "$(awk '/^bun run build/ {b = NR} /^docker run/ {d = NR} END {print (b > 0 && d > b) ? "ordered" : "wrong"}' "$STUB_LOG")" "ordered"
 reset; export STUB_BUILD_OUT="$G/build/emptyinst/empty_fw.bin" STUB_BUILD_SIZE=100
 run / "$G/tools/build.sh" emptyinst
 t_rc "empty install folder packages" 0
@@ -586,7 +592,7 @@ rm -rf "$G/products/famx"; add_family_product "$G" famx famx_fw "set(PD_FAMILY p
 set(PD_FAMILY light)" 0x140000
 reset; run / "$G/tools/build.sh" famx
 t_rc "build refuses two family lines" 1; t_has "two family lines name the rule" "$OUT" "more than one"; t_nocalls "two family lines make no call"
-# A valid line with extra spaces is accepted, and light stays on the Bun path.
+# A valid line with extra spaces is accepted, and the Bun UI build still runs.
 rm -rf "$G/products/famx"; add_family_product "$G" famx famx_fw "set(PD_FAMILY  light)" 0x140000
 reset; export STUB_BUILD_OUT="$G/build/famx/famx_fw.bin" STUB_BUILD_SIZE=100
 run / "$G/tools/build.sh" famx; t_rc "spaced family line builds" 0; t_has "spaced light family runs Bun" "$(cat "$STUB_LOG")" "bun run build"
@@ -857,10 +863,10 @@ for k in CONFIG_ESP_TLS_INSECURE CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY CONFIG_E
     t_eq "sdkconfig.defaults does not set $k" "$(grep -cE "^$k" "$SDK")" "0"
 done
 
-# Real PWR files through the build script: no Bun, one image, documents only in the package.
+# Real PWR files through the build script: the shared UI build, one image, documents only in the package.
 reset; export STUB_BUILD_OUT="$PW/build/pwr/$PWPROJECT.bin" STUB_BUILD_SIZE=1310720
 run / "$PW/tools/build.sh" pwr fullclean; LOG=$(cat "$STUB_LOG")
-t_rc "real pwr metadata builds through the script" 0; t_lacks "real pwr build runs no Bun" "$LOG" "bun"
+t_rc "real pwr metadata builds through the script" 0; t_has "real pwr build runs the shared UI build" "$LOG" "bun run build"
 t_has "real pwr build reports the full slot" "$OUT" "app image: 1310720 bytes of 1310720 slot bytes (100%)"
 t_has "real pwr build names the package" "$OUT" "package: dist/pwr/$PWPROJECT-0.1.0.zip"
 t_eq "real pwr zip holds the image, the install document, and the checksums" "$(zip_names "$PW/dist/pwr/$PWPROJECT-0.1.0.zip" | paste -sd, -)" "$PWPROJECT.bin,INSTALL.md,SHA256SUMS.txt"

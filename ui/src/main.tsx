@@ -2,11 +2,11 @@
 import { render } from 'preact';
 import '../style.css';
 import { App, go } from './app';
-import { cfg, info, prefs, ready, reach, screen, setupStep, st } from './store';
+import { deviceCfg, deviceState, family, info, prefs, ready, reach, screen, setupStep } from './store';
 import { setLang } from './i18n';
 import { get, loadCfg, loadInfo, loadLog, refreshCfg } from './api/http';
 import { setReach, startLive } from './api/live';
-import type { Info, Settings, State } from './api/types';
+import type { DeviceSettings, DeviceState, Info } from './api/types';
 
 setLang(prefs.get('lang', 'en'));
 render(<App />, document.getElementById('app')!);
@@ -17,9 +17,9 @@ async function boot(): Promise<void> {
   for (;;) {
     try {
       /* a, b, i: the settings, the state, and the identity, or null when only the identity failed. */
-      const [a, b, i] = await Promise.all([get<Settings>('/api/settings'), get<State>('/api/state'), get<Info>('/api/info').catch(() => null)]);
-      cfg.value = a;
-      st.value = b;
+      const [a, b, i] = await Promise.all([get<DeviceSettings>('/api/settings'), get<DeviceState>('/api/state'), get<Info>('/api/info').catch(() => null)]);
+      deviceCfg.value = a;
+      deviceState.value = b;
       if (i) info.value = i;
       break;
     } catch {
@@ -29,19 +29,25 @@ async function boot(): Promise<void> {
   }
   reach.value = true;
   ready.value = true;
-  setLang(cfg.value!.device.lang);
-  if (!info.value) {
-    loadInfo().catch(() => {
-      /* retried after the next outage */
-    });
-  }
+  setLang(deviceCfg.value!.device.lang);
+  /* A missing identity is retried. Power documents keep the loading state until it arrives, so no light code reads them. */
+  void (async () => {
+    while (!info.value) {
+      try {
+        await loadInfo();
+      } catch {
+        await new Promise(r => setTimeout(r, 3000));
+      }
+    }
+  })();
   loadLog().catch(() => {
     /* the WebSocket sends the log on connect */
   });
-  if (!cfg.value!.device.setup_done) {
+  if (!deviceCfg.value!.device.setup_done) {
     history.replaceState(null, '', '#setup');
-    /* A light bar that is already on Wi-Fi resumes at the printer step, for a phone that came back after the join. */
-    if (st.value!.wifi.connected) setupStep.value = 3;
+    /* A device that is already on Wi-Fi resumes at step 3, for a phone that came back after the join: the printer step of a light
+     * product, the Home Assistant step of a power product. */
+    if (deviceState.value!.wifi.connected) setupStep.value = 3;
   }
   go(location.hash.slice(1) || 'status');
   startLive();
@@ -49,20 +55,24 @@ async function boot(): Promise<void> {
 
 /* Reloads settings when the page becomes visible again, because Home Assistant may have changed them. */
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && cfg.value) {
+  if (document.visibilityState === 'visible' && deviceCfg.value) {
     loadCfg().catch(() => {
       /* retried after an outage */
     });
   }
 });
-/* The time between two settings checks on the Lights and Printer lights pages in milliseconds. */
+/* The time between two settings checks on the Lights, Printer lights, and Power pages in milliseconds. */
 const CFG_POLL_MS = 5000;
-/* Checks the settings on the Lights and Printer lights pages, so changes from Home Assistant show without a reload. */
+/* Checks the settings on the Lights, Printer lights, and Power pages, so changes from Home Assistant or the Touch show without a reload. */
 setInterval(() => {
   if (document.visibilityState !== 'visible' || !ready.value || !reach.value) return;
-  if (screen.value !== 'lights' && screen.value !== 'plights') return;
+  if (screen.value !== 'lights' && screen.value !== 'plights' && screen.value !== 'power') return;
   refreshCfg().catch(() => {
     /* the next check or the reconnect reloads it */
   });
 }, CFG_POLL_MS);
+/* Normalizes the route again when the family changes, for example when a late identity arrives. */
+family.subscribe(() => {
+  if (ready.peek()) go(location.hash.slice(1));
+});
 boot();

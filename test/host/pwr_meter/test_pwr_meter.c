@@ -1,11 +1,10 @@
 /* Host tests for pwr_meter_logic.c.
  *
- * Framing status. CONFIRMED by products/pwr/README.md#power-metering: a write frame is 0xA5, the register with bit 7
- * set, the data, and an inverted byte-sum checksum; the four special command bytes; the five init writes. NOT
- * CONFIRMED in this repository (see pwr_meter_logic.h): whether 0xA5 enters the sum, data byte order, the read
- * request, the reply layout, and special-command framing. The tests of the confirmed layout and of malformed-frame
- * rejection are normative. The group "unconfirmed reply layout" only checks that the codec agrees with itself; it
- * does not claim that the stock chip answers this way. Conversion vectors come from the README formulas, computed
+ * Framing status. Confirmed by products/pwr/README.md#power-metering and by the vendor datasheet (see
+ * pwr_meter_logic.h): a write frame is 0xA5, the register with bit 7 set, the data, and an inverted byte-sum
+ * checksum that includes 0xA5; the reply is the data bytes and the checksum; the special command frames; the five
+ * init writes. The datasheet vectors are in test_datasheet_vectors. No bench run has confirmed the layout on the
+ * real part. The group "reply layout" also checks that the codec agrees with itself. Conversion vectors come from the README formulas, computed
  * independently with exact fractions (Python fractions module) at authoring time. */
 #include <string.h>
 
@@ -489,6 +488,100 @@ static void test_energy_reset_clears_baseline(void)
     CHECK(e.mode == PWR_ENERGY_RUNNING24);
 }
 
+
+/* Invariants (phase 5 meter follow-ups). Each test below protects one contract of the energy total that the UI, HA, and
+ * the Touch now show: (1) the frame layout equals the vendor datasheet examples, so a wrong checksum scope or byte order
+ * fails here and not on the first device; (2) a meter re-init rebases the counter, because a chip reset zeroes it and
+ * the running delta would otherwise add about 2^24 pulses; (3) a backward step of the unsigned counter (Pmode 00
+ * subtracts reverse or noise pulses) adds nothing, while a real forward wrap still adds; (4) energy counts only when
+ * HFConst is the value behind PWR_ENERGY_DEN. No stronger existing test covers them: the running-mode tests above feed
+ * only forward values and never model a reset or another HFConst. */
+
+static void test_datasheet_vectors(void)
+{
+    uint8_t f[PWR_HLW_WRITE_MAX];
+    uint8_t req[2];
+    uint32_t v = 0;
+    const uint8_t w1234[2] = {0x12, 0x34};
+    const uint8_t reply02[3] = {0x10, 0x00, 0x48};
+    const uint8_t reply28[4] = {0x00, 0x00, 0x01, 0x31};
+    const uint8_t bad[3] = {0x10, 0x00, 0x49};
+    CHECK(pwr_hlw_encode_write(0x02, w1234, 2, f) == 5);
+    CHECK(f[0] == 0xA5 && f[1] == 0x82 && f[2] == 0x12 && f[3] == 0x34 && f[4] == 0x92);   /* CN REV 2.0 section 11.2.4. */
+    CHECK(pwr_hlw_encode_read(0x02, req) == 2 && req[0] == 0xA5 && req[1] == 0x02);
+    CHECK(pwr_hlw_decode_reply(0x02, reply02, 3, 2, &v) && v == 0x1000);                  /* CN REV 2.0 section 11.2.5. */
+    CHECK(pwr_hlw_decode_reply(0x28, reply28, 4, 3, &v) && v == 1);
+    v = 7;
+    CHECK(!pwr_hlw_decode_reply(0x02, bad, 3, 2, &v) && v == 7);
+    {
+        const uint8_t cmd_reset = PWR_HLW_CMD_RESET;
+        CHECK(pwr_hlw_encode_write(0xEA, &cmd_reset, 1, f) == 4);
+        CHECK(f[0] == 0xA5 && f[1] == 0xEA && f[2] == 0x96 && f[3] == 0xDA);               /* Reset frame of the datasheet. */
+    }
+}
+
+static void test_rebase_after_reinit(void)
+{
+    pwr_energy_t e;
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    pwr_energy_poll(&e, true, 0x00A000, COEF.energy_ac);
+    CHECK(pwr_energy_poll(&e, true, 0x00A010, COEF.energy_ac) == 16);
+    {
+        uint64_t total = e.total_mwh, rem = e.remainder;
+        pwr_energy_rebase(&e);                                                               /* The chip was reset: the counter is 0 again. */
+        CHECK(!e.have_baseline && e.total_mwh == total && e.remainder == rem);               /* The total stays. */
+        CHECK(pwr_energy_poll(&e, true, 0x000003, COEF.energy_ac) == 0);                     /* No jump of about 2^24 pulses. */
+        CHECK(e.total_mwh == total && e.remainder == rem);
+        CHECK(pwr_energy_poll(&e, true, 0x000008, COEF.energy_ac) == 5);                     /* Counting resumes from the new baseline. */
+    }
+    CHECK(pwr_energy_counting(&e));
+}
+
+static void test_backward_step_adds_nothing(void)
+{
+    pwr_energy_t e;
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    pwr_energy_poll(&e, true, 1000, COEF.energy_ac);
+    CHECK(pwr_energy_poll(&e, true, 1010, COEF.energy_ac) == 10);
+    {
+        uint64_t total = e.total_mwh, rem = e.remainder;
+        CHECK(pwr_energy_poll(&e, true, 1008, COEF.energy_ac) == 0);                         /* Small backward step. */
+        CHECK(e.total_mwh == total && e.remainder == rem && e.last_count == 1008);          /* Rebased on the new count. */
+        CHECK(pwr_energy_poll(&e, true, 1012, COEF.energy_ac) == 4);                         /* Forward again from there. */
+    }
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    pwr_energy_poll(&e, true, 0xFFFFF0, COEF.energy_ac);
+    CHECK(pwr_energy_poll(&e, true, 0x000005, COEF.energy_ac) == 21);                        /* A real forward wrap still counts. */
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    pwr_energy_poll(&e, true, 0x000000, COEF.energy_ac);
+    CHECK(pwr_energy_poll(&e, true, 0xFFFFFF, COEF.energy_ac) == 0);                         /* One step back from zero is not a wrap. */
+    CHECK(pwr_energy_poll(&e, true, 0x000000, COEF.energy_ac) == 1);
+    /* The boundary: a forward delta of 2^23 - 1 counts, 2^23 is a backward step. */
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    pwr_energy_poll(&e, true, 0, COEF.energy_ac);
+    CHECK(pwr_energy_poll(&e, true, 0x7FFFFF, COEF.energy_ac) == 0x7FFFFF);
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    pwr_energy_poll(&e, true, 0, COEF.energy_ac);
+    CHECK(pwr_energy_poll(&e, true, 0x800000, COEF.energy_ac) == 0 && e.total_mwh == 0);
+}
+
+static void test_hfconst_gates_energy(void)
+{
+    CHECK(PWR_HLW_REG_HFCONST == 0x02 && PWR_HLW_HFCONST_ASSUMED == 0x1000);
+    CHECK(pwr_hfconst_energy_mode(0x1000) == PWR_ENERGY_RUNNING24);
+    CHECK(pwr_hfconst_energy_mode(0x0FFF) == PWR_ENERGY_UNKNOWN);
+    CHECK(pwr_hfconst_energy_mode(0x1001) == PWR_ENERGY_UNKNOWN);
+    CHECK(pwr_hfconst_energy_mode(0x0000) == PWR_ENERGY_UNKNOWN);
+    CHECK(pwr_hfconst_energy_mode(0xFFFF) == PWR_ENERGY_UNKNOWN);
+    {
+        pwr_energy_t e;
+        pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+        e.mode = pwr_hfconst_energy_mode(0x2000);                                            /* A different HFConst: no energy is counted. */
+        pwr_energy_poll(&e, true, 10, COEF.energy_ac);
+        CHECK(pwr_energy_poll(&e, true, 5000, COEF.energy_ac) == 0 && e.total_mwh == 0 && !pwr_energy_counting(&e));
+    }
+}
+
 int main(void)
 {
     RUN(test_write_frame_layout_confirmed);
@@ -513,5 +606,9 @@ int main(void)
     RUN(test_unknown_mode_gate);
     RUN(test_fraction_remainder_exact);
     RUN(test_energy_reset_clears_baseline);
+    RUN(test_datasheet_vectors);
+    RUN(test_rebase_after_reinit);
+    RUN(test_backward_step_adds_nothing);
+    RUN(test_hfconst_gates_energy);
     REPORT();
 }
