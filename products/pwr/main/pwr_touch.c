@@ -88,6 +88,8 @@ static unsigned s_bind_cb_base;
 static bool s_bind_counting;
 /** Time of the last bind-window frame count line (owner task only). */
 static int64_t s_bind_count_log_us;
+/** Last cmd 3 limits as bed degrees C in the low byte and nozzle degrees C in the next byte (written by the owner, read by any task). */
+static atomic_uint s_limits;
 /** Scratch of the receive callback. The ESP-NOW callbacks run in one task, so the scratch needs no lock. */
 static pwr_touch_rx_t s_cb_rx;
 
@@ -309,8 +311,8 @@ static void tx_send(const pwr_touch_tx_t *tx)
         if (s_src_power == NULL || s_src_settings == NULL || s_src_ip == NULL) {
             return;
         }
-        frame_n = pwr_touch_encode_status(s_src_power, s_src_settings, s_logic.bed_limit_c,
-                                          s_logic.nozzle_limit_c, s_src_ip, s_logic.have_peer, s_frame,
+        frame_n = pwr_touch_encode_status(s_src_power, s_src_settings, s_logic.bed_limit_raw,
+                                          s_logic.nozzle_limit_raw, s_src_ip, s_frame,
                                           sizeof(s_frame));
         n = pwr_touch_encode_message(tx->kind, tx->dest, s_frame, frame_n, s_msg, sizeof(s_msg));
     } else {
@@ -429,6 +431,7 @@ static void feed(int64_t now_us, pwr_touch_owner_fx_t *out)
 {
     pwr_touch_logic_event(&s_logic, &s_in, now_us, &s_fx);
     settle(out, now_us);
+    atomic_store(&s_limits, (unsigned)s_logic.bed_limit_raw | ((unsigned)s_logic.nozzle_limit_raw << 8));
 }
 
 /** Polls the network manager and feeds a changed status to the logic. Owner task only. */
@@ -518,6 +521,29 @@ void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_own
     s_in.kind = PWR_TOUCH_EV_RX;
     s_in.rx = *rx;
     feed(now_us, out);
+}
+
+void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arrival_us, int64_t now_us,
+                                 pwr_touch_owner_fx_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!s_started || frame == NULL || len == 0 || len > sizeof(s_in.rx.data)) {
+        return;
+    }
+    memset(&s_in, 0, sizeof(s_in));
+    s_in.kind = PWR_TOUCH_EV_HTTP_FRAME;
+    memcpy(s_in.rx.data, frame, len);
+    s_in.rx.length = (uint16_t)len;
+    s_in.rx.arrival_us = arrival_us;
+    feed(now_us, out);
+}
+
+void pwr_touch_limits(uint8_t *bed_raw, uint8_t *nozzle_raw)
+{
+    unsigned v = atomic_load(&s_limits); /* Packed raw cmd 3 values. */
+
+    *bed_raw = (uint8_t)(v & 0xFFu);
+    *nozzle_raw = (uint8_t)((v >> 8) & 0xFFu);
 }
 
 void pwr_touch_step(int64_t now_us, pwr_touch_owner_fx_t *out)

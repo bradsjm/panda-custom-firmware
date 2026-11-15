@@ -459,6 +459,10 @@ typedef struct {
     bool channel_conflict;     /**< Wi-Fi and the Touch cannot share a channel. */
     bool persist_ok;           /**< False while a bind or unbind record operation is not durable. */
     pwr_touch_error_t error;   /**< Highest-priority error, PWR_TOUCH_ERR_NONE when none. */
+    bool bed_limit_seen;       /**< The Touch has sent cmd 3 for the bed since boot. */
+    bool nozzle_limit_seen;    /**< The Touch has sent cmd 3 for the nozzle since boot. */
+    uint8_t bed_limit_raw;     /**< Last cmd-3 bed value: degrees C x 2 plus the switch in bit 0; valid when bed_limit_seen. */
+    uint8_t nozzle_limit_raw;  /**< Last cmd-3 nozzle value: degrees C x 2 plus the switch in bit 0; valid when nozzle_limit_seen. */
 } pwr_touch_snapshot_t;
 
 /* ------------------------------------------------------------------------------------------

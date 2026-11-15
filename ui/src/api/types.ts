@@ -249,6 +249,12 @@ export interface Trip {
   uptime_s: number | null;
 }
 
+/* One auto power-off limit that the Touch sent with cmd 3: c is the limit in whole degrees C (0 to 127), on is the Touch switch of that limit. */
+export interface TouchLimit {
+  c: number;
+  on: boolean;
+}
+
 /* The power member of a power state document (products/pwr/API.md). Null values are unavailable, never zero. */
 export interface PowerSnap {
   relay: boolean;
@@ -265,6 +271,8 @@ export interface PowerSnap {
     state: 'disabled' | 'binding' | 'hello' | 'linked' | 'lost'; peer: string | null; last_rx_s: number | null;
     channel: number | null; wifi_channel: number | null; channel_conflict: boolean; persist_ok: boolean; error: string;
   };
+  /* The read-only auto power-off limits of the Touch. Each is null until the Touch sends it with cmd 3 after a restart. */
+  touch_limits: { bed: TouchLimit | null; nozzle: TouchLimit | null };
   protect: {
     lockout: boolean; trip: Trip | null; alerts: string[]; persist_ok: boolean;
     profile: { peak_w: number | null; above_limit_s: number; above_sustained_min: number; avg_1m_w: number | null };

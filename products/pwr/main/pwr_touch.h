@@ -4,11 +4,13 @@
  * effects of the pure link logic in pwr_touch_logic.h. It creates no task and no lock. The power owner calls every
  * function below except the two callbacks, which only copy metadata into the owner queue.
  * Threading: the owner task only, plus the ESP-NOW callbacks (Wi-Fi task), which use no state except two atomics.
+ * pwr_touch_limits() is the one getter that any task may call.
  * Owner: PWR integration. Contract: /tmp/pwr-spikes/phase4-contract.md section 3.2.
  */
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -48,6 +50,15 @@ bool pwr_touch_running(void);
 void pwr_touch_status_source(const pwr_snapshot_t *power, const pwr_settings_t *settings, const char *station_ip);
 /** Handles one received message: runs the logic, sends replies, and returns the owner effects. */
 void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_owner_fx_t *out);
+/**
+ * Handles one raw AA frame that POST /cmd delivered: runs the shared command mapping and returns the owner effects. It
+ * never changes the link state, the presence time, or the peer table, and it sends no ESP-NOW message. It works with or
+ * without a bound peer. Does nothing when the adapter does not run. arrival_us is the HTTP arrival time (the action deadline base).
+ */
+void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arrival_us, int64_t now_us,
+                                 pwr_touch_owner_fx_t *out);
+/** Copies the RAM-only cmd 3 values (degrees C x 2 plus the switch bit) that the status frame echoes. Safe from any task; both are 0 after boot. */
+void pwr_touch_limits(uint8_t *bed_raw, uint8_t *nozzle_raw);
 /** Polls the network manager and runs the due timers. Adds the owner effects to *out, which the caller cleared. Bounded work. */
 void pwr_touch_step(int64_t now_us, pwr_touch_owner_fx_t *out);
 /** Opens the bind window. Returns OK when binding is open after the call, including an already open window. */

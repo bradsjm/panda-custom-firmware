@@ -9,6 +9,7 @@ import {
   circleAlert, circleCheck, loaderCircle, lock, pencil, refreshCw, wifi, wifiOff,
 } from '../icons';
 import type { SaveAnswer, WifiNet, WifiScan } from '../api/types';
+import { wifiErrText } from '../lib/fwError';
 import { toast } from './Toast';
 import { Icon } from './Icon';
 import { Checks } from './Note';
@@ -128,12 +129,36 @@ async function scanNets(id: PickerKey): Promise<void> {
   change(id, { scanning: false, nets });
 }
 
-/* Shows an empty join form for the picked network. */
+/* Returns the password error and its What to check list for a firmware Wi-Fi error. */
+function joinErr(err: string): { passErr: string; chk: 'wrong' | 'join' } {
+  /* wrong: the network refused the password. */
+  const wrong = err === 'Wrong password';
+  return { passErr: wrong ? t('wifi_pass_wrong') : t('wifi_join_err', wifiErrText(err)), chk: wrong ? 'wrong' : 'join' };
+}
+
+/* Returns the What to check items of a join error: the password checks for a refused password, else the router checks. */
+function chkItems(chk: 'wrong' | 'join'): string[] {
+  return chk === 'wrong' ? [t('chk_wifi_band'), t('chk_wifi_pass')] : [t('chk_wifi_band'), t('chk_wifi_router')];
+}
+
+/* Returns the join error that the device reports for the saved network, or an empty string when that network has no error. */
+function savedNetErr(ssid: string | undefined): string {
+  /* s, c: the state and settings documents. */
+  const s = st.value;
+  const c = cfg.value;
+  return !!ssid && !!s && !!c && !s.wifi.connected && ssid === c.wifi.ssid ? s.wifi.error : '';
+}
+
+/* Shows an empty join form for the picked network, with the device's join error when the picked network is the saved one. */
 function pickNet(id: PickerKey): void {
-  /* picker: the current state. */
+  /* picker: the current state; err: the saved network's join error of a secure network; bad: its error and checks, or null. */
   const picker = pickers[id].value;
   if (!picker.net) return;
-  change(id, { open: true, ssid: '', pass: '', ssidErr: '', passErr: '', chk: '', focus: picker.focus + 1, retry: false });
+  const err = picker.net.secure ? savedNetErr(picker.net.ssid) : '';
+  const bad = err ? joinErr(err) : null;
+  change(id, {
+    open: true, ssid: '', pass: '', ssidErr: '', passErr: bad?.passErr ?? '', chk: bad?.chk ?? '', focus: picker.focus + 1, retry: false,
+  });
 }
 
 /* Checks the join form and saves the Wi-Fi settings. The join box then follows the live Wi-Fi state. */
@@ -146,9 +171,10 @@ async function joinNet(id: PickerKey): Promise<void> {
   /* ssid and pass: the entered values; keep: the stored password stays. */
   const ssid = n.other ? picker.ssid.trim() : n.ssid;
   const pass = picker.pass;
-  /* c: the settings document. After a failed join the saved password is the one that failed, so an empty field cannot keep it. */
+  /* c: the settings document. After a failed join, or while the device reports a wrong password for the saved network, the saved
+   * password is the one that failed, so an empty field cannot keep it. */
   const c = cfg.value;
-  const keep = !pass && !picker.retry && !!c && c.wifi.password_set && ssid === c.wifi.ssid;
+  const keep = !pass && !picker.retry && !!c && c.wifi.password_set && ssid === c.wifi.ssid && savedNetErr(ssid) !== 'Wrong password';
   change(id, { ssidErr: ssid ? '' : t('wifi_name_need') });
   if (!ssid) {
     document.getElementById(`${p}Ssid`)?.focus();
@@ -218,13 +244,12 @@ function pickOther(id: PickerKey): void {
 /* Reopens the join form after a failed join with the typed name and password kept. The error shows under the password field.
  * The What to check list follows the error. err: the firmware Wi-Fi error text, such as "Wrong password" or "Network not found". */
 function failJoin(id: PickerKey, err: string): void {
-  /* picker: the current state; wrong: the network refused the password. */
+  /* picker: the current state; view: the password error and its What to check list. */
   const picker = pickers[id].value;
-  const wrong = err === 'Wrong password';
+  const view = joinErr(err);
   joiningSsid[id].value = '';
   change(id, {
-    open: true, retry: true, ssidErr: '', focus: picker.focus + 1, chk: wrong ? 'wrong' : 'join',
-    passErr: wrong ? t('wifi_pass_wrong') : t('wifi_join_err', err),
+    open: true, retry: true, ssidErr: '', focus: picker.focus + 1, chk: view.chk, passErr: view.passErr,
   });
 }
 
@@ -242,7 +267,18 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
   const [, setTick] = useState(0);
   useLayoutEffect(() => {
     reset(id);
-    void scanNets(id);
+    void scanNets(id).then(() => {
+      /* The setup picker opens the saved network with a password field when the device reports a join error for it, so the error
+       * shows under that field without a tap. The Device picker keeps its list on mount. */
+      if (id !== 'su') return;
+      /* ssid: the saved network name; saved: its scan row with a password field, or undefined when the scan does not list it or the
+       * network is open. Without that row the restored-failure note above the list shows the error. */
+      const ssid = cfg.value?.wifi.ssid;
+      const saved = !savedNetErr(ssid) ? undefined : (pickers[id].value.nets ?? []).find(n => n.ssid === ssid && n.secure);
+      if (!saved) return;
+      change(id, { pressed: `net:${saved.ssid}`, net: { ssid: saved.ssid, secure: saved.secure } });
+      pickNet(id);
+    });
   }, []);
   useEffect(() => {
     if (!joining) return;
@@ -287,9 +323,10 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
   }, [ok]);
   /* collapsed: the setup picker hides the network list after a successful join, so only the joined network result shows above Next. */
   const collapsed = id === 'su' && ok;
-  /* keep: the picked network has a saved password, so an empty field keeps it. After a failed join the saved password is the
-   * one that failed, so the field shows no keep hint. placeholder: the password hint for the picked network. */
-  const keep = !picker.retry && !picker.net?.other && !!c && c.wifi.password_set && picker.net?.ssid === c.wifi.ssid;
+  /* keep: the picked network has a saved password, so an empty field keeps it. After a failed join, or while the device reports a
+   * wrong password for the saved network, the field shows no keep hint. placeholder: the password hint for the picked network. */
+  const keep = !picker.retry && savedNetErr(picker.net?.ssid) !== 'Wrong password' && !picker.net?.other && !!c && c.wifi.password_set
+    && picker.net?.ssid === c.wifi.ssid;
   const placeholder = picker.net?.other ? t('wifi_pass_open') : keep ? t('pw_keep') : '';
   /* status: the join progress note, or null. */
   const status = (() => {
@@ -339,7 +376,7 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
         <div class="note bad" role="alert" tabIndex={-1}>
           <Icon i={circleAlert} />
           <div>
-            <p><b>{t('join_bad', joining)}</b></p><p>{W.error}</p>
+            <p><b>{t('join_bad', joining)}</b></p><p>{wifiErrText(W.error)}</p>
             {again}
             <Checks items={[t('chk_wifi_band'), t('chk_wifi_router')]} />
           </div>
@@ -386,8 +423,23 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
       </div>
     );
   })();
+  /* restored: the saved network's join error that the setup picker shows above the list after the scan, while no join runs and no
+   * form is open, as after a reload when the scan does not list the saved network or the network has no password field. During the
+   * scan it stays hidden, because the scan result can open the saved network's form with the error under its password field. */
+  const restored = id === 'su' && picker.nets !== null && !joining && !picker.open ? savedNetErr(c?.wifi.ssid) : '';
   return (
     <>
+      {restored
+        ? (
+          <div class="note bad" role="alert" style={{ 'margin-bottom': '12px' }}>
+            <Icon i={circleAlert} />
+            <div>
+              <p><b>{t('join_bad', c!.wifi.ssid)}</b></p><p>{wifiErrText(restored)}</p>
+              <Checks items={chkItems(joinErr(restored).chk)} />
+            </div>
+          </div>
+        )
+        : null}
       <div class="panel" id={`${p}Nets`} hidden={collapsed}>
         {picker.nets === null
           ? <div class="row"><Icon i={loaderCircle} spin /><span class="grow">{t('wifi_scanning')}</span></div>
@@ -476,7 +528,7 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
         </div>
         {/* A failed join lists the checks that apply to its error under the password field, before the Join button. */}
         {picker.chk && picker.passErr
-          ? <Checks items={picker.chk === 'wrong' ? [t('chk_wifi_band'), t('chk_wifi_pass')] : [t('chk_wifi_band'), t('chk_wifi_router')]} />
+          ? <Checks items={chkItems(picker.chk)} />
           : null}
         <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
           <button class="btn primary" type="submit" id={`${p}Go`} disabled={picker.saving}>

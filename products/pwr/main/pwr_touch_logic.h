@@ -51,6 +51,8 @@
 #define PWR_TOUCH_STATUS_LEN 60
 /** Total length of an AA frame carrying n payload bytes is n plus this. */
 #define PWR_TOUCH_FRAME_OVERHEAD 7
+/** Largest AA frame of a known command (cmd 8, the credential record) in bytes. POST /cmd refuses a longer body. */
+#define PWR_TOUCH_HTTP_MAX_FRAME (PWR_TOUCH_CRED_LEN + PWR_TOUCH_FRAME_OVERHEAD)
 /** Length of the cmd-1 status frame in bytes. */
 #define PWR_TOUCH_STATUS_FRAME (PWR_TOUCH_STATUS_LEN + PWR_TOUCH_FRAME_OVERHEAD)
 /** Longest legal channel list. */
@@ -193,12 +195,13 @@ typedef struct {
 
 /** Input event kinds. */
 typedef enum {
-    PWR_TOUCH_EV_RX = 0,      /**< A received message. */
+    PWR_TOUCH_EV_RX = 0,      /**< A received ESP-NOW message. */
     PWR_TOUCH_EV_NET,         /**< A new network manager status. */
     PWR_TOUCH_EV_BIND_START,  /**< Start a bind window. */
     PWR_TOUCH_EV_UNBIND,      /**< Local unbind. */
     PWR_TOUCH_EV_DONE,        /**< Completion of an effect. */
-    PWR_TOUCH_EV_PREFERENCE   /**< The link priority setting changed. */
+    PWR_TOUCH_EV_PREFERENCE,  /**< The link priority setting changed. */
+    PWR_TOUCH_EV_HTTP_FRAME   /**< One raw AA frame from POST /cmd: rx.data and rx.length hold the frame, rx.arrival_us its arrival. It is not link presence. */
 } pwr_touch_event_kind_t;
 
 /** Effects whose completion the adapter reports. */
@@ -371,8 +374,10 @@ typedef struct {
     int64_t rec_retry_us;          /**< Time of the next attempt after a failure. */
     bool transport_error;          /**< The latest install failed. */
     bool saved;                    /**< A peer record is known to be durable (loaded or committed). */
-    uint8_t bed_limit_c;           /**< Last cmd-3 bed limit in degrees C (0..127). RAM only; echoed in the status frame; 0 after boot. */
-    uint8_t nozzle_limit_c;        /**< Last cmd-3 nozzle limit in degrees C (0..127). RAM only; echoed in the status frame; 0 after boot. */
+    uint8_t bed_limit_raw;         /**< Last cmd-3 bed value: degrees C x 2 plus the switch in bit 0. RAM only; echoed in byte 48; 0 after boot. */
+    uint8_t nozzle_limit_raw;      /**< Last cmd-3 nozzle value: degrees C x 2 plus the switch in bit 0. RAM only; echoed in byte 49; 0 after boot. */
+    bool bed_limit_seen;           /**< Cmd 3 for the bed arrived since boot. RAM only; shown as power.touch_limits.bed. */
+    bool nozzle_limit_seen;        /**< Cmd 3 for the nozzle arrived since boot. RAM only; shown as power.touch_limits.nozzle. */
 } pwr_touch_logic_t;
 
 /* ------------------------------------------------------------------------------------------
@@ -391,10 +396,12 @@ size_t pwr_touch_encode_frame(uint8_t cmd, const uint8_t *body, size_t n, uint8_
 bool pwr_touch_decode_credentials(const uint8_t *rec, size_t n, pwr_touch_credentials_t *out);
 /**
  * Writes the complete cmd-1 AA status frame (67 bytes) and returns its length, or 0 when capacity is short.
- * bed_c and nozzle_c are the RAM-only cmd-3 limits (degrees C, clamped to 127); they go to bytes 48 and 49 as degrees x 2.
+ * bed_raw and nozzle_raw are the RAM-only cmd-3 values (degrees C x 2 plus the switch in bit 0); bytes 48 and 49 echo them unchanged.
+ * Byte 42 is the countdown state (1 running, 3 paused, 0 idle), bytes 52..55 the duration, and bytes 56..59 the time left
+ * (the duration while idle).
  */
-size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings, uint8_t bed_c,
-                               uint8_t nozzle_c, const char *station_ip, bool bound, uint8_t *out, size_t capacity);
+size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings, uint8_t bed_raw,
+                               uint8_t nozzle_raw, const char *station_ip, uint8_t *out, size_t capacity);
 /** Writes one PWR message (envelope plus body) of the kind and returns its length, or 0 when it does not fit. */
 size_t pwr_touch_encode_message(pwr_touch_tx_kind_t kind, const uint8_t dest[6], const uint8_t *body,
                                 size_t body_n, uint8_t *out, size_t capacity);

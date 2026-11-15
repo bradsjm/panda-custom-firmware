@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { cfg, deviceCfg, deviceState, features, linkDevSection, powerCfg, powerState, screen, st } from '../store';
 import { saveCfg } from '../api/http';
-import { isPrinterSource, type PowerSnap, type PwrSettings, type Settings, type State } from '../api/types';
+import { isPrinterSource, type PowerSnap, type PwrSettings, type Settings, type State, type TouchLimit } from '../api/types';
 import { cable, circleAlert, circleCheck, eyeOff, house, info, loaderCircle, tag } from '../icons';
 import { lastUpdate, fmtLeft } from '../lib/format';
 import { fmtDur, fmtVal } from '../lib/power';
@@ -49,7 +49,10 @@ const ENTS: { kind: EntKind; name: EntName; only?: 'standalone' | 'connected'; n
 
 /* Returns the on or off word for a switch value. */
 const onOff = (v: boolean): string => t(v ? 'on' : 'off');
-/* The 25 power entities that HA discovery creates (products/pwr/API.md), in discovery order: kind, name, and the current value.
+/* Returns the value of a Touch limit entity: the limit in °C, or with check set the on or off word of its Touch switch.
+ * A limit that the Touch has not sent since the restart is unavailable, as in Home Assistant. */
+const limV = (l: TouchLimit | null, check: boolean): string => (!l ? t('unavail') : check ? onOff(l.on) : `${l.c} °C`);
+/* The 29 power entities that HA discovery creates (products/pwr/API.md), in discovery order: kind, name, and the current value.
  * Buttons have no value. Null readings are unavailable, as in Home Assistant. */
 const PENTS: [EntKind, Key, ((p: PowerSnap, c: PwrSettings) => string)?][] = [
   ['switch', 'pw_relay', p => onOff(p.relay)],
@@ -77,6 +80,10 @@ const PENTS: [EntKind, Key, ((p: PowerSnap, c: PwrSettings) => string)?][] = [
   ['binary', 'tc_problem', p => onOff(p.touch.state === 'lost' || p.touch.channel_conflict || !!p.touch.error || !p.touch.persist_ok)],
   ['button', 'tc_bind'],
   ['button', 'tc_unbind'],
+  ['sensor', 'ao_bed_e', p => limV(p.touch_limits.bed, false)],
+  ['binary', 'ao_bed_on_e', p => limV(p.touch_limits.bed, true)],
+  ['sensor', 'ao_noz_e', p => limV(p.touch_limits.nozzle, false)],
+  ['binary', 'ao_noz_on_e', p => limV(p.touch_limits.nozzle, true)],
 ];
 
 /* The Home Assistant page. */

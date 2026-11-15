@@ -1,4 +1,5 @@
-/* The Power page of a power product: protection notes, outputs, meter, countdown, stored auto power-off, Protection, and the Touch link.
+/* The Power page of a power product: protection notes, outputs, meter, countdown, stored auto power-off with the read-only Touch
+ * limits, Protection, and the Touch link.
  * Outputs show only the reported state: a switch never changes from an HTTP answer alone. */
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
@@ -82,6 +83,8 @@ export function Power(): JSX.Element | null {
   const up = T?.uptime_s == null ? t('unknown') : fmtDur(Math.round(T.uptime_s));
   const trip = !T ? '' : T.value === null ? t('pw_trip_pn', tn, up) : t('pw_trip_p', tn, `${T.value} ${T.unit === 'none' ? '' : T.unit}`.trim(), up);
   const tchk = T ? (TRIP_CHK[T.check] ?? []) : [];
+  /* lims: the read-only Touch limit rows, bed then nozzle: the name key and the limit, null until the Touch sends it after a restart. */
+  const lims = [['ao_bed', p.touch_limits.bed], ['ao_noz', p.touch_limits.nozzle]] as const;
   return (
     <section class="screen" data-screen="power" aria-labelledby="h-pw" hidden={screen.value !== 'power'}>
       <h1 id="h-pw">{t('nav_power')}</h1>
@@ -189,6 +192,19 @@ export function Power(): JSX.Element | null {
             <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
           </div>
           <Msg l={C.line.ao} />
+          {hasTouch.value
+            ? (
+              <>
+                {lims.map(([k, l]) => (
+                  <div class="row" key={k}>
+                    <div class="grow"><b>{t(k)}</b>{l ? <small>{t('ao_below', l.c)}</small> : null}</div>
+                    <span class="val">{t(!l ? 'unknown' : l.on ? 'on' : 'off')}</span>
+                  </div>
+                ))}
+                <p class="hint pad">{t('ao_touch_h')}</p>
+              </>
+            )
+            : null}
         </div>
       </div>
       <Protection />

@@ -522,7 +522,7 @@ class Mock:
             if not self.cfg["ha"]["enabled"]:
                 self.ha["connected"] = False
             elif self.cfg["ha"]["host"] == "bad":
-                self.ha["error"] = "Connection refused"
+                self.ha["error"] = "Broker refused the connection"
             else:
                 self.ha["connected"] = True
                 self.event("info", f"Connected to MQTT broker {self.cfg['ha']['host']}")
@@ -932,6 +932,8 @@ PWR_TOUCH_ERASE_ERROR = "Touch unbound; record removal pending, a reboot can res
 PWR_APP_MAX = 0x140000
 # The synthetic Touch peer address of the fixtures. It is a locally administered address, not a real device.
 PWR_PEER = "02:50:41:4e:44:41"
+# The cmd 3 auto power-off limits that the fake Touch sends once it links: bed 25 °C with its switch off, nozzle 50 °C with it on.
+PWR_TOUCH_LIMITS = {"bed": {"c": 25, "on": False}, "nozzle": {"c": 50, "on": True}}
 # Seconds that the hotspot of an auto setup waits before it comes on after the station went down (AP_ON_DELAY_US).
 PWR_AP_ON_DELAY = 15.0
 # Seconds of quiet that the hotspot keeps after an IP address or a client (AP_OFF_DELAY_US).
@@ -962,6 +964,29 @@ class MockHttpError(Exception):
         super().__init__(message)
         self.status = status  # The HTTP status code.
         self.message = message  # The text of the error member.
+
+
+def pwr_crc16(data: bytes) -> int:
+    """Returns the CRC-16/MODBUS (init FFFF, reflected A001) of data, as the Panda Touch AA frame uses it."""
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+
+def pwr_aa_frame(cmd: int, payload: bytes) -> bytes:
+    """Builds one AA frame: head, cmd, length, payload, CRC low byte first, tail 5A A5."""
+    crc = pwr_crc16(bytes([cmd, len(payload)]) + payload)
+    return bytes([0xAA, cmd, len(payload)]) + payload + bytes([crc & 0xFF, crc >> 8, 0x5A, 0xA5])
+
+
+def pwr_aa_valid(raw: bytes) -> bool:
+    """Returns True for a whole AA frame of 7 to 110 bytes with a correct length, tail, and CRC (the payload rules of each command are not checked)."""
+    if not 7 <= len(raw) <= 110 or raw[0] != 0xAA or len(raw) != raw[2] + 7:
+        return False
+    return raw == pwr_aa_frame(raw[1], raw[3:3 + raw[2]])
 
 
 def pwr_reject_constant(name: str):
@@ -1211,6 +1236,7 @@ class PowerMock:
         self.epoch = 0  # Trip generation: a trip advances it, and an ON command admitted before the trip is discarded.
         self.touch = {"state": "disabled", "peer": None, "stored_peer": None, "channel": None, "wifi_channel": 6, "conflict": False,
                       "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "lost_age": None}  # Touch link.
+        self.touch_limits_seen = False  # True once the fake Touch has linked since boot and sent its cmd 3 limits; RAM only, like the firmware.
         self.event("info", f"Started Panda PWR {self.version}")
         if not setup:
             self.wifi.update(connected=True, ip_since=self.t0 - 3600)
@@ -1415,6 +1441,7 @@ class PowerMock:
             trip = {"check": ti["check"], "value": pwr_num(ti["value"], 1000), "unit": ti["unit"], "uptime_s": ti["uptime_s"]}
         return {"relay": self.relay, "usb1": self.usb1, "usb1_follow": p["usb1_follow"], "auto_off": p["auto_off"],
                 "countdown": self.cd["state"], "countdown_left_s": left, "meter": self.meter(now), "touch": self.touch_doc(now),
+                "touch_limits": {k: dict(v) if self.touch_limits_seen else None for k, v in PWR_TOUCH_LIMITS.items()},
                 "protect": {"lockout": self.lockout, "trip": trip, "alerts": list(self.alerts), "persist_ok": self.protect_persist_ok,
                             "profile": {"peak_w": pwr_num(pr["peak_w"], 10), "above_limit_s": pwr_num(pr["above_limit_s"], 10),
                                         "above_sustained_min": pwr_num(pr["above_sustained_min"], 100),
@@ -1494,7 +1521,7 @@ class PowerMock:
             if not self.cfg["ha"]["enabled"]:
                 self.ha["connected"] = False
             elif self.cfg["ha"]["host"] == "bad":
-                self.ha["error"] = "Connection refused"
+                self.ha["error"] = "Broker refused the connection"
             else:
                 self.ha["connected"] = True
                 self.event("info", f"Connected to MQTT broker {self.cfg['ha']['host']}")
@@ -1586,6 +1613,8 @@ class PowerMock:
                 self.event("info", "Touch bind window ended without a reply")
         if t["state"] == "hello" and now >= t["link_at"]:
             t["state"] = "linked"
+        if t["peer"] and t["state"] in ("linked", "lost"):
+            self.touch_limits_seen = True  # A linked Touch sends its cmd 3 limits within seconds; a lost link was linked before.
 
     # ----- settings -----
 
@@ -1780,6 +1809,7 @@ class PowerMock:
         self.usb1 = self.relay if p["usb1_follow"] else False
         t = self.touch
         t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0)
+        self.touch_limits_seen = False  # The limits are RAM only; the Touch sends them again after it links.
         if t["peer"]:
             t.update(state="hello", link_at=now + 6.0, channel=t["channel"] or 6)
         else:
@@ -1835,11 +1865,11 @@ class Handler(BaseHTTPRequestHandler):
         """Reads the request body."""
         return self.rfile.read(int(self.headers.get("Content-Length") or 0))
 
-    def send_text(self, code: int, text: str, headers: dict | None = None) -> None:
-        """Sends a plain or HTML text answer with optional extra headers."""
+    def send_text(self, code: int, text: str, headers: dict | None = None, ctype: str = "text/html; charset=utf-8") -> None:
+        """Sends a plain or HTML text answer with optional extra headers and content type."""
         body = text.encode()
         self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         for k, v in (headers or {}).items():
@@ -1885,6 +1915,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, m.state())
                 if u.path == "/api/settings":
                     return self.send_json(200, m.settings(parse_qs(u.query).get("credentials") == ["1"]))
+                if u.path == "/get_power":
+                    # The Panda Touch HTTP fallback status: the 67-byte cmd 1 frame. The mock sends a zero payload, not the live state.
+                    data = pwr_aa_frame(1, bytes(60))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return self.wfile.write(data)
+                if u.path == "/update_ele_data":
+                    # The stock power JSON that monitoring tools poll (BIGTREETECH pwr_api.md): string auto_poweroff and countdown.
+                    p = m.power_doc(m.now())
+                    mt = p["meter"]
+                    left = p["countdown_left_s"] if p["countdown_left_s"] is not None else m.cfg["pwr"]["countdown_s"]
+                    return self.send_json(200, {"countdown_state": {"running": 1, "paused": 3}.get(p["countdown"], 0),
+                                                "auto_poweroff": "1" if p["auto_off"] else "0", "countdown": str(left),
+                                                "voltage": mt["voltage_v"] or 0, "current": mt["current_a"] or 0, "power": mt["power_w"] or 0,
+                                                "power_state": int(p["relay"]), "usb_state": int(p["usb1"]), "ele": mt["energy_kwh"] or 0})
                 if u.path == "/api/log":
                     return self.send_json(200, {"seq": m.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in m.log]})
                 if u.path == "/api/wifi/scan":
@@ -1907,6 +1955,9 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.body()
         if self.down():
             return
+        if u.path == "/cmd" and not m.safe_mode:
+            # The Panda Touch HTTP fallback: pwr_ok for a whole AA frame with a correct CRC, else pwr_failed, both with status 200. The mock changes no state.
+            return self.send_text(200, "pwr_ok" if pwr_aa_valid(raw) else "pwr_failed", ctype="text/plain")
         if u.path in ("/api/settings", "/api/command") and not (m.safe_mode and u.path == "/api/settings"):
             settings = u.path == "/api/settings"  # True for the settings route.
             try:

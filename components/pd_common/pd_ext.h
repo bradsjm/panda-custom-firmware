@@ -172,4 +172,10 @@ void pd_ext_button_short(void);
 esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *cand, char *err, size_t err_len);
 /** Settings admission of the power family, step two: releases the token that pd_ext_settings_admit() took. Call it after the commit, also after a failed commit. */
 void pd_ext_settings_release(void);
+/** Serves POST /cmd: one raw AA frame from the Panda Touch HTTP fallback. Replies text "pwr_ok" or "pwr_failed" with status 200. Power family only. */
+esp_err_t pd_ext_touch_cmd(httpd_req_t *req);
+/** Serves GET /get_power: the 67-byte Panda Touch status frame as application/octet-stream. Power family only. */
+esp_err_t pd_ext_touch_get_power(httpd_req_t *req);
+/** Serves GET /update_ele_data: the stock power JSON that monitoring tools poll. Power family only. */
+esp_err_t pd_ext_update_ele_data(httpd_req_t *req);
 #endif

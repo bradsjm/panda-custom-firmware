@@ -868,6 +868,63 @@ static void test_button_toggle_uses_current_state(void)
  * countdown, an API or Home Assistant countdown is never touched, and a finished Touch countdown clears auto_off and saves that
  * one field, so the Touch shows it off. Defects: a countdown that starts without auto_off, a pause that reloads the time, a Touch
  * cancel that stops an HA countdown, or a completion that leaves auto_off on. The older tests only cover the generic start. */
+/* Contract: a changed duration restarts a running Touch countdown at the new full duration, from the Touch and from a
+ * web or Home Assistant settings change; the same value again does not; an API or HA countdown keeps its own length.
+ * Defect it catches: the Touch showed 30 minutes while the countdown kept counting from 1 minute (2026-11-15).
+ * No other case changes countdown_s while a Touch countdown runs. */
+static void test_duration_change_restarts_touch_countdown(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    pwr_settings_t ns;
+    pwr_effects_t fx;
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, true, 0);
+    sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    s.now += US(20);
+    CHECK(pwr_logic_countdown_left_us(&s.l, s.now) == US(40));
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 1800);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_RUNNING && pwr_logic_countdown_left_us(&s.l, s.now) == US(1800));
+    s.now += US(5);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 1800);          /* The Touch repeats cmd 4. */
+    CHECK(r.status == 200 && pwr_logic_countdown_left_us(&s.l, s.now) == US(1795));
+    ns = s.l.settings;
+    ns.countdown_s = 90;
+    pwr_logic_apply_settings(&s.l, &ns, s.now, &fx);                            /* Web or HA duration change. */
+    CHECK(fx.publish && pwr_logic_countdown_left_us(&s.l, s.now) == US(90));
+    /* An HA countdown with its own length keeps running. */
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_WEB, false, 0);
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_HA, false, 30);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 600);
+    CHECK(r.status == 200 && pwr_logic_countdown_left_us(&s.l, s.now) == US(30));
+}
+
+/* Contract: a web or HA cancel of a Touch countdown stops it and clears auto_off (saved as that field alone), so the
+ * Touch's repeated start is refused and the countdown stays idle; a cancel of an HA countdown leaves auto_off alone.
+ * Defect it catches: the web Cancel countdown restarted at once on the owner's PWR (2026-11-15), because auto_off stayed
+ * on and the Touch repeats its start. No other case cancels a Touch countdown from the web or HA. */
+static void test_web_cancel_of_touch_countdown_clears_auto_off(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_TOUCH, true, 0);
+    sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);
+    CHECK(s.l.cd == PWR_CD_RUNNING);
+    r = sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_WEB, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_IDLE && !s.l.settings.auto_off);
+    CHECK(s.last_fx.settings_apply && s.last_fx.settings_auto_off_only);
+    r = sim_cmd(&s, PWR_CMD_TOUCH_CD_START, PWR_SRC_TOUCH, false, 0);          /* The Touch repeats its start. */
+    CHECK(r.status == 409 && r.reason == PWR_REASON_AUTO_OFF_OFF && s.l.cd == PWR_CD_IDLE);
+    /* An HA countdown cancel leaves the auto_off setting as it was. */
+    sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_WEB, true, 0);
+    sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_HA, false, 30);
+    r = sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_HA, false, 0);
+    CHECK(r.status == 200 && s.l.cd == PWR_CD_IDLE && s.l.settings.auto_off);
+}
+
 static void test_touch_countdown_control(void)
 {
     sim_t s;
@@ -1013,6 +1070,8 @@ int main(void)
     RUN(test_pending_emergency_runs_before_command);
     RUN(test_emergency_during_lockout_invalidates_queued_on);
     RUN(test_touch_duration_command);
+    RUN(test_duration_change_restarts_touch_countdown);
+    RUN(test_web_cancel_of_touch_countdown_clears_auto_off);
     RUN(test_touch_link_commands_have_no_power_effect);
     RUN(test_touch_admission_uses_arrival_time_and_epoch);
     RUN(test_snapshot_fields_and_ages);

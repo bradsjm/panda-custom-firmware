@@ -37,8 +37,9 @@
 /** Log tag of the owner. */
 static const char *TAG = "pwr_ctl";
 
-/** Stack size of the owner task in bytes. It runs settings writes (cJSON, NVS) for follow_set and auto_off_set. */
-#define OWNER_STACK 4096
+/** Stack size of the owner task in bytes. It runs settings writes (cJSON, NVS) and event log lines (full printf). At 4096,
+ * a burst of Touch countdown commands left 392 bytes free on the PWR. */
+#define OWNER_STACK 5120
 /** Priority of the owner task. */
 #define OWNER_PRIORITY 4
 /** NVS namespace of this firmware. The settings record and the three power records share it. */
@@ -65,6 +66,8 @@ static const char *TAG = "pwr_ctl";
 #define BUTTON_WAIT_MS 20
 /** Largest number of persistence plans one flush runs. */
 #define FLUSH_GUARD 6
+/** Depth of the HTTP command queue. */
+#define TOUCH_HTTPQ_DEPTH 4
 /** Depth of the Touch receive queue. */
 #define TOUCH_RXQ_DEPTH 8
 /** Largest number of received Touch messages the owner handles per iteration. */
@@ -106,6 +109,8 @@ static atomic_uint s_emerg_done;
 static bool s_emerg_taken;
 /** Admission epoch last published to the hub (owner task only). */
 static uint32_t s_hub_epoch;
+/** Command kind and reason of the last logged ignored Touch command, so that a repeated refusal logs once. */
+static int s_touch_ignored_last = -1;
 /** Command that the owner executes now, so a settings save writes only that command's field (owner task only). */
 static pwr_cmd_kind_t s_cmd_kind;
 
@@ -115,8 +120,22 @@ typedef struct {
     uint32_t epoch;    /**< Admission epoch at the callback, so a trip after the arrival still discards an ON. */
 } touch_item_t;
 
+/** One queued HTTP command frame (POST /cmd) with its arrival time and the admission epoch of the request. */
+typedef struct {
+    uint8_t data[PWR_TOUCH_HTTP_MAX_FRAME]; /**< Copied AA frame. */
+    uint8_t len;                            /**< Frame length in bytes. */
+    int64_t arrival_us;                     /**< Time the HTTP handler queued the frame, the base of the 400 ms deadline. */
+    uint32_t epoch;                         /**< Admission epoch when the handler queued the frame. */
+} http_item_t;
+
 /** Touch receive queue. Created once by the adapter before ESP-NOW starts; NULL until then. */
 static QueueHandle_t s_rxq;
+/** Queue of HTTP command frames. Created by pwr_control_start(); NULL when the creation failed. */
+static QueueHandle_t s_httpq;
+/** Scratch item of the owner for one HTTP command frame (owner task only). */
+static http_item_t s_hitem;
+/** True after the Touch adapter started, so the HTTP command path may queue frames (written by the owner, read by the HTTP task). */
+static atomic_bool s_touch_up;
 /** Scratch of the receive callback (the ESP-NOW callbacks run in one task). Spares that task's stack. */
 static touch_item_t s_cb_item;
 /** Scratch item of the owner (owner task only). */
@@ -494,7 +513,7 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
     }
     if (fx->settings_apply) {
         if (fx->settings_auto_off_only) {
-            s_cmd_kind = PWR_CMD_AUTO_OFF_SET; /* Countdown completion: save the auto_off field, not the last command's field. */
+            s_cmd_kind = PWR_CMD_AUTO_OFF_SET; /* Completion or cancel of a Touch countdown: save the auto_off field only. */
         }
         s_settings_save_ok = save_settings(&fx->settings);
         /* Whatever the store holds now is the truth: it drops a failed change and takes a sibling field that the API changed. */
@@ -743,6 +762,7 @@ static void touch_service(void)
         s_touch_tried = true;
         memset(&s_tfx, 0, sizeof(s_tfx));
         err = pwr_touch_start(s_l.settings.link_priority == PWR_LINK_TOUCH);
+        atomic_store(&s_touch_up, err == ESP_OK);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Touch link did not start: %s; relay and protection are unaffected", esp_err_to_name(err));
             pd_log_event(PD_LOG_WARN, "Touch link did not start");
@@ -762,6 +782,16 @@ static void touch_service(void)
         pwr_touch_handle_rx(&s_item.rx, now, &s_tfx);
         if (touch_apply(&s_tfx, now, s_item.epoch)) {
             drain_queue(); /* The next poll must report the state this command made. */
+        }
+    }
+    budget = TOUCH_RX_BUDGET;
+    while (budget-- > 0 && s_httpq != NULL && xQueueReceive(s_httpq, &s_hitem, 0) == pdTRUE) {
+        /* An HTTP frame takes the same action path as an ESP-NOW frame, but it is not link presence and sends nothing. */
+        now = esp_timer_get_time();
+        memset(&s_tfx, 0, sizeof(s_tfx));
+        pwr_touch_handle_http_frame(s_hitem.data, s_hitem.len, s_hitem.arrival_us, now, &s_tfx);
+        if (touch_apply(&s_tfx, now, s_hitem.epoch)) {
+            drain_queue(); /* The next GET /get_power must report the state this command made. */
         }
     }
     if (atomic_load(&s_rx_dropped) != s_rx_dropped_logged && esp_timer_get_time() - s_rx_drop_log_us >= 5000000LL) {
@@ -836,10 +866,21 @@ static void exec_command(const pwr_command_t *cmd)
         res = pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
     }
     if (cmd->source == PWR_SRC_TOUCH && res.status != 200 && res.status != 202) {
-        pd_log_event(PD_LOG_INFO, "Touch command ignored: %s", pwr_result_text(res)); /* Includes a countdown start without auto-off. */
-    } else if (cmd->kind == PWR_CMD_TOUCH_CD_START || cmd->kind == PWR_CMD_TOUCH_CD_PAUSE || cmd->kind == PWR_CMD_TOUCH_CD_CANCEL) {
-        pd_log_event(PD_LOG_INFO, "Touch countdown %s", cmd->kind == PWR_CMD_TOUCH_CD_START   ? "start or resume"
-                                                         : cmd->kind == PWR_CMD_TOUCH_CD_PAUSE ? "pause" : "cancel");
+        /* key: the refused command and its reason. The Touch repeats a countdown start several times per second, so a
+         * repeated refusal logs once. */
+        int key = (int)cmd->kind * 256 + (int)res.reason;
+        if (key != s_touch_ignored_last) {
+            s_touch_ignored_last = key;
+            pd_log_event(PD_LOG_INFO, "Touch command ignored: %s", pwr_result_text(res)); /* Includes a start without auto-off. */
+        }
+    } else if (cmd->source == PWR_SRC_TOUCH && fx.publish) {
+        /* Only a Touch command that changed the state logs, and it lets the next refusal log again. A repeated start of a
+         * running countdown changes nothing and logs nothing. */
+        s_touch_ignored_last = -1;
+        if (cmd->kind == PWR_CMD_TOUCH_CD_START || cmd->kind == PWR_CMD_TOUCH_CD_PAUSE || cmd->kind == PWR_CMD_TOUCH_CD_CANCEL) {
+            pd_log_event(PD_LOG_INFO, "Touch countdown %s", cmd->kind == PWR_CMD_TOUCH_CD_START   ? "start or resume"
+                                                             : cmd->kind == PWR_CMD_TOUCH_CD_PAUSE ? "pause" : "cancel");
+        }
     }
     xSemaphoreTake(s_hub_lock, portMAX_DELAY);
     pwr_hub_finish(&s_hub, cmd, res);
@@ -1049,6 +1090,9 @@ static uint32_t owner_wait_ms(void)
         ms = BUTTON_WAIT_MS; /* A press is in progress: sample often enough for the 50 ms debounce. */
     }
 
+    if (s_httpq != NULL && uxQueueMessagesWaiting(s_httpq) > 0) {
+        return 1; /* An HTTP frame waits beyond this iteration's budget. */
+    }
     if (s_rxq != NULL && uxQueueMessagesWaiting(s_rxq) > 0) {
         return 1; /* A message waits beyond this iteration's budget. */
     }
@@ -1096,6 +1140,10 @@ esp_err_t pwr_control_start(void)
         return ESP_ERR_NO_MEM;
     }
     memset(&s_snap, 0, sizeof(s_snap));
+    s_httpq = xQueueCreate(TOUCH_HTTPQ_DEPTH, sizeof(http_item_t));
+    if (s_httpq == NULL) {
+        ESP_LOGW(TAG, "cannot create the HTTP command queue, POST /cmd answers pwr_failed");
+    }
     if (xTaskCreate(owner_task, "pwr_ctl", OWNER_STACK, NULL, OWNER_PRIORITY, &s_task) != pdPASS) {
         s_task = NULL;
         ESP_LOGE(TAG, "cannot create the owner task, outputs stay off");
@@ -1247,6 +1295,29 @@ esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx)
     }
     wake_owner();
     return ESP_OK;
+}
+
+bool pwr_control_touch_http_frame(const uint8_t *frame, size_t len)
+{
+    pwr_touch_command_t cmd; /* Decoded command, checked before the owner sees the frame. */
+    http_item_t item;        /* Queue item. */
+
+    if (frame == NULL || len == 0 || len > PWR_TOUCH_HTTP_MAX_FRAME || s_httpq == NULL || !atomic_load(&s_touch_up) ||
+        !pwr_touch_decode_frame(frame, len, &cmd)) {
+        return false;
+    }
+    if (cmd.kind == PWR_TOUCH_CMD_POLL) {
+        return true; /* A poll has no effect over HTTP. */
+    }
+    memcpy(item.data, frame, len);
+    item.len = (uint8_t)len;
+    item.arrival_us = esp_timer_get_time();
+    item.epoch = atomic_load(&s_epoch_pub);
+    if (xQueueSend(s_httpq, &item, 0) != pdTRUE) {
+        return false; /* Full: the frame is not delivered and the sender may retry. */
+    }
+    wake_owner();
+    return true;
 }
 
 void pwr_control_touch_network_ready(void)

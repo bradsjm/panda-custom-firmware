@@ -18,6 +18,7 @@ import { WifiPicker, joinFormOpen, joiningSsid } from '../parts/WifiPicker';
 import { Automation } from '../parts/Automation';
 import { checkHa } from '../lib/haCheck';
 import { connText, linkWord } from '../lib/conn';
+import { haErrText, wifiErrText } from '../lib/fwError';
 import { modelName } from '../lib/format';
 import { toast } from '../parts/Toast';
 import type { FoundPrinter, Link, PrinterScan, Source } from '../api/types';
@@ -71,7 +72,8 @@ const suHaPass = signal('');
 const suHaDirty = signal(false);
 /* True while the broker form waits for the device. */
 const suHaBusy = signal(false);
-const suHaMsg = signal<{ text: string; tone: '' | 'ok' | 'bad' }>({ text: '', tone: '' });
+/* The broker status line. text builds the line at render time, so a language change also changes a line that already shows. */
+const suHaMsg = signal<{ text: () => string; tone: '' | 'ok' | 'bad' }>({ text: () => '', tone: '' });
 /* The inline errors of the broker address and port fields. */
 const suHaHostErr = signal('');
 const suHaPortErr = signal('');
@@ -106,6 +108,18 @@ function fieldErr(msg: string, sig: Signal<string>, id: string): boolean {
 /* Goes to a setup step, clamped to the four steps. */
 function suGo(n: number): void {
   setupStep.value = Math.max(1, Math.min(STEPS, n));
+}
+
+/* Sets the picked source and moves the focus to the first field of its pane after the next render. A source that the page
+ * restores on its own sets no focus and scrolls nowhere. */
+function pickSrc(v: Source): void {
+  suSrc.value = v;
+  requestAnimationFrame(() => {
+    /* The first input or button of the shown pane takes the focus. The broker host field comes first in the Home Assistant pane. */
+    /* fields: the inputs and buttons of the shown pane; a field inside a hidden part of the pane has no layout box and is skipped. */
+    const fields = document.querySelector(`[data-src-pane="${v}"]:not([hidden])`)?.querySelectorAll<HTMLElement>('input, button') ?? [];
+    Array.from(fields).find(el => el.getClientRects().length > 0)?.focus();
+  });
 }
 
 /* A status dot tone from the status semantics: ok is a confirmed good outcome, warn is incomplete, bad is failed. */
@@ -155,10 +169,10 @@ export function Setup(): JSX.Element | null {
     suBuilt.value = true;
     if (step === 3 && !suSrc.value) suSrc.value = c.source;
   }, [step, screen.value, cfg.value]);
-  /* Opens the Other data sources disclosure when the picked source moves into it, as for a saved Home Assistant source, and closes
-   * it when the direct printer is picked. */
+  /* Opens the Other data sources disclosure when the picked source moves into it, as for a saved DDP or none source, and closes
+   * it when a top-level source is picked. */
   useEffect(() => {
-    suMoreOpen.value = suSrc.value === 'ha' || suSrc.value === 'ddp' || suSrc.value === 'none';
+    suMoreOpen.value = suSrc.value === 'ddp' || suSrc.value === 'none';
   }, [suSrc.value]);
   /* Searches for printers as soon as the printed-data step shows the direct source. */
   useEffect(() => {
@@ -220,11 +234,6 @@ export function Setup(): JSX.Element | null {
   const ok3 = suSrc.value === 'none' || suSrc.value === 'ddp'
     || (suSrc.value === 'bambu' && live && !suBindBusy.value)
     || (suSrc.value === 'ha' && (suHaSaved.value || (c.source === 'ha' && c.ha.enabled)));
-  /* moreSrc: the picked source is Home Assistant, Receiver, or None, so the Other data sources disclosure shows open. */
-  const moreSrc = suSrc.value === 'ha' || suSrc.value === 'ddp' || suSrc.value === 'none';
-  /* moreOpen: the disclosure is open; pickedOut: the disclosure is closed over the picked source, so that choice shows under it. */
-  const moreOpen = suMoreOpen.value;
-  const pickedOut = moreSrc && !moreOpen;
   /* noLink: the saved Bambu printer has no live link, so step 3 offers to continue without a connection. */
   const noLink = suSrc.value === 'bambu' && c.source === 'bambu' && bound.value && !live && !suBindBusy.value;
   /* magenta: the saved Bambu printer link is offline, refused, or stale, so the bar shows the magenta problem light.
@@ -278,21 +287,21 @@ export function Setup(): JSX.Element | null {
     /* A relay phase uses the title of the Status screen Connection row. */
     return t('sum_bambu_phase', name, connText(P, bound.value, P.ip || c.printer.ip, 'status').pre);
   })();
-  /* wifiRow: the step 4 Wi-Fi result. The error detail comes from the state document; English starts it in lowercase after the colon. */
+  /* wifiRow: the step 4 Wi-Fi result. The firmware sends its join error in English, so the row shows the localized text. */
   const wifiRow = ((): SumRow => {
     if (wifiOk) return { tone: 'ok', text: W.ssid };
     if (!c.wifi.ssid) return { tone: 'warn', text: t('wifi_none') };
     if (!W.error) return { tone: 'warn', text: t('sum_wifi_wait', c.wifi.ssid) };
-    /* err: the firmware error text. */
-    const err = lang.value === 'en' ? W.error.charAt(0).toLowerCase() + W.error.slice(1) : W.error;
-    return { tone: 'bad', text: t('sum_wifi_bad', c.wifi.ssid, err) };
+    return { tone: 'bad', text: t('sum_wifi_bad', c.wifi.ssid, wifiErrText(W.error)) };
   })();
   /* srcRow: the step 4 printer data result: the source, the bound printer, and the link state. */
   const srcRow = ((): SumRow => {
     if (c.source === 'none') return { tone: 'ok', text: t('sum_none') };
     if (c.source === 'ddp') return { tone: 'ok', text: t('sum_ddp') };
     if (c.source === 'ha') {
-      if (!s.ha.connected) return { tone: s.ha.error ? 'bad' : 'warn', text: t('sum_bambu_phase', t('sum_ha'), s.ha.error || t('l_connecting')) };
+      if (!s.ha.connected) {
+        return { tone: s.ha.error ? 'bad' : 'warn', text: t('sum_bambu_phase', t('sum_ha'), s.ha.error ? haErrText(s.ha.error) : t('l_connecting')) };
+      }
       if (P.link === 'live') return { tone: 'ok', text: t('sum_ha') };
       return { tone: linkTone(P.link), text: t('sum_bambu_phase', t('sum_ha'), P.link === 'offline' ? t('lh_offline') : linkWord(P, P.link, false)) };
     }
@@ -304,6 +313,9 @@ export function Setup(): JSX.Element | null {
   })();
   /* done: every step 4 row succeeded, so the title says that setup is complete. */
   const done = wifiRow.tone === 'ok' && srcRow.tone === 'ok';
+  /* failed: a step 4 row failed, so its Fix connection leads and Go to status turns into a text link. A row that is only incomplete,
+   * such as a skipped Wi-Fi, keeps the primary finish button. */
+  const failed = wifiRow.tone === 'bad' || srcRow.tone === 'bad';
   /* toLights: the complete setup lead points to the Lights page, as it does for a printer source and for no source, so the step 4
    * primary button opens it and Go to status becomes the secondary button. The DDP lead names no page, so Go to status stays primary. */
   const toLights = done && c.source !== 'ddp';
@@ -320,17 +332,22 @@ export function Setup(): JSX.Element | null {
     suNextBusy.value = false;
     suFinishTo.value = '';
   };
-  /* sumRow: one step 4 row with its icon, label, dot, result, and a Change button back to its step when it did not succeed.
-   * The sumrow class keeps the dot and Change on the label line, so the result text wraps instead of the button. */
+  /* sumRow: one step 4 row with its icon, label, dot, result, and a button back to its step. A failed row gets the primary fix
+   * action and its result in --bad-text; the fail class lets that wider button wrap below the text on a narrow screen. A row that
+   * is not failed keeps the small Change button on the label line, so the result text wraps instead of the button. */
   const sumRow = (id: string, icon: string, label: string, row: SumRow, back: number): JSX.Element => (
-    <div class="row sumrow">
+    <div class={`row sumrow${row.tone === 'bad' ? ' fail' : ''}`}>
       <Icon i={icon} />
       {/* The label is bold like every other row title. */}
-      <div class="grow" id={`${id}T`}><b>{label}</b><small id={id}>{row.text}</small></div>
+      <div class="grow" id={`${id}T`}><b>{label}</b><small class={row.tone === 'bad' ? 'sumbad' : undefined} id={id}>{row.text}</small></div>
       <span class={`dot ${row.tone}`} aria-hidden="true" />
       {row.tone === 'ok'
         ? null
-        : <button class="btn sm" type="button" aria-describedby={`${id}T`} onClick={() => suGo(back)}>{t('change')}</button>}
+        : (
+          <button class={row.tone === 'bad' ? 'btn primary' : 'btn sm'} type="button" aria-describedby={`${id}T`} onClick={() => suGo(back)}>
+            {t(row.tone === 'bad' ? 'su_fix' : 'change')}
+          </button>
+        )}
     </div>
   );
   /* pick: selects a search result, or the manual fields for null. */
@@ -351,11 +368,11 @@ export function Setup(): JSX.Element | null {
     }
   };
   return (
-    <section class="screen" data-screen="setup" aria-labelledby="h-setup" hidden={screen.value !== 'setup'}>
+    <section class="screen" data-screen="setup" aria-labelledby={`h-su${step}`} hidden={screen.value !== 'setup'}>
       <div class="setup">
         <div data-step="1" hidden={step !== 1}>
-          <p class="stepno">{t('step_of', step, STEPS)}</p>
-          <h1 id="h-setup" tabIndex={-1}>{t('su1_title')}</h1>
+          <p class="stepno" id="stepno1">{t('step_of', step, STEPS)}</p>
+          <h1 id="h-su1" tabIndex={-1} aria-describedby="stepno1">{t('su1_title')}</h1>
           <p class="lead">{t('su1_lead')}</p>
           <div class="big2" role="group" aria-label={t('language')}>
             <button
@@ -383,8 +400,8 @@ export function Setup(): JSX.Element | null {
         </div>
 
         <div data-step="2" hidden={step !== 2}>
-          <p class="stepno">{t('step_of', step, STEPS)}</p>
-          <h1 tabIndex={-1}>{t('su2_title')}</h1>
+          <p class="stepno" id="stepno2">{t('step_of', step, STEPS)}</p>
+          <h1 id="h-su2" tabIndex={-1} aria-describedby="stepno2">{t('su2_title')}</h1>
           <p class="lead">{t('su2_lead')}</p>
           <div id="suWifiNow">
             {W.connected && !joiningSsid.su.value
@@ -402,13 +419,23 @@ export function Setup(): JSX.Element | null {
         </div>
 
         <div data-step="3" hidden={step !== 3}>
-          <p class="stepno">{t('step_of', step, STEPS)}</p>
-          <h1 tabIndex={-1}>{t('su3_title')}</h1>
+          <p class="stepno" id="stepno3">{t('step_of', step, STEPS)}</p>
+          <h1 id="h-su3" tabIndex={-1} aria-describedby="stepno3">{t('su3_title')}</h1>
           <p class="lead">{t('su3_lead')}</p>
-          {/* The direct printer choice leads, with its found printers under it. The other sources sit in a disclosure below. */}
-          <div class="panel" id="suSrc">
-            <SourcePicker name="src-setup" value={suSrc.value} onPick={v => (suSrc.value = v)} only={['bambu']} />
-          </div>
+          {/* One fieldset holds all four source radios: the direct printer and Home Assistant at the top, the DDP receiver and
+           * none in the disclosure. The pane of the picked source follows the group, so its form shows directly under the rows. */}
+          <fieldset class="srcs" id="suSrcGroup">
+            <legend class="vh">{t('src_legend')}</legend>
+            <div class="panel" id="suSrc">
+              <SourcePicker name="src-setup" value={suSrc.value} onPick={pickSrc} only={['bambu', 'ha']} bare />
+            </div>
+            <details class="srcmore" id="suSrcMore" open={suMoreOpen.value} onToggle={e => (suMoreOpen.value = e.currentTarget.open)}>
+              <summary>{t('src_other')}</summary>
+              <div class="panel">
+                <SourcePicker name="src-setup" value={suSrc.value} onPick={pickSrc} only={['ddp', 'none']} bare />
+              </div>
+            </details>
+          </fieldset>
           <div data-src-pane="bambu" hidden={suSrc.value !== 'bambu'}>
             <p class="sub">{t('su_found')}</p>
             <div class="panel" id="found">
@@ -613,23 +640,6 @@ export function Setup(): JSX.Element | null {
               )
               : null}
           </div>
-          {/* The other sources share the radio name of the direct printer choice, so all four stay one radio group. The disclosure
-           * starts open when one of them is the picked source; a later pick of the direct printer closes it. A closed disclosure
-           * hides its radios from the Tab key, and the Tab key reaches a radio group only at its checked radio. So while the user
-           * keeps the disclosure closed over the picked source, that one choice shows under it, and the group stays reachable. */}
-          <details class="srcmore" id="suSrcMore" open={moreOpen} onToggle={e => (suMoreOpen.value = e.currentTarget.open)}>
-            <summary id="suSrcMoreT">{t('src_other')}</summary>
-            <div class="panel">
-              <SourcePicker name="src-setup" value={suSrc.value} onPick={v => (suSrc.value = v)} only={moreOpen ? ['ha', 'ddp', 'none'] : []} labelledBy="suSrcMoreT" />
-            </div>
-          </details>
-          {pickedOut && suSrc.value
-            ? (
-              <div class="panel srcpicked">
-                <SourcePicker name="src-setup" value={suSrc.value} onPick={v => (suSrc.value = v)} only={[suSrc.value]} labelledBy="suSrcMoreT" />
-              </div>
-            )
-            : null}
           <div data-src-pane="ha" hidden={suSrc.value !== 'ha'}>
             <p class="sub">{t('nav_ha')}</p>
             <form
@@ -646,23 +656,25 @@ export function Setup(): JSX.Element | null {
                 suHaPortErr.value = '';
                 if (!('ha' in o)) {
                   /* The error shows under the field that failed, which takes the focus. The status line clears, so it does not repeat it. */
-                  suHaMsg.value = { text: '', tone: '' };
+                  suHaMsg.value = { text: () => '', tone: '' };
                   if (o.field === 'port') fieldErr(o.error, suHaPortErr, 'suHaPort');
                   else fieldErr(o.error, suHaHostErr, 'suHaHost');
                   return;
                 }
                 suHaBusy.value = true;
-                suHaMsg.value = { text: '', tone: '' };
+                suHaMsg.value = { text: () => '', tone: '' };
                 try {
                   await saveCfg({ source: 'ha', ha: o.ha });
                 } catch (err) {
                   suHaBusy.value = false;
-                  suHaMsg.value = { text: (err as Error).message, tone: 'bad' };
+                  /* msg: the request error of the failed save. */
+                  const msg = (err as Error).message;
+                  suHaMsg.value = { text: () => msg, tone: 'bad' };
                   return;
                 }
                 suHaSaved.value = true;
                 suHaDirty.value = false;
-                suHaMsg.value = { text: t('ha_connecting'), tone: '' };
+                suHaMsg.value = { text: () => t('ha_connecting'), tone: '' };
                 /* ok: the broker connection is up. */
                 let ok = false;
                 suHaWait.value = { n: 0, of: HA_CONN_S };
@@ -674,10 +686,12 @@ export function Setup(): JSX.Element | null {
                 if (!ok) {
                   suHaWait.value = null;
                   suHaBusy.value = false;
-                  suHaMsg.value = { text: st.value?.ha.error ? t('ha_line_bad', st.value.ha.error.replace(/\.$/, '')) : t('ha_cant'), tone: 'bad' };
+                  /* herr: the broker error that the device reports, or an empty string. */
+                  const herr = st.value?.ha.error ?? '';
+                  suHaMsg.value = { text: () => (herr ? t('ha_line_bad', haErrText(herr)) : t('ha_cant')), tone: 'bad' };
                   return;
                 }
-                suHaMsg.value = { text: t('ha_wait_status'), tone: '' };
+                suHaMsg.value = { text: () => t('ha_wait_status'), tone: '' };
                 /* The first update wait counts against its own deadline. */
                 suHaWait.value = { n: 0, of: HA_STAT_S };
                 for (let i = 0; i < HA_STAT_S && st.value?.printer.link !== 'live'; i++) {
@@ -688,7 +702,9 @@ export function Setup(): JSX.Element | null {
                 suHaBusy.value = false;
                 /* live: the printer status now arrives through the broker. */
                 const live = st.value?.printer.link === 'live';
-                suHaMsg.value = { text: live ? t('ha_got', t(`ph_${st.value!.printer.phase}`).toLowerCase()) : t('ha_nostat'), tone: live ? 'ok' : '' };
+                /* phase: the printer phase of the first update. */
+                const phase = st.value!.printer.phase;
+                suHaMsg.value = { text: () => (live ? t('ha_got', t(`ph_${phase}`).toLowerCase()) : t('ha_nostat')), tone: live ? 'ok' : '' };
               }}
             >
               <p class="helptext">{t('su_ha_help')}</p>
@@ -755,12 +771,16 @@ export function Setup(): JSX.Element | null {
                 </button>
                 {/* The status region speaks each wait start with its static time limit, then the result. The counter sits outside it. */}
                 <span class={`msg${suHaMsg.value.tone ? ' ' + suHaMsg.value.tone : ''}`} id="suHaMsg" role="status">
-                  {suHaMsg.value.text}
+                  {suHaMsg.value.text()}
                   {suHaWait.value ? <span class="vh"> {t('wait_limit', suHaWait.value.of)}</span> : null}
                 </span>
                 {/* The elapsed seconds of the broker wait against its deadline. It is aria-hidden, so the count is not announced. */}
                 {suHaWait.value ? <span class="msg secs" id="suHaSecs" aria-hidden="true">{t('wait_secs', suHaWait.value.n, suHaWait.value.of)}</span> : null}
               </div>
+              {/* A broker failure shows the documented causes under its status line, collapsed so the failure text and Connect stay first. */}
+              {suHaMsg.value.tone === 'bad'
+                ? <Checks items={[t('chk_ha_addr'), t('chk_ha_run'), t('chk_ha_user'), t('chk_ha_lan')]} />
+                : null}
             </form>
           </div>
           <div data-src-pane="none" hidden={suSrc.value !== 'none'}>
@@ -780,8 +800,8 @@ export function Setup(): JSX.Element | null {
         </div>
 
         <div data-step="4" hidden={step !== 4}>
-          <p class="stepno">{t('step_of', step, STEPS)}</p>
-          <h1 tabIndex={-1}>{t(done ? 'su4_title' : 'su4_title_bad')}</h1>
+          <p class="stepno" id="stepno4">{t('step_of', step, STEPS)}</p>
+          <h1 id="h-su4" tabIndex={-1} aria-describedby="stepno4">{t(done ? 'su4_title' : 'su4_title_bad')}</h1>
           <p class="lead">
             {/* A complete printer setup states what the bar shows now. */}
             <span id="sumLead">{!done ? t('sum_lead_bad') : c.source === 'none' ? t('sum_lead_none') : c.source === 'ddp' ? t('sum_lead_ddp') : t('sum_lead')}</span> {t('su4_open')} <HostLink />
@@ -829,13 +849,23 @@ export function Setup(): JSX.Element | null {
                 </button>
               )
               : null}
-            {/* Next is secondary while the step 2 join form shows. The step 4 finish button is secondary when a row failed, so its Change
-              * buttons lead. After a complete setup it opens the Lights page when the lead points there, else the Status page. */}
+            {/* After a failed setup, Go to status is a text link, so the primary Fix connection in the failed row leads. */}
+            {step === STEPS && failed
+              ? (
+                <p class="lnkrow">
+                  <button class="lnk" type="button" id="suStatus" disabled={suNextBusy.value} onClick={() => finish('status')}>
+                    {suFinishTo.value === 'status' ? t('saving') : t('finish')}
+                  </button>
+                </p>
+              )
+              : null}
+            {/* Next is secondary while the step 2 join form shows. After a complete setup it opens the Lights page when the lead points
+              * there, else the Status page. */}
             <button
-              class={`btn${(step === 2 && joinFormOpen('su')) || (step === STEPS && !done) ? '' : ' primary'}`}
+              class={`btn${step === 2 && joinFormOpen('su') ? '' : ' primary'}`}
               type="button"
               id="suNext"
-              hidden={(step === 2 && !wifiOk) || (step === 3 && !ok3)}
+              hidden={(step === 2 && !wifiOk) || (step === 3 && !ok3) || (step === STEPS && failed)}
               disabled={suNextBusy.value}
               onClick={async () => {
                 /* chosen: the source picked in step 3. None and the DDP receiver save when the user goes on, since they have no form. */

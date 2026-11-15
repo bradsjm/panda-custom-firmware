@@ -4,7 +4,7 @@
  * the contract of products/pwr/API.md.
  *
  * Memory: the discovery components are built as one raw JSON text each (cJSON_AddRawToObject), not as a tree of nodes,
- * because a node tree of 25 components would cost several times the text size on the ESP32-C2.
+ * because a node tree of 29 components would cost several times the text size on the ESP32-C2.
  * Owner: PWR integration. Contract: phase3-contract.md section 7, DESIGN.md section 12.
  */
 #include <math.h>
@@ -51,7 +51,7 @@ typedef struct {
 /** Template of a binary sensor member. */
 #define ON_OFF(expr) "{{ 'ON' if " expr " else 'OFF' }}"
 
-/** The 25 power components in discovery order: 21 power components, then the four Touch components. The ids are final. */
+/** The 29 power components in discovery order: 21 power components, the four Touch link components, then the four Touch limit components. The ids are final. */
 static const ha_component_t s_components[] = {
     {"relay", "switch", "Relay", ON_OFF("value_json.power.relay"), "/relay/set", SWITCH_EXTRA, NULL},
     {"usb1", "switch", "USB1", ON_OFF("value_json.power.usb1"), "/usb1/set", SWITCH_EXTRA,
@@ -130,6 +130,16 @@ static const ha_component_t s_components[] = {
      "\"pl_prs\":\"PRESS\"," CONFIG_EXTRA, NULL},
     {"touch_unbind", "button", "Touch unbind", NULL, "/touch_unbind/press", "\"pl_prs\":\"PRESS\"," CONFIG_EXTRA,
      NULL},
+    {"touch_bed_limit", "sensor", "Auto power-off bed limit", "{{ value_json.power.touch_limits.bed.c }}", NULL,
+     "\"dev_cla\":\"temperature\",\"unit_of_meas\":\"\\u00b0C\"", "value_json.power.touch_limits.bed is not none"},
+    {"touch_bed_on", "binary_sensor", "Auto power-off bed check", ON_OFF("value_json.power.touch_limits.bed.on"), NULL,
+     "\"pl_on\":\"ON\",\"pl_off\":\"OFF\"", "value_json.power.touch_limits.bed is not none"},
+    {"touch_nozzle_limit", "sensor", "Auto power-off nozzle limit", "{{ value_json.power.touch_limits.nozzle.c }}",
+     NULL, "\"dev_cla\":\"temperature\",\"unit_of_meas\":\"\\u00b0C\"",
+     "value_json.power.touch_limits.nozzle is not none"},
+    {"touch_nozzle_on", "binary_sensor", "Auto power-off nozzle check",
+     ON_OFF("value_json.power.touch_limits.nozzle.on"), NULL, "\"pl_on\":\"ON\",\"pl_off\":\"OFF\"",
+     "value_json.power.touch_limits.nozzle is not none"},
 };
 /** Number of power components. */
 #define COMPONENT_COUNT (sizeof(s_components) / sizeof(s_components[0]))

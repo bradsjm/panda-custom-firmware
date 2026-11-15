@@ -124,6 +124,21 @@ static void countdown_sync(pwr_logic_t *l, int64_t now_us)
     }
 }
 
+/**
+ * Restarts a running or paused Touch countdown with the new duration when countdown_s changed, from any source. A paused
+ * countdown keeps its pause reasons and holds the new full duration. The same value again (the Touch repeats cmd 4)
+ * changes nothing. An API or Home Assistant countdown has its own length and keeps running. Returns true on a restart.
+ */
+static bool countdown_restart_on_duration(pwr_logic_t *l, uint32_t old_s, int64_t now_us)
+{
+    if (l->cd == PWR_CD_IDLE || l->cd_source != PWR_SRC_TOUCH || l->settings.countdown_s == old_s) {
+        return false;
+    }
+    l->cd_remaining_us = (int64_t)l->settings.countdown_s * 1000000;
+    l->cd_run_start_us = now_us;
+    return true;
+}
+
 /** Sets or clears pause reason bits. */
 void pwr_logic_pause(pwr_logic_t *l, uint32_t reason, bool set, int64_t now_us)
 {
@@ -427,8 +442,17 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         if (l->ota) {
             res = pwr_result_make(409, PWR_REASON_OTA);
         } else if (l->cd != PWR_CD_IDLE) {
-            l->cd = PWR_CD_IDLE;
+            bool touch_owned = l->cd_source == PWR_SRC_TOUCH; /* True when the Touch started this countdown. */
+
+            touch_countdown_end(l);
             fx->publish = true;
+            if (touch_owned && l->settings.auto_off) {
+                /* The Touch repeats its start while auto-off is on, so a cancel of its countdown also clears auto-off,
+                 * as the Touch's own cancel does. Saved as that one field. */
+                l->settings.auto_off = false;
+                settings_to_fx(l, fx);
+                fx->settings_auto_off_only = true;
+            }
         }
         break;
     case PWR_CMD_ENERGY_RESET:
@@ -449,8 +473,12 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         } else if (cmd->seconds < 1 || cmd->seconds > PWR_COUNTDOWN_MAX_S) {
             res = pwr_result_make(400, PWR_REASON_BAD_INPUT);
         } else {
+            uint32_t old_s = l->settings.countdown_s; /* Duration before the change. */
             l->settings.countdown_s = cmd->seconds;
-            settings_to_fx(l, fx); /* The duration only: it never starts a countdown. */
+            settings_to_fx(l, fx); /* The duration never starts a countdown, but it restarts a running one. */
+            if (countdown_restart_on_duration(l, old_s, now_us)) {
+                fx->publish = true;
+            }
         }
         break;
     case PWR_CMD_TOUCH_BIND_START:
@@ -497,9 +525,13 @@ void pwr_logic_tick(pwr_logic_t *l, int64_t now_us, pwr_effects_t *fx)
 /** Applies a changed settings record. */
 void pwr_logic_apply_settings(pwr_logic_t *l, const pwr_settings_t *settings, int64_t now_us, pwr_effects_t *fx)
 {
-    (void)now_us;
+    uint32_t old_s = l->settings.countdown_s; /* Duration before the change. */
+
     memset(fx, 0, sizeof(*fx));
     l->settings = *settings;
+    if (countdown_restart_on_duration(l, old_s, now_us)) {
+        fx->publish = true; /* A web or Home Assistant duration change restarts a Touch countdown too. */
+    }
     if (settings->usb1_follow && l->ready && l->usb1 != l->relay) {
         l->usb1 = l->relay;
         fx->usb1_apply = true;

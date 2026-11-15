@@ -45,9 +45,11 @@ async function boot(): Promise<void> {
   });
   if (!deviceCfg.value!.device.setup_done) {
     history.replaceState(null, '', '#setup');
-    /* A device that is already on Wi-Fi resumes at step 3, for a phone that came back after the join: the printer step of a light
-     * product, the Home Assistant step of a power product. */
-    if (deviceState.value!.wifi.connected) setupStep.value = 3;
+    /* A device that could not join its saved network resumes at step 2, the Wi-Fi step of both families, so the error shows.
+     * A device that is already on Wi-Fi resumes at step 3, for a phone that came back after the join: the printer step of a
+     * light product, the Home Assistant step of a power product. */
+    if (!deviceState.value!.wifi.connected && !!deviceCfg.value!.wifi.ssid && !!deviceState.value!.wifi.error) setupStep.value = 2;
+    else if (deviceState.value!.wifi.connected) setupStep.value = 3;
   }
   go(location.hash.slice(1) || 'status');
   startLive();

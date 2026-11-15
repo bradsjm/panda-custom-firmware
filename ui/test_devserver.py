@@ -615,6 +615,21 @@ class TouchLink(unittest.TestCase):
         self.assertEqual((t["state"], t["persist_ok"]), ("linked", False))
         self.assertTrue(t["error"])
 
+    def test_touch_limits_are_null_until_the_touch_links_since_boot(self):
+        """Contract: every power state document has power.touch_limits; each of bed and nozzle is null until the Touch sends cmd 3 after
+        boot, then {"c": degrees, "on": switch} (products/pwr/API.md). Defect: a mock that drops the member, or shows limits before a link
+        or after a restart, so the Power rows and the Home Assistant list in a browser run show values that no Touch sent. No other
+        mock test reads this member, and the UI has no browser test runner."""
+        m, clock = make()
+        self.assertEqual(m.state()["power"]["touch_limits"], {"bed": None, "nozzle": None})  # Unbound since boot: both null.
+        run(m, {"cmd": "touch_bind_start"})
+        clock.advance(9)
+        self.assertEqual(m.state()["power"]["touch_limits"]["bed"], None)  # The fake Touch answered: hello, no cmd 3 yet.
+        clock.advance(1.5)  # Linked.
+        self.assertEqual(m.state()["power"]["touch_limits"], {"bed": {"c": 25, "on": False}, "nozzle": {"c": 50, "on": True}})
+        m.restart()
+        self.assertEqual(m.state()["power"]["touch_limits"], {"bed": None, "nozzle": None})  # RAM only: null again until the next link.
+
 
 class SetupAndNetwork(unittest.TestCase):
     """Contract: setup_done is persisted by the settings save, an auto hotspot closes only under its real conditions, and a completed setup
@@ -779,8 +794,32 @@ class HttpRoutes(unittest.TestCase):
         for path in ("/api/printers", "/api/audio", "/api/diagnostics", "/api/diagnostics/flash", "/api/nope"):
             self.assertEqual(self.call("GET", path)[0::2], (404, {"ok": False, "error": "unknown API path"}), path)
             self.assertEqual(self.call("POST", path, {})[0::2], (404, {"ok": False, "error": "unknown API path"}), path)
-        for path in ("/set", "/get_power", "/getaplist"):
+        for path in ("/set", "/getaplist"):
             self.assertEqual(self.call("GET", path)[0], 404)
+
+    def test_touch_http_fallback_routes(self):
+        """Contract: POST /cmd answers text pwr_ok for a whole AA frame with a correct CRC and pwr_failed (status 200) for an empty body, a bad CRC,
+        or a wrong length; GET /get_power answers the 67-byte status frame; GET /update_ele_data answers the stock monitoring JSON; safe mode serves none. Defect: the Touch fallback routes fall
+        to the JSON 404 and the UI development run cannot use them. Nothing else covers these two stock routes of the mock."""
+        good = ds.pwr_aa_frame(2, bytes([2, 1]))
+        self.assertEqual(good.hex(), "aa0202020160fc5aa5")  # The frame observed from the Touch: countdown start, CRC low byte first.
+        code, headers, body = self.call("POST", "/cmd", raw=good)
+        self.assertEqual((code, body, headers["Content-Type"]), (200, b"pwr_ok", "text/plain"))
+        for bad in (b"", good[:-1], good[:5] + b"\x00" + good[6:], b"\xaa" * 9):
+            self.assertEqual(self.call("POST", "/cmd", raw=bad)[0::2], (200, b"pwr_failed"), bad)
+        code, headers, body = self.call("GET", "/get_power")
+        self.assertEqual((code, headers["Content-Type"], len(body)), (200, "application/octet-stream", 67))
+        self.assertTrue(ds.pwr_aa_valid(body) and body[1] == 1)
+        # The stock monitoring JSON: the keys and types of BIGTREETECH pwr_api.md, idle countdown_state 0 with the duration left.
+        code, _, doc = self.call("GET", "/update_ele_data")
+        self.assertEqual(code, 200)
+        self.assertEqual(sorted(doc), ["auto_poweroff", "countdown", "countdown_state", "current", "ele", "power", "power_state",
+                                       "usb_state", "voltage"])
+        self.assertEqual((doc["countdown_state"], doc["auto_poweroff"], doc["countdown"]), (0, "0", "60"))
+        ds.MOCK, _ = make(safe=True)
+        self.assertEqual(self.call("GET", "/get_power")[0], 404)
+        self.assertEqual(self.call("GET", "/update_ele_data")[0], 404)
+        self.assertEqual(self.call("POST", "/cmd", raw=good)[0], 404)
 
     def test_command_statuses_over_http(self):
         """The wire statuses: 200, 400 invalid JSON, 400 missing cmd, 404 unknown command, 409, and 202 with the pending body."""

@@ -76,11 +76,10 @@ stock restore. Device writes need the owner's approval.
 ## API and Home Assistant
 
 [API.md](API.md) is the normative contract. The normal build registers `/`, `/ws`, `/ota`,
-`/api/settings`, `/api/info`, `/api/state`, `/api/command`, `/api/wifi/scan`, `/api/log`, and the
-captive probes. In normal mode `/` is the shared gzip web UI with the Power page and the PWR setup wizard;
+`/api/settings`, `/api/info`, `/api/state`, `/api/command`, `/api/wifi/scan`, `/api/log`, the
+Panda Touch fallback routes `POST /cmd` and `GET /get_power`, the stock monitoring route `GET /update_ele_data`, and the captive probes. In normal mode `/` is the shared gzip web UI with the Power page and the PWR setup wizard;
 safe mode keeps the small recovery page. Wi-Fi and Home Assistant are set in that UI or with `POST /api/settings`. The light-only printers, audio, and
-diagnostics routes, and the stock `/set`, `/get_power`, `/cmd`, and `/update_ele_data` routes, are
-absent.
+diagnostics routes, and the stock `/set` route, are absent.
 
 Home Assistant uses the device discovery topic and the base topic `panda_pwr/<mac12>`. The entity
 names, topics, payloads, and units are in [API.md](API.md).
@@ -445,5 +444,5 @@ reply, and that bind did not complete. The cause was not isolated.
 
 ## Open questions
 
-- Header byte 4 (flags), and the meaning of the cmd 3 per-channel flag (bit 0 of the value byte; the limit is bits 1 to 7, and the open firmware ignores the flag).
+- Header byte 4 (flags). The cmd 3 bit 0 is the Touch switch next to that temperature; the open firmware echoes it unchanged.
 - Meaning of `esp_bind` byte 108 and the full `pwr_config` layout.

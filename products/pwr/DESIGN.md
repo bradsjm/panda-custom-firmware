@@ -44,7 +44,8 @@ Build open firmware for the Panda PWR (ESP32-C2, 4 MB flash) that:
 Non-goals:
 
 - Lighting features on PWR. The light API, profiles, and effects do not apply.
-- Stock HTTP API compatibility for other clients (`/set`, `/update_ele_data`, `/get_state`).
+- Stock HTTP API compatibility for other clients (`/set`, `/get_state`). Exception: `GET /update_ele_data`, which the
+  owner's monitoring tool polls, is served read-only.
 - Stock MQTT-broker firmware (`pwr_mqtt_broker`) compatibility.
 - Panda PWR V2 (FCC ID `2BAS6-PANDAPWRV2`). It is a different board.
 - Bootloader or partition-table changes.
@@ -75,8 +76,8 @@ Non-goals:
 | D3 | Printer data on PWR | None. The PWR is a Home Assistant power socket with the controls the Touch has: relay, USB1, USB1 follow, auto power-off, countdown, and power monitoring. Printer-aware automation stays in the Touch or in Home Assistant. See [section 10.3](#103-decision-d3). | Decided 2026-11-05 |
 | D4 | Relay state at boot | Setting `relay_boot`: `off`, `on`, or `last`. Default `last`. | Decided 2026-11-05 |
 | D5 | Touch Wi-Fi details (step 2 of section 8.1, or cmd 8) | Accept them only when no station network is saved. Otherwise ignore them and show a notice. | Decided 2026-11-05 |
-| D6 | Touch HTTP fallback (`/get_power`, `/cmd`, mDNS `pwr_<mac>.local`) | Leave it out of the first version. Add it if hardware tests show ESP-NOW loss. | Decided 2026-11-05 |
-| D7 | Stock work mode (LAN or Touch) | Not a mode. The web UI, HA, and the Touch work at the same time. The status frame reports mode 2 while a Touch is bound and mode 1 otherwise. | Decided 2026-11-05 |
+| D6 | Touch HTTP fallback (`/get_power`, `/cmd`, mDNS `pwr_<mac>.local`) | Leave it out of the first version. Add it if hardware tests show ESP-NOW loss. Revised 2026-11-15: `POST /cmd` and `GET /get_power` are added (mDNS is not). A request log on the owner's PWR (0.1.7) showed the Touch (10.10.20.106) sends every command over both ESP-NOW and HTTP, about once per minute, and one "auto power-off on" came only over HTTP and was lost with a `405`. An HTTP frame takes the ESP-NOW command path but is not link presence. | Decided 2026-11-05, revised 2026-11-15 |
+| D7 | Stock work mode (LAN or Touch) | Not a mode. The web UI, HA, and the Touch work at the same time. The status frame byte that the stock firmware calls the mode reports the countdown state (gap G22). | Decided 2026-11-05 |
 | D8 | One UI bundle or two | One bundle with product capability flags. Split per family only if the gzip exceeds 96 KiB. The gate was 80 KiB until the light UI redesign joined the power UI at about 89 KiB. | Decided 2026-11-05, gate raised 2026-11-06 |
 | D9 | ESP-NOW encryption | Use the vendor fixed-key CCMP. It is required for compatibility. AGENTS.md has the exception. | Decided 2026-11-05 |
 
@@ -132,6 +133,7 @@ extension functions:
 | `pd_ext_command` | Handles family commands from `/api/command`. |
 | `pd_ext_ha_components`, `pd_ext_ha_command` | Adds HA discovery components and handles their commands. |
 | `pd_ext_ota(bool active)` | OTA start and end. See section 6.5. |
+| `pd_ext_touch_cmd`, `pd_ext_touch_get_power` | Power family only. The handlers of `POST /cmd` and `GET /get_power` (Touch HTTP fallback, D6). `/cmd` queues the frame to the owner, which runs the ESP-NOW command path without link presence. |
 
 New change bits: `PD_CHG_POWER = 1u << 6`, `PD_CHG_TOUCH = 1u << 7`. Existing bits keep their
 meaning.
@@ -202,7 +204,7 @@ With `relay_boot: last`, a boot after a crash or a power cut restores the saved 
 | `usb1` | bool | No |
 | `usb1_follow` | bool | Setting |
 | `auto_off` | bool | Setting |
-| Touch bed and nozzle limit | u8, °C | RAM only, in the Touch link state; no setting. Set by cmd 3, echoed in status frame bytes 48 and 49, 0 after a restart until the Touch sends cmd 3 again. The PWR does not use them. |
+| Touch bed and nozzle limit | u8, °C | RAM only, in the Touch link state; no setting. Set by cmd 3, echoed in status frame bytes 48 and 49, 0 after a restart until the Touch sends cmd 3 again. The PWR does not use them. A per-index seen flag (RAM) marks that cmd 3 arrived; the web state and Home Assistant show the values read-only as `power.touch_limits` (`null` until seen), and a cmd 3 that changes a value or sets a flag publishes the state. |
 | `countdown_s` | u32 | Setting (the configured duration) |
 | `countdown` | `idle`, `running`, `paused` | No |
 | `countdown_left_s` | u32 | No |
@@ -503,7 +505,7 @@ Commands:
 |---|---|---|---|
 | 1 | Touch → PWR, every 1 s | none | Reply with the status frame (cmd 1, 60 bytes). **Verified** |
 | 2 | Touch → PWR | selector, value | 0 relay, 1 auto power-off, 2 countdown control, 3 USB1, 4 USB1 follow. **Verified** for 0, 1, 2, 3. The Touch sent selector 2 value 0 together with relay off. Selector 2 is **decoded** from the stock image (setter at 0x42007b10): value 1 starts or resumes the countdown, 3 pauses it keeping the remaining value, and 0 and 2 stop it and reload the duration. Bench confirmation pending (G22). |
-| 3 | Touch → PWR | index, value | Auto power-off temperature limits. Index 0 bed, index 1 nozzle. Value = °C × 2 plus a per-channel flag in bit 0: the Touch builds `(limit << 1) | flag` and its default push sends flag 1 for the nozzle (decoded; the flag meaning is unknown; 0 in all bench tests). The PWR keeps the limit in RAM from bits 1 to 7 whether the flag is 0 or 1, ignores the flag, stores it nowhere, and echoes the limit with the flag clear. The limits are RAM only: they are kept in the Touch link state, never saved or shown, and read 0 after a restart until the Touch sends cmd 3 again. **Observed**: bed 20 °C sent `00 28`, nozzle 50 °C sent `01 64`. |
+| 3 | Touch → PWR | index, value | Auto power-off temperature limits. Index 0 bed, index 1 nozzle. Value = °C × 2 plus a per-channel flag in bit 0: the Touch builds `(limit << 1) | flag` and its default push sends flag 1 for the nozzle (decoded). The flag is the Touch switch next to that temperature (**observed** 2026-11-15: with the flag dropped from the echo, both switches fell back to off). The PWR keeps the raw value in RAM and echoes it unchanged, flag included. The limits are RAM only: they are kept in the Touch link state, never saved, shown read-only as `power.touch_limits`, and read 0 after a restart until the Touch sends cmd 3 again. **Observed**: bed 20 °C sent `00 28`, nozzle 50 °C sent `01 64`. |
 | 4 | Touch → PWR | u32 LE seconds | Countdown duration A and B. **Verified** with 60 s. |
 | 5 | Touch → PWR | none | Reset energy usage (Touch "RST Usage"). **Observed** 6 s after the user pressed it; matches the stock `reset_usage` command. |
 | 8 | Touch → PWR | AA-framed Wi-Fi details | A second path for the step 2 data, used by the Touch Wi-Fi code. Not seen in the test. |
@@ -516,7 +518,7 @@ Status frame payload (60 bytes):
 | 1..16 | Station IP, ASCIIZ | `pd_net` |
 | 17..19 | Zero | — |
 | 20..39 | Voltage, current, power, energy, frequency, float32 LE | `pwr_meter`. Unknown values send 0. |
-| 40..59 | Stock `pwr_config` block: +0 relay, +1 auto-off, +2 mode, +3 USB1, +4 follow, +5..7 pad, +8 bed limit, +9 nozzle limit (both °C × 2 as in cmd 3), +10..11 pad, +12 countdown u32, +16 countdown u32 | `pwr_control` for the switches and countdown; `pwr_touch_logic` for the two limits |
+| 40..59 | Stock `pwr_config` block: +0 relay, +1 auto-off, +2 countdown state (1 running, 3 paused, 0 idle), +3 USB1, +4 follow, +5..7 pad, +8 bed limit, +9 nozzle limit (both °C × 2 as in cmd 3), +10..11 pad, +12 duration u32, +16 time left u32 (the duration while idle) | `pwr_control` for the switches and countdown; `pwr_touch_logic` for the two limits |
 
 ### 8.2 Link states
 
@@ -595,7 +597,7 @@ the channel itself.
 
 ### 8.4 What is not implemented
 
-- Stock HTTP routes for the Touch fallback (D6).
+- The mDNS name `pwr_<mac>.local` of the stock Touch fallback (D6). The HTTP routes `/cmd` and `/get_power` exist.
 - Work-mode switching. cmd 2 selector 2 is the countdown control, not a work mode.
 
 ## 9. Settings
@@ -808,7 +810,8 @@ Device discovery as today, product id `panda_pwr`. Light components are absent.
 
 Phase 4 appends four Touch components after the 23: `touch_state` (diagnostic enum sensor with the channels,
 conflict, age, persistence flag, and error as attributes), `touch_problem` (diagnostic problem binary sensor),
-and the config buttons `touch_bind_start` and `touch_unbind`. The web UI link state is part of phase 5.
+and the config buttons `touch_bind_start` and `touch_unbind`. Four read-only components then show the Touch auto power-off limits:
+`touch_bed_limit`, `touch_bed_on`, `touch_nozzle_limit`, and `touch_nozzle_on` (29 components in all, no command topics). The web UI link state is part of phase 5.
 
 The discovery document uses the existing device envelope: `homeassistant/device/panda_pwr_<mac12>/config`.
 The state topic is `panda_pwr/<mac12>/state` and the availability topic with the last will is
@@ -974,7 +977,7 @@ to an experimental target:
 | G10 | Resolved 2026-11-05: after a reboot, re-adding the stored peer and sending step 1 restored polling in 20 ms. S3 bench with this firmware: the link returned without pairing after a restart (the join of Wi-Fi followed at 35 s). | — | — |
 | G11 | Partly resolved 2026-11-05: channel stepping found the Touch on channel 1. The dwell per channel must allow for the user's accept delay (section 8.3); the 3 s dwell failed on the bench and was replaced by 15 s. S3 bench: sweep mode bound with one accept (first bind, credentials saved), and the station-kept mode bound with one accept (reply 10 s and 46 s into the window). Bind from hotspot mode with no saved network is the first-bind case above. | Pairing UX | Resolved on the S3 bench for both modes; repeat on the real PWR at phase 6 |
 | G12 | Resolved by the decode, bench check pending. The user button is GPIO10: an input with the internal pull-up, sampled every 1 ms, active low (stock hold marks 0.8, 2, 5, and 8 s; no debounce and no 3 s or 8 s gesture in the stock button path). GPIO6 is probably a mains zero-cross or feedback input, and the stock relay write waits for a GPIO6 edge; this firmware does not use GPIO6. Implemented on GPIO10 with the gestures of section 6.6. Open: the pressed level on the board, the role of GPIO6, and the stock GPIO10 boot flag. | Button | Read GPIO10 with the stock firmware, pressed and released, with no mains load |
-| G13 | Resolved 2026-11-05: cmd 3 carries the bed (index 0) and nozzle (index 1) limits as °C × 2 plus a per-channel flag in bit 0. The flag was always 0 in the bench tests; the Touch code sends 1 for the nozzle by default, its meaning is unknown, and the PWR ignores it. | — | — |
+| G13 | Resolved 2026-11-05: cmd 3 carries the bed (index 0) and nozzle (index 1) limits as °C × 2 plus a per-channel flag in bit 0. The flag was always 0 in the bench tests; the Touch code sends 1 for the nozzle by default. Observed 2026-11-15: the flag is the Touch switch next to that temperature, and the PWR echoes it unchanged. | — | — |
 | G14 | Open (formula ambiguous). The checksum is register 0x6F, two bytes, read-only, seed 0xFFFF over the coefficient registers 0x70 to 0x77 (datasheet EN REV 1.00 section 9.6.4, CN REV 2.0 section 8.7.4). The vendor text disagrees with itself: the CN formula masks 8 bits and lists RmsUC twice and no PowerPBC; the EN formula takes the low two bytes. The driver checks the four coefficients for zero only. | Meter self-check | Bench: read 0x70 to 0x77 and 0x6F once and test the candidate formulas offline |
 | G15 | Station behavior while `pd_net` steps channels for binding, and the access-point selection of section 8.3 on a multi-AP network. Phase 4 implements the policy and tests the pure selection; S3 bench: with two access points of the same name, the station chose the one on the Touch channel after a restart, and the sweep mode bound with the hotspot on. Conflict, hold, and roam recovery were not exercised. | Pairing, link after roam | Phase 4 bench test of conflict, hold, and roam on the real PWR | Pairing, link after roam | Phase 4 bench test |
 | G16 | Resolved by the datasheet; bench confirmation open. `Energy_PA` is 24-bit unsigned, and EMUCON2 bit 10 `EPA_CA` selects clear-on-read. The stock value `0x046D` sets it, so the counter is free-running and production uses the running mode. Re-init rebase, backward-step handling, and an HFConst check guard the total. Still to confirm on a device: read 0x28 twice 5 s apart with and without a small load, which also settles the stock README note that the stock driver "clears the chip counter" (it cannot clear a read-only register; likely its own RAM step or `PFCnt_PA`). Reverse-power behavior (`Pmode` 00) is inferred from the register text, not measured. | Energy correctness | Bench read of 0x28 as described |
@@ -983,5 +986,5 @@ to an experimental target:
 | G19 | Resolved 2026-11-05: the manual (v1.01) rates the IEC-C13 output at 9 A load current. The 3 A in the FCC report is not the load rating. | — | — |
 | G20 | Resolved: not available. Register 0x1D selects the INT1/INT2 pin functions (stock 0x3219: INT1 voltage zero-crossing, INT2 PFB pulse), not an interrupt mask. The stock IE value 0x4680 enables overload and overcurrent interrupts, but the four threshold registers 0x19 to 0x1C keep the disabled reset value 0xFFFF, and the HLW8110 (SOP-8) has no INT pins at all. No hardware trip path exists; 1 s polling and the software checks are the only protection. The two writes stay for stock parity and are not protection. | — | — |
 | G21 | Trip-to-flash window: a power cut between the relay switching off and the lockout write (milliseconds), or a failed write, leaves no record. With `relay_boot` `on`, or `last` with the saved state still on, the next boot switches the relay on. Phase 3 implements the latch, the versioned record, generation invalidation, and the retries. The window remains; no session marker was added. | R12 | Decide after bench tests whether to write a "relay on" session marker before switching on, so that a boot without a clean off record needs an explicit on |
-| G22 | Decoded from the stock image, implemented, bench confirmation pending. Cmd 2 selector 2 is the countdown control: 1 start or resume, 3 pause (remaining kept), 0 and 2 cancel. The stock countdown needs auto-off on, decrements `pwr_config[16]` every 100 ms, clears the power bit and auto-off at zero, and has no printer, temperature, or meter input (the cmd 3 limits are kept in RAM and echoed only). Implemented: start needs `auto_off`, pause and resume keep the remaining time, cancel, and completion clears `auto_off`. Open: the stock unit (0.1 s ticks against the Touch's 60; this firmware uses seconds), whether the Touch shows its countdown from the status frame mode byte (the stock byte is the countdown control, and this firmware reports mode 2 while a peer is bound), and the meaning of the cmd 3 per-channel flag (bit 0; the Touch sends flag 1 for the nozzle, and this firmware stores the limit and ignores the flag). | Touch-driven auto power-off | Emulator or scratch bench session during a real print with auto power-off on |
+| G22 | **Observed** 2026-11-15 with the owner's Touch and PWR (no load). With auto power-off on and a 1 minute idle time, the Touch sent `countdown_s` 60 (cmd 4) and cmd 2 selector 2 value 1, and the relay went off 60 s after the start; the Touch then showed auto-off and the relay off. The unit is seconds. With byte 42 reporting the countdown state and bytes 56 to 59 the time left (0.1.7), the Touch shows the time left and stops repeating its start about 2 s after the countdown begins; with the old fixed byte 42 it repeated the start about 7 times per second. Cancel from the Touch (values 0 and 2 with auto-off off) works. The Touch also sends commands over HTTP `POST /cmd` and reads `GET /get_power`; one auto-off change came over HTTP only (0.1.8 serves both routes). A changed duration restarts a running Touch countdown (0.1.10). Open: pause (value 3) from the Touch. | — | — |
 | G23 | Firmware safety checks from the 2026-11-13 review. **Observed** 2026-11-15 on the owner's PWR (USB install, no load): the boot guard state in `.noinit` RAM survives a panic reset under the stock bootloader, and three panics in sequence started safe mode (the panics came from a 64-bit log argument with the nano printf format, fixed in 0.1.1 by `CONFIG_LIBC_NEWLIB_NANO_FORMAT=n`). With Home Assistant on, the `ps_ha` stack overflowed at 4 KB and started safe mode again (fixed in 0.1.3, see section 10.2). In safe mode, an upload to `/ota` failed with an empty reply after about 44 s, so the recovery was a USB write; a normal-mode `/ota` update took 14 s. Not yet run: P8 trips with no meter sample after `meter_fail_min` minutes (`meter_fail_off` is on by default), and the owner task watchdog restarts a blocked owner while the longest normal iteration stays below 5 s. | Crash-loop recovery, R12 | Bench session with no mains load and a test build that can force each fault |

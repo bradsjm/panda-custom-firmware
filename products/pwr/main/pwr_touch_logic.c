@@ -144,7 +144,7 @@ static bool parse_frame(const uint8_t *data, size_t n, pwr_touch_command_t *out,
         c.selector = data[3];
         c.value = data[4];
         c.degrees_c = (uint8_t)(data[4] >> 1);
-        c.kind = PWR_TOUCH_CMD_LIMIT; /* Bit 0 is a per-channel flag of unknown use (decoded from the Touch); it is stored nowhere. */
+        c.kind = PWR_TOUCH_CMD_LIMIT; /* Bit 0 is the per-channel switch of the Touch; the raw value keeps it for the echo. */
         break;
     case 4:
         if (len != 4) {
@@ -244,13 +244,12 @@ static void put_u32(uint8_t *p, uint32_t v)
 }
 
 /** Writes the cmd-1 status frame. */
-size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings, uint8_t bed_c,
-                               uint8_t nozzle_c, const char *station_ip, bool bound, uint8_t *out, size_t capacity)
+size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings, uint8_t bed_raw,
+                               uint8_t nozzle_raw, const char *station_ip, uint8_t *out, size_t capacity)
 {
     uint8_t pl[PWR_TOUCH_STATUS_LEN]; /* Status payload. */
+    uint32_t left;                    /* Countdown time left in seconds, or the duration while idle (stock reload). */
     size_t ip_len = 0;                /* Length of the station IP text. */
-    uint8_t bed = bed_c > 127 ? 127 : bed_c;          /* Bed limit in degrees C, clamped. */
-    uint8_t nozzle = nozzle_c > 127 ? 127 : nozzle_c; /* Nozzle limit in degrees C, clamped. */
 
     if (power == NULL || settings == NULL || out == NULL || capacity < PWR_TOUCH_STATUS_FRAME) {
         return 0;
@@ -274,13 +273,17 @@ size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t
     put_f32(pl + 36, power->frequency_hz, power->frequency_ok);
     pl[40] = power->relay ? 1 : 0;
     pl[41] = power->auto_off ? 1 : 0;
-    pl[42] = bound ? 2 : 1;
+    /* Countdown control byte as the stock firmware reports it: 1 running, 3 paused, 0 idle. The Touch repeats its
+     * countdown start while this byte does not show a running countdown (observed on the owner's Touch). */
+    pl[42] = power->countdown == PWR_CD_RUNNING ? 1 : power->countdown == PWR_CD_PAUSED ? 3 : 0;
     pl[43] = power->usb1 ? 1 : 0;
     pl[44] = power->usb1_follow ? 1 : 0;
-    pl[48] = (uint8_t)(bed * 2);
-    pl[49] = (uint8_t)(nozzle * 2);
+    pl[48] = bed_raw;    /* The cmd 3 bytes as received, with the switch bit, so the Touch reads its own setting back. */
+    pl[49] = nozzle_raw;
     put_u32(pl + 52, settings->countdown_s);
-    put_u32(pl + 56, settings->countdown_s);
+    left = power->countdown != PWR_CD_IDLE && power->countdown_left_valid ? power->countdown_left_s
+                                                                          : settings->countdown_s;
+    put_u32(pl + 56, left);
     return pwr_touch_encode_frame(1, pl, sizeof(pl), out, capacity);
 }
 
@@ -932,17 +935,19 @@ static void to_linked(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t no
     set_state(s, out, PWR_TOUCH_LINKED);
 }
 
-/** Applies an admitted AA command: the owner action and the diagnostic. */
-static void apply_command(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, const pwr_touch_command_t *c,
-                          int64_t now_us, pwr_touch_effects_t *out)
+/**
+ * Maps one decoded AA command to its owner action, updates the RAM cmd 3 limits, and fills the diagnostic. Shared by the
+ * ESP-NOW path and the HTTP path, so both transports use one selector mapping. It touches no link state and sends nothing.
+ * The poll has no action: the caller handles it.
+ */
+static void command_action(pwr_touch_logic_t *s, int64_t arrival_us, const pwr_touch_command_t *c,
+                           pwr_touch_effects_t *out)
 {
     pwr_touch_action_t *a = &out->action; /* Action to fill. */
 
-    a->arrival_us = rx->arrival_us;
+    a->arrival_us = arrival_us;
     switch (c->kind) {
     case PWR_TOUCH_CMD_POLL:
-        to_linked(s, out, now_us);
-        tx_add(out, PWR_TOUCH_TX_STATUS, s->peer.addr);
         return;
     case PWR_TOUCH_CMD_SET:
         a->on = c->value != 0;
@@ -975,11 +980,16 @@ static void apply_command(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, const 
         }
         break;
     case PWR_TOUCH_CMD_LIMIT:
-        /* No owner action: the limit stays in RAM here and the status frame echoes it. */
+        /* No owner action: the raw value (degrees x 2 plus the switch in bit 0) stays in RAM and the status frame echoes it.
+         * A first arrival or a changed value publishes the state so the web UI and Home Assistant show it; a repeat does not. */
         if (c->selector == 0) {
-            s->bed_limit_c = c->degrees_c;
+            out->publish = out->publish || !s->bed_limit_seen || s->bed_limit_raw != c->value;
+            s->bed_limit_raw = c->value;
+            s->bed_limit_seen = true;
         } else {
-            s->nozzle_limit_c = c->degrees_c;
+            out->publish = out->publish || !s->nozzle_limit_seen || s->nozzle_limit_raw != c->value;
+            s->nozzle_limit_raw = c->value;
+            s->nozzle_limit_seen = true;
         }
         break;
     case PWR_TOUCH_CMD_DURATION:
@@ -992,9 +1002,6 @@ static void apply_command(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, const 
     case PWR_TOUCH_CMD_CREDENTIALS:
         a->kind = PWR_TOUCH_ACT_CREDENTIALS;
         pwr_touch_decode_credentials(c->payload, c->n, &a->cred);
-        if (s->state == PWR_TOUCH_HELLO && !s->linkup_sent) {
-            send_linkup(s, out, now_us);
-        }
         break;
     case PWR_TOUCH_CMD_UNKNOWN:
     default:
@@ -1010,6 +1017,44 @@ static void apply_command(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, const 
         out->diag.data_len = c->n < PWR_TOUCH_DIAG_DATA ? c->n : PWR_TOUCH_DIAG_DATA;
         memcpy(out->diag.data, c->payload, out->diag.data_len);
     }
+}
+
+/** Applies an admitted ESP-NOW AA command: the poll reply, the link-up after credentials, and the shared action mapping. */
+static void apply_command(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, const pwr_touch_command_t *c,
+                          int64_t now_us, pwr_touch_effects_t *out)
+{
+    if (c->kind == PWR_TOUCH_CMD_POLL) {
+        out->action.arrival_us = rx->arrival_us;
+        to_linked(s, out, now_us);
+        tx_add(out, PWR_TOUCH_TX_STATUS, s->peer.addr);
+        return;
+    }
+    command_action(s, rx->arrival_us, c, out);
+    if (c->kind == PWR_TOUCH_CMD_CREDENTIALS && s->state == PWR_TOUCH_HELLO && !s->linkup_sent) {
+        send_linkup(s, out, now_us);
+    }
+}
+
+/**
+ * Handles one raw AA frame that arrived over HTTP. It decodes the frame and uses the shared action mapping. It never
+ * changes the link state, the presence time, or the peer, and it sends nothing: the HTTP path is not a link.
+ * A poll has no effect. A malformed frame fills only the diagnostic.
+ */
+static void handle_http_frame(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, pwr_touch_effects_t *out)
+{
+    pwr_touch_command_t cmd;  /* Decoded AA command. */
+    pwr_touch_reason_t why;   /* Frame rejection reason. */
+
+    memset(&cmd, 0, sizeof(cmd));
+    if (!parse_frame(rx->data, rx->length, &cmd, &why)) {
+        out->diag.reason = why;
+        out->diag.type = 5;
+        out->diag.state = 5;
+        out->diag.cmd = rx->length >= 2 ? rx->data[1] : 0;
+        out->diag.declared_len = rx->length;
+        return;
+    }
+    command_action(s, rx->arrival_us, &cmd, out);
 }
 
 /** Handles one received message. */
@@ -1231,6 +1276,12 @@ void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event,
                            pwr_touch_effects_t *out)
 {
     fx_clear(out);
+    if (event->kind == PWR_TOUCH_EV_HTTP_FRAME) {
+        /* An HTTP frame maps to an action only: no boot flush and no link timer, so it never changes the link or sends. */
+        handle_http_frame(s, &event->rx, out);
+        out->generation = s->generation;
+        return;
+    }
     flush_boot(s, out);
     switch (event->kind) {
     case PWR_TOUCH_EV_RX:
@@ -1343,6 +1394,10 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
         out->have_rx = true;
         out->last_rx_age_ds = (uint32_t)((age + 50000) / 100000);
     }
+    out->bed_limit_seen = s->bed_limit_seen;
+    out->nozzle_limit_seen = s->nozzle_limit_seen;
+    out->bed_limit_raw = s->bed_limit_raw;
+    out->nozzle_limit_raw = s->nozzle_limit_raw;
     out->wifi_channel = s->net.station_up ? s->net.station_channel : 0;
     out->channel_conflict = s->net.conflict && s->state != PWR_TOUCH_DISABLED && s->state != PWR_TOUCH_BINDING;
     out->persist_ok = s->rec_kind == PWR_TOUCH_REC_NONE;

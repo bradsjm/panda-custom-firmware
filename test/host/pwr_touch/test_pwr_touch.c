@@ -565,7 +565,7 @@ static void test_status_offsets(void)
     int i;
     float v;
     pwr_touch_command_t c;
-    CHECK(pwr_touch_encode_status(&p, &cfg, 20, 50, "192.168.3.71", true, f, sizeof(f)) == 67);
+    CHECK(pwr_touch_encode_status(&p, &cfg, 20, 50, "192.168.3.71", f, sizeof(f)) == 67);
     CHECK(f[0] == 0xAA && f[1] == 1 && f[2] == 60 && f[65] == 0x5A && f[66] == 0xA5);
     CHECK(pwr_touch_crc16(f + 1, 62) == (uint16_t)(f[63] | (f[64] << 8)));
     CHECK(pl[0] == 1);                                                            /* Relay in bit 0, no other bit. */
@@ -576,15 +576,25 @@ static void test_status_offsets(void)
     memcpy(&v, pl + 28, 4); CHECK(v == 115.0f);
     memcpy(&v, pl + 32, 4); CHECK(v == 1.25f);
     memcpy(&v, pl + 36, 4); CHECK(v == 50.0f);
-    CHECK(pl[40] == 1 && pl[41] == 1 && pl[42] == 2 && pl[43] == 1 && pl[44] == 1);
+    CHECK(pl[40] == 1 && pl[41] == 1 && pl[42] == 0 && pl[43] == 1 && pl[44] == 1); /* 42: no countdown. */
     for (i = 45; i < 48; i++) CHECK(pl[i] == 0);
-    CHECK(pl[48] == 40 && pl[49] == 100);                                         /* Degrees C times two. */
+    CHECK(pl[48] == 20 && pl[49] == 50);                                          /* Raw cmd 3 values as passed. */
     CHECK(pl[50] == 0 && pl[51] == 0);
-    CHECK(le32(pl + 52) == 0x01020304u && le32(pl + 56) == 0x01020304u);          /* Duplicate countdown fields. */
+    CHECK(le32(pl + 52) == 0x01020304u && le32(pl + 56) == 0x01020304u);          /* Idle: time left is the duration. */
+    /* Contract: byte 42 and bytes 56..59 report the countdown as the stock firmware does, so the Touch sees its start
+     * take effect. Defect caught: a fixed byte 42 (the old "2 while bound") made the Touch repeat its start about 7
+     * times per second on the owner's unit. No other case sets a running or paused countdown in the snapshot. */
+    p.countdown = PWR_CD_RUNNING; p.countdown_left_valid = true; p.countdown_left_s = 42;
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
+    CHECK(pl[42] == 1 && le32(pl + 52) == 0x01020304u && le32(pl + 56) == 42);
+    p.countdown = PWR_CD_PAUSED; p.countdown_left_s = 17;
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
+    CHECK(pl[42] == 3 && le32(pl + 56) == 17);
+    p = sample_power();
     CHECK(!pwr_touch_decode_frame(f, 67, &c));                                    /* Status is outbound only. */
-    CHECK(pwr_touch_encode_status(&p, &cfg, 20, 50, "1.2.3.4", true, f, 66) == 0);
-    CHECK(pwr_touch_encode_status(NULL, &cfg, 20, 50, "1", true, f, 67) == 0);
-    CHECK(pwr_touch_encode_status(&p, NULL, 20, 50, "1", true, f, 67) == 0);
+    CHECK(pwr_touch_encode_status(&p, &cfg, 20, 50, "1.2.3.4", f, 66) == 0);
+    CHECK(pwr_touch_encode_status(NULL, &cfg, 20, 50, "1", f, 67) == 0);
+    CHECK(pwr_touch_encode_status(&p, NULL, 20, 50, "1", f, 67) == 0);
 }
 
 static void test_status_float_encoding_and_unavailable(void)
@@ -593,35 +603,35 @@ static void test_status_float_encoding_and_unavailable(void)
     pwr_settings_t cfg = sample_settings();
     uint8_t f[67], *pl = f + 3;
     p.voltage_v = -2.0;
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
     CHECK(pl[20] == 0 && pl[21] == 0 && pl[22] == 0 && pl[23] == 0xC0);           /* -2.0f little-endian. */
     /* Unavailable fields encode as zero even when a stale value exists. */
     p = sample_power();
     p.voltage_ok = false; p.current_ok = false; p.power_ok = false; p.frequency_ok = false;
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
     CHECK(le32(pl + 20) == 0 && le32(pl + 24) == 0 && le32(pl + 28) == 0 && le32(pl + 36) == 0);
     CHECK(le32(pl + 32) != 0);                                                    /* Energy has its own validity. */
     /* Non-finite values encode as zero. */
     p = sample_power();
     p.voltage_v = NAN; p.current_a = INFINITY; p.power_w = -INFINITY; p.frequency_hz = 1e300;
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
     CHECK(le32(pl + 20) == 0 && le32(pl + 24) == 0 && le32(pl + 28) == 0 && le32(pl + 36) == 0);
     p = sample_power();
     p.power_w = -0.0;
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
     CHECK(le32(pl + 28) == 0);                                                    /* Negative zero encodes as +0. */
     /* Energy: only a valid, counting total is sent (G16: zero while the counter is unverified). */
     p = sample_power();
     p.energy_kwh_valid = false;
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
     CHECK(le32(pl + 32) == 0);
     p = sample_power();
     p.energy_counting = false;
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
     CHECK(le32(pl + 32) == 0);
     p = sample_power();
     p.energy_kwh = NAN;
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", f, 67);
     CHECK(le32(pl + 32) == 0);
 }
 
@@ -631,51 +641,46 @@ static void test_status_ip_bounded(void)
     pwr_settings_t cfg = sample_settings();
     uint8_t f[67], *pl = f + 3;
     int i;
-    pwr_touch_encode_status(&p, &cfg, 20, 50, NULL, true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, NULL, f, 67);
     CHECK(memcmp(pl + 1, "0.0.0.0", 8) == 0);                                     /* Down: 0.0.0.0. */
     for (i = 8; i < 20; i++) CHECK(pl[i] == 0);
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "", f, 67);
     CHECK(memcmp(pl + 1, "0.0.0.0", 8) == 0);
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "255.255.255.255", true, f, 67);           /* 15 characters fit with the NUL. */
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "255.255.255.255", f, 67);           /* 15 characters fit with the NUL. */
     CHECK(memcmp(pl + 1, "255.255.255.255", 16) == 0 && pl[16] == 0 && pl[17] == 0);
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "1234567890123456", true, f, 67);          /* 16 characters: not bounded. */
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "1234567890123456", f, 67);          /* 16 characters: not bounded. */
     CHECK(memcmp(pl + 1, "0.0.0.0", 8) == 0);
     {
         char longip[200];
         memset(longip, '9', 199); longip[199] = 0;
-        pwr_touch_encode_status(&p, &cfg, 20, 50, longip, true, f, 67);
+        pwr_touch_encode_status(&p, &cfg, 20, 50, longip, f, 67);
         CHECK(memcmp(pl + 1, "0.0.0.0", 8) == 0 && pl[20] == 0 && pl[21] == 0);
     }
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "10.0.0.2", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "10.0.0.2", f, 67);
     CHECK(memcmp(pl + 1, "10.0.0.2", 9) == 0 && pl[10] == 0);
     for (i = 9; i < 20; i++) CHECK(pl[i] == 0);
 }
 
-static void test_status_mode_limits_and_no_lockout_bits(void)
+static void test_status_limits_and_no_lockout_bits(void)
 {
     pwr_snapshot_t p = sample_power(), q;
     pwr_settings_t cfg = sample_settings();
     uint8_t a[67], b[67];
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "1.1.1.1", false, a, 67);
-    CHECK(a[3 + 42] == 1);                                                        /* Mode 1 while no peer is bound. */
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "1.1.1.1", true, a, 67);
-    CHECK(a[3 + 42] == 2);
-    pwr_touch_encode_status(&p, &cfg, 127, 0, "1.1.1.1", true, a, 67);
-    CHECK(a[3 + 48] == 254 && a[3 + 49] == 0);
-    pwr_touch_encode_status(&p, &cfg, 200, 0, "1.1.1.1", true, a, 67);            /* Out of range clamps, never wraps. */
-    CHECK(a[3 + 48] == 254);
-    /* Protection state, trips, alerts, and persistence errors never reach the payload. */
+    /* Bytes 48 and 49 carry the raw cmd 3 values unchanged, the switch bit included. */
+    pwr_touch_encode_status(&p, &cfg, 0xFF, 0x65, "1.1.1.1", a, 67);
+    CHECK(a[3 + 48] == 0xFF && a[3 + 49] == 0x65);
+    /* Protection state, trips, alerts, persistence errors, and pause reasons never reach the payload. */
     cfg = sample_settings();
-    pwr_touch_encode_status(&p, &cfg, 20, 50, "1.1.1.1", true, a, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "1.1.1.1", a, 67);
     q = p;
     q.lockout = true; q.trip_present = true; q.trip_known = true; q.trip_check = PWR_CHECK_P1;
     q.trip_value = 3000; q.alerts = 3; q.persist_ok = false; q.relay_persist_ok = false; q.ota = true;
-    q.countdown = PWR_CD_RUNNING; q.countdown_left_valid = true; q.countdown_left_s = 5; q.pause_reasons = 7;
-    pwr_touch_encode_status(&q, &cfg, 20, 50, "1.1.1.1", true, b, 67);
+    q.pause_reasons = 7;
+    pwr_touch_encode_status(&q, &cfg, 20, 50, "1.1.1.1", b, 67);
     CHECK(memcmp(a, b, 67) == 0);
     /* Switch bytes follow the snapshot, one byte each. */
     q = p; q.relay = false; q.usb1 = false; q.usb1_follow = false; q.auto_off = false;
-    pwr_touch_encode_status(&q, &cfg, 20, 50, "1.1.1.1", true, b, 67);
+    pwr_touch_encode_status(&q, &cfg, 20, 50, "1.1.1.1", b, 67);
     CHECK(b[3] == 0 && b[3 + 40] == 0 && b[3 + 41] == 0 && b[3 + 43] == 0 && b[3 + 44] == 0);
 }
 
@@ -1048,14 +1053,14 @@ static void test_commands_become_owner_actions(void)
             CHECK(h.fx.action.kind == cd[i].kind && h.s.last_rx_us == h.now && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
         }
     }
-    /* Cmd 3: bed 20, nozzle 50. The limits live in RAM only and the status frame echoes them (bytes 48 and 49, degrees x 2).
+    /* Cmd 3: bed 20, nozzle 50. The raw values live in RAM only and the status frame echoes them (bytes 48 and 49).
      * Contract: no owner action; the echo is 0 until cmd 3 arrives. Defect it catches: an encoder that writes a constant
      * or reads a stored setting. The settings-based encoder tests cannot cover the cmd 3 path. */
     {
         pwr_snapshot_t ep = sample_power();
         pwr_settings_t ec = sample_settings();
         uint8_t ef[67];
-        pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_c, h.s.nozzle_limit_c, "1.1.1.1", true, ef, 67);
+        pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_raw, h.s.nozzle_limit_raw, "1.1.1.1", ef, 67);
         CHECK(ef[3 + 48] == 0 && ef[3 + 49] == 0);
         b[0] = 0; b[1] = 0x28;
         rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
@@ -1065,19 +1070,33 @@ static void test_commands_become_owner_actions(void)
         rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
         h_rx(&h, &rx);
         CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE);
-        pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_c, h.s.nozzle_limit_c, "1.1.1.1", true, ef, 67);
+        pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_raw, h.s.nozzle_limit_raw, "1.1.1.1", ef, 67);
         CHECK(ef[3 + 48] == 0x28 && ef[3 + 49] == 0x64);
     }
-    /* Cmd 3 with the per-channel flag set stores the same limit as with the flag clear (ResTouch: the Touch sends flag 1 for the nozzle). */
-    b[0] = 0; b[1] = 0x29;
-    h.now = t + US(3);
-    rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
-    h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.s.bed_limit_c == 20 && h.s.last_rx_us == h.now);
-    b[0] = 1; b[1] = 0x65;
-    rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
-    h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.s.nozzle_limit_c == 50 && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
+    /* Contract: cmd 3 with the switch bit (bit 0) set is echoed with the bit set, and a later value with the bit clear
+     * is echoed clear. Defect it catches: dropping bit 0, which made both Touch switches next to the bed and nozzle
+     * temperature fall back to off on the owner's Touch (2026-11-15). The echo test above uses bit-clear values only. */
+    {
+        pwr_snapshot_t ep = sample_power();
+        pwr_settings_t ec = sample_settings();
+        uint8_t ef[67];
+        b[0] = 0; b[1] = 0x29;
+        h.now = t + US(3);
+        rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+        h_rx(&h, &rx);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.s.bed_limit_raw == 0x29 && h.s.last_rx_us == h.now);
+        b[0] = 1; b[1] = 0x65;
+        rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+        h_rx(&h, &rx);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.s.nozzle_limit_raw == 0x65 && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
+        pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_raw, h.s.nozzle_limit_raw, "1.1.1.1", ef, 67);
+        CHECK(ef[3 + 48] == 0x29 && ef[3 + 49] == 0x65);
+        b[0] = 1; b[1] = 0x64;
+        rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+        h_rx(&h, &rx);
+        pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_raw, h.s.nozzle_limit_raw, "1.1.1.1", ef, 67);
+        CHECK(ef[3 + 49] == 0x64);
+    }
     /* Cmd 4 duration, never a countdown start. */
     b[0] = 0x78; b[1] = b[2] = b[3] = 0;
     rx_frame(&rx, h.s.generation, h.now, 4, b, 4);
@@ -2610,6 +2629,228 @@ static void test_credential_actions_carry_arrival_and_expire_at_400ms(void)
     }
 }
 
+
+/* ---------------------------------------------------------------- HTTP fallback (POST /cmd) */
+
+/* Feeds one raw AA frame to the logic as the HTTP path does (no envelope, no peer, no generation). */
+static void h_http(H *h, uint8_t cmd, const uint8_t *body, size_t n, int64_t arrival)
+{
+    pwr_touch_input_t ev;
+    uint8_t f[300];
+    size_t fl = pwr_touch_encode_frame(cmd, body, n, f, sizeof(f));
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_TOUCH_EV_HTTP_FRAME;
+    memcpy(ev.rx.data, f, fl);
+    ev.rx.length = (uint16_t)fl;
+    ev.rx.arrival_us = arrival;
+    h_event(h, &ev);
+}
+
+/* Contract: a frame delivered over HTTP yields the same owner action (kind, value, arrival base) as the same frame in
+ * a 05/05 message from the linked peer: countdown start, auto-off on, relay on, relay off, duration.
+ * Defect it catches: an HTTP path with its own selector table that drifts from the ESP-NOW mapping (the lost
+ * "auto power-off on" of 2026-11-15 came from a missing path). No existing test feeds a frame without an envelope. */
+static void test_http_frame_gives_same_action_as_espnow(void)
+{
+    const struct { uint8_t sel, val; } cases[] = {{2, 1}, {1, 1}, {0, 1}, {0, 0}, {3, 1}, {4, 1}, {2, 3}, {2, 0}};
+    size_t i;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        H a, b;
+        pwr_touch_rx_t rx;
+        uint8_t body[2] = {cases[i].sel, cases[i].val};
+        int64_t ta = h_linked(&a, US(0)) + US(1);
+        h_init(&b, NULL, US(0)); /* The HTTP side works without any peer. */
+        a.now = ta;
+        rx_frame(&rx, a.s.generation, ta, 2, body, 2);
+        h_rx(&a, &rx);
+        h_http(&b, 2, body, 2, ta);
+        CHECK(b.fx.action.kind == a.fx.action.kind && b.fx.action.on == a.fx.action.on);
+        CHECK(b.fx.action.arrival_us == ta);
+        CHECK(b.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED || a.fx.action.kind == PWR_TOUCH_ACT_NONE);
+    }
+    {
+        H b;
+        uint8_t body[4] = {0x78, 0, 0, 0};
+        h_init(&b, NULL, US(0));
+        h_http(&b, 4, body, 4, US(1));
+        CHECK(b.fx.action.kind == PWR_TOUCH_ACT_DURATION && b.fx.action.seconds == 120);
+        h_http(&b, 5, NULL, 0, US(2));
+        CHECK(b.fx.action.kind == PWR_TOUCH_ACT_ENERGY_RESET);
+    }
+    {
+        H b;
+        uint8_t body[2] = {2, 1};
+        h_init(&b, NULL, US(0));
+        h_http(&b, 2, body, 2, US(1));
+        CHECK(b.fx.action.kind == PWR_TOUCH_ACT_CD_START); /* The documented 9-byte frame aa 02 02 02 01 60 fc 5a a5. */
+    }
+}
+
+/* Contract: cmd 3 over HTTP updates the RAM values that the status frame echoes (bytes 48 and 49, raw with the switch bit), for
+ * the bed and the nozzle, without an owner action, as over ESP-NOW.
+ * Defect it catches: an HTTP path that decodes cmd 3 but drops the limit, so GET /get_power and the next ESP-NOW
+ * status keep the old echo. The ESP-NOW cmd 3 test cannot reach the HTTP event. */
+static void test_http_cmd3_updates_ram_echo(void)
+{
+    H h;
+    pwr_snapshot_t ep = sample_power();
+    pwr_settings_t ec = sample_settings();
+    uint8_t ef[67];
+    uint8_t b[2];
+    h_init(&h, NULL, US(0));
+    b[0] = 0; b[1] = 0x28;
+    h_http(&h, 3, b, 2, US(1));
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.s.bed_limit_raw == 0x28);
+    b[0] = 1; b[1] = 0x65; /* The switch bit is kept. */
+    h_http(&h, 3, b, 2, US(2));
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.s.nozzle_limit_raw == 0x65);
+    pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_raw, h.s.nozzle_limit_raw, "1.1.1.1", ef, 67);
+    CHECK(ef[3 + 48] == 0x28 && ef[3 + 49] == 0x65);
+}
+
+/* Contract: power.touch_limits (API.md): the logic keeps a seen-since-boot flag per index, set only by cmd 3 for that
+ * index and carried with the raw value in the snapshot, and cmd 3 sets the publish effect when it sets the flag or
+ * changes the stored value; an unchanged repeat does not. Over ESP-NOW and over HTTP.
+ * Defect it catches: a flag shared by both indexes (a bed value shows a nozzle limit), a flag missing from the snapshot
+ * (the UI and Home Assistant keep null), a publish on every repeat (the Touch resends cmd 3 every few seconds, so the
+ * state would publish forever), and no publish on a change (the UI stays stale until another event). The echo tests above
+ * check the raw bytes only, and no existing test reads fx.publish after cmd 3. */
+static void test_cmd3_seen_flags_and_publish(void)
+{
+    H h;
+    pwr_touch_rx_t rx;
+    pwr_touch_snapshot_t s;
+    uint8_t b[2];
+    int64_t t;
+    int pass;
+
+    for (pass = 0; pass < 2; pass++) { /* 0: ESP-NOW from the linked peer. 1: HTTP. */
+        if (pass == 0) {
+            t = h_linked(&h, US(0));
+        } else {
+            h_init(&h, NULL, US(0));
+            t = US(0);
+        }
+        s = snap(&h);
+        CHECK(!s.bed_limit_seen && !s.nozzle_limit_seen && !h.s.bed_limit_seen && !h.s.nozzle_limit_seen);
+        b[0] = 0; b[1] = 0x32; /* Bed 25 C, switch off. */
+        if (pass == 0) {
+            rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+            h_rx(&h, &rx);
+        } else {
+            h_http(&h, 3, b, 2, t + US(1));
+        }
+        s = snap(&h);
+        CHECK(h.fx.publish && s.bed_limit_seen && s.bed_limit_raw == 0x32 && !s.nozzle_limit_seen); /* First arrival. */
+        if (pass == 0) {
+            rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+            h_rx(&h, &rx);
+        } else {
+            h_http(&h, 3, b, 2, t + US(2));
+        }
+        CHECK(!h.fx.publish); /* Unchanged repeat. */
+        b[1] = 0x33;          /* Switch turned on. */
+        if (pass == 0) {
+            rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+            h_rx(&h, &rx);
+        } else {
+            h_http(&h, 3, b, 2, t + US(3));
+        }
+        s = snap(&h);
+        CHECK(h.fx.publish && s.bed_limit_raw == 0x33 && !s.nozzle_limit_seen); /* Changed value. */
+        b[0] = 1; b[1] = 0x65; /* Nozzle 50 C, switch on. */
+        if (pass == 0) {
+            rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+            h_rx(&h, &rx);
+        } else {
+            h_http(&h, 3, b, 2, t + US(4));
+        }
+        s = snap(&h);
+        CHECK(h.fx.publish && s.bed_limit_seen && s.nozzle_limit_seen && s.nozzle_limit_raw == 0x65);
+        b[0] = 1; b[1] = 0x00; /* A first value of 0 still counts as seen only if it arrived; here it changes the value. */
+        if (pass == 0) {
+            rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+            h_rx(&h, &rx);
+        } else {
+            h_http(&h, 3, b, 2, t + US(5));
+        }
+        CHECK(h.fx.publish);
+    }
+    /* A first cmd 3 with value 0 (limit 0, switch off) is a real value: the flag alone publishes it. */
+    h_init(&h, NULL, US(0));
+    b[0] = 1; b[1] = 0x00;
+    h_http(&h, 3, b, 2, US(1));
+    s = snap(&h);
+    CHECK(h.fx.publish && s.nozzle_limit_seen && s.nozzle_limit_raw == 0 && !s.bed_limit_seen);
+}
+
+/* Contract: an HTTP frame is not link presence. In DISABLED, HELLO, LINKED, and LOST it changes no link state, does
+ * not set or refresh last_rx or has_rx, does not restore a lost link or clear the pause, and leaves every effect that
+ * talks to the radio empty: no tx, no peer action, no record action, no network request, no pause update. A poll over
+ * HTTP has no effect; credentials give the action but send no link-up; a malformed frame gives a diagnostic only.
+ * Defect it catches: routing the frame through the ESP-NOW admission, which would make the Touch look linked while its
+ * ESP-NOW path is down and would send ESP-NOW traffic for an HTTP request. No existing test sends a frame outside an
+ * envelope, so none checks that the state stays untouched. */
+static void test_http_frame_is_not_link_presence(void)
+{
+    uint8_t b[2] = {2, 1};
+    uint8_t rec[103];
+    int64_t t;
+    int pass;
+    for (pass = 0; pass < 4; pass++) {
+        H h;
+        pwr_touch_logic_t before;
+        if (pass == 0) { h_init(&h, NULL, US(0)); }
+        else if (pass == 1) { h_hello(&h, US(0)); }
+        else if (pass == 2) { h_linked(&h, US(0)); }
+        else { t = h_linked(&h, US(0)); h_tick(&h, t + US(10)); CHECK(h.s.state == PWR_TOUCH_LOST); }
+        before = h.s;
+        h_http(&h, 2, b, 2, US(50));
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CD_START);
+        CHECK(h.fx.tx_count == 0 && !h.fx.net_valid && !h.fx.pause_update && !h.fx.publish);
+        CHECK(!h.fx.peer.add_peer && !h.fx.peer.add_broadcast && h.fx.peer.remove_count == 0 && !h.fx.peer.remove_broadcast);
+        CHECK(h.fx.record.kind == PWR_TOUCH_REC_NONE);
+        CHECK(memcmp(&before, &h.s, sizeof(before)) == 0); /* State, has_rx, last_rx_us, peer, timers: byte-identical. */
+        h_http(&h, 1, NULL, 0, US(51));
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.tx_count == 0 && memcmp(&before, &h.s, sizeof(before)) == 0);
+        cred_rec(rec, "net-x", "pw-x");
+        h_http(&h, 8, rec, 103, US(52));
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CREDENTIALS && h.fx.tx_count == 0 && !h.fx.pause_update);
+        CHECK(memcmp(&before, &h.s, sizeof(before)) == 0); /* No link-up even in HELLO, which sets linkup_sent over ESP-NOW. */
+    }
+    /* An HTTP frame that arrives after the link-loss deadline is due still runs no link timer: the state stays LINKED
+     * and nothing is sent. Defect it catches: the HTTP event falling through to the common timer pass, which would mark
+     * the link lost or send a keepalive for an HTTP request. The passes above never reach a due deadline. */
+    {
+        H h;
+        pwr_touch_logic_t before;
+        uint8_t b2[2] = {2, 1};
+        int64_t t2 = h_linked(&h, US(0));
+        before = h.s;
+        h.now = t2 + US(30); /* Past the 10 s loss deadline and several keepalive slots. */
+        h_http(&h, 2, b2, 2, h.now);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CD_START && h.fx.tx_count == 0 && !h.fx.net_valid);
+        CHECK(memcmp(&before, &h.s, sizeof(before)) == 0 && h.s.state == PWR_TOUCH_LINKED);
+    }
+    {
+        H h;
+        pwr_touch_input_t ev;
+        pwr_touch_logic_t before;
+        h_linked(&h, US(0));
+        before = h.s;
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = PWR_TOUCH_EV_HTTP_FRAME;
+        ev.rx.length = 9;
+        memcpy(ev.rx.data, "\xAA\x02\x02\x02\x01\x60\xFC\x5A\xA6", 9); /* Bad tail. */
+        h_event(&h, &ev);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_FRAME);
+        memcpy(ev.rx.data, "\xAA\x02\x02\x02\x01\x61\xFC\x5A\xA5", 9); /* Bad CRC. */
+        h_event(&h, &ev);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_CRC);
+        CHECK(h.fx.tx_count == 0 && memcmp(&before, &h.s, sizeof(before)) == 0);
+    }
+}
+
 int main(void)
 {
     RUN(test_envelope_goldens);
@@ -2627,7 +2868,7 @@ int main(void)
     RUN(test_status_offsets);
     RUN(test_status_float_encoding_and_unavailable);
     RUN(test_status_ip_bounded);
-    RUN(test_status_mode_limits_and_no_lockout_bits);
+    RUN(test_status_limits_and_no_lockout_bits);
     RUN(test_record_codec);
     RUN(test_texts);
     RUN(test_boot_disabled);
@@ -2688,5 +2929,9 @@ int main(void)
     RUN(test_generated_link_timeline);
     RUN(test_generated_hello_cadence);
     RUN(test_generated_bind_window);
+    RUN(test_http_frame_gives_same_action_as_espnow);
+    RUN(test_http_cmd3_updates_ram_echo);
+    RUN(test_cmd3_seen_flags_and_publish);
+    RUN(test_http_frame_is_not_link_presence);
     REPORT();
 }

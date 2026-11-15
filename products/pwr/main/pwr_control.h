@@ -56,6 +56,13 @@ esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx);
 void pwr_control_touch_rx_drop(void);
 /** Creates the Touch receive queue once. Returns ESP_OK when it exists. Called by the adapter before ESP-NOW starts. */
 esp_err_t pwr_control_touch_rx_open(void);
+/**
+ * Queues one raw AA frame from POST /cmd for the owner, which runs it through the Touch command path. Checks the length,
+ * the frame (head, tail, CRC, payload), and that the Touch adapter runs. Never blocks. Returns true when the frame was
+ * accepted into the queue (a poll is accepted and dropped), false for a malformed frame, a full queue, or an owner
+ * that does not run. Later refusals, such as auto power-off off, show only in the event log.
+ */
+bool pwr_control_touch_http_frame(const uint8_t *frame, size_t len);
 /** Tells the owner that the network started. Sets a flag and wakes the owner, which starts the Touch adapter. */
 void pwr_control_touch_network_ready(void);
 /** Returns the plain-language error text of a refused or failed result. The text is empty for 200 and 202. */
