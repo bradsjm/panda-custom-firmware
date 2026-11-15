@@ -3,7 +3,7 @@ import { computed, signal } from '@preact/signals';
 import { FXS, STATUS_FXS, isPrinterSource, type DeviceSettings, type DeviceState, type Features, type Fx, type Info, type LightState, type LogEvent } from './api/types';
 import { isLightCfg, isLightState, isPowerCfg, isPowerState, resolveCaps, resolveFamily } from './lib/capabilities';
 
-/* Browser storage for UI preferences only: theme, Advanced, selected state, language. Device settings live on the device. */
+/* Browser storage for UI preferences only: theme, selected state, language. Device settings live on the device. */
 export const prefs = {
   /* Reads one stored value, or the default when absent or blocked. */
   get<T>(k: string, d: T): T {
@@ -83,14 +83,6 @@ export function linkDevSection(e: MouseEvent, id: string): void {
 }
 /* Number of setup steps. The LED count and color order are firmware defaults, so setup does not ask for them. */
 export const SETUP_STEPS = 4;
-
-/* Advanced switch: on shows the [data-adv-only] blocks. */
-export const adv = signal(prefs.get('adv', false));
-/* Turns Advanced on or off and keeps the choice in the browser. */
-export function setAdvanced(v: boolean): void {
-  adv.value = v;
-  prefs.set('adv', v);
-}
 
 /* The chosen theme mode. */
 export type Scheme = 'system' | 'light' | 'dark';

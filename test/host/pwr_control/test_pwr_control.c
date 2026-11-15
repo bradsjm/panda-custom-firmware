@@ -75,8 +75,6 @@ static void test_auto_off_is_stored_only_no_spontaneous_countdown(void)
     sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
     r = sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_HA, true, 0);
     CHECK(r.status == 200 && s.l.settings.auto_off && s.last_fx.settings_apply);
-    s.l.settings.auto_off_bed_c = 60;
-    s.l.settings.auto_off_nozzle_c = 200 > 127 ? 127 : 200;
     for (int i = 0; i < 5000; i++) {
         s.now += US(1);
         pwr_logic_tick(&s.l, s.now, &fx);
@@ -653,29 +651,16 @@ static void test_emergency_during_lockout_invalidates_queued_on(void)
 
 /* ---------------------------------------------------------------- Touch-origin owner commands (phase 4) */
 
-/* Justification. Invariant: the Touch limit and duration commands change only their own stored field, never start a
- * countdown, never touch an output, and are refused during OTA. Defect it catches: mapping a duration or limit command
- * onto countdown_start (the contract forbids it) or rewriting a sibling setting. Why no existing test covers it:
- * these command kinds are new in phase 4. */
-static void test_touch_limit_and_duration_commands(void)
+/* Justification. Invariant: the Touch duration command changes only countdown_s, never starts a countdown, never
+ * touches an output, and is refused during OTA. Defect it catches: mapping a duration command onto countdown_start
+ * (the contract forbids it) or rewriting a sibling setting. Why no existing test covers it: this command kind is new
+ * in phase 4. */
+static void test_touch_duration_command(void)
 {
     sim_t s;
     pwr_result_t r;
-    uint8_t nozzle;
     fresh(&s);
     sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
-    nozzle = s.l.settings.auto_off_nozzle_c;
-    r = sim_cmd(&s, PWR_CMD_BED_LIMIT_SET, PWR_SRC_TOUCH, false, 20);
-    CHECK(r.status == 200 && s.last_fx.settings_apply && s.l.settings.auto_off_bed_c == 20);
-    CHECK(s.l.settings.auto_off_nozzle_c == nozzle && s.l.cd == PWR_CD_IDLE && !s.last_fx.relay_apply);
-    r = sim_cmd(&s, PWR_CMD_NOZZLE_LIMIT_SET, PWR_SRC_TOUCH, false, 50);
-    CHECK(r.status == 200 && s.l.settings.auto_off_nozzle_c == 50 && s.l.settings.auto_off_bed_c == 20);
-    r = sim_cmd(&s, PWR_CMD_BED_LIMIT_SET, PWR_SRC_TOUCH, false, 127);
-    CHECK(r.status == 200 && s.l.settings.auto_off_bed_c == 127);
-    r = sim_cmd(&s, PWR_CMD_BED_LIMIT_SET, PWR_SRC_TOUCH, false, 128);
-    CHECK(r.status == 400 && r.reason == PWR_REASON_BAD_INPUT && s.l.settings.auto_off_bed_c == 127 && !s.last_fx.settings_apply);
-    r = sim_cmd(&s, PWR_CMD_NOZZLE_LIMIT_SET, PWR_SRC_TOUCH, false, 128);
-    CHECK(r.status == 400 && s.l.settings.auto_off_nozzle_c == 50);
     r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 120);
     CHECK(r.status == 200 && s.l.settings.countdown_s == 120 && s.l.cd == PWR_CD_IDLE && s.last_fx.settings_apply);
     CHECK(s.l.relay && s.gpio_relay);                                  /* No output effect and no countdown start. */
@@ -689,10 +674,8 @@ static void test_touch_limit_and_duration_commands(void)
     sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_HA, false, 30);
     r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 60);
     CHECK(r.status == 200 && s.l.cd == PWR_CD_RUNNING && s.l.cd_remaining_us == 30 * 1000000LL);
-    /* OTA refuses all three. */
+    /* OTA refuses the duration command and the bind commands. */
     pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
-    r = sim_cmd(&s, PWR_CMD_BED_LIMIT_SET, PWR_SRC_TOUCH, false, 20); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
-    r = sim_cmd(&s, PWR_CMD_NOZZLE_LIMIT_SET, PWR_SRC_TOUCH, false, 20); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
     r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_TOUCH, false, 20); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
     r = sim_cmd(&s, PWR_CMD_TOUCH_BIND_START, PWR_SRC_WEB, false, 0); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
     r = sim_cmd(&s, PWR_CMD_TOUCH_UNBIND, PWR_SRC_HA, false, 0); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
@@ -1029,7 +1012,7 @@ int main(void)
     RUN(test_source_labels_in_effects);
     RUN(test_pending_emergency_runs_before_command);
     RUN(test_emergency_during_lockout_invalidates_queued_on);
-    RUN(test_touch_limit_and_duration_commands);
+    RUN(test_touch_duration_command);
     RUN(test_touch_link_commands_have_no_power_effect);
     RUN(test_touch_admission_uses_arrival_time_and_epoch);
     RUN(test_snapshot_fields_and_ages);

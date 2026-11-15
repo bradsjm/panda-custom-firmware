@@ -4,7 +4,7 @@
  * the contract of products/pwr/API.md.
  *
  * Memory: the discovery components are built as one raw JSON text each (cJSON_AddRawToObject), not as a tree of nodes,
- * because a node tree of 27 components would cost several times the text size on the ESP32-C2.
+ * because a node tree of 25 components would cost several times the text size on the ESP32-C2.
  * Owner: PWR integration. Contract: phase3-contract.md section 7, DESIGN.md section 12.
  */
 #include <math.h>
@@ -27,7 +27,10 @@ static const char *TAG = "ps_ha";
 /** Size of the buffer that holds one component text in bytes. */
 #define COMPONENT_BUF 1024
 
-/** One discovery component of the power family. */
+/**
+ * One discovery component of the power family. Its JSON keys use the Home Assistant MQTT discovery abbreviations
+ * (homeassistant/components/mqtt/abbreviations.py), which HA expands in every component of a device-based document.
+ */
 typedef struct {
     const char *id;       /**< Object id: map key, unique id suffix, and topic prefix. */
     const char *platform; /**< Home Assistant platform. */
@@ -38,17 +41,17 @@ typedef struct {
     const char *avail;    /**< Jinja condition that must hold for the entity to be available, or NULL for the device only. */
 } ha_component_t;
 
-/** Members of every switch: the payloads and states. */
-#define SWITCH_EXTRA "\"payload_on\":\"ON\",\"payload_off\":\"OFF\",\"state_on\":\"ON\",\"state_off\":\"OFF\""
+/** Members of every switch: the payloads and states, as abbreviated keys. */
+#define SWITCH_EXTRA "\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"stat_on\":\"ON\",\"stat_off\":\"OFF\""
 /** Members of every config entity. */
-#define CONFIG_EXTRA "\"entity_category\":\"config\""
+#define CONFIG_EXTRA "\"ent_cat\":\"config\""
 /** Template of a power limit number: an unset limit shows as the reset payload. */
 #define LIMIT_TEMPLATE(key) \
     "{{ value_json.config." key " if value_json.config." key " is not none else 'None' }}"
 /** Template of a binary sensor member. */
 #define ON_OFF(expr) "{{ 'ON' if " expr " else 'OFF' }}"
 
-/** The 27 power components in discovery order: the 23 of phase 3, then the four Touch components. The ids are final. */
+/** The 25 power components in discovery order: 21 power components, then the four Touch components. The ids are final. */
 static const ha_component_t s_components[] = {
     {"relay", "switch", "Relay", ON_OFF("value_json.power.relay"), "/relay/set", SWITCH_EXTRA, NULL},
     {"usb1", "switch", "USB1", ON_OFF("value_json.power.usb1"), "/usb1/set", SWITCH_EXTRA,
@@ -58,84 +61,74 @@ static const ha_component_t s_components[] = {
     {"auto_off", "switch", "Auto power-off", ON_OFF("value_json.power.auto_off"), "/auto_off/set",
      SWITCH_EXTRA "," CONFIG_EXTRA, NULL},
     {"voltage", "sensor", "Voltage", "{{ value_json.power.meter.voltage_v }}", NULL,
-     "\"device_class\":\"voltage\",\"unit_of_measurement\":\"V\",\"state_class\":\"measurement\"",
+     "\"dev_cla\":\"voltage\",\"unit_of_meas\":\"V\",\"stat_cla\":\"measurement\"",
      "value_json.power.meter.voltage_v is not none"},
     {"current", "sensor", "Current", "{{ value_json.power.meter.current_a }}", NULL,
-     "\"device_class\":\"current\",\"unit_of_measurement\":\"A\",\"state_class\":\"measurement\"",
+     "\"dev_cla\":\"current\",\"unit_of_meas\":\"A\",\"stat_cla\":\"measurement\"",
      "value_json.power.meter.current_a is not none"},
     {"power", "sensor", "Power", "{{ value_json.power.meter.power_w }}", NULL,
-     "\"device_class\":\"power\",\"unit_of_measurement\":\"W\",\"state_class\":\"measurement\"",
+     "\"dev_cla\":\"power\",\"unit_of_meas\":\"W\",\"stat_cla\":\"measurement\"",
      "value_json.power.meter.power_w is not none"},
     {"frequency", "sensor", "Frequency", "{{ value_json.power.meter.frequency_hz }}", NULL,
-     "\"device_class\":\"frequency\",\"unit_of_measurement\":\"Hz\",\"state_class\":\"measurement\"",
+     "\"dev_cla\":\"frequency\",\"unit_of_meas\":\"Hz\",\"stat_cla\":\"measurement\"",
      "value_json.power.meter.frequency_hz is not none"},
     {"energy", "sensor", "Energy", "{{ value_json.power.meter.energy_kwh }}", NULL,
-     "\"device_class\":\"energy\",\"unit_of_measurement\":\"kWh\",\"state_class\":\"total_increasing\"",
+     "\"dev_cla\":\"energy\",\"unit_of_meas\":\"kWh\",\"stat_cla\":\"total_increasing\"",
      "value_json.power.meter.energy_kwh is not none"},
     {"countdown_s", "number", "Countdown duration", "{{ value_json.config.countdown_s }}", "/countdown_s/set",
-     "\"min\":1,\"max\":86400,\"step\":1,\"mode\":\"box\",\"device_class\":\"duration\","
-     "\"unit_of_measurement\":\"s\"," CONFIG_EXTRA,
+     "\"min\":1,\"max\":86400,\"step\":1,\"mode\":\"box\",\"dev_cla\":\"duration\","
+     "\"unit_of_meas\":\"s\"," CONFIG_EXTRA,
      NULL},
     {"countdown_left", "sensor", "Countdown remaining", "{{ value_json.power.countdown_left_s }}", NULL,
-     "\"device_class\":\"duration\",\"unit_of_measurement\":\"s\",\"state_class\":\"measurement\"", NULL},
-    {"start_countdown", "button", "Start countdown", NULL, "/start_countdown/press", "\"payload_press\":\"PRESS\"", NULL},
-    {"cancel_countdown", "button", "Cancel countdown", NULL, "/cancel_countdown/press", "\"payload_press\":\"PRESS\"",
+     "\"dev_cla\":\"duration\",\"unit_of_meas\":\"s\",\"stat_cla\":\"measurement\"", NULL},
+    {"start_countdown", "button", "Start countdown", NULL, "/start_countdown/press", "\"pl_prs\":\"PRESS\"", NULL},
+    {"cancel_countdown", "button", "Cancel countdown", NULL, "/cancel_countdown/press", "\"pl_prs\":\"PRESS\"",
      NULL},
     {"energy_reset", "button", "Reset energy", NULL, "/energy_reset/press",
-     "\"payload_press\":\"PRESS\"," CONFIG_EXTRA, NULL},
-    {"auto_off_bed_c", "number", "Auto power-off bed limit", "{{ value_json.config.auto_off_bed_c }}",
-     "/auto_off_bed_c/set",
-     "\"min\":0,\"max\":127,\"step\":1,\"mode\":\"box\",\"device_class\":\"temperature\","
-     "\"unit_of_measurement\":\"\\u00b0C\"," CONFIG_EXTRA,
-     NULL},
-    {"auto_off_nozzle_c", "number", "Auto power-off nozzle limit", "{{ value_json.config.auto_off_nozzle_c }}",
-     "/auto_off_nozzle_c/set",
-     "\"min\":0,\"max\":127,\"step\":1,\"mode\":\"box\",\"device_class\":\"temperature\","
-     "\"unit_of_measurement\":\"\\u00b0C\"," CONFIG_EXTRA,
-     NULL},
+     "\"pl_prs\":\"PRESS\"," CONFIG_EXTRA, NULL},
     {"limit_w", "number", "Overpower limit", LIMIT_TEMPLATE("limit_w"), "/limit_w/set",
-     "\"min\":10,\"max\":3000,\"step\":1,\"mode\":\"box\",\"device_class\":\"power\",\"unit_of_measurement\":\"W\","
+     "\"min\":10,\"max\":3000,\"step\":1,\"mode\":\"box\",\"dev_cla\":\"power\",\"unit_of_meas\":\"W\","
      CONFIG_EXTRA,
      NULL},
     {"sustained_w", "number", "Sustained-load limit", LIMIT_TEMPLATE("sustained_w"), "/sustained_w/set",
-     "\"min\":10,\"max\":3000,\"step\":1,\"mode\":\"box\",\"device_class\":\"power\",\"unit_of_measurement\":\"W\","
+     "\"min\":10,\"max\":3000,\"step\":1,\"mode\":\"box\",\"dev_cla\":\"power\",\"unit_of_meas\":\"W\","
      CONFIG_EXTRA,
      NULL},
     {"limit_s", "number", "Overpower time", "{{ value_json.config.limit_s }}", "/limit_s/set",
-     "\"min\":5,\"max\":600,\"step\":1,\"mode\":\"box\",\"device_class\":\"duration\",\"unit_of_measurement\":\"s\","
+     "\"min\":5,\"max\":600,\"step\":1,\"mode\":\"box\",\"dev_cla\":\"duration\",\"unit_of_meas\":\"s\","
      CONFIG_EXTRA,
      NULL},
     {"sustained_min", "number", "Sustained-load time", "{{ value_json.config.sustained_min }}", "/sustained_min/set",
-     "\"min\":1,\"max\":240,\"step\":1,\"mode\":\"box\",\"device_class\":\"duration\",\"unit_of_measurement\":\"min\","
+     "\"min\":1,\"max\":240,\"step\":1,\"mode\":\"box\",\"dev_cla\":\"duration\",\"unit_of_meas\":\"min\","
      CONFIG_EXTRA,
      NULL},
     {"protect_tripped", "binary_sensor", "Protection tripped", ON_OFF("value_json.power.protect.lockout"), NULL,
-     "\"payload_on\":\"ON\",\"payload_off\":\"OFF\",\"device_class\":\"problem\","
-     "\"json_attributes_template\":\"{% set t = value_json.power.protect.trip %}"
+     "\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"dev_cla\":\"problem\","
+     "\"json_attr_tpl\":\"{% set t = value_json.power.protect.trip %}"
      "{{ {'check': t.check if t else none, 'value': t.value if t else none, 'unit': t.unit if t else none, "
      "'uptime_s': t.uptime_s if t else none, 'persist_ok': value_json.power.protect.persist_ok} | tojson }}\"",
      NULL},
     {"protect_alert", "sensor", "Protection alert",
      "{{ value_json.power.protect.alerts[0] if value_json.power.protect.alerts | length > 0 else 'none' }}", NULL,
-     "\"device_class\":\"enum\",\"options\":[\"none\",\"welded_relay\",\"meter_fail\"],"
-     "\"entity_category\":\"diagnostic\"",
+     "\"dev_cla\":\"enum\",\"ops\":[\"none\",\"welded_relay\",\"meter_fail\"],"
+     "\"ent_cat\":\"diagnostic\"",
      NULL},
-    {"protect_trip", "button", "Emergency off", NULL, "/protect_trip/press", "\"payload_press\":\"PRESS\"", NULL},
+    {"protect_trip", "button", "Emergency off", NULL, "/protect_trip/press", "\"pl_prs\":\"PRESS\"", NULL},
     {"touch_state", "sensor", "Touch link", "{{ value_json.power.touch.state }}", NULL,
-     "\"device_class\":\"enum\",\"options\":[\"disabled\",\"binding\",\"hello\",\"linked\",\"lost\"],"
-     "\"entity_category\":\"diagnostic\","
-     "\"json_attributes_template\":\"{% set t = value_json.power.touch %}"
+     "\"dev_cla\":\"enum\",\"ops\":[\"disabled\",\"binding\",\"hello\",\"linked\",\"lost\"],"
+     "\"ent_cat\":\"diagnostic\","
+     "\"json_attr_tpl\":\"{% set t = value_json.power.touch %}"
      "{{ {'channel': t.channel, 'wifi_channel': t.wifi_channel, 'channel_conflict': t.channel_conflict, "
      "'last_rx_s': t.last_rx_s, 'persist_ok': t.persist_ok, 'error': t.error} | tojson }}\"",
      NULL},
     {"touch_problem", "binary_sensor", "Touch link problem",
      ON_OFF("value_json.power.touch.state == 'lost' or value_json.power.touch.channel_conflict or "
             "value_json.power.touch.error != '' or not value_json.power.touch.persist_ok"),
-     NULL, "\"payload_on\":\"ON\",\"payload_off\":\"OFF\",\"device_class\":\"problem\",\"entity_category\":\"diagnostic\"",
+     NULL, "\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"dev_cla\":\"problem\",\"ent_cat\":\"diagnostic\"",
      NULL},
     {"touch_bind_start", "button", "Touch bind", NULL, "/touch_bind_start/press",
-     "\"payload_press\":\"PRESS\"," CONFIG_EXTRA, NULL},
-    {"touch_unbind", "button", "Touch unbind", NULL, "/touch_unbind/press", "\"payload_press\":\"PRESS\"," CONFIG_EXTRA,
+     "\"pl_prs\":\"PRESS\"," CONFIG_EXTRA, NULL},
+    {"touch_unbind", "button", "Touch unbind", NULL, "/touch_unbind/press", "\"pl_prs\":\"PRESS\"," CONFIG_EXTRA,
      NULL},
 };
 /** Number of power components. */
@@ -144,9 +137,10 @@ static const ha_component_t s_components[] = {
 /** Heap workspace of the component builder: the component text and the topics, so they take no publisher stack. */
 typedef struct {
     char text[COMPONENT_BUF]; /**< JSON text of the component under construction. */
-    char state[64];           /**< State topic. */
-    char avail[64];           /**< Device availability topic. */
-    char command[80];         /**< Command topic of the component. */
+    char base[48];            /**< Base topic that the "~" member of a component stands for. */
+    char state[64];           /**< Full state topic. */
+    char avail[64];           /**< Full device availability topic. */
+    char command[80];         /**< Command topic of the component, full or with the "~" prefix. */
     char uid[48];             /**< Unique id of the component. */
 } ha_ws_t;
 
@@ -170,41 +164,55 @@ static bool append(ha_ws_t *w, int *n, const char *fmt, ...)
     return true;
 }
 
-/** Builds the JSON text of one component into w->text. Returns false when the text does not fit. */
+/**
+ * Builds the JSON text of one component into w->text. Returns false when the text does not fit. A component with two
+ * or more topics sets "~" to the base topic and writes each topic as "~" plus its suffix: HA expands that in each topic
+ * of the component, including its availability entries. A component with fewer topics would grow, so it keeps full
+ * topics.
+ */
 static bool build_component(ha_ws_t *w, const ha_component_t *c)
 {
-    int n = 0; /* Characters written so far. */
+    int n = 0;                                                      /* Characters written so far. */
+    bool attrs = c->extra != NULL && strstr(c->extra, "\"json_attr_tpl\"") != NULL; /* True when a template reads state. */
+    int topics = (c->value != NULL ? 1 : 0) + (c->command != NULL ? 1 : 0) + (c->avail != NULL ? 2 : 0) +
+                 (attrs ? 1 : 0);                                   /* Topics that the component writes. */
+    bool based = topics >= 2;                                       /* True when topics use the "~" base. */
+    const char *state = based ? "~/state" : w->state;               /* State topic as written. */
+    const char *avail = based ? "~/availability" : w->avail;        /* Availability topic as written. */
 
     pd_ha_unique_id(w->uid, sizeof(w->uid), c->id);
-    if (!append(w, &n, "{\"platform\":\"%s\",\"name\":\"%s\",\"unique_id\":\"%s\"", c->platform, c->name, w->uid)) {
+    if (!append(w, &n, "{\"p\":\"%s\",\"name\":\"%s\",\"uniq_id\":\"%s\"", c->platform, c->name, w->uid)) {
         return false;
     }
-    if (c->value != NULL &&
-        !append(w, &n, ",\"state_topic\":\"%s\",\"value_template\":\"%s\"", w->state, c->value)) {
+    if (based && !append(w, &n, ",\"~\":\"%s\"", w->base)) {
+        return false;
+    }
+    if (c->value != NULL && !append(w, &n, ",\"stat_t\":\"%s\",\"val_tpl\":\"%s\"", state, c->value)) {
         return false;
     }
     if (c->command != NULL) {
-        pd_ha_topic(w->command, sizeof(w->command), c->command);
-        if (!append(w, &n, ",\"command_topic\":\"%s\"", w->command)) {
+        if (based) {
+            snprintf(w->command, sizeof(w->command), "~%s", c->command);
+        } else {
+            pd_ha_topic(w->command, sizeof(w->command), c->command);
+        }
+        if (!append(w, &n, ",\"cmd_t\":\"%s\"", w->command)) {
             return false;
         }
     }
-    if (c->extra != NULL) {
-        if (!append(w, &n, ",%s", c->extra)) {
-            return false;
-        }
-        /* An attributes template needs the topic it reads: the state topic. */
-        if (strstr(c->extra, "\"json_attributes_template\"") != NULL &&
-            !append(w, &n, ",\"json_attributes_topic\":\"%s\"", w->state)) {
-            return false;
-        }
+    if (c->extra != NULL && !append(w, &n, ",%s", c->extra)) {
+        return false;
+    }
+    /* An attributes template needs the topic it reads: the state topic. */
+    if (attrs && !append(w, &n, ",\"json_attr_t\":\"%s\"", state)) {
+        return false;
     }
     if (c->avail != NULL &&
         !append(w, &n,
-                ",\"availability\":[{\"topic\":\"%s\"},{\"topic\":\"%s\",\"value_template\":"
-                "\"{{ 'online' if %s else 'offline' }}\",\"payload_available\":\"online\","
-                "\"payload_not_available\":\"offline\"}],\"availability_mode\":\"all\"",
-                w->avail, w->state, c->avail)) {
+                ",\"avty\":[{\"topic\":\"%s\"},{\"topic\":\"%s\",\"val_tpl\":"
+                "\"{{ 'online' if %s else 'offline' }}\",\"pl_avail\":\"online\","
+                "\"pl_not_avail\":\"offline\"}],\"avty_mode\":\"all\"",
+                avail, state, c->avail)) {
         return false;
     }
     return append(w, &n, "}");
@@ -221,15 +229,12 @@ bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components,
     if (stage != PD_EXT_HA_COMPONENTS_LIGHT) {
         return true; /* No printer components and no identify button. */
     }
-    if (removal_stubs) {
-        /* Every power entity always exists, so nothing is absent that a stub could remove. The stub pass adds none, and
-         * the populated pass that follows carries all of them. */
-        return true;
-    }
+    (void)removal_stubs; /* The core never asks the power family for removal stubs. */
     w = malloc(sizeof(*w));
     if (w == NULL) {
         return false;
     }
+    pd_ha_topic(w->base, sizeof(w->base), "");
     pd_ha_topic(w->state, sizeof(w->state), "/state");
     pd_ha_topic(w->avail, sizeof(w->avail), "/availability");
     for (i = 0; ok && i < COMPONENT_COUNT; i++) {
@@ -268,8 +273,6 @@ bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_e
     }
     config = cJSON_AddObjectToObject(root, "config");
     return config != NULL && pd_ha_add_num(config, "countdown_s", (double)settings->pwr.countdown_s) &&
-           pd_ha_add_num(config, "auto_off_bed_c", (double)settings->pwr.auto_off_bed_c) &&
-           pd_ha_add_num(config, "auto_off_nozzle_c", (double)settings->pwr.auto_off_nozzle_c) &&
            add_limit(config, "limit_w", settings->pwr.protect.limit_w) &&
            pd_ha_add_num(config, "limit_s", (double)settings->pwr.protect.limit_s) &&
            add_limit(config, "sustained_w", settings->pwr.protect.sustained_w) &&
@@ -313,8 +316,6 @@ static const ha_topic_t s_topics[] = {
     {"/usb1_follow/set", HA_SWITCH, PWR_CMD_FOLLOW_SET, NULL, NULL, 0, 0, false, false},
     {"/auto_off/set", HA_SWITCH, PWR_CMD_AUTO_OFF_SET, NULL, NULL, 0, 0, false, false},
     {"/countdown_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, NULL, "countdown_s", 1, 86400, true, false},
-    {"/auto_off_bed_c/set", HA_NUMBER, PWR_CMD_RELAY_SET, NULL, "auto_off_bed_c", 0, 127, true, false},
-    {"/auto_off_nozzle_c/set", HA_NUMBER, PWR_CMD_RELAY_SET, NULL, "auto_off_nozzle_c", 0, 127, true, false},
     {"/limit_w/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "limit_w", 10, 3000, false, true},
     {"/sustained_w/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "sustained_w", 10, 3000, false, true},
     {"/limit_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "limit_s", 5, 600, true, false},

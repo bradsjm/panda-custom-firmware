@@ -309,7 +309,8 @@ static void tx_send(const pwr_touch_tx_t *tx)
         if (s_src_power == NULL || s_src_settings == NULL || s_src_ip == NULL) {
             return;
         }
-        frame_n = pwr_touch_encode_status(s_src_power, s_src_settings, s_src_ip, s_logic.have_peer, s_frame,
+        frame_n = pwr_touch_encode_status(s_src_power, s_src_settings, s_logic.bed_limit_c,
+                                          s_logic.nozzle_limit_c, s_src_ip, s_logic.have_peer, s_frame,
                                           sizeof(s_frame));
         n = pwr_touch_encode_message(tx->kind, tx->dest, s_frame, frame_n, s_msg, sizeof(s_msg));
     } else {

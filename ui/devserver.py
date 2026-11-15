@@ -979,8 +979,8 @@ def pwr_defaults(setup: bool) -> dict:
                  "ap_ssid": "PandaPWR-DAF0", "ap_password": "987654321", "ap_ip": "192.168.254.1"},
         "ha": {"enabled": not setup, "host": "" if setup else "192.168.1.10", "port": 1883, "user": "" if setup else "panda",
                "password": "" if setup else "mqttpass", "discovery": True},
-        "pwr": {"relay_boot": "last", "usb1_follow": False, "auto_off": False, "countdown_s": 60, "auto_off_bed_c": 0,
-                "auto_off_nozzle_c": 0, "touch": {"link_priority": "wifi"},
+        "pwr": {"relay_boot": "last", "usb1_follow": False, "auto_off": False, "countdown_s": 60,
+                "touch": {"link_priority": "wifi"},
                 "protect": {"limit_w": None, "limit_s": 30, "sustained_w": None, "sustained_min": 20, "meter_fail_off": True,
                             "meter_fail_min": 10}},
     }
@@ -1127,8 +1127,6 @@ def pwr_patch(cfg: dict, doc) -> None:
         p["usb1_follow"] = pwr_bool(sec, "pwr.", "usb1_follow", p["usb1_follow"])
         p["auto_off"] = pwr_bool(sec, "pwr.", "auto_off", p["auto_off"])
         p["countdown_s"] = pwr_uint(sec, "pwr.", "countdown_s", 1, 86400, p["countdown_s"])
-        p["auto_off_bed_c"] = pwr_uint(sec, "pwr.", "auto_off_bed_c", 0, 127, p["auto_off_bed_c"])
-        p["auto_off_nozzle_c"] = pwr_uint(sec, "pwr.", "auto_off_nozzle_c", 0, 127, p["auto_off_nozzle_c"])
         t = pwr_section(sec, "touch")
         if t is not None:
             p["touch"]["link_priority"] = pwr_enum(t, "pwr.touch.", "link_priority", ("wifi", "touch"), p["touch"]["link_priority"])

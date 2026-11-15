@@ -110,8 +110,6 @@ A power document has the core members and one `pwr` section. It has no `source`,
     "usb1_follow": false,
     "auto_off": false,
     "countdown_s": 60,
-    "auto_off_bed_c": 0,
-    "auto_off_nozzle_c": 0,
     "touch": { "link_priority": "wifi" },
     "protect": {
       "limit_w": null,
@@ -139,7 +137,6 @@ A power document has the core members and one `pwr` section. It has no `source`,
 | `pwr.usb1_follow` | bool | `false` |
 | `pwr.auto_off` | bool | `false` |
 | `pwr.countdown_s` | integer 1..86400 | `60` |
-| `pwr.auto_off_bed_c`, `pwr.auto_off_nozzle_c` | integer 0..127 | `0` |
 | `pwr.touch.link_priority` | `"wifi"`, `"touch"` | `"wifi"` |
 | `pwr.protect.limit_w`, `pwr.protect.sustained_w` | `null` (off), or a finite number 10..3000 | `null` |
 | `pwr.protect.limit_s` | integer 5..600 | `30` |
@@ -157,8 +154,10 @@ station does not join an access point off the Touch channel, and the radio stays
 setup hotspot shares the held channel. A change of the setting takes effect at once and keeps the peer.
 It never erases the saved network or forces the hotspot on.
 
-`pwr.auto_off` and the two `auto_off_*_c` limits are stored and echoed. The PWR does not act on them.
-They do not start a countdown. A countdown starts only from an explicit command.
+`pwr.auto_off` is stored and echoed. The PWR does not act on it. It does not start a countdown. A countdown
+starts only from an explicit command.
+The old members `pwr.auto_off_bed_c` and `pwr.auto_off_nozzle_c` are ignored in a POST, an imported file, and a
+stored record. They are never written back.
 
 ### Change groups
 
@@ -395,7 +394,7 @@ one device.
 The unique id of a power entity is `panda_pwr_<mac12>_<object id>`. The broker last will publishes
 `offline` on the availability topic. The device publishes `online` after a connect.
 
-The power extension publishes 23 components, in this discovery order:
+The power extension publishes 21 components, in this discovery order:
 
 | Object id | Platform | Name | State value | Command topic or availability |
 |---|---|---|---|---|
@@ -413,8 +412,6 @@ The power extension publishes 23 components, in this discovery order:
 | `start_countdown` | button | Start countdown | None | `<base>/start_countdown/press` |
 | `cancel_countdown` | button | Cancel countdown | None | `<base>/cancel_countdown/press` |
 | `energy_reset` | button, config | Reset energy | None | `<base>/energy_reset/press` |
-| `auto_off_bed_c` | number, config | Auto power-off bed limit | `config.auto_off_bed_c`, °C | `<base>/auto_off_bed_c/set`, 0..127 |
-| `auto_off_nozzle_c` | number, config | Auto power-off nozzle limit | `config.auto_off_nozzle_c`, °C | `<base>/auto_off_nozzle_c/set`, 0..127 |
 | `limit_w` | number, config | Overpower limit | `config.limit_w`, W | `<base>/limit_w/set`, 10..3000, or empty to disable |
 | `sustained_w` | number, config | Sustained-load limit | `config.sustained_w`, W | `<base>/sustained_w/set`, 10..3000, or empty to disable |
 | `limit_s` | number, config | Overpower time | `config.limit_s`, s | `<base>/limit_s/set`, 5..600 |
@@ -428,7 +425,7 @@ The power extension publishes 23 components, in this discovery order:
 and energy sensors add the condition that their own value is not null. An unavailable entity keeps
 its last value in Home Assistant until the state changes again.
 
-The 17 subscribed command topics are exact, with no wildcard:
+The 15 subscribed command topics are exact, with no wildcard:
 
 ```
 <base>/relay/set
@@ -436,8 +433,6 @@ The 17 subscribed command topics are exact, with no wildcard:
 <base>/usb1_follow/set
 <base>/auto_off/set
 <base>/countdown_s/set
-<base>/auto_off_bed_c/set
-<base>/auto_off_nozzle_c/set
 <base>/limit_w/set
 <base>/sustained_w/set
 <base>/limit_s/set
@@ -482,7 +477,7 @@ The state topic publishes one document with three members:
                         "profile": {"peak_w": null, "above_limit_s": 0,
                                     "above_sustained_min": 0, "avg_1m_w": null}},
             "relay_persist_ok": true},
-  "config": {"countdown_s": 60, "auto_off_bed_c": 0, "auto_off_nozzle_c": 0,
+  "config": {"countdown_s": 60,
              "limit_w": null, "limit_s": 30, "sustained_w": null, "sustained_min": 20},
   "system": {"rssi": -52, "ip": "192.168.1.57", "uptime_s": 1234}
 }
@@ -492,10 +487,14 @@ The state topic publishes one document with three members:
 entities with the stored settings. An unset `limit_w` or `sustained_w` is null, and its number entity
 shows the unknown state. `system.rssi` is null while the station is down.
 
-The discovery document has no removal stubs: every power entity exists in every source and every
-mode, so the stub pass adds nothing and the second pass carries all 27 components.
+The PWR publishes one retained discovery document (QoS 1) with no removal stubs: every power entity exists
+in every mode. Home Assistant removes a component that an updated document omits, so the former
+`auto_off_bed_c` and `auto_off_nozzle_c` numbers disappear after the first publish of this version. The
+components use the Home Assistant discovery abbreviations (`p`, `uniq_id`, `stat_t`, `cmd_t`, `val_tpl`,
+`avty`, and the others of its table), and a component with two or more topics uses the `~` base topic
+`panda_pwr/<mac12>`. Home Assistant expands both, so the entities and topics are unchanged.
 
-The 27 components are the 23 of phase 3, then four appended Touch components: `touch_state` (a diagnostic
+The 25 components are the 21 above, then four appended Touch components: `touch_state` (a diagnostic
 enum sensor of `power.touch.state`, with the channels, conflict, age, persistence flag, and error as
 attributes), `touch_problem` (a diagnostic problem binary sensor, true for `lost`, a channel conflict, a
 nonempty error, or a failed persistence), and the config buttons `touch_bind_start` and `touch_unbind`.
@@ -581,7 +580,7 @@ low byte first (verified). A rejected message has no effect and does not refresh
 | 2 selector 2 value 0 or 2 | Cancel the Touch-owned countdown | decoded, bench pending |
 | 2 selector 2 above 3 | Accepted and ignored | decoded |
 | 2 selector 1 value 0 | Auto-off off. It also ends a Touch-owned countdown. | decoded |
-| 3 index 0 or 1 | Bed or nozzle limit in degrees C: bits 1 to 7 of the value (the value shifted right by one) | observed |
+| 3 index 0 or 1 | Bed or nozzle limit in degrees C: bits 1 to 7 of the value (the value shifted right by one). The firmware keeps the last value of each index in RAM only and echoes it in the status frame. Nothing is saved or shown, and both echo 0 after a restart until the Touch sends cmd 3 again | observed |
 | 3 with bit 0 set | Same as bit 0 clear: the limit is bits 1 to 7. Bit 0 is a per-channel flag of unknown use; it is ignored and stored nowhere, and the status frame echoes the limit with bit 0 clear | decoded |
 | 4 four-byte duration, 1 to 86400 | Saves `pwr.countdown_s`. It never starts a countdown | verified examples |
 | 5 | Energy reset. It is not an unbind | observed |
@@ -589,7 +588,7 @@ low byte first (verified). A rejected message has no effect and does not refresh
 
 The status frame holds the relay in bit 0 of byte 0, the station IPv4 text (`0.0.0.0` while the station is
 down), voltage, current, power, energy, and frequency as little-endian float32, the relay, auto-off, mode,
-USB1, and follow bytes, the two limits multiplied by 2, and the duration twice. Mode is 2 while a peer is
+USB1, and follow bytes, the two cmd 3 limits multiplied by 2 (bytes 48 and 49), and the duration twice. Mode is 2 while a peer is
 bound. An unavailable or non-finite value is zero in the frame and null in HTTP and Home Assistant. Energy
 is the committed total in the frame, and zero while it is null. The frame carries no lockout, trip, persistence, or
 channel conflict bit: the Touch cannot show them. An explicit Touch relay on after a trip clears the
@@ -727,10 +726,7 @@ when the device reports the `touch` feature.
 - **Countdown.** The state line (Idle, Running, or Paused) with the time left while one runs, a **Duration** field in
   seconds with its error under it, **Start countdown** or **Restart countdown**, **Cancel countdown** while one runs,
   and **Save as default**. The hint under the state names what switches the relay off.
-- **Auto power-off.** The switch, then the **Bed limit** and **Hotend limit** fields in °C. The fields and the switch
-  use one save line: a primary **Save**, disabled until a field differs from the saved value, a **Discard** that shows
-  only with a change, and the hint **Unsaved changes**. When the saved values change elsewhere during an edit, the
-  hint reads **Changed elsewhere** in the warning color and **Reload** replaces Discard.
+- **Auto power-off.** The switch. It saves at once.
 - **Protection.** **Overpower limit** with the limit in W and the **Overpower time** in s, **Sustained-load limit**
   with the limit in W and the **Sustained-load time** in min, and **Off on meter failure** with the meter failure time
   in min. Each row has a hint; the limit hints name the recorded peak and the longest time above the limit. One save
@@ -745,7 +741,7 @@ when the device reports the `touch` feature.
 The Settings tab opens **Device settings**. Each group is a collapsible section whose summary shows the group name
 and a one-line current value; every group starts collapsed, except a group that holds a waiting change or a visible
 error, and a deep link opens its group and moves the focus to the heading. The power product shows Wi-Fi, Hotspot, Network name, Appearance and language, Firmware, Settings file,
-the event log under Advanced, and Restart or reset. It has no Light data source, no LED strip group, and no Reset
+the event log, and Restart or reset. It has no Light data source, no LED strip group, and no Reset
 lighting button; Factory reset keeps its danger look and its confirm text names the power settings.
 
 ### Setup wizard

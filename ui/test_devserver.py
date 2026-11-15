@@ -69,7 +69,7 @@ class SettingsContract(unittest.TestCase):
         d = m.settings(False)
         self.assertEqual(list(d), ["version", "device", "wifi", "ha", "pwr"])
         self.assertEqual(d["pwr"], {"relay_boot": "last", "usb1_follow": False, "auto_off": False, "countdown_s": 60,
-                                    "auto_off_bed_c": 0, "auto_off_nozzle_c": 0, "touch": {"link_priority": "wifi"},
+                                    "touch": {"link_priority": "wifi"},
                                     "protect": {"limit_w": None, "limit_s": 30, "sustained_w": None, "sustained_min": 20,
                                                 "meter_fail_off": True, "meter_fail_min": 10}})
         self.assertEqual(list(d["wifi"]), ["ssid", "password_set", "ap_mode", "ap_ssid", "ap_password_set", "ap_ip"])
@@ -97,16 +97,16 @@ class SettingsContract(unittest.TestCase):
 
     def test_ranges(self):
         """Every integer boundary and threshold rule of the pwr table: accepted at the edge, refused one step outside."""
-        ok = [{"pwr": {"countdown_s": 1}}, {"pwr": {"countdown_s": 86400}}, {"pwr": {"auto_off_bed_c": 0}}, {"pwr": {"auto_off_bed_c": 127}},
-              {"pwr": {"auto_off_nozzle_c": 127}}, {"pwr": {"protect": {"limit_w": 10}}}, {"pwr": {"protect": {"limit_w": 3000}}},
+        ok = [{"pwr": {"countdown_s": 1}}, {"pwr": {"countdown_s": 86400}},
+              {"pwr": {"protect": {"limit_w": 10}}}, {"pwr": {"protect": {"limit_w": 3000}}},
               {"pwr": {"protect": {"limit_w": 1234.5}}}, {"pwr": {"protect": {"limit_w": None}}}, {"pwr": {"protect": {"sustained_w": 10.25}}},
               {"pwr": {"protect": {"limit_s": 5}}}, {"pwr": {"protect": {"limit_s": 600}}}, {"pwr": {"protect": {"sustained_min": 1}}},
               {"pwr": {"protect": {"sustained_min": 240}}}, {"pwr": {"protect": {"meter_fail_min": 1}}},
               {"pwr": {"protect": {"meter_fail_min": 120}}}, {"pwr": {"protect": {"meter_fail_off": True}}},
               {"pwr": {"relay_boot": "off"}}, {"pwr": {"touch": {"link_priority": "touch"}}}, {"pwr": {"countdown_s": 60.0}}]
         bad = [{"pwr": {"countdown_s": 0}}, {"pwr": {"countdown_s": 86401}}, {"pwr": {"countdown_s": 1.5}}, {"pwr": {"countdown_s": "5"}},
-               {"pwr": {"countdown_s": True}}, {"pwr": {"auto_off_bed_c": 128}}, {"pwr": {"auto_off_bed_c": -1}},
-               {"pwr": {"auto_off_nozzle_c": 0.5}}, {"pwr": {"protect": {"limit_w": 9.9}}}, {"pwr": {"protect": {"limit_w": 3000.1}}},
+               {"pwr": {"countdown_s": True}},
+               {"pwr": {"protect": {"limit_w": 9.9}}}, {"pwr": {"protect": {"limit_w": 3000.1}}},
                {"pwr": {"protect": {"limit_w": 0}}}, {"pwr": {"protect": {"limit_w": "100"}}}, {"pwr": {"protect": {"limit_w": True}}},
                {"pwr": {"protect": {"limit_w": float("nan")}}}, {"pwr": {"protect": {"limit_w": float("inf")}}},
                {"pwr": {"protect": {"limit_s": 4}}}, {"pwr": {"protect": {"limit_s": 601}}}, {"pwr": {"protect": {"limit_s": 5.5}}},
@@ -428,7 +428,7 @@ class CountdownAndProtection(unittest.TestCase):
         self.assertEqual(m.state()["power"]["countdown"], "running")  # Touch loss never pauses an API countdown.
 
     def test_auto_off_limits_are_echoes(self):
-        """auto_off and the bed and nozzle limits are stored and echoed; they start no countdown and switch nothing."""
+        """auto_off is stored and echoed; it starts no countdown and switches nothing. The removed limit keys are accepted and ignored."""
         m, clock = make()
         run(m, {"cmd": "relay_set", "on": True})
         run(m, {"cmd": "auto_off_set", "on": True})
@@ -437,7 +437,9 @@ class CountdownAndProtection(unittest.TestCase):
         p = m.state()["power"]
         self.assertEqual((p["auto_off"], p["relay"], p["countdown"]), (True, True, "idle"))
         s = m.settings(False)["pwr"]
-        self.assertEqual((s["auto_off"], s["auto_off_bed_c"], s["auto_off_nozzle_c"]), (True, 40, 50))
+        self.assertTrue(s["auto_off"])
+        self.assertNotIn("auto_off_bed_c", s)
+        self.assertNotIn("auto_off_nozzle_c", s)
 
     def test_overpower_trip_and_lockout_persist_across_restart(self):
         """P1 trips after limit_s above limit_w, latches, survives a restart as a lockout that blocks relay_boot on, and an explicit on clears it."""

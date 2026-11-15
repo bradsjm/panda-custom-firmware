@@ -3,9 +3,9 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { lang, t, type Key } from './i18n';
-import { adv, cfg, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, setAdvanced, toggleScheme, trackHeight, type Screen } from './store';
+import { cfg, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
 import {
-  activity, circleAlert, house, loaderCircle, lightbulb, moon, power, settings, slidersHorizontal, sun, x,
+  activity, circleAlert, house, loaderCircle, lightbulb, moon, power, settings, sun, x,
 } from './icons';
 import { allowedScreen } from './lib/capabilities';
 import { Beacon } from './parts/Beacon';
@@ -73,9 +73,6 @@ export function App(): JSX.Element {
     document.documentElement.dataset.screen = screen.value;
   }, [screen.value]);
   useEffect(() => {
-    document.documentElement.dataset.adv = adv.value ? 'on' : 'off';
-  }, [adv.value]);
-  useEffect(() => {
     document.documentElement.lang = lang.value === 'zh' ? 'zh-CN' : 'en';
   }, [lang.value]);
   useEffect(() => {
@@ -126,15 +123,6 @@ export function App(): JSX.Element {
         {/* The product name and the hostname each shorten with an ellipsis when the row has no room left (style.css). */}
         <div class="brand"><i aria-hidden="true" /><span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         {isWide ? nav : null}
-        {/* advwrap takes the free width of the row, so the word shows only where it fits and the icon with a tooltip replaces it
-          * otherwise; the hidden word still names the switch. The label keeps its own width, so the free space is not clickable. */}
-        <div class="advwrap">
-          <label class="advsw" title={t('advanced')}>
-            <Icon i={slidersHorizontal} />
-            <span>{t('advanced')}</span>
-            <input type="checkbox" role="switch" checked={adv.value} onChange={e => setAdvanced(e.currentTarget.checked)} />
-          </label>
-        </div>
         <a
           class="iconbtn"
           href="#device"

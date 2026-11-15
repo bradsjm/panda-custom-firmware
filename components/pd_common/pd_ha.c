@@ -830,15 +830,19 @@ static bool ha_publish_discovery_document(bool removal_stubs)
 }
 
 /**
- * Publishes the retained discovery document for the current source. A first document lists the
+ * Publishes the retained discovery document for the current source. On the light family, a first document lists the
  * components that the source does not have with their platform only, so HA removes them. The
- * second document omits them, and it is the one that the broker keeps.
+ * second document omits them, and it is the one that the broker keeps. The power family has no absent component; its
+ * stub document would hold only the core components, so HA would drop every power entity until the second document. The
+ * power family publishes the one full document only.
  */
 static bool ha_publish_discovery(void)
 {
+#ifdef PD_FAMILY_LIGHT
     if (!ha_publish_discovery_document(true)) {
         return false;
     }
+#endif
     return ha_publish_discovery_document(false);
 }
 

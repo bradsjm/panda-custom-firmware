@@ -227,12 +227,11 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
                     onSave={() => { void saveCode(); }}
                     onDiscard={() => { setDevCode(''); setDevCodeErr(''); document.getElementById('devCode')?.focus(); }}
                   />
-                  {/* The connection details are for troubleshooting, so they need Advanced. */}
                   {(() => {
                     /* cn: the connection text of the sharing role, in the same words as the Status screen. */
                     const cn = connText(s.printer, bound.value, s.printer.ip || c.printer.ip, 'settings');
                     return (
-                      <div class="row topline connrow" data-adv-only="" id="devConn">
+                      <div class="row topline connrow" id="devConn">
                         <div class="grow">
                           <b>{t('connection')}</b>
                           <small class={cn.mono ? 'mono' : undefined}>{cn.pre}{cn.ip ? <a href={`http://${cn.ip}/`}>{cn.ip}</a> : null}{cn.post}</small>
@@ -243,7 +242,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
                     );
                   })()}
                   {/* The leader rule explains why this device or another one holds the printer connection. It stays collapsed. */}
-                  <details class="how" data-adv-only="" id="devConnHint">
+                  <details class="how" id="devConnHint">
                     <summary>{t('cn_lead_more')}</summary>
                     <p class="hint">{t('cn_lead_hint')}</p>
                   </details>
@@ -295,7 +294,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
         </div>
       </Section>
       {/* The LED strip section reports its waiting change, save, or color test, so the page keeps the group open for it. */}
-      <Section id="grpStrip" title={t('strip')} value={sumStrip} open={open.has('grpStrip')} onToggle={onToggle} adv>
+      <Section id="grpStrip" title={t('strip')} value={sumStrip} open={open.has('grpStrip')} onToggle={onToggle}>
         <StripSettings onPending={p => onPending('grpStrip', p)} />
       </Section>
     </>

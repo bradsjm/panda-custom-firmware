@@ -49,7 +49,7 @@ const ENTS: { kind: EntKind; name: EntName; only?: 'standalone' | 'connected'; n
 
 /* Returns the on or off word for a switch value. */
 const onOff = (v: boolean): string => t(v ? 'on' : 'off');
-/* The 27 power entities that HA discovery creates (products/pwr/API.md), in discovery order: kind, name, and the current value.
+/* The 25 power entities that HA discovery creates (products/pwr/API.md), in discovery order: kind, name, and the current value.
  * Buttons have no value. Null readings are unavailable, as in Home Assistant. */
 const PENTS: [EntKind, Key, ((p: PowerSnap, c: PwrSettings) => string)?][] = [
   ['switch', 'pw_relay', p => onOff(p.relay)],
@@ -66,8 +66,6 @@ const PENTS: [EntKind, Key, ((p: PowerSnap, c: PwrSettings) => string)?][] = [
   ['button', 'cd_start'],
   ['button', 'cd_cancel'],
   ['button', 'en_reset'],
-  ['number', 'ao_bed', (_p, c) => c.auto_off_bed_c + ' °C'],
-  ['number', 'ao_noz', (_p, c) => c.auto_off_nozzle_c + ' °C'],
   ['number', 'pr_limit', (_p, c) => fmtVal(c.protect.limit_w, 1, 'W')],
   ['number', 'pr_sus', (_p, c) => fmtVal(c.protect.sustained_w, 1, 'W')],
   ['number', 'pr_limit_s', (_p, c) => c.protect.limit_s + ' s'],
@@ -359,23 +357,23 @@ export function HomeAssistant(): JSX.Element | null {
               onChange={e => setDisc(e.currentTarget.checked)}
             />
           </div>
-          <div class="row" data-adv-only="">
+          <div class="row">
             <Icon i={tag} />
             <div class="grow"><b>{t('ha_base')}</b><small class="mono" id="haBase">{s.ha.base || t('unknown')}</small></div>
           </div>
           {pc
             ? (
-              <div class="row" data-adv-only="">
+              <div class="row">
                 <Icon i={cable} />
                 <div class="grow"><b>{t('ha_state_topic')}</b><small class="mono">{s.ha.base ? s.ha.base + '/state' : t('unknown')}</small></div>
               </div>
             )
             : null}
-          <div class="row" data-adv-only="" id="haSrcRow" hidden={!lc || lc.source === 'ha'}>
+          <div class="row" id="haSrcRow" hidden={!lc || lc.source === 'ha'}>
             <Icon i={cable} />
             <div class="grow"><b>{t('ha_src_title')}</b><small id="haSrcTxt">{srcText}</small></div>
             {/* The link opens the Light data source group of the Device settings page. Its name and tooltip name that group, as the
-              * Change link in the Advanced source row of the Status page does. */}
+              * Change link in the source row of the Status page does. */}
             <a class="btn sm" href="#device" aria-label={t('chg_src')} title={t('chg_src')} onClick={e => linkDevSection(e, 'grpSrc')}>{t('change')}</a>
           </div>
           <SaveLine id="ha" changed={changed} busy={busy} onDiscard={discard}>

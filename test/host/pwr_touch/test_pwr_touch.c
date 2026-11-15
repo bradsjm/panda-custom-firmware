@@ -548,8 +548,6 @@ static pwr_settings_t sample_settings(void)
 {
     pwr_settings_t s;
     memset(&s, 0, sizeof(s));
-    s.auto_off_bed_c = 20;
-    s.auto_off_nozzle_c = 50;
     s.countdown_s = 0x01020304u;
     return s;
 }
@@ -567,7 +565,7 @@ static void test_status_offsets(void)
     int i;
     float v;
     pwr_touch_command_t c;
-    CHECK(pwr_touch_encode_status(&p, &cfg, "192.168.3.71", true, f, sizeof(f)) == 67);
+    CHECK(pwr_touch_encode_status(&p, &cfg, 20, 50, "192.168.3.71", true, f, sizeof(f)) == 67);
     CHECK(f[0] == 0xAA && f[1] == 1 && f[2] == 60 && f[65] == 0x5A && f[66] == 0xA5);
     CHECK(pwr_touch_crc16(f + 1, 62) == (uint16_t)(f[63] | (f[64] << 8)));
     CHECK(pl[0] == 1);                                                            /* Relay in bit 0, no other bit. */
@@ -584,9 +582,9 @@ static void test_status_offsets(void)
     CHECK(pl[50] == 0 && pl[51] == 0);
     CHECK(le32(pl + 52) == 0x01020304u && le32(pl + 56) == 0x01020304u);          /* Duplicate countdown fields. */
     CHECK(!pwr_touch_decode_frame(f, 67, &c));                                    /* Status is outbound only. */
-    CHECK(pwr_touch_encode_status(&p, &cfg, "1.2.3.4", true, f, 66) == 0);
-    CHECK(pwr_touch_encode_status(NULL, &cfg, "1", true, f, 67) == 0);
-    CHECK(pwr_touch_encode_status(&p, NULL, "1", true, f, 67) == 0);
+    CHECK(pwr_touch_encode_status(&p, &cfg, 20, 50, "1.2.3.4", true, f, 66) == 0);
+    CHECK(pwr_touch_encode_status(NULL, &cfg, 20, 50, "1", true, f, 67) == 0);
+    CHECK(pwr_touch_encode_status(&p, NULL, 20, 50, "1", true, f, 67) == 0);
 }
 
 static void test_status_float_encoding_and_unavailable(void)
@@ -595,35 +593,35 @@ static void test_status_float_encoding_and_unavailable(void)
     pwr_settings_t cfg = sample_settings();
     uint8_t f[67], *pl = f + 3;
     p.voltage_v = -2.0;
-    pwr_touch_encode_status(&p, &cfg, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
     CHECK(pl[20] == 0 && pl[21] == 0 && pl[22] == 0 && pl[23] == 0xC0);           /* -2.0f little-endian. */
     /* Unavailable fields encode as zero even when a stale value exists. */
     p = sample_power();
     p.voltage_ok = false; p.current_ok = false; p.power_ok = false; p.frequency_ok = false;
-    pwr_touch_encode_status(&p, &cfg, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
     CHECK(le32(pl + 20) == 0 && le32(pl + 24) == 0 && le32(pl + 28) == 0 && le32(pl + 36) == 0);
     CHECK(le32(pl + 32) != 0);                                                    /* Energy has its own validity. */
     /* Non-finite values encode as zero. */
     p = sample_power();
     p.voltage_v = NAN; p.current_a = INFINITY; p.power_w = -INFINITY; p.frequency_hz = 1e300;
-    pwr_touch_encode_status(&p, &cfg, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
     CHECK(le32(pl + 20) == 0 && le32(pl + 24) == 0 && le32(pl + 28) == 0 && le32(pl + 36) == 0);
     p = sample_power();
     p.power_w = -0.0;
-    pwr_touch_encode_status(&p, &cfg, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
     CHECK(le32(pl + 28) == 0);                                                    /* Negative zero encodes as +0. */
     /* Energy: only a valid, counting total is sent (G16: zero while the counter is unverified). */
     p = sample_power();
     p.energy_kwh_valid = false;
-    pwr_touch_encode_status(&p, &cfg, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
     CHECK(le32(pl + 32) == 0);
     p = sample_power();
     p.energy_counting = false;
-    pwr_touch_encode_status(&p, &cfg, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
     CHECK(le32(pl + 32) == 0);
     p = sample_power();
     p.energy_kwh = NAN;
-    pwr_touch_encode_status(&p, &cfg, "x", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "x", true, f, 67);
     CHECK(le32(pl + 32) == 0);
 }
 
@@ -633,22 +631,22 @@ static void test_status_ip_bounded(void)
     pwr_settings_t cfg = sample_settings();
     uint8_t f[67], *pl = f + 3;
     int i;
-    pwr_touch_encode_status(&p, &cfg, NULL, true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, NULL, true, f, 67);
     CHECK(memcmp(pl + 1, "0.0.0.0", 8) == 0);                                     /* Down: 0.0.0.0. */
     for (i = 8; i < 20; i++) CHECK(pl[i] == 0);
-    pwr_touch_encode_status(&p, &cfg, "", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "", true, f, 67);
     CHECK(memcmp(pl + 1, "0.0.0.0", 8) == 0);
-    pwr_touch_encode_status(&p, &cfg, "255.255.255.255", true, f, 67);           /* 15 characters fit with the NUL. */
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "255.255.255.255", true, f, 67);           /* 15 characters fit with the NUL. */
     CHECK(memcmp(pl + 1, "255.255.255.255", 16) == 0 && pl[16] == 0 && pl[17] == 0);
-    pwr_touch_encode_status(&p, &cfg, "1234567890123456", true, f, 67);          /* 16 characters: not bounded. */
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "1234567890123456", true, f, 67);          /* 16 characters: not bounded. */
     CHECK(memcmp(pl + 1, "0.0.0.0", 8) == 0);
     {
         char longip[200];
         memset(longip, '9', 199); longip[199] = 0;
-        pwr_touch_encode_status(&p, &cfg, longip, true, f, 67);
+        pwr_touch_encode_status(&p, &cfg, 20, 50, longip, true, f, 67);
         CHECK(memcmp(pl + 1, "0.0.0.0", 8) == 0 && pl[20] == 0 && pl[21] == 0);
     }
-    pwr_touch_encode_status(&p, &cfg, "10.0.0.2", true, f, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "10.0.0.2", true, f, 67);
     CHECK(memcmp(pl + 1, "10.0.0.2", 9) == 0 && pl[10] == 0);
     for (i = 9; i < 20; i++) CHECK(pl[i] == 0);
 }
@@ -658,28 +656,26 @@ static void test_status_mode_limits_and_no_lockout_bits(void)
     pwr_snapshot_t p = sample_power(), q;
     pwr_settings_t cfg = sample_settings();
     uint8_t a[67], b[67];
-    pwr_touch_encode_status(&p, &cfg, "1.1.1.1", false, a, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "1.1.1.1", false, a, 67);
     CHECK(a[3 + 42] == 1);                                                        /* Mode 1 while no peer is bound. */
-    pwr_touch_encode_status(&p, &cfg, "1.1.1.1", true, a, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "1.1.1.1", true, a, 67);
     CHECK(a[3 + 42] == 2);
-    cfg.auto_off_bed_c = 127; cfg.auto_off_nozzle_c = 0;
-    pwr_touch_encode_status(&p, &cfg, "1.1.1.1", true, a, 67);
+    pwr_touch_encode_status(&p, &cfg, 127, 0, "1.1.1.1", true, a, 67);
     CHECK(a[3 + 48] == 254 && a[3 + 49] == 0);
-    cfg.auto_off_bed_c = 200;                                                     /* Out of range clamps, never wraps. */
-    pwr_touch_encode_status(&p, &cfg, "1.1.1.1", true, a, 67);
+    pwr_touch_encode_status(&p, &cfg, 200, 0, "1.1.1.1", true, a, 67);            /* Out of range clamps, never wraps. */
     CHECK(a[3 + 48] == 254);
     /* Protection state, trips, alerts, and persistence errors never reach the payload. */
     cfg = sample_settings();
-    pwr_touch_encode_status(&p, &cfg, "1.1.1.1", true, a, 67);
+    pwr_touch_encode_status(&p, &cfg, 20, 50, "1.1.1.1", true, a, 67);
     q = p;
     q.lockout = true; q.trip_present = true; q.trip_known = true; q.trip_check = PWR_CHECK_P1;
     q.trip_value = 3000; q.alerts = 3; q.persist_ok = false; q.relay_persist_ok = false; q.ota = true;
     q.countdown = PWR_CD_RUNNING; q.countdown_left_valid = true; q.countdown_left_s = 5; q.pause_reasons = 7;
-    pwr_touch_encode_status(&q, &cfg, "1.1.1.1", true, b, 67);
+    pwr_touch_encode_status(&q, &cfg, 20, 50, "1.1.1.1", true, b, 67);
     CHECK(memcmp(a, b, 67) == 0);
     /* Switch bytes follow the snapshot, one byte each. */
     q = p; q.relay = false; q.usb1 = false; q.usb1_follow = false; q.auto_off = false;
-    pwr_touch_encode_status(&q, &cfg, "1.1.1.1", true, b, 67);
+    pwr_touch_encode_status(&q, &cfg, 20, 50, "1.1.1.1", true, b, 67);
     CHECK(b[3] == 0 && b[3 + 40] == 0 && b[3 + 41] == 0 && b[3 + 43] == 0 && b[3 + 44] == 0);
 }
 
@@ -1052,25 +1048,36 @@ static void test_commands_become_owner_actions(void)
             CHECK(h.fx.action.kind == cd[i].kind && h.s.last_rx_us == h.now && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
         }
     }
-    /* Cmd 3: bed 20, nozzle 50. */
-    b[0] = 0; b[1] = 0x28;
-    rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
-    h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_BED_LIMIT && h.fx.action.degrees_c == 20);
-    b[0] = 1; b[1] = 0x64;
-    rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
-    h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NOZZLE_LIMIT && h.fx.action.degrees_c == 50);
+    /* Cmd 3: bed 20, nozzle 50. The limits live in RAM only and the status frame echoes them (bytes 48 and 49, degrees x 2).
+     * Contract: no owner action; the echo is 0 until cmd 3 arrives. Defect it catches: an encoder that writes a constant
+     * or reads a stored setting. The settings-based encoder tests cannot cover the cmd 3 path. */
+    {
+        pwr_snapshot_t ep = sample_power();
+        pwr_settings_t ec = sample_settings();
+        uint8_t ef[67];
+        pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_c, h.s.nozzle_limit_c, "1.1.1.1", true, ef, 67);
+        CHECK(ef[3 + 48] == 0 && ef[3 + 49] == 0);
+        b[0] = 0; b[1] = 0x28;
+        rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+        h_rx(&h, &rx);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
+        b[0] = 1; b[1] = 0x64;
+        rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
+        h_rx(&h, &rx);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE);
+        pwr_touch_encode_status(&ep, &ec, h.s.bed_limit_c, h.s.nozzle_limit_c, "1.1.1.1", true, ef, 67);
+        CHECK(ef[3 + 48] == 0x28 && ef[3 + 49] == 0x64);
+    }
     /* Cmd 3 with the per-channel flag set stores the same limit as with the flag clear (ResTouch: the Touch sends flag 1 for the nozzle). */
     b[0] = 0; b[1] = 0x29;
     h.now = t + US(3);
     rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
     h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_BED_LIMIT && h.fx.action.degrees_c == 20 && h.s.last_rx_us == h.now);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.s.bed_limit_c == 20 && h.s.last_rx_us == h.now);
     b[0] = 1; b[1] = 0x65;
     rx_frame(&rx, h.s.generation, h.now, 3, b, 2);
     h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NOZZLE_LIMIT && h.fx.action.degrees_c == 50 && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.s.nozzle_limit_c == 50 && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
     /* Cmd 4 duration, never a countdown start. */
     b[0] = 0x78; b[1] = b[2] = b[3] = 0;
     rx_frame(&rx, h.s.generation, h.now, 4, b, 4);

@@ -9,8 +9,6 @@
 
 /** Longest countdown in seconds. */
 #define PWR_COUNTDOWN_MAX_S 86400
-/** Largest temperature limit in degrees C. */
-#define PWR_LIMIT_MAX_C 127
 
 /** Returns a result with status and reason. */
 pwr_result_t pwr_result_make(uint16_t status, pwr_reason_t reason)
@@ -444,21 +442,6 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
     case PWR_CMD_PROFILE_RESET:
         fx->profile_reset = true;
         fx->publish = true;
-        break;
-    case PWR_CMD_BED_LIMIT_SET:
-    case PWR_CMD_NOZZLE_LIMIT_SET:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-        } else if (cmd->seconds > PWR_LIMIT_MAX_C) {
-            res = pwr_result_make(400, PWR_REASON_BAD_INPUT);
-        } else {
-            if (cmd->kind == PWR_CMD_BED_LIMIT_SET) {
-                l->settings.auto_off_bed_c = (uint8_t)cmd->seconds;
-            } else {
-                l->settings.auto_off_nozzle_c = (uint8_t)cmd->seconds;
-            }
-            settings_to_fx(l, fx); /* A stored value only: no countdown and no output change. */
-        }
         break;
     case PWR_CMD_DURATION_SET:
         if (l->ota) {

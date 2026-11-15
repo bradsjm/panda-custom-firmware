@@ -3,7 +3,7 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
-import { adv, bound, cfg, linkDevSection, features, idleMusic, logAdd, manualMode, musicMode, printerSet, screen, setupStep, st } from '../store';
+import { bound, cfg, linkDevSection, features, idleMusic, logAdd, manualMode, musicMode, printerSet, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
   cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer, radioReceiver,
@@ -24,12 +24,6 @@ const moved = signal('');
 
 /* Opens the Light data source group of Device settings: a link calls it on click before it navigates to #device. */
 const toSrc = (e: MouseEvent): void => linkDevSection(e, 'grpSrc');
-
-/* Returns the link word of a Bambu printer without Advanced: it names a direct or a shared path but not the relay address. */
-function plainLink(P: PrinterState, link: Link): string {
-  if (link !== 'live') return linkWord(P, link, true);
-  return P.relay === 'follow' ? t('l_live_via_any') : linkWord(P, link, true);
-}
 
 /* The Connection row: how this device gets printer data, with a link to the followed device and a link to the Light data source
  * settings. The link name says what changes. An empty detail shows no detail line. */
@@ -204,13 +198,11 @@ export function Status(): JSX.Element | null {
   /* now: the state the bar follows, when the data is live and the bar follows the printer; pct: the progress of that state. */
   const now = link === 'live' && !manualMode.value && !musicMode.value ? s.light.state : '';
   const pct = now && (P.phase === 'printing' || P.phase === 'paused') && P.progress !== null ? P.progress : -1;
-  /* full: the Connection row of a bound Bambu printer with the sharing role, the addresses, and the signal, or null.
-   * cn: the shown row. It is full with Advanced, and without Advanced only the link word and the last update. */
-  const full = relayed ? connText(P, true, P.ip || c.printer.ip, 'status') : null;
-  const cn = full && !adv.value ? { ...full, pre: `${plainLink(P, link)} · ${lastUpdate(P.age_s)}`, ip: '', post: '', detail: '' } : full;
-  /* dupLink: the Connection row already names the link (the plain link word, or with Advanced the live path), so the Printer row
-   * drops its link value and keeps only the dot. A failed link with Advanced keeps the value, because the row then names the role. */
-  const dupLink = !!cn && (!adv.value || link === 'live');
+  /* cn: the Connection row of a bound Bambu printer with the sharing role, the addresses, and the signal, or null. */
+  const cn = relayed ? connText(P, true, P.ip || c.printer.ip, 'status') : null;
+  /* dupLink: the Connection row already names the live path, so the Printer row drops its link value and keeps only the dot. A
+   * failed link keeps the value, because the row then names the role. */
+  const dupLink = !!cn && link === 'live';
   /* model: the printer model by its product name, left out when the printer name already contains it, so the model shows once. */
   const model0 = modelName(P.model || c.printer.model);
   const model = model0 && !name.toLowerCase().includes(model0.toLowerCase()) ? model0 : '';
@@ -330,31 +322,27 @@ export function Status(): JSX.Element | null {
               <small>{src === 'ddp' ? t('pm_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
             </div>
             <span class={`dot ${ps ? tone : ''}`} />
-            {/* The address of a followed relay shows only with Advanced. A link value that the Connection row repeats is left out. */}
+            {/* A link value that the Connection row repeats is left out. */}
             {dupLink
               ? null
-              : <span class="val">{!ps ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : viaHA && link === 'offline' ? t('lh_offline') : src === 'bambu' && !adv.value ? plainLink(P, link) : linkWord(P, link, src === 'bambu')}</span>}
+              : <span class="val">{!ps ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : viaHA && link === 'offline' ? t('lh_offline') : linkWord(P, link, src === 'bambu')}</span>}
           </div>
-          {/* A bound Bambu printer and Home Assistant show the data path always; the other sources keep the Advanced source row. */}
+          {/* A bound Bambu printer and Home Assistant show the data path; the other sources show the source row. */}
           {cn
             ? (
               <>
                 <ConnRow c={cn} />
-                {/* With Advanced the leader rule is one click away and stays collapsed, so the row stays short. */}
-                {adv.value
-                  ? (
-                    <details class="how" id="connRule">
-                      <summary>{t('cn_lead_more')}</summary>
-                      <p class="hint">{t('cn_lead_hint')}</p>
-                    </details>
-                  )
-                  : null}
+                {/* The leader rule is one click away and stays collapsed, so the row stays short. */}
+                <details class="how" id="connRule">
+                  <summary>{t('cn_lead_more')}</summary>
+                  <p class="hint">{t('cn_lead_hint')}</p>
+                </details>
               </>
             )
             : viaHA
               ? <ConnRow c={{ icon: house, spin: false, pre: t('cn_ha_t'), ip: '', post: '', detail: lastUpdate(P.age_s, true) }} />
               : (
-                <div class="row" data-adv-only>
+                <div class="row">
                   <Icon i={cable} />
                   <div class="grow">
                     <b>{t('src_title')}</b>

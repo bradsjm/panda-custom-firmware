@@ -29,8 +29,6 @@ void pwr_settings_defaults(pwr_settings_t *s)
     s->usb1_follow = false;
     s->auto_off = false;
     s->countdown_s = 60;
-    s->auto_off_bed_c = 0;
-    s->auto_off_nozzle_c = 0;
     s->link_priority = PWR_LINK_WIFI;
     s->protect.limit_w = 0;
     s->protect.limit_s = 30;
@@ -114,19 +112,6 @@ static bool rd_u16(const cJSON *o, const char *pre, const char *key, uint32_t lo
     return true;
 }
 
-/** Reads a uint32_t member into a byte. */
-static bool rd_u8(const cJSON *o, const char *pre, const char *key, uint32_t lo, uint32_t hi, uint8_t *dst,
-                  verr_t *e)
-{
-    uint32_t v = *dst; /* Current value, replaced when the member is present. */
-
-    if (!rd_uint(o, pre, key, lo, hi, &v, e)) {
-        return false;
-    }
-    *dst = (uint8_t)v;
-    return true;
-}
-
 /** Applies the "protect" object of the pwr section to p. */
 static bool patch_protect(pwr_protect_settings_t *p, const cJSON *sec, verr_t *e)
 {
@@ -164,9 +149,7 @@ bool pwr_settings_patch(pwr_settings_t *s, const cJSON *root, bool load, char *e
     if (!pd_codec_rd_enum(sec, "pwr.", "relay_boot", s_boot_names, COUNT_OF(s_boot_names), &boot, &ve) ||
         !pd_codec_rd_bool(sec, "pwr.", "usb1_follow", &tmp.usb1_follow, &ve) ||
         !pd_codec_rd_bool(sec, "pwr.", "auto_off", &tmp.auto_off, &ve) ||
-        !rd_uint(sec, "pwr.", "countdown_s", 1, 86400, &tmp.countdown_s, &ve) ||
-        !rd_u8(sec, "pwr.", "auto_off_bed_c", 0, 127, &tmp.auto_off_bed_c, &ve) ||
-        !rd_u8(sec, "pwr.", "auto_off_nozzle_c", 0, 127, &tmp.auto_off_nozzle_c, &ve)) {
+        !rd_uint(sec, "pwr.", "countdown_s", 1, 86400, &tmp.countdown_s, &ve)) {
         return false;
     }
     tmp.relay_boot = (pwr_relay_boot_t)boot;
@@ -204,9 +187,7 @@ bool pwr_settings_json(cJSON *root, const pwr_settings_t *s)
     if (pwr == NULL || !cJSON_AddStringToObject(pwr, "relay_boot", s_boot_names[s->relay_boot]) ||
         !cJSON_AddBoolToObject(pwr, "usb1_follow", s->usb1_follow) ||
         !cJSON_AddBoolToObject(pwr, "auto_off", s->auto_off) ||
-        !cJSON_AddNumberToObject(pwr, "countdown_s", s->countdown_s) ||
-        !cJSON_AddNumberToObject(pwr, "auto_off_bed_c", s->auto_off_bed_c) ||
-        !cJSON_AddNumberToObject(pwr, "auto_off_nozzle_c", s->auto_off_nozzle_c)) {
+        !cJSON_AddNumberToObject(pwr, "countdown_s", s->countdown_s)) {
         return false;
     }
     touch = cJSON_AddObjectToObject(pwr, "touch");
@@ -228,8 +209,7 @@ uint32_t pwr_settings_diff(const pwr_settings_t *a, const pwr_settings_t *b)
     uint32_t m = 0; /* Changed groups. */
 
     if (a->relay_boot != b->relay_boot || a->usb1_follow != b->usb1_follow || a->auto_off != b->auto_off ||
-        a->countdown_s != b->countdown_s || a->auto_off_bed_c != b->auto_off_bed_c ||
-        a->auto_off_nozzle_c != b->auto_off_nozzle_c || a->protect.limit_w != b->protect.limit_w ||
+        a->countdown_s != b->countdown_s || a->protect.limit_w != b->protect.limit_w ||
         a->protect.limit_s != b->protect.limit_s || a->protect.sustained_w != b->protect.sustained_w ||
         a->protect.sustained_min != b->protect.sustained_min ||
         a->protect.meter_fail_off != b->protect.meter_fail_off ||

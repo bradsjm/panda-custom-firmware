@@ -5,14 +5,13 @@ import { useEffect, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
 import { cable, circleAlert, power as powerIc, rotateCcw, save, thermometer, timer, triangleAlert, x as xIc, zap } from '../icons';
-import { fmtDur, fmtVal, num, rangeErr, useCommands, useDraft, type Line } from '../lib/power';
+import { fmtDur, fmtVal, num, rangeErr, useCommands, type Line } from '../lib/power';
 import { fmtAgo } from '../lib/format';
 import { hasTouch, powerCfg, powerState, screen } from '../store';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { Checks, Note } from '../parts/Note';
-import { Msg, NumField, Protection, SaveErr } from '../parts/Protection';
-import { SaveLine } from '../parts/SaveLine';
+import { Msg, NumField, Protection } from '../parts/Protection';
 import { TouchLink } from '../parts/TouchLink';
 import { toast } from '../parts/Toast';
 
@@ -33,10 +32,7 @@ export function Power(): JSX.Element | null {
   const [at, setAt] = useState(0);
   /* now: the time of the last local display tick. */
   const [now, setNow] = useState(0);
-  /* ao: the auto power-off limits draft; aoErr: its field error; aoBusy: true while its save runs; sl: a save result line. */
-  const ao = useDraft({ bed: String(pc?.pwr.auto_off_bed_c ?? ''), noz: String(pc?.pwr.auto_off_nozzle_c ?? '') });
-  const [aoErr, setAoErr] = useState<{ f: string; m: string } | null>(null);
-  const [aoBusy, setAoBusy] = useState(false);
+  /* sl: a save result line. */
   const [sl, setSl] = useState<Record<string, Line>>({});
   useEffect(() => {
     if (pc && !dur) setDur(String(pc.pwr.countdown_s));
@@ -78,31 +74,6 @@ export function Power(): JSX.Element | null {
     setDurErr(secs === null ? rangeErr(1, 86400) : '');
     if (secs === null) document.getElementById('pwDur')?.focus();
     return secs;
-  };
-  /* Saves the auto power-off limits after the range checks. */
-  const saveAo = async (): Promise<void> => {
-    /* b, n: the checked limits; bad: the first invalid field. */
-    const b = num(ao.d.bed, 0, 127), n = num(ao.d.noz, 0, 127);
-    const bad = b === null ? 'aoBed' : n === null ? 'aoNoz' : '';
-    setAoErr(bad ? { f: bad, m: rangeErr(0, 127) } : null);
-    if (bad) {
-      document.getElementById(bad)?.focus();
-      return;
-    }
-    setAoBusy(true);
-    if (await savePwr('ao', { auto_off_bed_c: b, auto_off_nozzle_c: n })) {
-      ao.done();
-      toast(t('saved'));
-    }
-    setAoBusy(false);
-  };
-  /* Returns the limits to the saved values, the current ones after a change elsewhere, and clears their errors. The focus moves to
-   * the first limit field, because the Discard or Reload button hides. */
-  const discardAo = (): void => {
-    ao.reset();
-    setAoErr(null);
-    setSl({ ...sl, ao: { text: '', tone: '' } });
-    document.getElementById('aoBed')?.focus();
   };
   /* T: the latched trip; tn: the check name; up: the uptime of the trip; trip: the trip line with the value and unit when known;
    * tchk: the documented causes of the check. */
@@ -218,13 +189,6 @@ export function Power(): JSX.Element | null {
             <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
           </div>
           <Msg l={C.line.ao} />
-          <div class="pwgrid">
-            <NumField id="aoBed" label={t('ao_bed') + ' (°C)'} value={ao.d.bed} on={bed => ao.set({ bed })} err={aoErr?.f === 'aoBed' ? aoErr.m : ''} />
-            <NumField id="aoNoz" label={t('ao_noz') + ' (°C)'} value={ao.d.noz} on={noz => ao.set({ noz })} err={aoErr?.f === 'aoNoz' ? aoErr.m : ''} />
-          </div>
-          <SaveLine id="ao" changed={ao.dirty} moved={ao.moved} busy={aoBusy} onSave={() => { void saveAo(); }} onDiscard={discardAo}>
-            <SaveErr l={sl.ao} />
-          </SaveLine>
         </div>
       </div>
       <Protection />

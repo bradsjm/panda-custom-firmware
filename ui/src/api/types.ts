@@ -160,8 +160,6 @@ export interface PwrSettings {
   usb1_follow: boolean;
   auto_off: boolean;
   countdown_s: number;
-  auto_off_bed_c: number;
-  auto_off_nozzle_c: number;
   touch: { link_priority: 'wifi' | 'touch' };
   protect: ProtectSettings;
 }

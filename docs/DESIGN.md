@@ -566,16 +566,15 @@ using gamma 2.2. Check low-level colors on the real strip. ([Gamma guidance][gam
 
 ### LED count and power
 
-GPIO5 is fixed on `status`. LED count is an advanced setting from 1 to 100, default 25 from the owner's
+GPIO5 is fixed on `status`. LED count is a setting from 1 to 100, default 25 from the owner's
 V1 count. Channel order is GRB on the owner's unit (confirmed 2026-11-01). On `jetpack_v2`, the ring uses
 GPIO4 with 12 pixels and the logo uses GPIO5 with 4 pixels. The Setup wizard does not ask for the LED
-count or the order. Both are in the **LED strip** section of the Device settings page, which shows only
-with Advanced. Its Test button runs the low-brightness color test.
+count or the order. Both are in the **LED strip** section of the Device settings page. Its Test button runs the low-brightness color test.
 ([hardware.md](hardware.md#hardware-map), [hardware.md](hardware.md#pandastatusos-comparison-p2-only))
 The manual lists 5 V/3 A input and a 1.5 A peak RGB output. USB-C alone does not establish the attached supply's capacity. Use a conservative 60 mA/full-white pixel estimate: 25 pixels draw about 1.5 A at full white. ([Stock specifications][manual], [NeoPixel power guidance][power])
 
 Propose 50% initial brightness and a **600 mA LED current budget**, with 300 mA reserved for the controller.
-Scale each finished frame to that budget. Advanced settings can raise the LED budget to 1,200 mA after
+Scale each finished frame to that budget. The LED strip settings can raise the LED budget to 1,200 mA after
 checking the supply and actual draw. These are design limits, not measured V1 ratings. Every overlay and
 preview uses the same limiter. On `jetpack_v2`, the limiter covers the ring and the logo together.
 
@@ -723,7 +722,7 @@ in progress. A running upload postpones the 10 minute restart.
 **History.** The firmware saves each crash, hang, and switch in NVS namespace `psfw`, key `boots`. It keeps the
 last 5 and writes only on a bad boot. At start it replays them into the event log, for example
 `Earlier restart: hang in 0.4.0 (app0)`. Brownout resets are logged but do not count. The Device settings page
-shows **Boot the other version** for any valid inactive slot under Advanced. It keeps **Return to stock** for
+shows **Boot the other version** for any valid inactive slot. It keeps **Return to stock** for
 the stock app.
 
 Limits: a crash before `pd_bootguard_start()` runs is not counted by this code. This includes early init and a
@@ -778,7 +777,7 @@ no checks list, because a refused request is no broker problem.
 
 A broker address or port error shows under its field and is not a toast. The port error spans both columns of the
 port and user row, so it does not wrap in the narrow port column. The field takes the focus and links to its error
-with `aria-describedby`; a new check or an edit of the field clears its error. In the Advanced source row, **Change** opens
+with `aria-describedby`; a new check or an edit of the field clears its error. In the source row, **Change** opens
 Settings at Light data source and moves the focus to that heading.
 
 ### Status page
@@ -787,12 +786,12 @@ The page reads the notes, the state panel, the light power switch in its own pan
 lifecycle diagram. This order holds at every width, so a phone shows the printer and the connection without a scroll
 past the vertical spine. The power panel is named by the light, so the printer group holds only printer facts. The
 facts name the heater **Hotend**, the light state **Idle**, and the remaining time reads **ends at <time>** with the
-arrival time. The lifecycle group shows without Advanced. It needs a printer source. With a
+arrival time. The lifecycle group needs a printer source. With a
 configured printer, each
 node is a link that opens that state's editor on the Customize printer lights page, and the diagram is a group
 of links rather than a list.
 
-The Connection row of a bound Bambu printer shows the link word and the last update. Advanced adds the sharing
+The Connection row of a bound Bambu printer shows the link word, the sharing
 role, the relay address when another device relays, the sharing detail, the signal, and a collapsed
 **How the relay is chosen** disclosure.
 
@@ -914,8 +913,7 @@ The Settings tab opens **Device settings**. Each group is a native collapsible s
 group name and a one-line current value, such as the joined network or the saved source, with a chevron that turns
 down while the group is open. The list of summaries is the page index. Every group starts collapsed; a group stays
 open when the page shows again if it holds a waiting change, a chosen firmware file, a running action, or a visible error, and a deep link
-from another page opens its group and moves the focus to its heading. A group that Advanced hides gives way to the
-nearest shown group. The color scheme control is **Appearance**, with System, Light, and Dark; the header theme button switches light and dark appearance.
+from another page opens its group and moves the focus to its heading. The color scheme control is **Appearance**, with System, Light, and Dark; the header theme button switches light and dark appearance.
 
 **Light data source** holds the source picker in this order: Printer directly (Bambu Lab) with the recommended tag, Home Assistant, Receiver (DDP compatible), and None (custom color or music). The Receiver choice carries the note `Receives colors from WLED or another DDP sender (shows the custom color between streams).` A new pick shows the save line: a primary Save, Discard, and the hint **Unsaved changes**; the line hides once the
 pick matches the saved source again. Save saves only on Save. Discard returns the picker to the saved source and
@@ -926,7 +924,7 @@ moves the focus to it. The mode then follows the source change rule in section 7
   `Finds the printer again when its address changes (printer on the same Wi-Fi).` The fixed IP save line is
   disabled until the address differs from the saved one, and it sits under the field. The access code save line is
   disabled until a code is typed, because the saved code never shows; Discard clears the field. The page also shows
-  the connection details under Advanced and **Change printer**. That button opens the Setup wizard at the printer
+  the connection details and **Change printer**. That button opens the Setup wizard at the printer
   step.
 - **Home Assistant.** The input topic, the age of the last status, and a link to the Home Assistant page.
 - **Receiver (DDP compatible).** The page shows one line, `Listening for DDP on UDP port 4048.`, and a WLED
@@ -934,9 +932,9 @@ moves the focus to it. The mode then follows the source change rule in section 7
   start 0, and length equal to the LED count.
 - **None, or a Bambu source without a printer.** A line that names what the bar shows, and **Connect a printer**.
 
-The **LED strip** section shows only with Advanced. On a ring product it reads **LED ring**. It holds the number of LEDs (1 to 100), the color order with **Test**, Reverse direction, and the power limit (100 to 1,200 mA). It has its own save line: a primary Save, a Discard that shows only with changes, and the hint **Unsaved strip changes** (**Unsaved ring changes** on a ring product) while a change waits. Test saves a changed strip first, then runs the 15 s color test. The LED count hint names the product count, 25 on the bar and 12 on the ring. The power limit hint names the LED count and the full-white draw at 60 mA per LED; on a ring product it says that the ring dims all colors to stay under the limit.
+The **LED strip** section holds the strip settings. On a ring product it reads **LED ring**. It holds the number of LEDs (1 to 100), the color order with **Test**, Reverse direction, and the power limit (100 to 1,200 mA). It has its own save line: a primary Save, a Discard that shows only with changes, and the hint **Unsaved strip changes** (**Unsaved ring changes** on a ring product) while a change waits. Test saves a changed strip first, then runs the 15 s color test. The LED count hint names the product count, 25 on the bar and 12 on the ring. The power limit hint names the LED count and the full-white draw at 60 mA per LED; on a ring product it says that the ring dims all colors to stay under the limit.
 
-The **Other app slot** row shows only with Advanced. A valid slot adds a button: **Return to stock** when the slot
+The **Other app slot** row: a valid slot adds a button: **Return to stock** when the slot
 holds the stock firmware, and **Boot the other version** otherwise.
 
 A saved password or access code shows the placeholder **Saved**, and a hint tells that an empty field keeps the
@@ -960,7 +958,7 @@ its model by its product name, such as P1S. Home Assistant, Receiver, and None s
 **Other data sources** disclosure. It opens when one of them is the picked source and closes when Printer
 directly is picked. If the user closes it while one of them is picked, that choice alone shows in a panel under
 the summary, so the radio group stays reachable by Tab; opening the disclosure shows all three choices inside.
-The step picks the source, then binds the printer or configures HA input. With Receiver or None, the printer step completes without a printer. With None, it says that the bar shows the custom color or music, set on the Lights page. The Beacon caption reads "Setup wizard"; the step number shows above the step title. The wizard hides the tabs and the Advanced switch. After the first setup, a close button in the header leaves it.
+The step picks the source, then binds the printer or configures HA input. With Receiver or None, the printer step completes without a printer. With None, it says that the bar shows the custom color or music, set on the Lights page. The Beacon caption reads "Setup wizard"; the step number shows above the step title. The wizard hides the tabs. After the first setup, a close button in the header leaves it.
 
 Each step has one primary button. Step 2 offers Next only while the bar is on the configured network. Otherwise
 it offers a secondary **Set up Wi-Fi later** that opens step 3. While that button shows, the consequence hint
@@ -1008,12 +1006,7 @@ and the offline printer note each offer a collapsed **What to check** disclosure
 lists the 2.4 GHz, password, and router checks that apply to a Wi-Fi failure; the code and LAN access checks for a
 refused access code; and the printer, fixed-address, and LAN access checks for an offline printer.
 
-### Advanced and preview
-
-The header **Advanced** switch shows troubleshooting details and rare settings. These are the source row and
-the relay rule on Status, the HA base topic and source row, the printer connection details, the LED strip
-section, the hotspot address, firmware details, the other app slot row, and the event log. Normal controls stay
-visible. No essential setup depends on Advanced.
+### Preview
 
 Live preview has two parts: a browser strip preview and an explicit **Preview on device** action. Device preview lasts 15 seconds and has a Stop action in the Beacon and in Now showing. A new job or live error cancels it. The preview command never writes settings or publishes a fake printer state to HA.
 
@@ -1049,7 +1042,7 @@ Ranked by their effect on implementation:
 
 ## 12. Decisions (decided 2026-10-10 and 2026-10-11)
 
-1. **Printer-data approach: decided as C**, with Bambu LAN as the default and HA input available in Advanced. A and B stay as recorded alternatives.
+1. **Printer-data approach: decided as C**, with Bambu LAN as the default and HA input available on the Device settings page. A and B stay as recorded alternatives.
 2. **Music mode: decided as next phase**, then added in 0.2.0. Its codec driver, level method, and error precedence were decided on 2026-11-03 (section 7).
 3. **UI: decided as option A (Beacon).** It is the default look. It adds option B's lifecycle diagram. Color and type follow [`../.interface-design/system.md`](../.interface-design/system.md) since 2026-11-02.
 4. **LED count: decided as 25**, counted by the owner. Channel order confirmed as GRB on 2026-11-01.

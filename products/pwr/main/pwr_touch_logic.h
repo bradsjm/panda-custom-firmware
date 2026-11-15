@@ -283,8 +283,6 @@ typedef enum {
     PWR_TOUCH_ACT_AUTO_OFF,         /**< Auto-off set to on. */
     PWR_TOUCH_ACT_USB1,             /**< USB1 set to on. */
     PWR_TOUCH_ACT_FOLLOW,           /**< USB1 follow set to on. */
-    PWR_TOUCH_ACT_BED_LIMIT,        /**< Bed limit in degrees C. */
-    PWR_TOUCH_ACT_NOZZLE_LIMIT,     /**< Nozzle limit in degrees C. */
     PWR_TOUCH_ACT_DURATION,         /**< Countdown duration in seconds; never starts a countdown. */
     PWR_TOUCH_ACT_ENERGY_RESET,     /**< Reset the energy total. */
     PWR_TOUCH_ACT_CD_START,         /**< Start or resume the Touch-owned countdown. */
@@ -297,7 +295,6 @@ typedef enum {
 typedef struct {
     pwr_touch_action_kind_t kind;      /**< Action kind. */
     bool on;                           /**< Value of the switch actions. */
-    uint8_t degrees_c;                 /**< Value of the limit actions. */
     uint32_t seconds;                  /**< Value of the duration action. */
     int64_t arrival_us;                /**< Callback time of the message, for the owner deadline (+400 ms). */
     pwr_touch_credentials_t cred;      /**< Credentials of PWR_TOUCH_ACT_CREDENTIALS. */
@@ -374,6 +371,8 @@ typedef struct {
     int64_t rec_retry_us;          /**< Time of the next attempt after a failure. */
     bool transport_error;          /**< The latest install failed. */
     bool saved;                    /**< A peer record is known to be durable (loaded or committed). */
+    uint8_t bed_limit_c;           /**< Last cmd-3 bed limit in degrees C (0..127). RAM only; echoed in the status frame; 0 after boot. */
+    uint8_t nozzle_limit_c;        /**< Last cmd-3 nozzle limit in degrees C (0..127). RAM only; echoed in the status frame; 0 after boot. */
 } pwr_touch_logic_t;
 
 /* ------------------------------------------------------------------------------------------
@@ -390,9 +389,12 @@ bool pwr_touch_decode_frame(const uint8_t *data, size_t n, pwr_touch_command_t *
 size_t pwr_touch_encode_frame(uint8_t cmd, const uint8_t *body, size_t n, uint8_t *out, size_t capacity);
 /** Validates a 103-byte credential record (both strings terminated) and copies the strings. */
 bool pwr_touch_decode_credentials(const uint8_t *rec, size_t n, pwr_touch_credentials_t *out);
-/** Writes the complete cmd-1 AA status frame (67 bytes) and returns its length, or 0 when capacity is short. */
-size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings,
-                               const char *station_ip, bool bound, uint8_t *out, size_t capacity);
+/**
+ * Writes the complete cmd-1 AA status frame (67 bytes) and returns its length, or 0 when capacity is short.
+ * bed_c and nozzle_c are the RAM-only cmd-3 limits (degrees C, clamped to 127); they go to bytes 48 and 49 as degrees x 2.
+ */
+size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings, uint8_t bed_c,
+                               uint8_t nozzle_c, const char *station_ip, bool bound, uint8_t *out, size_t capacity);
 /** Writes one PWR message (envelope plus body) of the kind and returns its length, or 0 when it does not fit. */
 size_t pwr_touch_encode_message(pwr_touch_tx_kind_t kind, const uint8_t dest[6], const uint8_t *body,
                                 size_t body_n, uint8_t *out, size_t capacity);

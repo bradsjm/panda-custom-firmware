@@ -4,7 +4,7 @@ import { Fragment, type JSX, type TargetedEvent, type TargetedSubmitEvent } from
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
 import {
-  adv, cfg, devSection, deviceCfg, deviceState, family, info, log, otaRun, powerCfg, scheme, screen, setScheme, setupStep, sysDarkMode,
+  cfg, devSection, deviceCfg, deviceState, family, info, log, otaRun, powerCfg, scheme, screen, setScheme, setupStep, sysDarkMode,
 } from '../store';
 import { cmd, get, loadCfg, loadInfo, saveCfg } from '../api/http';
 import {
@@ -36,20 +36,6 @@ const PSLOT_MAX = 0x140000;
 /* Returns true when the value names a settings group. */
 const isGroup = (g: string): g is Group => GROUPS.some(x => x === g);
 
-/* The page groups in page order: the heading id, true for a group that needs Advanced, and true for a group that only a light
- * product has. A deep link to a group that Advanced or the product family hides uses this order to find the nearest shown group. */
-const SECTIONS: { id: string; adv?: boolean; light?: boolean }[] = [
-  { id: 'grpWifi' },
-  { id: 'grpSrc', light: true },
-  { id: 'grpStrip', adv: true, light: true },
-  { id: 'grpAp' },
-  { id: 'grpHost' },
-  { id: 'grpLook' },
-  { id: 'grpFw' },
-  { id: 'grpFile' },
-  { id: 'grpLog', adv: true },
-  { id: 'grpReset' },
-];
 /* Media query for reduced motion. With it, the scroll to a group is instant. */
 const RM = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -67,19 +53,6 @@ function scrollToGroup(id: string): void {
   h.tabIndex = -1;
   h.addEventListener('blur', () => h.removeAttribute('tabindex'), { once: true });
   h.focus({ preventScroll: true });
-}
-
-/* Returns the heading id to open for a requested group. A group that Advanced or the product family hides gives way to the next
- * shown group in page order, or to the last shown group when none follows. */
-function shownGroup(id: string, advOn: boolean, lightOn: boolean): string {
-  /* i: the index of the requested group; shown: true for a group that shows with the current Advanced switch and family. */
-  const i = SECTIONS.findIndex(g => g.id === id);
-  const shown = (g: { adv?: boolean; light?: boolean }): boolean => (!g.adv || advOn) && (!g.light || lightOn);
-  if (i < 0 || shown(SECTIONS[i])) return id;
-  /* next, prev: the nearest shown group after and before the requested one. */
-  const next = SECTIONS.slice(i + 1).find(shown);
-  const prev = SECTIONS.slice(0, i).reverse().find(shown);
-  return (next ?? prev ?? SECTIONS[0]).id;
 }
 
 /* The Device Setup page. */
@@ -173,18 +146,17 @@ export function Device(): JSX.Element | null {
     const keep = keepOpen.current;
     setOpenIds(o => (o.size === keep.size && [...o].every(id => keep.has(id)) ? o : new Set(keep)));
   }, [onDev]);
-  /* Opens the group that a link on another page requested once this page shows: it opens the group, or the nearest shown group
-   * when Advanced or the product family hides it, scrolls to it, focuses its heading, and clears the request. The effect runs
-   * after the render that unhides the page, so it follows the scroll to the top of the router. */
+  /* Opens the group that a link on another page requested once this page shows: it opens the group, scrolls to it, focuses its
+   * heading, and clears the request. The effect runs after the render that unhides the page, so it follows the scroll to the
+   * top of the router. */
   useEffect(() => {
-    /* want: the requested heading id; id: the heading id of the group that opens. */
-    const want = devSection.value;
-    if (!want || !onDev || !deviceCfg.value || !deviceState.value) return;
+    /* id: the requested heading id. */
+    const id = devSection.value;
+    if (!id || !onDev || !deviceCfg.value || !deviceState.value) return;
     devSection.value = null;
-    const id = shownGroup(want, adv.value, light);
     setOpenIds(o => withOpen(o, id, true));
     scrollToGroup(id);
-  }, [onDev, devSection.value, deviceCfg.value, deviceState.value, light]);
+  }, [onDev, devSection.value, deviceCfg.value, deviceState.value]);
   /* c, s: the core settings and state documents; pw: true on a power product. */
   const c = deviceCfg.value, s = deviceState.value;
   const pw = family.value === 'power';
@@ -585,7 +557,7 @@ export function Device(): JSX.Element | null {
             {c.wifi.ap_password_set ? <small class="hint fieldhint" id="apPassH">{t('pw_keep_h')}</small> : null}
             <small class="msg bad" id="apPassE" role="alert">{apPassErr}</small>
           </div>
-          <div class="field" data-adv-only="">
+          <div class="field">
             <label class="lbl" for="apIp">{t('ap_ip')}</label>
             <input type="text" id="apIp" class="mono" inputMode="decimal" autoComplete="off" aria-describedby="apIpE" aria-invalid={apIpErr ? 'true' : undefined} value={apIp} onInput={e => { setApIp(e.currentTarget.value); setApIpErr(''); }} />
             <small class="msg bad" id="apIpE" role="alert">{apIpErr}</small>
@@ -667,9 +639,8 @@ export function Device(): JSX.Element | null {
       <Section id="grpFw" title={t('firmware')} value={fwVer} open={openIds.has('grpFw')} onToggle={toggle}>
         <div class="panel">
           <div class="row"><Icon i={cpu} /><div class="grow"><b id="fwVer">{fwVer}</b><small id="fwMeta">{fwMeta}</small></div></div>
-          <div class="row" data-adv-only=""><div class="grow"><b>{t('fw_details')}</b><small class="mono" id="fwDet">{fwDet}</small></div></div>
-          {/* The other app slot and its boot button are for recovery, so they need Advanced. */}
-          <div class="row" data-adv-only="">
+          <div class="row"><div class="grow"><b>{t('fw_details')}</b><small class="mono" id="fwDet">{fwDet}</small></div></div>
+          <div class="row">
             <Icon i={history} />
             <div class="grow"><b>{t('fw_other')}</b><small id="slotMeta">{slotText}</small></div>
             <button class="btn sm" type="button" id="stockBtn" hidden={!(slot && slot.valid)} onClick={() => { void stock(); }}>
@@ -707,7 +678,7 @@ export function Device(): JSX.Element | null {
           </div>
         </div>
       </Section>
-      <Section id="grpLog" title={t('log')} value={sumLog} open={openIds.has('grpLog')} onToggle={toggle} adv>
+      <Section id="grpLog" title={t('log')} value={sumLog} open={openIds.has('grpLog')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
             <div class="grow"><b>{t('log_title')}</b><small id="logMeta">{logMeta}</small></div>

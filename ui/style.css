@@ -51,14 +51,13 @@ button,input,select{font:inherit;color:inherit}
 main:focus{outline:none}
 .ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
 [hidden]{display:none!important}
-html[data-adv=off] [data-adv-only]{display:none!important}
 /* Scroll padding: focus moves and scrollIntoView keep a control clear of the sticky Beacon and, on a phone, the fixed tab bar.
    trackHeight in src/store.ts measures --beacon-h and --tabs-h at run time, because the caption and the tab labels can wrap.
    The fallbacks are the heights at 375px: the Beacon band 89px, the tab bar 77px with two-line labels. 8px keeps the focus ring clear. */
 html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
 @media (max-width:899px){html{scroll-padding-bottom:calc(var(--tabs-h,calc(77px + env(safe-area-inset-bottom))) + 8px)}}
 
-/* Header: brand, navigation, Advanced switch and the theme button. */
+/* Header: brand, navigation, and the theme button. */
 .top{display:flex;align-items:center;gap:12px;max-width:880px;margin:0 auto;padding:12px 16px 4px}
 .brand{display:flex;align-items:center;gap:8px;font:600 17px/1.2 var(--face);margin-right:auto;white-space:nowrap}
 .brand i{width:10px;height:10px;border-radius:50%;background:var(--glow);box-shadow:0 0 10px var(--glow)}
@@ -71,17 +70,6 @@ html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
 /* Header icon button: a secondary button in a 44px square. */
 .iconbtn{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);cursor:pointer;flex:none;transition:background-color .15s ease-out}
 .iconbtn:hover{background:var(--fill)}
-/* The Advanced switch area takes the free width of the header row and is a size container, so the word shows only where it fits.
-   Its minimum is the icon, the 8px gap and the 48px switch. The brand shortens only after the word has given way to the icon. */
-.advwrap{flex:1 1 0;min-width:76px;display:flex;justify-content:flex-end;container:adv/inline-size}
-.advsw{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--text-2);cursor:pointer}
-/* By default the sliders icon replaces the word, which stays hidden for screen readers, so a web view without container queries
-   never overlaps the brand. */
-.advsw>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-/* The word shows when the free width holds it with a margin for wide fallback fonts: 128px for "Advanced" (word up to 72px, gap,
-   switch), 88px for the two Chinese characters. */
-@container adv (min-width:128px){.advsw>span{position:static;width:auto;height:auto;overflow:visible;clip-path:none}.advsw .ic{display:none}}
-@container adv (min-width:88px){html[lang=zh-CN] .advsw>span{position:static;width:auto;height:auto;overflow:visible;clip-path:none}html[lang=zh-CN] .advsw .ic{display:none}}
 /* Below 360px the header items sit 8px apart, so the brand keeps more of its name. */
 @media (max-width:359px){.top{gap:8px}}
 /* Tabs: a bottom bar on a phone. The active label and icon use the accent text color. A two-word label wraps between its words to two centered lines. */
@@ -100,8 +88,8 @@ html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
  .tabs a[aria-current=page]{background:var(--accent-fill);color:var(--accent-text)}
  .brand{margin-right:16px}.tabs{margin-right:auto}
 }
-/* Setup hides the navigation and the Advanced switch area, so the area does not keep its minimum width. */
-html[data-screen=setup] .tabs,html[data-screen=setup] .advwrap{display:none}
+/* Setup hides the navigation. */
+html[data-screen=setup] .tabs{display:none}
 html[data-screen=setup] body{padding-bottom:24px}
 html[data-screen=setup] .brand{margin-right:auto}
 

@@ -64,7 +64,6 @@ static void test_defaults(void)
     CHECK(s.relay_boot == PWR_BOOT_LAST);
     CHECK(!s.usb1_follow && !s.auto_off);
     CHECK(s.countdown_s == 60);
-    CHECK(s.auto_off_bed_c == 0 && s.auto_off_nozzle_c == 0);
     CHECK(s.link_priority == PWR_LINK_WIFI);
     CHECK(s.protect.limit_w == 0 && s.protect.sustained_w == 0);
     CHECK(s.protect.limit_s == 30 && s.protect.sustained_min == 20);
@@ -89,7 +88,7 @@ static void test_defaults_json_shape(void)
     text = cJSON_PrintUnformatted(root);
     CHECK(strcmp(text,
                  "{\"pwr\":{\"relay_boot\":\"last\",\"usb1_follow\":false,\"auto_off\":false,\"countdown_s\":60,"
-                 "\"auto_off_bed_c\":0,\"auto_off_nozzle_c\":0,\"touch\":{\"link_priority\":\"wifi\"},"
+                 "\"touch\":{\"link_priority\":\"wifi\"},"
                  "\"protect\":{\"limit_w\":null,\"limit_s\":30,\"sustained_w\":null,\"sustained_min\":20,"
                  "\"meter_fail_off\":true,\"meter_fail_min\":10}}}") == 0);
     free(text);
@@ -103,9 +102,10 @@ static void test_ranges(void)
     CHECK(rejects("{\"pwr\":{\"countdown_s\":0}}"));
     CHECK(rejects("{\"pwr\":{\"countdown_s\":86401}}"));
     CHECK(rejects("{\"pwr\":{\"countdown_s\":-1}}"));
+    /* Contract: a record or POST from before the limits were removed still loads; the keys are dropped, whatever
+     * their value. Defect it catches: a pwr section that rejects its two old members. No other test sends them. */
     CHECK(accepts("{\"pwr\":{\"auto_off_bed_c\":0,\"auto_off_nozzle_c\":127}}"));
-    CHECK(rejects("{\"pwr\":{\"auto_off_bed_c\":128}}"));
-    CHECK(rejects("{\"pwr\":{\"auto_off_nozzle_c\":-1}}"));
+    CHECK(accepts("{\"pwr\":{\"auto_off_bed_c\":128,\"auto_off_nozzle_c\":-1}}"));
     CHECK(accepts("{\"pwr\":{\"protect\":{\"limit_s\":5}}}"));
     CHECK(accepts("{\"pwr\":{\"protect\":{\"limit_s\":600}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_s\":4}}}"));
@@ -170,7 +170,6 @@ static void test_type_limits(void)
     CHECK(rejects("{\"pwr\":{\"countdown_s\":true}}"));
     CHECK(rejects("{\"pwr\":{\"countdown_s\":null}}"));
     CHECK(rejects("{\"pwr\":{\"countdown_s\":60.5}}"));
-    CHECK(rejects("{\"pwr\":{\"auto_off_bed_c\":1.5}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_s\":30.2}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"sustained_min\":2.5}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"meter_fail_min\":\"10\"}}}"));
@@ -245,8 +244,6 @@ static void test_sparse_patch_and_roundtrip(void)
     s.usb1_follow = true;
     s.auto_off = true;
     s.countdown_s = 86400;
-    s.auto_off_bed_c = 60;
-    s.auto_off_nozzle_c = 127;
     s.link_priority = PWR_LINK_TOUCH;
     s.protect.limit_w = 1234.5;
     s.protect.limit_s = 600;
@@ -280,10 +277,6 @@ static void test_diff_bits(void)
     b = a; b.auto_off = true;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     b = a; b.countdown_s = 61;
-    CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
-    b = a; b.auto_off_bed_c = 1;
-    CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
-    b = a; b.auto_off_nozzle_c = 1;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     b = a; b.protect.limit_w = 100;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
@@ -360,7 +353,7 @@ static void test_ota_gate(void)
     cand = cur; cand.protect.limit_w = 700; cand.protect.limit_s = 50; cand.protect.sustained_w = 300;
     cand.protect.sustained_min = 10; cand.protect.meter_fail_off = false; cand.protect.meter_fail_min = 5;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
-    cand = cur; cand.countdown_s = 600; cand.auto_off_bed_c = 50; cand.link_priority = PWR_LINK_TOUCH;
+    cand = cur; cand.countdown_s = 600; cand.link_priority = PWR_LINK_TOUCH;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     /* An unchanged output setting at its non-default value passes. */
     cur.usb1_follow = true;

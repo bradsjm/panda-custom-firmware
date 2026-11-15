@@ -59,3 +59,14 @@ CONFIG_SPI_MASTER_ISR_IN_IRAM=n
 # Full printf, as on the light products: the C2 default nano format has no %lld, and a 64-bit log argument then
 # shifts the following %s onto a wrong pointer (panic seen on the first PWR boot).
 CONFIG_LIBC_NEWLIB_NANO_FORMAT=n
+
+# Home Assistant uses plain MQTT over TCP only (pd_ha.c builds an mqtt:// URI), so the TLS and WebSocket transports are left out.
+CONFIG_MQTT_TRANSPORT_SSL=n
+CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
+
+# Task stacks sized from the high-water marks measured on the PWR (heap, UI, WebSocket, command, and update load).
+# Measured free at these sizes: MQTT task 2,272 B, mDNS 2,220 B, esp_timer 1,908 B.
+CONFIG_MQTT_USE_CUSTOM_CONFIG=y
+CONFIG_MQTT_TASK_STACK_SIZE=4096
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2048
+CONFIG_MDNS_TASK_STACK_SIZE=3072

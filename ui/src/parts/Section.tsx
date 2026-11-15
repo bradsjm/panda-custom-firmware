@@ -18,19 +18,17 @@ export function withOpen(o: ReadonlySet<string>, id: string, on: boolean): Reado
  * a chevron that turns down while the group is open. The heading keeps its id, so a deep link can open the group and focus the
  * heading, and the summary takes its accessible name from the heading and the value.
  * id: the heading id; title: the group name; value: the current value, or absent for a group without one; open: true while the
- * group shows its content; onToggle: reports each open and close, by the user or by the page; adv: true for a group that shows
- * only with Advanced; children: the group content. */
-export function Section({ id, title, value, open, onToggle, adv, children }: {
+ * group shows its content; onToggle: reports each open and close, by the user or by the page; children: the group content. */
+export function Section({ id, title, value, open, onToggle, children }: {
   id: string;
   title: string;
   value?: string;
   open: boolean;
   onToggle: (id: string, open: boolean) => void;
-  adv?: boolean;
   children: ComponentChildren;
 }): JSX.Element {
   return (
-    <details class="sect" data-adv-only={adv ? '' : undefined} open={open} onToggle={e => onToggle(id, e.currentTarget.open)}>
+    <details class="sect" open={open} onToggle={e => onToggle(id, e.currentTarget.open)}>
       <summary>
         <h2 id={id}>{title}</h2>
         {value ? <span class="sumval">{value}</span> : null}

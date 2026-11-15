@@ -244,13 +244,13 @@ static void put_u32(uint8_t *p, uint32_t v)
 }
 
 /** Writes the cmd-1 status frame. */
-size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings,
-                               const char *station_ip, bool bound, uint8_t *out, size_t capacity)
+size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings, uint8_t bed_c,
+                               uint8_t nozzle_c, const char *station_ip, bool bound, uint8_t *out, size_t capacity)
 {
     uint8_t pl[PWR_TOUCH_STATUS_LEN]; /* Status payload. */
     size_t ip_len = 0;                /* Length of the station IP text. */
-    uint8_t bed;                      /* Bed limit in degrees C, clamped. */
-    uint8_t nozzle;                   /* Nozzle limit in degrees C, clamped. */
+    uint8_t bed = bed_c > 127 ? 127 : bed_c;          /* Bed limit in degrees C, clamped. */
+    uint8_t nozzle = nozzle_c > 127 ? 127 : nozzle_c; /* Nozzle limit in degrees C, clamped. */
 
     if (power == NULL || settings == NULL || out == NULL || capacity < PWR_TOUCH_STATUS_FRAME) {
         return 0;
@@ -277,8 +277,6 @@ size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t
     pl[42] = bound ? 2 : 1;
     pl[43] = power->usb1 ? 1 : 0;
     pl[44] = power->usb1_follow ? 1 : 0;
-    bed = settings->auto_off_bed_c > 127 ? 127 : settings->auto_off_bed_c;
-    nozzle = settings->auto_off_nozzle_c > 127 ? 127 : settings->auto_off_nozzle_c;
     pl[48] = (uint8_t)(bed * 2);
     pl[49] = (uint8_t)(nozzle * 2);
     put_u32(pl + 52, settings->countdown_s);
@@ -977,8 +975,12 @@ static void apply_command(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, const 
         }
         break;
     case PWR_TOUCH_CMD_LIMIT:
-        a->kind = c->selector == 0 ? PWR_TOUCH_ACT_BED_LIMIT : PWR_TOUCH_ACT_NOZZLE_LIMIT;
-        a->degrees_c = c->degrees_c;
+        /* No owner action: the limit stays in RAM here and the status frame echoes it. */
+        if (c->selector == 0) {
+            s->bed_limit_c = c->degrees_c;
+        } else {
+            s->nozzle_limit_c = c->degrees_c;
+        }
         break;
     case PWR_TOUCH_CMD_DURATION:
         a->kind = PWR_TOUCH_ACT_DURATION;

@@ -417,7 +417,7 @@ static void gpio_usb(bool on)
 }
 
 /**
- * Saves the one setting that the running command changed: usb1_follow, auto_off, a temperature limit, or the countdown
+ * Saves the one setting that the running command changed: usb1_follow, auto_off, or the countdown
  * duration. A sparse patch of that field only keeps a concurrent API change of any other setting. Returns true when the store accepted and
  * wrote it.
  */
@@ -431,12 +431,6 @@ static bool save_settings(const pwr_settings_t *want)
     switch (s_cmd_kind) {
     case PWR_CMD_FOLLOW_SET:
         snprintf(json, sizeof(json), "{\"pwr\":{\"usb1_follow\":%s}}", want->usb1_follow ? "true" : "false");
-        break;
-    case PWR_CMD_BED_LIMIT_SET:
-        snprintf(json, sizeof(json), "{\"pwr\":{\"auto_off_bed_c\":%u}}", (unsigned)want->auto_off_bed_c);
-        break;
-    case PWR_CMD_NOZZLE_LIMIT_SET:
-        snprintf(json, sizeof(json), "{\"pwr\":{\"auto_off_nozzle_c\":%u}}", (unsigned)want->auto_off_nozzle_c);
         break;
     case PWR_CMD_DURATION_SET:
         snprintf(json, sizeof(json), "{\"pwr\":{\"countdown_s\":%u}}", (unsigned)want->countdown_s);
@@ -703,12 +697,6 @@ static bool touch_apply(pwr_touch_owner_fx_t *fx, int64_t now, uint32_t epoch)
         break;
     case PWR_TOUCH_ACT_CD_CANCEL:
         admitted = touch_admit(PWR_CMD_TOUCH_CD_CANCEL, false, 0, a->arrival_us, epoch);
-        break;
-    case PWR_TOUCH_ACT_BED_LIMIT:
-        admitted = touch_admit(PWR_CMD_BED_LIMIT_SET, false, a->degrees_c, a->arrival_us, epoch);
-        break;
-    case PWR_TOUCH_ACT_NOZZLE_LIMIT:
-        admitted = touch_admit(PWR_CMD_NOZZLE_LIMIT_SET, false, a->degrees_c, a->arrival_us, epoch);
         break;
     case PWR_TOUCH_ACT_DURATION:
         admitted = touch_admit(PWR_CMD_DURATION_SET, false, a->seconds, a->arrival_us, epoch);

@@ -44,8 +44,6 @@ typedef struct {
     bool usb1_follow;                  /**< USB1 follows the relay. */
     bool auto_off;                     /**< Stored and echoed only. */
     uint32_t countdown_s;              /**< Countdown duration, 1..86400, default 60. */
-    uint8_t auto_off_bed_c;            /**< Stored and echoed only, 0..127. */
-    uint8_t auto_off_nozzle_c;         /**< Stored and echoed only, 0..127. */
     pwr_link_priority_t link_priority; /**< Touch preference, stored only until the Touch link exists. */
     pwr_protect_settings_t protect;    /**< Protection settings. */
 } pwr_settings_t;
@@ -175,8 +173,6 @@ typedef enum {
     PWR_CMD_COUNTDOWN_CANCEL,/**< Cancel the countdown. */
     PWR_CMD_ENERGY_RESET,    /**< Reset the energy total. */
     PWR_CMD_PROFILE_RESET,   /**< Reset the RAM profile. */
-    PWR_CMD_BED_LIMIT_SET,   /**< Set the bed limit auto_off_bed_c to `seconds` (degrees C, 0..127). */
-    PWR_CMD_NOZZLE_LIMIT_SET,/**< Set the nozzle limit auto_off_nozzle_c to `seconds` (degrees C, 0..127). */
     PWR_CMD_DURATION_SET,    /**< Set the countdown duration countdown_s to `seconds` (1..86400). Never starts a countdown. */
     PWR_CMD_TOUCH_BIND_START,/**< Open the Panda Touch bind window. The owner executes it after the logic accepted it. */
     PWR_CMD_TOUCH_UNBIND,    /**< Unbind the Panda Touch. The owner executes it after the logic accepted it. */
