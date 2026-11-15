@@ -25,6 +25,8 @@ async function api<T>(path: string, opt: RequestInit = {}): Promise<T> {
     /* body: the answer object, when the body is one. */
     const body = j as { ok?: boolean; error?: string } | null;
     if (!r.ok || (body && body.ok === false)) throw new Error((body && body.error) || t('err_http', r.status));
+    /* A 2xx reply that is not a JSON object, such as a captive portal page, is not a device answer. */
+    if (typeof j !== 'object' || j === null) throw new Error(t('err_http', r.status));
     return j as T;
   } finally {
     clearTimeout(timer);
@@ -60,7 +62,8 @@ export async function saveCfg(patch: object): Promise<SaveAnswer> {
   /* r: the device answer with the changed groups. */
   const r = await post<SaveAnswer>('/api/settings', patch);
   await loadCfg().catch(() => {
-    /* the next state update or reconnect reloads it */
+    /* The save worked but the reload failed, so one retry after 3 s shows the saved values. */
+    setTimeout(() => refreshCfg().catch(() => {}), 3000);
   });
   return r;
 }

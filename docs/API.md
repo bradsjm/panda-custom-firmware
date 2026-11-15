@@ -22,9 +22,6 @@ The two products use these values:
 
 The rest of this document uses `bar` for the main string. On `jetpack_v2`, the main string is the ring.
 
-This file is the contract between the firmware modules, the web UI, and Home Assistant.
-`../components/pd_common/pd.h` is the C contract. Behavior is in [`DESIGN.md`](DESIGN.md).
-
 All JSON is UTF-8. Colors are `"#rrggbb"` lowercase. Unknown numbers are `null`.
 
 ## Settings document
@@ -32,7 +29,7 @@ All JSON is UTF-8. Colors are `"#rrggbb"` lowercase. Unknown numbers are `null`.
 `GET /api/settings`, `POST /api/settings`, and export use this shape. The NVS record uses the same shape but keeps
 only `version` and the fields that differ from the defaults. Loading applies the record onto the defaults.
 A `POST` body may contain any subset. Absent fields keep their value.
-An empty string or absent value for `password`, `ap_password`, `access_code`, or `ha.password` keeps the stored value.
+An empty string or absent value for `password`, `ap_password`, `access_code`, or `ha.password` keeps the stored value. The exception is `wifi.password`: when `wifi.ssid` changes and `wifi.password` is absent or empty, the stored Wi-Fi password is cleared.
 
 ```json
 {
@@ -140,6 +137,8 @@ before a downgrade. Firmware older than 0.7.0 does not know `heating`: it ignore
 the other settings, and drops the `heating` profile at its next save. It draws `temperature` and `thermometer`
 with the older nozzle color scale.
 
+When older firmware loads default settings, the Wi-Fi, Home Assistant, and printer values are empty. The device starts its setup hotspot and must be set up again.
+
 `cylon` sweeps one lit head back and forth with a fading tail, in `color`. One `speed` period is one
 round trip. It honors `fill` like the other animated effects: with a known progress, the effect runs on the done
 part of the bar and `rest` fills the remainder. Firmware older than 0.1.16 rejects
@@ -209,7 +208,7 @@ Without credentials (`GET /api/settings`, default export), the secret fields are
 replaced by booleans: `wifi.password_set`, `wifi.ap_password_set`, `printer.access_code_set`, `ha.password_set`.
 `GET /api/settings?credentials=1` includes them in plain text.
 
-`POST /api/settings` answers `200 {"ok":true,"changed":["wifi","light"]}` or `400 {"ok":false,"error":"..."}`.
+`POST /api/settings` answers `200 {"ok":true,"changed":["wifi","light"]}` or `400 {"ok":false,"error":"..."}`. A save that fails with no memory or a flash error answers `500` with the same body shape and changes no setting.
 Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
 
 ## State document
@@ -454,6 +453,7 @@ Server to client only. Text frames with one JSON object.
 - On connect: `{"type":"state", ...state document}` and `{"type":"log","seq":..,"events":[...]}`.
 - On state change: `{"type":"state", ...}`, at most 4 per second, plus one every 5 s.
 - On new events: `{"type":"log","seq":..,"events":[only new events]}`.
+- After `log_clear`: a full `log` message with a lower `seq`. A client replaces its log on a lower `seq`.
 
 Clients send no messages. A client that reconnects gets the full state again.
 The server keeps at most 3 WebSocket clients and closes the oldest on overflow.
@@ -533,7 +533,7 @@ Logo commands on `<base>/logo/set`:
 - `state` `ON` or `OFF` writes `light.logo.power`.
 - `brightness` 0..255 maps to `light.logo.brightness` 0..100.
 - `color` writes `light.logo.color`.
-- An effect in `logo_effects` writes `light.logo.effect`. Another effect is ignored.
+- An effect in `logo_effects` writes `light.logo.effect`. Another effect makes the device ignore the whole message: `state`, `brightness`, and `color` in the same message are not applied.
 
 `<base>/logo/speed/set` takes `1`..`100` and writes `light.logo.speed`.
 

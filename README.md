@@ -5,12 +5,14 @@ directory per product. A directory or a mention in these notes is not a support 
 
 ## Products
 
-| Product | State | Details |
-|---|---|---|
-| `status` | Supported. The current product. | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md). |
-| `jetpack_v2` | Panda Jetpack v2. Light firmware, version 0.2.0, installed and checked on the owner's unit. | Shared light firmware with a 12-pixel ring and a separate 4-pixel logo light. It shows printer status, works with Home Assistant over MQTT, and keeps network and device settings. It has no audio. The fan speed uses a local PWM input, and read-only diagnostics are on. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md). |
-| `pwr` | Experimental power firmware. Not supported hardware. Built, but not run on a device. | Panda PWR on ESP32-C2: AC relay and USB1 output, HLW8110 metering, protection, and the shared core. Phase 5 has an API, a Home Assistant interface, a Panda Touch ESP-NOW link that has an ESP32-S3 bench result only, and the shared web UI with a Power page and a PWR setup wizard. It drives a status LED (decoded from the stock image, not seen on a device) and a button on GPIO10 (neither seen on a device). It has no hardware validation and no capacity for a mains load until gap G2 passes. See [`products/pwr/README.md`](products/pwr/README.md) and its [API contract](products/pwr/API.md). |
-| Panda Breath | Candidate future product. | Not supported. There is no build target or install path. The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation. |
+
+| Product      | State                                                                                       | Details                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`     | Supported. The current product.                                                             | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md).                                                                                                                                                                                                                                                                                                                                                         |
+| `jetpack_v2` | Panda Jetpack v2. Light firmware, version 0.2.0, installed and checked on the owner's unit. | Shared light firmware with a 12-pixel ring and a separate 4-pixel logo light. It shows printer status, works with Home Assistant over MQTT, and keeps network and device settings. It has no audio. The fan speed uses a local PWM input, and read-only diagnostics are on. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md).                                                                                                                                                                                                                                                             |
+| `pwr`        | Experimental power firmware. Not supported hardware. Built, but not run on a device.        | Panda PWR on ESP32-C2: AC relay and USB1 output, HLW8110 metering, protection, and the shared core. Phase 5 has an API, a Home Assistant interface, a Panda Touch ESP-NOW link that has an ESP32-S3 bench result only, and the shared web UI with a Power page and a PWR setup wizard. It drives a status LED (decoded from the stock image, not seen on a device) and a button on GPIO10 (neither seen on a device). It has no hardware validation and no capacity for a mains load until gap G2 passes. See [`products/pwr/README.md`](products/pwr/README.md) and its [API contract](products/pwr/API.md). |
+| Panda Breath | Candidate future product.                                                                   | Not supported. There is no build target or install path. The Panda Breath comparison in `docs/hardware.md` is external context, not support or validation.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+
 
 Each product version is `PROJECT_VER` in its own `CMakeLists.txt`. Do not copy the current version into
 another file.
@@ -25,14 +27,16 @@ version or another product.
 
 Shared source:
 
-| Path | Content |
-|---|---|
+
+| Path                    | Content                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `components/pd_common/` | Shared core for both families, the light extension, `pd.h`, `pd_printer.h`, and the shared embedded UI asset. |
-| `ui/` | Preact and TypeScript UI, API client, mock server, and build. |
-| `test/host/` | Host C tests for shared logic, the light firmware, and the power units. |
-| `test/tools/` | Offline tests for the product helper and the root, V1, and PWR scripts. |
-| `tools/` | Root product-aware scripts and `tools/product.sh`. |
-| `docs/` | Shared light behavior, wire contract, and V1 hardware evidence. |
+| `ui/`                   | Preact and TypeScript UI, API client, mock server, and build.                                                 |
+| `test/host/`            | Host C tests for shared logic, the light firmware, and the power units.                                       |
+| `test/tools/`           | Offline tests for the product helper and the root, V1, and PWR scripts.                                       |
+| `tools/`                | Root product-aware scripts and `tools/product.sh`.                                                            |
+| `docs/`                 | Shared light behavior, wire contract, and V1 hardware evidence.                                               |
+
 
 Each product owns its directory under `products/<slug>/`:
 
@@ -101,18 +105,19 @@ covers the app-only writes, USB recovery, and the stock return conditions.
 
 ## Documentation
 
-| Document | Scope |
-|---|---|
-| [`products/status/README.md`](products/status/README.md) | V1 onboarding, source map, partition layout, and recorded checks. |
-| [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md) | Jetpack v2 light firmware, its product facts, and the recorded device evidence. |
-| [`products/pwr/README.md`](products/pwr/README.md) | PWR experimental status, source map, build and test entry, and recorded stock research. |
-| [`products/pwr/API.md`](products/pwr/API.md) | Normative power HTTP, WebSocket, settings, command, Touch link, web UI, and Home Assistant contract. |
-| [`products/pwr/DESIGN.md`](products/pwr/DESIGN.md) | PWR design, phase status, safety rules, and open gaps. |
-| [`products/pwr/install/INSTALL.md`](products/pwr/install/INSTALL.md) | PWR first install, update, and stock restore. |
-| [`docs/DESIGN.md`](docs/DESIGN.md) | Shared light behavior, product differences, design decisions, and recovery limits. |
-| [`docs/API.md`](docs/API.md) | Shared light HTTP, WebSocket, settings JSON, and Home Assistant contract. |
-| [`docs/hardware.md`](docs/hardware.md) | V1 hardware facts, stock firmware analysis, and evidence limits. |
-| [`components/pd_common/pd.h`](components/pd_common/pd.h) | C module contract for the shared light firmware. |
+
+| Document                                                             | Scope                                                                                                |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| [`products/status/README.md`](products/status/README.md)             | V1 onboarding, source map, partition layout, and recorded checks.                                    |
+| [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md)     | Jetpack v2 light firmware, its product facts, and the recorded device evidence.                      |
+| [`products/pwr/README.md`](products/pwr/README.md)                   | PWR experimental status, source map, build and test entry, and recorded stock research.              |
+| [`products/pwr/API.md`](products/pwr/API.md)                         | Normative power HTTP, WebSocket, settings, command, Touch link, web UI, and Home Assistant contract. |
+| [`products/pwr/DESIGN.md`](products/pwr/DESIGN.md)                   | PWR design, phase status, safety rules, and open gaps.                                               |
+| [`products/pwr/install/INSTALL.md`](products/pwr/install/INSTALL.md) | PWR first install, update, and stock restore.                                                        |
+| [`docs/API.md`](docs/API.md)                                         | Shared light HTTP, WebSocket, settings JSON, and Home Assistant contract.                            |
+| [`docs/hardware.md`](docs/hardware.md)                               | V1 hardware facts, stock firmware analysis, and evidence limits.                                     |
+| [`components/pd_common/pd.h`](components/pd_common/pd.h)             | C module contract for the shared light firmware.                                                     |
+
 
 `docs/API.md` and `docs/DESIGN.md` cover the shared light firmware for `status` and `jetpack_v2`.
 The product sections in each document list the differences. `docs/hardware.md` records V1 evidence only.

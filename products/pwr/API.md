@@ -181,7 +181,9 @@ The status is `400`, and the patch changes nothing. The message uses the rejecte
 members other than these are ignored, as in the shared codec.
 
 A stored record with a light member is rejected at load and falls back to the defaults without
-erasing the record. A light build rejects `pwr` in the same way; see
+erasing the record. The defaults include empty Wi-Fi and Home Assistant values, so the device starts
+its setup hotspot, and `relay_boot` returns to its default `last`. A stored lockout still overrides
+`relay_boot`. The next save overwrites the record. A light build rejects `pwr` in the same way; see
 [`../../docs/API.md`](../../docs/API.md).
 
 ### Example: set Wi-Fi and Home Assistant
@@ -369,8 +371,9 @@ unknown name answers `404 {"ok":false,"error":"unknown command"}`.
 
 The shared commands `restart`, `boot_inactive`, `wifi_scan`, `wifi_retry`, `log_clear`, and
 `factory_reset` keep their core behavior. `factory_reset` deletes only the settings record. The
-`relay_last`, `energy`, and `protect_trip` records survive, so it does not clear a lockout or the
-energy total. A factory reset during an OTA answers `409`.
+`relay_last`, `energy`, `protect_trip`, and `touch_peer` records survive, so it does not clear a
+lockout or the energy total, and the Panda Touch bind stays after a factory reset. A factory reset
+during an OTA answers `409`.
 
 ### Statuses
 
@@ -420,8 +423,8 @@ The power extension publishes 21 components, in this discovery order:
 | `start_countdown` | button | Start countdown | None | `<base>/start_countdown/press` |
 | `cancel_countdown` | button | Cancel countdown | None | `<base>/cancel_countdown/press` |
 | `energy_reset` | button, config | Reset energy | None | `<base>/energy_reset/press` |
-| `limit_w` | number, config | Overpower limit | `config.limit_w`, W | `<base>/limit_w/set`, 10..3000, or empty to disable |
-| `sustained_w` | number, config | Sustained-load limit | `config.sustained_w`, W | `<base>/sustained_w/set`, 10..3000, or empty to disable |
+| `limit_w` | number, config | Overpower limit | `config.limit_w`, W | `<base>/limit_w/set`, 10..3000 |
+| `sustained_w` | number, config | Sustained-load limit | `config.sustained_w`, W | `<base>/sustained_w/set`, 10..3000 |
 | `limit_s` | number, config | Overpower time | `config.limit_s`, s | `<base>/limit_s/set`, 5..600 |
 | `sustained_min` | number, config | Sustained-load time | `config.sustained_min`, min | `<base>/sustained_min/set`, 1..240 |
 | `protect_tripped` | binary sensor, problem | Protection tripped | `power.protect.lockout` | Attributes: `check`, `value`, `unit`, `uptime_s`, `persist_ok` |
@@ -458,8 +461,9 @@ follow `protect_trip/press` and take the payload `PRESS`.
 
 A switch payload is `ON` or `OFF`, with case ignored and surrounding spaces removed. A button
 payload is `PRESS`. A number payload is a complete finite decimal with no trailing text. The value
-must be in range and whole for an integer entity. `limit_w` and `sustained_w` accept an empty payload
-to disable the check (null). Any other payload is logged and ignored; it changes nothing.
+must be in range and whole for an integer entity. Home Assistant cannot disable `limit_w` or
+`sustained_w`; `POST /api/settings` with `null` does. Any other payload is logged and ignored; it
+changes nothing.
 
 Command messages are not retained. A retained message on a power command topic is ignored by the
 core. Home Assistant has no reply channel: the next state message shows the result. A command that
@@ -643,7 +647,7 @@ There is no authentication on these routes, as on every route of this firmware.
 
 | Failure | Result |
 |---|---|
-| ESP-NOW or the peer install fails | `error` is the transport text. Relay and protection are not affected. Commands answer `503`. |
+| ESP-NOW or the peer install fails | `error` is the transport text. Relay and protection are not affected. Commands answer `503`. The Touch link makes one start attempt per boot, so a restart of the device makes a new attempt. |
 | Receive queue full | The new message is dropped and counted. The owner logs one throttled notice. |
 | Unknown or malformed message | No effect. A throttled serial line and at most one event-log notice per class every 5 s. Raw records and credentials are never printed. |
 | Channel conflict, priority `wifi` | The station stays on its channel. `channel_conflict` is true and the Touch link can become `lost`. |

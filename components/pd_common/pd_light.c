@@ -851,7 +851,8 @@ static void write_strip(const plan_t *plan, const pd_fx_frame_t *frame, uint8_t 
         pd_fx_crossfade(&lit, &s_out_from, &lit, fade_t);
     }
     s_out = lit;
-    if (logo_count() == 0) {
+    /* No logo strip: the product has no logo, or its driver failed at boot. The ring then has the whole current budget. */
+    if (s_logo_strip == NULL) {
         pd_fx_limit(&lit, s_cfg.light.current_ma);
     } else {
         /* One factor for the ring and the logo; the limited logo stays in s_logo_out for write_logo(). */

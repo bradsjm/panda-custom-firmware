@@ -113,6 +113,12 @@ PRODUCT = PRODUCTS["status"]
 DEFAULT_LOGO = {"power": True, "effect": "static", "color": "#ffffff", "brightness": 50, "speed": 50}
 # Logo number fields and their ranges, as the firmware checks them.
 LOGO_RANGES = {"brightness": (0, 100), "speed": (1, 100)}
+# Top-level light number fields and their ranges, as docs/API.md lists them. standby_min also refuses 1 to 4 (see Mock.merge).
+LIGHT_RANGES = {"brightness": (0, 100), "standby_min": (0, 240), "finish_hold_min": (0, 240), "led_count": (1, 100), "current_ma": (100, 1200)}
+# Profile number fields and their ranges, as docs/API.md lists them.
+PROFILE_RANGES = {"brightness": (0, 100), "speed": (1, 100)}
+# The light.color_order names of docs/API.md.
+COLOR_ORDERS = ("GRB", "RGB", "BRG", "RBG", "GBR", "BGR")
 # The firmware gamma 2.2 table: index is the linear value, value is round(255 * (i/255)^2.2).
 GAMMA = [round(255 * (i / 255) ** 2.2) for i in range(256)]
 
@@ -128,15 +134,24 @@ def default_light() -> dict:
     return L
 
 
+def check_whole(name: str, v, lo: int, hi: int) -> None:
+    """Raises ValueError unless v is a whole number from lo to hi; a boolean or a string is refused."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not lo <= v <= hi:
+        raise ValueError(f"{name} must be a whole number from {lo} to {hi}")
+
+
 def check_profile(p: dict) -> None:
-    """Checks a partial light profile from a settings patch. Raises ValueError on a non-object profile, a non-boolean speed_fan, or an
-    effect that the product does not offer; like the firmware, it ignores extra keys."""
+    """Checks a partial light profile from a settings patch. Raises ValueError on a non-object profile, a non-boolean speed_fan, an
+    effect that the product does not offer, or a brightness or speed out of range; like the firmware, it ignores extra keys."""
     if not isinstance(p, dict):
         raise ValueError("A light profile must be an object")
     if "speed_fan" in p and not isinstance(p["speed_fan"], bool):
         raise ValueError("speed_fan must be true or false")
     if "effect" in p and p["effect"] not in PRODUCT["effects"]:
         raise ValueError(f"Effect {p['effect']} is not available on this device")
+    for k, (lo, hi) in PROFILE_RANGES.items():
+        if k in p:
+            check_whole(f"profile {k}", p[k], lo, hi)
 
 
 def check_logo(g) -> None:
@@ -437,15 +452,19 @@ class Mock:
                     changed.append(g)
                 continue
             before = json.dumps(self.cfg[g], sort_keys=True)
+            if g == "light" and not PRODUCT["features"]["audio"]:
+                # Firmware order: mode music, then idle_music on, then a music group. idle_music false is accepted.
+                if v.get("mode") == "music":
+                    raise ValueError("light.mode cannot be music: this product has no microphone")
+                if v.get("idle_music", False) is not False:
+                    raise ValueError("light.idle_music cannot be on: this product has no microphone")
+                if "music" in v:
+                    raise ValueError("light.music is not available: this product has no microphone")
             for k, val in v.items():
                 if k.endswith("_set"):
                     continue
-                if g == "light" and k in ("music", "idle_music") and not PRODUCT["features"]["audio"]:
-                    if k == "idle_music" and val is False:
-                        continue
-                    raise ValueError("This device has no microphone, so music settings are not available")
-                if g == "light" and k == "mode" and val == "music" and not PRODUCT["features"]["audio"]:
-                    raise ValueError("This device has no microphone, so music mode is not available")
+                if g == "light" and k == "idle_music" and not PRODUCT["features"]["audio"]:
+                    continue  # Only false reaches here; the product has no idle_music setting to store.
                 if g == "light" and k == "logo" and not PRODUCT["features"]["logo"]:
                     raise ValueError("This device has no logo light")
                 if k not in self.cfg[g]:
@@ -469,6 +488,12 @@ class Mock:
                         check_profile(p)
                         self.cfg[g][k][s].update(p)
                 else:
+                    if g == "light" and k in LIGHT_RANGES:
+                        check_whole(f"light.{k}", val, *LIGHT_RANGES[k])
+                        if k == "standby_min" and 0 < val < 5:
+                            raise ValueError("light.standby_min must be 0 (off) or 5 to 240")
+                    if g == "light" and k == "color_order" and val not in COLOR_ORDERS:
+                        raise ValueError("light.color_order must be one of: " + ", ".join(COLOR_ORDERS))
                     self.cfg[g][k] = val
             if json.dumps(self.cfg[g], sort_keys=True) != before:
                 changed.append(g)

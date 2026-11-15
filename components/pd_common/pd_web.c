@@ -1016,8 +1016,12 @@ static esp_err_t handle_settings_post(httpd_req_t *req)
     }
 #endif
     if (err != ESP_OK) {
-        return pd_web_send_error(req, "400 Bad Request",
-                          message[0] != '\0' ? message : "settings rejected");
+        /* A rejected request is a 400. No memory or a flash error is a 500. */
+        const char *status = (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE ||
+                              err == ESP_ERR_INVALID_STATE)
+                                 ? "400 Bad Request"
+                                 : "500 Internal Server Error";
+        return pd_web_send_error(req, status, message[0] != '\0' ? message : "settings rejected");
     }
 
     root = cJSON_CreateObject();
@@ -1204,6 +1208,15 @@ static esp_err_t handle_command(httpd_req_t *req)
         }
     } else if (strcmp(name, "log_clear") == 0) {
         pd_log_clear();
+        /* Sequence number after the clear, read once so the push cursor matches the document sent. */
+        uint32_t cleared_seq = pd_log_seq();
+        /* Full log after the clear. Its lower sequence number tells every open client to drop its old events. */
+        char *cleared = build_log_json(true, true, cleared_seq, 0);
+        if (cleared != NULL) {
+            ws_broadcast(cleared);
+            free(cleared);
+        }
+        s_last_log_seq = cleared_seq;
     } else {
         result.ok = false;
         result.status = PD_WEB_UNKNOWN_COMMAND_STATUS;
@@ -1904,15 +1917,8 @@ static void web_push_work(void *arg)
             }
         }
         seq = pd_log_seq();
-        if (seq < s_last_log_seq) {
-            /* The log was cleared. Send the full log so clients drop the old events. */
-            json = build_log_json(true, true, seq, 0);
-            if (json != NULL) {
-                ws_broadcast(json);
-                free(json);
-            }
-            s_last_log_seq = seq;
-        } else if (seq > s_last_log_seq) {
+        /* The log_clear command handler sends the cleared log itself and moves the cursor, so only new events remain here. */
+        if (seq > s_last_log_seq) {
             /* Log document with only the new events. */
             json = build_log_json(true, false, seq, s_last_log_seq);
             if (json != NULL) {

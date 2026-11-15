@@ -453,6 +453,31 @@ static void test_session_phase(void)
     }
 }
 
+/* Contract: a takeover after a follow restores no stale HMS error and counts no new job for the first named report.
+ * Defect: pd_bp_apply_peer kept hms_error, hms_warning and the old job names, so a partial report restored the
+ * error and a full report raised job_gen. No stronger test covers it: the other apply_peer tests check only phase. */
+static void test_peer_takeover_state(void)
+{
+    pd_bp_state_t st;
+    pd_bp_reset(&st);
+    merged(&st, "new_job_file.json");
+    merged(&st, "hms_fatal.json");
+    CHECK(st.snap.error);
+    pd_printer_snapshot_t peer = st.snap;
+    peer.error = false;
+    peer.warning = false;
+    peer.print_error = 0;
+    peer.link = PD_LINK_LIVE;
+    peer.phase = PD_PHASE_PRINTING;
+    pd_bp_apply_peer(&st, &peer, false);
+    uint32_t gen = st.snap.job_gen;
+    merged(&st, "delta_temps.json");
+    CHECK(!st.snap.error);
+    CHECK(!st.snap.warning);
+    merged_json(&st, "{\"print\":{\"gcode_file\":\"/data/Metadata/plate_9.gcode\",\"subtask_name\":\"other\"}}");
+    CHECK(st.snap.job_gen == gen);
+}
+
 static void test_ha(void)
 {
     pd_ha_input_t in;
@@ -877,6 +902,7 @@ int main(void)
     test_nulls_and_types();
     test_reject_ignore();
     test_session_phase();
+    test_peer_takeover_state();
     test_ha();
     test_link_transitions();
     test_ha_link();

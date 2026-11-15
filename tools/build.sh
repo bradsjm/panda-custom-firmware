@@ -41,6 +41,8 @@ fi
 # idf.py actions for this run.
 ARGS="build"
 if [ "${2:-}" = "fullclean" ]; then ARGS="fullclean build"; fi
+# sdkconfig.defaults is the only configuration source: ESP-IDF ignores it while a generated sdkconfig exists.
+rm -f "$PDIR/sdkconfig"
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$HERE":/project -w /project "$IMAGE" \
     bash -lc "idf.py -C products/$PRODUCT -B build/$PRODUCT $ARGS && idf.py -C products/$PRODUCT -B build/$PRODUCT size"
 OUT="$HERE/dist/$PRODUCT"

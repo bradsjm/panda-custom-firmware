@@ -206,6 +206,12 @@ static void rnd_settings(pd_settings_t *s, int scale) {
     s->printer.source = (pd_source_t)rnd_below(4);
     rnd_text(s->printer.pr_name, rnd_len(PD_LEN_NAME, 0, scale));
     rnd_text(s->printer.pr_serial, rnd_len(PD_LEN_SERIAL, 0, scale));
+    /* The store keeps the serial in upper case, so the round-trip candidate uses the stored form. */
+    for (char *c = s->printer.pr_serial; *c != '\0'; c++) {
+        if (*c >= 'a' && *c <= 'z') {
+            *c = (char)(*c - 'a' + 'A');
+        }
+    }
     if (rnd_bool()) {
         rnd_ip(s->printer.pr_ip, sizeof(s->printer.pr_ip));
     }
@@ -1601,6 +1607,40 @@ static void test_pwr_section_rejected(void) {
     CHECK(fake_nvs_writes == writes + 3);  // Only the three store_raw calls wrote. Loading never writes.
 }
 
+// Contract: nested JSON deeper than the cJSON nesting limit is refused and leaves the settings unchanged; the deepest real path (light.states.<profile>.<field>) is still accepted.
+// Defect: a missing nesting limit lets a deeply nested body overflow the small HTTP task stack, or a too low limit refuses real documents.
+// Why no stronger test: no other test sends deep nesting or checks the deepest valid path against the limit.
+static void test_nesting_limit(void) {
+    // An unknown member is ignored, so only the nesting limit can refuse this document.
+    pd_settings_t before, after; char err[128]; uint32_t mask = 0; char deep[96] = "{\"light\":{\"brightness\":42},\"x\":";
+    size_t at = strlen(deep);
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    reboot();
+    pd_settings_get(&before);
+    CHECK(before.light.brightness != 42);
+    memset(deep + at, '[', 20);
+    memset(deep + at + 20, ']', 20);
+    strcpy(deep + at + 40, "}");
+    CHECK(apply(deep, true, &mask, err, sizeof(err)) != ESP_OK);
+    pd_settings_get(&after);
+    CHECK(same_settings(&before, &after));
+    CHECK(apply("{\"light\":{\"states\":{\"preparing\":{\"speed\":77}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&after);
+    CHECK(after.light.state[PD_ST_PREPARING].speed == 77);
+}
+
+// Contract: the stored printer serial is upper case, because the MQTT topic built from it is case sensitive.
+// Defect: a serial posted in lower case is stored as sent and the printer never answers.
+// Why no stronger test: the existing tests only send serials that are already upper case.
+static void test_serial_upper_case(void) {
+    pd_settings_t s; char err[128]; uint32_t mask = 0;
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    reboot();
+    CHECK(apply("{\"printer\":{\"serial\":\"01p00a123456789\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(strcmp(s.printer.pr_serial, "01P00A123456789") == 0);
+}
+
 int main(void) {
     pd_product_set(&k_test_product);
     test_names_and_log();
@@ -1633,6 +1673,8 @@ int main(void) {
     test_jetpack_no_audio();
     test_status_no_logo_keeps_music();
     test_pwr_section_rejected();
+    test_nesting_limit();
+    test_serial_upper_case();
     printf("OK: %d checks passed\n", g_checks);
     return 0;
 }

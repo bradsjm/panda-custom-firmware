@@ -642,6 +642,15 @@ bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool n
     bool chg = new_job;
     /* The peer phase replaces any gcode_state of an earlier direct session, so it no longer refines RUNNING. */
     st->gcode_running = false;
+    /* The stored job names are from before the follow. Clearing them makes the first report after a takeover store
+     * its names without counting a new job. */
+    st->gcode_file[0] = 0;
+    st->subtask[0] = 0;
+    /* The peer warning replaces the stored HMS warning, so a warning that cleared during the follow stays cleared. */
+    st->hms_warning = in->warning;
+    /* The peer error combines print_error and HMS. Only an error without print_error comes from HMS, so copying
+     * error alone would keep it true after print_error clears. */
+    st->hms_error = in->error && in->print_error == 0;
     /* The phase counts as trusted only while the relay's own link is live, so a takeover keeps only such a phase. */
     st->phase_fresh = in->link == PD_LINK_LIVE && in->phase != PD_PHASE_UNKNOWN;
     if (new_job) {

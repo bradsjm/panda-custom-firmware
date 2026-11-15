@@ -271,12 +271,14 @@ bool pd_ha_add_availability_entry(cJSON *list, const char *topic)
     return true;
 }
 
-/** Schedules the debounced settings flush two seconds from now. */
+/** Schedules the debounced settings flush and keeps the time of a pending one. */
 void pd_ha_defer_flush(void)
 {
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+        if (!s_flush_pending) {
+            s_flush_at_us = esp_timer_get_time() + HA_FLUSH_DELAY_US;
+        }
         s_flush_pending = true;
-        s_flush_at_us = esp_timer_get_time() + HA_FLUSH_DELAY_US;
         xSemaphoreGive(s_lock);
     }
 }
@@ -608,6 +610,11 @@ static void ha_publish_state_if_due(bool force)
                    settings_version != s_last_settings_version; /* Versions moved. */
     bool periodic = now - last >= HA_STATE_REFRESH_US; /* Refresh due. */
     if (last != 0 && now - last < HA_STATE_MIN_US) {
+        /* A forced publish that the 500 ms limit stops stays requested for the next tick. */
+        if (force && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+            s_force_state = true;
+            xSemaphoreGive(s_lock);
+        }
         return;
     }
     if (!force && !changed && !periodic) {

@@ -81,6 +81,10 @@ cat >"$STUBS/docker" <<'EOS'
 #!/usr/bin/env bash
 # Stub docker: logs the call and writes the fake firmware image named by STUB_BUILD_OUT.
 echo "docker $*" >>"$STUB_LOG"
+# Records whether the file named by STUB_PROBE exists when the build container starts.
+if [ -n "${STUB_PROBE:-}" ]; then
+    if [ -e "$STUB_PROBE" ]; then echo present >"$STUB_DIR/probe"; else echo absent >"$STUB_DIR/probe"; fi
+fi
 if [ -n "${STUB_BUILD_OUT:-}" ]; then
     mkdir -p "$(dirname "$STUB_BUILD_OUT")"; head -c "${STUB_BUILD_SIZE:-100}" /dev/zero >"$STUB_BUILD_OUT"
 fi
@@ -103,8 +107,8 @@ chmod +x "$STUBS"/*
 
 # Clears the stub log, the upload flag, and the STUB_* answers.
 reset() {
-    : >"$STUB_LOG"; rm -f "$STUB_DIR/uploaded" "$STUB_DIR/hang"
-    unset STUB_INFO_BEFORE STUB_INFO_AFTER STUB_STOCK_PAGE STUB_STOCK_TITLE STUB_OTA_CODE STUB_SHA STUB_BUILD_OUT STUB_BUILD_SIZE
+    : >"$STUB_LOG"; rm -f "$STUB_DIR/uploaded" "$STUB_DIR/hang" "$STUB_DIR/probe"
+    unset STUB_INFO_BEFORE STUB_INFO_AFTER STUB_STOCK_PAGE STUB_STOCK_TITLE STUB_OTA_CODE STUB_SHA STUB_BUILD_OUT STUB_BUILD_SIZE STUB_PROBE
     unset STUB_STATE_BEFORE STUB_STATE_AFTER STUB_SETOTA_BODY STUB_CURL_RC STUB_HANG STUB_DL_FILE
 }
 # Runs a command in a directory with the stubs first on PATH. Sets OUT (stdout and stderr) and RC.
@@ -505,6 +509,13 @@ t_has "zip holds the image" "$ZIPLIST" "alpha_fw.bin"; t_has "zip holds the inst
 t_has "checksums cover the image" "$(cat "$B/dist/alpha/SHA256SUMS.txt")" "alpha_fw.bin"
 reset; export STUB_BUILD_OUT="$B/build/alpha/alpha_fw.bin" STUB_BUILD_SIZE=5000
 run / "$B/tools/build.sh" alpha; t_rc "build refuses an image larger than app0" 1; t_has "build names the size error" "$OUT" "does not fit the app slot"
+# Contract: sdkconfig.defaults is the only configuration source, so a generated sdkconfig from an earlier build is gone
+# before the build container starts. Defect: a stale sdkconfig hides a changed sdkconfig.defaults (review F-02). No other
+# case puts an sdkconfig in a product.
+reset; export STUB_BUILD_OUT="$B/build/alpha/alpha_fw.bin" STUB_BUILD_SIZE=100 STUB_PROBE="$B/products/alpha/sdkconfig"
+printf '# stale\n' >"$B/products/alpha/sdkconfig"
+run / "$B/tools/build.sh" alpha; t_rc "build with a stale sdkconfig succeeds" 0
+t_eq "stale sdkconfig is absent when the build container starts" "$(cat "$STUB_DIR/probe" 2>/dev/null)" "absent"
 
 # ---- 9b. build script: install files, checksum order, family, slot boundary ----------------------------------------------
 # Contract: SHA256SUMS.txt lists the app image and then each install/*.bin file in byte order. The ZIP holds the app image,

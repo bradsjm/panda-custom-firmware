@@ -316,26 +316,25 @@ typedef struct {
     double min;           /**< Smallest accepted number. */
     double max;           /**< Largest accepted number. */
     bool integer;         /**< True when the number must be a whole number. */
-    bool nullable;        /**< True when an empty payload disables the setting (sets null). */
 } ha_topic_t;
 
 /** Every inbound topic. This is the stable, finite list of pd_ext_ha_topic(). */
 static const ha_topic_t s_topics[] = {
-    {"/relay/set", HA_SWITCH, PWR_CMD_RELAY_SET, NULL, NULL, 0, 0, false, false},
-    {"/usb1/set", HA_SWITCH, PWR_CMD_USB1_SET, NULL, NULL, 0, 0, false, false},
-    {"/usb1_follow/set", HA_SWITCH, PWR_CMD_FOLLOW_SET, NULL, NULL, 0, 0, false, false},
-    {"/auto_off/set", HA_SWITCH, PWR_CMD_AUTO_OFF_SET, NULL, NULL, 0, 0, false, false},
-    {"/countdown_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, NULL, "countdown_s", 1, 86400, true, false},
-    {"/limit_w/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "limit_w", 10, 3000, false, true},
-    {"/sustained_w/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "sustained_w", 10, 3000, false, true},
-    {"/limit_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "limit_s", 5, 600, true, false},
-    {"/sustained_min/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "sustained_min", 1, 240, true, false},
-    {"/start_countdown/press", HA_PRESS, PWR_CMD_COUNTDOWN_START, NULL, NULL, 0, 0, false, false},
-    {"/cancel_countdown/press", HA_PRESS, PWR_CMD_COUNTDOWN_CANCEL, NULL, NULL, 0, 0, false, false},
-    {"/energy_reset/press", HA_PRESS, PWR_CMD_ENERGY_RESET, NULL, NULL, 0, 0, false, false},
-    {"/protect_trip/press", HA_PRESS, PWR_CMD_RELAY_SET, NULL, NULL, 0, 0, false, false},
-    {"/touch_bind_start/press", HA_PRESS, PWR_CMD_TOUCH_BIND_START, NULL, NULL, 0, 0, false, false},
-    {"/touch_unbind/press", HA_PRESS, PWR_CMD_TOUCH_UNBIND, NULL, NULL, 0, 0, false, false},
+    {"/relay/set", HA_SWITCH, PWR_CMD_RELAY_SET, NULL, NULL, 0, 0, false},
+    {"/usb1/set", HA_SWITCH, PWR_CMD_USB1_SET, NULL, NULL, 0, 0, false},
+    {"/usb1_follow/set", HA_SWITCH, PWR_CMD_FOLLOW_SET, NULL, NULL, 0, 0, false},
+    {"/auto_off/set", HA_SWITCH, PWR_CMD_AUTO_OFF_SET, NULL, NULL, 0, 0, false},
+    {"/countdown_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, NULL, "countdown_s", 1, 86400, true},
+    {"/limit_w/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "limit_w", 10, 3000, false},
+    {"/sustained_w/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "sustained_w", 10, 3000, false},
+    {"/limit_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "limit_s", 5, 600, true},
+    {"/sustained_min/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "sustained_min", 1, 240, true},
+    {"/start_countdown/press", HA_PRESS, PWR_CMD_COUNTDOWN_START, NULL, NULL, 0, 0, false},
+    {"/cancel_countdown/press", HA_PRESS, PWR_CMD_COUNTDOWN_CANCEL, NULL, NULL, 0, 0, false},
+    {"/energy_reset/press", HA_PRESS, PWR_CMD_ENERGY_RESET, NULL, NULL, 0, 0, false},
+    {"/protect_trip/press", HA_PRESS, PWR_CMD_RELAY_SET, NULL, NULL, 0, 0, false},
+    {"/touch_bind_start/press", HA_PRESS, PWR_CMD_TOUCH_BIND_START, NULL, NULL, 0, 0, false},
+    {"/touch_unbind/press", HA_PRESS, PWR_CMD_TOUCH_UNBIND, NULL, NULL, 0, 0, false},
 };
 /** Number of inbound topics. */
 #define TOPIC_COUNT (sizeof(s_topics) / sizeof(s_topics[0]))
@@ -371,15 +370,6 @@ static bool parse_number(const char *text, double *out)
     return true;
 }
 
-/** Returns true when the payload is empty after trimming spaces. */
-static bool payload_empty(const char *text)
-{
-    while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n') {
-        text++;
-    }
-    return *text == '\0';
-}
-
 /** Applies one setting number through the settings store (no flash write) and schedules the debounced flush. */
 static void apply_number(const ha_topic_t *t, const char *payload)
 {
@@ -390,10 +380,8 @@ static void apply_number(const ha_topic_t *t, const char *payload)
     double number = 0;    /* Parsed number. */
     esp_err_t res;        /* Result of the store. */
 
-    if (t->nullable && payload_empty(payload)) {
-        snprintf(value, sizeof(value), "null"); /* An empty payload disables the check. */
-    } else if (!parse_number(payload, &number) || number < t->min || number > t->max ||
-               (t->integer && number != floor(number))) {
+    if (!parse_number(payload, &number) || number < t->min || number > t->max ||
+        (t->integer && number != floor(number))) {
         ESP_LOGW(TAG, "%s ignored: invalid value", t->suffix);
         return;
     } else if (t->integer) {

@@ -732,7 +732,7 @@ esp_err_t pd_settings_factory_reset(void)
     err = nvs_open(PD_NVS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
 #ifdef PD_FAMILY_POWER
-        /* The power records (relay_last, energy, protect_trip) live in the same namespace. A factory reset must not
+        /* The power records (relay_last, energy, protect_trip, touch_peer) live in the same namespace. A factory reset must not
          * clear a protection lockout or the energy total, so it deletes the settings record only. */
         err = nvs_erase_key(h, PD_NVS_KEY);
         if (err == ESP_ERR_NVS_NOT_FOUND) {

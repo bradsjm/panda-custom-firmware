@@ -16,12 +16,14 @@ function setState(s: DeviceState): void {
   }
 }
 
-/* Takes a WebSocket log message. The first one after connect holds the whole log. */
+/* Takes a WebSocket log message. The first one after connect holds the whole log. So does one with a lower sequence number, which the device sends after the log was cleared. */
 function takeLog(m: { seq: number; events?: LogEvent[] }): void {
+  /* whole: true when the message replaces the whole log. */
+  const whole = LIVE.fresh || m.seq < log.value.seq;
   /* add: the new events, or null when the message replaces the whole log. */
-  const add = LIVE.fresh ? null : m.events || [];
+  const add = whole ? null : m.events || [];
   let ev: LogEvent[];
-  if (LIVE.fresh) {
+  if (whole) {
     ev = m.events || [];
     LIVE.fresh = false;
   } else ev = [...log.value.ev, ...add!];
@@ -105,7 +107,10 @@ function pollStop(): void {
 /* Reads the state once while the WebSocket is down. */
 async function pollState(): Promise<void> {
   try {
-    setState(await get<DeviceState>('/api/state'));
+    /* s: the polled state document. */
+    const s = await get<DeviceState>('/api/state');
+    /* A slow reply must not replace newer state from a WebSocket that opened meanwhile. */
+    if (!LIVE.up) setState(s);
     setReach(true);
   } catch {
     setReach(false);
@@ -118,7 +123,15 @@ export function startLive(): void {
     LIVE.watching = true;
     /* The server sends state at least every 5 s, so a 12 s silence means the socket is dead. */
     setInterval(() => {
-      if (LIVE.up && Date.now() - LIVE.seen > 12000) LIVE.ws?.close();
+      if (LIVE.up && Date.now() - LIVE.seen > 12000) {
+        /* dead: the silent socket. It is detached first, because close() on a dead link can take minutes to call onclose. */
+        const dead = LIVE.ws;
+        LIVE.ws = null;
+        LIVE.up = false;
+        pollStart();
+        wsRetry();
+        dead?.close();
+      }
     }, 4000);
   }
   wsOpen();

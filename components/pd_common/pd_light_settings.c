@@ -4,6 +4,7 @@
  * store calls these functions through the pd_ext.h hooks.
  * Owner: light extension. Contract: pd_ext.h "settings hooks". The code was moved from pd_settings.c.
  */
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -335,9 +336,15 @@ static bool patch_printer(pd_settings_t *s, const cJSON *sec, verr_t *e)
     if (sec == NULL) {
         return true;
     }
-    return pd_codec_rd_str(sec, "printer.", "name", s->printer.pr_name, sizeof(s->printer.pr_name), 0, true, e) &&
-           pd_codec_rd_str(sec, "printer.", "serial", s->printer.pr_serial, sizeof(s->printer.pr_serial), 0, true, e) &&
-           pd_codec_rd_ip(sec, "printer.", "ip", s->printer.pr_ip, sizeof(s->printer.pr_ip), false, e) &&
+    if (!pd_codec_rd_str(sec, "printer.", "name", s->printer.pr_name, sizeof(s->printer.pr_name), 0, true, e) ||
+        !pd_codec_rd_str(sec, "printer.", "serial", s->printer.pr_serial, sizeof(s->printer.pr_serial), 0, true, e)) {
+        return false;
+    }
+    /* The MQTT topic device/<serial>/report is case sensitive, so the stored serial is upper case. */
+    for (char *c = s->printer.pr_serial; *c != '\0'; c++) {
+        *c = (char)toupper((unsigned char)*c);
+    }
+    return pd_codec_rd_ip(sec, "printer.", "ip", s->printer.pr_ip, sizeof(s->printer.pr_ip), false, e) &&
            pd_codec_rd_secret(sec, "printer.", "access_code", s->printer.pr_code, sizeof(s->printer.pr_code), 1, e) &&
            pd_codec_rd_str(sec, "printer.", "model", s->printer.pr_model, sizeof(s->printer.pr_model), 0, true, e) &&
            pd_codec_rd_bool(sec, "printer.", "auto_address", &s->printer.auto_address, e);

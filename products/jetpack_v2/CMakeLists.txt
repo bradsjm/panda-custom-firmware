@@ -7,4 +7,6 @@ set(PD_FAMILY light)
 # Shared components of all Panda products.
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# Limit cJSON nesting to 16 levels. The default of 1000 can overflow the 6144-byte HTTP task stack.
+idf_build_set_property(COMPILE_OPTIONS "-DCJSON_NESTING_LIMIT=16" APPEND)
 project(panda_jetpack_open)

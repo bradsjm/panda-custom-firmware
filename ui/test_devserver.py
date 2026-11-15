@@ -186,6 +186,59 @@ class LightMockUnchanged(unittest.TestCase):
         self.assertEqual(m.apply({"light": {"brightness": 10}}), ["light"])
 
 
+class LightRangeMock(unittest.TestCase):
+    """A jetpack light mock: the light ranges of docs/API.md checked where Mock.apply checks them."""
+
+    def setUp(self):
+        """Gives each test a fresh jetpack mock."""
+        ds.PRODUCT = ds.PRODUCTS["jetpack"]
+        self.m = ds.Mock(False, None)
+
+    def tearDown(self):
+        """Puts the status product back."""
+        ds.PRODUCT = ds.PRODUCTS["status"]
+
+    # Contract: docs/API.md ranges of the light fields and the profile brightness and speed; Mock.apply raises ValueError for a
+    # value out of range and keeps the stored light group, and stores a value at the limit. Defect: the mock stores any value. No
+    # existing test checks the light ranges; the firmware host tests cannot exercise the mock.
+    def test_light_ranges(self):
+        """Each field refuses a value outside the range and accepts the limit values; standby_min accepts 0 and 5, refuses 3."""
+        # Rows of (path to the stored field, refused values, accepted values).
+        table = [
+            (("brightness",), (-1, 101), (0, 100)),
+            (("standby_min",), (3, 241), (0, 5, 240)),
+            (("finish_hold_min",), (-1, 241), (0, 240)),
+            (("led_count",), (0, 101), (1, 100)),
+            (("current_ma",), (99, 1201), (100, 1200)),
+            (("color_order",), ("XYZ",), ("GRB", "BGR")),
+            (("manual", "brightness"), (-1, 101), (0, 100)),
+            (("manual", "speed"), (0, 101), (1, 100)),
+            (("states", "printing", "brightness"), (-1, 101), (0, 100)),
+            (("states", "printing", "speed"), (0, 101), (1, 100)),
+        ]
+        for path, bad, good in table:
+            def patch(v):
+                doc = {path[-1]: v}
+                for key in reversed(path[:-1]):
+                    doc = {key: doc}
+                return {"light": doc}
+
+            def read():
+                node = self.m.cfg["light"]
+                for key in path:
+                    node = node[key]
+                return node
+
+            for v in bad:
+                before = read()
+                with self.assertRaises(ValueError, msg=(path, v)):
+                    self.m.apply(patch(v))
+                self.assertEqual(read(), before, (path, v))
+            for v in good:
+                self.m.apply(patch(v))
+                self.assertEqual(read(), v, (path, v))
+
+
 class CommandContract(unittest.TestCase):
     """Contract: the command table, payload rules, and the 200/202/400/404/409/503 side effects of API.md.
     Defect: an error that still changes an output, a 409 that is a 400, an emergency off that waits behind the queue or the OTA gate,

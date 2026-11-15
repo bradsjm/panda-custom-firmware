@@ -8,6 +8,9 @@ and the build and test tools.
 The review changed no code. Each item gives the evidence, the effect, the smallest change, and the
 check that proves the change.
 
+Section 9 gives the status of each item after the check of 2026-11-15. Sections 2 to 6 keep the
+original text and do not show later fixes.
+
 ## 1. Method and limits
 
 - Eight source reviews ran in parallel, one for each area. The findings were then merged. The main
@@ -418,3 +421,67 @@ Areas not reviewed:
 - UI screens and components. Only the API client, the live update layer, and the helper libraries
   were read.
 - Behavior inside ESP-IDF, esp-mqtt, lwIP, and the Wi-Fi driver.
+
+## 9. Status, 2026-11-15
+
+Each item was checked again against the source after commit `9211e01`. No device check ran for the
+changes of this date. The three products build, and all host, tool, mock, and UI unit tests pass.
+
+Decisions of section 4: commit `de1ca5b` uses `.noinit` for F-01 and the default `true` for F-05. For
+F-08, F-10, and L-14 this check applied the recommendation. The owner did not confirm these three.
+
+### Fixed before this check (commit `de1ca5b`)
+
+| ID | Result |
+|---|---|
+| F-01 | The guard state uses `.noinit` on the ESP32-C2. Three panics started safe mode on the owner's PWR (`products/pwr/DESIGN.md`, gap G23). |
+| F-04 | `PWR_SAMPLE_TOLERANCE_US` is 5 s. `test_p2_alternate_failed_polls_trip` covers the trace. |
+| F-05 | `meter_fail_off` is `true` by default in the firmware, the contract, and the mock. The bench check with the meter disconnected is not run. |
+| F-06 | The task watchdog watches the owner task. The longest iteration is not measured. |
+
+### Fixed on 2026-11-15
+
+| ID | Result | Check |
+|---|---|---|
+| F-02 | `tools/build.sh` deletes `products/<slug>/sdkconfig` before each build. | Tool test with a stale file. The new `status` build defines `CONFIG_ESP_TASK_WDT_PANIC`. |
+| F-03 | Each product sets `CJSON_NESTING_LIMIT=16` as a build compile option. | `test_nesting_limit`. `cJSON.c` has the definition in `build/pwr/compile_commands.json`. |
+| F-07 | `pd_bp_apply_peer` clears the stored job names and sets the HMS flags from the peer. `hms_error` is set only when the peer has an error and `print_error` is 0. `gcode_running` is not changed. | `test_peer_takeover_state`. |
+| F-08 | The empty-payload claim and its dead code are removed. | Build of `pwr`. |
+| F-09 | New suite `test/host/light/` includes `pd_light.c` directly. It covers nine adjacent precedence pairs, the finished hold, standby, the pixel mapping, and the current limit. Pairs (7,8), (8,9), and (9,10) cannot be active together with valid settings. | The suite fails with two `choose_plan` branches in the opposite order. |
+| F-10 | `docs/API.md` and `products/pwr/API.md` name the lost network values, and for PWR the `relay_boot` value. No code change. | Document review. |
+| F-11 | `saveCfg` schedules one settings reload 3 s after a failed reload. | `ui/src/lib/http.test.ts`. |
+| F-12 | The silent-socket check starts polling and the reconnect before it closes the socket. | `ui/src/lib/live.test.ts`. |
+| L-01 | `patch_printer` stores the serial in upper case. | `test_serial_upper_case`. |
+| L-03 | A pending settings save keeps its time. | Source review. No host suite builds `pd_ha.c`. |
+| L-04 | A forced state publish that the 500 ms limit stops stays requested. This also applies to the publish after a reconnect. | Source review. |
+| L-05 | `docs/API.md` says that the whole logo message is ignored. | Document review. |
+| L-06 | A logo strip that failed at boot does not count toward the current limit. | Test in `test/host/light/`. |
+| L-08 | `log_clear` sends the cleared log to all clients and moves the push cursor to the sequence number that it sent. The UI replaces its log when a log message has a lower `seq`. The server change alone had no effect, because the UI appended the empty message. | `ui/src/lib/live.test.ts` for the UI rule. The server part is not run with two tabs. |
+| L-10 | A settings save that fails with no memory or a flash error answers `500`. | Source review. |
+| L-11 | `docs/API.md` has the `wifi.ssid` exception. | Document review. |
+| L-14 | `products/pwr/API.md` lists `touch_peer`. | Document review. |
+| L-17 | `products/pwr/API.md` names a restart as the recovery. A new bind does not recover a failed link start. | Document review. |
+| L-19 | `api()` throws the HTTP error for a 2xx reply that is not a JSON object. | `ui/src/lib/http.test.ts`. |
+| L-20 | A poll reply is ignored while the socket is up. | `ui/src/lib/live.test.ts`. |
+| L-21 | The light mock uses the firmware refusals for a product without a microphone and checks the documented light ranges. The `features.diagnostics` part of the finding was wrong: `true` matches the firmware and `docs/API.md` for `jetpack_v2`. The mock has no diagnostics routes. | `test_light_ranges` in `ui/test_devserver.py` for the ranges. The microphone change has no test: the mock refused the three cases before the change, and a test must not assert the error text. |
+
+### Not included
+
+| ID | Reason |
+|---|---|
+| L-02 | The fix moves the time record into the client task at three call sites, and no host suite builds `pd_bambu.c`. The effect is one refresh without a `pushall` in 5 minutes. |
+| L-07 | `docs/DESIGN.md` is not in the tree after commit `9211e01`. The output is correct. `AGENTS.md` and `products/status/README.md` say 30 fps, and the real rate is about 33. |
+| L-09 | Suspected only. The driver behavior is not known. Do the change if a device shows a scan that does not end. |
+| L-12 | A measurement on a device. No device check ran. Do it with the next `status` install. |
+| L-13 | A trip on a new sample is already written in the same iteration. Only a trip without a sample waits for one meter transaction, and gap G21 stays open with or without the change. |
+| L-15 | Open decision. A 1 s refusal of an on command also stops a Home Assistant power cycle that sends off and then on, and it changes the command contract. |
+| L-16 | Not reachable. After a trip, the admission rule refuses an on command and an off command finds the relay off, so no command writes a second log effect. |
+| L-18 | Suspected only. The HTTP server closes the least recently used socket (`lru_purge_enable`). The check with three WebSocket clients on a PWR is not run (`products/pwr/DESIGN.md`). |
+
+### Open after this check
+
+- `docs/DESIGN.md` was deleted in commit `9211e01`. `AGENTS.md`, `README.md`, `docs/API.md`, and source
+  comments still refer to it. The precedence order of the light engine now exists only in
+  `pd_light.c` and in `test/host/light/test_light.c`.
+- Device checks that this review asked for and that are not run: F-05 (meter disconnected), F-06
+  (longest owner iteration), L-08 (two tabs), L-12 (stack high-water mark).
