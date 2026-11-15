@@ -114,7 +114,7 @@ component as follows.
 
 | Group | Modules | Change |
 |---|---|---|
-| Core, as-is | `pd_net`, `pd_bootguard*`, `pd_ota_check`, `pd_diag` | Build for C2. `pd_diag` needs a target guard for the USB-Serial-JTAG efuse. |
+| Core, as-is | `pd_net`, `pd_bootguard*`, `pd_ota_check`, `pd_diag` | Build for C2. `pd_diag` needs a target guard for the USB-Serial-JTAG efuse. The C2 has no RTC memory, so the boot guard state uses `.noinit` RAM there (gap G23). |
 | Light-only printer modules | `pd_printer`, `pd_bambu*`, `pd_ssdp`, `pd_relay*` (printer-data sharing) | Unchanged. Not built for PWR (D3). |
 | Core, split | `pd_app`, `pd.h`, `pd_state`, `pd_settings`, `pd_web`, `pd_ha`, `pd_button` | Move light and printer parts into the light extension. Keep transport, storage, and routing in core. `pd_ha` keeps the broker connection, discovery, and availability; the printer-input topics move to the light extension. |
 | Light extension | `pd_light`, `pd_fx`, `pd_ddp*`, `pd_audio*`, `pd_fan`, light parts of the split modules | Built only for the light family. |
@@ -336,7 +336,8 @@ outlet. The Breath has a 300 W PTC heater (330 W operating power), a PTC tempera
 ([BTT wiki](https://global.bttwiki.com/Panda_Breath.html)). All limits apply to the combined load.
 
 Protection is a backup layer. It samples once per second, so it cannot clear a short circuit, and it
-stops while the firmware is hung until the watchdog restarts it.
+stops while the firmware is hung until the watchdog restarts it. The task watchdog (5 s) watches the
+`pwr_control` owner task as well as the idle task.
 
 | ID | Check | Trip condition | Default |
 |---|---|---|---|
@@ -358,6 +359,9 @@ Timer rules for P1, P1b, P2:
 - The relay switching off, the relay switching on, and a change of the check's settings reset its
   timer.
 - The duration is measured from the first sample at or above the threshold.
+- An interval of up to 5 s between two valid samples counts, so up to four failed polls in a row do not stop a
+  timer. A longer interval adds nothing and keeps the time already accrued. The same rule applies to P5 and the
+  profiling readout.
 
 P1b exists because a heater switch that fails on keeps the total at heat-up level indefinitely,
 while a normal heat-up ends. Set `sustained_w` above the normal draw while printing with the Breath
@@ -615,7 +619,7 @@ Unknown root members are still ignored; the rule covers only the absent family m
   "protect": {
     "limit_w": null, "limit_s": 30,
     "sustained_w": null, "sustained_min": 20,
-    "meter_fail_off": false, "meter_fail_min": 10
+    "meter_fail_off": true, "meter_fail_min": 10
   }
 }
 ```
@@ -631,7 +635,7 @@ Unknown root members are still ignored; the rule covers only the absent family m
 | `protect.limit_w`, `protect.sustained_w` | null (off), or 10..3000 W | null |
 | `protect.limit_s` | 5..600 | 30 |
 | `protect.sustained_min` | 1..240 | 20 |
-| `protect.meter_fail_off` | bool | false |
+| `protect.meter_fail_off` | bool | true |
 | `protect.meter_fail_min` | 1..120 | 10 |
 
 Runtime values (relay, countdown left, meter, link) are state, not settings. `relay_last`,
@@ -664,7 +668,7 @@ Inferred from documented ESP-IDF figures. The C2 runtime figures must be measure
 | `pwr_control` task | −3,072 |
 | HTTP buffers, ESP-NOW | −2,536 |
 | **Free before MQTT** | **48,806** |
-| HA MQTT client: task, buffer, smaller `ps_ha` task (4 KB) | −11,264 |
+| HA MQTT client: task, buffer, smaller `ps_ha` task (4 KB planned, 7 KB measured need) | −11,264 |
 | **Free with HA** | **37,542** |
 | Direct Bambu: TLS session, MQTT client, `ps_printer`, `ps_bambu` | −35,837 |
 | **Free with HA and direct Bambu** | **1,705** |
@@ -699,7 +703,7 @@ Core changes this budget assumes:
 1. The PWR build leaves out `pd_printer`, `pd_bambu`, `pd_ssdp`, and `pd_relay` (D3). `ps_dns` runs
    only while the hotspot runs.
 2. `ps_web_push` runs as an httpd work item, not as a task.
-3. `ps_ha` shrinks from 8 KB to 4 KB after measuring its high-water mark.
+3. `ps_ha` shrinks from 8 KB to 7 KB. 4 KB overflowed on the first state publish on the PWR, and 6 KB left 572 B free.
 4. The light products keep their current task set. These changes are measured on both families.
 
 ### 10.3 Decision D3
@@ -979,3 +983,4 @@ to an experimental target:
 | G20 | Resolved: not available. Register 0x1D selects the INT1/INT2 pin functions (stock 0x3219: INT1 voltage zero-crossing, INT2 PFB pulse), not an interrupt mask. The stock IE value 0x4680 enables overload and overcurrent interrupts, but the four threshold registers 0x19 to 0x1C keep the disabled reset value 0xFFFF, and the HLW8110 (SOP-8) has no INT pins at all. No hardware trip path exists; 1 s polling and the software checks are the only protection. The two writes stay for stock parity and are not protection. | — | — |
 | G21 | Trip-to-flash window: a power cut between the relay switching off and the lockout write (milliseconds), or a failed write, leaves no record. With `relay_boot` `on`, or `last` with the saved state still on, the next boot switches the relay on. Phase 3 implements the latch, the versioned record, generation invalidation, and the retries. The window remains; no session marker was added. | R12 | Decide after bench tests whether to write a "relay on" session marker before switching on, so that a boot without a clean off record needs an explicit on |
 | G22 | Decoded from the stock image, implemented, bench confirmation pending. Cmd 2 selector 2 is the countdown control: 1 start or resume, 3 pause (remaining kept), 0 and 2 cancel. The stock countdown needs auto-off on, decrements `pwr_config[16]` every 100 ms, clears the power bit and auto-off at zero, and has no printer, temperature, or meter input (the cmd 3 limits are stored and echoed only). Implemented: start needs `auto_off`, pause and resume keep the remaining time, cancel, and completion clears `auto_off`. Open: the stock unit (0.1 s ticks against the Touch's 60; this firmware uses seconds), whether the Touch shows its countdown from the status frame mode byte (the stock byte is the countdown control, and this firmware reports mode 2 while a peer is bound), and the meaning of the cmd 3 per-channel flag (bit 0; the Touch sends flag 1 for the nozzle, and this firmware stores the limit and ignores the flag). | Touch-driven auto power-off | Emulator or scratch bench session during a real print with auto power-off on |
+| G23 | Firmware safety checks from the 2026-11-13 review. **Observed** 2026-11-15 on the owner's PWR (USB install, no load): the boot guard state in `.noinit` RAM survives a panic reset under the stock bootloader, and three panics in sequence started safe mode (the panics came from a 64-bit log argument with the nano printf format, fixed in 0.1.1 by `CONFIG_LIBC_NEWLIB_NANO_FORMAT=n`). With Home Assistant on, the `ps_ha` stack overflowed at 4 KB and started safe mode again (fixed in 0.1.3, see section 10.2). In safe mode, an upload to `/ota` failed with an empty reply after about 44 s, so the recovery was a USB write; a normal-mode `/ota` update took 14 s. Not yet run: P8 trips with no meter sample after `meter_fail_min` minutes (`meter_fail_off` is on by default), and the owner task watchdog restarts a blocked owner while the longest normal iteration stays below 5 s. | Crash-loop recovery, R12 | Bench session with no mains load and a test build that can force each fault |

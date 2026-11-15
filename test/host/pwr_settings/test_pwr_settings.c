@@ -68,7 +68,7 @@ static void test_defaults(void)
     CHECK(s.link_priority == PWR_LINK_WIFI);
     CHECK(s.protect.limit_w == 0 && s.protect.sustained_w == 0);
     CHECK(s.protect.limit_s == 30 && s.protect.sustained_min == 20);
-    CHECK(!s.protect.meter_fail_off && s.protect.meter_fail_min == 10);
+    CHECK(s.protect.meter_fail_off && s.protect.meter_fail_min == 10);
 }
 
 static void test_defaults_json_shape(void)
@@ -91,7 +91,7 @@ static void test_defaults_json_shape(void)
                  "{\"pwr\":{\"relay_boot\":\"last\",\"usb1_follow\":false,\"auto_off\":false,\"countdown_s\":60,"
                  "\"auto_off_bed_c\":0,\"auto_off_nozzle_c\":0,\"touch\":{\"link_priority\":\"wifi\"},"
                  "\"protect\":{\"limit_w\":null,\"limit_s\":30,\"sustained_w\":null,\"sustained_min\":20,"
-                 "\"meter_fail_off\":false,\"meter_fail_min\":10}}}") == 0);
+                 "\"meter_fail_off\":true,\"meter_fail_min\":10}}}") == 0);
     free(text);
     cJSON_Delete(root);
 }
@@ -252,7 +252,7 @@ static void test_sparse_patch_and_roundtrip(void)
     s.protect.limit_s = 600;
     s.protect.sustained_w = 10;
     s.protect.sustained_min = 240;
-    s.protect.meter_fail_off = true;
+    s.protect.meter_fail_off = false;
     s.protect.meter_fail_min = 120;
     root = cJSON_CreateObject();
     CHECK(pwr_settings_json(root, &s));
@@ -293,7 +293,7 @@ static void test_diff_bits(void)
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     b = a; b.protect.sustained_min = 21;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
-    b = a; b.protect.meter_fail_off = true;
+    b = a; b.protect.meter_fail_off = false; /* Differs from the default. */
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     b = a; b.protect.meter_fail_min = 11;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
@@ -358,7 +358,7 @@ static void test_ota_gate(void)
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     /* Protection limits, diagnostics fields, the countdown duration, and the Touch preference pass. */
     cand = cur; cand.protect.limit_w = 700; cand.protect.limit_s = 50; cand.protect.sustained_w = 300;
-    cand.protect.sustained_min = 10; cand.protect.meter_fail_off = true; cand.protect.meter_fail_min = 5;
+    cand.protect.sustained_min = 10; cand.protect.meter_fail_off = false; cand.protect.meter_fail_min = 5;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     cand = cur; cand.countdown_s = 600; cand.auto_off_bed_c = 50; cand.link_priority = PWR_LINK_TOUCH;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));

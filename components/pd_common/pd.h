@@ -447,7 +447,7 @@ void pd_bootguard_start(void);
 bool pd_bootguard_safe_mode(void);
 /** Returns the safe-mode reason text, or an empty string in normal mode. Valid after pd_bootguard_start(). */
 const char *pd_bootguard_safe_reason(void);
-/** Records a web server hang in RTC memory, so the next boot counts the restart as a crash. Call just before esp_restart(). */
+/** Records a web server hang in retained memory, so the next boot counts the restart as a crash. Call just before esp_restart(). */
 void pd_bootguard_mark_hang(void);
 /** Replays the saved boot history and the current restart reason in the event log. Call after pd_state_init(). */
 void pd_bootguard_log(void);

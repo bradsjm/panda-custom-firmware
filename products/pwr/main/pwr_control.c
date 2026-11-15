@@ -14,6 +14,7 @@
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -1075,12 +1076,19 @@ static uint32_t owner_wait_ms(void)
     return ms;
 }
 
-/** Owner task body. */
+/** Owner task body. The task watchdog watches this task, so a stalled owner restarts the chip. */
 static void owner_task(void *arg)
 {
+    esp_err_t wdt_err = esp_task_wdt_add(NULL); /* Result of the watchdog subscription of this task. */
+
     (void)arg;
+    if (wdt_err != ESP_OK) {
+        ESP_LOGE(TAG, "owner watchdog subscription failed: %s; a stalled owner is not detected", esp_err_to_name(wdt_err));
+    }
     owner_boot();
     for (;;) {
+        /* One reset per iteration: the wait is at most IDLE_WAKE_MS, and the body must stay below the 5 s limit. */
+        (void)esp_task_wdt_reset();
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(owner_wait_ms()));
         iteration();
     }

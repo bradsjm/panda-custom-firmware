@@ -36,7 +36,8 @@ void pwr_settings_defaults(pwr_settings_t *s)
     s->protect.limit_s = 30;
     s->protect.sustained_w = 0;
     s->protect.sustained_min = 20;
-    s->protect.meter_fail_off = false;
+    /* Default on, so a meter that never gives a sample still trips P8 and drops the relay. */
+    s->protect.meter_fail_off = true;
     s->protect.meter_fail_min = 10;
 }
 

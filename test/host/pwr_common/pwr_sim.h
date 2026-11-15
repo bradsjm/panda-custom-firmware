@@ -82,6 +82,7 @@ static void sim_defaults(pwr_settings_t *c)
     c->link_priority = PWR_LINK_WIFI;
     c->protect.limit_s = 30;
     c->protect.sustained_min = 20;
+    c->protect.meter_fail_off = true;
     c->protect.meter_fail_min = 10;
 }
 

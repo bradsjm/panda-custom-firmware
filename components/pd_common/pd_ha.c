@@ -42,11 +42,12 @@ static const char *TAG = "ps_ha";
 #define HA_FLUSH_DELAY_US 2000000
 /** Delay before another client start attempt after a failure, in microseconds. */
 #define HA_START_RETRY_US 5000000
-/** Publisher task stack size, in bytes. The power family builds smaller documents and needs less. */
+/** Publisher task stack size, in bytes. The power family builds smaller documents. On the PWR, 4096 overflowed on the
+ * first publish, and 6144 left 572 bytes free after discovery and state, so it keeps 7168. */
 #ifdef PD_FAMILY_LIGHT
 #define HA_TASK_STACK 8192
 #else
-#define HA_TASK_STACK 4096
+#define HA_TASK_STACK 7168
 #endif
 /** Publisher task priority. */
 #define HA_TASK_PRIORITY 4

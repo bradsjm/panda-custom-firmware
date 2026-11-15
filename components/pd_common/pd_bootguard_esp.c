@@ -1,5 +1,5 @@
 /**
- * ESP-IDF glue of the boot-loop guard: RTC state, slot fallback, saved boot history, healthy timer.
+ * ESP-IDF glue of the boot-loop guard: retained state, slot fallback, saved boot history, healthy timer.
  * Owner: core. Contract: pd.h "Boot guard" and pd_bootguard.h.
  */
 #include <stdio.h>
@@ -13,6 +13,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#include "soc/soc_caps.h"
 
 #include "pd.h"
 #include "pd_bootguard.h"
@@ -27,6 +28,16 @@ static const char *TAG = "ps_guard";
 #define GUARD_HANG_MAGIC 0x48414e47u
 /** Delay of the healthy check in microseconds: a startup that lasts this long counts as stable. */
 #define GUARD_HEALTHY_US 60000000ULL
+/**
+ * Storage attribute of the guard state that must survive a restart.
+ * A target with RTC memory keeps the state in RTC memory. The ESP32-C2 has none, so it keeps the state
+ * in .noinit, which the startup code does not clear.
+ */
+#ifdef SOC_RTC_MEM_SUPPORTED
+#define GUARD_KEEP_ATTR RTC_NOINIT_ATTR
+#else
+#define GUARD_KEEP_ATTR __NOINIT_ATTR
+#endif
 
 /** Layout of the boot history blob in NVS. */
 typedef struct {
@@ -39,9 +50,9 @@ _Static_assert(sizeof(pd_boot_blob_t) == 1 + PD_GUARD_HISTORY * sizeof(pd_boot_e
                "pd_boot_blob_t must not have padding");
 
 /** Guard state that survives panic and watchdog resets; the magic rejects garbage after power-on. */
-RTC_NOINIT_ATTR static pd_guard_t s_guard;
+GUARD_KEEP_ATTR static pd_guard_t s_guard;
 /** Hang mark that survives the restart of the liveness check; any other value means no mark. */
-RTC_NOINIT_ATTR static uint32_t s_hang_mark;
+GUARD_KEEP_ATTR static uint32_t s_hang_mark;
 /** True when this boot runs in safe mode. */
 static bool s_safe;
 /** Text of the safe-mode reason, empty when this boot is normal. */
@@ -178,7 +189,7 @@ void pd_bootguard_start(void)
     esp_err_t err;                  /* Result of the boot-slot call. */
 
     s_reset = map_reason(esp_reset_reason());
-    /* Only a software restart can follow a hang mark; power-on leaves garbage in the RTC memory. */
+    /* Only a software restart can follow a hang mark; power-on leaves garbage in the retained memory. */
     if (s_reset == PD_RST_NORMAL && s_hang_mark == GUARD_HANG_MAGIC) {
         s_reset = PD_RST_HANG;
     }

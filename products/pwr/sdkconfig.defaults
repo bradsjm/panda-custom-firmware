@@ -55,3 +55,7 @@ CONFIG_SPI_FLASH_AUTO_SUSPEND=y
 
 # The status LED uses SPI2 with polling transfers only (pwr_indicator.c), so its interrupt handler stays in flash and saves IRAM.
 CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+
+# Full printf, as on the light products: the C2 default nano format has no %lld, and a 64-bit log argument then
+# shifts the following %s onto a wrong pointer (panic seen on the first PWR boot).
+CONFIG_LIBC_NEWLIB_NANO_FORMAT=n

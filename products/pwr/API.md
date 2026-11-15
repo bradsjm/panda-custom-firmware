@@ -118,7 +118,7 @@ A power document has the core members and one `pwr` section. It has no `source`,
       "limit_s": 30,
       "sustained_w": null,
       "sustained_min": 20,
-      "meter_fail_off": false,
+      "meter_fail_off": true,
       "meter_fail_min": 10
     }
   }
@@ -144,7 +144,7 @@ A power document has the core members and one `pwr` section. It has no `source`,
 | `pwr.protect.limit_w`, `pwr.protect.sustained_w` | `null` (off), or a finite number 10..3000 | `null` |
 | `pwr.protect.limit_s` | integer 5..600 | `30` |
 | `pwr.protect.sustained_min` | integer 1..240 | `20` |
-| `pwr.protect.meter_fail_off` | bool | `false` |
+| `pwr.protect.meter_fail_off` | bool | `true` |
 | `pwr.protect.meter_fail_min` | integer 1..120 | `10` |
 
 Reject wrong types, a fraction for an integer field, NaN, infinity, an unknown enum value, and a

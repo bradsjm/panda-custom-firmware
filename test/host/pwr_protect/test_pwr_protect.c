@@ -88,6 +88,31 @@ static void test_p2_dip_resets_timer(void)
     CHECK(!s.gpio_relay);                             /* 5 s since the restart at t=5. */
 }
 
+/* One failed poll cycle between good ones leaves valid samples 2 s apart. The elapsed time still accrues, so a
+ * continuous 9 A overload trips at the first valid sample with at least 5 s accrued.
+ * Contract: P2 trips on elapsed overload time when meter reads fail intermittently (review F-04).
+ * Defect caught: a sample tolerance below 2 s drops every interval, so the overload never trips.
+ * No other case feeds samples 2 s apart. */
+static void test_p2_alternate_failed_polls_trip(void)
+{
+    sim_t s;
+    int64_t t0; /* Start of the trace. */
+
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    for (int k = 0; k <= 6; k++) {
+        if (k % 2 == 1) {
+            s.now = t0 + US(k);
+            sim_iter(&s, NULL);                                                /* Odd second: the meter gives no sample. */
+        } else {
+            sim_sample(&s, t0 + US(k), 9.0, 900);                              /* Even second: valid, 2 s later. */
+        }
+        if (k == 4) CHECK(s.gpio_relay && s.p.p2.accrued_us == 4000000);        /* 4 s: below the P2 delay. */
+    }
+    CHECK(!s.gpio_relay && s.trips == 1);                                      /* 6 s accrued at t=6: the trip lands. */
+    CHECK(s.l.trip.check == PWR_CHECK_P2 && s.l.trip.value_milli == 9000);
+}
+
 /* ---------------------------------------------------------------- P1 and P1b */
 
 static void test_p1_threshold_equality_and_below_resets(void)
@@ -210,13 +235,13 @@ static void test_repeated_stale_invalid_samples(void)
     x.valid = false;
     sim_iter(&s, &x);
     CHECK(s.p.p2.accrued_us == US(3) && s.p.p2.have_ts);                   /* Unknown is never treated as zero. */
-    /* The next valid sample is 2 s after the last counted one: over the tolerance, adds nothing, rebases. */
-    sim_sample(&s, t0 + US(5), 9.0, 900);
+    /* The next valid sample is 6 s after the last counted one: over the tolerance, adds nothing, rebases. */
+    sim_sample(&s, t0 + US(9), 9.0, 900);
     CHECK(s.p.p2.accrued_us == US(3));
-    sim_sample(&s, t0 + US(6), 9.0, 900);
+    sim_sample(&s, t0 + US(10), 9.0, 900);
     CHECK(s.p.p2.accrued_us == US(4) && s.gpio_relay);
-    sim_sample(&s, t0 + US(7), 9.0, 900);
-    CHECK(!s.gpio_relay);                                                  /* 3 s + 1 s + 1 s = 5 s at t=7. */
+    sim_sample(&s, t0 + US(11), 9.0, 900);
+    CHECK(!s.gpio_relay);                                                  /* 3 s + 1 s + 1 s = 5 s at t=11. */
 }
 
 static void test_jitter_intervals_use_elapsed_time(void)
@@ -232,14 +257,15 @@ static void test_jitter_intervals_use_elapsed_time(void)
         if (!s.gpio_relay && trip_at < 0) trip_at = (int)i;
     }
     CHECK(trip_at == 6);                                                    /* First sample at 5.0 s: accrued exactly 5 s. */
-    /* A gap of exactly 1.5 s counts; 1.5 s plus 1 us does not. */
-    boot_on(&s, 0, 30, 0, 20);
+    /* A gap of exactly 5 s counts; 5 s plus 1 us does not. Boundary on the P1 timer: 1 A keeps P2 idle, and
+     * limit_s 30 keeps P1 from tripping. */
+    boot_on(&s, 500, 30, 0, 20);
     t0 = T0(&s);
-    sim_sample(&s, t0, 9.0, 900);
-    sim_sample(&s, t0 + 1500000, 9.0, 900);
-    CHECK(s.p.p2.accrued_us == 1500000);
-    sim_sample(&s, t0 + 1500000 + 1500001, 9.0, 900);
-    CHECK(s.p.p2.accrued_us == 1500000);
+    sim_sample(&s, t0, 1.0, 500);
+    sim_sample(&s, t0 + 5000000, 1.0, 500);
+    CHECK(s.p.p1.accrued_us == 5000000);
+    sim_sample(&s, t0 + 5000000 + 5000001, 1.0, 500);
+    CHECK(s.p.p1.accrued_us == 5000000);
     /* Fast samples (0.2 s) add their real elapsed time, not one second each. */
     boot_on(&s, 0, 30, 0, 20);
     t0 = T0(&s);
@@ -302,7 +328,7 @@ static void test_relay_edge_and_setting_change_reset_timers(void)
     c.sustained_min = 2;
     pwr_protect_reconfigure(&s.p, &c, s.now);
     CHECK(s.p.p1b.accrued_us == 0 && s.p.p2.accrued_us == US(3));
-    c.meter_fail_off = true;                                                /* Unrelated settings keep every timer. */
+    c.meter_fail_off = false;                                               /* Unrelated settings keep every timer. */
     pwr_protect_reconfigure(&s.p, &c, s.now);
     CHECK(s.p.p2.accrued_us == US(3));
     /* A relay edge off and on resets all of them. */
@@ -567,9 +593,9 @@ static void test_p5_welded_relay_alert(void)
     s.now = t0 + US(33);
     sim_iter(&s, &x);
     CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
-    sim_sample(&s, t0 + US(34), 0.2, 40);                                       /* Gap 2 s: adds 0, rebases. */
+    sim_sample(&s, t0 + US(39), 0.2, 40);                                       /* Gap 7 s: over the tolerance, adds 0, rebases. */
     CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
-    sim_sample(&s, t0 + US(35), 0.2, 40);                                       /* 2 s kept from before the gap + 1 s. */
+    sim_sample(&s, t0 + US(40), 0.2, 40);                                       /* 2 s kept from before the gap + 1 s. */
     CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_WELDED_RELAY);
     /* A relay edge resets it: switching on clears the alert. */
     CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
@@ -671,7 +697,10 @@ static void test_p8_first_valid_missing_alert_at_60s(void)
 {
     sim_t s;
     int64_t t_on;
-    boot_on(&s, 0, 30, 0, 20);
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_ON;
+    s.cfg.protect.meter_fail_off = false;                                       /* Alert only: the meter-failure trip stays off. */
+    sim_boot(&s, false, false);
     t_on = s.now;                                                               /* Relay on at boot: the baseline. */
     CHECK(pwr_protect_alerts(&s.p, t_on + US(59.999999)) == 0);
     CHECK(pwr_protect_alerts(&s.p, t_on + US(60)) == PWR_ALERT_METER_FAIL);
@@ -916,6 +945,7 @@ int main(void)
     RUN(test_p2_boundaries_elapsed_not_samples);
     RUN(test_p2_five_sample_inrush_filter);
     RUN(test_p2_dip_resets_timer);
+    RUN(test_p2_alternate_failed_polls_trip);
     RUN(test_p1_threshold_equality_and_below_resets);
     RUN(test_p1_limit_s_extremes_and_disabled);
     RUN(test_p1b_sustained);

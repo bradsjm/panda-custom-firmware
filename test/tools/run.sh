@@ -776,7 +776,7 @@ t_eq "stock_ws sends no restart after a timeout" "$(fake_value "$TMP/ws-quiet" r
 t_eq "the fake device saw no protocol error on a timeout" "$(fake_value "$TMP/ws-quiet" error)" ""
 
 # ---- 13. PWR metadata, packaging, stock install and restore --------------------------------------------------------------
-# Contract: the real products/pwr metadata resolves to project panda_pwr_open, version 0.1.0, host pandapwr.local. Its
+# Contract: the real products/pwr metadata resolves to project panda_pwr_open, its CMakeLists.txt version, and host pandapwr.local. Its
 # partition table has the five stock rows, and its install folder holds documents only. The first install checks the image
 # (C2 chip, revision, flash setting, size, checksums, project) before any network call. It probes the stock /get_state, and
 # it refuses an open /api/info answer and any unrecognized stock answer. It sends one raw POST to /setotadata, needs HTTP 200
@@ -795,6 +795,8 @@ PW=$(new_repo); mkdir -p "$PW/products/pwr"
 cp -r "$ROOT/products/pwr/CMakeLists.txt" "$ROOT/products/pwr/product.conf" "$ROOT/products/pwr/partitions.csv" \
     "$ROOT/products/pwr/install" "$ROOT/products/pwr/tools" "$PW/products/pwr/"
 PWPROJECT="panda_pwr_open"; PWIMAGE="$PW/dist/pwr/$PWPROJECT.bin"
+# Version of the real PWR product, read like the status version above.
+PWVER=$(sed -nE 's/^set\(PROJECT_VER "([^"]+)"\)/\1/p' "$ROOT/products/pwr/CMakeLists.txt")
 PWPINNED="0244421e663c5fc0c8251cc2b87692bf366ae99db6e78102baf6a3aa669801ec"
 STOCK_STATE='{"fw_version":"08a40b2-dirty Jan 13 2025 12:30:28","connected":"1","ap_ssid":"PandaPWR_ABCDE","ap_pwd":"SECRET-AP-PW","sta_ip":"10.0.0.8"}'
 # Writes an ESP32 app image with a valid segment checksum and appended SHA-256, and with the header fields the PWR checks.
@@ -837,7 +839,7 @@ PY
 # Checks each rule of the real PWR files.
 t_eq "real list includes pwr" "$(bash -c 'source "$1/tools/product.sh"; product_list | grep -c "^pwr$"' _ "$ROOT")" "1"
 sh_in "$PW" "product_load pwr; $SHOW"
-t_eq "real pwr metadata" "$OUT" "pwr|$PW/products/pwr|$PWPROJECT|0.1.0|pandapwr.local"
+t_eq "real pwr metadata" "$OUT" "pwr|$PW/products/pwr|$PWPROJECT|$PWVER|pandapwr.local"
 t_eq "pwr product.conf has exactly one setting line" "$(grep -vE '^(#|$)' "$ROOT/products/pwr/product.conf")" "DEFAULT_HOST=pandapwr.local"
 t_eq "pwr partition rows are the stock rows" "$(grep -vE '^(#|$)' "$ROOT/products/pwr/partitions.csv" | paste -sd' ' -)" \
     "nvs,data,nvs,0x9000,0x5000 otadata,data,ota,0xe000,0x2000 app0,app,ota_0,0x10000,0x140000 app1,app,ota_1,0x150000,0x140000 spiffs,data,spiffs,0x290000,0x170000"
@@ -868,8 +870,8 @@ reset; export STUB_BUILD_OUT="$PW/build/pwr/$PWPROJECT.bin" STUB_BUILD_SIZE=1310
 run / "$PW/tools/build.sh" pwr fullclean; LOG=$(cat "$STUB_LOG")
 t_rc "real pwr metadata builds through the script" 0; t_has "real pwr build runs the shared UI build" "$LOG" "bun run build"
 t_has "real pwr build reports the full slot" "$OUT" "app image: 1310720 bytes of 1310720 slot bytes (100%)"
-t_has "real pwr build names the package" "$OUT" "package: dist/pwr/$PWPROJECT-0.1.0.zip"
-t_eq "real pwr zip holds the image, the install document, and the checksums" "$(zip_names "$PW/dist/pwr/$PWPROJECT-0.1.0.zip" | paste -sd, -)" "$PWPROJECT.bin,INSTALL.md,SHA256SUMS.txt"
+t_has "real pwr build names the package" "$OUT" "package: dist/pwr/$PWPROJECT-$PWVER.zip"
+t_eq "real pwr zip holds the image, the install document, and the checksums" "$(zip_names "$PW/dist/pwr/$PWPROJECT-$PWVER.zip" | paste -sd, -)" "$PWPROJECT.bin,INSTALL.md,SHA256SUMS.txt"
 t_eq "real pwr checksums list the image only" "$(awk '{print $2}' "$PW/dist/pwr/SHA256SUMS.txt")" "$PWPROJECT.bin"
 t_has "real pwr build passes the container build the product folder" "$LOG" "idf.py -C products/pwr -B build/pwr"
 reset; export STUB_BUILD_OUT="$PW/build/pwr/$PWPROJECT.bin" STUB_BUILD_SIZE=1310721

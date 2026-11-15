@@ -12,7 +12,7 @@
 #define PD_GUARD_MAX_FAILS 3
 /** Entries kept in the saved boot history; a new entry drops the oldest one. */
 #define PD_GUARD_HISTORY 5
-/** Value of pd_guard_t.magic that marks the RTC guard state as valid. */
+/** Value of pd_guard_t.magic that marks the retained guard state as valid. */
 #define PD_GUARD_MAGIC 0x50424732u
 
 /** Reset kind of the guard and of one saved boot-history entry. */
@@ -35,7 +35,7 @@ typedef enum {
     PD_GUARD_SAFE,    /**< Boot into safe mode on the current slot. Returned on every safe-mode boot. */
 } pd_guard_action_t;
 
-/** Guard state kept across resets in RTC memory. */
+/** Guard state kept across resets in retained memory (RTC memory, or .noinit RAM on a chip without it). */
 typedef struct {
     uint32_t magic;    /**< PD_GUARD_MAGIC when the other fields are valid. */
     uint8_t fails;     /**< Consecutive crash or hang resets since the last escalation or clean reset. */

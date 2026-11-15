@@ -71,7 +71,7 @@ class SettingsContract(unittest.TestCase):
         self.assertEqual(d["pwr"], {"relay_boot": "last", "usb1_follow": False, "auto_off": False, "countdown_s": 60,
                                     "auto_off_bed_c": 0, "auto_off_nozzle_c": 0, "touch": {"link_priority": "wifi"},
                                     "protect": {"limit_w": None, "limit_s": 30, "sustained_w": None, "sustained_min": 20,
-                                                "meter_fail_off": False, "meter_fail_min": 10}})
+                                                "meter_fail_off": True, "meter_fail_min": 10}})
         self.assertEqual(list(d["wifi"]), ["ssid", "password_set", "ap_mode", "ap_ssid", "ap_password_set", "ap_ip"])
         self.assertNotIn("password", d["ha"])
         self.assertIn("password", m.settings(True)["wifi"])
