@@ -1378,20 +1378,20 @@ static const char s_page_script_a[] =
     "function say(t){m.textContent=t}"
     "function cmd(c){var x=new XMLHttpRequest();x.open('POST','/api/command');"
     "x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}"
-    "say(x.status==200?'Restarting. Reload this page in a few seconds.':j.error||'Failed')};"
-    "x.onerror=function(){say('No answer')};x.send(JSON.stringify({cmd:c}))}"
+    "say(x.status==200?'Restarting. Reload this page in a few seconds.':j.error||'Command failed. Try again.')};"
+    "x.onerror=function(){say('No response from the device. Check the connection and try again.')};x.send(JSON.stringify({cmd:c}))}"
     "$('r').onclick=function(){cmd('restart')};"
     "$('b').onclick=function(){cmd('boot_inactive')};"
     "$('u').onclick=function(){var f=$('f').files[0];if(!f){say('Choose a file first.');return}"
     "var x=new XMLHttpRequest(),p=$('p');x.open('POST','/ota');x.setRequestHeader('OTA-Type','ota_fw');"
     "p.hidden=false;x.upload.onprogress=function(e){if(e.lengthComputable)p.value=100*e.loaded/e.total};"
-    "x.onload=function(){say(x.status==200?'Done. The ";
+    "x.onload=function(){say(x.status==200?'Update written. The ";
 
 /** Script of the recovery page after the device noun of the upload success message. */
 static const char s_page_script_b[] =
     " restarts into the new firmware.':"
-    "'Failed: '+x.responseText)};x.onerror=function(){say('Upload failed')};"
-    "say('Uploading...');x.send(f)}";
+    "'Update failed: '+x.responseText)};x.onerror=function(){say('Upload failed. Check the connection and try again.')};"
+    "say('Uploading\u2026');x.send(f)}";
 
 /** End of the recovery page. */
 static const char s_page_end[] = "</script></body></html>";

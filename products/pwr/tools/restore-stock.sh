@@ -94,7 +94,7 @@ if [ "$CURL_RC" -ne 0 ]; then
 fi
 CODE=$(tail -n1 <<<"$RESPONSE")
 if [ "$CODE" != "200" ]; then
-    echo "ERROR: upload answered HTTP $CODE: $(sed '$d' <<<"$RESPONSE")"; exit 1
+    echo "ERROR: upload returned HTTP $CODE: $(sed '$d' <<<"$RESPONSE")"; exit 1
 fi
 echo "upload accepted (HTTP 200). The device restarts into stock 1.0.0.1."
 

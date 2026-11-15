@@ -538,7 +538,7 @@ class Mock:
             self.link_at = 0
             if self.cfg["source"] == "bambu" and self.cfg["printer"]["access_code"] == "00000000":
                 self.link = "auth_failed"
-                self.event("warn", "The printer refused the access code")
+                self.event("warn", "Printer rejected the access code. Check Printer access code")
             else:
                 self.link = "live"
                 self.event("info", "Connected to printer" if self.cfg["source"] == "bambu" else "First status from Home Assistant")

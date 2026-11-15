@@ -58,9 +58,9 @@ fi
 echo "uploading to http://$HOST/ota (writes the inactive app slot) ..."
 # Upload response body, then the HTTP status code on the last line.
 RESPONSE=$(curl -sS -m 300 -w '\n%{http_code}' -X POST -H "OTA-Type: ota_fw" -H "Content-Type: application/octet-stream" \
-    --data-binary @"$TMP" "http://$HOST/ota") || { echo "ERROR: upload failed"; exit 1; }
+    --data-binary @"$TMP" "http://$HOST/ota") || { echo "ERROR: upload failed. Check that the device is reachable, then run this script again."; exit 1; }
 if [ "$(tail -n1 <<<"$RESPONSE")" != "200" ]; then
-    echo "ERROR: upload answered HTTP $(tail -n1 <<<"$RESPONSE"): $(sed '$d' <<<"$RESPONSE")"
+    echo "ERROR: upload returned HTTP $(tail -n1 <<<"$RESPONSE"): $(sed '$d' <<<"$RESPONSE")"
     echo "Firmware older than 0.2.4 refuses the stock image. Update first with tools/ota.sh $PRODUCT $HOST, then run this script again."
     exit 1
 fi

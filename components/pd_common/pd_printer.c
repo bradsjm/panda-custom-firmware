@@ -93,7 +93,7 @@ static void announce_link(pd_source_t src, pd_link_t old, pd_link_t now)
         }
         break;
     case PD_LINK_AUTH_FAILED:
-        pd_log_event(PD_LOG_ERROR, "Printer rejected the access code%s. Check the settings", who);
+        pd_log_event(PD_LOG_ERROR, "Printer rejected the access code%s. Check Printer access code", who);
         break;
     /* WAITING has no line: the bar is connected and only waits for the first report. */
     default:

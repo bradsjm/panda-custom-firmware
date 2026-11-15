@@ -70,7 +70,7 @@ STOCK=$(curl -fsS -m 10 "http://$HOST/get_state" 2>/dev/null) || STOCK=""
 STOCK_VERSION=$(stock_version <<<"$STOCK") || STOCK_VERSION=""
 [ -n "$STOCK_VERSION" ] || { echo "ERROR: http://$HOST/get_state is not the stock Panda PWR answer. Nothing was sent."; exit 1; }
 echo "device: stock Panda PWR firmware $STOCK_VERSION at $HOST"
-echo "EXPERIMENTAL: every load must be disconnected. The relay reset behavior is not verified yet (gap G2)."
+echo "EXPERIMENTAL: every load must be disconnected. The relay reset behavior is not verified (gap G2)."
 
 # Message for an interrupted run. The upload cannot be undone by this script, and the script never restarts the device.
 interrupted() {

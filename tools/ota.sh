@@ -39,7 +39,7 @@ fi
 info_field() { python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
 
 # Device identity before the upload.
-INFO=$(curl -fsS -m 10 "http://$HOST/api/info") || { echo "ERROR: http://$HOST/api/info did not answer"; exit 1; }
+INFO=$(curl -fsS -m 10 "http://$HOST/api/info") || { echo "ERROR: http://$HOST/api/info did not answer. Check the host name and that the device runs this project's firmware."; exit 1; }
 echo "device: $(info_field project <<<"$INFO") $(info_field version <<<"$INFO") on $(info_field running <<<"$INFO")"
 if [ "$(info_field project <<<"$INFO")" != "$IMG_PROJECT" ]; then
     echo "ERROR: the device runs $(info_field project <<<"$INFO"), the image is $IMG_PROJECT. Use the web page or USB."; exit 1
@@ -48,9 +48,9 @@ fi
 echo "uploading to http://$HOST/ota ..."
 # Upload response body, then the HTTP status code on the last line.
 RESPONSE=$(curl -sS -m 300 -w '\n%{http_code}' -X POST -H "OTA-Type: ota_fw" -H "Content-Type: application/octet-stream" \
-    --data-binary @"$IMAGE" "http://$HOST/ota") || { echo "ERROR: upload failed"; exit 1; }
+    --data-binary @"$IMAGE" "http://$HOST/ota") || { echo "ERROR: upload failed. Check that the device is reachable, then run this script again."; exit 1; }
 if [ "$(tail -n1 <<<"$RESPONSE")" != "200" ]; then
-    echo "ERROR: upload answered HTTP $(tail -n1 <<<"$RESPONSE"): $(sed '$d' <<<"$RESPONSE")"; exit 1
+    echo "ERROR: upload returned HTTP $(tail -n1 <<<"$RESPONSE"): $(sed '$d' <<<"$RESPONSE")"; exit 1
 fi
 echo "upload accepted, waiting for the restart ..."
 
