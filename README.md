@@ -119,7 +119,7 @@ covers the app-only writes, USB recovery, and the stock return conditions.
 | [`components/pd_common/pd.h`](components/pd_common/pd.h)             | C module contract for the shared light firmware.                                                     |
 
 
-`docs/API.md` and `docs/DESIGN.md` cover the shared light firmware for `status` and `jetpack_v2`.
+`docs/API.md` covers the shared light firmware for `status` and `jetpack_v2`.
 The product sections in each document list the differences. `docs/hardware.md` records V1 evidence only.
 These documents do not extend the lighting API to PWR or another candidate product.
 The PWR power contract is [`products/pwr/API.md`](products/pwr/API.md).

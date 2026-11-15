@@ -1,6 +1,6 @@
 # Panda Jetpack v2: light firmware
 
-Status: light firmware, version 0.2.0, installed and checked on the owner's unit (see "0.2.0 on the device"). It runs the same light
+Status: light firmware. An earlier version was installed and checked on the owner's unit (see "0.2.0 on the device"). It runs the same light
 firmware and embedded UI as `status`. It has a 12-pixel ring, a separate 4-pixel logo light, Home
 Assistant over MQTT, printer status, and network and device settings. It has no audio. The speed for
 `speed_fan` comes from the local PWM line on GPIO0.
@@ -139,8 +139,8 @@ the stock image.
 
 ### Board photos
 
-Sources: the owner photos [`panda_jetpack_1.jpeg`](../../docs/images/panda_jetpack_1.jpeg) (front of the main
-board and the LED ring) and [`panda_jetpack_2.jpeg`](../../docs/images/panda_jetpack_2.jpeg) (back of the main
+Sources: the owner photos `panda_jetpack_1.jpeg` (front of the main
+board and the LED ring) and `panda_jetpack_2.jpeg` (back of the main
 board and the LED ring), dated 2026-11-04. Earlier sources: an owner photo of the assembled unit
 (2026-11-03) and the wiki photos `install_16.jpg`, `install_19.webp`, and `install_20.webp`. Module and IC
 part markings are not readable in any of them.

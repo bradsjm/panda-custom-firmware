@@ -135,7 +135,6 @@ Do not commit flash dumps. They contain Wi-Fi and printer credentials. The only 
 ## Related documents
 
 - [`../../README.md`](../../README.md): multi-product entry point and root commands.
-- [`../../docs/DESIGN.md`](../../docs/DESIGN.md): status light behavior and decisions.
 - [`../../docs/API.md`](../../docs/API.md): status light wire contract.
 - [`../../docs/hardware.md`](../../docs/hardware.md): V1 evidence and stock analysis.
 - [`install/FLASHING.md`](install/FLASHING.md): install, stock return, and recovery.
