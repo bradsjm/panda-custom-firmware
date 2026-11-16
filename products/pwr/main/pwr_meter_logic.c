@@ -69,7 +69,7 @@ bool pwr_hlw_decode_reply(uint8_t reg, const uint8_t *frame, size_t frame_len, s
 /** Smallest modulo delta that counts as a backward step: half of the 24-bit range. */
 #define PWR_ENERGY_BACKWARD_DELTA 0x800000u
 
-/** Stock init values, from the decoded 1.0.0.1 driver (README.md#power-metering). */
+/** Stock init values, from the decoded 1.0.0.1 driver (docs/hardware-pwr.md#power-metering). */
 static const pwr_hlw_init_reg_t s_init_table[] = {
     {0x00, 0x0A04}, /* SYSCON. */
     {0x01, 0x0181}, /* EMUCON. */

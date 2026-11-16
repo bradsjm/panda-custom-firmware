@@ -12,7 +12,7 @@ V1 facts:
 - ES8311 microphone path on I2C GPIO2/3 and I2S GPIO0/1/4/10.
 - Stock firmware V2.0.0 baseline with project name `panda_status`.
 
-The evidence and its limits are in [`../../docs/hardware.md`](../../docs/hardware.md). The hardware
+The evidence and its limits are in [`../../docs/hardware-status.md`](../../docs/hardware-status.md). The hardware
 evidence comes from disassembly, a full flash backup, and a bring-up build. It is not a current-version
 release check.
 
@@ -63,15 +63,10 @@ A first install from stock writes the new app to `app0` and keeps stock V2.0.0 i
 
 ## V1 flash layout
 
-The firmware uses the stock V1 partition table without changes. Installs write only an app slot and, for
-USB installs, OTA selection data. The bootloader, partition table, and stock NVS records stay unchanged.
-
-| Partition | Offset | Size | Use |
-|---|---|---|---|
-| `nvs` | `0x9000` | 12 KiB | Stock records plus this firmware's `psfw` record |
-| `otadata` | `0xC000` | 8 KiB | Which app slot boots |
-| `app0` | `0x10000` | 1984 KiB | First USB install target |
-| `app1` | `0x200000` | 1984 KiB | Stock V2.0.0 on the owner's unit |
+The firmware uses the stock V1 partition table without changes. The table and its evidence are in
+[`../../docs/hardware-status.md`](../../docs/hardware-status.md#flash-layout). This firmware keeps its settings
+in the `psfw` record in `nvs`. Installs write only an app slot and, for USB installs, OTA selection data. The bootloader, partition table, and
+stock NVS records stay unchanged.
 
 V1 safety rules:
 
@@ -112,16 +107,8 @@ device.
 
 ## Recorded hardware checks
 
-A recorded hardware run used version 0.1.6 on 2026-11-01. It started from `app0` under the stock
-bootloader. The checks covered setup over the hotspot, 25 LEDs, GRB order, joining Wi-Fi, rejoining Wi-Fi
-after a reboot, rejoining after a host-name change, and recovery from a wrong Wi-Fi password over the
-hotspot. A printer connection and Home Assistant were not checked.
-
-The audio path was checked on 2026-11-03 with a bring-up build. The ES8311 answered at 0x18, and 16 kHz
-capture followed room sound. GPIO7 was not tested.
-
-These are historical observations of those builds. They are not evidence for the current version. Run the
-hardware checks again before a release that depends on them.
+The recorded LED, Wi-Fi, and audio checks are in
+[`../../docs/hardware-status.md`](../../docs/hardware-status.md#recorded-hardware-checks).
 
 ## Stock source
 
@@ -136,5 +123,6 @@ Do not commit flash dumps. They contain Wi-Fi and printer credentials. The only 
 
 - [`../../README.md`](../../README.md): multi-product entry point and root commands.
 - [`../../docs/API.md`](../../docs/API.md): status light wire contract.
-- [`../../docs/hardware.md`](../../docs/hardware.md): V1 evidence and stock analysis.
+- [`../../docs/hardware-status.md`](../../docs/hardware-status.md): V1 evidence and stock analysis.
+- [`../../docs/hardware.md`](../../docs/hardware.md): shared hardware evidence rules and device index.
 - [`install/FLASHING.md`](install/FLASHING.md): install, stock return, and recovery.

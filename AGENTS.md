@@ -8,7 +8,7 @@ Community replacement firmware for BIGTREETECH Panda devices, built on ESP-IDF (
 | --- | --- | --- | --- |
 | `status` | `light` | ESP32-C3 | Panda Status V1 light bar. The supported product. |
 | `jetpack_v2` | `light` | ESP32-C3 | 12-pixel ring and a 4-pixel logo light. No audio. |
-| `pwr` | `power` | ESP32-C2 | Experimental. AC relay, USB output, HLW8110 meter. It has not run on hardware. |
+| `pwr` | `power` | ESP32-C2 | Complete and running on the owner's PWR (owner report, 2026-11-16). AC relay, USB output, HLW8110 meter. Open hardware gaps are in `products/pwr/DESIGN.md` section 17. |
 
 Light products show Bambu Lab printer status or WLED DDP colors. All products serve a web UI and connect to Home Assistant over MQTT. A product directory or a mention in docs is **not** a support claim. Keep that wording in docs.
 
@@ -38,7 +38,7 @@ Light products show Bambu Lab printer status or WLED DDP colors. All products se
 | `test/host/<suite>/` | Host C tests. Each suite has its own `run.sh`, stubs, and vendored deps. |
 | `test/tools/` | Offline tests for `tools/` and product scripts, using stubbed binaries. |
 | `tools/` | Product-aware build, OTA, install, and restore scripts. `product.sh` is the product resolver. |
-| `docs/` | `API.md` (light-family wire contract), `hardware.md` (hardware evidence). |
+| `docs/` | `API.md` (light-family wire contract), `hardware.md` (shared hardware evidence rules and device index), `hardware-<device>.md` (hardware evidence for one device: `status`, `jetpack-v2`, `pwr`, `breath`). |
 | `.interface-design/system.md` | UI design system. `ui/style.css` holds the tokens and wins on conflict. |
 
 Generated and ignored: `build/`, `dist/`, `ui/dist/`, `ui/node_modules/`, `products/*/managed_components/`, `products/*/sdkconfig`, `products/*/dependencies.lock`, `components/pd_common/www/index.html.gz`.
@@ -92,7 +92,7 @@ python3 ui/devserver.py [--product status|jetpack|pwr]  # in-memory mock device 
 - Firmware: ESP-IDF v5.5.5 through Docker (`espressif/idf:v5.5.5`). The component floor is `idf >=5.5.0`. `IDF_PATH` comes from the container.
 - UI: **bun** only (`ui/bun.lock`). Do not use npm or yarn.
 - Scripts: bash, curl, and python3 (stdlib only). Use esptool v5 for the documented USB paths.
-- Hardware evidence: label claims as observed, decoded, or inferred, with source, date, and method (`docs/hardware.md`, `products/jetpack_v2/README.md`). Never commit flash dumps, because they hold Wi-Fi and printer credentials (`*backup*.bin` and `nvs*.bin` are ignored).
+- Hardware evidence: label claims as observed, decoded, or inferred, with source, date, and method (`docs/hardware.md` rules). Record hardware evidence only in `docs/hardware-<device>.md`, not in product READMEs. Never commit flash dumps, because they hold Wi-Fi and printer credentials (`*backup*.bin` and `nvs*.bin` are ignored).
 
 ## Testing & QA
 

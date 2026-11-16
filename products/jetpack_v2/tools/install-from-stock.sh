@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the maintenance firmware once over Wi-Fi on a Panda Jetpack v2 that still runs stock v1.0.0.
-# The device has no USB access, so the stock updater is the only first-install path (products/jetpack_v2/README.md).
+# The device has no USB access, so the stock updater is the only first-install path (docs/hardware-jetpack-v2.md).
 # The stock updater always answers HTTP 200 and does not restart, so the result arrives on ws://<host>/ws (stock_ws.py).
 # This script checks the image head locally, requires the stock page, uploads, and confirms the install through
 # /api/info on the old host or on the setup hotspot. A stock HTTP 200 is never treated as success, and the upload is
@@ -21,7 +21,7 @@ HOST="${1:-}"
 AP_HOST="192.168.254.1"
 # App image written by tools/build.sh jetpack_v2.
 IMAGE="$HERE/dist/$PRODUCT/$PROJECT.bin"
-# Largest accepted image: the app slot size read from the owner's unit (0x1e0000, products/jetpack_v2/README.md).
+# Largest accepted image: the app slot size read from the owner's unit (0x1e0000, docs/hardware-jetpack-v2.md).
 MAX_IMAGE_BYTES=1966080
 # ESP32-C3 chip ID in the image header. The stock image declares chip ID 5.
 CHIP_ID=5

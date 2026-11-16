@@ -13,7 +13,7 @@ static const pd_logo_hw_t k_logo = {
 
 /**
  * Panda Jetpack v2 identity and hardware values: 12-pixel ring on GPIO4, logo on GPIO5, GPIO9 BOOT button, fan PWM
- * input on GPIO0, no audio (products/jetpack_v2/README.md).
+ * input on GPIO0, no audio (docs/hardware-jetpack-v2.md).
  */
 static const pd_product_t k_product = {
     .family = PD_FAMILY_ID_LIGHT,

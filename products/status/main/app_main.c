@@ -3,7 +3,7 @@
  */
 #include "pd.h"
 
-/** Panda Status V1 identity and hardware values: GPIO5 WS2812 data, GPIO9 BOOT button, 25 LEDs (docs/hardware.md). */
+/** Panda Status V1 identity and hardware values: GPIO5 WS2812 data, GPIO9 BOOT button, 25 LEDs (docs/hardware-status.md). */
 static const pd_product_t k_product = {
     .family = PD_FAMILY_ID_LIGHT,
     .name = "Panda Status",

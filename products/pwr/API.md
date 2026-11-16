@@ -1,6 +1,6 @@
 # Panda PWR API
 
-**Scope.** This is the wire contract of the experimental `pwr` product: an ESP32-C2 Panda PWR with
+**Scope.** This is the wire contract of the `pwr` product: an ESP32-C2 Panda PWR with
 the shared core and the power extension. It covers the HTTP routes, the settings document, the state
 document, the WebSocket messages, the commands, and the Home Assistant entities.
 
@@ -11,8 +11,8 @@ send `pwr` settings to a light product.
 Phase 4 adds the Panda Touch ESP-NOW link to the phase 3 API and Home Assistant interface. Phase 5 serves
 the shared web UI at `/` in normal mode: a Power page with the protection settings, the shared Wi-Fi, Home
 Assistant, and device settings, and a PWR setup wizard. The API itself is unchanged. The firmware has no
-a button on GPIO10 and the status LED, which have no API. The built firmware has not run on a PWR. See [`README.md`](README.md)
-for the source map and the phase status, and [`DESIGN.md`](DESIGN.md) for the design and the safety gaps.
+a button on GPIO10 and the status LED, which have no API. The firmware runs on the owner's PWR (owner report, 2026-11-16). See [`README.md`](README.md)
+for the source map and the phase status, [`../../docs/hardware-pwr.md`](../../docs/hardware-pwr.md) for the hardware and stock evidence, and [`DESIGN.md`](DESIGN.md) for the design and the safety gaps.
 
 This document is the normative contract for the firmware. It uses `panda_pwr` as the HA id and
 `<mac12>` as the station MAC in 12 lowercase hex digits. Topics and ids in a real device use its own
@@ -527,7 +527,8 @@ advertisement is plaintext. The link runs in the power owner task and never chan
 by itself: a Touch command goes through the same owner admission as an API command, with source `Touch`,
 a 400 ms deadline from the message arrival, the trip epoch, and the OTA gate. Evidence labels below:
 **verified** means seen with the clean-room emulator and a real Touch, **observed** means seen in recorded
-traffic, **inferred** means a design choice or a static decode. The firmware has run on an ESP32-S3 bench build only, not on a PWR.
+traffic, **inferred** means a design choice or a static decode. The stock link evidence is in
+[`../../docs/hardware-pwr.md`](../../docs/hardware-pwr.md#panda-touch-link). The firmware has run on an ESP32-S3 bench build only, not on a PWR.
 
 ### State object
 
@@ -818,7 +819,6 @@ the route table and the status semantics only: it does not model the radio, the 
 - Hardware confirmation of the status LED (gap G1): the pin, bus, and encoding are decoded from the stock image, and the colour order and part are inferred.
 - Bench confirmation of energy counting (gap G16): the datasheet says the counter is free-running, but no device has run it.
 - USB recovery. The install package has no USB file or procedure.
-- Hardware validation of any kind. Feasibility gate 1 has not run.
 
 ## Limits and non-guarantees
 

@@ -6,7 +6,7 @@
  * power on, no OTA upload, and music showing in music mode or through idle music, analyzes each
  * stereo block, and keeps per-channel level statistics for GET /api/audio. A failed bring-up is
  * logged and stays in the failed stage. The pins are the decoded stock values from
- * docs/hardware.md. They are not yet measured.
+ * docs/hardware-status.md. They are not yet measured.
  */
 #include <math.h>
 #include <stdbool.h>

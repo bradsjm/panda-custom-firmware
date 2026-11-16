@@ -1,4 +1,4 @@
-# Stock Panda Jetpack v2 partition table, read with GET /api/diagnostics on the owner's unit (products/jetpack_v2/README.md).
+# Stock Panda Jetpack v2 partition table, read with GET /api/diagnostics on the owner's unit (docs/hardware-jetpack-v2.md).
 # The app is built against it for size checks only. Installs never write this table.
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,   0x5000,

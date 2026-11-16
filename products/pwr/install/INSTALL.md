@@ -1,4 +1,4 @@
-# Install `pwr` firmware (Panda PWR, experimental)
+# Install `pwr` firmware (Panda PWR)
 
 **Scope.** These steps apply to the `pwr` product only. The Panda PWR is an ESP32-C2 device with its own
 partition table. Do not apply `status` or `jetpack_v2` offsets, files, or USB steps to it. This package
@@ -6,7 +6,8 @@ holds no binary file except the app image, and it has no USB files.
 
 ## Status
 
-- The firmware is experimental. It has not run on a PWR. No hardware gate has passed.
+- The firmware runs on the owner's PWR (owner report, 2026-11-16). Gap G2 (relay state during reset) is still
+  open, so disconnect every load before an install.
 - The firmware has an API, a Home Assistant interface, a Panda Touch link (S3 bench result only), and the shared
   web UI at `/`. It drives the status LED (decoded from the stock image, not seen on a device) and a button on GPIO10 (decoded, pressed level not measured).
 - You set up Wi-Fi and Home Assistant in the setup wizard of the UI at the hotspot address, or with
@@ -56,8 +57,8 @@ What the install script does:
   It waits at most 300 seconds. It needs HTTP 200 and the exact text `update succeed`.
 - It does not restart the device. It does not check that the new firmware boots. It never repeats an upload.
 
-The stock updater writes the inactive slot and selects it. On the owner's unit, stock 1.0.0.1 ran from `app1`
-and the factory 1.0.0 image was in `app0`. The first install therefore overwrites the factory image in `app0`.
+The stock updater writes the inactive slot and selects it. On the owner's unit, the factory image was in `app0`
+(see the [flash layout](../../../docs/hardware-pwr.md#flash-layout-of-the-owners-unit)). The first install therefore overwrites the factory image in `app0`.
 The slot that the stock updater writes depends on the otadata of your unit.
 
 If the script stops with an unknown result, do not power-cycle at once. Wait one minute and send
@@ -81,7 +82,8 @@ If the script stops with an unknown result, do not power-cycle at once. Wait one
 | `spiffs` | `0x290000`, size `0x170000` |
 
 - An app image is at most 1310720 bytes.
-- The stock bootloader has app rollback off. It does not replace an image that starts and then crashes.
+- The stock bootloader has app rollback off (see
+  [`../../../docs/hardware-pwr.md`](../../../docs/hardware-pwr.md#flash-layout-of-the-owners-unit)). It does not replace an image that starts and then crashes.
   Only the firmware boot guard can start safe mode, and only when it runs before the crash.
 - Safe mode keeps the output off. It does not start the power owner.
 - No rollback exists after an update. The previous firmware stays in the other slot until the next update writes it.

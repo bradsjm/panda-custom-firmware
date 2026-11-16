@@ -1,10 +1,10 @@
 /* Host tests for pwr_meter_logic.c.
  *
- * Framing status. Confirmed by products/pwr/README.md#power-metering and by the vendor datasheet (see
+ * Framing status. Confirmed by docs/hardware-pwr.md#power-metering and by the vendor datasheet (see
  * pwr_meter_logic.h): a write frame is 0xA5, the register with bit 7 set, the data, and an inverted byte-sum
  * checksum that includes 0xA5; the reply is the data bytes and the checksum; the special command frames; the five
  * init writes. The datasheet vectors are in test_datasheet_vectors. No bench run has confirmed the layout on the
- * real part. The group "reply layout" also checks that the codec agrees with itself. Conversion vectors come from the README formulas, computed
+ * real part. The group "reply layout" also checks that the codec agrees with itself. Conversion vectors come from the formulas in docs/hardware-pwr.md, computed
  * independently with exact fractions (Python fractions module) at authoring time. */
 #include <string.h>
 

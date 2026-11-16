@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes the open firmware once, over Wi-Fi, into the inactive app slot of a Panda PWR that still runs stock firmware.
-# It sends dist/pwr/panda_pwr_open.bin as the raw body of POST /setotadata (products/pwr/README.md, stock HTTP table).
+# It sends dist/pwr/panda_pwr_open.bin as the raw body of POST /setotadata (docs/hardware-pwr.md, stock HTTP table).
 # The stock updater writes the inactive slot, selects it, answers "update succeed", and does NOT restart. So this script
 # never restarts the device and never claims that the new firmware runs. You power-cycle the PWR by hand.
 # It checks the image locally before any network call, probes the stock /get_state, and refuses a device that answers

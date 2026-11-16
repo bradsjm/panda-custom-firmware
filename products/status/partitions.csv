@@ -1,4 +1,4 @@
-# Stock Panda Status V1 partition table, read from the owner's flash backup (see docs/hardware.md).
+# Stock Panda Status V1 partition table, read from the owner's flash backup (see docs/hardware-status.md).
 # The app is built against it for size checks only. Installs never write this table.
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,   0x3000,

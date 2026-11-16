@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the open firmware once over Wi-Fi on a Panda Status V1 that still runs the stock BIGTREETECH firmware.
-# It sends dist/status/panda_status_open.bin to the stock updater (POST /ota, OTA-Type: ota_fw, docs/hardware.md).
+# It sends dist/status/panda_status_open.bin to the stock updater (POST /ota, OTA-Type: ota_fw, docs/hardware-status.md).
 # The stock app writes the inactive slot app0 and keeps stock V2.0.0 in app1. Bootloader, partition table, and NVS stay.
 # A first install starts without Wi-Fi settings and opens the setup hotspot. Settings kept from an earlier install
 # rejoin the home Wi-Fi instead. So the script confirms the install through /api/info on the old host or on 192.168.254.1.

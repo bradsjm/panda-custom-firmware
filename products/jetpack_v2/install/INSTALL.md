@@ -5,6 +5,8 @@ uses Wi-Fi. Do not apply V1 offsets or USB steps from `products/status` to this 
 
 ## Risks
 
+The evidence for these risks is in [`../../../docs/hardware-jetpack-v2.md`](../../../docs/hardware-jetpack-v2.md).
+
 - The stock bootloader has app rollback off. An image that starts and then crashes in a loop is not
   replaced by the bootloader. Only the firmware boot guard can select the other slot, and only when it runs
   before the crash.

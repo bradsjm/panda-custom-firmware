@@ -1,4 +1,4 @@
-# Panda PWR experimental firmware. ESP-IDF v5.5.5, target esp32c2. Shared code lives in ../../components.
+# Panda PWR firmware. ESP-IDF v5.5.5, target esp32c2. Shared code lives in ../../components.
 cmake_minimum_required(VERSION 3.16)
 # App version stored in the image header. It is the only firmware version source.
 set(PROJECT_VER "0.1.12")

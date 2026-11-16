@@ -5,7 +5,7 @@
 The `pd_product_t` descriptor in each product selects the differences. This is not a repository-wide
 contract. Panda Breath is a candidate future product with no support here. Do not assume that another
 product provides these endpoints, settings, topics, or lighting behavior. In particular, PWR does not
-share this lighting API. PWR is an experimental product with its own contract in
+share this lighting API. PWR has its own contract in
 [`../products/pwr/API.md`](../products/pwr/API.md). That document covers its power routes, settings,
 commands, and Home Assistant entities.
 

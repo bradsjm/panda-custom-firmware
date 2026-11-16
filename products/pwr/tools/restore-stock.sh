@@ -23,7 +23,7 @@ RE_HOST='^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$'
 [[ "$HOST" =~ $RE_HOST ]] || { echo "ERROR: '$HOST' is not a host name or IPv4 address"; exit 1; }
 # Published stock image 1.0.0.1 in the BIGTREETECH repository (HTTP 200, 795056 bytes, read-only download on 2026-11-05).
 STOCK_URL="https://raw.githubusercontent.com/bigtreetech/PandaPWR/master/Firmware/1.0.0.1/panda_pwr-v1.0.0.1.bin"
-# SHA-256 of that download. It is the image that products/pwr/README.md describes. It is checked before any device call.
+# SHA-256 of that download. It is the image that docs/hardware-pwr.md describes. It is checked before any device call.
 STOCK_SHA="0244421e663c5fc0c8251cc2b87692bf366ae99db6e78102baf6a3aa669801ec"
 # Project name inside the stock image.
 STOCK_PROJECT="panda_pwr"

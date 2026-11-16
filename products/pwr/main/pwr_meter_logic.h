@@ -1,9 +1,9 @@
 /**
  * Pure meter logic: HLW8110 frame codec, register conversion, per-field freshness, and the energy
  * accumulator with explicit counter modes. No UART, no timing source: callers pass monotonic microseconds.
- * Owner: PWR logic. Contract: phase3-contract.md section 6; stock formulas in products/pwr/README.md#power-metering.
+ * Owner: PWR logic. Contract: phase3-contract.md section 6; stock formulas in docs/hardware-pwr.md#power-metering.
  *
- * Frame facts. Confirmed by the stock decode (README.md#power-metering, 1.0.0.1) and by the vendor datasheet
+ * Frame facts. Confirmed by the stock decode (docs/hardware-pwr.md#power-metering, 1.0.0.1) and by the vendor datasheet
  * (hiliwi HLW8110/HLW8112, EN REV 1.00 section 12.2 and CN REV 2.0 section 11.2; research in the phase 5 meter
  * report): UART 9600 8E1; a write frame is 0xA5, the register address with bit 7 set, the data bytes most
  * significant byte first, and a checksum that is the inverted byte sum with 0xA5 included; a read request is 0xA5
