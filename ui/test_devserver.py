@@ -668,6 +668,40 @@ class TouchLink(unittest.TestCase):
         self.assertEqual((t["state"], t["persist_ok"]), ("linked", False))
         self.assertTrue(t["error"])
 
+    def test_http_contact_hides_the_lost_and_conflict_errors(self):
+        """Contract: while power.touch.reachable is true, error holds no lost or conflict text, and state, last_rx_s, and
+        channel_conflict keep their ESP-NOW meaning; any other error stays (products/pwr/API.md, Touch presence). The touch-http
+        fixture is a lost ESP-NOW link with a channel conflict whose fake Touch sends its HTTP poll every 60 s. A restart clears the
+        contact. Defect: a mock that reports the lost or conflict error while HTTP reaches the Touch (defect 2), so a browser run shows
+        a working Touch as broken, or a touch-http fixture that stops being reachable. test_fixtures_report_their_states reads these
+        fixtures without any HTTP contact, and no other test reads the error rule."""
+        m, clock = make(scenario="touch-http")
+        t = m.state()["power"]["touch"]
+        self.assertEqual((t["state"], t["last_rx_s"], t["channel_conflict"], t["reachable"], t["http_last_s"]), ("lost", 31.4, True, True, 0))
+        self.assertFalse(t["error"])
+        clock.advance(59)
+        self.assertEqual(m.state()["power"]["touch"]["http_last_s"], 59)
+        clock.advance(1)  # The fake Touch polls again.
+        t = m.state()["power"]["touch"]
+        self.assertEqual((t["reachable"], t["http_last_s"]), (True, 0))
+        m, clock = make(scenario="touch-lost")
+        m.touch_http(clock())
+        t = m.state()["power"]["touch"]
+        self.assertEqual((t["state"], t["last_rx_s"], t["reachable"]), ("lost", 31.4, True))
+        self.assertFalse(t["error"])
+        clock.advance(180)  # The presence window ends: the lost error returns.
+        t = m.state()["power"]["touch"]
+        self.assertFalse(t["reachable"])
+        self.assertTrue(t["error"])
+        m.touch_http(clock())
+        m.restart()
+        self.assertIsNone(m.state()["power"]["touch"]["http_last_s"])  # null before the first contact since boot.
+        m, clock = make(scenario="persist-failed")
+        m.touch_http(clock())
+        t = m.state()["power"]["touch"]
+        self.assertEqual((t["reachable"], t["persist_ok"]), (True, False))
+        self.assertTrue(t["error"])  # A persistence error is not a lost or conflict error, so it stays.
+
     def test_touch_limits_are_null_until_the_touch_links_since_boot(self):
         """Contract: every power state document has power.touch_limits; each of bed and nozzle is null until the Touch sends cmd 3 after
         boot, then {"c": degrees, "on": switch} (products/pwr/API.md). Defect: a mock that drops the member, or shows limits before a link
@@ -785,7 +819,7 @@ class SetupAndNetwork(unittest.TestCase):
 
 class HttpRoutes(unittest.TestCase):
     """Contract: the route table, status codes, and bodies of API.md through the real handler, including the safe-mode table and the
-    shared page at /. Defect: a power route that falls through to a light handler, a JSON 404 that becomes a 400, or a safe mode that serves
+    power UI bundle at /. Defect: a power route that falls through to a light handler, a JSON 404 that becomes a 400, or a safe mode that serves
     state. The HTTP layer is the part of the mock that the browser sees, and nothing else exercises it."""
 
     @classmethod
@@ -874,6 +908,46 @@ class HttpRoutes(unittest.TestCase):
         self.assertEqual(self.call("GET", "/update_ele_data")[0], 404)
         self.assertEqual(self.call("POST", "/cmd", raw=good)[0], 404)
 
+    def test_touch_http_contact_sets_reachable(self):
+        """Contract: a POST /cmd frame that decodes (the cmd 1 poll included) or a GET /get_power is an HTTP contact. power.touch then
+        has reachable true for 180 s and http_last_s as the seconds since the contact (null before the first one), and the contact
+        changes no ESP-NOW state, last_rx_s, or peer; a frame that does not decode is no contact (products/pwr/API.md, Touch presence).
+        Defect: a mock without the two members, or one that ignores a route, so the browser run cannot show a Touch that only HTTP
+        reaches. test_touch_http_fallback_routes checks only the reply of each route, and no other test reads these members."""
+        touch = lambda: self.call("GET", "/api/state")[2]["power"]["touch"]  # The power.touch object of the state route.
+        t = touch()
+        self.assertEqual((t["state"], t["reachable"], t["http_last_s"]), ("disabled", False, None))
+        self.assertEqual(self.call("GET", "/get_power")[0], 200)
+        t = touch()
+        self.assertEqual((t["state"], t["last_rx_s"], t["peer"], t["reachable"], t["http_last_s"]), ("disabled", None, None, True, 0))
+        self.clock.advance(179.5)
+        self.assertEqual((touch()["reachable"], touch()["http_last_s"]), (True, 179.5))
+        self.clock.advance(0.5)  # 180 s: the presence window has ended.
+        self.assertEqual((touch()["reachable"], touch()["http_last_s"]), (False, 180))
+        poll = ds.pwr_aa_frame(1, b"")
+        self.assertEqual(self.call("POST", "/cmd", raw=poll)[0::2], (200, b"pwr_ok"))
+        self.assertEqual((touch()["reachable"], touch()["http_last_s"]), (True, 0))
+        self.clock.advance(5)
+        self.assertEqual(self.call("POST", "/cmd", raw=poll[:-1])[0::2], (200, b"pwr_failed"))
+        self.assertEqual(touch()["http_last_s"], 5)  # A frame that does not decode is no contact.
+
+    def test_cmd_above_8_is_refused(self):
+        """Contract: an AA frame with a command number above 8, or a payload that the firmware parse_frame rejects, answers pwr_failed
+        with status 200 and records no HTTP contact; commands 0, 6, and 7 stay accepted (products/pwr/API.md). Defect: a parser that
+        accepts cmd 9 and above, which the stock parser rejects, or a mock that counts a frame as presence that the firmware refuses.
+        test_touch_http_fallback_routes sends only cmd 2 and malformed frames, so no other test checks the command range or payloads."""
+        for cmd in (9, 0x10, 0xFF):
+            self.assertEqual(self.call("POST", "/cmd", raw=ds.pwr_aa_frame(cmd, b"\x01"))[0::2], (200, b"pwr_failed"), cmd)
+        bad = ((1, b"\x01"), (5, b"\x00"), (2, b"\x05\x01"), (2, b"\x00\x02"), (3, b"\x02\x10"), (4, b"\x00\x00\x00\x00"),
+               (4, (86401).to_bytes(4, "little")), (8, b"\x41" * 103))  # Correct CRC, payload refused by parse_frame.
+        for cmd, payload in bad:
+            self.assertEqual(self.call("POST", "/cmd", raw=ds.pwr_aa_frame(cmd, payload))[0::2], (200, b"pwr_failed"), (cmd, payload))
+        self.assertIsNone(self.call("GET", "/api/state")[2]["power"]["touch"]["http_last_s"])
+        good = ((0, b"\x01"), (6, b"\x01"), (7, b"\x01"), (1, b""), (2, b"\x02\x03"), (3, b"\x01\x7f"), (4, b"\x3c\x00\x00\x00"),
+                (8, b"\x00" * 103))
+        for cmd, payload in good:
+            self.assertEqual(self.call("POST", "/cmd", raw=ds.pwr_aa_frame(cmd, payload))[0::2], (200, b"pwr_ok"), (cmd, payload))
+
     def test_command_statuses_over_http(self):
         """The wire statuses: 200, 400 invalid JSON, 400 missing cmd, 404 unknown command, 409, and 202 with the pending body."""
         self.assertEqual(self.call("POST", "/api/command", {"cmd": "relay_set", "on": True})[0::2], (200, {"ok": True}))
@@ -903,13 +977,51 @@ class HttpRoutes(unittest.TestCase):
         code, _, body = self.call("POST", "/api/settings", {"pwr": {"relay_boot": "on"}})
         self.assertEqual((code, body["error"]), (409, "ota: output settings cannot change during an update"))
 
-    def test_root_serves_the_shared_gzip_page(self):
-        """GET / on normal mode serves the gzip UI with Content-Encoding gzip when the page is built."""
-        if not ds.PAGE.exists():
+    # Contract: the power mock serves the power family bundle, components/pd_common/www/power/index.html.gz, the file that the power
+    # firmware embeds. Defect: the mock serves the old shared www/index.html.gz or the light bundle, so a browser run of --product pwr
+    # tests a page that the power firmware does not ship. No other test reads the page path; the firmware embed is checked only by a
+    # firmware build, which cannot run here.
+    def test_root_serves_the_power_bundle(self):
+        """GET / on normal mode serves the power bundle bytes with Content-Encoding gzip when the bundle is built."""
+        page = ds.page_path("power")  # The power UI bundle.
+        if not page.exists():
             self.skipTest("UI not built")
         code, headers, body = self.call("GET", "/")
         self.assertEqual((code, headers["Content-Encoding"]), (200, "gzip"))
-        self.assertEqual(body[:2], b"\x1f\x8b")
+        self.assertEqual(body, page.read_bytes())
+
+    # Contract: GET /api/power/history of products/pwr/API.md: status 200, application/json, no-store, {"interval_s":1,"power_w":[...]}
+    # with 0 to 60 entries, oldest first, one per second, null for a second without a valid reading; empty at boot; 404 in safe mode
+    # and on a light product. Defect: the ring grows past 60, puts the newest entry first, writes 0 for an invalid meter, or the
+    # route answers in safe mode or on a light product. The firmware ring has its own host test, which cannot exercise the mock, and
+    # the browser check of the power graph depends on this route, so no stronger test covers it.
+    def test_power_history_route(self):
+        """The history starts empty, adds one entry per second oldest first with null for an invalid meter, keeps the last 60, and
+        answers JSON 404 in safe mode and on a light product."""
+        m = ds.MOCK
+        code, headers, body = self.call("GET", "/api/power/history")
+        self.assertEqual((code, headers["Content-Type"], headers["Cache-Control"]), (200, "application/json", "no-store"))
+        self.assertEqual(body, {"interval_s": 1, "power_w": []})
+        m.set_relay(True)
+        self.clock.advance(3)
+        self.assertEqual(self.call("GET", "/api/power/history")[2]["power_w"], [m.meter(m.t0 + s)["power_w"] for s in (1, 2, 3)])
+        m.set_fixture(meter_mode="unavailable")
+        self.clock.advance(1)
+        self.assertIsNone(self.call("GET", "/api/power/history")[2]["power_w"][-1])
+        m.set_fixture(meter_mode="normal")
+        self.clock.advance(100)
+        h = self.call("GET", "/api/power/history")[2]["power_w"]  # The last 60 s, all valid after the null second dropped out.
+        self.assertEqual(len(h), 60)
+        self.assertEqual(h[-1], m.meter(m.now())["power_w"])
+        self.assertNotIn(None, h)
+        ds.MOCK, _ = make(safe=True)
+        self.assertEqual(self.call("GET", "/api/power/history")[0::2], (404, {"ok": False, "error": "unknown API path"}))
+        ds.PRODUCT = ds.PRODUCTS["status"]
+        try:
+            ds.MOCK = ds.Mock(False, None)
+            self.assertEqual(self.call("GET", "/api/power/history")[0], 404)
+        finally:
+            ds.PRODUCT = ds.PRODUCTS["pwr"]
 
     def test_safe_mode_keeps_the_restricted_table(self):
         """Safe mode serves the recovery page at /, info with safe_mode true, restart and boot_inactive only, and 404 for the rest."""

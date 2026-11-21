@@ -454,6 +454,9 @@ typedef struct {
     uint8_t peer[6];           /**< Selected peer address, valid when have_peer. */
     bool have_rx;              /**< At least one peer frame was admitted. */
     uint32_t last_rx_age_ds;   /**< Age of the last admitted peer frame in tenths of a second, rounded. */
+    bool reachable;            /**< Linked, or an HTTP contact inside the presence window. */
+    bool have_http;            /**< At least one HTTP contact arrived since boot. */
+    uint32_t http_age_ds;      /**< Age of the last HTTP contact in tenths of a second, rounded. */
     uint8_t channel;           /**< Stored or runtime Touch channel. */
     uint8_t wifi_channel;      /**< Associated station channel, 0 when unassociated. */
     bool channel_conflict;     /**< Wi-Fi and the Touch cannot share a channel. */

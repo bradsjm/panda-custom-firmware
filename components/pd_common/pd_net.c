@@ -1060,7 +1060,7 @@ static const char *touch_join_commit(int64_t now)
     return cause;
 }
 
-/** Runs the reconciliation of a linked station with the Touch channel: scan, then stay, reconnect pinned, or drop. up and connecting are captured together under the lock. */
+/** Runs the reconciliation of a linked station with the Touch channel: scan, then stay, reconnect pinned, or drop. With Wi-Fi priority (prefer_touch false) the association stays. up and connecting are captured together under the lock. */
 static void touch_reconcile(const pd_settings_t *c, const pd_netpol_request_t *req, bool up, bool connecting,
                             uint8_t sta_channel, int64_t now)
 {
@@ -1092,7 +1092,7 @@ static void touch_reconcile(const pd_settings_t *c, const pd_netpol_request_t *r
         if (!up) {
             return;
         }
-        rec = pd_netpol_reconcile(&d, sta_channel, req->channel);
+        rec = pd_netpol_reconcile(&d, req->prefer_touch, sta_channel, req->channel);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (rec == PD_NETPOL_REC_REPIN) {
             s_tpin_valid = true;

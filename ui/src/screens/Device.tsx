@@ -193,8 +193,7 @@ export function Device(): JSX.Element | null {
    * on a page load at #device, its fields still hold their start values until the reset effect fills them. */
   keepOpen.current = new Set(Object.entries({
     grpWifi: wifiOpen || (!W.connected && !!W.error),
-    grpSrc: light && pendIds.has('grpSrc'),
-    grpStrip: light && pendIds.has('grpStrip'),
+    ...(__PD_FAMILY__ === 'light' ? { grpSrc: light && pendIds.has('grpSrc'), grpStrip: light && pendIds.has('grpStrip') } : {}),
     grpAp: (apDirty && apChanged) || busy === 'ap' || !!apSsidErr || !!apPassErr || !!apIpErr,
     grpHost: (hostDirty && hostChanged) || busy === 'host' || !!hostErr,
     grpFw: fwMeter || !goOff || fwNote.tone === 'bad',
@@ -514,7 +513,7 @@ export function Device(): JSX.Element | null {
       </Section>
       {/* The light data source and LED strip groups exist only on a light product. The light part reports the pending work of
         * each group, so the page keeps that group open when it shows again. */}
-      {light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={(id, on) => setPendIds(o => withOpen(o, id, on))} /> : null}
+      {__PD_FAMILY__ === 'light' && light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={(id, on) => setPendIds(o => withOpen(o, id, on))} /> : null}
       <Section id="grpAp" title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
         <form
           class="panel"
@@ -715,7 +714,7 @@ export function Device(): JSX.Element | null {
             <button class="btn" type="button" data-confirm="restart" onClick={() => { void runCmd('restart'); }}><Icon i={rotateCcw} /><span>{t('restart')}</span></button>
             {/* Reset lighting returns every light setting to its default, so it uses the danger look of Factory reset. A power
               * product has no light settings, so it has no Reset lighting. */}
-            {pw ? null : <button class="btn danger" type="button" data-confirm="lighting_reset" onClick={() => { void runCmd('lighting_reset'); }}><Icon i={lightbulb} /><span>{t('lreset')}</span></button>}
+            {__PD_FAMILY__ === 'light' ? <button class="btn danger" type="button" data-confirm="lighting_reset" onClick={() => { void runCmd('lighting_reset'); }}><Icon i={lightbulb} /><span>{t('lreset')}</span></button> : null}
             <button class="btn danger" type="button" data-confirm="factory_reset" onClick={() => { void runCmd('factory_reset'); }}><Icon i={triangleAlert} /><span>{t('freset')}</span></button>
           </div>
           <p class="hint" id="resetMsg" role="status" style={{ padding: '0 16px 12px' }}>{resetMsg}</p>

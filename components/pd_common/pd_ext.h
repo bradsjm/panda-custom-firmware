@@ -178,4 +178,9 @@ esp_err_t pd_ext_touch_cmd(httpd_req_t *req);
 esp_err_t pd_ext_touch_get_power(httpd_req_t *req);
 /** Serves GET /update_ele_data: the stock power JSON that monitoring tools poll. Power family only. */
 esp_err_t pd_ext_update_ele_data(httpd_req_t *req);
+/**
+ * Serves GET /api/power/history: the last 60 one-second active power readings as
+ * {"interval_s":1,"power_w":[...]}, oldest first, where null is a second without a fresh reading. Power family only.
+ */
+esp_err_t pd_ext_power_history(httpd_req_t *req);
 #endif

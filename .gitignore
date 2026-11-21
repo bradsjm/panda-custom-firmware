@@ -4,7 +4,7 @@ products/*/managed_components/
 products/*/dependencies.lock
 products/*/sdkconfig
 products/*/sdkconfig.old
-components/pd_common/www/index.html.gz
+components/pd_common/www/*/index.html.gz
 # Install package built by tools/build.sh.
 dist/
 # Host test output.

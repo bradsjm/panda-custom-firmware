@@ -521,7 +521,7 @@ t_eq "stale sdkconfig is absent when the build container starts" "$(cat "$STUB_D
 # Contract: SHA256SUMS.txt lists the app image and then each install/*.bin file in byte order. The ZIP holds the app image,
 # every install file in byte order, and SHA256SUMS.txt last. A product whose install/ folder holds only documents, or
 # nothing, still packages. A name with a space or a leading - is one name. Every product, power included, runs the Bun UI
-# build before the container build, because both families embed the one shared gzip UI. A malformed PD_FAMILY line stops
+# build before the container build, because the firmware embeds the gzip UI page of its own family. A malformed PD_FAMILY line stops
 # the build before bun or docker. An image of exactly the app0 size packages and one more byte fails.
 # Defect: ls-based lists that fail on a documents-only folder or split a name at a space, a locale-dependent order that
 # changes the checksum file between hosts, an off-by-one in the slot check, or a power build that skips the Bun run and
@@ -876,10 +876,10 @@ for k in CONFIG_ESP_TLS_INSECURE CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY CONFIG_E
     t_eq "sdkconfig.defaults does not set $k" "$(grep -cE "^$k" "$SDK")" "0"
 done
 
-# Real PWR files through the build script: the shared UI build, one image, documents only in the package.
+# Real PWR files through the build script: the per-family UI builds, one image, documents only in the package.
 reset; export STUB_BUILD_OUT="$PW/build/pwr/$PWPROJECT.bin" STUB_BUILD_SIZE=1310720
 run / "$PW/tools/build.sh" pwr fullclean; LOG=$(cat "$STUB_LOG")
-t_rc "real pwr metadata builds through the script" 0; t_has "real pwr build runs the shared UI build" "$LOG" "bun run build"
+t_rc "real pwr metadata builds through the script" 0; t_has "real pwr build runs the UI build" "$LOG" "bun run build"
 t_has "real pwr build reports the full slot" "$OUT" "app image: 1310720 bytes of 1310720 slot bytes (100%)"
 t_has "real pwr build names the package" "$OUT" "package: dist/pwr/$PWPROJECT-$PWVER.zip"
 t_eq "real pwr zip holds the image, the install document, and the checksums" "$(zip_names "$PW/dist/pwr/$PWPROJECT-$PWVER.zip" | paste -sd, -)" "$PWPROJECT.bin,INSTALL.md,SHA256SUMS.txt"

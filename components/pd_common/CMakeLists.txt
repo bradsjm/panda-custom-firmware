@@ -57,8 +57,13 @@ set(PD_LIGHT_SRCS
 # Sources, family, and embedded UI asset of the selected family. The early expansion pass takes the light set, which
 # has the same REQUIRES as the power set.
 set(PD_SRCS ${PD_CORE_SRCS})
-# Both families embed the one shared UI bundle. build.sh builds it before every firmware build.
-set(PD_EMBED_FILES "www/index.html.gz")
+# Each family embeds its own UI page. The early expansion pass runs before PD_FAMILY is set, so it names the light page,
+# whose REQUIRES match the power page. build.sh builds both pages before every firmware build.
+if(CMAKE_BUILD_EARLY_EXPANSION)
+    set(PD_EMBED_FILES "www/light/index.html.gz")
+else()
+    set(PD_EMBED_FILES "www/${PD_FAMILY}/index.html.gz")
+endif()
 if(CMAKE_BUILD_EARLY_EXPANSION OR PD_FAMILY STREQUAL "light")
     list(APPEND PD_SRCS ${PD_LIGHT_SRCS})
 elseif(PD_FAMILY STREQUAL "power")

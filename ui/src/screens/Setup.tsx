@@ -1,20 +1,23 @@
-/* The first-use setup flow. Steps: language, Wi-Fi, printer source, done. */
+/* The first-use setup flow of a light product. Steps: language, Wi-Fi, printer source, done. The shared wizard supplies the step
+ * frame, the language and Wi-Fi steps, and the navigation row; this file supplies the printer source step, the done step, and
+ * their navigation rules. */
 import type { JSX } from 'preact';
 import { signal, type Signal } from '@preact/signals';
-import { useEffect, useRef } from 'preact/hooks';
-import { lang, setLang, t } from '../i18n';
+import { useEffect } from 'preact/hooks';
+import { t } from '../i18n';
 import { SETUP_STEPS as STEPS, bound, cfg, screen, setupStep, st } from '../store';
 import { cmd, get, saveCfg } from '../api/http';
 import {
-  chevronLeft, chevronRight, circleCheck, lightbulb, loaderCircle, pencil, printer, radioReceiver, refreshCw, search, wifi,
+  chevronRight, lightbulb, loaderCircle, pencil, printer, radioReceiver, refreshCw, search, wifi,
 } from '../icons';
 import { Icon } from '../parts/Icon';
 import { Checks } from '../parts/Note';
 import { PasswordInput } from '../parts/PasswordInput';
 import { PrinterAddress, ipError } from '../parts/PrinterAddress';
+import { SetupWizard, setupGo, type WizardNav, type WizardStep } from '../parts/SetupWizard';
 import { SourcePicker } from '../parts/SourcePicker';
 import { HostLink } from '../parts/HostLink';
-import { WifiPicker, joinFormOpen, joiningSsid } from '../parts/WifiPicker';
+import { joinFormOpen } from '../parts/WifiPicker';
 import { Automation } from '../parts/Automation';
 import { checkHa } from '../lib/haCheck';
 import { connText, linkWord } from '../lib/conn';
@@ -84,10 +87,6 @@ const HA_STAT_S = 20;
 const suHaWait = signal<{ n: number; of: number } | null>(null);
 /* The finish error line. */
 const suFinishMsg = signal('');
-/* True after the step 2 join succeeded, until Next shows and takes the focus. */
-const suFocusNext = signal(false);
-/* Matches the reduced motion preference, so a scroll to Next is instant. */
-const RM = matchMedia('(prefers-reduced-motion: reduce)');
 /* The printer settings that the bind form saves. */
 interface BindPrinter {
   name: string;
@@ -103,11 +102,6 @@ function fieldErr(msg: string, sig: Signal<string>, id: string): boolean {
   sig.value = msg;
   if (msg) document.getElementById(id)?.focus();
   return !!msg;
-}
-
-/* Goes to a setup step, clamped to the four steps. */
-function suGo(n: number): void {
-  setupStep.value = Math.max(1, Math.min(STEPS, n));
 }
 
 /* Sets the picked source and moves the focus to the first field of its pane after the next render. A source that the page
@@ -162,8 +156,6 @@ export function Setup(): JSX.Element | null {
   /* step: the shown step; c, s: the settings and state documents. */
   const step = setupStep.value;
   const c = cfg.value, s = st.value;
-  /* shown: the step that the title focus last followed. */
-  const shown = useRef(step);
   useEffect(() => {
     if (screen.value !== 'setup' || !c) return;
     suBuilt.value = true;
@@ -180,16 +172,6 @@ export function Setup(): JSX.Element | null {
     if (suSrc.value === 'bambu' && !suFound.value && !suScanning.value) findPrinters();
   }, [suSrc.value, step, screen.value]);
   useEffect(() => {
-    /* moved: true when the step changed while setup was already showing. Opening setup does not take the focus. */
-    const moved = shown.current !== step && screen.value === 'setup';
-    shown.current = step;
-    if (!moved) return;
-    /* h: the title of the shown step. */
-    const h = document.querySelector(`[data-step="${step}"] h1`) as HTMLElement | null;
-    h?.focus();
-    scrollTo(0, 0);
-  }, [step]);
-  useEffect(() => {
     if (!suBindOpen.value) return;
     document.getElementById(suPicked.value ? 'bCode' : 'bName')?.focus();
   }, [suBindOpen.value, suPicked.value]);
@@ -199,22 +181,6 @@ export function Setup(): JSX.Element | null {
     suHaPort.value = String(c.ha.port);
     suHaUser.value = c.ha.user;
   }, [cfg.value]);
-  /* nextShows: step 2 offers Next, because the light bar is on the configured network (the wifiOk rule below). */
-  const nextShows = !!c && !!s && s.wifi.connected && !!c.wifi.ssid && s.wifi.ssid === c.wifi.ssid;
-  /* After a successful join, Next takes the focus once it shows, and scrolls into view. */
-  useEffect(() => {
-    if (!suFocusNext.value || !nextShows) return;
-    /* A join result from a step that the user already left moves no focus. */
-    suFocusNext.value = false;
-    if (step !== 2) return;
-    requestAnimationFrame(() => {
-      /* next: the Next button of the navigation row. */
-      const next = document.getElementById('suNext');
-      if (!next) return;
-      next.focus({ preventScroll: true });
-      next.scrollIntoView({ block: 'nearest', behavior: RM.matches ? 'instant' : 'smooth' });
-    });
-  }, [suFocusNext.value, nextShows, step]);
   /* A live link of the bound printer outside a bind wait proves the saved access code. A bind wait sets the result itself, because an
    * old live link can last into the wait. */
   useEffect(() => {
@@ -269,7 +235,7 @@ export function Setup(): JSX.Element | null {
   /* noLinkLink: the quiet text link that continues without a connection after a refusal. It ends the bind form, or the refusal panel
    * when the bind form is closed, so the retry with a new access code stays the main path. */
   const noLinkLink = refusedStop
-    ? <p class="lnkrow"><button type="button" class="lnk" id="suNoLink" onClick={() => suGo(4)}>{t('su_nolink')}</button></p>
+    ? <p class="lnkrow"><button type="button" class="lnk" id="suNoLink" onClick={() => setupGo(4)}>{t('su_nolink')}</button></p>
     : null;
   /* bindHelp: the magenta hint and, after a refusal, the What to check disclosure, or null when neither applies. */
   const bindHelp = inForm && (magenta || refused)
@@ -344,7 +310,7 @@ export function Setup(): JSX.Element | null {
       {row.tone === 'ok'
         ? null
         : (
-          <button class={row.tone === 'bad' ? 'btn primary' : 'btn sm'} type="button" aria-describedby={`${id}T`} onClick={() => suGo(back)}>
+          <button class={row.tone === 'bad' ? 'btn primary' : 'btn sm'} type="button" aria-describedby={`${id}T`} onClick={() => setupGo(back)}>
             {t(row.tone === 'bad' ? 'su_fix' : 'change')}
           </button>
         )}
@@ -367,61 +333,97 @@ export function Setup(): JSX.Element | null {
       suIpErr.value = '';
     }
   };
-  return (
-    <section class="screen" data-screen="setup" aria-labelledby={`h-su${step}`} hidden={screen.value !== 'setup'}>
-      <div class="setup">
-        <div data-step="1" hidden={step !== 1}>
-          <p class="stepno" id="stepno1">{t('step_of', step, STEPS)}</p>
-          <h1 id="h-su1" tabIndex={-1} aria-describedby="stepno1">{t('su1_title')}</h1>
-          <p class="lead">{t('su1_lead')}</p>
-          <div class="big2" role="group" aria-label={t('language')}>
-            <button
-              type="button"
-              aria-pressed={lang.value === 'en'}
-              onClick={() => {
-                setLang('en', true);
-                setTimeout(() => suGo(2), 250);
-              }}
-            >
-              English
+  /* nav: the navigation of one setup step. The light rules: step 2 offers Set up Wi-Fi later and hides Next without the configured
+   * network, step 3 saves the source of a formless choice, step 4 finishes setup, and a failed summary makes its finish a text
+   * link. */
+  const nav = (n: number): WizardNav => {
+    if (n === 2) {
+      return {
+        hint: wifiOk ? null : <p class="hint navhint" id="suSkipH">{t('su_wifi_later_h')}</p>,
+        extra: wifiOk
+          ? null
+          : (
+            <button class="btn" type="button" id="suSkip" aria-describedby="suSkipH" onClick={() => setupGo(3)}>
+              <span>{t('su_wifi_later')}</span><Icon i={chevronRight} />
             </button>
-            <button
-              type="button"
-              lang="zh"
-              aria-pressed={lang.value === 'zh'}
-              onClick={() => {
-                setLang('zh', true);
-                setTimeout(() => suGo(2), 250);
-              }}
-            >
-              中文
+          ),
+        next: {
+          label: t('next'),
+          hidden: !wifiOk,
+          primary: !joinFormOpen('su'),
+          disabled: suNextBusy.value,
+          onClick: () => setupGo(3),
+        },
+      };
+    }
+    if (n === 3) {
+      return {
+        extra: noLink && !refusedStop
+          ? (
+            <button class="btn" type="button" id="suNoLink" onClick={() => setupGo(4)}>
+              <span>{t('su_nolink')}</span><Icon i={chevronRight} />
             </button>
-          </div>
-        </div>
-
-        <div data-step="2" hidden={step !== 2}>
-          <p class="stepno" id="stepno2">{t('step_of', step, STEPS)}</p>
-          <h1 id="h-su2" tabIndex={-1} aria-describedby="stepno2">{t('su2_title')}</h1>
-          <p class="lead">{t('su2_lead')}</p>
-          <div id="suWifiNow">
-            {W.connected && !joiningSsid.su.value
-              ? (
-                <div class="note ok" role="status">
-                  <Icon i={circleCheck} />
-                  <div><p><b>{t('wifi_now', W.ssid)}</b></p><p>{t('wifi_now_p', W.ip)}</p></div>
-                </div>
-              )
-              : null}
-          </div>
-          <div id="suWifi">
-            {suBuilt.value ? <WifiPicker id="su" onJoined={() => (suFocusNext.value = true)} /> : null}
-          </div>
-        </div>
-
-        <div data-step="3" hidden={step !== 3}>
-          <p class="stepno" id="stepno3">{t('step_of', step, STEPS)}</p>
-          <h1 id="h-su3" tabIndex={-1} aria-describedby="stepno3">{t('su3_title')}</h1>
-          <p class="lead">{t('su3_lead')}</p>
+          )
+          : null,
+        next: {
+          label: t('next'),
+          hidden: !ok3,
+          primary: true,
+          disabled: suNextBusy.value,
+          onClick: async () => {
+            /* chosen: the source picked in step 3. None and the DDP receiver save when the user goes on, since they have no form. */
+            const chosen = suSrc.value;
+            if ((chosen === 'none' || chosen === 'ddp') && c.source !== chosen) {
+              try {
+                await saveCfg({ source: chosen });
+              } catch (err) {
+                toast((err as Error).message);
+                return;
+              }
+            }
+            setupGo(4);
+          },
+        },
+      };
+    }
+    if (n === STEPS) {
+      return {
+        extra: toLights
+          ? (
+            <button class="btn" type="button" id="suStatus" disabled={suNextBusy.value} onClick={() => finish('status')}>
+              <span>{suFinishTo.value === 'status' ? t('saving') : t('finish')}</span>
+            </button>
+          )
+          : failed
+            ? (
+              <p class="lnkrow">
+                <button class="lnk" type="button" id="suStatus" disabled={suNextBusy.value} onClick={() => finish('status')}>
+                  {suFinishTo.value === 'status' ? t('saving') : t('finish')}
+                </button>
+              </p>
+            )
+            : null,
+        next: {
+          label: suNextBusy.value && suFinishTo.value !== 'status'
+            ? t('saving')
+            : !toLights ? t('finish') : c.source === 'none' ? t('su_go_lights') : t('su_pick_theme'),
+          hidden: failed,
+          primary: true,
+          disabled: suNextBusy.value,
+          onClick: () => finish(toLights ? 'lights' : 'status'),
+        },
+      };
+    }
+    return {
+      next: { label: t('next'), primary: true, disabled: suNextBusy.value, onClick: () => setupGo(n + 1) },
+    };
+  };
+  /* steps: the two light steps, the printer source and the summary. */
+  const steps: [WizardStep, WizardStep] = [
+    {
+      heading: { stepNoId: 'stepno3', titleId: 'h-su3', describedBy: 'stepno3', title: t('su3_title'), lead: t('su3_lead') },
+      body: (
+        <>
           {/* One fieldset holds all four source radios: the direct printer and Home Assistant at the top, the DDP receiver and
            * none in the disclosure. The pane of the picked source follows the group, so its form shows directly under the rows. */}
           <fieldset class="srcs" id="suSrcGroup">
@@ -797,105 +799,50 @@ export function Setup(): JSX.Element | null {
           </div>
           {/* The direct printer pane places the magenta hint itself; with another source picked, it ends the step. */}
           {suSrc.value === 'bambu' ? null : magentaHint}
-        </div>
-
-        <div data-step="4" hidden={step !== 4}>
-          <p class="stepno" id="stepno4">{t('step_of', step, STEPS)}</p>
-          <h1 id="h-su4" tabIndex={-1} aria-describedby="stepno4">{t(done ? 'su4_title' : 'su4_title_bad')}</h1>
-          <p class="lead">
+        </>
+      ),
+    },
+    {
+      heading: {
+        stepNoId: 'stepno4',
+        titleId: 'h-su4',
+        describedBy: 'stepno4',
+        title: t(done ? 'su4_title' : 'su4_title_bad'),
+        lead: (
+          <>
             {/* A complete printer setup states what the bar shows now. */}
             <span id="sumLead">{!done ? t('sum_lead_bad') : c.source === 'none' ? t('sum_lead_none') : c.source === 'ddp' ? t('sum_lead_ddp') : t('sum_lead')}</span> {t('su4_open')} <HostLink />
             {/* The numeric address follows the host name, because some Android browsers do not resolve .local names. */}
             {W.connected && W.ip ? <> · <a class="mono" id="sumIp" href={`http://${W.ip}/`}>{`http://${W.ip}/`}</a></> : null}
-          </p>
+          </>
+        ),
+      },
+      body: (
+        <>
           <div class="panel">
             {sumRow('sumWifi', wifi, t('wifi'), wifiRow, 2)}
             {sumRow('sumSrc', printer, t('su_sum_src'), srcRow, 3)}
           </div>
           {magentaHint}
           <p class="msg bad" id="finishMsg" role="alert" style={{ 'margin-top': '12px' }}>{suFinishMsg.value}</p>
-        </div>
-
-        {/* While Set up Wi-Fi later shows, its consequence shows above the navigation row and describes the button. */}
-        {step === 2 && !wifiOk ? <p class="hint navhint" id="suSkipH">{t('su_wifi_later_h')}</p> : null}
-        <div class="navrow">
-          <button class="btn" type="button" id="suBack" style={{ visibility: step === 1 ? 'hidden' : undefined }} onClick={() => suGo(step - 1)}>
-            <Icon i={chevronLeft} /><span>{t('back')}</span>
-          </button>
-          {/* The forward buttons share one group at the right, which wraps into stacked buttons when two do not fit beside Back. */}
-          <div class="navend">
-            {/* Without a joined network, step 2 offers a secondary Set up Wi-Fi later in place of Next. */}
-            {step === 2 && !wifiOk
-              ? (
-                <button class="btn" type="button" id="suSkip" aria-describedby="suSkipH" onClick={() => suGo(3)}>
-                  <span>{t('su_wifi_later')}</span><Icon i={chevronRight} />
-                </button>
-              )
-              : null}
-            {/* Without a live link, step 3 offers a secondary button that continues without a connection. After a refusal the text link
-              * under the What to check list replaces it. */}
-            {step === 3 && noLink && !refusedStop
-              ? (
-                <button class="btn" type="button" id="suNoLink" onClick={() => suGo(4)}>
-                  <span>{t('su_nolink')}</span><Icon i={chevronRight} />
-                </button>
-              )
-              : null}
-            {/* When the step 4 lead points to the Lights page, Go to status is the secondary finish button before the primary one. */}
-            {step === STEPS && toLights
-              ? (
-                <button class="btn" type="button" id="suStatus" disabled={suNextBusy.value} onClick={() => finish('status')}>
-                  <span>{suFinishTo.value === 'status' ? t('saving') : t('finish')}</span>
-                </button>
-              )
-              : null}
-            {/* After a failed setup, Go to status is a text link, so the primary Fix connection in the failed row leads. */}
-            {step === STEPS && failed
-              ? (
-                <p class="lnkrow">
-                  <button class="lnk" type="button" id="suStatus" disabled={suNextBusy.value} onClick={() => finish('status')}>
-                    {suFinishTo.value === 'status' ? t('saving') : t('finish')}
-                  </button>
-                </p>
-              )
-              : null}
-            {/* Next is secondary while the step 2 join form shows. After a complete setup it opens the Lights page when the lead points
-              * there, else the Status page. */}
-            <button
-              class={`btn${step === 2 && joinFormOpen('su') ? '' : ' primary'}`}
-              type="button"
-              id="suNext"
-              hidden={(step === 2 && !wifiOk) || (step === 3 && !ok3) || (step === STEPS && failed)}
-              disabled={suNextBusy.value}
-              onClick={async () => {
-                /* chosen: the source picked in step 3. None and the DDP receiver save when the user goes on, since they have no form. */
-                const chosen = suSrc.value;
-                if (step === 3 && (chosen === 'none' || chosen === 'ddp') && c.source !== chosen) {
-                  try {
-                    await saveCfg({ source: chosen });
-                  } catch (err) {
-                    toast((err as Error).message);
-                    return;
-                  }
-                }
-                if (step === STEPS) {
-                  await finish(toLights ? 'lights' : 'status');
-                  return;
-                }
-                suGo(step + 1);
-              }}
-            >
-              {/* label: the saving text while this button saves, else Next or the finish label of the step 4 destination. */}
-              <span>
-                {suNextBusy.value && suFinishTo.value !== 'status'
-                  ? t('saving')
-                  : step !== STEPS ? t('next') : !toLights ? t('finish') : c.source === 'none' ? t('su_go_lights') : t('su_pick_theme')}
-              </span>
-              <Icon i={chevronRight} />
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
+        </>
+      ),
+    },
+  ];
+  return (
+    <SetupWizard
+      stepMark="step"
+      labelledBy={n => `h-su${n}`}
+      language={{ stepNoId: 'stepno1', titleId: 'h-su1', describedBy: 'stepno1', title: t('su1_title'), lead: t('su1_lead') }}
+      wifi={{ stepNoId: 'stepno2', titleId: 'h-su2', describedBy: 'stepno2', title: t('su2_title'), lead: t('su2_lead') }}
+      wifiNowId="suWifiNow"
+      wifiBoxId="suWifi"
+      wifiMounted={suBuilt.value}
+      nextId="suNext"
+      backId="suBack"
+      navEnd
+      nav={nav}
+      steps={steps}
+    />
   );
 }

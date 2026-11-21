@@ -51,15 +51,25 @@ void pwr_touch_status_source(const pwr_snapshot_t *power, const pwr_settings_t *
 /** Handles one received message: runs the logic, sends replies, and returns the owner effects. */
 void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_owner_fx_t *out);
 /**
- * Handles one raw AA frame that POST /cmd delivered: runs the shared command mapping and returns the owner effects. It
- * never changes the link state, the presence time, or the peer table, and it sends no ESP-NOW message. It works with or
- * without a bound peer. Does nothing when the adapter does not run. arrival_us is the HTTP arrival time (the action deadline base).
+ * Handles one raw AA frame that POST /cmd delivered: runs the shared command mapping, counts a valid frame as an HTTP
+ * contact, and returns the owner effects. It never changes the link state, the ESP-NOW presence time, or the peer
+ * table, and it sends no ESP-NOW message. It works with or without a bound peer, and also when the ESP-NOW adapter
+ * did not start, as long as the logic state exists. arrival_us is the HTTP arrival time (the action deadline base).
  */
 void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arrival_us, int64_t now_us,
                                  pwr_touch_owner_fx_t *out);
+/**
+ * Handles one GET /get_power request as an HTTP contact: records the presence time, re-evaluates the pause, and
+ * returns the owner effects. It changes no link state and no peer, and it sends nothing. It works when the ESP-NOW
+ * adapter did not start, as long as the logic state exists. arrival_us is the request arrival time.
+ */
+void pwr_touch_handle_http_contact(int64_t arrival_us, int64_t now_us, pwr_touch_owner_fx_t *out);
 /** Copies the RAM-only cmd 3 values (degrees C x 2 plus the switch bit) that the status frame echoes. Safe from any task; both are 0 after boot. */
 void pwr_touch_limits(uint8_t *bed_raw, uint8_t *nozzle_raw);
-/** Polls the network manager and runs the due timers. Adds the owner effects to *out, which the caller cleared. Bounded work. */
+/**
+ * Polls the network manager and runs the due timers. Adds the owner effects to *out, which the caller cleared. Bounded work.
+ * When the ESP-NOW start failed, it runs only the HTTP presence timer.
+ */
 void pwr_touch_step(int64_t now_us, pwr_touch_owner_fx_t *out);
 /** Opens the bind window. Returns OK when binding is open after the call, including an already open window. */
 pwr_touch_cmd_result_t pwr_touch_bind_start(int64_t now_us, pwr_touch_owner_fx_t *out);
@@ -69,7 +79,10 @@ pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *ou
 void pwr_touch_preference(bool prefer_touch, int64_t now_us, pwr_touch_owner_fx_t *out);
 /** Returns the earliest time the adapter needs a step, or INT64_MAX when none. While binding it is at most 50 ms after now_us, to poll the network manager. */
 int64_t pwr_touch_deadline(int64_t now_us);
-/** Copies the link state for publication. A stopped adapter reports disabled with a durable record state. */
+/**
+ * Copies the link state for publication. A stopped adapter reports disabled with a durable record state, and still
+ * reports the HTTP presence fields when the link logic was initialized.
+ */
 void pwr_touch_snapshot(pwr_touch_snapshot_t *out, int64_t now_us);
 /** Writes the throttled serial diagnostic and the throttled event-log notice of one message diagnostic. */
 void pwr_touch_log_diag(const pwr_touch_diag_t *diag, int64_t now_us);

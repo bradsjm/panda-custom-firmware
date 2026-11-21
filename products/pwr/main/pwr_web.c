@@ -17,11 +17,14 @@
 #include "pd_ext.h"
 #include "pd_web_internal.h"
 #include "pwr_control.h"
+#include "pwr_history.h"
 #include "pwr_touch.h"
 #include "pwr_touch_logic.h"
 
 /** Largest countdown in seconds. */
 #define CMD_COUNTDOWN_MAX 86400
+/** Largest JSON body of GET /api/power/history: 60 entries of "6553.4," plus the fixed members. */
+#define PWR_HISTORY_JSON_MAX (PWR_HISTORY_LEN * 8u + 64u)
 
 /** Adds a number rounded to a fixed scale (10, 100, 1000, ...), or null when ok is false. Returns false on allocation failure. */
 static bool add_num_or_null(cJSON *object, const char *key, bool ok, double value, double scale)
@@ -152,7 +155,10 @@ static bool add_touch_limits(cJSON *power, const pwr_snapshot_t *s)
            add_limit_object(limits, "nozzle", s->touch.nozzle_limit_seen, s->touch.nozzle_limit_raw);
 }
 
-/** Adds the touch object of the snapshot. The first three members keep their order. Returns false on allocation failure. */
+/**
+ * Adds the touch object of the snapshot. The existing members keep their order; reachable and http_last_s follow them.
+ * Returns false on allocation failure.
+ */
 static bool add_touch(cJSON *power, const pwr_snapshot_t *s)
 {
     cJSON *touch = cJSON_AddObjectToObject(power, "touch"); /* Touch object. */
@@ -173,7 +179,9 @@ static bool add_touch(cJSON *power, const pwr_snapshot_t *s)
            add_num_or_null(touch, "wifi_channel", t->wifi_channel != 0u, (double)t->wifi_channel, 1.0) &&
            cJSON_AddBoolToObject(touch, "channel_conflict", t->channel_conflict) != NULL &&
            cJSON_AddBoolToObject(touch, "persist_ok", t->persist_ok) != NULL &&
-           cJSON_AddStringToObject(touch, "error", pwr_touch_error_text(t->error)) != NULL;
+           cJSON_AddStringToObject(touch, "error", pwr_touch_error_text(t->error)) != NULL &&
+           cJSON_AddBoolToObject(touch, "reachable", t->reachable) != NULL &&
+           add_num_or_null(touch, "http_last_s", t->have_http, (double)t->http_age_ds / 10.0, 10.0);
 }
 
 bool pwr_state_add_json(cJSON *root, const pwr_snapshot_t *s)
@@ -411,6 +419,7 @@ esp_err_t pd_ext_touch_get_power(httpd_req_t *req)
     uint8_t nozzle_c;                        /* RAM cmd 3 nozzle value (degrees x 2 plus the switch bit). */
     size_t n;                                /* Frame length. */
 
+    pwr_control_touch_http_seen(); /* The request is an HTTP contact: presence for the pause and for power.touch. */
     pwr_control_snapshot(&snapshot);
     pd_settings_get(&settings);
     pd_net_status(&net);
@@ -460,4 +469,47 @@ esp_err_t pd_ext_update_ele_data(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, body, n);
+}
+
+/**
+ * Serves GET /api/power/history: the last 60 one-second active power readings, oldest first, in watts with 0.1 W
+ * resolution. An entry is null when that second had no fresh valid reading. The array is empty right after boot and
+ * grows by one entry per second up to 60.
+ */
+esp_err_t pd_ext_power_history(httpd_req_t *req)
+{
+    static uint16_t power_dw[PWR_HISTORY_LEN]; /* Ring copy in deciwatts (HTTP server task only). */
+    static char body[PWR_HISTORY_JSON_MAX];    /* JSON response (HTTP server task only). */
+    size_t count;                             /* Entries in the ring. */
+    size_t pos;                               /* Write position in body. */
+    size_t i;                                 /* Entry index, oldest first. */
+    int n;                                    /* Length of one snprintf call. */
+
+    count = pwr_control_history(power_dw, PWR_HISTORY_LEN);
+    n = snprintf(body, sizeof(body), "{\"interval_s\":1,\"power_w\":[");
+    if (n <= 0 || (size_t)n >= sizeof(body)) {
+        return pd_web_send_error(req, "500 Internal Server Error", "cannot build the power history");
+    }
+    pos = (size_t)n;
+    for (i = 0; i < count; i++) {
+        if (power_dw[i] == PWR_HISTORY_NULL) {
+            n = snprintf(body + pos, sizeof(body) - pos, "%snull", i == 0 ? "" : ",");
+        } else {
+            n = snprintf(body + pos, sizeof(body) - pos, "%s%u.%u", i == 0 ? "" : ",",
+                         (unsigned)(power_dw[i] / 10u), (unsigned)(power_dw[i] % 10u));
+        }
+        if (n <= 0 || (size_t)n >= sizeof(body) - pos) {
+            return pd_web_send_error(req, "500 Internal Server Error", "cannot build the power history");
+        }
+        pos += (size_t)n;
+    }
+    n = snprintf(body + pos, sizeof(body) - pos, "]}");
+    if (n <= 0 || (size_t)n >= sizeof(body) - pos) {
+        return pd_web_send_error(req, "500 Internal Server Error", "cannot build the power history");
+    }
+    pos += (size_t)n;
+    httpd_resp_set_status(req, "200 OK");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, body, (ssize_t)pos);
 }

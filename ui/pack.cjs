@@ -4,11 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
-// Gzip size limit in bytes (96 KiB). Both product families embed this one bundle, so a larger page fails the build.
+// Gzip size limit in bytes (96 KiB), applied to each family bundle on its own. A larger page fails the build.
 const TARGET = 96 * 1024;
 
 /* Reads an HTML file, gzips it at the top level, and writes it to outPath. Prints the sizes and throws on a bad page. */
 module.exports = function pack(htmlPath, outPath) {
+  // The family directory of the output, which names the bundle in the messages.
+  const family = path.basename(path.dirname(outPath));
   // The page text.
   const html = fs.readFileSync(htmlPath, 'utf8');
   // Opening and closing script tags. A mismatch means an inline "</script" would end the element early.
@@ -19,6 +21,6 @@ module.exports = function pack(htmlPath, outPath) {
   const gz = zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 9 });
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, gz);
-  console.log(`${path.basename(outPath)}: raw ${html.length} bytes, gzip ${gz.length} bytes (${(gz.length / 1024).toFixed(1)} KiB, limit ${TARGET / 1024} KiB)`);
-  if (gz.length > TARGET) throw new Error(`The shared UI bundle is ${gz.length} bytes gzip, above the ${TARGET} byte limit that the light and power firmware both embed.`);
+  console.log(`${family}/${path.basename(outPath)}: raw ${html.length} bytes, gzip ${gz.length} bytes (${(gz.length / 1024).toFixed(1)} KiB, limit ${TARGET / 1024} KiB)`);
+  if (gz.length > TARGET) throw new Error(`The ${family} UI bundle is ${gz.length} bytes gzip, above the ${TARGET} byte limit of the ${family} firmware.`);
 };

@@ -103,9 +103,12 @@ void pd_netpol_select(const pd_netpol_ap_t *aps, size_t n, const char *ssid, uin
     out->action = prefer_touch ? PD_NETPOL_JOIN_HOLD : PD_NETPOL_JOIN_ANY;
 }
 
-pd_netpol_rec_t pd_netpol_reconcile(const pd_netpol_decision_t *decision, uint8_t sta_channel,
-                                    uint8_t touch_channel)
+pd_netpol_rec_t pd_netpol_reconcile(const pd_netpol_decision_t *decision, bool prefer_touch,
+                                    uint8_t sta_channel, uint8_t touch_channel)
 {
+    if (!prefer_touch) {
+        return PD_NETPOL_REC_STAY; /* Wi-Fi priority: a working association is never repinned or dropped. */
+    }
     if (decision == NULL || sta_channel == 0 || touch_channel == 0 || sta_channel == touch_channel) {
         return PD_NETPOL_REC_STAY; /* Not associated, no preference, or already on the Touch channel. */
     }

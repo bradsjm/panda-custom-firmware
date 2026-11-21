@@ -1,0 +1,245 @@
+/* The shared first-use setup wizard: the step frame, the language step, the Wi-Fi step, the Back and Next navigation, and the
+ * focus handling. Owner: ui/src/parts. Contract: a family wizard supplies the headings, the Wi-Fi picker mount, the navigation
+ * rules of every step, and its own steps 3 and 4. */
+import type { ComponentChildren, JSX } from 'preact';
+import { signal } from '@preact/signals';
+import { useEffect, useRef } from 'preact/hooks';
+import { lang, setLang, t } from '../i18n';
+import { SETUP_STEPS, deviceState, screen, setupStep } from '../store';
+import { chevronLeft, chevronRight, circleCheck } from '../icons';
+import { Icon } from './Icon';
+import { WifiPicker, joiningSsid } from './WifiPicker';
+
+/* Matches the reduced motion preference, so a scroll to the forward button is instant. */
+const RM = matchMedia('(prefers-reduced-motion: reduce)');
+/* True after a join reached the picked network, until the forward button shows and takes the focus. */
+const joinFocus = signal(false);
+
+/* Goes to a setup step, clamped to the four steps. */
+export function setupGo(n: number): void {
+  setupStep.value = Math.max(1, Math.min(SETUP_STEPS, n));
+}
+
+/* The heading of one wizard step: its number line, title, and optional lead. */
+export interface WizardHeading {
+  /* The visible title. */
+  title: string;
+  /* The lead paragraph below the title, when the step has one. */
+  lead?: ComponentChildren;
+  /* The id of the step number line, when the step has one. */
+  stepNoId?: string;
+  /* The id of the title, when the step has one. */
+  titleId?: string;
+  /* The id of the step number line that describes the title, when the step has one. */
+  describedBy?: string;
+}
+
+/* The forward button of one wizard step. */
+export interface WizardNext {
+  /* The visible label. */
+  label: ComponentChildren;
+  /* True when the button hides. */
+  hidden?: boolean;
+  /* True when the button has the primary weight. */
+  primary?: boolean;
+  /* True while the action runs, so the button disables. */
+  disabled?: boolean;
+  /* Runs on click. */
+  onClick: () => void | Promise<void>;
+}
+
+/* The right end of the navigation row on one step. */
+export interface WizardNav {
+  /* Extra elements before the forward button. */
+  extra?: ComponentChildren;
+  /* The consequence hint above the navigation row. */
+  hint?: ComponentChildren;
+  /* The forward button. */
+  next: WizardNext;
+}
+
+/* One family step at position 3 or 4: its heading and its body below the heading. */
+export interface WizardStep {
+  /* The heading of the step. */
+  heading: WizardHeading;
+  /* The body below the heading. */
+  body: ComponentChildren;
+}
+
+/* The props of the shared wizard. */
+export interface SetupWizardProps {
+  /* The name of the step container data attribute without its data prefix: step or pstep. */
+  stepMark: 'step' | 'pstep';
+  /* Returns the id of the heading that labels the section on one step. */
+  labelledBy: (step: number) => string;
+  /* The heading of the shared language step. */
+  language: WizardHeading;
+  /* The heading of the shared Wi-Fi step. */
+  wifi: WizardHeading;
+  /* The wrapper id of the current-network note, when the family markup has one. */
+  wifiNowId?: string;
+  /* The wrapper id of the Wi-Fi picker, when the family markup has one. */
+  wifiBoxId?: string;
+  /* True when the Wi-Fi picker mounts now. */
+  wifiMounted: boolean;
+  /* Runs after a join reaches the picked network, before the shared focus moves to the forward button. */
+  onJoined?: () => void;
+  /* The id of the forward button. */
+  nextId: string;
+  /* The id of the Back button, when the family markup has one. */
+  backId?: string;
+  /* True when the right end of the navigation row uses the navend group. */
+  navEnd?: boolean;
+  /* Returns the navigation of one step. */
+  nav: (step: number) => WizardNav;
+  /* The family steps at positions 3 and 4. */
+  steps: [WizardStep, WizardStep];
+}
+
+/* Renders one step container with the step data attribute of the family. */
+function StepBox({ mark, n, hidden, children }: { mark: 'step' | 'pstep'; n: number; hidden: boolean; children: ComponentChildren }): JSX.Element {
+  return mark === 'step'
+    ? <div data-step={n} hidden={hidden}>{children}</div>
+    : <div data-pstep={n} hidden={hidden}>{children}</div>;
+}
+
+/* Renders the heading of one step and its body. */
+function StepFrame({ n, heading, children }: { n: number; heading: WizardHeading; children: ComponentChildren }): JSX.Element {
+  return (
+    <>
+      <p class="stepno" id={heading.stepNoId}>{t('step_of', n, SETUP_STEPS)}</p>
+      <h1 id={heading.titleId} tabIndex={-1} aria-describedby={heading.describedBy}>{heading.title}</h1>
+      {heading.lead == null ? null : <p class="lead">{heading.lead}</p>}
+      {children}
+    </>
+  );
+}
+
+/* The shared setup wizard. */
+export function SetupWizard(props: SetupWizardProps): JSX.Element {
+  /* step: the shown step; W: the Wi-Fi state. */
+  const step = setupStep.value;
+  const W = deviceState.value?.wifi;
+  /* shown: the step that the title focus last followed. */
+  const shown = useRef(step);
+  useEffect(() => {
+    /* moved: true when the step changed while setup was already showing. Opening setup does not take the focus. */
+    const moved = shown.current !== step && screen.value === 'setup';
+    shown.current = step;
+    if (!moved) return;
+    /* h: the title of the shown step. */
+    const h = document.querySelector(`[data-${props.stepMark}="${step}"] h1`) as HTMLElement | null;
+    h?.focus();
+    scrollTo(0, 0);
+  }, [step]);
+  /* current: the navigation of the shown step; nextShows: true when its forward button shows. */
+  const current = props.nav(step);
+  const nextShows = !current.next.hidden;
+  /* After a successful join, the forward button takes the focus once it shows, and scrolls into view. */
+  useEffect(() => {
+    if (!joinFocus.value) return;
+    /* A join result from a step that the user already left moves no focus. */
+    if (step !== 2) {
+      joinFocus.value = false;
+      return;
+    }
+    if (!nextShows) return;
+    joinFocus.value = false;
+    requestAnimationFrame(() => {
+      /* next: the forward button of the navigation row. */
+      const next = document.getElementById(props.nextId);
+      if (!next) return;
+      next.focus({ preventScroll: true });
+      next.scrollIntoView({ block: 'nearest', behavior: RM.matches ? 'instant' : 'smooth' });
+    });
+  }, [joinFocus.value, nextShows, step]);
+  /* Tells the wizard that a join reached the picked network, then runs the family callback. */
+  function joined(): void {
+    joinFocus.value = true;
+    props.onJoined?.();
+  }
+  /* note: the current-network note, which the family may wrap in a fixed id. */
+  const note = W?.connected && !joiningSsid.su.value
+    ? (
+      <div class="note ok" role="status">
+        <Icon i={circleCheck} />
+        <div><p><b>{t('wifi_now', W.ssid)}</b></p><p>{t('wifi_now_p', W.ip)}</p></div>
+      </div>
+    )
+    : null;
+  /* picker: the Wi-Fi picker when it mounts now. */
+  const picker = props.wifiMounted ? <WifiPicker id="su" onJoined={joined} /> : null;
+  /* extra: the extra actions of the shown step. */
+  const extra = current.extra == null ? null : current.extra;
+  /* forward: the forward button of the shown step. */
+  const forward = (
+    <button
+      class={`btn${current.next.primary ? ' primary' : ''}`}
+      type="button"
+      id={props.nextId}
+      hidden={current.next.hidden}
+      disabled={current.next.disabled}
+      onClick={current.next.onClick}
+    >
+      <span>{current.next.label}</span>
+      <Icon i={chevronRight} />
+    </button>
+  );
+  return (
+    <section class="screen" data-screen="setup" aria-labelledby={props.labelledBy(step)} hidden={screen.value !== 'setup'}>
+      <div class="setup">
+        <StepBox mark={props.stepMark} n={1} hidden={step !== 1}>
+          <StepFrame n={1} heading={props.language}>
+            <div class="big2" role="group" aria-label={t('language')}>
+              {(['en', 'zh'] as const).map(l => (
+                <button
+                  key={l}
+                  type="button"
+                  lang={l}
+                  aria-pressed={lang.value === l}
+                  onClick={() => {
+                    setLang(l, true);
+                    setTimeout(() => setupGo(2), 250);
+                  }}
+                >
+                  {l === 'en' ? 'English' : '中文'}
+                </button>
+              ))}
+            </div>
+          </StepFrame>
+        </StepBox>
+        <StepBox mark={props.stepMark} n={2} hidden={step !== 2}>
+          <StepFrame n={2} heading={props.wifi}>
+            {props.wifiNowId ? <div id={props.wifiNowId}>{note}</div> : note}
+            {props.wifiBoxId ? <div id={props.wifiBoxId}>{picker}</div> : picker}
+          </StepFrame>
+        </StepBox>
+        <StepBox mark={props.stepMark} n={3} hidden={step !== 3}>
+          <StepFrame n={3} heading={props.steps[0].heading}>{props.steps[0].body}</StepFrame>
+        </StepBox>
+        <StepBox mark={props.stepMark} n={4} hidden={step !== 4}>
+          <StepFrame n={4} heading={props.steps[1].heading}>{props.steps[1].body}</StepFrame>
+        </StepBox>
+        {current.hint == null ? null : current.hint}
+        <div class="navrow">
+          <button class="btn" type="button" id={props.backId} style={{ visibility: step === 1 ? 'hidden' : undefined }} onClick={() => setupGo(step - 1)}>
+            <Icon i={chevronLeft} /><span>{t('back')}</span>
+          </button>
+          {props.navEnd
+            ? (
+              <div class="navend">
+                {extra}
+                {forward}
+              </div>
+            )
+            : (
+              <>
+                {extra}
+                {forward}
+              </>
+            )}
+        </div>
+      </div>
+    </section>
+  );
+}

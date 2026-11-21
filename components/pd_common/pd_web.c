@@ -1729,6 +1729,7 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/cmd", .method = HTTP_POST, .handler = pd_ext_touch_cmd},
     {.uri = "/get_power", .method = HTTP_GET, .handler = pd_ext_touch_get_power},
     {.uri = "/update_ele_data", .method = HTTP_GET, .handler = pd_ext_update_ele_data},
+    {.uri = "/api/power/history", .method = HTTP_GET, .handler = pd_ext_power_history},
 #endif
 #ifdef PD_FAMILY_LIGHT
     {.uri = "/api/printers", .method = HTTP_GET, .handler = pd_ext_printers},

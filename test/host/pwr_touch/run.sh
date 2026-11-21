@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds and runs the host tests of the pure Panda Touch link logic: envelope and AA frame codecs, golden message
 # sizes, CRC, commands 1 to 5, credentials, status payload, link state machine, binding, unbind, record codec,
-# rejection without effects, and the Touch link state driving the countdown pause (with the pure control logic).
+# rejection without effects, HTTP presence, channel follow, and the Touch link state driving the countdown pause
+# (with the pure control logic).
 # Needs only gcc.
 # Usage: test/host/pwr_touch/run.sh
 set -euo pipefail

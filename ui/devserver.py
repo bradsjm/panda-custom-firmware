@@ -5,8 +5,9 @@ Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack|pwr] [--s
                                [--mode music] [--stream on] [--link offline] [--relay follow]
                                [--pwr-scenario tripped] [--pwr-safe-mode] [--touch-pair-after 8] [--ap-clients 0]
 
-It serves components/pd_common/www/index.html.gz (run `bun run build` in ui/ first) and fakes the HTTP API,
-the WebSocket /ws, and POST /ota from docs/API.md. It keeps all data in memory.
+It serves the UI bundle of the product family (run `bun run build` in ui/ first): components/pd_common/www/light/index.html.gz
+for the light products and components/pd_common/www/power/index.html.gz for --product pwr. It fakes the HTTP API, the WebSocket
+/ws, and POST /ota from docs/API.md. It keeps all data in memory.
 It is a development tool only and is not part of the firmware image.
 
 Test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, access code "00000000" is refused,
@@ -20,12 +21,16 @@ Without --link, follow_wait, listen, and claim report the link connecting, and o
 --product jetpack serves the Panda Jetpack: a 12-pixel ring with the chase effects, a 4-pixel logo light in light.logo and
 state light.logo_frame, and no audio (no music settings, no light.mic, and GET /api/audio returns 404). The default is status.
 --product pwr serves the Panda PWR power family of products/pwr/API.md: the power state and settings, the power commands with their
-200, 202, 400, 404, 409, and 503 answers, the Touch link, and the setup flow, with no light or printer documents. The light options
-do not apply to it. --pwr-scenario selects a development fixture: normal, meter-unavailable, meter-stale, meter-zero, tripped, alerts,
-persist-failed, touch-binding, touch-lost, channel-conflict, ota, pending, busy, expired, owner-unavailable, trip-first, or
-unbind-persist-failed. The fixtures are not API routes. --pwr-safe-mode serves the recovery page and the restricted safe-mode route
-table. --touch-pair-after sets when the fake Touch answers a bind window. --ap-clients sets the clients on the hotspot, which hold an
-auto hotspot open after setup. The mock models the status codes and the route table, not the radio, the meter, or hardware timing.
+200, 202, 400, 404, 409, and 503 answers, the 60 s power history, the Touch link, and the setup flow, with no light or printer
+documents. The light options do not apply to it, and the light products answer 404 for the power history.
+--pwr-scenario selects a development fixture: normal, meter-unavailable, meter-stale, meter-zero, tripped, alerts,
+persist-failed, touch-binding, touch-lost, channel-conflict, touch-http, ota, pending, busy, expired, owner-unavailable, trip-first, or
+unbind-persist-failed. touch-http holds the ESP-NOW link lost with a channel conflict while the fake Touch sends its HTTP poll every
+60 s, so the Touch stays reachable. The fixtures are not API routes. --pwr-safe-mode serves the recovery page and the restricted
+safe-mode route table. --touch-pair-after sets when the fake Touch answers a bind window. --ap-clients sets the clients on the hotspot,
+which hold an auto hotspot open after setup. The mock models the status codes and the route table, not the radio, the meter, or
+hardware timing. A valid POST /cmd frame and GET /get_power record an HTTP contact of the Touch, which keeps power.touch.reachable true
+for 180 s.
 Power test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, and broker host "bad" is not reachable.
 """
 import argparse
@@ -44,8 +49,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-# The built page.
-PAGE = Path(__file__).resolve().parent.parent / "components" / "pd_common" / "www" / "index.html.gz"
+# The directory of the built UI bundles, one subdirectory per product family: light and power.
+WWW = Path(__file__).resolve().parent.parent / "components" / "pd_common" / "www"
 # Lock for all mock data.
 LOCK = threading.RLock()
 # Start time for up time.
@@ -109,6 +114,13 @@ PRODUCTS = {
 }
 # The served product, set from --product at start.
 PRODUCT = PRODUCTS["status"]
+
+
+def page_path(family: str) -> Path:
+    """Returns the built UI bundle of a product family, light or power, like the firmware embeds www/<family>/index.html.gz."""
+    return WWW / family / "index.html.gz"
+
+
 # Default logo light settings of a product with a logo.
 DEFAULT_LOGO = {"power": True, "effect": "static", "color": "#ffffff", "brightness": 50, "speed": 50}
 # Logo number fields and their ranges, as the firmware checks them.
@@ -953,6 +965,16 @@ PWR_PERSIST_TEXT = "persist_failed: the output changed but the record was not sa
 PWR_ERASE_TEXT = "the Touch is unbound at runtime, but removing its stored record is pending; a restart can restore it"
 # The Touch error text that goes with a pending record erase.
 PWR_TOUCH_ERASE_ERROR = "Touch unbound; record removal pending, a reboot can restore the old peer"
+# The Touch error text of a lost ESP-NOW link (pwr_touch_error_text, PWR_TOUCH_ERR_LOST).
+PWR_TOUCH_LOST_ERROR = "Touch link lost"
+# The Touch error text of a channel conflict (pwr_touch_error_text, PWR_TOUCH_ERR_CONFLICT).
+PWR_TOUCH_CONFLICT_ERROR = "Touch channel differs from Wi-Fi"
+# Seconds that one HTTP contact of the Touch keeps it reachable (PWR_TOUCH_HTTP_PRESENT_US): three times its 1-minute HTTP cadence.
+PWR_TOUCH_HTTP_PRESENT = 180.0
+# Seconds between the HTTP polls of the fake Touch of the touch-http fixture: the observed cadence of POST /cmd and GET /get_power.
+PWR_TOUCH_HTTP_EVERY = 60.0
+# The highest AA command number that the frame parser accepts; the stock parser rejects the numbers above it.
+PWR_AA_CMD_MAX = 8
 # The largest app image of the PWR slots in bytes.
 PWR_APP_MAX = 0x140000
 # The synthetic Touch peer address of the fixtures. It is a locally administered address, not a real device.
@@ -963,10 +985,12 @@ PWR_TOUCH_LIMITS = {"bed": {"c": 25, "on": False}, "nozzle": {"c": 50, "on": Tru
 PWR_AP_ON_DELAY = 15.0
 # Seconds of quiet that the hotspot keeps after an IP address or a client (AP_OFF_DELAY_US).
 PWR_AP_OFF_DELAY = 30.0
+# Entries of the power history ring: one per second for the last 60 s (GET /api/power/history).
+PWR_HISTORY_LEN = 60
 # The deterministic fixtures of --pwr-scenario, in help order.
 PWR_SCENARIOS = ("normal", "meter-unavailable", "meter-stale", "meter-zero", "tripped", "alerts", "persist-failed", "touch-binding",
-                 "touch-lost", "channel-conflict", "ota", "pending", "busy", "expired", "owner-unavailable", "trip-first",
-                 "unbind-persist-failed")
+                 "touch-lost", "channel-conflict", "touch-http", "ota", "pending", "busy", "expired", "owner-unavailable",
+                 "trip-first", "unbind-persist-failed")
 # The commands that the power owner runs, as the HTTP layer admits them.
 PWR_OWNER_COMMANDS = ("relay_set", "usb1_set", "follow_set", "auto_off_set", "countdown_start", "countdown_cancel", "energy_reset",
                       "protect_trip", "protect_profile_reset", "touch_bind_start", "touch_unbind")
@@ -1008,10 +1032,30 @@ def pwr_aa_frame(cmd: int, payload: bytes) -> bytes:
 
 
 def pwr_aa_valid(raw: bytes) -> bool:
-    """Returns True for a whole AA frame of 7 to 110 bytes with a correct length, tail, and CRC (the payload rules of each command are not checked)."""
-    if not 7 <= len(raw) <= 110 or raw[0] != 0xAA or len(raw) != raw[2] + 7:
+    """Returns True for a whole AA frame of 7 to 110 bytes with a command number of PWR_AA_CMD_MAX or less and a correct length, tail,
+    and CRC (the payload rules of each command are in pwr_aa_command_valid)."""
+    if not 7 <= len(raw) <= 110 or raw[0] != 0xAA or raw[1] > PWR_AA_CMD_MAX or len(raw) != raw[2] + 7:
         return False
     return raw == pwr_aa_frame(raw[1], raw[3:3 + raw[2]])
+
+
+def pwr_aa_command_valid(raw: bytes) -> bool:
+    """Returns True for a Touch command frame that the firmware parse_frame (pwr_touch_logic.c) accepts: a valid AA frame whose
+    payload follows the rules of its command. Commands 0, 6, and 7 take any payload."""
+    if not pwr_aa_valid(raw):
+        return False
+    cmd, p = raw[1], raw[3:3 + raw[2]]  # Command number and payload.
+    if cmd in (1, 5):
+        return len(p) == 0  # The poll and the energy reset have no payload.
+    if cmd == 2:
+        return len(p) == 2 and p[0] <= 4 and (p[0] == 2 or p[1] <= 1)  # Selector 0 to 4; only the countdown takes a value above 1.
+    if cmd == 3:
+        return len(p) == 2 and p[0] <= 1  # Bed (0) or nozzle (1) limit.
+    if cmd == 4:
+        return len(p) == 4 and 1 <= int.from_bytes(p, "little") <= 86400  # Countdown duration in seconds.
+    if cmd == 8:
+        return len(p) == 103 and 0 in p[:33] and 0 in p[33:98]  # Credential record: SSID and password fields end with a NUL.
+    return True
 
 
 def pwr_reject_constant(name: str):
@@ -1260,8 +1304,12 @@ class PowerMock:
         self.energy_at = clock()  # Time of the last energy integration.
         self.epoch = 0  # Trip generation: a trip advances it, and an ON command admitted before the trip is discarded.
         self.touch = {"state": "disabled", "peer": None, "stored_peer": None, "channel": None, "wifi_channel": 6, "conflict": False,
-                      "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "lost_age": None}  # Touch link.
+                      "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "lost_age": None,
+                      "http_at": None}  # Touch link; http_at is the time of the last HTTP contact since boot, or None.
         self.touch_limits_seen = False  # True once the fake Touch has linked since boot and sent its cmd 3 limits; RAM only, like the firmware.
+        self.touch_http_poll = False  # True makes the fake Touch send its HTTP poll every PWR_TOUCH_HTTP_EVERY s (touch-http fixture).
+        self.history = []  # The power history ring, oldest first: power_w of a valid meter reading, else None. RAM only, like the firmware.
+        self.history_at = self.t0 + 1.0  # The time of the next history entry: one entry per second after the boot.
         self.event("info", f"Started Panda PWR {self.version}")
         if not setup:
             self.wifi.update(connected=True, ip_since=self.t0 - 3600)
@@ -1335,9 +1383,15 @@ class PowerMock:
             t.update(state="binding", bind_at=now, bind_until=now + 120.0)
         elif name in ("touch-lost", "channel-conflict"):
             self.link_peer(now)
-            t.update(state="lost", lost_age=31.4, error="Touch link lost")
+            t.update(state="lost", lost_age=31.4, error=PWR_TOUCH_LOST_ERROR)
             if name == "channel-conflict":
-                t.update(wifi_channel=11, conflict=True, error="Touch channel differs from Wi-Fi")
+                t.update(wifi_channel=11, conflict=True, error=PWR_TOUCH_CONFLICT_ERROR)
+        elif name == "touch-http":
+            # ESP-NOW is lost on a conflicting channel, and the fake Touch reaches the device over HTTP only.
+            self.link_peer(now)
+            t.update(state="lost", lost_age=31.4, wifi_channel=11, conflict=True, error=PWR_TOUCH_CONFLICT_ERROR)
+            self.touch_http_poll = True
+            self.touch_http(now)
         elif name == "ota":
             self.set_relay(True)
             self.cd = {"state": "running", "left": 600.0, "at": now}
@@ -1448,12 +1502,17 @@ class PowerMock:
                 "frequency_hz": pwr_num(vals["frequency_hz"], 100)}
 
     def touch_doc(self, now: float) -> dict:
-        """Returns the power.touch object. The age of the last frame cycles while the link is up."""
+        """Returns the power.touch object. The age of the last frame cycles while the link is up. reachable is true while ESP-NOW is
+        linked or the last HTTP contact is under PWR_TOUCH_HTTP_PRESENT s old; while it is true, error holds no lost or conflict text."""
         t = self.touch
         age = round(now % 1.0, 1) if t["state"] == "linked" else (t["lost_age"] if t["state"] == "lost" else None)
         wifi_ch = t["wifi_channel"] if self.wifi["connected"] else None
+        http_age = None if t["http_at"] is None else max(0.0, now - t["http_at"])  # Seconds since the last HTTP contact, or None.
+        reachable = t["state"] == "linked" or (http_age is not None and http_age < PWR_TOUCH_HTTP_PRESENT)  # A path to the Touch works.
+        err = "" if reachable and t["error"] in (PWR_TOUCH_LOST_ERROR, PWR_TOUCH_CONFLICT_ERROR) else t["error"]  # The wire error text.
         return {"state": t["state"], "peer": t["peer"], "last_rx_s": age, "channel": t["channel"] if t["peer"] else None,
-                "wifi_channel": wifi_ch, "channel_conflict": t["conflict"], "persist_ok": t["persist_ok"], "error": t["error"]}
+                "wifi_channel": wifi_ch, "channel_conflict": t["conflict"], "persist_ok": t["persist_ok"], "error": err,
+                "reachable": reachable, "http_last_s": pwr_num(http_age, 10)}
 
     def power_doc(self, now: float) -> dict:
         """Returns the power member of the state document: the one snapshot of HTTP and WebSocket."""
@@ -1551,6 +1610,7 @@ class PowerMock:
                 self.ha["connected"] = True
                 self.event("info", f"Connected to MQTT broker {self.cfg['ha']['host']}")
         self.tick_outputs(now)
+        self.tick_history(now)
         self.tick_touch(now)
         if not self.persist_fail:  # A retry of a failed write succeeds once the fault is gone, and it writes the runtime state.
             if not self.relay_persist_ok:
@@ -1622,9 +1682,25 @@ class PowerMock:
             if safety >= (prot["limit_s"] if key == "limit" else prot["sustained_min"] * 60.0) and not self.lockout:
                 self.trip("P1" if key == "limit" else "P1b", w, "W")
 
+    def tick_history(self, now: float) -> None:
+        """Adds one history entry for each whole second since the boot up to now: the meter power at that second with the current
+        outputs, or None while the meter is invalid. A long gap without a tick, such as a fake clock jump, samples only the last
+        PWR_HISTORY_LEN seconds."""
+        due = math.floor(now - self.history_at) + 1  # The entries due up to now.
+        if due > PWR_HISTORY_LEN:
+            self.history_at += due - PWR_HISTORY_LEN
+        while self.history_at <= now:
+            m = self.meter(self.history_at)  # The meter at that second.
+            self.history.append(m["power_w"] if m["valid"] else None)
+            self.history_at += 1.0
+        del self.history[:-PWR_HISTORY_LEN]
+
     def tick_touch(self, now: float) -> None:
-        """Advances the Touch fixture: a bind window ends or a fake Touch answers, a hello becomes linked."""
+        """Advances the Touch fixture: a bind window ends or a fake Touch answers, a hello becomes linked, and the fake Touch of the
+        touch-http fixture sends its HTTP poll."""
         t = self.touch
+        if self.touch_http_poll and (t["http_at"] is None or now - t["http_at"] >= PWR_TOUCH_HTTP_EVERY):
+            self.touch_http(now)
         if t["state"] == "binding":
             if self.pair_after and now >= t["bind_at"] + self.pair_after:
                 self.link_peer(now)
@@ -1640,6 +1716,11 @@ class PowerMock:
             t["state"] = "linked"
         if t["peer"] and t["state"] in ("linked", "lost"):
             self.touch_limits_seen = True  # A linked Touch sends its cmd 3 limits within seconds; a lost link was linked before.
+
+    def touch_http(self, now: float) -> None:
+        """Records one HTTP contact of the Touch: a valid POST /cmd frame or a GET /get_power. It changes no ESP-NOW state, no
+        last_rx_s, and no peer."""
+        self.touch["http_at"] = now
 
     # ----- settings -----
 
@@ -1833,8 +1914,10 @@ class PowerMock:
         self.relay = False if self.lockout else (boot == "on" or (boot == "last" and self.relay_last))
         self.usb1 = self.relay if p["usb1_follow"] else False
         t = self.touch
-        t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0)
+        t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0, http_at=None)
         self.touch_limits_seen = False  # The limits are RAM only; the Touch sends them again after it links.
+        self.history = []  # The history ring is RAM only: it starts empty with the boot after the restart.
+        self.history_at = self.down_until + 1.0
         if t["peer"]:
             t.update(state="hello", link_at=now + 6.0, channel=t["channel"] or 6)
         else:
@@ -1908,15 +1991,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_text(302, "", {"Location": f"http://{w['ap_ip']}/" if MOCK.ap_on else "/"})
 
     def power_get(self, u) -> None:
-        """Serves a GET of the power mock: the shared page or the safe-mode recovery page at /, the API of the normal route table or
+        """Serves a GET of the power mock: the power UI bundle or the safe-mode recovery page at /, the API of the normal route table or
         the restricted safe-mode table, the captive probes, and JSON 404 for an absent API path."""
         m = MOCK  # The power mock.
         if u.path == "/":
             if m.safe_mode:
                 return self.send_text(200, PWR_SAFE_PAGE)
-            if not PAGE.exists():
+            page = page_path("power")  # The power UI bundle.
+            if not page.exists():
                 return self.send_text(503, "UI not built: run bun run build in ui/")
-            data = PAGE.read_bytes()
+            data = page.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Encoding", "gzip")
@@ -1940,8 +2024,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, m.state())
                 if u.path == "/api/settings":
                     return self.send_json(200, m.settings(parse_qs(u.query).get("credentials") == ["1"]))
+                if u.path == "/api/power/history":
+                    return self.send_json(200, {"interval_s": 1, "power_w": list(m.history)})
                 if u.path == "/get_power":
                     # The Panda Touch HTTP fallback status: the 67-byte cmd 1 frame. The mock sends a zero payload, not the live state.
+                    # The request is an HTTP contact of the Touch.
+                    m.touch_http(m.now())
                     data = pwr_aa_frame(1, bytes(60))
                     self.send_response(200)
                     self.send_header("Content-Type", "application/octet-stream")
@@ -1981,8 +2069,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.down():
             return
         if u.path == "/cmd" and not m.safe_mode:
-            # The Panda Touch HTTP fallback: pwr_ok for a whole AA frame with a correct CRC, else pwr_failed, both with status 200. The mock changes no state.
-            return self.send_text(200, "pwr_ok" if pwr_aa_valid(raw) else "pwr_failed", ctype="text/plain")
+            # The Panda Touch HTTP fallback: pwr_ok for a frame that the firmware parser accepts, else
+            # pwr_failed, both with status 200. A valid frame (the cmd 1 poll included) records an HTTP contact; the mock runs no command.
+            ok = pwr_aa_command_valid(raw)  # True when the firmware parser accepts the frame.
+            if ok:
+                with LOCK:
+                    m.touch_http(m.now())
+            return self.send_text(200, "pwr_ok" if ok else "pwr_failed", ctype="text/plain")
         if u.path in ("/api/settings", "/api/command") and not (m.safe_mode and u.path == "/api/settings"):
             settings = u.path == "/api/settings"  # True for the settings route.
             try:
@@ -2007,7 +2100,7 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(MOCK, PowerMock):
             return self.power_get(u)
         if u.path == "/":
-            data = PAGE.read_bytes()
+            data = page_path("light").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Encoding", "gzip")
@@ -2174,7 +2267,8 @@ if __name__ == "__main__":
     ap.add_argument("--stream", choices=["on"], help="hold the fake DDP stream of source ddp on; without it no sender streams")
     ap.add_argument("--relay", choices=["direct", "follow", "follow_wait", "listen", "claim", "off"], help="hold the sharing role of a bound Bambu printer")
     ap.add_argument("--link", choices=["connecting", "waiting", "stale", "offline", "auth_failed"], help="hold the printer link of a printer source")
-    ap.add_argument("--pwr-scenario", choices=PWR_SCENARIOS, default="normal", help="power fixture of --product pwr, for example tripped or touch-lost")
+    ap.add_argument("--pwr-scenario", choices=PWR_SCENARIOS, default="normal",
+                    help="power fixture of --product pwr, for example tripped, touch-lost, or touch-http")
     ap.add_argument("--pwr-safe-mode", action="store_true", help="serve the safe-mode recovery fixture of --product pwr")
     ap.add_argument("--touch-pair-after", type=float, default=8.0, help="seconds into a Touch bind window after which the fake Touch answers; 0 never")
     ap.add_argument("--ap-clients", type=int, help="clients on the hotspot of --product pwr; the default is 1 with --setup, else 0")

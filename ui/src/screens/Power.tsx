@@ -1,5 +1,5 @@
-/* The Power page of a power product: protection notes, outputs, meter, countdown, stored auto power-off with the read-only Touch
- * limits, Protection, and the Touch link.
+/* The Power page of a power product: protection notes, outputs, meter with its 60 s power graph, countdown, stored auto power-off with
+ * the read-only Touch limits, Protection, and the Touch link.
  * Outputs show only the reported state: a switch never changes from an HTTP answer alone. */
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
@@ -11,6 +11,7 @@ import { fmtAgo } from '../lib/format';
 import { hasTouch, powerCfg, powerState, screen } from '../store';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
+import { MeterGraph } from '../parts/MeterGraph';
 import { Checks, Note } from '../parts/Note';
 import { Msg, NumField, Protection } from '../parts/Protection';
 import { TouchLink } from '../parts/TouchLink';
@@ -136,6 +137,7 @@ export function Power(): JSX.Element | null {
             <Icon i={zap} />
             <div class="grow"><span class="pwbig">{fmtVal(M.power_w, 1, 'W')}</span><small>{t(M.valid ? 'm_valid' : 'm_invalid')} · {t('m_age', fmtAgo(M.age_s))}</small></div>
           </div>
+          <MeterGraph />
           <dl class="facts pwfacts">
             <div><dt>{t('m_v')}</dt><dd>{fmtVal(M.voltage_v, 1, 'V')}</dd></div>
             <div><dt>{t('m_a')}</dt><dd>{fmtVal(M.current_a, 3, 'A')}</dd></div>

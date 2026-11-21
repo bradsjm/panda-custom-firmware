@@ -30,7 +30,7 @@ Shared source:
 
 | Path                    | Content                                                                                                       |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `components/pd_common/` | Shared core for both families, the light extension, `pd.h`, `pd_printer.h`, and the shared embedded UI asset. |
+| `components/pd_common/` | Shared core for both families, the light extension, `pd.h`, `pd_printer.h`, and the embedded UI assets.       |
 | `ui/`                   | Preact and TypeScript UI, API client, mock server, and build.                                                 |
 | `test/host/`            | Host C tests for shared logic, the light firmware, and the power units.                                       |
 | `test/tools/`           | Offline tests for the product helper and the root, V1, and PWR scripts.                                       |
@@ -69,14 +69,14 @@ Use Docker with the official ESP-IDF v5.5.5 image. Use Bun on the host for the w
 ```bash
 ./tools/build.sh status            # UI, firmware, size check, install ZIP
 ./tools/build.sh status fullclean  # Clean firmware build
-./tools/build.sh pwr               # ESP32-C2 power build; embeds the shared UI
+./tools/build.sh pwr               # ESP32-C2 power build; embeds the power UI
 ```
 
 Build firmware only with `./tools/build.sh <product>`. Do not use `idf.py flash`: it writes the bootloader
 and the partition table.
 
-Every build, `pwr` included, runs the Bun UI build first, because both families embed the one shared gzip UI (at most 98,304 bytes). A build is not a
-hardware result, and it is not approval to write a device.
+Every build, `pwr` included, runs the Bun UI build first, which writes one gzip page per family. Each firmware embeds
+its own page, at most 98,304 bytes per bundle. A build is not a hardware result, and it is not approval to write a device.
 
 ## Install and update
 
@@ -142,6 +142,7 @@ bash test/host/bootguard/run.sh # crash-loop fallback rules
 bash test/host/pwr_settings/run.sh  # power settings defaults, ranges, family rejection, OTA gate
 bash test/host/pwr_control/run.sh   # power owner state machine, command deadlines, countdown
 bash test/host/pwr_meter/run.sh     # HLW8110 frame codec, conversions, energy modes
+bash test/host/pwr_history/run.sh   # last-minute power ring: order, wrap, gaps, clamp
 bash test/host/pwr_persist/run.sh   # relay and energy record writes, retries, generations
 bash test/host/pwr_protect/run.sh   # P1, P1b, P2, P4, P5, P7, P8 and profile checks
 bash test/tools/run.sh          # product metadata and script behavior with offline stubs

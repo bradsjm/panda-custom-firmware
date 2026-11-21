@@ -1,9 +1,10 @@
 /* Justification (all tests): pd_net_policy.c is a new unit with no earlier coverage; the existing pwr_* suites do not
  * include it, and pd_net.c needs the ESP-IDF driver so nothing else can check these decisions on the host. Each test
- * below names the invariant it protects and the defect that would fail it. */
+ * below names the invariant it protects and the defect that would fail it. No other test calls pd_netpol_reconcile
+ * with Wi-Fi priority: the manager timeline tests drive the manager, not this decision. */
 /* Host tests for pd_net_policy.c: legal channels, AP selection (strongest matching AP on the Touch channel, conflict,
- * priority rules, not-found), reconciliation, the rate limit, and generated manager timelines for bind quiesce,
- * dwell acknowledgement, set failure, bound phases, and release. */
+ * priority rules, not-found), reconciliation under both priorities, the rate limit, and generated manager timelines
+ * for bind quiesce, dwell acknowledgement, set failure, bound phases, and release. */
 #include <stdint.h>
 #include <string.h>
 
@@ -186,7 +187,9 @@ static void test_select_generated(void)
 }
 
 /* Invariant: A lost-link reconciliation reconnects only when the station is off the Touch channel and a matching AP exists there; drops only for a real conflict under touch priority; never drops on a scan that saw nothing (4.1).
- * Defect caught: Reconnecting an already correct link, or dropping a working link after a scan miss. */
+ * Under Wi-Fi priority (prefer_touch false) every decision is stay, so a connected station is never repinned or dropped (contract, channel policy).
+ * Defect caught: Reconnecting an already correct link, or dropping a working link after a scan miss. Also a reconcile that ignores the priority and repins or drops a working station, which breaks the HTTP channel.
+ * Why no stronger test: pd_net.c needs the ESP-IDF driver, and the manager timeline tests below drive pd_netpol_mgr_step, not this decision. */
 static void test_reconcile(void)
 {
     pd_netpol_decision_t pin, hold, any, none;
@@ -196,20 +199,25 @@ static void test_reconcile(void)
     pd_netpol_select(off, 1, SSID, 6, true, &hold);
     pd_netpol_select(off, 1, SSID, 6, false, &any);
     pd_netpol_select(NULL, 0, SSID, 6, true, &none);
-    /* Station off the Touch channel and a matching AP on it: go there under either priority. */
-    CHECK(pd_netpol_reconcile(&pin, 1, 6) == PD_NETPOL_REC_REPIN);
+    /* Touch priority: station off the Touch channel and a matching AP on it, go there. */
+    CHECK(pd_netpol_reconcile(&pin, true, 1, 6) == PD_NETPOL_REC_REPIN);
     /* Station already on the Touch channel: keep it. */
-    CHECK(pd_netpol_reconcile(&pin, 6, 6) == PD_NETPOL_REC_STAY);
-    CHECK(pd_netpol_reconcile(&hold, 6, 6) == PD_NETPOL_REC_STAY);
-    /* No matching AP on the channel: wifi priority stays, touch priority drops and holds. */
-    CHECK(pd_netpol_reconcile(&any, 1, 6) == PD_NETPOL_REC_STAY);
-    CHECK(pd_netpol_reconcile(&hold, 1, 6) == PD_NETPOL_REC_DROP);
+    CHECK(pd_netpol_reconcile(&pin, true, 6, 6) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(&hold, true, 6, 6) == PD_NETPOL_REC_STAY);
+    /* No matching AP on the channel: a join-any decision stays, a conflict drops and holds. */
+    CHECK(pd_netpol_reconcile(&any, true, 1, 6) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(&hold, true, 1, 6) == PD_NETPOL_REC_DROP);
     /* A scan that saw nothing is no reason to drop a link. */
-    CHECK(pd_netpol_reconcile(&none, 1, 6) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(&none, true, 1, 6) == PD_NETPOL_REC_STAY);
+    /* Wi-Fi priority: a pin decision and a hold-with-conflict decision both keep the working association. */
+    CHECK(pd_netpol_reconcile(&pin, false, 1, 6) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(&hold, false, 1, 6) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(&any, false, 1, 6) == PD_NETPOL_REC_STAY);
     /* Not associated, no preference, no decision. */
-    CHECK(pd_netpol_reconcile(&pin, 0, 6) == PD_NETPOL_REC_STAY);
-    CHECK(pd_netpol_reconcile(&pin, 1, 0) == PD_NETPOL_REC_STAY);
-    CHECK(pd_netpol_reconcile(NULL, 1, 6) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(&pin, true, 0, 6) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(&pin, true, 1, 0) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(NULL, true, 1, 6) == PD_NETPOL_REC_STAY);
+    CHECK(pd_netpol_reconcile(NULL, false, 1, 6) == PD_NETPOL_REC_STAY);
 }
 
 /* Invariant: Unforced reconciliation is paced by the network backoff, forced (priority change) is immediate (4.1: not one scan per poll).

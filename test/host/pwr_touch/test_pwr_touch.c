@@ -1,8 +1,9 @@
 /* Host tests for pwr_touch_logic.c: envelope and AA codecs, golden message sizes, the ADF3 vector, low-byte-first CRC,
- * commands 1 to 5 and credentials, every status offset, generated link timelines (hello, fallback, poll, keepalive,
- * loss, late wakes), binding (window, dwell, acknowledgements, stale generations, replacement), unbind, record
- * persistence retries, the record codec, and rejection without effects. No key bytes, MACs of devices, SSIDs, or
- * passwords of real networks appear here: all addresses and strings are placeholders. */
+ * commands 1 to 5, 0, 6, and 7 and credentials, every status offset, generated link timelines (hello, fallback, poll,
+ * keepalive, loss, late wakes), binding (window, dwell, acknowledgements, stale generations, replacement), unbind,
+ * record persistence retries, the record codec, rejection without effects, HTTP presence and its pause rule, channel
+ * follow, and the cmd rejection above 8. No key bytes, MACs of devices, SSIDs, or passwords of real networks appear
+ * here: all addresses and strings are placeholders. */
 #include <math.h>
 #include <string.h>
 
@@ -312,6 +313,10 @@ static void test_crc_low_first_and_high_first_rejected(void)
     }
 }
 
+/* Contract: every one-bit change to an AA frame fails the CRC, for every accepted command shape. The carrier commands
+ * 6 and 7 replace 9 and 200 because a number above 8 is now rejected before the CRC check can matter.
+ * Defect it catches: a CRC check that accepts a corrupted frame. The admission test that rejects a number above 8 is
+ * separate; this test keeps the full byte-position coverage with commands that remain accepted. */
 static void test_crc_corruption_every_position(void)
 {
     uint8_t f[300], g[300], pl[231];
@@ -324,8 +329,8 @@ static void test_crc_corruption_every_position(void)
         case 0: n = pwr_touch_encode_frame(1, NULL, 0, f, sizeof(f)); break;
         case 1: pl[0] = 0; pl[1] = 1; n = pwr_touch_encode_frame(2, pl, 2, f, sizeof(f)); break;
         case 2: n = pwr_touch_encode_frame(4, (uint8_t[]){0x3C, 0, 0, 0}, 4, f, sizeof(f)); break;
-        case 3: n = pwr_touch_encode_frame(9, pl, 100, f, sizeof(f)); break;
-        default: n = pwr_touch_encode_frame(200, pl, 231, f, sizeof(f)); break;
+        case 3: n = pwr_touch_encode_frame(6, pl, 100, f, sizeof(f)); break; /* Accepted unknown command. */
+        default: n = pwr_touch_encode_frame(7, pl, 231, f, sizeof(f)); break;
         }
         CHECK(pwr_touch_decode_frame(f, n, &c));                                  /* The original is valid. */
         for (i = 0; i < n; i++) {
@@ -339,6 +344,10 @@ static void test_crc_corruption_every_position(void)
     }
 }
 
+/* Contract: an AA frame round-trips through the encoder and the parser for every payload length 0 to 231, and command
+ * numbers 0, 6, and 7 remain well formed while a number above 8 is rejected. The roundtrip carrier is now cmd 6.
+ * Defect it catches: a parser that accepts a command number above 8, or an encoder and parser that disagree on length.
+ * The admission test below checks the rejection through the link paths; this test keeps the length sweep. */
 static void test_encode_decode_roundtrip(void)
 {
     uint8_t pl[231], f[300];
@@ -346,21 +355,25 @@ static void test_encode_decode_roundtrip(void)
     size_t n, i, fl;
     for (i = 0; i < sizeof(pl); i++) pl[i] = (uint8_t)(i * 13 + 5);
     for (n = 0; n <= 231; n++) {
-        fl = pwr_touch_encode_frame(9, pl, n, f, sizeof(f));
+        fl = pwr_touch_encode_frame(6, pl, n, f, sizeof(f));
         CHECK(fl == n + 7);
-        CHECK(pwr_touch_decode_frame(f, fl, &c) && c.kind == PWR_TOUCH_CMD_UNKNOWN && c.cmd == 9 && c.n == n);
+        CHECK(pwr_touch_decode_frame(f, fl, &c) && c.kind == PWR_TOUCH_CMD_UNKNOWN && c.cmd == 6 && c.n == n);
         CHECK(n == 0 ? c.payload == NULL : memcmp(c.payload, pl, n) == 0);
-        CHECK(pwr_touch_encode_frame(9, pl, n, f, n + 6) == 0);                   /* Capacity one short. */
+        CHECK(pwr_touch_encode_frame(6, pl, n, f, n + 6) == 0);                   /* Capacity one short. */
     }
-    CHECK(pwr_touch_encode_frame(9, NULL, 1, f, sizeof(f)) == 0);
-    CHECK(pwr_touch_encode_frame(9, pl, 256, f, 400) == 0);
-    CHECK(pwr_touch_encode_frame(9, pl, 4, NULL, 10) == 0);
-    /* Unknown command numbers, including 0, 6, 7, and 255, are well-formed and carry no kind. */
+    CHECK(pwr_touch_encode_frame(6, NULL, 1, f, sizeof(f)) == 0);
+    CHECK(pwr_touch_encode_frame(6, pl, 256, f, 400) == 0);
+    CHECK(pwr_touch_encode_frame(6, pl, 4, NULL, 10) == 0);
+    /* Command numbers 0, 6, and 7 are well-formed and carry no kind; a number above 8 is rejected like the stock
+     * parser, so a frame cannot reach the owner with it. */
     for (i = 0; i < 256; i++) {
-        bool known = i >= 1 && i <= 5;
-        if (known || i == 8) continue;
+        bool accepted = i == 0 || i == 6 || i == 7;
         fl = pwr_touch_encode_frame((uint8_t)i, pl, 3, f, sizeof(f));
-        CHECK(pwr_touch_decode_frame(f, fl, &c) && c.kind == PWR_TOUCH_CMD_UNKNOWN);
+        if (accepted) {
+            CHECK(pwr_touch_decode_frame(f, fl, &c) && c.kind == PWR_TOUCH_CMD_UNKNOWN && c.cmd == (uint8_t)i);
+        } else if (i > 8) {
+            CHECK(!pwr_touch_decode_frame(f, fl, &c));
+        }
     }
     CHECK(!pwr_touch_decode_frame(NULL, 7, &c));
     CHECK(!pwr_touch_decode_frame(f, 6, &c));
@@ -1018,6 +1031,10 @@ static void test_snapshot_age_rounding(void)
 
 /* ---------------------------------------------------------------- commands through the link */
 
+/* Contract: each command maps to its owner action, an accepted unknown command 6 has no action and refreshes presence,
+ * and a command number above 8 is rejected without an action or a presence refresh.
+ * Defect it catches: accepting cmd 9 and passing it to the owner path, which the stock parser rejects. No other test
+ * mixes an accepted unknown command with a 100-byte payload and a rejected high number in the same linked session. */
 static void test_commands_become_owner_actions(void)
 {
     H h;
@@ -1113,13 +1130,23 @@ static void test_commands_become_owner_actions(void)
     h.now = t + US(4);
     rx_frame(&rx, h.s.generation, h.now, 6, b, 3);
     h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_UNKNOWN_CMD && h.s.last_rx_us == h.now);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED && h.s.last_rx_us == h.now);
     CHECK(h.fx.diag.data_len == 3);
-    /* Diagnostic copies at most 16 bytes. */
+    /* A command number above 8 is rejected: no action and no presence refresh. */
+    {
+        uint8_t big[100];
+        int64_t rx_before = h.s.last_rx_us;
+        memset(big, 0x42, sizeof(big));
+        rx_frame(&rx, h.s.generation, h.now, 9, big, 100);
+        h_rx(&h, &rx);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_UNKNOWN_CMD);
+        CHECK(h.fx.tx_count == 0 && h.s.last_rx_us == rx_before && h.s.state == PWR_TOUCH_LINKED);
+    }
+    /* Diagnostic copies at most 16 bytes of an admitted unknown command. */
     {
         uint8_t big[100];
         memset(big, 0x42, sizeof(big));
-        rx_frame(&rx, h.s.generation, h.now, 9, big, 100);
+        rx_frame(&rx, h.s.generation, h.now, 6, big, 100);
         h_rx(&h, &rx);
         CHECK(h.fx.diag.data_len == 16 && h.fx.diag.declared_len == 100);
     }
@@ -1924,6 +1951,10 @@ static void test_preference_change(void)
     CHECK(!h.fx.net_valid && h.s.prefer_touch);
 }
 
+/* Contract: channel_conflict keeps its ESP-NOW meaning, while error holds no conflict text while the Touch is
+ * reachable; LINKED is always reachable, so the conflict shows only in channel_conflict there.
+ * Defect it catches: the conflict error becoming visible (and the HA touch_problem sensor true) on a working link.
+ * No existing test reads error after a conflict arrives on a linked peer. */
 static void test_net_status_publishes_conflict(void)
 {
     H h;
@@ -1936,7 +1967,7 @@ static void test_net_status_publishes_conflict(void)
     h_net(&h, n);
     CHECK(h.fx.publish);
     s = snap(&h);
-    CHECK(s.wifi_channel == 11 && s.channel_conflict && s.error == PWR_TOUCH_ERR_CONFLICT && s.channel == 6);
+    CHECK(s.wifi_channel == 11 && s.channel_conflict && s.reachable && s.error == PWR_TOUCH_ERR_NONE && s.channel == 6);
     h_net(&h, n);
     CHECK(!h.fx.publish);
     n.station_up = false; n.conflict = false;
@@ -2646,6 +2677,16 @@ static void h_http(H *h, uint8_t cmd, const uint8_t *body, size_t n, int64_t arr
     h_event(h, &ev);
 }
 
+/* Feeds one GET /get_power contact. */
+static void h_contact(H *h, int64_t arrival)
+{
+    pwr_touch_input_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_TOUCH_EV_HTTP_CONTACT;
+    ev.contact_us = arrival;
+    h_event(h, &ev);
+}
+
 /* Contract: a frame delivered over HTTP yields the same owner action (kind, value, arrival base) as the same frame in
  * a 05/05 message from the linked peer: countdown start, auto-off on, relay on, relay off, duration.
  * Defect it catches: an HTTP path with its own selector table that drifts from the ESP-NOW mapping (the lost
@@ -2784,13 +2825,15 @@ static void test_cmd3_seen_flags_and_publish(void)
     CHECK(h.fx.publish && s.nozzle_limit_seen && s.nozzle_limit_raw == 0 && !s.bed_limit_seen);
 }
 
-/* Contract: an HTTP frame is not link presence. In DISABLED, HELLO, LINKED, and LOST it changes no link state, does
- * not set or refresh last_rx or has_rx, does not restore a lost link or clear the pause, and leaves every effect that
- * talks to the radio empty: no tx, no peer action, no record action, no network request, no pause update. A poll over
- * HTTP has no effect; credentials give the action but send no link-up; a malformed frame gives a diagnostic only.
+/* Contract: an HTTP frame is HTTP presence, not link presence. In DISABLED, HELLO, LINKED, and LOST it changes no
+ * link state, does not set or refresh last_rx or has_rx, does not restore a lost link, and leaves every effect that
+ * talks to the radio empty: no tx, no peer action, no record action, no network request. It records http_last_us and
+ * re-evaluates the pause, so a frame in HELLO or LOST clears touch_lost. A poll is a contact with no action;
+ * credentials give the action but send no link-up; a malformed frame gives a diagnostic only and is no contact.
  * Defect it catches: routing the frame through the ESP-NOW admission, which would make the Touch look linked while its
- * ESP-NOW path is down and would send ESP-NOW traffic for an HTTP request. No existing test sends a frame outside an
- * envelope, so none checks that the state stays untouched. */
+ * ESP-NOW path is down and would send ESP-NOW traffic for an HTTP request; and the older behavior that did not count
+ * HTTP as presence, which paused a countdown that works over HTTP. No existing test sends a frame outside an
+ * envelope, so none checks that the link state stays untouched. */
 static void test_http_frame_is_not_link_presence(void)
 {
     uint8_t b[2] = {2, 1};
@@ -2800,37 +2843,50 @@ static void test_http_frame_is_not_link_presence(void)
     for (pass = 0; pass < 4; pass++) {
         H h;
         pwr_touch_logic_t before;
+        bool had_pause; /* HELLO and LOST report touch_lost before the contact. */
         if (pass == 0) { h_init(&h, NULL, US(0)); }
         else if (pass == 1) { h_hello(&h, US(0)); }
         else if (pass == 2) { h_linked(&h, US(0)); }
         else { t = h_linked(&h, US(0)); h_tick(&h, t + US(10)); CHECK(h.s.state == PWR_TOUCH_LOST); }
+        had_pause = pass == 1 || pass == 3;
+        CHECK(h.s.reported_lost == had_pause);
         before = h.s;
+        h.now = US(50);
         h_http(&h, 2, b, 2, US(50));
         CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CD_START);
-        CHECK(h.fx.tx_count == 0 && !h.fx.net_valid && !h.fx.pause_update && !h.fx.publish);
+        CHECK(h.fx.tx_count == 0 && !h.fx.net_valid);
         CHECK(!h.fx.peer.add_peer && !h.fx.peer.add_broadcast && h.fx.peer.remove_count == 0 && !h.fx.peer.remove_broadcast);
         CHECK(h.fx.record.kind == PWR_TOUCH_REC_NONE);
-        CHECK(memcmp(&before, &h.s, sizeof(before)) == 0); /* State, has_rx, last_rx_us, peer, timers: byte-identical. */
+        CHECK(h.fx.publish); /* The first contact fills http_last_s. */
+        CHECK(!before.have_http && h.s.have_http && h.s.http_last_us == US(50));
+        CHECK(h.fx.pause_update == had_pause && (had_pause ? !h.fx.touch_lost : true));
+        /* Everything that the ESP-NOW link owns is unchanged: state, receive age, peer, generation, timers. */
+        CHECK(h.s.state == before.state && h.s.have_peer == before.have_peer && h.s.has_rx == before.has_rx &&
+              h.s.last_rx_us == before.last_rx_us && h.s.generation == before.generation &&
+              h.s.net_gen == before.net_gen && h.s.peer_ready == before.peer_ready &&
+              memcmp(h.s.peer.addr, before.peer.addr, 6) == 0 && h.s.peer.channel == before.peer.channel);
+        h.now = US(51);
         h_http(&h, 1, NULL, 0, US(51));
-        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.tx_count == 0 && memcmp(&before, &h.s, sizeof(before)) == 0);
+        CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.tx_count == 0 && h.s.http_last_us == US(51));
+        CHECK(!h.fx.pause_update && h.s.state == before.state && h.s.last_rx_us == before.last_rx_us);
         cred_rec(rec, "net-x", "pw-x");
+        h.now = US(52);
         h_http(&h, 8, rec, 103, US(52));
         CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CREDENTIALS && h.fx.tx_count == 0 && !h.fx.pause_update);
-        CHECK(memcmp(&before, &h.s, sizeof(before)) == 0); /* No link-up even in HELLO, which sets linkup_sent over ESP-NOW. */
+        CHECK(h.s.http_last_us == US(52) && h.s.state == before.state && h.s.last_rx_us == before.last_rx_us);
     }
     /* An HTTP frame that arrives after the link-loss deadline is due still runs no link timer: the state stays LINKED
      * and nothing is sent. Defect it catches: the HTTP event falling through to the common timer pass, which would mark
      * the link lost or send a keepalive for an HTTP request. The passes above never reach a due deadline. */
     {
         H h;
-        pwr_touch_logic_t before;
         uint8_t b2[2] = {2, 1};
         int64_t t2 = h_linked(&h, US(0));
-        before = h.s;
+        int64_t rx2 = h.s.last_rx_us;
         h.now = t2 + US(30); /* Past the 10 s loss deadline and several keepalive slots. */
         h_http(&h, 2, b2, 2, h.now);
         CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CD_START && h.fx.tx_count == 0 && !h.fx.net_valid);
-        CHECK(memcmp(&before, &h.s, sizeof(before)) == 0 && h.s.state == PWR_TOUCH_LINKED);
+        CHECK(h.s.state == PWR_TOUCH_LINKED && h.s.last_rx_us == rx2 && h.s.http_last_us == h.now);
     }
     {
         H h;
@@ -2849,6 +2905,263 @@ static void test_http_frame_is_not_link_presence(void)
         CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_CRC);
         CHECK(h.fx.tx_count == 0 && memcmp(&before, &h.s, sizeof(before)) == 0);
     }
+}
+
+/* Contract: an HTTP contact, a valid POST /cmd frame (the poll included) or a GET /get_power request, makes the Touch
+ * reachable, so touch_lost is false while the ESP-NOW link is in HELLO or LOST; 180 s after the last contact the
+ * logic timer reports touch_lost true again, and the next contact clears it. The link state never becomes LINKED.
+ * Defect it catches: update_pause using the ESP-NOW state alone, so a Touch countdown that started over HTTP paused at
+ * once and never switched the relay off (2026-11-21). No existing test feeds an HTTP contact into a bound peer in
+ * HELLO or LOST and reads the pause effect, and the pause tests all build the countdown over ESP-NOW. */
+static void test_http_contact_clears_pause_in_hello_and_lost(void)
+{
+    uint8_t b[2] = {2, 1};
+    int pass;
+    for (pass = 0; pass < 4; pass++) {
+        H h;
+        int64_t tc;
+        bool lost = pass >= 2;          /* 0 and 1: HELLO; 2 and 3: LOST. */
+        bool request = (pass & 1) != 0; /* 1 and 3: GET /get_power; 0 and 2: POST /cmd. */
+        if (lost) {
+            int64_t t = h_linked(&h, US(0));
+            h_tick(&h, t + US(10));
+            CHECK(h.s.state == PWR_TOUCH_LOST && h.s.reported_lost);
+        } else {
+            (void)h_hello(&h, US(0));
+            CHECK(h.s.state == PWR_TOUCH_HELLO && h.s.reported_lost);
+        }
+        tc = h.now + US(1);
+        h.now = tc;
+        if (request) {
+            h_contact(&h, tc);
+        } else {
+            h_http(&h, 2, b, 2, tc);
+        }
+        CHECK(h.fx.pause_update && !h.fx.touch_lost);                 /* The HTTP contact is presence. */
+        CHECK(h.s.state == (lost ? PWR_TOUCH_LOST : PWR_TOUCH_HELLO)); /* But it is not an ESP-NOW link. */
+        CHECK(pwr_touch_logic_deadline(&h.s) <= tc + PWR_TOUCH_HTTP_PRESENT_US);
+        h_tick(&h, tc + PWR_TOUCH_HTTP_PRESENT_US - 1);
+        CHECK(!h.fx.pause_update && !h.s.reported_lost);              /* Still inside the window. */
+        h_tick(&h, tc + PWR_TOUCH_HTTP_PRESENT_US);
+        CHECK(h.fx.pause_update && h.fx.touch_lost && h.s.reported_lost); /* The window ended. */
+        CHECK(pwr_touch_logic_deadline(&h.s) > tc + PWR_TOUCH_HTTP_PRESENT_US); /* No expired timer stays due. */
+        h.now = tc + PWR_TOUCH_HTTP_PRESENT_US + 1;
+        if (request) {
+            h_contact(&h, h.now);
+        } else {
+            h_http(&h, 1, NULL, 0, h.now);                            /* The poll is a contact too. */
+        }
+        CHECK(h.fx.pause_update && !h.fx.touch_lost);                 /* A new contact resumes the countdown. */
+    }
+}
+
+/* Contract: the pause rule holds without a bound peer. A Touch countdown started with an HTTP contact in DISABLED keeps
+ * running while contacts arrive, pauses when the 180 s window ends, and resumes on the next contact.
+ * Defect it catches: a pause rule that needs a peer or a link, which left a Touch countdown running with no presence
+ * at all, or that paused it while GET /get_power kept the Touch reachable (2026-11-21). The pause tests all bind a
+ * peer first and the HTTP tests never run the owner countdown logic. */
+static void test_http_contact_without_peer_keeps_touch_countdown_running(void)
+{
+    int pass;
+    for (pass = 0; pass < 2; pass++) {
+        sim_t s;
+        H h;
+        int64_t tc;
+        uint8_t b[2] = {2, 1};
+        sim_new(&s);
+        s.cfg.relay_boot = PWR_BOOT_OFF;
+        sim_boot(&s, false, false);
+        sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+        h_init(&h, NULL, s.now);
+        tc = s.now + US(1);
+        h.now = tc;
+        if (pass == 0) {
+            h_http(&h, 2, b, 2, tc);
+            CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CD_START);
+        } else {
+            h_contact(&h, tc);
+        }
+        CHECK(h.s.state == PWR_TOUCH_DISABLED && !h.s.have_peer && !h.s.reported_lost);
+        CHECK(pwr_touch_logic_deadline(&h.s) <= tc + PWR_TOUCH_HTTP_PRESENT_US); /* The expiry is armed without a peer. */
+        apply_touch_pause(&s, &h.fx, tc);
+        s.now = tc;
+        CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_TOUCH, false, 200).status == 200);
+        CHECK(s.l.cd == PWR_CD_RUNNING);
+        h_tick(&h, tc + US(179));
+        apply_touch_pause(&s, &h.fx, tc + US(179));
+        CHECK(s.l.cd == PWR_CD_RUNNING && !(s.l.pause_reasons & PWR_PAUSE_TOUCH_LOST));
+        h_tick(&h, tc + US(180));
+        apply_touch_pause(&s, &h.fx, tc + US(180));
+        CHECK(h.fx.pause_update && h.fx.touch_lost && s.l.cd == PWR_CD_PAUSED);
+        CHECK(pwr_logic_countdown_left_us(&s.l, tc + US(180)) == US(20));
+        h.now = tc + US(181);
+        if (pass == 0) {
+            h_http(&h, 1, NULL, 0, h.now);
+        } else {
+            h_contact(&h, h.now);
+        }
+        apply_touch_pause(&s, &h.fx, h.now);
+        CHECK(h.fx.pause_update && !h.fx.touch_lost && s.l.cd == PWR_CD_RUNNING);
+    }
+}
+
+/* Contract: power.touch carries reachable, a have-HTTP flag, and the HTTP age in tenths; error never holds the lost or
+ * channel conflict text while reachable is true; state and channel_conflict keep their ESP-NOW meaning.
+ * Defect it catches: state lost, the lost text, and the HA touch_problem sensor on while HTTP works (2026-11-21), and
+ * a snapshot without the presence members. No existing test reads reachable, http_age_ds, or the error while a fresh
+ * HTTP contact exists. */
+static void test_http_presence_snapshot_and_error_suppression(void)
+{
+    H h;
+    pwr_touch_snapshot_t s;
+    pwr_touch_net_t n;
+    int64_t t;
+    int64_t tc;
+
+    h_init(&h, NULL, US(0));
+    s = snap(&h);
+    CHECK(!s.have_http && !s.reachable && s.error == PWR_TOUCH_ERR_NONE && s.http_age_ds == 0);
+    t = h_linked(&h, US(10));
+    s = snap(&h);
+    CHECK(!s.have_http && s.reachable && s.state == PWR_TOUCH_LINKED); /* Linked is reachable without HTTP. */
+    tc = t + US(1);
+    h.now = tc;
+    h_contact(&h, tc);
+    h.now = tc + US(0.3);
+    s = snap(&h);
+    CHECK(s.have_http && s.reachable && s.http_age_ds == 3 && s.last_rx_age_ds == 13); /* HTTP does not refresh last_rx. */
+    /* A conflict while reachable: channel_conflict keeps its meaning, and the error stays empty. */
+    n = net_legal(0, true, true, 6);
+    n.station_up = true;
+    n.station_channel = 11;
+    n.conflict = true;
+    h_net(&h, n);
+    s = snap(&h);
+    CHECK(s.channel_conflict && s.reachable && s.error == PWR_TOUCH_ERR_NONE);
+    /* The ESP-NOW link drops at last frame + 10 s. The contact is still fresh, so state is lost, reachable true, and
+     * no error, exactly the state that broke the pause before the fix. */
+    h_tick(&h, h.s.last_rx_us + US(10));
+    CHECK(h.s.state == PWR_TOUCH_LOST && !h.s.reported_lost);
+    CHECK(pwr_touch_logic_deadline(&h.s) <= tc + PWR_TOUCH_HTTP_PRESENT_US); /* The expiry survives the loss transition. */
+    s = snap(&h);
+    CHECK(s.state == PWR_TOUCH_LOST && s.channel_conflict && s.reachable && s.error == PWR_TOUCH_ERR_NONE);
+    /* The window ends: reachable false and the conflict text appears. */
+    h_tick(&h, tc + PWR_TOUCH_HTTP_PRESENT_US);
+    s = snap(&h);
+    CHECK(!s.reachable && s.channel_conflict && s.error == PWR_TOUCH_ERR_CONFLICT);
+    /* Without a conflict, the lost text appears instead. */
+    n.conflict = false;
+    n.station_up = false;
+    h_net(&h, n);
+    s = snap(&h);
+    CHECK(!s.channel_conflict && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
+}
+
+/* Contract: an admitted frame from the bound peer on a new legal channel stores the new channel, issues exactly one
+ * record write, and requests the bound mode on that channel. With priority wifi that request keeps a connected station
+ * instead of repinning it, so HTTP keeps working.
+ * Defect it catches: the stored channel changed only at bind, so after a router channel move the firmware reported a
+ * conflict and reconciled a working station back to the old channel (2026-11-21). No existing test sends an admitted
+ * peer frame on a channel that differs from the peer record. */
+static void test_channel_follow_on_new_legal_channel(void)
+{
+    H h;
+    pwr_touch_rx_t rx;
+    pwr_touch_snapshot_t s;
+    int64_t t = h_linked(&h, US(0));
+    h_net(&h, net_legal(0, true, true, 6));
+    h.now = t + US(1);
+    rx_make(&rx, PEER, h.s.generation, 11, h.now, 8, 5, NULL, 0); /* Keepalive that the radio saw on channel 11. */
+    h_rx(&h, &rx);
+    CHECK(h.s.state == PWR_TOUCH_LINKED && h.s.peer.channel == 11);
+    CHECK(h.fx.record.kind == PWR_TOUCH_REC_WRITE && h.fx.record.peer.channel == 11 &&
+          memcmp(h.fx.record.peer.addr, PEER, 6) == 0);           /* One write of the new channel. */
+    CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_BOUND && h.fx.net.channel == 11);
+    CHECK(h.fx.publish);
+    s = snap(&h);
+    CHECK(s.channel == 11 && s.have_peer);
+    h_done(&h, PWR_TOUCH_DONE_RECORD, true, h.fx.record.generation);
+    h.now = t + US(2);
+    rx_make(&rx, PEER, h.s.generation, 11, h.now, 8, 5, NULL, 0);
+    h_rx(&h, &rx);
+    CHECK(h.s.peer.channel == 11 && h.fx.record.kind == PWR_TOUCH_REC_NONE && !h.fx.net_valid); /* No repeat. */
+}
+
+/* Contract: channel follow needs a nonzero legal channel and an admitted non-bind-reply message. An illegal channel or
+ * missing channel metadata leaves the stored channel alone, and a bind reply uses only the reply path: it sets the
+ * candidate channel without a record write.
+ * Defect it catches: following any channel, including a stale or unlisted one, which would move the peer record to a
+ * channel the radio cannot use; or writing the record before the candidate install. The legal-list admission test
+ * covers binding only, and no test checks the reply path against a stray follow. */
+static void test_channel_follow_skips_illegal_channel_and_bind_reply(void)
+{
+    H h;
+    pwr_touch_rx_t rx;
+    int64_t t = h_linked(&h, US(0));
+    h_net(&h, net_legal(0, true, true, 6));
+    h.now = t + US(1);
+    rx_make(&rx, PEER, h.s.generation, 14, h.now, 8, 5, NULL, 0); /* 14 is not in the legal list 1..13. */
+    h_rx(&h, &rx);
+    CHECK(h.s.state == PWR_TOUCH_LINKED && h.s.peer.channel == 6);
+    CHECK(h.fx.record.kind == PWR_TOUCH_REC_NONE && !h.fx.net_valid);
+    h.now = t + US(2);
+    rx_make(&rx, PEER, h.s.generation, 0, h.now, 8, 5, NULL, 0); /* No channel metadata. */
+    h_rx(&h, &rx);
+    CHECK(h.s.peer.channel == 6 && h.fx.record.kind == PWR_TOUCH_REC_NONE && !h.fx.net_valid);
+    /* A bind reply on another channel sets the candidate through the reply path only. */
+    {
+        H b;
+        h_hello(&b, US(0));
+        b.now = US(0.5);
+        h_net(&b, net_legal(0, false, false, 0));
+        h_simple(&b, PWR_TOUCH_EV_BIND_START);
+        CHECK(b.s.state == PWR_TOUCH_BINDING && b.s.peer.channel == 6);
+        b.now = US(1);
+        rx_make(&rx, PEER, b.s.generation, 3, b.now, 0, 1, NULL, 0);
+        h_rx(&b, &rx);
+        CHECK(b.s.state == PWR_TOUCH_HELLO && b.s.peer.channel == 3);
+        CHECK(b.fx.record.kind == PWR_TOUCH_REC_NONE); /* The candidate is not durable before its install. */
+        CHECK(b.fx.net_valid && b.fx.net.mode == PWR_TOUCH_NET_BOUND && b.fx.net.channel == 3);
+    }
+}
+
+/* Contract: an AA frame with a command number above 8 is rejected on the HTTP path and on the ESP-NOW path with the
+ * unknown-command diagnostic, and a rejected HTTP frame is not a contact; commands 6 and 7 are accepted and ignored.
+ * Defect it catches: a parser that accepted any number, so cmd 9 reached the owner over either channel instead of
+ * POST /cmd answering pwr_failed (2026-11-21). The codec test decodes frames directly but never runs the command
+ * through the two admission paths, and no test uses a large payload with an accepted unknown command. */
+static void test_cmd_above_8_rejected_both_channels(void)
+{
+    H h;
+    uint8_t big[20];
+    pwr_touch_rx_t rx;
+    int64_t t;
+    memset(big, 0x42, sizeof(big));
+    h_init(&h, NULL, US(0));
+    h.now = US(1);
+    h_http(&h, 9, big, sizeof(big), US(1));
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_UNKNOWN_CMD);
+    CHECK(!h.s.have_http); /* A rejected frame is not an HTTP contact. */
+    h.now = US(2);
+    h_http(&h, 7, big, 3, US(2));
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED && h.s.have_http);
+    h.now = US(3);
+    h_http(&h, 6, big, 3, US(3));
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED &&
+          h.s.http_last_us == US(3));
+    /* ESP-NOW from the linked peer: cmd 9 is rejected without presence refresh; cmd 6 is admitted and refreshes. */
+    t = h_linked(&h, US(10));
+    h.now = t + US(1);
+    rx_frame(&rx, h.s.generation, h.now, 9, big, sizeof(big));
+    h_rx(&h, &rx);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_UNKNOWN_CMD &&
+          h.fx.diag.cmd == 9);
+    CHECK(h.fx.tx_count == 0 && !h.fx.net_valid && h.s.last_rx_us == t && h.s.state == PWR_TOUCH_LINKED);
+    h.now = t + US(2);
+    rx_frame(&rx, h.s.generation, h.now, 6, big, 3);
+    h_rx(&h, &rx);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED &&
+          h.fx.diag.data_len == 3 && h.s.last_rx_us == h.now);
 }
 
 int main(void)
@@ -2933,5 +3246,11 @@ int main(void)
     RUN(test_http_cmd3_updates_ram_echo);
     RUN(test_cmd3_seen_flags_and_publish);
     RUN(test_http_frame_is_not_link_presence);
+    RUN(test_http_contact_clears_pause_in_hello_and_lost);
+    RUN(test_http_contact_without_peer_keeps_touch_countdown_running);
+    RUN(test_http_presence_snapshot_and_error_suppression);
+    RUN(test_channel_follow_on_new_legal_channel);
+    RUN(test_channel_follow_skips_illegal_channel_and_bind_reply);
+    RUN(test_cmd_above_8_rejected_both_channels);
     REPORT();
 }

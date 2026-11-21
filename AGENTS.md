@@ -41,7 +41,7 @@ Light products show Bambu Lab printer status or WLED DDP colors. All products se
 | `docs/` | `API.md` (light-family wire contract), `hardware.md` (shared hardware evidence rules and device index), `hardware-<device>.md` (hardware evidence for one device: `status`, `jetpack-v2`, `pwr`, `breath`). |
 | `.interface-design/system.md` | UI design system. `ui/style.css` holds the tokens and wins on conflict. |
 
-Generated and ignored: `build/`, `dist/`, `ui/dist/`, `ui/node_modules/`, `products/*/managed_components/`, `products/*/sdkconfig`, `products/*/dependencies.lock`, `components/pd_common/www/index.html.gz`.
+Generated and ignored: `build/`, `dist/`, `ui/dist/`, `ui/node_modules/`, `products/*/managed_components/`, `products/*/sdkconfig`, `products/*/dependencies.lock`, `components/pd_common/www/*/index.html.gz`.
 
 ## Development Commands
 
@@ -53,7 +53,7 @@ Run from the repository root. `<product>` is `status`, `jetpack_v2`, or `pwr`.
 ./tools/install-from-stock.sh <product> <host>   # host is required; dispatches to products/<p>/tools/
 ./tools/restore-stock.sh <product> [host]
 
-cd ui && bun install --frozen-lockfile && bun run build   # tsc --noEmit + vite → www/index.html.gz
+cd ui && bun install --frozen-lockfile && bun run build   # tsc --noEmit + two vite builds → www/<family>/index.html.gz
 cd ui && bun run dev                                    # Vite proxies /api, /ota, /ws to :8080
 python3 ui/devserver.py [--product status|jetpack|pwr]  # in-memory mock device on :8080
 ```
@@ -72,7 +72,7 @@ python3 ui/devserver.py [--product status|jetpack|pwr]  # in-memory mock device 
 - **Memory.** Stack sizes are named constants with a reason. Example: the `ps_ha` stack is 8192 on light and 7168 on power. Put large buffers in `static` storage, not on task stacks. The HTTP task stack is 6144 bytes, so `CJSON_NESTING_LIMIT=16`. On ESP32-C2, newlib nano format is off. Do not add `%lld` without a check.
 - **Errors.** Return `esp_err_t`. Log with `ESP_LOGE/W(TAG, "...: %s", esp_err_to_name(err))` and continue. `check_start()` in `pd_app.c` keeps one failed module from stopping the boot. API errors are plain text in `pd_ext_command_result_t.error[96]`.
 - **Comments.** Each file starts with a block comment that names its purpose, owner, and contract. Every file-scope variable has a doc comment. Locals use trailing `/**< ... */` comments.
-- **UI.** Use strict TypeScript and Preact JSX. The bundle is a single inlined file, gzipped by `ui/pack.cjs` with a **96 KiB limit**, and both families embed it. Put all UI copy in `ui/src/i18n/en.ts` and `zh.ts`. Follow `.interface-design/system.md`.
+- **UI.** Use strict TypeScript and Preact JSX. Each family has its own single inlined bundle, gzipped by `ui/pack.cjs` with a **96 KiB limit per bundle**. The build mode selects the family and drops the screens of the other family. Put all UI copy in `ui/src/i18n/en.ts` and `zh.ts`. Follow `.interface-design/system.md`.
 - No linter or formatter config exists (no ESLint, Prettier, or clang-format). Match the style of the surrounding code.
 
 ## Important Files

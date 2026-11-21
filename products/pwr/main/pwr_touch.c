@@ -56,6 +56,8 @@ static uint8_t s_msg[PWR_TOUCH_MAX_MSG];
 static uint8_t s_frame[PWR_TOUCH_STATUS_FRAME];
 /** True after a successful pwr_touch_start() (owner task only). */
 static bool s_started;
+/** True after the link logic holds a state, also when the ESP-NOW start failed: the HTTP path uses it (owner task only). */
+static bool s_logic_ready;
 /** True when pwr_touch_start() failed, so the snapshot reports a transport error (owner task only). */
 static bool s_start_failed;
 /** True after esp_now_init() succeeded (owner task only). */
@@ -478,6 +480,11 @@ esp_err_t pwr_touch_start(bool prefer_touch)
     if (s_started) {
         return ESP_OK;
     }
+    if (!s_logic_ready) {
+        /* The HTTP path needs a logic state even when the station address is unavailable, so the state exists first. */
+        pwr_touch_logic_init(&s_logic, NULL, now_us);
+        s_logic_ready = true;
+    }
     err = esp_wifi_get_mac(WIFI_IF_STA, mac);
     if (err != ESP_OK) {
         s_start_failed = true;
@@ -527,7 +534,7 @@ void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arriv
                                  pwr_touch_owner_fx_t *out)
 {
     memset(out, 0, sizeof(*out));
-    if (!s_started || frame == NULL || len == 0 || len > sizeof(s_in.rx.data)) {
+    if (!s_logic_ready || frame == NULL || len == 0 || len > sizeof(s_in.rx.data)) {
         return;
     }
     memset(&s_in, 0, sizeof(s_in));
@@ -535,6 +542,18 @@ void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arriv
     memcpy(s_in.rx.data, frame, len);
     s_in.rx.length = (uint16_t)len;
     s_in.rx.arrival_us = arrival_us;
+    feed(now_us, out);
+}
+
+void pwr_touch_handle_http_contact(int64_t arrival_us, int64_t now_us, pwr_touch_owner_fx_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!s_logic_ready) {
+        return;
+    }
+    memset(&s_in, 0, sizeof(s_in));
+    s_in.kind = PWR_TOUCH_EV_HTTP_CONTACT;
+    s_in.contact_us = arrival_us;
     feed(now_us, out);
 }
 
@@ -549,6 +568,11 @@ void pwr_touch_limits(uint8_t *bed_raw, uint8_t *nozzle_raw)
 void pwr_touch_step(int64_t now_us, pwr_touch_owner_fx_t *out)
 {
     if (!s_started) {
+        if (s_logic_ready && pwr_touch_logic_deadline(&s_logic) <= now_us) {
+            /* Only the HTTP presence timer runs: the ESP-NOW link never started, so no link timer may act. */
+            pwr_touch_logic_tick(&s_logic, now_us, &s_fx);
+            settle(out, now_us);
+        }
         return;
     }
     net_poll(now_us, out);
@@ -610,7 +634,7 @@ int64_t pwr_touch_deadline(int64_t now_us)
     int64_t t; /* Earliest due time. */
 
     if (!s_started) {
-        return INT64_MAX;
+        return s_logic_ready ? pwr_touch_logic_deadline(&s_logic) : INT64_MAX; /* HTTP presence expiry only. */
     }
     t = pwr_touch_logic_deadline(&s_logic);
     if (s_logic.state == PWR_TOUCH_BINDING && now_us + 50000 < t) {
@@ -621,11 +645,19 @@ int64_t pwr_touch_deadline(int64_t now_us)
 
 void pwr_touch_snapshot(pwr_touch_snapshot_t *out, int64_t now_us)
 {
+    pwr_touch_snapshot_t live; /* Logic state, read for the HTTP presence fields when the adapter did not start. */
+
     if (!s_started) {
         memset(out, 0, sizeof(*out));
         out->state = PWR_TOUCH_DISABLED;
         out->persist_ok = true;
         out->error = s_start_failed ? PWR_TOUCH_ERR_TRANSPORT : PWR_TOUCH_ERR_NONE;
+        if (s_logic_ready) {
+            pwr_touch_logic_snapshot(&s_logic, now_us, &live);
+            out->reachable = live.reachable;
+            out->have_http = live.have_http;
+            out->http_age_ds = live.http_age_ds;
+        }
         return;
     }
     pwr_touch_logic_snapshot(&s_logic, now_us, out);
@@ -638,7 +670,7 @@ static const char *reason_text(pwr_touch_reason_t reason)
     case PWR_TOUCH_REASON_ADMITTED:
         return "command";
     case PWR_TOUCH_REASON_UNKNOWN_CMD:
-        return "unknown command";
+        return "rejected: unknown command";
     case PWR_TOUCH_REASON_SHORT:
         return "rejected: too short";
     case PWR_TOUCH_REASON_OVERSIZE:
@@ -692,7 +724,7 @@ void pwr_touch_log_diag(const pwr_touch_diag_t *diag, int64_t now_us)
                  (unsigned)diag->state, (unsigned)diag->declared_len, reason_text(diag->reason));
         return;
     }
-    bench = diag->reason == PWR_TOUCH_REASON_ADMITTED || diag->reason == PWR_TOUCH_REASON_UNKNOWN_CMD;
+    bench = diag->reason == PWR_TOUCH_REASON_ADMITTED;
     if (!bench && s_diag_serial_us[reason] != 0 && now_us - s_diag_serial_us[reason] < DIAG_THROTTLE_US) {
         return;
     }

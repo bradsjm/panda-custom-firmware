@@ -1,17 +1,18 @@
 /* The first-use setup flow of a power product. Steps: language, Wi-Fi, Home Assistant (optional), finish. It has no printer step
- * and saves only Wi-Fi, the broker, and setup_done. */
+ * and saves only Wi-Fi, the broker, and setup_done. The shared wizard supplies the step frame, the language and Wi-Fi steps, and
+ * the navigation row; this file supplies the Home Assistant step, the finish step, and the navigation rules. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import { useEffect, useRef } from 'preact/hooks';
-import { lang, setLang, t } from '../i18n';
-import { SETUP_STEPS as STEPS, deviceCfg, deviceState, screen, setupStep } from '../store';
+import { useEffect } from 'preact/hooks';
+import { t } from '../i18n';
+import { SETUP_STEPS as STEPS, deviceCfg, deviceState, screen } from '../store';
 import { saveCfg } from '../api/http';
-import { chevronLeft, chevronRight, circleCheck, house, info as infoIc, loaderCircle, wifi } from '../icons';
+import { house, info as infoIc, loaderCircle, wifi } from '../icons';
 import { checkHa } from '../lib/haCheck';
 import { HostLink } from '../parts/HostLink';
 import { Icon } from '../parts/Icon';
 import { PasswordInput } from '../parts/PasswordInput';
-import { WifiPicker, joiningSsid } from '../parts/WifiPicker';
+import { SetupWizard, setupGo, type WizardNav, type WizardStep } from '../parts/SetupWizard';
 
 /* The setup state that must live while the user is on another tab: the typed broker fields, their edited flag, the busy flags,
  * the broker result line, the saved flags, and the finish error. */
@@ -28,27 +29,6 @@ const portErr = signal('');
 const wifiSaved = signal(false);
 const finBusy = signal(false);
 const finMsg = signal('');
-/* The reduced-motion query: a focus scroll is instant with it. */
-const RM = matchMedia('(prefers-reduced-motion: reduce)');
-
-/* Goes to a setup step, clamped to the four steps. */
-function suGo(n: number): void {
-  setupStep.value = Math.max(1, Math.min(STEPS, n));
-}
-
-/* Marks the Wi-Fi as saved after a join reaches the picked network, then moves the focus to Next and scrolls it into view, as the
- * light setup does. A join result from a step that the user already left moves no focus. */
-function joined(): void {
-  wifiSaved.value = true;
-  if (setupStep.value !== 2) return;
-  requestAnimationFrame(() => {
-    /* next: the forward button of the navigation row. */
-    const next = document.getElementById('psNext');
-    if (!next) return;
-    next.focus({ preventScroll: true });
-    next.scrollIntoView({ block: 'nearest', behavior: RM.matches ? 'instant' : 'smooth' });
-  });
-}
 
 /* Saves the broker with Home Assistant on, then waits up to 15 s for the broker connection. A timeout shows the broker error. */
 async function connectHa(): Promise<void> {
@@ -97,18 +77,8 @@ function refocus(id: string): void {
 
 /* The setup page of a power product. */
 export function PowerSetup(): JSX.Element | null {
-  /* step: the shown step; c, s: the core settings and state documents; shown: the step that the title focus last followed. */
-  const step = setupStep.value;
+  /* c, s: the core settings and state documents. */
   const c = deviceCfg.value, s = deviceState.value;
-  const shown = useRef(step);
-  useEffect(() => {
-    /* moved: true when the step changed while setup was already showing. Opening setup does not take the focus. */
-    const moved = shown.current !== step && screen.value === 'setup';
-    shown.current = step;
-    if (!moved) return;
-    (document.querySelector(`[data-pstep="${step}"] h1`) as HTMLElement | null)?.focus();
-    scrollTo(0, 0);
-  }, [step]);
   useEffect(() => {
     if (!c || dirty.value) return;
     host.value = c.ha.host;
@@ -119,42 +89,40 @@ export function PowerSetup(): JSX.Element | null {
   /* W: the Wi-Fi state; haText: the broker summary. */
   const W = s.wifi;
   const haText = !c.ha.enabled ? t('ps_ha_off') : s.ha.connected ? t('ha_n_ok_t', `${c.ha.host}:${c.ha.port}`) : t('ps_ha_wait');
-  /* next: the label of the forward button. */
-  const next = step === STEPS ? 'ps_finish' : (step === 2 && !W.configured && !wifiSaved.value) || (step === 3 && !s.ha.connected) ? 'skip' : 'next';
-  /* stepno: the step line of every step. */
-  const stepno = <p class="stepno">{t('step_of', step, STEPS)}</p>;
-  return (
-    <section class="screen" data-screen="setup" aria-labelledby="h-psetup" hidden={screen.value !== 'setup'}>
-      <div class="setup">
-        <div data-pstep="1" hidden={step !== 1}>
-          {stepno}
-          <h1 id="h-psetup" tabIndex={-1}>{t('su1_title')}</h1>
-          <div class="big2" role="group" aria-label={t('language')}>
-            {(['en', 'zh'] as const).map(l => (
-              <button key={l} type="button" lang={l} aria-pressed={lang.value === l} onClick={() => { setLang(l, true); setTimeout(() => suGo(2), 250); }}>
-                {l === 'en' ? 'English' : '中文'}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div data-pstep="2" hidden={step !== 2}>
-          {stepno}
-          <h1 tabIndex={-1}>{t('su2_title')}</h1>
-          <p class="lead">{t('ps_wifi_lead')}</p>
-          {W.connected && !joiningSsid.su.value
-            ? (
-              <div class="note ok" role="status">
-                <Icon i={circleCheck} />
-                <div><p><b>{t('wifi_now', W.ssid)}</b></p><p>{t('wifi_now_p', W.ip)}</p></div>
-              </div>
-            )
-            : null}
-          {screen.value === 'setup' ? <WifiPicker id="su" onJoined={joined} /> : null}
-        </div>
-        <div data-pstep="3" hidden={step !== 3}>
-          {stepno}
-          <h1 tabIndex={-1}>{t('nav_ha')}</h1>
-          <p class="lead">{t('ps_ha_lead')}</p>
+  /* nav: the navigation of one setup step. The power rules label the forward button skip on an unconfigured Wi-Fi step and on a
+   * broker step without a connection, label the finish step ps_finish, and save setup_done on the finish step. */
+  const nav = (n: number): WizardNav => ({
+    next: {
+      label: finBusy.value
+        ? t('saving')
+        : n === STEPS
+          ? t('ps_finish')
+          : (n === 2 && !W.configured && !wifiSaved.value) || (n === 3 && !s.ha.connected) ? t('skip') : t('next'),
+      primary: true,
+      disabled: finBusy.value,
+      onClick: async () => {
+        if (n < STEPS) {
+          setupGo(n + 1);
+          return;
+        }
+        finBusy.value = true;
+        finMsg.value = '';
+        try {
+          await saveCfg({ device: { setup_done: true } });
+          location.hash = '#power';
+        } catch (e) {
+          finMsg.value = (e as Error).message;
+        }
+        finBusy.value = false;
+      },
+    },
+  });
+  /* steps: the two power steps, the broker and the finish summary. */
+  const steps: [WizardStep, WizardStep] = [
+    {
+      heading: { title: t('nav_ha'), lead: t('ps_ha_lead') },
+      body: (
+        <>
           <form
             class="panel"
             id="psHaForm"
@@ -228,11 +196,13 @@ export function PowerSetup(): JSX.Element | null {
               <span class={`msg${haMsg.value.tone ? ' ' + haMsg.value.tone : ''}`} role="status">{haMsg.value.text}</span>
             </div>
           </form>
-        </div>
-        <div data-pstep="4" hidden={step !== 4}>
-          {stepno}
-          <h1 tabIndex={-1}>{t('su4_title')}</h1>
-          <p class="lead">{t('su4_open')} <HostLink /></p>
+        </>
+      ),
+    },
+    {
+      heading: { title: t('su4_title'), lead: <>{t('su4_open')} <HostLink /></> },
+      body: (
+        <>
           <div class="panel">
             <div class="row"><Icon i={wifi} /><div class="grow">{t('wifi')}</div><span class="val">{W.connected ? W.ssid : c.wifi.ssid || t('wifi_none')}</span></div>
             <div class="row"><Icon i={house} /><div class="grow">{t('nav_ha')}</div><span class="val">{haText}</span></div>
@@ -246,37 +216,21 @@ export function PowerSetup(): JSX.Element | null {
             )
             : null}
           <p class="msg bad" role="alert" style={{ 'margin-top': '12px' }}>{finMsg.value}</p>
-        </div>
-        <div class="navrow">
-          <button class="btn" type="button" style={{ visibility: step === 1 ? 'hidden' : undefined }} onClick={() => suGo(step - 1)}>
-            <Icon i={chevronLeft} /><span>{t('back')}</span>
-          </button>
-          <button
-            class="btn primary"
-            type="button"
-            id="psNext"
-            disabled={finBusy.value}
-            onClick={async () => {
-              if (step < STEPS) {
-                suGo(step + 1);
-                return;
-              }
-              finBusy.value = true;
-              finMsg.value = '';
-              try {
-                await saveCfg({ device: { setup_done: true } });
-                location.hash = '#power';
-              } catch (e) {
-                finMsg.value = (e as Error).message;
-              }
-              finBusy.value = false;
-            }}
-          >
-            <span>{finBusy.value ? t('saving') : t(next)}</span>
-            <Icon i={chevronRight} />
-          </button>
-        </div>
-      </div>
-    </section>
+        </>
+      ),
+    },
+  ];
+  return (
+    <SetupWizard
+      stepMark="pstep"
+      labelledBy={() => 'h-psetup'}
+      language={{ titleId: 'h-psetup', title: t('su1_title') }}
+      wifi={{ title: t('su2_title'), lead: t('ps_wifi_lead') }}
+      wifiMounted={screen.value === 'setup'}
+      onJoined={() => (wifiSaved.value = true)}
+      nextId="psNext"
+      nav={nav}
+      steps={steps}
+    />
   );
 }

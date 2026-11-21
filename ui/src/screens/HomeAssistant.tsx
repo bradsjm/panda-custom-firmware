@@ -77,7 +77,9 @@ const PENTS: [EntKind, Key, ((p: PowerSnap, c: PwrSettings) => string)?][] = [
   ['sensor', 'pr_alert', p => p.protect.alerts[0] ?? 'none'],
   ['button', 'pr_off'],
   ['sensor', 'tc_state', p => p.touch.state],
-  ['binary', 'tc_problem', p => onOff(p.touch.state === 'lost' || p.touch.channel_conflict || !!p.touch.error || !p.touch.persist_ok)],
+  /* A lost ESP-NOW link or a channel conflict is a problem only while the Touch is not reachable over HTTP either; an error or a
+   * failed persistence always is. */
+  ['binary', 'tc_problem', p => onOff(((p.touch.state === 'lost' || p.touch.channel_conflict) && !p.touch.reachable) || !!p.touch.error || !p.touch.persist_ok)],
   ['button', 'tc_bind'],
   ['button', 'tc_unbind'],
   ['sensor', 'ao_bed_e', p => limV(p.touch_limits.bed, false)],
@@ -205,12 +207,12 @@ export function HomeAssistant(): JSX.Element | null {
   if (!s || !c) return null;
   /* broker: the broker address with port; age: the age of the last printer status; srcText: the source line. */
   const broker = `${c.ha.host}:${c.ha.port}`;
-  const age = ls ? (ls.printer.link === 'live' ? lastUpdate(ls.printer.age_s) : t('lh_offline')) : '';
-  const srcText = lc ? t(lc.source === 'ha' ? 'ha_src_used' : lc.source === 'bambu' ? 'ha_src_bambu' : lc.source === 'ddp' ? 'ha_src_ddp' : 'ha_src_none') : '';
+  const age = __PD_FAMILY__ === 'light' && ls ? (ls.printer.link === 'live' ? lastUpdate(ls.printer.age_s) : t('lh_offline')) : '';
+  const srcText = __PD_FAMILY__ === 'light' && lc ? t(lc.source === 'ha' ? 'ha_src_used' : lc.source === 'bambu' ? 'ha_src_bambu' : lc.source === 'ddp' ? 'ha_src_ddp' : 'ha_src_none') : '';
   /* ents: the light entities that discovery creates for this source and product: the mode select only with none, the idle music switch
    * only with a printer source, both only with audio, and the logo entities only with a logo light. */
-  const ents = !lc ? [] : ENTS.filter(e => (!e.only || (e.only === 'standalone' ? lc.source === 'none' : isPrinterSource(lc.source)))
-    && (!e.need || features.value[e.need]));
+  const ents = __PD_FAMILY__ === 'light' && lc ? ENTS.filter(e => (!e.only || (e.only === 'standalone' ? lc.source === 'none' : isPrinterSource(lc.source)))
+    && (!e.need || features.value[e.need])) : [];
   /* line: the status line beside Save. A failed save request shows its error. After a save, the line follows the live broker
    * state: a neutral Connecting line with a spinner, the green Connected line only for a confirmed connection, and the broker
    * error in the bad tone, as the cause and the broker error. A save that turns Home Assistant off shows a neutral Saved line. */
@@ -229,7 +231,7 @@ export function HomeAssistant(): JSX.Element | null {
    * next to the cause; a failed save request is no broker problem and gets no list. */
   const brokerBad = !m.text && line.tone === 'bad';
   /* n: the number of discovered entities. */
-  const n = pc ? PENTS.length : ents.length;
+  const n = __PD_FAMILY__ === 'power' && pc ? PENTS.length : ents.length;
   return (
     <section class="screen" data-screen="ha" aria-labelledby="h-ha" hidden={screen.value !== 'ha'}>
       <h1 id="h-ha">{t('nav_ha')}</h1>
@@ -368,7 +370,7 @@ export function HomeAssistant(): JSX.Element | null {
             <Icon i={tag} />
             <div class="grow"><b>{t('ha_base')}</b><small class="mono" id="haBase">{s.ha.base || t('unknown')}</small></div>
           </div>
-          {pc
+          {__PD_FAMILY__ === 'power' && pc
             ? (
               <div class="row">
                 <Icon i={cable} />
@@ -376,13 +378,17 @@ export function HomeAssistant(): JSX.Element | null {
               </div>
             )
             : null}
-          <div class="row" id="haSrcRow" hidden={!lc || lc.source === 'ha'}>
-            <Icon i={cable} />
-            <div class="grow"><b>{t('ha_src_title')}</b><small id="haSrcTxt">{srcText}</small></div>
-            {/* The link opens the Light data source group of the Device settings page. Its name and tooltip name that group, as the
-              * Change link in the source row of the Status page does. */}
-            <a class="btn sm" href="#device" aria-label={t('chg_src')} title={t('chg_src')} onClick={e => linkDevSection(e, 'grpSrc')}>{t('change')}</a>
-          </div>
+          {__PD_FAMILY__ === 'light'
+            ? (
+              <div class="row" id="haSrcRow" hidden={!lc || lc.source === 'ha'}>
+                <Icon i={cable} />
+                <div class="grow"><b>{t('ha_src_title')}</b><small id="haSrcTxt">{srcText}</small></div>
+                {/* The link opens the Light data source group of the Device settings page. Its name and tooltip name that group, as the
+                  * Change link in the source row of the Status page does. */}
+                <a class="btn sm" href="#device" aria-label={t('chg_src')} title={t('chg_src')} onClick={e => linkDevSection(e, 'grpSrc')}>{t('change')}</a>
+              </div>
+            )
+            : null}
           <SaveLine id="ha" changed={changed} busy={busy} onDiscard={discard}>
             <span class={'msg' + (line.tone ? ' ' + line.tone : '')} id="haMsg" role="status">
               {line.spin ? <Icon i={loaderCircle} spin /> : null}{line.text}
@@ -393,21 +399,25 @@ export function HomeAssistant(): JSX.Element | null {
           {brokerBad ? <Checks items={[t('ha_help_1'), t('ha_help_2'), t('ha_help_3')]} /> : null}
         </form>
       </div>
-      <div class="group" id="haInput" hidden={lc?.source !== 'ha'}>
-        <h2>{t('ha_src_title')}</h2>
-        <div class="panel">
-          <p class="helptext">{t('ha_src_help')}</p>
-          <div class="row">
-            <div class="grow"><b>{t('topic')}</b>{lc ? <Topic /> : null}</div>
-            <span class="val" id="haAge">{age}</span>
+      {__PD_FAMILY__ === 'light'
+        ? (
+          <div class="group" id="haInput" hidden={lc?.source !== 'ha'}>
+            <h2>{t('ha_src_title')}</h2>
+            <div class="panel">
+              <p class="helptext">{t('ha_src_help')}</p>
+              <div class="row">
+                <div class="grow"><b>{t('topic')}</b>{lc ? <Topic /> : null}</div>
+                <span class="val" id="haAge">{age}</span>
+              </div>
+              {lc ? <Automation /> : null}
+            </div>
           </div>
-          {lc ? <Automation /> : null}
-        </div>
-      </div>
+        )
+        : null}
       <div class="group">
         <h2>{t('ha_sees')}</h2>
         <div class="panel" id="haEnts">
-          {c.ha.discovery && ps && pc
+          {__PD_FAMILY__ === 'power' && c.ha.discovery && ps && pc
             ? (
               <ul class="ents">
                 {PENTS.map(([kind, name, v]) => (
@@ -419,7 +429,7 @@ export function HomeAssistant(): JSX.Element | null {
                 ))}
               </ul>
             )
-            : c.ha.discovery && ls && lc
+            : __PD_FAMILY__ === 'light' && c.ha.discovery && ls && lc
             ? (
               <ul class="ents">
                 {ents.map(e => (

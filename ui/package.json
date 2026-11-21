@@ -2,9 +2,13 @@
   "name": "panda-status-ui",
   "private": true,
   "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build"
+    "dev:power": "vite --mode power",
+    "build": "tsc --noEmit && vite build --mode light && vite build --mode power"
   },
   "dependencies": {
     "preact": "^11.1.1",

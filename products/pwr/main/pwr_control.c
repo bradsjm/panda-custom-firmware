@@ -27,6 +27,7 @@
 #include "pwr_board.h"
 #include "pwr_button.h"
 #include "pwr_control.h"
+#include "pwr_history.h"
 #include "pwr_indicator.h"
 #include "pwr_meter.h"
 #include "pwr_persist.h"
@@ -91,6 +92,12 @@ static volatile bool s_ready;
 static pwr_hub_t s_hub;
 /** Newest published snapshot. Guarded by s_snap_lock. */
 static pwr_snapshot_t s_snap;
+/** Published power history ring, oldest entry first. Guarded by s_snap_lock. */
+static pwr_history_t s_hist;
+/** Owner scratch of the history ring, so the record call runs outside s_snap_lock (owner task only). */
+static pwr_history_t s_hist_next;
+/** Copy of the history ring for one pwr_control_history() call (HTTP server task only). */
+static pwr_history_t s_hist_copy;
 /** OTA gate: set by the OTA starter, read lock-free by producers, written under s_gate_lock. */
 static volatile bool s_ota_gate;
 /** Number of settings permission tokens in use. Guarded by s_gate_lock. */
@@ -134,8 +141,8 @@ static QueueHandle_t s_rxq;
 static QueueHandle_t s_httpq;
 /** Scratch item of the owner for one HTTP command frame (owner task only). */
 static http_item_t s_hitem;
-/** True after the Touch adapter started, so the HTTP command path may queue frames (written by the owner, read by the HTTP task). */
-static atomic_bool s_touch_up;
+/** Pending GET /get_power contact: any task stores true, the owner consumes it with an exchange. Uses no queue slot. */
+static atomic_bool s_http_seen;
 /** Scratch of the receive callback (the ESP-NOW callbacks run in one task). Spares that task's stack. */
 static touch_item_t s_cb_item;
 /** Scratch item of the owner (owner task only). */
@@ -762,37 +769,44 @@ static void touch_service(void)
         s_touch_tried = true;
         memset(&s_tfx, 0, sizeof(s_tfx));
         err = pwr_touch_start(s_l.settings.link_priority == PWR_LINK_TOUCH);
-        atomic_store(&s_touch_up, err == ESP_OK);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Touch link did not start: %s; relay and protection are unaffected", esp_err_to_name(err));
             pd_log_event(PD_LOG_WARN, "Touch link did not start");
         }
         s_publish = true;
     }
-    if (!pwr_touch_running()) {
-        return;
-    }
     memset(&s_tfx, 0, sizeof(s_tfx));
-    pwr_touch_step(now, &s_tfx);
+    pwr_touch_step(now, &s_tfx); /* Also runs the HTTP presence timer when the ESP-NOW adapter did not start. */
     (void)touch_apply(&s_tfx, now, s_hub_epoch);
-    while (budget-- > 0 && s_rxq != NULL && xQueueReceive(s_rxq, &s_item, 0) == pdTRUE) {
-        now = esp_timer_get_time();
-        touch_status_refresh(now);
-        memset(&s_tfx, 0, sizeof(s_tfx));
-        pwr_touch_handle_rx(&s_item.rx, now, &s_tfx);
-        if (touch_apply(&s_tfx, now, s_item.epoch)) {
-            drain_queue(); /* The next poll must report the state this command made. */
+    if (pwr_touch_running()) {
+        while (budget-- > 0 && s_rxq != NULL && xQueueReceive(s_rxq, &s_item, 0) == pdTRUE) {
+            now = esp_timer_get_time();
+            touch_status_refresh(now);
+            memset(&s_tfx, 0, sizeof(s_tfx));
+            pwr_touch_handle_rx(&s_item.rx, now, &s_tfx);
+            if (touch_apply(&s_tfx, now, s_item.epoch)) {
+                drain_queue(); /* The next poll must report the state this command made. */
+            }
         }
     }
     budget = TOUCH_RX_BUDGET;
     while (budget-- > 0 && s_httpq != NULL && xQueueReceive(s_httpq, &s_hitem, 0) == pdTRUE) {
-        /* An HTTP frame takes the same action path as an ESP-NOW frame, but it is not link presence and sends nothing. */
+        /* An HTTP frame takes the same action path as an ESP-NOW frame. It is an HTTP contact, not link presence, and
+         * it sends nothing. */
         now = esp_timer_get_time();
         memset(&s_tfx, 0, sizeof(s_tfx));
         pwr_touch_handle_http_frame(s_hitem.data, s_hitem.len, s_hitem.arrival_us, now, &s_tfx);
         if (touch_apply(&s_tfx, now, s_hitem.epoch)) {
             drain_queue(); /* The next GET /get_power must report the state this command made. */
         }
+    }
+    if (atomic_exchange(&s_http_seen, false)) {
+        /* One HTTP contact (GET /get_power or a valid POST /cmd frame), taken from a flag rather than the command queue, so a
+         * full queue cannot hide it. */
+        now = esp_timer_get_time();
+        memset(&s_tfx, 0, sizeof(s_tfx));
+        pwr_touch_handle_http_contact(now, now, &s_tfx);
+        (void)touch_apply(&s_tfx, now, s_hub_epoch);
     }
     if (atomic_load(&s_rx_dropped) != s_rx_dropped_logged && esp_timer_get_time() - s_rx_drop_log_us >= 5000000LL) {
         s_rx_dropped_logged = atomic_load(&s_rx_dropped);
@@ -1003,6 +1017,21 @@ static void publish_snapshot(bool force)
     s_logged_trip_fail = !next.persist_ok;
 }
 
+/**
+ * Appends this iteration's history entry. It copies the published ring into owner scratch, records outside the lock,
+ * then publishes the result, so the HTTP task never reads a half-written ring. Owner task only.
+ */
+static void record_history(int64_t now_us, bool power_ok, double power_w)
+{
+    xSemaphoreTake(s_snap_lock, portMAX_DELAY);
+    s_hist_next = s_hist;
+    xSemaphoreGive(s_snap_lock);
+    pwr_history_record(&s_hist_next, now_us, power_ok, power_w);
+    xSemaphoreTake(s_snap_lock, portMAX_DELAY);
+    s_hist = s_hist_next;
+    xSemaphoreGive(s_snap_lock);
+}
+
 /** One owner iteration. Order: OTA, settings, safety, Touch link, commands, one meter transaction, persistence, publish. */
 static void iteration(void)
 {
@@ -1029,6 +1058,7 @@ static void iteration(void)
 
     now = esp_timer_get_time();
     publish_snapshot(false);
+    record_history(now, s_snap.power_ok, s_snap.power_w);
     pwr_indicator_update(&s_snap, now); /* The owner is the only writer of s_snap, so it reads it without the lock. */
     if (now >= s_next_heap_log_us) {
         s_next_heap_log_us = now + HEAP_LOG_PERIOD_US;
@@ -1053,6 +1083,10 @@ static void owner_boot(void)
     pwr_logic_init(&s_l, &stored.pwr, &records, now);
     pwr_persist_init(&s_ps, &records, now);
     pwr_protect_init(&s_p, &stored.pwr.protect, now);
+    pwr_history_init(&s_hist_next, now);
+    xSemaphoreTake(s_snap_lock, portMAX_DELAY);
+    s_hist = s_hist_next;
+    xSemaphoreGive(s_snap_lock);
     xSemaphoreTake(s_hub_lock, portMAX_DELAY);
     pwr_hub_init(&s_hub);
     s_hub_epoch = s_l.admission_epoch;
@@ -1092,6 +1126,9 @@ static uint32_t owner_wait_ms(void)
 
     if (s_httpq != NULL && uxQueueMessagesWaiting(s_httpq) > 0) {
         return 1; /* An HTTP frame waits beyond this iteration's budget. */
+    }
+    if (atomic_load(&s_http_seen)) {
+        return 1; /* A GET /get_power contact waits for the owner. */
     }
     if (s_rxq != NULL && uxQueueMessagesWaiting(s_rxq) > 0) {
         return 1; /* A message waits beyond this iteration's budget. */
@@ -1170,6 +1207,17 @@ void pwr_control_snapshot(pwr_snapshot_t *out)
     xSemaphoreTake(s_snap_lock, portMAX_DELAY);
     *out = s_snap;
     xSemaphoreGive(s_snap_lock);
+}
+
+size_t pwr_control_history(uint16_t *out, size_t max)
+{
+    if (out == NULL || max == 0 || s_snap_lock == NULL) {
+        return 0;
+    }
+    xSemaphoreTake(s_snap_lock, portMAX_DELAY);
+    s_hist_copy = s_hist;
+    xSemaphoreGive(s_snap_lock);
+    return pwr_history_copy(&s_hist_copy, out, max);
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -1299,16 +1347,13 @@ esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx)
 
 bool pwr_control_touch_http_frame(const uint8_t *frame, size_t len)
 {
-    pwr_touch_command_t cmd; /* Decoded command, checked before the owner sees the frame. */
-    http_item_t item;        /* Queue item. */
+    http_item_t item; /* Queue item. */
 
-    if (frame == NULL || len == 0 || len > PWR_TOUCH_HTTP_MAX_FRAME || s_httpq == NULL || !atomic_load(&s_touch_up) ||
-        !pwr_touch_decode_frame(frame, len, &cmd)) {
+    if (frame == NULL || len == 0 || len > PWR_TOUCH_HTTP_MAX_FRAME || s_httpq == NULL ||
+        !pwr_touch_decode_frame(frame, len, NULL)) {
         return false;
     }
-    if (cmd.kind == PWR_TOUCH_CMD_POLL) {
-        return true; /* A poll has no effect over HTTP. */
-    }
+    pwr_control_touch_http_seen(); /* A valid frame is a contact even when the queue is full and the command is not delivered. */
     memcpy(item.data, frame, len);
     item.len = (uint8_t)len;
     item.arrival_us = esp_timer_get_time();
@@ -1318,6 +1363,12 @@ bool pwr_control_touch_http_frame(const uint8_t *frame, size_t len)
     }
     wake_owner();
     return true;
+}
+
+void pwr_control_touch_http_seen(void)
+{
+    atomic_store(&s_http_seen, true); /* A flag, not a queue item: GET /get_power never competes with POST /cmd. */
+    wake_owner();
 }
 
 void pwr_control_touch_network_ready(void)

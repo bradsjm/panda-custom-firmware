@@ -267,9 +267,13 @@ export interface PowerSnap {
     valid: boolean; age_s: number | null; voltage_v: number | null; current_a: number | null;
     power_w: number | null; energy_kwh: number | null; frequency_hz: number | null;
   };
+  /* The Panda Touch link. state, last_rx_s, channel_conflict, and error describe ESP-NOW. reachable is true while ESP-NOW is linked
+   * or the last HTTP contact (POST /cmd or GET /get_power) is under 180 s old; http_last_s is the age of that contact, null before
+   * the first one since boot. */
   touch: {
     state: 'disabled' | 'binding' | 'hello' | 'linked' | 'lost'; peer: string | null; last_rx_s: number | null;
     channel: number | null; wifi_channel: number | null; channel_conflict: boolean; persist_ok: boolean; error: string;
+    reachable: boolean; http_last_s: number | null;
   };
   /* The read-only auto power-off limits of the Touch. Each is null until the Touch sends it with cmd 3 after a restart. */
   touch_limits: { bed: TouchLimit | null; nozzle: TouchLimit | null };
@@ -283,6 +287,15 @@ export interface PowerSnap {
 /* State document of a power product from GET /api/state and the WebSocket state message. */
 export interface PowerState extends CoreState {
   power: PowerSnap;
+}
+
+/* GET /api/power/history answer of a power product: the active power of the last 60 s, one entry per second (products/pwr/API.md). */
+export interface PowerHistory {
+  /* The seconds between two entries. Always 1. */
+  interval_s: number;
+  /* The active power in watts with 0.1 W resolution, or null for a second without a fresh valid reading. 0 to 60 entries,
+   * oldest first; the last entry is the newest second. Empty right after boot. */
+  power_w: (number | null)[];
 }
 
 /* The state document of either family. */

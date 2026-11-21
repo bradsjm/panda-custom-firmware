@@ -57,9 +57,10 @@ The normal server registers these routes. The method and path are exact.
 | `POST /api/command` | One power or shared command. |
 | `GET /api/wifi/scan` | `{"busy":false,"networks":[{"ssid":"...","rssi":-52,"secure":true}]}` |
 | `GET /api/log` | The shared event log. |
-| `POST /cmd` | Panda Touch HTTP fallback: one raw AA command frame. Replies `text/plain` `pwr_ok` or `pwr_failed`. See "Touch HTTP fallback". |
-| `GET /get_power` | Panda Touch HTTP fallback: the 67-byte status frame, `application/octet-stream`. See "Touch HTTP fallback". |
+| `POST /cmd` | Panda Touch HTTP fallback: one raw AA command frame. A valid frame is an HTTP contact. Replies `text/plain` `pwr_ok` or `pwr_failed`. See "Touch HTTP fallback". |
+| `GET /get_power` | Panda Touch HTTP fallback: the 67-byte status frame, `application/octet-stream`. The request is an HTTP contact. See "Touch HTTP fallback". |
 | `GET /update_ele_data` | Stock monitoring JSON of BIGTREETECH `pwr_api.md`: `{"countdown_state":0,"auto_poweroff":"0","countdown":"60","voltage":118.6,"current":0.004,"power":0.1,"power_state":1,"usb_state":0,"ele":0.012}`. `countdown_state` is 1 running, 3 paused, 0 idle; `countdown` is the seconds left, or the duration while idle; `ele` is kWh; an unavailable reading is 0. |
+| `GET /api/power/history` | The last 60 one-second active power readings in RAM, oldest first: `{"interval_s":1,"power_w":[12.3,null,0.0]}`. A `null` entry marks a second without a fresh valid reading. See "Power history". |
 | `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | `302` to `/` while the hotspot is on. |
 | `GET /api/*`, other unknown paths | JSON `404` for an `/api/` path; the captive redirect or HTML `404` otherwise. |
 
@@ -71,6 +72,25 @@ are absent too: `/set`, `/get_state`, `/getaplist`, and `/config`. Of the stock 
 `GET /` serves the one gzip UI bundle that the light products embed too. The page reads `GET /api/info` and
 shows the screens that `features` allows: with `power` true it shows Power, Home Assistant, and Settings, with
 no light, printer, music, or strip screen. See "Web UI". The page needs no other asset and no network access.
+
+### Power history
+
+`GET /api/power/history` returns the last 60 one-second active power readings from RAM. The body is
+one JSON object:
+
+```json
+{"interval_s":1,"power_w":[12.3,null,0.0,118.6]}
+```
+
+`interval_s` is always `1`: one entry per second, and the last entry is the newest second. `power_w`
+holds 0 to 60 entries, oldest first. The array is empty right after boot and grows by one entry per
+second up to 60; after that the oldest entry drops out. An entry is the active power in watts with
+0.1 W resolution, or `null` for a second without a fresh valid power reading. The firmware clamps a
+reading above 6553.4 W to 6553.4 W, and reports a negative or non-finite reading as `null`. The
+response carries `Content-Type: application/json` and `Cache-Control: no-store`.
+
+Safe mode does not serve this route. A firmware without it answers the `/api/*` 404
+`{"ok":false,"error":"unknown API path"}`. A client must treat any failure as no history.
 
 ### Safe mode
 
@@ -151,11 +171,13 @@ Reject wrong types, a fraction for an integer field, NaN, infinity, an unknown e
 malformed section. The whole patch is atomic: a rejected patch changes no setting and no output.
 
 `pwr.touch.link_priority` decides what happens when the saved Wi-Fi network and the Touch link need
-different radio channels. A bound Touch peer keeps its stored channel. With `wifi`, a station on another
-channel stays connected, the conflict is reported, and the Touch link can be lost. With `touch`, the
-station does not join an access point off the Touch channel, and the radio stays on that channel. The
-setup hotspot shares the held channel. A change of the setting takes effect at once and keeps the peer.
-It never erases the saved network or forces the hotspot on.
+different radio channels. A bound Touch peer keeps its stored channel. With `wifi`, a connected station
+stays as it is: a reconcile returns stay, so the firmware never repins the station to an access point on
+the Touch channel and never drops a working connection. A join, while the station is not connected,
+still pins an access point on the Touch channel when one is visible, and the conflict is reported. With
+`touch`, the station does not join an access point off the Touch channel, and the radio stays on that
+channel. The setup hotspot shares the held channel. A change of the setting takes effect at once and
+keeps the peer. It never erases the saved network or forces the hotspot on.
 
 `pwr.auto_off` is stored and echoed. The PWR does not act on it. It does not start a countdown. A countdown
 starts only from an explicit command.
@@ -242,7 +264,9 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
       "wifi_channel": null,
       "channel_conflict": false,
       "persist_ok": true,
-      "error": ""
+      "error": "",
+      "reachable": false,
+      "http_last_s": null
     },
     "touch_limits": {
       "bed": null,
@@ -307,8 +331,9 @@ error, or a failed read invalidates the affected values; it does not produce zer
 ### Countdown
 
 `countdown_start` sets `running`. The remaining time decreases only while no pause reason is active.
-A pause reason is `ota`, `touch_lost`, or `touch_cmd`. The two Touch reasons pause only a countdown that
-the Touch started. The Touch starts, pauses, resumes, and cancels its own countdown with cmd 2 selector 2 (see "Panda
+A pause reason is `ota`, `touch_lost`, or `touch_cmd`. `touch_lost` is active exactly when the Touch is
+not reachable: `state` is not `linked` and there was no HTTP contact for 180 s. The two Touch reasons
+pause only a countdown that the Touch started. The Touch starts, pauses, resumes, and cancels its own countdown with cmd 2 selector 2 (see "Panda
 Touch link", gap G22). A countdown from the API or Home Assistant ignores both Touch reasons. Relay-off
 cancels a running countdown. An explicit countdown cancel returns to `idle`. A countdown that reaches
 zero switches the relay off and reports `idle` with `countdown_left_s` null.
@@ -484,7 +509,7 @@ The state topic publishes one document with three members:
                       "power_w": null, "energy_kwh": null, "frequency_hz": null},
             "touch": {"state": "disabled", "peer": null, "last_rx_s": null, "channel": null,
                       "wifi_channel": null, "channel_conflict": false, "persist_ok": true,
-                      "error": ""},
+                      "error": "", "reachable": false, "http_last_s": null},
             "touch_limits": {"bed": null, "nozzle": null},
             "protect": {"lockout": false, "trip": null, "alerts": [], "persist_ok": true,
                         "profile": {"peak_w": null, "above_limit_s": 0,
@@ -508,9 +533,12 @@ components use the Home Assistant discovery abbreviations (`p`, `uniq_id`, `stat
 `panda_pwr/<mac12>`. Home Assistant expands both, so the entities and topics are unchanged.
 
 The 29 components are the 21 above, then four appended Touch link components: `touch_state` (a diagnostic
-enum sensor of `power.touch.state`, with the channels, conflict, age, persistence flag, and error as
-attributes), `touch_problem` (a diagnostic problem binary sensor, true for `lost`, a channel conflict, a
-nonempty error, or a failed persistence), and the config buttons `touch_bind_start` and `touch_unbind`. Four read-only Touch limit components follow, in
+enum sensor of `power.touch.state`, with the channels, conflict, ages, persistence flag, error, and
+`reachable` as attributes), `touch_problem` (a diagnostic problem binary sensor), and the config buttons
+`touch_bind_start` and `touch_unbind`. `touch_problem` is true when `state` is `lost` or
+`channel_conflict` is true while `reachable` is false, or when the error text is nonempty, or when
+`persist_ok` is false. A working HTTP path therefore keeps the problem sensor off while the ESP-NOW link
+is lost or reports a channel conflict. Four read-only Touch limit components follow, in
 this order, with no command topic: `touch_bed_limit` (sensor, temperature, °C, "Auto power-off bed limit",
 `power.touch_limits.bed.c`), `touch_bed_on` (binary sensor, "Auto power-off bed check",
 `power.touch_limits.bed.on`), `touch_nozzle_limit` ("Auto power-off nozzle limit") and `touch_nozzle_on`
@@ -543,11 +571,19 @@ traffic, **inferred** means a design choice or a static decode. The stock link e
 | `wifi_channel` | integer or null | The channel of the associated station. Null when it is not associated. |
 | `channel_conflict` | bool | The Wi-Fi network and the Touch channel differ and cannot coexist. |
 | `persist_ok` | bool | False while the current bind or unbind record operation is not durable. It describes the current request, not proof that no old peer record remains on flash. |
-| `error` | string | Empty, or a stable text for a transport failure, a pending record write or erase, a channel conflict, or a lost link. |
+| `error` | string | Empty, or a stable text for a transport failure, a pending record write or erase, a channel conflict, or a lost link. The channel conflict text and the lost text are absent while `reachable` is true. |
+| `reachable` | bool | True when `state` is `linked`, or when the last HTTP contact is less than 180 s old. The Touch link pause uses the same value. |
+| `http_last_s` | number or null | Age of the last HTTP contact in seconds, rounded to 0.1. Null before the first contact since boot. It updates with each state publication. |
+
+An HTTP contact is one `POST /cmd` body that decodes as a valid AA frame (the poll included), or one
+`GET /get_power` request. The presence window is 180 s, three times the observed 1-minute HTTP cadence.
+An HTTP contact never changes `state`, `last_rx_s`, `peer`, or the stored peer record, and it sends no
+ESP-NOW message.
 
 `lost` means no admitted peer frame for 10 s. It is the supervision timer of this firmware, not a measured
 Touch offline threshold. The Touch itself shows stale values, not an offline state. The link recovers on
-the next admitted frame.
+the next admitted frame. `state` and `channel_conflict` describe the ESP-NOW link only: they can show
+`lost` or a conflict while `reachable` is true and the Touch works over HTTP.
 
 ### Binding and unbinding
 
@@ -568,7 +604,10 @@ the next admitted frame.
   pair (`05/05`, `08/05`) after the credentials or after 1 s, and persists the record. The Touch then polls
   about once per second and the firmware answers each poll with the 67-byte status frame. A window that
   ends without a reply restores the previous peer, or `disabled` without one. No automatic rediscovery
-  follows. Moving the Touch to another channel needs a new bind window.
+  follows. When an admitted frame from the bound peer arrives on another legal channel, which happens
+  when the router moves both devices, the firmware stores the new channel, writes the peer record once,
+  and requests the bound policy on the new channel. Moving the Touch to another channel needs no new
+  bind window while its frames still arrive.
 - The peer record is the eight-byte versioned blob `psfw/touch_peer`. A missing record means unbound. A
   malformed or unreadable record disables the link with a notice and is never erased at boot. If the write
   fails, the candidate stays live in this boot with `persist_ok` false and the write retries every 5 s. If
@@ -588,7 +627,9 @@ the next admitted frame.
 An application message has a 12-byte envelope (type, sender state, recipient magic, sender class, flags,
 destination, body length) and a body. The firmware accepts only the envelope shapes in the design, from the
 selected peer, with the exact lengths. AA frames are `AA cmd n data CRC-low CRC-high 5A A5` with CRC-16/MODBUS,
-low byte first (verified). A rejected message has no effect and does not refresh the link timer.
+low byte first (verified). A rejected message has no effect and does not refresh the link timer. An AA
+frame whose command number is above 8 is rejected on both channels; commands 0, 6, and 7 are accepted
+and ignored.
 
 | Touch command | Firmware action | Evidence |
 |---|---|---|
@@ -620,7 +661,8 @@ Touch sent `countdown_s` 60 and the start, and the relay went off 60 s later. Wh
 the relay goes off and `pwr.auto_off` is cleared and saved (stock parity); the change group `power` shows in the event
 log, not as an API answer. The countdown unit is seconds. A change of `pwr.countdown_s` from any source restarts a Touch
 countdown at the new duration; an API or Home Assistant countdown keeps its own length. A repeated start or a repeated refusal logs once. The link loss pause (`touch_lost`) applies only to
-a countdown that the Touch started.
+a countdown that the Touch started, and only while the Touch is unreachable over both channels: an HTTP
+contact inside the 180 s window keeps the countdown running.
 
 ### Touch HTTP fallback
 
@@ -635,12 +677,17 @@ ESP-NOW channel differ. About once per minute it sends `POST /cmd` and then `GET
   The reply is `200` with `pwr_ok` when the frame decoded and the owner queue took it. A later refusal (for example a
   countdown start while auto power-off is off) still answers `pwr_ok`, because the command was delivered; the event
   log shows the refusal. The reply is `200` with `pwr_failed` for an empty or oversize body, a malformed frame (head,
-  tail, length, CRC, or payload), a full queue, or an owner that does not run. Cmd 1 has no effect. Cmd 8 follows the
-  credential policy above. The handler never waits for the command result.
-- An HTTP frame is not link presence. It does not change `power.touch.state`, does not refresh `last_rx_s`, does not
-  create or replace the peer, and sends no ESP-NOW message. It works with or without a bound peer.
+  tail, length, CRC, payload, or a command number above 8), a full queue, or an owner that does not run. Cmd 1 is
+  queued as a contact and has no action. Cmd 6 and cmd 7 are accepted and ignored. Cmd 8 follows the credential policy
+  above. The handler never waits for the command result.
+- `POST /cmd` and `GET /get_power` work also when the ESP-NOW adapter did not start. `power.touch.state` stays
+  `disabled` with the transport error, and the commands, the pause, and `reachable` still work over HTTP.
+- An HTTP contact is presence, not an ESP-NOW link. It does not change `power.touch.state`, does not refresh
+  `last_rx_s`, does not create or replace the peer, and sends no ESP-NOW message. It keeps `reachable` true and the
+  `touch_lost` pause off for 180 s after the last contact. It works with or without a bound peer.
 - `GET /get_power`: the cmd 1 status frame, the same 67 bytes that the ESP-NOW status reply carries, built from the
-  newest snapshot, the settings, the station IP, and the RAM cmd 3 limits.
+  newest snapshot, the settings, the station IP, and the RAM cmd 3 limits. It records an HTTP contact before the
+  frame is built.
 
 There is no authentication on these routes, as on every route of this firmware.
 
@@ -648,10 +695,10 @@ There is no authentication on these routes, as on every route of this firmware.
 
 | Failure | Result |
 |---|---|
-| ESP-NOW or the peer install fails | `error` is the transport text. Relay and protection are not affected. Commands answer `503`. The Touch link makes one start attempt per boot, so a restart of the device makes a new attempt. |
+| ESP-NOW or the peer install fails | `error` is the transport text. Relay and protection are not affected. `touch_bind_start` and `touch_unbind` answer `503`. The HTTP fallback keeps working: `/cmd` and `/get_power` are served, `reachable` follows the HTTP contacts, and a Touch countdown runs while a contact is inside the 180 s window. The Touch link makes one start attempt per boot, so a restart of the device makes a new attempt. |
 | Receive queue full | The new message is dropped and counted. The owner logs one throttled notice. |
-| Unknown or malformed message | No effect. A throttled serial line and at most one event-log notice per class every 5 s. Raw records and credentials are never printed. |
-| Channel conflict, priority `wifi` | The station stays on its channel. `channel_conflict` is true and the Touch link can become `lost`. |
+| Unknown or malformed message | No effect. A throttled serial line and at most one event-log notice per class every 5 s. A command number above 8 is a malformed frame and `POST /cmd` answers `pwr_failed`. Raw records and credentials are never printed. |
+| Channel conflict, priority `wifi` | The station stays on its channel. A reconcile returns stay: the firmware never repins or drops a connected station. `channel_conflict` is true, the Touch link can become `lost`, and HTTP contacts keep the Touch reachable and its countdown running. |
 | Channel conflict, priority `touch` | The station does not join. The radio stays on the Touch channel. |
 | OTA | Output commands from the Touch are refused. Polls, status replies, and link supervision continue. |
 
@@ -749,9 +796,9 @@ The page guards its routes by `GET /api/info` `features`, never by the product n
 | `light` true | The light Status, Lights, Home Assistant, Settings, and the light setup wizard. A PWR never sends it. |
 
 The page uses only the routes of this document: `GET /api/info`, `/api/state`, `/api/settings`, `/api/log`,
-`/api/wifi/scan`, `POST /api/settings`, `POST /api/command`, `POST /ota`, and `GET /ws`. It sends no light or
-printer request. A `202` is shown as pending and is never replayed. After a transport error or a `503` it
-reads `GET /api/state`, because an output can already have changed.
+`/api/power/history`, `/api/wifi/scan`, `POST /api/settings`, `POST /api/command`, `POST /ota`, and `GET /ws`.
+It sends no light or printer request. A `202` is shown as pending and is never replayed. After a transport
+error or a `503` it reads `GET /api/state`, because an output can already have changed.
 
 ### Power page
 

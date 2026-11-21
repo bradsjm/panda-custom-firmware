@@ -84,7 +84,8 @@ export function App(): JSX.Element {
     document.documentElement.dataset.family = fam;
     if (ready.value && fam !== 'loading') document.documentElement.dataset.ready = '';
   }, [fam, ready.value]);
-  /* A ring product replaces the bar favicon of the page head with the ring icon. */
+  /* A ring product replaces the bar favicon of the page head with the ring icon. The power build writes its own favicon into the
+   * page head (vite.config.ts). */
   useEffect(() => {
     if (features.value.ring) favicon?.setAttribute('href', RING_ICON);
   }, [features.value.ring]);
@@ -121,7 +122,7 @@ export function App(): JSX.Element {
       <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>{t('skip_main')}</a>
       <header class="top">
         {/* The product name and the hostname each shorten with an ellipsis when the row has no room left (style.css). */}
-        <div class="brand"><i aria-hidden="true" /><span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
+        <div class="brand">{fam === 'power' ? <Icon i={power} /> : <i aria-hidden="true" />}<span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         {isWide ? nav : null}
         <a
           class="iconbtn"
@@ -137,11 +138,11 @@ export function App(): JSX.Element {
           <Icon i={dark ? sun : moon} />
         </button>
       </header>
-      {fam === 'light' ? <Beacon /> : null}
+      {__PD_FAMILY__ === 'light' && fam === 'light' ? <Beacon /> : null}
       <main id="main" tabIndex={-1}>
         <div class="loading" id="boot"><Icon i={loaderCircle} spin /><span>{t('loading')}</span></div>
         {fam === 'bad' ? <Note tone="bad" icon={circleAlert} title={t('fam_bad_t')} body={t('fam_bad_p')} /> : null}
-        {fam === 'light'
+        {__PD_FAMILY__ === 'light' && fam === 'light'
           ? (
             <>
               <Status />
@@ -150,10 +151,12 @@ export function App(): JSX.Element {
             </>
           )
           : null}
-        {fam === 'power' ? <Power /> : null}
+        {__PD_FAMILY__ === 'power' && fam === 'power' ? <Power /> : null}
         {fam === 'loading' ? null : <HomeAssistant />}
         {fam === 'loading' ? null : <Device />}
-        {fam === 'light' ? <Setup /> : fam === 'power' ? <PowerSetup /> : null}
+        {__PD_FAMILY__ === 'light'
+          ? fam === 'light' ? <Setup /> : null
+          : fam === 'power' ? <PowerSetup /> : null}
       </main>
       {isWide ? null : nav}
       <Toast />

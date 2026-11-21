@@ -130,9 +130,13 @@ bool pd_netpol_channel_legal(const uint8_t *legal, size_t legal_n, uint8_t chann
  */
 void pd_netpol_select(const pd_netpol_ap_t *aps, size_t n, const char *ssid, uint8_t touch_channel,
                       bool prefer_touch, pd_netpol_decision_t *out);
-/** Decides what an associated station does after a selection. Only a station off the Touch channel changes. */
-pd_netpol_rec_t pd_netpol_reconcile(const pd_netpol_decision_t *decision, uint8_t sta_channel,
-                                    uint8_t touch_channel);
+/**
+ * Decides what an associated station does after a selection. Only a station off the Touch channel changes.
+ * With prefer_touch false (Wi-Fi priority) a connected station always keeps its association, so the Touch
+ * channel never repins or drops it. With prefer_touch true a pinned access point repins, and a conflict drops.
+ */
+pd_netpol_rec_t pd_netpol_reconcile(const pd_netpol_decision_t *decision, bool prefer_touch,
+                                    uint8_t sta_channel, uint8_t touch_channel);
 /** Returns true when a reconciliation may run now. A forced request ignores the rate limit. */
 bool pd_netpol_reconcile_due(bool pending, bool force, int64_t now_us, int64_t next_allowed_us);
 /** What one reconciliation pass does before it starts a scan. */

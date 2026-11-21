@@ -1,9 +1,9 @@
 /**
  * Pure Panda Touch link logic: the 12-byte envelope and AA frame codecs, admission rules, command decoding, the
- * status payload, the link state machine (binding, hello, linked, lost, unbind), channel-dwell scheduling, and
- * the record codec. No ESP-IDF, no allocation, no NVS, no queue, no log output, and no callback. Output is fixed
- * data in pwr_touch_effects_t, which the owner and the adapter apply in this order: transmissions, peer actions,
- * record action, network request, owner action, pause update, publish.
+ * status payload, the link state machine (binding, hello, linked, lost, unbind), channel-dwell scheduling, channel
+ * follow, HTTP presence, and the record codec. No ESP-IDF, no allocation, no NVS, no queue, no log output, and no
+ * callback. Output is fixed data in pwr_touch_effects_t, which the owner and the adapter apply in this order:
+ * transmissions, peer actions, record action, network request, owner action, pause update, publish.
  * The unit holds no key bytes. The adapter owns them.
  * Threading: owner task only. Nothing here locks.
  * Time: every time is monotonic microseconds. A late wake produces one action per due operation.
@@ -81,6 +81,8 @@
 #define PWR_TOUCH_LOST_AFTER_US 10000000LL
 /** Retry period of a failed record write or erase. */
 #define PWR_TOUCH_RECORD_RETRY_US 5000000LL
+/** HTTP presence window: an HTTP contact keeps the Touch reachable this long (three times the 1 minute HTTP cadence). */
+#define PWR_TOUCH_HTTP_PRESENT_US 180000000LL
 
 /* ------------------------------------------------------------------------------------------
  * Codec types
@@ -140,7 +142,7 @@ typedef struct {
 typedef enum {
     PWR_TOUCH_REASON_NONE = 0,    /**< No diagnostic. */
     PWR_TOUCH_REASON_ADMITTED,    /**< An admitted command other than the poll. */
-    PWR_TOUCH_REASON_UNKNOWN_CMD, /**< An admitted frame with an unknown command number. */
+    PWR_TOUCH_REASON_UNKNOWN_CMD, /**< Rejected: a command number above 8. */
     PWR_TOUCH_REASON_SHORT,       /**< Rejected: missing metadata or fewer than 12 bytes. */
     PWR_TOUCH_REASON_OVERSIZE,    /**< Rejected: more than 250 bytes. */
     PWR_TOUCH_REASON_LENGTH,      /**< Rejected: the declared body length does not match. */
@@ -201,7 +203,8 @@ typedef enum {
     PWR_TOUCH_EV_UNBIND,      /**< Local unbind. */
     PWR_TOUCH_EV_DONE,        /**< Completion of an effect. */
     PWR_TOUCH_EV_PREFERENCE,  /**< The link priority setting changed. */
-    PWR_TOUCH_EV_HTTP_FRAME   /**< One raw AA frame from POST /cmd: rx.data and rx.length hold the frame, rx.arrival_us its arrival. It is not link presence. */
+    PWR_TOUCH_EV_HTTP_FRAME,  /**< One raw AA frame from POST /cmd: rx.data and rx.length hold the frame, rx.arrival_us its arrival. It is an HTTP contact, not link presence. */
+    PWR_TOUCH_EV_HTTP_CONTACT /**< One GET /get_power request: contact_us holds its arrival. It is not link presence. */
 } pwr_touch_event_kind_t;
 
 /** Effects whose completion the adapter reports. */
@@ -219,6 +222,7 @@ typedef struct {
     pwr_touch_done_kind_t done;    /**< PWR_TOUCH_EV_DONE: effect kind. */
     bool ok;                       /**< PWR_TOUCH_EV_DONE: success. PWR_TOUCH_EV_PREFERENCE: prefer the Touch channel. */
     uint32_t generation;           /**< PWR_TOUCH_EV_DONE: generation the effect carried. */
+    int64_t contact_us;            /**< PWR_TOUCH_EV_HTTP_CONTACT: arrival time of the request. */
 } pwr_touch_input_t;
 
 /** Message kinds the logic asks the adapter to send. */
@@ -350,6 +354,8 @@ typedef struct {
     pwr_touch_peer_t prev;         /**< Peer before the candidate. */
     bool has_rx;                   /**< An admitted frame arrived since the peer was selected. */
     int64_t last_rx_us;            /**< Arrival time of the newest admitted frame. */
+    bool have_http;                /**< An HTTP contact arrived since boot. */
+    int64_t http_last_us;          /**< Arrival time of the newest HTTP contact. */
     int64_t hello_us;              /**< Time of the latest hello. */
     bool linkup_sent;              /**< Link-up sent in this hello round. */
     bool have_ka;                  /**< ka_us is valid. */
@@ -426,14 +432,18 @@ const char *pwr_touch_state_name(pwr_touch_state_t state);
 void pwr_touch_logic_init(pwr_touch_logic_t *s, const pwr_touch_peer_t *stored_or_null, int64_t now_us);
 /** Sets the station address that the envelope destination must equal. */
 void pwr_touch_logic_set_own(pwr_touch_logic_t *s, const uint8_t addr[6]);
-/** Handles one event. out is cleared first. A rejected message changes nothing and fills only out->diag. */
+/**
+ * Handles one event. out is cleared first. A rejected message changes nothing and fills only out->diag.
+ * An HTTP frame or contact records the presence time and re-evaluates the pause, then returns: no boot effect and
+ * no link timer runs, and nothing is sent.
+ */
 void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event, int64_t now_us,
                            pwr_touch_effects_t *out);
-/** Runs every due timer once. out is cleared first. */
+/** Runs every due timer once, including the HTTP presence expiry. out is cleared first. */
 void pwr_touch_logic_tick(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t *out);
-/** Returns the earliest due time, or INT64_MAX when no timer runs. */
+/** Returns the earliest due time, or INT64_MAX when no timer runs. Includes the HTTP presence expiry. */
 int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s);
-/** Copies the state for publication. */
+/** Copies the state for publication, including reachability and the HTTP contact age. */
 void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_touch_snapshot_t *out);
 
 /**

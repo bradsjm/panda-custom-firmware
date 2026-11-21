@@ -119,11 +119,13 @@ static const ha_component_t s_components[] = {
      "\"ent_cat\":\"diagnostic\","
      "\"json_attr_tpl\":\"{% set t = value_json.power.touch %}"
      "{{ {'channel': t.channel, 'wifi_channel': t.wifi_channel, 'channel_conflict': t.channel_conflict, "
-     "'last_rx_s': t.last_rx_s, 'persist_ok': t.persist_ok, 'error': t.error} | tojson }}\"",
+     "'last_rx_s': t.last_rx_s, 'persist_ok': t.persist_ok, 'error': t.error, 'reachable': t.reachable, "
+     "'http_last_s': t.http_last_s} | tojson }}\"",
      NULL},
     {"touch_problem", "binary_sensor", "Touch link problem",
-     ON_OFF("value_json.power.touch.state == 'lost' or value_json.power.touch.channel_conflict or "
-            "value_json.power.touch.error != '' or not value_json.power.touch.persist_ok"),
+     ON_OFF("((value_json.power.touch.state == 'lost' or value_json.power.touch.channel_conflict) and "
+            "not value_json.power.touch.reachable) or value_json.power.touch.error != '' or "
+            "not value_json.power.touch.persist_ok"),
      NULL, "\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"dev_cla\":\"problem\",\"ent_cat\":\"diagnostic\"",
      NULL},
     {"touch_bind_start", "button", "Touch bind", NULL, "/touch_bind_start/press",
