@@ -12,17 +12,17 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-/* The family macro comes from the pd_common CMake export. Exactly one of the two must be set. */
-#if defined(PD_FAMILY_LIGHT) && defined(PD_FAMILY_POWER)
-#error "PD_FAMILY_LIGHT and PD_FAMILY_POWER are both set"
-#elif !defined(PD_FAMILY_LIGHT) && !defined(PD_FAMILY_POWER)
-#error "Set PD_FAMILY to light or power in the product CMakeLists.txt"
+/* The family macro comes from the pd_common CMake export. Exactly one of the three must be set. */
+#if (defined(PD_FAMILY_LIGHT) + defined(PD_FAMILY_POWER) + defined(PD_FAMILY_HEATER)) != 1
+#error "Set exactly one of PD_FAMILY_LIGHT, PD_FAMILY_POWER, or PD_FAMILY_HEATER in the product CMakeLists.txt"
 #endif
 
 #ifdef PD_FAMILY_LIGHT
 #include "pd_light.h"
-#else
+#elif defined(PD_FAMILY_POWER)
 #include "pwr_types.h"
+#else
+/* The heater family includes no product type header: its product values are in the probe report. */
 #endif
 
 /* ------------------------------------------------------------------------------------------
@@ -33,13 +33,16 @@
 typedef enum {
     PD_FAMILY_ID_LIGHT = 0, /**< Light products: the light, printer, relay, DDP, and audio extension. */
     PD_FAMILY_ID_POWER = 1, /**< Power products: the relay and USB output, meter, and protection extension. */
+    PD_FAMILY_ID_HEATER = 2, /**< Heater products: the bounded probe report and manual output tests. */
 } pd_family_t;
 
 /** Family constant of this build. A descriptor whose family differs from it is refused at startup. */
 #ifdef PD_FAMILY_LIGHT
 #define PD_FAMILY_ID_BUILD PD_FAMILY_ID_LIGHT
-#else
+#elif defined(PD_FAMILY_POWER)
 #define PD_FAMILY_ID_BUILD PD_FAMILY_ID_POWER
+#else
+#define PD_FAMILY_ID_BUILD PD_FAMILY_ID_HEATER
 #endif
 
 /** Product identity and hardware values. One constant instance lives in each product's app_main.c. */
@@ -138,7 +141,7 @@ typedef struct {
 
 #ifdef PD_FAMILY_LIGHT
     pd_light_settings_t light;        /**< Light settings section. Owned by the light extension. */
-#else
+#elif defined(PD_FAMILY_POWER)
     pwr_settings_t pwr;               /**< Power settings section. Owned by the power extension. */
 #endif
 } pd_settings_t;
@@ -169,6 +172,11 @@ typedef struct {
     pd_light_status_t status;      /**< Light status copied from the light module. */
     pd_printer_snapshot_t printer; /**< Printer snapshot copied from the printer module. */
 } pd_ext_ha_capture_t;
+#elif defined(PD_FAMILY_HEATER)
+/** Reserved state-document capture of the heater family. The probe report is on GET /api/probe. */
+typedef struct { uint8_t reserved; /**< Unused. */ } pd_ext_state_capture_t;
+/** Reserved Home Assistant capture of the heater family. */
+typedef struct { uint8_t reserved; /**< Unused. */ } pd_ext_ha_capture_t;
 #else
 /** Extension state for the state document: one coherent power snapshot. */
 typedef struct {

@@ -1,10 +1,11 @@
 /**
- * Pure Touch channel and access-point policy of the power family. Owner: core (pd_net.c calls it).
+ * Pure Touch channel and access-point policy. Owner: core (pd_net.c calls it).
  *
  * This unit includes only standard C headers. It performs no driver call, allocation, logging, or locking.
  * It decides three things: which access point to join when a Touch channel is set, what the network manager
  * must do for a bind or bound request, and when a lost link may ask for one reconciliation.
- * Only the power family builds this file.
+ * The power family builds this file for the whole policy. The heater family builds it for the quiet background-join
+ * rule only: its network code calls pd_netpol_background_join_ok() and no Touch function.
  */
 #pragma once
 

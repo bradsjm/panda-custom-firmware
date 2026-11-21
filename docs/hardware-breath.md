@@ -1,9 +1,10 @@
 # Panda Breath hardware and stock firmware
 
-**Scope.** This file records evidence for the BIQU (BIGTREETECH) Panda Breath chamber heater and filter. No product
-directory exists for it yet, and this file is not a support claim. Do not apply Panda Status V1 values to Panda
-Breath, or Panda Breath values to V1, without evidence for the target device. Shared evidence rules and the analysis
-method are in [`hardware.md`](hardware.md).
+**Scope.** This file records evidence for the BIQU (BIGTREETECH) Panda Breath chamber heater and filter. A probe
+product directory (`products/breath`) exists: it reports hardware facts and runs bounded manual output tests, and it
+does not implement chamber-heater control. This file and that directory are not a support claim for chamber-heater
+control. Do not apply Panda Status V1 values to Panda Breath, or Panda Breath values to V1, without evidence for the
+target device. Shared evidence rules and the analysis method are in [`hardware.md`](hardware.md).
 
 Sources:
 
@@ -197,6 +198,25 @@ Routes in V1.0.4 (decoded from the `httpd_uri_t` table): `GET /`, `POST /ota`, `
 | V1.0.2 | gzip. Gzip time 2026-01-26 01:27:36 UTC. | 125301 |
 | V1.0.3 | Plain HTML | 194404 |
 | V1.0.4 | Plain HTML | 212139 |
+
+### Stock HTTP identity (observed 2026-11-21)
+
+Method: HTTP `GET` requests from a workstation on the same network to the stock device `panda-breath-red.iot`. No
+redirect was followed, and no credential value was recorded.
+
+| Request | Observed answer |
+|---|---|
+| `GET /api/info` | HTTP `302`. The redirect target was not followed. |
+| `GET /` | HTTP `200`, plain HTML, 212141 bytes. The body holds `<!DOCTYPE`, `Panda Breath`, `ota_fw`, `warehouse_temper`, `ptc_sensor_status`, and `fw_version`. |
+
+- The stock server redirects `/api/info`. A client that follows the redirect reaches the stock UI or the captive
+  portal, so stock recognition must not read a project from that route (observed).
+- The four recognition markers `Panda Breath`, `ota_fw`, `warehouse_temper`, and `ptc_sensor_status` are present in
+  the served page (observed). `fw_version` is present too, but the page does not name its own release.
+- Plain HTML matches the V1.0.3 and V1.0.4 UI storage in the table above. Gzip HTML matches V1.0.1 and V1.0.2
+  (decoded). Plain HTML therefore means V1.0.3 or later (inferred).
+- The observed size is 2 bytes above the decoded V1.0.4 UI resource. The exact release of the answering device was
+  not identified (observed).
 
 WebSocket messages from the V1.0.4 UI have the form `{"<root>": {"<key>": value}}`:
 
@@ -396,6 +416,7 @@ V1 evidence is in [`hardware-status.md`](hardware-status.md).
 
 - The stock bootloader version and its rollback, secure-boot, and flash-encryption settings. No Panda Breath flash
   dump was read.
+- The exact stock release that answered the HTTP requests on 2026-11-21. The page markers show V1.0.3 or later only.
 - The stock partition table from a dump. Only DragonBreath's claim for V1.0.3 and V1.0.4 exists.
 - Continuity checks of GPIO18 (heater), GPIO0, and GPIO1 (NTCs). DragonBreath labels them INFERRED.
 - The pin-to-function assignment of each LED and button in the stock firmware.

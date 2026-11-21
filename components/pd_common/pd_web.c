@@ -25,7 +25,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
-#ifdef PD_FAMILY_POWER
+#if defined(PD_FAMILY_POWER) || defined(PD_FAMILY_HEATER)
 #include "esp_app_format.h"
 #include "esp_chip_info.h"
 #endif
@@ -45,8 +45,8 @@ static const char *TAG = "ps_web";
 
 /** Number of WebSocket clients the server tracks. */
 #define PD_WEB_WS_MAX 3
-/** Number of client sockets the HTTP server holds at once. */
-#ifdef PD_FAMILY_POWER
+/** Number of client sockets the HTTP server holds at once. The power and heater products need fewer than a light bar. */
+#if defined(PD_FAMILY_POWER) || defined(PD_FAMILY_HEATER)
 #define PD_WEB_HTTPD_SOCKETS 3
 #else
 #define PD_WEB_HTTPD_SOCKETS 7
@@ -63,7 +63,7 @@ static const char *TAG = "ps_web";
 #define PD_WEB_DIAG_CHUNK 1024
 /** Largest number of Wi-Fi scan results returned by the API. */
 #define PD_WEB_SCAN_MAX 20
-/** HTTP status of an unknown command: 400 on the light family (unchanged wire), 404 on the power family. */
+/** HTTP status of an unknown command: 400 on the light family (unchanged wire), 404 on the power and heater families. */
 #ifdef PD_FAMILY_LIGHT
 #define PD_WEB_UNKNOWN_COMMAND_STATUS 400u
 #else
@@ -140,6 +140,9 @@ static const struct {
 #ifdef PD_FAMILY_LIGHT
     {PD_CHG_DEVICE, "device"},   {PD_CHG_WIFI, "wifi"},     {PD_CHG_SOURCE, "source"},
     {PD_CHG_PRINTER, "printer"}, {PD_CHG_HA, "ha"},         {PD_CHG_LIGHT, "light"},
+#elif defined(PD_FAMILY_HEATER)
+    /* The heater probe keeps no product settings, so only the core groups can change. */
+    {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
 #else
     {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
     {PD_CHG_POWER, "power"},   {PD_CHG_TOUCH, "touch"},
@@ -1352,6 +1355,8 @@ static const char s_page_head2[] =
 /** Device noun of the recovery page texts. */
 #ifdef PD_FAMILY_LIGHT
 #define PD_WEB_DEVICE_NOUN "light bar"
+#elif defined(PD_FAMILY_HEATER)
+#define PD_WEB_DEVICE_NOUN "heater probe"
 #else
 #define PD_WEB_DEVICE_NOUN "power switch"
 #endif
@@ -1492,12 +1497,18 @@ static esp_err_t handle_diagnostics_flash(httpd_req_t *req)
 
 /**
  * Returns the chip that an uploaded image must target. The light family takes any chip, as before. The power family
- * is ESP32-C2 only and checks the image header against the running chip revision.
+ * is ESP32-C2 only and the heater family is ESP32-C3 only; both check the image header against the running chip revision.
  */
 static pd_ota_chip_t ota_required_chip(void)
 {
 #ifdef PD_FAMILY_LIGHT
     return (pd_ota_chip_t){.chip_id = PD_OTA_CHIP_ANY, .revision = 0};
+#elif defined(PD_FAMILY_HEATER)
+    /* Running chip description. */
+    esp_chip_info_t info;
+
+    esp_chip_info(&info);
+    return (pd_ota_chip_t){.chip_id = (uint16_t)ESP_CHIP_ID_ESP32C3, .revision = info.revision};
 #else
     /* Running chip description. */
     esp_chip_info_t info;
@@ -1725,6 +1736,10 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/settings", .method = HTTP_POST, .handler = handle_settings_post},
     {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
+#ifdef PD_FAMILY_HEATER
+    /* The probe report is heater-only and sits before the /api wildcard. Safe mode serves no probe report. */
+    {.uri = "/api/probe", .method = HTTP_GET, .handler = pd_ext_probe},
+#endif
 #ifdef PD_FAMILY_POWER
     {.uri = "/cmd", .method = HTTP_POST, .handler = pd_ext_touch_cmd},
     {.uri = "/get_power", .method = HTTP_GET, .handler = pd_ext_touch_get_power},

@@ -1,11 +1,12 @@
-/* The page shell: header, the Beacon of a light product, the screens of the resolved family, the toast, and the confirm dialog. */
+/* The page shell: header, the Beacon of a light product, the screens of the resolved family, the toast, and the confirm dialog.
+ * Each family bundle keeps only its own screens: __PD_FAMILY__ drops the others at build time. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { lang, t, type Key } from './i18n';
 import { cfg, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
 import {
-  activity, circleAlert, house, loaderCircle, lightbulb, moon, power, settings, sun, x,
+  activity, circleAlert, flame, house, loaderCircle, lightbulb, moon, power, settings, sun, x,
 } from './icons';
 import { allowedScreen } from './lib/capabilities';
 import { Beacon } from './parts/Beacon';
@@ -14,6 +15,7 @@ import { Icon } from './parts/Icon';
 import { Note } from './parts/Note';
 import { Toast } from './parts/Toast';
 import { Device } from './screens/Device';
+import { HeaterSetup } from './screens/HeaterSetup';
 import { HomeAssistant } from './screens/HomeAssistant';
 import { Lights } from './screens/Lights';
 import { Power } from './screens/Power';
@@ -31,6 +33,8 @@ const TABS: { id: Screen; icon: string; label: Key }[] = [
 ];
 /* The power tabs in header order. */
 const PTABS: { id: Screen; icon: string; label: Key }[] = [{ id: 'power', icon: power, label: 'nav_power' }, TABS[2], TABS[3]];
+/* The heater tabs: the Settings page only. */
+const HTABS: { id: Screen; icon: string; label: Key }[] = [TABS[3]];
 /* The color-scheme meta element that the head script also sets. */
 const themeMeta = document.querySelector('meta[name="color-scheme"]') as HTMLMetaElement;
 /* The favicon link from the page head. */
@@ -103,7 +107,7 @@ export function App(): JSX.Element {
   const dark = isDark.value;
   const schemeLabel = t(dark ? 'to_light' : 'to_dark');
   /* tabs: the tabs of the resolved family; an unsupported product keeps Home Assistant and Settings; none while loading. */
-  const tabs = fam === 'power' ? PTABS : fam === 'light' ? TABS : fam === 'bad' ? TABS.slice(2) : [];
+  const tabs = fam === 'power' ? PTABS : fam === 'heater' ? HTABS : fam === 'light' ? TABS : fam === 'bad' ? TABS.slice(2) : [];
   /* The tab navigation. From 900px it renders in the header row; below it renders after <main> as the fixed bottom bar. */
   const nav = (
     <nav class="tabs" aria-label={t('nav_main')} ref={tabsRef}>
@@ -122,7 +126,7 @@ export function App(): JSX.Element {
       <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>{t('skip_main')}</a>
       <header class="top">
         {/* The product name and the hostname each shorten with an ellipsis when the row has no room left (style.css). */}
-        <div class="brand">{fam === 'power' ? <Icon i={power} /> : <i aria-hidden="true" />}<span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
+        <div class="brand">{fam === 'power' ? <Icon i={power} /> : fam === 'heater' ? <Icon i={flame} /> : <i aria-hidden="true" />}<span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         {isWide ? nav : null}
         <a
           class="iconbtn"
@@ -152,11 +156,11 @@ export function App(): JSX.Element {
           )
           : null}
         {__PD_FAMILY__ === 'power' && fam === 'power' ? <Power /> : null}
-        {fam === 'loading' ? null : <HomeAssistant />}
+        {fam === 'loading' || fam === 'heater' ? null : <HomeAssistant />}
         {fam === 'loading' ? null : <Device />}
-        {__PD_FAMILY__ === 'light'
-          ? fam === 'light' ? <Setup /> : null
-          : fam === 'power' ? <PowerSetup /> : null}
+        {__PD_FAMILY__ === 'light' && fam === 'light' ? <Setup /> : null}
+        {__PD_FAMILY__ === 'power' && fam === 'power' ? <PowerSetup /> : null}
+        {__PD_FAMILY__ === 'heater' && fam === 'heater' ? <HeaterSetup /> : null}
       </main>
       {isWide ? null : nav}
       <Toast />

@@ -1,0 +1,38 @@
+/**
+ * Panda Breath output owner: one task, one request queue of depth four, six completion slots with generations, a
+ * 20 ms sample period, and the task-watchdog subscription. It is the only normal caller of the pure state machine
+ * and of breath_outputs_apply(). No lock is held across a driver call, an ADC read, logging, or pd_state_touch().
+ * Owner: Breath product. Contract: contract.md sections 6.1, 6.4, 6.5, 6.6, and 10 slice 3.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+#include "breath_types.h"
+
+/**
+ * Starts the input and inventory adapters, then creates the owner task and waits up to one second for its first
+ * pass. The inventory is read once here, before any output admission. A failed input start is logged; the probe
+ * report still runs and heater admission stays refused.
+ */
+esp_err_t breath_control_start(void);
+/** Copies one coherent report snapshot. It performs no ADC conversion, flash read, output write, or wait for a test. */
+void breath_control_get(breath_probe_snapshot_t *out);
+/**
+ * Submits one request and waits at most 150 ms for admission or execution. Timed tests return 202 after the owner
+ * starts them. A 400, 409, or 503 changes no output.
+ */
+breath_result_t breath_control_request(const breath_request_t *request);
+/**
+ * Applies an OTA admission change. On start it bumps the kill generation, drives the heater and the LEDs low, and
+ * waits up to 200 ms for the owner; a missing acknowledgement still leaves the outputs off. A stopped upload
+ * reopens non-heater admission and restores no test.
+ */
+void breath_control_ota(bool active);
+/** Returns true while the owner runs. */
+bool breath_control_ready(void);
+/** Returns the fixed plain-language text of a result. Success results return an empty string. */
+const char *breath_result_text(breath_result_t result);

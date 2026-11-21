@@ -1,9 +1,10 @@
 /**
  * Selected product extension interface. The core calls these functions at fixed points. This build links
- * exactly one implementation: the light extension (pd_light_*.c) in a light build, or the power extension
- * (products/pwr/main) in a power build. The interface holds ordinary functions, not callbacks or tables.
+ * exactly one implementation: the light extension (pd_light_*.c) in a light build, the power extension
+ * (products/pwr/main) in a power build, or the heater probe extension (products/breath/main) in a heater build.
+ * The interface holds ordinary functions, not callbacks or tables.
  * Owner: core. The light extension implements it in pd_light_ext.c, pd_light_settings.c, pd_light_web.c, and
- * pd_light_ha.c. The power extension implements it in the product main component.
+ * pd_light_ha.c. The power and heater extensions implement it in the product main component.
  */
 #pragma once
 
@@ -20,8 +21,10 @@ typedef struct httpd_req httpd_req_t;
 /** Settings change bits that belong to the extension. Factory reset reports them with the core bits. */
 #ifdef PD_FAMILY_LIGHT
 #define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_LIGHT)
-#else
+#elif defined(PD_FAMILY_POWER)
 #define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_POWER | PD_CHG_TOUCH)
+#else
+#define PD_EXT_SETTINGS_CHANGE_MASK 0u
 #endif
 
 /** Result of one extension API command: the outcome, the HTTP status class, and the error text. */
@@ -156,10 +159,19 @@ const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index);
  * Tells the extension that an OTA upload starts or ends. On the power family the start call is a handshake: it closes
  * output-setting admission, pauses the owner, checkpoints its records, and returns after the owner acknowledged or a
  * bounded wait ended. A failed checkpoint is logged and does not stop the upload. The light family only notes the mode.
+ * The heater family shuts its outputs down for the restart: the start call forces the heater and blower off.
  */
 void pd_ext_ota(bool active);
 /** Runs the extension action of a short button press. */
 void pd_ext_button_short(void);
+
+#ifdef PD_FAMILY_HEATER
+/**
+ * Serves GET /api/probe: the read-only heater probe report. The core registers the route in the heater build only,
+ * before the /api wildcard, and not in safe mode. The product extension writes the document and answers the request.
+ */
+esp_err_t pd_ext_probe(httpd_req_t *req);
+#endif
 
 #ifdef PD_FAMILY_POWER
 /**

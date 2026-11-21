@@ -2,21 +2,22 @@
 
 ## Project Overview
 
-Community replacement firmware for BIGTREETECH Panda devices, built on ESP-IDF (C). One shared core serves two device families:
+Community replacement firmware for BIGTREETECH Panda devices, built on ESP-IDF (C). One shared core serves three device families:
 
 | Product slug | Family | Chip | Notes |
 | --- | --- | --- | --- |
 | `status` | `light` | ESP32-C3 | Panda Status V1 light bar. The supported product. |
 | `jetpack_v2` | `light` | ESP32-C3 | 12-pixel ring and a 4-pixel logo light. No audio. |
 | `pwr` | `power` | ESP32-C2 | Complete and running on the owner's PWR (owner report, 2026-11-16). AC relay, USB output, HLW8110 meter. Open hardware gaps are in `products/pwr/DESIGN.md` section 17. |
+| `breath` | `heater` | ESP32-C3 | Probe firmware for the Panda Breath chamber heater. Reports hardware facts on `GET /api/probe` and runs bounded manual output tests. No thermostat, printer link, or Home Assistant heater entity. Chamber-heater control is not supported. |
 
-Light products show Bambu Lab printer status or WLED DDP colors. All products serve a web UI and connect to Home Assistant over MQTT. A product directory or a mention in docs is **not** a support claim. Keep that wording in docs.
+Light products show Bambu Lab printer status or WLED DDP colors. All products serve a web UI. Light and power use the shared Home Assistant MQTT interface; the heater probe publishes no heater entity. A product directory or a mention in docs is **not** a support claim. Keep that wording in docs.
 
 ## Architecture & Data Flow
 
 - **Product descriptor.** `products/<slug>/main/app_main.c` defines one `static const pd_product_t` and calls `pd_start(&k_product)`. `pd_start` refuses a descriptor whose family differs from the build family (`pd.h`, `pd_app.c`).
 - **Boot order** (`pd_app.c`): NVS init (never erased), netif, event loop, `pd_state_init`, `pd_settings_init`, `PD_EXT_START_EARLY`, net, `PD_EXT_START_NETWORK_READY`, HA, web, `PD_EXT_START_LATE`, `pd_bootguard_arm`. Boot guard safe mode starts only net, `PD_EXT_START_SAFE`, and the safe web server.
-- **Family extension.** The core calls the plain functions in `components/pd_common/pd_ext.h` (`pd_ext_start`, `pd_ext_apply*`, `pd_ext_settings_*`, `pd_ext_state_*`, `pd_ext_command`, `pd_ext_ha_*`, `pd_ext_ota`, `pd_ext_touch_*`). The light implementation is in `pd_common` (`pd_light_ext.c`, `pd_light_web.c`, `pd_light_ha.c`). The power implementation is in `products/pwr/main/pwr_ext.c`. The power code is linked with `WHOLE_ARCHIVE` so the linker keeps the hook objects.
+- **Family extension.** The core calls the plain functions in `components/pd_common/pd_ext.h` (`pd_ext_start`, `pd_ext_apply*`, `pd_ext_settings_*`, `pd_ext_state_*`, `pd_ext_command`, `pd_ext_ha_*`, `pd_ext_ota`, `pd_ext_touch_*`). The light implementation is in `pd_common` (`pd_light_ext.c`, `pd_light_web.c`, `pd_light_ha.c`). The power implementation is in `products/pwr/main/pwr_ext.c`. The heater implementation is in `products/breath/main/breath_ext.c`, and the heater build registers `GET /api/probe` in the core. The power and heater product code is linked with `WHOLE_ARCHIVE` so the linker keeps the hook objects.
 - **Printer to LEDs:** `pd_bambu.c` (MQTT over TLS, port 8883) → `pd_printer_bambu_feed` merges into the snapshot (`pd_printer.c`) → the `ps_light` task at 30 fps calls `pd_printer_get` → `choose_plan` → `pd_fx` renders → WS2812 write (`pd_light.c`).
 - **DDP to LEDs:** the `pd_ddp.c` UDP task (port 4048) parses with `pd_ddp_parse.c` and publishes one committed frame. `choose_plan` returns `PLAN_STREAM` while the frame is fresh. The timeout is `PD_DDP_TIMEOUT_US`, 2.5 s.
 - **Writes:**
@@ -34,6 +35,7 @@ Light products show Bambu Lab printer status or WLED DDP colors. All products se
 | `components/pd_common/` | Shared core (boot guard, net, settings, web, OTA, HA MQTT, state, diag) and the light extension (light, fx, printer/Bambu, SSDP, relay, DDP, audio, fan, button). |
 | `products/<slug>/` | One product: `main/app_main.c`, `CMakeLists.txt`, `product.conf`, `partitions.csv`, `sdkconfig.defaults`, `install/`, `tools/`. |
 | `products/pwr/main/` | Power extension: `pwr_control`, `pwr_meter`, `pwr_protect`, `pwr_persist`, `pwr_touch` (ESP-NOW Panda Touch link), `pwr_indicator`, `pwr_web`, `pwr_ha`. |
+| `products/breath/main/` | Heater probe extension: `breath_web`, `breath_control`, `breath_outputs`, `breath_inputs`, `breath_inventory`, and the pure `breath_control_logic`, `breath_probe_logic`, and `breath_probe_json` units. |
 | `ui/` | Preact + TypeScript web UI (`src/api`, `src/screens`, `src/parts`, `src/lib`, `src/i18n` with `en`/`zh`), mock device server `devserver.py`. |
 | `test/host/<suite>/` | Host C tests. Each suite has its own `run.sh`, stubs, and vendored deps. |
 | `test/tools/` | Offline tests for `tools/` and product scripts, using stubbed binaries. |
@@ -45,7 +47,7 @@ Generated and ignored: `build/`, `dist/`, `ui/dist/`, `ui/node_modules/`, `produ
 
 ## Development Commands
 
-Run from the repository root. `<product>` is `status`, `jetpack_v2`, or `pwr`.
+Run from the repository root. `<product>` is `status`, `jetpack_v2`, `pwr`, or `breath`.
 
 ```bash
 ./tools/build.sh <product> [fullclean]      # bun UI build, then idf.py in docker espressif/idf:v5.5.5
@@ -53,9 +55,9 @@ Run from the repository root. `<product>` is `status`, `jetpack_v2`, or `pwr`.
 ./tools/install-from-stock.sh <product> <host>   # host is required; dispatches to products/<p>/tools/
 ./tools/restore-stock.sh <product> [host]
 
-cd ui && bun install --frozen-lockfile && bun run build   # tsc --noEmit + two vite builds → www/<family>/index.html.gz
+cd ui && bun install --frozen-lockfile && bun run build   # tsc --noEmit + three vite builds (light, power, heater) → www/<family>/index.html.gz
 cd ui && bun run dev                                    # Vite proxies /api, /ota, /ws to :8080
-python3 ui/devserver.py [--product status|jetpack|pwr]  # in-memory mock device on :8080
+python3 ui/devserver.py [--product status|jetpack|pwr|breath]  # in-memory mock device on :8080
 ```
 
 - Build output: `dist/<product>/<project>.bin`, `SHA256SUMS.txt`, and `<project>-<version>.zip`. The build fails when the image is larger than the `app0` row in `partitions.csv`.
@@ -66,13 +68,13 @@ python3 ui/devserver.py [--product status|jetpack|pwr]  # in-memory mock device 
 ## Code Conventions & Common Patterns
 
 - **Split pure logic from ESP glue.** Host-testable units use only standard C headers: `*_parse.c`, `*_logic.c`, `*_codec.c`, `*_policy.c`, `*_dsp.c`, `pd_ota_check.c`, `pd_bootguard.c`, `pd_fx.c`, `pwr_protect.c`, `pwr_persist.c`. Task, driver, `*_ext.c`, `*_web.c`, and `*_ha.c` files hold ESP-IDF code. Put new decision logic in a pure file and test it on the host.
-- **Naming.** Use the `pd_` prefix in shared code and `pwr_` in power product code. Name task-private cross-file headers `*_internal.h` (`pd_ha_internal.h`, `pd_web_internal.h`). Log tags are `static const char *TAG = "ps_<module>"` in the core (`ps_light`, `ps_ha`) and `"pwr_<module>"` in power code.
-- **Family switches.** `PD_FAMILY` (`light` or `power`) is set in the product `CMakeLists.txt` before the IDF include. It defines `PD_FAMILY_LIGHT=1` or `PD_FAMILY_POWER=1` and selects the source list in `components/pd_common/CMakeLists.txt`.
+- **Naming.** Use the `pd_` prefix in shared code, `pwr_` in power product code, and `breath_` in heater product code. Name task-private cross-file headers `*_internal.h` (`pd_ha_internal.h`, `pd_web_internal.h`). Log tags are `static const char *TAG = "ps_<module>"` in the core (`ps_light`, `ps_ha`) and `"pwr_<module>"` in power code.
+- **Family switches.** `PD_FAMILY` (`light`, `power`, or `heater`) is set in the product `CMakeLists.txt` before the IDF include. It defines `PD_FAMILY_LIGHT=1`, `PD_FAMILY_POWER=1`, or `PD_FAMILY_HEATER=1` and selects the source list in `components/pd_common/CMakeLists.txt`.
 - **Concurrency.** Each owning module has one task and one mutex. Its state is `static` and private to the module. Never hold a lock while you call another module. Settings use two locks: `s_wr` serializes validate and write, and `s_lock` guards the in-memory copy.
 - **Memory.** Stack sizes are named constants with a reason. Example: the `ps_ha` stack is 8192 on light and 7168 on power. Put large buffers in `static` storage, not on task stacks. The HTTP task stack is 6144 bytes, so `CJSON_NESTING_LIMIT=16`. On ESP32-C2, newlib nano format is off. Do not add `%lld` without a check.
 - **Errors.** Return `esp_err_t`. Log with `ESP_LOGE/W(TAG, "...: %s", esp_err_to_name(err))` and continue. `check_start()` in `pd_app.c` keeps one failed module from stopping the boot. API errors are plain text in `pd_ext_command_result_t.error[96]`.
 - **Comments.** Each file starts with a block comment that names its purpose, owner, and contract. Every file-scope variable has a doc comment. Locals use trailing `/**< ... */` comments.
-- **UI.** Use strict TypeScript and Preact JSX. Each family has its own single inlined bundle, gzipped by `ui/pack.cjs` with a **96 KiB limit per bundle**. The build mode selects the family and drops the screens of the other family. Put all UI copy in `ui/src/i18n/en.ts` and `zh.ts`. Follow `.interface-design/system.md`.
+- **UI.** Use strict TypeScript and Preact JSX. Each family has its own single inlined bundle, gzipped by `ui/pack.cjs` with a **96 KiB limit per bundle**. The build mode selects the family and drops the screens of the other families. Put all UI copy in `ui/src/i18n/en.ts` and `zh.ts`. Follow `.interface-design/system.md`.
 - No linter or formatter config exists (no ESLint, Prettier, or clang-format). Match the style of the surrounding code.
 
 ## Important Files
@@ -97,7 +99,7 @@ python3 ui/devserver.py [--product status|jetpack|pwr]  # in-memory mock device 
 ## Testing & QA
 
 ```bash
-bash test/host/<suite>/run.sh     # audio bootguard ddp fx light ota printer relay settings pwr_*
+bash test/host/<suite>/run.sh     # audio bootguard breath_* ddp fx heater_settings light ota printer relay settings pwr_*
 bash test/tools/run.sh            # offline script tests; prints "passed: N, failed: M"
 python3 -m unittest discover -s ui -p 'test_devserver.py'
 cd ui && bun test src/lib && bunx tsc --noEmit

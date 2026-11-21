@@ -781,6 +781,8 @@ export const zh: Partial<Record<Key, string>> = {
   grp_power: '电源设置',
   grp_touch: 'Panda Touch',
   cf_freset_pwr: '这会清除 Wi-Fi、Home Assistant 和电源设置。电量累计、继电器上次状态和保护锁定会保留。设备随后重新开启热点，以便重新设置。',
+  cf_restart_p_heater: '正在运行的输出测试会停止。重启后加热器和风机保持关闭。设置会保留。',
+  cf_factory_reset_p_heater: '这会清除本固件的 Wi-Fi 和设备设置。原厂固件的设置会保留。设备随后重新开启热点以便重新设置。',
   k_button: '按钮',
   k_binary: '二元传感器',
   ha_state_topic: '状态主题',

@@ -789,6 +789,8 @@ export const en = {
   grp_power: 'Power settings',
   grp_touch: 'Panda Touch',
   cf_freset_pwr: 'This erases the Wi-Fi, Home Assistant, and power settings. The energy total, the last relay state, and a protection lockout stay. The device then restarts its hotspot for a new setup.',
+  cf_restart_p_heater: 'A running output test stops. The heater and blower stay off after the restart. Your settings stay.',
+  cf_factory_reset_p_heater: 'This erases the Wi-Fi and device settings of this firmware. The stock firmware settings stay. The device then restarts its hotspot for a new setup.',
   k_button: 'button',
   k_binary: 'binary sensor',
   ha_state_topic: 'State topic',

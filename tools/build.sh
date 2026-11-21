@@ -16,7 +16,7 @@ source "$HERE/tools/product.sh"
 product_load "${1:-}" || exit 1
 # Byte order for every glob below, so the package order does not depend on the caller locale.
 LC_COLLATE=C
-# Product family from the one `set(PD_FAMILY <light|power>)` line of products/<product>/CMakeLists.txt. The line may be
+# Product family from the one `set(PD_FAMILY <light|power|heater>)` line of products/<product>/CMakeLists.txt. The line may be
 # absent (the family is then light); any other form of that line is an error before any external work.
 FAMILY=light
 FAMILY_LINES=()
@@ -25,8 +25,8 @@ while IFS= read -r LINE || [ -n "$LINE" ]; do
 done <"$PDIR/CMakeLists.txt"
 if [ "${#FAMILY_LINES[@]}" -gt 1 ]; then echo "ERROR: $PDIR/CMakeLists.txt has more than one set(PD_FAMILY ...) line"; exit 1; fi
 if [ "${#FAMILY_LINES[@]}" -eq 1 ]; then
-    [[ "${FAMILY_LINES[0]}" =~ ^set\(PD_FAMILY[[:space:]]+(light|power)\)[[:space:]]*$ ]] || {
-        echo "ERROR: $PDIR/CMakeLists.txt needs set(PD_FAMILY light) or set(PD_FAMILY power)"; exit 1
+    [[ "${FAMILY_LINES[0]}" =~ ^set\(PD_FAMILY[[:space:]]+(light|power|heater)\)[[:space:]]*$ ]] || {
+        echo "ERROR: $PDIR/CMakeLists.txt needs set(PD_FAMILY light), set(PD_FAMILY power), or set(PD_FAMILY heater)"; exit 1
     }
     FAMILY="${BASH_REMATCH[1]}"
 fi

@@ -1,2 +1,2 @@
-/* The product family of this build, replaced by Vite from --mode light or --mode power. */
-declare const __PD_FAMILY__: 'light' | 'power';
+/* The product family of this build, replaced by Vite from --mode light, --mode power, or --mode heater. */
+declare const __PD_FAMILY__: 'light' | 'power' | 'heater';

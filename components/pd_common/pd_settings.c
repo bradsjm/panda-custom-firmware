@@ -738,6 +738,13 @@ esp_err_t pd_settings_factory_reset(void)
         if (err == ESP_ERR_NVS_NOT_FOUND) {
             err = ESP_OK;
         }
+#elif defined(PD_FAMILY_HEATER)
+        /* The boot guard keeps its boot history in the same namespace. A factory reset must keep that history, so it deletes the
+         * settings record only. */
+        err = nvs_erase_key(h, PD_NVS_KEY);
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        }
 #else
         /* Only the namespace "psfw" is erased. The stock namespace is never opened. */
         err = nvs_erase_all(h);

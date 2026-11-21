@@ -7,7 +7,8 @@
 # gen_corpus.py writes a corpus of product.conf and CMakeLists.txt files with expected results from an independent model.
 # fake_stock_ws.py serves the stock Jetpack v2 /ws and POST /ota flow on 127.0.0.1 for the upload client tests.
 # Sections 9b and 13 cover the family-aware packaging and the PWR product files, install, and restore scripts. They send
-# SIGTERM to a script whose curl stub hangs, and they use synthetic ESP32-C2 images with valid checksums.
+# SIGTERM to a script whose curl stub hangs, and they use synthetic ESP32-C2 images with valid checksums. Section 14
+# runs test/tools/test_breath.sh, which has its own loopback fixture, stub curl, and synthetic ESP32-C3 images.
 # Justification rule: each numbered group names the contract it protects, a plausible defect it detects, and the stronger
 # coverage that is absent. test/host/ota/test_ota.c builds a synthetic image head and checks the project field only.
 # It therefore validates image-head handling only. For shell code, these tests are the only coverage for product
@@ -1125,6 +1126,18 @@ t_has "pwr restore keeps the pinned hash" "$(cat "$ROOT/products/pwr/tools/resto
 t_eq "pwr restore pins one URL" "$(grep -c 'raw.githubusercontent.com/bigtreetech/PandaPWR/master/Firmware/1.0.0.1/panda_pwr-v1.0.0.1.bin' "$ROOT/products/pwr/tools/restore-stock.sh")" "1"
 t_eq "pwr install holds no download URL" "$(grep -c 'https://' "$ROOT/products/pwr/tools/install-from-stock.sh")" "0"
 t_eq "pwr scripts reference no Jetpack or Status access point address" "$(grep -c '192.168.254.1' "$ROOT/products/pwr/tools/install-from-stock.sh" "$ROOT/products/pwr/tools/restore-stock.sh" | grep -vc ':0$')" "0"
+
+# ---- 14. Breath probe tools ------------------------------------------------------------------------------------------------
+# Contract: contract.md sections 9.1 to 9.6, with amendment A3 replacing stock recognition. The Breath suite covers the
+# C3 image rules, HTTP-only stock recognition (plain and gzip), one raw POST /ota with both headers, the pinned-hash
+# restore before device access, the GET-only report, and the credential rule.
+# Defect: an unvalidated or repeated upload, a redirect or multipart upload, a hash check after device access, a
+# leftover download, a report that writes, a credential sentinel in output, or a PWR request.
+# Gap: the suite runs its own loopback fixture and its own stub curl. It does not download the pinned stock file, contact
+# a device, or exercise the real 300 s boot time. The Breath host suites and the firmware build are separate.
+OUT=$(cd / && PATH="$REAL_PATH" timeout 120 bash "$ROOT/test/tools/test_breath.sh" 2>&1); RC=$?
+t_rc "breath tool suite passes" 0
+t_has "breath tool suite reports no failure" "$OUT" "failed: 0"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -168,8 +168,11 @@ export interface PowerSettings extends CoreSettings {
   pwr: PwrSettings;
 }
 
-/* The settings document of either family. */
-export type DeviceSettings = Settings | PowerSettings;
+/* Settings document of a heater product from GET /api/settings, without credentials: the core members only. */
+export type HeaterSettings = CoreSettings;
+
+/* The settings document of any family. */
+export type DeviceSettings = Settings | PowerSettings | HeaterSettings;
 
 /* The printer part of the state document. */
 export interface PrinterState {
@@ -288,6 +291,9 @@ export interface PowerState extends CoreState {
   power: PowerSnap;
 }
 
+/* State document of a heater product from GET /api/state and the WebSocket state message: the core members only. */
+export type HeaterState = CoreState;
+
 /* GET /api/power/history answer of a power product: the active power of the last 60 s, one entry per second (products/pwr/API.md). */
 export interface PowerHistory {
   /* The seconds between two entries. Always 1. */
@@ -297,8 +303,8 @@ export interface PowerHistory {
   power_w: (number | null)[];
 }
 
-/* The state document of either family. */
-export type DeviceState = State | PowerState;
+/* The state document of any family. */
+export type DeviceState = State | PowerState | HeaterState;
 
 /* One app slot beside the running one. */
 interface Slot {
@@ -325,6 +331,10 @@ export interface Features {
   power?: boolean;
   /* True when the Panda Touch link exists. It does not change with the link state. */
   touch?: boolean;
+  /* The heater family flag. */
+  heater?: boolean;
+  /* True when the probe report route of a heater product exists. The UI does not read the report. */
+  probe?: boolean;
 }
 
 /* Firmware identity and capabilities from GET /api/info. */

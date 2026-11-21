@@ -32,6 +32,8 @@ type Busy = '' | 'ap' | 'host';
 const SLOT_MAX = 0x1f0000;
 /* Largest app image that fits one app slot on a power product: 0x140000 bytes. */
 const PSLOT_MAX = 0x140000;
+/* Largest app image that fits one app slot on a heater product: 0x1E0000 bytes. */
+const HSLOT_MAX = 0x1e0000;
 
 /* Returns true when the value names a settings group. */
 const isGroup = (g: string): g is Group => GROUPS.some(x => x === g);
@@ -157,9 +159,10 @@ export function Device(): JSX.Element | null {
     setOpenIds(o => withOpen(o, id, true));
     scrollToGroup(id);
   }, [onDev, devSection.value, deviceCfg.value, deviceState.value]);
-  /* c, s: the core settings and state documents; pw: true on a power product. */
+  /* c, s: the core settings and state documents; pw: true on a power product; ht: true on a heater product, which has no settings file. */
   const c = deviceCfg.value, s = deviceState.value;
   const pw = family.value === 'power';
+  const ht = family.value === 'heater';
   if (!c || !s) return null;
   /* W: the Wi-Fi state; inf: the firmware identity. */
   const W = s.wifi;
@@ -477,7 +480,7 @@ export function Device(): JSX.Element | null {
       setFwNote({ text: t('fw_not_app'), tone: 'bad' });
       return;
     }
-    if (f.size > (pw ? PSLOT_MAX : SLOT_MAX)) {
+    if (f.size > (pw ? PSLOT_MAX : ht ? HSLOT_MAX : SLOT_MAX)) {
       setFwNote({ text: t('fw_too_big'), tone: 'bad' });
       return;
     }
@@ -660,23 +663,26 @@ export function Device(): JSX.Element | null {
           </div>
         </div>
       </Section>
-      <Section id="grpFile" title={t('sfile')} open={openIds.has('grpFile')} onToggle={toggle}>
-        <div class="panel">
-          <div class="row"><Icon i={save} /><div class="grow"><b>{t('sfile_title')}</b><small>{t('sfile_hint')}</small></div></div>
-          <div class="row">
-            <div class="grow"><b id="expCredL">{t('exp_cred')}</b><small>{t('exp_cred_hint')}</small></div>
-            <input type="checkbox" role="switch" id="expCred" aria-labelledby="expCredL" checked={expCred} onChange={e => setExpCred(e.currentTarget.checked)} />
+      {/* A heater product has no settings file: its settings are Wi-Fi and the device name only. */}
+      {ht ? null : (
+        <Section id="grpFile" title={t('sfile')} open={openIds.has('grpFile')} onToggle={toggle}>
+          <div class="panel">
+            <div class="row"><Icon i={save} /><div class="grow"><b>{t('sfile_title')}</b><small>{t('sfile_hint')}</small></div></div>
+            <div class="row">
+              <div class="grow"><b id="expCredL">{t('exp_cred')}</b><small>{t('exp_cred_hint')}</small></div>
+              <input type="checkbox" role="switch" id="expCred" aria-labelledby="expCredL" checked={expCred} onChange={e => setExpCred(e.currentTarget.checked)} />
+            </div>
+            <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
+              <button class="btn sm" type="button" id="exp" onClick={() => { void exportFile(); }}><Icon i={download} /><span>{t('export')}</span></button>
+              <label class="btn sm">
+                <Icon i={upload} /><span>{t('import')}</span>
+                <input type="file" accept=".json,application/json" class="vh" id="imp" onChange={e => { void importFile(e); }} />
+              </label>
+              <span class={`msg${impNote.tone ? ' ' + impNote.tone : ''}`} id="impMsg" role="status">{impNote.text}</span>
+            </div>
           </div>
-          <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-            <button class="btn sm" type="button" id="exp" onClick={() => { void exportFile(); }}><Icon i={download} /><span>{t('export')}</span></button>
-            <label class="btn sm">
-              <Icon i={upload} /><span>{t('import')}</span>
-              <input type="file" accept=".json,application/json" class="vh" id="imp" onChange={e => { void importFile(e); }} />
-            </label>
-            <span class={`msg${impNote.tone ? ' ' + impNote.tone : ''}`} id="impMsg" role="status">{impNote.text}</span>
-          </div>
-        </div>
-      </Section>
+        </Section>
+      )}
       <Section id="grpLog" title={t('log')} value={sumLog} open={openIds.has('grpLog')} onToggle={toggle}>
         <div class="panel">
           <div class="row">

@@ -1,16 +1,16 @@
 # Shared code of all Panda products: a core (settings, state, network, button, Home Assistant, diagnostics, web, boot guard)
 # and the light extension (light, printer, relay, DDP, audio). The core links into every product. The light extension
-# links into the light family only. A power product supplies its own extension in its main component.
-# Each product CMakeLists.txt sets PD_FAMILY to light or power before it includes the ESP-IDF project file.
+# links into the light family only. A power or heater product supplies its own extension in its main component.
+# Each product CMakeLists.txt sets PD_FAMILY to light, power, or heater before it includes the ESP-IDF project file.
 
 # ESP-IDF reads every component CMakeLists.txt once in an early expansion pass that runs without the project
 # variables. The family is checked and used only in the real configuration pass.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(NOT DEFINED PD_FAMILY)
-        message(FATAL_ERROR "PD_FAMILY is not set. Add set(PD_FAMILY light) or set(PD_FAMILY power) before the project include.")
+        message(FATAL_ERROR "PD_FAMILY is not set. Add set(PD_FAMILY light), set(PD_FAMILY power), or set(PD_FAMILY heater) before the project include.")
     endif()
-    if(NOT (PD_FAMILY STREQUAL "light" OR PD_FAMILY STREQUAL "power"))
-        message(FATAL_ERROR "PD_FAMILY is '${PD_FAMILY}'. It must be exactly 'light' or 'power'.")
+    if(NOT (PD_FAMILY STREQUAL "light" OR PD_FAMILY STREQUAL "power" OR PD_FAMILY STREQUAL "heater"))
+        message(FATAL_ERROR "PD_FAMILY is '${PD_FAMILY}'. It must be exactly 'light', 'power', or 'heater'.")
     endif()
 endif()
 
@@ -69,6 +69,9 @@ if(CMAKE_BUILD_EARLY_EXPANSION OR PD_FAMILY STREQUAL "light")
 elseif(PD_FAMILY STREQUAL "power")
     # Pure Touch channel and access-point policy of pd_net.c. Only the power family builds it.
     list(APPEND PD_SRCS "pd_net_policy.c")
+elseif(PD_FAMILY STREQUAL "heater")
+    # The heater network code reuses the quiet background-join rule from this pure policy file, without the Touch manager.
+    list(APPEND PD_SRCS "pd_net_policy.c")
 endif()
 
 idf_component_register(
@@ -82,10 +85,13 @@ idf_component_register(
 )
 
 # Exactly one family macro for every source that includes pd.h. The power family also puts the product main
-# directory on the include path, because pd.h includes pwr_types.h from it.
+# directory on the include path, because pd.h includes pwr_types.h from it. The heater public core types need no
+# product include directory.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(PD_FAMILY STREQUAL "light")
         target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_LIGHT=1)
+    elseif(PD_FAMILY STREQUAL "heater")
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_HEATER=1)
     else()
         idf_build_get_property(project_dir PROJECT_DIR)
         target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_POWER=1)

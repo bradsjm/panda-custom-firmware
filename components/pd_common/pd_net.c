@@ -41,6 +41,10 @@
 #include "mdns.h"
 
 #include "pd.h"
+#ifdef PD_FAMILY_HEATER
+/* The heater family reuses the quiet background-join rule of the power family, without the Touch manager. */
+#include "pd_net_policy.h"
+#endif
 
 /** Log tag of this module. */
 static const char *TAG = "ps_net";
@@ -1361,6 +1365,10 @@ static void net_tick(void)
     } else if (background) {
         s_gate_logged = false;
     }
+#elif defined(PD_FAMILY_HEATER)
+    /* The heater setup wizard saves setup_done, but a saved network must reconnect after a restart before the setup finishes.
+     * The gate waits only while a hotspot client is connected or the hotspot was busy recently, so no explicit join is needed. */
+    background = pd_netpol_background_join_ok(on, clients, now, s_ap_quiet_us, AP_OFF_DELAY_US);
 #else
     background = !(on && (!c.setup_done || clients > 0 || (now - s_ap_quiet_us) < AP_OFF_DELAY_US));
 #endif

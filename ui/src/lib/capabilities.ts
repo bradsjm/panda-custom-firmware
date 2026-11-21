@@ -1,12 +1,13 @@
 /* Product family resolution from /api/info features and the device documents, and the route guard. Pure, with no store access. */
-import type { DeviceSettings, DeviceState, Features, PowerSettings, PowerState, Settings, State } from '../api/types';
+import type { DeviceSettings, DeviceState, Features, HeaterSettings, HeaterState, PowerSettings, PowerState, Settings, State } from '../api/types';
 
-/* The resolved product family: light, power, loading while the identity is unknown, or bad for an unsupported document. */
-export type Family = 'light' | 'power' | 'loading' | 'bad';
+/* The resolved product family: light, power, heater, loading while the identity is unknown, or bad for an unsupported document. */
+export type Family = 'light' | 'power' | 'heater' | 'loading' | 'bad';
 /* The resolved family capabilities. */
 export interface Caps {
   light: boolean;
   power: boolean;
+  heater: boolean;
   touch: boolean;
 }
 
@@ -24,35 +25,51 @@ export const isLightState = (d: DeviceState | null): d is State => has(d, 'wifi'
 /* Returns true when a document is a power state document without light members. */
 export const isPowerState = (d: DeviceState | null): d is PowerState =>
   has(d, 'wifi', 'ha', 'power') && has((d as PowerState).power, 'meter', 'touch', 'protect') && !('light' in d!);
+/* The root members of the light and power documents. A heater document has none of them. */
+const FOREIGN = ['light', 'printer', 'pwr', 'power'];
+/* Returns true when a document is a heater settings document: the core members and no light or power member. */
+export const isHeaterCfg = (d: DeviceSettings | null): d is HeaterSettings => has(d, 'device', 'wifi', 'ha') && FOREIGN.every(k => !(k in d!));
+/* Returns true when a document is a heater state document: the core members and no light or power member. */
+export const isHeaterState = (d: DeviceState | null): d is HeaterState => has(d, 'wifi', 'ha') && FOREIGN.every(k => !(k in d!));
+
+/* The family keys of the features object. touch is a power capability, not a family of its own. */
+const FAMILY_KEYS = ['light', 'power', 'heater', 'touch'] as const;
 
 /* Resolves the family flags. No features object, or one without any family key, is a light product.
- * Explicit keys are authoritative. A contradictory or unknown set returns null. */
+ * Explicit keys are authoritative: exactly one of light, power, and heater is true, and touch needs power. A contradictory or
+ * unknown set returns null. */
 export function resolveCaps(f: Partial<Features> | null | undefined): Caps | null {
-  if (!isObj(f) || !('light' in f || 'power' in f || 'touch' in f)) return { light: true, power: false, touch: false };
+  if (!isObj(f) || !FAMILY_KEYS.some(k => k in f)) return { light: true, power: false, heater: false, touch: false };
   /* b: true when every present family key is a boolean. */
-  const b = (['light', 'power', 'touch'] as const).every(k => !(k in f) || typeof f[k] === 'boolean');
-  /* l, p: the explicit family flags. */
-  const l = f.light === true, p = f.power === true;
-  if (!b || l === p || (f.touch === true && !p)) return null;
-  return { light: l, power: p, touch: f.touch === true };
+  const b = FAMILY_KEYS.every(k => !(k in f) || typeof f[k] === 'boolean');
+  /* l, p, h: the explicit family flags. */
+  const l = f.light === true, p = f.power === true, h = f.heater === true;
+  if (!b || Number(l) + Number(p) + Number(h) !== 1 || (f.touch === true && !p)) return null;
+  return { light: l, power: p, heater: h, touch: f.touch === true };
 }
 
-/* Resolves the family from the identity and the documents. Without an identity, power documents wait for it,
+/* Resolves the family from the identity and the documents. Without an identity, power and heater documents wait for it,
  * and light documents keep the old-firmware light fallback. A family needs its own documents. */
 export function resolveFamily(f: Partial<Features> | null | undefined, known: boolean, c: DeviceSettings | null, s: DeviceState | null): Family {
   if (!c || !s) return 'loading';
-  if (!known) return isLightCfg(c) && isLightState(s) ? 'light' : isPowerCfg(c) || isPowerState(s) ? 'loading' : 'bad';
+  if (!known) {
+    if (isLightCfg(c) && isLightState(s)) return 'light';
+    return isPowerCfg(c) || isPowerState(s) || (isHeaterCfg(c) && isHeaterState(s)) ? 'loading' : 'bad';
+  }
   /* k: the capabilities. */
   const k = resolveCaps(f);
   if (k?.light) return isLightCfg(c) && isLightState(s) ? 'light' : 'bad';
   if (k?.power) return isPowerCfg(c) && isPowerState(s) ? 'power' : 'bad';
+  if (k?.heater) return isHeaterCfg(c) && isHeaterState(s) ? 'heater' : 'bad';
   return 'bad';
 }
 
-/* The routes of each family and its home. An unsupported product keeps only the common settings pages. */
+/* The routes of each family and its home, the first entry. An unsupported product keeps only the common settings pages. A heater
+ * product has the Device settings page and the setup wizard only. */
 const ROUTES: Record<Family, string[]> = {
   light: ['status', 'lights', 'plights', 'ha', 'device', 'setup'],
   power: ['power', 'ha', 'device', 'setup'],
+  heater: ['device', 'setup'],
   bad: ['device', 'ha'],
   loading: [],
 };

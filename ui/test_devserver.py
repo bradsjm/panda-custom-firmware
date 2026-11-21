@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of the power mock of ui/devserver.py: the model, the settings rules, the command statuses, and the HTTP route table.
+"""Tests of the power and heater mocks of ui/devserver.py: the model, the settings rules, the command statuses, and the HTTP route table.
 
 Run from the repository root: python3 -m unittest discover -s ui -p 'test_devserver.py'
 
@@ -1102,6 +1102,86 @@ class HttpRoutes(unittest.TestCase):
             self.fail("no redirect")
         except urllib.error.HTTPError as e:
             self.assertEqual((e.code, e.headers["Location"]), (302, "http://192.168.254.1/"))
+
+
+class HeaterMockRoutes(unittest.TestCase):
+    """Contract: --product breath serves what the heater probe firmware serves to the UI (products/breath/API.md): /api/info with the
+    heater family flags and no light members, core-only settings and state documents, a 400 for a foreign settings root member with
+    nothing changed, a 404 for a power command and for the power routes, the 0x1E0000 OTA slot, and the heater bundle
+    components/pd_common/www/heater/index.html.gz at /.
+    Defect: the mock serves the power or light bundle, or leaks a pwr or power member, so a browser run of --product breath checks a
+    page or document that the heater firmware does not ship; or it accepts a power setting or command that the firmware refuses.
+    Why no stronger test: the existing mock tests cover status, jetpack, and pwr only, and the heater firmware cannot run here."""
+
+    # The request helper of the power route tests.
+    call = HttpRoutes.call
+
+    @classmethod
+    def setUpClass(cls):
+        """Starts the handler on a free port with a heater mock."""
+        ds.ARGS = Namespace(no_ws=True)
+        ds.PRODUCT = ds.PRODUCTS["breath"]
+        ds.MOCK = ds.HeaterMock(True)
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), ds.Handler)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        """Stops the server."""
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        """Gives each test a fresh heater mock of a fresh device."""
+        ds.MOCK = ds.HeaterMock(True)
+
+    def test_info_and_documents_are_heater_core_only(self):
+        """/api/info names the heater family; settings and state hold the core members only."""
+        code, _, info = self.call("GET", "/api/info")
+        self.assertEqual(code, 200)
+        self.assertEqual({k: info["features"].get(k) for k in ("light", "power", "touch", "heater", "probe")},
+                         {"light": False, "power": False, "touch": False, "heater": True, "probe": True})
+        self.assertEqual((info["family"], info["app_slot_bytes"], info["project"]), ("heater", 1966080, "panda_breath_open"))
+        self.assertEqual(sorted(self.call("GET", "/api/settings")[2]), ["device", "ha", "version", "wifi"])
+        self.assertEqual(sorted(self.call("GET", "/api/state")[2]), ["ha", "log_seq", "setup_done", "uptime_s", "wifi"])
+
+    def test_foreign_settings_and_power_commands_are_refused(self):
+        """Every foreign root member returns 400 and changes nothing; power commands return 404; core settings save."""
+        before = self.call("GET", "/api/settings")[2]
+        for key in ("light", "source", "printer", "pwr", "power", "touch", "heater", "probe"):
+            code, _, body = self.call("POST", "/api/settings", {key: {}, "device": {"setup_done": True}})
+            self.assertEqual((code, body["ok"]), (400, False), key)
+        self.assertEqual(self.call("GET", "/api/settings")[2], before)
+        # The power owner commands of products/pwr/API.md, written out so a command dropped from the mock list still fails here.
+        for name in ("relay_set", "usb1_set", "follow_set", "auto_off_set", "countdown_start", "countdown_cancel", "energy_reset",
+                     "protect_trip", "protect_profile_reset", "touch_bind_start", "touch_unbind"):
+            self.assertEqual(self.call("POST", "/api/command", {"cmd": name, "on": True})[0], 404, name)
+        self.assertEqual(self.call("POST", "/api/settings", {"device": {"setup_done": True}})[0], 200)
+        self.assertTrue(self.call("GET", "/api/settings")[2]["device"]["setup_done"])
+
+    def test_power_routes_are_absent(self):
+        """The power history route answers the JSON 404 of an absent API path."""
+        self.assertEqual(self.call("GET", "/api/power/history")[0], 404)
+
+    def test_ota_slot_is_the_heater_slot(self):
+        """POST /ota takes an image of exactly 0x1E0000 bytes and refuses one byte more."""
+        ok = b"\xe9" + bytes(0x1E0000 - 1)
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/ota", data=ok + b"\0", method="POST", headers={"OTA-Type": "ota_fw"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(e.exception.code, 400)
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/ota", data=ok, method="POST", headers={"OTA-Type": "ota_fw"})
+        self.assertEqual(urllib.request.urlopen(req, timeout=10).status, 200)
+
+    def test_root_serves_the_heater_bundle(self):
+        """GET / serves the heater bundle bytes with Content-Encoding gzip when the bundle is built."""
+        page = ds.page_path("heater")  # The heater UI bundle.
+        if not page.exists():
+            self.skipTest("UI not built")
+        code, headers, body = self.call("GET", "/")
+        self.assertEqual((code, headers["Content-Encoding"]), (200, "gzip"))
+        self.assertEqual(body, page.read_bytes())
 
 
 if __name__ == "__main__":

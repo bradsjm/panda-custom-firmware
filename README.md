@@ -11,7 +11,7 @@ directory per product. A directory or a mention in these notes is not a support 
 | `status`     | Supported. The current product.                                                             | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md).                                                                                                                                                                                                                                                                                                                                                         |
 | `jetpack_v2` | Panda Jetpack v2. Light firmware, version 0.2.0, installed and checked on the owner's unit. | Shared light firmware with a 12-pixel ring and a separate 4-pixel logo light. It shows printer status, works with Home Assistant over MQTT, and keeps network and device settings. It has no audio. The fan speed uses a local PWM input, and read-only diagnostics are on. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md).                                                                                                                                                                                                                                                             |
 | `pwr`        | Power firmware. Complete and running on the owner's PWR.                                    | Panda PWR on ESP32-C2: AC relay and USB1 output, HLW8110 metering, protection, and the shared core. Phase 5 has an API, a Home Assistant interface, a Panda Touch ESP-NOW link that has an ESP32-S3 bench result only, and the shared web UI with a Power page and a PWR setup wizard. It drives a status LED (decoded from the stock image, not seen on a device) and a button on GPIO10 (neither seen on a device). The owner considers it complete, and it runs on the owner's PWR (owner report, 2026-11-16). Gap G2 (relay state during reset) is still open. See [`products/pwr/README.md`](products/pwr/README.md) and its [API contract](products/pwr/API.md). |
-| Panda Breath | Candidate future product.                                                                   | Not supported. There is no build target or install path. `docs/hardware-breath.md` records stock firmware and DragonBreath evidence, not support or validation.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `breath`     | Probe firmware. Chamber-heater control is not supported.                                       | Panda Breath on ESP32-C3: a probe-only build that reports hardware facts on `GET /api/probe` and runs bounded manual LED, blower, and one-per-boot heater tests. It has no thermostat, no printer link, and no Home Assistant heater entity. The heater active level is inferred. See [`products/breath/README.md`](products/breath/README.md), its [API contract](products/breath/API.md), and the [install and probe procedure](products/breath/install/INSTALL.md). |
 
 
 Each product version is `PROJECT_VER` in its own `CMakeLists.txt`. Do not copy the current version into
@@ -30,10 +30,10 @@ Shared source:
 
 | Path                    | Content                                                                                                       |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `components/pd_common/` | Shared core for both families, the light extension, `pd.h`, `pd_printer.h`, and the embedded UI assets.       |
+| `components/pd_common/` | Shared core for every family, the light extension, `pd.h`, `pd_printer.h`, and the embedded UI assets.        |
 | `ui/`                   | Preact and TypeScript UI, API client, mock server, and build.                                                 |
-| `test/host/`            | Host C tests for shared logic, the light firmware, and the power units.                                       |
-| `test/tools/`           | Offline tests for the product helper and the root, V1, and PWR scripts.                                       |
+| `test/host/`            | Host C tests for shared logic, the light firmware, the power units, and the heater probe.                     |
+| `test/tools/`           | Offline tests for the product helper and the root, V1, Jetpack v2, PWR, and Breath scripts.                   |
 | `tools/`                | Root product-aware scripts and `tools/product.sh`.                                                            |
 | `docs/`                 | Shared light behavior, wire contract, and V1 hardware evidence.                                               |
 
@@ -45,10 +45,11 @@ Each product owns its directory under `products/<slug>/`:
 - `product.conf` with the product default host. This file is data, not shell.
 - Partition table, `sdkconfig.defaults`, install files, and product-local stock tools.
 
-The product `CMakeLists.txt` also sets `PD_FAMILY` to `light` or `power` before the ESP-IDF project
+The product `CMakeLists.txt` also sets `PD_FAMILY` to `light`, `power`, or `heater` before the ESP-IDF project
 include. The shared core supplies the boot guard, network, settings store, web server, OTA, and Home
-Assistant MQTT for both families. The light extension supplies the light, printer, relay, DDP, and
-audio code. The power product supplies its own extension in `products/pwr/main/`.
+Assistant MQTT for every family. The light extension supplies the light, printer, relay, DDP, and
+audio code. The power product supplies its own extension in `products/pwr/main/`. The heater product supplies
+the probe extension in `products/breath/main/`.
 
 `tools/product.sh` is the product resolver. It exposes `product_list` and `product_load <slug>`.
 `product_load` sets `PRODUCT`, `PDIR`, `PROJECT`, `VERSION`, and `DEFAULT_HOST`. The slug must match
@@ -70,6 +71,7 @@ Use Docker with the official ESP-IDF v5.5.5 image. Use Bun on the host for the w
 ./tools/build.sh status            # UI, firmware, size check, install ZIP
 ./tools/build.sh status fullclean  # Clean firmware build
 ./tools/build.sh pwr               # ESP32-C2 power build; embeds the power UI
+./tools/build.sh breath            # ESP32-C3 heater probe build; embeds the heater UI
 ```
 
 Build firmware only with `./tools/build.sh <product>`. Do not use `idf.py flash`: it writes the bootloader
@@ -97,6 +99,10 @@ The `pwr` commands take the same form. Its default host is `pandapwr.local`. Dis
 before a first install. The PWR steps, the no-load rule, and the G2 prerequisite are in
 [`products/pwr/install/INSTALL.md`](products/pwr/install/INSTALL.md).
 
+The `breath` commands take the same form. Its default host is `panda-breath-red.iot`. Its first install
+requires stock V1.0.3 or later and names the PWR relay at `panda-pwr-red.iot` as the external mains cut-off.
+The probe procedure is in [`products/breath/install/INSTALL.md`](products/breath/install/INSTALL.md).
+
 The root stock wrappers dispatch only to `products/<slug>/tools/install-from-stock.sh` and
 `products/<slug>/tools/restore-stock.sh`. They refuse an absent implementation before networking.
 
@@ -120,14 +126,18 @@ covers the app-only writes, USB recovery, and the stock return conditions.
 | [`docs/hardware-jetpack-v2.md`](docs/hardware-jetpack-v2.md)         | Panda Jetpack v2 hardware, stock firmware, updater, and device readouts.                             |
 | [`docs/hardware-pwr.md`](docs/hardware-pwr.md)                       | Panda PWR hardware, meter, stock firmware, flash layout, and Touch link.                             |
 | [`docs/hardware-breath.md`](docs/hardware-breath.md)                 | Panda Breath hardware, stock firmware, and DragonBreath evidence.                                    |
+| [`products/breath/README.md`](products/breath/README.md)             | Breath probe scope, source map, build, test, and open hardware facts.                                |
+| [`products/breath/API.md`](products/breath/API.md)                   | Normative Breath probe report, command, settings, and Home Assistant contract.                       |
+| [`products/breath/install/INSTALL.md`](products/breath/install/INSTALL.md) | Breath first install, external cut-off, output tests, and stock restore.                       |
 | [`components/pd_common/pd.h`](components/pd_common/pd.h)             | C module contract for the shared light firmware.                                                     |
 
 
 `docs/API.md` covers the shared light firmware for `status` and `jetpack_v2`.
 The product sections in each document list the differences. Each `docs/hardware-<device>.md` file records evidence
 for one device only.
-These documents do not extend the lighting API to PWR or another candidate product.
-The PWR power contract is [`products/pwr/API.md`](products/pwr/API.md).
+These documents do not extend the lighting API to PWR or Breath.
+The PWR power contract is [`products/pwr/API.md`](products/pwr/API.md). The Breath probe contract is
+[`products/breath/API.md`](products/breath/API.md).
 
 ## Tests
 
@@ -145,13 +155,21 @@ bash test/host/pwr_meter/run.sh     # HLW8110 frame codec, conversions, energy m
 bash test/host/pwr_history/run.sh   # last-minute power ring: order, wrap, gaps, clamp
 bash test/host/pwr_persist/run.sh   # relay and energy record writes, retries, generations
 bash test/host/pwr_protect/run.sh   # P1, P1b, P2, P4, P5, P7, P8 and profile checks
+bash test/host/breath_probe/run.sh  # edge statistics, strap, divider, NTC table, sensor faults
+bash test/host/breath_control/run.sh # heater output state machine, admission, pulse allowance, aborts
+bash test/host/breath_json/run.sh   # probe schema, nulls, escaping, inventory bounds, overflow
+bash test/host/heater_settings/run.sh # third family, core-only settings, foreign-family rejection
 bash test/tools/run.sh          # product metadata and script behavior with offline stubs
 ```
 
-The host tests cover shared C logic and the light firmware. `test/tools/run.sh` covers the product
-helper and the root, V1, and PWR scripts. Its stubs replace Docker, network tools, and device calls.
+The host tests cover shared C logic and the light, power, and heater products. `test/tools/run.sh` covers the product
+helper and the root, V1, Jetpack v2, PWR, and Breath scripts, including the Breath suite. Its stubs replace Docker,
+network tools, and device calls.
 The power suites run on the host only. They do not verify the HLW8110 driver, the relay or USB1
 output, the energy counter mode, or protection timing on a load.
+
+The Breath suites and tool tests run on the host only. They do not verify the SSR active level, the heater or blower
+output, thermistor accuracy, interrupt latency, or the retained bootloader.
 
 The UI has a local mock server for browser testing: `python3 ui/devserver.py`, or `python3 ui/devserver.py --product pwr` for the power family. The mock accepts the
 `ddp` source with its mode rule and reports `light.stream`. The mock is not part of the firmware image.

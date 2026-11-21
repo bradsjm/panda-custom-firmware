@@ -1,4 +1,11 @@
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
+/* Tests of the product family resolution and the route guard in capabilities.ts.
+ * Contract: resolveCaps and resolveFamily return light, power, or heater only for the family flag of /api/info with the documents of
+ * that family, and allowedScreen keeps each family on its own routes. The heater family needs heater true with core-only settings
+ * and state documents, and the light and power results stay the same.
+ * Defect: a heater identity that resolves as bad, so setup does not open; a document with light or pwr members that resolves as
+ * heater; or a light or power result that changes when the heater family is added.
+ * Why no stronger test: the browser UI has no test runner, and the existing cases covered only the light and power families. */
 import { expect, test } from 'bun:test';
 import { allowedScreen, resolveCaps, resolveFamily } from './capabilities';
 
@@ -6,14 +13,21 @@ const lightCfg = { device: {}, wifi: {}, ha: {}, printer: {}, light: {}, source:
 const lightSt = { wifi: {}, ha: {}, printer: {}, light: {} };
 const powerCfg = { device: {}, wifi: {}, ha: {}, pwr: { protect: {}, touch: {} } };
 const powerSt = { wifi: {}, ha: {}, power: { meter: {}, touch: {}, protect: {} } };
+/* The core-only documents of the heater firmware: settings version, device, wifi, ha; state with no family member. */
+const heaterCfg = { version: 1, device: {}, wifi: {}, ha: {} };
+const heaterSt = { uptime_s: 1, wifi: {}, ha: {}, setup_done: false, log_seq: 0 };
+/* The /api/info features of the heater firmware. */
+const heaterF = { audio: false, logo: false, ring: false, diagnostics: false, light: false, power: false, touch: false, heater: true, probe: true };
 
+/* The light and power expectations below carry heater: false since Caps gained the heater flag. Defect: a light or power identity
+ * that sets the heater flag. These cases were the only resolveCaps checks before the heater family. */
 test('missing features and missing family keys resolve to light', () => {
-  expect(resolveCaps(undefined)).toEqual({ light: true, power: false, touch: false });
-  expect(resolveCaps({ audio: false, logo: true, ring: true, diagnostics: false })).toEqual({ light: true, power: false, touch: false });
+  expect(resolveCaps(undefined)).toEqual({ light: true, power: false, heater: false, touch: false });
+  expect(resolveCaps({ audio: false, logo: true, ring: true, diagnostics: false })).toEqual({ light: true, power: false, heater: false, touch: false });
 });
 
 test('explicit family keys are authoritative; contradictions are rejected', () => {
-  expect(resolveCaps({ light: false, power: true, touch: true })).toEqual({ light: false, power: true, touch: true });
+  expect(resolveCaps({ light: false, power: true, touch: true })).toEqual({ light: false, power: true, heater: false, touch: true });
   expect(resolveCaps({ light: false, power: true, touch: false })?.touch).toBe(false);
   expect(resolveCaps({ light: true, power: true })).toBeNull();
   expect(resolveCaps({ light: false, power: false })).toBeNull();
@@ -41,4 +55,49 @@ test('route guard sends foreign routes to the family home', () => {
   expect(allowedScreen('plights', 'light')).toBe('plights');
   expect(allowedScreen('ha', 'power')).toBe('ha');
   expect(allowedScreen('status', 'bad')).toBe('device');
+});
+
+/* Contract: resolveCaps returns the heater flag only for heater true with light and power false, and rejects a set with two
+ * family flags, touch without power, a heater flag that is not a boolean, or a heater key with no family flag true.
+ * Defect: the heater identity resolves to null (family bad, so setup does not open), or a contradictory set resolves as heater.
+ * Why: the existing cases cover only the light and power flags. */
+test('heater flag resolves alone; contradictions with it are rejected', () => {
+  expect(resolveCaps(heaterF)).toEqual({ light: false, power: false, heater: true, touch: false });
+  expect(resolveCaps({ heater: true })).toEqual({ light: false, power: false, heater: true, touch: false });
+  expect(resolveCaps({ ...heaterF, light: true })).toBeNull();
+  expect(resolveCaps({ ...heaterF, power: true })).toBeNull();
+  expect(resolveCaps({ ...heaterF, touch: true })).toBeNull();
+  expect(resolveCaps({ ...heaterF, heater: 'yes' })).toBeNull();
+  expect(resolveCaps({ ...heaterF, heater: false })).toBeNull();
+});
+
+/* Contract: resolveFamily returns heater for the heater identity with core-only documents, and bad when a settings or state document
+ * carries a light, printer, pwr, or power member; the light and power identities stay bad with core-only documents.
+ * Defect: a heater identity resolves as bad, so setup does not open, or a document with light or pwr members resolves as heater,
+ * so the heater page reads a foreign document. Why: the existing cases cover only light and power documents. */
+test('heater family needs core-only documents', () => {
+  expect(resolveFamily(heaterF, true, heaterCfg, heaterSt)).toBe('heater');
+  expect(resolveFamily(heaterF, true, lightCfg, lightSt)).toBe('bad');
+  expect(resolveFamily(heaterF, true, powerCfg, powerSt)).toBe('bad');
+  for (const k of ['light', 'printer', 'pwr', 'power']) {
+    expect(resolveFamily(heaterF, true, { ...heaterCfg, [k]: {} }, heaterSt)).toBe('bad');
+    expect(resolveFamily(heaterF, true, heaterCfg, { ...heaterSt, [k]: {} })).toBe('bad');
+  }
+  expect(resolveFamily(undefined, true, heaterCfg, heaterSt)).toBe('bad');
+  expect(resolveFamily({ light: false, power: true, touch: true }, true, heaterCfg, heaterSt)).toBe('bad');
+});
+
+/* Contract: without an identity, core-only documents wait for /api/info (loading) instead of the light fallback or bad.
+ * Defect: a heater whose first /api/info request failed shows the unsupported product page, or mounts light screens.
+ * Why: the existing failed-identity case covers only light and power documents. */
+test('a failed identity waits for heater documents', () => {
+  expect(resolveFamily(undefined, false, heaterCfg, heaterSt)).toBe('loading');
+});
+
+/* Contract: the heater routes are device and setup, and the home is device. Defect: a heater page that opens a light, power, or
+ * Home Assistant route, or a setup route that falls back to the home. Why: the existing route cases cover only light, power, and bad. */
+test('heater routes are device and setup, home device', () => {
+  expect(allowedScreen('device', 'heater')).toBe('device');
+  expect(allowedScreen('setup', 'heater')).toBe('setup');
+  for (const id of ['status', 'lights', 'plights', 'ha', 'power', 'x', '']) expect(allowedScreen(id, 'heater')).toBe('device');
 });

@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "vite",
     "dev:power": "vite --mode power",
-    "build": "tsc --noEmit && vite build --mode light && vite build --mode power"
+    "dev:heater": "vite --mode heater",
+    "build": "tsc --noEmit && vite build --mode light && vite build --mode power && vite build --mode heater"
   },
   "dependencies": {
     "preact": "^11.1.1",

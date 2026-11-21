@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Local mock of the Panda Status device API for testing the web UI in a browser.
 
-Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack|pwr] [--setup] [--no-ws] [--phase printing] [--source none]
+Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack|pwr|breath] [--setup] [--no-ws] [--phase printing] [--source none]
                                [--mode music] [--stream on] [--link offline] [--relay follow]
                                [--pwr-scenario tripped] [--pwr-safe-mode] [--touch-pair-after 8] [--ap-clients 0]
 
 It serves the UI bundle of the product family (run `bun run build` in ui/ first): components/pd_common/www/light/index.html.gz
-for the light products and components/pd_common/www/power/index.html.gz for --product pwr. It fakes the HTTP API, the WebSocket
+for the light products, components/pd_common/www/power/index.html.gz for --product pwr, and
+components/pd_common/www/heater/index.html.gz for --product breath. It fakes the HTTP API, the WebSocket
 /ws, and POST /ota from docs/API.md. It keeps all data in memory.
 It is a development tool only and is not part of the firmware image.
 
@@ -31,6 +32,9 @@ safe-mode route table. --touch-pair-after sets when the fake Touch answers a bin
 which hold an auto hotspot open after setup. The mock models the status codes and the route table, not the radio, the meter, or
 hardware timing. A valid POST /cmd frame and GET /get_power record an HTTP contact of the Touch, which keeps power.touch.reachable true
 for 180 s.
+--product breath serves the Panda Breath probe firmware of the heater family (products/breath/API.md): the core settings and state only,
+the heater /api/info features, setup, and OTA. It refuses the power commands and power routes. It does not serve GET /api/probe,
+which the UI does not read.
 Power test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, and broker host "bad" is not reachable.
 """
 import argparse
@@ -111,13 +115,19 @@ PRODUCTS = {
             "ha_id": "panda_pwr", "led_count": 0,
             "features": {"diagnostics": False, "light": False, "power": True, "touch": True},
             "effects": [], "logo_effects": [], "logo_count": 0},
+    # The heater family has core documents only: /api/info carries the core identity, the family flags, and the probe fields.
+    "breath": {"name": "Panda Breath", "project": "panda_breath_open", "hostname": "pandabreath", "ap_ssid": "PandaBreath-DAF0",
+               "ha_id": "panda_breath", "led_count": 0,
+               "features": {"audio": False, "logo": False, "ring": False, "diagnostics": False, "light": False, "power": False,
+                            "touch": False, "heater": True, "probe": True},
+               "effects": [], "logo_effects": [], "logo_count": 0},
 }
 # The served product, set from --product at start.
 PRODUCT = PRODUCTS["status"]
 
 
 def page_path(family: str) -> Path:
-    """Returns the built UI bundle of a product family, light or power, like the firmware embeds www/<family>/index.html.gz."""
+    """Returns the built UI bundle of a product family, light, power, or heater, like the firmware embeds www/<family>/index.html.gz."""
     return WWW / family / "index.html.gz"
 
 
@@ -1256,6 +1266,9 @@ class PowerMock:
     """Fake power device: settings, outputs, countdown, meter, protection, Touch link, Wi-Fi and broker state, log, and fixtures.
     It models the route and status semantics of products/pwr/API.md, not hardware timing or the radio."""
 
+    FAMILY = "power"  # The UI bundle family that / serves.
+    APP_MAX = PWR_APP_MAX  # The largest app image that POST /ota accepts.
+
     def __init__(self, setup: bool = False, scenario: str = "normal", safe_mode: bool = False, clock=time.monotonic,
                  pair_after: float = 8.0):
         """Creates the fake device. scenario selects a fixture of PWR_SCENARIOS, safe_mode starts the recovery fixture, clock is a
@@ -1943,6 +1956,75 @@ def ws_frame(text: str) -> bytes:
     return head + data
 
 
+# Root settings members that a heater device refuses (products/breath/main/breath_ext.c), checked by key presence.
+HEATER_FOREIGN_KEYS = ("light", "source", "printer", "pwr", "power", "touch", "heater", "probe")
+
+
+class HeaterMock(PowerMock):
+    """Fake heater probe device (--product breath): the power mock's Wi-Fi, broker, hotspot, log, OTA, and restart behavior with the
+    core documents only. The inherited power owner keeps its idle internal state, but no settings member, state member, command, or
+    route of the power family reaches the API."""
+
+    FAMILY = "heater"  # The UI bundle family that / serves.
+    APP_MAX = 0x1E0000  # The heater app slot, products/breath/partitions.csv.
+
+    def __init__(self, setup: bool = False):
+        """Creates the fake heater device. setup=True gives a fresh device without a saved network."""
+        super().__init__(setup)
+        self.brand(self.cfg)
+        self.cfg["ha"]["enabled"] = False  # The heater UI has no broker step; the probe firmware publishes nothing.
+        self.log = []
+        self.seq = 0
+        self.event("info", f"Started Panda Breath {self.version}")
+
+    @staticmethod
+    def brand(cfg: dict) -> None:
+        """Sets the heater hostname and hotspot name of a settings record in place."""
+        cfg["device"]["hostname"] = PRODUCTS["breath"]["hostname"]
+        cfg["wifi"]["ap_ssid"] = PRODUCTS["breath"]["ap_ssid"]
+
+    def settings(self, creds: bool) -> dict:
+        """Returns the core settings document: version, device, wifi, and ha."""
+        d = super().settings(creds)
+        del d["pwr"]
+        return d
+
+    def state(self) -> dict:
+        """Returns the core state document, without the power member."""
+        d = super().state()
+        del d["power"]
+        d["ha"]["base"] = "panda_breath/188b0eafdaf0"
+        return d
+
+    def info(self) -> dict:
+        """Returns the /api/info document of the heater firmware: the core identity, the heater features, and the probe fields."""
+        return {"product": PRODUCTS["breath"]["name"], "version": self.version, "project": PRODUCTS["breath"]["project"],
+                "build": self.build, "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4", "running": "app1",
+                "safe_mode": False,
+                "inactive": {"label": "app0", "project": "panda_breath", "version": "V1.0.4", "valid": True, "is_stock": True},
+                "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "features": dict(PRODUCTS["breath"]["features"]),
+                "family": "heater", "probe_schema_version": 1, "probe_api": "/api/probe", "app_slot_bytes": self.APP_MAX}
+
+    def apply(self, doc) -> list:
+        """Refuses a patch with a foreign root member (400, nothing changes), then applies the core members. Returns the changed
+        core groups."""
+        if isinstance(doc, dict):
+            for key in HEATER_FOREIGN_KEYS:
+                if key in doc:
+                    raise ValueError(f"the heater product has no {key} settings")
+        return [g for g in super().apply(doc) if g in ("device", "wifi", "ha")]
+
+    def command(self, doc) -> tuple:
+        """Runs a core command. A power owner command is unknown here (404), as on the heater firmware."""
+        if isinstance(doc, dict) and doc.get("cmd") in PWR_OWNER_COMMANDS:
+            raise MockHttpError(404, "unknown command")
+        out = super().command(doc)
+        if doc.get("cmd") == "factory_reset":
+            self.brand(self.cfg)
+            self.cfg["ha"]["enabled"] = False
+        return out
+
+
 class Handler(BaseHTTPRequestHandler):
     """Serves the page, the fake API, the WebSocket, and OTA."""
 
@@ -1996,7 +2078,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/":
             if m.safe_mode:
                 return self.send_text(200, PWR_SAFE_PAGE)
-            page = page_path("power")  # The power UI bundle.
+            page = page_path(m.FAMILY)  # The UI bundle of the mock family.
             if not page.exists():
                 return self.send_text(503, "UI not built: run bun run build in ui/")
             data = page.read_bytes()
@@ -2023,9 +2105,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, m.state())
                 if u.path == "/api/settings":
                     return self.send_json(200, m.settings(parse_qs(u.query).get("credentials") == ["1"]))
-                if u.path == "/api/power/history":
+                if m.FAMILY != "power":
+                    pass  # A heater device has no power routes; they fall through to the JSON 404 below.
+                elif u.path == "/api/power/history":
                     return self.send_json(200, {"interval_s": 1, "power_w": list(m.history)})
-                if u.path == "/get_power":
+                elif u.path == "/get_power":
                     # The Panda Touch HTTP fallback status: the 67-byte cmd 1 frame. The mock sends a zero payload, not the live state.
                     # The request is an HTTP contact of the Touch.
                     m.touch_http(m.now())
@@ -2036,7 +2120,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     return self.wfile.write(data)
-                if u.path == "/update_ele_data":
+                elif u.path == "/update_ele_data":
                     # The stock power JSON that monitoring tools poll (BIGTREETECH pwr_api.md): string auto_poweroff and countdown.
                     p = m.power_doc(m.now())
                     mt = p["meter"]
@@ -2067,7 +2151,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.body()
         if self.down():
             return
-        if u.path == "/cmd" and not m.safe_mode:
+        if u.path == "/cmd" and not m.safe_mode and m.FAMILY == "power":
             # The Panda Touch HTTP fallback: pwr_ok for a frame that the firmware parser accepts, else
             # pwr_failed, both with status 200. A valid frame (the cmd 1 poll included) records an HTTP contact; the mock runs no command.
             ok = pwr_aa_command_valid(raw)  # True when the firmware parser accepts the frame.
@@ -2168,7 +2252,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": "Missing OTA-Type ota_fw"})
             if not data or data[0] != 0xE9:
                 return self.send_json(400, {"ok": False, "error": "Not an app image"})
-            if isinstance(MOCK, PowerMock) and len(data) > PWR_APP_MAX:
+            if isinstance(MOCK, PowerMock) and len(data) > MOCK.APP_MAX:
                 return self.send_json(400, {"ok": False, "error": "The image is larger than the app slot"})
             with LOCK:
                 MOCK.version, MOCK.build = "1.0.1", f"20261101-{random.randint(2, 99)}"
@@ -2273,11 +2357,16 @@ if __name__ == "__main__":
     ap.add_argument("--ap-clients", type=int, help="clients on the hotspot of --product pwr; the default is 1 with --setup, else 0")
     ARGS = ap.parse_args()
     PRODUCT = PRODUCTS[ARGS.product]
-    if ARGS.product == "pwr":
+    if ARGS.product in ("pwr", "breath"):
         light_args = [a for a in ("phase", "source", "mode", "stream", "relay", "link") if getattr(ARGS, a)] + (["follow"] if ARGS.follow else [])
         if light_args:
-            ap.error("--" + ", --".join(light_args) + " are light options and do not apply to --product pwr")
-        MOCK = PowerMock(ARGS.setup, ARGS.pwr_scenario, ARGS.pwr_safe_mode, pair_after=ARGS.touch_pair_after)
+            ap.error("--" + ", --".join(light_args) + f" are light options and do not apply to --product {ARGS.product}")
+        if ARGS.product == "breath":
+            if ARGS.pwr_scenario != "normal" or ARGS.pwr_safe_mode:
+                ap.error("--pwr-scenario and --pwr-safe-mode apply to --product pwr only")
+            MOCK = HeaterMock(ARGS.setup)
+        else:
+            MOCK = PowerMock(ARGS.setup, ARGS.pwr_scenario, ARGS.pwr_safe_mode, pair_after=ARGS.touch_pair_after)
         if ARGS.ap_clients is not None:
             MOCK.ap_clients = ARGS.ap_clients
     else:

@@ -1,6 +1,7 @@
 /* The shared first-use setup wizard: the step frame, the language step, the Wi-Fi step, the Back and Next navigation, and the
  * focus handling. Owner: ui/src/parts. Contract: a family wizard supplies the headings, the Wi-Fi picker mount, the navigation
- * rules of every step, and its own steps 3 and 4. */
+ * rules of every step, and its own steps from step 3: two on a light or power product (four steps), one on a heater product (three
+ * steps). */
 import type { ComponentChildren, JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
@@ -15,9 +16,9 @@ const RM = matchMedia('(prefers-reduced-motion: reduce)');
 /* True after a join reached the picked network, until the forward button shows and takes the focus. */
 const joinFocus = signal(false);
 
-/* Goes to a setup step, clamped to the four steps. */
-export function setupGo(n: number): void {
-  setupStep.value = Math.max(1, Math.min(SETUP_STEPS, n));
+/* Goes to a setup step, clamped to the steps of the wizard: SETUP_STEPS unless the family wizard has fewer. */
+export function setupGo(n: number, total: number = SETUP_STEPS): void {
+  setupStep.value = Math.max(1, Math.min(total, n));
 }
 
 /* The heading of one wizard step: its number line, title, and optional lead. */
@@ -58,7 +59,7 @@ export interface WizardNav {
   next: WizardNext;
 }
 
-/* One family step at position 3 or 4: its heading and its body below the heading. */
+/* One family step from position 3: its heading and its body below the heading. */
 export interface WizardStep {
   /* The heading of the step. */
   heading: WizardHeading;
@@ -92,8 +93,8 @@ export interface SetupWizardProps {
   navEnd?: boolean;
   /* Returns the navigation of one step. */
   nav: (step: number) => WizardNav;
-  /* The family steps at positions 3 and 4. */
-  steps: [WizardStep, WizardStep];
+  /* The family steps from position 3: two on a light or power product, one on a heater product. */
+  steps: [WizardStep] | [WizardStep, WizardStep];
 }
 
 /* Renders one step container with the step data attribute of the family. */
@@ -104,10 +105,10 @@ function StepBox({ mark, n, hidden, children }: { mark: 'step' | 'pstep'; n: num
 }
 
 /* Renders the heading of one step and its body. */
-function StepFrame({ n, heading, children }: { n: number; heading: WizardHeading; children: ComponentChildren }): JSX.Element {
+function StepFrame({ n, total, heading, children }: { n: number; total: number; heading: WizardHeading; children: ComponentChildren }): JSX.Element {
   return (
     <>
-      <p class="stepno" id={heading.stepNoId}>{t('step_of', n, SETUP_STEPS)}</p>
+      <p class="stepno" id={heading.stepNoId}>{t('step_of', n, total)}</p>
       <h1 id={heading.titleId} tabIndex={-1} aria-describedby={heading.describedBy}>{heading.title}</h1>
       {heading.lead == null ? null : <p class="lead">{heading.lead}</p>}
       {children}
@@ -117,8 +118,9 @@ function StepFrame({ n, heading, children }: { n: number; heading: WizardHeading
 
 /* The shared setup wizard. */
 export function SetupWizard(props: SetupWizardProps): JSX.Element {
-  /* step: the shown step; W: the Wi-Fi state. */
+  /* step: the shown step; total: the step count, two shared steps and the family steps; W: the Wi-Fi state. */
   const step = setupStep.value;
+  const total = 2 + props.steps.length;
   const W = deviceState.value?.wifi;
   /* shown: the step that the title focus last followed. */
   const shown = useRef(step);
@@ -189,7 +191,7 @@ export function SetupWizard(props: SetupWizardProps): JSX.Element {
     <section class="screen" data-screen="setup" aria-labelledby={props.labelledBy(step)} hidden={screen.value !== 'setup'}>
       <div class="setup">
         <StepBox mark={props.stepMark} n={1} hidden={step !== 1}>
-          <StepFrame n={1} heading={props.language}>
+          <StepFrame n={1} total={total} heading={props.language}>
             <div class="big2" role="group" aria-label={t('language')}>
               {(['en', 'zh'] as const).map(l => (
                 <button
@@ -209,20 +211,19 @@ export function SetupWizard(props: SetupWizardProps): JSX.Element {
           </StepFrame>
         </StepBox>
         <StepBox mark={props.stepMark} n={2} hidden={step !== 2}>
-          <StepFrame n={2} heading={props.wifi}>
+          <StepFrame n={2} total={total} heading={props.wifi}>
             {props.wifiNowId ? <div id={props.wifiNowId}>{note}</div> : note}
             {props.wifiBoxId ? <div id={props.wifiBoxId}>{picker}</div> : picker}
           </StepFrame>
         </StepBox>
-        <StepBox mark={props.stepMark} n={3} hidden={step !== 3}>
-          <StepFrame n={3} heading={props.steps[0].heading}>{props.steps[0].body}</StepFrame>
-        </StepBox>
-        <StepBox mark={props.stepMark} n={4} hidden={step !== 4}>
-          <StepFrame n={4} heading={props.steps[1].heading}>{props.steps[1].body}</StepFrame>
-        </StepBox>
+        {props.steps.map((s, i) => (
+          <StepBox key={i + 3} mark={props.stepMark} n={i + 3} hidden={step !== i + 3}>
+            <StepFrame n={i + 3} total={total} heading={s.heading}>{s.body}</StepFrame>
+          </StepBox>
+        ))}
         {current.hint == null ? null : current.hint}
         <div class="navrow">
-          <button class="btn" type="button" id={props.backId} style={{ visibility: step === 1 ? 'hidden' : undefined }} onClick={() => setupGo(step - 1)}>
+          <button class="btn" type="button" id={props.backId} style={{ visibility: step === 1 ? 'hidden' : undefined }} onClick={() => setupGo(step - 1, total)}>
             <Icon i={chevronLeft} /><span>{t('back')}</span>
           </button>
           {props.navEnd

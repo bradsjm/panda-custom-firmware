@@ -1,0 +1,55 @@
+# Panda Breath: ESP32-C3-MINI-1, 4 MB flash, DIO 80 MHz. The retained stock bootloader boots this image; installs
+# never write the bootloader, the partition table, or the stock NVS contents.
+CONFIG_IDF_TARGET="esp32c3"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# The stock app requires chip revision v0.3 or later. Do not make this requirement stricter.
+CONFIG_ESP32C3_REV_MIN_3=y
+
+# The retained bootloader's rollback setting is unknown. Keep app rollback off so app and bootloader agree.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n
+
+# No SDK console. GPIO20 is UART0 RX and is left undriven; GPIO21 is reclaimed as a plain LED output.
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y
+
+# Application coredumps stay off for this probe.
+CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=n
+CONFIG_ESP_COREDUMP_ENABLE_TO_UART=n
+
+# Secure boot, flash encryption, and anti-rollback stay off. Do not change eFuses.
+CONFIG_SECURE_BOOT=n
+CONFIG_SECURE_FLASH_ENC_ENABLED=n
+
+# A task that starves the idle task for 5 s resets the chip, the same as the other products. The 1 ms GPTimer ISR,
+# not the watchdog, enforces every heater deadline.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=5
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
+
+# 1 ms deadline ISR: the timer handler and the GPIO control functions, with their data, stay usable without the
+# flash cache.
+CONFIG_GPIO_CTRL_FUNC_IN_IRAM=y
+CONFIG_GPTIMER_ISR_HANDLER_IN_IRAM=y
+CONFIG_GPTIMER_ISR_CACHE_SAFE=y
+CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM=y
+
+# Web server with WebSocket, as the shared core expects.
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=512
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+
+# Full printf: the probe report and the logs carry 64-bit counters. Newlib nano format has no %lld.
+CONFIG_LIBC_NEWLIB_NANO_FORMAT=n

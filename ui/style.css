@@ -651,8 +651,8 @@ html[data-screen=plights]:has(.chiprow){scroll-padding-top:calc(var(--beacon-h,8
 .panel .lnkrow{padding:0 16px 12px}
 
 /* Power product (features.power): the power header mark, the meter reading, and two-column number fields from 640px. */
-/* The power header mark: the power icon in the accent color, sized to the brand text. */
-html[data-family=power] .brand .ic{color:var(--accent-text)}
+/* The power and heater header marks: the family icon in the accent color, sized to the brand text. */
+html[data-family=power] .brand .ic,html[data-family=heater] .brand .ic{color:var(--accent-text)}
 /* The main power reading in a meter row: 26px weight 600 tabular numbers. */
 .pwbig{display:block;font:600 26px/1.2 var(--face);font-variant-numeric:tabular-nums}
 /* The meter facts grid inside a panel, under the power reading. */
@@ -679,4 +679,4 @@ input:disabled:hover{border-color:var(--line-strong)}
    edit stands out from "Unsaved changes". */
 .btns[data-moved] .hint{color:var(--warn-text);font-weight:600}
 /* A power product or an unsupported one draws no Beacon, so the top scroll padding clears only the page edge. */
-html[data-family=power],html[data-family=bad]{--beacon-h:0px}
+html[data-family=power],html[data-family=heater],html[data-family=bad]{--beacon-h:0px}
