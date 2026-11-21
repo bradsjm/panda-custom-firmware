@@ -434,6 +434,19 @@ Source: `panda_breath_open` 0.1.0 on the owner's unit `panda-breath-red.iot`, in
   pulses, the 82 kΩ estimates read 27.2 °C (element) and 26.9 °C (chamber). The 33 kΩ estimates read 49 °C. This
   confirms the 82 kΩ reference. The 82 kΩ estimate reads about 4 °C high; whether the table or a housing warmer than
   the room causes it is not established. Probe 0.2.0 uses the strap reference for the cutoff and the cooldown.
+- Heat run on probe 0.2.0 (`duration_ms` 120000, `target_c` 60, unit open on the bench, 22 to 23 °C room air):
+  the heater ran 33 s until the element estimate reached 61.3 °C (stop reason `target`). The element rose at up to
+  about 1.6 °C/s and kept rising for about 8 s after heater off, to a peak of 65.5 °C (+4.2 °C overshoot). With
+  the blower on it fell back to 40 °C 48 s after heater off. The chamber estimate rose from 27.0 to 30.6 °C.
+  The PWR meter read up to 390 W while heating, falling to about 350 W as the element warmed (PTC behavior; the
+  vendor states 300 W), about 33 W with the blower alone in this run, and 23 W idle. The short tests read 9 W idle
+  and 19 W with the blower; the 14 W shift in both values is another load on the same PWR relay (inferred: the
+  printer). The blower adds about 10 W over idle in both runs.
+- Fan count is not established. The vendor wiki lists two 75×75×30 mm fans; DragonBreath lists one ST7530B220H
+  blower. The stock firmware configures one fan output (GPIO3). Two fans would be wired in parallel on GPIO3, or one
+  would be hardwired to the heater circuit. The owner recalls two fans in push-pull (owner memory, not checked).
+  A 220 VAC fan on 120 VAC mains draws well below its rating, so the 10 W rise cannot count the fans. Opening the
+  case is the check.
 
 ## Shared with Panda Status V1
 
