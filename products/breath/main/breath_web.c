@@ -233,7 +233,7 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
         request.kind = BREATH_REQUEST_BLOWER;
         request.on = on;
     } else if (strcmp(name, "probe_heater_pulse") == 0) {
-        static const char *const allowed[] = {"cmd", "duration_ms"}; /* Exact member set. */
+        static const char *const allowed[] = {"cmd", "duration_ms", "target_c"}; /* Exact member set. */
 
         if (!keys_exact(root, allowed, sizeof(allowed) / sizeof(allowed[0]), error, sizeof(error))) {
             fail(result, 400u, error);
@@ -241,6 +241,12 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
         }
         if (!read_uint(root, "duration_ms", true, 0u, BREATH_HEATER_MIN_MS, BREATH_HEATER_MAX_MS,
                        &request.duration_ms, error, sizeof(error))) {
+            fail(result, 400u, error);
+            return true;
+        }
+        if (cJSON_GetObjectItemCaseSensitive(root, "target_c") != NULL &&
+            !read_uint(root, "target_c", true, 0u, BREATH_HEATER_TARGET_MIN_C, BREATH_HEATER_TARGET_MAX_C,
+                       &request.target_c, error, sizeof(error))) {
             fail(result, 400u, error);
             return true;
         }

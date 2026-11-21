@@ -301,6 +301,7 @@ void breath_inputs_sample(uint64_t now_us, breath_inputs_t *out)
         input->gpio = (uint8_t)i;
         input->sample_us = now_us;
         input->calibration_ok = s_cali_ok[i];
+        input->reference_ohm = s_strap.have_reference ? s_strap.inferred_reference_ohm : 0u;
         if (s_adc != NULL) {
             if (adc_oneshot_read(s_adc, k_channels[i], &raw) == ESP_OK) {
                 raw_ok = true;

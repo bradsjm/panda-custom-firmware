@@ -111,8 +111,10 @@ static void finish_postrun(breath_logic_t *state, uint64_t now_us, breath_effect
     fx->blower_deadline_us = 0u;
     if (state->test.outcome == BREATH_OUTCOME_RUNNING) {
         state->test.outcome = BREATH_OUTCOME_COMPLETE;
-        state->test.stop_reason = BREATH_STOP_COMPLETE;
-        state->last_stop = BREATH_STOP_COMPLETE;
+        if (state->test.stop_reason != BREATH_STOP_TARGET) {
+            state->test.stop_reason = BREATH_STOP_COMPLETE;
+        }
+        state->last_stop = state->test.stop_reason;
     }
     state->test.have_ended = true;
     state->test.ended_us = now_us;
@@ -125,7 +127,40 @@ static void finish_postrun(breath_logic_t *state, uint64_t now_us, breath_effect
     fx->stop_reason = state->test.stop_reason;
 }
 
-/** Aborts a heater test: heater off first, then the fixed blower post-run. */
+/**
+ * Starts the blower post-run at the heater-off time: it lasts at least BREATH_POSTRUN_MIN_US and at most
+ * BREATH_POSTRUN_MAX_US, and the hardware blower deadline moves to the maximum.
+ */
+static void begin_postrun(breath_logic_t *state, uint64_t now_us, breath_effects_t *fx)
+{
+    state->state = BREATH_OUTPUT_HEATER_POSTRUN;
+    state->postrun_start_us = now_us;
+    state->blower_deadline_us = now_us + BREATH_POSTRUN_MAX_US;
+    fx->blower_set = true;
+    fx->blower_on = true;
+    fx->blower_deadline_us = state->blower_deadline_us;
+}
+
+/**
+ * Returns true when both samples are fresh and valid and both conservative estimates are at or below
+ * BREATH_COOLDOWN_END_C. It reads the sensors only: sampling continues during an OTA upload, so OTA does not hold it.
+ */
+static bool cooled(const breath_inputs_t *inputs, uint64_t now_us)
+{
+    unsigned i; /* Channel index. */
+
+    if (inputs == NULL || !inputs->have_sample || now_us - inputs->sample_us >= BREATH_SAMPLE_STALE_US) {
+        return false;
+    }
+    for (i = 0; i < BREATH_ADC_CHANNEL_COUNT; i++) {
+        if (inputs->ntc[i].stale || inputs->ntc[i].fault != BREATH_NTC_FAULT_NONE || !inputs->ntc[i].conservative_ok) {
+            return false;
+        }
+    }
+    return hottest_estimate(inputs) <= BREATH_COOLDOWN_END_C;
+}
+
+/** Aborts a heater test: heater off first, then the blower post-run. now_us is the time the heater went low. */
 static void abort_heater(breath_logic_t *state, breath_stop_reason_t reason, uint64_t now_us, breath_effects_t *fx)
 {
     if (state->test.heater_on_us != 0u) {
@@ -140,12 +175,9 @@ static void abort_heater(breath_logic_t *state, breath_stop_reason_t reason, uin
     state->test.stop_reason = reason;
     state->last_stop = reason;
     state->lock_after_postrun = stop_reason_is_fault(reason);
-    state->state = BREATH_OUTPUT_HEATER_POSTRUN;
+    begin_postrun(state, now_us, fx);
     fx->publish = true;
     fx->stop_reason = reason;
-    if (state->blower_deadline_us != 0u && now_us >= state->blower_deadline_us) {
-        finish_postrun(state, now_us, fx);
-    }
 }
 
 /** Stores the latest thermistor inhibit for the snapshot. */
@@ -354,12 +386,18 @@ breath_result_t breath_logic_request(breath_logic_t *state, const breath_request
         if (abort_reason != BREATH_STOP_NONE) {
             return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_SENSOR);
         }
-        /* The blower starts first and its deadline is the fixed post-run end. */
+        if (request->target_c != 0u &&
+            (request->target_c < BREATH_HEATER_TARGET_MIN_C || request->target_c > BREATH_HEATER_TARGET_MAX_C)) {
+            return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+        }
+        /* The blower starts first. Its hardware deadline covers the pre-run, the pulse, and the longest post-run; the
+         * heater-off transition moves it to the post-run maximum. */
         state->state = BREATH_OUTPUT_HEATER_PRERUN;
         state->blower_on = true;
-        state->blower_deadline_us = now_us + BREATH_BLOWER_RUN_US;
         state->prerun_end_us = now_us + BREATH_HEATER_PRERUN_US;
+        state->blower_deadline_us = state->prerun_end_us + (uint64_t)request->duration_ms * 1000u + BREATH_POSTRUN_MAX_US;
         state->pulse_duration_ms = request->duration_ms;
+        state->pulse_target_c = request->target_c;
         test_begin(state, BREATH_TEST_HEATER, request->duration_ms, now_us);
         update_element_peak(state, inputs);
         fx->blower_set = true;
@@ -457,26 +495,34 @@ void breath_logic_step(breath_logic_t *state, const breath_inputs_t *inputs, uin
         }
         break;
     case BREATH_OUTPUT_HEATER_PULSE:
-        if (breath_deadline_due(now_us, state->heater_deadline_us)) {
-            /* The requested duration ended: this is a normal completion, not an abort. */
+        update_element_peak(state, inputs);
+        abort_reason = breath_heater_abort_reason(inputs, now_us);
+        if (inputs->heater_forced_off_us != 0u && inputs->heater_forced_off_us < state->heater_deadline_us) {
+            /* The ISR drove the heater low before the requested end: the owner missed the freshness bound. Anchor the
+             * post-run and its 300 s limit at the physical heater-off time. */
+            abort_heater(state, BREATH_STOP_STALE_SAMPLE, inputs->heater_forced_off_us, fx);
+        } else if (abort_reason != BREATH_STOP_NONE) {
+            abort_heater(state, abort_reason, now_us, fx);
+        } else if (breath_deadline_due(now_us, state->heater_deadline_us) ||
+                   (state->pulse_target_c != 0u && hottest_estimate(inputs) >= (double)state->pulse_target_c)) {
+            /* The requested duration ended or the target was reached: a normal completion, not an abort. */
+            if (!breath_deadline_due(now_us, state->heater_deadline_us)) {
+                state->test.stop_reason = BREATH_STOP_TARGET;
+                state->last_stop = BREATH_STOP_TARGET;
+            }
             state->heater_on = false;
             state->heater_deadline_us = 0u;
             state->test.have_heater_off = true;
             state->test.heater_off_us = now_us;
-            state->state = BREATH_OUTPUT_HEATER_POSTRUN;
+            begin_postrun(state, now_us, fx);
             fx->heater_set = true;
             fx->heater_on = false;
             fx->publish = true;
-        } else {
-            update_element_peak(state, inputs);
-            abort_reason = breath_heater_abort_reason(inputs, now_us);
-            if (abort_reason != BREATH_STOP_NONE) {
-                abort_heater(state, abort_reason, now_us, fx);
-            }
         }
         break;
     case BREATH_OUTPUT_HEATER_POSTRUN:
-        if (breath_deadline_due(now_us, state->blower_deadline_us)) {
+        if (breath_deadline_due(now_us, state->blower_deadline_us) ||
+            (now_us - state->postrun_start_us >= BREATH_POSTRUN_MIN_US && cooled(inputs, now_us))) {
             finish_postrun(state, now_us, fx);
         }
         break;

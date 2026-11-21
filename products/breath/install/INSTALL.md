@@ -129,9 +129,10 @@ Follow this order. The external cut-off must be available at every step.
      -H 'Content-Type: application/json' -d '{"cmd":"probe_heater_pulse","duration_ms":1000}'
    ```
 
-   The blower turns on 500 ms before the pulse and stays on until 30 s after the blower start. The pulse aborts at an
-   estimated 80 °C element temperature, using the hotter of the 33 kΩ and 82 kΩ estimates, or at any thermistor fault
-   or stale sample. One pulse is allowed per boot, and an aborted pulse stays consumed. A rejected request does not
+   The pulse lasts at most 120 s. Add `"target_c": 60` to end it when the element estimate reaches 60 °C. The blower
+   turns on 500 ms before the pulse and runs 30 to 300 s after it, until both estimates are at or below 40 °C. The
+   pulse aborts at an estimated 80 °C on either thermistor, using the strap reference (82 kΩ on the observed unit), or
+   at any thermistor fault or stale sample. One pulse is allowed per boot, and an aborted pulse stays consumed. A rejected request does not
    consume the allowance.
 
    If the element heats when no pulse runs, or does not heat during a pulse, cut mains at the PWR relay. Record the

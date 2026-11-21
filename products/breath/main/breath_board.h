@@ -125,16 +125,24 @@
 #define BREATH_BLOWER_DEFAULT_MS 5000
 /** Shortest accepted heater pulse in milliseconds. */
 #define BREATH_HEATER_MIN_MS 1
-/** Longest accepted heater pulse in milliseconds. */
-#define BREATH_HEATER_MAX_MS 10000
+/** Longest accepted heater pulse in milliseconds. Probe 0.2 raises it from 10 s for the heat-up measurement. */
+#define BREATH_HEATER_MAX_MS 120000
+/** Lowest accepted target temperature of a heater pulse, in degrees C. */
+#define BREATH_HEATER_TARGET_MIN_C 30
+/** Highest accepted target temperature, in degrees C. It stays 5 C under BREATH_HEATER_CUTOFF_C. */
+#define BREATH_HEATER_TARGET_MAX_C 75
 /** Blower pre-run before a heater pulse, in microseconds. */
 #define BREATH_HEATER_PRERUN_US 500000
 /** A sample set older than this many microseconds aborts heating. */
 #define BREATH_SAMPLE_STALE_US 100000
 /** Estimated element temperature at or above this value aborts heating. */
 #define BREATH_HEATER_CUTOFF_C 80.0
-/** Fixed blower-on time from the blower start of a heater test, in microseconds. */
-#define BREATH_BLOWER_RUN_US 30000000
+/** Shortest blower post-run after the heater turns off, in microseconds. */
+#define BREATH_POSTRUN_MIN_US 30000000
+/** Longest blower post-run after the heater turns off, in microseconds. The hardware deadline enforces it. */
+#define BREATH_POSTRUN_MAX_US 300000000
+/** The post-run ends early once both conservative estimates are at or below this value, in degrees C (DragonBreath cooldown default). */
+#define BREATH_COOLDOWN_END_C 40.0
 
 /* ------------------------------------------------------------------------------------------------
  * Owner timing and capacities

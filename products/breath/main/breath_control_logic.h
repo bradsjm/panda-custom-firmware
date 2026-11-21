@@ -35,6 +35,8 @@ typedef struct {
     uint64_t heater_deadline_us; /**< Absolute heater pulse deadline. */
     uint64_t prerun_end_us;      /**< Absolute end of the blower pre-run. */
     uint32_t pulse_duration_ms;  /**< Requested pulse duration. */
+    uint32_t pulse_target_c;     /**< Requested target in degrees C, 0 for none. */
+    uint64_t postrun_start_us;   /**< Time the heater turned off and the post-run began. */
     breath_stop_reason_t last_stop; /**< Reason of the latest stop. */
     breath_test_report_t test;   /**< Running or latest test. */
 } breath_logic_t;

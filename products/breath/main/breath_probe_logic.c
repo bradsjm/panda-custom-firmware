@@ -315,8 +315,13 @@ void breath_ntc_convert(const breath_adc_input_t *input, breath_ntc_sample_t *ou
     out->temperature_33000_c = temperature_33000;
     out->temperature_82000_ok = true;
     out->temperature_82000_c = temperature_82000;
-    /* The hotter estimate is the cutoff. The strap never chooses the less conservative one. */
-    if (temperature_33000 >= temperature_82000) {
+    /* A known strap selects its own reference (observed 2026-11-21: the 82 kOhm estimate read 27 C in 22.7 C room air,
+     * the 33 kOhm one 49 C). An unknown strap takes the hotter estimate. */
+    if (input->reference_ohm == BREATH_NTC_REF_LOW_OHM) {
+        out->conservative_ok = true;
+        out->conservative_temperature_c = temperature_82000;
+        out->table_range = range_82000;
+    } else if (input->reference_ohm == BREATH_NTC_REF_HIGH_OHM || temperature_33000 >= temperature_82000) {
         out->conservative_ok = true;
         out->conservative_temperature_c = temperature_33000;
         out->table_range = range_33000;

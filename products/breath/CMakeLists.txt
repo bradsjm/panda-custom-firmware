@@ -1,7 +1,7 @@
 # Panda Breath probe firmware. ESP-IDF v5.5.5, target esp32c3. Shared code lives in ../../components.
 cmake_minimum_required(VERSION 3.16)
 # App version stored in the image header. It is the only firmware version source.
-set(PROJECT_VER "0.1.1")
+set(PROJECT_VER "0.2.0")
 # Product family of the shared core: a heater build compiles no light, printer, audio, or power code.
 set(PD_FAMILY heater)
 # Shared components of all Panda products.

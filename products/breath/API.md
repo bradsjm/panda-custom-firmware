@@ -322,8 +322,8 @@ Return `Content-Type: application/json` and `Cache-Control: no-store`. The follo
 - Restore no pull.
 - Report low as 82 kΩ, high as 33 kΩ, and any other classification as `null`.
 - Convert each channel with `R = Rref × mv / (3300 − mv)` and the 114-entry DragonBreath table (12 to 125 °C, linear
-  interpolation). Report both resistance candidates and both temperatures, and set `conservative_temperature_c` to
-  the hotter estimate.
+  interpolation). Report both resistance candidates and both temperatures. Set `conservative_temperature_c` to the
+  estimate of the strap reference when the strap reads low or high, and to the hotter estimate otherwise (0.2.0).
 - Channel 0 is the element and channel 1 the chamber (observed 2026-11-21, 0.1.1). The ADC table is inferred evidence.
 
 ### Buffers and failure
@@ -342,7 +342,7 @@ Send one command with the shared `cmd` root field to `POST /api/command`.
 |---|---|---|
 | `probe_led` | `gpio`: 4, 5, 6, or 21. `duration_ms`: integer 1 to 5000, default 1000. | One timed LED. |
 | `probe_blower` | `on`: boolean. When true, `duration_ms`: integer 1 to 30000, default 5000. | Timed blower on, or an ordinary blower off. |
-| `probe_heater_pulse` | `duration_ms`: integer 1 to 10000, required. | One pulse, with forced blower pre-run and post-run. |
+| `probe_heater_pulse` | `duration_ms`: integer 1 to 120000, required. `target_c`: integer 30 to 75, optional. | One pulse, with forced blower pre-run and post-run. The pulse ends early when the hotter conservative estimate reaches `target_c`. |
 | `probe_stop` | None. | Stop the heater and the LEDs. A required heater post-run continues. |
 
 Reject duplicate fields, unknown arguments, wrong types, non-finite values, fractions, and out-of-range values.
@@ -350,8 +350,9 @@ Reject duplicate fields, unknown arguments, wrong types, non-finite values, frac
 The API does not expose an active-level selection, a direct GPIO18 write, a reference-resistor override, a
 temperature-cutoff override, a pulse-allowance reset, or a run-all command.
 
-A heater pulse turns the blower on 500 ms before the pulse and keeps it on until 30 s after the blower start. It
-aborts when the conservative estimate of either thermistor reaches 80 °C or when either thermistor reports a fault or a stale
+A heater pulse turns the blower on 500 ms before the pulse. After the heater turns off, the blower runs for at least
+30 s and at most 300 s, and stops after the minimum once both conservative estimates are at or below 40 °C. A pulse
+that ends at `target_c` reports stop reason `target` and outcome `complete`. It aborts when the conservative estimate of either thermistor reaches 80 °C or when either thermistor reports a fault or a stale
 sample. One pulse is allowed per boot. A rejected request does not consume it. The owner consumes it immediately
 before the first heater-on write, and an aborted pulse stays consumed. There is no API reset.
 

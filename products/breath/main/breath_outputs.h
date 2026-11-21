@@ -39,6 +39,8 @@ uint32_t breath_outputs_kill_generation(void);
 void breath_outputs_bump_kill(void);
 /** Arms the sample-staleness bound of the deadline ISR. Zero means no valid sample. */
 void breath_outputs_set_sample_valid(uint64_t valid_until_us);
+/** Returns the time the deadline ISR drove an armed heater low on its own, or 0 when it did not since the last arm. */
+uint64_t breath_outputs_heater_forced_off_us(void);
 /** Returns the GPIO18 entry state captured by breath_outputs_boot_safe(). */
 breath_gpio18_entry_t breath_outputs_entry_state(void);
 /**

@@ -389,6 +389,8 @@ static const char *stop_reason_name(breath_stop_reason_t reason)
         return "operator";
     case BREATH_STOP_OTA:
         return "ota";
+    case BREATH_STOP_TARGET:
+        return "target";
     case BREATH_STOP_ELEMENT_HOT:
         return "element_hot";
     case BREATH_STOP_SENSOR_FAULT:

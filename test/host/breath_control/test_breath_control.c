@@ -2,14 +2,15 @@
  * Host tests for products/breath/main/breath_control_logic.c.
  *
  * Contract under test: contract.md sections 6.3, 6.4, 7.2, 8, and 10 slice 2. The suite covers every state
- * transition, the LED and blower limits, the 10000 ms heater pulse, the one-pulse-per-boot rule, the 80 C boundary
- * on the hotter element estimate, an open and a short on either sensor, a stale sample, no deadline extension by a
- * second request, the fixed 30 s blower bound, operator stop and the forced post-run, OTA cancellation, expired
- * commands, and completion-slot generations.
+ * transition, the LED and blower limits, the 120000 ms heater pulse (probe 0.2), the target stop, the one-pulse-per-
+ * boot rule, the 80 C boundary on either channel, an open and a short on either sensor, a stale sample, no deadline
+ * extension by a second request, the 30 s blower test bound, the heater post-run of 30 s minimum that ends at 40 C and
+ * lasts 300 s at most, operator stop, OTA cancellation, expired commands, and completion-slot generations.
  *
  * Defect it detects: a state that lets a second test start, a pulse that can be run twice, a cutoff that uses the
  * colder estimate or only one sensor, an abort that leaves the heater level high, a deadline that a later request
- * can extend, a blower that outlives 30 s, OTA that restores a test or replenishes the pulse, an expired request
+ * can extend, a blower test that outlives 30 s, a post-run that stops while the element is hot or outlives 300 s, a
+ * target that does not stop the heater, OTA that restores a test or replenishes the pulse, an expired request
  * that still changes an output, or a reused completion slot that returns another request's result.
  *
  * Why no stronger test covers it: the SSR, the TRIAC, the NTCs, and the 1 ms timer cannot be exercised from the
@@ -230,9 +231,9 @@ static void test_heater_pulse_limit_and_bound(void)
 
     sim_init(&s);
     CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 0, false).status == BREATH_STATUS_BAD_REQUEST);
-    CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 10001, false).status == BREATH_STATUS_BAD_REQUEST);
+    CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 120001, false).status == BREATH_STATUS_BAD_REQUEST);
     CHECK(!s.logic.pulse_consumed);
-    CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 10000, false).status == BREATH_STATUS_STARTED);
+    CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 120000, false).status == BREATH_STATUS_STARTED);
     CHECK(s.blower && !s.heater && s.logic.state == BREATH_OUTPUT_HEATER_PRERUN);
     CHECK(!s.logic.pulse_consumed);
     sim_advance_to(&s, 499999u);
@@ -241,24 +242,109 @@ static void test_heater_pulse_limit_and_bound(void)
     sim_advance_to(&s, 500000u);
     sim_step(&s);
     CHECK(s.heater && s.logic.pulse_consumed && s.logic.state == BREATH_OUTPUT_HEATER_PULSE);
-    CHECK(s.logic.heater_deadline_us == 10500000u);
-    CHECK(s.logic.blower_deadline_us == 30000000u);
-    sim_advance_to(&s, 10499999u);
+    CHECK(s.logic.heater_deadline_us == 120500000u);
+    CHECK(s.logic.blower_deadline_us == 420500000u);
+    sim_advance_to(&s, 120499999u);
     sim_step(&s);
     CHECK(s.heater);
-    sim_advance_to(&s, 10500000u);
+    sim_advance_to(&s, 120500000u);
     sim_step(&s);
     CHECK(!s.heater && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
-    CHECK(s.logic.test.have_heater_off && s.logic.test.heater_off_us == 10500000u);
-    sim_advance_to(&s, 29999999u);
+    CHECK(s.logic.test.have_heater_off && s.logic.test.heater_off_us == 120500000u);
+    CHECK(s.logic.blower_deadline_us == 420500000u);
+    /* The simulated element is at 25 C, so the post-run ends at its 30 s minimum. */
+    sim_advance_to(&s, 150499999u);
     sim_step(&s);
     CHECK(s.blower && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
-    sim_advance_to(&s, 30000000u);
+    sim_advance_to(&s, 150500000u);
     sim_step(&s);
     CHECK(!s.blower && s.logic.state == BREATH_OUTPUT_IDLE);
     CHECK(s.logic.test.outcome == BREATH_OUTCOME_COMPLETE);
     CHECK(s.logic.last_stop == BREATH_STOP_COMPLETE);
     CHECK(s.logic.test.have_ended);
+}
+
+/*
+ * Contract: a pulse with target_c ends when the hotter estimate reaches the target, as a normal completion with stop
+ * reason target; the post-run keeps the blower on while either estimate is above 40 C and ends after its 30 s minimum
+ * once both are at or below 40 C. Defect: the heater ignores the target, the target stop locks the outputs, or the blower
+ * stops while the element is still hot. Why no stronger test: these rules are new in probe 0.2.
+ */
+static void test_target_and_cooldown(void)
+{
+    sim_t s;
+    breath_request_t r;
+    breath_effects_t fx;
+    breath_result_t res;
+
+    sim_init(&s);
+    memset(&r, 0, sizeof(r));
+    r.kind = BREATH_REQUEST_HEATER;
+    r.duration_ms = 120000u;
+    r.target_c = 76u;
+    res = breath_logic_request(&s.logic, &r, &s.inputs, s.now, &fx);
+    CHECK(res.status == BREATH_STATUS_BAD_REQUEST);
+    r.target_c = 60u;
+    res = breath_logic_request(&s.logic, &r, &s.inputs, s.now, &fx);
+    sim_apply(&s, &fx);
+    CHECK(res.status == BREATH_STATUS_STARTED);
+    sim_advance_to(&s, 500000u);
+    sim_step(&s);
+    CHECK(s.heater);
+    s.inputs.ntc[0].conservative_temperature_c = 59.9;
+    sim_advance_to(&s, 10000000u);
+    sim_step(&s);
+    CHECK(s.heater);
+    s.inputs.ntc[0].conservative_temperature_c = 60.0;
+    sim_advance_to(&s, 10020000u);
+    sim_step(&s);
+    CHECK(!s.heater && s.blower && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
+    CHECK(s.logic.test.stop_reason == BREATH_STOP_TARGET);
+    CHECK(s.logic.blower_deadline_us == 310020000u);
+    /* Still hot after the 30 s minimum: the blower keeps running. */
+    s.inputs.ntc[0].conservative_temperature_c = 40.1;
+    sim_advance_to(&s, 60020000u);
+    sim_step(&s);
+    CHECK(s.blower && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
+    s.inputs.ntc[0].conservative_temperature_c = 40.0;
+    sim_advance_to(&s, 90000000u);
+    sim_step(&s);
+    CHECK(!s.blower && s.logic.state == BREATH_OUTPUT_IDLE);
+    CHECK(s.logic.test.outcome == BREATH_OUTCOME_COMPLETE);
+    CHECK(s.logic.last_stop == BREATH_STOP_TARGET);
+}
+
+/*
+ * Contract: when the deadline ISR drives the heater low before the requested end (the owner missed the 100 ms freshness
+ * bound), the next owner step leaves the pulse as a stale-sample fault, and the 300 s blower limit counts from that
+ * physical heater-off time. An ISR off at the requested end is a normal completion. Defect: the logic keeps the pulse
+ * running after the ISR off, so the blower outlives 300 s after heater off and the report shows the heater on.
+ * Why no stronger test: no other test feeds the ISR heater-off time into the logic.
+ */
+static void test_isr_heater_off_reconciles(void)
+{
+    sim_t s;
+
+    sim_init(&s);
+    start_pulse(&s, 120000);
+    s.inputs.heater_forced_off_us = 2000000u;
+    sim_advance_to(&s, 5000000u);
+    sim_step(&s);
+    CHECK(!s.heater && s.blower && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
+    CHECK(s.logic.test.stop_reason == BREATH_STOP_STALE_SAMPLE);
+    CHECK(s.logic.test.heater_off_us == 2000000u);
+    CHECK(s.logic.blower_deadline_us == 302000000u);
+    CHECK(s.logic.lock_after_postrun);
+
+    /* An ISR off at the requested end (0.5 s pre-run plus 1 s) is not a fault. */
+    sim_init(&s);
+    start_pulse(&s, 1000);
+    s.inputs.heater_forced_off_us = 1500000u;
+    sim_advance_to(&s, 1510000u);
+    sim_step(&s);
+    CHECK(s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
+    CHECK(!s.logic.lock_after_postrun);
+    CHECK(s.logic.test.outcome == BREATH_OUTCOME_RUNNING);
 }
 
 static void test_one_pulse_per_boot(void)
@@ -270,7 +356,7 @@ static void test_one_pulse_per_boot(void)
     sim_advance_to(&s, 1500000u);
     sim_step(&s); /* Pulse ends, post-run continues. */
     CHECK(!s.heater && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
-    sim_advance_to(&s, 30000000u);
+    sim_advance_to(&s, 31500000u);
     sim_step(&s);
     CHECK(s.logic.state == BREATH_OUTPUT_IDLE);
     CHECK(s.logic.pulse_consumed);
@@ -313,9 +399,13 @@ static void test_cutoff_boundary_and_hotter_estimate(void)
     CHECK(s.logic.test.stop_reason == BREATH_STOP_ELEMENT_HOT);
     CHECK(s.logic.last_stop == BREATH_STOP_ELEMENT_HOT);
     CHECK(s.logic.test.have_heater_off);
-    sim_advance_to(&s, 30000000u);
+    /* The element stays at 80 C, so the post-run runs to its 300 s maximum. */
+    sim_advance_to(&s, 300619999u);
     sim_step(&s);
-    CHECK(s.logic.state == BREATH_OUTPUT_LOCKED);
+    CHECK(s.blower && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
+    sim_advance_to(&s, 300620000u);
+    sim_step(&s);
+    CHECK(!s.blower && s.logic.state == BREATH_OUTPUT_LOCKED);
     CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 1000, false).reason == BREATH_REASON_LOCKED);
     CHECK(sim_request(&s, BREATH_REQUEST_LED, 4, 1000, false).reason == BREATH_REASON_LOCKED);
 }
@@ -408,7 +498,8 @@ static void test_no_deadline_extension(void)
     sim_advance_to(&s, 10500000u);
     sim_step(&s);
     CHECK(!s.heater);
-    CHECK(s.logic.blower_deadline_us == 30000000u);
+    /* The heater-off transition moves the blower deadline to the 300 s post-run maximum. */
+    CHECK(s.logic.blower_deadline_us == 310500000u);
 }
 
 static void test_heater_admission_requirements(void)
@@ -447,7 +538,11 @@ static void test_stop_preserves_postrun(void)
     CHECK(s.logic.pulse_consumed); /* The pulse ran, so the allowance stays consumed. */
     CHECK(sim_request(&s, BREATH_REQUEST_STOP, 0, 0, false).status == BREATH_STATUS_OK);
     CHECK(s.blower);
-    sim_advance_to(&s, 30000000u);
+    /* Cool samples: the post-run ends 30 s after the stop. */
+    sim_advance_to(&s, 30499999u);
+    sim_step(&s);
+    CHECK(s.blower);
+    sim_advance_to(&s, 30500000u);
     sim_step(&s);
     CHECK(!s.blower && s.logic.state == BREATH_OUTPUT_IDLE);
 
@@ -458,7 +553,7 @@ static void test_stop_preserves_postrun(void)
     CHECK(sim_request(&s, BREATH_REQUEST_STOP, 0, 0, false).status == BREATH_STATUS_OK);
     CHECK(!s.heater && s.blower && !s.logic.pulse_consumed);
     CHECK(s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
-    sim_advance_to(&s, 30000000u);
+    sim_advance_to(&s, 30100000u);
     sim_step(&s);
     CHECK(s.logic.state == BREATH_OUTPUT_IDLE);
     CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 1000, false).status == BREATH_STATUS_STARTED);
@@ -493,7 +588,11 @@ static void test_ota_cancellation(void)
     CHECK(!s.logic.lock_after_postrun);
     CHECK(fx.heater_set && !fx.heater_on);
     CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 1000, false).reason == BREATH_REASON_OTA);
-    sim_advance_to(&s, 30000000u);
+    /* Sampling continues during OTA, so cool samples end the post-run 30 s after the abort. */
+    sim_advance_to(&s, 30499999u);
+    sim_step(&s);
+    CHECK(s.blower);
+    sim_advance_to(&s, 30500000u);
     sim_step(&s);
     CHECK(!s.blower && s.logic.state == BREATH_OUTPUT_IDLE);
     breath_logic_ota(&s.logic, false, s.now, &fx);
@@ -509,7 +608,7 @@ static void test_ota_cancellation(void)
     CHECK(!s.heater && s.blower && !s.logic.pulse_consumed);
     CHECK(s.logic.test.stop_reason == BREATH_STOP_OTA);
     breath_logic_ota(&s.logic, false, s.now, &fx);
-    sim_advance_to(&s, 30000000u);
+    sim_advance_to(&s, 30100000u);
     sim_step(&s);
     CHECK(s.logic.state == BREATH_OUTPUT_IDLE);
     CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 1000, false).status == BREATH_STATUS_STARTED);
@@ -722,6 +821,8 @@ int main(void)
     RUN(test_led_limits_and_transitions);
     RUN(test_blower_limits_and_stop);
     RUN(test_heater_pulse_limit_and_bound);
+    RUN(test_target_and_cooldown);
+    RUN(test_isr_heater_off_reconciles);
     RUN(test_one_pulse_per_boot);
     RUN(test_cutoff_boundary_and_hotter_estimate);
     RUN(test_cutoff_on_either_channel);

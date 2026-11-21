@@ -156,6 +156,7 @@ static void sample_and_step(uint64_t now_us)
     s_inputs.driver_ok = s_driver_ok;
     s_inputs.ota_active = atomic_load(&s_ota_active);
     s_inputs.kill_generation = breath_outputs_kill_generation();
+    s_inputs.heater_forced_off_us = breath_outputs_heater_forced_off_us();
     /*
      * The ISR freshness record extends only while every heater check passes. Any abort reason (sensor fault, stale
      * sample, 80 C, OTA, driver or readiness fault) clears it, so the ISR turns the heater off at once even when the

@@ -291,6 +291,30 @@ static void test_ntc_convert_success(void)
     CHECK(sample.table_range == BREATH_TABLE_WITHIN);
 }
 
+/*
+ * Contract: a known strap selects its own reference for the conservative estimate (82 kOhm strap: the 82 kOhm
+ * estimate; 33 kOhm strap: the 33 kOhm one), and an unknown strap (0) takes the hotter one. Observed 2026-11-21: on the
+ * 82 kOhm board the hotter rule read 49 C in 22.7 C room air, so the 40 C cooldown could never end. Defect: the strap is
+ * ignored, or an unknown strap takes the colder estimate. Why no stronger test: test_ntc_convert_success covers only
+ * the unknown strap. Expected values: 1650 mV of 3300 mV gives R = Rref, so 31.6 C (82 kOhm) and 54.1666667 C (33 kOhm).
+ */
+static void test_ntc_strap_reference(void)
+{
+    breath_adc_input_t input = make_input(0, 0x800u, 1650u);
+    breath_ntc_sample_t sample;
+
+    input.reference_ohm = 82000u;
+    breath_ntc_convert(&input, &sample);
+    CHECK(sample.conservative_ok);
+    CHECK_NEAR(sample.conservative_temperature_c, 31.6, 1e-5);
+    input.reference_ohm = 33000u;
+    breath_ntc_convert(&input, &sample);
+    CHECK_NEAR(sample.conservative_temperature_c, 54.1666667, 1e-5);
+    input.reference_ohm = 0u;
+    breath_ntc_convert(&input, &sample);
+    CHECK_NEAR(sample.conservative_temperature_c, 54.1666667, 1e-5);
+}
+
 /* Contract: ADC channel 0 is the element and channel 1 the chamber (observed 2026-11-21: channel 0 rose 4 C on a 5 s pulse,
  * channel 1 under 0.5 C). Defect: the DragonBreath map (channel 1 element) returns. */
 static void test_ntc_convert_channel1_role(void)
@@ -360,6 +384,7 @@ int main(void)
     RUN(test_divider_boundaries);
     RUN(test_table_interpolation);
     RUN(test_ntc_convert_success);
+    RUN(test_ntc_strap_reference);
     RUN(test_ntc_convert_channel1_role);
     RUN(test_ntc_convert_faults);
     REPORT();

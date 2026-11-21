@@ -44,6 +44,7 @@ typedef struct {
     volatile uint32_t kill_generation;         /**< Incremented by an OTA start. */
     volatile uint32_t armed_generation;        /**< Kill generation accepted by the current heater arm. */
     volatile bool heater_on;                   /**< The heater level is high. */
+    volatile uint64_t heater_forced_off_us;    /**< Time the ISR drove an armed heater low, 0 when it did not. */
     volatile bool blower_on;                   /**< The blower level is high. */
     volatile bool led_on;                      /**< An LED level is high. */
     volatile uint8_t led_gpio;                 /**< Selected LED GPIO. */
@@ -162,6 +163,7 @@ static bool IRAM_ATTR deadline_alarm(gptimer_handle_t timer, const gptimer_alarm
          now_us >= s_deadline.heater_deadline_us || s_deadline.kill_generation != s_deadline.armed_generation)) {
         (void)gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_OFF);
         s_deadline.heater_on = false;
+        s_deadline.heater_forced_off_us = now_us;
     }
     if (s_deadline.blower_on && now_us >= s_deadline.blower_deadline_us) {
         (void)gpio_set_level((gpio_num_t)BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_OFF);
@@ -247,6 +249,16 @@ void breath_outputs_set_sample_valid(uint64_t valid_until_us)
     portEXIT_CRITICAL(&s_lock);
 }
 
+uint64_t breath_outputs_heater_forced_off_us(void)
+{
+    uint64_t at; /* Copy taken under the lock. */
+
+    portENTER_CRITICAL(&s_lock);
+    at = s_deadline.heater_forced_off_us;
+    portEXIT_CRITICAL(&s_lock);
+    return at;
+}
+
 breath_gpio18_entry_t breath_outputs_entry_state(void)
 {
     return s_entry;
@@ -283,6 +295,7 @@ esp_err_t breath_outputs_apply(const breath_effects_t *effects, uint64_t now_us)
             } else {
                 s_deadline.heater_deadline_us = effects->heater_deadline_us;
                 s_deadline.armed_generation = effects->heater_arm_generation;
+                s_deadline.heater_forced_off_us = 0u;
                 s_deadline.heater_on = true;
                 if (gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_ON) != ESP_OK) {
                     s_deadline.heater_on = false;

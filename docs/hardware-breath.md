@@ -430,6 +430,10 @@ Source: `panda_breath_open` 0.1.0 on the owner's unit `panda-breath-red.iot`, in
   This is the reverse of the DragonBreath map. The probe 0.1.0 cutoff watched channel 1, so it did not watch the
   element during this pulse. Probe 0.1.1 maps channel 0 to the element and stops at 80 °C on either channel. A second
   5 s pulse on 0.1.0 gave the same readings: 179 to 241 W, channel 0 +4.2 °C, channel 1 +0.3 °C.
+- Ambient check: with room air at 22.3 to 23.2 °C (owner thermometer, 72.2 to 73.8 °F), 11 minutes after the
+  pulses, the 82 kΩ estimates read 27.2 °C (element) and 26.9 °C (chamber). The 33 kΩ estimates read 49 °C. This
+  confirms the 82 kΩ reference. The 82 kΩ estimate reads about 4 °C high; whether the table or a housing warmer than
+  the room causes it is not established. Probe 0.2.0 uses the strap reference for the cutoff and the cooldown.
 
 ## Shared with Panda Status V1
 

@@ -121,7 +121,8 @@ typedef enum {
     BREATH_STOP_DEADLINE,     /**< The hardware deadline ended a test. */
     BREATH_STOP_DRIVER_FAULT, /**< An output driver reported a fault. */
     BREATH_STOP_WATCHDOG,     /**< The owner task watchdog is not available. */
-    BREATH_STOP_SHUTDOWN      /**< The product shut down. */
+    BREATH_STOP_SHUTDOWN,     /**< The product shut down. */
+    BREATH_STOP_TARGET        /**< The hotter estimate reached the requested target. A normal completion. */
 } breath_stop_reason_t;
 
 /** Reason that heater admission is not ready. */
@@ -181,6 +182,7 @@ typedef struct {
     bool mv_valid;       /**< True when mv holds a calibrated value. */
     uint32_t mv;         /**< Calibrated millivolts. */
     uint64_t sample_us;  /**< Monotonic time of the sample. */
+    uint32_t reference_ohm; /**< Strap reference resistor, 33000 or 82000, or 0 when the strap is unknown. */
 } breath_adc_input_t;
 
 /** One converted thermistor sample. */
@@ -221,6 +223,7 @@ typedef struct {
     bool driver_ok;        /**< No output driver fault is latched. */
     bool ota_active;       /**< An OTA upload closed admission. */
     uint32_t kill_generation; /**< Kill generation at the start of the decision. */
+    uint64_t heater_forced_off_us; /**< Time the deadline ISR drove the heater low on its own, 0 for none. */
 } breath_inputs_t;
 
 /** One request from the web API or a test. */
@@ -229,6 +232,7 @@ typedef struct {
     int gpio;                   /**< Selected LED GPIO for BREATH_REQUEST_LED. */
     uint32_t duration_ms;       /**< Requested duration for a timed test. */
     bool on;                    /**< Requested level for BREATH_REQUEST_BLOWER. */
+    uint32_t target_c;          /**< Heater target in degrees C: the pulse ends when the hotter estimate reaches it. 0 for none. */
 } breath_request_t;
 
 /** Requested levels and absolute deadlines that the owner applies. */
