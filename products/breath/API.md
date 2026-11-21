@@ -209,7 +209,7 @@ Return `Content-Type: application/json` and `Cache-Control: no-store`. The follo
         channel: 0 | 1,
         gpio: 0 | 1,
         role: "chamber" | "element",
-        role_evidence: "inferred",
+        role_evidence: "observed",
         raw: integer | null,
         mv: integer | null,
         calibration: "curve_fitting" | "unavailable",
@@ -324,7 +324,7 @@ Return `Content-Type: application/json` and `Cache-Control: no-store`. The follo
 - Convert each channel with `R = Rref × mv / (3300 − mv)` and the 114-entry DragonBreath table (12 to 125 °C, linear
   interpolation). Report both resistance candidates and both temperatures, and set `conservative_temperature_c` to
   the hotter estimate.
-- Sensor roles and the ADC table are inferred evidence. Do not present them as measurements of this board.
+- Channel 0 is the element and channel 1 the chamber (observed 2026-11-21, 0.1.1). The ADC table is inferred evidence.
 
 ### Buffers and failure
 
@@ -351,7 +351,7 @@ The API does not expose an active-level selection, a direct GPIO18 write, a refe
 temperature-cutoff override, a pulse-allowance reset, or a run-all command.
 
 A heater pulse turns the blower on 500 ms before the pulse and keeps it on until 30 s after the blower start. It
-aborts when the conservative element estimate reaches 80 °C or when either thermistor reports a fault or a stale
+aborts when the conservative estimate of either thermistor reaches 80 °C or when either thermistor reports a fault or a stale
 sample. One pulse is allowed per boot. A rejected request does not consume it. The owner consumes it immediately
 before the first heater-on write, and an aborted pulse stays consumed. There is no API reset.
 

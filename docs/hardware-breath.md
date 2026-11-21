@@ -69,15 +69,15 @@ It credits the pin map to board and schematic reverse engineering by Justin Haye
 
 | Function | GPIO | DragonBreath | Stock V1.0.4 decode |
 |---|---|---|---|
-| Heater SSR | 18 | Drives an NPN transistor and an MGR GJ-5-L DC-controlled zero-cross SSR. On and off only. Labeled INFERRED (pad 26). | Output, no pulls (`gpio_config` table at DROM `0x3c0e6850`). Role and active level not decoded. |
-| Blower TRIAC gate | 3 | MOC3021 opto-triac and BT136-800E TRIAC. DragonBreath holds the gate level: high is on, low is off. It never uses phase control. Labeled CONFIRMED. | Output (table at `0x3c0e6838`). Drive timing not decoded. |
+| Heater SSR | 18 | Drives an NPN transistor and an MGR GJ-5-L DC-controlled zero-cross SSR. On and off only. Labeled INFERRED (pad 26). Observed 2026-11-21: high draws about 170 to 250 W at the PWR meter, low stops it. | Output, no pulls (`gpio_config` table at DROM `0x3c0e6850`). Role and active level not decoded. |
+| Blower TRIAC gate | 3 | MOC3021 opto-triac and BT136-800E TRIAC. DragonBreath holds the gate level: high is on, low is off. It never uses phase control. Labeled CONFIRMED. Observed 2026-11-21: high runs the blower, low stops it (owner report). | Output (table at `0x3c0e6838`). Drive timing not decoded. |
 | Mains zero-cross input | 7 | MB6S bridge and TLP785 optocoupler. Input with pull-up and a rising-edge interrupt. DragonBreath rejects edges closer than 4000 µs. Labeled CONFIRMED. | Input with pull-up and a rising-edge interrupt. The ISR at `0x40381f0c` times the interval between edges and rejects intervals above 18180 µs. |
 | Chamber NTC | 0 (ADC1 channel 0) | ADC1 one-shot, 12-bit, 12 dB attenuation, curve-fit calibration. Labeled INFERRED (pad 12). | ADC1 channel 0, 12 dB, 12-bit. The stock code names it `WAREHOUSE_ADC_CHAN`. |
 | PTC element NTC | 1 (ADC1 channel 1) | Same configuration. Labeled INFERRED (pad 13). | Channel 1 is configured with the same settings. Its read site was not decoded. |
 | Reference-resistor strap | 19 | Read once at boot. Low selects 82 kΩ, high selects 33 kΩ. A floating pin falls back to 33 kΩ. | Input with pull-up, read once. Low stores 82, high stores 33. |
-| Mode LEDs Auto, On, Dry | 6, 5, 4 | Plain active-high GPIO outputs. Labeled CONFIRMED. | Outputs. The pin-to-LED assignment was not decoded. |
-| Power LED | 21 | Shares the pin with UART0 TX. | Output. |
-| Buttons Power, Auto, On, Dry | 9, 8, 10, 2 | Active low with internal pull-ups. DragonBreath docs record a bench probe on 2026-07-23. | `button_init` with GPIO 8, 10, 2, and 9, input with pull-up. The pin-to-button assignment was not decoded. |
+| Mode LEDs Auto, On, Dry | 6, 5, 4 | Plain active-high GPIO outputs. Labeled CONFIRMED. | Outputs. The pin-to-LED assignment was not decoded. Observed 2026-11-21 (probe LED test, high for 4 s each): GPIO4 Dry (blue), GPIO5 forced On (yellow), GPIO6 Auto (green). |
+| Power LED | 21 | Shares the pin with UART0 TX. | Output. Observed 2026-11-21: GPIO21 high lights the red Power LED. |
+| Buttons Power, Auto, On, Dry | 9, 8, 10, 2 | Active low with internal pull-ups. DragonBreath docs record a bench probe on 2026-07-23. | `button_init` with GPIO 8, 10, 2, and 9, input with pull-up. The pin-to-button assignment was not decoded. Observed 2026-11-21 (probe edge counts, 1 to 4 presses per button): GPIO9 Power, GPIO8 Auto, GPIO10 On, GPIO2 Dry. Each press gave exactly one falling and one rising edge. |
 | UART0 TX, RX | 21, 20 | Connected to an on-board CH340K USB-C bridge. | Not decoded. |
 
 Stock V1.0.4 contains no `ledc_channel_config`, `rmt_*`, or `mcpwm` strings (observed). The LEDs are discrete GPIOs, not an addressable strip.
@@ -398,6 +398,39 @@ and [`DB/docs/SAFETY.md`](https://github.com/fbriceno97/DragonBreath/blob/e42fdc
 DragonBreath has no thermal-runaway check (a rise that is too slow or too fast). It relies on the cutoffs, the
 bonded thermal cutoff, and the self-limiting PTC.
 
+## Probe firmware observations (2026-11-21)
+
+Source: `panda_breath_open` 0.1.0 on the owner's unit `panda-breath-red.iot`, installed with the stock `POST /ota`
+(observed). Method: `GET /api/probe` (read-only) and the `probe_led` command. No heater or blower output was driven.
+
+- An ESP-IDF v5.5.5 app boots under the retained stock bootloader from `app1`. The stock app stays valid in `app0`.
+- Bootloader header at `0x0` (24 bytes, plain): magic `0xE9`, chip ID 5, minimum revision 3, maximum revision 199.
+  eFuses: no secure boot, no flash encryption, download mode enabled.
+- The partition table at `0x8000` matches the table in [Partition table](#partition-table) row for row.
+- `app_nvs` holds nine records with the sizes of the V1.0.4 column. `sign` is `0x20260421`, the V1.0.4 stamp, so the
+  unit ran stock V1.0.4 (inferred from the stamp). `ntc_bit` is 1, `ui_info` 0, `hotspot_ip` 192.168.254.1.
+  Credential records were read by length only.
+- GPIO19 strap reads low with pull-up and pull-down: an 82 kΩ board. Both NTC channels read about 1850 mV, which
+  gives about 26 °C with 82 kΩ (cold unit at room temperature) and 47.9 °C with 33 kΩ. This agrees with the strap.
+  Whether `ntc_bit` 1 marks the 82 kΩ board is inferred, not shown.
+- Zero-cross on GPIO7: accepted edges every 8334 µs on average, so 60 Hz mains. About a third of the raw edges came
+  closer than 4 ms and were rejected as noise.
+- Buttons on GPIO 2, 8, 9, 10 idle high and read low while pressed. The pin assignment is in the
+  [Hardware map](#hardware-map) table.
+- GPIO18 read low after the firmware enabled its input path. Input sensing was off at app entry, so the earlier raw
+  bit is not a measurement.
+- LED pins: see the [Hardware map](#hardware-map) table.
+- Blower: GPIO3 held high for 10 s ran the blower, and it stopped when the pin went low (owner report). The heater
+  stayed off and both NTCs stayed near 26 °C. The number of fans on that output could not be told by ear.
+- Heater pulse: GPIO18 high for 5 s with the blower on. The PWR meter upstream of the Breath read 9 W idle, about
+  19 W with the blower alone, and 171 to 252 W while GPIO18 was high (observed; the meter reports about once per
+  second and lags by up to 2 s). So **GPIO18 high turns the heater on** and low turns it off. The 82 kΩ estimate
+  on ADC channel 0 (GPIO0) rose from 26.0 to 30.2 °C within 17 s after the pulse, while channel 1 (GPIO1) rose only
+  0.4 °C. So **GPIO0 is the PTC element sensor** and GPIO1 the chamber sensor (observed, inferred from the rise).
+  This is the reverse of the DragonBreath map. The probe 0.1.0 cutoff watched channel 1, so it did not watch the
+  element during this pulse. Probe 0.1.1 maps channel 0 to the element and stops at 80 °C on either channel. A second
+  5 s pulse on 0.1.0 gave the same readings: 179 to 241 W, channel 0 +4.2 °C, channel 1 +0.3 °C.
+
 ## Shared with Panda Status V1
 
 V1 evidence is in [`hardware-status.md`](hardware-status.md).
@@ -414,13 +447,9 @@ V1 evidence is in [`hardware-status.md`](hardware-status.md).
 
 ## Not established
 
-- The stock bootloader version and its rollback, secure-boot, and flash-encryption settings. No Panda Breath flash
-  dump was read.
-- The exact stock release that answered the HTTP requests on 2026-11-21. The page markers show V1.0.3 or later only.
-- The stock partition table from a dump. Only DragonBreath's claim for V1.0.3 and V1.0.4 exists.
+- The stock bootloader version and its rollback setting. Secure boot and flash encryption are off (observed 2026-11-21).
 - Continuity checks of GPIO18 (heater), GPIO0, and GPIO1 (NTCs). DragonBreath labels them INFERRED.
-- The pin-to-function assignment of each LED and button in the stock firmware.
-- The SSR active level, the stock TRIAC drive timing, and whether stock uses phase-angle fan control.
+- The stock TRIAC drive timing, and whether stock uses phase-angle fan control.
 - The stock NTC index-to-temperature mapping, the thermistor part, and any stock overtemperature cutoff.
 - The firmware-side clamp on the 60 °C target.
 - The meaning of `ntc_bit`, `ui_info`, the `panda_breath` record, the `wifi_info` flag byte at 194, and the `sign`

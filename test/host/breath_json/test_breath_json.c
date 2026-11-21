@@ -297,7 +297,7 @@ static void test_schema_and_top_level(void)
     CHECK(find(out, "\"channels\":[") != NULL);
     CHECK(find(out, "\"role\":\"chamber\"") != NULL);
     CHECK(find(out, "\"role\":\"element\"") != NULL);
-    CHECK(find(out, "\"role_evidence\":\"inferred\"") != NULL);
+    CHECK(find(out, "\"role_evidence\":\"observed\"") != NULL);
     CHECK(find(out, "\"age_ms\":10") != NULL);
     CHECK(find(out, "\"zero_cross\":{") != NULL);
     CHECK(find(out, "\"edge\":\"rising\"") != NULL);

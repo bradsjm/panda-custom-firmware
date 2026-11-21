@@ -71,16 +71,16 @@
 /** Level of a button while it is pressed (active low, decoded). */
 #define BREATH_BUTTON_LEVEL_PRESSED 0
 
-/** GPIO of ADC1 channel 0: chamber NTC. DragonBreath labels it inferred. */
-#define BREATH_PIN_ADC_CHAMBER 0
-/** GPIO of ADC1 channel 1: PTC element NTC. DragonBreath labels it inferred. */
-#define BREATH_PIN_ADC_ELEMENT 1
+/** GPIO of ADC1 channel 0: PTC element NTC. Observed 2026-11-21: it rises about 4 C on a 5 s heater pulse (docs/hardware-breath.md). DragonBreath maps it the other way. */
+#define BREATH_PIN_ADC_ELEMENT 0
+/** GPIO of ADC1 channel 1: chamber NTC. Observed 2026-11-21: it rises under 0.5 C on the same pulse. */
+#define BREATH_PIN_ADC_CHAMBER 1
 /** ADC unit of both NTCs. */
 #define BREATH_ADC_UNIT 1
-/** ADC1 channel of the chamber NTC. */
-#define BREATH_ADC_CHANNEL_CHAMBER 0
 /** ADC1 channel of the element NTC. */
-#define BREATH_ADC_CHANNEL_ELEMENT 1
+#define BREATH_ADC_CHANNEL_ELEMENT 0
+/** ADC1 channel of the chamber NTC. */
+#define BREATH_ADC_CHANNEL_CHAMBER 1
 /** ADC resolution in bits, as the stock firmware configures it. */
 #define BREATH_ADC_BIT_WIDTH 12
 /** ADC attenuation in dB. 12 dB is required because the NTC pin sits near 1.6 V at ambient. */

@@ -320,6 +320,29 @@ static void test_cutoff_boundary_and_hotter_estimate(void)
     CHECK(sim_request(&s, BREATH_REQUEST_LED, 4, 1000, false).reason == BREATH_REASON_LOCKED);
 }
 
+/*
+ * Contract: a heater pulse stops at 80 C on either thermistor, whichever role it has. Defect: the cutoff reads one fixed
+ * channel, so heat on the other channel goes unseen; probe 0.1.0 watched channel 1 while the element proved to be
+ * channel 0 on hardware (2026-11-21). Why no stronger test: test_cutoff_boundary_and_hotter_estimate heats only the
+ * element channel.
+ */
+static void test_cutoff_on_either_channel(void)
+{
+    unsigned channel; /* Channel that heats. */
+
+    for (channel = 0; channel < 2u; channel++) {
+        sim_t s;
+
+        sim_init(&s);
+        start_pulse(&s, 10000);
+        s.inputs.ntc[channel].conservative_temperature_c = 80.0;
+        sim_advance_to(&s, 600000u);
+        sim_step(&s);
+        CHECK(!s.heater);
+        CHECK(s.logic.test.stop_reason == BREATH_STOP_ELEMENT_HOT);
+    }
+}
+
 static void test_open_and_short_on_either_sensor(void)
 {
     unsigned channel;
@@ -701,6 +724,7 @@ int main(void)
     RUN(test_heater_pulse_limit_and_bound);
     RUN(test_one_pulse_per_boot);
     RUN(test_cutoff_boundary_and_hotter_estimate);
+    RUN(test_cutoff_on_either_channel);
     RUN(test_open_and_short_on_either_sensor);
     RUN(test_stale_sample);
     RUN(test_no_deadline_extension);

@@ -78,21 +78,27 @@ static void test_end(breath_logic_t *state, breath_outcome_t outcome, breath_sto
     state->last_stop = reason;
 }
 
+/** Returns the hotter conservative estimate of the two NTCs, so a wrong role map can never hide a heating element. Both samples must be valid. */
+static double hottest_estimate(const breath_inputs_t *inputs)
+{
+    double a = inputs->ntc[0].conservative_temperature_c; /* Channel 0 estimate. */
+    double b = inputs->ntc[1].conservative_temperature_c; /* Channel 1 estimate. */
+
+    return a > b ? a : b;
+}
+
 /** Tracks the hottest element estimate while heating. */
 static void update_element_peak(breath_logic_t *state, const breath_inputs_t *inputs)
 {
-    const breath_ntc_sample_t *element; /* Element channel sample. */
+    double peak; /* Hotter estimate of this sample. */
 
-    if (inputs == NULL) {
+    if (inputs == NULL || !inputs->ntc[0].conservative_ok || !inputs->ntc[1].conservative_ok) {
         return;
     }
-    element = &inputs->ntc[BREATH_ADC_ROLE_ELEMENT];
-    if (!element->conservative_ok) {
-        return;
-    }
-    if (!state->test.have_element_peak || element->conservative_temperature_c > state->test.element_peak_estimate_c) {
+    peak = hottest_estimate(inputs);
+    if (!state->test.have_element_peak || peak > state->test.element_peak_estimate_c) {
         state->test.have_element_peak = true;
-        state->test.element_peak_estimate_c = element->conservative_temperature_c;
+        state->test.element_peak_estimate_c = peak;
     }
 }
 
@@ -181,7 +187,6 @@ bool breath_deadline_due(uint64_t now_us, uint64_t deadline_us)
 
 breath_stop_reason_t breath_heater_abort_reason(const breath_inputs_t *inputs, uint64_t now_us)
 {
-    const breath_ntc_sample_t *element; /* Element channel sample. */
     unsigned i;                         /* Channel index. */
 
     if (inputs == NULL) {
@@ -216,8 +221,8 @@ breath_stop_reason_t breath_heater_abort_reason(const breath_inputs_t *inputs, u
             return BREATH_STOP_SENSOR_FAULT;
         }
     }
-    element = &inputs->ntc[BREATH_ADC_ROLE_ELEMENT];
-    if (element->conservative_temperature_c >= BREATH_HEATER_CUTOFF_C) {
+    /* Both samples passed the fault checks above. The cutoff applies to the hotter one. */
+    if (hottest_estimate(inputs) >= BREATH_HEATER_CUTOFF_C) {
         return BREATH_STOP_ELEMENT_HOT;
     }
     return BREATH_STOP_NONE;

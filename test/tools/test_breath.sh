@@ -263,7 +263,9 @@ PY
 OUT=$(cd "$BREPO" && bash -c 'source "$1/tools/product.sh"; product_load breath; echo "$PRODUCT|$PDIR|$PROJECT|$VERSION|$DEFAULT_HOST"' _ "$BREPO" 2>&1)
 RC=$?
 t_rc "breath metadata resolves" 0
-t_eq "breath identity" "$OUT" "breath|$BREPO/products/breath|panda_breath_open|0.1.0|panda-breath-red.iot"
+# The version is not part of this contract: CMakeLists.txt is its only source, and test/tools/run.sh checks the version parse.
+WANT_VER=$(sed -n 's/^set(PROJECT_VER "\(.*\)")$/\1/p' "$ROOT/products/breath/CMakeLists.txt")
+t_eq "breath identity" "$OUT" "breath|$BREPO/products/breath|panda_breath_open|$WANT_VER|panda-breath-red.iot"
 t_eq "breath product.conf has one setting line" \
     "$(grep -vE '^(#|$)' "$ROOT/products/breath/product.conf")" "DEFAULT_HOST=panda-breath-red.iot"
 t_eq "breath CMake sets the heater family" \

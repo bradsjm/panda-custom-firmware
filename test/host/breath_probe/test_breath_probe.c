@@ -277,7 +277,7 @@ static void test_ntc_convert_success(void)
     CHECK(sample.mv_valid && sample.mv == 1650u);
     CHECK(sample.calibration_ok);
     CHECK(sample.sample_us == 1000u);
-    CHECK(sample.role == BREATH_ADC_ROLE_CHAMBER);
+    CHECK(sample.role == BREATH_ADC_ROLE_ELEMENT);
     CHECK(sample.resistance_33000_ok && sample.resistance_82000_ok);
     CHECK_NEAR(sample.resistance_33000_ohm, 33000.0, 1e-6);
     CHECK_NEAR(sample.resistance_82000_ohm, 82000.0, 1e-6);
@@ -291,13 +291,15 @@ static void test_ntc_convert_success(void)
     CHECK(sample.table_range == BREATH_TABLE_WITHIN);
 }
 
+/* Contract: ADC channel 0 is the element and channel 1 the chamber (observed 2026-11-21: channel 0 rose 4 C on a 5 s pulse,
+ * channel 1 under 0.5 C). Defect: the DragonBreath map (channel 1 element) returns. */
 static void test_ntc_convert_channel1_role(void)
 {
     breath_adc_input_t input = make_input(1, 0x800u, 1650u);
     breath_ntc_sample_t sample;
 
     breath_ntc_convert(&input, &sample);
-    CHECK(sample.role == BREATH_ADC_ROLE_ELEMENT);
+    CHECK(sample.role == BREATH_ADC_ROLE_CHAMBER);
     CHECK(sample.channel == 1u && sample.gpio == 1u);
 }
 

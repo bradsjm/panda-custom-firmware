@@ -25,16 +25,16 @@
 /** Conversion model label of the estimated temperatures. */
 #define BREATH_CONVERSION_MODEL "dragonbreath_table_estimate"
 /** Evidence label of the NTC roles. */
-#define BREATH_ADC_ROLE_EVIDENCE "inferred"
+#define BREATH_ADC_ROLE_EVIDENCE "observed"
 /** Evidence label of the zero-cross edge. */
 #define BREATH_ZC_EDGE_NAME "rising"
 /** Bootloader rollback state that this firmware can establish. */
 #define BREATH_BOOTLOADER_ROLLBACK "unknown"
 
-/** ADC channel roles. Contract section 7.1: channel 0 is the chamber, channel 1 is the element. */
+/** ADC channel roles. Each value is also the channel index (observed 2026-11-21): channel 0 is the element, channel 1 the chamber. */
 typedef enum {
-    BREATH_ADC_ROLE_CHAMBER = 0, /**< Chamber (warehouse) thermistor. */
-    BREATH_ADC_ROLE_ELEMENT = 1  /**< PTC element thermistor. */
+    BREATH_ADC_ROLE_ELEMENT = 0, /**< PTC element thermistor, ADC1 channel 0. */
+    BREATH_ADC_ROLE_CHAMBER = 1  /**< Chamber (warehouse) thermistor, ADC1 channel 1. */
 } breath_adc_role_t;
 
 /** Fault of one thermistor sample. */
