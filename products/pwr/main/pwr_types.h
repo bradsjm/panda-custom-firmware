@@ -42,7 +42,7 @@ typedef struct {
 typedef struct {
     pwr_relay_boot_t relay_boot;       /**< Boot policy, default PWR_BOOT_LAST. */
     bool usb1_follow;                  /**< USB1 follows the relay. */
-    bool auto_off;                     /**< Stored and echoed only. */
+    bool auto_off;                     /**< Panda Touch auto power-off switch; a Touch countdown start requires it. */
     uint32_t countdown_s;              /**< Countdown duration, 1..86400, default 60. */
     pwr_link_priority_t link_priority; /**< Touch preference, stored only until the Touch link exists. */
     pwr_protect_settings_t protect;    /**< Protection settings. */
@@ -479,7 +479,7 @@ typedef struct {
     bool relay;                    /**< Relay level. */
     bool usb1;                     /**< USB1 level. */
     bool usb1_follow;              /**< Follow setting. */
-    bool auto_off;                 /**< Auto-off setting (stored only). */
+    bool auto_off;                 /**< Panda Touch auto power-off switch. */
     pwr_cd_state_t countdown;      /**< Countdown state. */
     bool countdown_left_valid;     /**< False when idle. */
     uint32_t countdown_left_s;     /**< Remaining seconds, rounded up. */

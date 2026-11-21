@@ -1,5 +1,5 @@
-/* The Power page of a power product: protection notes, outputs, meter with its 60 s power graph, countdown, stored auto power-off with
- * the read-only Touch limits, Protection, and the Touch link.
+/* The Power page of a power product: protection notes, outputs, meter with its 60 s power graph, Auto power-off (the Touch switch and
+ * read-only Touch limits, then the countdown that the Touch or this page starts), Protection, and the Touch link.
  * Outputs show only the reported state: a switch never changes from an HTTP answer alone. */
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
@@ -161,8 +161,26 @@ export function Power(): JSX.Element | null {
         </div>
       </div>
       <div class="group">
-        <h2>{t('cd_title')}</h2>
+        <h2>{t('pw_auto')}</h2>
         <div class="panel">
+          {hasTouch.value
+            ? (
+              <>
+              <div class="row">
+                <Icon i={thermometer} />
+                <div class="grow"><b id="pwAoL">{t('pw_auto')}</b><small>{t('ao_h')}</small></div>
+                <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
+              </div>
+              <Msg l={C.line.ao} />
+                {lims.map(([k, l]) => (
+                  <div class="row" key={k}>
+                    <div class="grow"><b>{t(k)}</b>{l ? <small>{t('ao_below', l.c)}</small> : null}</div>
+                    <span class="val">{t(!l ? 'unknown' : l.on ? 'on' : 'off')}</span>
+                  </div>
+                ))}
+              </>
+            )
+            : null}
           <div class="row">
             <Icon i={timer} />
             <div class="grow">
@@ -183,30 +201,6 @@ export function Power(): JSX.Element | null {
           <Msg l={C.line.cd} />
           <Msg l={C.line.cdx} />
           <Msg l={sl.cd} />
-        </div>
-      </div>
-      <div class="group">
-        <h2>{t('pw_auto')}</h2>
-        <div class="panel">
-          <div class="row">
-            <Icon i={thermometer} />
-            <div class="grow"><b id="pwAoL">{t('pw_auto')}</b><small>{t('ao_h')}</small></div>
-            <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
-          </div>
-          <Msg l={C.line.ao} />
-          {hasTouch.value
-            ? (
-              <>
-                {lims.map(([k, l]) => (
-                  <div class="row" key={k}>
-                    <div class="grow"><b>{t(k)}</b>{l ? <small>{t('ao_below', l.c)}</small> : null}</div>
-                    <span class="val">{t(!l ? 'unknown' : l.on ? 'on' : 'off')}</span>
-                  </div>
-                ))}
-                <p class="hint pad">{t('ao_touch_h')}</p>
-              </>
-            )
-            : null}
         </div>
       </div>
       <Protection />

@@ -848,12 +848,11 @@ export const en = {
   cd_default: 'Save as default',
   cd_left: 'Countdown remaining',
   pw_auto: 'Auto power-off',
-  ao_h: 'Stored only. Automatic shutdown is not implemented.',
+  ao_h: 'Panda Touch starts the countdown when the enabled bed and nozzle limits are met. The limits are set on the Panda Touch.',
   /* The read-only Touch limit rows of Auto power-off on the Power page. */
   ao_bed: 'Bed temperature',
   ao_noz: 'Nozzle temperature',
   ao_below: 'Below {0} °C',
-  ao_touch_h: 'The bed and nozzle limits are set on the Panda Touch.',
   /* The Home Assistant names of the Touch limit entities. */
   ao_bed_e: 'Auto power-off bed limit',
   ao_bed_on_e: 'Auto power-off bed check',

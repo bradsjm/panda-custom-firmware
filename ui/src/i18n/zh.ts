@@ -840,12 +840,11 @@ export const zh: Partial<Record<Key, string>> = {
   cd_default: '保存为默认值',
   cd_left: '倒计时剩余',
   pw_auto: '自动断电',
-  ao_h: '仅保存设置。自动断电尚未实现。',
+  ao_h: '达到已启用的热床和喷嘴限值时，Panda Touch 启动倒计时。限值在 Panda Touch 上设置。',
   /* The read-only Touch limit rows of Auto power-off on the Power page. */
   ao_bed: '热床温度',
   ao_noz: '喷嘴温度',
   ao_below: '低于 {0} °C',
-  ao_touch_h: '热床和喷嘴限值在 Panda Touch 上设置。',
   /* The Home Assistant names of the Touch limit entities. */
   ao_bed_e: '自动断电热床限值',
   ao_bed_on_e: '自动断电热床检查',

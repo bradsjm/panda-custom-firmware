@@ -179,8 +179,8 @@ still pins an access point on the Touch channel when one is visible, and the con
 channel. The setup hotspot shares the held channel. A change of the setting takes effect at once and
 keeps the peer. It never erases the saved network or forces the hotspot on.
 
-`pwr.auto_off` is stored and echoed. The PWR does not act on it. It does not start a countdown. A countdown
-starts only from an explicit command.
+`pwr.auto_off` allows a Panda Touch countdown start. While it is `false`, the PWR refuses a Touch countdown start
+with `409`. The PWR itself does not start a countdown from it.
 The old members `pwr.auto_off_bed_c` and `pwr.auto_off_nozzle_c` are ignored in a POST, an imported file, and a
 stored record. They are never written back.
 
@@ -301,7 +301,7 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
 |---|---|
 | `relay`, `usb1` | Current output levels. `false` is off. |
 | `usb1_follow` | The stored follow setting. When true, USB1 equals the relay and a direct USB1 command answers `409`. |
-| `auto_off` | The stored auto power-off setting. It is an echo only. |
+| `auto_off` | The stored auto power-off setting. It gates Touch countdown starts. |
 | `countdown` | `idle`, `running`, or `paused`. |
 | `countdown_left_s` | Whole seconds left, rounded up, while running or paused. `null` when idle. |
 | `touch_limits` | Read-only auto power-off temperature limits that the Touch sent by cmd 3, kept in RAM only: `{"bed": {"c": 25, "on": false}, "nozzle": {"c": 50, "on": true}}`. `c` is whole degrees C (0 to 127, bits 1 to 7 of the cmd 3 value) and `on` is the Touch switch for that limit (bit 0). `bed` or `nozzle` is `null` until the Touch has sent cmd 3 for that index since boot; both are `null` again after a restart until the Touch resends. A cmd 3 that changes a value, or the first one for an index, publishes the state; an unchanged repeat does not. The PWR does not use or change them. |
@@ -376,7 +376,7 @@ waits at most 500 ms for a result.
 | `relay_set` | `{"on":true\|false}` required | Switches the relay. `off` cancels a running countdown. `on` clears a latched trip and switches on. |
 | `usb1_set` | `{"on":true\|false}` required | Switches USB1. Answers `409` while `usb1_follow` is on. |
 | `follow_set` | `{"on":true\|false}` required | Saves `pwr.usb1_follow`. Answers `409` during an OTA. |
-| `auto_off_set` | `{"on":true\|false}` required | Saves `pwr.auto_off`. The value is stored only. Answers `409` during an OTA. |
+| `auto_off_set` | `{"on":true\|false}` required | Saves `pwr.auto_off`, which gates Touch countdown starts. Answers `409` during an OTA. |
 | `countdown_start` | `{"seconds":1..86400}` required | Starts or restarts the countdown. A missing, fractional, non-number, or out-of-range `seconds` answers `400`. Answers `409` while the relay is off or an OTA runs. The HA `start_countdown` button uses `pwr.countdown_s`. |
 | `countdown_cancel` | none | Returns the countdown to `idle`. A cancel of a Touch countdown also clears and saves `pwr.auto_off`, as the Touch's own cancel does; otherwise the Touch's repeated start would begin it again. |
 | `energy_reset` | none | Commits zero as the energy total. Answers `409` during an OTA and `503` with `persist_failed` when the zero write fails. |
