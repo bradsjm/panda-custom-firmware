@@ -23,8 +23,9 @@
 #define PWR_P5_CURRENT_A 0.05
 /** P5 delay in microseconds. */
 #define PWR_P5_DELAY_US 3000000
-/** P8 alert age in microseconds with the relay on. */
-#define PWR_P8_ALERT_US 60000000
+/** Fixed P8 delay in microseconds. It is the age of the meter data, with the relay on, at which the meter_fail
+ * alert appears and the P8 trip fires when meter_fail_off is set. Not configurable. */
+#define PWR_P8_DELAY_US 30000000
 /** Length of the profile average window in microseconds. */
 #define PWR_AVG_WINDOW_US 60000000
 

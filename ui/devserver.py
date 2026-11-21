@@ -1075,8 +1075,7 @@ def pwr_defaults(setup: bool) -> dict:
                "password": "" if setup else "mqttpass", "discovery": True},
         "pwr": {"relay_boot": "last", "usb1_follow": False, "auto_off": False, "countdown_s": 60,
                 "touch": {"link_priority": "wifi"},
-                "protect": {"limit_w": None, "limit_s": 30, "sustained_w": None, "sustained_min": 20, "meter_fail_off": True,
-                            "meter_fail_min": 10}},
+                "protect": {"limit_w": None, "limit_s": 30, "sustained_w": None, "sustained_min": 20, "meter_fail_off": True}},
     }
 
 
@@ -1232,7 +1231,7 @@ def pwr_patch(cfg: dict, doc) -> None:
             q["sustained_w"] = pwr_limit(r, "pwr.protect.", "sustained_w", q["sustained_w"])
             q["sustained_min"] = pwr_uint(r, "pwr.protect.", "sustained_min", 1, 240, q["sustained_min"])
             q["meter_fail_off"] = pwr_bool(r, "pwr.protect.", "meter_fail_off", q["meter_fail_off"])
-            q["meter_fail_min"] = pwr_uint(r, "pwr.protect.", "meter_fail_min", 1, 120, q["meter_fail_min"])
+            # meter_fail_min is a removed member: the firmware ignores it in a patch with any value, so the mock leaves it alone.
     cfg["version"] = 1
 
 

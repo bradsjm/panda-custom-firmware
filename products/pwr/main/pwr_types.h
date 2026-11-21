@@ -34,8 +34,7 @@ typedef struct {
     uint16_t limit_s;        /**< P1 delay in seconds, 5..600. */
     double sustained_w;      /**< P1b sustained power in watts, 0 = off, else 10..3000. */
     uint16_t sustained_min;  /**< P1b delay in minutes, 1..240. */
-    bool meter_fail_off;     /**< P8 trips the relay when the meter stays invalid. */
-    uint16_t meter_fail_min; /**< P8 trip delay in minutes, 1..120. */
+    bool meter_fail_off;     /**< P8 trips the relay after 30 s without a valid meter sample. The delay is fixed. */
 } pwr_protect_settings_t;
 
 /** The "pwr" settings section. Stored as a sparse patch over defaults by the core. */

@@ -151,7 +151,6 @@ export interface ProtectSettings {
   sustained_w: number | null;
   sustained_min: number;
   meter_fail_off: boolean;
-  meter_fail_min: number;
 }
 
 /* The pwr section of a power settings document (products/pwr/API.md). */

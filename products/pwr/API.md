@@ -139,8 +139,7 @@ A power document has the core members and one `pwr` section. It has no `source`,
       "limit_s": 30,
       "sustained_w": null,
       "sustained_min": 20,
-      "meter_fail_off": true,
-      "meter_fail_min": 10
+      "meter_fail_off": true
     }
   }
 }
@@ -165,7 +164,6 @@ A power document has the core members and one `pwr` section. It has no `source`,
 | `pwr.protect.limit_s` | integer 5..600 | `30` |
 | `pwr.protect.sustained_min` | integer 1..240 | `20` |
 | `pwr.protect.meter_fail_off` | bool | `true` |
-| `pwr.protect.meter_fail_min` | integer 1..120 | `10` |
 
 Reject wrong types, a fraction for an integer field, NaN, infinity, an unknown enum value, and a
 malformed section. The whole patch is atomic: a rejected patch changes no setting and no output.
@@ -181,8 +179,8 @@ keeps the peer. It never erases the saved network or forces the hotspot on.
 
 `pwr.auto_off` allows a Panda Touch countdown start. While it is `false`, the PWR refuses a Touch countdown start
 with `409`. The PWR itself does not start a countdown from it.
-The old members `pwr.auto_off_bed_c` and `pwr.auto_off_nozzle_c` are ignored in a POST, an imported file, and a
-stored record. They are never written back.
+The old members `pwr.auto_off_bed_c`, `pwr.auto_off_nozzle_c`, and `pwr.protect.meter_fail_min` are ignored in a
+POST, an imported file, and a stored record, with any value. They are never written back.
 
 ### Change groups
 
@@ -309,7 +307,7 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
 | `protect.persist_ok` | `false` while a lockout write or delete is still being retried. |
 | `protect.lockout` | `true` while a trip is latched. |
 | `protect.trip` | `null`, or `{"check":"P1","value":1234,"unit":"W","uptime_s":5678}`. |
-| `protect.alerts` | `[]`, `["welded_relay"]`, or `["meter_fail"]`. These alerts cannot be active together in phase 3. |
+| `protect.alerts` | `[]`, `["welded_relay"]`, or `["meter_fail"]`. `meter_fail` appears when the meter data is 30 s old with the relay on. These alerts cannot be active together in phase 3. |
 | `protect.profile` | RAM profile: `peak_w` (W or null), `above_limit_s` (seconds), `above_sustained_min` (minutes), `avg_1m_w` (W or null). |
 
 ### Meter fields
@@ -342,6 +340,8 @@ zero switches the relay off and reports `idle` with `countdown_left_s` null.
 
 `protect.trip.check` is `P1`, `P1b`, `P2`, `P4`, `P7`, or `P8`. `unit` is `W`, `A`, `s`, or `none`.
 A P4 record that cannot be read is a lockout with `value` null and `unit` `none`; the cause is unknown. A P7 trip has `value` null and `unit` `none`.
+A P8 trip uses the fixed delay: with `pwr.protect.meter_fail_off` true, it fires when the meter data is
+30 s old and the relay is on. The `meter_fail` alert uses the same 30 s.
 The trip stays in the state while it is latched. An explicit relay-on command clears it and reports
 the clearing source in the event log.
 
@@ -819,10 +819,11 @@ when the device reports the `touch` feature.
   **Nozzle temperature** rows show each `power.touch_limits` limit as Below N °C with its Touch switch On or Off, or
   Unknown while it is null, and a hint states that the limits are set on the Panda Touch.
 - **Protection.** **Overpower limit** with the limit in W and the **Overpower time** in s, **Sustained-load limit**
-  with the limit in W and the **Sustained-load time** in min, and **Off on meter failure** with the meter failure time
-  in min. Each row has a hint; the limit hints name the recorded peak and the longest time above the limit. One save
-  line covers the group, with the same Changed elsewhere and Reload behavior. Below it sit a small **Reset profile**
-  button and a danger **Emergency off** button, each with its own confirm dialog and status line.
+  with the limit in W and the **Sustained-load time** in min, and **Off on meter failure**, which cuts power after
+  30 s without valid meter readings. Each row has a hint; the limit hints name the recorded peak and the longest time
+  above the limit. One save line covers the group, with the same Changed elsewhere and Reload behavior. Below it sit
+  a small **Reset profile** button and a danger **Emergency off** button, each with its own confirm dialog and
+  status line.
 - **Panda Touch.** Shown while the `touch` feature is on. It reports the link state and the last message, offers
   **Pair Touch** with its 195 s window hint, **Unpair** with a confirm dialog, and a **Channel priority** choice
   between Wi-Fi and Touch with the matching hint.

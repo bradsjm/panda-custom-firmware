@@ -43,7 +43,8 @@ export const PSCHEMA: Fields = {
     /* The bed and nozzle limits of older files: the firmware no longer has them, and the check drops them so the file still imports. */
     auto_off_bed_c: 'x', auto_off_nozzle_c: 'x',
     touch: { link_priority: ['wifi', 'touch'] },
-    protect: { limit_w: 'w', limit_s: [5, 600], sustained_w: 'w', sustained_min: [1, 240], meter_fail_off: 'b', meter_fail_min: [1, 120] },
+    /* The meter failure delay is fixed at 30 s in the firmware: the check drops the old file member so the file still imports. */
+    protect: { limit_w: 'w', limit_s: [5, 600], sustained_w: 'w', sustained_min: [1, 240], meter_fail_off: 'b', meter_fail_min: 'x' },
   },
 };
 

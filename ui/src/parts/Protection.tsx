@@ -51,13 +51,13 @@ export function SaveErr({ l }: { l?: Line }): JSX.Element | null {
 }
 
 /* The protection draft: switches and typed fields. */
-type PDraft = { lo: boolean; lw: string; ls: string; so: boolean; sw: string; sm: string; mo: boolean; mm: string };
+type PDraft = { lo: boolean; lw: string; ls: string; so: boolean; sw: string; sm: string; mo: boolean };
 
 /* Returns the draft of saved protection settings. */
 const toDraft = (p: ProtectSettings): PDraft => ({
   lo: p.limit_w !== null, lw: p.limit_w === null ? '' : String(p.limit_w), ls: String(p.limit_s),
   so: p.sustained_w !== null, sw: p.sustained_w === null ? '' : String(p.sustained_w), sm: String(p.sustained_min),
-  mo: p.meter_fail_off, mm: String(p.meter_fail_min),
+  mo: p.meter_fail_off,
 });
 
 /* The Protection panel. */
@@ -88,11 +88,11 @@ export function Protection(): JSX.Element | null {
     /* v: the checked values; bad: the first invalid field id and its message. */
     const v: ProtectSettings = {
       limit_w: d.lo ? num(d.lw, 10, 3000, true) : null, limit_s: num(d.ls, 5, 600)!, sustained_w: d.so ? num(d.sw, 10, 3000, true) : null,
-      sustained_min: num(d.sm, 1, 240)!, meter_fail_off: d.mo, meter_fail_min: num(d.mm, 1, 120)!,
+      sustained_min: num(d.sm, 1, 240)!, meter_fail_off: d.mo,
     };
     const bad = d.lo && v.limit_w === null ? ['pLw', rangeErr(10, 3000, true)] : v.limit_s === null ? ['pLs', rangeErr(5, 600)]
       : d.so && v.sustained_w === null ? ['pSw', rangeErr(10, 3000, true)] : v.sustained_min === null ? ['pSm', rangeErr(1, 240)]
-        : v.meter_fail_min === null ? ['pMm', rangeErr(1, 120)] : null;
+        : null;
     setErr(bad ? { f: bad[0], m: bad[1] } : null);
     if (bad) {
       document.getElementById(bad[0])?.focus();
@@ -134,9 +134,6 @@ export function Protection(): JSX.Element | null {
         <div class="row topline">
           <div class="grow"><b id="pMoL">{t('pr_mfail')}</b><small>{t('pr_mfail_h')}</small></div>
           <input type="checkbox" role="switch" id="pMo" aria-labelledby="pMoL" checked={d.mo} onChange={x => dr.set({ mo: x.currentTarget.checked })} />
-        </div>
-        <div class="pwgrid">
-          <NumField id="pMm" label={t('pr_mfail_min') + ' (min)'} value={d.mm} on={mm => dr.set({ mm })} err={e('pMm')} />
         </div>
         <SaveLine id="pr" changed={dr.dirty} moved={dr.moved} busy={busy} onSave={() => { void store(); }} onDiscard={discard}>
           <SaveErr l={sl} />

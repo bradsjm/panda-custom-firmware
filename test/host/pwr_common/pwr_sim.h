@@ -83,7 +83,6 @@ static void sim_defaults(pwr_settings_t *c)
     c->protect.limit_s = 30;
     c->protect.sustained_min = 20;
     c->protect.meter_fail_off = true;
-    c->protect.meter_fail_min = 10;
 }
 
 static void sim_new(sim_t *s)

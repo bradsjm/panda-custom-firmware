@@ -115,6 +115,7 @@ static void test_off_written_before_result_and_gpio_first(void)
     pwr_result_t r;
     sim_new(&s);
     s.nvs.relay_present = true; s.nvs.relay_val = true;
+    s.cfg.protect.meter_fail_off = false;   /* The 30 s tick loop is below the P8 delay only when P8 is off. */
     boot_plain(&s, PWR_BOOT_LAST);
     CHECK(s.gpio_relay);
     r = sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
@@ -286,11 +287,13 @@ static void test_boot_restoration_manufactures_no_state(void)
     sim_t s;
     sim_new(&s);
     s.nvs.relay_present = true; s.nvs.relay_val = true;
+    s.cfg.protect.meter_fail_off = false;   /* The 30 s tick loop is below the P8 delay only when P8 is off. */
     boot_plain(&s, PWR_BOOT_LAST);
     CHECK(s.gpio_relay);
     for (int i = 0; i < 30; i++) { s.now += US(1); sim_iter(&s, NULL); }
     CHECK(s.relay_attempts == 0 && s.writes_relay == 0);
     sim_new(&s);
+    s.cfg.protect.meter_fail_off = false;                /* Keep the 30 s tick loop below the P8 delay. */
     boot_plain(&s, PWR_BOOT_ON);                         /* relay_boot=on over a missing record. */
     CHECK(s.gpio_relay);
     for (int i = 0; i < 30; i++) { s.now += US(1); sim_iter(&s, NULL); }

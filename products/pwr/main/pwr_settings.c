@@ -36,7 +36,6 @@ void pwr_settings_defaults(pwr_settings_t *s)
     s->protect.sustained_min = 20;
     /* Default on, so a meter that never gives a sample still trips P8 and drops the relay. */
     s->protect.meter_fail_off = true;
-    s->protect.meter_fail_min = 10;
 }
 
 /** Resets the "pwr" section of s to defaults. */
@@ -112,7 +111,10 @@ static bool rd_u16(const cJSON *o, const char *pre, const char *key, uint32_t lo
     return true;
 }
 
-/** Applies the "protect" object of the pwr section to p. */
+/**
+ * Applies the "protect" object of the pwr section to p. Only named keys are read, so an unknown key, including one
+ * that an earlier release wrote, is ignored whatever its value or type.
+ */
 static bool patch_protect(pwr_protect_settings_t *p, const cJSON *sec, verr_t *e)
 {
     if (sec == NULL) {
@@ -122,8 +124,7 @@ static bool patch_protect(pwr_protect_settings_t *p, const cJSON *sec, verr_t *e
            rd_u16(sec, "pwr.protect.", "limit_s", 5, 600, &p->limit_s, e) &&
            rd_limit(sec, "pwr.protect.", "sustained_w", &p->sustained_w, e) &&
            rd_u16(sec, "pwr.protect.", "sustained_min", 1, 240, &p->sustained_min, e) &&
-           pd_codec_rd_bool(sec, "pwr.protect.", "meter_fail_off", &p->meter_fail_off, e) &&
-           rd_u16(sec, "pwr.protect.", "meter_fail_min", 1, 120, &p->meter_fail_min, e);
+           pd_codec_rd_bool(sec, "pwr.protect.", "meter_fail_off", &p->meter_fail_off, e);
 }
 
 /** Applies the "pwr" member of a settings patch to s, atomically. */
@@ -199,8 +200,7 @@ bool pwr_settings_json(cJSON *root, const pwr_settings_t *s)
            cJSON_AddNumberToObject(prot, "limit_s", s->protect.limit_s) &&
            add_limit(prot, "sustained_w", s->protect.sustained_w) &&
            cJSON_AddNumberToObject(prot, "sustained_min", s->protect.sustained_min) &&
-           cJSON_AddBoolToObject(prot, "meter_fail_off", s->protect.meter_fail_off) &&
-           cJSON_AddNumberToObject(prot, "meter_fail_min", s->protect.meter_fail_min);
+           cJSON_AddBoolToObject(prot, "meter_fail_off", s->protect.meter_fail_off);
 }
 
 /** Returns the settings change bits in which a and b differ. */
@@ -212,8 +212,7 @@ uint32_t pwr_settings_diff(const pwr_settings_t *a, const pwr_settings_t *b)
         a->countdown_s != b->countdown_s || a->protect.limit_w != b->protect.limit_w ||
         a->protect.limit_s != b->protect.limit_s || a->protect.sustained_w != b->protect.sustained_w ||
         a->protect.sustained_min != b->protect.sustained_min ||
-        a->protect.meter_fail_off != b->protect.meter_fail_off ||
-        a->protect.meter_fail_min != b->protect.meter_fail_min) {
+        a->protect.meter_fail_off != b->protect.meter_fail_off) {
         m |= PWR_CHG_POWER;
     }
     if (a->link_priority != b->link_priority) {

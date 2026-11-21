@@ -56,7 +56,7 @@ static uint32_t compute_alerts(const pwr_protect_t *p, int64_t now_us)
     if (!p->relay_on && p->p5.accrued_us >= PWR_P5_DELAY_US) {
         a |= PWR_ALERT_WELDED_RELAY;
     }
-    if (p->relay_on && now_us - meter_baseline(p) >= PWR_P8_ALERT_US) {
+    if (p->relay_on && now_us - meter_baseline(p) >= PWR_P8_DELAY_US) {
         a |= PWR_ALERT_METER_FAIL;
     }
     return a;
@@ -224,9 +224,10 @@ void pwr_protect_tick(pwr_protect_t *p, bool relay_on, int64_t now_us, pwr_trip_
         pwr_protect_relay_edge(p, relay_on, now_us);
     }
     p->alerts = compute_alerts(p, now_us);
+    /* The P8 trip uses the same fixed age as the meter_fail alert. */
     if (relay_on && p->cfg.meter_fail_off) {
         age = now_us - meter_baseline(p);
-        if (age >= (int64_t)p->cfg.meter_fail_min * 60000000) {
+        if (age >= PWR_P8_DELAY_US) {
             req_set(req, PWR_CHECK_P8, (double)age / 1e6, PWR_UNIT_S, now_us);
         }
     }

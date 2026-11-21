@@ -1,5 +1,6 @@
 /* Host tests for the PWR settings codec: defaults, ranges, null, enums, type limits, sparse roundtrip, diff bits,
- * family rejection, atomic failure, the OTA output-setting gate, and the Touch preference (stored, no radio). */
+ * family rejection, atomic failure, the OTA output-setting gate, the Touch preference (stored, no radio), and a
+ * removed protect key that an old stored record or POST may still carry. */
 #include <string.h>
 
 #include "pwr_settings.h"
@@ -67,7 +68,7 @@ static void test_defaults(void)
     CHECK(s.link_priority == PWR_LINK_WIFI);
     CHECK(s.protect.limit_w == 0 && s.protect.sustained_w == 0);
     CHECK(s.protect.limit_s == 30 && s.protect.sustained_min == 20);
-    CHECK(s.protect.meter_fail_off && s.protect.meter_fail_min == 10);
+    CHECK(s.protect.meter_fail_off);
 }
 
 static void test_defaults_json_shape(void)
@@ -90,7 +91,7 @@ static void test_defaults_json_shape(void)
                  "{\"pwr\":{\"relay_boot\":\"last\",\"usb1_follow\":false,\"auto_off\":false,\"countdown_s\":60,"
                  "\"touch\":{\"link_priority\":\"wifi\"},"
                  "\"protect\":{\"limit_w\":null,\"limit_s\":30,\"sustained_w\":null,\"sustained_min\":20,"
-                 "\"meter_fail_off\":true,\"meter_fail_min\":10}}}") == 0);
+                 "\"meter_fail_off\":true}}}") == 0);
     free(text);
     cJSON_Delete(root);
 }
@@ -114,10 +115,42 @@ static void test_ranges(void)
     CHECK(accepts("{\"pwr\":{\"protect\":{\"sustained_min\":240}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"sustained_min\":0}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"sustained_min\":241}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"meter_fail_min\":1}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"meter_fail_min\":120}}}"));
-    CHECK(rejects("{\"pwr\":{\"protect\":{\"meter_fail_min\":0}}}"));
-    CHECK(rejects("{\"pwr\":{\"protect\":{\"meter_fail_min\":121}}}"));
+}
+
+/* Contract: a stored record or POST from before the fixed P8 delay may still carry meter_fail_min. The key is
+ * ignored whatever its value or type, and the output never writes it back. Defect it catches: a decoder that
+ * rejects the old key, so a device refuses to load its own record, or a writer that emits the removed key.
+ * No other test sends the key on both the patch and the load path. */
+static void test_removed_meter_fail_min_ignored(void)
+{
+    pwr_settings_t s, def;
+    char err[96];
+    cJSON *root, *parsed, *stored;
+    char *text;
+
+    pwr_settings_defaults(&def);
+    /* A number and a string are both accepted and change nothing. */
+    s = def;
+    CHECK(patch_text(&s, "{\"pwr\":{\"protect\":{\"meter_fail_min\":999}}}", err, sizeof(err)));
+    CHECK(memcmp(&s, &def, sizeof(s)) == 0);
+    CHECK(patch_text(&s, "{\"pwr\":{\"protect\":{\"meter_fail_min\":\"x\"}}}", err, sizeof(err)));
+    CHECK(memcmp(&s, &def, sizeof(s)) == 0);
+    /* The load path applies the same rule, and the other members of the object still apply. */
+    s = def;
+    stored = J("{\"pwr\":{\"protect\":{\"meter_fail_min\":\"x\",\"limit_s\":45}}}");
+    CHECK(pwr_settings_patch(&s, stored, true, err, sizeof(err)));
+    CHECK(s.protect.limit_s == 45);
+    cJSON_Delete(stored);
+    /* The serialized record has no meter_fail_min key. */
+    root = cJSON_CreateObject();
+    CHECK(pwr_settings_json(root, &s));
+    text = cJSON_PrintUnformatted(root);
+    CHECK(strstr(text, "meter_fail_min") == NULL);
+    parsed = J(text);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(parsed, "pwr"), "protect"), "meter_fail_min") == NULL);
+    free(text);
+    cJSON_Delete(parsed);
+    cJSON_Delete(root);
 }
 
 static void test_limit_w_null_and_bounds(void)
@@ -172,7 +205,6 @@ static void test_type_limits(void)
     CHECK(rejects("{\"pwr\":{\"countdown_s\":60.5}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_s\":30.2}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"sustained_min\":2.5}}}"));
-    CHECK(rejects("{\"pwr\":{\"protect\":{\"meter_fail_min\":\"10\"}}}"));
     CHECK(rejects("{\"pwr\":{\"usb1_follow\":1}}"));
     CHECK(rejects("{\"pwr\":{\"auto_off\":\"true\"}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"meter_fail_off\":0}}}"));
@@ -221,10 +253,10 @@ static void test_no_partial_update(void)
     before = s;
     /* The first fields are valid; the last one is not. Nothing may change. */
     CHECK(!patch_text(&s, "{\"pwr\":{\"relay_boot\":\"on\",\"usb1_follow\":true,\"countdown_s\":99,\"touch\":{\"link_priority\":\"touch\"},"
-                          "\"protect\":{\"limit_w\":700,\"limit_s\":40,\"meter_fail_min\":999}}}", err, sizeof(err)));
+                          "\"protect\":{\"limit_w\":700,\"limit_s\":40,\"sustained_min\":0}}}", err, sizeof(err)));
     CHECK(memcmp(&s, &before, sizeof(s)) == 0);
     CHECK(err[0] != '\0');
-    CHECK(strstr(err, "meter_fail_min") != NULL);
+    CHECK(strstr(err, "sustained_min") != NULL);
 }
 
 static void test_sparse_patch_and_roundtrip(void)
@@ -250,7 +282,6 @@ static void test_sparse_patch_and_roundtrip(void)
     s.protect.sustained_w = 10;
     s.protect.sustained_min = 240;
     s.protect.meter_fail_off = false;
-    s.protect.meter_fail_min = 120;
     root = cJSON_CreateObject();
     CHECK(pwr_settings_json(root, &s));
     text = cJSON_PrintUnformatted(root);
@@ -287,8 +318,6 @@ static void test_diff_bits(void)
     b = a; b.protect.sustained_min = 21;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     b = a; b.protect.meter_fail_off = false; /* Differs from the default. */
-    CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
-    b = a; b.protect.meter_fail_min = 11;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     /* Touch preference only. */
     b = a; b.link_priority = PWR_LINK_TOUCH;
@@ -351,7 +380,7 @@ static void test_ota_gate(void)
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     /* Protection limits, diagnostics fields, the countdown duration, and the Touch preference pass. */
     cand = cur; cand.protect.limit_w = 700; cand.protect.limit_s = 50; cand.protect.sustained_w = 300;
-    cand.protect.sustained_min = 10; cand.protect.meter_fail_off = false; cand.protect.meter_fail_min = 5;
+    cand.protect.sustained_min = 10; cand.protect.meter_fail_off = false;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     cand = cur; cand.countdown_s = 600; cand.link_priority = PWR_LINK_TOUCH;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
@@ -416,6 +445,7 @@ int main(void)
     RUN(test_defaults);
     RUN(test_defaults_json_shape);
     RUN(test_ranges);
+    RUN(test_removed_meter_fail_min_ignored);
     RUN(test_limit_w_null_and_bounds);
     RUN(test_enums);
     RUN(test_type_limits);

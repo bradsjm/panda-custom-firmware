@@ -71,7 +71,7 @@ class SettingsContract(unittest.TestCase):
         self.assertEqual(d["pwr"], {"relay_boot": "last", "usb1_follow": False, "auto_off": False, "countdown_s": 60,
                                     "touch": {"link_priority": "wifi"},
                                     "protect": {"limit_w": None, "limit_s": 30, "sustained_w": None, "sustained_min": 20,
-                                                "meter_fail_off": True, "meter_fail_min": 10}})
+                                                "meter_fail_off": True}})
         self.assertEqual(list(d["wifi"]), ["ssid", "password_set", "ap_mode", "ap_ssid", "ap_password_set", "ap_ip"])
         self.assertNotIn("password", d["ha"])
         self.assertIn("password", m.settings(True)["wifi"])
@@ -95,14 +95,21 @@ class SettingsContract(unittest.TestCase):
         m, _ = make()
         self.assertEqual(m.apply({"mystery": 1, "audio": {}}), [])
 
+    def test_old_meter_fail_min_is_ignored(self):
+        """A POST with the removed meter failure delay is accepted with any value, and the settings document has no such member."""
+        m, _ = make()
+        m.apply({"pwr": {"protect": {"meter_fail_min": 999, "meter_fail_off": False}}})
+        s = m.settings(False)["pwr"]["protect"]
+        self.assertFalse(s["meter_fail_off"])
+        self.assertNotIn("meter_fail_min", s)
+
     def test_ranges(self):
         """Every integer boundary and threshold rule of the pwr table: accepted at the edge, refused one step outside."""
         ok = [{"pwr": {"countdown_s": 1}}, {"pwr": {"countdown_s": 86400}},
               {"pwr": {"protect": {"limit_w": 10}}}, {"pwr": {"protect": {"limit_w": 3000}}},
               {"pwr": {"protect": {"limit_w": 1234.5}}}, {"pwr": {"protect": {"limit_w": None}}}, {"pwr": {"protect": {"sustained_w": 10.25}}},
               {"pwr": {"protect": {"limit_s": 5}}}, {"pwr": {"protect": {"limit_s": 600}}}, {"pwr": {"protect": {"sustained_min": 1}}},
-              {"pwr": {"protect": {"sustained_min": 240}}}, {"pwr": {"protect": {"meter_fail_min": 1}}},
-              {"pwr": {"protect": {"meter_fail_min": 120}}}, {"pwr": {"protect": {"meter_fail_off": True}}},
+              {"pwr": {"protect": {"sustained_min": 240}}}, {"pwr": {"protect": {"meter_fail_off": True}}},
               {"pwr": {"relay_boot": "off"}}, {"pwr": {"touch": {"link_priority": "touch"}}}, {"pwr": {"countdown_s": 60.0}}]
         bad = [{"pwr": {"countdown_s": 0}}, {"pwr": {"countdown_s": 86401}}, {"pwr": {"countdown_s": 1.5}}, {"pwr": {"countdown_s": "5"}},
                {"pwr": {"countdown_s": True}},
@@ -111,7 +118,6 @@ class SettingsContract(unittest.TestCase):
                {"pwr": {"protect": {"limit_w": float("nan")}}}, {"pwr": {"protect": {"limit_w": float("inf")}}},
                {"pwr": {"protect": {"limit_s": 4}}}, {"pwr": {"protect": {"limit_s": 601}}}, {"pwr": {"protect": {"limit_s": 5.5}}},
                {"pwr": {"protect": {"sustained_min": 0}}}, {"pwr": {"protect": {"sustained_min": 241}}},
-               {"pwr": {"protect": {"meter_fail_min": 0}}}, {"pwr": {"protect": {"meter_fail_min": 121}}},
                {"pwr": {"protect": {"meter_fail_off": 1}}}, {"pwr": {"usb1_follow": "yes"}}, {"pwr": {"auto_off": None}},
                {"pwr": {"relay_boot": "maybe"}}, {"pwr": {"touch": {"link_priority": "both"}}}, {"pwr": "x"}, {"pwr": None},
                {"pwr": {"touch": []}}, {"pwr": {"protect": 3}}, {"device": {"lang": "fr"}}, {"device": {"hostname": "bad name"}},

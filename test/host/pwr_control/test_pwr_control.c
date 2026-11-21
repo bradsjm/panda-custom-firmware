@@ -799,7 +799,9 @@ static void test_snapshot_pause_and_ota(void)
     pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now + US(30));
     pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now + US(50), &snap);
     CHECK(snap.ota && snap.countdown == PWR_CD_PAUSED && snap.countdown_left_s == 60 && snap.pause_reasons == PWR_PAUSE_OTA);
-    CHECK(snap.persist_ok && snap.relay_persist_ok && !snap.lockout && !snap.trip_present && snap.alerts == 0);
+    /* 50 s with the relay on and no valid sample: the fixed 30 s meter_fail alert is the only alert. */
+    CHECK(snap.persist_ok && snap.relay_persist_ok && !snap.lockout && !snap.trip_present &&
+          snap.alerts == PWR_ALERT_METER_FAIL);
 }
 
 

@@ -280,7 +280,10 @@ static void test_outage_never_trips_instantly(void)
     sim_t s;
     int64_t t0;
     pwr_sample_t bad;
-    boot_on(&s, 0, 30, 0, 20);
+    sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_ON;
+    s.cfg.protect.meter_fail_off = false;                                   /* P8 is not the subject: a 60 s outage would trip it. */
+    sim_boot(&s, false, false);
     t0 = T0(&s);
     sim_sample(&s, t0, 9.0, 900);                                           /* First qualifying sample. */
     /* 60 s of invalid data, then a qualifying sample: the interval across the outage is not added. */
@@ -693,7 +696,7 @@ static void test_trip_effects_order_and_follow(void)
 
 /* ---------------------------------------------------------------- P8 */
 
-static void test_p8_first_valid_missing_alert_at_60s(void)
+static void test_p8_first_valid_missing_alert_at_30s(void)
 {
     sim_t s;
     int64_t t_on;
@@ -702,9 +705,9 @@ static void test_p8_first_valid_missing_alert_at_60s(void)
     s.cfg.protect.meter_fail_off = false;                                       /* Alert only: the meter-failure trip stays off. */
     sim_boot(&s, false, false);
     t_on = s.now;                                                               /* Relay on at boot: the baseline. */
-    CHECK(pwr_protect_alerts(&s.p, t_on + US(59.999999)) == 0);
-    CHECK(pwr_protect_alerts(&s.p, t_on + US(60)) == PWR_ALERT_METER_FAIL);
-    s.now = t_on + US(60);
+    CHECK(pwr_protect_alerts(&s.p, t_on + US(29.999999)) == 0);
+    CHECK(pwr_protect_alerts(&s.p, t_on + US(30)) == PWR_ALERT_METER_FAIL);
+    s.now = t_on + US(30);
     sim_iter(&s, NULL);
     CHECK(s.p.alerts == PWR_ALERT_METER_FAIL && s.gpio_relay);                  /* Alert only: meter_fail_off is off. */
     for (int i = 0; i < 5000; i++) { s.now += US(1); sim_iter(&s, NULL); }
@@ -732,27 +735,26 @@ static void test_p8_first_valid_missing_alert_at_60s(void)
     CHECK(s.p.alerts == 0);
     s.now += US(100);
     CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
-    CHECK(pwr_protect_alerts(&s.p, s.now + US(59)) == 0 && pwr_protect_alerts(&s.p, s.now + US(60)) == PWR_ALERT_METER_FAIL);
+    CHECK(pwr_protect_alerts(&s.p, s.now + US(29)) == 0 && pwr_protect_alerts(&s.p, s.now + US(30)) == PWR_ALERT_METER_FAIL);
 }
 
 static void test_p8_fail_off_trips_without_valid_samples(void)
 {
     sim_t s;
     int64_t t_on;
-    /* meter_fail_min=1: trips 60 s after the relay came on, with no sample ever delivered. */
+    /* Fixed 30 s delay: no trip before 30 s, then P8 with the age in the trip record. */
     sim_new(&s);
     s.cfg.relay_boot = PWR_BOOT_ON;
     s.cfg.protect.meter_fail_off = true;
-    s.cfg.protect.meter_fail_min = 1;
     sim_boot(&s, false, false);
     t_on = s.now;
-    s.now = t_on + US(59);
+    s.now = t_on + US(29.999999);
     sim_iter(&s, NULL);
     CHECK(s.gpio_relay);
-    s.now = t_on + US(60);
+    s.now = t_on + US(30);
     sim_iter(&s, NULL);
-    CHECK(!s.gpio_relay && s.l.lockout && s.l.trip.check == PWR_CHECK_P8 && s.l.trip.unit == PWR_UNIT_S && s.l.trip.value_milli == 60000);
-    /* Default 10 min, with samples that stop. */
+    CHECK(!s.gpio_relay && s.l.lockout && s.l.trip.check == PWR_CHECK_P8 && s.l.trip.unit == PWR_UNIT_S && s.l.trip.value_milli == 30000);
+    /* Samples that stop: the age counts from the newest valid sample, not the relay-on edge. */
     sim_new(&s);
     s.cfg.relay_boot = PWR_BOOT_ON;
     s.cfg.protect.meter_fail_off = true;
@@ -760,17 +762,16 @@ static void test_p8_fail_off_trips_without_valid_samples(void)
     t_on = s.now;
     for (int i = 1; i <= 100; i++) sim_sample(&s, t_on + US(i), 0.5, 100);
     CHECK(s.gpio_relay);
-    s.now = t_on + US(100) + US(599);
+    s.now = t_on + US(100) + US(29.999999);
     sim_iter(&s, NULL);
     CHECK(s.gpio_relay);
-    s.now = t_on + US(100) + US(600);
+    s.now = t_on + US(100) + US(30);
     sim_iter(&s, NULL);
     CHECK(!s.gpio_relay && s.l.trip.check == PWR_CHECK_P8);
     /* Continuous valid samples never trip, however long. */
     sim_new(&s);
     s.cfg.relay_boot = PWR_BOOT_ON;
     s.cfg.protect.meter_fail_off = true;
-    s.cfg.protect.meter_fail_min = 1;
     sim_boot(&s, false, false);
     t_on = s.now;
     for (int i = 1; i <= 3000; i++) sim_sample(&s, t_on + US(i), 0.5, 100);
@@ -784,13 +785,12 @@ static void test_p8_baseline_ignores_samples_from_before_relay_on(void)
     sim_new(&s);
     s.cfg.relay_boot = PWR_BOOT_OFF;
     s.cfg.protect.meter_fail_off = true;
-    s.cfg.protect.meter_fail_min = 1;
     sim_boot(&s, false, false);
     t0 = s.now;
     for (int i = 1; i <= 10; i++) sim_sample(&s, t0 + US(i), 0.0, 0);            /* Valid samples while off. */
     s.now = t0 + US(500);
     sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
-    s.now += US(59);
+    s.now += US(29);
     sim_iter(&s, NULL);
     CHECK(s.gpio_relay);                                                         /* The old samples do not make the age 490 s. */
     s.now += US(1);
@@ -966,7 +966,7 @@ int main(void)
     RUN(test_p7_with_full_queue_and_ota);
     RUN(test_p7_with_relay_already_off_still_latches);
     RUN(test_trip_effects_order_and_follow);
-    RUN(test_p8_first_valid_missing_alert_at_60s);
+    RUN(test_p8_first_valid_missing_alert_at_30s);
     RUN(test_p8_fail_off_trips_without_valid_samples);
     RUN(test_p8_baseline_ignores_samples_from_before_relay_on);
     RUN(test_safe_mode_runs_no_protection);
