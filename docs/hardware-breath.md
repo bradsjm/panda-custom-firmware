@@ -447,6 +447,14 @@ Source: `panda_breath_open` 0.1.0 on the owner's unit `panda-breath-red.iot`, in
   would be hardwired to the heater circuit. The owner recalls two fans in push-pull (owner memory, not checked).
   A 220 VAC fan on 120 VAC mains draws well below its rating, so the 10 W rise cannot count the fans. Opening the
   case is the check.
+- Blower phase control on probe 0.3.0 (heater off, 10 s per step): at 75, 50, and 35 % the firmware fired one 1 ms
+  TRIAC gate pulse per half-cycle (1200 pulses per 10 s, 0 untrusted edges, half-cycle 8328 to 8332 us). The PWR meter
+  read 19.0 W at 100 %, 19.1 W at 75 %, 22.7 W at 50 %, and 21.5 W at 35 % (idle 9.2 W). The owner heard no clear
+  speed change and no hum or stall. So phase firing did not slow the blower in a useful way (observed). The cause is
+  not established: the timing of the GPIO7 edge against the true zero cross, the TRIAC staying on into the next
+  half-cycle with this inductive load, or a fan that holds its speed at reduced voltage. An oscilloscope on the
+  TRIAC and the zero-cross signal is the check. The 0.3.0 phase firing code was not kept; the open firmware runs the
+  blower at full speed only, as stock and DragonBreath do.
 
 ## Shared with Panda Status V1
 
