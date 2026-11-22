@@ -543,6 +543,10 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
     uint32_t mask = 0;       /* Changed groups. */
     esp_err_t res;           /* Result of the commit. */
     char dummy[8];           /* Message sink when the caller passes no buffer. */
+#ifdef PD_FAMILY_POWER
+    bool duration_written = false; /* True when the patch names pwr.countdown_s explicitly. */
+    uint32_t duration_s = 0;       /* Admitted duration of such a write. */
+#endif
 
     if (changed_mask != NULL) {
         *changed_mask = 0;
@@ -565,6 +569,14 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
         snprintf(err, err_len, "Settings are not valid JSON");
         return ESP_ERR_INVALID_ARG;
     }
+#ifdef PD_FAMILY_POWER
+    {
+        const cJSON *pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");             /* Power section of the patch. */
+        const cJSON *cd = pwr != NULL ? cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s") : NULL; /* Duration field. */
+
+        duration_written = cJSON_IsNumber(cd);
+    }
+#endif
 
     xSemaphoreTake(s_wr, portMAX_DELAY);
     pd_settings_get(&cand);
@@ -588,12 +600,25 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
 #endif
     xSemaphoreGive(s_wr);
 
-    if (res == ESP_OK && mask != 0) {
-        if (changed_mask != NULL) {
-            *changed_mask = mask;
+    if (res == ESP_OK) {
+#ifdef PD_FAMILY_POWER
+        if (duration_written) {
+            /* The explicit write intent survives an unchanged value, which the change mask cannot carry. */
+            duration_s = cand.pwr.countdown_s;
         }
-        pd_settings_changed(mask);
+#endif
+        if (mask != 0) {
+            if (changed_mask != NULL) {
+                *changed_mask = mask;
+            }
+            pd_settings_changed(mask);
+        }
     }
+#ifdef PD_FAMILY_POWER
+    if (res == ESP_OK && duration_written) {
+        pd_power_countdown_duration_written(duration_s);
+    }
+#endif
     return res;
 }
 
@@ -648,6 +673,55 @@ esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password
             *applied = true;
         }
         pd_settings_changed(mask);
+    }
+    return res;
+}
+esp_err_t pd_settings_replace_wifi(const char *ssid, const char *password, bool *applied)
+{
+    pd_settings_t cand; /* Candidate record with the replaced network. */
+    uint32_t mask = 0;  /* Changed groups. */
+    esp_err_t res;      /* Result of the gate or the commit. */
+    char err[96];       /* Validation message, only logged. */
+    size_t ns, np;      /* Field lengths. */
+
+    if (applied != NULL) {
+        *applied = false;
+    }
+    if (s_lock == NULL || ssid == NULL || password == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ns = strlen(ssid);
+    np = strlen(password);
+    if (ns == 0 || ns >= PD_LEN_SSID || np >= PD_LEN_PASS) {
+        return ESP_ERR_INVALID_ARG; /* The caller keeps its stock handler result; nothing is applied. */
+    }
+    err[0] = '\0';
+    xSemaphoreTake(s_wr, portMAX_DELAY);
+    pd_settings_get(&cand);
+    if (strcmp(cand.sta_ssid, ssid) == 0 && strcmp(cand.sta_pass, password) == 0) {
+        /* The stock applies and notifies the same credentials again; a repeated write is not an error. */
+        xSemaphoreGive(s_wr);
+        pd_settings_changed(PD_CHG_WIFI);
+        return ESP_OK;
+    }
+    memset(cand.sta_ssid, 0, sizeof(cand.sta_ssid));
+    memset(cand.sta_pass, 0, sizeof(cand.sta_pass));
+    memcpy(cand.sta_ssid, ssid, ns);
+    memcpy(cand.sta_pass, password, np);
+    res = pd_ext_settings_admit(&s_cur, &cand, err, sizeof(err)); /* s_cur is stable: every writer holds s_wr. */
+    if (res != ESP_OK) {
+        xSemaphoreGive(s_wr);
+        return res;
+    }
+    /* persist=false: the record is marked dirty and a later flush writes it, so the caller never waits for flash. */
+    res = commit_candidate(&cand, false, &mask, err, sizeof(err));
+    pd_ext_settings_release();
+    xSemaphoreGive(s_wr);
+    if (res == ESP_OK) {
+        if (applied != NULL) {
+            *applied = true;
+        }
+        pd_settings_changed(PD_CHG_WIFI);
     }
     return res;
 }

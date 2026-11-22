@@ -143,6 +143,8 @@ The PWR power contract is [`products/pwr/API.md`](products/pwr/API.md). The Brea
 
 ```bash
 bash test/host/fx/run.sh        # light effects, music effects, progress fill, gamma, current limit
+bash test/host/light/run.sh     # light state machine, plans and effects
+bash test/host/ddp/run.sh       # DDP packet parse and committed frame rules
 bash test/host/audio/run.sh     # sound level, noise gate, automatic gain, beat detection
 bash test/host/printer/run.sh   # Bambu report merge, phases, HMS, HA input, SSDP parser
 bash test/host/relay/run.sh     # relay packets, serial filter, relay choice, handover
@@ -150,11 +152,18 @@ bash test/host/settings/run.sh  # settings validation, secrets, NVS save, size l
 bash test/host/ota/run.sh       # wrong-product check of the OTA image head
 bash test/host/bootguard/run.sh # crash-loop fallback rules
 bash test/host/pwr_settings/run.sh  # power settings defaults, ranges, family rejection, OTA gate
-bash test/host/pwr_control/run.sh   # power owner state machine, command deadlines, countdown
-bash test/host/pwr_meter/run.sh     # HLW8110 frame codec, conversions, energy modes
+bash test/host/pwr_control/run.sh   # power owner state machine, ordered Touch ingress, countdown, applied results
+bash test/host/pwr_touch/run.sh     # Touch envelope, AA codec, R/S matrix, bind sweep, status bytes, record v2
+bash test/host/pwr_web/run.sh       # POST /cmd and GET /get_power wire bytes, /api/command mapping
+bash test/host/pwr_ha/run.sh        # power HA discovery, topic routes, pause button, full-u32 duration number
+bash test/host/pwr_meter/run.sh     # HLW8110 frame codec, conversions, energy modes, 0x42 stock word
 bash test/host/pwr_history/run.sh   # last-minute power ring: order, wrap, gaps, clamp
 bash test/host/pwr_persist/run.sh   # relay and energy record writes, retries, generations
 bash test/host/pwr_protect/run.sh   # P1, P1b, P2, P4, P5, P7, P8 and profile checks
+bash test/host/pwr_button/run.sh    # button edges, the 2 s bind trigger, native short press
+bash test/host/pwr_credentials/run.sh # cmd 8 credential replacement, record replacement, no forced NVS
+bash test/host/pwr_indicator/run.sh # indicator patterns and fault display
+bash test/host/pwr_netpolicy/run.sh # bind channel sweep, accepted-record channel, no bound re-pin
 bash test/host/breath_probe/run.sh  # edge statistics, strap, divider, NTC table, sensor faults
 bash test/host/breath_control/run.sh # heater output state machine, admission, pulse allowance, aborts
 bash test/host/breath_owner/run.sh   # owner pass, 100 ms lease, ISR-off reconciliation, boot latch
@@ -169,6 +178,7 @@ bash test/host/breath_panel/run.sh   # debounce, gestures, LED mask order
 bash test/host/breath_persist/run.sh # record codecs, checksums and retention rules
 bash test/host/breath_settings/run.sh # heater settings defaults, ranges, migration and diff
 bash test/host/heater_settings/run.sh # third family, core-only settings, foreign-family rejection
+python3 test/host/pwr_web/test_mock.py  # power mock countdown, byte 42, OTA freeze, Touch fallback bodies
 bash test/tools/run.sh          # product metadata and script behavior with offline stubs
 ```
 

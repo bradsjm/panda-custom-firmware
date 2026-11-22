@@ -99,6 +99,8 @@ bool pwr_conv_power(int32_t raw, uint16_t power_pac, double *out);
 bool pwr_conv_frequency(uint32_t raw, double *out);
 /** Decodes one full raw sample. Returns false and leaves *out unchanged when any coefficient or the divisor is zero. */
 bool pwr_meter_decode(const pwr_raw_sample_t *raw, const pwr_coefficients_t *coef, pwr_sample_t *out);
+/** Converts decoded 0x42 low-word bytes to the stock in-memory word. Uses only the low 16 bits before the swap. */
+uint16_t pwr_meter_stock_word(uint32_t raw);
 
 /** Fields of the freshness view. */
 typedef enum {
@@ -140,6 +142,13 @@ bool pwr_meter_view_age_us(const pwr_meter_view_t *v, int64_t now_us, int64_t *a
  * frequency are filled when fresh and are not required.
  */
 bool pwr_meter_view_take_sample(pwr_meter_view_t *v, int64_t now_us, pwr_sample_t *out);
+/**
+ * Builds the stock-facing telemetry sample that status bytes 20 to 39 carry: voltage, current, active power,
+ * live energy, and mains frequency. The stock gate zeros voltage, current, power, and energy unless the
+ * frequency is 45 to 65 Hz and the voltage is at least 10 V; a current below 0.01 A zeros current and power.
+ * The frequency result survives a failed gate. A field that was never read is zero.
+ */
+void pwr_meter_touch_values(const pwr_meter_view_t *v, double energy_kwh, float out[5]);
 
 /** Resets the accumulator and sets the counter mode. */
 void pwr_energy_init(pwr_energy_t *e, pwr_energy_mode_t mode);
@@ -172,3 +181,5 @@ uint32_t pwr_energy_poll(pwr_energy_t *e, bool ok, uint32_t raw24, uint16_t ener
 bool pwr_energy_counting(const pwr_energy_t *e);
 /** Clears the RAM total, remainder, baseline, and degraded state, keeping the mode. Called after a committed reset. */
 void pwr_energy_reset(pwr_energy_t *e);
+/** Returns the live RAM total in kWh, including the sub-mWh remainder. Not the committed API total. */
+double pwr_energy_kwh(const pwr_energy_t *e);

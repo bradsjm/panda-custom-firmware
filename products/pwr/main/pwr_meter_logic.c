@@ -204,6 +204,14 @@ bool pwr_meter_decode(const pwr_raw_sample_t *raw, const pwr_coefficients_t *coe
     return true;
 }
 
+/** Converts decoded 0x42 low-word bytes to the stock in-memory word. */
+uint16_t pwr_meter_stock_word(uint32_t raw)
+{
+    uint16_t low = (uint16_t)(raw & 0xFFFFu); /* Only the low 16 bits reach the swap. */
+
+    return (uint16_t)(((low & 0x00FFu) << 8) | ((low & 0xFF00u) >> 8));
+}
+
 /* ------------------------------------------------------------------------------------------
  * Freshness view
  * ---------------------------------------------------------------------------------------- */
@@ -305,6 +313,37 @@ bool pwr_meter_view_take_sample(pwr_meter_view_t *v, int64_t now_us, pwr_sample_
     v->f[PWR_FIELD_POWER].in_cycle = false;
     *out = s;
     return true;
+}
+
+/** Returns the latest good value of a field, or zero when it was never read. */
+static double field_value(const pwr_meter_view_t *v, pwr_field_t field)
+{
+    return v->f[field].have ? v->f[field].value : 0.0;
+}
+
+/** Builds the stock-facing telemetry sample. */
+void pwr_meter_touch_values(const pwr_meter_view_t *v, double energy_kwh, float out[5])
+{
+    double voltage = field_value(v, PWR_FIELD_VOLTAGE);     /* Voltage in volts. */
+    double current = field_value(v, PWR_FIELD_CURRENT);     /* Current in amperes. */
+    double power = field_value(v, PWR_FIELD_POWER);         /* Active power in watts. */
+    double frequency = field_value(v, PWR_FIELD_FREQUENCY); /* Mains frequency in hertz. */
+    bool mains_ok = frequency >= 45.0 && frequency <= 65.0 && voltage >= 10.0; /* Stock mains gate. */
+
+    if (!mains_ok) {
+        voltage = 0.0;
+        current = 0.0;
+        power = 0.0;
+        energy_kwh = 0.0;
+    } else if (current < 0.01) {
+        current = 0.0;
+        power = 0.0;
+    }
+    out[0] = (float)voltage;
+    out[1] = (float)current;
+    out[2] = (float)power;
+    out[3] = (float)(mains_ok ? energy_kwh : 0.0);
+    out[4] = (float)frequency;
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -415,4 +454,12 @@ void pwr_energy_reset(pwr_energy_t *e)
     e->remainder = 0;
     e->degraded = false;
     e->lost_reads = 0;
+}
+
+/** Returns the live RAM total in kWh. */
+double pwr_energy_kwh(const pwr_energy_t *e)
+{
+    double mwh = (double)e->total_mwh + (double)e->remainder / (double)PWR_ENERGY_DEN; /* Milliwatt hours. */
+
+    return mwh / 1000000.0;
 }

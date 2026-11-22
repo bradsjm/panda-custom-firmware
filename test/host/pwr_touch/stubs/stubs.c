@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 // Host implementations of the ESP-IDF and owner calls that pwr_touch.c makes. Only the driver boundary is faked: the
-// ESP-NOW send result, the NVS blob store, the clock, and the station address. The adapter itself is the real product
-// file, so the unbind path under a failed send is executed as shipped.
+// ESP-NOW send result and completion, the NVS blob store, the clock, the station address, the settings copy, and the
+// network manager status. The adapter itself is the real product file, so its queue, retry, and record paths run as
+// shipped.
 #include <stdarg.h>
 #include <string.h>
 
@@ -19,13 +20,24 @@
 int fake_espnow_send_err = ESP_OK;
 int fake_espnow_sent;
 int fake_espnow_deleted;
+int fake_espnow_added;
 int64_t fake_now_us;
 int fake_nvs_erased;
 int fake_nvs_written;
+int fake_espnow_calls;
+int fake_espnow_status_calls;
+uint8_t fake_nvs_blob[128];
+size_t fake_nvs_len;
 int fake_net_requests;
+int fake_net_bind_requests;
+uint8_t fake_espnow_last[260];
+size_t fake_espnow_last_len;
+pd_net_touch_status_t fake_net_status;
+char fake_settings_ssid[PD_LEN_SSID];
+char fake_settings_pass[PD_LEN_PASS];
 
 /** The one stored peer-record blob of the fake NVS. */
-static uint8_t s_blob[32];
+static uint8_t s_blob[128];
 /** Length of s_blob; 0 means no record. */
 static size_t s_blob_len;
 
@@ -85,6 +97,7 @@ esp_err_t esp_now_set_pmk(const uint8_t *pmk)
 esp_err_t esp_now_add_peer(const esp_now_peer_info_t *peer)
 {
     (void)peer;
+    fake_espnow_added++;
     return ESP_OK;
 }
 
@@ -105,10 +118,28 @@ esp_err_t esp_now_fetch_peer(bool from_head, esp_now_peer_info_t *peer)
 esp_err_t esp_now_send(const uint8_t *peer_addr, const uint8_t *data, size_t len)
 {
     (void)peer_addr;
-    (void)data;
-    (void)len;
+    fake_espnow_calls++;
+    if (len >= PWR_TOUCH_ENV_LEN + PWR_TOUCH_STATUS_FRAME && data[0] == 5 && data[1] == 5 &&
+        data[11] == PWR_TOUCH_STATUS_FRAME) {
+        fake_espnow_status_calls++; /* One attempt at a 05/05 status reply. */
+    }
+    if (fake_espnow_send_err != ESP_OK) {
+        return fake_espnow_send_err;
+    }
+    if (len > sizeof(fake_espnow_last)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memcpy(fake_espnow_last, data, len);
+    fake_espnow_last_len = len;
     fake_espnow_sent++;
-    return fake_espnow_send_err;
+    return ESP_OK;
+}
+
+void fake_espnow_complete(esp_now_send_status_t status)
+{
+    if (s_send_cb != NULL) {
+        s_send_cb(NULL, status);
+    }
 }
 
 /* ---------------------------------------------------------------------------------------- NVS boundary */
@@ -149,6 +180,8 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *val, size_t 
     }
     memcpy(s_blob, val, len);
     s_blob_len = len;
+    memcpy(fake_nvs_blob, val, len);
+    fake_nvs_len = len;
     fake_nvs_written++;
     return ESP_OK;
 }
@@ -161,6 +194,7 @@ esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
         return ESP_ERR_NVS_NOT_FOUND;
     }
     s_blob_len = 0;
+    fake_nvs_len = 0;
     fake_nvs_erased++;
     return ESP_OK;
 }
@@ -180,6 +214,7 @@ void fake_nvs_seed(const void *blob, size_t len)
 {
     memcpy(s_blob, blob, len);
     s_blob_len = len;
+    fake_nvs_len = 0;
     fake_nvs_written = 0;
 }
 
@@ -206,15 +241,32 @@ void pd_log_event(pd_log_level_t level, const char *fmt, ...)
     (void)fmt;
 }
 
+void pd_settings_get(pd_settings_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    memcpy(out->sta_ssid, fake_settings_ssid, sizeof(out->sta_ssid) - 1);
+    memcpy(out->sta_pass, fake_settings_pass, sizeof(out->sta_pass) - 1);
+}
+
 void pd_net_touch_request(const pd_net_touch_request_t *request)
 {
-    (void)request;
     fake_net_requests++;
+    if (request != NULL && request->mode == PD_NET_TOUCH_BIND) {
+        fake_net_bind_requests++;
+    }
 }
 
 void pd_net_touch_status(pd_net_touch_status_t *out)
 {
-    memset(out, 0, sizeof(*out));
+    *out = fake_net_status;
+}
+
+void pd_net_touch_record_apply(uint32_t generation, const char ssid[33], const char password[65], uint8_t channel)
+{
+    (void)generation;
+    (void)ssid;
+    (void)password;
+    (void)channel;
 }
 
 /* Keep the callback pointers referenced so the compiler does not warn about the stored values. */

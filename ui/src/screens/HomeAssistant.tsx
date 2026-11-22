@@ -102,7 +102,7 @@ const onOff = (v: boolean): string => t(v ? 'on' : 'off');
 /* Returns the value of a Touch limit entity: the limit in °C, or with check set the on or off word of its Touch switch.
  * A limit that the Touch has not sent since the restart is unavailable, as in Home Assistant. */
 const limV = (l: TouchLimit | null, check: boolean): string => (!l ? t('unavail') : check ? onOff(l.on) : `${l.c} °C`);
-/* The 29 power entities that HA discovery creates (products/pwr/API.md), in discovery order: kind, name, and the current value.
+/* The 30 power entities that HA discovery creates (products/pwr/API.md), in discovery order: kind, name, and the current value.
  * Buttons have no value. Null readings are unavailable, as in Home Assistant. */
 const PENTS: [EntKind, Key, ((p: PowerSnap, c: PwrSettings) => string)?][] = [
   ['switch', 'pw_relay', p => onOff(p.relay)],
@@ -117,6 +117,7 @@ const PENTS: [EntKind, Key, ((p: PowerSnap, c: PwrSettings) => string)?][] = [
   ['number', 'cd_dur_e', (_p, c) => c.countdown_s + ' s'],
   ['sensor', 'cd_left', p => (p.countdown_left_s === null ? t('unavail') : fmtDur(p.countdown_left_s))],
   ['button', 'cd_start'],
+  ['button', 'cd_pause'],
   ['button', 'cd_cancel'],
   ['button', 'en_reset'],
   ['number', 'pr_limit', (_p, c) => fmtVal(c.protect.limit_w, 1, 'W')],

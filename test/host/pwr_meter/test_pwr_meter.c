@@ -2,22 +2,30 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Host tests for pwr_meter_logic.c.
+/* Host tests for pwr_meter_logic.c and the real pwr_meter.c step machine.
  *
  * Framing status. Confirmed by docs/hardware-pwr.md#power-metering and by the vendor datasheet (see
  * pwr_meter_logic.h): a write frame is 0xA5, the register with bit 7 set, the data, and an inverted byte-sum
  * checksum that includes 0xA5; the reply is the data bytes and the checksum; the special command frames; the five
  * init writes. The datasheet vectors are in test_datasheet_vectors. No bench run has confirmed the layout on the
- * real part. The group "reply layout" also checks that the codec agrees with itself. Conversion vectors come from the formulas in docs/hardware-pwr.md, computed
- * independently with exact fractions (Python fractions module) at authoring time. */
+ * real part. The group "reply layout" also checks that the codec agrees with itself. Conversion vectors come from the
+ * formulas in docs/hardware-pwr.md, computed independently with exact fractions (Python fractions module) at authoring
+ * time. The driver group runs the shipped one-transaction-per-step machine against a scripted UART device and checks
+ * the 0x42 word, the six-poll cycle, the last-good word, and the stock-facing telemetry cache. */
 #include <string.h>
 
+#include "pwr_meter.h"
 #include "pwr_meter_logic.h"
 #include "pwr_test.h"
+#include "uart_stub.h"
 
 static const pwr_coefficients_t COEF = {.rms_iac = 0x4D2A, .rms_uc = 0x9C40, .power_pac = 0x6A0B, .energy_ac = 0x5E31};
 
 /* ---------------------------------------------------------------- frame codec */
+/* Group contract: the confirmed HLW8110 request and reply frames, the special commands, the five init writes, the
+ * datasheet vectors, and rejection of malformed replies.
+ * Defect this group catches: a wrong header, checksum, address bit, data order, command byte, or accepted short frame.
+ * Why no stronger test: the codec has no device on the host; the datasheet and decoded stock frames are the oracle. */
 
 static void test_write_frame_layout_confirmed(void)
 {
@@ -128,6 +136,10 @@ static void test_reply_roundtrip_unconfirmed_layout(void)
 }
 
 /* ---------------------------------------------------------------- conversion */
+/* Group contract: the stock conversion formulas for frequency, current, voltage, signed power, the RMS flag, zero
+ * coefficients, and the full decoded sample.
+ * Defect this group catches: a wrong scale, sign, divisor, or coefficient term, or a fabricated value for a bad input.
+ * Why no stronger test: the formulas are fixed arithmetic; exact fractions and edge values test every branch. */
 
 static void test_golden_vectors(void)
 {
@@ -210,6 +222,11 @@ static void test_full_decode(void)
 }
 
 /* ---------------------------------------------------------------- init retry, readback */
+/* Group contract: the init readback check accepts the written value and retries with a bounded backoff after a
+ * failure; a bad UART reply sequence stays invalid.
+ * Defect this group catches: a readback compare that ignores a mismatch, an init that retries without backoff, or
+ * state that claims success after a timeout.
+ * Why no stronger test: the init sequence is pure state; the host scripts every reply and observes every transition. */
 
 static void test_readback_and_init_retry(void)
 {
@@ -238,6 +255,11 @@ static void test_readback_and_init_retry(void)
 }
 
 /* ---------------------------------------------------------------- freshness */
+/* Group contract: per-field age at the exact three-second boundary, no fabricated aggregate, and the protection
+ * sample only from fresh current and power.
+ * Defect this group catches: an off-by-one expiry, a stale field that stays valid, or a sample invented from unrelated
+ * fresh fields.
+ * Why no stronger test: freshness is a pure timestamp comparison; the host controls time exactly. */
 
 static void fill_all(pwr_meter_view_t *v, int64_t ts)
 {
@@ -358,6 +380,12 @@ static void test_take_sample_rules(void)
 }
 
 /* ---------------------------------------------------------------- energy */
+/* Group contract: 24-bit wrap delta, running and read-clear modes, the HFConst gate, the exact sub-mWh remainder,
+ * reset, rebase, and the backward-step rule.
+ * Defect this group catches: a missing modulo, a wrong mode, a lost fraction, counting across a reset, or adding a
+ * backward delta.
+ * Why no stronger test: the accumulator arithmetic is exact and the counter modes are decoded; literal vectors cover
+ * each boundary without a real chip. */
 
 static void test_delta24_wrap(void)
 {
@@ -616,6 +644,333 @@ static void test_hfconst_gates_energy(void)
     }
 }
 
+
+/* ---------------------------------------------------------------- P10 stock word and touch telemetry */
+/* Group contract: the low-16-bit byte swap of register 0x42, the stock telemetry gate, live RAM energy in kWh, the
+ * real pwr_meter.c six-step poll cycle, and the last-good word across a failed 0x42 read.
+ * Defect this group catches: a second swap, a missing 0x42 read, a gate that alters native protection data, a
+ * snapshot from committed energy, or a status failure that hides a valid sample.
+ * Why no stronger test: pwr_meter.c is the shipped driver against a scripted UART device; no real HLW8110 is on the
+ * host, so one-transaction-per-step and literal replies are the strongest oracle. */
+
+/* Contract: the stock status word is the low 16 bits of the decoded 0x42 register with its two bytes swapped. The
+ * upper half of the decoded integer is discarded before the swap.
+ * Defect it catches: a second swap, a missing low-word mask, or a big-endian shortcut.
+ * Why no stronger test: the mapping is a pure two-byte transform decoded from the stock image; the vectors are the
+ * decoded examples and their byte complements. */
+static void test_stock_word_vectors(void)
+{
+    CHECK(pwr_meter_stock_word(0x8000) == 0x0080);
+    CHECK(pwr_meter_stock_word(0x0002) == 0x0200);
+    CHECK(pwr_meter_stock_word(0x0004) == 0x0400);
+    CHECK(pwr_meter_stock_word(0x8006) == 0x0680);
+    CHECK(pwr_meter_stock_word(0x0000) == 0x0000);
+    CHECK(pwr_meter_stock_word(0x12345678) == 0x7856); /* Only the low 16 bits reach the swap. */
+    CHECK(pwr_meter_stock_word(0xFFFF0002) == 0x0200);
+}
+
+/* Contract: the stock-facing telemetry gate zeros voltage, current, power, and energy unless the frequency is 45 to
+ * 65 Hz and the voltage is at least 10 V. The frequency survives the gate. A current below 0.01 A zeros current and
+ * power only.
+ * Defect it catches: a gate that also zeros the frequency, a missing current threshold, a gate that drops voltage
+ * when only the current is small, or a snapshot taken from committed rather than live energy.
+ * Why no stronger test: the stock snapshot rules are decoded constants; the host can place every field at each edge. */
+static void test_touch_values_gate(void)
+{
+    pwr_meter_view_t v;
+    float out[5];
+
+    pwr_meter_view_init(&v);
+    pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 50.0, 0);
+    pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 230.0, 0);
+    pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 1.25, 0);
+    pwr_meter_view_store(&v, PWR_FIELD_POWER, 287.5, 0);
+    pwr_meter_touch_values(&v, 0.5, out);
+    CHECK_NEAR(out[0], 230.0, 1e-6);
+    CHECK_NEAR(out[1], 1.25, 1e-6);
+    CHECK_NEAR(out[2], 287.5, 1e-6);
+    CHECK_NEAR(out[3], 0.5, 1e-9);
+    CHECK_NEAR(out[4], 50.0, 1e-6);
+
+    pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 44.9, 0);
+    pwr_meter_touch_values(&v, 0.5, out);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f);
+    CHECK_NEAR(out[4], 44.9, 1e-5);
+
+    pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 65.1, 0);
+    pwr_meter_touch_values(&v, 0.5, out);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f);
+    CHECK_NEAR(out[4], 65.1, 1e-5);
+
+    pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 50.0, 0);
+    pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 9.99, 0);
+    pwr_meter_touch_values(&v, 0.5, out);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f);
+    CHECK(out[4] == 50.0f);
+
+    pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 10.0, 0);
+    pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 0.009, 0);
+    pwr_meter_touch_values(&v, 0.5, out);
+    CHECK_NEAR(out[0], 10.0, 1e-6);
+    CHECK(out[1] == 0.0f && out[2] == 0.0f);
+    CHECK_NEAR(out[3], 0.5, 1e-9);
+
+    pwr_meter_view_init(&v);
+    pwr_meter_touch_values(&v, 0.5, out);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f && out[4] == 0.0f);
+}
+
+/* Contract: the live kWh value is the RAM milliwatt-hour total plus the sub-mWh remainder, never a committed value.
+ * Defect it catches: a reported total that drops the remainder, or one that reads a persisted checkpoint instead of
+ * the live accumulator.
+ * Why no stronger test: the accumulator formula is decoded; the test computes the same documented per-pulse value
+ * with a double, independently of the integer code under test. */
+static void test_live_energy_kwh(void)
+{
+    pwr_energy_t e;
+    const double per_pulse_kwh = 24113.0 * 100000000.0 / ((double)(1u << 29) * 51.0) / 1000000.0;
+
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    CHECK(pwr_energy_add(&e, 1000, 24113) && pwr_energy_kwh(&e) > 0.0);
+    CHECK_NEAR(pwr_energy_kwh(&e), 1000.0 * per_pulse_kwh, per_pulse_kwh);
+    pwr_energy_reset(&e);
+    CHECK(pwr_energy_kwh(&e) == 0.0);
+}
+
+/** Installs the UART driver with the coefficient and HFConst replies that the init readback needs. */
+static void meter_defaults(void)
+{
+    static const uint8_t hfconst[2] = {0x10, 0x00};
+    static const uint8_t rms_iac[2] = {0x4D, 0x2A};
+    static const uint8_t rms_uc[2] = {0x9C, 0x40};
+    static const uint8_t power_pac[2] = {0x6A, 0x0B};
+    static const uint8_t energy_ac[2] = {0x5E, 0x31};
+
+    fake_uart_reply(0x02, hfconst, 2, 0);
+    fake_uart_reply(0x70, rms_iac, 2, 0);
+    fake_uart_reply(0x72, rms_uc, 2, 0);
+    fake_uart_reply(0x73, power_pac, 2, 0);
+    fake_uart_reply(0x76, energy_ac, 2, 0);
+}
+
+/** Runs the init sequence to the poll phase. */
+static void meter_boot(pwr_meter_t *m)
+{
+    pwr_sample_t sample;
+    int i;
+
+    fake_meter_now_us = 1000;
+    CHECK(pwr_meter_open(m) == ESP_OK);
+    for (i = 0; i < 300 && m->phase != PWR_METER_PHASE_POLL; i++) {
+        fake_meter_now_us += 100000;
+        (void)pwr_meter_step(m, fake_meter_now_us, &sample);
+    }
+    CHECK(m->phase == PWR_METER_PHASE_POLL);
+}
+
+/** Runs one complete six-transaction poll cycle. Returns true when a protection sample was ready. */
+static bool meter_cycle(pwr_meter_t *m, pwr_sample_t *sample)
+{
+    bool got = false;
+    int i;
+
+    for (i = 0; i < 6; i++) {
+        fake_meter_now_us += 1000;
+        got = pwr_meter_step(m, fake_meter_now_us, sample) || got;
+    }
+    return got;
+}
+
+/* Contract: a stock Touch energy reset clears the published stock-facing energy value at once, so a status request after
+ * cmd 5 reads zero; the other published fields stay, and the accumulator then counts from its new baseline.
+ * Defect it catches: a reset that clears only the accumulator, leaving the idle status on the old total until a
+ * completed meter cycle (or forever when the flash write fails).
+ * Why no stronger test: the owner sequence (clear the published cache, reset the accumulator, write NVS) is device-only;
+ * the published cache and the accumulator are the shipped parts that the host can drive. */
+static void test_touch_energy_reset_clear(void)
+{
+    pwr_meter_t m;
+    pwr_sample_t sample;
+    uint16_t word = 0;
+    float vals[5];
+    float before[5];
+    uint8_t freq[2] = {0x22, 0xF5};              /* 8949: 50.0 Hz. */
+    uint8_t cur[3] = {0x00, 0x40, 0x00};         /* 0.0386 A. */
+    uint8_t volt[3] = {0x10, 0x00, 0x00};        /* 196.08 V. */
+    uint8_t power[4] = {0x00, 0x10, 0x00, 0x00}; /* 25.98 W. */
+    uint8_t energy1[3] = {0x00, 0x10, 0x00};     /* First read: the baseline. */
+    uint8_t energy2[3] = {0x00, 0x20, 0x00};     /* Delta 0x1000 pulses. */
+    uint8_t energy3[3] = {0x00, 0x30, 0x00};     /* Delta 0x1000 pulses after the reset baseline. */
+    uint8_t status[2] = {0x80, 0x00};
+
+    meter_defaults();
+    meter_boot(&m);
+    fake_uart_reply(0x23, freq, 2, 0);
+    fake_uart_reply(0x24, cur, 3, 0);
+    fake_uart_reply(0x26, volt, 3, 0);
+    fake_uart_reply(0x28, energy1, 3, 0);
+    fake_uart_reply(0x2C, power, 4, 0);
+    fake_uart_reply(0x42, status, 2, 0);
+    CHECK(meter_cycle(&m, &sample));
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x28, energy2, 3, 0);
+    CHECK(meter_cycle(&m, &sample));
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(vals[3] > 0.0f);
+    memcpy(before, vals, sizeof(before));
+    /* The reset application: zero the published value and the live accumulator, then the status reads zero. */
+    pwr_meter_touch_energy_clear(&m);
+    pwr_energy_reset(&m.energy);
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(vals[3] == 0.0f);
+    CHECK(vals[0] == before[0] && vals[1] == before[1] && vals[2] == before[2] && vals[4] == before[4]);
+    CHECK(word == 0x0080); /* The 0x42 word is not part of the reset. */
+    /* The next completed cycle uses the first read as the new baseline and stays at zero. */
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x28, energy2, 3, 0);
+    CHECK(meter_cycle(&m, &sample));
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(vals[3] == 0.0f);
+    /* A later delta publishes the live total again. */
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x28, energy3, 3, 0);
+    CHECK(meter_cycle(&m, &sample));
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(vals[3] > 0.0f);
+}
+
+/* Contract: one complete cycle reads registers 0x23, 0x24, 0x26, 0x28, 0x2C, and 0x42 exactly once each, one UART
+ * transaction per step; the last good 0x42 word and the completed stock-facing telemetry are cached; a later cycle
+ * publishes a new word and the live energy; a failed 0x42 read leaves the word unchanged and does not invalidate
+ * current or power.
+ * Defect it catches: a second swap in the driver (the byte fixture), a missing 0x42 read, a 0x42 read in every poll
+ * step, a touch snapshot from a committed total, or a status failure that hides a valid sample.
+ * Why no stronger test: pwr_meter.c is the real product driver against a scripted HLW8110; a real part is not
+ * available to the host. */
+static void test_meter_driver_cycle(void)
+{
+    pwr_meter_t m;
+    pwr_sample_t sample;
+    uint16_t word = 0;
+    float vals[5];
+    uint8_t d[4];
+    uint8_t freq[2] = {0x22, 0xF5};          /* 8949: 50.0 Hz. */
+    uint8_t cur[3] = {0x00, 0x40, 0x00};     /* 0x004000: 0.0386 A. */
+    uint8_t volt[3] = {0x10, 0x00, 0x00};    /* 0x100000: 196.08 V. */
+    uint8_t power[4] = {0x00, 0x10, 0x00, 0x00}; /* 0x00100000: 25.98 W. */
+    uint8_t energy1[3] = {0x00, 0x10, 0x00}; /* First read: the baseline. */
+    uint8_t energy2[3] = {0x00, 0x20, 0x00}; /* Delta 0x1000 pulses. */
+    uint8_t status1[2] = {0x80, 0x00};
+    uint8_t status2[2] = {0x00, 0x02};
+
+    meter_defaults();
+    meter_boot(&m);
+    fake_uart_reply(0x23, freq, 2, 0);
+    fake_uart_reply(0x24, cur, 3, 0);
+    fake_uart_reply(0x26, volt, 3, 0);
+    fake_uart_reply(0x2C, power, 4, 0);
+    fake_uart_reply(0x28, energy1, 3, 0);
+    fake_uart_reply(0x42, status1, 2, 0);
+    CHECK(meter_cycle(&m, &sample));
+    CHECK(sample.valid);
+    CHECK_NEAR(sample.voltage_v, (double)0x100000 * 0x9C40 / 4194304.0 / 0.51 / 100.0, 1e-6);
+    CHECK_NEAR(sample.current_a, (double)0x4000 * 0x4D2A / 8388608.0 / 1000.0, 1e-9);
+    CHECK_NEAR(sample.power_w, (double)0x100000 * 0x6A0B / 2147483648.0 / 0.51, 1e-6);
+    CHECK_NEAR(sample.frequency_hz, 3579545.0 / (8.0 * 8949.0), 1e-6);
+    CHECK(fake_uart_reads(0x23) == 1 && fake_uart_reads(0x24) == 1 && fake_uart_reads(0x26) == 1);
+    CHECK(fake_uart_reads(0x28) == 1 && fake_uart_reads(0x2C) == 1 && fake_uart_reads(0x42) == 1);
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(word == 0x0080); /* The literal reply 80 00 decodes to 0x8000 and swaps to 0x0080. */
+    CHECK(fake_uart_last_data(0x42, d) == 2 && d[0] == 0x80 && d[1] == 0x00);
+    CHECK_NEAR(vals[0], sample.voltage_v, 1e-3);
+    CHECK_NEAR(vals[1], sample.current_a, 1e-6);
+    CHECK_NEAR(vals[2], sample.power_w, 1e-3);
+    CHECK_NEAR(vals[4], sample.frequency_hz, 1e-3);
+    CHECK(vals[3] == 0.0f); /* The first energy read only sets the baseline. */
+    /* A second cycle publishes a new word and the live energy delta. */
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x28, energy2, 3, 0);
+    fake_uart_reply(0x42, status2, 2, 0);
+    CHECK(meter_cycle(&m, &sample));
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(word == 0x0200);
+    {
+        const double per_pulse_kwh = 24113.0 * 100000000.0 / ((double)(1u << 29) * 51.0) / 1000000.0;
+        CHECK_NEAR(vals[3], 0x1000 * per_pulse_kwh, per_pulse_kwh);
+    }
+    CHECK(fake_uart_reads(0x42) == 2);
+    /* A failed status read leaves the last word and the sample valid. */
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x42, status2, 2, 1);
+    CHECK(meter_cycle(&m, &sample));
+    CHECK(sample.valid);
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(word == 0x0200);
+    /* One transaction per owner step, so the owner keeps its command opportunities between transactions. */
+    {
+        unsigned before = fake_uart_transactions();
+        pwr_sample_t s2;
+
+        fake_meter_now_us = m.next_us;
+        (void)pwr_meter_step(&m, fake_meter_now_us, &s2);
+        CHECK(fake_uart_transactions() == before + 1);
+    }
+}
+
+/* Contract: the stock status word read keeps the last good value across a failed read, and the stock voltage and
+ * frequency gate zeros only the Touch-facing snapshot. The native per-field view and the protection sample keep the
+ * measured values, so the stock snapshot never changes protection data.
+ * Defect it catches: a failed 0x42 read that zeroes the word, a gate applied to the native view, or a current
+ * threshold that also zeros voltage.
+ * Why no stronger test: the separation of the stock snapshot from protection data is a design contract; the host
+ * checks both structures after the same cycle. */
+static void test_meter_gate_and_last_word(void)
+{
+    pwr_meter_t m;
+    pwr_sample_t sample;
+    uint16_t word = 0;
+    float vals[5];
+    uint8_t freq_bad[2] = {0xFF, 0xFF};       /* 27.3 Hz. */
+    uint8_t freq_good[2] = {0x22, 0xF5};
+    uint8_t current_small[3] = {0x00, 0x00, 0x01}; /* 2.35e-6 A. */
+    uint8_t volt_zero[3] = {0x80, 0x00, 0x00};     /* Bit 23: a measured zero. */
+    uint8_t volt_good[3] = {0x10, 0x00, 0x00};
+    uint8_t power[4] = {0x00, 0x10, 0x00, 0x00};
+    uint8_t energy[3] = {0x00, 0x10, 0x00};
+    uint8_t status[2] = {0x80, 0x06};
+
+    meter_defaults();
+    meter_boot(&m);
+    fake_uart_reply(0x24, current_small, 3, 0);
+    fake_uart_reply(0x26, volt_good, 3, 0);
+    fake_uart_reply(0x2C, power, 4, 0);
+    fake_uart_reply(0x28, energy, 3, 0);
+    fake_uart_reply(0x42, status, 2, 0);
+    fake_uart_reply(0x23, freq_bad, 2, 0);
+    CHECK(meter_cycle(&m, &sample));
+    CHECK(sample.valid); /* Protection still receives current and power. */
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(word == 0x0680);
+    CHECK(vals[0] == 0.0f && vals[1] == 0.0f && vals[2] == 0.0f && vals[3] == 0.0f);
+    CHECK_NEAR(vals[4], 3579545.0 / (8.0 * 65535.0), 1e-5);
+    CHECK(pwr_meter_view_fresh(&m.view, PWR_FIELD_VOLTAGE, fake_meter_now_us, NULL)); /* The native view keeps 196 V. */
+    /* A measured-zero voltage fails the mains gate but leaves the frequency result. */
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x23, freq_good, 2, 0);
+    fake_uart_reply(0x26, volt_zero, 3, 0);
+    CHECK(meter_cycle(&m, &sample));
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK(vals[0] == 0.0f && vals[3] == 0.0f);
+    CHECK_NEAR(vals[4], 50.0, 1e-3);
+    /* A current below 0.01 A zeros current and power, and keeps voltage and energy. */
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x26, volt_good, 3, 0);
+    CHECK(meter_cycle(&m, &sample));
+    pwr_meter_touch_snapshot(&m, &word, vals);
+    CHECK_NEAR(vals[0], 196.08, 0.01);
+    CHECK(vals[1] == 0.0f && vals[2] == 0.0f);
+}
+
 int main(void)
 {
     RUN(test_write_frame_layout_confirmed);
@@ -644,5 +999,11 @@ int main(void)
     RUN(test_rebase_after_reinit);
     RUN(test_backward_step_adds_nothing);
     RUN(test_hfconst_gates_energy);
+    RUN(test_stock_word_vectors);
+    RUN(test_touch_values_gate);
+    RUN(test_live_energy_kwh);
+    RUN(test_meter_driver_cycle);
+    RUN(test_meter_gate_and_last_word);
+    RUN(test_touch_energy_reset_clear);
     REPORT();
 }

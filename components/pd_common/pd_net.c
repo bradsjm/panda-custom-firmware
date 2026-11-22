@@ -204,6 +204,27 @@ static uint8_t s_tpin_bssid[6];
 /** Channel of the pinned access point. Under s_lock. */
 static uint8_t s_tpin_channel;
 
+/** One accepted stock record waiting for the network owner. Under s_lock. */
+typedef struct {
+    bool pending;        /**< A request waits for an idle station. */
+    uint32_t generation; /**< Generation that the completion publishes. */
+    char ssid[33];       /**< Station SSID from the record. */
+    char password[65];   /**< Station password from the record. */
+    uint8_t channel;     /**< Station channel from record byte 108. */
+} touch_record_req_t;
+
+/** Latest accepted record request. Under s_lock. */
+static touch_record_req_t s_trec_apply;
+/** Generation of the latest completed record request. Under s_lock. */
+static uint32_t s_trec_done_gen;
+/** True after a record request reached a terminal driver result. Under s_lock. */
+static bool s_trec_done;
+/** True when the latest record driver application succeeded. Under s_lock. */
+static bool s_trec_ok;
+
+/** Applies one waiting stock record through the driver. Defined with the Touch policy code. */
+static void touch_record_apply_tick(int64_t now_us);
+
 /** Reports whether exclusive binding owns the radio. Defined with the Touch policy code. */
 static bool touch_bind_active(void);
 /** Reports whether a user scan must not start now. Defined with the Touch policy code. */
@@ -1161,6 +1182,80 @@ static void touch_reconcile(const pd_settings_t *c, const pd_netpol_request_t *r
     }
 }
 
+/**
+ * Applies one waiting stock record: the station credentials and the channel from record byte 108, then a normal join.
+ * A connected station is dropped first and the request stays pending until it is idle. The operation writes no NVS and
+ * no hotspot setting.
+ */
+static void touch_record_apply_tick(int64_t now_us)
+{
+    touch_record_req_t req; /* Request copy. */
+    pd_settings_t c;        /* Candidate station configuration. */
+    bool up;                /* Station has an IP. */
+    bool connecting;        /* A join runs. */
+    bool scanning;          /* A scan owns the radio. */
+    bool cfg_ok;            /* The driver accepted the station configuration. */
+    esp_err_t ch_err;       /* Result of the channel change. */
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    req = s_trec_apply;
+    up = s_sta_up;
+    connecting = s_connecting;
+    scanning = s_scan_busy || s_scan_want || s_tscan == TSCAN_RUN;
+    xSemaphoreGive(s_lock);
+    if (!req.pending) {
+        return;
+    }
+    if (up || connecting) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_self_disc = true; /* Our own call: no error text and no backoff. */
+        xSemaphoreGive(s_lock);
+        esp_wifi_disconnect();
+        return; /* Apply once the station is idle. */
+    }
+    if (scanning) {
+        return; /* Apply once the radio is free; the request stays pending. */
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    c = s_cfg;
+    xSemaphoreGive(s_lock);
+    memset(c.sta_ssid, 0, sizeof(c.sta_ssid));
+    memset(c.sta_pass, 0, sizeof(c.sta_pass));
+    snprintf(c.sta_ssid, sizeof(c.sta_ssid), "%s", req.ssid);
+    snprintf(c.sta_pass, sizeof(c.sta_pass), "%s", req.password);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_tpin_valid = false; /* A stock record replaces the old Touch pin. */
+    s_trec_pending = false;
+    s_trec_force = false;
+    s_tdec_fresh = false;
+    s_tconflict = false;
+    s_thold = false;
+    xSemaphoreGive(s_lock);
+    cfg_ok = sta_configure(&c);
+    ch_err = req.channel >= 1 && req.channel <= 14 ? esp_wifi_set_channel(req.channel, WIFI_SECOND_CHAN_NONE)
+                                                   : ESP_ERR_INVALID_ARG;
+    if (ch_err != ESP_OK) {
+        ESP_LOGW(TAG, "record channel %u failed: %s", (unsigned)req.channel, esp_err_to_name(ch_err));
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    snprintf(s_cfg.sta_ssid, sizeof(s_cfg.sta_ssid), "%s", req.ssid); /* In-memory only: the record owns NVS. */
+    snprintf(s_cfg.sta_pass, sizeof(s_cfg.sta_pass), "%s", req.password);
+    s_trec_apply.pending = false;
+    s_trec_done_gen = req.generation;
+    s_trec_done = true;
+    s_trec_ok = cfg_ok && ch_err == ESP_OK;
+    if (s_trec_ok) {
+        s_join_now = true; /* Restore normal station joining with the accepted credentials. */
+        s_join_cause = "record";
+        s_retry_at_us = 0;
+        s_backoff_ms = BACKOFF_MIN_MS;
+        s_sta_error[0] = '\0';
+    }
+    xSemaphoreGive(s_lock);
+    pd_state_touch();
+    (void)now_us;
+}
+
 /** Runs one pass of the Touch channel manager: quiesce, channel change, and reconciliation. */
 static void touch_tick(const pd_settings_t *c, int64_t now)
 {
@@ -1315,6 +1410,10 @@ static void net_tick(void)
     xSemaphoreGive(s_lock);
     now = esp_timer_get_time();
 #ifdef PD_FAMILY_POWER
+    touch_record_apply_tick(now);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    c = s_cfg; /* The record application may have replaced the station credentials. */
+    xSemaphoreGive(s_lock);
     touch_tick(&c, now);
 #endif
 
@@ -1784,6 +1883,28 @@ void pd_net_status(pd_net_status_t *out)
 }
 
 #ifdef PD_FAMILY_POWER
+void pd_net_touch_record_apply(uint32_t generation, const char ssid[33], const char password[65], uint8_t channel)
+{
+    if (!s_started) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memset(&s_trec_apply, 0, sizeof(s_trec_apply));
+    s_trec_apply.pending = true;
+    s_trec_apply.generation = generation;
+    if (ssid != NULL) {
+        snprintf(s_trec_apply.ssid, sizeof(s_trec_apply.ssid), "%s", ssid);
+    }
+    if (password != NULL) {
+        snprintf(s_trec_apply.password, sizeof(s_trec_apply.password), "%s", password);
+    }
+    s_trec_apply.channel = channel;
+    s_trec_done = false;
+    s_trec_ok = false;
+    xSemaphoreGive(s_lock);
+    wake_task();
+}
+
 void pd_net_touch_request(const pd_net_touch_request_t *request)
 {
     pd_net_touch_request_t prev; /* Request before this call. */
@@ -1846,6 +1967,9 @@ void pd_net_touch_status(pd_net_touch_status_t *out)
     out->station_up = s_sta_up;
     out->station_channel = sta_channel;
     out->conflict = s_tconflict;
+    out->record_generation = s_trec_done_gen;
+    out->record_done = s_trec_done;
+    out->record_ok = s_trec_ok;
     if (s_tconflict) {
         out->conflict_target = s_tdec.target_channel;
         out->conflict_actual = sta_channel != 0 ? sta_channel : s_tdec.actual_channel;

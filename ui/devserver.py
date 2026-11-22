@@ -988,6 +988,12 @@ PWR_TOUCH_HTTP_PRESENT = 180.0
 PWR_TOUCH_HTTP_EVERY = 60.0
 # The highest AA command number that the frame parser accepts; the stock parser rejects the numbers above it.
 PWR_AA_CMD_MAX = 8
+# The commands with a stock HTTP handler. Cmd 1, 6, and 7 have no HTTP node, so POST /cmd answers pwr_failed.
+PWR_HTTP_CMDS = (2, 3, 4, 5, 8)
+# The largest countdown duration and explicit start duration in seconds: the full u32 of the stock config field.
+PWR_DUR_MAX = 4294967295
+# The stock bind window in seconds: one advertisement every 200 ms while the radio visits the country channels.
+PWR_TOUCH_BIND_WINDOW = 20.0
 # The largest app image of the PWR slots in bytes.
 PWR_APP_MAX = 0x140000
 # The synthetic Touch peer address of the fixtures. It is a locally administered address, not a real device.
@@ -1005,8 +1011,9 @@ PWR_SCENARIOS = ("normal", "meter-unavailable", "meter-stale", "meter-zero", "tr
                  "touch-lost", "channel-conflict", "touch-http", "ota", "pending", "busy", "expired", "owner-unavailable",
                  "trip-first", "unbind-persist-failed")
 # The commands that the power owner runs, as the HTTP layer admits them.
-PWR_OWNER_COMMANDS = ("relay_set", "usb1_set", "follow_set", "auto_off_set", "countdown_start", "countdown_cancel", "energy_reset",
-                      "protect_trip", "protect_profile_reset", "touch_bind_start", "touch_unbind")
+PWR_OWNER_COMMANDS = ("relay_set", "usb1_set", "follow_set", "auto_off_set", "countdown_start", "countdown_pause",
+                      "countdown_cancel", "energy_reset", "protect_trip", "protect_profile_reset", "touch_bind_start",
+                      "touch_unbind")
 # The commands that need a boolean "on" member.
 PWR_ON_COMMANDS = ("relay_set", "usb1_set", "follow_set", "auto_off_set")
 # Root settings members of the light family, which a power build refuses by key presence.
@@ -1044,31 +1051,56 @@ def pwr_aa_frame(cmd: int, payload: bytes) -> bytes:
     return bytes([0xAA, cmd, len(payload)]) + payload + bytes([crc & 0xFF, crc >> 8, 0x5A, 0xA5])
 
 
-def pwr_aa_valid(raw: bytes) -> bool:
-    """Returns True for a whole AA frame of 7 to 110 bytes with a command number of PWR_AA_CMD_MAX or less and a correct length, tail,
-    and CRC (the payload rules of each command are in pwr_aa_command_valid)."""
-    if not 7 <= len(raw) <= 110 or raw[0] != 0xAA or raw[1] > PWR_AA_CMD_MAX or len(raw) != raw[2] + 7:
-        return False
-    return raw == pwr_aa_frame(raw[1], raw[3:3 + raw[2]])
+def pwr_aa_http_buffer(raw: bytes) -> bytes:
+    """Returns the body with the stock zero backing bytes after it. POST /cmd zeroes its 4096-byte buffer before the read, so a
+    declared CRC position beyond a short body reads zero, not undefined memory (U2)."""
+    return raw + bytes(260 - len(raw)) if len(raw) < 260 else raw
 
 
-def pwr_aa_command_valid(raw: bytes) -> bool:
-    """Returns True for a Touch command frame that the firmware parse_frame (pwr_touch_logic.c) accepts: a valid AA frame whose
-    payload follows the rules of its command. Commands 0, 6, and 7 take any payload."""
-    if not pwr_aa_valid(raw):
-        return False
-    cmd, p = raw[1], raw[3:3 + raw[2]]  # Command number and payload.
-    if cmd in (1, 5):
-        return len(p) == 0  # The poll and the energy reset have no payload.
-    if cmd == 2:
-        return len(p) == 2 and p[0] <= 4 and (p[0] == 2 or p[1] <= 1)  # Selector 0 to 4; only the countdown takes a value above 1.
-    if cmd == 3:
-        return len(p) == 2 and p[0] <= 1  # Bed (0) or nozzle (1) limit.
+def pwr_aa_http_decode(raw: bytes) -> int:
+    """Returns the AA command number of a body that the stock HTTP parser accepts, or -1. The parser uses the body length modulo
+    256 (stock 0x42005efa), reads the tail at that length, and checks the CRC at the declared payload length (0x42007e64).
+    It does not require the body length to equal the declared frame length."""
+    n = len(raw) & 0xFF  # The truncated parser length.
+    buf = pwr_aa_http_buffer(raw)  # Body plus the zeroed stock backing bytes.
+    if n <= 6 or buf[0] != 0xAA:
+        return -1
+    if buf[n - 2] != 0x5A or buf[n - 1] != 0xA5:
+        return -1
+    cmd = buf[1]
+    if cmd > PWR_AA_CMD_MAX:
+        return -1
+    plen = buf[2]
+    crc = pwr_crc16(buf[1:plen + 3])
+    if buf[plen + 3] != (crc & 0xFF) or buf[plen + 4] != (crc >> 8):
+        return -1
+    return cmd
+
+
+def pwr_http_handler_result(cmd: int, raw: bytes) -> int:
+    """Returns the stock HTTP handler result for an accepted frame: 0 success, -1 refusal. The payload checks are those of the
+    stock HTTP table: cmd 2 and 3 need a 2-byte payload, cmd 4 a 4-byte payload, cmd 5 the actual length 7, and cmd 8 the
+    declared length 103. Commands without an HTTP node answer -1."""
+    if cmd not in PWR_HTTP_CMDS:
+        return -1
+    buf = pwr_aa_http_buffer(raw)  # Body plus the zeroed stock backing bytes.
+    plen = buf[2]
+    if cmd == 2 or cmd == 3:
+        if plen != 2:
+            return -1
+        sel, val = buf[3], buf[4]
+        if cmd == 3:
+            return 0 if sel <= 1 else -1
+        if sel > 4:
+            return 0 if val <= 1 else -1
+        return 0 if sel == 2 or val <= 1 else -1
     if cmd == 4:
-        return len(p) == 4 and 1 <= int.from_bytes(p, "little") <= 86400  # Countdown duration in seconds.
+        return 0 if plen == 4 else -1
+    if cmd == 5:
+        return 0 if (len(raw) & 0xFF) == 7 else -1
     if cmd == 8:
-        return len(p) == 103 and 0 in p[:33] and 0 in p[33:98]  # Credential record: SSID and password fields end with a NUL.
-    return True
+        return 0 if plen == 0x67 else -1
+    return -1
 
 
 def pwr_reject_constant(name: str):
@@ -1232,7 +1264,7 @@ def pwr_patch(cfg: dict, doc) -> None:
         p["relay_boot"] = pwr_enum(sec, "pwr.", "relay_boot", ("off", "on", "last"), p["relay_boot"])
         p["usb1_follow"] = pwr_bool(sec, "pwr.", "usb1_follow", p["usb1_follow"])
         p["auto_off"] = pwr_bool(sec, "pwr.", "auto_off", p["auto_off"])
-        p["countdown_s"] = pwr_uint(sec, "pwr.", "countdown_s", 1, 86400, p["countdown_s"])
+        p["countdown_s"] = pwr_uint(sec, "pwr.", "countdown_s", 0, PWR_DUR_MAX, p["countdown_s"])
         t = pwr_section(sec, "touch")
         if t is not None:
             p["touch"]["link_priority"] = pwr_enum(t, "pwr.touch.", "link_priority", ("wifi", "touch"), p["touch"]["link_priority"])
@@ -1304,7 +1336,7 @@ class PowerMock:
         self.usb1 = False  # The USB1 level.
         self.relay_last = False  # The stored relay_last record.
         self.relay_persist_ok = True  # False while a failed relay_last write is retried.
-        self.cd = {"state": "idle", "left": 0.0, "at": 0.0}  # The countdown: state, seconds left at the time at.
+        self.cd = {"control": 0, "left": int(self.cfg["pwr"]["countdown_s"]), "at": self.t0}  # Raw control, stored left, last service.
         self.lockout = False  # True while a trip is latched.
         self.trip_info = None  # The latched trip as {"check","value","unit","uptime_s"}, or None.
         self.trip_record = None  # The stored lockout record, or None.
@@ -1322,6 +1354,7 @@ class PowerMock:
                       "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "lost_age": None,
                       "http_at": None}  # Touch link; http_at is the time of the last HTTP contact since boot, or None.
         self.touch_limits_seen = False  # True once the fake Touch has linked since boot and sent its cmd 3 limits; RAM only, like the firmware.
+        self.touch_limits = copy.deepcopy(PWR_TOUCH_LIMITS)  # The RAM cmd 3 limits of this fake device, changed by Touch cmd 3.
         self.touch_http_poll = False  # True makes the fake Touch send its HTTP poll every PWR_TOUCH_HTTP_EVERY s (touch-http fixture).
         self.history = []  # The power history ring, oldest first: power_w of a valid meter reading, else None. RAM only, like the firmware.
         self.history_at = self.t0 + 1.0  # The time of the next history entry: one entry per second after the boot.
@@ -1395,7 +1428,7 @@ class PowerMock:
             self.meter_mode = "welded"
             self.alerts = ["welded_relay"]
         elif name == "touch-binding":
-            t.update(state="binding", bind_at=now, bind_until=now + 120.0)
+            t.update(state="binding", bind_at=now, bind_until=now + PWR_TOUCH_BIND_WINDOW)
         elif name in ("touch-lost", "channel-conflict"):
             self.link_peer(now)
             t.update(state="lost", lost_age=31.4, error=PWR_TOUCH_LOST_ERROR)
@@ -1409,7 +1442,8 @@ class PowerMock:
             self.touch_http(now)
         elif name == "ota":
             self.set_relay(True)
-            self.cd = {"state": "running", "left": 600.0, "at": now}
+            self.cfg["pwr"]["auto_off"] = True
+            self.cd = {"control": 1, "left": 600, "at": now}  # Control 1 with auto power-off on, frozen by the upload.
             self.ota = True
         elif name == "unbind-persist-failed":
             self.link_peer(now)
@@ -1442,14 +1476,13 @@ class PowerMock:
 
     # ----- outputs, countdown, protection -----
 
-    def set_relay(self, on: bool) -> bool:
-        """Switches the relay and, with follow on, USB1. Off cancels the countdown. Returns False when the relay_last write failed;
-        the output has changed anyway and the write is retried, like the firmware."""
+    def set_relay(self, on: bool, follow: bool = True) -> bool:
+        """Switches the relay and, with follow on, USB1. It never changes the countdown. follow=False is a Touch relay write,
+        which the stock handler does not mirror to USB1. Returns False when the relay_last write failed; the output has
+        changed anyway and the write is retried, like the firmware."""
         self.relay = on
-        if self.cfg["pwr"]["usb1_follow"]:
+        if follow and self.cfg["pwr"]["usb1_follow"]:
             self.usb1 = on
-        if not on:
-            self.cd = {"state": "idle", "left": 0.0, "at": 0.0}
         if self.persist_fail:
             self.relay_persist_ok = False
             return False
@@ -1457,10 +1490,53 @@ class PowerMock:
         self.relay_persist_ok = True
         return True
 
+    def countdown_name(self) -> str:
+        """Returns the presentation word of the raw control: idle for 0, running for 1, paused for 2 or 3."""
+        return "running" if self.cd["control"] == 1 else "paused" if self.cd["control"] in (2, 3) else "idle"
+
+    def countdown_ticking(self) -> bool:
+        """Returns True while the countdown decreases: auto power-off on, control 1, and no firmware upload."""
+        return self.cfg["pwr"]["auto_off"] and self.cd["control"] == 1 and not self.ota
+
+    def set_countdown(self, control: int) -> None:
+        """Applies one stock control value: 0 reloads the stored left from the duration; 1..3 keep it; above 3 is a no-op."""
+        if control == 0:
+            self.cd.update(control=0, left=int(self.cfg["pwr"]["countdown_s"]))
+        elif control <= 3:
+            self.cd["control"] = control
+
+    def set_duration(self, seconds: int) -> None:
+        """Writes the duration and the stored left, even for an unchanged value, and leaves the control and the tick phase."""
+        self.cfg["pwr"]["countdown_s"] = seconds
+        self.cd["left"] = seconds
+
+    def expire_countdown(self) -> None:
+        """Ends a countdown at zero: relay off, control 0 with the duration reloaded, auto power-off cleared and saved."""
+        self.set_relay(False)
+        self.set_countdown(0)
+        self.cfg["pwr"]["auto_off"] = False
+        self.event("info", "Countdown ended: relay off, auto power-off cleared")
+
+    def tick_countdown(self, now: float) -> None:
+        """Services at most one countdown second per pass. Only auto power-off on, control 1, and no upload permit a
+        decrement. A late pass does not subtract every missed second."""
+        cd = self.cd
+        if not self.countdown_ticking():
+            cd["at"] = now  # A frozen countdown does not accumulate missed seconds.
+            return
+        if now - cd["at"] < 1.0:
+            return
+        cd["at"] = now
+        if cd["left"] <= 0 or cd["left"] - 1 == 0:
+            self.expire_countdown()
+        else:
+            cd["left"] -= 1
+
     def trip(self, check: str, value, unit: str) -> None:
         """Latches a trip: the relay goes off, the countdown ends, and the lockout and its record are set. A failed record write keeps
         protect.persist_ok false."""
         self.set_relay(False)
+        self.set_countdown(0)
         self.epoch += 1
         self.lockout = True
         self.trip_info = {"check": check, "value": value, "unit": unit, "uptime_s": self.uptime()}
@@ -1481,15 +1557,6 @@ class PowerMock:
             self.trip_record = None
             self.protect_persist_ok = True
         self.event("info", f"Lockout cleared by relay on ({source})")
-
-    def countdown_left(self, now: float):
-        """Returns the whole seconds left of a running or paused countdown, rounded up, or None when idle."""
-        if self.cd["state"] == "idle":
-            return None
-        left = self.cd["left"]
-        if self.cd["state"] == "running":
-            left -= now - self.cd["at"]
-        return max(0, math.ceil(left))
 
     def load_w(self, now: float) -> float:
         """Returns the fake load of the relay output in watts: a steady 118 W with a slow wobble."""
@@ -1533,14 +1600,15 @@ class PowerMock:
         """Returns the power member of the state document: the one snapshot of HTTP and WebSocket."""
         p = self.cfg["pwr"]
         pr = self.profile
-        left = self.countdown_left(now)
         trip = None
         if self.trip_info:
             ti = self.trip_info
             trip = {"check": ti["check"], "value": pwr_num(ti["value"], 1000), "unit": ti["unit"], "uptime_s": ti["uptime_s"]}
         return {"relay": self.relay, "usb1": self.usb1, "usb1_follow": p["usb1_follow"], "auto_off": p["auto_off"],
-                "countdown": self.cd["state"], "countdown_left_s": left, "meter": self.meter(now), "touch": self.touch_doc(now),
-                "touch_limits": {k: dict(v) if self.touch_limits_seen else None for k, v in PWR_TOUCH_LIMITS.items()},
+                "countdown": self.countdown_name(), "countdown_ctl": self.cd["control"],
+                "countdown_ticking": self.countdown_ticking(), "countdown_left_s": self.cd["left"],
+                "meter": self.meter(now), "touch": self.touch_doc(now),
+                "touch_limits": {k: dict(v) if self.touch_limits_seen else None for k, v in self.touch_limits.items()},
                 "protect": {"lockout": self.lockout, "trip": trip, "alerts": list(self.alerts), "persist_ok": self.protect_persist_ok,
                             "profile": {"peak_w": pwr_num(pr["peak_w"], 10), "above_limit_s": pwr_num(pr["above_limit_s"], 10),
                                         "above_sustained_min": pwr_num(pr["above_sustained_min"], 100),
@@ -1661,18 +1729,7 @@ class PowerMock:
                 self.owner_run(item[1], item[2], item[3], item[4])
             except MockHttpError as e:
                 self.event("warn", f"Command {item[1]} refused: {e.message}")
-        cd = self.cd
-        if cd["state"] == "running" and self.ota:
-            cd.update(left=max(0.0, cd["left"] - (now - cd["at"])), at=now, state="paused")
-        elif cd["state"] == "paused" and not self.ota:
-            cd.update(at=now, state="running")
-        elif cd["state"] == "running":
-            left = cd["left"] - (now - cd["at"])
-            if left <= 0:
-                self.event("info", "Countdown ended: relay off")
-                self.set_relay(False)
-            else:
-                cd.update(left=left, at=now)
+        self.tick_countdown(now)
         m = self.meter(now)
         if not (self.relay and m["valid"]):
             self.above.update(limit=None, sustained=None)
@@ -1737,6 +1794,75 @@ class PowerMock:
         last_rx_s, and no peer."""
         self.touch["http_at"] = now
 
+    def touch_http_frame(self, raw: bytes) -> int:
+        """Applies one POST /cmd body with the stock decode, table, and handler rules, and returns the stock handler result.
+        A body that decodes is an HTTP contact even when its handler refuses it."""
+        cmd = pwr_aa_http_decode(raw)
+        if cmd < 0:
+            return -1
+        self.touch_http(self.now())
+        result = pwr_http_handler_result(cmd, raw)
+        if result != 0:
+            return result
+        buf = pwr_aa_http_buffer(raw)  # Body plus the zeroed stock backing bytes.
+        if cmd == 2:
+            sel, val = buf[3], buf[4]
+            if sel == 0:
+                if self.ota or (self.lockout and val == 1):
+                    return -1  # The OTA gate and the trip lockout are the only refusals.
+                self.set_relay(bool(val), follow=False)  # A Touch relay write never mirrors to USB1.
+            elif sel == 1:
+                self.cfg["pwr"]["auto_off"] = bool(val)
+            elif sel == 2:
+                self.set_countdown(val)
+            elif sel == 3:
+                if self.ota:
+                    return -1
+                self.usb1 = bool(val)
+            elif sel == 4:
+                self.cfg["pwr"]["usb1_follow"] = bool(val)
+        elif cmd == 3:
+            key = "bed" if buf[3] == 0 else "nozzle"  # Limit index 0 or 1.
+            self.touch_limits[key] = {"c": buf[4] >> 1, "on": bool(buf[4] & 1)}
+            self.touch_limits_seen = True
+        elif cmd == 4:
+            self.set_duration(int.from_bytes(buf[3:7], "little"))
+        elif cmd == 5:
+            self.energy_ram_mwh = self.energy_mwh = 0.0
+            self.energy_valid = True
+        elif cmd == 8:
+            record = buf[3:3 + 103]  # SSID 33 bytes, password 65 bytes, five ignored bytes.
+            ssid = record[:33].split(b"\0", 1)[0]
+            password = record[33:98].split(b"\0", 1)[0]
+            if ssid and password:
+                self.cfg["wifi"]["ssid"] = ssid.decode("utf-8", "replace")
+                self.cfg["wifi"]["password"] = password.decode("utf-8", "replace")
+                self.event("info", "Touch replaced the station credentials (not saved)")
+        return 0
+
+    def touch_status_frame(self) -> bytes:
+        """Returns the 67-byte cmd 1 status frame from the fake state. The meter status bits of byte 0 and the UART timing are
+        not modelled; every other byte follows the documented payload offsets, including the raw control in byte 42."""
+        p = self.cfg["pwr"]
+        m = self.meter(self.now())
+        payload = bytearray(60)
+        ip = b"192.168.1.57" if self.wifi["connected"] else b""  # The stale-IP cache is not modelled beyond this value.
+        payload[1:1 + len(ip)] = ip
+        struct.pack_into("<5f", payload, 20, m["voltage_v"] or 0.0, m["current_a"] or 0.0, m["power_w"] or 0.0,
+                         m["energy_kwh"] or 0.0, m["frequency_hz"] or 0.0)
+        payload[40] = 1 if self.relay else 0
+        payload[41] = 1 if p["auto_off"] else 0
+        payload[42] = self.cd["control"]
+        payload[43] = 1 if self.usb1 else 0
+        payload[44] = 1 if p["usb1_follow"] else 0
+        bed = self.touch_limits["bed"] if self.touch_limits_seen else {"c": 0, "on": False}  # RAM limits, zero before cmd 3.
+        nozzle = self.touch_limits["nozzle"] if self.touch_limits_seen else {"c": 0, "on": False}
+        payload[48] = ((bed["c"] & 0x7F) << 1) | (1 if bed["on"] else 0)
+        payload[49] = ((nozzle["c"] & 0x7F) << 1) | (1 if nozzle["on"] else 0)
+        struct.pack_into("<I", payload, 52, int(p["countdown_s"]))
+        struct.pack_into("<I", payload, 56, int(self.cd["left"]))
+        return pwr_aa_frame(1, bytes(payload))
+
     # ----- settings -----
 
     def apply(self, doc) -> list:
@@ -1751,6 +1877,10 @@ class PowerMock:
         changed = pwr_changed_groups(self.cfg, cand)
         self.cfg = cand
         now = self.now()
+        sec = doc.get("pwr") if isinstance(doc, dict) else None  # The submitted pwr patch, or None.
+        if isinstance(sec, dict) and "countdown_s" in sec:
+            # An explicit duration write also sets the stored time left, even when the value did not change.
+            self.set_duration(self.cfg["pwr"]["countdown_s"])
         if "wifi" in changed and self.cfg["wifi"]["ssid"]:
             # Like the device, the old link stays up for about a second after the save, and an explicit join starts at once.
             self.wifi.update(error="", join_at=now + 4, drop_at=now + 1, background=False)
@@ -1805,15 +1935,15 @@ class PowerMock:
         """Parses the payload of an owner command (400), then admits it as the power owner does: a fault fixture, an immediate answer
         or a 202 with a deferred run. protect_trip bypasses the queue and the OTA gate."""
         on = False
-        seconds = 0
+        seconds = None  # None means a start without a duration write.
         if name in PWR_ON_COMMANDS:
             if not isinstance(doc.get("on"), bool):
                 raise MockHttpError(400, "on must be true or false")
             on = doc["on"]
-        if name == "countdown_start":
-            s = doc.get("seconds")
-            if not pwr_is_number(s) or s != math.floor(s) or not 1 <= s <= 86400:
-                raise MockHttpError(400, "seconds must be a whole number from 1 to 86400")
+        if name == "countdown_start" and "seconds" in doc:
+            s = doc["seconds"]
+            if not pwr_is_number(s) or s != math.floor(s) or not 0 <= s <= PWR_DUR_MAX:
+                raise MockHttpError(400, "seconds must be a whole number from 0 to 4294967295")
             seconds = int(s)
         fault = self.fault
         if fault == "owner-unavailable":
@@ -1833,17 +1963,16 @@ class PowerMock:
         return 200, {"ok": True}
 
     def owner_check(self, name: str) -> None:
-        """Raises the 409 conflicts of an owner command: the OTA gate, USB1 under follow, and a countdown start with the relay off."""
+        """Raises the 409 conflicts of a native owner command: the OTA gate and a USB1 write under follow. The countdown
+        start has no relay or auto power-off refusal."""
         if name in ("protect_trip", "protect_profile_reset"):
             return
         if self.ota:
             raise MockHttpError(409, "a firmware update is running")
         if name == "usb1_set" and self.cfg["pwr"]["usb1_follow"]:
             raise MockHttpError(409, "USB1 follows the relay (usb1_follow is on)")
-        if name == "countdown_start" and not self.relay:
-            raise MockHttpError(409, "the relay is off")
 
-    def owner_run(self, name: str, on: bool, seconds: int, epoch: int | None = None) -> None:
+    def owner_run(self, name: str, on: bool, seconds: int | None, epoch: int | None = None) -> None:
         """Executes an admitted owner command. epoch is the trip generation at admission (None for a command that runs at once).
         Raises MockHttpError for a 409, for a 503 when a trip came first (a relay on admitted before a trip is discarded), or for a 503 after
         the output has already changed."""
@@ -1866,9 +1995,13 @@ class PowerMock:
         elif name == "auto_off_set":
             p["auto_off"] = on
         elif name == "countdown_start":
-            self.cd = {"state": "running", "left": float(seconds), "at": now}
+            if seconds is not None:
+                self.set_duration(seconds)
+            self.set_countdown(1)
+        elif name == "countdown_pause":
+            self.set_countdown(3)
         elif name == "countdown_cancel":
-            self.cd = {"state": "idle", "left": 0.0, "at": 0.0}
+            self.set_countdown(0)
         elif name == "energy_reset":
             if self.persist_fail:
                 raise MockHttpError(503, PWR_PERSIST_TEXT)  # The old committed value stays.
@@ -1885,13 +2018,12 @@ class PowerMock:
             self.touch_unbind()
 
     def touch_bind(self, now: float) -> None:
-        """Opens a Touch bind window: 120 s with the station up, 195 s while it sweeps the channels. An open window stays as it is."""
+        """Opens the 20 s stock bind window. An open window stays as it is."""
         t = self.touch
         if t["state"] == "binding":
             return
-        window = 120.0 if self.wifi["connected"] else 195.0
-        t.update(state="binding", bind_at=now, bind_until=now + window, error="")
-        self.event("info", f"Touch bind window open for {int(window)} s")
+        t.update(state="binding", bind_at=now, bind_until=now + PWR_TOUCH_BIND_WINDOW, error="")
+        self.event("info", f"Touch bind window open for {int(PWR_TOUCH_BIND_WINDOW)} s")
 
     def touch_unbind(self) -> None:
         """Unbinds the Touch at runtime. A failed record erase keeps the stored peer, so a restart brings it back; it answers 503."""
@@ -1918,7 +2050,7 @@ class PowerMock:
         self.relay_persist_ok = True
         self.alerts = []
         self.deferred = []
-        self.cd = {"state": "idle", "left": 0.0, "at": 0.0}
+        self.cd = {"control": 0, "left": int(p["countdown_s"]), "at": now}
         self.profile = self.blank_profile()
         self.above.update(limit=None, sustained=None)
         self.prof_above.update(limit=None, sustained=None)
@@ -1931,6 +2063,7 @@ class PowerMock:
         t = self.touch
         t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0, http_at=None)
         self.touch_limits_seen = False  # The limits are RAM only; the Touch sends them again after it links.
+        self.touch_limits = copy.deepcopy(PWR_TOUCH_LIMITS)  # The RAM limit bytes return to the fake fixture values.
         self.history = []  # The history ring is RAM only: it starts empty with the boot after the restart.
         self.history_at = self.down_until + 1.0
         if t["peer"]:
@@ -2433,6 +2566,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_stock_text(self, code: int, text: str, ctype: str) -> None:
+        """Sends one of the two Touch replies with only Content-Type and Content-Length, as the stock routes do: no
+        Cache-Control and no other extension header."""
+        body = text.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def send_redirect(self) -> None:
         """Answers 302 like the captive handlers of the power firmware: to the hotspot address while the hotspot runs, else to /."""
         w = MOCK.cfg["wifi"]
@@ -2494,15 +2637,17 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(200, {"busy": busy, "printers": prs})
                 elif u.path == "/api/power/history":
                     return self.send_json(200, {"interval_s": 1, "power_w": list(m.history)})
+                elif u.path == "/cmd":
+                    # The stock 405 bytes for the wrong method on the POST-only Touch route.
+                    return self.send_stock_text(405, "Specified method is invalid for this resource", "text/plain")
                 elif u.path == "/get_power":
-                    # The Panda Touch HTTP fallback status: the 67-byte cmd 1 frame. The mock sends a zero payload, not the live state.
-                    # The request is an HTTP contact of the Touch.
+                    # The Panda Touch HTTP fallback status: the 67-byte cmd 1 frame from the fake state, with no cache header.
+                    # The request is an HTTP contact of the Touch. The mock does not model the UART or the meter status bits.
                     m.touch_http(m.now())
-                    data = pwr_aa_frame(1, bytes(60))
+                    data = m.touch_status_frame()
                     self.send_response(200)
                     self.send_header("Content-Type", "application/octet-stream")
                     self.send_header("Content-Length", str(len(data)))
-                    self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     return self.wfile.write(data)
                 elif u.path == "/update_ele_data":
@@ -2510,7 +2655,7 @@ class Handler(BaseHTTPRequestHandler):
                     p = m.power_doc(m.now())
                     mt = p["meter"]
                     left = p["countdown_left_s"] if p["countdown_left_s"] is not None else m.cfg["pwr"]["countdown_s"]
-                    return self.send_json(200, {"countdown_state": {"running": 1, "paused": 3}.get(p["countdown"], 0),
+                    return self.send_json(200, {"countdown_state": p["countdown_ctl"],
                                                 "auto_poweroff": "1" if p["auto_off"] else "0", "countdown": str(left),
                                                 "voltage": mt["voltage_v"] or 0, "current": mt["current_a"] or 0, "power": mt["power_w"] or 0,
                                                 "power_state": int(p["relay"]), "usb_state": int(p["usb1"]), "ele": mt["energy_kwh"] or 0})
@@ -2536,14 +2681,16 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.body()
         if self.down():
             return
+        if not m.safe_mode and m.FAMILY == "power" and u.path == "/get_power":
+            # The stock 405 bytes for the wrong method on the GET-only Touch status route.
+            return self.send_stock_text(405, "Specified method is invalid for this resource", "text/plain")
         if u.path == "/cmd" and not m.safe_mode and m.FAMILY == "power":
-            # The Panda Touch HTTP fallback: pwr_ok for a frame that the firmware parser accepts, else
-            # pwr_failed, both with status 200. A valid frame (the cmd 1 poll included) records an HTTP contact; the mock runs no command.
-            ok = pwr_aa_command_valid(raw)  # True when the firmware parser accepts the frame.
-            if ok:
-                with LOCK:
-                    m.touch_http(m.now())
-            return self.send_text(200, "pwr_ok" if ok else "pwr_failed", ctype="text/plain")
+            # The Panda Touch HTTP fallback: the stock decode, the five HTTP handlers, and pwr_ok only for a handler result of 0.
+            # Both bodies use text/html and carry no cache header.
+            with LOCK:
+                m.tick()
+                result = m.touch_http_frame(raw)
+            return self.send_stock_text(200, "pwr_ok" if result == 0 else "pwr_failed", "text/html")
         if u.path in ("/api/settings", "/api/command") and not (m.safe_mode and u.path == "/api/settings"):
             settings = u.path == "/api/settings"  # True for the settings route.
             try:

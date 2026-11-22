@@ -8,7 +8,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
 import { cable, circleAlert, power as powerIc, rotateCcw, save, thermometer, timer, triangleAlert, x as xIc, zap } from '../icons';
-import { fmtDur, fmtVal, num, rangeErr, useCommands, type Line } from '../lib/power';
+import { cdHint, cdLeft, fmtDur, fmtVal, num, rangeErr, useCommands, type Line } from '../lib/power';
 import { fmtAgo } from '../lib/format';
 import { hasTouch, powerCfg, powerState, screen } from '../store';
 import { ask } from '../parts/Confirm';
@@ -23,6 +23,8 @@ import { toast } from '../parts/Toast';
 const TRIP: Record<string, Key> = { P1: 'trip_p1', P1b: 'trip_p1b', P2: 'trip_p2', P4: 'trip_p4', P7: 'trip_p7', P8: 'trip_p8' };
 /* The documented causes of each trip check, for the What to check list. P4, P7, and P8 have no cause to check. */
 const TRIP_CHK: Record<string, Key[]> = { P1: ['chk_trip_p1'], P1b: ['chk_trip_p1b', 'chk_trip_heater'], P2: ['chk_trip_p2'] };
+/* Largest countdown duration in seconds: the full u32 that the stock firmware stores. */
+const DUR_MAX = 4294967295;
 
 /* The Power page. */
 export function Power(): JSX.Element | null {
@@ -43,18 +45,20 @@ export function Power(): JSX.Element | null {
   }, [pc?.pwr.countdown_s]);
   useEffect(() => {
     setAt(Date.now());
-  }, [p?.countdown_left_s, p?.countdown]);
-  /* The local display counts down between two states while the countdown runs. It never decides that the countdown ended. */
+  }, [p?.countdown_left_s, p?.countdown_ctl]);
+  /* The local display counts down between two states only while the countdown ticks. It never decides that it ended. */
   useEffect(() => {
-    if (p?.countdown !== 'running') return;
+    if (!p?.countdown_ticking) return;
     /* id: the display timer. */
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [p?.countdown]);
+  }, [p?.countdown_ticking]);
   if (!p || !pc) return null;
-  /* M: the meter; P: the protection state; left: the shown remaining seconds, at least 1 while not idle. */
+  /* M: the meter; P: the protection state; left: the shown stored seconds, interpolated only while ticking. */
   const M = p.meter, P = p.protect;
-  const left = p.countdown_left_s === null ? null : p.countdown === 'running' ? Math.max(1, p.countdown_left_s - Math.floor(Math.max(0, now - at) / 1000)) : p.countdown_left_s;
+  const left = cdLeft(p.countdown_left_s, p.countdown_ticking, Math.max(0, now - at) / 1000);
+  /* cdh: the hint key of the countdown row. */
+  const cdh = cdHint(p.countdown_ctl, p.auto_off, p.countdown_ticking);
   /* Requests a relay level. Switching on during a lockout first asks, because it clears the trip and energizes the outlet. */
   const relay = async (on: boolean): Promise<void> => {
     if (on && P.lockout && !await ask(t('pw_on_trip_t'), [t('pw_on_trip_p')], t('pw_on_trip_yes'), true)) return;
@@ -72,10 +76,10 @@ export function Power(): JSX.Element | null {
     }
   };
   /* secs: the typed duration as whole seconds, or null. */
-  const secs = num(dur, 1, 86400);
+  const secs = num(dur, 0, DUR_MAX);
   /* Checks the typed duration and shows its error. Returns the seconds or null. */
   const checkDur = (): number | null => {
-    setDurErr(secs === null ? rangeErr(1, 86400) : '');
+    setDurErr(secs === null ? rangeErr(0, DUR_MAX) : '');
     if (secs === null) document.getElementById('pwDur')?.focus();
     return secs;
   };
@@ -165,42 +169,43 @@ export function Power(): JSX.Element | null {
       <div class="group">
         <h2>{t('pw_auto')}</h2>
         <div class="panel">
+          <div class="row">
+            <Icon i={thermometer} />
+            <div class="grow"><b id="pwAoL">{t('pw_auto')}</b><small>{t('ao_h')}</small></div>
+            <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
+          </div>
+          <Msg l={C.line.ao} />
           {hasTouch.value
-            ? (
-              <>
-              <div class="row">
-                <Icon i={thermometer} />
-                <div class="grow"><b id="pwAoL">{t('pw_auto')}</b><small>{t('ao_h')}</small></div>
-                <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
+            ? lims.map(([k, l]) => (
+              <div class="row" key={k}>
+                <div class="grow"><b>{t(k)}</b>{l ? <small>{t('ao_below', l.c)}</small> : null}</div>
+                <span class="val">{t(!l ? 'unknown' : l.on ? 'on' : 'off')}</span>
               </div>
-              <Msg l={C.line.ao} />
-                {lims.map(([k, l]) => (
-                  <div class="row" key={k}>
-                    <div class="grow"><b>{t(k)}</b>{l ? <small>{t('ao_below', l.c)}</small> : null}</div>
-                    <span class="val">{t(!l ? 'unknown' : l.on ? 'on' : 'off')}</span>
-                  </div>
-                ))}
-              </>
-            )
+            ))
             : null}
           <div class="row">
             <Icon i={timer} />
             <div class="grow">
               <b>{t(`cd_${p.countdown}`)}{left === null ? '' : ' · ' + t('cd_left_v', fmtDur(left))}</b>
-              <small>{t(p.countdown === 'paused' ? 'cd_paused_h' : p.relay ? 'cd_h' : 'cd_off_h')}</small>
+              <small>{t(cdh)}</small>
             </div>
+            <span class="val">{t('pw_auto')} {t(p.auto_off ? 'on' : 'off')}</span>
           </div>
           <NumField id="pwDur" label={t('cd_dur') + ' (s)'} value={dur} on={setDur} err={durErr} hint={t('cd_saved', pc.pwr.countdown_s)} />
           <div class="btns">
-            <button class="btn sm primary" type="button" disabled={!p.relay || C.busy.cd} onClick={() => { const s = checkDur(); if (s !== null) void C.run('cd', 'countdown_start', { seconds: s }); }}>
-              <Icon i={timer} /><span>{t(p.countdown === 'idle' ? 'cd_start' : 'cd_restart')}</span>
+            {p.countdown_ctl === 1
+              ? <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_pause'); }}><Icon i={timer} /><span>{t('cd_pause')}</span></button>
+              : <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_start'); }}><Icon i={timer} /><span>{t(p.countdown_ctl === 0 ? 'cd_start' : 'cd_resume')}</span></button>}
+            <button class="btn sm" type="button" disabled={C.busy.cdr} onClick={() => { const s = checkDur(); if (s !== null) void C.run('cdr', 'countdown_start', { seconds: s }); }}>
+              <Icon i={timer} /><span>{t('cd_restart')}</span>
             </button>
-            {p.countdown === 'idle' ? null : <button class="btn sm" type="button" disabled={C.busy.cdx} onClick={() => { void C.run('cdx', 'countdown_cancel'); }}><Icon i={xIc} /><span>{t('cd_cancel')}</span></button>}
-            <button class="btn sm" type="button" disabled={secs === pc.pwr.countdown_s} onClick={() => { const s = checkDur(); if (s !== null) void savePwr('cd', { countdown_s: s }).then(ok => ok && toast(t('saved'))); }}>
+            {p.countdown_ctl === 0 ? null : <button class="btn sm" type="button" disabled={C.busy.cdx} onClick={() => { void C.run('cdx', 'countdown_cancel'); }}><Icon i={xIc} /><span>{t('cd_cancel')}</span></button>}
+            <button class="btn sm" type="button" onClick={() => { const s = checkDur(); if (s !== null) void savePwr('cd', { countdown_s: s }).then(ok => ok && toast(t('saved'))); }}>
               <Icon i={save} /><span>{t('cd_default')}</span>
             </button>
           </div>
           <Msg l={C.line.cd} />
+          <Msg l={C.line.cdr} />
           <Msg l={C.line.cdx} />
           <Msg l={sl.cd} />
         </div>

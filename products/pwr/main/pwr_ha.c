@@ -55,7 +55,7 @@ typedef struct {
 /** Template of a binary sensor member. */
 #define ON_OFF(expr) "{{ 'ON' if " expr " else 'OFF' }}"
 
-/** The 29 power components in discovery order: 21 power components, the four Touch link components, then the four Touch limit components. The ids are final. */
+/** The 30 power components in discovery order: 22 power components, the four Touch link components, then the four Touch limit components. The ids are final. */
 static const ha_component_t s_components[] = {
     {"relay", "switch", "Relay", ON_OFF("value_json.power.relay"), "/relay/set", SWITCH_EXTRA, NULL},
     {"usb1", "switch", "USB1", ON_OFF("value_json.power.usb1"), "/usb1/set", SWITCH_EXTRA,
@@ -80,12 +80,13 @@ static const ha_component_t s_components[] = {
      "\"dev_cla\":\"energy\",\"unit_of_meas\":\"kWh\",\"stat_cla\":\"total_increasing\"",
      "value_json.power.meter.energy_kwh is not none"},
     {"countdown_s", "number", "Countdown duration", "{{ value_json.config.countdown_s }}", "/countdown_s/set",
-     "\"min\":1,\"max\":86400,\"step\":1,\"mode\":\"box\",\"dev_cla\":\"duration\","
+     "\"min\":0,\"max\":4294967295,\"step\":1,\"mode\":\"box\",\"dev_cla\":\"duration\","
      "\"unit_of_meas\":\"s\"," CONFIG_EXTRA,
      NULL},
     {"countdown_left", "sensor", "Countdown remaining", "{{ value_json.power.countdown_left_s }}", NULL,
      "\"dev_cla\":\"duration\",\"unit_of_meas\":\"s\",\"stat_cla\":\"measurement\"", NULL},
     {"start_countdown", "button", "Start countdown", NULL, "/start_countdown/press", "\"pl_prs\":\"PRESS\"", NULL},
+    {"pause_countdown", "button", "Pause countdown", NULL, "/pause_countdown/press", "\"pl_prs\":\"PRESS\"", NULL},
     {"cancel_countdown", "button", "Cancel countdown", NULL, "/cancel_countdown/press", "\"pl_prs\":\"PRESS\"",
      NULL},
     {"energy_reset", "button", "Reset energy", NULL, "/energy_reset/press",
@@ -330,12 +331,13 @@ static const ha_topic_t s_topics[] = {
     {"/usb1/set", HA_SWITCH, PWR_CMD_USB1_SET, NULL, NULL, 0, 0, false},
     {"/usb1_follow/set", HA_SWITCH, PWR_CMD_FOLLOW_SET, NULL, NULL, 0, 0, false},
     {"/auto_off/set", HA_SWITCH, PWR_CMD_AUTO_OFF_SET, NULL, NULL, 0, 0, false},
-    {"/countdown_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, NULL, "countdown_s", 1, 86400, true},
+    {"/countdown_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, NULL, "countdown_s", 0, 4294967295.0, true},
     {"/limit_w/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "limit_w", 10, 3000, false},
     {"/sustained_w/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "sustained_w", 10, 3000, false},
     {"/limit_s/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "limit_s", 5, 600, true},
     {"/sustained_min/set", HA_NUMBER, PWR_CMD_RELAY_SET, "protect", "sustained_min", 1, 240, true},
     {"/start_countdown/press", HA_PRESS, PWR_CMD_COUNTDOWN_START, NULL, NULL, 0, 0, false},
+    {"/pause_countdown/press", HA_PRESS, PWR_CMD_COUNTDOWN_PAUSE, NULL, NULL, 0, 0, false},
     {"/cancel_countdown/press", HA_PRESS, PWR_CMD_COUNTDOWN_CANCEL, NULL, NULL, 0, 0, false},
     {"/energy_reset/press", HA_PRESS, PWR_CMD_ENERGY_RESET, NULL, NULL, 0, 0, false},
     {"/protect_trip/press", HA_PRESS, PWR_CMD_RELAY_SET, NULL, NULL, 0, 0, false},
@@ -391,7 +393,8 @@ static void apply_number(const ha_topic_t *t, const char *payload)
         ESP_LOGW(TAG, "%s ignored: invalid value", t->suffix);
         return;
     } else if (t->integer) {
-        snprintf(value, sizeof(value), "%ld", (long)number);
+        /* Full u32 duration values do not fit a signed long on the 32-bit target, so integer fields use unsigned long. */
+        snprintf(value, sizeof(value), "%lu", (unsigned long)number);
     } else {
         snprintf(value, sizeof(value), "%.6g", number);
     }
@@ -416,8 +419,7 @@ static void run_owner_command(const ha_topic_t *t, const char *payload)
 {
     pwr_result_t res;        /* Owner result. */
     bool on = false;         /* Switch payload. */
-    uint32_t seconds = 0;    /* Countdown duration. */
-    pd_settings_t settings;  /* Source of the default duration. */
+    uint32_t seconds = 0;    /* Countdown duration; zero means start or resume without a duration write. */
 
     if (t->kind == HA_SWITCH) {
         if (pd_ha_text_equals(payload, "ON")) {
@@ -434,10 +436,7 @@ static void run_owner_command(const ha_topic_t *t, const char *payload)
     if (strcmp(t->suffix, "/protect_trip/press") == 0) {
         res = pwr_control_emergency(PWR_SRC_HA);
     } else {
-        if (t->cmd == PWR_CMD_COUNTDOWN_START) {
-            pd_settings_get(&settings);
-            seconds = settings.pwr.countdown_s;
-        }
+        /* Start is control 1 only: the HA button does not resend the configured duration. Pause is the stock control 3. */
         res = pwr_control_command(t->cmd, PWR_SRC_HA, on, seconds);
     }
     if (res.status != 200u && res.status != 202u) {

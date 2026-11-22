@@ -6,8 +6,9 @@
  * HLW8110 meter driver for the owner task. One transaction per step call, so the owner can check its queue and the
  * protection between two UART transactions. The step machine runs the init sequence (reset, write enable, channel A,
  * the stock register writes, write protect, readback of each write, the four factory coefficients) and then one poll
- * cycle per second (registers 0x23, 0x24, 0x26, 0x28, 0x2C). A failed init keeps the meter invalid and retries with a
- * bounded backoff. Frame layouts that are not confirmed are listed in pwr_meter_logic.h.
+ * cycle per second (registers 0x23, 0x24, 0x26, 0x28, 0x2C, and the stock status word 0x42). A failed init keeps the
+ * meter invalid and retries with a bounded backoff. Frame layouts that are not confirmed are listed in
+ * pwr_meter_logic.h.
  * Owner: PWR integration. Contract: phase3-contract.md section 6. Called only from the owner task.
  */
 #pragma once
@@ -41,6 +42,10 @@ typedef struct {
     uint8_t dead_cycles;        /**< Consecutive poll cycles without any successful read. */
     uint32_t fail_log;          /**< Counter that throttles the failure log. */
     bool open;                  /**< True after the UART driver was installed. */
+    uint16_t touch_word;        /**< Last successful stock 0x42 word, already byte-swapped; zero until one arrives. */
+    bool touch_word_have;       /**< A 0x42 read succeeded at least once. */
+    float touch_values[5];      /**< Last completed stock-facing telemetry: V, A, W, live kWh, Hz. */
+    bool touch_values_have;     /**< One poll cycle completed since boot. */
 } pwr_meter_t;
 
 /** Installs the UART driver and clears the meter state. The chip is not touched. */
@@ -52,3 +57,10 @@ bool pwr_meter_busy(const pwr_meter_t *m);
  * fresh current and power, which protection must consume. Stores the energy counter and per-field values itself.
  */
 bool pwr_meter_step(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample);
+/** Copies the last completed one-second Touch meter snapshot and status word. Owner-only; it performs no UART work. */
+void pwr_meter_touch_snapshot(const pwr_meter_t *m, uint16_t *word, float values[5]);
+/**
+ * Clears the published stock-facing energy value at once, so the next status request reads zero. The next completed
+ * poll cycle publishes the live total again. Owner-only; it performs no UART work.
+ */
+void pwr_meter_touch_energy_clear(pwr_meter_t *m);

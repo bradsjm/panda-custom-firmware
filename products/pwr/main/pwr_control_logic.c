@@ -11,8 +11,11 @@
 
 #include "pwr_control_logic.h"
 
-/** Longest countdown in seconds. */
-#define PWR_COUNTDOWN_MAX_S 86400
+/** One stock countdown second in microseconds. */
+#define PWR_COUNTDOWN_TICK_US 1000000LL
+
+/** Refreshes the presentation projection of the stored control value. */
+static void countdown_project(pwr_logic_t *l);
 
 /** Returns a result with status and reason. */
 pwr_result_t pwr_result_make(uint16_t status, pwr_reason_t reason)
@@ -62,7 +65,16 @@ void pwr_logic_init(pwr_logic_t *l, const pwr_settings_t *settings, const pwr_bo
     memset(l, 0, sizeof(*l));
     l->settings = *settings;
     l->ready = !(r->safe_mode || r->init_failed);
-    l->cd = PWR_CD_IDLE;
+    l->countdown.control = 0;
+    l->countdown.left_s = settings->countdown_s;
+    l->countdown.next_tick_us = now_us + PWR_COUNTDOWN_TICK_US;
+    if (r->runtime_state == PWR_REC_OK) {
+        l->countdown.control = r->runtime.control;
+        l->countdown.left_s = r->runtime.left_s;
+        l->bed_raw = r->runtime.bed_raw;
+        l->nozzle_raw = r->runtime.nozzle_raw;
+    }
+    countdown_project(l);
     if (r->trip_state == PWR_REC_OK) {
         l->lockout = true;
         l->trip = r->trip;
@@ -113,71 +125,49 @@ void pwr_logic_init(pwr_logic_t *l, const pwr_settings_t *settings, const pwr_bo
  * Countdown and pause
  * ---------------------------------------------------------------------------------------- */
 
-/** Returns the pause reasons that apply to the current countdown owner. */
-uint32_t pwr_logic_effective_pause(const pwr_logic_t *l)
+/** Refreshes the presentation projection of the stored control value. */
+static void countdown_project(pwr_logic_t *l)
 {
-    uint32_t mask = PWR_PAUSE_OTA; /* Reasons that apply to every countdown. */
-
-    if (l->cd_source == PWR_SRC_TOUCH) {
-        mask |= PWR_PAUSE_TOUCH_LOST | PWR_PAUSE_TOUCH_CMD; /* A Touch link only pauses a countdown the Touch started. */
-    }
-    return l->pause_reasons & mask;
-}
-
-/** Returns the remaining countdown time in microseconds, or -1 when idle. */
-int64_t pwr_logic_countdown_left_us(const pwr_logic_t *l, int64_t now_us)
-{
-    int64_t left; /* Remaining time. */
-
-    if (l->cd == PWR_CD_IDLE) {
-        return -1;
-    }
-    left = l->cd_remaining_us;
-    if (l->cd == PWR_CD_RUNNING) {
-        left -= now_us - l->cd_run_start_us;
-    }
-    return left < 0 ? 0 : left;
-}
-
-/** Re-evaluates a countdown against the effective pause reasons. */
-static void countdown_sync(pwr_logic_t *l, int64_t now_us)
-{
-    bool paused = pwr_logic_effective_pause(l) != 0; /* True when a reason holds the countdown. */
-
-    if (l->cd == PWR_CD_RUNNING && paused) {
-        l->cd_remaining_us = pwr_logic_countdown_left_us(l, now_us);
-        l->cd = PWR_CD_PAUSED;
-    } else if (l->cd == PWR_CD_PAUSED && !paused) {
-        l->cd = PWR_CD_RUNNING;
-        l->cd_run_start_us = now_us;
-    }
+    l->cd = l->countdown.control == 0 ? PWR_CD_IDLE
+          : l->countdown.control == 1 ? PWR_CD_RUNNING
+                                      : PWR_CD_PAUSED; /* Control 2 and 3 are both a pause in the state document. */
 }
 
 /**
- * Restarts a running or paused Touch countdown with the new duration when countdown_s changed, from any source. A paused
- * countdown keeps its pause reasons and holds the new full duration. The same value again (the Touch repeats cmd 4)
- * changes nothing. An API or Home Assistant countdown has its own length and keeps running. Returns true on a restart.
+ * Stores a stock control value. 0 stops and reloads the stored time left to the duration; 1, 2, and 3 keep it; a value
+ * above 3 changes nothing and is still a successful call. No rule here reads the relay, the gate, or the link.
  */
-static bool countdown_restart_on_duration(pwr_logic_t *l, uint32_t old_s, int64_t now_us)
+void pwr_logic_countdown_set(pwr_logic_t *l, uint8_t control, pwr_effects_t *fx)
 {
-    if (l->cd == PWR_CD_IDLE || l->cd_source != PWR_SRC_TOUCH || l->settings.countdown_s == old_s) {
-        return false;
+    if (control > 3) {
+        return;
     }
-    l->cd_remaining_us = (int64_t)l->settings.countdown_s * 1000000;
-    l->cd_run_start_us = now_us;
-    return true;
+    l->countdown.control = control;
+    if (control == 0) {
+        l->countdown.left_s = l->settings.countdown_s;
+    }
+    countdown_project(l);
+    fx->publish = true;
 }
 
-/** Sets or clears pause reason bits. */
+/** Sets the duration and the stored time left, and leaves control and the second tick phase alone. */
+void pwr_logic_countdown_duration(pwr_logic_t *l, uint32_t seconds, pwr_effects_t *fx)
+{
+    l->settings.countdown_s = seconds;
+    l->countdown.left_s = seconds;
+    fx->publish = true;
+}
+
+/** Runs the stock countdown expiry once. Defined with the command helpers, where relay_to is visible. */
+static void countdown_expire(pwr_logic_t *l, pwr_effects_t *fx);
+
+/** Sets or clears the OTA pause reason, which is the OTA gate of the countdown. */
 void pwr_logic_pause(pwr_logic_t *l, uint32_t reason, bool set, int64_t now_us)
 {
-    if (set) {
-        l->pause_reasons |= reason;
-    } else {
-        l->pause_reasons &= ~reason;
+    (void)now_us;
+    if ((reason & PWR_PAUSE_OTA) != 0) {
+        l->ota = set;
     }
-    l->ota = (l->pause_reasons & PWR_PAUSE_OTA) != 0;
-    countdown_sync(l, now_us);
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -228,7 +218,10 @@ void pwr_logic_trip(pwr_logic_t *l, const pwr_trip_request_t *req, int64_t now_u
         fx->trip_record = l->trip;
         fx->log = PWR_LOG_TRIP;
     }
-    l->cd = PWR_CD_IDLE;
+    /* Existing fault handling stops and reloads the one countdown. Stock has no protection trip path. */
+    l->countdown.control = 0;
+    l->countdown.left_s = l->settings.countdown_s;
+    countdown_project(l);
     if (was_on || new_latch) {
         fx->persist_relay = true;
     }
@@ -277,14 +270,42 @@ static void relay_to(pwr_logic_t *l, bool on, pwr_cmd_source_t source, pwr_effec
         fx->usb1_apply = true;
         fx->usb1_on = on;
     }
-    if (!on) {
-        l->cd = PWR_CD_IDLE; /* Relay off cancels the countdown. */
-    }
     fx->persist_relay = true;
     fx->publish = true;
     fx->log = PWR_LOG_RELAY;
     fx->log_source = source;
     fx->log_on = on;
+}
+
+/** Switches the relay for a stock Touch write: no USB1 follow sync and no countdown side effect. */
+static void stock_relay_to(pwr_logic_t *l, bool on, pwr_effects_t *fx)
+{
+    l->relay = on;
+    fx->relay_apply = true;
+    fx->relay_on = on;
+    fx->persist_relay = true;
+    fx->publish = true;
+    fx->log = PWR_LOG_RELAY;
+    fx->log_source = PWR_SRC_TOUCH;
+    fx->log_on = on;
+}
+
+/** Runs the stock countdown expiry once: relay off, control 0, auto-off cleared, and one full checkpoint. */
+static void countdown_expire(pwr_logic_t *l, pwr_effects_t *fx)
+{
+    if (l->relay) {
+        relay_to(l, false, PWR_SRC_AUTO, fx);
+    }
+    pwr_logic_countdown_set(l, 0, fx); /* Control 0 also reloads the stored time left. */
+    l->settings.auto_off = false;
+    fx->settings_apply = true;
+    fx->settings = l->settings;
+    fx->settings_kind = PWR_CMD_AUTO_OFF_SET; /* The expiry clears the gate only. */
+    fx->settings_stock = true;
+    fx->runtime_save = true;
+    fx->log = PWR_LOG_COUNTDOWN;
+    fx->log_source = PWR_SRC_AUTO;
+    fx->publish = true;
 }
 
 /** Executes a relay_set command. */
@@ -323,49 +344,6 @@ static void settings_to_fx(const pwr_logic_t *l, pwr_effects_t *fx)
     fx->settings_apply = true;
     fx->settings = l->settings;
     fx->publish = true;
-}
-
-/** Ends a countdown that the Touch started: idle, and the Touch command pause reason is dropped. */
-static void touch_countdown_end(pwr_logic_t *l)
-{
-    l->cd = PWR_CD_IDLE;
-    l->pause_reasons &= ~PWR_PAUSE_TOUCH_CMD;
-}
-
-/**
- * Executes a Touch countdown start (cmd 2 selector 2 value 1, decoded from the stock image). It needs auto_off. It resumes a
- * countdown that the Touch paused, and starts a Touch-owned countdown of the configured countdown_s otherwise. A countdown
- * of another producer is left alone, and a running Touch countdown is not restarted.
- */
-static pwr_result_t do_touch_cd_start(pwr_logic_t *l, int64_t now_us, pwr_effects_t *fx)
-{
-    if (l->ota) {
-        return pwr_result_make(409, PWR_REASON_OTA);
-    }
-    if (!l->settings.auto_off) {
-        return pwr_result_make(409, PWR_REASON_AUTO_OFF_OFF);
-    }
-    if (l->cd != PWR_CD_IDLE) {
-        if (l->cd_source != PWR_SRC_TOUCH) {
-            return pwr_result_make(409, PWR_REASON_COUNTDOWN_OTHER);
-        }
-        if ((l->pause_reasons & PWR_PAUSE_TOUCH_CMD) != 0) {
-            pwr_logic_pause(l, PWR_PAUSE_TOUCH_CMD, false, now_us); /* Resume with the remaining time. */
-            fx->publish = true;
-        }
-        return pwr_result_make(200, PWR_REASON_OK);
-    }
-    if (!l->relay) {
-        return pwr_result_make(409, PWR_REASON_RELAY_OFF);
-    }
-    l->pause_reasons &= ~PWR_PAUSE_TOUCH_CMD;
-    l->cd_source = PWR_SRC_TOUCH;
-    l->cd_remaining_us = (int64_t)l->settings.countdown_s * 1000000; /* Seconds; the stock counts 0.1 s ticks (bench item). */
-    l->cd_run_start_us = now_us;
-    l->cd = PWR_CD_RUNNING;
-    countdown_sync(l, now_us);
-    fx->publish = true;
-    return pwr_result_make(200, PWR_REASON_OK);
 }
 
 /** Executes one command. */
@@ -420,69 +398,41 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
             fx->usb1_on = l->relay;
         }
         settings_to_fx(l, fx);
+        fx->settings_kind = PWR_CMD_FOLLOW_SET;
         break;
     case PWR_CMD_AUTO_OFF_SET:
         if (l->ota) {
             res = pwr_result_make(409, PWR_REASON_OTA);
             break;
         }
-        l->settings.auto_off = cmd->on;
-        if (!cmd->on && l->cd != PWR_CD_IDLE && l->cd_source == PWR_SRC_TOUCH) {
-            touch_countdown_end(l); /* Stock parity: auto-off off stops a countdown that the Touch started. */
-        }
-        settings_to_fx(l, fx);
-        break;
-    case PWR_CMD_TOUCH_CD_START:
-        res = do_touch_cd_start(l, now_us, fx);
-        break;
-    case PWR_CMD_TOUCH_CD_PAUSE:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-        } else if (l->cd != PWR_CD_IDLE && l->cd_source == PWR_SRC_TOUCH) {
-            pwr_logic_pause(l, PWR_PAUSE_TOUCH_CMD, true, now_us); /* The remaining time is kept. */
-            fx->publish = true;
-        }
-        break;
-    case PWR_CMD_TOUCH_CD_CANCEL:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-        } else if (l->cd != PWR_CD_IDLE && l->cd_source == PWR_SRC_TOUCH) {
-            touch_countdown_end(l);
-            fx->publish = true;
+        if (l->settings.auto_off != cmd->on) {
+            l->settings.auto_off = cmd->on; /* The gate only: disabling it freezes the ticks and keeps control and time left. */
+            settings_to_fx(l, fx);
+            fx->settings_kind = PWR_CMD_AUTO_OFF_SET;
+            fx->runtime_save = true;
         }
         break;
     case PWR_CMD_COUNTDOWN_START:
         if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-        } else if (cmd->seconds < 1 || cmd->seconds > PWR_COUNTDOWN_MAX_S) {
-            res = pwr_result_make(400, PWR_REASON_BAD_INPUT);
-        } else if (!l->relay) {
-            res = pwr_result_make(409, PWR_REASON_RELAY_OFF);
-        } else {
-            l->cd_source = cmd->source;
-            l->cd_remaining_us = (int64_t)cmd->seconds * 1000000;
-            l->cd_run_start_us = now_us;
-            l->cd = PWR_CD_RUNNING;
-            countdown_sync(l, now_us);
-            fx->publish = true;
+            res = pwr_result_make(409, PWR_REASON_OTA); /* Control 1 is an output-changing request; the gate stops it. */
+            break;
         }
+        if (cmd->seconds != 0) {
+            pwr_logic_countdown_duration(l, cmd->seconds, fx); /* An explicit duration write goes first. */
+            fx->settings_apply = true;
+            fx->settings_kind = PWR_CMD_DURATION_SET;
+            fx->settings = l->settings;
+        }
+        pwr_logic_countdown_set(l, 1, fx); /* Start or resume: the stored time left is kept. */
+        fx->runtime_save = true;
+        break;
+    case PWR_CMD_COUNTDOWN_PAUSE:
+        pwr_logic_countdown_set(l, 3, fx); /* The stock web pause, recognized by the Touch. No output change. */
+        fx->runtime_save = true;
         break;
     case PWR_CMD_COUNTDOWN_CANCEL:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-        } else if (l->cd != PWR_CD_IDLE) {
-            bool touch_owned = l->cd_source == PWR_SRC_TOUCH; /* True when the Touch started this countdown. */
-
-            touch_countdown_end(l);
-            fx->publish = true;
-            if (touch_owned && l->settings.auto_off) {
-                /* The Touch repeats its start while auto-off is on, so a cancel of its countdown also clears auto-off,
-                 * as the Touch's own cancel does. Saved as that one field. */
-                l->settings.auto_off = false;
-                settings_to_fx(l, fx);
-                fx->settings_auto_off_only = true;
-            }
-        }
+        pwr_logic_countdown_set(l, 0, fx); /* Control 0 reloads the time left and leaves auto-off alone. */
+        fx->runtime_save = true;
         break;
     case PWR_CMD_ENERGY_RESET:
         if (l->ota) {
@@ -497,18 +447,10 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         fx->publish = true;
         break;
     case PWR_CMD_DURATION_SET:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-        } else if (cmd->seconds < 1 || cmd->seconds > PWR_COUNTDOWN_MAX_S) {
-            res = pwr_result_make(400, PWR_REASON_BAD_INPUT);
-        } else {
-            uint32_t old_s = l->settings.countdown_s; /* Duration before the change. */
-            l->settings.countdown_s = cmd->seconds;
-            settings_to_fx(l, fx); /* The duration never starts a countdown, but it restarts a running one. */
-            if (countdown_restart_on_duration(l, old_s, now_us)) {
-                fx->publish = true;
-            }
-        }
+        pwr_logic_countdown_duration(l, cmd->seconds, fx); /* Duration and time left; control and tick phase stay. */
+        settings_to_fx(l, fx);
+        fx->settings_kind = PWR_CMD_DURATION_SET;
+        fx->runtime_save = true;
         break;
     case PWR_CMD_TOUCH_BIND_START:
     case PWR_CMD_TOUCH_UNBIND:
@@ -523,7 +465,7 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
     return res;
 }
 
-/** Runs the time rules. */
+/** Runs the time rules: the pending emergency and one countdown second tick. */
 void pwr_logic_tick(pwr_logic_t *l, int64_t now_us, pwr_effects_t *fx)
 {
     memset(fx, 0, sizeof(*fx));
@@ -531,42 +473,189 @@ void pwr_logic_tick(pwr_logic_t *l, int64_t now_us, pwr_effects_t *fx)
         return;
     }
     service_emergency(l, now_us, fx);
-    if (l->cd == PWR_CD_RUNNING && pwr_logic_countdown_left_us(l, now_us) == 0) {
-        bool touch_owned = l->cd_source == PWR_SRC_TOUCH; /* True when the Touch started this countdown. */
-
-        l->cd = PWR_CD_IDLE;
-        l->pause_reasons &= ~PWR_PAUSE_TOUCH_CMD;
-        if (l->relay) {
-            relay_to(l, false, PWR_SRC_AUTO, fx);
-            fx->log = PWR_LOG_COUNTDOWN;
-        } else {
-            fx->publish = true;
-        }
-        if (touch_owned && l->settings.auto_off) {
-            /* Stock parity: a finished Touch countdown clears auto-off, so the Touch shows it off. Saved as that one field. */
-            l->settings.auto_off = false;
-            settings_to_fx(l, fx);
-            fx->settings_auto_off_only = true;
+    if (l->countdown.next_tick_us == 0) {
+        l->countdown.next_tick_us = now_us + PWR_COUNTDOWN_TICK_US; /* First period after the owner started. */
+        return;
+    }
+    if (now_us < l->countdown.next_tick_us) {
+        return;
+    }
+    /* One stock tick for this service, then the next period from now: a late wake never subtracts several seconds. */
+    l->countdown.next_tick_us = now_us + PWR_COUNTDOWN_TICK_US;
+    if (!l->ota && l->settings.auto_off && l->countdown.control == 1) {
+        if (l->countdown.left_s == 0 || --l->countdown.left_s == 0) {
+            countdown_expire(l, fx);
         }
     }
 }
 
-/** Applies a changed settings record. */
+/**
+ * Applies a changed settings record. A countdown duration write is applied by the explicit owner notification, not by
+ * this diff, so an unchanged duration still reloads the stored time left.
+ */
 void pwr_logic_apply_settings(pwr_logic_t *l, const pwr_settings_t *settings, int64_t now_us, pwr_effects_t *fx)
 {
-    uint32_t old_s = l->settings.countdown_s; /* Duration before the change. */
-
+    (void)now_us;
     memset(fx, 0, sizeof(*fx));
     l->settings = *settings;
-    if (countdown_restart_on_duration(l, old_s, now_us)) {
-        fx->publish = true; /* A web or Home Assistant duration change restarts a Touch countdown too. */
-    }
     if (settings->usb1_follow && l->ready && l->usb1 != l->relay) {
         l->usb1 = l->relay;
         fx->usb1_apply = true;
         fx->usb1_on = l->relay;
         fx->publish = true;
     }
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Stock Touch action dispatch (P5)
+ * ---------------------------------------------------------------------------------------- */
+
+/**
+ * Applies one decoded Touch action. The stock handler result is 0 unless an authorized fault-state gate refuses the
+ * action: the OTA gate for an output change, or the protection lockout for a relay-on. Nothing here uses a deadline,
+ * a pause reason, the link state, or the native follow coupling, and no result depends on a later flash outcome.
+ */
+int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uint32_t observed_trip_epoch,
+                           int64_t now_us, pwr_effects_t *fx)
+{
+    int result = 0; /* Stock handler result. */
+
+    (void)now_us;
+    memset(fx, 0, sizeof(*fx));
+    if (!l->ready || action == NULL) {
+        return -1;
+    }
+    switch (action->kind) {
+    case PWR_TOUCH_ACT_RELAY:
+        if (l->ota) {
+            result = -1; /* Authorized deviation: an output change cannot pass the OTA gate. */
+            break;
+        }
+        if (action->on && (l->lockout || observed_trip_epoch != l->admission_epoch)) {
+            result = -1; /* Authorized deviation: a Touch ON never clears a protection trip, also not one that came first. */
+            break;
+        }
+        if (l->relay != action->on) {
+            stock_relay_to(l, action->on, fx); /* No USB1 sync: the stock follow flag never drives an output. */
+        }
+        fx->runtime_save = true; /* Stock selector 0 saves pwr_config on every accepted value. */
+        break;
+    case PWR_TOUCH_ACT_AUTO_OFF:
+        /* The gate is not an output: the stock handler stores it during an upload too. The frozen tick cannot expire. */
+        if (l->settings.auto_off != action->on) {
+            l->settings.auto_off = action->on;
+            fx->settings_apply = true;
+            fx->settings_kind = PWR_CMD_AUTO_OFF_SET;
+            fx->settings_stock = true;
+            fx->settings = l->settings;
+            fx->runtime_save = true;
+            fx->publish = true;
+        }
+        break;
+    case PWR_TOUCH_ACT_USB1:
+        if (l->ota) {
+            result = -1;
+            break;
+        }
+        if (l->usb1 != action->on) {
+            l->usb1 = action->on; /* The live output differs: the write happens even while follow is on. */
+            fx->usb1_apply = true;
+            fx->usb1_on = action->on;
+            fx->publish = true;
+        }
+        break;
+    case PWR_TOUCH_ACT_FOLLOW:
+        /* A stored flag only: no output and no immediate USB1 sync, so the OTA gate does not apply. */
+        if (l->settings.usb1_follow != action->on) {
+            l->settings.usb1_follow = action->on; /* Stored and echoed only; no USB1 write now or on a later relay write. */
+            fx->settings_apply = true;
+            fx->settings_kind = PWR_CMD_FOLLOW_SET;
+            fx->settings_stock = true;
+            fx->settings = l->settings;
+            fx->runtime_save = true;
+            fx->publish = true;
+        }
+        break;
+    case PWR_TOUCH_ACT_DURATION:
+        pwr_logic_countdown_duration(l, action->seconds, fx); /* Also when the same duration arrives again. */
+        fx->settings_apply = true;
+        fx->settings_kind = PWR_CMD_DURATION_SET;
+        fx->settings_stock = true;
+        fx->settings = l->settings;
+        fx->runtime_save = true;
+        break;
+    case PWR_TOUCH_ACT_CD_CONTROL:
+        if (action->value <= 3) {
+            pwr_logic_countdown_set(l, action->value, fx); /* Not an output: the OTA-frozen tick cannot expire it. */
+            fx->runtime_save = true; /* Stock selector 2 saves for every accepted value, also an unchanged one. */
+        }
+        break;
+    case PWR_TOUCH_ACT_LIMIT:
+        if (action->selector == 0) {
+            if (l->bed_raw != action->value) {
+                l->bed_raw = action->value;
+                fx->runtime_save = true; /* Bed index 0 saves when the value changed. */
+                fx->publish = true;
+            }
+        } else if (action->selector == 1) {
+            l->nozzle_raw = action->value; /* RAM only: the next full checkpoint captures it. */
+            fx->publish = true;
+        } else {
+            result = -1;
+        }
+        break;
+    case PWR_TOUCH_ACT_ENERGY_RESET:
+        /* Stock cmd 5: the RAM result and the published value are zero before the record write. The zero record queues
+         * behind the OTA machinery and no flash result changes the stock handler result. */
+        fx->energy_reset_touch = true;
+        fx->publish = true;
+        break;
+    case PWR_TOUCH_ACT_CREDENTIALS:
+    case PWR_TOUCH_ACT_RECORD:
+        break; /* Adapter work: the owner applies the network change and reports its own result. */
+    case PWR_TOUCH_ACT_NONE:
+    default:
+        result = -1;
+        break;
+    }
+    return result;
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Runtime checkpoint codec (psfw/pwr_runtime)
+ * ---------------------------------------------------------------------------------------- */
+
+/** Encodes one checkpoint as version, control, bed, nozzle, and a little-endian u32 time left. */
+void pwr_runtime_encode(const pwr_runtime_t *r, uint8_t out[PWR_RUNTIME_BLOB_LEN])
+{
+    out[0] = PWR_RUNTIME_VERSION;
+    out[1] = r->control;
+    out[2] = r->bed_raw;
+    out[3] = r->nozzle_raw;
+    out[4] = (uint8_t)(r->left_s & 0xFFu);
+    out[5] = (uint8_t)((r->left_s >> 8) & 0xFFu);
+    out[6] = (uint8_t)((r->left_s >> 16) & 0xFFu);
+    out[7] = (uint8_t)((r->left_s >> 24) & 0xFFu);
+}
+
+/** Decodes one checkpoint. A blob of another version or with a control above 3 is malformed, not repaired. */
+pwr_rec_state_t pwr_runtime_decode(const uint8_t *data, size_t n, pwr_runtime_t *out)
+{
+    pwr_runtime_t r; /* Decoded values, written to out only when the whole blob is valid. */
+
+    if (data == NULL || n < PWR_RUNTIME_BLOB_LEN) {
+        return PWR_REC_MISSING;
+    }
+    if (data[0] != PWR_RUNTIME_VERSION || data[1] > 3) {
+        return PWR_REC_ERROR;
+    }
+    memset(&r, 0, sizeof(r));
+    r.control = data[1];
+    r.bed_raw = data[2];
+    r.nozzle_raw = data[3];
+    r.left_s = (uint32_t)data[4] | ((uint32_t)data[5] << 8) | ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
+    *out = r;
+    return PWR_REC_OK;
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -760,7 +849,6 @@ unsigned pwr_hub_slots_used(const pwr_hub_t *h)
 void pwr_snapshot_build(const pwr_logic_t *l, const pwr_protect_t *p, const pwr_persist_state_t *ps,
                         const pwr_energy_t *e, const pwr_meter_view_t *mv, int64_t now_us, pwr_snapshot_t *out)
 {
-    int64_t left;       /* Remaining countdown time. */
     int64_t age;        /* Meter age. */
     uint64_t mwh = 0;   /* Committed energy. */
 
@@ -772,10 +860,11 @@ void pwr_snapshot_build(const pwr_logic_t *l, const pwr_protect_t *p, const pwr_
     out->usb1_follow = l->settings.usb1_follow;
     out->auto_off = l->settings.auto_off;
     out->countdown = l->cd;
-    left = pwr_logic_countdown_left_us(l, now_us);
-    out->countdown_left_valid = left >= 0;
-    out->countdown_left_s = left >= 0 ? (uint32_t)((left + 999999) / 1000000) : 0;
-    out->pause_reasons = l->cd == PWR_CD_IDLE ? 0 : pwr_logic_effective_pause(l);
+    out->countdown_ctl = l->countdown.control;
+    out->countdown_left_valid = l->ready;
+    out->countdown_left_s = l->countdown.left_s;
+    out->countdown_ticking = l->ready && l->settings.auto_off && l->countdown.control == 1 && !l->ota;
+    out->pause_reasons = l->ota ? PWR_PAUSE_OTA : 0;
     out->ota = l->ota;
 
     out->voltage_ok = pwr_meter_view_fresh(mv, PWR_FIELD_VOLTAGE, now_us, &out->voltage_v);

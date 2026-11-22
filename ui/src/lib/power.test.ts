@@ -3,17 +3,21 @@
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 /* Contract: num() accepts a field value only when it is a plain integer inside the inclusive bounds, or a plain decimal when
  * the field allows one, and rejects a blank, a space, a fraction on an integer field, a value outside the bounds, and
- * non-finite text; fmtDur() renders whole seconds as m:ss below one hour and h:mm:ss above it, with the minutes zero-padded.
+ * non-finite text; fmtDur() renders whole seconds as m:ss below one hour and h:mm:ss above it, with the minutes zero-padded;
+ * cdLeft() subtracts elapsed seconds only from a ticking countdown, never goes below zero, never raises a value to 1, and
+ * keeps the stored value while the countdown is frozen; cdHint() names the running control, the auto power-off gate, the
+ * update freeze, the paused controls, and the idle control.
  * Defect: a field that silently accepts a blank, an out-of-range value, Infinity, or a fraction on an integer field, so a save
- * sends a value the device refuses; a duration that drops the hours or misplaces the seconds.
- * Why no stronger test: these two helpers have no other test, and there is no component runner for the power screens that call
+ * sends a value the device refuses; a duration that drops the hours or misplaces the seconds; a frozen control-1 countdown
+ * that visually counts down with auto power-off off, or an active display clamped up to 1.
+ * Why no stronger test: these helpers have no other test, and there is no component runner for the power screens that call
  * them, so these literal inputs and outputs are the written contract of the helpers. */
 import { afterAll, expect, test } from 'bun:test';
 /* power.ts reaches the store, which reads matchMedia at load; a stub replaces the browser API. */
 const realMatchMedia = globalThis.matchMedia;
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
 /* A static import would load the store, which reads matchMedia at load, before the stub above exists. */
-const { fmtDur, num } = await import('./power');
+const { cdHint, cdLeft, fmtDur, num } = await import('./power');
 
 afterAll(() => {
   if (realMatchMedia === undefined) delete globalThis.matchMedia;
@@ -45,4 +49,31 @@ test('durations format as m:ss and h:mm:ss', () => {
   expect(fmtDur(59)).toBe('0:59');
   expect(fmtDur(61)).toBe('1:01');
   expect(fmtDur(3661)).toBe('1:01:01');
+});
+
+/* Contract: the local display subtracts whole seconds only while the countdown ticks, and the stored value is shown unchanged
+ * while the auto-start gate or the update freeze holds it.
+ * Defect: a display that counts down a control-1 countdown with auto power-off off, clamps an active zero up to 1, or treats
+ * a null stored value as zero.
+ * Why no stronger test: no component runner exists for the Power page; this is the only coverage of the display rule. */
+test('countdown display ticks only while ticking and shows zero', () => {
+  expect(cdLeft(60, false, 10)).toBe(60);
+  expect(cdLeft(60, true, 10)).toBe(50);
+  expect(cdLeft(0, true, 5)).toBe(0);
+  expect(cdLeft(1, true, 5)).toBe(0);
+  expect(cdLeft(60, true, -3)).toBe(60);
+  expect(cdLeft(null, true, 5)).toBeNull();
+});
+
+/* Contract: the hint names the condition that holds the stored value: the update freeze, the auto power-off gate, a running
+ * control, a paused control (2 or 3), or the idle control.
+ * Defect: a hint that promises a decrement while the gate is off, hides the update freeze, or treats control 2 as idle.
+ * Why no stronger test: the page has no component test; these are the only assertions on the hint choice. */
+test('countdown hint follows control, gate, and update freeze', () => {
+  expect(cdHint(1, true, true)).toBe('cd_h');
+  expect(cdHint(1, false, false)).toBe('cd_gate_h');
+  expect(cdHint(1, true, false)).toBe('cd_ota_h');
+  expect(cdHint(0, false, false)).toBe('cd_idle_h');
+  expect(cdHint(2, false, false)).toBe('cd_paused_h');
+  expect(cdHint(3, true, true)).toBe('cd_paused_h');
 });

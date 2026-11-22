@@ -20,6 +20,7 @@
 #include "pwr_meter_logic.h"
 #include "pwr_persist.h"
 #include "pwr_protect.h"
+#include "pwr_touch_logic.h"
 #include "pwr_types.h"
 
 /** Returns a result with status and reason. */
@@ -56,10 +57,21 @@ void pwr_logic_trip(pwr_logic_t *l, const pwr_trip_request_t *req, int64_t now_u
 void pwr_logic_emergency_request(pwr_logic_t *l);
 /** Applies a changed settings record that already passed the OTA gate. fx is cleared first. */
 void pwr_logic_apply_settings(pwr_logic_t *l, const pwr_settings_t *settings, int64_t now_us, pwr_effects_t *fx);
-/** Returns the effective pause reasons of the countdown at present. */
-uint32_t pwr_logic_effective_pause(const pwr_logic_t *l);
-/** Returns the remaining countdown time in microseconds at now_us, or -1 when idle. */
-int64_t pwr_logic_countdown_left_us(const pwr_logic_t *l, int64_t now_us);
+/** Stores a stock control value; >3 is an ignored successful no-op. */
+void pwr_logic_countdown_set(pwr_logic_t *l, uint8_t control, pwr_effects_t *fx);
+/** Sets duration and left without changing control or the second tick phase. */
+void pwr_logic_countdown_duration(pwr_logic_t *l, uint32_t seconds, pwr_effects_t *fx);
+/**
+ * Applies one decoded Touch action without native deadlines or native follow side effects.
+ * Returns the stock handler result; credentials and record persistence stay in the adapter.
+ */
+int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action,
+                           uint32_t observed_trip_epoch, int64_t now_us, pwr_effects_t *fx);
+
+/** Encodes one runtime checkpoint: version, control, bed, nozzle, and a little-endian u32 time left. */
+void pwr_runtime_encode(const pwr_runtime_t *r, uint8_t out[PWR_RUNTIME_BLOB_LEN]);
+/** Decodes one runtime checkpoint; a short, other-version, or out-of-range blob is PWR_REC_MISSING or PWR_REC_ERROR. */
+pwr_rec_state_t pwr_runtime_decode(const uint8_t *data, size_t n, pwr_runtime_t *out);
 
 /** Phase of one completion slot. */
 typedef enum {

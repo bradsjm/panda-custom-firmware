@@ -15,6 +15,23 @@ export function fmtDur(s: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
 }
 
+/* The copy key of the countdown hint. */
+export type CdHint = 'cd_h' | 'cd_gate_h' | 'cd_ota_h' | 'cd_paused_h' | 'cd_idle_h';
+
+/* Returns the countdown seconds to display. Only a ticking countdown loses the whole seconds since the state was captured;
+ * a frozen one keeps its stored value. The result never drops below zero and is never raised to 1. */
+export function cdLeft(stored: number | null, ticking: boolean, elapsedS: number): number | null {
+  if (stored === null) return null;
+  return ticking ? Math.max(0, stored - Math.max(0, Math.floor(elapsedS))) : stored;
+}
+
+/* Returns the hint key of the countdown row. A control-1 countdown that does not tick is held either by the auto power-off
+ * gate or by the firmware-update freeze. The hint names the gate whenever it is off, because the reader can change it. */
+export function cdHint(ctl: number, autoOff: boolean, ticking: boolean): CdHint {
+  if (ctl === 1) return ticking ? 'cd_h' : autoOff ? 'cd_ota_h' : 'cd_gate_h';
+  return ctl === 0 ? 'cd_idle_h' : 'cd_paused_h';
+}
+
 /* Parses a typed field: a number from lo to hi, whole unless frac is set. Returns null when the text is not such a number. */
 export function num(v: string, lo: number, hi: number, frac?: boolean): number | null {
   /* n: the parsed number, NaN for empty text. */

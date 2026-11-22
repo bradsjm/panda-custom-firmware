@@ -173,15 +173,13 @@ typedef enum {
     PWR_CMD_FOLLOW_SET,      /**< Set usb1_follow to `on`. */
     PWR_CMD_AUTO_OFF_SET,    /**< Set auto_off to `on`. */
     PWR_CMD_COUNTDOWN_START, /**< Start or restart the countdown with `seconds`. */
+    PWR_CMD_COUNTDOWN_PAUSE, /**< Pause the countdown at control 3, keeping the stored time left. */
     PWR_CMD_COUNTDOWN_CANCEL,/**< Cancel the countdown. */
     PWR_CMD_ENERGY_RESET,    /**< Reset the energy total. */
     PWR_CMD_PROFILE_RESET,   /**< Reset the RAM profile. */
-    PWR_CMD_DURATION_SET,    /**< Set the countdown duration countdown_s to `seconds` (1..86400). Never starts a countdown. */
+    PWR_CMD_DURATION_SET,    /**< Set the countdown duration countdown_s and the time left to `seconds`. Never starts a countdown. */
     PWR_CMD_TOUCH_BIND_START,/**< Open the Panda Touch bind window. The owner executes it after the logic accepted it. */
     PWR_CMD_TOUCH_UNBIND,    /**< Unbind the Panda Touch. The owner executes it after the logic accepted it. */
-    PWR_CMD_TOUCH_CD_START,  /**< Touch cmd 2 selector 2 value 1: start or resume the Touch-owned countdown (needs auto_off). */
-    PWR_CMD_TOUCH_CD_PAUSE,  /**< Touch cmd 2 selector 2 value 3: pause the Touch-owned countdown, keeping the remaining time. */
-    PWR_CMD_TOUCH_CD_CANCEL, /**< Touch cmd 2 selector 2 value 0 or 2: cancel the Touch-owned countdown. */
     PWR_CMD_RELAY_TOGGLE     /**< Button short press: the owner switches the relay to the opposite of its state at execution time. */
 } pwr_cmd_kind_t;
 
@@ -190,7 +188,7 @@ typedef struct {
     pwr_cmd_kind_t kind;           /**< Command kind. */
     pwr_cmd_source_t source;       /**< Producer. */
     bool on;                       /**< Payload of the set commands. */
-    uint32_t seconds;              /**< Payload of countdown_start, 1..86400. */
+    uint32_t seconds;              /**< Payload of countdown_start or duration_set: the full u32 range. */
     int64_t queued_at_us;          /**< Monotonic admission time. */
     int64_t deadline_us;           /**< queued_at_us + PWR_CMD_DEADLINE_US. */
     uint64_t admission_sequence;   /**< Order of admission. */
@@ -218,16 +216,13 @@ typedef enum {
     PWR_REASON_UNKNOWN,       /**< Command the product does not have (404). */
     PWR_REASON_FOLLOW,        /**< USB1 command while usb1_follow is on (409). */
     PWR_REASON_OTA,           /**< Output command or output setting during OTA (409). */
-    PWR_REASON_RELAY_OFF,     /**< Countdown start while the relay is off (409). */
     PWR_REASON_BUSY,          /**< Queue or slot pool full (503). */
     PWR_REASON_EXPIRED,       /**< Deadline passed before the start; nothing changed (503). */
     PWR_REASON_PRETRIP,       /**< ON admitted before a trip; discarded, nothing changed (503). */
     PWR_REASON_NOT_READY,     /**< Owner not running: init failure or safe mode (503). */
     PWR_REASON_PERSIST_FAILED,/**< Output already changed, record write failed (503). */
     PWR_REASON_TOUCH_UNAVAILABLE, /**< Touch link not running, or a peer install is in flight (503). */
-    PWR_REASON_TOUCH_ERASE_PENDING, /**< Runtime unbound, but the peer record removal is pending (503). */
-    PWR_REASON_AUTO_OFF_OFF,  /**< Touch countdown start while auto_off is off (409). */
-    PWR_REASON_COUNTDOWN_OTHER /**< Touch countdown start while an API or Home Assistant countdown runs (409). */
+    PWR_REASON_TOUCH_ERASE_PENDING /**< Runtime unbound, but the peer record removal is pending (503). */
 } pwr_reason_t;
 
 /** Result of one command. status is 200, 202, 400, 404, 409, or 503. */
@@ -252,14 +247,17 @@ typedef struct {
     bool usb1_apply;            /**< Drive GPIO18 to usb1_on now. */
     bool usb1_on;               /**< Target USB1 level. */
     bool settings_apply;        /**< Save `settings` through the settings store. */
-    bool settings_auto_off_only; /**< The save is the auto_off field alone, whatever command ran last (Touch countdown completion). */
     pwr_settings_t settings;    /**< Settings to save. */
+    pwr_cmd_kind_t settings_kind; /**< Command whose field group the save patch names. */
+    bool settings_stock;        /**< A stock Touch save: a failed write keeps the accepted value and retries it. */
+    bool runtime_save;          /**< Capture a complete runtime checkpoint after application. */
     bool persist_relay;         /**< Call pwr_persist_relay_changed(relay_on). */
     bool persist_trip_set;      /**< Write trip_record as the lockout record. */
     pwr_trip_record_t trip_record; /**< Record of persist_trip_set. */
     bool persist_trip_clear;    /**< Delete the lockout record of trip_clear_generation. */
     uint32_t trip_clear_generation; /**< Generation of the record to delete. */
-    bool energy_reset;          /**< Start an explicit energy reset. */
+    bool energy_reset;          /**< Native energy reset: the result waits for the record write. */
+    bool energy_reset_touch;    /**< Stock Touch reset: zero RAM and the published value now, persist afterwards. */
     bool profile_reset;         /**< Reset the RAM profile. */
     bool publish;               /**< Mark the state dirty. */
     pwr_log_event_t log;        /**< Event to log. */
@@ -278,6 +276,19 @@ typedef enum {
     PWR_REC_ERROR        /**< Key present but unreadable, malformed, or unsupported. */
 } pwr_rec_state_t;
 
+/** Version of the stock-config runtime checkpoint blob. */
+#define PWR_RUNTIME_VERSION 1
+/** Length of the runtime checkpoint blob: version, control, bed, nozzle, and a little-endian u32 time left. */
+#define PWR_RUNTIME_BLOB_LEN 8
+
+/** One stock-config runtime checkpoint: countdown control, raw Touch limits, and the stored time left. */
+typedef struct {
+    uint8_t control;   /**< Raw stock countdown control, 0..3. */
+    uint8_t bed_raw;   /**< Raw bed limit byte. */
+    uint8_t nozzle_raw;/**< Raw nozzle limit byte. */
+    uint32_t left_s;   /**< Stored seconds left. */
+} pwr_runtime_t;
+
 /** Everything the owner read from the psfw namespace at boot, plus the boot environment. */
 typedef struct {
     pwr_rec_state_t relay_last_state; /**< relay_last record. */
@@ -286,6 +297,8 @@ typedef struct {
     pwr_trip_record_t trip;           /**< Record when OK. */
     pwr_rec_state_t energy_state;     /**< energy record. */
     uint64_t energy_mwh;              /**< Value of energy when OK. */
+    pwr_rec_state_t runtime_state;    /**< pwr_runtime checkpoint record. */
+    pwr_runtime_t runtime;            /**< Checkpoint when runtime_state is OK. */
     bool safe_mode;                   /**< Safe mode: outputs stay as early init left them. */
     bool init_failed;                 /**< Owner startup failed: outputs off, commands 503. */
 } pwr_boot_records_t;
@@ -297,11 +310,14 @@ typedef enum {
     PWR_CD_PAUSED    /**< Paused by at least one effective reason. */
 } pwr_cd_state_t;
 
-/** Pause reason bits. The Touch link and the Touch commands pause only a countdown that the Touch started. */
-#define PWR_PAUSE_TOUCH_LOST (1u << 0)
-/** Pause reason: the Touch paused the countdown by command. */
-#define PWR_PAUSE_TOUCH_CMD (1u << 1)
-/** Pause reason: an OTA upload runs. */
+/** One stock countdown, owned by pwr_ctl. */
+typedef struct {
+    uint8_t control;       /**< Raw stock control, 0..3. */
+    uint32_t left_s;       /**< Stored seconds left, including while stopped. */
+    int64_t next_tick_us;  /**< Next owner second-period service. */
+} pwr_countdown_t;
+
+/** Pause reason: an OTA upload runs. It is the only remaining reason; the stock countdown has no link pause. */
 #define PWR_PAUSE_OTA (1u << 2)
 
 /** Owner logic state. Exclusively accessed by the owner task. */
@@ -311,16 +327,16 @@ typedef struct {
     bool relay;                    /**< Relay level. */
     bool usb1;                     /**< USB1 level. */
     bool ota;                      /**< OTA gate. */
-    pwr_cd_state_t cd;             /**< Countdown state. */
-    int64_t cd_remaining_us;       /**< Remaining duration when not running; at run start when running. */
-    int64_t cd_run_start_us;       /**< Monotonic start of the current running span. */
-    pwr_cmd_source_t cd_source;    /**< Producer that owns the countdown. */
+    pwr_countdown_t countdown;     /**< The one stock countdown; its duration stays in settings.countdown_s. */
+    pwr_cd_state_t cd;             /**< Presentation projection of countdown.control. */
     uint32_t pause_reasons;        /**< PWR_PAUSE_* bits set by the producers. */
     bool lockout;                  /**< RAM trip latch. */
     pwr_trip_record_t trip;        /**< Latched trip, valid while lockout. */
     bool trip_known;               /**< True when trip holds a real record (false for an unreadable record). */
     uint32_t trip_generation;      /**< Generation of the latest trip. */
     uint32_t admission_epoch;      /**< Epoch that new command admissions observe: advances at every latch and at every serviced emergency. */
+    uint8_t bed_raw;               /**< Raw stock bed limit byte, including bit 0. */
+    uint8_t nozzle_raw;            /**< Raw stock nozzle limit byte, including bit 0. */
     bool emergency_pending;        /**< Emergency request. Owner task only: the adapter moves its atomic request flag here before each logic call. */
     pwr_effects_t boot_effects;    /**< Effects of the boot policy, to be applied once by the owner. */
 } pwr_logic_t;
@@ -484,8 +500,10 @@ typedef struct {
     bool usb1_follow;              /**< Follow setting. */
     bool auto_off;                 /**< Panda Touch auto power-off switch. */
     pwr_cd_state_t countdown;      /**< Countdown state. */
-    bool countdown_left_valid;     /**< False when idle. */
-    uint32_t countdown_left_s;     /**< Remaining seconds, rounded up. */
+    bool countdown_left_valid;     /**< False when the owner state is unavailable. */
+    uint32_t countdown_left_s;     /**< Stored seconds left, including while stopped. */
+    uint8_t countdown_ctl;         /**< Raw stock countdown control, 0..3. */
+    bool countdown_ticking;        /**< Ready, auto off, control 1, and no OTA gate. */
     uint32_t pause_reasons;        /**< Effective pause reason bits of the running countdown. */
     bool ota;                      /**< OTA gate active. */
     bool meter_valid;              /**< Current, voltage, power, and frequency all fresh. */

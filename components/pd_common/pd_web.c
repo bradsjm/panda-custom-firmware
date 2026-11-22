@@ -1887,8 +1887,10 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/heater/faults", .method = HTTP_GET, .handler = pd_ext_heater_faults},
 #endif
 #ifdef PD_FAMILY_POWER
-    {.uri = "/cmd", .method = HTTP_POST, .handler = pd_ext_touch_cmd},
-    {.uri = "/get_power", .method = HTTP_GET, .handler = pd_ext_touch_get_power},
+    /* The Panda Touch routes accept every method so that their handlers can answer the stock 405 bytes for a wrong
+     * method. The wildcard GET routes would otherwise shadow the server's default 405 response. */
+    {.uri = "/cmd", .method = HTTP_ANY, .handler = pd_ext_touch_cmd},
+    {.uri = "/get_power", .method = HTTP_ANY, .handler = pd_ext_touch_get_power},
     {.uri = "/update_ele_data", .method = HTTP_GET, .handler = pd_ext_update_ele_data},
     {.uri = "/api/power/history", .method = HTTP_GET, .handler = pd_ext_power_history},
 #endif

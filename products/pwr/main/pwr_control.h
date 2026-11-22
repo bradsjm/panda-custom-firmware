@@ -24,9 +24,10 @@
 #include "pwr_types.h"
 
 /**
- * Starts the owner at the early startup stage: creates its resources and task, reads the three records, initializes
- * the meter driver, applies the boot policy, and waits for the owner to acknowledge. Returns ESP_OK when the owner
- * runs. On a failure it returns an error, both outputs stay off, and every command gets 503.
+ * Starts the owner at the early startup stage: creates its resources and task, reads the four records (relay_last,
+ * protect_trip, energy, and the stock-config runtime checkpoint), initializes the meter driver, applies the boot
+ * policy, and waits for the owner to acknowledge. Returns ESP_OK when the owner runs. On a failure it returns an error,
+ * both outputs stay off, and every command gets 503.
  */
 esp_err_t pwr_control_start(void);
 /** Returns true while the owner runs and accepts commands. False in safe mode and after a failed start. */
@@ -57,29 +58,36 @@ void pwr_control_wake_from_isr(void);
 /** Runs the OTA gate handshake. See pd_ext_ota() in pd_ext.h. */
 void pwr_control_ota(bool active);
 /**
- * Copies one received Touch message into the owner queue. Called by the ESP-NOW receive callback: it never blocks,
- * never allocates, and never touches settings or outputs. Returns ESP_OK, ESP_ERR_NO_MEM when the queue is full (the
- * new message is dropped and counted), or ESP_ERR_INVALID_STATE when the queue does not exist.
+ * Copies one received Touch message into the one ordered ingress. Called by the ESP-NOW receive callback: it allocates
+ * nothing, touches no settings or outputs, and waits at most about 51 ms (the stock queue-send budget) for the admission
+ * lock and a free ingress slot, holding no lock while it waits. Returns ESP_OK, ESP_ERR_NO_MEM when the ten-item
+ * ingress stays full for the whole budget (the new message is dropped and counted), or
+ * ESP_ERR_INVALID_STATE for null metadata, an over-long message, or an ingress that does not exist.
  */
 esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx);
 /** Counts one message that the receive callback dropped before the copy (null metadata or a bad length). */
 void pwr_control_touch_rx_drop(void);
-/** Creates the Touch receive queue once. Returns ESP_OK when it exists. Called by the adapter before ESP-NOW starts. */
+/** Reports that the ordered Touch ingress exists, which the owner creates. Returns ESP_OK or ESP_ERR_NO_MEM. */
 esp_err_t pwr_control_touch_rx_open(void);
 /**
- * Queues one raw AA frame from POST /cmd for the owner, which runs it through the Touch command path. Checks the length
- * and the frame (head, tail, CRC, payload, and a command number up to 8). It does not require the ESP-NOW adapter, so
- * the HTTP path works when the adapter did not start. Never blocks. Returns true when the frame was accepted into the
- * queue (a poll is queued too, because it is an HTTP contact, and has no action), false for a malformed frame, a full
- * queue, or an owner that does not run. Later refusals, such as auto power-off off, show only in the event log.
+ * Applies a fully received HTTP frame through the owner; 0 is stock success. Copies at most the first 260 initialized
+ * backing bytes before admission, uses content_len & 0xff as the handler length, and waits for the generation-matched
+ * applied result.
  */
-bool pwr_control_touch_http_frame(const uint8_t *frame, size_t len);
+int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len);
+/** Builds an ordered HTTP status frame; always writes 67 bytes. */
+void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME]);
+/** Records a successful explicit settings duration write, including an unchanged value. */
+void pwr_control_countdown_duration_written(uint32_t seconds);
 /**
  * Reports one GET /get_power request as an HTTP contact. Sets an atomic flag that the owner reads in its Touch service,
  * so it uses no queue slot and never blocks. It counts as presence for the pause and for power.touch.reachable, and it
  * works also when the ESP-NOW adapter did not start.
  */
 void pwr_control_touch_http_seen(void);
+/** Reports the two-second button hold: local unbind when linked or lost, bind event 0 in every other state, and
+ *  no action during an active hello round (P11). The link state is read from a snapshot; this call never blocks. */
+void pwr_control_touch_bind_hold(void);
 /** Tells the owner that the network started. Sets a flag and wakes the owner, which starts the Touch adapter. */
 void pwr_control_touch_network_ready(void);
 /** Returns the plain-language error text of a refused or failed result. The text is empty for 200 and 202. */

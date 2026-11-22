@@ -160,7 +160,9 @@ export interface PwrSettings {
   relay_boot: 'off' | 'on' | 'last';
   usb1_follow: boolean;
   auto_off: boolean;
+  /* Countdown duration in seconds, 0..4294967295. An explicit write also sets the stored time left. */
   countdown_s: number;
+  /* Kept for settings compatibility. It no longer selects the Touch channel policy. */
   touch: { link_priority: 'wifi' | 'touch' };
   protect: ProtectSettings;
 }
@@ -285,8 +287,15 @@ export interface PowerSnap {
   relay: boolean;
   usb1: boolean;
   usb1_follow: boolean;
+  /* The stored auto power-off gate. The countdown decreases only while it is true. */
   auto_off: boolean;
+  /* The presentation word of the raw control: idle for 0, running for 1, paused for 2 or 3. */
   countdown: 'idle' | 'running' | 'paused';
+  /* The raw stock countdown control: 0 stop, 1 run, 2 pause, 3 pause by the web interface. */
+  countdown_ctl: 0 | 1 | 2 | 3;
+  /* True while the countdown decreases: owner ready, auto power-off on, control 1, and no firmware update. */
+  countdown_ticking: boolean;
+  /* Stored seconds left, including while idle, or null when the owner state is unavailable. */
   countdown_left_s: number | null;
   meter: {
     valid: boolean; age_s: number | null; voltage_v: number | null; current_a: number | null;

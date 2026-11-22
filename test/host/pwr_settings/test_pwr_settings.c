@@ -4,7 +4,13 @@
  */
 /* Host tests for the PWR settings codec: defaults, ranges, null, enums, type limits, sparse roundtrip, diff bits,
  * family rejection, atomic failure, the OTA output-setting gate, the Touch preference (stored, no radio), and a
- * removed protect key that an old stored record or POST may still carry. */
+ * removed protect key that an old stored record or POST may still carry.
+ *
+ * Contract: pwr.countdown_s is the stock full-u32 duration (P8): 0 and UINT32_MAX are valid, a value outside the
+ * field and a negative number are refused, and a rejected patch keeps the previous record byte-identical.
+ * Defect these tests catch: the removed 1..86400 clamp that would refuse the stock value 0 or a Touch u32 write, or a
+ * partial update after a rejected field. Why no stronger test covers it: JSON storage and the settings store need
+ * ESP-IDF flash; this codec is the shared validation layer that every writer uses. */
 #include <string.h>
 
 #include "pwr_settings.h"
@@ -102,10 +108,11 @@ static void test_defaults_json_shape(void)
 
 static void test_ranges(void)
 {
+    CHECK(accepts("{\"pwr\":{\"countdown_s\":0}}"));           /* The stock loads zero and shows zero. */
     CHECK(accepts("{\"pwr\":{\"countdown_s\":1}}"));
     CHECK(accepts("{\"pwr\":{\"countdown_s\":86400}}"));
-    CHECK(rejects("{\"pwr\":{\"countdown_s\":0}}"));
-    CHECK(rejects("{\"pwr\":{\"countdown_s\":86401}}"));
+    CHECK(accepts("{\"pwr\":{\"countdown_s\":4294967295}}"));  /* The whole stock u32 field. */
+    CHECK(rejects("{\"pwr\":{\"countdown_s\":4294967296}}"));
     CHECK(rejects("{\"pwr\":{\"countdown_s\":-1}}"));
     /* Contract: a record or POST from before the limits were removed still loads; the keys are dropped, whatever
      * their value. Defect it catches: a pwr section that rejects its two old members. No other test sends them. */
@@ -436,7 +443,7 @@ static void test_load_path_same_rules(void)
 {
     pwr_settings_t s;
     char err[96];
-    cJSON *bad = J("{\"pwr\":{\"countdown_s\":0}}");
+    cJSON *bad = J("{\"pwr\":{\"countdown_s\":4294967296}}");
     cJSON *good = J("{\"pwr\":{\"countdown_s\":7}}");
     pwr_settings_defaults(&s);
     CHECK(!pwr_settings_patch(&s, bad, true, err, sizeof(err)) && s.countdown_s == 60);

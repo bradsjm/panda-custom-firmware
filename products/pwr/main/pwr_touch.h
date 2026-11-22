@@ -4,12 +4,13 @@
  */
 /**
  * Panda Touch ESP-NOW adapter: ESP-NOW registration, the fixed vendor keys, the peer table, receive and transmit
- * metadata copying, the versioned peer record (NVS namespace psfw, key touch_peer), and the application of the
- * effects of the pure link logic in pwr_touch_logic.h. It creates no task and no lock. The power owner calls every
- * function below except the two callbacks, which only copy metadata into the owner queue.
- * Threading: the owner task only, plus the ESP-NOW callbacks (Wi-Fi task), which use no state except two atomics.
- * pwr_touch_limits() is the one getter that any task may call.
- * Owner: PWR integration. Contract: /tmp/pwr-spikes/phase4-contract.md section 3.2.
+ * metadata copying, the versioned peer record (NVS namespace psfw, key touch_peer), the immutable status-reply
+ * queue, serialized sends with completion-driven retries, and the application of the effects of the pure link
+ * logic in pwr_touch_logic.h. It creates no task and no lock. The power owner calls every function below except the
+ * two callbacks, which only copy metadata into the owner queue.
+ * Threading: the owner task only, plus the ESP-NOW callbacks (Wi-Fi task), which use atomics and the single send
+ * slot. No lock is held across a module call.
+ * Owner: PWR integration.
  */
 #pragma once
 
@@ -25,9 +26,10 @@
 /** Owner-side effects of one adapter call. The owner applies them after the call. */
 typedef struct {
     bool has_action;             /**< action holds a decoded Touch command. */
-    pwr_touch_action_t action;   /**< Decoded owner action. The owner clears the credentials after use. */
-    bool pause_update;           /**< Apply touch_lost to the countdown pause reasons. */
-    bool touch_lost;             /**< New value of PWR_PAUSE_TOUCH_LOST. */
+    pwr_touch_action_t action;   /**< Decoded owner action, copied by value. */
+    bool poll_status;            /**< RX poll: the owner must build and queue a status reply. */
+    int handler_result;          /**< Stock handler result, valid when handler_result_valid. */
+    bool handler_result_valid;   /**< handler_result holds the decoded handler result. */
     bool publish;                /**< Mark the state dirty. */
     pwr_touch_diag_t diag;       /**< Diagnostic of the latest message, PWR_TOUCH_REASON_NONE when none. */
 } pwr_touch_owner_fx_t;
@@ -41,35 +43,42 @@ typedef enum {
 
 /**
  * Starts the adapter: reads the stored peer record, initializes the link logic with the station address, and runs the
- * boot effects. Allocates no ESP-NOW resource without a stored peer. Call once from the owner after NETWORK_READY.
- * prefer_touch is the link priority. Returns ESP_OK, or the error that kept the adapter from starting.
+ * boot effects. It always initializes ESP-NOW and installs the plaintext broadcast peer, also without a stored peer:
+ * the stock connect path needs those receive resources. prefer_touch is retained from the settings but no longer
+ * selects the link channel. Returns ESP_OK, or the error that kept the radio from starting.
  */
 esp_err_t pwr_touch_start(bool prefer_touch);
-/** Returns true after a successful pwr_touch_start(). */
+/** Returns true after a successful pwr_touch_start(): the radio runs and the owner may drain received messages. */
 bool pwr_touch_running(void);
 /**
- * Sets the data of the status reply: the current owner snapshot and settings, and the station address text. The
- * pointers must stay valid until the next call. The owner calls it before every receive handler.
+ * Captures and queues one immutable cmd-1 status reply. The 67 frame bytes are built now, so a later owner state
+ * change cannot alter a queued reply. status->station_ip is the live 16-byte field: when its first byte is nonzero it
+ * replaces the ESP-NOW builder's stale-IP cache; when it is zero the cache keeps its previous contents. The reply is
+ * queued only in state 5 when the link is alive or the station is associated. Returns 0 when it was queued, -1 when
+ * the gate is closed or the ten-slot queue is full.
  */
-void pwr_touch_status_source(const pwr_snapshot_t *power, const pwr_settings_t *settings, const char *station_ip);
-/** Handles one received message: runs the logic, sends replies, and returns the owner effects. */
+int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us);
+/** Completes raw-record application before the link state can emit S3. A refusal keeps state 4 running. */
+void pwr_touch_record_applied(bool accepted, int64_t now_us, pwr_touch_owner_fx_t *out);
+/** True after command tables initialized, independent of radio success. */
+bool pwr_touch_commands_ready(void);
+/** Handles one received message: runs the logic, applies its effects, and returns the owner effects. */
 void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_owner_fx_t *out);
 /**
- * Handles one raw AA frame that POST /cmd delivered: runs the shared command mapping, counts a valid frame as an HTTP
- * contact, and returns the owner effects. It never changes the link state, the ESP-NOW presence time, or the peer
- * table, and it sends no ESP-NOW message. It works with or without a bound peer, and also when the ESP-NOW adapter
- * did not start, as long as the logic state exists. arrival_us is the HTTP arrival time (the action deadline base).
+ * Handles one raw AA frame that POST /cmd delivered: applies the HTTP dispatch table and the shared command mapping,
+ * counts a valid frame as an HTTP contact, and returns the owner effects. It never changes the link state, the
+ * ESP-NOW presence time, or the peer table, and it sends no ESP-NOW message. It works with or without a bound peer,
+ * and also when the ESP-NOW radio did not start, as long as the logic state exists. len is the number of initialized
+ * bytes behind frame; the stock parser receives (uint8_t)len as the logical frame length.
  */
 void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arrival_us, int64_t now_us,
                                  pwr_touch_owner_fx_t *out);
 /**
- * Handles one GET /get_power request as an HTTP contact: records the presence time, re-evaluates the pause, and
- * returns the owner effects. It changes no link state and no peer, and it sends nothing. It works when the ESP-NOW
- * adapter did not start, as long as the logic state exists. arrival_us is the request arrival time.
+ * Handles one GET /get_power request as an HTTP contact: records the presence time and returns the owner effects.
+ * It changes no link state and no peer, and it sends nothing. It works when the ESP-NOW radio did not start, as long
+ * as the logic state exists. arrival_us is the request arrival time.
  */
 void pwr_touch_handle_http_contact(int64_t arrival_us, int64_t now_us, pwr_touch_owner_fx_t *out);
-/** Copies the RAM-only cmd 3 values (degrees C x 2 plus the switch bit) that the status frame echoes. Safe from any task; both are 0 after boot. */
-void pwr_touch_limits(uint8_t *bed_raw, uint8_t *nozzle_raw);
 /**
  * Polls the network manager and runs the due timers. Adds the owner effects to *out, which the caller cleared. Bounded work.
  * When the ESP-NOW start failed, it runs only the HTTP presence timer.

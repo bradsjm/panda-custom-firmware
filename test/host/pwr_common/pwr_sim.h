@@ -17,6 +17,9 @@ typedef struct {
     size_t trip_len;                     /* Length of trip_blob. */
     bool energy_present, energy_error;   /* energy record state. */
     uint64_t energy_mwh;                 /* energy value. */
+    bool runtime_present, runtime_error; /* pwr_runtime checkpoint state. */
+    uint8_t runtime_blob[PWR_RUNTIME_BLOB_LEN]; /* Checkpoint bytes. */
+    size_t runtime_len;                  /* Length of runtime_blob. */
 } fake_nvs_t;
 
 typedef struct {
@@ -65,6 +68,13 @@ static void sim_boot(sim_t *s, bool safe_mode, bool init_failed)
     }
     r.energy_state = s->nvs.energy_error ? PWR_REC_ERROR : (s->nvs.energy_present ? PWR_REC_OK : PWR_REC_MISSING);
     r.energy_mwh = s->nvs.energy_mwh;
+    if (s->nvs.runtime_error) {
+        r.runtime_state = PWR_REC_ERROR;
+    } else if (s->nvs.runtime_present) {
+        r.runtime_state = pwr_runtime_decode(s->nvs.runtime_blob, s->nvs.runtime_len, &r.runtime);
+    } else {
+        r.runtime_state = PWR_REC_MISSING;
+    }
     s->gpio_relay = false;
     s->gpio_usb = false;
     pwr_logic_init(&s->l, &s->cfg, &r, s->now);

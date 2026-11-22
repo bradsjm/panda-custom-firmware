@@ -78,9 +78,9 @@ void pwr_button_service(int64_t now_us)
         pd_log_event(PD_LOG_INFO, "Button: short press");
         pd_ext_button_short(); /* Toggles the relay with source BUTTON through the owner queue. */
         break;
-    case PWR_BUTTON_BIND:
-        pd_log_event(PD_LOG_INFO, "Button: hold, Touch bind window");
-        (void)pwr_control_command_async(PWR_CMD_TOUCH_BIND_START, PWR_SRC_BUTTON, false, 0);
+    case PWR_BUTTON_BIND_HOLD:
+        pd_log_event(PD_LOG_INFO, "Button: two-second hold, Touch bind or unbind");
+        pwr_control_touch_bind_hold(); /* Linked: local unbind. Else: the bind window. Hello: ignored. */
         break;
     case PWR_BUTTON_HOTSPOT:
         pd_activity();

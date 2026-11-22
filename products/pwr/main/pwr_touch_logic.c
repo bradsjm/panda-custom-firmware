@@ -11,22 +11,138 @@
 
 #include "pwr_touch_logic.h"
 
-/** Longest countdown duration in seconds. */
-#define TOUCH_DURATION_MAX_S 86400u
+/** Version byte of the current peer record blob. */
+#define TOUCH_RECORD_VERSION2 2
+/** Version byte of the legacy peer record blob. */
+#define TOUCH_RECORD_VERSION1 1
 /** Highest legal channel number. */
 #define TOUCH_CHANNEL_MAX 14
-/** Version byte of the peer record. */
-#define TOUCH_RECORD_VERSION 1
-/** Bind phase: waiting for the legal channel list. */
-#define PHASE_WAIT_LEGAL 0
-/** Bind phase: the channel request waits for the manager acknowledgement. */
-#define PHASE_WAIT_ACK 1
-/** Bind phase: dwelling on an acknowledged channel. */
-#define PHASE_DWELL 2
-/** Bind phase: a channel set failed and the next attempt waits. */
-#define PHASE_RETRY 3
-/** Bind phase: the station stays on its channel and the window only advertises. */
-#define PHASE_KEEP 4
+
+/** Stock wire states. */
+#define WIRE_IDLE 0    /**< No peer and no window. */
+#define WIRE_ADVERT 1  /**< Bind advertisement window. */
+#define WIRE_HELLO 4   /**< Hello round until the credential record. */
+#define WIRE_LINKED 5  /**< Linked peer. */
+#define WIRE_GAVE_UP 6 /**< The bind or hello window expired. */
+
+/** One broadcast address. */
+static const uint8_t k_broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+/** One all-zero address. */
+static const uint8_t k_zero[6] = {0, 0, 0, 0, 0, 0};
+
+/* ------------------------------------------------------------------------------------------
+ * Small helpers
+ * ---------------------------------------------------------------------------------------- */
+
+/** Returns true when two addresses are equal. */
+static bool addr_eq(const uint8_t *a, const uint8_t *b)
+{
+    return memcmp(a, b, 6) == 0;
+}
+
+/** Returns true when an address can be a unicast station: nonzero and the multicast bit clear. */
+static bool addr_unicast(const uint8_t *a)
+{
+    return !addr_eq(a, k_zero) && (a[0] & 1u) == 0;
+}
+
+/** Returns true when a field holds a NUL within its bounds. */
+static bool field_terminated(const uint8_t *field, size_t cap)
+{
+    return memchr(field, 0, cap) != NULL;
+}
+
+/** Clears an effects record. */
+static void fx_clear(pwr_touch_effects_t *out)
+{
+    memset(out, 0, sizeof(*out));
+}
+
+/** Appends a transmission while a slot is free. */
+static void tx_add(pwr_touch_effects_t *out, pwr_touch_tx_kind_t kind, const uint8_t *dest)
+{
+    pwr_touch_tx_t *t; /* Slot to fill. */
+
+    if (out->tx_count >= sizeof(out->tx) / sizeof(out->tx[0])) {
+        return;
+    }
+    t = &out->tx[out->tx_count++];
+    t->kind = kind;
+    memcpy(t->dest, dest, 6);
+}
+
+/** Issues one network manager request with a fresh generation. */
+static void net_request(pwr_touch_logic_t *s, pwr_touch_effects_t *out, pwr_touch_net_mode_t mode, uint8_t channel)
+{
+    s->net_gen++;
+    out->net_valid = true;
+    out->net.generation = s->net_gen;
+    out->net.mode = mode;
+    out->net.channel = channel;
+    out->net.prefer_touch = s->prefer_touch;
+    out->net.reconcile_ap = false;
+}
+
+/** Clears the advertisement peer list. */
+static void advert_clear(pwr_touch_logic_t *s)
+{
+    memset(s->advert, 0, sizeof(s->advert));
+}
+
+/** Appends one address to the advertisement list. A duplicate or a full list is ignored. */
+static void advert_append(pwr_touch_logic_t *s, const uint8_t addr[6])
+{
+    uint8_t count = s->advert[0]; /* Current count. */
+    uint8_t i;                    /* Entry index. */
+
+    for (i = 0; i < count && i < PWR_TOUCH_ADVERT_MAX; i++) {
+        if (addr_eq(s->advert + 1 + i * 6, addr)) {
+            return;
+        }
+    }
+    if (count >= PWR_TOUCH_ADVERT_MAX) {
+        return;
+    }
+    memcpy(s->advert + 1 + count * 6, addr, 6);
+    s->advert[0] = (uint8_t)(count + 1u);
+}
+
+/** Returns true when the peer list of a 77-byte body holds addr. */
+static bool list_has(const uint8_t body[PWR_TOUCH_ADVERT_BODY], const uint8_t addr[6])
+{
+    uint8_t count = body[0]; /* Declared count. */
+    uint8_t i;               /* Entry index. */
+
+    if (count > PWR_TOUCH_ADVERT_MAX) {
+        count = PWR_TOUCH_ADVERT_MAX;
+    }
+    for (i = 0; i < count; i++) {
+        if (addr_eq(body + 1 + i * 6, addr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Returns true when the address list of the advertisement holds addr. */
+bool pwr_touch_logic_list_has(const pwr_touch_logic_t *s, const uint8_t addr[6])
+{
+    return list_has(s->advert, addr);
+}
+
+/** Marks the state dirty. */
+static void publish(pwr_touch_effects_t *out)
+{
+    out->publish = true;
+}
+
+/** Updates the radio channel that envelope byte 4 carries. */
+static void note_channel(pwr_touch_logic_t *s, uint8_t channel)
+{
+    if (channel >= 1 && channel <= TOUCH_CHANNEL_MAX) {
+        s->channel = channel;
+    }
+}
 
 /* ------------------------------------------------------------------------------------------
  * Codecs
@@ -48,151 +164,154 @@ uint16_t pwr_touch_crc16(const uint8_t *data, size_t n)
     return crc;
 }
 
-/** Decodes and checks the envelope length rules. */
+/** Decodes and checks the envelope rules. */
 bool pwr_touch_decode_envelope(const uint8_t *data, size_t n, pwr_touch_envelope_t *out)
 {
-    if (data == NULL || out == NULL || n < PWR_TOUCH_ENV_LEN || n > PWR_TOUCH_MAX_MSG) {
+    size_t body_len; /* Declared body length. */
+
+    if (data == NULL || out == NULL || n < PWR_TOUCH_ENV_LEN) {
         return false;
     }
-    if ((size_t)data[11] != n - PWR_TOUCH_ENV_LEN) {
-        return false;
-    }
+    body_len = data[11];
     out->type = data[0];
     out->state = data[1];
     out->magic = data[2];
     out->sender_class = data[3];
     out->flags = data[4];
     memcpy(out->dest, data + 5, 6);
-    out->body_len = data[11];
-    out->body = data[11] != 0 ? data + PWR_TOUCH_ENV_LEN : NULL;
-    return true;
-}
-
-/** Returns true when a record string field holds a NUL within its bounds. */
-static bool field_terminated(const uint8_t *field, size_t cap)
-{
-    return memchr(field, 0, cap) != NULL;
-}
-
-/** Validates a credential record and copies the strings. */
-bool pwr_touch_decode_credentials(const uint8_t *rec, size_t n, pwr_touch_credentials_t *out)
-{
-    if (rec == NULL || n != PWR_TOUCH_CRED_LEN) {
-        return false;
-    }
-    if (!field_terminated(rec, PWR_TOUCH_SSID_FIELD) ||
-        !field_terminated(rec + PWR_TOUCH_SSID_FIELD, PWR_TOUCH_PASS_FIELD)) {
-        return false;
-    }
-    if (out != NULL) {
-        memcpy(out->ssid, rec, PWR_TOUCH_SSID_FIELD);
-        memcpy(out->password, rec + PWR_TOUCH_SSID_FIELD, PWR_TOUCH_PASS_FIELD);
+    out->body_len = (uint8_t)body_len;
+    out->body = NULL;
+    if (body_len != 0) {
+        if (body_len > n - PWR_TOUCH_ENV_LEN) {
+            return false; /* The declared body is not present: no defined bytes to read. */
+        }
+        out->body = data + PWR_TOUCH_ENV_LEN;
     }
     return true;
 }
 
-/** Parses an AA frame and reports the first failing rule. */
-static bool parse_frame(const uint8_t *data, size_t n, pwr_touch_command_t *out, pwr_touch_reason_t *why)
+/** Fills the generic command fields from one validated frame. */
+static void command_fill(pwr_touch_command_t *c, const uint8_t *frame, uint8_t frame_len)
 {
-    pwr_touch_command_t c;    /* Result under construction. */
-    size_t len;               /* Declared payload length. */
-    uint16_t crc;             /* Computed CRC. */
-    pwr_touch_reason_t dummy; /* Sink when the caller wants no reason. */
-
-    if (why == NULL) {
-        why = &dummy;
+    memset(c, 0, sizeof(*c));
+    c->cmd = frame[1];
+    c->n = frame[2];
+    c->frame_len = frame_len;
+    c->payload = c->n != 0 ? frame + 3 : NULL;
+    switch (c->cmd) {
+    case 1:
+        c->kind = PWR_TOUCH_CMD_POLL;
+        break;
+    case 2:
+        c->kind = PWR_TOUCH_CMD_SET;
+        if (c->n >= 2) {
+            c->selector = frame[3];
+            c->value = frame[4];
+        }
+        break;
+    case 3:
+        c->kind = PWR_TOUCH_CMD_LIMIT;
+        if (c->n >= 2) {
+            c->selector = frame[3];
+            c->value = frame[4];
+            c->degrees_c = (uint8_t)(frame[4] >> 1);
+        }
+        break;
+    case 4:
+        c->kind = PWR_TOUCH_CMD_DURATION;
+        if (c->n >= 4) {
+            c->seconds = (uint32_t)frame[3] | ((uint32_t)frame[4] << 8) | ((uint32_t)frame[5] << 16) |
+                         ((uint32_t)frame[6] << 24);
+        }
+        break;
+    case 5:
+        c->kind = PWR_TOUCH_CMD_ENERGY_RESET;
+        break;
+    case 8:
+        c->kind = PWR_TOUCH_CMD_CREDENTIALS;
+        break;
+    default:
+        c->kind = PWR_TOUCH_CMD_UNKNOWN;
+        break;
     }
+}
+
+/** Applies the stock AA rules to one frame of available bytes. Returns false and *why on failure. */
+static bool aa_validate(const uint8_t *frame, size_t available, uint8_t frame_len, pwr_touch_reason_t *why)
+{
+    uint8_t n;       /* Declared payload length. */
+    uint16_t crc;    /* Computed CRC. */
+    size_t crc_at;   /* First CRC byte. */
+
     *why = PWR_TOUCH_REASON_FRAME;
-    if (data == NULL || n < PWR_TOUCH_FRAME_OVERHEAD || data[0] != 0xAA) {
+    if (frame == NULL || frame_len <= 6 || (size_t)frame_len > available) {
         return false;
     }
-    len = data[2];
-    if (n != len + PWR_TOUCH_FRAME_OVERHEAD) {
+    if (frame[0] != 0xAA) {
         return false;
     }
-    if (data[5 + len] != 0x5A || data[6 + len] != 0xA5) {
+    if (frame[frame_len - 2] != 0x5A || frame[frame_len - 1] != 0xA5) {
         return false;
     }
-    crc = pwr_touch_crc16(data + 1, len + 2);
-    if (data[3 + len] != (uint8_t)(crc & 0xFFu) || data[4 + len] != (uint8_t)(crc >> 8)) {
+    if (frame[1] > 8) {
+        *why = PWR_TOUCH_REASON_UNKNOWN_CMD;
+        return false;
+    }
+    n = frame[2];
+    crc_at = (size_t)n + 3u;
+    if (crc_at + 1u >= available) {
+        *why = PWR_TOUCH_REASON_CRC; /* The declared CRC positions are not present in the backing storage. */
+        return false;
+    }
+    crc = pwr_touch_crc16(frame + 1, (size_t)n + 2u);
+    if (frame[crc_at] != (uint8_t)(crc & 0xFFu) || frame[crc_at + 1u] != (uint8_t)(crc >> 8)) {
         *why = PWR_TOUCH_REASON_CRC;
         return false;
     }
-    memset(&c, 0, sizeof(c));
-    c.cmd = data[1];
-    c.n = (uint8_t)len;
-    c.payload = len != 0 ? data + 3 : NULL;
-    *why = PWR_TOUCH_REASON_PAYLOAD;
-    switch (c.cmd) {
-    case 1:
-        if (len != 0) {
-            return false;
-        }
-        c.kind = PWR_TOUCH_CMD_POLL;
-        break;
-    case 2:
-        if (len != 2 || data[3] > PWR_TOUCH_SEL_FOLLOW) {
-            return false;
-        }
-        if (data[3] != PWR_TOUCH_SEL_COUNTDOWN && data[4] > 1) {
-            return false;
-        }
-        c.kind = PWR_TOUCH_CMD_SET;
-        c.selector = data[3];
-        c.value = data[4];
-        break;
-    case 3:
-        if (len != 2 || data[3] > 1) {
-            return false;
-        }
-        c.selector = data[3];
-        c.value = data[4];
-        c.degrees_c = (uint8_t)(data[4] >> 1);
-        c.kind = PWR_TOUCH_CMD_LIMIT; /* Bit 0 is the per-channel switch of the Touch; the raw value keeps it for the echo. */
-        break;
-    case 4:
-        if (len != 4) {
-            return false;
-        }
-        c.seconds = (uint32_t)data[3] | ((uint32_t)data[4] << 8) | ((uint32_t)data[5] << 16) |
-                    ((uint32_t)data[6] << 24);
-        if (c.seconds < 1 || c.seconds > TOUCH_DURATION_MAX_S) {
-            return false;
-        }
-        c.kind = PWR_TOUCH_CMD_DURATION;
-        break;
-    case 5:
-        if (len != 0) {
-            return false;
-        }
-        c.kind = PWR_TOUCH_CMD_ENERGY_RESET;
-        break;
-    case 8:
-        if (!pwr_touch_decode_credentials(data + 3, len, NULL)) {
-            *why = len == PWR_TOUCH_CRED_LEN ? PWR_TOUCH_REASON_CREDENTIALS : PWR_TOUCH_REASON_PAYLOAD;
-            return false;
-        }
-        c.kind = PWR_TOUCH_CMD_CREDENTIALS;
-        break;
-    default:
-        if (c.cmd > 8) {
-            *why = PWR_TOUCH_REASON_UNKNOWN_CMD; /* The stock parser has no command above 8: the frame is rejected. */
-            return false;
-        }
-        c.kind = PWR_TOUCH_CMD_UNKNOWN;
-        break;
-    }
     *why = PWR_TOUCH_REASON_NONE;
+    return true;
+}
+
+/** Decodes one AA frame of exactly n bytes. */
+bool pwr_touch_decode_frame(const uint8_t *data, size_t n, pwr_touch_command_t *out)
+{
+    pwr_touch_reason_t why; /* Validation result. */
+    pwr_touch_command_t c;  /* Result under construction. */
+
+    if (n > 255 || !aa_validate(data, n, (uint8_t)n, &why)) {
+        return false;
+    }
+    command_fill(&c, data, (uint8_t)n);
     if (out != NULL) {
         *out = c;
     }
     return true;
 }
 
-/** Decodes an AA frame. */
-bool pwr_touch_decode_frame(const uint8_t *data, size_t n, pwr_touch_command_t *out)
+/** Decodes with independent logical length and backing storage, then applies the transport table. */
+int pwr_touch_decode_dispatch(const uint8_t *frame, size_t available, uint8_t frame_len, bool http,
+                              pwr_touch_command_t *out)
 {
-    return parse_frame(data, n, out, NULL);
+    pwr_touch_reason_t why; /* Validation result. */
+    pwr_touch_command_t c;  /* Result under construction. */
+    uint8_t cmd;            /* Command number. */
+
+    if (!aa_validate(frame, available, frame_len, &why)) {
+        return -1;
+    }
+    cmd = frame[1];
+    if (http) {
+        if (cmd != 2 && cmd != 3 && cmd != 4 && cmd != 5 && cmd != 8) {
+            return -1;
+        }
+    } else if (cmd != 1 && cmd != 2 && cmd != 3 && cmd != 4 && cmd != 5 && cmd != 8) {
+        return -1;
+    }
+    command_fill(&c, frame, frame_len);
+    if (out != NULL) {
+        *out = c;
+    }
+    return 0;
 }
 
 /** Writes an AA frame. */
@@ -217,29 +336,21 @@ size_t pwr_touch_encode_frame(uint8_t cmd, const uint8_t *body, size_t n, uint8_
     return n + PWR_TOUCH_FRAME_OVERHEAD;
 }
 
-/** Returns true when v is a finite number. */
-static bool finite_d(double v)
+/** Validates a credential record and copies the strings. */
+bool pwr_touch_decode_credentials(const uint8_t *rec, size_t n, pwr_touch_credentials_t *out)
 {
-    return v == v && v - v == 0.0;
-}
-
-/** Stores one float32 little-endian; an unavailable or non-finite value becomes zero. */
-static void put_f32(uint8_t *p, double v, bool ok)
-{
-    float f = 0.0f; /* Value to encode. */
-    uint32_t bits;  /* Bit pattern of f. */
-
-    if (ok && finite_d(v)) {
-        f = (float)v;
-        if (!finite_d((double)f) || f == 0.0f) {
-            f = 0.0f; /* Overflow and negative zero both encode as +0. */
-        }
+    if (rec == NULL || n != PWR_TOUCH_CRED_LEN) {
+        return false;
     }
-    memcpy(&bits, &f, sizeof(bits));
-    p[0] = (uint8_t)(bits & 0xFFu);
-    p[1] = (uint8_t)((bits >> 8) & 0xFFu);
-    p[2] = (uint8_t)((bits >> 16) & 0xFFu);
-    p[3] = (uint8_t)((bits >> 24) & 0xFFu);
+    if (!field_terminated(rec, PWR_TOUCH_SSID_FIELD) ||
+        !field_terminated(rec + PWR_TOUCH_SSID_FIELD, PWR_TOUCH_PASS_FIELD)) {
+        return false;
+    }
+    if (out != NULL) {
+        memcpy(out->ssid, rec, PWR_TOUCH_SSID_FIELD);
+        memcpy(out->password, rec + PWR_TOUCH_SSID_FIELD, PWR_TOUCH_PASS_FIELD);
+    }
+    return true;
 }
 
 /** Stores one u32 little-endian. */
@@ -251,70 +362,73 @@ static void put_u32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
+/** Stores one float32 as its exact little-endian bit pattern. */
+static void put_f32(uint8_t *p, float f)
+{
+    uint32_t bits; /* Bit pattern of f. */
+
+    memcpy(&bits, &f, sizeof(bits));
+    put_u32(p, bits);
+}
+
 /** Writes the cmd-1 status frame. */
-size_t pwr_touch_encode_status(const pwr_snapshot_t *power, const pwr_settings_t *settings, uint8_t bed_raw,
-                               uint8_t nozzle_raw, const char *station_ip, uint8_t *out, size_t capacity)
+size_t pwr_touch_encode_status(const pwr_touch_status_t *status, uint8_t *out, size_t capacity)
 {
     uint8_t pl[PWR_TOUCH_STATUS_LEN]; /* Status payload. */
-    uint32_t left;                    /* Countdown time left in seconds, or the duration while idle (stock reload). */
-    size_t ip_len = 0;                /* Length of the station IP text. */
+    uint16_t m;                       /* Meter status word. */
 
-    if (power == NULL || settings == NULL || out == NULL || capacity < PWR_TOUCH_STATUS_FRAME) {
+    if (status == NULL || out == NULL || capacity < PWR_TOUCH_STATUS_FRAME) {
         return 0;
     }
     memset(pl, 0, sizeof(pl));
-    pl[0] = power->relay ? 1 : 0;
-    if (station_ip != NULL) {
-        while (ip_len < 16 && station_ip[ip_len] != '\0') {
-            ip_len++;
-        }
-    }
-    if (station_ip == NULL || ip_len == 0 || ip_len > 15) {
-        station_ip = "0.0.0.0"; /* Down, unknown, or an unbounded string. */
-        ip_len = 7;
-    }
-    memcpy(pl + 1, station_ip, ip_len); /* The tail of the 16-byte field stays zero. */
-    put_f32(pl + 20, power->voltage_v, power->voltage_ok);
-    put_f32(pl + 24, power->current_a, power->current_ok);
-    put_f32(pl + 28, power->power_w, power->power_ok);
-    put_f32(pl + 32, power->energy_kwh, power->energy_kwh_valid && power->energy_counting);
-    put_f32(pl + 36, power->frequency_hz, power->frequency_ok);
-    pl[40] = power->relay ? 1 : 0;
-    pl[41] = power->auto_off ? 1 : 0;
-    /* Countdown control byte as the stock firmware reports it: 1 running, 3 paused, 0 idle. The Touch repeats its
-     * countdown start while this byte does not show a running countdown (observed on the owner's Touch). */
-    pl[42] = power->countdown == PWR_CD_RUNNING ? 1 : power->countdown == PWR_CD_PAUSED ? 3 : 0;
-    pl[43] = power->usb1 ? 1 : 0;
-    pl[44] = power->usb1_follow ? 1 : 0;
-    pl[48] = bed_raw;    /* The cmd 3 bytes as received, with the switch bit, so the Touch reads its own setting back. */
-    pl[49] = nozzle_raw;
-    put_u32(pl + 52, settings->countdown_s);
-    left = power->countdown != PWR_CD_IDLE && power->countdown_left_valid ? power->countdown_left_s
-                                                                          : settings->countdown_s;
-    put_u32(pl + 56, left);
+    m = status->meter_word;
+    pl[0] = (uint8_t)(((m >> 8) & 6u) | ((m >> 7) & 1u));
+    memcpy(pl + 1, status->station_ip, sizeof(status->station_ip));
+    put_f32(pl + 20, status->meter[0]);
+    put_f32(pl + 24, status->meter[1]);
+    put_f32(pl + 28, status->meter[2]);
+    put_f32(pl + 32, status->meter[3]);
+    put_f32(pl + 36, status->meter[4]);
+    pl[40] = status->relay != 0 ? 1 : 0;
+    pl[41] = status->auto_off;
+    pl[42] = status->countdown_ctl;
+    pl[43] = status->usb1 != 0 ? 1 : 0;
+    pl[44] = status->follow != 0 ? 1 : 0;
+    pl[48] = status->bed_raw;
+    pl[49] = status->nozzle_raw;
+    put_u32(pl + 52, status->duration_s);
+    put_u32(pl + 56, status->left_s);
     return pwr_touch_encode_frame(1, pl, sizeof(pl), out, capacity);
 }
 
 /** Writes one PWR message. */
-size_t pwr_touch_encode_message(pwr_touch_tx_kind_t kind, const uint8_t dest[6], const uint8_t *body,
-                                size_t body_n, uint8_t *out, size_t capacity)
+size_t pwr_touch_encode_message(pwr_touch_tx_kind_t kind, uint8_t channel, const uint8_t dest[6],
+                                const uint8_t *body, size_t body_n, uint8_t *out, size_t capacity)
 {
-    static const uint8_t unbind_body[2] = {0x5A, 0xA5}; /* Body of the unbind message. */
+    static const uint8_t unbind_body[2] = {0x5A, 0xA5}; /* Body of the local unbind message. */
     uint8_t type;           /* Envelope type. */
     uint8_t state;          /* Envelope state. */
+    uint8_t flags;          /* Envelope flags byte. */
     const uint8_t *payload; /* Body to copy. */
     size_t n;               /* Body length. */
+    size_t i;               /* Zero-fill index. */
 
     if (out == NULL || dest == NULL) {
         return 0;
     }
     payload = NULL;
     n = 0;
+    flags = channel;
     switch (kind) {
     case PWR_TOUCH_TX_ADVERT:
+        if (body == NULL || body_n != PWR_TOUCH_ADVERT_BODY) {
+            return 0;
+        }
         type = 1;
         state = 1;
-        n = PWR_TOUCH_ADVERT_BODY; /* 77 zero bytes. */
+        flags = PWR_TOUCH_FLAGS_PWR;
+        payload = body;
+        n = body_n;
         break;
     case PWR_TOUCH_TX_HELLO:
         type = 4;
@@ -324,9 +438,18 @@ size_t pwr_touch_encode_message(pwr_touch_tx_kind_t kind, const uint8_t dest[6],
         type = 5;
         state = 5;
         break;
+    case PWR_TOUCH_TX_LIST:
+        type = 2;
+        state = 5;
+        break;
     case PWR_TOUCH_TX_KEEPALIVE:
         type = 8;
         state = 5;
+        break;
+    case PWR_TOUCH_TX_PROBE:
+        type = 3;
+        state = 5;
+        flags = PWR_TOUCH_FLAGS_PWR;
         break;
     case PWR_TOUCH_TX_STATUS:
         type = 5;
@@ -343,54 +466,94 @@ size_t pwr_touch_encode_message(pwr_touch_tx_kind_t kind, const uint8_t dest[6],
     default:
         return 0;
     }
-    if (n > PWR_TOUCH_MAX_BODY || capacity < PWR_TOUCH_ENV_LEN + n || (kind == PWR_TOUCH_TX_STATUS && (payload == NULL || n == 0))) {
+    if (n > PWR_TOUCH_MAX_BODY || capacity < PWR_TOUCH_ENV_LEN + n ||
+        (kind == PWR_TOUCH_TX_STATUS && (payload == NULL || n == 0))) {
         return 0;
     }
     out[0] = type;
     out[1] = state;
     out[2] = PWR_TOUCH_MAGIC_TO_TOUCH;
     out[3] = PWR_TOUCH_CLASS_PWR;
-    out[4] = PWR_TOUCH_FLAGS_PWR;
+    out[4] = flags;
     memcpy(out + 5, dest, 6);
     out[11] = (uint8_t)n;
-    if (payload != NULL) {
-        memcpy(out + PWR_TOUCH_ENV_LEN, payload, n);
-    } else if (n != 0) {
-        memset(out + PWR_TOUCH_ENV_LEN, 0, n);
+    for (i = 0; i < n; i++) {
+        out[PWR_TOUCH_ENV_LEN + i] = payload != NULL ? payload[i] : 0;
     }
     return PWR_TOUCH_ENV_LEN + n;
 }
 
-/** Returns true when an address can be a unicast station: nonzero and the multicast bit clear. */
-static bool addr_unicast(const uint8_t *a)
+/** Serializes the version 2 peer record. */
+void pwr_touch_record_encode(const pwr_touch_record_t *rec, uint8_t out[PWR_TOUCH_RECORD_LEN])
 {
-    static const uint8_t zero[6] = {0, 0, 0, 0, 0, 0}; /* All-zero address. */
+    size_t at = 1; /* Write position behind the version byte. */
 
-    return memcmp(a, zero, 6) != 0 && (a[0] & 1u) == 0;
+    out[0] = TOUCH_RECORD_VERSION2;
+    memcpy(out + at, rec->addr, sizeof(rec->addr));
+    at += sizeof(rec->addr);
+    memcpy(out + at, rec->ssid, sizeof(rec->ssid));
+    at += sizeof(rec->ssid);
+    memcpy(out + at, rec->password, sizeof(rec->password));
+    at += sizeof(rec->password);
+    memcpy(out + at, rec->opaque, sizeof(rec->opaque));
+    at += sizeof(rec->opaque);
+    out[at] = rec->channel;
 }
 
-/** Serializes the peer record. */
-void pwr_touch_record_encode(const pwr_touch_peer_t *peer, uint8_t out[PWR_TOUCH_RECORD_LEN])
+/** Validates and decodes a stored peer record. */
+bool pwr_touch_record_decode(const uint8_t *data, size_t n, pwr_touch_record_t *out, bool *legacy)
 {
-    out[0] = TOUCH_RECORD_VERSION;
-    out[1] = peer->channel;
-    memcpy(out + 2, peer->addr, 6);
-}
+    pwr_touch_record_t rec; /* Result under construction. */
 
-/** Validates and decodes the peer record. */
-bool pwr_touch_record_decode(const uint8_t *data, size_t n, pwr_touch_peer_t *out)
-{
-    if (data == NULL || n != PWR_TOUCH_RECORD_LEN || data[0] != TOUCH_RECORD_VERSION) {
+    if (data == NULL) {
         return false;
     }
-    if (data[1] < 1 || data[1] > TOUCH_CHANNEL_MAX || !addr_unicast(data + 2)) {
+    if (legacy != NULL) {
+        *legacy = false;
+    }
+    memset(&rec, 0, sizeof(rec));
+    if (n == PWR_TOUCH_RECORD_LEN && data[0] == TOUCH_RECORD_VERSION2) {
+        size_t at = 1; /* Read position. */
+
+        memcpy(rec.addr, data + at, sizeof(rec.addr));
+        at += sizeof(rec.addr);
+        memcpy(rec.ssid, data + at, sizeof(rec.ssid));
+        at += sizeof(rec.ssid);
+        memcpy(rec.password, data + at, sizeof(rec.password));
+        at += sizeof(rec.password);
+        memcpy(rec.opaque, data + at, sizeof(rec.opaque));
+        at += sizeof(rec.opaque);
+        rec.channel = data[at];
+        if (!field_terminated((const uint8_t *)rec.ssid, sizeof(rec.ssid)) ||
+            !field_terminated((const uint8_t *)rec.password, sizeof(rec.password))) {
+            return false;
+        }
+    } else if (n == PWR_TOUCH_RECORD_V1_LEN && data[0] == TOUCH_RECORD_VERSION1) {
+        rec.channel = data[1];
+        memcpy(rec.addr, data + 2, sizeof(rec.addr));
+        if (legacy != NULL) {
+            *legacy = true;
+        }
+    } else {
+        return false;
+    }
+    if (rec.channel < 1 || rec.channel > TOUCH_CHANNEL_MAX || !addr_unicast(rec.addr)) {
         return false;
     }
     if (out != NULL) {
-        out->channel = data[1];
-        memcpy(out->addr, data + 2, 6);
+        *out = rec;
     }
     return true;
+}
+
+/** Builds a record from a transport sender and a 103-byte body. */
+void pwr_touch_record_from_body(pwr_touch_record_t *out, const uint8_t src[6], const uint8_t body[PWR_TOUCH_CRED_LEN])
+{
+    memcpy(out->addr, src, sizeof(out->addr));
+    memcpy(out->ssid, body, sizeof(out->ssid));
+    memcpy(out->password, body + sizeof(out->ssid), sizeof(out->password));
+    memcpy(out->opaque, body + sizeof(out->ssid) + sizeof(out->password), sizeof(out->opaque));
+    out->channel = body[sizeof(out->ssid) + sizeof(out->password) + sizeof(out->opaque)];
 }
 
 /** Returns the stable text of an error class. */
@@ -432,538 +595,181 @@ const char *pwr_touch_state_name(pwr_touch_state_t state)
 }
 
 /* ------------------------------------------------------------------------------------------
- * Effect helpers
+ * State transitions
  * ---------------------------------------------------------------------------------------- */
 
-/** Clears an effects record. */
-static void fx_clear(pwr_touch_effects_t *out)
+/** Updates the published state if it changed. */
+static void set_wire_state(pwr_touch_logic_t *s, pwr_touch_effects_t *out, uint8_t state)
 {
-    memset(out, 0, sizeof(*out));
+    if (s->wire_state != state) {
+        s->wire_state = state;
+        publish(out);
+    }
 }
 
-/** Appends a transmission while a slot is free. */
-static void tx_add(pwr_touch_effects_t *out, pwr_touch_tx_kind_t kind, const uint8_t *dest)
+/** Refreshes link supervision for one admitted message. */
+static void refresh_rx(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t at)
 {
-    pwr_touch_tx_t *t; /* Slot to fill. */
+    bool was_alive = s->alive;        /* Previous alive flag. */
+    bool was_lost = s->lost_reported; /* Previous three-strike flag. */
+    bool had_rx = s->have_rx;         /* Previous receive baseline. */
 
-    if (out->tx_count >= 3) {
+    if (!had_rx || at > s->last_rx_us) {
+        s->last_rx_us = at;
+    }
+    s->have_rx = true;
+    s->alive = true;
+    s->probe_strikes = 0;
+    s->lost_reported = false;
+    if (!was_alive || was_lost || !had_rx) {
+        publish(out);
+    }
+}
+
+/** Requests the bind hop at position idx of the ascending cyclic country list. */
+static void hop_request(pwr_touch_logic_t *s, pwr_touch_effects_t *out, uint8_t idx)
+{
+    s->hop_index = idx;
+    s->hop_channel = s->legal_count != 0 ? s->legal[idx % s->legal_count] : 0;
+    s->hop_wait_ack = true;
+    s->hop_ok = false;
+    net_request(s, out, PWR_TOUCH_NET_BIND, s->hop_channel);
+}
+
+/** Emits one advertisement when the current hop is on the radio. */
+static void advertise_hop(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
+{
+    if (!s->hop_ok || !s->bcast_ready || now_us < s->advert_due_us) {
         return;
     }
-    t = &out->tx[out->tx_count++];
-    t->kind = kind;
-    memcpy(t->dest, dest, 6);
+    s->advert_due_us = now_us + PWR_TOUCH_BIND_HOP_US; /* One advertisement per due tick. */
+    tx_add(out, PWR_TOUCH_TX_ADVERT, k_broadcast);
 }
 
-/** Returns true when two addresses are equal. */
-static bool addr_eq(const uint8_t *a, const uint8_t *b)
+/** Enters state 6: no peer, broadcast restored, list cleared, and the network manager released. */
+static void give_up(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
 {
-    return memcmp(a, b, 6) == 0;
-}
-
-/** Issues one network manager request with a fresh generation. */
-static void net_request(pwr_touch_logic_t *s, pwr_touch_effects_t *out, pwr_touch_net_mode_t mode, uint8_t channel,
-                        bool reconcile)
-{
-    s->net_gen++;
-    out->net_valid = true;
-    out->net.generation = s->net_gen;
-    out->net.mode = mode;
-    out->net.channel = channel;
-    out->net.prefer_touch = s->prefer_touch;
-    out->net.reconcile_ap = reconcile;
-}
-
-/** Returns true when the Touch counts as reachable: the link is up, or an HTTP contact is inside the presence window. */
-static bool reachable_at(const pwr_touch_logic_t *s, int64_t now_us)
-{
-    return s->state == PWR_TOUCH_LINKED ||
-           (s->have_http && now_us - s->http_last_us < PWR_TOUCH_HTTP_PRESENT_US);
-}
-
-/** Reports touch_lost when it differs from the last report. */
-static void update_pause(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    bool lost = !reachable_at(s, now_us); /* The Touch is unreachable over both channels. */
-
-    if (lost != s->reported_lost) {
-        s->reported_lost = lost;
-        out->pause_update = true;
-        out->touch_lost = lost;
+    if (s->have_peer) {
+        memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
     }
+    s->generation++;
+    out->peer.generation = s->generation;
+    out->peer.add_broadcast = true;
+    memset(s->peer.addr, 0xFF, sizeof(s->peer.addr));
+    memset(s->discovery, 0xFF, sizeof(s->discovery));
+    s->have_peer = false;
+    s->peer_ready = false;
+    s->alive = false;
+    s->rec_pending = false;
+    s->keepalive_sent = false;
+    s->hop_wait_ack = false;
+    s->hop_ok = false;
+    s->bind_deadline_us = 0;
+    advert_clear(s);
+    set_wire_state(s, out, WIRE_GAVE_UP);
+    net_request(s, out, PWR_TOUCH_NET_RELEASE, 0);
+    publish(out);
 }
 
-/** Changes the link state, publishes, and updates the pause reason. */
-static void set_state(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us, pwr_touch_state_t state)
+/** Ends the current peer association and returns to state 0. */
+static void drop_peer(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
 {
-    if (s->state != state) {
-        s->state = state;
-        out->publish = true;
+    if (s->have_peer) {
+        memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
     }
-    update_pause(s, out, now_us);
-}
-
-/** Starts a hello round: sends 04/04 now and arms the 1 s link-up fallback and the 5 s retry. */
-static void start_hello(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    tx_add(out, PWR_TOUCH_TX_HELLO, s->peer.addr);
-    s->hello_us = now_us;
-    s->linkup_sent = false;
-}
-
-/** Sends link-up and the first keepalive. */
-static void send_linkup(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    tx_add(out, PWR_TOUCH_TX_LINKUP, s->peer.addr);
-    tx_add(out, PWR_TOUCH_TX_KEEPALIVE, s->peer.addr);
-    s->linkup_sent = true;
-    s->have_ka = true;
-    s->ka_us = now_us;
-}
-
-/** Records a new record operation and asks the adapter to run it. */
-static void record_issue(pwr_touch_logic_t *s, pwr_touch_effects_t *out, pwr_touch_rec_kind_t kind,
-                         const pwr_touch_peer_t *peer)
-{
-    s->rec_gen++;
-    s->rec_kind = kind;
-    if (peer != NULL) {
-        s->rec_peer = *peer;
-    }
-    s->rec_inflight = true;
-    s->rec_retry_us = 0;
-    out->record.kind = kind;
-    out->record.generation = s->rec_gen;
-    if (peer != NULL) {
-        out->record.peer = *peer;
-    }
-    out->publish = true;
+    s->generation++;
+    out->peer.generation = s->generation;
+    s->have_peer = false;
+    s->peer_ready = false;
+    s->alive = false;
+    s->have_saved = false;
+    memset(s->peer.addr, 0xFF, sizeof(s->peer.addr));
+    memset(s->discovery, 0xFF, sizeof(s->discovery));
+    advert_clear(s);
+    s->keepalive_sent = false;
+    s->probe_strikes = 0;
+    s->lost_reported = false;
+    s->rec_pending = false;
+    set_wire_state(s, out, WIRE_IDLE);
+    publish(out);
 }
 
 /** Emits the boot effects once. */
-static void flush_boot(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
+static void flush_boot(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
 {
     if (!s->boot_pending) {
         return;
     }
     s->boot_pending = false;
-    if (s->have_peer) {
-        out->peer.add_peer = true;
-        out->peer.peer = s->peer;
-        out->peer.generation = s->generation;
-        net_request(s, out, PWR_TOUCH_NET_BOUND, s->peer.channel, false);
-        out->publish = true;
-        update_pause(s, out, now_us);
-    }
-}
-
-/* ------------------------------------------------------------------------------------------
- * Binding
- * ---------------------------------------------------------------------------------------- */
-
-/**
- * Returns the channel at position k of the dwell order: 1, 6, and 11 first (those that are legal), then the other legal
- * channels in ascending order. k must be below the legal count.
- */
-static uint8_t bind_order_channel(const pwr_touch_logic_t *s, uint8_t k)
-{
-    static const uint8_t first[3] = {1, 6, 11}; /* Channels that carry most access points. */
-    uint8_t order[PWR_TOUCH_MAX_CHANNELS];      /* The dwell order. */
-    uint8_t n = 0;                              /* Entries in order. */
-    uint8_t i, j;                               /* Loop indexes. */
-    bool listed;                                /* The channel is one of the first three. */
-    bool legal;                                 /* The channel is legal. */
-
-    for (i = 0; i < 3; i++) {
-        legal = false;
-        for (j = 0; j < s->net.legal_count && j < PWR_TOUCH_MAX_CHANNELS; j++) {
-            legal = legal || s->net.legal[j] == first[i];
-        }
-        if (legal && n < PWR_TOUCH_MAX_CHANNELS) {
-            order[n++] = first[i];
-        }
-    }
-    for (j = 0; j < s->net.legal_count && j < PWR_TOUCH_MAX_CHANNELS; j++) {
-        listed = s->net.legal[j] == 1 || s->net.legal[j] == 6 || s->net.legal[j] == 11;
-        if (!listed && n < PWR_TOUCH_MAX_CHANNELS) {
-            order[n++] = s->net.legal[j];
-        }
-    }
-    return k < n ? order[k] : (n > 0 ? order[0] : 0);
-}
-
-/** Requests the dwell at position idx of the dwell order. */
-static void dwell_request(pwr_touch_logic_t *s, pwr_touch_effects_t *out, uint8_t idx)
-{
-    s->dwell_idx = idx;
-    s->dwell_ch = bind_order_channel(s, idx);
-    s->bind_phase = PHASE_WAIT_ACK;
-    s->adv_on = false;
-    net_request(s, out, PWR_TOUCH_NET_BIND, s->dwell_ch, false);
-}
-
-/** Moves to the next legal channel, or asks for the list when it is still unknown. */
-static void dwell_next(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
-{
-    uint8_t idx; /* Next index. */
-
-    if (s->net.legal_count == 0) {
-        s->bind_phase = PHASE_WAIT_LEGAL;
-        net_request(s, out, PWR_TOUCH_NET_BIND, 0, false);
-        return;
-    }
-    idx = (uint8_t)((s->dwell_idx + 1u) % s->net.legal_count); /* The dwell order has one entry per legal channel. */
-    dwell_request(s, out, idx);
-}
-
-/** Sends the advertisement when it is armed, the broadcast peer exists, and 2 s passed since the last one. */
-static void advertise(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    static const uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; /* Broadcast address. */
-
-    if (!s->adv_on || !s->bcast_ready || now_us < s->adv_due_us) {
-        return;
-    }
-    s->adv_due_us = now_us + PWR_TOUCH_ADVERT_PERIOD_US; /* One advertisement per due time, however late the wake. */
-    tx_add(out, PWR_TOUCH_TX_ADVERT, bcast);
-}
-
-/** Ends the bind window: restores the prior peer in HELLO, or DISABLED without one. */
-static void end_bind(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    out->peer.remove_broadcast = true;
-    out->peer.generation = s->generation + 1;
     s->generation++;
-    s->bcast_ready = false;
-    s->adv_on = false;
-    s->bind_phase = PHASE_WAIT_LEGAL;
-    s->bind_deadline_us = 0;
-    s->dwell_due_us = 0;
-    if (s->have_peer) {
-        /* The encrypted peer was removed when the window opened (a plaintext reply from its address would be dropped), so
-         * install it again. Its completion starts the hello. */
-        s->has_rx = false;
-        s->have_ka = false;
-        s->linkup_sent = false;
-        s->peer_ready = false;
-        out->peer.add_peer = true;
-        out->peer.peer = s->peer;
-        set_state(s, out, now_us, PWR_TOUCH_HELLO);
-        net_request(s, out, PWR_TOUCH_NET_BOUND, s->peer.channel, true);
-    } else {
-        set_state(s, out, now_us, PWR_TOUCH_DISABLED);
-        net_request(s, out, PWR_TOUCH_NET_RELEASE, 0, false);
-    }
-    out->publish = true;
-}
-
-/** Opens a bind window. A repeated start while binding changes nothing. */
-static void bind_start(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    if (s->state == PWR_TOUCH_BINDING || s->cand_pending || (s->have_peer && !s->peer_ready)) {
-        return; /* Already binding, or a peer install is in flight. */
-    }
-    s->generation++;
-    s->transport_error = false;
-    s->bind_start_us = now_us;
-    if (s->have_peer && s->peer_ready) {
-        /* ESP-NOW drops a plaintext frame from the address of an installed encrypted peer, so the bind reply of a Touch
-         * that is already paired would never arrive. The peer is installed again when the window ends without a reply. */
-        memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
-        s->peer_ready = false;
-    }
-    s->bcast_ready = false;
-    s->adv_on = false;
-    s->bind_keep = s->net.station_up && s->net.station_channel != 0;
+    out->peer.generation = s->generation;
     out->peer.add_broadcast = true;
-    out->peer.generation = s->generation;
-    set_state(s, out, now_us, PWR_TOUCH_BINDING);
-    if (s->bind_keep) {
-        /* The station stays up on its channel: no stepping, and the manager gets no constraint (a release), so it
-         * neither stops joins and scans nor changes the channel. The window advertises on that channel. */
-        s->bind_deadline_us = now_us + PWR_TOUCH_BIND_KEEP_WINDOW_US;
-        s->bind_phase = PHASE_KEEP;
-        s->adv_on = true;
-        s->adv_due_us = now_us;
-        net_request(s, out, PWR_TOUCH_NET_RELEASE, 0, false);
-    } else if (s->net.legal_count > 0) {
-        s->bind_deadline_us = now_us + (int64_t)s->net.legal_count * PWR_TOUCH_DWELL_US;
-        dwell_request(s, out, 0);
-    } else {
-        s->bind_deadline_us = now_us + (int64_t)PWR_TOUCH_MAX_CHANNELS * PWR_TOUCH_DWELL_US; /* Replaced when the list arrives. */
-        s->bind_phase = PHASE_WAIT_LEGAL;
-        net_request(s, out, PWR_TOUCH_NET_BIND, 0, false);
-    }
-    out->publish = true;
-}
-
-/** Runs the bind timers: the window end and the dwell step. */
-static void bind_timers(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    if (now_us >= s->bind_deadline_us) {
-        end_bind(s, out, now_us);
-        return;
-    }
-    if ((s->bind_phase == PHASE_DWELL || s->bind_phase == PHASE_RETRY) && now_us >= s->dwell_due_us) {
-        dwell_next(s, out);
-    }
-    if (s->bind_phase == PHASE_DWELL || s->bind_phase == PHASE_KEEP) {
-        advertise(s, out, now_us);
-    }
-}
-
-/** Handles a new network status while binding. */
-static void bind_net(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    if (s->bind_phase == PHASE_WAIT_LEGAL && s->net.legal_count > 0) {
-        s->bind_deadline_us = s->bind_start_us + (int64_t)s->net.legal_count * PWR_TOUCH_DWELL_US;
-        dwell_request(s, out, 0);
-        return;
-    }
-    if (s->bind_phase == PHASE_WAIT_ACK && s->net.generation == s->net_gen) {
-        /* The manager publishes a failed change under the failed request generation with ready false and the error
-         * set (pd_netpol_mgr_status_generation), so a terminal failure is consumed here independently of readiness. */
-        if (s->net.ready && s->net.channel_ok && s->net.channel == s->dwell_ch) {
-            s->bind_phase = PHASE_DWELL;
-            s->dwell_due_us = now_us + PWR_TOUCH_DWELL_US;
-            s->adv_on = true;
-            s->adv_due_us = now_us;
-            advertise(s, out, now_us);
-        } else if (!s->net.channel_ok || s->net.ready) {
-            s->bind_phase = PHASE_RETRY; /* Failed set, or ready on another channel: the next legal channel in 1 s. */
-            s->dwell_due_us = now_us + PWR_TOUCH_DWELL_RETRY_US;
-        }
-    }
-}
-
-/* ------------------------------------------------------------------------------------------
- * Init, unbind
- * ---------------------------------------------------------------------------------------- */
-
-/** Initializes the logic. */
-void pwr_touch_logic_init(pwr_touch_logic_t *s, const pwr_touch_peer_t *stored_or_null, int64_t now_us)
-{
-    memset(s, 0, sizeof(*s));
-    s->generation = 1;
-    s->boot_us = now_us;
-    if (stored_or_null != NULL) {
-        s->state = PWR_TOUCH_HELLO;
-        s->have_peer = true;
-        s->peer = *stored_or_null;
-        s->saved = true;
-        s->boot_pending = true;
-    } else {
-        s->state = PWR_TOUCH_DISABLED;
-    }
-}
-
-/** Sets the station address. */
-void pwr_touch_logic_set_own(pwr_touch_logic_t *s, const uint8_t addr[6])
-{
-    memcpy(s->own, addr, 6);
-    s->have_own = true;
-}
-
-/** Unbinds from any state. Idempotent. */
-static void do_unbind(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us, bool send_unbind)
-{
-    bool nothing = s->state == PWR_TOUCH_DISABLED && !s->have_peer &&
-                   (s->rec_kind == PWR_TOUCH_REC_ERASE || (s->rec_kind == PWR_TOUCH_REC_NONE && !s->saved)); /* Already unbound. */
-
-    if (nothing) {
-        return;
-    }
-    if (send_unbind && s->have_peer && s->peer_ready) {
-        tx_add(out, PWR_TOUCH_TX_UNBIND, s->peer.addr);
-    }
-    if (s->state == PWR_TOUCH_BINDING) {
-        out->peer.remove_broadcast = true;
-    }
-    if (s->have_peer) {
-        memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
-        if (s->cand_pending && s->have_prev && !addr_eq(s->prev.addr, s->peer.addr)) {
-            memcpy(out->peer.remove[out->peer.remove_count++], s->prev.addr, 6);
-        }
-    }
-    s->generation++;
-    out->peer.generation = s->generation;
-    if (s->rec_kind != PWR_TOUCH_REC_ERASE && (s->have_peer || s->saved || s->rec_kind != PWR_TOUCH_REC_NONE)) {
-        record_issue(s, out, PWR_TOUCH_REC_ERASE, NULL);
-    }
-    s->have_peer = false;
-    s->peer_ready = false;
-    s->cand_pending = false;
-    s->have_prev = false;
-    s->has_rx = false;
-    s->have_ka = false;
-    s->linkup_sent = false;
     s->bcast_ready = false;
-    s->adv_on = false;
-    s->bind_phase = PHASE_WAIT_LEGAL;
-    s->bind_deadline_us = 0;
-    s->dwell_due_us = 0;
-    s->transport_error = false;
-    set_state(s, out, now_us, PWR_TOUCH_DISABLED);
-    net_request(s, out, PWR_TOUCH_NET_RELEASE, 0, false);
-    out->publish = true;
+    if (s->have_peer) {
+        out->peer.add_peer = true;
+        out->peer.peer = s->peer;
+        s->peer_ready = false;
+        s->alive = true;
+        s->have_rx = true;
+        s->last_rx_us = s->boot_us;
+        s->keepalive_sent = false;
+    } else {
+        s->alive = false;
+    }
+    publish(out);
 }
 
 /* ------------------------------------------------------------------------------------------
- * Admission
+ * Command mapping
  * ---------------------------------------------------------------------------------------- */
 
-/** Admitted message classes. */
-typedef enum {
-    ADM_REJECT = 0, /**< Rejected. */
-    ADM_BIND_REPLY, /**< Bind reply of a candidate. */
-    ADM_KEEPALIVE,  /**< Empty 08/05. */
-    ADM_CRED,       /**< Raw credential record. */
-    ADM_UNBIND,     /**< Unbind message. */
-    ADM_FRAME       /**< AA frame. */
-} adm_t;
-
-/** Fills the identity fields of a diagnostic from the raw message. */
-static void diag_identify(pwr_touch_diag_t *d, const pwr_touch_rx_t *rx)
+/** Stores the safe diagnostic bytes of one admitted AA command. */
+static void diag_command(pwr_touch_effects_t *out, const pwr_touch_command_t *c, pwr_touch_reason_t reason)
 {
-    d->type = rx->length >= 2 ? rx->data[0] : 0;
-    d->state = rx->length >= 2 ? rx->data[1] : 0;
-    d->declared_len = rx->length;
-    d->channel = rx->channel;
-    d->src[0] = rx->source[4];
-    d->src[1] = rx->source[5];
-}
-
-/** Applies the admission rules to one message and returns its class. */
-static adm_t admit(const pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, pwr_touch_command_t *cmd,
-                   pwr_touch_diag_t *d)
-{
-    static const uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; /* Broadcast address. */
-    pwr_touch_envelope_t env;   /* Decoded envelope. */
-    pwr_touch_reason_t why;     /* Frame rejection reason. */
-    bool legal = false;         /* The receive channel is a legal channel. */
-    uint8_t i;                  /* Channel index. */
-
-    memset(d, 0, sizeof(*d));
-    diag_identify(d, rx);
-    d->binding = s->state == PWR_TOUCH_BINDING;
-    if (rx->length < PWR_TOUCH_ENV_LEN) {
-        d->reason = PWR_TOUCH_REASON_SHORT;
-        return ADM_REJECT;
+    out->diag.reason = reason;
+    out->diag.type = 5;
+    out->diag.state = 5;
+    out->diag.cmd = c->cmd;
+    out->diag.declared_len = c->n;
+    if (c->n != 0 && c->payload != NULL) {
+        out->diag.data_len = c->n < PWR_TOUCH_DIAG_DATA ? c->n : PWR_TOUCH_DIAG_DATA;
+        memcpy(out->diag.data, c->payload, out->diag.data_len);
     }
-    if (rx->length > PWR_TOUCH_MAX_MSG) {
-        d->reason = PWR_TOUCH_REASON_OVERSIZE;
-        return ADM_REJECT;
-    }
-    if (!pwr_touch_decode_envelope(rx->data, rx->length, &env)) {
-        d->reason = PWR_TOUCH_REASON_LENGTH;
-        return ADM_REJECT;
-    }
-    if (env.magic != PWR_TOUCH_MAGIC_TO_PWR || env.sender_class != PWR_TOUCH_CLASS_TOUCH ||
-        env.flags != PWR_TOUCH_FLAGS_TOUCH) {
-        d->reason = PWR_TOUCH_REASON_IDENTITY;
-        return ADM_REJECT;
-    }
-    if (!s->have_own || !addr_eq(env.dest, s->own)) {
-        d->reason = PWR_TOUCH_REASON_DESTINATION;
-        return ADM_REJECT;
-    }
-    if (s->state == PWR_TOUCH_BINDING) {
-        if (env.type != 0 || env.state != 1 || env.body_len != 0) {
-            d->reason = PWR_TOUCH_REASON_SHAPE;
-            return ADM_REJECT;
-        }
-        if (!addr_unicast(rx->source) || (!addr_eq(rx->destination, s->own) && !addr_eq(rx->destination, bcast))) {
-            d->reason = PWR_TOUCH_REASON_SOURCE;
-            return ADM_REJECT;
-        }
-        if (rx->generation != s->generation) {
-            d->reason = PWR_TOUCH_REASON_GENERATION;
-            return ADM_REJECT;
-        }
-        if (rx->arrival_us >= s->bind_deadline_us) {
-            d->reason = PWR_TOUCH_REASON_STATE; /* Captured after the window ended. */
-            return ADM_REJECT;
-        }
-        for (i = 0; i < s->net.legal_count && i < PWR_TOUCH_MAX_CHANNELS; i++) {
-            if (rx->channel != 0 && s->net.legal[i] == rx->channel) {
-                legal = true;
-            }
-        }
-        if (!legal) {
-            d->reason = PWR_TOUCH_REASON_CHANNEL;
-            return ADM_REJECT;
-        }
-        return ADM_BIND_REPLY;
-    }
-    if (s->state == PWR_TOUCH_DISABLED || !s->have_peer || !s->peer_ready) {
-        d->reason = PWR_TOUCH_REASON_STATE;
-        return ADM_REJECT;
-    }
-    if (!addr_eq(rx->source, s->peer.addr)) {
-        d->reason = PWR_TOUCH_REASON_SOURCE;
-        return ADM_REJECT;
-    }
-    if (rx->generation != s->generation) {
-        d->reason = PWR_TOUCH_REASON_GENERATION;
-        return ADM_REJECT;
-    }
-    if (!addr_eq(rx->destination, s->own)) {
-        d->reason = PWR_TOUCH_REASON_DESTINATION;
-        return ADM_REJECT;
-    }
-    if (env.type == 8 && env.state == 5 && env.body_len == 0) {
-        return ADM_KEEPALIVE;
-    }
-    if (env.type == 4 && env.state == 5 && env.body_len == 2 && env.body[0] == 0x5A && env.body[1] == 0xA5) {
-        return ADM_UNBIND;
-    }
-    if (((env.type == 4 && env.state == 4) || (env.type == 3 && env.state == 5)) &&
-        env.body_len == PWR_TOUCH_CRED_LEN) {
-        if (!pwr_touch_decode_credentials(env.body, env.body_len, NULL)) {
-            d->reason = PWR_TOUCH_REASON_CREDENTIALS;
-            return ADM_REJECT;
-        }
-        return ADM_CRED;
-    }
-    if (env.type == 5 && env.state == 5 && env.body_len >= PWR_TOUCH_FRAME_OVERHEAD) {
-        if (!parse_frame(env.body, env.body_len, cmd, &why)) {
-            d->reason = why;
-            d->cmd = env.body_len >= 2 ? env.body[1] : 0;
-            return ADM_REJECT;
-        }
-        return ADM_FRAME;
-    }
-    d->reason = PWR_TOUCH_REASON_SHAPE;
-    return ADM_REJECT;
-}
-
-/** Moves to LINKED on a valid poll or a frame after loss. */
-static void to_linked(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
-{
-    if (s->state == PWR_TOUCH_LINKED) {
-        return;
-    }
-    if (!s->have_ka) {
-        s->have_ka = true;
-        s->ka_us = now_us;
-    }
-    set_state(s, out, now_us, PWR_TOUCH_LINKED);
 }
 
 /**
- * Maps one decoded AA command to its owner action, updates the RAM cmd 3 limits, and fills the diagnostic. Shared by the
- * ESP-NOW path and the HTTP path, so both transports use one selector mapping. It touches no link state and sends nothing.
- * The poll has no action: the caller handles it.
+ * Maps one decoded AA command to the owner action and the stock handler result. Returns the stock handler result:
+ * 0 for a valid listed handler, -1 for a handler admission failure. The owner still applies the mutation rules.
  */
-static void command_action(pwr_touch_logic_t *s, int64_t arrival_us, const pwr_touch_command_t *c,
-                           pwr_touch_effects_t *out)
+static int command_action(pwr_touch_logic_t *s, int64_t arrival_us, const pwr_touch_command_t *c,
+                          pwr_touch_effects_t *out)
 {
     pwr_touch_action_t *a = &out->action; /* Action to fill. */
+    int result = 0;                       /* Stock handler result. */
+
+    (void)s; /* The mapping uses no link state; the value stays in the signature for the owner adapter. */
 
     a->arrival_us = arrival_us;
     switch (c->kind) {
     case PWR_TOUCH_CMD_POLL:
-        return;
+        out->poll_status = true;
+        return 0;
     case PWR_TOUCH_CMD_SET:
+        if (c->n != 2) {
+            return -1;
+        }
+        if (c->selector == PWR_TOUCH_SEL_COUNTDOWN) {
+            a->kind = PWR_TOUCH_ACT_CD_CONTROL;
+            a->value = c->value;
+            break;
+        }
+        if (c->selector > PWR_TOUCH_SEL_FOLLOW) {
+            result = c->value <= 1 ? 0 : -1;
+            break; /* No mutation for a selector above 4. */
+        }
+        if (c->value > 1) {
+            return -1;
+        }
         a->on = c->value != 0;
         switch (c->selector) {
         case PWR_TOUCH_SEL_RELAY:
@@ -978,210 +784,291 @@ static void command_action(pwr_touch_logic_t *s, int64_t arrival_us, const pwr_t
         case PWR_TOUCH_SEL_FOLLOW:
             a->kind = PWR_TOUCH_ACT_FOLLOW;
             break;
-        case PWR_TOUCH_SEL_COUNTDOWN:
-            a->on = false;
-            if (c->value == 1) {
-                a->kind = PWR_TOUCH_ACT_CD_START;
-            } else if (c->value == 3) {
-                a->kind = PWR_TOUCH_ACT_CD_PAUSE;
-            } else if (c->value == 0 || c->value == 2) {
-                a->kind = PWR_TOUCH_ACT_CD_CANCEL;
-            } /* Another value is admitted and ignored, as the stock setter ignores a value above 3. */
-            break;
         default:
-            a->on = false;
             break;
         }
         break;
     case PWR_TOUCH_CMD_LIMIT:
-        /* No owner action: the raw value (degrees x 2 plus the switch in bit 0) stays in RAM and the status frame echoes it.
-         * A first arrival or a changed value publishes the state so the web UI and Home Assistant show it; a repeat does not. */
-        if (c->selector == 0) {
-            out->publish = out->publish || !s->bed_limit_seen || s->bed_limit_raw != c->value;
-            s->bed_limit_raw = c->value;
-            s->bed_limit_seen = true;
-        } else {
-            out->publish = out->publish || !s->nozzle_limit_seen || s->nozzle_limit_raw != c->value;
-            s->nozzle_limit_raw = c->value;
-            s->nozzle_limit_seen = true;
+        if (c->n != 2 || c->selector > 1) {
+            return -1;
         }
+        a->kind = PWR_TOUCH_ACT_LIMIT;
+        a->selector = c->selector;
+        a->value = c->value;
         break;
     case PWR_TOUCH_CMD_DURATION:
+        if (c->n != 4) {
+            return -1;
+        }
         a->kind = PWR_TOUCH_ACT_DURATION;
         a->seconds = c->seconds;
         break;
     case PWR_TOUCH_CMD_ENERGY_RESET:
+        if (c->frame_len != PWR_TOUCH_FRAME_OVERHEAD) {
+            return -1;
+        }
         a->kind = PWR_TOUCH_ACT_ENERGY_RESET;
         break;
     case PWR_TOUCH_CMD_CREDENTIALS:
-        a->kind = PWR_TOUCH_ACT_CREDENTIALS;
-        pwr_touch_decode_credentials(c->payload, c->n, &a->cred);
+        if (c->n != PWR_TOUCH_CRED_LEN) {
+            return -1;
+        }
+        if (pwr_touch_decode_credentials(c->payload, c->n, NULL)) {
+            a->kind = PWR_TOUCH_ACT_CREDENTIALS;
+            memcpy(a->record, c->payload, sizeof(a->record));
+        } /* Unterminated strings have no defined bytes to apply (U2); the handler result stays 0. */
         break;
     case PWR_TOUCH_CMD_UNKNOWN:
     default:
-        break;
+        return -1;
     }
-    /* Diagnostics: a safe short copy of every admitted noncredential command except the poll. A command 0, 6, or 7 is
-     * admitted and ignored, so it is not the unknown-command rejection reason. */
-    out->diag.reason = PWR_TOUCH_REASON_ADMITTED;
-    out->diag.type = 5;
-    out->diag.state = 5;
-    out->diag.cmd = c->cmd;
-    out->diag.declared_len = c->n;
-    if (c->kind != PWR_TOUCH_CMD_CREDENTIALS && c->n != 0) {
-        out->diag.data_len = c->n < PWR_TOUCH_DIAG_DATA ? c->n : PWR_TOUCH_DIAG_DATA;
-        memcpy(out->diag.data, c->payload, out->diag.data_len);
+    if (a->kind != PWR_TOUCH_ACT_NONE) {
+        diag_command(out, c, PWR_TOUCH_REASON_ADMITTED);
+    } else if (result == 0) {
+        diag_command(out, c, PWR_TOUCH_REASON_ADMITTED);
     }
+    return result;
 }
 
-/** Applies an admitted ESP-NOW AA command: the poll reply, the link-up after credentials, and the shared action mapping. */
-static void apply_command(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, const pwr_touch_command_t *c,
-                          int64_t now_us, pwr_touch_effects_t *out)
+/* ------------------------------------------------------------------------------------------
+ * Receive matrix
+ * ---------------------------------------------------------------------------------------- */
+
+/** Stock receive classification results. */
+typedef enum {
+    RX_REJECT = 0,      /**< Not admitted: no state change. */
+    RX_IGNORED,         /**< No stock receive case: the classifier drops the shape before the link task. */
+    RX_CONNECT,         /**< 00/01: append the sender to the list, or start the hello round. */
+    RX_LIST,            /**< 02/05: a peer list request. */
+    RX_RECORD_FAST,     /**< 03/05: a refresh record in state 5. */
+    RX_RECORD_BIND,     /**< 04/04: the credential record of the hello round. */
+    RX_UNBIND,          /**< 04/05 with 5A A5. */
+    RX_FRAME,           /**< 05/05: one AA command frame. */
+    RX_KEEPALIVE        /**< 08/05: an empty keepalive. */
+} rx_class_t;
+
+/** Fills the identity fields of a diagnostic from the raw message. */
+static void diag_identify(pwr_touch_diag_t *d, const pwr_touch_rx_t *rx)
 {
-    if (c->kind == PWR_TOUCH_CMD_POLL) {
-        out->action.arrival_us = rx->arrival_us;
-        to_linked(s, out, now_us);
-        tx_add(out, PWR_TOUCH_TX_STATUS, s->peer.addr);
-        return;
-    }
-    command_action(s, rx->arrival_us, c, out);
-    if (c->kind == PWR_TOUCH_CMD_CREDENTIALS && s->state == PWR_TOUCH_HELLO && !s->linkup_sent) {
-        send_linkup(s, out, now_us);
-    }
+    d->type = rx->length >= 2 ? rx->data[0] : 0;
+    d->state = rx->length >= 2 ? rx->data[1] : 0;
+    d->declared_len = rx->length;
+    d->channel = rx->channel;
+    d->src[0] = rx->source[4];
+    d->src[1] = rx->source[5];
 }
 
-/**
- * Handles one raw AA frame that arrived over HTTP. It decodes the frame and uses the shared action mapping. It never
- * changes the link state, the ESP-NOW presence time, or the peer, and it sends nothing: the HTTP path is not a link.
- * A valid frame is an HTTP contact. A poll has no effect. A malformed frame fills only the diagnostic.
- * Returns true when the frame decoded and the contact counts.
- */
-static bool handle_http_frame(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, pwr_touch_effects_t *out)
+/** Applies the stock envelope and type rules and returns the message class. */
+static rx_class_t admit(const pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, pwr_touch_diag_t *d,
+                        pwr_touch_envelope_t *env)
 {
-    pwr_touch_command_t cmd;  /* Decoded AA command. */
-    pwr_touch_reason_t why;   /* Frame rejection reason. */
-
-    memset(&cmd, 0, sizeof(cmd));
-    if (!parse_frame(rx->data, rx->length, &cmd, &why)) {
-        out->diag.reason = why;
-        out->diag.type = 5;
-        out->diag.state = 5;
-        out->diag.cmd = rx->length >= 2 ? rx->data[1] : 0;
-        out->diag.declared_len = rx->length;
-        return false;
+    memset(d, 0, sizeof(*d));
+    diag_identify(d, rx);
+    d->binding = s->wire_state == WIRE_ADVERT;
+    if (rx->length < PWR_TOUCH_ENV_LEN) {
+        d->reason = PWR_TOUCH_REASON_SHORT;
+        return RX_REJECT;
     }
-    command_action(s, rx->arrival_us, &cmd, out);
-    return true;
-}
-
-/** Records one HTTP contact and re-evaluates the countdown pause. It changes no link state and no peer. */
-static void http_contact(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t at, int64_t now_us)
-{
-    if (!s->have_http) {
-        out->publish = true; /* The first contact fills http_last_s. */
+    if (rx->length > PWR_TOUCH_MAX_MSG) {
+        d->reason = PWR_TOUCH_REASON_OVERSIZE;
+        return RX_REJECT;
     }
-    if (!s->have_http || at > s->http_last_us) {
-        s->http_last_us = at;
+    if (!pwr_touch_decode_envelope(rx->data, rx->length, env)) {
+        d->reason = PWR_TOUCH_REASON_LENGTH;
+        return RX_REJECT;
     }
-    s->have_http = true;
-    update_pause(s, out, now_us);
-}
-
-/** Returns true when ch is one of the legal channels of the country. */
-static bool channel_legal(const pwr_touch_logic_t *s, uint8_t ch)
-{
-    uint8_t i; /* Channel index. */
-
-    for (i = 0; i < s->net.legal_count && i < PWR_TOUCH_MAX_CHANNELS; i++) {
-        if (s->net.legal[i] == ch) {
-            return true;
+    if (env->magic != PWR_TOUCH_MAGIC_TO_PWR) {
+        d->reason = PWR_TOUCH_REASON_IDENTITY;
+        return RX_REJECT;
+    }
+    if (!s->have_own || !addr_eq(env->dest, s->own) || !addr_eq(rx->destination, s->own)) {
+        d->reason = PWR_TOUCH_REASON_DESTINATION;
+        return RX_REJECT;
+    }
+    switch (env->type) {
+    case 0:
+        if (env->state != 1) {
+            return RX_IGNORED;
         }
+        return RX_CONNECT;
+    case 2:
+        if (env->state != 5 || env->body_len == 0) {
+            return RX_IGNORED;
+        }
+        if (env->body_len < PWR_TOUCH_ADVERT_BODY) {
+            d->reason = PWR_TOUCH_REASON_LENGTH; /* The stock reads 77 list bytes; refuse an unavailable read. */
+            return RX_REJECT;
+        }
+        if (!s->have_peer || !addr_eq(rx->source, s->peer.addr)) {
+            d->reason = PWR_TOUCH_REASON_SOURCE;
+            return RX_REJECT;
+        }
+        return RX_LIST;
+    case 3:
+        if (env->state != 5 || env->body_len == 0) {
+            return RX_IGNORED;
+        }
+        return RX_RECORD_FAST;
+    case 4:
+        if (env->state == 4) {
+            if (env->body_len == 0) {
+                return RX_IGNORED;
+            }
+            if (rx->rssi < PWR_TOUCH_RECORD_RSSI_MIN) {
+                d->reason = PWR_TOUCH_REASON_SHAPE; /* The stock classifier drops a weak 04/04 record. */
+                return RX_REJECT;
+            }
+            return RX_RECORD_BIND;
+        }
+        if (env->state == 5 && env->body_len == 2 && env->body[0] == 0x5A && env->body[1] == 0xA5) {
+            return RX_UNBIND;
+        }
+        return RX_IGNORED;
+    case 5:
+        if (env->state != 5 || env->body_len == 0 || env->body_len > PWR_TOUCH_MAX_AA_BODY) {
+            return RX_IGNORED;
+        }
+        return RX_FRAME;
+    case 8:
+        if (env->state == 5 && env->body_len == 0) {
+            return RX_KEEPALIVE;
+        }
+        return RX_IGNORED;
+    default:
+        return RX_IGNORED;
     }
-    return false;
 }
 
-/** Handles one received message. */
+/** Handles an admitted outer message. */
 static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_effects_t *out)
 {
-    pwr_touch_command_t cmd;  /* Decoded AA command. */
-    pwr_touch_diag_t diag;    /* Diagnostic of a rejection. */
-    adm_t kind;               /* Admission result. */
+    pwr_touch_envelope_t env; /* Decoded envelope. */
+    pwr_touch_diag_t diag;    /* Diagnostic of the admission. */
+    rx_class_t kind;          /* Admission result. */
     int64_t at;               /* Arrival time, never later than now. */
+    pwr_touch_command_t cmd;  /* Decoded AA command. */
+    int result;               /* Stock handler result. */
 
-    memset(&cmd, 0, sizeof(cmd));
-    kind = admit(s, rx, &cmd, &diag);
-    if (kind == ADM_REJECT) {
+    memset(&env, 0, sizeof(env));
+    kind = admit(s, rx, &diag, &env);
+    if (kind == RX_REJECT) {
         out->diag = diag;
         return;
     }
-    at = rx->arrival_us > now_us ? now_us : rx->arrival_us;
-    if (kind == ADM_BIND_REPLY) {
-        diag.reason = PWR_TOUCH_REASON_BIND_REPLY; /* Every message while binding is logged, the admitted reply too. */
+    if (kind == RX_IGNORED) {
         out->diag = diag;
-        /* Candidate accepted: the replaced peer stays installed until the candidate is. */
-        s->have_prev = s->have_peer;
-        s->prev = s->peer;
+        return; /* No stock receive case: a dropped shape never touches receive age, alive, or the miss counter. */
+    }
+    at = rx->arrival_us > now_us ? now_us : rx->arrival_us;
+    if (kind == RX_CONNECT) {
+        diag.reason = PWR_TOUCH_REASON_BIND_REPLY;
+        out->diag = diag;
+        if (s->wire_state == WIRE_LINKED) {
+            return; /* The stock connect handler acts only when the link state is not 5. */
+        }
+        if (env.body_len >= 1 && env.body[0] == 1) {
+            advert_append(s, rx->source);
+            return; /* A list append never connects. */
+        }
+        if (s->wire_state == WIRE_HELLO && s->have_peer) {
+            memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
+        }
+        s->generation++;
         s->have_peer = true;
         memcpy(s->peer.addr, rx->source, 6);
         s->peer.channel = rx->channel;
         s->peer_ready = false;
-        s->cand_pending = true;
-        s->generation++;
-        s->has_rx = false;
-        s->have_ka = false;
-        s->linkup_sent = false;
-        s->bcast_ready = false;
-        s->adv_on = false;
-        s->bind_deadline_us = 0;
-        s->dwell_due_us = 0;
-        s->transport_error = false;
-        out->peer.remove_broadcast = true;
+        memcpy(s->discovery, rx->source, 6);
+        s->alive = false;
+        s->have_rx = false;
+        s->keepalive_sent = false;
+        s->probe_strikes = 0;
+        s->lost_reported = false;
+        s->rec_pending = false;
+        s->hop_wait_ack = false;
+        s->hop_ok = false;
+        s->bind_deadline_us = now_us + PWR_TOUCH_HELLO_WINDOW_US;
+        s->hello_due_us = now_us;
         out->peer.add_peer = true;
         out->peer.peer = s->peer;
-        out->peer.generation = s->generation;
-        set_state(s, out, now_us, PWR_TOUCH_HELLO);
-        net_request(s, out, PWR_TOUCH_NET_BOUND, s->peer.channel, false);
-        out->publish = true;
+        out->peer.generation = s->generation; /* The broadcast peer stays installed. */
+        set_wire_state(s, out, WIRE_HELLO);
+        net_request(s, out, PWR_TOUCH_NET_RELEASE, 0);
+        publish(out);
         return;
     }
-    /* Channel follow: the bound peer arrived on another legal channel, so the router or the Touch moved. Store it and
-     * hold the same policy on the new channel. A bind reply is handled above and never follows. */
-    if (rx->channel != 0 && rx->channel != s->peer.channel && channel_legal(s, rx->channel)) {
-        s->peer.channel = rx->channel;
-        record_issue(s, out, PWR_TOUCH_REC_WRITE, &s->peer);
-        net_request(s, out, PWR_TOUCH_NET_BOUND, s->peer.channel, false);
+    if (s->wire_state == WIRE_LINKED) {
+        refresh_rx(s, out, at);
     }
-    /* An admitted peer frame refreshes presence. */
-    if (!s->has_rx || at > s->last_rx_us) {
-        s->last_rx_us = at;
-    }
-    if (!s->has_rx) {
-        out->publish = true;
-    }
-    s->has_rx = true;
+    out->diag = diag;
     switch (kind) {
-    case ADM_UNBIND:
-        do_unbind(s, out, now_us, false);
-        return;
-    case ADM_KEEPALIVE:
-        break;
-    case ADM_CRED: {
-        out->action.kind = PWR_TOUCH_ACT_CREDENTIALS;
-        out->action.arrival_us = rx->arrival_us;
-        pwr_touch_decode_credentials(rx->data + PWR_TOUCH_ENV_LEN, PWR_TOUCH_CRED_LEN, &out->action.cred);
-        if (s->state == PWR_TOUCH_HELLO && !s->linkup_sent) {
-            send_linkup(s, out, now_us);
+    case RX_LIST:
+        if (s->wire_state == WIRE_LINKED && list_has(env.body, s->own)) {
+            tx_add(out, PWR_TOUCH_TX_LIST, s->peer.addr);
         }
         break;
-    }
-    case ADM_FRAME:
-        apply_command(s, rx, &cmd, now_us, out);
+    case RX_KEEPALIVE:
+        break;
+    case RX_RECORD_FAST:
+        if (s->wire_state != WIRE_LINKED || env.body_len != PWR_TOUCH_CRED_LEN) {
+            break;
+        }
+        if (s->have_record && now_us - s->last_record_us < PWR_TOUCH_RECORD_FAST_US) {
+            break; /* The stock shared record gate. */
+        }
+        s->last_record_us = now_us;
+        s->have_record = true;
+        out->action.kind = PWR_TOUCH_ACT_RECORD;
+        out->action.arrival_us = rx->arrival_us;
+        memcpy(out->action.source, rx->source, 6);
+        memcpy(out->action.record, env.body, PWR_TOUCH_CRED_LEN);
+        diag_command(out, &(pwr_touch_command_t){.cmd = 0, .n = env.body_len}, PWR_TOUCH_REASON_ADMITTED);
+        break;
+    case RX_RECORD_BIND:
+        if (s->wire_state != WIRE_HELLO || env.body_len != PWR_TOUCH_CRED_LEN) {
+            break;
+        }
+        if (s->have_record && now_us - s->last_record_us < PWR_TOUCH_RECORD_BIND_US) {
+            break;
+        }
+        if (!addr_unicast(rx->source)) {
+            break; /* An unusable record MAC never links, as the stock record check requires a unicast MAC. */
+        }
+        s->last_record_us = now_us;
+        s->have_record = true;
+        s->rec_pending = true;
+        memcpy(s->rec_src, rx->source, 6);
+        s->rec_channel = env.body[PWR_TOUCH_CRED_LEN - 1]; /* Byte 108 of the record, not the receive channel. */
+        out->action.kind = PWR_TOUCH_ACT_RECORD;
+        out->action.arrival_us = rx->arrival_us;
+        memcpy(out->action.source, rx->source, 6);
+        memcpy(out->action.record, env.body, PWR_TOUCH_CRED_LEN);
+        diag_command(out, &(pwr_touch_command_t){.cmd = 0, .n = env.body_len}, PWR_TOUCH_REASON_ADMITTED);
+        break;
+    case RX_UNBIND:
+        if (s->wire_state != WIRE_LINKED) {
+            break;
+        }
+        drop_peer(s, out);
+        out->erase_record = true;
+        out->peer.add_broadcast = true;
+        break;
+    case RX_FRAME:
+        if (s->wire_state != WIRE_LINKED) {
+            break;
+        }
+        memset(&cmd, 0, sizeof(cmd));
+        if (pwr_touch_decode_dispatch(env.body, env.body_len, env.body_len, false, &cmd) != 0) {
+            out->diag.reason = PWR_TOUCH_REASON_UNKNOWN_CMD;
+            out->diag.cmd = env.body_len >= 2 ? env.body[1] : 0;
+            out->diag.declared_len = env.body_len;
+            break;
+        }
+        result = command_action(s, rx->arrival_us, &cmd, out);
+        (void)result; /* The ESP-NOW dispatcher discards the handler result. */
         break;
     default:
         break;
-    }
-    if (s->state == PWR_TOUCH_LOST) {
-        to_linked(s, out, now_us); /* Any admitted frame restores a lost link. */
     }
 }
 
@@ -1189,166 +1076,313 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
  * Events and timers
  * ---------------------------------------------------------------------------------------- */
 
-/** Handles the completion of an effect. */
+/** Handles a network manager status. */
+static void handle_net(pwr_touch_logic_t *s, const pwr_touch_net_t *net, int64_t now_us, pwr_touch_effects_t *out)
+{
+    bool changed = net->station_up != s->station_up || net->station_channel != s->station_channel ||
+                   net->conflict != s->net_conflict || net->channel != s->net_channel; /* Visible fields. */
+    uint8_t i; /* Legal list index. */
+
+    s->legal_count = net->legal_count > PWR_TOUCH_MAX_CHANNELS ? PWR_TOUCH_MAX_CHANNELS : net->legal_count;
+    for (i = 0; i < s->legal_count; i++) {
+        s->legal[i] = net->legal[i];
+    }
+    s->net_status_gen = net->generation;
+    s->net_ready = net->ready;
+    s->net_ok = net->channel_ok;
+    s->net_channel = net->channel;
+    s->station_up = net->station_up;
+    s->station_channel = net->station_channel;
+    s->net_conflict = net->conflict;
+    note_channel(s, net->channel);
+    if (s->wire_state == WIRE_ADVERT && s->hop_wait_ack && net->generation == s->net_gen) {
+        if (net->ready && net->channel_ok && net->channel == s->hop_channel) {
+            s->hop_wait_ack = false;
+            s->hop_ok = true;
+            s->advert_due_us = now_us;
+            s->hop_due_us = now_us + PWR_TOUCH_BIND_HOP_US;
+            advertise_hop(s, out, now_us);
+        } else if (!net->channel_ok || net->ready) {
+            s->hop_wait_ack = false; /* A failed hop sends nothing and waits for the next 200 ms tick. */
+            s->hop_ok = false;
+            s->hop_due_us = now_us + PWR_TOUCH_BIND_HOP_US;
+        }
+    }
+    if (s->wire_state == WIRE_ADVERT && s->legal_count != 0 && s->hop_channel == 0 && !s->hop_wait_ack) {
+        hop_request(s, out, 0); /* The legal list arrived after the window opened. */
+        s->hop_due_us = now_us + PWR_TOUCH_BIND_HOP_US;
+    }
+    if (changed) {
+        publish(out);
+    }
+}
+
+/** Handles a peer table completion. */
 static void handle_done(pwr_touch_logic_t *s, const pwr_touch_input_t *ev, int64_t now_us, pwr_touch_effects_t *out)
 {
     switch (ev->done) {
     case PWR_TOUCH_DONE_PEER_ADD:
-        if (ev->generation != s->generation || !s->have_peer || s->peer_ready) {
-            return; /* Stale or unexpected. */
+        if (ev->generation != s->generation || !s->have_peer) {
+            return;
         }
-        if (ev->ok) {
-            s->peer_ready = true;
-            s->transport_error = false;
-            if (s->cand_pending) {
-                s->cand_pending = false;
-                if (s->have_prev && !addr_eq(s->prev.addr, s->peer.addr)) {
-                    memcpy(out->peer.remove[out->peer.remove_count++], s->prev.addr, 6);
-                }
-                s->have_prev = false;
-                record_issue(s, out, PWR_TOUCH_REC_WRITE, &s->peer);
-            }
-            start_hello(s, out, now_us);
-        } else {
-            if (s->cand_pending) {
-                /* The candidate failed: restore the old peer, or disable without one. */
-                memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
-                s->cand_pending = false;
-                s->generation++;
-                s->have_peer = s->have_prev;
-                s->peer = s->prev;
-                s->peer_ready = false; /* The old peer was removed when the window opened: it is installed again below. */
-                s->have_prev = false;
-            } else {
-                s->have_peer = false; /* The stored record stays untouched. */
-                s->generation++;
-            }
+        if (!ev->ok) {
             s->transport_error = true;
-            if (s->have_peer) {
-                /* Install the old peer again; the hello follows the completion of that install. */
-                s->has_rx = false;
-                s->have_ka = false;
-                s->linkup_sent = false;
-                out->peer.add_peer = true;
-                out->peer.peer = s->peer;
-                out->peer.generation = s->generation;
-                set_state(s, out, now_us, PWR_TOUCH_HELLO);
-                net_request(s, out, PWR_TOUCH_NET_BOUND, s->peer.channel, true);
-            } else {
-                set_state(s, out, now_us, PWR_TOUCH_DISABLED);
-                net_request(s, out, PWR_TOUCH_NET_RELEASE, 0, false);
-            }
+            s->peer_ready = false;
+            s->alive = false;
+            give_up(s, out);
+            publish(out);
+            return;
         }
-        out->publish = true;
+        s->peer_ready = true;
+        s->transport_error = false;
+        if (s->wire_state == WIRE_HELLO) {
+            tx_add(out, PWR_TOUCH_TX_HELLO, s->discovery);
+            s->hello_due_us = now_us + PWR_TOUCH_HELLO_US;
+        }
+        publish(out);
         break;
     case PWR_TOUCH_DONE_BROADCAST_ADD:
-        if (s->state != PWR_TOUCH_BINDING || ev->generation != s->generation) {
+        if (ev->generation != s->generation) {
             return;
         }
         if (ev->ok) {
             s->bcast_ready = true;
-            if (s->bind_phase == PHASE_DWELL || s->bind_phase == PHASE_KEEP) {
-                advertise(s, out, now_us);
+            if (s->wire_state == WIRE_ADVERT) {
+                advertise_hop(s, out, now_us);
             }
         } else {
             s->transport_error = true;
-            end_bind(s, out, now_us);
+            if (s->wire_state == WIRE_ADVERT) {
+                give_up(s, out);
+            }
         }
         break;
     case PWR_TOUCH_DONE_RECORD:
-        if (s->rec_kind == PWR_TOUCH_REC_NONE || ev->generation != s->rec_gen) {
-            return; /* A newer intent replaced this one. */
-        }
-        s->rec_inflight = false;
-        if (ev->ok) {
-            s->saved = s->rec_kind == PWR_TOUCH_REC_WRITE;
-            s->rec_kind = PWR_TOUCH_REC_NONE;
-            s->rec_retry_us = 0;
-        } else {
-            s->rec_retry_us = now_us + PWR_TOUCH_RECORD_RETRY_US;
-        }
-        out->publish = true;
+        s->persist_pending = false;
+        s->persist_error = !ev->ok;
+        s->have_saved = ev->ok ? s->have_saved : false;
+        publish(out);
         break;
     default:
         break;
     }
 }
 
-/** Handles a new network status outside the bind window. */
-static void handle_net(pwr_touch_logic_t *s, const pwr_touch_net_t *net, int64_t now_us, pwr_touch_effects_t *out)
+/** Opens or restarts the bind window. */
+static void bind_start(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
 {
-    bool changed = net->conflict != s->net.conflict || net->station_up != s->net.station_up ||
-                   net->station_channel != s->net.station_channel; /* Visible fields changed. */
-
-    s->net = *net;
-    if (s->net.legal_count > PWR_TOUCH_MAX_CHANNELS) {
-        s->net.legal_count = PWR_TOUCH_MAX_CHANNELS;
+    if (s->wire_state == WIRE_HELLO) {
+        return; /* Event 0 is not accepted during a hello round. */
     }
-    if (s->state == PWR_TOUCH_BINDING) {
-        bind_net(s, out, now_us);
+    if (s->have_peer) {
+        memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
     }
-    if (changed) {
-        out->publish = true;
-    }
+    s->generation++;
+    out->peer.generation = s->generation;
+    out->peer.add_broadcast = true;
+    s->bcast_ready = false;
+    s->have_peer = false;
+    s->peer_ready = false;
+    s->alive = false;
+    s->have_rx = false;
+    s->keepalive_sent = false;
+    s->probe_strikes = 0;
+    s->lost_reported = false;
+    s->rec_pending = false;
+    memset(s->peer.addr, 0xFF, sizeof(s->peer.addr));
+    memset(s->discovery, 0xFF, sizeof(s->discovery));
+    advert_clear(s);
+    s->bind_start_us = now_us;
+    s->bind_deadline_us = now_us + PWR_TOUCH_BIND_WINDOW_US;
+    s->hop_index = 0;
+    s->hop_wait_ack = false;
+    s->hop_ok = false;
+    s->hop_channel = 0;
+    s->hop_due_us = now_us + PWR_TOUCH_BIND_HOP_US;
+    s->advert_due_us = now_us;
+    set_wire_state(s, out, WIRE_ADVERT);
+    hop_request(s, out, 0);
+    publish(out);
 }
 
-/** Runs every due timer once. */
+/** Local unbind: one unbind message, then the peer association is gone. */
+static void local_unbind(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
+{
+    bool had_peer = s->have_peer; /* A peer exists at entry. */
+    bool had_saved = s->have_saved; /* A durable record may exist. */
+
+    if (!had_peer && !had_saved && s->wire_state == WIRE_IDLE) {
+        return; /* Already unbound. */
+    }
+    if (had_peer && s->peer_ready) {
+        tx_add(out, PWR_TOUCH_TX_UNBIND, s->peer.addr);
+    }
+    drop_peer(s, out);
+    out->peer.add_broadcast = true;
+    out->erase_record = true;
+    net_request(s, out, PWR_TOUCH_NET_RELEASE, 0);
+    publish(out);
+}
+
+/** Runs the bind and hello timers. */
 static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t *out)
 {
-    if (s->state == PWR_TOUCH_BINDING) {
-        bind_timers(s, out, now_us);
-    } else if (s->state == PWR_TOUCH_HELLO && s->peer_ready) {
-        if (now_us - s->hello_us >= PWR_TOUCH_HELLO_RETRY_US) {
-            start_hello(s, out, now_us); /* One retry, however late the wake. */
-        } else if (!s->linkup_sent && now_us - s->hello_us >= PWR_TOUCH_LINKUP_FALLBACK_US) {
-            send_linkup(s, out, now_us);
+    if (s->wire_state == WIRE_ADVERT) {
+        if (now_us >= s->bind_deadline_us) {
+            give_up(s, out);
+            return;
         }
-    } else if (s->state == PWR_TOUCH_LINKED && s->has_rx && now_us - s->last_rx_us >= PWR_TOUCH_LOST_AFTER_US) {
-        set_state(s, out, now_us, PWR_TOUCH_LOST);
-        net_request(s, out, PWR_TOUCH_NET_BOUND, s->peer.channel, true); /* One request per loss episode: LOST is left only by a frame. */
-        out->publish = true;
+        if (!s->hop_wait_ack && now_us >= s->hop_due_us) {
+            uint8_t next = 0; /* Next position. */
+
+            if (s->legal_count != 0) {
+                next = (uint8_t)((s->hop_index + 1u) % s->legal_count);
+            }
+            hop_request(s, out, next);
+            s->hop_due_us = now_us + PWR_TOUCH_BIND_HOP_US;
+        }
+        advertise_hop(s, out, now_us);
+        return;
     }
-    if ((s->state == PWR_TOUCH_LINKED || s->state == PWR_TOUCH_LOST) && s->have_ka &&
-        now_us - s->ka_us >= PWR_TOUCH_KEEPALIVE_US) {
-        tx_add(out, PWR_TOUCH_TX_KEEPALIVE, s->peer.addr);
-        s->ka_us = now_us;
+    if (s->wire_state == WIRE_HELLO) {
+        if (now_us >= s->bind_deadline_us) {
+            give_up(s, out);
+            return;
+        }
+        if (s->peer_ready && now_us >= s->hello_due_us) {
+            tx_add(out, PWR_TOUCH_TX_HELLO, s->discovery);
+            s->hello_due_us += PWR_TOUCH_HELLO_US;
+            if (s->hello_due_us <= now_us) {
+                s->hello_due_us = now_us + PWR_TOUCH_HELLO_US;
+            }
+        }
+        return;
     }
-    if (s->rec_kind != PWR_TOUCH_REC_NONE && !s->rec_inflight && now_us >= s->rec_retry_us) {
-        s->rec_inflight = true;
-        out->record.kind = s->rec_kind;
-        out->record.peer = s->rec_peer;
-        out->record.generation = s->rec_gen;
+    if (s->wire_state != WIRE_LINKED || !s->peer_ready) {
+        return;
     }
-    if (s->have_http && s->state != PWR_TOUCH_LINKED &&
-        now_us - s->http_last_us >= PWR_TOUCH_HTTP_PRESENT_US) {
-        update_pause(s, out, now_us); /* The HTTP presence window ended: the Touch is unreachable without the link. */
+    if (s->alive) {
+        if (!s->have_rx || now_us - s->last_rx_us >= PWR_TOUCH_LOST_AFTER_US) {
+            s->alive = false;
+            s->probe_strikes = 0;
+            s->lost_reported = false;
+            s->probe_due_us = now_us;
+            publish(out);
+        } else if (!s->keepalive_sent || now_us - s->last_keepalive_us >= PWR_TOUCH_KEEPALIVE_US) {
+            tx_add(out, PWR_TOUCH_TX_KEEPALIVE, s->peer.addr);
+            s->keepalive_sent = true;
+            s->last_keepalive_us = now_us;
+        }
+    }
+    if (!s->alive && now_us >= s->probe_due_us) {
+        tx_add(out, PWR_TOUCH_TX_PROBE, s->peer.addr);
+        if (s->probe_strikes < PWR_TOUCH_PROBE_STRIKES) {
+            s->probe_strikes++;
+        }
+        if (s->probe_strikes >= PWR_TOUCH_PROBE_STRIKES && !s->lost_reported) {
+            s->lost_reported = true;
+            publish(out);
+        }
+        s->probe_due_us = now_us + PWR_TOUCH_PROBE_US;
     }
 }
 
-/** Handles one event. */
+/** Handles one raw HTTP AA frame. It changes no link state and sends nothing. */
+void pwr_touch_logic_http_frame(pwr_touch_logic_t *s, const uint8_t *frame, size_t available, int64_t arrival_us,
+                                pwr_touch_effects_t *out)
+{
+    pwr_touch_command_t cmd;  /* Decoded AA command. */
+    pwr_touch_reason_t why;   /* AA validation result. */
+    uint8_t frame_len;        /* Logical length, modulo 256 as the stock parser receives it. */
+    int result;               /* Stock handler result. */
+
+    fx_clear(out);
+    frame_len = (uint8_t)(available & 0xFFu);
+    if (!aa_validate(frame, available, frame_len, &why)) {
+        out->diag.reason = why;
+        out->diag.type = 5;
+        out->diag.state = 5;
+        out->diag.cmd = frame != NULL && available >= 2 ? frame[1] : 0;
+        out->diag.declared_len = (uint16_t)available;
+        out->handler_result = -1;
+        out->handler_result_valid = true;
+        return;
+    }
+    result = pwr_touch_decode_dispatch(frame, available, frame_len, true, &cmd);
+    if (result != 0) {
+        out->diag.reason = PWR_TOUCH_REASON_UNKNOWN_CMD;
+        out->diag.type = 5;
+        out->diag.state = 5;
+        out->diag.cmd = frame[1];
+        out->diag.declared_len = (uint16_t)available;
+        out->handler_result = -1;
+        out->handler_result_valid = true;
+    } else {
+        out->handler_result = command_action(s, arrival_us, &cmd, out);
+        out->handler_result_valid = true;
+    }
+    if (!s->have_http || arrival_us > s->http_last_us) {
+        s->http_last_us = arrival_us > 0 ? arrival_us : 0;
+    }
+    if (!s->have_http) {
+        publish(out);
+    }
+    s->have_http = true;
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Public state machine
+ * ---------------------------------------------------------------------------------------- */
+
+void pwr_touch_logic_init(pwr_touch_logic_t *s, const pwr_touch_peer_t *stored_or_null, int64_t now_us)
+{
+    memset(s, 0, sizeof(*s));
+    s->generation = 1;
+    s->boot_us = now_us;
+    s->boot_pending = true;
+    memset(s->discovery, 0xFF, sizeof(s->discovery));
+    memset(s->peer.addr, 0xFF, sizeof(s->peer.addr));
+    advert_clear(s);
+    if (stored_or_null != NULL) {
+        s->wire_state = WIRE_LINKED;
+        s->have_peer = true;
+        s->peer = *stored_or_null;
+        s->have_saved = true;
+        s->alive = true;
+        s->have_rx = true;
+        s->last_rx_us = now_us;
+        s->channel = stored_or_null->channel;
+        s->keepalive_sent = false;
+    } else {
+        s->wire_state = WIRE_IDLE;
+    }
+}
+
+void pwr_touch_logic_set_own(pwr_touch_logic_t *s, const uint8_t addr[6])
+{
+    memcpy(s->own, addr, 6);
+    s->have_own = true;
+}
+
 void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event, int64_t now_us,
                            pwr_touch_effects_t *out)
 {
     fx_clear(out);
-    if (event->kind == PWR_TOUCH_EV_HTTP_FRAME || event->kind == PWR_TOUCH_EV_HTTP_CONTACT) {
-        /* An HTTP event maps to an action and the presence, never to a link change: no boot flush and no link timer, so
-         * it neither changes the link nor sends. Only a frame that decodes counts as a contact. */
-        bool contact = true; /* The contact counts. */
-        int64_t at;          /* Arrival time of the contact. */
-
-        if (event->kind == PWR_TOUCH_EV_HTTP_FRAME) {
-            contact = handle_http_frame(s, &event->rx, out);
-            at = event->rx.arrival_us;
-        } else {
-            at = event->contact_us;
-        }
-        if (contact) {
-            http_contact(s, out, at > now_us ? now_us : at, now_us);
-        }
-        out->generation = s->generation;
+    if (event->kind == PWR_TOUCH_EV_HTTP_FRAME) {
+        pwr_touch_logic_http_frame(s, event->rx.data, event->rx.length, event->rx.arrival_us, out);
         return;
     }
-    flush_boot(s, out, now_us);
+    if (event->kind == PWR_TOUCH_EV_HTTP_CONTACT) {
+        if (!s->have_http || event->contact_us > s->http_last_us) {
+            s->http_last_us = event->contact_us;
+        }
+        if (!s->have_http) {
+            publish(out);
+        }
+        s->have_http = true;
+        return;
+    }
+    flush_boot(s, out);
     switch (event->kind) {
     case PWR_TOUCH_EV_RX:
         handle_rx(s, &event->rx, now_us, out);
@@ -1360,36 +1394,27 @@ void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event,
         bind_start(s, out, now_us);
         break;
     case PWR_TOUCH_EV_UNBIND:
-        do_unbind(s, out, now_us, true);
+        local_unbind(s, out);
         break;
     case PWR_TOUCH_EV_DONE:
         handle_done(s, event, now_us, out);
         break;
     case PWR_TOUCH_EV_PREFERENCE:
-        if (s->prefer_touch != event->ok) {
-            s->prefer_touch = event->ok;
-            if (s->have_peer && s->peer_ready && s->state != PWR_TOUCH_BINDING) {
-                net_request(s, out, PWR_TOUCH_NET_BOUND, s->peer.channel, true);
-            }
-        }
+        s->prefer_touch = event->ok; /* Retained for settings compatibility; stock channel policy ignores it. */
         break;
     default:
         break;
     }
     run_timers(s, now_us, out);
-    out->generation = s->generation;
 }
 
-/** Runs every due timer once. */
 void pwr_touch_logic_tick(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t *out)
 {
     fx_clear(out);
-    flush_boot(s, out, now_us);
+    flush_boot(s, out);
     run_timers(s, now_us, out);
-    out->generation = s->generation;
 }
 
-/** Returns the earliest due time. */
 int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
 {
     int64_t t = INT64_MAX; /* Earliest due time so far. */
@@ -1397,67 +1422,72 @@ int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
     if (s->boot_pending) {
         t = s->boot_us;
     }
-    switch (s->state) {
-    case PWR_TOUCH_BINDING:
+    switch (s->wire_state) {
+    case WIRE_ADVERT:
         if (s->bind_deadline_us < t) {
             t = s->bind_deadline_us;
         }
-        if ((s->bind_phase == PHASE_DWELL || s->bind_phase == PHASE_RETRY) && s->dwell_due_us < t) {
-            t = s->dwell_due_us;
+        if (s->hop_due_us < t) {
+            t = s->hop_due_us;
         }
-        if ((s->bind_phase == PHASE_DWELL || s->bind_phase == PHASE_KEEP) && s->adv_on && s->bcast_ready &&
-            s->adv_due_us < t) {
-            t = s->adv_due_us;
+        if (s->hop_ok && s->bcast_ready && s->advert_due_us < t) {
+            t = s->advert_due_us;
         }
         break;
-    case PWR_TOUCH_HELLO:
-        if (s->peer_ready) {
-            if (s->hello_us + PWR_TOUCH_HELLO_RETRY_US < t) {
-                t = s->hello_us + PWR_TOUCH_HELLO_RETRY_US;
+    case WIRE_HELLO:
+        if (s->bind_deadline_us < t) {
+            t = s->bind_deadline_us;
+        }
+        if (s->peer_ready && s->hello_due_us < t) {
+            t = s->hello_due_us;
+        }
+        break;
+    case WIRE_LINKED:
+        if (s->alive) {
+            if (s->have_rx && s->last_rx_us + PWR_TOUCH_LOST_AFTER_US < t) {
+                t = s->last_rx_us + PWR_TOUCH_LOST_AFTER_US;
             }
-            if (!s->linkup_sent && s->hello_us + PWR_TOUCH_LINKUP_FALLBACK_US < t) {
-                t = s->hello_us + PWR_TOUCH_LINKUP_FALLBACK_US;
+            if (!s->keepalive_sent) {
+                t = 0; /* The first keepalive of a restored or new link is due immediately. */
+            } else if (s->last_keepalive_us + PWR_TOUCH_KEEPALIVE_US < t) {
+                t = s->last_keepalive_us + PWR_TOUCH_KEEPALIVE_US;
             }
+        } else if (s->probe_due_us < t) {
+            t = s->probe_due_us;
         }
         break;
-    case PWR_TOUCH_LINKED:
-        if (s->has_rx && s->last_rx_us + PWR_TOUCH_LOST_AFTER_US < t) {
-            t = s->last_rx_us + PWR_TOUCH_LOST_AFTER_US;
-        }
-        /* Fall through. */
-    case PWR_TOUCH_LOST:
-        if (s->have_ka && s->ka_us + PWR_TOUCH_KEEPALIVE_US < t) {
-            t = s->ka_us + PWR_TOUCH_KEEPALIVE_US;
-        }
-        break;
-    case PWR_TOUCH_DISABLED:
     default:
         break;
-    }
-    if (s->rec_kind != PWR_TOUCH_REC_NONE && !s->rec_inflight && s->rec_retry_us < t) {
-        t = s->rec_retry_us;
-    }
-    if (s->have_http && s->state != PWR_TOUCH_LINKED && !s->reported_lost &&
-        s->http_last_us + PWR_TOUCH_HTTP_PRESENT_US < t) {
-        t = s->http_last_us + PWR_TOUCH_HTTP_PRESENT_US; /* The HTTP presence window keeps the pause off until then. */
     }
     return t;
 }
 
-/** Copies the state for publication. */
 void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_touch_snapshot_t *out)
 {
-    int64_t age; /* Age of the last admitted frame or HTTP contact in microseconds. */
+    int64_t age; /* Age in microseconds. */
 
     memset(out, 0, sizeof(*out));
-    out->state = s->state;
+    switch (s->wire_state) {
+    case WIRE_ADVERT:
+        out->state = PWR_TOUCH_BINDING;
+        break;
+    case WIRE_HELLO:
+        out->state = PWR_TOUCH_HELLO;
+        break;
+    case WIRE_LINKED:
+        out->state = PWR_TOUCH_LINKED;
+        break;
+    default:
+        out->state = PWR_TOUCH_DISABLED;
+        break;
+    }
     out->have_peer = s->have_peer;
-    out->reachable = reachable_at(s, now_us);
     if (s->have_peer) {
         memcpy(out->peer, s->peer.addr, 6);
-        out->channel = s->peer.channel;
+        out->channel = s->channel != 0 ? s->channel : s->peer.channel;
     }
-    if (s->has_rx && s->have_peer) {
+    out->reachable = s->wire_state == WIRE_LINKED && s->alive;
+    if (s->have_rx) {
         age = now_us - s->last_rx_us;
         if (age < 0) {
             age = 0;
@@ -1473,27 +1503,61 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
         out->have_http = true;
         out->http_age_ds = (uint32_t)((age + 50000) / 100000);
     }
-    out->bed_limit_seen = s->bed_limit_seen;
-    out->nozzle_limit_seen = s->nozzle_limit_seen;
-    out->bed_limit_raw = s->bed_limit_raw;
-    out->nozzle_limit_raw = s->nozzle_limit_raw;
-    out->wifi_channel = s->net.station_up ? s->net.station_channel : 0;
-    out->channel_conflict = s->net.conflict && s->state != PWR_TOUCH_DISABLED && s->state != PWR_TOUCH_BINDING;
-    out->persist_ok = s->rec_kind == PWR_TOUCH_REC_NONE;
+    out->wifi_channel = s->station_up ? s->station_channel : 0;
+    out->channel_conflict = s->net_conflict && (s->wire_state == WIRE_LINKED || s->wire_state == WIRE_HELLO);
+    out->persist_ok = !s->persist_pending && !s->persist_error;
     if (s->transport_error) {
         out->error = PWR_TOUCH_ERR_TRANSPORT;
-    } else if (s->rec_kind == PWR_TOUCH_REC_ERASE) {
-        out->error = PWR_TOUCH_ERR_ERASE;
-    } else if (s->rec_kind == PWR_TOUCH_REC_WRITE) {
-        out->error = PWR_TOUCH_ERR_PERSIST;
-    } else if (out->channel_conflict && !out->reachable) {
-        out->error = PWR_TOUCH_ERR_CONFLICT; /* ESP-NOW diagnostics only: an HTTP contact makes them harmless. */
-    } else if (s->state == PWR_TOUCH_LOST && !out->reachable) {
+    } else if (s->persist_error || s->persist_pending) {
+        out->error = s->have_saved ? PWR_TOUCH_ERR_PERSIST : PWR_TOUCH_ERR_ERASE;
+    } else if (s->wire_state == WIRE_LINKED && !s->alive) {
         out->error = PWR_TOUCH_ERR_LOST;
+    } else if (out->channel_conflict && !out->reachable) {
+        out->error = PWR_TOUCH_ERR_CONFLICT;
     }
 }
 
-bool pwr_touch_action_expired(const pwr_touch_action_t *action, int64_t now_us)
+void pwr_touch_logic_record_applied(pwr_touch_logic_t *s, bool accepted, int64_t now_us, pwr_touch_effects_t *out)
 {
-    return now_us - action->arrival_us >= PWR_CMD_DEADLINE_US;
+    fx_clear(out);
+    if (!s->rec_pending) {
+        return;
+    }
+    s->rec_pending = false;
+    if (!accepted) {
+        publish(out); /* State 4 stays active until its own 20 s timeout. */
+        return;
+    }
+    tx_add(out, PWR_TOUCH_TX_LINKUP, s->rec_src);
+    s->have_peer = true;
+    memcpy(s->peer.addr, s->rec_src, 6);
+    s->peer.channel = s->rec_channel;
+    s->peer_ready = true;
+    memset(s->discovery, 0xFF, sizeof(s->discovery));
+    s->alive = true;
+    s->have_rx = true;
+    s->last_rx_us = now_us;
+    s->keepalive_sent = false;
+    s->probe_strikes = 0;
+    s->lost_reported = false;
+    s->bind_deadline_us = 0;
+    s->have_saved = true;
+    s->persist_pending = true;
+    s->persist_error = false;
+    s->generation++;
+    set_wire_state(s, out, WIRE_LINKED);
+    publish(out);
+}
+
+void pwr_touch_logic_alive_lost(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t *out)
+{
+    fx_clear(out);
+    if (s->wire_state != WIRE_LINKED || !s->alive) {
+        return;
+    }
+    s->alive = false;
+    s->probe_strikes = 0;
+    s->lost_reported = false;
+    s->probe_due_us = now_us;
+    publish(out);
 }

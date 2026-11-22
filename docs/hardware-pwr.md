@@ -68,9 +68,11 @@ Part markings below are read from those photos.
 | Meter | UART1, TX GPIO2, RX GPIO3 | HLW8110 command set, 9600 8E1 | Decoded |
 | Status LED | GPIO4 | One WS2812-style RGB pixel through SPI2 (MOSI only, 6 MHz, one SPI byte per LED bit: `0xF0` for one, `0xC0` for zero), colour order G, R, B. Colour hook at 0x4200b93a, 24 SPI bytes per pixel. | Decoded from the stock colour hook (it sends the channels green, red, blue). The part is inferred. Gap G1 |
 
-Button actions from the manual:
+Button actions from the manual (labels below are manual unless marked decoded):
 
-- Hold about 3 s: bind mode, blue pulse.
+- Hold about 3 s: bind mode, blue pulse. Decoded: the firmware threshold is a 2 s hold. At that count
+  (`FUN_ram_420073e4`, counter 2000 ms) the loop sets event-group bit 0x01, and `com_task` injects link event 0
+  through `FUN_ram_4200a5ba`. The manual rounds this to about 3 s.
 - Double-click: switch the 220 V output on.
 - Hold about 8 s: factory reset, red pulse.
 
@@ -244,28 +246,34 @@ Observed on 2026-11-05 with a passive ESP32-S3 sniffer.
 
 | Step | Frame | Protected | Size |
 |---|---|---|---|
-| 1 | PWR to broadcast: bind advertisement, about every 2.2 s for about 5 s after the Bind button | No | 132 B frame, 89 B ESP-NOW body |
-| 2 | Touch to broadcast: reply | No | 55 B frame, 12 B body |
-| 3 | PWR to Touch | Yes | 71 B |
-| 4 | Touch to PWR | Yes | 174 B, the largest frame seen |
+| 1 | PWR to broadcast: 01/01 bind advertisement, one every 200 ms while the country channels are swept in ascending cyclic order, for 20 s from the 2 s hold (decoded). A fixed channel therefore sees one every nchan x 200 ms: 2.2 s for 11 channels. | No | 132 B frame, 89 B ESP-NOW body |
+| 2 | Touch to PWR: 00/01 connect request. The 802.11 receiver address is broadcast; the ESP-NOW transport destination is the PWR STA MAC (decoded). | No | 55 B frame, 12 B body |
+| 3 | PWR to Touch: 04/04 hello, every 200 ms until the record arrives (decoded) | Yes | 71 B |
+| 4 | Touch to PWR: 04/04 credential record | Yes | 174 B, the largest frame seen |
 | 5 | Periodic traffic starts | Yes | See below |
 
 Plaintext bodies:
 
-- Advertisement: `01 01 e1 ce 0f`, six `ff` bytes, `4d`, then zeros. The `ff` bytes match an empty peer MAC.
-- Reply: `00 01 e0 d8 01`, the PWR STA MAC, `00`. The reply names the PWR that it accepts.
+- Advertisement: `01 01 e1 ce 0f`, six `ff` bytes, `4d`, then the 77-byte body. The `ff` bytes match an empty
+  peer MAC. The body is a count, up to ten deduplicated Touch MACs, and a zero remainder; it is all zero when the
+  window opens and grows when a Touch sends a 00/01 with first body byte 1 (decoded).
+- Reply: `00 01 e0 d8 01`, the PWR STA MAC, `00`. The reply names the PWR that it accepts. The PWR requires the
+  ESP-NOW transport destination and envelope bytes 5 to 10 to equal its own station MAC; a broadcast transport
+  destination is rejected (decoded).
 
 Both bodies use a 12-byte header: type, state, recipient magic (`E0` PWR, `E1` Touch), sender class
-(`CE` PWR, `D8` Touch), flags, destination MAC, body length. The advertisement body is 77 zero bytes.
-The full message sequence is in [DESIGN.md](../products/pwr/DESIGN.md#81-protocol-summary). A clean-room emulator
-confirmed it against the owner's Touch on 2026-11-05.
+(`CE` PWR, `D8` Touch), flags, destination MAC, body length. The full message sequence is in
+[DESIGN.md](../products/pwr/DESIGN.md#81-protocol-summary). A clean-room emulator confirmed it against the owner's
+Touch on 2026-11-05. The 20 s window is decoded from the state-1 timeout (`+0x30` = 20000 ms from the trigger);
+the capture's roughly 5 s is the operator delay before the Touch answered.
 
 After step 2, the CCMP packet number of both devices restarts at 1. Before the bind they were at 143 and
 597. A packet number restart occurs when a new peer security association is created, so the bind
 recreates the encrypted link.
 
-The 174 B frame carries the Touch Wi-Fi details: a 12-byte header and a 103-byte body (SSID 33,
-password 65, u32, flag). Decoded from the Touch image, and confirmed by size in the emulator test.
+The 174 B frame carries the Touch Wi-Fi details: a 12-byte header and a 103-byte body (SSID field 33 bytes,
+password field 65 bytes, a 32-bit value at offset 104 with no decoded reader, and the station channel in
+byte 108). Decoded from the stock image and the Touch image, and confirmed by size in the emulator test.
 
 ### Steady-state traffic
 
@@ -279,8 +287,12 @@ password 65, u32, flag). Decoded from the Touch image, and confirmed by size in 
 Encrypted messages add 16 bytes to the 43 bytes of plaintext overhead.
 
 All steady-state frames are CCMP-protected. The PWR advertisement appeared on channel 3 in one capture
-and on channel 1 in the successful capture. The `esp_bind` record stores a channel value, so the link
-probably follows the Touch Wi-Fi channel. This is not verified.
+and on channel 1 in the successful capture. Decoded: during bind the link sets the next country channel
+(`esp_wifi_set_channel(schan + k)`, ascending cyclic) before each 200 ms advertisement, so a capture sees
+different channels. Outside bind there is no channel stepping. Byte 108 of `esp_bind` is the station
+channel: the Wi-Fi init applies it with `esp_wifi_set_channel` and stores the same value as the link's
+current channel (`0x42004d58`). The link therefore follows the Touch Wi-Fi channel; this is decoded, not
+inferred.
 
 ## NVS records
 
@@ -288,7 +300,7 @@ Namespace `nvs`, observed on the owner's unit. Wi-Fi driver settings are not sto
 
 | Key | Size | Content |
 |---|---|---|
-| `esp_bind` | 109 B | Peer MAC (0-5), 32 B string (6-37), 64 B string (38-101), 32-bit value at 104 (channel), byte 108 (state) |
+| `esp_bind` | 109 B | Peer MAC (0-5), SSID field 33 B (6-38), password field 65 B (39-103), 32-bit value at 104 (no decoded reader), station channel at 108 |
 | `pwr_config` | 20 B | Switch and mode settings, then two 32-bit countdown values (60 s default) |
 | `power` | 4 B | Relay or energy state |
 | `wifi_ap` | 98 B | SoftAP SSID and password |
@@ -296,10 +308,13 @@ Namespace `nvs`, observed on the owner's unit. Wi-Fi driver settings are not sto
 
 Notes:
 
-- The `esp_bind` strings are the Wi-Fi SSID and password from the Touch, as inferred from the layout.
-- The default `esp_bind` has MAC `ff:ff:ff:ff:ff:ff` and state 1.
-- Byte 108 is not a reliable bind flag. It was 2 on a bound unit and 1 after an unbind. A successful
-  re-bind on 2026-11-05 then left `esp_bind` unchanged at state 1.
+- The `esp_bind` strings are the Wi-Fi SSID and password from the Touch, decoded: the record apply copies them to
+  the station configuration (`FUN_ram_4200478a`), and the cmd 8 handler writes both fields into the same blob
+  (`FUN_ram_42004984`). The layout inference and the decoded writers agree.
+- The default `esp_bind` has MAC `ff:ff:ff:ff:ff:ff` and channel byte 1.
+- Byte 108 is the station channel, not a bind flag. The Wi-Fi init applies it with `esp_wifi_set_channel` and copies
+  it to the link's current channel. Unbind resets it to 1. The observed value 2 on a bound unit and 1 after an unbind
+  agree with that role; the binding state itself lives in link RAM, not in this byte.
 - `pwr_config` byte 2 changed from 1 to 2 at that bind. The phase 5 decode shows that this byte is the stock countdown
   control (1 run, 2 pause by the Touch, 3 pause by the web), set by cmd 2 selector 2. The earlier reading as a work mode
   was an inference; the Touch showed no difference for it.
@@ -327,7 +342,8 @@ To repeat the capture:
    is not at offset 24.
 4. Hop channels 1 to 13 at 250 ms until the first match, then hold the channel. The link channel is not
    known in advance.
-5. Unbind on the Touch, open Add Panda PWR, then hold Bind on the PWR for about 3 s.
+5. Unbind on the Touch, open Add Panda PWR, then hold Bind on the PWR for about 2 s (the decoded threshold; the
+   manual says about 3 s).
 
 Keep the sniffer near both devices. A capture held on channel 3 saw the advertisement but no Touch
 reply, and that bind did not complete. The cause was not isolated.
@@ -343,6 +359,7 @@ reply, and that bind did not complete. The cause was not isolated.
 ## Not established
 
 - Header byte 4 (flags). The cmd 3 bit 0 is the Touch switch next to that temperature; the open firmware echoes it unchanged.
-- Meaning of `esp_bind` byte 108 and the full `pwr_config` layout.
+- Meaning of the 32-bit value at `esp_bind` offset 104 and the full `pwr_config` layout. Byte 108 is decoded as the
+  station channel.
 - The open hardware gaps of the firmware (G1, G2, G3, G5, G12, G14, G16) are in
   [DESIGN.md](../products/pwr/DESIGN.md#17-open-gaps).

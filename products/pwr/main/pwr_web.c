@@ -3,9 +3,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Power extension web parts: the "power" member of the state document, the family flags of /api/info, and the
- * power commands of POST /api/command. The core web module calls them through the pd_ext.h hooks.
- * Owner: PWR integration. Contract: phase3-contract.md sections 3 and 7, products/pwr/API.md.
+ * Power extension web parts: the "power" member of the state document, the family flags of /api/info, the power
+ * commands of POST /api/command, and the two Panda Touch HTTP routes. The core web module calls them through the
+ * pd_ext.h hooks. POST /cmd reads the whole body into the stock 4096-byte static buffer, dispatches it through the
+ * owner, and replies only after the owner applied the action. GET /get_power returns the owner's ordered 67-byte
+ * status frame. Neither route adds a header that the stock reply does not have.
+ * Owner: PWR integration. Contract: parity-plan.md P9, products/pwr/API.md.
  */
 #include <math.h>
 #include <stdint.h>
@@ -13,22 +16,26 @@
 #include <string.h>
 
 #include "cJSON.h"
-#include "lwip/sockets.h"
-
-#include "esp_timer.h"
 
 #include "pd.h"
 #include "pd_ext.h"
 #include "pd_web_internal.h"
 #include "pwr_control.h"
 #include "pwr_history.h"
-#include "pwr_touch.h"
 #include "pwr_touch_logic.h"
 
-/** Largest countdown in seconds. */
-#define CMD_COUNTDOWN_MAX 86400
 /** Largest JSON body of GET /api/power/history: 60 entries of "6553.4," plus the fixed members. */
 #define PWR_HISTORY_JSON_MAX (PWR_HISTORY_LEN * 8u + 64u)
+/** Receive buffer of POST /cmd: the stock firmware's fixed 4096-byte web buffer. */
+#define PWR_WEB_CMD_BUF 4096u
+/** Exact body of the stock 408 reply: "Server closed this connection", 29 bytes. */
+#define PWR_WEB_TIMEOUT_BODY "Server closed this connection"
+/** Length of PWR_WEB_TIMEOUT_BODY. */
+#define PWR_WEB_TIMEOUT_LEN 29u
+/** Exact body of the stock 405 reply: "Specified method is invalid for this resource", 45 bytes. */
+#define PWR_WEB_METHOD_BODY "Specified method is invalid for this resource"
+/** Length of PWR_WEB_METHOD_BODY. */
+#define PWR_WEB_METHOD_LEN 45u
 
 /** Adds a number rounded to a fixed scale (10, 100, 1000, ...), or null when ok is false. Returns false on allocation failure. */
 static bool add_num_or_null(cJSON *object, const char *key, bool ok, double value, double scale)
@@ -190,7 +197,10 @@ static bool add_touch(cJSON *power, const pwr_snapshot_t *s)
 
 bool pwr_state_add_json(cJSON *root, const pwr_snapshot_t *s)
 {
-    static const char *const cd_names[] = {"idle", "running", "paused"}; /* Wire names of pwr_cd_state_t. */
+    /* The presentation word is a projection of the raw stock control, not a second countdown state. */
+    const char *countdown = s->countdown_ctl == 1u ? "running"
+                            : (s->countdown_ctl == 2u || s->countdown_ctl == 3u) ? "paused"
+                                                                                : "idle";
     cJSON *power = cJSON_AddObjectToObject(root, "power"); /* Power object. */
     bool ok = power != NULL;                               /* True while no allocation failed. */
 
@@ -198,7 +208,9 @@ bool pwr_state_add_json(cJSON *root, const pwr_snapshot_t *s)
          cJSON_AddBoolToObject(power, "usb1", s->usb1) != NULL &&
          cJSON_AddBoolToObject(power, "usb1_follow", s->usb1_follow) != NULL &&
          cJSON_AddBoolToObject(power, "auto_off", s->auto_off) != NULL &&
-         cJSON_AddStringToObject(power, "countdown", cd_names[(unsigned)s->countdown <= 2u ? (unsigned)s->countdown : 0u]) != NULL &&
+         cJSON_AddStringToObject(power, "countdown", countdown) != NULL &&
+         cJSON_AddNumberToObject(power, "countdown_ctl", (double)s->countdown_ctl) != NULL &&
+         cJSON_AddBoolToObject(power, "countdown_ticking", s->countdown_ticking) != NULL &&
          add_num_or_null(power, "countdown_left_s", s->countdown_left_valid, (double)s->countdown_left_s, 1.0) &&
          add_meter(power, s);
     ok = ok && add_touch(power, s) && add_touch_limits(power, s);
@@ -284,14 +296,21 @@ static bool read_on(const cJSON *root, bool *on, pd_ext_command_result_t *result
     return true;
 }
 
-/** Reads the required integer member "seconds" (1..86400). A missing or invalid value fails the result with 400. */
-static bool read_seconds(const cJSON *root, uint32_t *seconds, pd_ext_command_result_t *result)
+/**
+ * Reads the optional integer member "seconds" as a full u32 (0..4294967295). *present is false when the member is
+ * absent, which is a start without a duration write. An invalid present member fails the result with 400.
+ */
+static bool read_seconds(const cJSON *root, bool *present, uint32_t *seconds, pd_ext_command_result_t *result)
 {
     const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, "seconds"); /* Payload member. */
 
+    *present = item != NULL;
+    if (!*present) {
+        return true;
+    }
     if (!cJSON_IsNumber(item) || !isfinite(item->valuedouble) || item->valuedouble != floor(item->valuedouble) ||
-        item->valuedouble < 1.0 || item->valuedouble > (double)CMD_COUNTDOWN_MAX) {
-        fail(result, 400u, "seconds must be a whole number from 1 to 86400");
+        item->valuedouble < 0.0 || item->valuedouble > 4294967295.0) {
+        fail(result, 400u, "seconds must be a whole number from 0 to 4294967295");
         return false;
     }
     *seconds = (uint32_t)item->valuedouble;
@@ -302,6 +321,7 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
 {
     pwr_cmd_kind_t kind;   /* Command kind. */
     bool on = false;       /* Payload of the set commands. */
+    bool have_seconds;     /* True when countdown_start carries an explicit duration. */
     uint32_t seconds = 0;  /* Payload of countdown_start. */
 
     if (strcmp(name, "protect_trip") == 0) {
@@ -318,6 +338,8 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
         kind = PWR_CMD_AUTO_OFF_SET;
     } else if (strcmp(name, "countdown_start") == 0) {
         kind = PWR_CMD_COUNTDOWN_START;
+    } else if (strcmp(name, "countdown_pause") == 0) {
+        kind = PWR_CMD_COUNTDOWN_PAUSE;
     } else if (strcmp(name, "countdown_cancel") == 0) {
         kind = PWR_CMD_COUNTDOWN_CANCEL;
     } else if (strcmp(name, "energy_reset") == 0) {
@@ -336,131 +358,137 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
          kind == PWR_CMD_AUTO_OFF_SET) && !read_on(root, &on, result)) {
         return true;
     }
-    if (kind == PWR_CMD_COUNTDOWN_START && !read_seconds(root, &seconds, result)) {
+    if (kind == PWR_CMD_COUNTDOWN_START) {
+        if (!read_seconds(root, &have_seconds, &seconds, result)) {
+            return true;
+        }
+        if (have_seconds) {
+            /* An explicit duration is the same write as POST /api/settings, then the shared start. The owner applies
+             * the two commands in this admission order, so the start never runs before the new duration. */
+            set_result(result, pwr_control_command(PWR_CMD_DURATION_SET, PWR_SRC_WEB, false, seconds));
+            if (!result->ok) {
+                return true;
+            }
+        }
+        /* Start or resume only: the stored time left is kept, and no relay or auto-off refusal applies. */
+        set_result(result, pwr_control_command(PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 0));
         return true;
     }
     set_result(result, pwr_control_command(kind, PWR_SRC_WEB, on, seconds));
     return true;
 }
 
-/** Receive timeout of the HTTP server in seconds (HTTPD_DEFAULT_CONFIG recv_wait_timeout, which pd_web.c keeps). */
-#define PWR_WEB_RECV_TIMEOUT_S 5
+/**
+ * Static receive area of POST /cmd. It is the stock firmware's fixed 4096-byte web buffer, outside the HTTP task stack,
+ * and it is zeroed before every request so that the parser's declared CRC bytes have defined backing storage.
+ */
+static uint8_t s_cmd_body[PWR_WEB_CMD_BUF];
 
-/** Sends a plain-text reply with status 200, as the stock firmware does for both outcomes of POST /cmd. */
-static esp_err_t send_plain(httpd_req_t *req, const char *text)
+/**
+ * Sends one exact response head and body: status line, Content-Type, Content-Length, empty line, body. The caller adds
+ * no header, because the stock replies of these routes carry none beyond those three.
+ */
+static esp_err_t send_reply(httpd_req_t *req, const char *status, const char *type, const char *body, size_t len)
 {
-    httpd_resp_set_status(req, "200 OK");
-    httpd_resp_set_type(req, "text/plain");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_sendstr(req, text);
-}
-
-/** Sets the receive timeout of the request socket in microseconds (at least 1 ms). */
-static void set_recv_timeout(int fd, int64_t us)
-{
-    struct timeval tv;                       /* Socket receive timeout. */
-
-    if (us < 1000) {
-        us = 1000;
-    }
-    tv.tv_sec = (time_t)(us / 1000000);
-    tv.tv_usec = (suseconds_t)(us % 1000000);
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, type);
+    return httpd_resp_send(req, body, (ssize_t)len);
 }
 
 /**
- * Sends pwr_failed and returns ESP_FAIL, so that the server closes the session. A body that stays unread is then never
- * drained by the server task, and a slow sender cannot hold that task.
+ * Sends the stock 408 bytes and requests session closure. The stock firmware sends this reply on a receive timeout and
+ * then closes; it never retries inside a second window.
  */
-static esp_err_t cmd_refuse(httpd_req_t *req)
+static esp_err_t send_timeout(httpd_req_t *req)
 {
-    (void)send_plain(req, "pwr_failed");
+    (void)send_reply(req, "408 Request Timeout", "text/plain", PWR_WEB_TIMEOUT_BODY, PWR_WEB_TIMEOUT_LEN);
+    return ESP_FAIL;
+}
+
+/**
+ * Sends the stock 405 bytes and requests session closure. The server's default 405 error path is shadowed by the
+ * wildcard GET route, so these two routes own the method check and reproduce the same bytes.
+ */
+static esp_err_t send_method_invalid(httpd_req_t *req)
+{
+    (void)send_reply(req, "405 Method Not Allowed", "text/plain", PWR_WEB_METHOD_BODY, PWR_WEB_METHOD_LEN);
     return ESP_FAIL;
 }
 
 esp_err_t pd_ext_touch_cmd(httpd_req_t *req)
 {
-    uint8_t frame[PWR_TOUCH_HTTP_MAX_FRAME]; /* Raw request body: one AA frame. */
-    size_t total = 0;                        /* Bytes received so far. */
-    int64_t start_us = esp_timer_get_time(); /* Start of the body read. */
-    int64_t left_us;                         /* Rest of the body-read budget. */
-    int fd = httpd_req_to_sockfd(req);       /* Request socket. */
-    int got = 0;                             /* Bytes of one receive call. */
+    size_t total = 0;  /* Body bytes received or drained. */
+    bool oversize;     /* True when the body does not fit the stock 4096-byte buffer. */
+    int got;           /* Bytes of one receive call. */
 
-    if (req->content_len == 0 || req->content_len > sizeof(frame)) {
-        return cmd_refuse(req);
+    if (req->method != HTTP_POST) {
+        return send_method_invalid(req);
     }
+    memset(s_cmd_body, 0, sizeof(s_cmd_body));
+    oversize = req->content_len > sizeof(s_cmd_body);
     while (total < req->content_len) {
-        left_us = PWR_CMD_WAIT_US - (esp_timer_get_time() - start_us);
-        if (left_us <= 0) {
-            break;
+        size_t want = req->content_len - total;                            /* Bytes this call may take. */
+        char *dst = oversize ? (char *)s_cmd_body : (char *)s_cmd_body + total; /* Destination of this call. */
+
+        if (want > sizeof(s_cmd_body)) {
+            want = sizeof(s_cmd_body); /* A body above 4096 bytes is drained through the same buffer. */
         }
-        set_recv_timeout(fd, left_us); /* Each receive waits at most the rest of the command deadline. */
-        got = httpd_req_recv(req, (char *)frame + total, req->content_len - total);
+        got = httpd_req_recv(req, dst, want);
         if (got == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
+            return send_timeout(req);
         }
         if (got <= 0) {
-            break;
+            return ESP_FAIL; /* Another receive failure closes the session without a second response. */
         }
         total += (size_t)got;
     }
-    set_recv_timeout(fd, (int64_t)PWR_WEB_RECV_TIMEOUT_S * 1000000); /* The server default for the next request. */
-    if (total < req->content_len) {
-        return cmd_refuse(req);
+    if (oversize) {
+        /* Stock overflows the static buffer above 4096 bytes. That undefined behavior is not reproduced (U2): the body
+         * is drained, no command runs, the reply is pwr_failed, and the session closes. */
+        (void)send_reply(req, "200 OK", "text/html", "pwr_failed", 10);
+        return ESP_FAIL;
     }
-    return send_plain(req, pwr_control_touch_http_frame(frame, total) ? "pwr_ok" : "pwr_failed");
+    if (pwr_control_touch_http_frame(s_cmd_body, total) == 0) {
+        return send_reply(req, "200 OK", "text/html", "pwr_ok", 6);
+    }
+    return send_reply(req, "200 OK", "text/html", "pwr_failed", 10);
 }
 
 esp_err_t pd_ext_touch_get_power(httpd_req_t *req)
 {
-    static pwr_snapshot_t snapshot;          /* Snapshot copy (HTTP server task only). */
-    static pd_settings_t settings;           /* Settings copy (HTTP server task only). */
-    static pd_net_status_t net;              /* Network status copy (HTTP server task only). */
-    uint8_t frame[PWR_TOUCH_STATUS_FRAME];   /* Status frame, the same bytes as the ESP-NOW status reply. */
-    char ip[PD_LEN_IP];                      /* Station IP text. */
-    uint8_t bed_c;                           /* RAM cmd 3 bed value (degrees x 2 plus the switch bit). */
-    uint8_t nozzle_c;                        /* RAM cmd 3 nozzle value (degrees x 2 plus the switch bit). */
-    size_t n;                                /* Frame length. */
+    uint8_t frame[PWR_TOUCH_STATUS_FRAME]; /* Ordered status frame from the owner barrier: always 67 bytes. */
 
-    pwr_control_touch_http_seen(); /* The request is an HTTP contact: presence for the pause and for power.touch. */
-    pwr_control_snapshot(&snapshot);
-    pd_settings_get(&settings);
-    pd_net_status(&net);
-    pwr_touch_limits(&bed_c, &nozzle_c);
-    snprintf(ip, sizeof(ip), "%s", net.sta_connected && net.sta_ip[0] != '\0' ? net.sta_ip : "0.0.0.0");
-    n = pwr_touch_encode_status(&snapshot, &settings.pwr, bed_c, nozzle_c, ip, frame, sizeof(frame));
-    if (n == 0) {
-        return pd_web_send_error(req, "500 Internal Server Error", "cannot build the status frame");
+    if (req->method != HTTP_GET) {
+        return send_method_invalid(req);
     }
+    pwr_control_touch_http_seen();   /* An HTTP contact is a diagnostic reachability mark, not an ESP-NOW link. */
+    pwr_control_touch_status(frame); /* The owner writes all 67 bytes; a stopped owner writes the zero/default frame. */
     httpd_resp_set_status(req, "200 OK");
     httpd_resp_set_type(req, "application/octet-stream");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_send(req, (const char *)frame, (ssize_t)n);
+    return httpd_resp_send(req, (const char *)frame, (ssize_t)sizeof(frame));
 }
 
 /**
  * Serves GET /update_ele_data with the stock JSON shape of BIGTREETECH pwr_api.md, for monitoring tools that poll the stock
  * firmware. Field types follow the stock document: auto_poweroff and countdown are strings. An unavailable reading is 0.
- * countdown_state is 1 running, 3 paused, 0 idle; countdown is the seconds left, or the duration while idle; ele is kWh.
+ * countdown_state is the raw stock countdown control 0..3; countdown is the stored seconds left; ele is kWh. This legacy
+ * route does not reproduce the stock number formatting (H difference 18); it has no timer of its own.
  */
 esp_err_t pd_ext_update_ele_data(httpd_req_t *req)
 {
     static pwr_snapshot_t snapshot; /* Snapshot copy (HTTP server task only). */
     static pd_settings_t settings;  /* Settings copy (HTTP server task only). */
     char body[256];                 /* JSON response. */
-    uint32_t left;                  /* Countdown seconds left, or the duration while idle. */
+    uint32_t left;                  /* Stored countdown seconds left, or the duration before the owner is ready. */
     int n;                          /* Body length. */
 
     pwr_control_snapshot(&snapshot);
     pd_settings_get(&settings);
-    left = snapshot.countdown != PWR_CD_IDLE && snapshot.countdown_left_valid ? snapshot.countdown_left_s
-                                                                              : settings.pwr.countdown_s;
+    left = snapshot.countdown_left_valid ? snapshot.countdown_left_s : settings.pwr.countdown_s;
     n = snprintf(body, sizeof(body),
                  "{\"countdown_state\":%d,\"auto_poweroff\":\"%d\",\"countdown\":\"%lu\",\"voltage\":%.1f,"
                  "\"current\":%.3f,\"power\":%.1f,\"power_state\":%d,\"usb_state\":%d,\"ele\":%.3f}",
-                 snapshot.countdown == PWR_CD_RUNNING ? 1 : snapshot.countdown == PWR_CD_PAUSED ? 3 : 0,
-                 snapshot.auto_off ? 1 : 0, (unsigned long)left,
+                 (int)snapshot.countdown_ctl, snapshot.auto_off ? 1 : 0, (unsigned long)left,
                  snapshot.voltage_ok && isfinite(snapshot.voltage_v) ? snapshot.voltage_v : 0.0,
                  snapshot.current_ok && isfinite(snapshot.current_a) ? snapshot.current_a : 0.0,
                  snapshot.power_ok && isfinite(snapshot.power_w) ? snapshot.power_w : 0.0,

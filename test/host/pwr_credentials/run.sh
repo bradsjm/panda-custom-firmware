@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Builds and runs the host tests of the power-family settings store seam pd_settings_apply_wifi_if_unset(): the atomic
-# empty-network save that the Panda Touch credential record uses. It compiles pd_settings.c with PD_FAMILY_POWER, the
-# PWR settings codec, and the ESP-IDF stubs of the settings suite. Needs only gcc.
+# Builds and runs the host tests of the power-family settings store seams: the atomic empty-network save, the always-
+# replacing credential write, and the explicit countdown duration-write notification. It compiles pd_settings.c with
+# PD_FAMILY_POWER, the PWR settings codec, and the ESP-IDF stubs of the settings suite. Needs only gcc.
 # Usage: test/host/pwr_credentials/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

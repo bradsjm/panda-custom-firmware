@@ -244,6 +244,19 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
  * stored network, or a validation failure, leaves the settings unchanged and sets *applied false. Power family only.
  */
 esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password, bool *applied);
+/**
+ * Replaces the station network with a non-empty SSID and password pair, also when a network is already saved. The
+ * check, the replacement, and the notification run in one store transaction under the writer lock. setup_done and
+ * every other field stay as they are, and the record is marked dirty instead of being written now, so the caller
+ * never waits for flash. *applied is true when the in-memory record changed. Power family only.
+ */
+esp_err_t pd_settings_replace_wifi(const char *ssid, const char *password, bool *applied);
+/**
+ * Reports a successful explicit write of the countdown duration field, including a write of the stored value. The
+ * settings store calls it after the candidate was admitted, so the owner reloads the stored time left. Implemented by
+ * the power product, which copies the value into its ordered write ring. Power family only.
+ */
+void pd_power_countdown_duration_written(uint32_t seconds);
 #endif
 /**
  * Serializes settings to JSON. With credentials=false, password and access-code fields are
@@ -376,6 +389,9 @@ typedef struct {
     bool conflict;              /**< A matching access point exists, but none on the Touch channel. */
     uint8_t conflict_target;    /**< Touch channel while conflict is set, else 0. */
     uint8_t conflict_actual;    /**< Station or strongest matching access-point channel while conflict is set, else 0. */
+    uint32_t record_generation; /**< Record request whose driver apply completed. */
+    bool record_done;           /**< The record request reached a terminal driver result. */
+    bool record_ok;             /**< Driver credential/channel application succeeded. */
 } pd_net_touch_status_t;
 
 /**
@@ -385,6 +401,9 @@ typedef struct {
 void pd_net_touch_request(const pd_net_touch_request_t *request);
 /** Copies the Touch channel manager status. Zeroed before the network started. */
 void pd_net_touch_status(pd_net_touch_status_t *out);
+/** Requests stock-record credentials and channel through the network owner. */
+void pd_net_touch_record_apply(uint32_t generation, const char ssid[33],
+                               const char password[65], uint8_t channel);
 #endif
 
 /* ------------------------------------------------------------------------------------------

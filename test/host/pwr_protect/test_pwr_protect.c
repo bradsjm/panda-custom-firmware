@@ -383,7 +383,10 @@ static void test_lockout_across_reboot_each_relay_boot_mode(void)
         for (int i = 0; i < 100; i++) { s.now += US(1); sim_iter(&s, NULL); }
         pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
         pwr_logic_pause(&s.l, PWR_PAUSE_OTA, false, s.now);
-        CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 5).status == 409);
+        /* The stock countdown start is never refused (it only stores control 1), so the contract checked here is that the
+         * start cannot turn the relay on or clear the lockout. A defect that let a countdown start clear the trip fails
+         * the next line. */
+        (void)sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 5);
         CHECK(!s.gpio_relay && s.l.lockout && s.nvs.trip_present);
     }
 }

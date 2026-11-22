@@ -25,6 +25,11 @@ static const char *const s_link_names[] = {"wifi", "touch"};
 /** Highest accepted protection power setting in watts. */
 #define PWR_LIMIT_W_MAX 3000.0
 
+/** Lowest accepted countdown duration in seconds. A stored 0 is valid: the stock loads it and shows zero. */
+#define PWR_COUNTDOWN_MIN_S 0u
+/** Highest accepted countdown duration in seconds: the whole stock u32 field. */
+#define PWR_COUNTDOWN_MAX_S 4294967295u
+
 /** Sets s to the factory defaults of the "pwr" section. */
 void pwr_settings_defaults(pwr_settings_t *s)
 {
@@ -154,7 +159,7 @@ bool pwr_settings_patch(pwr_settings_t *s, const cJSON *root, bool load, char *e
     if (!pd_codec_rd_enum(sec, "pwr.", "relay_boot", s_boot_names, COUNT_OF(s_boot_names), &boot, &ve) ||
         !pd_codec_rd_bool(sec, "pwr.", "usb1_follow", &tmp.usb1_follow, &ve) ||
         !pd_codec_rd_bool(sec, "pwr.", "auto_off", &tmp.auto_off, &ve) ||
-        !rd_uint(sec, "pwr.", "countdown_s", 1, 86400, &tmp.countdown_s, &ve)) {
+        !rd_uint(sec, "pwr.", "countdown_s", PWR_COUNTDOWN_MIN_S, PWR_COUNTDOWN_MAX_S, &tmp.countdown_s, &ve)) {
         return false;
     }
     tmp.relay_boot = (pwr_relay_boot_t)boot;

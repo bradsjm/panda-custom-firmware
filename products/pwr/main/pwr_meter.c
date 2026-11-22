@@ -33,7 +33,7 @@ static const char *TAG = "pwr_meter";
 #define METER_RX_BUF 256
 
 /** Number of poll steps in one cycle. */
-#define POLL_STEPS 5
+#define POLL_STEPS 6
 
 /** One poll step: the register, its data length, and the field it feeds. */
 typedef struct {
@@ -41,9 +41,9 @@ typedef struct {
     uint8_t len;      /**< Data bytes of the reply. */
 } poll_step_t;
 
-/** Poll order from the contract: frequency, current, voltage, energy, power. */
+/** Poll order from the contract: frequency, current, voltage, energy, power, and the stock 0x42 status word. */
 static const poll_step_t s_poll[POLL_STEPS] = {
-    {0x23, 2}, {0x24, 3}, {0x26, 3}, {0x28, 3}, {0x2C, 4},
+    {0x23, 2}, {0x24, 3}, {0x26, 3}, {0x28, 3}, {0x2C, 4}, {0x42, 2},
 };
 
 /** Number of init steps before the register writes: reset, write enable, channel A. */
@@ -136,6 +136,7 @@ static bool hlw_write16(uint8_t reg, uint16_t value)
 /** Logs a meter failure. The first one and then one in twelve are logged, so a missing chip does not flood the log. */
 static void log_failure(pwr_meter_t *m, const char *what)
 {
+    (void)what; /* The host log stub discards the format arguments. */
     if (m->fail_log++ % 12u == 0) {
         ESP_LOGW(TAG, "meter %s failed (count %u), the meter stays invalid", what, (unsigned)m->fail_log);
     }
@@ -240,6 +241,8 @@ static void init_step(pwr_meter_t *m)
 /** Ends a poll cycle: dead-cycle accounting and the protection sample. Returns true when a sample is ready. */
 static bool finish_cycle(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample)
 {
+    pwr_meter_touch_values(&m->view, pwr_energy_kwh(&m->energy), m->touch_values);
+    m->touch_values_have = true;
     if (m->cycle_reads == 0) {
         if (++m->dead_cycles >= METER_DEAD_CYCLES) {
             log_failure(m, "polling (no reply)");
@@ -291,6 +294,10 @@ static bool poll_step(pwr_meter_t *m, pwr_sample_t *sample)
             field = PWR_FIELD_POWER;
             ok = pwr_conv_power((int32_t)raw, m->coef.power_pac, &value);
             break;
+        case 0x42:
+            m->touch_word = pwr_meter_stock_word(raw);
+            m->touch_word_have = true;
+            break;
         default:
             break;
         }
@@ -334,4 +341,23 @@ bool pwr_meter_step(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample)
     default:
         return false;
     }
+}
+
+void pwr_meter_touch_snapshot(const pwr_meter_t *m, uint16_t *word, float values[5])
+{
+    int i; /* Value index. */
+
+    if (word != NULL) {
+        *word = m->touch_word;
+    }
+    if (values != NULL) {
+        for (i = 0; i < 5; i++) {
+            values[i] = m->touch_values[i];
+        }
+    }
+}
+
+void pwr_meter_touch_energy_clear(pwr_meter_t *m)
+{
+    m->touch_values[3] = 0.0f; /* The stock publishes the reset at once, before the next completed cycle. */
 }

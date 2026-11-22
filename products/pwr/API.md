@@ -59,7 +59,7 @@ The normal server registers these routes. The method and path are exact.
 | `GET /api/log` | The shared event log. |
 | `POST /cmd` | Panda Touch HTTP fallback: one raw AA command frame. A valid frame is an HTTP contact. Replies `text/plain` `pwr_ok` or `pwr_failed`. See "Touch HTTP fallback". |
 | `GET /get_power` | Panda Touch HTTP fallback: the 67-byte status frame, `application/octet-stream`. The request is an HTTP contact. See "Touch HTTP fallback". |
-| `GET /update_ele_data` | Stock monitoring JSON of BIGTREETECH `pwr_api.md`: `{"countdown_state":0,"auto_poweroff":"0","countdown":"60","voltage":118.6,"current":0.004,"power":0.1,"power_state":1,"usb_state":0,"ele":0.012}`. `countdown_state` is 1 running, 3 paused, 0 idle; `countdown` is the seconds left, or the duration while idle; `ele` is kWh; an unavailable reading is 0. |
+| `GET /update_ele_data` | Stock monitoring JSON of BIGTREETECH `pwr_api.md`: `{"countdown_state":0,"auto_poweroff":"0","countdown":"60","voltage":118.6,"current":0.004,"power":0.1,"power_state":1,"usb_state":0,"ele":0.012}`. `countdown_state` is the raw control: 1 running, 2 or 3 paused, 0 idle; `countdown` is the seconds left, or the duration while idle; `ele` is kWh; an unavailable reading is 0. |
 | `GET /api/power/history` | The last 60 one-second active power readings in RAM, oldest first: `{"interval_s":1,"power_w":[12.3,null,0.0]}`. A `null` entry marks a second without a fresh valid reading. See "Power history". |
 | `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | `302` to `/` while the hotspot is on. |
 | `GET /api/*`, other unknown paths | JSON `404` for an `/api/` path; the captive redirect or HTML `404` otherwise. |
@@ -158,7 +158,7 @@ A power document has the core members and one `pwr` section. It has no `source`,
 | `pwr.relay_boot` | `"off"`, `"on"`, `"last"` | `"last"` |
 | `pwr.usb1_follow` | bool | `false` |
 | `pwr.auto_off` | bool | `false` |
-| `pwr.countdown_s` | integer 1..86400 | `60` |
+| `pwr.countdown_s` | integer 0..4294967295 | `60` |
 | `pwr.touch.link_priority` | `"wifi"`, `"touch"` | `"wifi"` |
 | `pwr.protect.limit_w`, `pwr.protect.sustained_w` | `null` (off), or a finite number 10..3000 | `null` |
 | `pwr.protect.limit_s` | integer 5..600 | `30` |
@@ -168,17 +168,17 @@ A power document has the core members and one `pwr` section. It has no `source`,
 Reject wrong types, a fraction for an integer field, NaN, infinity, an unknown enum value, and a
 malformed section. The whole patch is atomic: a rejected patch changes no setting and no output.
 
-`pwr.touch.link_priority` decides what happens when the saved Wi-Fi network and the Touch link need
-different radio channels. A bound Touch peer keeps its stored channel. With `wifi`, a connected station
-stays as it is: a reconcile returns stay, so the firmware never repins the station to an access point on
-the Touch channel and never drops a working connection. A join, while the station is not connected,
-still pins an access point on the Touch channel when one is visible, and the conflict is reported. With
-`touch`, the station does not join an access point off the Touch channel, and the radio stays on that
-channel. The setup hotspot shares the held channel. A change of the setting takes effect at once and
-keeps the peer. It never erases the saved network or forces the hotspot on.
+`pwr.touch.link_priority` is retained for load compatibility only. It no longer drives Touch channel
+policy and has no operative choice in the web UI. The radio channel follows the network manager. A bind
+sweeps the country channels with one advertisement per 200 ms; after a linked Touch sends its credential
+record, the record's last byte selects the station channel once through the network owner. Outside a bind
+window the firmware follows the actual Wi-Fi channel and does not re-pin a working station from an old
+peer receive channel. A saved network and the peer association are independent.
 
-`pwr.auto_off` allows a Panda Touch countdown start. While it is `false`, the PWR refuses a Touch countdown start
-with `409`. The PWR itself does not start a countdown from it.
+`pwr.auto_off` is the gate of the one shared countdown. While it is `false`, the countdown is frozen: the
+control and the stored time left stay as they are and no second passes. It is not a start refusal: a
+Touch, API, or Home Assistant start is accepted with the gate off and is reported as `running` but not
+ticking. The PWR itself does not start a countdown from this setting.
 The old members `pwr.auto_off_bed_c`, `pwr.auto_off_nozzle_c`, and `pwr.protect.meter_fail_min` are ignored in a
 POST, an imported file, and a stored record, with any value. They are never written back.
 
@@ -186,7 +186,7 @@ POST, an imported file, and a stored record, with any value. They are never writ
 
 `POST /api/settings` answers `200 {"ok":true,"changed":[...]}`. The power groups are `device`,
 `wifi`, `ha`, `power`, and `touch`. `power` covers every `pwr` field except the Touch preference.
-`touch` covers only `pwr.touch.link_priority`. Light group names do not appear.
+`touch` covers only `pwr.touch.link_priority`, which is retained but no longer drives Touch policy. Light group names do not appear.
 
 ### Family rejection
 
@@ -244,6 +244,8 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
     "usb1_follow": false,
     "auto_off": false,
     "countdown": "idle",
+    "countdown_ctl": 0,
+    "countdown_ticking": false,
     "countdown_left_s": null,
     "meter": {
       "valid": false,
@@ -300,8 +302,10 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
 | `relay`, `usb1` | Current output levels. `false` is off. |
 | `usb1_follow` | The stored follow setting. When true, USB1 equals the relay and a direct USB1 command answers `409`. |
 | `auto_off` | The stored auto power-off setting. It gates Touch countdown starts. |
-| `countdown` | `idle`, `running`, or `paused`. |
-| `countdown_left_s` | Whole seconds left, rounded up, while running or paused. `null` when idle. |
+| `countdown` | Presentation word of the raw control: `idle` for 0, `running` for 1, `paused` for 2 or 3. |
+| `countdown_ctl` | Raw stored control 0..3, the same value as status byte 42. |
+| `countdown_ticking` | True only when auto power-off is on, the control is 1, and no firmware upload runs. |
+| `countdown_left_s` | Stored whole seconds left. `null` before the first owner snapshot. |
 | `touch_limits` | Read-only auto power-off temperature limits that the Touch sent by cmd 3, kept in RAM only: `{"bed": {"c": 25, "on": false}, "nozzle": {"c": 50, "on": true}}`. `c` is whole degrees C (0 to 127, bits 1 to 7 of the cmd 3 value) and `on` is the Touch switch for that limit (bit 0). `bed` or `nozzle` is `null` until the Touch has sent cmd 3 for that index since boot; both are `null` again after a restart until the Touch resends. A cmd 3 that changes a value, or the first one for an index, publishes the state; an unchanged repeat does not. The PWR does not use or change them. |
 | `relay_persist_ok` | Last member of the `power` object. `false` while a failed off write of `relay_last` is still being retried. See "Relay persistence". |
 | `protect.persist_ok` | `false` while a lockout write or delete is still being retried. |
@@ -328,13 +332,19 @@ error, or a failed read invalidates the affected values; it does not produce zer
 
 ### Countdown
 
-`countdown_start` sets `running`. The remaining time decreases only while no pause reason is active.
-A pause reason is `ota`, `touch_lost`, or `touch_cmd`. `touch_lost` is active exactly when the Touch is
-not reachable: `state` is not `linked` and there was no HTTP contact for 180 s. The two Touch reasons
-pause only a countdown that the Touch started. The Touch starts, pauses, resumes, and cancels its own countdown with cmd 2 selector 2 (see "Panda
-Touch link", gap G22). A countdown from the API or Home Assistant ignores both Touch reasons. Relay-off
-cancels a running countdown. An explicit countdown cancel returns to `idle`. A countdown that reaches
-zero switches the relay off and reports `idle` with `countdown_left_s` null.
+One countdown serves every source. The canonical state is the raw control (0..3), the duration
+`pwr.countdown_s`, the stored time left, and the auto power-off gate, plus one owner one-second tick
+phase. Source labels appear only in the log.
+
+Control 0 reloads the time left from the duration. Control 1 runs. Controls 2 and 3 are both paused and
+keep the time left; a repeated start does not reload it. A duration write sets the duration and the time
+left, even for an unchanged value, and never changes the control or the tick phase. Only auto power-off
+on, control 1, and no firmware upload permit a decrement. The owner services at most one second per
+pass, so a late wake does not subtract every missed second. A frozen countdown does not accumulate
+missed seconds. At zero the relay switches off, the control becomes 0 with the duration reloaded, auto
+power-off is cleared, and a full settings save is requested. Relay-off does not stop the countdown. The
+OTA freeze is the only pause reason: upload time never expires a countdown, and the countdown resumes
+when the upload fails.
 
 ### Trip and profile
 
@@ -373,12 +383,13 @@ waits at most 500 ms for a result.
 
 | `cmd` | Payload | Result |
 |---|---|---|
-| `relay_set` | `{"on":true\|false}` required | Switches the relay. `off` cancels a running countdown. `on` clears a latched trip and switches on. |
+| `relay_set` | `{"on":true\|false}` required | Switches the relay. `off` does not stop the countdown. `on` clears a latched trip and switches on. |
 | `usb1_set` | `{"on":true\|false}` required | Switches USB1. Answers `409` while `usb1_follow` is on. |
 | `follow_set` | `{"on":true\|false}` required | Saves `pwr.usb1_follow`. Answers `409` during an OTA. |
 | `auto_off_set` | `{"on":true\|false}` required | Saves `pwr.auto_off`, which gates Touch countdown starts. Answers `409` during an OTA. |
-| `countdown_start` | `{"seconds":1..86400}` required | Starts or restarts the countdown. A missing, fractional, non-number, or out-of-range `seconds` answers `400`. Answers `409` while the relay is off or an OTA runs. The HA `start_countdown` button uses `pwr.countdown_s`. |
-| `countdown_cancel` | none | Returns the countdown to `idle`. A cancel of a Touch countdown also clears and saves `pwr.auto_off`, as the Touch's own cancel does; otherwise the Touch's repeated start would begin it again. |
+| `countdown_start` | `{"seconds":0..4294967295}` optional | Sets the control to 1, resuming without changing the time left. An explicit `seconds` first writes the duration and the time left, then starts. A fractional, non-number, or out-of-range `seconds` answers `400`. Answers `409` during an OTA. The HA `start_countdown` button sends no `seconds`, so it never rewrites the stored duration. |
+| `countdown_pause` | none | Sets the control to 3 and keeps the time left. |
+| `countdown_cancel` | none | Sets the control to 0 and reloads the time left from the duration. It does not change auto power-off. |
 | `energy_reset` | none | Commits zero as the energy total. Answers `409` during an OTA and `503` with `persist_failed` when the zero write fails. |
 | `protect_trip` | none | Emergency off. Latches P7 like an automatic trip. It bypasses the queue, so it works during an OTA and with a full queue. |
 | `protect_profile_reset` | none | Clears the RAM profile. It works during an OTA. |
@@ -386,8 +397,8 @@ waits at most 500 ms for a result.
 | `touch_unbind` | none | Sends one best-effort unbind message to the peer, removes the peers, erases the stored peer record, and releases the radio channel. Answers `200` when the Touch is unbound and no record remains, including when nothing was bound. Answers `503` when the runtime is unbound but the record removal failed, with the text that a restart can restore the old peer. Answers `409` during an OTA. |
 
 `on` must be a boolean. Otherwise the command answers `400` with `on must be true or false`.
-`seconds` must be a whole number from 1 to 86400. Otherwise the command answers `400` with
-`seconds must be a whole number from 1 to 86400`. A malformed document answers `400` with
+`seconds` must be a whole number from 0 to 4294967295. Otherwise the command answers `400` with
+`seconds must be a whole number from 0 to 4294967295`. A malformed document answers `400` with
 `invalid JSON`. A document without a string `cmd` answers `400` with `missing cmd field`.
 
 A Touch command answers `202` only when the owner still executes it after 500 ms, `503` for an owner or
@@ -408,7 +419,7 @@ during an OTA answers `409`.
 | `202` | `{"ok":true,"pending":true}` | The command started but did not complete within 500 ms. It continues. A later state message shows the result. |
 | `400` | `{"ok":false,"error":"..."}` | Bad input: malformed JSON, a missing `cmd`, a wrong payload type, or a value out of range. Safe mode also answers `400 {"ok":false,"error":"not available in safe mode"}` for a command other than `restart` or `boot_inactive`. |
 | `404` | `{"ok":false,"error":"unknown command"}` | Unknown or deferred command name. |
-| `409` | `{"ok":false,"error":"..."}` | A conflict: `USB1 follows the relay (usb1_follow is on)`, `a firmware update is running`, or `the relay is off` for a countdown start. |
+| `409` | `{"ok":false,"error":"..."}` | A conflict: `USB1 follows the relay (usb1_follow is on)` or `a firmware update is running`. A countdown start has no relay or auto power-off refusal. |
 | `503` | `{"ok":false,"error":"..."}` | Nothing changed or the result is not durable. The text is one of `busy, nothing changed`, `busy, the command expired before it started, nothing changed`, `a protection trip came first, nothing changed`, `power control is not running`, or `persist_failed: the output changed but the record was not saved, retrying`. |
 
 `202` is not a failure. Do not retry it. A `503` with `busy` or `expired` changed nothing; a later
@@ -443,10 +454,11 @@ The power extension publishes 21 components, in this discovery order:
 | `power` | sensor, measurement | Power | `power.meter.power_w`, W | Unavailable while the value is null |
 | `frequency` | sensor, measurement | Frequency | `power.meter.frequency_hz`, Hz | Unavailable while the value is null |
 | `energy` | sensor, `total_increasing` | Energy | `power.meter.energy_kwh`, kWh | Unavailable while the value is null (an unreadable record, see "Energy") |
-| `countdown_s` | number, config | Countdown duration | `config.countdown_s`, s | `<base>/countdown_s/set`, 1..86400 |
+| `countdown_s` | number, config | Countdown duration | `config.countdown_s`, s | `<base>/countdown_s/set`, 0..4294967295 |
 | `countdown_left` | sensor | Countdown remaining | `power.countdown_left_s`, s | None |
-| `start_countdown` | button | Start countdown | None | `<base>/start_countdown/press` |
-| `cancel_countdown` | button | Cancel countdown | None | `<base>/cancel_countdown/press` |
+| `start_countdown` | button | Start countdown | None | `<base>/start_countdown/press` (control 1, no duration write) |
+| `pause_countdown` | button | Pause countdown | None | `<base>/pause_countdown/press` (control 3) |
+| `cancel_countdown` | button | Cancel countdown | None | `<base>/cancel_countdown/press` (control 0) |
 | `energy_reset` | button, config | Reset energy | None | `<base>/energy_reset/press` |
 | `limit_w` | number, config | Overpower limit | `config.limit_w`, W | `<base>/limit_w/set`, 10..3000 |
 | `sustained_w` | number, config | Sustained-load limit | `config.sustained_w`, W | `<base>/sustained_w/set`, 10..3000 |
@@ -461,7 +473,7 @@ The power extension publishes 21 components, in this discovery order:
 and energy sensors add the condition that their own value is not null. An unavailable entity keeps
 its last value in Home Assistant until the state changes again.
 
-The 15 subscribed command topics are exact, with no wildcard:
+The 16 subscribed command topics are exact, with no wildcard:
 
 ```
 <base>/relay/set
@@ -474,6 +486,7 @@ The 15 subscribed command topics are exact, with no wildcard:
 <base>/limit_s/set
 <base>/sustained_min/set
 <base>/start_countdown/press
+<base>/pause_countdown/press
 <base>/cancel_countdown/press
 <base>/energy_reset/press
 <base>/protect_trip/press
@@ -504,7 +517,8 @@ The state topic publishes one document with three members:
 ```json
 {
   "power": {"relay": false, "usb1": false, "usb1_follow": false, "auto_off": false,
-            "countdown": "idle", "countdown_left_s": null,
+            "countdown": "idle", "countdown_ctl": 0, "countdown_ticking": false,
+            "countdown_left_s": null,
             "meter": {"valid": false, "age_s": null, "voltage_v": null, "current_a": null,
                       "power_w": null, "energy_kwh": null, "frequency_hz": null},
             "touch": {"state": "disabled", "peer": null, "last_rx_s": null, "channel": null,
@@ -532,10 +546,13 @@ components use the Home Assistant discovery abbreviations (`p`, `uniq_id`, `stat
 `avty`, and the others of its table), and a component with two or more topics uses the `~` base topic
 `panda_pwr/<mac12>`. Home Assistant expands both, so the entities and topics are unchanged.
 
-The 29 components are the 21 above, then four appended Touch link components: `touch_state` (a diagnostic
+The 30 components are the 21 above, then the additive `pause_countdown` button, then four appended Touch link components: `touch_state` (a diagnostic
 enum sensor of `power.touch.state`, with the channels, conflict, ages, persistence flag, error, and
 `reachable` as attributes), `touch_problem` (a diagnostic problem binary sensor), and the config buttons
-`touch_bind_start` and `touch_unbind`. `touch_problem` is true when `state` is `lost` or
+`touch_bind_start` and `touch_unbind`. `pause_countdown` sends `PRESS` on
+`~/pause_countdown/press` and maps to control 3 like the API `countdown_pause`. Its `start_countdown`
+sibling sends control 1 and never resends `countdown_s`, so the number entity and the button are
+independent. `touch_problem` is true when `state` is `lost` or
 `channel_conflict` is true while `reachable` is false, or when the error text is nonempty, or when
 `persist_ok` is false. A working HTTP path therefore keeps the problem sensor off while the ESP-NOW link
 is lost or reports a channel conflict. Four read-only Touch limit components follow, in
@@ -587,15 +604,14 @@ the next admitted frame. `state` and `channel_conflict` describe the ESP-NOW lin
 
 ### Binding and unbinding
 
-- `touch_bind_start` opens a bind window with one of two modes. If the station is up when it starts, the
-  station stays connected, the radio does not change channel, and the firmware advertises on the station
-  channel every 2 s for 120 s. Otherwise the radio steps through the legal channels of the country in
-  the order 1, 6, 11, then the rest ascending. It dwells 15 s on each channel after the network manager
-  confirmed it and advertises every 2 s. The window is the number of legal channels times 15 s (195 s for
-  13). Stepping stops joins and scans, the setup hotspot follows the channel, so a browser or Home
-  Assistant can disconnect, and Wi-Fi scans answer busy. These values replace the earlier 3 s dwell and
-  120 s window, which failed on the bench: a person needs 10 s or more to accept the prompt on the Touch.
-  Every message received while binding is logged at INFO with the admission result. No encrypted peer is
+- `touch_bind_start`, or the physical two-second hold, opens one bind window of 20 s. The radio visits the
+  legal country channels in ascending cyclic order, sets one channel, and sends one advertisement every
+  200 ms. The window ends 20 s after the bind event and the state becomes `hello` or `disabled`; it does
+  not reopen automatically. The station does not stay pinned during the sweep; a repeated start in the
+  bind state restarts the 20 s timer, and a start during an active hello round is ignored. Stepping stops
+  joins and scans, the setup hotspot follows the channel, so a browser or Home Assistant can disconnect,
+  and Wi-Fi scans answer busy. The initial advertisement body is zero; later advertisements carry the
+  deduplicated ten-MAC list. A second physical hold in the linked state is a local unbind. No encrypted peer is
   installed during the window, so the reply of an already paired Touch is not dropped; a window that ends without
   a reply installs the previous peer again. A local unbind during a replacement window sends no unbind message.
   The first plaintext bind reply from a unicast peer on a legal channel is accepted. The peer address comes
@@ -635,34 +651,38 @@ and ignored.
 |---|---|---|
 | 1 poll | Reply with the 67-byte status frame | verified |
 | 2 selectors 0, 1, 3, 4 with 0 or 1 | `relay_set`, `auto_off_set`, `usb1_set`, `follow_set` | 0 to 3 verified, 4 inferred |
-| 2 selector 2 value 1 | Start or resume a Touch-owned countdown of `countdown_s`. Needs `auto_off` on, else it is refused and logged. A running Touch countdown is not restarted, and an API or Home Assistant countdown stays untouched. | decoded, bench pending (G22) |
-| 2 selector 2 value 3 | Pause the Touch-owned countdown (reason `touch_cmd`), keeping the remaining time | decoded, bench pending |
-| 2 selector 2 value 0 or 2 | Cancel the Touch-owned countdown | decoded, bench pending |
+| 2 selector 2 value 1 | Set control 1: start or resume the one countdown without reloading the time left. Accepted with auto power-off off; the countdown is then frozen but reported as running. | decoded |
+| 2 selector 2 value 2 or 3 | Set control 2 or 3. Both are paused and keep the time left; the status byte 42 echoes the raw value. | decoded |
+| 2 selector 2 value 0 | Set control 0 and reload the time left from `countdown_s`. It does not clear auto power-off. | decoded |
 | 2 selector 2 above 3 | Accepted and ignored | decoded |
-| 2 selector 1 value 0 | Auto-off off. It also ends a Touch-owned countdown. | decoded |
+| 2 selector 1 value 0 | Auto-off off. It freezes the countdown without changing control or time left. | decoded |
 | 3 index 0 or 1 | Bed or nozzle limit: degrees C in bits 1 to 7, and the Touch switch for that limit in bit 0. The firmware keeps the last raw value of each index in RAM only and echoes it unchanged in the status frame, so the Touch reads its switch back. Nothing is saved; the web UI and Home Assistant show them read-only as `power.touch_limits`. Both echo 0 after a restart until the Touch sends cmd 3 again | observed |
 | 3 with bit 0 set | The switch next to that temperature on the Touch is on. The echo keeps bit 0; with it cleared, the Touch shows the switch off again | observed 2026-11-15 |
-| 4 four-byte duration, 1 to 86400 | Saves `pwr.countdown_s`. It never starts a countdown; a changed value restarts a running or paused Touch countdown at the new duration | verified examples |
+| 4 four-byte duration, 0 to 4294967295 | Sets `pwr.countdown_s` and the stored time left, even for an unchanged value. It never starts a countdown and never changes the control or the tick phase. | decoded |
 | 5 | Energy reset. It is not an unbind | observed |
 | 8 | Credential record, same policy as above | inferred |
 
-The status frame holds the relay in bit 0 of byte 0, the station IPv4 text (`0.0.0.0` while the station is
-down), voltage, current, power, energy, and frequency as little-endian float32, the relay, auto-off,
-countdown state, USB1, and follow bytes, the two cmd 3 limits multiplied by 2 (bytes 48 and 49), the duration (bytes 52
-to 55), and the time left (bytes 56 to 59, the duration while idle). The countdown state byte 42 is 1 running, 3 paused,
-and 0 idle, as in the stock firmware. An unavailable or non-finite value is zero in the frame and null in HTTP and Home Assistant. Energy
-is the committed total in the frame, and zero while it is null. The frame carries no lockout, trip, persistence, or
-channel conflict bit: the Touch cannot show them. An explicit Touch relay on after a trip clears the
-lockout under the same rules as the API. A TX failure never rolls back a command, and no command
-acknowledgement exists: the next poll shows the accepted state.
+The 60-byte payload is `AA 01 3C`, these bytes, the CRC low byte first, and `5A A5`: exactly 67 bytes.
+Byte 0 is the meter status word projection `((m >> 8) & 6) | ((m >> 7) & 1)`; it is not the relay bit.
+Bytes 1 to 16 are the station IPv4 text in a NUL-padded field. The builder keeps its own stale cache: it
+is written only while the station is connected and keeps its prior bytes after a disconnect; the initial
+field is zero, not `0.0.0.0`. Bytes 20 to 39 are voltage, current, active power, live energy in kWh, and
+mains frequency as little-endian float32. The stock gate zeros voltage, current, power, and energy unless
+frequency is 45 to 65 Hz and voltage is at least 10 V; a current below 0.01 A zeros current and power.
+Byte 40 is the live relay GPIO7 level (1 when the level is not 1). Byte 41 is the auto power-off gate.
+Byte 42 is the raw stored control 0..3, with no OTA remap. Byte 43 is the live USB1 GPIO18 level (1 when
+the level is 1). Byte 44 is the stored follow flag. Bytes 48 and 49 are the raw cmd 3 limits. Bytes 52 to
+55 are the duration and bytes 56 to 59 the stored time left, both little-endian u32 seconds. Bytes 17 to
+19, 45 to 47, and 50 to 51 are zero. The frame carries no lockout, trip, persistence, or channel conflict
+bit. An unavailable or non-finite value is zero in the frame and null in HTTP and Home Assistant. A TX
+failure never rolls back a command, and no command acknowledgement exists: the next poll shows the
+accepted state.
 
-The Touch countdown control was checked with the owner's Touch on 2026-11-15 (gap G22): with a 1 minute idle time, the
-Touch sent `countdown_s` 60 and the start, and the relay went off 60 s later. When a Touch-owned countdown reaches zero,
-the relay goes off and `pwr.auto_off` is cleared and saved (stock parity); the change group `power` shows in the event
-log, not as an API answer. The countdown unit is seconds. A change of `pwr.countdown_s` from any source restarts a Touch
-countdown at the new duration; an API or Home Assistant countdown keeps its own length. A repeated start or a repeated refusal logs once. The link loss pause (`touch_lost`) applies only to
-a countdown that the Touch started, and only while the Touch is unreachable over both channels: an HTTP
-contact inside the 180 s window keeps the countdown running.
+When the countdown reaches zero, the relay goes off, the control becomes 0, and `pwr.auto_off` is cleared
+and saved; the change group `power` shows in the event log, not as an API answer. The countdown unit is
+seconds. A duration write from any source sets the duration and the time left; it does not restart,
+stop, or pause the control. A repeated start does not reload the time left. An HTTP contact changes no
+countdown state.
 
 ### Touch HTTP fallback
 
@@ -670,24 +690,30 @@ The Touch sends each command over ESP-NOW and over HTTP, so that it can reach th
 ESP-NOW channel differ. About once per minute it sends `POST /cmd` and then `GET /get_power` (observed 2026-11-15, firmware
 0.1.7). One command was received only over HTTP; before these routes the firmware answered `405` and the command was lost.
 
-- `POST /cmd`: the body is one raw AA frame, the same codec as the ESP-NOW `05 05` body (for example the 9 bytes
-  `aa 02 02 02 01 60 fc 5a a5`, countdown start). The body must be 1 to 110 bytes (the longest known frame is the
-  credential frame). The frame goes to the power owner and takes the same path as an ESP-NOW frame: the same action
-  mapping, source `touch`, OTA gate, auto power-off rule, countdown rules, cmd 3 RAM limits, and event-log lines.
-  The reply is `200` with `pwr_ok` when the frame decoded and the owner queue took it. A later refusal (for example a
-  countdown start while auto power-off is off) still answers `pwr_ok`, because the command was delivered; the event
-  log shows the refusal. The reply is `200` with `pwr_failed` for an empty or oversize body, a malformed frame (head,
-  tail, length, CRC, payload, or a command number above 8), a full queue, or an owner that does not run. Cmd 1 is
-  queued as a contact and has no action. Cmd 6 and cmd 7 are accepted and ignored. Cmd 8 follows the credential policy
-  above. The handler never waits for the command result.
+- `POST /cmd`: the whole request body is read into one zeroed static 4096-byte area, outside the HTTP task
+  stack. A body up to 4096 bytes is passed complete; the parser handler length is `(uint8_t)content_len`,
+  so a longer body of 265 bytes parses as its low 9 bytes, as the stock decoder does. A body above 4096
+  bytes is drained without dispatch. The frame goes to the power owner and takes the same path as an
+  ESP-NOW frame: the same action mapping, source `touch`, OTA gate, trip lockout, countdown rules, cmd 3
+  RAM limits, and event-log lines. The reply is `200 text/html` with `pwr_ok` only when the stock handler
+  result is 0 after the action was applied. An unchanged accepted setting and an ignored selector above
+  4 or countdown above 3 also answer `pwr_ok`. `pwr_failed` is the reply for a malformed frame, a command
+  without an HTTP handler (1, 6, 7), an authorized refusal (OTA or trip lockout), an oversize body, or an
+  owner that does not run. The reply waits for the owner to apply the action; it is never a mere queue
+  admission. Neither reply carries a cache header. A receive timeout answers the exact stock
+  `408 Request Timeout` `text/plain` body `Server closed this connection` and closes the session; any
+  other receive failure closes it without a response. A wrong method answers the exact stock `405`
+  `text/plain` body `Specified method is invalid for this resource` and closes.
 - `POST /cmd` and `GET /get_power` work also when the ESP-NOW adapter did not start. `power.touch.state` stays
   `disabled` with the transport error, and the commands, the pause, and `reachable` still work over HTTP.
 - An HTTP contact is presence, not an ESP-NOW link. It does not change `power.touch.state`, does not refresh
-  `last_rx_s`, does not create or replace the peer, and sends no ESP-NOW message. It keeps `reachable` true and the
-  `touch_lost` pause off for 180 s after the last contact. It works with or without a bound peer.
-- `GET /get_power`: the cmd 1 status frame, the same 67 bytes that the ESP-NOW status reply carries, built from the
-  newest snapshot, the settings, the station IP, and the RAM cmd 3 limits. It records an HTTP contact before the
-  frame is built.
+  `last_rx_s`, does not create or replace the peer, and sends no ESP-NOW message. It keeps `reachable` true for 180 s
+  after the last contact. It changes no countdown state. It works with or without a bound peer.
+- `GET /get_power`: exactly three headers (`200 OK`, `Content-Type: application/octet-stream`,
+  `Content-Length: 67`) and the cmd 1 status frame, with no `Cache-Control`, `Connection`, `Server`, `Date`,
+  or chunked encoding. The frame comes from the owner's ordered status barrier, so it includes every Touch
+  mutation admitted before the request. Before the owner runs, a zero/default 67-byte frame is served
+  rather than an error. It records an HTTP contact before the frame is built.
 
 There is no authentication on these routes, as on every route of this firmware.
 
@@ -813,8 +839,10 @@ when the device reports the `touch` feature.
   **Current**, **Frequency**, and **Energy** facts and a small **Reset energy** button with a confirm dialog. An
   unavailable energy total adds a hint that names the reset as the repair.
 - **Countdown.** The state line (Idle, Running, or Paused) with the time left while one runs, a **Duration** field in
-  seconds with its error under it, **Start countdown** or **Restart countdown**, **Cancel countdown** while one runs,
-  and **Save as default**. The hint under the state names what switches the relay off.
+  seconds with its error under it, **Start countdown** or **Restart countdown**, **Pause countdown** while one runs,
+  **Cancel countdown** while one runs, and **Save as default**. The hint under the state names what switches the relay off,
+  whether the auto power-off gate holds it, or whether an upload freezes it. A frozen countdown keeps its stored time
+  on screen; it never counts down visually.
 - **Auto power-off.** The switch. It saves at once. With the `touch` feature, read-only **Bed temperature** and
   **Nozzle temperature** rows show each `power.touch_limits` limit as Below N °C with its Touch switch On or Off, or
   Unknown while it is null, and a hint states that the limits are set on the Panda Touch.
@@ -825,8 +853,8 @@ when the device reports the `touch` feature.
   a small **Reset profile** button and a danger **Emergency off** button, each with its own confirm dialog and
   status line.
 - **Panda Touch.** Shown while the `touch` feature is on. It reports the link state and the last message, offers
-  **Pair Touch** with its 195 s window hint, **Unpair** with a confirm dialog, and a **Channel priority** choice
-  between Wi-Fi and Touch with the matching hint.
+  **Pair Touch** with its 20 s window hint, and **Unpair** with a confirm dialog. There is no channel-priority
+  choice: the radio follows the network, and the Touch record's channel is applied once when a bind completes.
 
 ### Device settings page
 
@@ -861,9 +889,10 @@ the route table and the status semantics only: it does not model the radio, the 
 
 ## Not implemented
 
-- Bench confirmation of the Touch countdown control (gap G22) and of the button level on GPIO10 (gap G12). The button
-  has no API: a short press toggles the relay, a hold of 3 to 10 s opens the Touch bind window, and a hold over 10 s opens
-  the hotspot until restart (DESIGN section 6.6).
+- Bench confirmation of the exact Touch countdown timing against a real Touch and of the button level on GPIO10
+  (gap G12). The canonical countdown model itself is host-tested. The button has no API: a short press toggles the
+  relay, a two-second hold starts the Touch bind window (or unbinds when linked), and a hold over 10 s opens the
+  hotspot until restart (DESIGN section 6.6).
 - Hardware confirmation of the status LED (gap G1): the pin, bus, and encoding are decoded from the stock image, and the colour order and part are inferred.
 - Bench confirmation of energy counting (gap G16): the datasheet says the counter is free-running, but no device has run it.
 - USB recovery. The install package has no USB file or procedure.

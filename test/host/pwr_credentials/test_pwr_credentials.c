@@ -6,9 +6,10 @@
  * transaction, a stored network is never overwritten, a rejected or failed save changes nothing, setup_done is never
  * set, and no credential reaches the event log.
  *
- * Contract: products/pwr/API.md and the shared settings store define the Touch credential route: credentials are
- * saved only when no station network exists, the check and the write are atomic against an API save, and a failure
- * leaves the stored settings unchanged.
+ * Contract: products/pwr/API.md and the shared settings store define the Touch credential routes. apply_wifi_if_unset
+ * saves only when no station network exists. replace_wifi always replaces a non-empty pair (stock cmd 8), keeps
+ * setup_done and every other field, and marks the record dirty without waiting for flash. A successful explicit
+ * pwr.countdown_s write notifies the owner with the admitted value, also when the value did not change.
  * Defect that makes these tests fail: a check-then-save race that overwrites a network saved between the two steps,
  * a failed or refused save that still sets the new network in RAM, setup_done set by this route, or a password
  * written to the event log.
@@ -58,6 +59,15 @@ esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *c
     return ESP_OK;
 }
 void pd_ext_settings_release(void) { g_tokens--; }
+static uint32_t g_dur_writes[8]; /* Values of the duration-write notifications. */
+static int g_dur_count;          /* Number of duration-write notifications. */
+void pd_power_countdown_duration_written(uint32_t seconds)
+{
+    if (g_dur_count < (int)(sizeof(g_dur_writes) / sizeof(g_dur_writes[0]))) {
+        g_dur_writes[g_dur_count] = seconds;
+    }
+    g_dur_count++;
+}
 
 /* Applies a settings patch like the API does. */
 static esp_err_t api(const char *json)
@@ -87,6 +97,7 @@ static void boot(void)
     }
     CHECK(pd_settings_factory_reset() == ESP_OK);                 /* Defaults and a blank record for every test. */
     g_changed = 0;
+    g_dur_count = 0;
 }
 
 /* Justification. Invariant: offered credentials are saved only when no station SSID exists, in one store transaction,
@@ -170,11 +181,65 @@ static void test_no_credentials_in_event_log(void)
     }
 }
 
+/* Contract: replace_wifi replaces an existing station network (stock cmd 8), in one transaction, and marks the record
+ * dirty instead of writing flash. Defect it catches: the old if-unset route that silently ignored a second record, a
+ * replacement that clears setup_done, or a caller that waits for a flash write. Why no stronger test covers it: the
+ * ESP-NOW caller and NVS need ESP-IDF; this is the real store function with the NVS boundary stubbed. */
+static void test_replace_wifi_replaces_existing(void)
+{
+    bool applied = false;
+    pd_settings_t s;
+
+    boot();
+    CHECK(api("{\"wifi\":{\"ssid\":\"OldNet\",\"password\":\"oldpass1\"}}") == ESP_OK);
+    pd_settings_get(&s);
+    g_changed = 0;
+    CHECK(pd_settings_replace_wifi("TouchNet", "touchpass1", &applied) == ESP_OK && applied);
+    pd_settings_get(&s);
+    CHECK(strcmp(s.sta_ssid, "TouchNet") == 0 && strcmp(s.sta_pass, "touchpass1") == 0);
+    CHECK(g_changed == 1 && (g_mask & PD_CHG_WIFI) != 0 && g_tokens == 0);
+    /* The same pair again is a repeated success and still notifies, as the stock applies and notifies again. */
+    g_changed = 0;
+    applied = true;
+    CHECK(pd_settings_replace_wifi("TouchNet", "touchpass1", &applied) == ESP_OK && !applied);
+    CHECK(g_changed == 1);
+    /* Empty or over-long fields change nothing. */
+    g_changed = 0;
+    CHECK(pd_settings_replace_wifi("", "touchpass1", &applied) == ESP_ERR_INVALID_ARG && !applied);
+    CHECK(pd_settings_replace_wifi("TouchNet",
+                                   "0123456789012345678901234567890123456789012345678901234567890123456789",
+                                   &applied) == ESP_ERR_INVALID_ARG && !applied); /* 70 characters: the field holds 64. */
+    CHECK(g_changed == 0 && g_tokens == 0);
+    pd_settings_get(&s);
+    CHECK(strcmp(s.sta_ssid, "TouchNet") == 0);
+}
+
+/* Contract: one explicit countdown duration write reports its admitted value to the owner, including a write of the
+ * stored value; a patch without the field or a refused patch reports nothing. Defect it catches: a boolean dirty flag
+ * that loses repeated writes, or a notification driven by the change mask so an unchanged value never reloads the
+ * shown time left. Why no stronger test covers it: the owner ring and flash need ESP-IDF; this is the store seam. */
+static void test_duration_write_notification(void)
+{
+    boot();
+    CHECK(api("{\"pwr\":{\"countdown_s\":60}}") == ESP_OK);
+    CHECK(g_dur_count == 1 && g_dur_writes[0] == 60);
+    CHECK(api("{\"pwr\":{\"countdown_s\":60}}") == ESP_OK);      /* Unchanged value: the intent still arrives. */
+    CHECK(g_dur_count == 2 && g_dur_writes[1] == 60);
+    CHECK(api("{\"pwr\":{\"countdown_s\":0}}") == ESP_OK);
+    CHECK(g_dur_count == 3 && g_dur_writes[2] == 0);
+    CHECK(api("{\"pwr\":{\"auto_off\":true}}") == ESP_OK);       /* No duration field: no notification. */
+    CHECK(g_dur_count == 3);
+    CHECK(api("{\"pwr\":{\"countdown_s\":4294967296}}") != ESP_OK); /* Refused: nothing is admitted or reported. */
+    CHECK(g_dur_count == 3);
+}
+
 int main(void)
 {
     RUN(test_saves_only_into_empty_network);
     RUN(test_does_not_overwrite_api_saved_network);
     RUN(test_failures_change_nothing);
     RUN(test_no_credentials_in_event_log);
+    RUN(test_replace_wifi_replaces_existing);
+    RUN(test_duration_write_notification);
     REPORT();
 }

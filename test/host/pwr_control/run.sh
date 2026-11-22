@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Builds and runs the host tests of the pure PWR control logic: relay, USB1, follow, countdown, pause reasons,
-# boot policy, command queue and deadlines, completion slots, source labels, OTA gate, and the state snapshot.
+# Builds and runs the host tests of the pure PWR control logic: relay, USB1, follow, the one stock countdown, the stock
+# Touch action results, the runtime checkpoint, boot policy, the native command queue and deadlines, completion slots,
+# source labels, the OTA gate, and the state snapshot.
 # Needs only gcc.
 # Usage: test/host/pwr_control/run.sh
 set -euo pipefail
