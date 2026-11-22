@@ -67,6 +67,7 @@ esp_err_t pwr_meter_open(pwr_meter_t *m)
 
     memset(m, 0, sizeof(*m));
     pwr_meter_view_init(&m->view);
+    pwr_meter_view_init(&m->published);
     pwr_energy_init(&m->energy, PWR_ENERGY_RUNNING24); /* Stock EMUCON2 0x046D sets EPA_CA: free-running (datasheet EMUCON2 bit 10). */
     pwr_meter_init_reset(&m->init);
     m->phase = PWR_METER_PHASE_IDLE;
@@ -241,8 +242,8 @@ static void init_step(pwr_meter_t *m)
 /** Ends a poll cycle: dead-cycle accounting and the protection sample. Returns true when a sample is ready. */
 static bool finish_cycle(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample)
 {
-    pwr_meter_touch_values(&m->view, pwr_energy_kwh(&m->energy), m->touch_values);
-    m->touch_values_have = true;
+    m->published = m->view; /* One completed cycle for every client, as the stock 1 s snapshot. */
+    m->published_energy = m->energy; /* The energy total of the same cycle. */
     if (m->cycle_reads == 0) {
         if (++m->dead_cycles >= METER_DEAD_CYCLES) {
             log_failure(m, "polling (no reply)");
@@ -319,6 +320,11 @@ static bool poll_step(pwr_meter_t *m, pwr_sample_t *sample)
     return false;
 }
 
+void pwr_meter_publish_energy(pwr_meter_t *m)
+{
+    m->published_energy = m->energy;
+}
+
 bool pwr_meter_step(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample)
 {
     if (!m->open || now_us < m->next_us) {
@@ -341,23 +347,4 @@ bool pwr_meter_step(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample)
     default:
         return false;
     }
-}
-
-void pwr_meter_touch_snapshot(const pwr_meter_t *m, uint16_t *word, float values[5])
-{
-    int i; /* Value index. */
-
-    if (word != NULL) {
-        *word = m->touch_word;
-    }
-    if (values != NULL) {
-        for (i = 0; i < 5; i++) {
-            values[i] = m->touch_values[i];
-        }
-    }
-}
-
-void pwr_meter_touch_energy_clear(pwr_meter_t *m)
-{
-    m->touch_values[3] = 0.0f; /* The stock publishes the reset at once, before the next completed cycle. */
 }

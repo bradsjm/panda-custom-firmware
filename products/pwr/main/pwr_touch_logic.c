@@ -371,6 +371,28 @@ static void put_f32(uint8_t *p, float f)
     put_u32(p, bits);
 }
 
+/** Builds the stock status source from the one snapshot. */
+void pwr_touch_status_build(const pwr_snapshot_t *s, uint16_t meter_word, uint8_t ip_cache[16],
+                            pwr_touch_status_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->meter_word = meter_word;
+    if (s->station_ip[0] != '\0') {
+        memcpy(ip_cache, s->station_ip, sizeof(s->station_ip)); /* Only a connected build updates its own field. */
+    }
+    memcpy(out->station_ip, ip_cache, sizeof(out->station_ip));
+    memcpy(out->meter, s->touch_meter, sizeof(out->meter));
+    out->relay = s->relay ? 1u : 0u;
+    out->auto_off = s->auto_off ? 1u : 0u;
+    out->countdown_ctl = s->countdown_ctl;
+    out->usb1 = s->usb1 ? 1u : 0u;
+    out->follow = s->usb1_follow ? 1u : 0u;
+    out->bed_raw = s->bed_raw;
+    out->nozzle_raw = s->nozzle_raw;
+    out->duration_s = s->countdown_s;
+    out->left_s = s->countdown_left_s;
+}
+
 /** Writes the cmd-1 status frame. */
 size_t pwr_touch_encode_status(const pwr_touch_status_t *status, uint8_t *out, size_t capacity)
 {

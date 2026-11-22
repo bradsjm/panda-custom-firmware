@@ -106,6 +106,8 @@ static volatile bool s_ready;
 static pwr_hub_t s_hub;
 /** Newest published snapshot. Guarded by s_snap_lock. */
 static pwr_snapshot_t s_snap;
+/** Projection scratch of the Touch status builder (owner task only). */
+static pwr_snapshot_t s_proj;
 /** Published power history ring, oldest entry first. Guarded by s_snap_lock. */
 static pwr_history_t s_hist;
 /** Owner scratch of the history ring, so the record call runs outside s_snap_lock (owner task only). */
@@ -251,9 +253,9 @@ static pwr_touch_owner_fx_t s_tfx;
 static pd_net_status_t s_tnet;
 /** Touch network status scratch of the record completion (owner task only). */
 static pd_net_touch_status_t s_record_net;
-/** Station IP cache of the ESP-NOW status builder, NUL padded to 16 bytes; zero until the first connected build. */
+/** Station-IP projection state of the ESP-NOW status builder, NUL padded to 16 bytes (owner task only). */
 static uint8_t s_ip_enow[16];
-/** Station IP cache of the HTTP status builder, separate for the same reason as the stock's two builders. */
+/** Station-IP projection state of the HTTP status builder, separate as in the stock's two builders (owner task only). */
 static uint8_t s_ip_http[16];
 /** Rx drop count as last logged (owner task only). */
 static unsigned s_rx_dropped_logged;
@@ -268,10 +270,6 @@ static pwr_protect_t s_p;
 static pwr_persist_state_t s_ps;
 /** Meter state (owner task only). */
 static pwr_meter_t s_m;
-/** Level the relay output drives now: true is on (owner task only). */
-static bool s_gpio_relay;
-/** Level the USB1 output drives now: true is on (owner task only). */
-static bool s_gpio_usb;
 /** True when the state document should be touched at the end of the iteration (owner task only). */
 static bool s_publish;
 /** Time of the next periodic heap log (owner task only). */
@@ -529,24 +527,36 @@ static void read_records(pwr_boot_records_t *r)
  * Effects
  * ---------------------------------------------------------------------------------------- */
 
-/** Drives the relay output. Active low. */
-static void gpio_relay(bool on)
+/**
+ * Drives the relay output (active low) and reads the pin back once. Returns false when the pin does not read back the
+ * commanded level, so the caller can raise the output alert. A mismatch never forces the output off.
+ */
+static bool gpio_relay(bool on)
 {
-    esp_err_t err = gpio_set_level(PWR_PIN_RELAY, on ? PWR_RELAY_LEVEL_ON : PWR_RELAY_LEVEL_OFF); /* Driver result. */
+    int expected = on ? PWR_RELAY_LEVEL_ON : PWR_RELAY_LEVEL_OFF; /* Commanded active-low level. */
+    esp_err_t err = gpio_set_level(PWR_PIN_RELAY, expected);       /* Driver result. */
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "relay output write failed: %s", esp_err_to_name(err));
+        return false;
     }
+    return gpio_get_level(PWR_PIN_RELAY) == expected;
 }
 
-/** Drives the USB1 output. Active high. */
-static void gpio_usb(bool on)
+/**
+ * Drives the USB1 output (active high) and reads the pin back once. Returns false when the pin does not read back the
+ * commanded level, so the caller can raise the output alert. A mismatch never forces the output off.
+ */
+static bool gpio_usb(bool on)
 {
-    esp_err_t err = gpio_set_level(PWR_PIN_USB1, on ? PWR_USB1_LEVEL_ON : PWR_USB1_LEVEL_OFF); /* Driver result. */
+    int expected = on ? PWR_USB1_LEVEL_ON : PWR_USB1_LEVEL_OFF; /* Commanded active-high level. */
+    esp_err_t err = gpio_set_level(PWR_PIN_USB1, expected);     /* Driver result. */
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "USB1 output write failed: %s", esp_err_to_name(err));
+        return false;
     }
+    return gpio_get_level(PWR_PIN_USB1) == expected;
 }
 
 /**
@@ -718,15 +728,19 @@ static void energy_reset_flush(void)
 static void apply_fx(const pwr_effects_t *fx, int64_t now)
 {
     if (fx->relay_apply) {
-        if (fx->relay_on != s_gpio_relay) {
+        if (fx->relay_on != s_p.relay_on) {
             pwr_protect_relay_edge(&s_p, fx->relay_on, now);
         }
-        gpio_relay(fx->relay_on);
-        s_gpio_relay = fx->relay_on;
+        if (!gpio_relay(fx->relay_on)) {
+            ESP_LOGE(TAG, "relay read-back mismatch: commanded %s", fx->relay_on ? "on" : "off");
+            pwr_protect_alert_latch(&s_p, PWR_ALERT_OUTPUT_MISMATCH, now); /* D2: alert only, never force off. */
+        }
     }
     if (fx->usb1_apply) {
-        gpio_usb(fx->usb1_on);
-        s_gpio_usb = fx->usb1_on;
+        if (!gpio_usb(fx->usb1_on)) {
+            ESP_LOGE(TAG, "USB1 read-back mismatch: commanded %s", fx->usb1_on ? "on" : "off");
+            pwr_protect_alert_latch(&s_p, PWR_ALERT_OUTPUT_MISMATCH, now); /* D2: alert only, never force off. */
+        }
     }
     if (fx->persist_trip_set) {
         pwr_persist_trip_set(&s_ps, &fx->trip_record, now);
@@ -761,10 +775,10 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
         pwr_protect_profile_reset(&s_p);
     }
     if (fx->energy_reset_touch) {
-        /* Stock cmd 5: the RAM total and the published value read zero before the record write. The zero record is
-         * queued; a failed write delays durability only, and the accumulator keeps counting from its new baseline. */
-        pwr_meter_touch_energy_clear(&s_m);
+        /* Stock cmd 5: the one live RAM total reads zero at once, so every client sees it before the record write. The
+         * zero record is queued; a failed write delays durability only, and the accumulator keeps counting. */
         pwr_energy_reset(&s_m.energy);
+        pwr_meter_publish_energy(&s_m);
         s_er.pending = true;
         s_er.failing = false;
         s_er.retry_us = now;
@@ -774,6 +788,7 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
         bool ok = nvs_write_plan(&plan);                              /* True after the commit. */
 
         pwr_persist_complete_energy_reset(&s_ps, &s_m.energy, ok, now);
+        pwr_meter_publish_energy(&s_m);
         s_energy_reset_ok = ok;
         pd_log_event(ok ? PD_LOG_INFO : PD_LOG_ERROR, ok ? "Energy total reset" : "Energy reset not saved, total unchanged");
     }
@@ -820,10 +835,10 @@ static void safety_pass(const pwr_sample_t *sample)
     }
     memset(&req, 0, sizeof(req));
     if (sample != NULL) {
-        pwr_protect_sample(&s_p, sample, s_gpio_relay, now, &req);
+        pwr_protect_sample(&s_p, sample, s_l.relay, now, &req);
     }
     if (!req.trip) {
-        pwr_protect_tick(&s_p, s_gpio_relay, now, &req);
+        pwr_protect_tick(&s_p, s_l.relay, now, &req);
     }
     if (req.trip) {
         memset(&fx, 0, sizeof(fx));
@@ -1148,33 +1163,38 @@ static void touch_record_poll(void)
                  s_record_net.record_ok ? "Touch link record applied" : "Touch link record not applied");
 }
 
-/** Builds the complete stock status source for one builder. Owner task only. */
+/**
+ * Builds the complete stock status source from one fresh projection. The Touch reads the same relay, USB1, limits,
+ * energy, and countdown values as /api/state and Home Assistant. Owner task only.
+ */
 static void touch_build_status(pwr_status_builder_t builder, pwr_touch_status_t *out)
 {
-    uint8_t *cache = builder == PWR_STATUS_ENOW ? s_ip_enow : s_ip_http; /* Builder-specific stale-IP cache. */
-    size_t n;                                                            /* IP text length. */
+    uint8_t *cache = builder == PWR_STATUS_ENOW ? s_ip_enow : s_ip_http; /* Builder stale-IP projection state. */
 
-    memset(out, 0, sizeof(*out));
-    pwr_meter_touch_snapshot(&s_m, &out->meter_word, out->meter);
+    pwr_snapshot_build(&s_l, &s_p, &s_ps, &s_m.published_energy, &s_m.published, esp_timer_get_time(), &s_proj);
+    pwr_touch_status_build(&s_proj, s_m.touch_word, cache, out);
+}
+
+/**
+ * Copies the current station IP into the one owner record: the IP while the station is connected, all zero while it is
+ * not. The stale IP that the stock builders keep after a disconnect is projection state of each builder, not owner
+ * state. Owner task only.
+ */
+static void refresh_station_ip(void)
+{
+    size_t n; /* IP text length. */
+
     pd_net_status(&s_tnet);
-    if (s_tnet.sta_connected && s_tnet.sta_ip[0] != '\0') {
-        n = strlen(s_tnet.sta_ip);
-        if (n > sizeof(s_ip_enow) - 1u) {
-            n = sizeof(s_ip_enow) - 1u;
-        }
-        memset(cache, 0, sizeof(s_ip_enow));
-        memcpy(cache, s_tnet.sta_ip, n); /* A disconnected build keeps the previous text of its own builder. */
+    if (!s_tnet.sta_connected || s_tnet.sta_ip[0] == '\0') {
+        memset(s_l.station_ip, 0, sizeof(s_l.station_ip)); /* Disconnected: no current IP. */
+        return;
     }
-    memcpy(out->station_ip, cache, sizeof(out->station_ip));
-    out->relay = (uint8_t)(gpio_get_level(PWR_PIN_RELAY) != 1); /* Live active-low GPIO7 reading. */
-    out->usb1 = (uint8_t)(gpio_get_level(PWR_PIN_USB1) == 1);   /* Live active-high GPIO18 reading. */
-    out->auto_off = s_l.settings.auto_off ? 1u : 0u;
-    out->countdown_ctl = s_l.countdown.control;
-    out->follow = s_l.settings.usb1_follow ? 1u : 0u;
-    out->bed_raw = s_l.bed_raw;
-    out->nozzle_raw = s_l.nozzle_raw;
-    out->duration_s = s_l.settings.countdown_s;
-    out->left_s = s_l.countdown.left_s;
+    n = strlen(s_tnet.sta_ip);
+    if (n > sizeof(s_l.station_ip) - 1u) {
+        n = sizeof(s_l.station_ip) - 1u;
+    }
+    memset(s_l.station_ip, 0, sizeof(s_l.station_ip));
+    memcpy(s_l.station_ip, s_tnet.sta_ip, n);
 }
 
 /** Snapshots the status of one builder and queues the poll reply. Owner task only. */
@@ -1582,11 +1602,7 @@ static void publish_snapshot(bool force)
     int64_t now = esp_timer_get_time(); /* Capture time. */
     bool changed;                       /* True when a visible field changed. */
 
-    pwr_snapshot_build(&s_l, &s_p, &s_ps, &s_m.energy, &s_m.view, now, &next);
-    /* The web UI and Home Assistant report the same live pin readings as Touch status bytes 40 and 43, as the stock
-     * /get_state does (power_state = GPIO7 != 1, usb_state = GPIO18 == 1), so every client shows one output state. */
-    next.relay = gpio_get_level(PWR_PIN_RELAY) != 1;
-    next.usb1 = gpio_get_level(PWR_PIN_USB1) == 1;
+    pwr_snapshot_build(&s_l, &s_p, &s_ps, &s_m.published_energy, &s_m.published, now, &next);
     pwr_touch_snapshot(&next.touch, now);
     xSemaphoreTake(s_snap_lock, portMAX_DELAY);
     prev = s_snap;
@@ -1645,6 +1661,7 @@ static void iteration(void)
     bool have_sample;                   /* True when the meter produced a sample. */
 
     reconcile_ota();
+    refresh_station_ip(); /* One station-IP value in the owner record, read once per iteration. */
     reconcile_settings(false);
     drain_duration_writes(); /* Explicit duration writes apply before this iteration's Touch items. */
     safety_pass(NULL);
@@ -1707,6 +1724,7 @@ static void owner_boot(void)
         ESP_LOGE(TAG, "meter UART start failed: %s; the meter stays invalid", esp_err_to_name(err));
     }
     s_m.energy.total_mwh = s_ps.energy_ram_mwh;
+    pwr_meter_publish_energy(&s_m);
     apply_fx(&s_l.boot_effects, now); /* Boot policy: restoring the old state writes no record. */
     if (s_l.lockout) {
         pd_log_event(PD_LOG_WARN, "Protection lockout is active: the relay stays off until it is switched on explicitly");
@@ -1716,7 +1734,7 @@ static void owner_boot(void)
     pwr_button_start();
     pwr_indicator_start(); /* After the first snapshot, so that the first frame shows the boot state (a lockout shows red). */
     pwr_indicator_update(&s_snap, esp_timer_get_time());
-    ESP_LOGI(TAG, "owner started: relay %s, lockout %s", s_gpio_relay ? "on" : "off", s_l.lockout ? "yes" : "no");
+    ESP_LOGI(TAG, "owner started: relay %s, lockout %s", s_l.relay ? "on" : "off", s_l.lockout ? "yes" : "no");
     s_ready = true;
     xSemaphoreGive(s_ack);
 }

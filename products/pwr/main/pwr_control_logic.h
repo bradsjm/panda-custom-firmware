@@ -136,8 +136,9 @@ pwr_wait_t pwr_hub_wait(pwr_hub_t *h, uint16_t slot, uint32_t generation, int64_
 unsigned pwr_hub_slots_used(const pwr_hub_t *h);
 
 /**
- * Builds one coherent snapshot at now_us from the owner state. The energy value is the committed total only.
- * Measurements are present only when fresh. The energy_counting flag is false in the unknown counter mode.
+ * Builds the one coherent snapshot at now_us from the owner state. The energy value is the live accumulator total;
+ * the committed record only decides whether it is readable. Measurements are present only when fresh. The
+ * energy_counting flag is false in the unknown counter mode. The Touch status and every other client read this result.
  */
 void pwr_snapshot_build(const pwr_logic_t *l, const pwr_protect_t *p, const pwr_persist_state_t *ps,
                         const pwr_energy_t *e, const pwr_meter_view_t *mv, int64_t now_us, pwr_snapshot_t *out);

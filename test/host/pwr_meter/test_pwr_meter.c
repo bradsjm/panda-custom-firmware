@@ -781,12 +781,11 @@ static bool meter_cycle(pwr_meter_t *m, pwr_sample_t *sample)
     return got;
 }
 
-/* Contract: a stock Touch energy reset clears the published stock-facing energy value at once, so a status request after
- * cmd 5 reads zero; the other published fields stay, and the accumulator then counts from its new baseline.
- * Defect it catches: a reset that clears only the accumulator, leaving the idle status on the old total until a
- * completed meter cycle (or forever when the flash write fails).
- * Why no stronger test: the owner sequence (clear the published cache, reset the accumulator, write NVS) is device-only;
- * the published cache and the accumulator are the shipped parts that the host can drive. */
+/* Contract: a stock Touch energy reset zeroes the one live accumulator at once, so the stock projection reads zero
+ * after cmd 5; the other telemetry values stay, and the accumulator then counts from its new baseline.
+ * Defect it catches: a reset that leaves a stale published energy value, or a projection that reads a committed total.
+ * Why no stronger test: the owner sequence (reset the accumulator, queue the zero record) is device-only; the
+ * accumulator and the pure stock projection are the shipped parts that the host can drive. */
 static void test_touch_energy_reset_clear(void)
 {
     pwr_meter_t m;
@@ -815,13 +814,14 @@ static void test_touch_energy_reset_clear(void)
     fake_meter_now_us = m.next_us;
     fake_uart_reply(0x28, energy2, 3, 0);
     CHECK(meter_cycle(&m, &sample));
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(vals[3] > 0.0f);
     memcpy(before, vals, sizeof(before));
-    /* The reset application: zero the published value and the live accumulator, then the status reads zero. */
-    pwr_meter_touch_energy_clear(&m);
+    /* The reset application: zero the one live accumulator, so the projection reads zero at once. */
     pwr_energy_reset(&m.energy);
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(vals[3] == 0.0f);
     CHECK(vals[0] == before[0] && vals[1] == before[1] && vals[2] == before[2] && vals[4] == before[4]);
     CHECK(word == 0x0080); /* The 0x42 word is not part of the reset. */
@@ -829,20 +829,21 @@ static void test_touch_energy_reset_clear(void)
     fake_meter_now_us = m.next_us;
     fake_uart_reply(0x28, energy2, 3, 0);
     CHECK(meter_cycle(&m, &sample));
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(vals[3] == 0.0f);
     /* A later delta publishes the live total again. */
     fake_meter_now_us = m.next_us;
     fake_uart_reply(0x28, energy3, 3, 0);
     CHECK(meter_cycle(&m, &sample));
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(vals[3] > 0.0f);
 }
 
 /* Contract: one complete cycle reads registers 0x23, 0x24, 0x26, 0x28, 0x2C, and 0x42 exactly once each, one UART
- * transaction per step; the last good 0x42 word and the completed stock-facing telemetry are cached; a later cycle
- * publishes a new word and the live energy; a failed 0x42 read leaves the word unchanged and does not invalidate
- * current or power.
+ * transaction per step; the last good 0x42 word is kept; the one stock projection reads the live energy and the newest
+ * field values; a failed 0x42 read leaves the word unchanged and does not invalidate current or power.
  * Defect it catches: a second swap in the driver (the byte fixture), a missing 0x42 read, a 0x42 read in every poll
  * step, a touch snapshot from a committed total, or a status failure that hides a valid sample.
  * Why no stronger test: pwr_meter.c is the real product driver against a scripted HLW8110; a real part is not
@@ -879,7 +880,8 @@ static void test_meter_driver_cycle(void)
     CHECK_NEAR(sample.frequency_hz, 3579545.0 / (8.0 * 8949.0), 1e-6);
     CHECK(fake_uart_reads(0x23) == 1 && fake_uart_reads(0x24) == 1 && fake_uart_reads(0x26) == 1);
     CHECK(fake_uart_reads(0x28) == 1 && fake_uart_reads(0x2C) == 1 && fake_uart_reads(0x42) == 1);
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(word == 0x0080); /* The literal reply 80 00 decodes to 0x8000 and swaps to 0x0080. */
     CHECK(fake_uart_last_data(0x42, d) == 2 && d[0] == 0x80 && d[1] == 0x00);
     CHECK_NEAR(vals[0], sample.voltage_v, 1e-3);
@@ -892,7 +894,8 @@ static void test_meter_driver_cycle(void)
     fake_uart_reply(0x28, energy2, 3, 0);
     fake_uart_reply(0x42, status2, 2, 0);
     CHECK(meter_cycle(&m, &sample));
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(word == 0x0200);
     {
         const double per_pulse_kwh = 24113.0 * 100000000.0 / ((double)(1u << 29) * 51.0) / 1000000.0;
@@ -904,7 +907,8 @@ static void test_meter_driver_cycle(void)
     fake_uart_reply(0x42, status2, 2, 1);
     CHECK(meter_cycle(&m, &sample));
     CHECK(sample.valid);
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(word == 0x0200);
     /* One transaction per owner step, so the owner keeps its command opportunities between transactions. */
     {
@@ -918,8 +922,8 @@ static void test_meter_driver_cycle(void)
 }
 
 /* Contract: the stock status word read keeps the last good value across a failed read, and the stock voltage and
- * frequency gate zeros only the Touch-facing snapshot. The native per-field view and the protection sample keep the
- * measured values, so the stock snapshot never changes protection data.
+ * frequency gate zeros only the projected Touch telemetry. The native per-field view and the protection sample keep
+ * the measured values, so the stock projection never changes protection data.
  * Defect it catches: a failed 0x42 read that zeroes the word, a gate applied to the native view, or a current
  * threshold that also zeros voltage.
  * Why no stronger test: the separation of the stock snapshot from protection data is a design contract; the host
@@ -949,7 +953,8 @@ static void test_meter_gate_and_last_word(void)
     fake_uart_reply(0x23, freq_bad, 2, 0);
     CHECK(meter_cycle(&m, &sample));
     CHECK(sample.valid); /* Protection still receives current and power. */
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(word == 0x0680);
     CHECK(vals[0] == 0.0f && vals[1] == 0.0f && vals[2] == 0.0f && vals[3] == 0.0f);
     CHECK_NEAR(vals[4], 3579545.0 / (8.0 * 65535.0), 1e-5);
@@ -959,16 +964,79 @@ static void test_meter_gate_and_last_word(void)
     fake_uart_reply(0x23, freq_good, 2, 0);
     fake_uart_reply(0x26, volt_zero, 3, 0);
     CHECK(meter_cycle(&m, &sample));
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK(vals[0] == 0.0f && vals[3] == 0.0f);
     CHECK_NEAR(vals[4], 50.0, 1e-3);
     /* A current below 0.01 A zeros current and power, and keeps voltage and energy. */
     fake_meter_now_us = m.next_us;
     fake_uart_reply(0x26, volt_good, 3, 0);
     CHECK(meter_cycle(&m, &sample));
-    pwr_meter_touch_snapshot(&m, &word, vals);
+    word = m.touch_word;
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
     CHECK_NEAR(vals[0], 196.08, 0.01);
     CHECK(vals[1] == 0.0f && vals[2] == 0.0f);
+}
+
+/* Contract: every client reads the published view and published energy, which change only when a poll cycle ends,
+ * so all fields of one status frame or state document come from one completed cycle (the stock 1 s snapshot); an
+ * owner change of the total (reset) publishes at once.
+ * Defect it catches: a projection that reads the view or the accumulator while a cycle writes it, which mixes the
+ * voltage or energy of the new cycle with the current and power of the previous one, or a reset that waits a cycle.
+ * Why no stronger test: the driver tests above check field values after whole cycles only, so they cannot see a
+ * read in the middle of a cycle. */
+static void test_published_view_is_one_cycle(void)
+{
+    pwr_meter_t m;
+    pwr_sample_t sample;
+    uint8_t freq[2] = {0x22, 0xF5};
+    uint8_t cur[3] = {0x00, 0x40, 0x00};
+    uint8_t volt1[3] = {0x10, 0x00, 0x00}; /* 196.08 V. */
+    uint8_t volt2[3] = {0x08, 0x00, 0x00}; /* 98.04 V. */
+    uint8_t power[4] = {0x00, 0x10, 0x00, 0x00};
+    uint8_t energy[3] = {0x00, 0x10, 0x00};
+    uint8_t energy2[3] = {0x00, 0x20, 0x00}; /* Delta 0x1000 pulses in the second cycle. */
+    uint8_t status[2] = {0x80, 0x00};
+    double v = 0;
+    int i;
+
+    meter_defaults();
+    meter_boot(&m);
+    fake_uart_reply(0x23, freq, 2, 0);
+    fake_uart_reply(0x24, cur, 3, 0);
+    fake_uart_reply(0x26, volt1, 3, 0);
+    fake_uart_reply(0x2C, power, 4, 0);
+    fake_uart_reply(0x28, energy, 3, 0);
+    fake_uart_reply(0x42, status, 2, 0);
+    CHECK(meter_cycle(&m, &sample));
+    CHECK(pwr_meter_view_fresh(&m.published, PWR_FIELD_VOLTAGE, fake_meter_now_us, &v));
+    CHECK_NEAR(v, 196.08, 0.01);
+    CHECK(pwr_energy_kwh(&m.published_energy) == 0.0); /* The first energy read only sets the baseline. */
+    /* Run the next cycle up to and including the energy read (0x23, 0x24, 0x26, 0x28), but not to its end. */
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x26, volt2, 3, 0);
+    fake_uart_reply(0x28, energy2, 3, 0);
+    for (i = 0; i < 4; i++) {
+        fake_meter_now_us += 1000;
+        (void)pwr_meter_step(&m, fake_meter_now_us, &sample);
+    }
+    CHECK(pwr_meter_view_fresh(&m.view, PWR_FIELD_VOLTAGE, fake_meter_now_us, &v));
+    CHECK_NEAR(v, 98.04, 0.01); /* The working view already holds the new voltage. */
+    CHECK(pwr_meter_view_fresh(&m.published, PWR_FIELD_VOLTAGE, fake_meter_now_us, &v));
+    CHECK_NEAR(v, 196.08, 0.01); /* The published view still holds the completed cycle. */
+    CHECK(pwr_energy_kwh(&m.energy) > 0.0);           /* The accumulator already counted the new delta. */
+    CHECK(pwr_energy_kwh(&m.published_energy) == 0.0); /* The published total waits for the cycle end. */
+    for (i = 0; i < 2; i++) {
+        fake_meter_now_us += 1000;
+        (void)pwr_meter_step(&m, fake_meter_now_us, &sample);
+    }
+    CHECK(pwr_meter_view_fresh(&m.published, PWR_FIELD_VOLTAGE, fake_meter_now_us, &v));
+    CHECK_NEAR(v, 98.04, 0.01); /* The cycle ended: the published view moves as a whole. */
+    CHECK(pwr_energy_kwh(&m.published_energy) > 0.0);
+    /* An owner reset publishes the zero total at once, before the next cycle. */
+    pwr_energy_reset(&m.energy);
+    pwr_meter_publish_energy(&m);
+    CHECK(pwr_energy_kwh(&m.published_energy) == 0.0);
 }
 
 int main(void)
@@ -1004,6 +1072,7 @@ int main(void)
     RUN(test_live_energy_kwh);
     RUN(test_meter_driver_cycle);
     RUN(test_meter_gate_and_last_word);
+    RUN(test_published_view_is_one_cycle);
     RUN(test_touch_energy_reset_clear);
     REPORT();
 }

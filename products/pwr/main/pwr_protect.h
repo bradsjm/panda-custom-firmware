@@ -54,5 +54,7 @@ void pwr_protect_profile_reset(pwr_protect_t *p);
 void pwr_protect_emergency(const pwr_protect_t *p, int64_t now_us, pwr_trip_request_t *req);
 /** Returns the active PWR_ALERT_* bits as of now_us. */
 uint32_t pwr_protect_alerts(const pwr_protect_t *p, int64_t now_us);
+/** Latches one PWR_ALERT_* bit until reboot, so a one-shot fault stays visible. */
+void pwr_protect_alert_latch(pwr_protect_t *p, uint32_t bit, int64_t now_us);
 /** Reads the profile as of now_us. Entries older than one minute no longer count. */
 void pwr_protect_profile(const pwr_protect_t *p, int64_t now_us, pwr_profile_t *out);

@@ -83,6 +83,8 @@ typedef enum {
 #define PWR_ALERT_WELDED_RELAY (1u << 0)
 /** Alert bit of a meter that stays invalid while the relay is on (P8). */
 #define PWR_ALERT_METER_FAIL (1u << 1)
+/** Alert bit of a commanded output whose pin did not read back the commanded level. */
+#define PWR_ALERT_OUTPUT_MISMATCH (1u << 2)
 
 /** One trip request. It is data only and carries no I/O. */
 typedef struct {
@@ -324,11 +326,10 @@ typedef struct {
 typedef struct {
     pwr_settings_t settings;       /**< Settings the logic runs with. */
     bool ready;                    /**< False in safe mode and after an init failure. */
-    bool relay;                    /**< Relay level. */
-    bool usb1;                     /**< USB1 level. */
+    bool relay;                    /**< Commanded relay level; equals the pin after a successful write. */
+    bool usb1;                     /**< Commanded USB1 level; equals the pin after a successful write. */
     bool ota;                      /**< OTA gate. */
     pwr_countdown_t countdown;     /**< The one stock countdown; its duration stays in settings.countdown_s. */
-    pwr_cd_state_t cd;             /**< Presentation projection of countdown.control. */
     uint32_t pause_reasons;        /**< PWR_PAUSE_* bits set by the producers. */
     bool lockout;                  /**< RAM trip latch. */
     pwr_trip_record_t trip;        /**< Latched trip, valid while lockout. */
@@ -337,6 +338,9 @@ typedef struct {
     uint32_t admission_epoch;      /**< Epoch that new command admissions observe: advances at every latch and at every serviced emergency. */
     uint8_t bed_raw;               /**< Raw stock bed limit byte, including bit 0. */
     uint8_t nozzle_raw;            /**< Raw stock nozzle limit byte, including bit 0. */
+    bool bed_seen;                 /**< The Touch sent cmd 3 for the bed since boot. */
+    bool nozzle_seen;              /**< The Touch sent cmd 3 for the nozzle since boot. */
+    uint8_t station_ip[16];        /**< Current station IPv4 text, NUL padded; all zero while the station is not connected. */
     bool emergency_pending;        /**< Emergency request. Owner task only: the adapter moves its atomic request flag here before each logic call. */
     pwr_effects_t boot_effects;    /**< Effects of the boot policy, to be applied once by the owner. */
 } pwr_logic_t;
@@ -390,6 +394,7 @@ typedef struct {
     uint8_t ring_start;         /**< Index of the oldest entry. */
     uint8_t ring_count;         /**< Number of entries. */
     uint32_t alerts;            /**< PWR_ALERT_* bits, as of the latest call. */
+    uint32_t latched;           /**< PWR_ALERT_* bits set by a one-shot fault and kept until reboot. */
 } pwr_protect_t;
 
 /* ------------------------------------------------------------------------------------------
@@ -481,10 +486,6 @@ typedef struct {
     bool channel_conflict;     /**< Wi-Fi and the Touch cannot share a channel. */
     bool persist_ok;           /**< False while a bind or unbind record operation is not durable. */
     pwr_touch_error_t error;   /**< Highest-priority error, PWR_TOUCH_ERR_NONE when none. */
-    bool bed_limit_seen;       /**< The Touch has sent cmd 3 for the bed since boot. */
-    bool nozzle_limit_seen;    /**< The Touch has sent cmd 3 for the nozzle since boot. */
-    uint8_t bed_limit_raw;     /**< Last cmd-3 bed value: degrees C x 2 plus the switch in bit 0; valid when bed_limit_seen. */
-    uint8_t nozzle_limit_raw;  /**< Last cmd-3 nozzle value: degrees C x 2 plus the switch in bit 0; valid when nozzle_limit_seen. */
 } pwr_touch_snapshot_t;
 
 /* ------------------------------------------------------------------------------------------
@@ -503,6 +504,7 @@ typedef struct {
     bool countdown_left_valid;     /**< False when the owner state is unavailable. */
     uint32_t countdown_left_s;     /**< Stored seconds left, including while stopped. */
     uint8_t countdown_ctl;         /**< Raw stock countdown control, 0..3. */
+    uint32_t countdown_s;          /**< Stored countdown duration in seconds. */
     bool countdown_ticking;        /**< Ready, auto off, control 1, and no OTA gate. */
     uint32_t pause_reasons;        /**< Effective pause reason bits of the running countdown. */
     bool ota;                      /**< OTA gate active. */
@@ -511,10 +513,16 @@ typedef struct {
     uint32_t meter_age_ms;         /**< Age of the oldest of the four fields. */
     bool voltage_ok, current_ok, power_ok, frequency_ok; /**< Per-field freshness. */
     double voltage_v, current_a, power_w, frequency_hz;  /**< Fresh values. */
-    bool energy_kwh_valid;         /**< The committed total is readable. */
-    double energy_kwh;             /**< Committed total in kWh, never the RAM total. */
+    bool energy_kwh_valid;         /**< The energy record is readable. */
+    double energy_kwh;             /**< Live RAM total in kWh, for every client. */
     bool energy_counting;          /**< Counter mode verified and not degraded. */
     bool energy_degraded;          /**< A read-clear read failed. */
+    uint8_t station_ip[16];        /**< Current station IPv4 text, NUL padded; all zero while the station is not connected. */
+    float touch_meter[5];          /**< Stock-facing V, A, W, live kWh, Hz after the stock mains gate. */
+    uint8_t bed_raw;               /**< Raw stock bed limit byte, including bit 0. */
+    uint8_t nozzle_raw;            /**< Raw stock nozzle limit byte, including bit 0. */
+    bool bed_seen;                 /**< The Touch sent cmd 3 for the bed since boot. */
+    bool nozzle_seen;              /**< The Touch sent cmd 3 for the nozzle since boot. */
     bool lockout;                  /**< RAM trip latch. */
     bool trip_present;             /**< A trip record is displayed. */
     bool trip_known;               /**< False for a lockout whose record was unreadable. */

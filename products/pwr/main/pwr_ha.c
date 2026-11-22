@@ -115,7 +115,7 @@ static const ha_component_t s_components[] = {
      NULL},
     {"protect_alert", "sensor", "Protection alert",
      "{{ value_json.power.protect.alerts[0] if value_json.power.protect.alerts | length > 0 else 'none' }}", NULL,
-     "\"dev_cla\":\"enum\",\"ops\":[\"none\",\"welded_relay\",\"meter_fail\"],"
+     "\"dev_cla\":\"enum\",\"ops\":[\"none\",\"welded_relay\",\"meter_fail\",\"output_mismatch\"],"
      "\"ent_cat\":\"diagnostic\"",
      NULL},
     {"protect_trip", "button", "Emergency off", NULL, "/protect_trip/press", "\"pl_prs\":\"PRESS\"", NULL},

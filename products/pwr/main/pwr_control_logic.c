@@ -14,9 +14,6 @@
 /** One stock countdown second in microseconds. */
 #define PWR_COUNTDOWN_TICK_US 1000000LL
 
-/** Refreshes the presentation projection of the stored control value. */
-static void countdown_project(pwr_logic_t *l);
-
 /** Returns a result with status and reason. */
 pwr_result_t pwr_result_make(uint16_t status, pwr_reason_t reason)
 {
@@ -74,7 +71,6 @@ void pwr_logic_init(pwr_logic_t *l, const pwr_settings_t *settings, const pwr_bo
         l->bed_raw = r->runtime.bed_raw;
         l->nozzle_raw = r->runtime.nozzle_raw;
     }
-    countdown_project(l);
     if (r->trip_state == PWR_REC_OK) {
         l->lockout = true;
         l->trip = r->trip;
@@ -125,14 +121,6 @@ void pwr_logic_init(pwr_logic_t *l, const pwr_settings_t *settings, const pwr_bo
  * Countdown and pause
  * ---------------------------------------------------------------------------------------- */
 
-/** Refreshes the presentation projection of the stored control value. */
-static void countdown_project(pwr_logic_t *l)
-{
-    l->cd = l->countdown.control == 0 ? PWR_CD_IDLE
-          : l->countdown.control == 1 ? PWR_CD_RUNNING
-                                      : PWR_CD_PAUSED; /* Control 2 and 3 are both a pause in the state document. */
-}
-
 /**
  * Stores a stock control value. 0 stops and reloads the stored time left to the duration; 1, 2, and 3 keep it; a value
  * above 3 changes nothing and is still a successful call. No rule here reads the relay, the gate, or the link.
@@ -146,7 +134,6 @@ void pwr_logic_countdown_set(pwr_logic_t *l, uint8_t control, pwr_effects_t *fx)
     if (control == 0) {
         l->countdown.left_s = l->settings.countdown_s;
     }
-    countdown_project(l);
     fx->publish = true;
 }
 
@@ -221,7 +208,6 @@ void pwr_logic_trip(pwr_logic_t *l, const pwr_trip_request_t *req, int64_t now_u
     /* Existing fault handling stops and reloads the one countdown. Stock has no protection trip path. */
     l->countdown.control = 0;
     l->countdown.left_s = l->settings.countdown_s;
-    countdown_project(l);
     if (was_on || new_latch) {
         fx->persist_relay = true;
     }
@@ -592,6 +578,7 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         break;
     case PWR_TOUCH_ACT_LIMIT:
         if (action->selector == 0) {
+            l->bed_seen = true;
             if (l->bed_raw != action->value) {
                 l->bed_raw = action->value;
                 fx->runtime_save = true; /* Bed index 0 saves when the value changed. */
@@ -599,6 +586,7 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
             }
         } else if (action->selector == 1) {
             l->nozzle_raw = action->value; /* RAM only: the next full checkpoint captures it. */
+            l->nozzle_seen = true;
             fx->publish = true;
         } else {
             result = -1;
@@ -850,7 +838,7 @@ void pwr_snapshot_build(const pwr_logic_t *l, const pwr_protect_t *p, const pwr_
                         const pwr_energy_t *e, const pwr_meter_view_t *mv, int64_t now_us, pwr_snapshot_t *out)
 {
     int64_t age;        /* Meter age. */
-    uint64_t mwh = 0;   /* Committed energy. */
+    uint64_t mwh = 0;   /* Committed energy: used for readability only, never as the reported value. */
 
     memset(out, 0, sizeof(*out));
     out->captured_at_us = now_us;
@@ -859,13 +847,21 @@ void pwr_snapshot_build(const pwr_logic_t *l, const pwr_protect_t *p, const pwr_
     out->usb1 = l->usb1;
     out->usb1_follow = l->settings.usb1_follow;
     out->auto_off = l->settings.auto_off;
-    out->countdown = l->cd;
+    out->countdown = l->countdown.control == 0 ? PWR_CD_IDLE
+                   : l->countdown.control == 1 ? PWR_CD_RUNNING
+                                               : PWR_CD_PAUSED; /* Control 2 and 3 are both a pause. */
     out->countdown_ctl = l->countdown.control;
     out->countdown_left_valid = l->ready;
     out->countdown_left_s = l->countdown.left_s;
+    out->countdown_s = l->settings.countdown_s;
     out->countdown_ticking = l->ready && l->settings.auto_off && l->countdown.control == 1 && !l->ota;
     out->pause_reasons = l->ota ? PWR_PAUSE_OTA : 0;
     out->ota = l->ota;
+    memcpy(out->station_ip, l->station_ip, sizeof(out->station_ip));
+    out->bed_raw = l->bed_raw;
+    out->nozzle_raw = l->nozzle_raw;
+    out->bed_seen = l->bed_seen;
+    out->nozzle_seen = l->nozzle_seen;
 
     out->voltage_ok = pwr_meter_view_fresh(mv, PWR_FIELD_VOLTAGE, now_us, &out->voltage_v);
     out->current_ok = pwr_meter_view_fresh(mv, PWR_FIELD_CURRENT, now_us, &out->current_a);
@@ -889,9 +885,11 @@ void pwr_snapshot_build(const pwr_logic_t *l, const pwr_protect_t *p, const pwr_
         out->meter_age_ms = age < 0 ? 0 : (uint32_t)(age / 1000);
     }
     out->energy_kwh_valid = pwr_persist_energy_reported(ps, &mwh);
-    out->energy_kwh = out->energy_kwh_valid ? (double)mwh / 1e6 : 0;
+    out->energy_kwh = out->energy_kwh_valid ? pwr_energy_kwh(e) : 0;
     out->energy_counting = pwr_energy_counting(e);
     out->energy_degraded = e->degraded;
+    /* One stock gating rule on the one meter view: the Touch frame and every other client read this projection. */
+    pwr_meter_touch_values(mv, pwr_energy_kwh(e), out->touch_meter);
 
     out->lockout = l->lockout;
     out->trip_present = l->lockout;

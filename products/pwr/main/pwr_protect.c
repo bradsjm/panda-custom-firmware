@@ -63,7 +63,7 @@ static uint32_t compute_alerts(const pwr_protect_t *p, int64_t now_us)
     if (p->relay_on && now_us - meter_baseline(p) >= PWR_P8_DELAY_US) {
         a |= PWR_ALERT_METER_FAIL;
     }
-    return a;
+    return a | p->latched;
 }
 
 /** Clears a request. */
@@ -248,6 +248,13 @@ void pwr_protect_emergency(const pwr_protect_t *p, int64_t now_us, pwr_trip_requ
 uint32_t pwr_protect_alerts(const pwr_protect_t *p, int64_t now_us)
 {
     return compute_alerts(p, now_us);
+}
+
+/** Latches one alert bit until reboot and refreshes the reported mask. */
+void pwr_protect_alert_latch(pwr_protect_t *p, uint32_t bit, int64_t now_us)
+{
+    p->latched |= bit;
+    p->alerts = compute_alerts(p, now_us);
 }
 
 /** Reads the profile as of now_us. */

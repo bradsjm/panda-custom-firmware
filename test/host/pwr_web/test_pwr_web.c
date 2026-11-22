@@ -2,7 +2,8 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Host tests for products/pwr/main/pwr_web.c: the two Panda Touch HTTP routes and the /api/command mapping.
+/* Host tests for products/pwr/main/pwr_web.c: the two Panda Touch HTTP routes, the /api/command mapping, and the one
+ * state projection that /api/state, Home Assistant, and the Touch status frame share.
  *
  * Contract. parity-plan.md P9 and section 8 Slice C: POST /cmd reads the whole body into one zeroed 4096-byte static
  * area, passes (uint8_t)content_len as the parser's handler length, and replies with the exact stock bytes only after
@@ -28,7 +29,9 @@
 #include "pd.h"
 #include "pd_ext.h"
 #include "pwr_control.h"
+#include "pwr_control_logic.h"
 #include "pwr_test.h"
+#include "pwr_touch_logic.h"
 
 /* Fakes of stubs/stubs.c. */
 extern int fake_http_result;
@@ -702,6 +705,104 @@ static void test_state_countdown_projection(void)
     }
 }
 
+/* Contract: one state record yields the same relay, USB1, Touch limits, live energy, and countdown values in the
+ * snapshot, the 67-byte Touch status frame, and the state JSON that /api/state and the HA state topic share.
+ * Defect it catches: a second copy (a GPIO re-read, the link's limit copy, the committed energy total, or a separate
+ * countdown projection) that makes one client disagree with the others.
+ * Why no stronger test exists: the ESP-NOW transport and publication need the C2; this test drives the one projection
+ * and the two serializers it feeds, and the codec's byte layout is covered in test/host/pwr_touch. */
+static void test_golden_projection(void)
+{
+    pwr_logic_t l;                        /* The one state record. */
+    pwr_protect_t p;                      /* Protection state, no alerts. */
+    pwr_persist_state_t ps;               /* Persistence state, readable energy record. */
+    pwr_energy_t e;                       /* Live accumulator. */
+    pwr_meter_view_t mv;                  /* Fresh meter view. */
+    pwr_snapshot_t snap;                  /* Projection. */
+    pwr_touch_status_t st;                /* Touch status source. */
+    uint8_t cache[16] = {0};              /* ESP-NOW builder stale-IP field. */
+    uint8_t frame[PWR_TOUCH_STATUS_FRAME];/* Encoded 67-byte frame. */
+    const int64_t now = 1000000;          /* Capture time. */
+    float f;                              /* Decoded float32. */
+    cJSON *root;                          /* State document. */
+    cJSON *power;                         /* power object. */
+    cJSON *node;                          /* Member under test. */
+
+    memset(&l, 0, sizeof(l));
+    memset(&p, 0, sizeof(p));
+    memset(&ps, 0, sizeof(ps));
+    l.ready = true;
+    l.relay = true;
+    l.usb1 = false;
+    l.settings.auto_off = true;
+    l.settings.usb1_follow = false;
+    l.settings.countdown_s = 300;
+    l.countdown.control = 1;
+    l.countdown.left_s = 42;
+    l.bed_raw = 0x33;
+    l.nozzle_raw = 0x65;
+    l.bed_seen = true;
+    l.nozzle_seen = true;
+    memcpy(l.station_ip, "192.168.1.50", 13);
+    ps.energy_valid = true;
+    ps.energy_reported_mwh = 1000000; /* Committed 1.0 kWh: must not reach a client. */
+    pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+    e.total_mwh = 2500000;            /* Live 2.5 kWh. */
+    pwr_meter_view_init(&mv);
+    pwr_meter_view_begin_cycle(&mv);
+    pwr_meter_view_store(&mv, PWR_FIELD_VOLTAGE, 230.2, now);
+    pwr_meter_view_store(&mv, PWR_FIELD_CURRENT, 1.5, now);
+    pwr_meter_view_store(&mv, PWR_FIELD_POWER, 345.0, now);
+    pwr_meter_view_store(&mv, PWR_FIELD_FREQUENCY, 50.0, now);
+
+    pwr_snapshot_build(&l, &p, &ps, &e, &mv, now, &snap);
+    CHECK(snap.relay && !snap.usb1 && snap.ready);
+    CHECK(snap.countdown == PWR_CD_RUNNING && snap.countdown_ticking && snap.countdown_ctl == 1);
+    CHECK(snap.countdown_left_s == 42 && snap.countdown_s == 300);
+    CHECK(snap.bed_seen && snap.bed_raw == 0x33 && snap.nozzle_seen && snap.nozzle_raw == 0x65);
+    CHECK(snap.energy_kwh_valid && snap.energy_counting && snap.energy_kwh == 2.5);
+    CHECK(snap.touch_meter[3] == 2.5f);
+
+    pwr_touch_status_build(&snap, 0x0080, cache, &st);
+    CHECK(pwr_touch_encode_status(&st, frame, sizeof(frame)) == PWR_TOUCH_STATUS_FRAME);
+    CHECK(frame[0] == 0xAA && frame[1] == 1 && frame[2] == PWR_TOUCH_STATUS_LEN);
+    CHECK(frame[3 + 40] == 1 && frame[3 + 43] == 0 && frame[3 + 41] == 1);
+    CHECK(frame[3 + 42] == 1 && frame[3 + 44] == 0);
+    CHECK(frame[3 + 48] == 0x33 && frame[3 + 49] == 0x65);
+    CHECK(memcmp(frame + 4, "192.168.1.50", 12) == 0);
+    memcpy(&f, frame + 3 + 32, sizeof(f));
+    CHECK(f == 2.5f); /* Live energy, not the committed 1.0. */
+    CHECK(frame[3 + 56] == 42 && frame[3 + 57] == 0); /* Stored left seconds, little-endian. */
+
+    root = cJSON_CreateObject();
+    CHECK(pwr_state_add_json(root, &snap));
+    power = cJSON_GetObjectItemCaseSensitive(root, "power");
+    CHECK(cJSON_IsObject(power));
+    node = cJSON_GetObjectItemCaseSensitive(power, "relay");
+    CHECK(cJSON_IsTrue(node));
+    node = cJSON_GetObjectItemCaseSensitive(power, "usb1");
+    CHECK(cJSON_IsFalse(node));
+    node = cJSON_GetObjectItemCaseSensitive(power, "countdown");
+    CHECK(cJSON_IsString(node) && strcmp(node->valuestring, "running") == 0);
+    node = cJSON_GetObjectItemCaseSensitive(power, "countdown_ticking");
+    CHECK(cJSON_IsTrue(node));
+    node = cJSON_GetObjectItemCaseSensitive(power, "countdown_left_s");
+    CHECK(cJSON_IsNumber(node) && node->valuedouble == 42.0);
+    node = cJSON_GetObjectItemCaseSensitive(power, "touch_limits");
+    CHECK(cJSON_IsObject(node));
+    node = cJSON_GetObjectItemCaseSensitive(node, "bed");
+    CHECK(cJSON_IsObject(node) && cJSON_GetObjectItemCaseSensitive(node, "c")->valuedouble == 25.0 &&
+          cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(node, "on")));
+    node = cJSON_GetObjectItemCaseSensitive(power, "touch_limits");
+    node = cJSON_GetObjectItemCaseSensitive(node, "nozzle");
+    CHECK(cJSON_IsObject(node) && cJSON_GetObjectItemCaseSensitive(node, "c")->valuedouble == 50.0 &&
+          cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(node, "on")));
+    node = cJSON_GetObjectItemCaseSensitive(power, "meter");
+    node = cJSON_GetObjectItemCaseSensitive(node, "energy_kwh");
+    CHECK(cJSON_IsNumber(node) && node->valuedouble == 2.5);
+    cJSON_Delete(root);
+}
+
 int main(void)
 {
     RUN(test_cmd_success_wire);
@@ -728,5 +829,6 @@ int main(void)
     RUN(test_command_remaining_mapping);
     RUN(test_command_unknown_and_failure);
     RUN(test_state_countdown_projection);
+    RUN(test_golden_projection);
     REPORT();
 }

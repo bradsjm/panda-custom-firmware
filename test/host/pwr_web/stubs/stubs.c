@@ -237,18 +237,6 @@ const char *pwr_result_text(pwr_result_t result)
     return result.status == 200u || result.status == 202u ? "" : "scripted refusal";
 }
 
-const char *pwr_touch_state_name(pwr_touch_state_t state)
-{
-    static const char *const names[] = {"disabled", "binding", "hello", "linked", "lost"};
-
-    return state <= PWR_TOUCH_LOST ? names[state] : "disabled";
-}
-
-const char *pwr_touch_error_text(pwr_touch_error_t error)
-{
-    return error == PWR_TOUCH_ERR_NONE ? "" : "scripted error";
-}
-
 esp_err_t pd_web_send_error(httpd_req_t *req, const char *status, const char *message)
 {
     (void)req;

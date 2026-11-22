@@ -84,7 +84,7 @@ static const char *unit_wire(pwr_unit_t unit)
     }
 }
 
-/** Adds the meter object. Energy is the committed total, and null unless counting is verified and the record is readable. */
+/** Adds the meter object. Energy is the live total, and null unless counting is verified and the record is readable. */
 static bool add_meter(cJSON *power, const pwr_snapshot_t *s)
 {
     cJSON *meter = cJSON_AddObjectToObject(power, "meter"); /* Meter object. */
@@ -135,6 +135,14 @@ static bool add_protect(cJSON *power, const pwr_snapshot_t *s)
             cJSON_Delete(item);
         }
     }
+    if (ok && (s->alerts & PWR_ALERT_OUTPUT_MISMATCH) != 0) {
+        cJSON *item = cJSON_CreateString("output_mismatch"); /* Alert name. */
+
+        ok = item != NULL && cJSON_AddItemToArray(alerts, item);
+        if (!ok) {
+            cJSON_Delete(item);
+        }
+    }
     ok = ok && cJSON_AddBoolToObject(protect, "persist_ok", s->persist_ok) != NULL;
     profile = ok ? cJSON_AddObjectToObject(protect, "profile") : NULL;
     return ok && profile != NULL &&
@@ -162,8 +170,8 @@ static bool add_touch_limits(cJSON *power, const pwr_snapshot_t *s)
 {
     cJSON *limits = cJSON_AddObjectToObject(power, "touch_limits"); /* Limits object. */
 
-    return limits != NULL && add_limit_object(limits, "bed", s->touch.bed_limit_seen, s->touch.bed_limit_raw) &&
-           add_limit_object(limits, "nozzle", s->touch.nozzle_limit_seen, s->touch.nozzle_limit_raw);
+    return limits != NULL && add_limit_object(limits, "bed", s->bed_seen, s->bed_raw) &&
+           add_limit_object(limits, "nozzle", s->nozzle_seen, s->nozzle_raw);
 }
 
 /**

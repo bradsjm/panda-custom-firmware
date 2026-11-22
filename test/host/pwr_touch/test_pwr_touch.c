@@ -1131,6 +1131,42 @@ static void test_status_encoder(void)
 
 /* ---------------------------------------------------------------- record codec */
 
+/* Contract: each stock builder (ESP-NOW and HTTP) keeps its own stale IP: a connected build (current IP set) updates
+ * that builder's field, a disconnected build (current IP all zero) keeps that builder's previous text, and a builder
+ * that never ran while connected reports zero bytes.
+ * Defect it catches: one builder taking the other's IP after a disconnect, or a disconnected build that clears or
+ * overwrites the field. The owner side (the record holds all zero while disconnected) is device code in
+ * refresh_station_ip and is not reached here.
+ * Why no stronger test: test_status_encoder pins the encoder bytes for a given field; only this test runs two
+ * builders through connect and disconnect. */
+static void test_status_builder_ip_history(void)
+{
+    pwr_snapshot_t s;
+    pwr_touch_status_t st;
+    uint8_t enow[16];
+    uint8_t http[16];
+    static const uint8_t zero[16] = {0};
+
+    memset(&s, 0, sizeof(s));
+    memset(enow, 0, sizeof(enow));
+    memset(http, 0, sizeof(http));
+    memcpy(s.station_ip, "10.0.0.5", 8); /* Connected: only the HTTP builder runs. */
+    pwr_touch_status_build(&s, 0, http, &st);
+    CHECK(memcmp(st.station_ip, "10.0.0.5", 9) == 0);
+    memset(s.station_ip, 0, sizeof(s.station_ip)); /* Disconnected. */
+    pwr_touch_status_build(&s, 0, enow, &st);
+    CHECK(memcmp(st.station_ip, zero, 16) == 0); /* ESP-NOW never built while connected. */
+    pwr_touch_status_build(&s, 0, http, &st);
+    CHECK(memcmp(st.station_ip, "10.0.0.5", 9) == 0); /* HTTP keeps its own stale IP. */
+    memcpy(s.station_ip, "10.0.0.9", 8); /* Reconnect with a new IP: only ESP-NOW builds. */
+    pwr_touch_status_build(&s, 0, enow, &st);
+    memset(s.station_ip, 0, sizeof(s.station_ip));
+    pwr_touch_status_build(&s, 0, http, &st);
+    CHECK(memcmp(st.station_ip, "10.0.0.5", 9) == 0); /* HTTP did not build during the new connection. */
+    pwr_touch_status_build(&s, 0, enow, &st);
+    CHECK(memcmp(st.station_ip, "10.0.0.9", 9) == 0);
+}
+
 /* Contract: the stored blob is version 2 plus the 109-byte record. A legacy 8-byte version 1 blob decodes with its
  * MAC and channel, zero credentials, and a legacy flag. A malformed blob is refused without erasure.
  * Defect it catches: a migration that rejects the old record, a wrong version, a wrong field offset, or a multicast
@@ -1498,6 +1534,7 @@ int main(void)
     RUN(test_hello_round);
     RUN(test_record_accept_and_channel);
     RUN(test_status_encoder);
+    RUN(test_status_builder_ip_history);
     RUN(test_record_codec);
     RUN(test_adapter_queue_and_retry);
     RUN(test_adapter_bind_record_and_http);

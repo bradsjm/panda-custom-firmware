@@ -311,7 +311,7 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
 | `protect.persist_ok` | `false` while a lockout write or delete is still being retried. |
 | `protect.lockout` | `true` while a trip is latched. |
 | `protect.trip` | `null`, or `{"check":"P1","value":1234,"unit":"W","uptime_s":5678}`. |
-| `protect.alerts` | `[]`, `["welded_relay"]`, or `["meter_fail"]`. `meter_fail` appears when the meter data is 30 s old with the relay on. These alerts cannot be active together in phase 3. |
+| `protect.alerts` | `[]` or any of `["welded_relay"]`, `["meter_fail"]`, and `["output_mismatch"]`, in that order. `meter_fail` appears when the meter data is 30 s old with the relay on. `output_mismatch` is latched until reboot when a relay or USB1 pin did not read back the commanded level; the output is not forced off. |
 | `protect.profile` | RAM profile: `peak_w` (W or null), `above_limit_s` (seconds), `above_sustained_min` (minutes), `avg_1m_w` (W or null). |
 
 ### Meter fields
@@ -324,7 +324,7 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
 | `current_a` | RMS current in amperes, or `null`. |
 | `power_w` | Absolute active power in watts, or `null`. |
 | `frequency_hz` | Mains frequency in hertz, or `null`. |
-| `energy_kwh` | Committed energy total in kWh, or `null`. See "Energy". |
+| `energy_kwh` | Live energy total in kWh, or `null`. See "Energy". |
 
 A value is fresh for less than 3 s after its last good read. The aggregate `valid` is false when any
 of the four is stale. A measured zero is reported as `0`, not `null`. A malformed frame, a checksum
@@ -465,7 +465,7 @@ The power extension publishes 21 components, in this discovery order:
 | `limit_s` | number, config | Overpower time | `config.limit_s`, s | `<base>/limit_s/set`, 5..600 |
 | `sustained_min` | number, config | Sustained-load time | `config.sustained_min`, min | `<base>/sustained_min/set`, 1..240 |
 | `protect_tripped` | binary sensor, problem | Protection tripped | `power.protect.lockout` | Attributes: `check`, `value`, `unit`, `uptime_s`, `persist_ok` |
-| `protect_alert` | sensor, diagnostic | Protection alert | First of `power.protect.alerts`, or `none` | Options: `none`, `welded_relay`, `meter_fail` |
+| `protect_alert` | sensor, diagnostic | Protection alert | First of `power.protect.alerts`, or `none` | Options: `none`, `welded_relay`, `meter_fail`, `output_mismatch` |
 | `protect_trip` | button | Emergency off | None | `<base>/protect_trip/press` |
 
 `<base>` is `panda_pwr/<mac12>`. Every power entity also uses the device availability topic. The
@@ -730,11 +730,11 @@ There is no authentication on these routes, as on every route of this firmware.
 
 ## Energy
 
-The energy value follows one rule: report only a committed total that is readable and verified.
+The energy value follows one rule: every client reports the one live total.
 
-- `power.meter.energy_kwh` is the last successful commit of the `energy` record, in kWh, and only
-  while energy counting is on and the record is readable. It is never the RAM total. A device with no
-  record reports `0`.
+- `power.meter.energy_kwh` is the live RAM total in kWh, the same value the Touch status frame byte 32
+  carries, and only while energy counting is on and the record is readable. The committed total is a
+  persistence checkpoint, not a client value.
 - The firmware counts with the HLW8110 `Energy_PA` register as a free-running 24-bit counter. The stock
   EMUCON2 value `0x046D` sets `EPA_CA`, so a read does not clear it (datasheet EMUCON2 bit 10; bench
   confirmation still open, gap G16). The first read after every meter init, including a recovery after a
@@ -742,14 +742,14 @@ The energy value follows one rule: report only a committed total that is readabl
   (the chip subtracts reverse or noise pulses with Pmode 00) adds nothing and moves the baseline.
 - The energy formula assumes HFConst 0x1000, the chip default. The meter reads register 0x02 at each init.
   Another value turns energy counting off and logs an error; the meter and protection stay in service and
-  `energy_kwh` stays at the last committed total.
+  `energy_kwh` is null.
 - When the stored record is unreadable, the value is null. An explicit `energy_reset` repairs the
-  record and the value becomes `0`. The firmware does not silently reset a corrupt record.
+  record and the live value becomes `0`. The firmware does not silently reset a corrupt record.
 - The record is written when at least 60 s passed since the last success and the RAM total is at
   least 10 Wh above the committed total, or when it is above at all and 30 minutes passed. One extra
   write happens before an OTA reboot.
-- An explicit reset commits zero before it reports zero. A failed reset keeps the old value and
-  reports `persist_failed`.
+- An explicit reset zeroes the live value at once. A failed reset keeps reporting `persist_failed` and
+  retries the zero record.
 - A failed write keeps the old reported value and retries on a later check. Flash attempts are
   limited to at most one per minute.
 

@@ -144,8 +144,9 @@ bool pwr_meter_view_age_us(const pwr_meter_view_t *v, int64_t now_us, int64_t *a
 bool pwr_meter_view_take_sample(pwr_meter_view_t *v, int64_t now_us, pwr_sample_t *out);
 /**
  * Builds the stock-facing telemetry sample that status bytes 20 to 39 carry: voltage, current, active power,
- * live energy, and mains frequency. The stock gate zeros voltage, current, power, and energy unless the
- * frequency is 45 to 65 Hz and the voltage is at least 10 V; a current below 0.01 A zeros current and power.
+ * live energy, and mains frequency. This is the one stock gate; the snapshot projection applies it to the one
+ * view. It zeros voltage, current, power, and energy unless the frequency is 45 to 65 Hz and the voltage is at
+ * least 10 V; a current below 0.01 A zeros current and power.
  * The frequency result survives a failed gate. A field that was never read is zero.
  */
 void pwr_meter_touch_values(const pwr_meter_view_t *v, double energy_kwh, float out[5]);

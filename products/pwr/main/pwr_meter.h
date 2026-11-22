@@ -32,7 +32,9 @@ typedef enum {
 typedef struct {
     pwr_meter_init_t init;      /**< Retry state of the init. */
     pwr_coefficients_t coef;    /**< Factory coefficients, valid after a verified init. */
-    pwr_meter_view_t view;      /**< Per-field values and timestamps. */
+    pwr_meter_view_t view;      /**< Per-field values and timestamps, written during a poll cycle. */
+    pwr_meter_view_t published; /**< Copy of view taken when a poll cycle ends: every client reads fields of one cycle. */
+    pwr_energy_t published_energy; /**< Copy of energy taken when a poll cycle ends, with published: one cycle for every client. */
     pwr_energy_t energy;        /**< Energy accumulator. Running (free-running 24-bit) unless HFConst differs from the assumed value. */
     pwr_meter_phase_t phase;    /**< Step machine phase. */
     uint8_t step;               /**< Step inside the init sequence or the poll cycle. */
@@ -44,8 +46,6 @@ typedef struct {
     bool open;                  /**< True after the UART driver was installed. */
     uint16_t touch_word;        /**< Last successful stock 0x42 word, already byte-swapped; zero until one arrives. */
     bool touch_word_have;       /**< A 0x42 read succeeded at least once. */
-    float touch_values[5];      /**< Last completed stock-facing telemetry: V, A, W, live kWh, Hz. */
-    bool touch_values_have;     /**< One poll cycle completed since boot. */
 } pwr_meter_t;
 
 /** Installs the UART driver and clears the meter state. The chip is not touched. */
@@ -57,10 +57,8 @@ bool pwr_meter_busy(const pwr_meter_t *m);
  * fresh current and power, which protection must consume. Stores the energy counter and per-field values itself.
  */
 bool pwr_meter_step(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample);
-/** Copies the last completed one-second Touch meter snapshot and status word. Owner-only; it performs no UART work. */
-void pwr_meter_touch_snapshot(const pwr_meter_t *m, uint16_t *word, float values[5]);
 /**
- * Clears the published stock-facing energy value at once, so the next status request reads zero. The next completed
- * poll cycle publishes the live total again. Owner-only; it performs no UART work.
+ * Publishes the energy accumulator at once, outside the cycle boundary: called after an owner change of the total (a
+ * reset or the boot seed), so every client reads the new total before the next completed cycle.
  */
-void pwr_meter_touch_energy_clear(pwr_meter_t *m);
+void pwr_meter_publish_energy(pwr_meter_t *m);

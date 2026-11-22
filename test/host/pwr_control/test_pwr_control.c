@@ -97,7 +97,7 @@ static void test_auto_off_is_stored_only_no_spontaneous_countdown(void)
         pwr_logic_tick(&s.l, s.now, &fx);
         CHECK(!fx.relay_apply && !fx.usb1_apply && !fx.persist_relay);
     }
-    CHECK(s.l.relay && s.l.cd == PWR_CD_IDLE);
+    CHECK(s.l.relay);
     /* Auto-off off again. */
     r = sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_HA, false, 0);
     CHECK(r.status == 200 && !s.l.settings.auto_off);
@@ -114,15 +114,15 @@ static void test_countdown_setters(void)
     memset(&fx, 0, sizeof(fx));
     pwr_logic_countdown_duration(&s.l, 90, &fx);
     CHECK(s.l.settings.countdown_s == 90 && s.l.countdown.left_s == 90 && fx.publish);
-    CHECK(s.l.countdown.control == 0 && s.l.cd == PWR_CD_IDLE);
+    CHECK(s.l.countdown.control == 0);
     pwr_logic_countdown_set(&s.l, 1, &fx);
-    CHECK(s.l.countdown.control == 1 && s.l.cd == PWR_CD_RUNNING && s.l.countdown.left_s == 90);
+    CHECK(s.l.countdown.control == 1 && s.l.countdown.left_s == 90);
     pwr_logic_countdown_set(&s.l, 2, &fx);
-    CHECK(s.l.countdown.control == 2 && s.l.cd == PWR_CD_PAUSED && s.l.countdown.left_s == 90);
+    CHECK(s.l.countdown.control == 2 && s.l.countdown.left_s == 90);
     pwr_logic_countdown_set(&s.l, 3, &fx);
-    CHECK(s.l.countdown.control == 3 && s.l.cd == PWR_CD_PAUSED && s.l.countdown.left_s == 90);
+    CHECK(s.l.countdown.control == 3 && s.l.countdown.left_s == 90);
     pwr_logic_countdown_set(&s.l, 0, &fx);
-    CHECK(s.l.countdown.control == 0 && s.l.cd == PWR_CD_IDLE && s.l.countdown.left_s == 90); /* 0 reloads from duration. */
+    CHECK(s.l.countdown.control == 0 && s.l.countdown.left_s == 90); /* 0 reloads from duration. */
     pwr_logic_countdown_set(&s.l, 1, &fx);
     pwr_logic_countdown_set(&s.l, 4, &fx);
     CHECK(s.l.countdown.control == 1 && s.l.countdown.left_s == 90); /* Above 3 is an ignored success. */
@@ -157,7 +157,7 @@ static void test_countdown_tick_boundaries(void)
     CHECK(s.l.countdown.next_tick_us == t0 + US(5) + US(1));         /* The next period starts at the service. */
     pwr_logic_tick(&s.l, t0 + US(6), &fx);
     CHECK(fx.relay_apply && !fx.relay_on && !s.l.relay);
-    CHECK(s.l.countdown.control == 0 && s.l.countdown.left_s == 3 && s.l.cd == PWR_CD_IDLE);
+    CHECK(s.l.countdown.control == 0 && s.l.countdown.left_s == 3);
     CHECK(fx.settings_apply && fx.settings_kind == PWR_CMD_AUTO_OFF_SET && fx.settings_stock);
     CHECK(!fx.settings.auto_off && !s.l.settings.auto_off && fx.settings.countdown_s == 3);
     CHECK(fx.runtime_save && fx.log == PWR_LOG_COUNTDOWN && fx.log_source == PWR_SRC_AUTO);
@@ -214,7 +214,7 @@ static void test_countdown_gate_and_ota_freeze(void)
     /* Disabling the gate during a run freezes control and left without clearing either. */
     s.l.settings.auto_off = false;
     pwr_logic_tick(&s.l, t0 + US(90), &fx);
-    CHECK(s.l.countdown.left_s == 4 && s.l.countdown.control == 1 && s.l.cd == PWR_CD_RUNNING && s.l.relay);
+    CHECK(s.l.countdown.left_s == 4 && s.l.countdown.control == 1 && s.l.relay);
 }
 
 static void test_countdown_cross_source(void)
@@ -306,7 +306,7 @@ static void test_ota_blocks_output_commands(void)
         CHECK(!s.last_fx.energy_reset && s.l.relay && !s.l.settings.usb1_follow && !s.l.settings.auto_off);
         r = sim_cmd(&s, PWR_CMD_PROFILE_RESET, PWR_SRC_WEB, false, 0); CHECK(r.status == 200 && s.last_fx.profile_reset);
     }
-    CHECK(s.l.cd == PWR_CD_IDLE && s.l.ota);
+    CHECK(s.l.ota);
     /* After the gate opens the same commands work. */
     pwr_logic_pause(&s.l, PWR_PAUSE_OTA, false, s.now);
     CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0).status == 200);
@@ -796,8 +796,8 @@ static void test_touch_action_has_no_deadline_and_keeps_epoch(void)
 }
 
 /* ---------------------------------------------------------------- snapshot
- * Contract: one coherent native snapshot with per-field meter freshness, committed energy, trip data, and the new
- * countdown projection. Defect: a stale field surviving an expiry, a trip shown without a latch, or a countdown
+ * Contract: one coherent native snapshot with per-field meter freshness, live energy, trip data, and countdown values
+ * derived only here. Defect: a stale field surviving an expiry, a trip shown without a latch, or a countdown
  * projection that disagrees with the canonical state. Why no stronger test: publication and the HTTP/HA serializers
  * belong to those slices; the builder is their shared source. */
 
@@ -820,12 +820,17 @@ static void test_snapshot_fields_and_ages(void)
     CHECK(snap.meter_valid && snap.meter_age_valid && snap.meter_age_ms == 1500);
     CHECK(snap.voltage_ok && snap.voltage_v == 231.5 && snap.current_ok && snap.current_a == 1.25);
     CHECK(snap.power_ok && snap.power_w == 288.0 && snap.frequency_ok && snap.frequency_hz == 50.01);
-    CHECK(snap.energy_kwh_valid && snap.energy_kwh == 2.5);          /* Committed total, from the record. */
+    CHECK(snap.energy_kwh_valid && snap.energy_kwh == 2.5);          /* Live total, seeded from the record. */
     CHECK(!snap.energy_counting && !snap.energy_degraded);           /* UNKNOWN mode: not counting. */
-    /* RAM growth without a commit does not change the reported energy. */
+    /* A persistence checkpoint without accumulator growth does not change the live reported energy. */
     pwr_persist_energy_update(&s.ps, 9999999);
     pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now + US(1), &snap);
     CHECK(snap.energy_kwh == 2.5);
+    /* Accumulator growth reaches the snapshot at once, before any commit (D1). */
+    s.e.total_mwh += 1000000;
+    pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now + US(1), &snap);
+    CHECK(snap.energy_kwh == 3.5);
+    s.e.total_mwh -= 1000000;
     /* Per-field expiry at exactly 3 s: aggregate invalid, values absent. */
     pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now + US(3), &snap);
     CHECK(!snap.meter_valid && !snap.voltage_ok && !snap.power_ok && snap.voltage_v == 0 && snap.power_w == 0);

@@ -137,8 +137,6 @@ static uint8_t s_status_head;
 static uint8_t s_status_count;
 /** Time of the next status-reply service tick (owner task only). */
 static int64_t s_drain_next_us;
-/** ESP-NOW builder stale-IP cache (owner task only). */
-static uint8_t s_ip_cache[16];
 /** Version 2 blob waiting for its NVS write (owner task only). */
 static uint8_t s_nvs_blob[PWR_TOUCH_RECORD_LEN];
 /** True when s_nvs_blob holds a record to write (owner task only). */
@@ -802,7 +800,6 @@ bool pwr_touch_commands_ready(void)
 
 int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us)
 {
-    pwr_touch_status_t local; /* Status with the ESP-NOW builder IP cache. */
     uint8_t frame[PWR_TOUCH_STATUS_FRAME]; /* Captured immutable frame. */
 
     if (!s_started || !s_logic_ready || status == NULL) {
@@ -817,12 +814,7 @@ int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us)
     if (s_status_count >= PWR_TOUCH_STATUS_QUEUE) {
         return -1;
     }
-    if (status->station_ip[0] != 0) {
-        memcpy(s_ip_cache, status->station_ip, sizeof(s_ip_cache));
-    }
-    local = *status;
-    memcpy(local.station_ip, s_ip_cache, sizeof(local.station_ip));
-    if (pwr_touch_encode_status(&local, frame, sizeof(frame)) != PWR_TOUCH_STATUS_FRAME) {
+    if (pwr_touch_encode_status(status, frame, sizeof(frame)) != PWR_TOUCH_STATUS_FRAME) {
         return -1;
     }
     memcpy(s_statusq[(s_status_head + s_status_count) % PWR_TOUCH_STATUS_QUEUE], frame, sizeof(frame));

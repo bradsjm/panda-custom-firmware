@@ -626,6 +626,29 @@ static void test_p5_welded_relay_alert(void)
      * cJSON and is not host-tested here. The bits themselves are the contract asserted above. */
 }
 
+/* Contract: an output read-back mismatch latches PWR_ALERT_OUTPUT_MISMATCH until reboot, so power.protect.alerts
+ * shows it; a later relay edge or a valid sample does not clear it, and the output is not forced off.
+ * Defect it catches: an alert that disappears on the next computed-alert refresh, or a mismatch that forces the
+ * output off (D2 says log and alert only).
+ * Why no stronger test: the GPIO write and the pin read-back live in pwr_control.c at the IDF boundary; this test
+ * covers the latch and the snapshot projection, and the owner host simulation has its own output fake. */
+static void test_output_mismatch_alert_latch(void)
+{
+    sim_t s;
+    pwr_snapshot_t snap;
+
+    sim_new(&s);
+    sim_boot(&s, false, false);
+    pwr_protect_alert_latch(&s.p, PWR_ALERT_OUTPUT_MISMATCH, s.now);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_OUTPUT_MISMATCH);
+    CHECK(s.p.alerts == PWR_ALERT_OUTPUT_MISMATCH);
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_OUTPUT_MISMATCH);
+    pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now, &snap);
+    CHECK((snap.alerts & PWR_ALERT_OUTPUT_MISMATCH) != 0);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_OUTPUT_MISMATCH);
+}
+
 /* ---------------------------------------------------------------- P7 */
 
 static void test_p7_with_full_queue_and_ota(void)
@@ -647,10 +670,11 @@ static void test_p7_with_full_queue_and_ota(void)
     pwr_logic_emergency_request(&s.l);
     sim_iter(&s, NULL);                                                         /* Emergency needs no slot, no deadline. */
     CHECK(!s.gpio_relay && !s.gpio_usb && s.l.lockout && s.l.trip.check == PWR_CHECK_P7 && s.trips == 1);
-    CHECK(s.l.cd == PWR_CD_IDLE && s.l.ota);                                    /* Trip during OTA cancels the countdown, gate stays. */
+    CHECK(s.l.countdown.control == 0 && s.l.ota);                               /* Trip during OTA cancels the countdown, gate stays. */
     CHECK(s.nvs.trip_present && !s.nvs.relay_val);                              /* Both records written during the OTA. */
     pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now, &snap);
-    CHECK(snap.lockout && snap.trip_check == PWR_CHECK_P7 && snap.trip_unit == PWR_UNIT_NONE && snap.persist_ok && snap.ota);
+    CHECK(snap.lockout && snap.trip_check == PWR_CHECK_P7 && snap.trip_unit == PWR_UNIT_NONE && snap.persist_ok && snap.ota &&
+          snap.countdown == PWR_CD_IDLE);
     /* While the gate is closed an ON is refused; after it opens the ON clears the lockout. */
     CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 409);
     CHECK(!s.gpio_relay && s.l.lockout);
@@ -697,7 +721,7 @@ static void test_trip_effects_and_follow(void)
     CHECK(fx.persist_trip_set && fx.trip_record.check == PWR_CHECK_P1 && fx.trip_record.value_milli == 1234568);
     CHECK(fx.trip_record.uptime_s == 5678 && fx.trip_record.generation == 1 && fx.persist_relay && !fx.relay_on);
     CHECK(fx.publish && fx.log == PWR_LOG_TRIP);
-    CHECK(s.l.cd == PWR_CD_IDLE && !s.l.relay);
+    CHECK(s.l.countdown.control == 0 && !s.l.relay);
     /* With follow on, USB1 goes off too. */
     sim_cmd(&s, PWR_CMD_FOLLOW_SET, PWR_SRC_WEB, true, 0);
     sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
@@ -995,6 +1019,7 @@ int main(void)
     RUN(test_failed_lockout_delete_locks_out_next_boot);
     RUN(test_generation_race_stale_retry_cannot_erase_or_resurrect);
     RUN(test_p5_welded_relay_alert);
+    RUN(test_output_mismatch_alert_latch);
     RUN(test_p7_with_full_queue_and_ota);
     RUN(test_p7_with_relay_already_off_still_latches);
     RUN(test_trip_effects_and_follow);
