@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Validates an ESP32-C3 application image for Panda Breath before any network call.
 
 Purpose: checks the header, the app description, the chip ID, the revision range, the flash settings, the project

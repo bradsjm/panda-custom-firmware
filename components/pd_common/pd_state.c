@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Shared runtime state: name tables, state version, event log, user activity, delayed restart.
  * Owner: core. Contract: pd.h "Name tables", "Shared runtime state and event log", "System helpers".

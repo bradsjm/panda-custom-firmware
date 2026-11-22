@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Uploads one app image to the stock Panda Jetpack v2 updater over its WebSocket and HTTP interface.
 
 The stock updater answers POST /ota with HTTP 200 even when the write fails, so the HTTP status proves nothing. The

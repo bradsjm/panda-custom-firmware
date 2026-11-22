@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests of the real GPIO apply path: the production breath_owner_step() effects are applied through the
  * production breath_outputs_apply(), and the production 1 ms deadline callback is called directly. The translation
  * unit includes products/breath/main/breath_outputs.c, so the static deadline_alarm() and its deadline record are

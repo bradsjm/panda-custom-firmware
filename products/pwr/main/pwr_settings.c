@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * PWR settings codec. See pwr_settings.h.
  * Owner: PWR logic.

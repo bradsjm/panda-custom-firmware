@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure safety admission and stop decision of the Breath heater (system contract 3). It receives copied sensor,
  * printer, and readiness values and returns one decision: inhibit code, latch, and heat permission. No ESP-IDF

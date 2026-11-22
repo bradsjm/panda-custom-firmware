@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the pure PWR power history ring: entry order, the wrap at 60 entries, null for
 # skipped seconds, a gap longer than the ring, the deciwatt clamp, and a stale, negative, or non-finite reading.
 # Needs only gcc.

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Bambu LAN MQTT client. One task owns the session: it waits for the station IP, connects with
  * esp-mqtt, reassembles report fragments, asks for a pushall (5 min rule), and reconnects with

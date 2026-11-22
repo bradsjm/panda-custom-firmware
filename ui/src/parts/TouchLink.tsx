@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Panda Touch panel of the Power page: link state, channels, pairing, unpairing, and the channel priority. It mounts only with the
  * touch capability, whatever the link state. */
 import type { JSX } from 'preact';

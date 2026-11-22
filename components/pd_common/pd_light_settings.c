@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Light extension settings: defaults, validation, source and mode rules, JSON members, change detection,
  * the light reset, and the printer IP update. The shared printer source and binding section lives in

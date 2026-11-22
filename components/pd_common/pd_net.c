@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Network: Wi-Fi station plus setup hotspot, mDNS, captive DNS, and Wi-Fi scan.
  * Owner: core. Contract: pd.h "Network". Behavior: docs/DESIGN.md, hotspot rules below.

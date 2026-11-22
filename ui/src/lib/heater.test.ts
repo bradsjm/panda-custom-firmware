@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 /* Tests of the pure heater-page helpers in heater.ts.
  * Contract: statusKeys gives the title, line, and action of UI contract table 3.3, with no session-cap reason and a Turn off action

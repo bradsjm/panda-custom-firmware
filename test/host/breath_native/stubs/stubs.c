@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host implementations of the stubbed ESP-IDF calls.
 #include <stdlib.h>
 #include <string.h>

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Contract this file protects: contract.md sections 9.2 (as amendment A3 replaces it), 9.3, 9.4, 9.5, and 9.6.
 # It serves the stock and open HTTP answers on 127.0.0.1 for the Breath offline tests: the stock page and its
 # markers, gzip and oversized pages, a redirect, the open /api/info document, the probe report, and POST /ota.

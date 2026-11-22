@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pwr_protect.c and its trip path through pwr_control_logic.c and pwr_persist.c, driven by generated
  * power traces in the owner-loop simulator. Every trace runs on a generated monotonic clock. Physical button and
  * Touch are only logical command sources here. */

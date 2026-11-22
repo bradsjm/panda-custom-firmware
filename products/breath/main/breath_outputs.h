@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath output driver: boot-safe pin setup, the only normal GPIO writer, the 1 ms hardware deadline ISR,
  * and the fail-off paths. The control task requests levels through breath_effects_t; no other module writes an

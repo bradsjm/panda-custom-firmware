@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* A light on/off switch that saves at once and reverts when the device refuses. */
 import type { JSX } from 'preact';
 import { cmd } from '../api/http';

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure button logic: debounce and the gesture classifier of the user button (GPIO10, active low). No driver call and no
  * timing source: callers pass the raw level and a monotonic millisecond count. Owner: PWR logic.

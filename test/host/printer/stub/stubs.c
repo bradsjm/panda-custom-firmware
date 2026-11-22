@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host implementations of the FreeRTOS, ESP-IDF, and printer glue that pd_printer.c calls. */
 #include <setjmp.h>
 #include <stdint.h>

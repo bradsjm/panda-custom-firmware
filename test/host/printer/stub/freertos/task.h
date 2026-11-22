@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host test stub of task.h. The captured task runs only when the test asks for a tick. */
 #pragma once
 #include <stdint.h>

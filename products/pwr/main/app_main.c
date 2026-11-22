@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda PWR entry point: forces both outputs off first, then starts the shared firmware with the product descriptor.
  * Owner: PWR integration. Contract: products/pwr/DESIGN.md sections 4 and 5.3, phase3-contract.md section 4.

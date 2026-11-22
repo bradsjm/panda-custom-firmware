@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Wire names of the light effects, light states, music effects, and music palettes, with their parsers.
  * Owner: light extension. Contract: pd_light.h "Name tables".

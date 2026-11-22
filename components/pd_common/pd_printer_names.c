@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Printer name tables: wire names of the phases, link states, sharing roles, and sources, and the stage texts.
  * Owner: light extension. Contract: pd.h "Name tables". The code was moved from pd_state.c.

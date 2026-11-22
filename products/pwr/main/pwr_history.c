@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * PWR power history ring. See pwr_history.h.
  * Owner: PWR logic. The owner task records; the HTTP server task copies. The ring holds no locks and allocates nothing.

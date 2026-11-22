@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pwr_button_logic.c.
  *
  * Invariants. (1) The gestures of DESIGN section 6.6 act on release by press length only: under 1 s toggles, 1 s to under 3 s

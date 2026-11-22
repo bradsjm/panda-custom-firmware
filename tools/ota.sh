@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Uploads a built app image to a running device over the network, then confirms that the device runs it.
 # It uses the same POST /ota contract as the web page (docs/API.md) and writes only the inactive app slot.
 # Usage: tools/ota.sh <product> [host]   (for example: tools/ota.sh status 10.10.20.162)

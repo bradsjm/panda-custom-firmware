@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * BOOT button on GPIO9. Short press toggles the light. A 5 s hold opens the setup hotspot.
  * Owner: core. Contract: pd.h "Button".

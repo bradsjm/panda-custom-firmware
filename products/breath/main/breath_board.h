@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath board constants: pins, active levels, output limits, ADC and NTC constants, and fixed capacities.
  * This is a pure header. It includes no ESP-IDF header and no C library header, so the host suites include it

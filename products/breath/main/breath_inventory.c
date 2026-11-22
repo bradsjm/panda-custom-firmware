@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath read-only inventory. It reads the 24-byte bootloader header at flash zero, the security eFuses,
  * the running, boot, and next-update slots, both otadata entries, the partition-table sector, and the app_nvs key

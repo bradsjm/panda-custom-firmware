@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Localized text for the firmware network and Home Assistant error strings, which the firmware sends in English only. */
 import { t, type Key } from '../i18n';
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the PWR settings codec (pwr_settings.c) with the shared codec readers
 # (pd_settings_codec.c), cJSON, and the ESP-IDF stubs of the settings suite. Needs only gcc.
 # Usage: test/host/pwr_settings/run.sh

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pwr_history.c: the one-second ring of 60 deciwatt entries behind GET /api/power/history.
  * Contract: products/pwr/API.md says the route holds 0 to 60 entries, oldest first, one per second, in watts with
  * 0.1 W resolution, and null for a second without a fresh valid reading; the array is empty right after boot and

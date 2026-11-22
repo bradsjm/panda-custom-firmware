@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure power history ring of the PWR owner: 60 one-second entries of active power in deciwatts, oldest first, with
  * 0xFFFF as the null marker of a second without a fresh valid reading. The owner task records one entry per whole

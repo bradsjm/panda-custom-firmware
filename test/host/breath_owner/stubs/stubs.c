@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /** Host implementations of the GPIO, GPTimer, esp_timer, and register calls of the real-apply suite. */
 #include <string.h>
 

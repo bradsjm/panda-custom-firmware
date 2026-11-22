@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Theme presets. Each one writes all seven state profiles. Classic equals the firmware defaults. */
 import { STATES, type LightState, type Profile } from '../api/types';
 

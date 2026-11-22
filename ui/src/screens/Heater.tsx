@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Heater page of a heater product (UI contract 2.1): the notice stack, the panel housing with the Auto, On, Dry, and Power keys,
  * the status panel, the mode group, the temperature graph, the filter, and the active material. Keys change only from the next state
  * document, never from an HTTP answer. Heater build only. */

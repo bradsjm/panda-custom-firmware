@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure output-test state machine, admission rules, and the request queue with completion slots. Standard C only;
  * no FreeRTOS, no GPIO, no timer, no logging. The owner task executes the effects in breath_effects_t.

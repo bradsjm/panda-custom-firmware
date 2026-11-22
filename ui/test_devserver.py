@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of the power and heater mocks of ui/devserver.py: the model, the settings rules, the command statuses, and the HTTP route table.
 
 Run from the repository root: python3 -m unittest discover -s ui -p 'test_devserver.py'

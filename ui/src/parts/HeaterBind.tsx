@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The printer bind form of a heater product (UI contract 8.1): the scan list, the access code, and Connect with a 20 s wait for a
  * live link. The Printer page and setup step 3 use it. Heater build only; the light Setup is not refactored. */
 import type { JSX } from 'preact';

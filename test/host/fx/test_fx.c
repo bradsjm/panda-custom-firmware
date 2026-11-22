@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for the pure effect engine (main/pd_fx.c).
  *
  * The tests use the C standard library only and print one line per case. The exit status is

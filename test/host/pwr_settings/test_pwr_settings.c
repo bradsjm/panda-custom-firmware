@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for the PWR settings codec: defaults, ranges, null, enums, type limits, sparse roundtrip, diff bits,
  * family rejection, atomic failure, the OTA output-setting gate, the Touch preference (stored, no radio), and a
  * removed protect key that an old stored record or POST may still carry. */

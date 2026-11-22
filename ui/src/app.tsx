@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The page shell: header, the Beacon of a light product, the screens of the resolved family, the toast, and the confirm dialog.
  * Each family bundle keeps only its own screens: __PD_FAMILY__ drops the others at build time. */
 import type { JSX } from 'preact';

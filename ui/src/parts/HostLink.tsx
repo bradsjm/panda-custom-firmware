@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The link to this page on the local network, for the setup summary. */
 import type { JSX } from 'preact';
 import { deviceCfg } from '../store';

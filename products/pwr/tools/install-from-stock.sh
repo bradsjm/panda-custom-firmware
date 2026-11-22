@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Writes the open firmware once, over Wi-Fi, into the inactive app slot of a Panda PWR that still runs stock firmware.
 # It sends dist/pwr/panda_pwr_open.bin as the raw body of POST /setotadata (docs/hardware-pwr.md, stock HTTP table).
 # The stock updater writes the inactive slot, selects it, answers "update succeed", and does NOT restart. So this script

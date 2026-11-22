@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Returns a Panda Jetpack v2 that runs the maintenance firmware to stock v1.0.0 over the network.
 # It downloads the stock image, checks its SHA-256, requires /api/info, and sends the image to POST /ota.
 # The maintenance firmware writes the inactive app slot, selects it, and restarts after HTTP 200.

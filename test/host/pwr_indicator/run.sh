@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host test of the pure PWR indicator logic: state priority, colour patterns, and the WS2812 encoding.
 # Needs only gcc.
 # Usage: test/host/pwr_indicator/run.sh

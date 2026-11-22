@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* A note box with a tone, an icon, a title, and optional body text, and the What to check disclosure of failure states. */
 import type { ComponentChildren, JSX } from 'preact';
 import { t } from '../i18n';

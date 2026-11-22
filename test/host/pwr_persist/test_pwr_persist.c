@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pwr_persist.c: record codecs, relay_last scheduling (off first, on after 5 s, retries every 5 s,
  * stale generations), the G18 failure and reboot expectation, safe-mode and init-failure silence, the lockout
  * write order and generation races, and the energy checkpoint rules (60 s, 10 Wh, 30 min, throttling, OTA,

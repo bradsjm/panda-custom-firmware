@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for the Breath owner pass, the fixed blower postrun, the 100 ms heater lease, and the ISR record
  * reconciliation (products/breath/main/breath_control_logic.c, breath_owner_* and breath_lease_*).
  *

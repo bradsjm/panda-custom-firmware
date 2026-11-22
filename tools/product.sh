@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Product metadata helper for tools/*.sh and products/<product>/tools/*.sh. Source it. Do not run it.
 #   product_list          prints the name of each product that has a firmware target, one per line, sorted.
 #   product_load <name>   sets PRODUCT, PDIR, PROJECT, VERSION, and DEFAULT_HOST. It returns 1 and leaves them empty on error.

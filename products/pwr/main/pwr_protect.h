@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure protection logic: checks P1, P1b, P2, P5, P7, P8, elapsed-time timers, alerts, and the RAM
  * profile. Trip requests are data; this unit performs no I/O and holds no latch (the control logic does).

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath types: ADC inputs, NTC samples, requests, results, owner effects, output snapshots, inventory
  * records, the full GET /api/probe snapshot, and the frozen native heater contract. This is a pure header: it

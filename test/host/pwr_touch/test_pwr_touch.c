@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pwr_touch_logic.c: envelope and AA codecs, golden message sizes, the ADF3 vector, low-byte-first CRC,
  * commands 1 to 5, 0, 6, and 7 and credentials, every status offset, generated link timelines (hello, fallback, poll,
  * keepalive, loss, late wakes), binding (window, dwell, acknowledgements, stale generations, replacement), unbind,

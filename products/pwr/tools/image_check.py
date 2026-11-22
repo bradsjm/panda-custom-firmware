@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Checks an ESP32-C2 app image against the Panda PWR stock bootloader before any network call.
 
 Usage: image_check.py <image> <project> <max bytes>

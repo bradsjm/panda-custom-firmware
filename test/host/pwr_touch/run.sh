@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the pure Panda Touch link logic: envelope and AA frame codecs, golden message
 # sizes, CRC, commands 1 to 5, credentials, status payload, link state machine, binding, unbind, record codec,
 # rejection without effects, HTTP presence, channel follow, and the Touch link state driving the countdown pause

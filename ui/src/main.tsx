@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Start-up: render the page, wait for the device, then pick the screen and open the live connection. */
 import { render } from 'preact';
 import '../style.css';

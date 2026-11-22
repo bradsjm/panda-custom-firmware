@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Fake stock Panda Jetpack v2 device for the WebSocket upload tests in test/tools/run.sh.
 
 It listens on 127.0.0.1 and serves the stock v1.0.0 flow: the WebSocket handshake on /ws, then POST /ota with the

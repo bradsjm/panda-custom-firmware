@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Signal bars for a Wi-Fi RSSI value. */
 import type { JSX } from 'preact';
 import { t } from '../i18n';

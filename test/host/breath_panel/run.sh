@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the pure Breath panel tests: debounce, boot-held ignore, short actions, Power hold, and LED
 # priorities. Needs only gcc.
 # Usage: test/host/breath_panel/run.sh

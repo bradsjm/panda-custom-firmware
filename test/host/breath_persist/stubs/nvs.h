@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /** Host stub of nvs.h: an in-memory blob store with failure injection and key logs. */
 #pragma once
 #include <stddef.h>

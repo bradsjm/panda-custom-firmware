@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * User button of the PWR: GPIO10, input with the internal pull-up, active low (decoded from the stock image, gap G12; the
  * pressed level is not yet measured on a device). The owner task polls it, so the button creates no task. GPIO6 is not used:

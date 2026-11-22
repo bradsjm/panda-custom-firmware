@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The printer address switch and IP field, shared by Device and Setup. */
 import type { ComponentChildren, JSX } from 'preact';
 import { t } from '../i18n';

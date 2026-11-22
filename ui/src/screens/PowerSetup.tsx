@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The first-use setup flow of a power product. Steps: language, Wi-Fi, Home Assistant (optional), finish. It has no printer step
  * and saves only Wi-Fi, the broker, and setup_done. The shared wizard supplies the step frame, the language and Wi-Fi steps, and
  * the navigation row; this file supplies the Home Assistant step, the finish step, and the navigation rules. */

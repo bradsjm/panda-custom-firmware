@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Writes a deterministic corpus of product.conf and CMakeLists.txt files, each with its expected result.
 
 The corpus complements the named cases in test/tools/run.sh. A named example fixes one line and one context. It cannot

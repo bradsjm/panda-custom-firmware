@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath output driver. It owns every output-register write of the product. The boot-safe call runs before
  * any logging, NVS access, allocation, or task creation. The deadline ISR runs every millisecond in IRAM and can

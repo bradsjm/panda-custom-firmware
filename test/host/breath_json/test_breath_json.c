@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for products/breath/main/breath_probe_json.c.
  *
  * Contract under test: contract.md sections 7.1 and 8. The suite covers the exact top-level and nested schema,

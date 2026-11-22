@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Types for the device API in docs/API.md, limited to the fields that the UI reads. */
 
 /* Light profile names in lifecycle order. */

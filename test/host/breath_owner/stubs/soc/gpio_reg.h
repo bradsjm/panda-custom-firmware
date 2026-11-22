@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /** Host stub of soc/gpio_reg.h: two fake registers and the three macros the boot-safe path reads and writes. */
 #pragma once
 #include <stdint.h>

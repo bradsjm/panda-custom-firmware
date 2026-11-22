@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure power types shared by the PWR extension, the core settings seam, and the host tests.
  * Holds the settings record, the coherent state snapshot, and the data types of the pure units

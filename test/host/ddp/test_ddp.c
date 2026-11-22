@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for the pure DDP packet parser in pd_ddp_parse.c: header rules, pixel writes,
  * stream commits, and a generated-input loop that checks the buffer bounds.
  *

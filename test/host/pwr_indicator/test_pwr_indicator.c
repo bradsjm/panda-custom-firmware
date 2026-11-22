@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pwr_indicator_logic.c.
  *
  * Invariants. (1) A trip and an alert always show, whatever else is true, because a lit relay must never hide a lockout: the

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Power extension web parts: the "power" member of the state document, the family flags of /api/info, and the
  * power commands of POST /api/command. The core web module calls them through the pd_ext.h hooks.

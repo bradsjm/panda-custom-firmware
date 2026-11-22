@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Vite setup for the Panda device UI: Preact, one inlined HTML page per product family, and the gzip packing step.
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';

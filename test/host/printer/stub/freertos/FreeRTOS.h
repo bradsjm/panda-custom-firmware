@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host test stub of FreeRTOS.h, so pd_printer.c compiles without ESP-IDF. */
 #pragma once
 

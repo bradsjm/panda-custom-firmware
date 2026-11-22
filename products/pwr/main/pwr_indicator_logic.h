@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure indicator logic of the status LED: the state priority, the colour and blink pattern of each state, and the WS2812
  * bit encoding. No driver call, no timing source: callers pass a monotonic millisecond count.

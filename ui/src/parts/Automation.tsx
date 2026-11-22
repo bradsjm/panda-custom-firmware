@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The example Home Assistant automation for the HA printer source, and the topic that it publishes to. */
 import type { JSX } from 'preact';
 import { useRef } from 'preact/hooks';

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Status page: the notes, the big state panel, the printer rows, and the lifecycle diagram. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';

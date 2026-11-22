@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the pure PWR persistence logic: relay_last scheduling, the lockout record codec
 # and generations, and the energy checkpoint rules, driven through the owner-loop simulator. Needs only gcc.
 # Usage: test/host/pwr_persist/run.sh

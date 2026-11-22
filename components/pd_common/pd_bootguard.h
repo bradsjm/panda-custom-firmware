@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure boot-loop guard state machine and boot-history helper, buildable without ESP-IDF.
  * Owner: core. Contract: pd.h "Boot guard". The ESP glue lives in pd_bootguard_esp.c.

@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for products/breath/main/breath_safety.c.
  *
  * Contract under test: system contract 3 as simplified for hardware-backed protection. The software keeps sample

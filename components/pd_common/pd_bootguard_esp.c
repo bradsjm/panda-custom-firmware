@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * ESP-IDF glue of the boot-loop guard: retained state, slot fallback, saved boot history, healthy timer.
  * Owner: core. Contract: pd.h "Boot guard" and pd_bootguard.h.

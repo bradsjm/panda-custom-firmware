@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Touch ESP-NOW adapter: ESP-NOW registration, the fixed vendor keys, the peer table, receive and transmit
  * metadata copying, the versioned peer record (NVS namespace psfw, key touch_peer), and the application of the

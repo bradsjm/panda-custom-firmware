@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Protection panel of the Power page: the limit settings beside their RAM profile, the profile reset, and Emergency off.
  * It also holds the small form parts that the other power panels share: a number field and a result line. */
 import type { JSX } from 'preact';

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Selected product extension interface. The core calls these functions at fixed points. This build links
  * exactly one implementation: the light extension (pd_light_*.c) in a light build, the power extension

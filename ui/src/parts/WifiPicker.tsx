@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Wi-Fi picker: scan list, manual name, password, and join status. Shared by setup step 2 and Device. */
 import type { JSX } from 'preact';
 import { signal, type Signal } from '@preact/signals';

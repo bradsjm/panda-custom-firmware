@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath read-only inventory: bootloader header, security flags, OTA slots, otadata, the partition-table
  * sector, and the stock app_nvs keys. It opens app_nvs read-only and never writes, erases, or commits it.

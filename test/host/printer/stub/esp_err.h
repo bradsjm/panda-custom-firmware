@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host test stub of esp_err.h, so ps.h compiles without ESP-IDF. */
 #pragma once
 typedef int esp_err_t;

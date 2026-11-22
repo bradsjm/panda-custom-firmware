@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Live connection: WebSocket with backoff, polling while it is down. */
 import { deviceState, log, logAdd, reach } from '../store';
 import type { DeviceState, LogEvent } from './types';

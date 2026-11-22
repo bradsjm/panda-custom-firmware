@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Checks the Home Assistant broker fields without access to the page. */
 import { t } from '../i18n';
 

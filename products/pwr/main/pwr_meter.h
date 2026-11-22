@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * HLW8110 meter driver for the owner task. One transaction per step call, so the owner can check its queue and the
  * protection between two UART transactions. The step machine runs the init sequence (reset, write enable, channel A,

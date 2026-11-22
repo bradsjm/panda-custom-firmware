@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Shared settings validation readers. The checks and the error messages are the ones that pd_settings.c
  * held before the light extension was split out.

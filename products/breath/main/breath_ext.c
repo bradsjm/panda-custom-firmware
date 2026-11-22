@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath extension hooks other than the probe route and the commands: startup stages, the shared printer
  * settings with the heater settings member, empty state and Home Assistant additions, and the OTA handshake. The

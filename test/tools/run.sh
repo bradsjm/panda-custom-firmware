@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Offline tests for tools/product.sh, the root scripts in tools/, and the stock tools in products/*/tools/.
 # Usage: bash test/tools/run.sh
 # Every case runs in a temporary repository-shaped fixture that holds copies of the real scripts and made-up products.

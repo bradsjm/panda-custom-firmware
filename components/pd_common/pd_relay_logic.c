@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Wire format and role logic of the printer-data sharing over UDP. Pure C, no ESP-IDF calls, so
  * test/host/relay can compile it. pd_relay.c owns the socket and the task that use this code.

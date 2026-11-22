@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure check of the first bytes of an uploaded app image, so host tests can build it without ESP-IDF.
  * Owner: web. Used by POST /ota in pd_web.c.

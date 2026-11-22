@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for products/breath/main/breath_settings.c.
  *
  * Contract under test: system contract 7.1 and API.md "Native settings member". The suite covers every documented

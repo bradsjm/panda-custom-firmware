@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure one-second graph ring of the Breath heater. It stores 600 static points, inserts explicit gaps for missed
  * seconds, and serves pages with an exclusive cursor and a lost-history flag.

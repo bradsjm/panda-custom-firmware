@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Justification (all tests): pd_net_policy.c is a new unit with no earlier coverage; the existing pwr_* suites do not
  * include it, and pd_net.c needs the ESP-IDF driver so nothing else can check these decisions on the host. Each test
  * below names the invariant it protects and the defect that would fail it. No other test calls pd_netpol_reconcile

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Web server module: embedded UI, JSON API, WebSocket push, captive redirects, and OTA.
  * Owner: web. Contract: pd.h "Web server, API, WebSocket, OTA" and docs/API.md.

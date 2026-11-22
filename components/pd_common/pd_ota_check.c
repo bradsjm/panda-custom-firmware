@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure check of the first bytes of an uploaded app image against the project name of this device and the stock project.
  * Owner: web. Contract: pd_ota_check.h. Offsets follow the ESP-IDF app image layout.

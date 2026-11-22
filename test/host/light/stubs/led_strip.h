@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host stub of the led_strip component. Each strip records the last pixel values it received.
 #pragma once
 #include <stddef.h>

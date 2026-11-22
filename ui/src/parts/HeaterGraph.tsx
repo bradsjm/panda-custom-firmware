@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The heater temperature graph (UI contract 4): chamber, element, and target lines, heater and blower bands, a zoom choice, and a
  * summary table. It owns its points: it loads GET /api/heater/history, appends heater.point of each state document, fills gaps by
  * backfill, and clears on a boot id change. Heater build only. */

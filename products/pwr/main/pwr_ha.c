@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Power extension Home Assistant parts: the discovery components, the state members, the inbound command topics, and
  * the command handlers. The core publisher calls them through the pd_ext.h hooks. Object ids, topics, and platforms are

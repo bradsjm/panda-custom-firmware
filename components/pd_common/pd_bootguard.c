@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure boot-loop guard state machine and boot-history helper.
  * Owner: core. Contract: pd_bootguard.h. No ESP-IDF includes, so host tests build this file.

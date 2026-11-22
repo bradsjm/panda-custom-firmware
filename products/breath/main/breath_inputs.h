@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath input adapter: ADC1 channels 0 and 1 with curve-fitting calibration, the reference-resistor strap
  * test, the four button edge counters, and the zero-cross statistics. It owns no task; the control owner calls

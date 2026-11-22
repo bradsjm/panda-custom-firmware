@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the owner simulation tests: the fixed 60 s blower postrun, the 100 ms heater lease, a late
 # ISR-off record that a renewed arm must not overwrite, the blower pre-run, the RAM fault model and the Off path,
 # the printer reconnect wait, and the refusal of the probe output commands. The second binary drives the real

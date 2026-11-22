@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Hooks that the host stubs of pd_printer.c give to the printer test. */
 #pragma once
 #include <stdint.h>

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host stub of esp_timer.h. Time is the fake clock fake_now_us, which the test sets. Timers do nothing.
 #pragma once
 #include <stdint.h>

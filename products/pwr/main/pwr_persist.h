@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure persistence logic: when to write relay_last, the lockout record, and the energy total, the explicit
  * record codecs, and the generation rules. It holds no NVS code. The adapter in the owner executes a

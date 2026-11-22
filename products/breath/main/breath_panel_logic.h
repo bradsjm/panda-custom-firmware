@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure panel debounce, gestures, and LED indication of the Breath heater (system contract 4). No GPIO access, no
  * task, no clock read: the owner passes sampled levels and a monotonic time. The four-bit mask is the single source

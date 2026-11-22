@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The save line under a settings form: a primary Save, a Discard or Reload that shows while a change waits, the unsaved hint, and extras. */
 import type { ComponentChildren, JSX } from 'preact';
 import { t, type Key } from '../i18n';

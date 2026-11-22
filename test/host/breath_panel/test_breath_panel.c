@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for products/breath/main/breath_panel_logic.c.
  *
  * Contract under test: system contract 4 (40 ms debounce, one action per press, Power hold 5 s hotspot with the short

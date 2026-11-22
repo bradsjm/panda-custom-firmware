@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Light extension entry points: startup stages, settings-change routing, OTA indication, and the short
  * button action. The core calls them through the pd_ext.h hooks.

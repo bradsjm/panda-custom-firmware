@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Persistent settings: one JSON record in NVS namespace "psfw", key "cfg".
  * Owner: core. Contract: pd.h "Settings". Wire shape: docs/API.md "Settings document".

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the PWR protection: P1, P1b, P2, P4 lockout, P5, P7, P8, simultaneous checks,
 # elapsed-time timers with generated power traces, lockout across reboot, clearing by source, generation races,
 # trips during OTA, and the RAM profile. Time is generated, never slept. Needs only gcc.

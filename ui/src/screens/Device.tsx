@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Device Setup page: Wi-Fi, the light-only source and LED strip groups, hotspot, hostname, look, firmware, settings file, log,
  * and resets. Each group is a collapsible section. */
 import { Fragment, type JSX, type TargetedEvent, type TargetedSubmitEvent } from 'preact';

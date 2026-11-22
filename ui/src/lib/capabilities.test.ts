@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 /* Tests of the product family resolution and the route guard in capabilities.ts.
  * Contract: resolveCaps and resolveFamily return light, power, or heater only for the family flag of /api/info with the documents of

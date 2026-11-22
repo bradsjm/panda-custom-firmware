@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The light-only part of the Device Setup page: the light data source group with its printer, and the LED strip group.
  * It mounts only for a light product, so its hooks never read a power document. */
 import type { JSX } from 'preact';

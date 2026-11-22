@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for products/breath/main/breath_thermostat.c.
  *
  * Contract under test: system contract 2.5 as simplified. The heater is released when the chamber reaches the

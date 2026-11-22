@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* At-once saving of light settings for the Lights and Customize printer lights pages: partial POSTs, a 500 ms debounce for sliders
  * and colors, and pinned controls while the user edits. */
 import { signal } from '@preact/signals';

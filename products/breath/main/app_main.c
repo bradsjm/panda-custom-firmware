@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath entry point: drives every output off before any other application action, registers the shutdown
  * fail-off, starts the 1 ms deadline timer, and starts the shared firmware with the heater descriptor.

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the pure Breath thermostat tests: the 2 C on band, the 2 s minimum off, and the immediate release
 # on a missing demand, a zero target, or an invalid or stale chamber. Needs only gcc.
 # Usage: test/host/breath_thermostat/run.sh

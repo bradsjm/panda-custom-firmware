@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Light extension web parts: the printer and light members of the state document, the light members of
  * /api/info, the printer and light commands, the printer list route, and the audio route. The core web

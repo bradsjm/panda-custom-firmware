@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { Key } from './index';
 
 /* Chinese strings. A missing key falls back to English. */

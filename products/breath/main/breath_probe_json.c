@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure bounded JSON renderer of the Panda Breath probe report. It owns the document shape of contract section 7.1,
  * JSON escaping, number formatting without a float printf, and the credential allowlist. It has no dependency on

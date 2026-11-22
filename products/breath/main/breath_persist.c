@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure record codec and filter accounting rules of the Breath heater. The filter record has an explicit
  * little-endian layout with a schema version and a CRC-32, never a padded C struct. The fault list is RAM only and

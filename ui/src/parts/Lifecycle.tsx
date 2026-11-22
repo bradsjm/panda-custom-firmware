@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The print lifecycle diagram: a list on Status, whose nodes link to their editor when a printer is configured, and a state picker
  * on Customize Printer lights from a 592px panel. Below it, Customize Printer lights uses the compact state chips (StateChips).
  * With Between prints Music, the Idle node reads Music mode and previews the music color. */

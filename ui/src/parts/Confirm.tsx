@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The confirm dialog that ask() opens. */
 import type { ComponentChildren, JSX } from 'preact';
 import { signal } from '@preact/signals';

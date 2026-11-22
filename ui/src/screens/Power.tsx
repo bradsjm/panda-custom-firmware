@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Power page of a power product: protection notes, outputs, meter with its 60 s power graph, Auto power-off (the Touch switch and
  * read-only Touch limits, then the countdown that the Touch or this page starts), Protection, and the Touch link.
  * Outputs show only the reported state: a switch never changes from an HTTP answer alone. */

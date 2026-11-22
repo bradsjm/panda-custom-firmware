@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The printer theme cards of the Lights page. Each card is a button that applies its theme preset; the card that matches the printer
  * lights is marked current. When the lights match no theme, a pick first asks before it replaces them. */
 import { Fragment, type JSX } from 'preact';

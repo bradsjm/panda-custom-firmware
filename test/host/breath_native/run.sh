@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host tests of the Breath native state and history serializers (findings U-1, U-3, U-4) and the real printer
 # adapter with the real Auto policy. It compiles the real products/breath/main/breath_ext.c extension hooks, the
 # pure breath_native_json.c and breath_history.c, and the production breath_printer.c and breath_policy.c, so the

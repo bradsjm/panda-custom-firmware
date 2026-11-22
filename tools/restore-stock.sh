@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Returns a device of one product that runs this firmware to its stock firmware over the network.
 # It only runs products/<product>/tools/restore-stock.sh, which holds the stock image and protocol of that product.
 # A product without that script is refused.

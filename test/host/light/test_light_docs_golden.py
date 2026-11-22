@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Light-document regression proof for the Breath patch series (finding U-7).
 
 Contract: amendment R1. A light product renders the same light state document, and therefore the same Home

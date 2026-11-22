@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Shared heater-page parts: names of modes, classes, sensors, and faults, the Printer data row, and the temperature format. The
  * Heater, Printer, Settings, and Setup heater screens import them; no light or power screen does. */
 import type { JSX } from 'preact';

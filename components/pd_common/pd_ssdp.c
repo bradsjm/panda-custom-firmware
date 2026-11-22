@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * SSDP for Bambu printers on UDP ports 2021, 1990, and 1910. One task listens while the station is up.
  * A printer announces about every 30 s and does not always answer a search, so the task keeps every

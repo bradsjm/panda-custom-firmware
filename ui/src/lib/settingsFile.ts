@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The settings-file rules: the accepted fields and the checks for an imported document. */
 import { t } from '../i18n';
 import { FXS, MODES, MUSIC_FXS, MUSIC_PALS, ORDERS, SOURCES, STATES } from '../api/types';

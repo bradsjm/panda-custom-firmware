@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Installs the open firmware once over Wi-Fi on a Panda Status V1 that still runs the stock BIGTREETECH firmware.
 # It sends dist/status/panda_status_open.bin to the stock updater (POST /ota, OTA-Type: ota_fw, docs/hardware-status.md).
 # The stock app writes the inactive slot app0 and keeps stock V2.0.0 in app1. Bootloader, partition table, and NVS stay.

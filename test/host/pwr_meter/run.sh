@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the pure PWR meter logic: HLW8110 frame codec, conversion vectors, per-field
 # freshness, init retry, and the energy counter modes. Needs only gcc.
 # Usage: test/host/pwr_meter/run.sh

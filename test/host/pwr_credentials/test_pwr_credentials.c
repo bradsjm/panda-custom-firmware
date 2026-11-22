@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pd_settings_apply_wifi_if_unset(): the empty-network check and the save happen in one settings store
  * transaction, a stored network is never overwritten, a rejected or failed save changes nothing, setup_done is never
  * set, and no credential reaches the event log. */

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Shared code of all Panda products: a core (settings, state, network, button, Home Assistant, diagnostics, web, boot guard)
 # and the light extension (light, printer, relay, DDP, audio). The core links into every product. The light extension
 # links into the light family only. A power or heater product supplies its own extension in its main component.

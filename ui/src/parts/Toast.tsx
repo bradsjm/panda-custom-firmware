@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The short message at the bottom of the screen, with an optional action button such as Undo. A toast with an action closes when
  * the page changes. */
 import type { JSX } from 'preact';

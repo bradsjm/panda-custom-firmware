@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Printer data owner: the snapshot and its mutex, the selected source, the 60 s stale rule,
  * and the HA input path. The Bambu client (pd_bambu.c) and SSDP (pd_ssdp.c) feed it.

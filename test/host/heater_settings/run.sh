@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host tests for pd_settings.c, pd_settings_codec.c, and the shared printer settings built as a heater product
 # (PD_FAMILY_HEATER=1): the defaults and document shape, the shared printer settings member, the heater settings
 # member, and the refusal of every light, power, Touch, and probe root member. ESP-IDF headers are replaced by the

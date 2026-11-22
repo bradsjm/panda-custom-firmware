@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure Panda Touch link logic: the 12-byte envelope and AA frame codecs, admission rules, command decoding, the
  * status payload, the link state machine (binding, hello, linked, lost, unbind), channel-dwell scheduling, channel

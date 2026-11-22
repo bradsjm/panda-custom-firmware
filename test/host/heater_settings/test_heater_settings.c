@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host tests for pd_settings.c, pd_settings_codec.c, and pd_printer_settings.c built as a heater product
 // (PD_FAMILY_HEATER).
 //

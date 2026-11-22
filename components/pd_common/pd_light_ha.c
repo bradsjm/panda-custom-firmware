@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Light extension Home Assistant parts: light, logo, mode, speed, standby, reverse, idle music, and identify
  * commands, the printer input and availability, the light state, printer state, and logo state documents, the

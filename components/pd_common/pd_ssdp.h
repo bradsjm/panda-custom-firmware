@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Internal header of the SSDP part of the printer module (pd_ssdp.c).
  * The datagram parser itself is pure and lives in pd_bambu_parse.h (pd_bp_ssdp_parse).

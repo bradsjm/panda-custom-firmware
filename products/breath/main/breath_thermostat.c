@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure on/off thermostat of the Breath heater (system contract 2.5). It holds the 2 C on band and the 2 s minimum
  * off interval. The bonded thermal cutoff and the self-limiting PTC cover the element, so this unit does not

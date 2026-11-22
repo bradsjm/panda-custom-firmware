@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Small formatters for distances, times, signal strength, and printer model names. */
 import { t } from '../i18n';
 import type { Fx, Signal } from '../api/types';

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Status LED driver of the PWR: one WS2812-style RGB pixel on GPIO4 through SPI2 (MOSI only, 6 MHz, one SPI byte per LED
  * bit), as decoded from the stock image (gap G1). The owner task calls it; the driver creates no task. A driver failure

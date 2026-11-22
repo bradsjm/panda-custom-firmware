@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the pure Breath mode, material, and printer policy tests: off, Auto triggers and hysteresis, class
 # targets, holds, purge, and drying timer. The stored session limit never changes a demand. Needs only gcc.
 # Usage: test/host/breath_policy/run.sh

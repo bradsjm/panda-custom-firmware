@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure serializers of the Breath native state, history, and fault documents (UI contract 2.0, 4.2, and 7.4).
  * The functions read copied snapshots only and add members to caller-owned cJSON trees.

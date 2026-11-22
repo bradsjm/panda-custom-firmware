@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Installs the open firmware once over Wi-Fi on a device of one product that still runs its stock firmware.
 # It only runs products/<product>/tools/install-from-stock.sh, which holds the stock protocol of that product.
 # The host has no default, because the script writes a device. A product without that script is refused.

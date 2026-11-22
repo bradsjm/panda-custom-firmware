@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for the synchronous filter store (products/breath/main/breath_store.c) and the filter rules of
  * products/breath/main/breath_persist.c, over the in-memory NVS stub.
  *

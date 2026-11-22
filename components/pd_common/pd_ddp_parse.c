@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure parser of the DDP wire format. It reads one UDP payload, validates the header, and writes
  * the pixels that fall on this light bar into the back buffer of the stream. No ESP-IDF calls.

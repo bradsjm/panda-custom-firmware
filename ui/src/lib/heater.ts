@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Pure heater-page helpers: the status text keys of each operating state and reason, the notice stack order, the graph history
  * buffer, the graph y-axis, and the material class defaults. No store, i18n, or DOM access, so bun test covers them directly. */
 import type { HeaterPoint, MatCls } from '../api/types';

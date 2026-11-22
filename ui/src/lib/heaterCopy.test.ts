@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 /* Test of the heater copy gate of en.ts and zh.ts (UI contract 13.2).
  * Contract: every literal key that a heater-only file passes to t(), and every text key in the status and fault tables, exists in

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 /* Contract: api() rejects a 2xx reply that is not a JSON object (L-19), and saveCfg schedules one settings retry 3 s after a
  * failed reload so the UI shows the saved values (F-11).

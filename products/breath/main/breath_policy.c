@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure mode policy of the Breath heater. Slice A freeze: this file holds the frozen enum wire names and a safe
  * placeholder policy that requests no demand. Slice C replaces the placeholder with the full state machine.

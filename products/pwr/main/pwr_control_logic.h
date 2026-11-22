@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure control logic: relay, USB1, follow, countdown, trip latch and lockout, command execution, the command
  * queue with deadlines, the completion slots, and the state snapshot builder. No FreeRTOS, no GPIO, no NVS.

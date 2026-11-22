@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath output owner. The task owns the pure state machine, the request queue, the completion slots, the
  * 20 ms sample loop, the snapshot view, and the task-watchdog subscription. It applies effects GPIO first and

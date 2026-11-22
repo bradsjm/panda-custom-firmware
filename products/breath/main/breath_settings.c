@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Heater settings codec of the Breath extension (system contract 7.1). It owns the defaults, the load-time
  * migration, the strict native patch validation, the tolerant stored-record load, the "heater" settings member,

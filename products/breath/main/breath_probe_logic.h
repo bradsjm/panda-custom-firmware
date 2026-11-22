@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure probe logic of the Panda Breath: zero-cross edge statistics, strap classification, raw thermistor fault
  * classification, divider conversion, and the DragonBreath table estimate. Standard C only; the host suite links

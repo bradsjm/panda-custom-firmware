@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests of the Breath native state, fault, and history serializers (findings U-1, U-2, U-3, U-4).
  *
  * Contract: UI contract 2.0 (the heater and printer state members), 4.2 (one history page: degrees, null for an

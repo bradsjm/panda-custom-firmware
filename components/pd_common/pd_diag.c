@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Read-only device diagnostics: chip, flash, security state, partitions, boot data, and NVS statistics.
  * Owner: core. Contract: pd.h "Read-only device diagnostics". It writes nothing and reads no credential or key data.

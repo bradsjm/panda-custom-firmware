@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pd_bambu_parse.c and the pd_printer.c link transitions: report merge, HA validator,
  * SSDP parser, and the Bambu and HA link states. */
 #include <math.h>

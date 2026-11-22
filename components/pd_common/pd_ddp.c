@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * DDP receiver task. It owns the UDP socket on PD_DDP_PORT while the receiver is on, applies the
  * packets with the pure parser in pd_ddp_parse.c, and publishes the latest committed frame for

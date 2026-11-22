@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure record codec and filter accounting rules of the Breath heater (system contract 7.2). It encodes fields
  * explicitly, never a padded C struct, and never writes flash. The filter record is the only record this module

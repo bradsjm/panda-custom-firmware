@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Panda Status V1 device UI in the soft precision style of .interface-design/system.md.
    Base: option A (Beacon), the drawn light bar is the hero. From B: the print lifecycle diagram.
    Look: cool neutrals, one blue accent, the system sans face, hairlines with soft shadows. The LEDs stay the main color. */

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Radio choices for the printer-data source, shared by Device and Setup. */
 import type { JSX } from 'preact';
 import { t } from '../i18n';

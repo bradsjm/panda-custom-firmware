@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure mode, material, and printer policy of the Breath heater (system contract 2). No ESP-IDF type, no clock read,
  * no module pointer: the owner passes copied values and applies the returned decision.

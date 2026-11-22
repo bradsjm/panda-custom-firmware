@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /** Host stub of driver/gpio.h: per-pin levels, an ordered write log, and one-pin failure injection. */
 #pragma once
 #include "esp_err.h"

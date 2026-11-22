@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * PWR owner: the one task that owns GPIO7 and GPIO18 after app_main set them off. It runs the command queue with
  * deadlines, the countdown, the protection checks, the meter poll, the record persistence, and the OTA gate. Other tasks

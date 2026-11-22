@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure bounded JSON renderer of the GET /api/probe document. It writes the schema of contract section 7.1 into a
  * fixed caller buffer and reports overflow as a failure, so the HTTP layer never sends partial JSON. Credential

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Lights page for everyday use: power, brightness, and Now showing, then the light settings that the printer source allows.
  * With source none the user picks Custom color or Music. With ddp the page edits the custom color as the light between streams.
  * With a printer source the bar always shows printer status: themes, a link to Printer lights, and Between prints.

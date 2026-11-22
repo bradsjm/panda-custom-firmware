@@ -183,3 +183,23 @@ output, thermistor accuracy, interrupt latency, or the retained bootloader.
 
 The UI has a local mock server for browser testing: `python3 ui/devserver.py`, or `python3 ui/devserver.py --product pwr` for the power family. The mock accepts the
 `ddp` source with its mode rule and reports `light.stream`. The mock is not part of the firmware image.
+
+## License
+
+Copyright 2026 Jonathan Bradshaw. This firmware is free software under the GNU General Public License,
+version 3 or any later version (`GPL-3.0-or-later`). [LICENSE](LICENSE) holds the full text. Each source file
+names its license in an `SPDX-License-Identifier` line.
+
+If you distribute a firmware image, built or modified, you must also offer its complete source under the same
+license. GPLv3 section 6 also requires the installation information for consumer devices.
+
+Third-party code keeps its own license:
+
+|Code|License|
+|---|---|
+|ESP-IDF and the managed components `mdns`, `led_strip`, `json_parser`, `esp_codec_dev`|Apache-2.0|
+|cJSON and jsmn copies in `test/host/*/vendor/` (host tests only)|MIT|
+|`json_parser` copy in `test/host/printer/vendor/` (host tests only)|Apache-2.0|
+|Preact and `@preact/signals`, inlined in the web UI|MIT|
+
+This project is not affiliated with BIGTREETECH. Product names are trademarks of their owners.

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath web extension: GET /api/probe, the heater additions of GET /api/info, and the four probe commands
  * of POST /api/command. It parses every argument strictly and maps the owner result to the contract status.

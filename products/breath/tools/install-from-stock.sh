@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Installs the open Panda Breath probe firmware once, over Wi-Fi, on a device that still runs stock firmware.
 # It sends dist/breath/panda_breath_open.bin as the raw body of one POST /ota with OTA-Type: ota_fw and
 # Content-Type: application/octet-stream. It follows no redirect and never repeats an upload.

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Printer page of a heater product (UI contract 2.2): the link notice, the Printer data row, the print facts, the active
  * material, the per-field data validity, and the printer binding with Change and Disconnect. Heater build only. */
 import type { JSX } from 'preact';

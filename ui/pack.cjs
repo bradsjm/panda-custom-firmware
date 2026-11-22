@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Packs the single-file page into the gzipped file that the firmware embeds.
  * Node standard library only. The mtime stays 0, so the same page gives the same bytes. */
 const fs = require('node:fs');

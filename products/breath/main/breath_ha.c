@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Home Assistant state, commands, and discovery of the Breath heater. The shared core transport stays the only MQTT
  * client. Stock state keys stay flat; new values live in the nested "heater" object (system contract 6.4 and 9).

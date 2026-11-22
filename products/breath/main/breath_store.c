@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Synchronous NVS adapter of the Breath filter record. One namespace and one key, no task and no queue: the owner
  * writes only outside heat and accepts the short flash call in its own context. A missing key is not an error for

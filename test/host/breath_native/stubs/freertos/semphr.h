@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host stub of semphr.h. Mutexes are no-ops: the host tests run on one thread.
 #pragma once
 #include "FreeRTOS.h"

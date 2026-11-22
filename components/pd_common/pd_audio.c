@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Audio input bring-up for the ES8311 codec and the built-in microphone.
  * Owner: audio. Contract: pd.h "Audio input".

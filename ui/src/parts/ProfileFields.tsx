@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The effect, color, brightness, and speed fields of one light profile. */
 import type { ComponentChildren, JSX } from 'preact';
 import { useId } from 'preact/hooks';

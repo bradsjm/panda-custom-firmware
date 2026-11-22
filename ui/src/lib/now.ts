@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* What the light bar shows now and why, from the state document and the settings, in the firmware precedence order.
  * With source none the bar shows the custom color or Music. With ddp it shows the received stream, or the custom color between streams.
  * With a printer source it always shows printer status: a link problem shows the problem light, missing data shows the

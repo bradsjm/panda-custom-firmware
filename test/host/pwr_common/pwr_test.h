@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Shared helpers of the pwr_* host suites: CHECK counting, a test log, and the owner-loop simulator. */
 #pragma once
 #include <math.h>

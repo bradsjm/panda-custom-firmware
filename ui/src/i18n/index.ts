@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* String lookup for the current UI language, and the language switch. */
 import { signal } from '@preact/signals';
 import { en } from './en';

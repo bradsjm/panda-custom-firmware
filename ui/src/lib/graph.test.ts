@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 /* Tests of segPaths in graph.ts, the segment builder that the power graph and the heater graph share.
  * Contract: point i draws at x = x0 + i; a null point ends a segment, so it draws a gap; a lone point draws a zero-length dot; an

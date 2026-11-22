@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Panda Breath main component: entry point, extension hooks, probe route, output owner, ESP adapters, and the pure
 # probe and control units. The shared core calls the pd_ext_* functions of this component, but the core library links
 # after this one and does not require it, so the linker would not pull those objects. WHOLE_ARCHIVE keeps every

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host tests for pd_settings.c and the name tables and event log of pd_state.c.
 // pd_settings.c is included directly so the tests can reset its static state ("reboot") and
 // inspect the sparse NVS record before it reaches the fake flash.

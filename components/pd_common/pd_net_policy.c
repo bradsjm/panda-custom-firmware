@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure Touch channel and access-point policy of the power family. Contract: pd_net_policy.h.
  * Standard C headers only. No driver call, allocation, logging, or locking.

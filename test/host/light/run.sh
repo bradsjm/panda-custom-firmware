@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests for the light decisions in pd_light.c, with the real pd_fx.c and pd_state.c.
 # ESP-IDF headers and the LED strip driver are replaced by the small stubs in stubs/.
 # Usage: test/host/light/run.sh

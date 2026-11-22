@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Customize Printer lights page, reached from the Lights page: the light of each printer state with previews, and the printer
  * timers. Every edit saves at once like the Lights page, and Undo changes saves back the lights and timers that the page showed when
  * it opened. With Between prints Music, the Idle item reads Music mode and has no editor.

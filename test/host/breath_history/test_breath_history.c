@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for products/breath/main/breath_history.c.
  *
  * Contract under test: system contract 8 "Graph contract" (600 static points, one-second sequence, explicit gaps,

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The shared first-use setup wizard: the step frame, the language step, the Wi-Fi step, the Back and Next navigation, and the
  * focus handling. Owner: ui/src/parts. Contract: a family wizard supplies the headings, the Wi-Fi picker mount, the navigation
  * rules of every step, and its own steps from step 3: two on every product (four steps). A one-step family keeps the shorter form (three

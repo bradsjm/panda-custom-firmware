@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * PWR settings codec: defaults, validation of the "pwr" section, JSON output, change detection,
  * reset, absent-family rejection, and the OTA output-setting gate. Pure: uses cJSON and the shared

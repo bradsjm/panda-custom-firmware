@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* A password field with the show/hide eye button. */
 import type { JSX, TargetedInputEvent } from 'preact';
 import { useState } from 'preact/hooks';

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Power page helpers: value formats, field parsing, the local draft hook, and the command runner with state reconciliation. */
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';

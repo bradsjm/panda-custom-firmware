@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure panel logic of the Breath heater (system contract 4). It debounces the four active-low keys, turns one press
  * into one native request, opens the hotspot on a 5 s Power hold, ignores keys held at boot, and builds the four-bit

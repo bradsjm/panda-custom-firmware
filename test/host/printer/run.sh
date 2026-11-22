@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the printer parsing code and the link transitions. Needs only gcc.
 # Usage: test/host/printer/run.sh
 set -e

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The pure segment builder of the inline SVG graphs: the power graph of the Power page and the heater temperature graph. */
 
 /* Returns the line path and the area path of a point series in a viewBox 100 high. Point i sits at x = x0 + i, so a caller aligns a

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pwr_meter_logic.c.
  *
  * Framing status. Confirmed by docs/hardware-pwr.md#power-metering and by the vendor datasheet (see

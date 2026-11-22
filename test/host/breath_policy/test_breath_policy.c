@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for products/breath/main/breath_policy.c.
  *
  * Contract under test: system contract 2.1-2.4 and 2.6 (mode priority, Auto triggers with 2 C hysteresis, class

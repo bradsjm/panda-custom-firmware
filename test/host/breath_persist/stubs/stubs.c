@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /** Host implementation of the stubbed NVS calls of the Breath store suite. */
 #include <string.h>
 

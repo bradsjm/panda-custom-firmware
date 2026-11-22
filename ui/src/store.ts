@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* UI state for the whole page: browser preferences, the device documents, and the current screen. */
 import { computed, signal } from '@preact/signals';
 import { FXS, STATUS_FXS, isPrinterSource, type DeviceSettings, type DeviceState, type Features, type Fx, type Info, type LightState, type LogEvent } from './api/types';

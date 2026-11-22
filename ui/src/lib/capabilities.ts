@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Product family resolution from /api/info features and the device documents, and the route guard. Pure, with no store access. */
 import type { DeviceSettings, DeviceState, Features, HeaterSettings, HeaterState, PowerSettings, PowerState, Settings, State } from '../api/types';
 

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Device API access from docs/API.md. Every failure becomes an Error with plain words. */
 import { t } from '../i18n';
 import { deviceCfg, deviceState, info, log } from '../store';

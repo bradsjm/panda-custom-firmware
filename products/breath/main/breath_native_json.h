@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure JSON serializers of the Breath native API: the heater and printer state members, one graph history page,
  * and the fault list. They take the applied snapshot and copied records; no module lock, no ESP-IDF call, and no

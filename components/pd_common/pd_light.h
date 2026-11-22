@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Light types and light module contracts: effects, profiles, light states, LED limits, light status,
  * the engine, fan, DDP receiver, and audio input.

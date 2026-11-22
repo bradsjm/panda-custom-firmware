@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Panda Breath probe firmware. ESP-IDF v5.5.5, target esp32c3. Shared code lives in ../../components.
 cmake_minimum_required(VERSION 3.16)
 # App version stored in the image header. It is the only firmware version source.

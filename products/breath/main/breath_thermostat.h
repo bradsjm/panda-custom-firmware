@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure on/off thermostat of the Breath heater (system contract 2.5). No ESP-IDF type, no clock read, no module
  * pointer. The bonded thermal cutoff and the self-limiting PTC cover the element; this unit only regulates the

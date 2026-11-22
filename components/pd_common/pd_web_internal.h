@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Private response helpers of the web module that the extension web code uses. Private to components/pd_common.
  * Owner: web. Implemented in pd_web.c.

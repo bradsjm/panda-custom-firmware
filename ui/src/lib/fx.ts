@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* LED preview engine for the drawn bar, theme cards, and lifecycle nodes. */
 import { TEMP_FXS, type Fx, type Profile, type PrinterState } from '../api/types';
 

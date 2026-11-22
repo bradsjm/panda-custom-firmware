@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Printer-data sharing task. It owns the UDP socket on PD_RELAY_PORT, applies the snapshots of
  * another Panda device for the bound printer, and sends CLAIM and SNAPSHOT while this device holds

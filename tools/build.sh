@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds one product in the ESP-IDF v5.5.5 container and assembles its install package in dist/<product>/:
 # the app image, the files from products/<product>/install/, SHA256SUMS.txt, and <project>-<version>.zip.
 # SHA256SUMS.txt lists the app image and then each install/*.bin file. A product with only documents in install/ lists

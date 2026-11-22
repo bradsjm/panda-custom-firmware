@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 import { expect, test } from 'bun:test';
 /* power.ts reaches the store, which reads matchMedia at load; a stub replaces the browser API. */

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Installs the maintenance firmware once over Wi-Fi on a Panda Jetpack v2 that still runs stock v1.0.0.
 # The device has no USB access, so the stock updater is the only first-install path (docs/hardware-jetpack-v2.md).
 # The stock updater always answers HTTP 200 and does not restart, so the result arrives on ws://<host>/ws (stock_ws.py).

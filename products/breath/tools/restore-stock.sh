@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Returns a Panda Breath that runs the open probe firmware to the published stock firmware V1.0.4 over the network.
 # It downloads the pinned stock image, checks its SHA-256 and its image header before any device request, requires
 # /api/info of the open project on esp32c3, requires a readable probe partition report with the expected app-slot

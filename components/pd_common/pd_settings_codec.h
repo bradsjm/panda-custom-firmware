@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Shared settings validation readers: the error destination type and the typed member readers
  * that the core and the extension settings code use. Private to components/pd_common.

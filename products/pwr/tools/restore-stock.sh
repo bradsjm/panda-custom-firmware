@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Returns a Panda PWR that runs this firmware to the published stock firmware 1.0.0.1 over the network.
 # It downloads the stock image, checks its SHA-256 and its image header, requires /api/info of this firmware, and sends the
 # image to POST /ota. The open firmware writes the inactive app slot, selects it, and restarts after HTTP 200.

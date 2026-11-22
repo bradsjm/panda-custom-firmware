@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The LED strip section of the Device Setup page: LED count, color order with a test, direction, and the current limit, with its own Save. */
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Prints the read-only probe report of one Panda Breath as a structured text report.
 # It sends one GET /api/probe request and formats the JSON with the python3 standard library. It sends no POST,
 # starts no output test, and never contacts the PWR. Fields absent from the document print as null.

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The first-use setup flow of a heater product (UI contract 10). Steps: language, Wi-Fi, printer, finish. The shared wizard supplies the
  * step frame, the language and Wi-Fi steps, and the navigation row; this file supplies the printer step, the finish summary, and the
  * navigation rules. The finish saves setup_done and opens the Heater page. Owner: ui/src/screens. */

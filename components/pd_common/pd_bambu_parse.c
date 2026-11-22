@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure parsing for the printer module: Bambu report merge, HA input validator, SSDP parser.
  * No ESP-IDF includes except json_parser, so the host tests compile this file as it is.

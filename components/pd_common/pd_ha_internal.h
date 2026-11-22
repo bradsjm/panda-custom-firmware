@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Private helpers of the Home Assistant module that the extension Home Assistant code uses: the light extension in
  * this component and the power extension in products/pwr/main. Not part of the public interface. Owner: ha.

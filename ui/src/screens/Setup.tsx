@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The first-use setup flow of a light product. Steps: language, Wi-Fi, printer source, done. The shared wizard supplies the step
  * frame, the language and Wi-Fi steps, and the navigation row; this file supplies the printer source step, the done step, and
  * their navigation rules. */

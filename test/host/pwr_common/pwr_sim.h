@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Owner-loop simulator for the pwr_* host suites. It wires the pure units together the way pwr_control.c
  * will: effects are applied GPIO first, then persistence, and a fake NVS holds the three records. */
 #pragma once

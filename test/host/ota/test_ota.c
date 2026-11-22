@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host tests for pd_ota_check_head() and pd_ota_check_head_ex(): accept this firmware's project and the stock projects,
 // refuse other projects, and check the chip id and revision range of the image header when a chip is required.
 #include <stdio.h>

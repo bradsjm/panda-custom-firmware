@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host tests for products/breath/main/breath_settings.c: every documented member and range, foreign-member refusal,
 # migration clamps, JSON round-trip, change bits, and the 3072-byte record bound. cJSON is taken from the
 # heater_settings suite vendor directory; the frozen enum names come from the pure breath_policy.c.

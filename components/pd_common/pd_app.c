@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Shared boot order and settings-change routing for every Panda product.
  * Owner: core. Contract: pd.h "Settings" (pd_settings_changed) and the start functions.

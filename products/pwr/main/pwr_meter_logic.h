@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure meter logic: HLW8110 frame codec, register conversion, per-field freshness, and the energy
  * accumulator with explicit counter modes. No UART, no timing source: callers pass monotonic microseconds.

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Heater-only styles (UI contract 3.1, 4.3, 5, 7.3; amendment U15). The heater shell injects this sheet, so the light and power
  * builds do not carry it. The panel housing and its LED colors are fixed in both themes, like the Beacon housing. */
 .hhous{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:6px;padding:6px;max-width:560px;border-radius:var(--r-lg);background:linear-gradient(#2B2E33,#121316 60%);box-shadow:var(--shadow-1)}

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the pure Breath graph ring tests: gaps, cursor, page bound, ring wrap, and lost history. Needs only
 # gcc. Usage: test/host/breath_history/run.sh
 set -euo pipefail

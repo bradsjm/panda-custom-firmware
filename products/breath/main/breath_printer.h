@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Adapter from the shared printer owner and relay status to the pure Breath printer view (system contract 5).
  * It copies values under no lock and starts no client: the shared printer modules own the transport.

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* English strings. All keys are complete. {0}, {1} are replaced by values. */
 export const en = {
   nav_main: 'Main',

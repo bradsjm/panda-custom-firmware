@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host tests for the light decisions of pd_light.c.
 //
 // Contract: the frame decision in choose_plan() follows the precedence order, highest first:

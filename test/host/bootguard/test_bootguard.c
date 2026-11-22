@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host tests for pd_bootguard.c: crash and hang counting, safe mode, the slot switch, and the saved boot history.
 #include <stdint.h>
 #include <stdio.h>

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure output-test state machine, request hub, and heater owner state machine of the Panda Breath. It owns
  * admission, the one-pulse rule, the pre-run and post-run, the request queue deadlines, and the completion slots.

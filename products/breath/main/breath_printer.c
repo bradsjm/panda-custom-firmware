@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Adapter from the shared printer snapshot to the pure Breath printer view. It copies the shared values that Breath
  * policy needs: link liveness under the 60 s report age, the active spool and material, the printer chamber, and the

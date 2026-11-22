@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the bounded Breath probe JSON renderer: exact schema, null handling, escaping,
 # maximum inventory, credential records length-only, overflow failure, and no NaN or infinity. Needs only gcc.
 # Usage: test/host/breath_json/run.sh

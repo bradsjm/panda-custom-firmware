@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The collapsible group of the Device settings page and the open-group set helper. The page and its light-only part share them. */
 import type { ComponentChildren, JSX } from 'preact';
 import { chevronRight } from '../icons';

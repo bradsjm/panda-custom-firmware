@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host stub of esp_mac.h. The fake MAC is 18:8b:0e:af:da:f0.
 #pragma once
 #include <stdint.h>

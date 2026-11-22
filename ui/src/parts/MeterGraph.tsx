@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The power graph of the Meter panel on the Power page: the active power of the last 60 s as an inline SVG line, one point per second.
  * It owns its points. The start points come from GET /api/power/history (products/pwr/API.md); a failed request, such as the 404 of a
  * firmware without the route, starts with no points and shows no error. Each second adds the current power.meter reading: power_w

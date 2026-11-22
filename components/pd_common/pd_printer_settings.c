@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Shared printer settings: the "source" member and the "printer" section of the settings document, their JSON form,
  * their change bits, and the printer-IP update of the SSDP follower. The light settings delegate here and keep their

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host implementations of the stubbed ESP-IDF calls: the fake clock and the recording LED strips.
 #include <string.h>
 #include "esp_system.h"

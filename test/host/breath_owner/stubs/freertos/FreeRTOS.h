@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /** Host stub of FreeRTOS.h: critical sections are no-ops on one host thread. */
 #pragma once
 #include <stdint.h>

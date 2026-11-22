@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for products/breath/main/breath_control_logic.c.
  *
  * Contract under test: contract.md sections 6.3, 6.4, 7.2, 8, and 10 slice 2. The suite covers every probe state

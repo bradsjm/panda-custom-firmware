@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The heater groups of the Device settings page (UI contract 2.4 and 9): Auto triggers and timers, Material policy, Filter, Sensors,
  * and Faults with the guarded fault clear and the last 10 faults. Heater build only. */
 import type { JSX } from 'preact';

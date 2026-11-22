@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath output owner: one task, one request queue of depth four, six completion slots with generations, a
  * 20 ms sample period, and the task-watchdog subscription. It is the only normal caller of the pure state machine

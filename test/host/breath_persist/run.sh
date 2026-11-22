@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the Breath filter record: explicit 25-byte layout and cap, version, length, and
 # checksum rejection, usage accounting and the 900 s gate, synchronous save and load through the NVS stub, missing
 # versus corrupt records, a failed checkpoint that keeps the record dirty, a reset that commits before it installs

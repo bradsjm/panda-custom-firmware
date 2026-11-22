@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests for pd_settings.c, the printer name tables (pd_printer_names.c), and the pd_state.c event log.
 # ESP-IDF headers are replaced by the small stubs in stubs/. cJSON is vendored in vendor/.
 # Usage: test/host/settings/run.sh

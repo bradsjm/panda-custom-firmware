@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the pure Breath probe state machine and request hub: every transition, the
 # one-pulse rule, either-sensor faults, staleness, no deadline extension, the 30 s blower bound, stop and post-run
 # behavior, OTA cancellation, expired requests, and completion-slot generations. There is no software temperature

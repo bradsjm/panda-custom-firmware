@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Panda PWR extension: owner task, meter, protection, persistence, settings codec, API, and Home Assistant parts.
 # The pure units (pwr_*_logic.c, pwr_protect.c, pwr_persist.c, pwr_settings.c, pwr_history.c) run in the host tests too.
 # pwr_touch.c is the ESP-NOW adapter of the Panda Touch link; pwr_touch_logic.c is its pure link logic. pwr_indicator.c

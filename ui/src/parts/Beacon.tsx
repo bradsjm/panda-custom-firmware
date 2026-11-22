@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Beacon: the drawn light bar from state.light.frame, its glow, the caption, and the pills under it.
  * When the device shows a settings profile, the Beacon animates that profile locally at 30 fps with the preview engine.
  * It draws the device frame for streams, music, the color test, power off, standby, OTA, and the other non-profile lights.

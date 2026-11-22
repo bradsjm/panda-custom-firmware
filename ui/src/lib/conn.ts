@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The words for how this device gets printer data, shared by the Status and Settings screens. */
 import { lang, t, type Key } from '../i18n';
 import { arrowLeftRight, cable, loaderCircle, search, unplug, wifiOff } from '../icons';

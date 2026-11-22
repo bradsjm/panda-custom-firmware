@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Contract this file protects: contract.md section 9.1 and the section 9.6 cases for wrong project, chip, flash
 # parameters, revision range, checksum, hash, slot boundary, malformed trailing data, and signature layout.
 # Defect that makes it fail: an image checker that accepts a non-C3 image, a fixed device revision, a wrong project,

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Synchronous NVS adapter of the Breath filter record in namespace "breath", key "filter". The owner task calls
  * both functions; there is no worker, queue, cache, or completion ticket. The old keys "latch" and "faults" are

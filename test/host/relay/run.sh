@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the printer-data sharing code: packets, serial filter, relay
 # choice, and handover. Needs only gcc.
 # Usage: test/host/relay/run.sh

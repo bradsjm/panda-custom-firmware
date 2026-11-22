@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Printer types and printer module contracts: the printer source, phase, and link enums, the printer settings
  * section, the printer snapshot, discovery results, the sharing status, the name tables, and the printer data

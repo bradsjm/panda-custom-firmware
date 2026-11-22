@@ -1,4 +1,8 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
  * Host tests for the filter codec of products/breath/main/breath_persist.c.
  *
  * Contract under test: system contract 7.2 and section 11 Slice D. The filter record is the only persisted heater

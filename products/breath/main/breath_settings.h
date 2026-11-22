@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Heater settings codec and defaults of the Breath extension (system contract 7.1). The core owns the settings
  * record; this unit validates and serializes only the "heater" member and reads the shared printer section.

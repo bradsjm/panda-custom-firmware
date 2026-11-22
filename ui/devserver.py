@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Local mock of the Panda Status device API for testing the web UI in a browser.
 
 Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack|pwr|breath] [--setup] [--no-ws] [--phase printing] [--source none]

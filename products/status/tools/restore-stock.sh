@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Returns a Panda Status V1 that runs this firmware to stock V2.0.0 over the network.
 # It downloads the stock image, checks its SHA-256, and sends it to POST /ota (docs/API.md).
 # The firmware writes the inactive app slot, selects it, and restarts. It needs firmware 0.2.4 or later,

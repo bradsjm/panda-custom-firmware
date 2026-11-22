@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Power extension entry points: startup stages, settings routing, the settings codec hooks, the OTA gate, and the
  * button action. The core calls them through the pd_ext.h hooks. The state, info, and command hooks are in pwr_web.c and

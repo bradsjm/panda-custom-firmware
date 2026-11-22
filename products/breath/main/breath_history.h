@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure bounded one-second graph ring of the Breath heater (system contract 8). Static storage only: the owner passes
  * the ring, and the web layer copies a page without taking a module lock.

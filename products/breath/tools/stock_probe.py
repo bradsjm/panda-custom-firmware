@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Recognizes a stock Panda Breath from two bounded read-only HTTP requests.
 
 Purpose: decides whether a device at one host still runs the stock Panda Breath firmware. It prints one fixed

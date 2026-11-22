@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 // Host stub of esp_log.h. Logs go to stderr when PD_TEST_VERBOSE is set.
 #pragma once
 #include <stdio.h>

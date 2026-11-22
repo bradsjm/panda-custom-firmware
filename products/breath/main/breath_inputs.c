@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Breath input adapter. It initializes ADC1 channels 0 and 1 with 12 dB attenuation and curve-fitting
  * calibration, runs the GPIO19 strap test once, and installs the GPIO7 zero-cross and GPIO2/8/9/10 button edge

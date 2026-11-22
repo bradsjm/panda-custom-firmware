@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host tests for products/breath/main/breath_legacy.c: the stock V1.0.4 key names, scalar types, ranges, read-only
 # writes, unknown writable names, Klipper refusal, whole-frame validation, and generated snapshot types. Fixtures are
 # minimal extracted objects under fixtures/. cJSON comes from the heater_settings suite vendor directory.

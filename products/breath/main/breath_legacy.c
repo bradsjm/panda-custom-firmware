@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Stock-compatible JSON translation of the Breath heater (system contract 6.2 and 6.4). Every function validates a
  * whole frame before it reports a change, keeps one canonical model, and owns no transport, task, or NVS access.

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Pure safety admission and stop decision of the Breath heater (system contract 3). One pass checks sample
  * validity, staleness, table bounds, the reference strap, the printer holds, and output readiness. A latch refuses

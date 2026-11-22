@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Contract this file protects: contract.md sections 9.1 to 9.6, as amendment A3 replaces stock recognition, and the
 # fixed probe limits. It covers image validation, HTTP-only stock recognition, one raw upload, the bounded /api/info
 # boot check, the pinned-hash restore, the GET-only report, and the credential rule.

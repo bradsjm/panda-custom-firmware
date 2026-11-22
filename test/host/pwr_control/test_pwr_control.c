@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pwr_control_logic.c: relay/USB1/follow, no spontaneous auto-off, countdown start/restart/cancel/
  * zero, pause-reason combinations, safe mode and init failure, every relay_boot mode against every record state,
  * the command queue (depth 8), deadlines (exactly 400 ms), waiter limit (500 ms), completion-slot lifetime and

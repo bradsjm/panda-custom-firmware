@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda Touch ESP-NOW adapter. See pwr_touch.h.
  * Owner: PWR integration. Contract: /tmp/pwr-spikes/phase4-contract.md section 3.2.

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /* Host tests for pd_relay_logic.c: the SNAPSHOT codec, the serial filter, the rank order, and a
  * simulated bus of Panda devices that share one printer connection. */
 #include <math.h>

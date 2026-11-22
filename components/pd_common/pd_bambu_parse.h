@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Internal header of the printer module (pd_printer.c, pd_bambu.c, pd_bambu_parse.c, pd_ssdp.c, pd_relay.c).
  *

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The music block: microphone status, the live level meter with a beat mark, and the music profile fields.
  * The Lights page shows it for the Music choice and for Between prints Music. */
 import type { JSX } from 'preact';

@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /**
  * Panda PWR board constants: the output pins, their active levels, and the meter UART.
  * Source: docs/hardware-pwr.md#gpio-and-bus-pins (decoded from the stock 1.0.0.1 image). Output safety: products/pwr/DESIGN.md section 4.
