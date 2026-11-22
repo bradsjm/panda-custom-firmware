@@ -1496,7 +1496,7 @@ class PowerMock:
         return 118.4 + 2.0 * math.sin(now - self.t0)
 
     def meter(self, now: float) -> dict:
-        """Returns the meter object of the fixture, rounded like the wire: scale 10 V, 1000 A, 10 W, 100 Hz, 10 age. Energy is the
+        """Returns the meter object of the fixture, rounded like the wire: scale 10 V, 1000 A, 10 W, 10 Hz, 10 age. Energy is the
         committed total in kWh (0 on a new record), or null while the stored record is unreadable."""
         mode = self.meter_mode
         if mode == "unavailable":
@@ -1514,7 +1514,7 @@ class PowerMock:
         return {"valid": vals["valid"], "age_s": pwr_num(vals["age_s"], 10), "voltage_v": pwr_num(vals["voltage_v"], 10),
                 "current_a": pwr_num(vals["current_a"], 1000), "power_w": pwr_num(vals["power_w"], 10),
                 "energy_kwh": pwr_num(self.energy_mwh / 1e6, 1e6) if self.energy_valid else None,
-                "frequency_hz": pwr_num(vals["frequency_hz"], 100)}
+                "frequency_hz": pwr_num(vals["frequency_hz"], 10)}
 
     def touch_doc(self, now: float) -> dict:
         """Returns the power.touch object. The age of the last frame cycles while the link is up. reachable is true while ESP-NOW is
@@ -1982,7 +1982,7 @@ HEATER_SCENARIOS = {
     "hold-pause": ("hold", "pause", "pause", "auto", "pause"), "hold-link": ("hold", "link", "link", "auto", "offline"),
     "hold-stale": ("hold", "stale", "stale", "auto", "stale"), "hold-reconnect": ("hold", "reconnect", "reconnect", "auto", ""),
     "hold-error": ("hold", "error", "error", "auto", "err"), "rearm": ("auto_wait", "rearm", "rearm", "auto", ""),
-    "cap": ("auto_wait", "cap", "cap", "auto", ""), "unbound": ("hold", "unbound", "no_printer", "on", "unbind"),
+    "unbound": ("hold", "unbound", "no_printer", "on", "unbind"),
     "link-offline": ("hold", "link", "link", "auto", "offline"), "link-auth": ("hold", "link", "link", "auto", "auth"),
     "link-connecting": ("auto_wait", "link", "link", "auto", "conn"),
     "on-heating": ("heating", "rising", None, "on", ""), "on-standalone": ("heating", "rising", None, "on", "unbind"),
@@ -1992,7 +1992,6 @@ HEATER_SCENARIOS = {
     "off-cooling": ("cooldown", "cooldown", None, "off", "cool"), "update-failed": ("off", "update_failed", None, "off", ""),
     "ota": ("update", "update", "update", "off", ""),
     **{f"fault-{c}": ("fault", c, None, "off", "fault") for c in HEATER_FAULTS},
-    "fault-persist": ("fault", "not_warming", None, "off", "fpersist"), "clear-persist-fail": ("fault", "not_warming", None, "off", "cfail"),
     "inhibit-sensor": ("auto_wait", "idle", "sensor", "auto", "sensor"), "inhibit-strap": ("auto_wait", "idle", "strap", "auto", ""),
     "inhibit-timer": ("auto_wait", "idle", "timer", "auto", ""), "inhibit-watchdog": ("auto_wait", "idle", "watchdog", "auto", ""),
     "owner-down": ("fault", "owner", None, "off", "owner"),
@@ -2044,8 +2043,6 @@ class HeaterMock(PowerMock):
         self.lost = False  # True answers history with lost true.
         self.faults = []  # The fault history, newest first.
         self.faults_fail = False  # True answers the fault route with 500.
-        self.clear_fail = False  # True keeps the latch after a 200 clear.
-        self.fault_at = None  # The time the clear cool window started.
         self.reboot_at = None  # The time a reboot fixture changes boot_id.
         self.scan_pr_until = 0.0  # End time of a printer scan.
         self.event("info", f"Started Panda Breath {self.version}")
@@ -2103,21 +2100,19 @@ class HeaterMock(PowerMock):
             self.p.update(phase="failed")
         elif x == "zero":
             self.cfg["heater"]["target_c"] = 0
-        elif x in ("f10", "fault", "fpersist", "cfail"):
+        elif x in ("f10", "fault"):
             self.faults = [self.fault_entry(42 - i, HEATER_FAULTS[i % 11], 17 if i < 3 else 16) for i in range(10 if x == "f10" else 2)]
         if op == "fault":
             self.faults.insert(0, self.fault_entry(43, reason, self.boot_id))
-            self.fault_at = None
         self.lost = x == "lost"
         self.faults_fail = x == "ffail"
-        self.clear_fail = x == "cfail"
         self.reboot_at = self.now() + 20 if x == "reboot" else None
         self.event("info", f"Fixture {name}")
 
     def fault_entry(self, seq: int, code: str, boot: int) -> dict:
         """Returns one fault history record."""
         return {"seq": seq, "code": code, "boot": boot, "up_s": 5421 - seq, "mode": "auto", "target_c": 45, "ch_c": 38.1, "el_c": 71.9,
-                "ch_ok": True, "el_ok": True, "heat": False, "air": True, "m": {"ch_rise": {"v": 0.4, "ok": True}, "on_s": 60}}
+                "ch_ok": True, "el_ok": True, "heat": False, "air": True, "m": {}}
 
     def temps(self, i: float) -> tuple:
         """Returns the chamber °C, element °C, target, and output bits of second i: a heater cycle with a 40 s period."""
@@ -2181,11 +2176,6 @@ class HeaterMock(PowerMock):
         used = None if x == "funk" else 312.0 if x == "fdue" else 12.4
         life = H["filter_life_h"]
         fc = h["fault"]
-        cool = self.fault_at is not None and self.now() - self.fault_at >= 30
-        if fc and h["mode"] == "off" and self.fault_at is None:
-            self.fault_at = self.now()
-        wait = None if self.fault_at is None else max(0, int(30 - (self.now() - self.fault_at)))
-        block = None if not fc else "off" if h["mode"] != "off" else "valid" if sensor else None if cool else "cool"
         led = lambda m: ("blink1" if fc else "on") if h["mode"] == m else "off"
         dry_run = x == "dryrun"
         return {
@@ -2195,17 +2185,17 @@ class HeaterMock(PowerMock):
                        "shared_c": H["target_c"], "class_c": cl["target_c"]},
             "chamber": {"c": None if sensor else c, "raw_c": None if sensor else c + 0.6, "valid": not sensor, "age_ms": 40, "fault": "open" if sensor else None},
             "element": {"c": e, "raw_c": e + 0.4, "valid": True, "age_ms": 40, "fault": None},
-            "heater_on": bool(f & 1), "blower_on": bool(f & 2), "foldback": h["reason"] == "foldback",
+            "heater_on": bool(f & 1), "blower_on": bool(f & 2), "foldback": False,
             "dry": {"preset": H["dry"]["preset"], "target_c": 55, "hours": 12, "running": dry_run, "left_s": 27000 if dry_run else None,
                     "total_s": 43200 if dry_run else None},
-            "session_left_s": 28140 if h["op"] in ("heating", "hold") else None, "purge_left_s": 214 if h["op"] == "purge" else None,
+            "session_left_s": None, "purge_left_s": 214 if h["op"] == "purge" else None,
             "cool_s": 42 if h["op"] == "cooldown" else None,
             "material": {"name": self.p["material"], "cls": self.p["cls"], "heat": cl["heat"], "cls_target_c": cl["target_c"], "job": self.p["job"],
                          "job_lock": x == "joblock", "meta": self.p["meta"]},
             "filter": {"used_h": used, "left_h": None if used is None else max(0.0, life - used), "life_h": life, "due": used is not None and used >= life,
                        "persist_ok": x != "fper"},
-            "fault": {"code": fc, "seq": 43 if fc else None, "persist_ok": x != "fpersist",
-                      "clear": {"ready": bool(fc) and block is None, "block": block, "wait_s": wait if fc and block == "cool" else None, "ack": fc == "welded"}},
+            "fault": {"code": fc, "seq": 43 if fc else None, "persist_ok": False,
+                      "clear": {"ready": False, "block": None, "wait_s": None, "ack": False}},
             "leds": {"auto": led("auto"), "on": led("on"), "dry": led("dry"), "power": "off" if h["mode"] == "off" else "on"},
             "boot_id": self.boot_id, "seq": pt["s"] if pt else self.hseq, "point": pt,
         }
@@ -2275,13 +2265,18 @@ class HeaterMock(PowerMock):
         if "heater" in doc:
             hp = doc["heater"]
             H = cand["heater"]
-            rng = {"target_c": (0, 60), "filter_trig_c": (0, 120), "heat_trig_c": (0, 120), "purge_s": (0, 1800), "session_h": (1, 24),
+            if "session_h" in hp and (not isinstance(hp["session_h"], int) or isinstance(hp["session_h"], bool)
+                                      or hp["session_h"] != H["session_h"]):
+                raise MockHttpError(400, "session_h is not supported")
+            rng = {"target_c": (0, 60), "filter_trig_c": (0, 120), "heat_trig_c": (0, 120), "purge_s": (0, 1800),
                    "filter_life_h": (1, 5000)}
             for k, v in hp.items():
                 if k in rng:
                     if not isinstance(v, int) or isinstance(v, bool) or not rng[k][0] <= v <= rng[k][1]:
                         raise ValueError(f"heater.{k} must be a whole number from {rng[k][0]} to {rng[k][1]}")
                     H[k] = v
+                elif k == "session_h":
+                    continue  # Accepted only when unchanged, checked above; the stored value is never patched.
                 elif k in ("off_chamber_c", "off_element_c"):
                     if not pwr_is_number(v) or not -5 <= v <= 5:
                         raise ValueError(f"heater.{k} must be a number from -5 to 5")
@@ -2382,7 +2377,10 @@ class HeaterMock(PowerMock):
                 if h["fault"]:
                     raise MockHttpError(409, "a fault is latched: clear it first")
                 return self.heater_command("heater_mode", {"mode": h["selected"]})
-            h.update(mode="off", op="fault" if h["fault"] else "off", reason=h["fault"] or "user")
+            h.update(mode="off", op="off", reason="user", fault=None, x="")
+        elif name == "fault_clear":
+            # fault_clear is the Off alias: the same order as the firmware Off path. The ack member is ignored.
+            h.update(mode="off", op="off", reason="user", fault=None, x="")
         elif name == "drying_start":
             if h["mode"] != "dry":
                 raise MockHttpError(409, "drying needs Dry mode")
@@ -2391,17 +2389,6 @@ class HeaterMock(PowerMock):
             h.update(op="cooldown", reason="dry_done", x="")
         elif name == "filter_reset":
             self.h["x"] = "" if self.h["x"] in ("fdue", "funk") else self.h["x"]
-        elif name == "fault_clear":
-            if not h["fault"]:
-                raise MockHttpError(409, "no fault is latched")
-            d = self.heater_doc()["fault"]["clear"]
-            if d["block"]:
-                raise MockHttpError(409, f"cannot clear: {d['block']}")
-            if d["ack"] and doc.get("ack") is not True:
-                raise MockHttpError(409, "acknowledge the heater relay check first")
-            if not self.clear_fail:
-                h.update(fault=None, op="off", reason="user", x="")
-                self.fault_at = None
         return 200, {"ok": True}
 
 
@@ -2499,7 +2486,7 @@ class Handler(BaseHTTPRequestHandler):
                     if u.path == "/api/heater/faults":
                         if m.faults_fail:
                             return self.send_json(500, {"ok": False, "error": "fault records unreadable"})
-                        return self.send_json(200, {"boot_id": m.boot_id, "persist_ok": m.h["x"] != "fpersist", "faults": m.faults[:10]})
+                        return self.send_json(200, {"boot_id": m.boot_id, "persist_ok": False, "faults": m.faults[:10]})
                     if u.path == "/api/printers":
                         busy = m.now() < m.scan_pr_until
                         prs = [] if busy else [{"serial": "01P00A3B1234567", "ip": "192.168.1.42", "model": "C12", "name": "Workshop P1S"},

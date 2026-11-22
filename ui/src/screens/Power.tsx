@@ -143,7 +143,7 @@ export function Power(): JSX.Element | null {
           <dl class="facts pwfacts">
             <div><dt>{t('m_v')}</dt><dd>{fmtVal(M.voltage_v, 1, 'V')}</dd></div>
             <div><dt>{t('m_a')}</dt><dd>{fmtVal(M.current_a, 3, 'A')}</dd></div>
-            <div><dt>{t('m_hz')}</dt><dd>{fmtVal(M.frequency_hz, 2, 'Hz')}</dd></div>
+            <div><dt>{t('m_hz')}</dt><dd>{fmtVal(M.frequency_hz, 1, 'Hz')}</dd></div>
             <div><dt>{t('m_kwh')}</dt><dd>{fmtVal(M.energy_kwh, 3, 'kWh')}</dd></div>
           </dl>
           {M.energy_kwh === null ? <p class="hint pad">{t('en_null')}</p> : null}

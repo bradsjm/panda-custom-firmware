@@ -88,7 +88,7 @@ static bool add_meter(cJSON *power, const pwr_snapshot_t *s)
            add_num_or_null(meter, "current_a", s->current_ok, s->current_a, 1000.0) &&
            add_num_or_null(meter, "power_w", s->power_ok, s->power_w, 10.0) &&
            add_num_or_null(meter, "energy_kwh", s->energy_counting && s->energy_kwh_valid, s->energy_kwh, 1000000.0) &&
-           add_num_or_null(meter, "frequency_hz", s->frequency_ok, s->frequency_hz, 100.0);
+           add_num_or_null(meter, "frequency_hz", s->frequency_ok, s->frequency_hz, 10.0);
 }
 
 /** Adds the protect object: lockout, trip, alerts, persist flag, and the RAM profile. */

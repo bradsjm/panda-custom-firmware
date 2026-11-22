@@ -346,7 +346,7 @@ The trip stays in the state while it is latched. An explicit relay-on command cl
 the clearing source in the event log.
 
 Numbers are rounded for the wire: voltage 0.1 V, current 0.001 A, power 0.1 W, frequency
-0.01 Hz, energy 0.000001 kWh, and age 0.1 s. The profile rounds peak 0.1 W, `above_limit_s` 0.1 s,
+0.1 Hz, energy 0.000001 kWh, and age 0.1 s. The profile rounds peak 0.1 W, `above_limit_s` 0.1 s,
 `above_sustained_min` 0.01 min, and `avg_1m_w` 0.1 W. A trip value is rounded to 0.001 of its unit.
 
 `protect.profile` is RAM only. `peak_w` and `avg_1m_w` are null when no valid sample exists.
