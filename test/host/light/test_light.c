@@ -418,10 +418,11 @@ static void test_limit_strings(void) {
     CHECK(logo.px[0].r == 127 && logo.px[0].g == 127 && logo.px[3].r == 127);
 }
 
-// L-06 regression: a logo strip that failed at boot (s_logo_strip NULL) draws no part of the shared budget.
-// Contract: the ring of a product with a logo gets the whole budget when the logo driver did not start.
-// Defect: write_strip() counted the rendered logo frame in limit_strings() even with no logo strip, so the
-// ring dimmed for a logo that is off. No other test renders the ring and the logo together.
+// Logo availability budget. Contract: one current budget covers the ring and the logo, and only a logo strip
+// that runs consumes a part of it. A logo that failed at boot (s_logo_strip NULL) draws nothing, so the ring
+// keeps the whole budget. Defect: write_strip() counted the rendered logo frame in limit_strings() even with
+// no logo strip, so the ring dimmed for a logo that is off. No other test renders the ring and the logo
+// together, and the cases differ only in logo availability.
 static void ring_with_logo(bool logo_alive, uint8_t expect_r) {
     static struct led_strip_t ring, logo_dummy;
     light_cmd_t cmd;
@@ -446,11 +447,12 @@ static void ring_with_logo(bool logo_alive, uint8_t expect_r) {
     }
 }
 
-// Logo strip alive: 255 * 1275 / (3060 + 3060) = 53.
-static void test_logo_alive_shares_budget(void) { ring_with_logo(true, 53); }
-
-// Logo strip failed: the ring alone, 255 * 1275 / 3060 = 106.
-static void test_logo_failed_draws_no_budget(void) { ring_with_logo(false, 106); }
+static void test_logo_budget(void) {
+    // A running logo shares the budget: 255 * 1275 / (3060 + 3060) = 53.
+    ring_with_logo(true, 53);
+    // A failed logo draws no budget: the ring alone, 255 * 1275 / 3060 = 106.
+    ring_with_logo(false, 106);
+}
 
 int main(void) {
     int failed = 0;
@@ -464,8 +466,7 @@ int main(void) {
     failed += run("source_pixel ring", test_source_pixel_ring);
     failed += run("ring write order", test_ring_write_order);
     failed += run("limit_strings", test_limit_strings);
-    failed += run("logo alive shares budget", test_logo_alive_shares_budget);
-    failed += run("logo failed draws no budget", test_logo_failed_draws_no_budget);
+    failed += run("logo budget", test_logo_budget);
     if (failed) {
         printf("%d light test(s) failed\n", failed);
         return 1;

@@ -286,6 +286,12 @@ static void publish_view(uint64_t now_us)
     (void)xSemaphoreGive(s_view_lock);
 }
 
+/** Production output-kill paths of one driver failure, dispatched by breath_owner_driver_failoff_run(). */
+static const breath_failoff_ops_t k_failoff_ops = {
+    .heater_off = breath_outputs_heater_off_iram,
+    .all_off = breath_outputs_failoff_iram,
+};
+
 /**
  * Applies one effect set. A driver failure latches a fault and locks the owner for this boot. A blower or unknown
  * failure drops every output; a heater or LED failure kills the heater only and keeps cooling (finding S4). Returns
@@ -317,13 +323,8 @@ static bool apply_effects(const breath_effects_t *effects, uint64_t now_us)
     ESP_LOGE(TAG, "output apply failed (%d): %s", (int)failed, esp_err_to_name(err));
     s_driver_ok = false;
     breath_owner_driver_failed(&s_owner, now_us);
-    if (breath_owner_driver_failoff_required(failed)) {
-        /* Only a failed blower write may leave the blower high; drop every output (finding S4). */
-        breath_outputs_failoff_iram();
-    } else {
-        /* A heater or LED failure keeps the cooling airflow of the current pass (finding S4). */
-        breath_outputs_heater_off_iram();
-    }
+    /* Only a failed blower write may leave the blower high; heater and LED failures keep cooling (finding S4). */
+    (void)breath_owner_driver_failoff_run(failed, &k_failoff_ops);
     publish_view(now_us);
     pd_state_touch();
     return false;

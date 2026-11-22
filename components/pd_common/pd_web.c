@@ -568,7 +568,8 @@ static bool ws_has_clients(void)
 
 static void ws_drop_failed(int fd);
 
-/** Marks one tracked client as using the legacy format. */
+#ifdef PD_FAMILY_HEATER
+/** Marks one tracked client as using the legacy format. Only the heater family serves the stock legacy protocol. */
 static void ws_set_legacy(int fd)
 {
     size_t i; /* Client index. */
@@ -584,6 +585,7 @@ static void ws_set_legacy(int fd)
     }
     xSemaphoreGive(s_lock);
 }
+#endif
 
 /** Returns true when fd uses the legacy format. */
 static bool ws_is_legacy(int fd)
@@ -604,6 +606,7 @@ static bool ws_is_legacy(int fd)
     return legacy;
 }
 
+#ifdef PD_FAMILY_HEATER
 /** Sends one reply to a legacy socket, if it still is one. */
 static bool ws_send_legacy(httpd_handle_t server, int fd, const char *json)
 {
@@ -624,7 +627,6 @@ static bool ws_send_legacy(httpd_handle_t server, int fd, const char *json)
 /** Sends the current legacy settings snapshot to every legacy socket. */
 static void ws_push_legacy(httpd_handle_t server)
 {
-#ifdef PD_FAMILY_HEATER
     int fds[PD_WEB_WS_MAX]; /* Legacy client copy. */
     size_t count = 0;       /* Number of legacy clients. */
     size_t i;               /* Client index. */
@@ -647,10 +649,8 @@ static void ws_push_legacy(httpd_handle_t server)
         (void)ws_send_legacy(server, fds[i], json);
     }
     cJSON_free(json);
-#else
-    (void)server;
-#endif
 }
+#endif
 
 /** Returns true when fd is present in a client list. */
 static bool fd_in_list(const int *list, size_t count, int fd)

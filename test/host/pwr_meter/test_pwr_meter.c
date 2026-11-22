@@ -401,10 +401,13 @@ static void test_read_clear_mode(void)
     CHECK(pwr_energy_poll(&e, true, 0, COEF.energy_ac) == 0);
     CHECK(pwr_energy_counting(&e));
     {
-        pwr_energy_t ref;
-        pwr_energy_init(&ref, PWR_ENERGY_UNKNOWN);
-        pwr_energy_add(&ref, 20, COEF.energy_ac);
-        CHECK(e.total_mwh == ref.total_mwh && e.remainder == ref.remainder);
+        /* Contract: three read-clear polls of 10, 10, and 0 pulses add 20 pulses at EnergyAC 0x5E31 (24113).
+         * Defect it catches: a read-clear poll that drops a read or counts the wrong delta.
+         * Why no stronger test covers it: the running-mode tests feed a different mode and coefficient.
+         * Literal expected values from exact integers: 20 * 24113 * 100000000 = 48226000000000, and
+         * 48226000000000 / 27380416512 = 1761 with remainder 9086522368. */
+        CHECK(e.total_mwh == 1761);
+        CHECK(e.remainder == 9086522368ull);
     }
     /* A failed read may have cleared the chip: degraded, counted, never retried as exactly-once. */
     {
@@ -433,47 +436,74 @@ static void test_unknown_mode_gate(void)
 
 static void test_fraction_remainder_exact(void)
 {
-    /* Compare against exact 128-bit arithmetic for several coefficients and pulse counts. */
-    const uint16_t acs[] = {1, 0x5E31, 0xFFFF, 12345};
-    const uint32_t pulses[] = {1, 7, 1000, 123456, 0xFFFFFF};
-    for (size_t a = 0; a < sizeof(acs) / sizeof(acs[0]); a++) {
-        for (size_t p = 0; p < sizeof(pulses) / sizeof(pulses[0]); p++) {
-            pwr_energy_t e;
-            unsigned __int128 num = (unsigned __int128)pulses[p] * acs[a] * 100000000ull;
-            pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
-            CHECK(pwr_energy_add(&e, pulses[p], acs[a]));
-            CHECK((unsigned __int128)e.total_mwh == num / PWR_ENERGY_DEN);
-            CHECK((unsigned __int128)e.remainder == num % PWR_ENERGY_DEN);
-            CHECK(e.remainder < PWR_ENERGY_DEN);
-        }
+    /* Contract: one call adds pulses * EnergyAC * 1e8 / 27380416512 mWh and keeps the exact sub-mWh
+     * remainder. Defect it catches: a wrong conversion scale or a lost remainder carry, including a lost
+     * carry when many calls split the pulses. Why no stronger test covers it: the running-mode and
+     * read-clear-mode tests use one coefficient and a handful of pulses.
+     * Every expected total and remainder below is literal, calculated independently with exact integers
+     * (the denominator is the chip's 2^29 * 0.51 mA*h per pulse), never with pwr_energy_add or PWR_ENERGY_DEN. */
+    static const struct {
+        uint32_t pulses;  /**< Pulses added. */
+        uint16_t ac;      /**< EnergyAC coefficient. */
+        uint64_t total;   /**< Expected whole mWh. */
+        uint64_t remainder; /**< Expected sub-mWh remainder. */
+    } rows[] = {
+        {1, 1, 0, 100000000ull},
+        {7, 1, 0, 700000000ull},
+        {1000, 1, 3, 17858750464ull},
+        {123456, 1, 450, 24412569600ull},
+        {0xFFFFFF, 1, 61274, 13858643712ull},
+        {1, 0x5E31, 88, 1823346944ull},
+        {7, 0x5E31, 616, 12763428608ull},
+        {1000, 0x5E31, 88066, 16239454208ull},
+        {123456, 0x5E31, 10872349, 8716173312ull},
+        {0xFFFFFF, 0x5E31, 1477512166ull, 22872715008ull},
+        {1, 0xFFFF, 239, 9580453632ull},
+        {7, 0xFFFF, 1675, 12302342400ull},
+        {1000, 0xFFFF, 239349, 24688269312ull},
+        {123456, 0xFFFF, 29549181, 12631523328ull},
+        {0xFFFFFF, 0xFFFF, 4015624760ull, 17799962880ull},
+        {1, 12345, 45, 2381256960ull},
+        {7, 12345, 315, 16668798720ull},
+        {1000, 12345, 45086, 26541139968ull},
+        {123456, 12345, 5566256, 24307580928ull},
+        {0xFFFFFF, 12345, 756433778ull, 12114257664ull},
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        pwr_energy_t e;
+        pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
+        CHECK(pwr_energy_add(&e, rows[i].pulses, rows[i].ac));
+        CHECK(e.total_mwh == rows[i].total);
+        CHECK(e.remainder == rows[i].remainder);
+        CHECK(e.remainder < 27380416512ull);            /* Literal denominator: the remainder stays below it. */
     }
-    /* Splitting the pulses into many calls gives the same total and remainder. */
+    /* Contract: 1,000,000 pulses at EnergyAC 1 add 3652 mWh with remainder 6718898176, whether one call or
+     * 1000 calls carry the remainder. Defect it catches: a dropped carry between calls.
+     * The values are literal: 1000000 * 1 * 1e8 / 27380416512 = 3652 rem 6718898176. */
     {
         pwr_energy_t one, many;
         pwr_energy_init(&one, PWR_ENERGY_RUNNING24);
         pwr_energy_init(&many, PWR_ENERGY_RUNNING24);
         pwr_energy_add(&one, 1000000, 1);
         for (int i = 0; i < 1000; i++) pwr_energy_add(&many, 1000, 1);
-        CHECK(one.total_mwh == many.total_mwh && one.remainder == many.remainder);
-        /* One pulse of EnergyAC=1 is below 1 mWh: a million pulses carry the remainder across many calls. */
-        CHECK(one.total_mwh == (uint64_t)(1000000ull * 100000000ull / PWR_ENERGY_DEN));
+        CHECK(one.total_mwh == 3652 && one.remainder == 6718898176ull);
+        CHECK(many.total_mwh == 3652 && many.remainder == 6718898176ull);
     }
-    /* A single pulse of a large coefficient reaches whole mWh plus remainder. */
+    /* Contract: one pulse at EnergyAC 0xFFFF adds 239 mWh and remainder 9580453632. */
     {
         pwr_energy_t e;
         pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
         CHECK(pwr_energy_add(&e, 1, 0xFFFF));
-        CHECK(e.total_mwh == 0xFFFFull * 100000000ull / PWR_ENERGY_DEN);
-        CHECK(e.total_mwh > 0 && e.remainder > 0);
+        CHECK(e.total_mwh == 239 && e.remainder == 9580453632ull);
         CHECK(!pwr_energy_add(&e, 1, 0));
     }
-    /* Pulses above 24 bits (never produced by the reader) still do not overflow. */
+    /* Contract: pulses above 24 bits (never produced by the reader) do not overflow the chunked arithmetic.
+     * Literal: 0xFFFFFFFF * 0xFFFF * 1e8 / 27380416512 = 1027999999760 rem 17799962880. */
     {
         pwr_energy_t e;
-        unsigned __int128 num = (unsigned __int128)0xFFFFFFFFu * 0xFFFF * 100000000ull;
         pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
         CHECK(pwr_energy_add(&e, 0xFFFFFFFFu, 0xFFFF));
-        CHECK((unsigned __int128)e.total_mwh == num / PWR_ENERGY_DEN && (unsigned __int128)e.remainder == num % PWR_ENERGY_DEN);
+        CHECK(e.total_mwh == 1027999999760ull && e.remainder == 17799962880ull);
     }
 }
 

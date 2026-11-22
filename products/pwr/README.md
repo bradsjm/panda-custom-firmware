@@ -62,7 +62,6 @@ Run commands from the repository root. The build uses the Docker image
 ./tools/build.sh pwr fullclean       # Clean firmware build
 for t in test/host/pwr_*/run.sh; do bash "$t"; done
 bash test/tools/run.sh
-python3 -m unittest discover -s ui -p 'test_devserver.py'   # Mock of the power API
 python3 ui/devserver.py --product pwr                        # Browser mock; run bun run build in ui/ first
 ```
 

@@ -8,8 +8,9 @@ image, then the frames of one scenario. It records what it saw in a state file a
 assert the client behavior after the client exits. Every socket call has a timeout, so a broken client cannot hang
 the test. It uses the standard library only and never touches a real device or the network.
 
-Usage: fake_stock_ws.py --scenario ok|fail|fragment|quiet --state <state file>
-The ready file <state file>.ready holds the TCP port once the server listens.
+Usage: fake_stock_ws.py --scenario ok|fail|fragment|quiet --state <state file> [--notify <fifo>]
+The ready file <state file>.ready holds the TCP port once the server listens. With --notify, the port is also written
+to the FIFO, so the test blocks on a notification instead of polling the ready file.
 
 Scenarios:
   ok        one unrelated credential message, one ping, then ota_fw ok:1; reads the pong and the restart command
@@ -156,8 +157,8 @@ def collect_client_frames(conn, seconds, state):
             break
 
 
-def serve(scenario, state_path):
-    """Runs one scenario and writes the state file."""
+def serve(scenario, state_path, notify=None):
+    """Runs one scenario and writes the state file. A notify FIFO receives the listening port, which unblocks the test."""
     state = {}
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -169,6 +170,10 @@ def serve(scenario, state_path):
     ready = Path(state_path + ".ready")
     Path(str(ready) + ".tmp").write_text(f"{state['port']}\n", encoding="ascii")
     Path(str(ready) + ".tmp").replace(ready)
+    if notify:
+        # Blocks until the test opens the FIFO for reading, so the server is listening before the test connects.
+        with open(notify, "w", encoding="ascii") as fifo:
+            fifo.write(f"{state['port']}\n")
     ws = None
     post = None
     try:
@@ -218,8 +223,9 @@ def main(argv):
     parser = argparse.ArgumentParser(description="Fake stock Panda Jetpack v2 device for offline tests.")
     parser.add_argument("--scenario", required=True, choices=("ok", "fail", "fragment", "quiet"))
     parser.add_argument("--state", required=True)
+    parser.add_argument("--notify")
     args = parser.parse_args(argv)
-    serve(args.scenario, args.state)
+    serve(args.scenario, args.state, args.notify)
     return 0
 
 

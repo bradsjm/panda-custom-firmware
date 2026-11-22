@@ -43,6 +43,13 @@ static breath_filter_record_t filter_record(uint64_t lifetime_s, uint64_t baseli
     return r;
 }
 
+/**
+ * Contract: the encoder writes schema version 1 at byte 0, generation little endian at bytes 1 to 4, lifetime at
+ * bytes 5 to 12, and baseline at bytes 13 to 20; the decoder returns those same fields. Defect: a persisted-format
+ * version change, a field order change, or a decoder that rejects what the encoder writes. Why no stronger test:
+ * the codec is pure and this suite drives it directly; the stored bytes and the NVS adapter are covered in
+ * test_breath_filter.c, and flash behavior cannot be exercised on the host.
+ */
 static void test_filter_golden_and_roundtrip(void)
 {
     breath_filter_record_t r = filter_record(7200u, 3600u); /**< Record: one hour used. */
@@ -54,13 +61,13 @@ static void test_filter_golden_and_roundtrip(void)
     CHECK(n == 25);
     CHECK(n <= BREATH_RECORD_FILTER_MAX);
     /* Explicit little-endian layout, independent of struct padding. */
-    CHECK(b[0] == BREATH_RECORD_VERSION);
+    CHECK(b[0] == 1);                                /* Persisted schema version 1. */
     CHECK(b[1] == 7 && b[2] == 0 && b[3] == 0 && b[4] == 0);
     CHECK(b[5] == 0x20 && b[6] == 0x1C);             /* 7200 s. */
     CHECK(b[13] == 0x10 && b[14] == 0x0E);           /* 3600 s. */
     memset(&d, 0, sizeof(d));
     CHECK(breath_filter_decode(b, n, &d) == BREATH_DECODE_OK);
-    CHECK(d.version == BREATH_RECORD_VERSION && d.generation == 7);
+    CHECK(d.version == 1 && d.generation == 7);
     CHECK(d.lifetime_s == 7200u && d.baseline_s == 3600u);
     CHECK(d.used_s == 3600u);
     /* 0.1 h display resolution: one hour used is ten display units. */

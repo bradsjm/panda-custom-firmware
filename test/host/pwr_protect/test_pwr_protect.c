@@ -187,13 +187,25 @@ static void test_simultaneous_checks_priority(void)
     boot_on(&s, 100, 60, 100, 1);
     CHECK(trace(&s, T0(&s), 100, 1.0, 500.0) == 60);
     CHECK(s.l.trip.check == PWR_CHECK_P1);
-    /* P2 before P1b. */
+    /* Contract: when P2 and P1b become due on the same sample, P2 is reported. Defect it catches: swapped
+     * priority, which the old 1 A trace could not detect because P2 never became due. P1 is disabled and
+     * P1b needs 60 s at or above 100 W. The current stays below 8.1 A until t=55, so P2 has exactly the
+     * 5 s delay at t=60, the sample where P1b reaches 60 s. */
     boot_on(&s, 0, 30, 100, 1);
     {
         int64_t t0 = T0(&s);
-        for (int i = 0; i <= 60; i++) sim_sample(&s, t0 + US(i), 1.0, 200.0);   /* P1b due at t=60 but P2 not active. */
-        CHECK(!s.gpio_relay && s.l.trip.check == PWR_CHECK_P1B);
+        int i = 0;
+        for (; i <= 54; i++) {
+            sim_sample(&s, t0 + US(i), 1.0, 200.0);
+            CHECK(s.gpio_relay);
+        }
+        for (; i <= 59; i++) {
+            sim_sample(&s, t0 + US(i), 9.0, 200.0);   /* P1b keeps accruing; P2 has under 5 s. */
+            CHECK(s.gpio_relay);
+        }
+        sim_sample(&s, t0 + US(60), 9.0, 200.0);      /* Both due: P2 wins. */
     }
+    CHECK(!s.gpio_relay && s.l.trip.check == PWR_CHECK_P2 && s.l.trip.value_milli == 9000);
     /* The first latched reason is kept: a later check or emergency cannot replace it. */
     boot_on(&s, 100, 5, 0, 20);
     trace(&s, T0(&s), 10, 1.0, 500.0);
@@ -607,7 +619,8 @@ static void test_p5_welded_relay_alert(void)
     /* A relay edge resets it: switching on clears the alert. */
     CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
     CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
-    CHECK(PWR_ALERT_WELDED_RELAY < PWR_ALERT_METER_FAIL);                       /* Reporting order: welded first. */
+    /* The order of two simultaneous alert bits in the state document is built in pwr_web.c, which needs
+     * cJSON and is not host-tested here. The bits themselves are the contract asserted above. */
 }
 
 /* ---------------------------------------------------------------- P7 */
@@ -659,7 +672,12 @@ static void test_p7_with_relay_already_off_still_latches(void)
     }
 }
 
-static void test_trip_effects_order_and_follow(void)
+/* Contract: a trip requests the relay off, persists the first trip record and the relay change, logs the
+ * trip, cancels the countdown, and leaves USB1 alone unless follow mode is on. Defect it catches: a trip
+ * that keeps the relay on, loses the record, or drives USB1 without follow mode. The order in which the
+ * owner applies the effects lives in pwr_control.c and needs FreeRTOS and NVS, so no host test observes it;
+ * this test checks the effect values only. */
+static void test_trip_effects_and_follow(void)
 {
     sim_t s;
     pwr_effects_t fx;
@@ -671,7 +689,7 @@ static void test_trip_effects_order_and_follow(void)
     memset(&fx, 0, sizeof(fx));
     pwr_logic_trip(&s.l, &req, s.now, &fx);
     sim_apply(&s, &fx);
-    CHECK(fx.relay_apply && !fx.relay_on);                                       /* Relay off is the first effect. */
+    CHECK(fx.relay_apply && !fx.relay_on);                                       /* The trip requests the relay off. */
     CHECK(!fx.usb1_apply && s.l.usb1 && s.gpio_usb);                             /* USB1 follows only with follow on. */
     CHECK(fx.persist_trip_set && fx.trip_record.check == PWR_CHECK_P1 && fx.trip_record.value_milli == 1234568);
     CHECK(fx.trip_record.uptime_s == 5678 && fx.trip_record.generation == 1 && fx.persist_relay && !fx.relay_on);
@@ -896,7 +914,11 @@ static void test_profile_average_excludes_missing_data(void)
     CHECK_NEAR(pr.avg_1m_w, 160.0, 1e-9);                                        /* 29 one-second intervals valued 20, 30, ..., 300: mean 160. */
 }
 
-static void test_profile_ring_is_bounded(void)
+/* Contract: after the ring rolls over, the one-minute average still covers only intervals inside the trailing
+ * 60 s window, weighted by time. Defect it catches: a stale average, one sample returned as the average, or a
+ * window that stops at the ring size. Why no stronger test covers it: test_profile_average_excludes_missing_data
+ * never rolls the ring over. */
+static void test_profile_rollover_average(void)
 {
     sim_t s;
     pwr_profile_t pr;
@@ -904,9 +926,12 @@ static void test_profile_ring_is_bounded(void)
     boot_on(&s, 0, 30, 0, 20);
     t0 = T0(&s);
     for (int i = 0; i < 500; i++) sim_sample(&s, t0 + US(i), 0.5, 100 + (i % 7));
-    CHECK(s.p.ring_count == PWR_AVG_ENTRIES && PWR_AVG_ENTRIES == 60);
     pwr_protect_profile(&s.p, t0 + US(499), &pr);
-    CHECK(pr.avg_valid && pr.avg_1m_w >= 100 && pr.avg_1m_w <= 106);
+    /* Hand calculation: the 59 counted intervals end at samples 441..499, whose powers run 100..106.
+     * That is 8 cycles of 100+101+102+103+104+105+106 (= 5768) plus 100+101+102 (= 303), so
+     * 6071 / 59 = 102.89830508474576. */
+    CHECK(pr.avg_valid);
+    CHECK_NEAR(pr.avg_1m_w, 102.89830508474576, 1e-9);
 }
 
 static void test_profile_reset_leaves_safety_state(void)
@@ -969,7 +994,7 @@ int main(void)
     RUN(test_p5_welded_relay_alert);
     RUN(test_p7_with_full_queue_and_ota);
     RUN(test_p7_with_relay_already_off_still_latches);
-    RUN(test_trip_effects_order_and_follow);
+    RUN(test_trip_effects_and_follow);
     RUN(test_p8_first_valid_missing_alert_at_30s);
     RUN(test_p8_fail_off_trips_without_valid_samples);
     RUN(test_p8_baseline_ignores_samples_from_before_relay_on);
@@ -977,7 +1002,7 @@ int main(void)
     RUN(test_profile_peak_and_durations);
     RUN(test_profile_sustained_duration_and_reset_on_setting_change);
     RUN(test_profile_average_excludes_missing_data);
-    RUN(test_profile_ring_is_bounded);
+    RUN(test_profile_rollover_average);
     RUN(test_profile_reset_leaves_safety_state);
     RUN(test_profile_ignores_invalid_samples);
     REPORT();

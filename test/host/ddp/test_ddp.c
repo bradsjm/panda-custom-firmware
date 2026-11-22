@@ -17,9 +17,9 @@
  * - test_pre_push_commit: push rule. Without the push flag, the first packet of a stream
  *   publishes its pixels. Defect caught: a stream whose first packets are never shown until a
  *   push arrives.
- * - test_timecode: wire format. The timecode flag adds four header bytes, and the data must fit
- *   the payload. Defect caught: data read at byte 10 instead of 14, or a length check that
- *   forgets the field.
+ * - test_timecode: wire format. The timecode flag adds four header bytes before the data. Defect
+ *   caught: data read at byte 10 instead of 14. The matching length rejection case lives in
+ *   test_length_guard, which also covers ordinary and maximum claimed lengths.
  * - test_rgbw_fold: data types and the RGBW fold. For RGBW, W is added to R, G, and B, and each
  *   channel caps at 255. Defect caught: W dropped, or the sum wrapped to 44 instead of 255.
  * - test_partial_pixel: offset and pixel count. The count is length / channels, and a partial
@@ -30,8 +30,8 @@
  *   caught: a 32-bit divide that wraps a huge offset into the bar, or a clip that writes one
  *   pixel past the bar. The last-pixel case pins the boundary.
  * - test_length_guard: accepted packets. A payload shorter than the header, timecode bytes, and
- *   data length is ignored with no change. Defect caught: trust in the length field that reads
- *   or writes past the payload.
+ *   data length is ignored with no change; this includes the truncated timecode packet from
+ *   test_timecode. Defect caught: trust in the length field that reads or writes past the payload.
  * - test_header_rules: accepted packets. Bad versions, query, reply, storage without push, and
  *   the control, config, and status destinations are ignored with no change. Defect caught: a
  *   query or control packet paints the bar, or a version check that accepts 0x00, 0x80, or 0xC0.
@@ -182,12 +182,6 @@ static void test_timecode(void)
     CHECK(send_payload(&rx, pkt, 0x51, 0x0B, 255, 0, 6) == PD_DDP_COMMIT);
     CHECK(px_is(&rx, 0, 1, 2, 3));
     CHECK(px_is(&rx, 1, 4, 5, 6));
-    /* One data byte missing: the header, timecode, and length do not fit. */
-    pd_ddp_rx_reset(&rx);
-    /* Header length written by put_hdr for the timecode flag. */
-    size_t h = put_hdr(pkt, 0x51, 0x0B, 1, 0, 6);
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + 5) == PD_DDP_IGNORED);
-    CHECK(all_black(&rx) && !rx.push_seen);
 }
 
 /* RGBW32 adds the white channel to red, green, and blue, capped at 255. */
@@ -289,7 +283,9 @@ static void test_length_guard(void)
     CHECK(pd_ddp_rx_packet(&rx, pkt, h) == PD_DDP_IGNORED);
     CHECK(all_black(&rx) && !rx.push_seen);
 
-    /* Timecode packet that claims six data bytes and holds five. */
+    /* Timecode packet that claims six data bytes and holds five. This is the only truncated-timecode case:
+     * test_timecode keeps the successful decode, and this test also covers ordinary and maximum claimed
+     * lengths, so a second copy cannot catch a defect that this case misses. */
     pd_ddp_rx_reset(&rx);
     h = put_hdr(pkt, 0x51, 0x0B, 1, 0, 6);
     memset(pkt + h, 1, 5);

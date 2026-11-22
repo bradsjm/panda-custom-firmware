@@ -2,10 +2,12 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Host tests for pwr_persist.c: record codecs, relay_last scheduling (off first, on after 5 s, retries every 5 s,
- * stale generations), the G18 failure and reboot expectation, safe-mode and init-failure silence, the lockout
- * write order and generation races, and the energy checkpoint rules (60 s, 10 Wh, 30 min, throttling, OTA,
- * reset, unreadable record, monotonic reboot). Time is generated, never slept. */
+/* Host tests for pwr_persist.c and the pure post-command decisions of pwr_control_logic.c: record codecs,
+ * relay_last scheduling (off first, on after 5 s, retries every 5 s, stale generations), the G18 failure and
+ * reboot expectation, safe-mode and init-failure silence, the lockout write order and generation races, the
+ * energy checkpoint rules (60 s, 10 Wh, 30 min, throttling, OTA, reset, unreadable record, monotonic reboot),
+ * and the result of a command whose off write, energy reset, or settings save fails. Time is generated, never
+ * slept. The simulator calls the two pure result decisions so these checks fail when the product rule changes. */
 #include <string.h>
 
 #include "pwr_persist.h"
@@ -17,6 +19,40 @@ static pwr_trip_record_t sample_rec(void)
 {
     pwr_trip_record_t r = {.generation = 7, .check = PWR_CHECK_P2, .unit = PWR_UNIT_A, .value_milli = 8123, .uptime_s = 5678};
     return r;
+}
+
+/* Contract: the owner flushes a successful relay change before it reports, and a failed off write, energy
+ * reset, or settings save turns a successful command into 503 PERSIST_FAILED. A failed on write is not an
+ * error. Defect it catches: dropping the post-apply result rule, or flushing after the result (the off write
+ * then reports 200 while the record still says on). Why no stronger test covers it: the owner task in
+ * pwr_control.c needs FreeRTOS and NVS, so the host suites exercise these two pure decisions directly. */
+static void test_command_result_rules(void)
+{
+    pwr_result_t ok = {200, PWR_REASON_OK};      /* Literal inputs, not built by the code under test. */
+    pwr_result_t busy = {503, PWR_REASON_BUSY};
+    pwr_effects_t fx;
+
+    memset(&fx, 0, sizeof(fx));
+    fx.persist_relay = true;
+    CHECK(pwr_command_commit_first(ok, &fx));
+    CHECK(!pwr_command_commit_first(busy, &fx));             /* A refused command writes nothing. */
+    CHECK(pwr_command_final_result(ok, &fx, false, true, true).status == 503);
+    CHECK(pwr_command_final_result(ok, &fx, false, true, true).reason == PWR_REASON_PERSIST_FAILED);
+    CHECK(pwr_command_final_result(ok, &fx, true, true, true).status == 200);
+    fx.relay_on = true;                                     /* A failed on write is the safe direction. */
+    CHECK(pwr_command_final_result(ok, &fx, false, true, true).status == 200);
+    CHECK(pwr_command_final_result(busy, &fx, false, false, false).status == 503);
+    CHECK(pwr_command_final_result(busy, &fx, false, false, false).reason == PWR_REASON_BUSY);
+
+    memset(&fx, 0, sizeof(fx));
+    CHECK(!pwr_command_commit_first(ok, &fx));
+    fx.energy_reset = true;
+    CHECK(pwr_command_final_result(ok, &fx, true, false, true).status == 503);
+    CHECK(pwr_command_final_result(ok, &fx, true, true, true).status == 200);
+    memset(&fx, 0, sizeof(fx));
+    fx.settings_apply = true;
+    CHECK(pwr_command_final_result(ok, &fx, true, true, false).status == 503);
+    CHECK(pwr_command_final_result(ok, &fx, true, true, true).status == 200);
 }
 
 static void test_trip_blob_roundtrip_and_golden(void)
@@ -55,13 +91,22 @@ static void test_trip_blob_rejects(void)
         m[i] ^= 0x10;
         CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR); /* Any byte of damage, including the CRC. */
     }
-    /* A version-2 record with a correct CRC is unsupported, so it is an error too. */
-    memcpy(m, b, sizeof(m));
-    m[1] = 2;
+    /* Contract: the decoder rejects a record whose version is 2 even when every other byte is valid.
+     * Defect it catches: a missing version check, which would accept a record written by a newer codec.
+     * Why no stronger test covers it: the byte-damage loop above only exercises the CRC check.
+     * Both blobs are literal. Fields: generation 7, P2, A, 8123, 5678. CRC-16/CCITT-FALSE (poly 0x1021,
+     * init 0xFFFF) over the first 16 bytes, calculated independently: version 1 = 0x581F, version 2 = 0xBB3A. */
     {
-        /* Recompute the CRC the way the codec does, by encoding a v1 record and patching only the version: the
-         * CRC then mismatches. Either way the result is ERROR (fail closed). */
-        CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR);
+        const uint8_t v1[PWR_TRIP_BLOB_LEN] = {
+            0x54, 0x01, 0x07, 0x00, 0x00, 0x00, 0x03, 0x02, 0xBB, 0x1F, 0x00, 0x00, 0x2E, 0x16, 0x00, 0x00,
+            0x1F, 0x58,
+        };
+        const uint8_t v2[PWR_TRIP_BLOB_LEN] = {
+            0x54, 0x02, 0x07, 0x00, 0x00, 0x00, 0x03, 0x02, 0xBB, 0x1F, 0x00, 0x00, 0x2E, 0x16, 0x00, 0x00,
+            0x3A, 0xBB,
+        };
+        CHECK(pwr_trip_decode(v1, sizeof(v1), &d) == PWR_REC_OK && d.generation == 7 && d.value_milli == 8123);
+        CHECK(pwr_trip_decode(v2, sizeof(v2), &d) == PWR_REC_ERROR); /* Same fields, version 2: refused. */
     }
     /* Out-of-range check, unit, or generation zero, with a recomputed CRC through the encoder. */
     r.check = (pwr_check_t)0;
@@ -113,6 +158,10 @@ static void test_relay_missing_and_unreadable_are_off(void)
     CHECK(!s.gpio_relay);                        /* Unreadable relay_last: off. */
 }
 
+/* Contract: an off command commits relay_last before it reports, so a 200 never leaves the record saying on.
+ * Defect it catches: flushing the due writes after the result, or dropping the flush decision. The simulator
+ * snapshots the record at the result boundary, so the later owner flush cannot hide the defect.
+ * Why no stronger test covers it: the owner task in pwr_control.c needs FreeRTOS and NVS. */
 static void test_off_written_before_result_and_gpio_first(void)
 {
     sim_t s;
@@ -125,7 +174,8 @@ static void test_off_written_before_result_and_gpio_first(void)
     r = sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
     CHECK(r.status == 200);
     CHECK(!s.gpio_relay && s.relay_off_events == 1);
-    CHECK(s.nvs.relay_present && !s.nvs.relay_val && s.writes_relay == 1); /* Committed before the result returned. */
+    CHECK(s.relay_present_at_result && !s.relay_val_at_result && s.writes_relay_at_result == 1); /* Committed first. */
+    CHECK(s.nvs.relay_present && !s.nvs.relay_val && s.writes_relay == 1);
     CHECK(pwr_persist_relay_ok(&s.ps));
     CHECK(pwr_persist_due(&s.ps, s.now + US(100), false).kind == PWR_WRITE_NONE);
 }
@@ -450,7 +500,11 @@ static void test_energy_failed_write_throttled_to_once_per_minute(void)
         sim_flush(&s, false);
     }
     CHECK(s.ps.energy_reported_mwh == 1000);            /* Failed writes keep the old reported total. */
-    CHECK(s.energy_attempts >= 55 && s.energy_attempts <= 61);
+    /* Contract: a failing checkpoint retries at the 60 s minimum interval, so an hour of 1 s checks gives
+     * exactly one attempt per minute. Defect it catches: a skipped retry or a longer interval, which the old
+     * 55..61 range accepted. Why no stronger test covers it: test_energy_attempt_throttle_between_checks
+     * checks only the first interval, not the accumulated hour. 3660 / 60 = 61. */
+    CHECK(s.energy_attempts == 61);
     {
         int before = s.energy_attempts;
         s.fail_energy = false;
@@ -608,6 +662,7 @@ static void test_energy_reboot_monotonic(void)
 
 int main(void)
 {
+    RUN(test_command_result_rules);
     RUN(test_trip_blob_roundtrip_and_golden);
     RUN(test_trip_blob_rejects);
     RUN(test_relay_last_decode);

@@ -4,7 +4,17 @@
  */
 /* Host tests for pd_settings_apply_wifi_if_unset(): the empty-network check and the save happen in one settings store
  * transaction, a stored network is never overwritten, a rejected or failed save changes nothing, setup_done is never
- * set, and no credential reaches the event log. */
+ * set, and no credential reaches the event log.
+ *
+ * Contract: products/pwr/API.md and the shared settings store define the Touch credential route: credentials are
+ * saved only when no station network exists, the check and the write are atomic against an API save, and a failure
+ * leaves the stored settings unchanged.
+ * Defect that makes these tests fail: a check-then-save race that overwrites a network saved between the two steps,
+ * a failed or refused save that still sets the new network in RAM, setup_done set by this route, or a password
+ * written to the event log.
+ * Why no stronger test covers it: the HTTP and ESP-NOW callers, the settings lock, and NVS need ESP-IDF, so the host
+ * runs the real settings-store function with the NVS boundary stubbed. No other suite calls this function, and a
+ * device test could not inject the concurrent API save or the NVS write failure. */
 #include <string.h>
 
 #include "pd.h"

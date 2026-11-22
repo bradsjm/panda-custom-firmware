@@ -3,10 +3,26 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /*
- * Host tests for the pure sound analysis (components/pd_common/pd_audio_dsp.c).
+ * Host tests for the pure sound analysis (components/pd_common/pd_audio_dsp.c), the feature
+ * extraction described by docs/API.md under "Music effects" and by pd.h "Audio input".
  *
- * The tests generate stereo blocks from a sine table and a small noise generator. They print one
- * line per case and exit non-zero when a case fails, so run.sh stops on the first failing run.
+ * Contract: one 256-frame interleaved stereo block at 16 kHz yields a level 0..255 on the perceptual
+ * scale after the adaptive noise floor and automatic gain, plus a beat counter. Silence and low room
+ * noise stay at level 0; a steady tone settles within a few steps and does not repeat a beat; a loud step
+ * reaches full level in its first block; 120 BPM bass bursts give about two beats per second; a steady
+ * bass tone does not repeat a beat; full-scale and alternating full-scale input saturate at 255 without
+ * overflow; and a DC offset vanishes with the block mean.
+ *
+ * Defect that makes it fail: a gate or gain that reports noise, a level that drifts or clips early, a
+ * beat detector that misses bursts or retriggers on a steady tone, an integer overflow on full-scale
+ * input, a DC offset that survives the mean removal, or a beat counter that counts silence.
+ *
+ * Why no stronger test covers it: no other host suite builds pd_audio_dsp.c, and the DSP depends on a
+ * live microphone that no host test can supply. The tests generate their own blocks from a documented
+ * sine table and a deterministic noise generator, so the input is independent of the analyzer.
+ *
+ * The tests print one line per case and exit non-zero when a case fails, so run.sh stops on the first
+ * failing run.
  */
 #include <stdint.h>
 #include <stdio.h>

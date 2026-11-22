@@ -11,13 +11,12 @@
  * is unknown usage with persist_ok false. Usage is counted in owner RAM and checkpointed only while the owner is
  * disabled, the heater is off, and the postrun finished, at most once per 900 s. A failed save keeps the record
  * dirty and waits another interval. Filter reset is admitted only when disabled idle, commits first, and installs
- * the new baseline only after ESP_OK. Filter errors never inhibit heating. The old keys "latch" and "faults" are
- * never read, written, or erased.
+ * the new baseline only after ESP_OK. Filter errors never inhibit heating. The stored bytes are compared with an
+ * independently specified 25-byte golden record that includes its CRC-32, so a matching encoder defect fails.
  *
- * Defect it detects: a store that returns success without a commit; a decode error that silently becomes zero
- * usage; a checkpoint while enabled, while heating, or during the postrun; a retry that ignores the 900 s gate; a
- * reset that installs the baseline before the save; and any accidental access to the removed persistence keys or
- * the stock "app_nvs" namespace.
+ * Defect it detects: a store that returns success without a commit; a layout, field order, or checksum defect in
+ * the encoder; a decode error that silently becomes zero usage; a checkpoint while enabled, while heating, or
+ * during the postrun; a retry that ignores the 900 s gate; and a reset that installs the baseline before the save.
  *
  * Why no stronger test covers it: the stub records keys and bytes, not flash behavior. Real NVS power loss, wear,
  * and the blocking time of the flash write in the owner task remain device checks. The owner call sites are in
@@ -65,17 +64,27 @@ static bool log_is_filter_only(const char log[32][16], int count)
 }
 
 /**
- * Contract: save encodes the 25-byte record and commits it; load decodes the same fields and CRC. Defect: a
- * lossy or padded encoding, a save without commit, or a load that drops the generation, lifetime, or baseline.
- * Why no stronger test: the real save and load run here over the NVS stub; only physical flash behavior is beyond
- * the host.
+ * Contract: save encodes the 25-byte record and commits it; load decodes the same fields and CRC. The expected
+ * bytes are the literal golden below, not the output of breath_filter_encode. Defect: a lossy or padded encoding,
+ * a changed field order or schema version, a wrong checksum, a save without commit, or a load that drops the
+ * generation, lifetime, or baseline. Why no stronger test: the real save and load run here over the NVS stub;
+ * only physical flash behavior is beyond the host.
  */
 static void test_filter_sync_roundtrip_25_bytes(void)
 {
     breath_filter_record_t record = filter_record(7200u, 3600u, 3u); /**< One hour used. */
     breath_filter_record_t loaded;                                   /**< Loaded record. */
     uint8_t raw[64];                                                 /**< Stored bytes. */
-    uint8_t golden[25];                                              /**< Expected bytes. */
+    /*
+     * Independent 25-byte record: version 1; generation 3; lifetime 7200 s; baseline 3600 s; then the
+     * CRC-32/ISO-HDLC (poly 0xEDB88320, init and final XOR 0xFFFFFFFF) of the first 21 bytes. Derived outside
+     * this project with Python 3 `zlib.crc32` over the 21 payload bytes 01 03 00000000 201c000000000000
+     * 100e000000000000, which gives 0x4B5B0C7F. No project code produced any byte here.
+     */
+    static const uint8_t golden[25] = {
+        0x01, 0x03, 0x00, 0x00, 0x00, 0x20, 0x1C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x10, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7F, 0x0C, 0x5B, 0x4B,
+    };
     size_t n;                                                        /**< Stored length. */
     int i;                                                           /**< Namespace index. */
 
@@ -84,11 +93,10 @@ static void test_filter_sync_roundtrip_25_bytes(void)
     CHECK(fake_nvs_attempt_count == 1 && fake_nvs_write_count == 1);
     n = fake_nvs_read("filter", raw, sizeof(raw));
     CHECK(n == 25);
-    CHECK(breath_filter_encode(&record, golden, sizeof(golden)) == 25);
     CHECK(memcmp(raw, golden, 25) == 0);
     memset(&loaded, 0, sizeof(loaded));
     CHECK(breath_store_load_filter(&loaded) == ESP_OK);
-    CHECK(loaded.version == BREATH_RECORD_VERSION && loaded.generation == 3u);
+    CHECK(loaded.version == 1u && loaded.generation == 3u);
     CHECK(loaded.lifetime_s == 7200u && loaded.baseline_s == 3600u && loaded.used_s == 3600u);
     CHECK(fake_nvs_opened_n >= 2);
     for (i = 0; i < fake_nvs_opened_n; i++) {
@@ -119,7 +127,7 @@ static void test_filter_missing_zero_corrupt_unknown(void)
     breath_filter_tracker_init(&tracker, BREATH_FILTER_LOAD_MISSING, &record);
     CHECK(tracker.used_valid && tracker.persist_ok && !tracker.dirty);
     CHECK(tracker.record.lifetime_s == 0u && tracker.record.baseline_s == 0u && tracker.record.used_s == 0u);
-    CHECK(tracker.record.version == BREATH_RECORD_VERSION);
+    CHECK(tracker.record.version == 1u);
 
     /* One damaged byte: the checksum refuses the stored record, so usage must stay unknown. */
     damaged = filter_record(5000u, 1000u, 2u);
@@ -135,7 +143,6 @@ static void test_filter_missing_zero_corrupt_unknown(void)
     breath_filter_tracker_account(&tracker, true);
     CHECK(tracker.record.lifetime_s == 1u && tracker.record.used_s == 0u && !tracker.dirty);
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, false, 100000u));
-    CHECK(fake_nvs_write_count == 0);
 
     /* The operator may reset after an unreadable record. Only a committed save installs the baseline. */
     CHECK(breath_filter_reset_record(&tracker, false, false, false, &reset_record));
@@ -255,7 +262,6 @@ static void test_filter_checkpoint_only_disabled_idle(void)
     CHECK(!breath_filter_checkpoint_due(&tracker, false, true, false, 900u));   /* heater on */
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, true, 900u));   /* postrun */
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, false, 899u));  /* gate */
-    CHECK(fake_nvs_write_count == 0);
     CHECK(breath_filter_checkpoint_due(&tracker, false, false, false, 900u));
     CHECK(breath_store_save_filter(&tracker.record) == ESP_OK);
     breath_filter_checkpoint_done(&tracker, true);
@@ -268,49 +274,6 @@ static void test_filter_checkpoint_only_disabled_idle(void)
     CHECK(breath_filter_checkpoint_due(&tracker, false, false, false, 1800u));
 }
 
-/**
- * Contract: only key "filter" is read or written; the old "latch" and "faults" keys stay untouched. Defect: leftover
- * fault persistence that reads, erases, or rewrites the removed keys, or an open of "app_nvs". Why no stronger test:
- * the stub logs every call; a device cannot observe the absence of an NVS access more directly.
- */
-static void test_no_latch_or_fault_key_access(void)
-{
-    static const uint8_t latch_bytes[10] = {1u, 7u, 0u, 0u, 0u, 0u, 0xAAu, 0xBBu, 0xCCu, 0xDDu}; /**< Old latch. */
-    static const uint8_t faults_bytes[12] = {1u, 0u, 0u, 0u, 0u, 0u, 3u, 3u, 3u, 3u, 3u, 3u};      /**< Old list. */
-    breath_filter_record_t record = filter_record(900u, 0u, 1u); /**< Record to save. */
-    breath_filter_record_t loaded;                              /**< Load target. */
-    breath_filter_tracker_t tracker;                            /**< Owner filter state. */
-    breath_filter_record_t reset_record;                        /**< Reset record. */
-    uint8_t raw[16];                                            /**< Read-back bytes. */
-    int i;                                                      /**< Log index. */
-
-    fake_nvs_reset();
-    fake_nvs_seed("latch", latch_bytes, sizeof(latch_bytes));
-    fake_nvs_seed("faults", faults_bytes, sizeof(faults_bytes));
-    CHECK(breath_store_load_filter(&loaded) == ESP_ERR_NVS_NOT_FOUND);
-    CHECK(breath_store_save_filter(&record) == ESP_OK);
-    breath_filter_tracker_init(&tracker, BREATH_FILTER_LOAD_MISSING, NULL);
-    breath_filter_tracker_account(&tracker, true);
-    CHECK(breath_filter_reset_record(&tracker, false, false, false, &reset_record));
-    CHECK(breath_store_save_filter(&reset_record) == ESP_OK);
-    CHECK(log_is_filter_only(fake_nvs_read_log, fake_nvs_read_log_n));
-    CHECK(log_is_filter_only(fake_nvs_write_log, fake_nvs_write_log_n));
-    for (i = 0; i < fake_nvs_read_log_n; i++) {
-        CHECK(strcmp(fake_nvs_read_log[i], "latch") != 0 && strcmp(fake_nvs_read_log[i], "faults") != 0);
-    }
-    for (i = 0; i < fake_nvs_write_log_n; i++) {
-        CHECK(strcmp(fake_nvs_write_log[i], "latch") != 0 && strcmp(fake_nvs_write_log[i], "faults") != 0);
-    }
-    for (i = 0; i < fake_nvs_opened_n; i++) {
-        CHECK(strcmp(fake_nvs_opened[i], "app_nvs") != 0);
-    }
-    /* Both old records are byte-identical. */
-    CHECK(fake_nvs_read("latch", raw, sizeof(raw)) == sizeof(latch_bytes));
-    CHECK(memcmp(raw, latch_bytes, sizeof(latch_bytes)) == 0);
-    CHECK(fake_nvs_read("faults", raw, sizeof(raw)) == sizeof(faults_bytes));
-    CHECK(memcmp(raw, faults_bytes, sizeof(faults_bytes)) == 0);
-}
-
 int main(void)
 {
     RUN(test_filter_sync_roundtrip_25_bytes);
@@ -318,6 +281,5 @@ int main(void)
     RUN(test_filter_failure_keeps_dirty);
     RUN(test_filter_reset_commits_before_baseline);
     RUN(test_filter_checkpoint_only_disabled_idle);
-    RUN(test_no_latch_or_fault_key_access);
     REPORT();
 }

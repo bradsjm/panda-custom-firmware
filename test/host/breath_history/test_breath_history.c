@@ -40,6 +40,12 @@ static breath_point_t point(uint32_t s)
     return p;
 }
 
+/*
+ * Contract: a missed second is a stored point with deci temperatures -32768 and flag 0, the page cursor is
+ * exclusive, and next is the last included sequence. Defect: a missed second that repeats the previous reading, or
+ * a cursor that repeats or skips a point. Why no stronger test: the ring is the pure source of both decisions; the
+ * JSON page is serialized from it.
+ */
 static void test_gaps_and_cursor(void)
 {
     breath_history_t h;
@@ -54,7 +60,7 @@ static void test_gaps_and_cursor(void)
     CHECK(h.count == 4 && h.last_seq == 4);
     CHECK(breath_history_get(&h, 0, 120, &page) == 4);
     CHECK(page.points[0].s == 1 && page.points[1].s == 2 && page.points[2].s == 3 && page.points[3].s == 4);
-    CHECK(page.points[1].c == BREATH_DECI_INVALID && page.points[1].e == BREATH_DECI_INVALID);
+    CHECK(page.points[1].c == -32768 && page.points[1].e == -32768);
     CHECK(page.points[0].c == 201 && page.points[0].t == 550);
     CHECK(page.next == 4 && !page.lost); /* next is the last included sequence. */
     CHECK(breath_history_get(&h, 2, 120, &page) == 2);
@@ -65,6 +71,11 @@ static void test_gaps_and_cursor(void)
     CHECK(page.next == 4);
 }
 
+/*
+ * Contract: the ring holds 600 points, a page returns at most 120, and a cursor older than the oldest stored point
+ * reports lost history. Defect: a ring that grows past 600, a page above 120 points, or a wrap that hides lost
+ * history. Why no stronger test: the ring is the pure store that the owner's one-second publication fills.
+ */
 static void test_capacity_and_lost(void)
 {
     breath_history_t h;
@@ -76,7 +87,7 @@ static void test_capacity_and_lost(void)
         breath_point_t p = point(s);
         breath_history_push(&h, &p);
     }
-    CHECK(h.count == BREATH_HISTORY_CAPACITY);
+    CHECK(h.count == 600);
     CHECK(breath_history_latest(&h, &latest) && latest.s == 602);
     CHECK(breath_history_get(&h, 0, 500, &page) == 120); /* One page caps at 120. */
     CHECK(page.points[0].s == 3 && page.points[119].s == 122);

@@ -2,16 +2,31 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Host tests for pwr_touch_logic.c: envelope and AA codecs, golden message sizes, the ADF3 vector, low-byte-first CRC,
- * commands 1 to 5, 0, 6, and 7 and credentials, every status offset, generated link timelines (hello, fallback, poll,
- * keepalive, loss, late wakes), binding (window, dwell, acknowledgements, stale generations, replacement), unbind,
- * record persistence retries, the record codec, rejection without effects, HTTP presence and its pause rule, channel
- * follow, and the cmd rejection above 8. No key bytes, MACs of devices, SSIDs, or passwords of real networks appear
- * here: all addresses and strings are placeholders. */
+/* Host tests for pwr_touch_logic.c and the pwr_touch.c adapter: envelope and AA codecs, golden message sizes, the ADF3
+ * vector, low-byte-first CRC, commands 1 to 5, 0, 6, and 7 and credentials, every status offset, generated link
+ * timelines (hello, fallback, poll, keepalive, loss, late wakes), binding (window, dwell, acknowledgements, stale
+ * generations, replacement), unbind including a failed ESP-NOW send, record persistence retries, the record codec,
+ * rejection without effects, HTTP presence and its pause rule, channel follow, and the cmd rejection above 8. No key
+ * bytes, MACs of devices, SSIDs, or passwords of real networks appear here: all addresses and strings are placeholders.
+ *
+ * Contract: the Touch wire format and link state machine follow products/pwr/API.md and the phase4 contract: the
+ * documented AA frame and 12-byte envelope, one admission path for ESP-NOW and HTTP, the 180 s HTTP presence window,
+ * a 15 s dwell per legal channel, a 10 s lost threshold, and the peer record as the only persistent state.
+ * Defect that makes these tests fail: a frame or envelope byte at the wrong place, a shared CRC error, a command
+ * mapped to the wrong owner action, an admission path that accepts a stale, foreign, or oversized message, a link
+ * that binds or loses at the wrong time, a record write or erase that does not follow the outcome, or an unbind that
+ * a failed send can roll back.
+ * Why no stronger test covers it: the adapter and the link logic drive the real ESP-NOW and NVS drivers, which need
+ * ESP-IDF or a device. The pure logic is the whole reachable decision layer; the one adapter test drives the real
+ * pwr_touch.c against ESP-NOW and NVS stubs at the driver boundary only. */
 #include <math.h>
 #include <string.h>
 
+#include "esp_now.h"
+#include "esp_timer.h"
+#include "nvs.h"
 #include "pwr_sim.h"
+#include "pwr_touch.h"
 #include "pwr_touch_logic.h"
 #include "pd_net_policy.h"
 
@@ -190,6 +205,11 @@ static pwr_touch_snapshot_t snap(const H *h)
 
 /* ---------------------------------------------------------------- envelope goldens */
 
+/* Contract: the message encoder writes the documented advertisement, hello, link-up, keepalive, unbind and status
+ * envelopes byte for byte, and the envelope decoder reads a literal 115-byte Touch message as a 103-byte body.
+ * Defect it catches: a wrong type, state, magic, destination, body length or total length in an outbound message.
+ * Why no stronger test: the link timelines check the transmission kind and destination of effects, not the bytes on
+ * the wire; no device trace is available on the host, so the golden bytes are the strongest check. */
 static void test_envelope_goldens(void)
 {
     uint8_t m[300];
@@ -237,16 +257,10 @@ static void test_envelope_goldens(void)
     CHECK(pwr_touch_encode_message(PWR_TOUCH_TX_STATUS, PEER, NULL, 0, m, 300) == 0);
     CHECK(pwr_touch_encode_message(PWR_TOUCH_TX_NONE, PEER, NULL, 0, m, 300) == 0);
     CHECK(pwr_touch_encode_message(PWR_TOUCH_TX_STATUS, PEER, m, 239, m + 100, 400) == 0);
-    /* Touch-side messages: bind reply 12, poll 19, raw credentials 115, framed credentials 122. */
-    rx_make(&rx, PEER, 1, 6, 0, 0, 1, NULL, 0);
-    CHECK(rx.length == 12 && rx.data[2] == 0xE0 && rx.data[3] == 0xD8 && rx.data[4] == 0x01 && memcmp(rx.data + 5, OWN, 6) == 0);
-    rx_frame(&rx, 1, 0, 1, NULL, 0);
-    CHECK(rx.length == 19 && rx.data[0] == 5 && rx.data[1] == 5 && rx.data[11] == 7);
+    /* Touch-side raw credentials: the product decoder must read the literal envelope body, not the rx_make fixture. */
     memset(body, 0, sizeof(body));
     rx_make(&rx, PEER, 1, 6, 0, 4, 4, body, 103);
     CHECK(rx.length == 115 && pwr_touch_decode_envelope(rx.data, rx.length, &e) && e.body_len == 103);
-    rx_frame(&rx, 1, 0, 8, body, 103);
-    CHECK(rx.length == 122 && rx.data[11] == 110);
 }
 
 static void test_envelope_decode_lengths(void)
@@ -296,6 +310,11 @@ static void test_adf3_vector(void)
     CHECK(!pwr_touch_decode_frame(f, n, NULL));
 }
 
+/* Contract: the encoder writes the CRC-16/MODBUS of the frame low byte first and the decoder rejects the high-first
+ * order. The expected CRC bytes are the literal results of an independent calculation for each fixture.
+ * Defect it catches: a CRC written in the wrong byte order, or a decode that accepts it.
+ * Why no stronger test: the corruption sweep proves that a changed byte is rejected, but it never pins the correct
+ * CRC value of a known frame, so a shared encoder/checker error would pass it. */
 static void test_crc_low_first_and_high_first_rejected(void)
 {
     uint8_t f[20], body[4] = {60, 0, 0, 0};
@@ -303,17 +322,15 @@ static void test_crc_low_first_and_high_first_rejected(void)
     uint8_t t;
     size_t n = pwr_touch_encode_frame(4, body, 4, f, sizeof(f));
     CHECK(n == 11 && pwr_touch_decode_frame(f, n, &c) && c.kind == PWR_TOUCH_CMD_DURATION && c.seconds == 60);
-    CHECK(pwr_touch_crc16(f + 1, 6) == (uint16_t)(f[7] | (f[8] << 8)));
+    CHECK(f[7] == 0xFC && f[8] == 0x0F);               /* CRC of 04 04 3C 00 00 00, low byte first. */
     CHECK(f[7] != f[8]);                                                          /* The swap below is a real change. */
     t = f[7]; f[7] = f[8]; f[8] = t;
     CHECK(!pwr_touch_decode_frame(f, n, &c));                                     /* High byte first is rejected. */
-    /* Known vector value: CRC of "01 00 00" style empty poll payload. */
+    /* Known vector value: CRC of the empty poll header 01 00 is 2000, so the low byte is 00 and the high byte 20. */
     {
         uint8_t poll[7];
-        uint16_t crc;
         n = pwr_touch_encode_frame(1, NULL, 0, poll, sizeof(poll));
-        crc = pwr_touch_crc16(poll + 1, 2);
-        CHECK(n == 7 && poll[3] == (uint8_t)(crc & 0xFF) && poll[4] == (uint8_t)(crc >> 8) && poll[5] == 0x5A && poll[6] == 0xA5);
+        CHECK(n == 7 && poll[3] == 0x00 && poll[4] == 0x20 && poll[5] == 0x5A && poll[6] == 0xA5);
     }
 }
 
@@ -574,6 +591,12 @@ static uint32_t le32(const uint8_t *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/* Contract: the 67-byte cmd-1 status frame has the documented field offsets, the literal CRC EF C9 at bytes 63 and 64,
+ * and the 5A A5 tail. The CRC is the independently calculated CRC-16/MODBUS of the literal payload, not the result of
+ * the production CRC function, so a shared encoder/CRC error cannot pass.
+ * Defect it catches: a field written at the wrong offset, a body length that differs from 60, or a wrong or misplaced
+ * checksum.
+ * Why no stronger test: this is the only test that reads the whole status payload from a fully populated snapshot. */
 static void test_status_offsets(void)
 {
     pwr_snapshot_t p = sample_power();
@@ -584,7 +607,7 @@ static void test_status_offsets(void)
     pwr_touch_command_t c;
     CHECK(pwr_touch_encode_status(&p, &cfg, 20, 50, "192.168.3.71", f, sizeof(f)) == 67);
     CHECK(f[0] == 0xAA && f[1] == 1 && f[2] == 60 && f[65] == 0x5A && f[66] == 0xA5);
-    CHECK(pwr_touch_crc16(f + 1, 62) == (uint16_t)(f[63] | (f[64] << 8)));
+    CHECK(f[63] == 0xC9 && f[64] == 0xEF);                /* CRC of 01 3C and the literal 60-byte payload, low first. */
     CHECK(pl[0] == 1);                                                            /* Relay in bit 0, no other bit. */
     CHECK(memcmp(pl + 1, "192.168.3.71", 13) == 0);                              /* ASCIIZ at 1..12. */
     for (i = 14; i < 20; i++) CHECK(pl[i] == 0);                                  /* Zero padding and 17..19. */
@@ -734,6 +757,12 @@ static void test_record_codec(void)
     CHECK(pwr_touch_record_decode(r, 8, NULL));
 }
 
+/* Contract: the state names are the wire identifiers that the HTTP and Home Assistant documents publish, and every
+ * error enum except NONE has a text. The pending-erase state is protected by the stable PWR_TOUCH_ERR_ERASE and
+ * persist_ok assertions in test_erase_failure_retries_and_tombstone, not by the wording here.
+ * Defect it catches: a renamed state identifier, which would break every client that matches the state, or a missing
+ * error text.
+ * Why no stronger test: the state name is a string on the wire with no numeric form, so no other test can observe it. */
 static void test_texts(void)
 {
     CHECK(strcmp(pwr_touch_state_name(PWR_TOUCH_DISABLED), "disabled") == 0);
@@ -743,8 +772,6 @@ static void test_texts(void)
     CHECK(strcmp(pwr_touch_state_name(PWR_TOUCH_LOST), "lost") == 0);
     CHECK(pwr_touch_error_text(PWR_TOUCH_ERR_NONE)[0] == 0);
     CHECK(pwr_touch_error_text(PWR_TOUCH_ERR_TRANSPORT)[0] != 0 && pwr_touch_error_text(PWR_TOUCH_ERR_PERSIST)[0] != 0);
-    CHECK(strstr(pwr_touch_error_text(PWR_TOUCH_ERR_ERASE), "removal pending") != NULL);
-    CHECK(strstr(pwr_touch_error_text(PWR_TOUCH_ERR_ERASE), "reboot") != NULL);
     CHECK(pwr_touch_error_text(PWR_TOUCH_ERR_CONFLICT)[0] != 0 && pwr_touch_error_text(PWR_TOUCH_ERR_LOST)[0] != 0);
 }
 
@@ -1180,6 +1207,12 @@ static void test_commands_in_hello_and_lost(void)
 
 /* ---------------------------------------------------------------- binding */
 
+/* Contract: a bind start opens the window, requests the first legal channel, pauses the Touch countdown, and fixes
+ * the window end at 10 s plus 13 dwells of the literal 15 s each (205 s); a repeated start changes nothing.
+ * Defect it catches: a window that restarts the deadline on every start, starts advertising before the channel is
+ * acknowledged, or uses a dwell other than the documented 15 s.
+ * Why no stronger test: the generated bind cycle tests one prompt cycle, but this test pins the absolute window end
+ * and the no-op repeat, which that cycle does not cover. */
 static void test_bind_start_effects_and_idempotence(void)
 {
     H h;
@@ -1193,7 +1226,7 @@ static void test_bind_start_effects_and_idempotence(void)
     CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_BIND && h.fx.net.channel == 1);
     CHECK(h.fx.pause_update && h.fx.touch_lost);                                  /* Pause the Touch countdown. */
     CHECK(h.fx.tx_count == 0);                                                    /* No advertisement before the ack. */
-    CHECK(h.s.bind_deadline_us == US(10) + 13 * PWR_TOUCH_DWELL_US);               /* 13 legal channels, 15 s each: 195 s. */
+    CHECK(h.s.bind_deadline_us == US(10) + 13 * 15000000);                         /* 13 legal channels, 15 s each: 195 s. */
     deadline = h.s.bind_deadline_us;
     gen = h.s.generation;
     h.now = US(20);
@@ -1716,15 +1749,39 @@ static void test_local_unbind_from_linked(void)
     }
 }
 
+/* Contract: pwr_touch_unbind() is best effort. The adapter sends one unbind message, and when esp_now_send() fails it
+ * still removes the peer and erases the stored record, so a dead send cannot leave the Touch bound.
+ * Defect it catches: an adapter that treats a failed send as a failed unbind and keeps the peer or skips the erase.
+ * The pure-logic test cannot see this because it never calls a transport.
+ * Why no stronger test: the real ESP-NOW driver needs a device. This test compiles the shipped pwr_touch.c and stubs
+ * only the driver, clock, NVS, and owner seams, so the decision under test is the product code. */
 static void test_unbind_send_failure_is_best_effort(void)
 {
-    H h;
-    int64_t t = h_linked(&h, US(0));
-    h.now = t + US(1);
-    h_simple(&h, PWR_TOUCH_EV_UNBIND);
-    CHECK(h.s.state == PWR_TOUCH_DISABLED);
-    h_tick(&h, t + US(2));                                                        /* A failed send changes nothing: no completion exists. */
-    CHECK(h.s.state == PWR_TOUCH_DISABLED && h.fx.tx_count == 0 && !h.fx.net_valid && h.fx.record.kind == PWR_TOUCH_REC_NONE);
+    static const uint8_t record[8] = {1, 6, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02}; /* Version 1, channel 6, PEER. */
+    pwr_touch_owner_fx_t fx;
+    pwr_touch_snapshot_t s;
+    int sent_before;
+
+    fake_now_us = 1000000;
+    fake_espnow_send_err = ESP_FAIL;                          /* Every send from here on fails. */
+    fake_espnow_sent = 0;
+    fake_espnow_deleted = 0;
+    fake_nvs_erased = 0;
+    fake_nvs_seed(record, sizeof(record));
+
+    CHECK(pwr_touch_start(false) == ESP_OK);
+    CHECK(pwr_touch_running());
+    sent_before = fake_espnow_sent;                          /* The boot hello was attempted. */
+    fake_now_us = 1000001;
+
+    CHECK(pwr_touch_unbind(fake_now_us, &fx) == PWR_TOUCH_CMD_OK);
+    CHECK(fake_espnow_sent == sent_before + 1);              /* The unbind message went through the failing driver. */
+    CHECK(fake_nvs_erased == 1);                             /* The record erase still ran. */
+    CHECK(fake_espnow_deleted == 1);                         /* The peer removal still ran. */
+    CHECK(fx.publish);                                       /* The owner was told to publish the unbound state. */
+    pwr_touch_snapshot(&s, fake_now_us);
+    CHECK(s.state == PWR_TOUCH_DISABLED && !s.have_peer && s.persist_ok && s.error == PWR_TOUCH_ERR_NONE);
+    fake_espnow_send_err = ESP_OK;                           /* Restore the driver stub for any later test. */
 }
 
 static void test_erase_failure_retries_and_tombstone(void)
@@ -2156,7 +2213,13 @@ static void test_rejections_by_state(void)
 
 /* ---------------------------------------------------------------- generated timelines */
 
-/* Runs a long generated link timeline and checks the invariants on every step. */
+/* Contract: a long generated link timeline keeps the transmission budget, the generation echo, and the deadline
+ * invariant on every step, and the literal 10 s lost threshold is the only boundary at which LINKED becomes LOST.
+ * Defect it catches: a timer that stays overdue after a tick, a lost transition before or long after 10 s without a
+ * frame, or a state that stops sending status.
+ * Why no stronger test: the fixed-timeline tests pin single transitions; only this sweep crosses many wake latencies
+ * and interleaved polls, and the production constant is replaced by the literal 10000000 so a changed threshold is
+ * detected. */
 static void test_generated_link_timeline(void)
 {
     H h;
@@ -2191,11 +2254,11 @@ static void test_generated_link_timeline(void)
         }
         if (before == PWR_TOUCH_LINKED && h.s.state == PWR_TOUCH_LOST) {
             lost_seen++;
-            CHECK(h.s.has_rx && t - h.s.last_rx_us >= PWR_TOUCH_LOST_AFTER_US);
+            CHECK(h.s.has_rx && t - h.s.last_rx_us >= 10000000);                   /* Literal 10 s lost threshold. */
             CHECK(h.fx.touch_lost && h.fx.pause_update);
         }
         if (h.s.state == PWR_TOUCH_LINKED) {
-            CHECK(t - h.s.last_rx_us < PWR_TOUCH_LOST_AFTER_US + 4000);
+            CHECK(t - h.s.last_rx_us < 10000000 + 4000);
         }
     }
     CHECK(polled_before && lost_seen > 0);
@@ -2617,7 +2680,10 @@ static void test_bind_dwell_failure_with_real_manager_result(void)
         /* The manager does not repeat the failed generation and channel, so only the logic can move on. */
         pd_netpol_mgr_step(&m, &req, &in, legal, sizeof(legal), &out);
         CHECK(!out.set_channel);
-        t += PWR_TOUCH_DWELL_RETRY_US;
+        t += 999999;
+        h_tick(&h, t);
+        CHECK(h.s.bind_phase == 3 && !h.fx.net_valid);                         /* The literal 1 s retry is not due yet. */
+        t += 1;
         h_tick(&h, t);
         CHECK(h.fx.net_valid && h.fx.net.channel == k_order13[failed + 1] && h.s.bind_phase == 1);
     }
@@ -2691,13 +2757,19 @@ static void h_contact(H *h, int64_t arrival)
     h_event(h, &ev);
 }
 
-/* Contract: a frame delivered over HTTP yields the same owner action (kind, value, arrival base) as the same frame in
- * a 05/05 message from the linked peer: countdown start, auto-off on, relay on, relay off, duration.
- * Defect it catches: an HTTP path with its own selector table that drifts from the ESP-NOW mapping (the lost
- * "auto power-off on" of 2026-11-15 came from a missing path). No existing test feeds a frame without an envelope. */
+/* Contract: each cmd-2 selector and value yields the documented owner action (kind and on) over both transports, so a
+ * frame delivered over HTTP acts exactly as the same frame in a 05/05 message from the linked peer. Each table row
+ * carries the literal expected action kind (1 relay, 2 auto-off, 3 usb1, 4 follow, 7 countdown start, 8 pause,
+ * 9 cancel in pwr_touch_action_kind_t) and on value; neither path supplies the expectation.
+ * Defect it catches: a selector mapping that differs between the ESP-NOW and HTTP paths, or one that maps a selector
+ * to the wrong action (the lost "auto power-off on" of 2026-11-15 came from a missing path).
+ * Why no stronger test: the owner action application and the HTTP handler need ESP-IDF, so the shared decision is the
+ * deepest point that the host can reach, and no other test compares both transports. */
 static void test_http_frame_gives_same_action_as_espnow(void)
 {
-    const struct { uint8_t sel, val; } cases[] = {{2, 1}, {1, 1}, {0, 1}, {0, 0}, {3, 1}, {4, 1}, {2, 3}, {2, 0}};
+    const struct { uint8_t sel, val, kind; bool on; } cases[] = {
+        {2, 1, 7, false}, {1, 1, 2, true}, {0, 1, 1, true}, {0, 0, 1, false},
+        {3, 1, 3, true}, {4, 1, 4, true}, {2, 3, 8, false}, {2, 0, 9, false}};
     size_t i;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         H a, b;
@@ -2709,25 +2781,27 @@ static void test_http_frame_gives_same_action_as_espnow(void)
         rx_frame(&rx, a.s.generation, ta, 2, body, 2);
         h_rx(&a, &rx);
         h_http(&b, 2, body, 2, ta);
-        CHECK(b.fx.action.kind == a.fx.action.kind && b.fx.action.on == a.fx.action.on);
+        CHECK(a.fx.action.kind == cases[i].kind && a.fx.action.on == cases[i].on);   /* ESP-NOW path. */
+        CHECK(b.fx.action.kind == cases[i].kind && b.fx.action.on == cases[i].on);   /* HTTP path. */
+        CHECK(a.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
+        CHECK(b.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED);
         CHECK(b.fx.action.arrival_us == ta);
-        CHECK(b.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED || a.fx.action.kind == PWR_TOUCH_ACT_NONE);
     }
     {
         H b;
         uint8_t body[4] = {0x78, 0, 0, 0};
         h_init(&b, NULL, US(0));
         h_http(&b, 4, body, 4, US(1));
-        CHECK(b.fx.action.kind == PWR_TOUCH_ACT_DURATION && b.fx.action.seconds == 120);
+        CHECK(b.fx.action.kind == 5 && b.fx.action.seconds == 120);   /* Literal kind 5: duration. */
         h_http(&b, 5, NULL, 0, US(2));
-        CHECK(b.fx.action.kind == PWR_TOUCH_ACT_ENERGY_RESET);
+        CHECK(b.fx.action.kind == 6);                                 /* Literal kind 6: energy reset. */
     }
     {
         H b;
         uint8_t body[2] = {2, 1};
         h_init(&b, NULL, US(0));
         h_http(&b, 2, body, 2, US(1));
-        CHECK(b.fx.action.kind == PWR_TOUCH_ACT_CD_START); /* The documented 9-byte frame aa 02 02 02 01 60 fc 5a a5. */
+        CHECK(b.fx.action.kind == 7); /* Literal kind 7: countdown start; the documented 9-byte frame aa 02 02 02 01 60 fc 5a a5. */
     }
 }
 
@@ -2943,13 +3017,13 @@ static void test_http_contact_clears_pause_in_hello_and_lost(void)
         }
         CHECK(h.fx.pause_update && !h.fx.touch_lost);                 /* The HTTP contact is presence. */
         CHECK(h.s.state == (lost ? PWR_TOUCH_LOST : PWR_TOUCH_HELLO)); /* But it is not an ESP-NOW link. */
-        CHECK(pwr_touch_logic_deadline(&h.s) <= tc + PWR_TOUCH_HTTP_PRESENT_US);
-        h_tick(&h, tc + PWR_TOUCH_HTTP_PRESENT_US - 1);
+        CHECK(pwr_touch_logic_deadline(&h.s) <= tc + 180000000);             /* Literal 180 s HTTP presence. */
+        h_tick(&h, tc + 180000000 - 1);
         CHECK(!h.fx.pause_update && !h.s.reported_lost);              /* Still inside the window. */
-        h_tick(&h, tc + PWR_TOUCH_HTTP_PRESENT_US);
+        h_tick(&h, tc + 180000000);
         CHECK(h.fx.pause_update && h.fx.touch_lost && h.s.reported_lost); /* The window ended. */
-        CHECK(pwr_touch_logic_deadline(&h.s) > tc + PWR_TOUCH_HTTP_PRESENT_US); /* No expired timer stays due. */
-        h.now = tc + PWR_TOUCH_HTTP_PRESENT_US + 1;
+        CHECK(pwr_touch_logic_deadline(&h.s) > tc + 180000000);               /* No expired timer stays due. */
+        h.now = tc + 180000000 + 1;
         if (request) {
             h_contact(&h, h.now);
         } else {
@@ -2986,7 +3060,7 @@ static void test_http_contact_without_peer_keeps_touch_countdown_running(void)
             h_contact(&h, tc);
         }
         CHECK(h.s.state == PWR_TOUCH_DISABLED && !h.s.have_peer && !h.s.reported_lost);
-        CHECK(pwr_touch_logic_deadline(&h.s) <= tc + PWR_TOUCH_HTTP_PRESENT_US); /* The expiry is armed without a peer. */
+        CHECK(pwr_touch_logic_deadline(&h.s) <= tc + 180000000);           /* The expiry is armed without a peer. */
         apply_touch_pause(&s, &h.fx, tc);
         s.now = tc;
         CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_TOUCH, false, 200).status == 200);
@@ -3046,11 +3120,15 @@ static void test_http_presence_snapshot_and_error_suppression(void)
      * no error, exactly the state that broke the pause before the fix. */
     h_tick(&h, h.s.last_rx_us + US(10));
     CHECK(h.s.state == PWR_TOUCH_LOST && !h.s.reported_lost);
-    CHECK(pwr_touch_logic_deadline(&h.s) <= tc + PWR_TOUCH_HTTP_PRESENT_US); /* The expiry survives the loss transition. */
+    CHECK(pwr_touch_logic_deadline(&h.s) <= tc + 180000000);               /* The expiry survives the loss transition. */
     s = snap(&h);
     CHECK(s.state == PWR_TOUCH_LOST && s.channel_conflict && s.reachable && s.error == PWR_TOUCH_ERR_NONE);
+    /* The literal 180 s window: reachable up to its last microsecond, unreachable at the boundary. */
+    h_tick(&h, tc + 180000000 - 1);
+    s = snap(&h);
+    CHECK(s.reachable && s.error == PWR_TOUCH_ERR_NONE);
     /* The window ends: reachable false and the conflict text appears. */
-    h_tick(&h, tc + PWR_TOUCH_HTTP_PRESENT_US);
+    h_tick(&h, tc + 180000000);
     s = snap(&h);
     CHECK(!s.reachable && s.channel_conflict && s.error == PWR_TOUCH_ERR_CONFLICT);
     /* Without a conflict, the lost text appears instead. */

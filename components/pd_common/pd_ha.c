@@ -169,11 +169,13 @@ void pd_ha_topic(char *out, size_t len, const char *suffix)
     snprintf(out, len, "%s%s", s_base, suffix);
 }
 
-/** Builds the retained discovery topic of this bar. */
+#ifndef PD_FAMILY_HEATER
+/** Builds the retained discovery topic of this bar. The heater family publishes per-entity topics instead. */
 static void ha_discovery_topic(char *out, size_t len)
 {
     snprintf(out, len, "%s/%s_%s/config", HA_DISCOVERY_PREFIX, pd_product()->ha_id, s_mac);
 }
+#endif
 
 /** Builds one component unique id. */
 void pd_ha_unique_id(char *out, size_t len, const char *capability)
@@ -638,6 +640,9 @@ static void ha_publish_state_if_due(bool force)
     }
 }
 
+#ifndef PD_FAMILY_HEATER
+/* Device-based discovery document builders. The heater family publishes the stock per-entity discovery paths. */
+
 /**
  * Builds all discovery components of the bar for the current source. Source none has the RGB light with
  * its effects, the Mode select, and the Effect speed number. A printer source has the brightness light
@@ -830,6 +835,7 @@ static char *ha_build_discovery(bool removal_stubs)
     cJSON_Delete(root);
     return json;
 }
+#endif
 
 /** Publishes one retained discovery document, with or without the removal stubs. */
 static bool ha_publish_discovery_document(bool removal_stubs)

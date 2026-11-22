@@ -289,9 +289,11 @@ static void test_ntc_convert_success(void)
     CHECK_NEAR(sample.temperature_33000_c, 54.1666667, 1e-5);
     CHECK_NEAR(sample.temperature_82000_c, 31.6, 1e-5);
     CHECK(sample.conservative_ok);
-    /* A larger reference gives a larger resistance, so the 33 kOhm estimate is the hotter and more conservative. */
-    CHECK(sample.conservative_temperature_c >= sample.temperature_33000_c - 1e-9);
-    CHECK_NEAR(sample.conservative_temperature_c, sample.temperature_33000_c, 1e-9);
+    /* Contract: with no known strap the estimate is the hotter reference. 1650 mV of a 3300 mV supply makes
+     * R = Rref, so the 33 kOhm reference gives exactly 54.1666667 C. Defect: an unknown strap takes the colder
+     * 82 kOhm estimate, 31.6 C. Why no stronger test: test_ntc_strap_reference checks only known straps, and this
+     * literal is independent of the second output of the same call. */
+    CHECK_NEAR(sample.conservative_temperature_c, 54.1666667, 1e-5);
     CHECK(sample.table_range == BREATH_TABLE_WITHIN);
 }
 

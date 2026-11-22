@@ -6,12 +6,16 @@
  * Defects that fail these tests: api() resolves null for an HTML 200 reply; saveCfg ignores the failed reload and deviceCfg
  * keeps the old value.
  * Why no stronger test exists: no other test imports ui/src/api/, so neither path has any coverage. */
-import { afterEach, beforeEach, expect, jest, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, expect, jest, test } from 'bun:test';
 /* http.ts reaches the store, which reads matchMedia at load; a stub replaces the browser API. */
+const realMatchMedia = globalThis.matchMedia;
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
+/* A static import would load the store, which reads matchMedia at load, before the stub above exists. */
 const { get, saveCfg } = await import('../api/http');
 const { deviceCfg } = await import('../store');
 
+/* The shared settings document before any test, restored after the file's tests. */
+const initialCfg = deviceCfg.value;
 const realFetch = globalThis.fetch;
 const realImmediate = globalThis.setImmediate;
 
@@ -26,6 +30,11 @@ beforeEach(() => {
 afterEach(() => {
   jest.useRealTimers();
   globalThis.fetch = realFetch;
+  deviceCfg.value = initialCfg;
+});
+afterAll(() => {
+  if (realMatchMedia === undefined) delete globalThis.matchMedia;
+  else globalThis.matchMedia = realMatchMedia;
 });
 
 test('a 2xx reply that is not JSON rejects', async () => {

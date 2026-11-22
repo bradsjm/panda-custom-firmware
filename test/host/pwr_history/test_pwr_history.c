@@ -48,8 +48,10 @@ static void test_one_entry_per_second(void)
     CHECK(out[0] == 50);
 }
 
-/* Invariant: skipped seconds are null and the reading second holds the value. Defect it catches: a ring that repeats
- * the last value over a gap, which would invent readings that the meter never produced. */
+/* Invariant: skipped seconds are the literal null marker 65535 and the reading second holds the value. Defect it
+ * catches: a ring that repeats the last value over a gap, which would invent readings that the meter never produced.
+ * Why no stronger test: the HTTP body is serialized from this same copy, and no other test supplies a multi-second gap
+ * with a non-null reading on both sides. */
 static void test_skipped_seconds_are_null(void)
 {
     pwr_history_t h;
@@ -60,8 +62,8 @@ static void test_skipped_seconds_are_null(void)
     pwr_history_record(&h, 3000000, true, 7.0);
     CHECK(pwr_history_copy(&h, out, PWR_HISTORY_LEN) == 4);
     CHECK(out[0] == 50);
-    CHECK(out[1] == PWR_HISTORY_NULL);
-    CHECK(out[2] == PWR_HISTORY_NULL);
+    CHECK(out[1] == 65535);                                  /* Literal null marker of the wire ring. */
+    CHECK(out[2] == 65535);
     CHECK(out[3] == 70);
 }
 
@@ -99,7 +101,7 @@ static void test_gap_longer_than_ring(void)
     pwr_history_record(&h, 100000000, true, 2.0);
     CHECK(pwr_history_copy(&h, out, PWR_HISTORY_LEN) == 60);
     for (i = 0; i + 1u < PWR_HISTORY_LEN; i++) {
-        CHECK(out[i] == PWR_HISTORY_NULL);
+        CHECK(out[i] == 65535);                              /* Literal null marker of the wire ring. */
     }
     CHECK(out[59] == 20);
     /* The capped call leaves no backlog: the next second adds exactly one entry. */
@@ -128,8 +130,10 @@ static void test_clamp_and_resolution(void)
     CHECK(out[3] == 123);
 }
 
-/* Invariant: a stale, negative, or non-finite reading is null, never a number. Defect it catches: a value that reaches
- * the ring as 0 or a clamped positive, which the graph would show as real power. */
+/* Invariant: a stale, negative, or non-finite reading is the literal null marker 65535, never a number. Defect it
+ * catches: a value that reaches the ring as 0 or a clamped positive, which the graph would show as real power.
+ * Why no stronger test: no other test supplies a non-finite or negative reading, and the owner's freshness flag is not
+ * reachable on the host. */
 static void test_invalid_values_are_null(void)
 {
     pwr_history_t h;
@@ -141,10 +145,10 @@ static void test_invalid_values_are_null(void)
     pwr_history_record(&h, 2000000, true, INFINITY);
     pwr_history_record(&h, 3000000, true, NAN);
     CHECK(pwr_history_copy(&h, out, PWR_HISTORY_LEN) == 4);
-    CHECK(out[0] == PWR_HISTORY_NULL);
-    CHECK(out[1] == PWR_HISTORY_NULL);
-    CHECK(out[2] == PWR_HISTORY_NULL);
-    CHECK(out[3] == PWR_HISTORY_NULL);
+    CHECK(out[0] == 65535);                                  /* Literal null marker of the wire ring. */
+    CHECK(out[1] == 65535);
+    CHECK(out[2] == 65535);
+    CHECK(out[3] == 65535);
 }
 
 int main(void)

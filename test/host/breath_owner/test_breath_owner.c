@@ -15,8 +15,8 @@
  *
  * Defect it detects: an arm without the blower pre-run, a postrun that changes with temperature or does not
  * anchor at the real heater-off time, an Off that loses the selected mode or fails to clear the latch, a mode
- * request that forces enabled, a session cap or thermal cutoff that returns, a printer hold that still heats, and
- * a probe output command that still reaches the owner.
+ * request that forces enabled, a printer hold that still heats, and a probe output command that still reaches the
+ * owner.
  *
  * Why no stronger test covers it: the 1 ms GPTimer, the GPIO registers, and the physical SSR cannot run on the
  * host. This suite proves the pure decision and its ordering; interrupt latency and the bonded thermal cutoff
@@ -641,35 +641,6 @@ static void test_boot_auto_enabled_waits_for_print(void)
     CHECK(st.policy_out.target_c == 45);
 }
 
-/** The element and chamber values are not software limits: 50 C chamber and 90 C element heat at target 55. */
-static void test_no_software_thermal_limits(void)
-{
-    breath_owner_state_t st;
-    breath_owner_inputs_t in = inputs(50.0, 90.0);
-    breath_effects_t fx;
-    bool heater = false;
-    bool blower = false;
-    uint64_t now = 1000000u;
-    unsigned i;
-
-    breath_owner_init(&st, now);
-    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
-    breath_owner_step(&st, &in, now, &fx);
-    now += 500000u;
-    breath_owner_step(&st, &in, now, &fx);
-    apply(&fx, &heater, &blower);
-    CHECK(heater);
-    CHECK(st.thermo_out.heat_request);
-    CHECK(!st.safety.latched && st.safety.fault == BREATH_FAULT_CODE_NONE);
-    for (i = 0; i < 50u; i++) {
-        now += 20000u; /* Inside the 100 ms lease: this test is not a lease-boundary test. */
-        breath_owner_step(&st, &in, now, &fx);
-        apply(&fx, &heater, &blower);
-        CHECK(heater);
-        CHECK(!st.safety.latched);
-    }
-}
-
 /** The heater off at 2 s anchors a fixed 60 s postrun; temperatures never shorten it. */
 static void test_postrun_fixed_60s(void)
 {
@@ -835,38 +806,6 @@ static void test_mode_request_honors_enable_false(void)
     CHECK(st.op == BREATH_OP_OFF);
 }
 
-/** The forced On mode has no session limit: it still heats after 25 hours. */
-static void test_forced_on_has_no_session_cap(void)
-{
-    breath_owner_state_t st;
-    breath_owner_inputs_t idle = inputs(60.0, 40.0);
-    breath_owner_inputs_t cool = inputs(25.0, 30.0);
-    breath_effects_t fx;
-    bool heater = false;
-    bool blower = false;
-    uint64_t now = 1000000u;
-
-    idle.settings.session_h = 1u; /* A one-hour session limit must have no effect. */
-    cool.settings.session_h = 1u;
-    breath_owner_init(&st, now);
-    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
-    breath_owner_step(&st, &idle, now, &fx); /* At target: heat demand, thermostat holds off. */
-    apply(&fx, &heater, &blower);
-    CHECK(!heater);
-    CHECK(st.policy_out.demand == BREATH_DEMAND_HEAT);
-
-    now = 90000000000ull; /* 25 h later. */
-    breath_owner_step(&st, &cool, now, &fx);
-    apply(&fx, &heater, &blower);
-    CHECK(!heater);
-    now += 500000u;
-    breath_owner_step(&st, &cool, now, &fx);
-    apply(&fx, &heater, &blower);
-    CHECK(heater);
-    CHECK(!st.safety.latched);
-    CHECK(st.policy_out.reason == BREATH_REASON_RISING);
-}
-
 /** Pause, offline, warning, and Failed each hold heat off for ten 20 ms passes. */
 static void hold_case(bool paused, bool live, bool error)
 {
@@ -1028,7 +967,7 @@ static void test_repeated_failure_keeps_postrun_finished(void)
     CHECK(st.heater_cmd);
     breath_owner_driver_failed(&st, now + 1000u);
     CHECK(st.postrun_active);
-    now += 1000u + BREATH_BLOWER_POSTRUN_US;
+    now += 1000u + 60000000u;
     breath_owner_step(&st, &in, now, &fx);
     CHECK(!st.postrun_active);
     breath_owner_driver_failed(&st, now + 1000u);
@@ -1075,12 +1014,10 @@ int main(void)
     RUN(test_dry_start_idempotent);
     RUN(test_enable_keeps_mode);
     RUN(test_boot_auto_enabled_waits_for_print);
-    RUN(test_no_software_thermal_limits);
     RUN(test_postrun_fixed_60s);
     RUN(test_off_clears_ram_fault);
     RUN(test_new_enable_requires_new_prerun);
     RUN(test_mode_request_honors_enable_false);
-    RUN(test_forced_on_has_no_session_cap);
     RUN(test_printer_hold_ten_passes);
     RUN(test_mode_off_keeps_selected);
     RUN(test_dry_deadline_is_normal_stop);

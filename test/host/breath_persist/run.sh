@@ -4,7 +4,7 @@
 # Builds and runs the host tests of the Breath filter record: explicit 25-byte layout and cap, version, length, and
 # checksum rejection, usage accounting and the 900 s gate, synchronous save and load through the NVS stub, missing
 # versus corrupt records, a failed checkpoint that keeps the record dirty, a reset that commits before it installs
-# the baseline, the disabled-idle checkpoint rule, and the absence of any latch or fault key access. Needs only gcc.
+# the baseline, the disabled-idle checkpoint rule, and a literal 25-byte golden record with its CRC-32. Needs only gcc.
 # Usage: test/host/breath_persist/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

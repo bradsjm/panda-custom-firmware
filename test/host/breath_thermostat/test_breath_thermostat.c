@@ -7,12 +7,12 @@
  *
  * Contract under test: system contract 2.5 as simplified. The heater is released when the chamber reaches the
  * target. It is requested again only when the chamber is at least 2 C below the target and the heater has been off
- * for at least 2 s. A missing demand, a zero target, or an invalid or stale chamber releases heat at once. The
- * element is not evaluated: the bonded thermal cutoff and the self-limiting PTC cover it.
+ * for at least 2 s. A missing demand, or an invalid or stale chamber, releases heat at once. The element is not
+ * evaluated: the bonded thermal cutoff and the self-limiting PTC cover it. The zero-target stop is not tested: with a
+ * usable chamber at or above 0 C, the ordinary at-target stop gives the same result, so no input separates it.
  *
  * Defect it detects: a thermostat that re-energizes inside the 2 s dwell, one that waits for the measured chamber to
- * fall 2 C below the target before releasing heat, one that keeps heat on with no demand or no usable chamber, or
- * one that turns the heater back on in the same pass that a stop occurred.
+ * fall 2 C below the target before releasing heat, or one that keeps heat on with no demand or no usable chamber.
  *
  * Why no stronger test covers it: the thermal response of the real enclosure and the SSR are not available on the
  * host. The values here are the contract limits, not measured performance.
@@ -58,7 +58,12 @@ static bool pass(breath_thermostat_state_t *st, uint64_t now_us, int16_t target,
     return out->heat_request;
 }
 
-/** Target 55: off at 55.0, and on again only at or below 53.0 after 2 s off. */
+/*
+ * Contract: at target 55 heat stops at exactly 55.0 C, does not restart at 53.1 C even after the 2 s dwell, and
+ * restarts at 53.0 C once the dwell elapsed. Defect: a band that restarts above target minus 2 C, or one that the
+ * dwell alone satisfies. Why no stronger test: the thermostat is the pure regulation decision; the enclosure's
+ * thermal response and the SSR cannot run on the host.
+ */
 static void test_thermostat_55c_band_and_dwell(void)
 {
     breath_thermostat_state_t st;
@@ -81,11 +86,18 @@ static void test_thermostat_55c_band_and_dwell(void)
     now = off_us + 1999999u;
     CHECK(!pass(&st, now, 55, true, 52.0, &out)); /* Inside the 2 s dwell: no heat. */
     now = off_us + 2000000u;
+    CHECK(!pass(&st, now, 55, true, 53.1, &out)); /* The dwell elapsed, but 53.1 C is above the band: no heat. */
     CHECK(pass(&st, now, 55, true, 53.0, &out)); /* At 53.0 after 2 s: heat starts. */
     CHECK(st.heat_on);
 }
 
-/** No demand, a zero target, or an invalid or stale chamber releases heat at once. */
+/*
+ * Contract: no demand, a stale chamber, or an invalid chamber releases active heat in the same pass,
+ * without waiting for the 2 s off dwell. Defect: a stop that needs the dwell, or a stop condition that only works
+ * when heat is already off. Why no stronger test: the thermostat is the pure decision; the owner pass that calls
+ * it is covered separately, and the real SSR and chamber cannot run on the host. A zero-target case is not here: with
+ * a usable chamber at or above 0 C, the ordinary at-target stop gives the same result, so no input separates the branch.
+ */
 static void test_heat_off_without_waiting(void)
 {
     breath_thermostat_state_t st;
@@ -101,16 +113,15 @@ static void test_heat_off_without_waiting(void)
     CHECK(!st.heat_on && st.last_off_us == now);
     off_us = now;
 
-    /* A zero target also releases heat. */
-    now += 100000u;
-    CHECK(!pass(&st, now, 0, true, 50.0, &out));
-    CHECK(!st.heat_on);
-
-    /* Heat is off immediately with a stale chamber, and the dwell counts from the stop. */
+    /* A stale chamber releases active heat at once. */
+    now = off_us + 2000000u;
+    CHECK(pass(&st, now, 55, true, 50.0, &out));
+    CHECK(st.heat_on);
     now += 100000u;
     c = sensor(50.0, 100u);
     breath_thermostat_step(&st, 55, true, &c, now, &out);
-    CHECK(!out.heat_request && !st.heat_on);
+    CHECK(!out.heat_request && !st.heat_on && st.last_off_us == now);
+    off_us = now;
 
     /* Recovery re-arms only after the minimum off interval from the last stop. */
     now = off_us + 1999999u;
@@ -118,7 +129,7 @@ static void test_heat_off_without_waiting(void)
     now = off_us + 2000000u;
     CHECK(pass(&st, now, 55, true, 50.0, &out));
 
-    /* An invalid chamber while heating stops heat at once. */
+    /* An invalid chamber releases active heat at once. */
     now += 100000u;
     c = sensor(50.0, 20u);
     c.valid = false;

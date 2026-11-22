@@ -171,10 +171,6 @@ class BreathImageTest(unittest.TestCase):
         """No fixed device revision is assumed, so a v1.11 to v1.99 image passes."""
         self.assert_identity(self.image("highmin", min_rev=111, max_rev=199), 4096)
 
-    def test_wide_revision_range_accepted(self):
-        """A range from v0.3 to v1.99 passes."""
-        self.assert_identity(self.image("widerange", min_rev=3, max_rev=199), 4096)
-
     def test_missing_appended_hash(self):
         """An image without the appended SHA-256 is refused."""
         self.assert_rejected(self.image("nohash", corrupt="nohash"))

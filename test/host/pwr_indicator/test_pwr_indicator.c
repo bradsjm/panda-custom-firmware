@@ -7,7 +7,7 @@
  * Invariants. (1) A trip and an alert always show, whatever else is true, because a lit relay must never hide a lockout: the
  * priority order of pwr_ind_state_t is the contract of the status LED. (2) Every state has the colour that the design names
  * (trip red, OTA blue pulse, bind blue blink, link error amber, hotspot white slow blink, relay on green, off dark) at the
- * dim level, and no channel exceeds PWR_IND_LEVEL. (3) The WS2812 encoding is one SPI byte per bit (0xF0 for one, 0xC0 for
+ * dim level of 40, and no channel exceeds 40. (3) The WS2812 encoding is one SPI byte per bit (0xF0 for one, 0xC0 for
  * zero), most significant bit first, in the order G, R, B, as decoded from the stock image; a wrong order or bit order would
  * show the wrong colour on the first device. No existing test covers the LED: it is new. The colour order of the real part
  * is inferred, so the test checks the constant, not the hardware. */
@@ -58,37 +58,44 @@ static bool same(pwr_ind_rgb_t a, uint8_t r, uint8_t g, uint8_t b)
     return a.r == r && a.g == g && a.b == b;
 }
 
+/* Contract: pwr_indicator_color() shows each state at the dim level of 40 that the design names, and never writes a
+ * channel above 40. The expected brightness is the literal 40, not the production PWR_IND_LEVEL, so a change to that
+ * macro cannot move the oracle with the implementation.
+ * Defect it catches: a colour function that scales by a wrong level, that lets a blink or triangle pattern exceed the
+ * ceiling, or that returns the wrong channel for a state.
+ * Why no stronger test: the encoder tests check the wire bytes of a supplied colour, and the real WS2812 part is not
+ * host-reachable, so the colour decision is covered only here. */
 static void test_colors(void)
 {
     pwr_ind_rgb_t c;
     CHECK(same(pwr_indicator_color(PWR_IND_OFF, 0), 0, 0, 0));
-    CHECK(same(pwr_indicator_color(PWR_IND_RELAY_ON, 0), 0, PWR_IND_LEVEL, 0));
-    CHECK(same(pwr_indicator_color(PWR_IND_RELAY_ON, 123456), 0, PWR_IND_LEVEL, 0));      /* Steady. */
-    CHECK(same(pwr_indicator_color(PWR_IND_TRIP, 777), PWR_IND_LEVEL, 0, 0));
+    CHECK(same(pwr_indicator_color(PWR_IND_RELAY_ON, 0), 0, 40, 0));
+    CHECK(same(pwr_indicator_color(PWR_IND_RELAY_ON, 123456), 0, 40, 0));                 /* Steady. */
+    CHECK(same(pwr_indicator_color(PWR_IND_TRIP, 777), 40, 0, 0));
     c = pwr_indicator_color(PWR_IND_LINK_ERROR, 500);
-    CHECK(c.r == PWR_IND_LEVEL && c.g > 0 && c.g < c.r && c.b == 0);                       /* Amber. */
+    CHECK(c.r == 40 && c.g > 0 && c.g < c.r && c.b == 0);                                 /* Amber. */
     /* Bind: 2 Hz blue blink. */
-    CHECK(same(pwr_indicator_color(PWR_IND_BIND, 0), 0, 0, PWR_IND_LEVEL));
-    CHECK(same(pwr_indicator_color(PWR_IND_BIND, 249), 0, 0, PWR_IND_LEVEL));
+    CHECK(same(pwr_indicator_color(PWR_IND_BIND, 0), 0, 0, 40));
+    CHECK(same(pwr_indicator_color(PWR_IND_BIND, 249), 0, 0, 40));
     CHECK(same(pwr_indicator_color(PWR_IND_BIND, 250), 0, 0, 0));
-    CHECK(same(pwr_indicator_color(PWR_IND_BIND, 500), 0, 0, PWR_IND_LEVEL));
+    CHECK(same(pwr_indicator_color(PWR_IND_BIND, 500), 0, 0, 40));
     /* Hotspot: white, 1 s on and 1 s off. */
     c = pwr_indicator_color(PWR_IND_HOTSPOT, 0);
     CHECK(c.r > 0 && c.r == c.g && c.g == c.b);
     CHECK(same(pwr_indicator_color(PWR_IND_HOTSPOT, 1000), 0, 0, 0));
     CHECK(pwr_indicator_color(PWR_IND_HOTSPOT, 1999).r == 0 && pwr_indicator_color(PWR_IND_HOTSPOT, 2000).r > 0);
     /* Alert: red 1 Hz, distinct from the steady trip. */
-    CHECK(pwr_indicator_color(PWR_IND_ALERT, 0).r == PWR_IND_LEVEL && pwr_indicator_color(PWR_IND_ALERT, 500).r == 0);
+    CHECK(pwr_indicator_color(PWR_IND_ALERT, 0).r == 40 && pwr_indicator_color(PWR_IND_ALERT, 500).r == 0);
     /* OTA: a blue triangle from dark up to the full level at 750 ms and back. */
     CHECK(same(pwr_indicator_color(PWR_IND_OTA, 0), 0, 0, 0));
-    CHECK(same(pwr_indicator_color(PWR_IND_OTA, 750), 0, 0, PWR_IND_LEVEL));
-    CHECK(pwr_indicator_color(PWR_IND_OTA, 375).b > 0 && pwr_indicator_color(PWR_IND_OTA, 375).b < PWR_IND_LEVEL);
+    CHECK(same(pwr_indicator_color(PWR_IND_OTA, 750), 0, 0, 40));
+    CHECK(pwr_indicator_color(PWR_IND_OTA, 375).b > 0 && pwr_indicator_color(PWR_IND_OTA, 375).b < 40);
     CHECK(pwr_indicator_color(PWR_IND_OTA, 1125).b == pwr_indicator_color(PWR_IND_OTA, 375).b);
     /* Dim: no pattern exceeds the level at any time. */
     for (int st = PWR_IND_OFF; st <= PWR_IND_TRIP; st++) {
         for (uint32_t t = 0; t < 4000; t += 7) {
             c = pwr_indicator_color((pwr_ind_state_t)st, t);
-            CHECK(c.r <= PWR_IND_LEVEL && c.g <= PWR_IND_LEVEL && c.b <= PWR_IND_LEVEL);
+            CHECK(c.r <= 40 && c.g <= 40 && c.b <= 40);
         }
     }
 }

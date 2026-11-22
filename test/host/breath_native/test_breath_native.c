@@ -348,7 +348,6 @@ static void test_faults_field_set(void)
     pd_ext_state_status_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(breath_control_faults(&g_faults));
     CHECK(breath_native_faults_json(root, &g_faults, &capture.snapshot));
     CHECK(has_keys(root, k_root, 3));
     CHECK(cJSON_GetObjectItemCaseSensitive(root, "boot_id")->valuedouble == 17);

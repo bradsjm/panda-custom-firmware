@@ -871,18 +871,10 @@ static void exec_command(const pwr_command_t *cmd)
     } else if (res.status == 200 && cmd->kind == PWR_CMD_TOUCH_UNBIND) {
         res = touch_exec_unbind();
     }
-    if (res.status == 200 && fx.persist_relay) {
+    if (pwr_command_commit_first(res, &fx)) {
         flush_persist(); /* An off change commits before the result returns. */
-        if (!fx.relay_on && !pwr_persist_relay_ok(&s_ps)) {
-            res = pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
-        }
     }
-    if (res.status == 200 && fx.energy_reset && !s_energy_reset_ok) {
-        res = pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
-    }
-    if (res.status == 200 && fx.settings_apply && !s_settings_save_ok) {
-        res = pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
-    }
+    res = pwr_command_final_result(res, &fx, pwr_persist_relay_ok(&s_ps), s_energy_reset_ok, s_settings_save_ok);
     if (cmd->source == PWR_SRC_TOUCH && res.status != 200 && res.status != 202) {
         /* key: the refused command and its reason. The Touch repeats a countdown start several times per second, so a
          * repeated refusal logs once. */

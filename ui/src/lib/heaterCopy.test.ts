@@ -1,54 +1,132 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
-/* Test of the heater copy gate of en.ts and zh.ts (UI contract 13.2).
- * Contract: every literal key that a heater-only file passes to t(), and every text key in the status and fault tables, exists in
- * en.ts and is outside the light-only block that the heater build drops; every heater key has a Chinese text.
- * Defect: a key placed in, or later moved into, the light-only block, so the heater page shows the raw key name; a heater key with
- * no English or Chinese entry.
- * Why no stronger test: tsc checks only that a key exists in the Key type, which still includes the gated keys, and no test renders
- * the heater build. Shared files (Device, Home Assistant, the setup wizard) are not scanned: their light-only branches pass gated
- * keys on purpose, and the light-only block was derived from the keys of the built heater bundle. */
-import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+/* Test of the heater copy gate of the en and zh dictionaries (UI contract 13.2 and 11).
+ * Contract: every key the heater screens, parts, and helpers pass to t(), and every heater-prefixed key of the shipped
+ * dictionaries, exists in the dictionary that the heater build produces and resolves through the shipped t(); every
+ * heater-prefixed key also has a Chinese text. The heater build drops the light-only block, so a key that lands there renders
+ * as its raw key name on the heater page.
+ * Defect: a heater key placed in, or moved into, the light-only block, or a heater key with no Chinese entry.
+ * Why no stronger test: the UI has no component runner, and tsc checks the Key type, which still contains the gated keys. This
+ * test compiles the dictionaries and the lookup with the same Vite define that builds the heater page, and calls the shipped
+ * t() on the compiled dictionary, instead of scanning source text. */
+import { afterAll, expect, test } from 'bun:test';
+import { fileURLToPath } from 'node:url';
+import { en } from '../i18n/en';
 
-/* Reads a source file next to this test. */
-const src = (p: string): string => readFileSync(new URL(p, import.meta.url), 'utf8');
-/* Returns the keys of the gated block that starts at a marker comment. */
-function block(text: string, marker: string): Set<string> {
-  /* i: the block start; j: the block end. */
-  const i = text.indexOf(marker);
-  const j = text.indexOf('    : {}),', i);
-  return new Set([...text.slice(i, j).matchAll(/^ {6}([a-z0-9_]+):/gm)].map(m => m[1]));
+/* matchMedia: the browser API that the store of the bundled i18n reads at load; it is not part of bun test. */
+const realMatchMedia = globalThis.matchMedia;
+globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
+
+/* Returns the module of one source file compiled as the heater build does. */
+async function heaterBuild(file: string) {
+  /* r: the build result. The built text becomes a data URL module, so its specifier is runtime-selected and not a static import. */
+  const r = await Bun.build({
+    entrypoints: [fileURLToPath(new URL(file, import.meta.url))],
+    define: { __PD_FAMILY__: '"heater"' },
+    format: 'esm',
+    target: 'bun',
+  });
+  if (!r.success) throw new Error(`heater build of ${file} failed: ${r.logs.join('; ')}`);
+  const text = await r.outputs[0].text();
+  return await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
 }
 
-test('heater-only files use no light-only key', () => {
-  /* en, zh: the string files; lightOnly, heater: the gated key sets; all: every English key. */
-  const en = src('../i18n/en.ts'), zh = src('../i18n/zh.ts');
-  const lightOnly = block(en, '/* Light-only copy');
-  const heater = block(en, '/* Heater copy');
-  const all = new Set([...en.matchAll(/^ +([a-z0-9_]+):/gm)].map(m => m[1]));
-  expect(lightOnly.size).toBeGreaterThan(100);
-  expect(heater.size).toBeGreaterThan(300);
-  /* used: the literal keys of the heater-only files and tables. */
-  const used = new Set<string>();
-  for (const f of ['../screens/Heater.tsx', '../screens/HeaterPrinter.tsx', '../parts/HeaterBits.tsx', '../parts/HeaterGraph.tsx', '../parts/HeaterBind.tsx', '../parts/HeaterDeviceSettings.tsx', '../screens/HeaterSetup.tsx']) {
-    /* s: the file text, or empty when the file does not exist yet. */
-    let s = '';
-    try {
-      s = src(f);
-    } catch {
-      continue;
-    }
-    for (const m of s.matchAll(/\bt\('([a-z0-9_]+)'/g)) used.add(m[1]);
-    for (const m of s.matchAll(/'((?:ht|hm|hx|hi|hd|hg|hf|hp|hs|hsu)_[a-z0-9_]+)'/g)) used.add(m[1]);
-  }
-  for (const m of src('./heater.ts').matchAll(/'((?:ht|hm|hx|hi)_[a-z0-9_]+)'/g)) used.add(m[1]);
-  expect(used.size).toBeGreaterThan(100);
-  /* bad: keys that are missing or gated away from the heater build. */
-  const bad = [...used].filter(k => !all.has(k) || lightOnly.has(k));
-  expect(bad).toEqual([]);
-  /* noZh: heater keys without a Chinese text. */
-  const zhHeater = block(zh, '/* Heater copy');
-  expect([...heater].filter(k => !zhHeater.has(k))).toEqual([]);
+/* i18n: the shipped lookup with the heater dictionary; heaterEn, heaterZh: the dictionaries of the heater build. */
+const i18n = await heaterBuild('../i18n/index.ts');
+const heaterEn = (await heaterBuild('../i18n/en.ts')).en;
+const heaterZh = (await heaterBuild('../i18n/zh.ts')).zh;
+
+afterAll(() => {
+  if (realMatchMedia === undefined) delete globalThis.matchMedia;
+  else globalThis.matchMedia = realMatchMedia;
+});
+
+/* A key of the heater copy, by the family prefix of the heater key names. */
+const HEATER_KEY = /^(?:ht|hm|hx|hi|hd|hg|hf|hp|hs|hsu|he)_/;
+
+/* The keys the heater files pass to t() whose names do not declare the heater family, so the prefix rule cannot find them.
+ * This list is the call-site fixture of the heater screens, parts, and setup wizard; a new non-prefixed key belongs here. */
+const SHARED_KEYS = [
+  'bed',
+  'change',
+  'code',
+  'code_help',
+  'code_refused',
+  'connect',
+  'dismiss',
+  'err_int',
+  'last_known',
+  'n_code_p',
+  'n_code_t',
+  'n_conn',
+  'n_off_p',
+  'n_off_t',
+  'nav_heater',
+  'nav_printer',
+  'next',
+  'now',
+  'nozzle',
+  'pr_connecting',
+  'pr_none_found',
+  'pr_none_found_h',
+  'pr_ok',
+  'pr_scanning',
+  'pr_wait',
+  'printer',
+  'ps_ap_p',
+  'ps_wifi_lead',
+  'pw_keep',
+  'retry',
+  'saved',
+  'saving',
+  'scan_again',
+  'skip',
+  'su1_title',
+  'su2_title',
+  'su3_title',
+  'su4_open',
+  'su4_title',
+  'sum_bambu',
+  'sum_bambu_via',
+  'sum_code_bad',
+  'target',
+  'unavail',
+  'unknown',
+  'wifi',
+  'wifi_none',
+];
+
+/* Contract: every heater-prefixed key of the shipped dictionary is kept by the heater build and has a Chinese text.
+ * Defect: a heater key moved into the light-only block, which the heater build drops, or a heater key with no Chinese entry.
+ * Why no stronger test: no component test runner exists, and the raw-key fallback of t() is only reachable in a built page. */
+test('every heater-prefixed key survives the heater build', () => {
+  /* keys: the heater keys of the shipped English dictionary. The count floor keeps an empty selection from passing. */
+  const keys = Object.keys(en).filter(k => HEATER_KEY.test(k));
+  expect(keys.length).toBeGreaterThan(100);
+  expect(keys.filter(k => typeof heaterEn[k] !== 'string')).toEqual([]);
+  expect(keys.filter(k => typeof heaterZh[k] !== 'string')).toEqual([]);
+  i18n.lang.value = 'en';
+  expect(keys.filter(k => i18n.t(k) === k)).toEqual([]);
+});
+
+/* Contract: every non-prefixed key the heater files use is kept by the heater build and resolves through t() in both languages.
+ * A shared key may be the same text in both languages, as "Wi-Fi" and "Home Assistant" are, so Chinese membership is not
+ * required here; the heater family keys above do require a Chinese text.
+ * Defect: one of those keys moved into the light-only block, which makes t() return the raw key.
+ * Why no stronger test: the call sites need a renderer; this fixture is their written key contract. */
+test('the non-prefixed heater keys survive the heater build', () => {
+  expect(SHARED_KEYS.filter(k => typeof heaterEn[k] !== 'string')).toEqual([]);
+  i18n.lang.value = 'en';
+  expect(SHARED_KEYS.filter(k => i18n.t(k) === k)).toEqual([]);
+  i18n.lang.value = 'zh';
+  expect(SHARED_KEYS.filter(k => i18n.t(k) === k)).toEqual([]);
+});
+
+/* Contract: the compiled heater dictionary is the gated one, so the checks above cannot pass vacuously.
+ * Defect: a build define that does not reach the dictionary, which would make the gate checks meaningless.
+ * Why no stronger test: only the compiled page shows which block the build keeps. */
+test('the heater build drops the light-only block', () => {
+  expect(heaterEn.cap_test).toBeUndefined();
+  expect(heaterEn.save).toBe('Save');
 });

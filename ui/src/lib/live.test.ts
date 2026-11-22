@@ -6,10 +6,22 @@
  * Defects that fail these tests: the watchdog only calls close() and waits for onclose, so no poll starts; pollState writes
  * its reply after the socket opened, so the poll marker overwrites the WebSocket marker.
  * Why no stronger test exists: no other test imports ui/src/api/, so neither path has any coverage. */
-import { afterEach, beforeEach, expect, jest, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, expect, jest, test } from 'bun:test';
 /* live.ts reaches the store, which reads matchMedia at load; a stub replaces the browser API. */
+const realMatchMedia = globalThis.matchMedia;
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
-const { deviceState } = await import('../store');
+/* A static import would load the store, which reads matchMedia at load, before the stub above exists. */
+const { deviceCfg, deviceState, info, log, logAdd, reach } = await import('../store');
+
+/* saved: the shared signals before any test. The live callbacks and the reconnect loads change all of them. */
+const saved = {
+  cfg: deviceCfg.value,
+  state: deviceState.value,
+  info: info.value,
+  log: log.value,
+  logAdd: logAdd.value,
+  reach: reach.value,
+};
 
 const realFetch = globalThis.fetch;
 const realWebSocket = globalThis.WebSocket;
@@ -42,6 +54,16 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   globalThis.WebSocket = realWebSocket;
   globalThis.location = realLocation;
+  deviceCfg.value = saved.cfg;
+  deviceState.value = saved.state;
+  info.value = saved.info;
+  log.value = saved.log;
+  logAdd.value = saved.logAdd;
+  reach.value = saved.reach;
+});
+afterAll(() => {
+  if (realMatchMedia === undefined) delete globalThis.matchMedia;
+  else globalThis.matchMedia = realMatchMedia;
 });
 
 test('a silent socket starts polling without onclose', async () => {
@@ -91,7 +113,6 @@ test('a slow poll reply does not replace WebSocket state', async () => {
  * second tab, because the empty message is appended. No other test delivers a log message. */
 test('a log message with a lower sequence number replaces the log', async () => {
   globalThis.fetch = async () => new Response(JSON.stringify({ log_seq: 0 }), { status: 200 });
-  const { log } = await import('../store');
   const { startLive } = await import('../api/live?l08');
   startLive();
   const sock = socks[socks.length - 1];

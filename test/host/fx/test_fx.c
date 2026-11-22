@@ -5,8 +5,35 @@
 /*
  * Host tests for the pure effect engine (main/pd_fx.c).
  *
- * The tests use the C standard library only and print one line per case. The exit status is
- * non-zero when a case fails, so run.sh can stop on the first failing run.
+ * Contract: pd_fx turns one profile and its inputs into an RGB frame as docs/API.md states in the
+ * profile `effect` row and the effect paragraphs below it. This file protects:
+ * - the speed curve, the gamma table, the progress fill, the current limit, and the crossfade;
+ * - the timed effects: static, breathing, strobe (at most 3 Hz), wave, marquee, color_cycle, rainbow,
+ *   and the animation clock that keeps the cycle position across a speed change;
+ * - temperature and thermometer: each reads its own source (nozzle cold point 40 deg C and fallback top
+ *   300; bed cold point 25 and fallback top 120), the top is the target when it is above the cold point
+ *   or else the fallback, the lit fraction is clamp((actual - cold) / (top - cold), 0, 1), a known
+ *   temperature lights at least one LED, the boundary pixel blends toward `rest`, the lit part shows the
+ *   blue-to-red position gradient, it always waves at the profile speed with a 25 percent floor, an
+ *   unknown actual temperature shows the profile color, and both effects ignore `fill`;
+ * - cylon, chase, twin_chase, and rainbow_chase: the head path, the tail length max(2, n / 3), the level
+ *   through inv_gamma, the second head half a ring away, and the shared hue of rainbow_chase;
+ * - the music effects: the base glow, the envelope and sensitivity, the peak, the palette, bloom, rings,
+ *   flow, and spark, with their documented beats;
+ * - the strip capacity of 100 LEDs for an oversized count.
+ *
+ * Defect that makes it fail: a wrong formula for any of those effects, the temperature effects swapped or
+ * reading the other heater, an off-by-one boundary, an unblended boundary, a missing wave or floor, a
+ * tail of the wrong length, a per-pixel rainbow spread, a music beat that does not fire or fires twice,
+ * a spark generator seeded from the clock, or a clock that jumps on a speed change.
+ *
+ * Why no stronger test covers it: test/host/light builds pd_fx.c inside pd_light.c, but it checks only
+ * plan selection, pixel mapping, and current budgets, never a rendered effect frame. No other host suite
+ * links pd_fx.c. The expected frames below are literal vectors derived from the documented rules, so a
+ * matching change in the engine and in a copied formula cannot hide.
+ *
+ * The tests use the C standard library only and print one line per case. The exit status is non-zero when
+ * a case fails, so run.sh stops on the first failing run.
  */
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +74,380 @@ static pd_profile_t solid_profile(pd_fx_t fx, pd_rgb_t color, uint8_t speed)
     profile.rest.b = 0;
     return profile;
 }
+
+/* Compares every pixel of a frame with a literal expected frame of count RGB triples. */
+static void check_frame(const pd_fx_frame_t *frame, const uint8_t expect[][3], size_t count, int line)
+{
+    if (frame->count != count) {
+        printf("FAIL line %d: count %zu, want %zu\n", line, frame->count, count);
+        g_failures++;
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (frame->px[i].r != expect[i][0] || frame->px[i].g != expect[i][1] ||
+            frame->px[i].b != expect[i][2]) {
+            printf("FAIL line %d: pixel %zu is (%u,%u,%u), want (%u,%u,%u)\n", line, i, frame->px[i].r,
+                   frame->px[i].g, frame->px[i].b, expect[i][0], expect[i][1], expect[i][2]);
+            g_failures++;
+            return;
+        }
+    }
+}
+
+#define CHECK_FRAME(frame, expect, count) check_frame((frame), (expect), (count), __LINE__)
+
+/* Compares the largest channel of every pixel with a literal level vector. */
+static void check_levels(const pd_fx_frame_t *frame, const uint8_t *expect, size_t count, int line)
+{
+    if (frame->count != count) {
+        printf("FAIL line %d: count %zu, want %zu\n", line, frame->count, count);
+        g_failures++;
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        uint8_t m = frame->px[i].r;
+
+        if (frame->px[i].g > m) {
+            m = frame->px[i].g;
+        }
+        if (frame->px[i].b > m) {
+            m = frame->px[i].b;
+        }
+        if (m != expect[i]) {
+            printf("FAIL line %d: pixel %zu level %u, want %u\n", line, i, m, expect[i]);
+            g_failures++;
+            return;
+        }
+    }
+}
+
+#define CHECK_LEVELS(frame, expect, count) check_levels((frame), (expect), (count), __LINE__)
+
+/* Compares the red channel of every pixel with a literal vector. */
+static void check_red(const pd_fx_frame_t *frame, const uint8_t *expect, size_t count, int line)
+{
+    if (frame->count != count) {
+        printf("FAIL line %d: count %zu, want %zu\n", line, frame->count, count);
+        g_failures++;
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (frame->px[i].r != expect[i]) {
+            printf("FAIL line %d: pixel %zu red %u, want %u\n", line, i, frame->px[i].r, expect[i]);
+            g_failures++;
+            return;
+        }
+    }
+}
+
+#define CHECK_RED(frame, expect, count) check_red((frame), (expect), (count), __LINE__)
+
+/* Counts rendered pixels above the (51,51,51) base glow of a white music profile. */
+static size_t lit_above_glow(const pd_fx_frame_t *frame)
+{
+    size_t lit = 0;
+
+    for (size_t i = 0; i < frame->count; i++) {
+        lit += !px_is(frame, i, 51, 51, 51);
+    }
+    return lit;
+}
+
+/*
+ * Literal expected vectors. Each is the documented effect rule evaluated for the stated inputs, not an
+ * output of the engine: a defect in pd_fx does not move these numbers, so the test can see it.
+ */
+/* Literal bars for the temperature tests, color (10,20,30), rest (5,9,13), 25 pixels, speed 50. */
+static const uint8_t k_half_100[25][3] = {
+    {   0,   9, 131 }, {   0,  36, 154 }, {   0,  70, 177 }, {   0, 112, 200 }, {   0, 158, 219 }, {   0, 210, 237 },
+    {   0, 248, 236 }, {   0, 254, 200 }, {   0, 254, 165 }, {   0, 247, 120 }, {   0, 236,  77 }, {   0, 219,  35 },
+    {   2, 104,   6 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 },
+};
+
+static const uint8_t k_temp_60_100[25][3] = {
+    {   0,   9, 131 }, {   0,  36, 154 }, {   1,  56, 140 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 },
+};
+
+static const uint8_t k_thermo_40_100[25][3] = {
+    {   0,   9, 131 }, {   0,  36, 154 }, {   0,  70, 177 }, {   0, 112, 200 }, {   0, 158, 219 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 },
+};
+
+static const uint8_t k_unknown_0[25][3] = {
+    {   6,  12,  19 }, {   7,  14,  21 }, {   8,  16,  24 }, {   9,  17,  26 }, {   9,  19,  28 }, {  10,  20,  29 },
+    {  10,  20,  30 }, {  10,  20,  30 }, {  10,  19,  29 }, {   9,  18,  27 }, {   8,  17,  25 }, {   8,  15,  23 },
+    {   7,  14,  20 }, {   6,  12,  17 }, {   5,  10,  15 }, {   4,   8,  12 }, {   3,   7,  10 }, {   3,   6,   8 },
+    {   3,   5,   8 }, {   3,   5,   8 }, {   3,   5,   8 }, {   3,   6,   9 }, {   4,   7,  11 }, {   4,   9,  13 },
+    {   5,  10,  16 },
+};
+
+static const uint8_t k_fallback_half_100[25][3] = {
+    {   0,   9, 131 }, {   0,  36, 154 }, {   0,  70, 177 }, {   0, 112, 200 }, {   0, 158, 219 }, {   0, 210, 237 },
+    {   0, 248, 236 }, {   0, 254, 200 }, {   0, 254, 165 }, {   0, 247, 120 }, {   0, 236,  77 }, {   0, 219,  35 },
+    {   2, 104,   6 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 },
+};
+
+static const uint8_t k_full_321[25][3] = {
+    {   0,   6,  79 }, {   0,  22,  95 }, {   0,  45, 114 }, {   0,  76, 136 }, {   0, 115, 159 }, {   0, 164, 185 },
+    {   0, 206, 196 }, {   0, 225, 177 }, {   0, 240, 156 }, {   0, 251, 122 }, {   0, 255,  83 }, {   0, 253,  41 },
+    {   0, 246,   0 }, {  38, 231,   0 }, {  70, 214,   0 }, {  95, 193,   0 }, { 112, 171,   0 }, { 115, 145,   0 },
+    { 118, 123,   0 }, { 102,  90,   0 }, {  85,  61,   0 }, {  72,  40,   0 }, {  65,  25,   0 }, {  64,  15,   0 },
+    {  68,   5,   0 },
+};
+
+static const uint8_t k_half_321[25][3] = {
+    {   0,   6,  79 }, {   0,  22,  95 }, {   0,  45, 114 }, {   0,  76, 136 }, {   0, 115, 159 }, {   0, 164, 185 },
+    {   0, 206, 196 }, {   0, 225, 177 }, {   0, 240, 156 }, {   0, 251, 122 }, {   0, 255,  83 }, {   0, 253,  41 },
+    {   2, 127,   6 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 },
+};
+
+static const uint8_t k_quarter_321[25][3] = {
+    {   0,   6,  79 }, {   0,  22,  95 }, {   0,  45, 114 }, {   0,  76, 136 }, {   0, 115, 159 }, {   0, 164, 185 },
+    {   3,  58,  58 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 },
+};
+
+static const uint8_t k_cold_321[25][3] = {
+    {   0,   6,  79 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 }, {   5,   9,  13 },
+    {   5,   9,  13 },
+};
+
+static const uint8_t k_reached_700[25][3] = {
+    {   0,   6,  79 }, {   0,  16,  69 }, {   0,  25,  64 }, {   0,  36,  64 }, {   0,  51,  71 }, {   0,  74,  84 },
+    {   0, 100,  95 }, {   0, 120,  95 }, {   0, 143,  93 }, {   0, 168,  82 }, {   0, 191,  62 }, {   0, 212,  34 },
+    {   0, 230,   0 }, {  40, 244,   0 }, {  83, 252,   0 }, { 125, 255,   0 }, { 164, 251,   0 }, { 191, 241,   0 },
+    { 217, 227,   0 }, { 208, 184,   0 }, { 187, 134,   0 }, { 162,  90,   0 }, { 138,  54,   0 }, { 116,  27,   0 },
+    {  96,   6,   0 },
+};
+
+/* Wave level (largest channel) of every pixel, for white: phase 0 and two later phases. */
+static const uint8_t k_wave_levels_at_0[25] = {
+    159, 182, 204, 223, 239, 250, 255, 253, 246, 233,
+    216, 195, 173, 147, 125, 104,  87,  72,  65,  64,
+     67,  78,  93, 112, 133,
+};
+
+static const uint8_t k_wave_levels_50_333[25] = {
+     77,  91, 110, 131, 154, 180, 202, 222, 237, 249,
+    254, 254, 247, 234, 218, 198, 175, 150, 127, 106,
+     88,  74,  66,  64,  67,
+};
+
+static const uint8_t k_wave_levels_50_1111[25] = {
+    187, 164, 141, 118,  99,  81,  70,  64,  64,  71,
+     82,  99, 118, 143, 166, 189, 210, 230, 243, 252,
+    255, 251, 242, 228, 210,
+};
+
+static const uint8_t k_wave_levels_20_333[25] = {
+    118, 141, 164, 187, 208, 228, 242, 251, 255, 252,
+    243, 230, 212, 189, 166, 143, 120,  99,  82,  71,
+     64,  64,  70,  81,  96,
+};
+
+static const uint8_t k_wave_levels_100_333[25] = {
+    241, 227, 208, 187, 164, 138, 116,  96,  81,  69,
+     64,  64,  71,  84, 100, 120, 143, 168, 191, 212,
+    230, 244, 252, 255, 251,
+};
+
+/* Temperature bar at target, speed 50, 0 ms. */
+static const uint8_t k_wave_full_50_0[25][3] = {
+    {   0,  11, 159 }, {   0,  43, 182 }, {   0,  81, 204 }, {   0, 125, 223 }, {   0, 172, 239 }, {   0, 222, 250 },
+    {   0, 255, 243 }, {   0, 253, 199 }, {   0, 246, 160 }, {   0, 233, 113 }, {   0, 216,  70 }, {   0, 195,  31 },
+    {   0, 173,   0 }, {  24, 147,   0 }, {  41, 125,   0 }, {  51, 104,   0 }, {  57,  87,   0 }, {  57,  72,   0 },
+    {  62,  65,   0 }, {  64,  56,   0 }, {  67,  48,   0 }, {  78,  43,   0 }, {  93,  36,   0 }, { 112,  26,   0 },
+    { 133,   9,   0 },
+};
+
+static const uint8_t k_wave_full_50_507[25][3] = {
+    {   0,   5,  64 }, {   0,  16,  66 }, {   0,  30,  75 }, {   0,  49,  88 }, {   0,  76, 106 }, {   0, 114, 129 },
+    {   0, 152, 145 }, {   0, 175, 138 }, {   0, 198, 129 }, {   0, 219, 106 }, {   0, 236,  77 }, {   0, 247,  40 },
+    {   0, 254,   0 }, {  42, 254,   0 }, {  82, 248,   0 }, { 116, 237,   0 }, { 145, 222,   0 }, { 158, 200,   0 },
+    { 169, 177,   0 }, { 154, 136,   0 }, { 131,  94,   0 }, { 108,  60,   0 }, {  90,  35,   0 }, {  76,  18,   0 },
+    {  67,   4,   0 },
+};
+
+static const uint8_t k_wave_full_50_300[25][3] = {
+    {   0,   6,  84 }, {   0,  24, 100 }, {   0,  48, 120 }, {   0,  80, 143 }, {   0, 120, 166 }, {   0, 169, 191 },
+    {   0, 212, 202 }, {   0, 230, 181 }, {   0, 243, 158 }, {   0, 252, 123 }, {   0, 255,  83 }, {   0, 251,  40 },
+    {   0, 242,   0 }, {  37, 227,   0 }, {  69, 208,   0 }, {  92, 187,   0 }, { 107, 164,   0 }, { 109, 138,   0 },
+    { 111, 116,   0 }, {  96,  85,   0 }, {  81,  58,   0 }, {  69,  38,   0 }, {  64,  25,   0 }, {  64,  15,   0 },
+    {  71,   5,   0 },
+};
+
+/* Temperature bar at target, speed 100, 0 ms. */
+static const uint8_t k_wave_full_100_0[25][3] = {
+    {   0,  11, 159 }, {   0,  43, 182 }, {   0,  81, 204 }, {   0, 125, 223 }, {   0, 172, 239 }, {   0, 222, 250 },
+    {   0, 255, 243 }, {   0, 253, 199 }, {   0, 246, 160 }, {   0, 233, 113 }, {   0, 216,  70 }, {   0, 195,  31 },
+    {   0, 173,   0 }, {  24, 147,   0 }, {  41, 125,   0 }, {  51, 104,   0 }, {  57,  87,   0 }, {  57,  72,   0 },
+    {  62,  65,   0 }, {  64,  56,   0 }, {  67,  48,   0 }, {  78,  43,   0 }, {  93,  36,   0 }, { 112,  26,   0 },
+    { 133,   9,   0 },
+};
+
+static const uint8_t k_wave_full_100_300[25][3] = {
+    {   0,  15, 214 }, {   0,  45, 193 }, {   0,  68, 171 }, {   0,  82, 147 }, {   0,  90, 125 }, {   0,  90, 102 },
+    {   0,  85,  81 }, {   0,  72,  57 }, {   0,  65,  42 }, {   0,  64,  31 }, {   0,  68,  22 }, {   0,  78,  13 },
+    {   0,  93,   0 }, {  19, 114,   0 }, {  45, 136,   0 }, {  78, 159,   0 }, { 119, 182,   0 }, { 163, 206,   0 },
+    { 215, 225,   0 }, { 240, 212,   0 }, { 250, 179,   0 }, { 255, 142,   0 }, { 253,  99,   0 }, { 246,  57,   0 },
+    { 233,  16,   0 },
+};
+
+/* Unknown bar of color (200,100,50) at four phases. */
+static const uint8_t k_unknown_color_0[25][3] = {
+    { 125,  62,  31 }, { 143,  71,  36 }, { 160,  80,  40 }, { 175,  87,  44 }, { 187,  94,  47 }, { 196,  98,  49 },
+    { 200, 100,  50 }, { 198,  99,  50 }, { 193,  96,  48 }, { 183,  91,  46 }, { 169,  85,  42 }, { 153,  76,  38 },
+    { 136,  68,  34 }, { 115,  58,  29 }, {  98,  49,  25 }, {  82,  41,  20 }, {  68,  34,  17 }, {  56,  28,  14 },
+    {  51,  25,  13 }, {  50,  25,  13 }, {  53,  26,  13 }, {  61,  31,  15 }, {  73,  36,  18 }, {  88,  44,  22 },
+    { 104,  52,  26 },
+};
+
+static const uint8_t k_unknown_color_500[25][3] = {
+    {  50,  25,  13 }, {  53,  26,  13 }, {  60,  30,  15 }, {  71,  35,  18 }, {  85,  42,  21 }, { 103,  51,  26 },
+    { 121,  60,  30 }, { 139,  69,  35 }, { 157,  78,  39 }, { 174,  87,  44 }, { 186,  93,  46 }, { 195,  97,  49 },
+    { 199, 100,  50 }, { 199, 100,  50 }, { 194,  97,  48 }, { 185,  93,  46 }, { 172,  86,  43 }, { 155,  78,  39 },
+    { 137,  69,  34 }, { 119,  60,  30 }, { 101,  51,  25 }, {  83,  42,  21 }, {  69,  35,  17 }, {  59,  29,  15 },
+    {  52,  26,  13 },
+};
+
+static const uint8_t k_unknown_color_1234[25][3] = {
+    { 171,  85,  43 }, { 155,  78,  39 }, { 137,  69,  34 }, { 119,  60,  30 }, { 101,  51,  25 }, {  83,  42,  21 },
+    {  69,  35,  17 }, {  59,  29,  15 }, {  52,  26,  13 }, {  50,  25,  13 }, {  53,  26,  13 }, {  60,  30,  15 },
+    {  71,  35,  18 }, {  86,  43,  22 }, { 103,  51,  26 }, { 121,  60,  30 }, { 139,  69,  35 }, { 158,  79,  40 },
+    { 174,  87,  44 }, { 186,  93,  46 }, { 195,  97,  49 }, { 199, 100,  50 }, { 199, 100,  50 }, { 194,  97,  48 },
+    { 185,  93,  46 },
+};
+
+static const uint8_t k_unknown_color_1999[25][3] = {
+    { 132,  66,  33 }, { 150,  75,  37 }, { 166,  83,  42 }, { 180,  90,  45 }, { 191,  95,  48 }, { 198,  99,  49 },
+    { 200, 100,  50 }, { 197,  98,  49 }, { 190,  95,  47 }, { 178,  89,  45 }, { 163,  82,  41 }, { 147,  73,  37 },
+    { 129,  64,  32 }, { 108,  54,  27 }, {  91,  45,  23 }, {  75,  38,  19 }, {  64,  32,  16 }, {  54,  27,  14 },
+    {  50,  25,  13 }, {  50,  25,  13 }, {  56,  28,  14 }, {  66,  33,  16 }, {  78,  39,  20 }, {  94,  47,  24 },
+    { 112,  56,  28 },
+};
+
+/* Half bar at 700 ms with fill=true and progress=47; both effects ignore fill. */
+static const uint8_t k_half_700_fill[25][3] = {
+    {   0,   6,  79 }, {   0,  16,  69 }, {   0,  25,  64 }, {   0,  36,  64 }, {   0,  51,  71 }, {   0,  74,  84 },
+    {   0, 100,  95 }, {   0, 120,  95 }, {   0, 143,  93 }, {   0, 168,  82 }, {   0, 191,  62 }, {   0, 212,  34 },
+    {   4, 119,   4 }, {   9,   9,   9 }, {   9,   9,   9 }, {   9,   9,   9 }, {   9,   9,   9 }, {   9,   9,   9 },
+    {   9,   9,   9 }, {   9,   9,   9 }, {   9,   9,   9 }, {   9,   9,   9 }, {   9,   9,   9 }, {   9,   9,   9 },
+    {   9,   9,   9 },
+};
+
+static const uint8_t k_unknown_700_fill[25][3] = {
+    {  62,  31,  15 }, {  54,  27,  14 }, {  50,  25,  13 }, {  50,  25,  13 }, {  56,  28,  14 }, {  66,  33,  16 },
+    {  78,  39,  20 }, {  94,  47,  24 }, { 112,  56,  28 }, { 132,  66,  33 }, { 150,  75,  37 }, { 166,  83,  42 },
+    { 180,  90,  45 }, { 191,  96,  48 }, { 198,  99,  49 }, { 200, 100,  50 }, { 197,  98,  49 }, { 189,  95,  47 },
+    { 178,  89,  45 }, { 163,  82,  41 }, { 147,  73,  37 }, { 127,  64,  32 }, { 108,  54,  27 }, {  91,  45,  23 },
+    {  75,  38,  19 },
+};
+
+static const uint8_t k_twin[12][12] = {
+    { 255,   0,   0, 136, 187, 224, 255,   0,   0, 136, 187, 224 },
+    { 224, 255,   0,   0, 136, 187, 224, 255,   0,   0, 136, 187 },
+    { 187, 224, 255,   0,   0, 136, 187, 224, 255,   0,   0, 136 },
+    { 136, 187, 224, 255,   0,   0, 136, 187, 224, 255,   0,   0 },
+    {   0, 136, 187, 224, 255,   0,   0, 136, 187, 224, 255,   0 },
+    {   0,   0, 136, 187, 224, 255,   0,   0, 136, 187, 224, 255 },
+    { 255,   0,   0, 136, 187, 224, 255,   0,   0, 136, 187, 224 },
+    { 224, 255,   0,   0, 136, 187, 224, 255,   0,   0, 136, 187 },
+    { 187, 224, 255,   0,   0, 136, 187, 224, 255,   0,   0, 136 },
+    { 136, 187, 224, 255,   0,   0, 136, 187, 224, 255,   0,   0 },
+    {   0, 136, 187, 224, 255,   0,   0, 136, 187, 224, 255,   0 },
+    {   0,   0, 136, 187, 224, 255,   0,   0, 136, 187, 224, 255 },
+};
+/* Twin chase on 12 white pixels at speed 50: red value of every pixel at each exact head step. */
+
+/* Chase on 12 red pixels at speed 50, 0 ms: the head at pixel 0 and its three tail pixels. */
+static const uint8_t k_chase_head_0[12] = {
+    255,   0,   0,   0,   0,   0,   0,   0,   0, 136,
+    187, 224,
+};
+
+/* Rainbow chase on 12 pixels at speed 50, 507 ms: phase 64 colors the whole four-pixel trail (hue 64). */
+static const uint8_t k_rainbow_chase_507[12][3] = {
+    {  70, 136,   0 }, {  96, 187,   0 }, { 115, 224,   0 }, { 131, 255,   0 }, {   0,   0,   0 }, {   0,   0,   0 },
+    {   0,   0,   0 }, {   0,   0,   0 }, {   0,   0,   0 }, {   0,   0,   0 }, {   0,   0,   0 }, {   0,   0,   0 },
+};
+
+/* Wave with fill at 253 ms and 47 percent: the done part waves, pixel 11 is the boundary, the rest is (1,2,3). */
+static const uint8_t k_wave_fill_253[25][3] = {
+    {  40,  40,  40 }, {  65,  65,  65 }, {  93,  93,  93 }, { 124, 124, 124 }, { 155, 155, 155 }, { 188, 188, 188 },
+    { 213, 213, 213 }, { 234, 234, 234 }, { 248, 248, 248 }, { 255, 255, 255 }, { 253, 253, 253 }, { 183, 183, 183 },
+    {   1,   2,   3 }, {   1,   2,   3 }, {   1,   2,   3 }, {   1,   2,   3 }, {   1,   2,   3 }, {   1,   2,   3 },
+    {   1,   2,   3 }, {   1,   2,   3 }, {   1,   2,   3 }, {   1,   2,   3 }, {   1,   2,   3 }, {   1,   2,   3 },
+    {   1,   2,   3 },
+};
+
+/* Rainbow on 16 pixels at 254 ms (phase 32): the phase 0 pattern moved two pixels toward the last pixel. */
+static const uint8_t k_rainbow_16_254[16][3] = {
+    { 255,   0, 202 }, { 255,   0, 107 }, { 255,   0,   0 }, { 255,  94,   0 }, { 255, 189,   0 }, { 226, 255,   0 },
+    { 131, 255,   0 }, {  36, 255,   0 }, {   0, 255,  59 }, {   0, 255, 154 }, {   0, 255, 249 }, {   0, 167, 255 },
+    {   0,  72, 255 }, {  23,   0, 255 }, { 118,   0, 255 }, { 213,   0, 255 },
+};
+
+/* Wave at speed 80 and animation time 192 ms: the clock aligns 1000 ms at speed 20 to 1033 ms at speed 80. */
+static const uint8_t k_clock_wave_80_1033[25][3] = {
+    {   2,   2,   2 }, {  12,  12,  12 }, {  29,  29,  29 }, {  52,  52,  52 }, {  79,  79,  79 }, { 112, 112, 112 },
+    { 143, 143, 143 }, { 173, 173, 173 }, { 201, 201, 201 }, { 226, 226, 226 }, { 243, 243, 243 }, { 253, 253, 253 },
+    { 255, 255, 255 }, { 249, 249, 249 }, { 235, 235, 235 }, { 215, 215, 215 }, { 190, 190, 190 }, { 158, 158, 158 },
+    { 128, 128, 128 }, {  97,  97,  97 }, {  67,  67,  67 }, {  40,  40,  40 }, {  20,  20,  20 }, {   6,   6,   6 },
+    {   0,   0,   0 },
+};
+
+/* Rings after five beats 100 ms apart at speed 1, rendered at 420 ms: the oldest ring is gone. */
+static const uint8_t k_rings_5beats_420[25][3] = {
+    {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, { 124, 124, 124 },
+    { 176, 176, 176 }, { 142, 142, 142 }, { 202, 202, 202 }, { 159, 159, 159 }, { 227, 227, 227 }, { 178, 178, 178 },
+    { 253, 253, 253 }, { 178, 178, 178 }, { 227, 227, 227 }, { 159, 159, 159 }, { 202, 202, 202 }, { 142, 142, 142 },
+    { 176, 176, 176 }, { 124, 124, 124 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 },
+    {  51,  51,  51 },
+};
+
+/* Spark at speed 100, sensitivity 50, one state through the level ramp. */
+static const uint8_t k_spark_seq_0[25][3] = {
+    {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 },
+    {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 },
+    {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 },
+    {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 },
+    {  51,  51,  51 },
+};
+
+static const uint8_t k_spark_seq_100[25][3] = {
+    {  51,  51,  51 }, { 159, 159, 159 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 },
+    {  51,  51,  51 }, { 255, 255, 255 }, {  51,  51,  51 }, {  51,  51,  51 }, {  51,  51,  51 }, { 255, 255, 255 },
+    { 255, 255, 255 }, { 255, 255, 255 }, { 255, 255, 255 }, { 223, 223, 223 }, { 255, 255, 255 }, {  51,  51,  51 },
+    {  51,  51,  51 }, { 127, 127, 127 }, {  51,  51,  51 }, { 255, 255, 255 }, {  51,  51,  51 }, {  95,  95,  95 },
+    {  51,  51,  51 },
+};
+
+static const uint8_t k_spark_seq_200[25][3] = {
+    {  51,  51,  51 }, { 255, 255, 255 }, { 223, 223, 223 }, { 255, 255, 255 }, { 191, 191, 191 }, {  95,  95,  95 },
+    {  51,  51,  51 }, { 255, 255, 255 }, { 255, 255, 255 }, {  51,  51,  51 }, { 255, 255, 255 }, {  51,  51,  51 },
+    {  51,  51,  51 }, {  51,  51,  51 }, { 159, 159, 159 }, { 159, 159, 159 }, {  51,  51,  51 }, {  63,  63,  63 },
+    { 255, 255, 255 }, { 223, 223, 223 }, { 255, 255, 255 }, {  95,  95,  95 }, {  51,  51,  51 }, {  51,  51,  51 },
+    { 255, 255, 255 },
+};
+
 
 static void test_speed_curve(void)
 {
@@ -327,12 +728,6 @@ static void test_strobe_speed_change(void)
     printf("strobe speed change ok\n");
 }
 
-/* Returns 1 when two frames have the same count and pixels. */
-static int same_frame(const pd_fx_frame_t *a, const pd_fx_frame_t *b)
-{
-    return a->count == b->count && memcmp(a->px, b->px, a->count * sizeof(a->px[0])) == 0;
-}
-
 /* Returns the largest channel of a pixel. A gradient color has one channel at 255, so this is the wave level. */
 static int max_channel(const pd_fx_frame_t *frame, size_t index)
 {
@@ -347,39 +742,21 @@ static int max_channel(const pd_fx_frame_t *frame, size_t index)
     return m;
 }
 
-/* Renders one temperature effect on a 25-pixel bar with both heaters given. */
-static void render_temp(pd_fx_frame_t *frame, const pd_profile_t *profile, float nozzle, float nozzle_target,
-                        float bed, float bed_target, uint32_t time_ms)
+/* Renders one temperature effect on a 25-pixel bar with both heaters and a print progress given (-1 = unknown). */
+static void render_temp_progress(pd_fx_frame_t *frame, const pd_profile_t *profile, float nozzle, float nozzle_target,
+                                 float bed, float bed_target, uint32_t time_ms, int progress)
 {
-    pd_fx_params_t in = {.count = 25, .time_ms = time_ms, .progress = -1, .nozzle = nozzle,
+    pd_fx_params_t in = {.count = 25, .time_ms = time_ms, .progress = progress, .nozzle = nozzle,
                          .nozzle_target = nozzle_target, .bed = bed, .bed_target = bed_target};
 
     pd_fx_render(frame, profile, &in);
 }
 
-/* Wave level of every pixel as the plain wave effect shows it for white, mapped to the 64..255 range of the bar. */
-static void wave_levels(int levels[25], uint32_t time_ms, uint8_t speed)
+/* Renders one temperature effect on a 25-pixel bar with both heaters given and the print progress unknown. */
+static void render_temp(pd_fx_frame_t *frame, const pd_profile_t *profile, float nozzle, float nozzle_target,
+                        float bed, float bed_target, uint32_t time_ms)
 {
-    pd_profile_t wave = solid_profile(PD_FX_WAVE, (pd_rgb_t){255, 255, 255}, speed);
-    pd_fx_frame_t frame;
-    pd_fx_params_t in = {.count = 25, .time_ms = time_ms, .progress = -1};
-
-    pd_fx_render(&frame, &wave, &in);
-    for (size_t i = 0; i < 25; i++) {
-        levels[i] = 64 + frame.px[i].r * 191 / 255;
-    }
-}
-
-/* Scales one channel by a level like the engine does. */
-static uint8_t scaled(uint8_t value, int level)
-{
-    return (uint8_t)(((unsigned)value * (unsigned)level + 127u) / 255u);
-}
-
-/* Blends two channels like the engine does at Q8 boundary fraction frac (255 gives a). */
-static uint8_t blended(uint8_t a, uint8_t b, unsigned frac)
-{
-    return (uint8_t)(((unsigned)a * frac + (unsigned)b * (256u - frac)) >> 8);
+    render_temp_progress(frame, profile, nozzle, nozzle_target, bed, bed_target, time_ms, -1);
 }
 
 /* One temperature source: its effect, cold point, a target, and temperatures at 1/2 and 1/4 of the bar to that target. */
@@ -398,80 +775,91 @@ static const temp_source_t k_sources[2] = {
     {PD_FX_THERMOMETER, 25.0f, 100.0f, 62.5f, 43.75f, 120.0f, 72.5f},
 };
 
+/* Renders a source with only its own heater known and a given print progress (-1 = unknown). */
+static void render_source_progress(pd_fx_frame_t *frame, const temp_source_t *src, const pd_profile_t *profile,
+                                   float actual, float target, uint32_t time_ms, int progress)
+{
+    if (src->fx == PD_FX_TEMPERATURE) {
+        render_temp_progress(frame, profile, actual, target, NAN, NAN, time_ms, progress);
+    } else {
+        render_temp_progress(frame, profile, NAN, NAN, actual, target, time_ms, progress);
+    }
+}
+
 /* Renders a source with only its own heater known, so a bar that appears proves the source. */
 static void render_source(pd_fx_frame_t *frame, const temp_source_t *src, const pd_profile_t *profile, float actual,
                           float target, uint32_t time_ms)
 {
-    if (src->fx == PD_FX_TEMPERATURE) {
-        render_temp(frame, profile, actual, target, NAN, NAN, time_ms);
-    } else {
-        render_temp(frame, profile, NAN, NAN, actual, target, time_ms);
-    }
+    render_source_progress(frame, src, profile, actual, target, time_ms, -1);
 }
 
 /*
  * Temperature effects: the temperature source of each effect.
  *
- * Justification. The contract is docs/API.md and docs/DESIGN.md section 7: `temperature` shows the nozzle
- * (cold point 40 deg C, fallback top 300 deg C) and `thermometer` shows the bed (cold point 25 deg C,
- * fallback top 120 deg C), and both draw the same bar from their own source. The plausible defects are an
- * effect that still reads the nozzle after the rework (the thermometer ignoring a hot bed), the two
- * effects swapped, a shared cold point or fallback top that gives the bed the nozzle scale, and a target at
- * or below the cold point (heater off) taken as the top. No existing test covers these: the old tests only
- * set the nozzle, so they cannot tell the sources apart.
+ * Contract: docs/API.md, "temperature and thermometer": `temperature` reads the nozzle (cold point
+ * 40 deg C, fallback top 300 deg C) and `thermometer` reads the bed (cold point 25 deg C, fallback top
+ * 120 deg C), and both draw the same bar from their own source. Defect caught: an effect that reads the
+ * other heater or a shared cold point or fallback top, and a target at or below the cold point taken as
+ * the top. test_temperature_fill repeats the half and full bar of the thermometer, but only this test
+ * fixes the source-specific fallback top and the ignored other heater. The old source tests compared two
+ * engine outputs, so a matching defect in both outputs stayed invisible.
  */
 static void test_temperature_sources(void)
 {
-    pd_fx_frame_t a, b;
     pd_rgb_t color = {10, 20, 30};
     pd_profile_t tp = solid_profile(PD_FX_TEMPERATURE, color, 50);
     pd_profile_t bp = solid_profile(PD_FX_THERMOMETER, color, 50);
+    pd_fx_frame_t frame;
 
-    /* The temperature effect ignores the bed, and follows the nozzle. */
-    render_temp(&a, &tp, 130.0f, 220.0f, 20.0f, 0.0f, 100);
-    render_temp(&b, &tp, 130.0f, 220.0f, 100.0f, 110.0f, 100);
-    CHECK(same_frame(&a, &b));
-    render_temp(&b, &tp, 60.0f, 220.0f, 20.0f, 0.0f, 100);
-    CHECK(!same_frame(&a, &b));
+    tp.rest = (pd_rgb_t){5, 9, 13};
+    bp.rest = (pd_rgb_t){5, 9, 13};
 
-    /* The thermometer ignores the nozzle, and follows the bed. */
-    render_temp(&a, &bp, 20.0f, 0.0f, 62.5f, 100.0f, 100);
-    render_temp(&b, &bp, 250.0f, 260.0f, 62.5f, 100.0f, 100);
-    CHECK(same_frame(&a, &b));
-    render_temp(&b, &bp, 20.0f, 0.0f, 40.0f, 100.0f, 100);
-    CHECK(!same_frame(&a, &b));
+    /* The temperature effect follows the nozzle and ignores the bed: 130 toward 220 at 100 ms is the
+     * literal half bar, whatever the bed reads. */
+    render_temp(&frame, &tp, 130.0f, 220.0f, 20.0f, 0.0f, 100);
+    CHECK_FRAME(&frame, k_half_100, 25);
+    render_temp(&frame, &tp, 130.0f, 220.0f, 100.0f, 110.0f, 100);
+    CHECK_FRAME(&frame, k_half_100, 25);
+    /* A colder nozzle gives the literal shorter bar, so the nozzle channel is live. */
+    render_temp(&frame, &tp, 60.0f, 220.0f, 20.0f, 0.0f, 100);
+    CHECK_FRAME(&frame, k_temp_60_100, 25);
 
-    /* Each effect scales to its own heater: the same fraction of each scale gives the same bar. */
-    render_temp(&a, &tp, 130.0f, 220.0f, NAN, NAN, 100);
-    render_temp(&b, &bp, NAN, NAN, 62.5f, 100.0f, 100);
-    CHECK(same_frame(&a, &b));
+    /* The thermometer follows the bed and ignores the nozzle. */
+    render_temp(&frame, &bp, 20.0f, 0.0f, 62.5f, 100.0f, 100);
+    CHECK_FRAME(&frame, k_half_100, 25);
+    render_temp(&frame, &bp, 250.0f, 260.0f, 62.5f, 100.0f, 100);
+    CHECK_FRAME(&frame, k_half_100, 25);
+    render_temp(&frame, &bp, 20.0f, 0.0f, 40.0f, 100.0f, 100);
+    CHECK_FRAME(&frame, k_thermo_40_100, 25);
 
-    /* An unknown actual temperature of the own source gives the profile color even when the other heater is known. */
-    render_temp(&a, &tp, NAN, 220.0f, 60.0f, 60.0f, 0);
-    render_temp(&b, &bp, 200.0f, 220.0f, NAN, 60.0f, 0);
-    for (size_t i = 0; i < 25; i++) {
-        /* A profile color of (10, 20, 30) keeps its channel order at every wave level. */
-        CHECK(a.px[i].b >= a.px[i].g && a.px[i].g >= a.px[i].r);
-        CHECK(b.px[i].b >= b.px[i].g && b.px[i].g >= b.px[i].r);
-    }
-    CHECK(same_frame(&a, &b));
+    /* Each effect scales to its own heater: the same fraction of each scale gives the same literal bar. */
+    render_temp(&frame, &tp, 130.0f, 220.0f, NAN, NAN, 100);
+    CHECK_FRAME(&frame, k_half_100, 25);
+    render_temp(&frame, &bp, NAN, NAN, 62.5f, 100.0f, 100);
+    CHECK_FRAME(&frame, k_half_100, 25);
 
-    /* A target at or below the cold point, or no target, uses the fallback top: half of it fills 12.5 pixels. */
+    /* An unknown actual temperature shows the profile color with the wave, even when the other heater is
+     * known. The nozzle test also proves that a known bed does not shape the unknown nozzle bar. */
+    render_temp(&frame, &tp, NAN, 220.0f, 60.0f, 60.0f, 0);
+    CHECK_FRAME(&frame, k_unknown_0, 25);
+    render_temp(&frame, &bp, 200.0f, 220.0f, NAN, 60.0f, 0);
+    CHECK_FRAME(&frame, k_unknown_0, 25);
+
+    /* A missing or idle target uses the fallback top: half of the fallback is the literal half bar. A
+     * target just above the cold point is a real target, and half of it is the same literal bar. */
     for (size_t s = 0; s < 2; s++) {
         const temp_source_t *src = &k_sources[s];
         pd_profile_t p = solid_profile(src->fx, color, 50);
-        pd_fx_frame_t ref;
 
-        render_source(&ref, src, &p, src->fb_half, NAN, 100);
-        render_source(&a, src, &p, src->fb_half, 0.0f, 100);
-        render_source(&b, src, &p, src->fb_half, src->cold, 100);
-        CHECK(same_frame(&ref, &a) && same_frame(&ref, &b));
-        /* A bar of 12.5 pixels: 12 lit and a boundary pixel, then the rest color. */
-        CHECK(px_is(&ref, 13, 0, 0, 0) && px_is(&ref, 24, 0, 0, 0) && !px_is(&ref, 12, 0, 0, 0));
-        /* A target just above the cold point is a real target: halfway to it is half of the bar. */
-        render_source(&a, src, &p, src->cold + 1.0f, src->cold + 2.0f, 100);
-        render_source(&b, src, &p, src->half, src->target, 100);
-        CHECK(same_frame(&a, &b));
+        p.rest = (pd_rgb_t){5, 9, 13};
+        render_source(&frame, src, &p, src->fb_half, NAN, 100);
+        CHECK_FRAME(&frame, k_fallback_half_100, 25);
+        render_source(&frame, src, &p, src->fb_half, 0.0f, 100);
+        CHECK_FRAME(&frame, k_fallback_half_100, 25);
+        render_source(&frame, src, &p, src->fb_half, src->cold, 100);
+        CHECK_FRAME(&frame, k_fallback_half_100, 25);
+        render_source(&frame, src, &p, src->cold + 1.0f, src->cold + 2.0f, 100);
+        CHECK_FRAME(&frame, k_fallback_half_100, 25);
     }
     printf("temperature sources ok\n");
 }
@@ -479,67 +867,56 @@ static void test_temperature_sources(void)
 /*
  * Temperature effects: the fill fraction, the boundary pixel, and the rest color.
  *
- * Justification. The contract is docs/DESIGN.md section 7: frac = clamp((actual - cold) / (top - cold), 0,
- * 1), a known temperature lights at least one LED, the lit length uses Q8 boundary math (full pixels, one
- * boundary pixel blended toward `rest` by the unlit fraction), and every pixel above the boundary shows
- * `rest`. The plausible defects are an off-by-one boundary index, a boundary that is not blended or blended
- * the wrong way, a bar that is empty at the cold point or below it, a bar that is not full at the target,
- * a rest color that is not used above the boundary, and a boundary pixel that drops the wave. No existing
- * test covers these for the bed source, and the old thermometer tests asserted the absolute-scale colors,
- * which the contract replaces.
+ * Contract: docs/API.md: the lit fraction is clamp((actual - cold) / (top - cold), 0, 1), a known
+ * temperature lights at least one LED, the lit length uses Q8 boundary math (full pixels, one boundary
+ * pixel blended toward `rest` by the unlit fraction), and every pixel above the boundary shows `rest`.
+ * Defect caught: an off-by-one boundary index, an unblended or wrongly blended boundary, an empty bar at
+ * or below the cold point, a bar that is not full at the target, or a gradient stretched over the lit
+ * part only. test_temperature_sources fixes the half bar at another phase; only this test fixes the
+ * quarter fraction, the cold-point one-pixel floor, the over-target full bar, and the exact boundary
+ * fraction of both sources. The old test derived the boundary from a second render of the same code.
  */
 static void test_temperature_fill(void)
 {
     pd_rgb_t color = {10, 20, 30};
+    pd_rgb_t rest = {5, 9, 13};
+    pd_profile_t p = solid_profile(PD_FX_TEMPERATURE, color, 50);
+    pd_fx_frame_t frame;
 
-    for (size_t s = 0; s < 2; s++) {
-        const temp_source_t *src = &k_sources[s];
-        pd_profile_t p = solid_profile(src->fx, color, 50);
-        pd_fx_frame_t full, x;
-        pd_rgb_t rest = {5, 9, 13};
+    p.rest = rest;
+    /* A reached target fills every pixel: the literal frame has no rest-color pixel. */
+    render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, 321);
+    CHECK_FRAME(&frame, k_full_321, 25);
 
-        p.rest = rest;
-        render_source(&full, src, &p, src->target, src->target, 321);
-        /* A reached target fills the bar with colors, never the rest color. */
-        for (size_t i = 0; i < 25; i++) {
-            CHECK(!px_is(&full, i, rest.r, rest.g, rest.b));
-        }
+    /* Half of the bar: 12 literal lit pixels, the literal boundary pixel at 128/255, then the rest color. */
+    render_source(&frame, &k_sources[0], &p, 130.0f, 220.0f, 321);
+    CHECK_FRAME(&frame, k_half_321, 25);
 
-        /* Half of the bar: 12 pixels, a boundary at 50 percent, then the rest color. */
-        render_source(&x, src, &p, src->half, src->target, 321);
-        for (size_t i = 0; i < 12; i++) {
-            CHECK(px_is(&x, i, full.px[i].r, full.px[i].g, full.px[i].b));
-        }
-        CHECK(px_is(&x, 12, blended(full.px[12].r, rest.r, 128), blended(full.px[12].g, rest.g, 128),
-                    blended(full.px[12].b, rest.b, 128)));
-        for (size_t i = 13; i < 25; i++) {
-            CHECK(px_is(&x, i, rest.r, rest.g, rest.b));
-        }
+    /* A quarter of the bar: six lit pixels, the literal boundary at 64/255, then the rest color. */
+    render_source(&frame, &k_sources[0], &p, 85.0f, 220.0f, 321);
+    CHECK_FRAME(&frame, k_quarter_321, 25);
 
-        /* A quarter of the bar: 6 pixels, a boundary at 25 percent. */
-        render_source(&x, src, &p, src->quarter, src->target, 321);
-        for (size_t i = 0; i < 6; i++) {
-            CHECK(px_is(&x, i, full.px[i].r, full.px[i].g, full.px[i].b));
-        }
-        CHECK(px_is(&x, 6, blended(full.px[6].r, rest.r, 64), blended(full.px[6].g, rest.g, 64),
-                    blended(full.px[6].b, rest.b, 64)));
-        for (size_t i = 7; i < 25; i++) {
-            CHECK(px_is(&x, i, rest.r, rest.g, rest.b));
-        }
+    /* At and below the cold point, and just above it, only the first LED lights. */
+    render_source(&frame, &k_sources[0], &p, 40.0f, 220.0f, 321);
+    CHECK_FRAME(&frame, k_cold_321, 25);
+    render_source(&frame, &k_sources[0], &p, -50.0f, 220.0f, 321);
+    CHECK_FRAME(&frame, k_cold_321, 25);
+    render_source(&frame, &k_sources[0], &p, 40.001f, 220.0f, 321);
+    CHECK_FRAME(&frame, k_cold_321, 25);
 
-        /* At the cold point and below it, and just above it, one pixel is lit and the next is the rest color. */
-        static const float below[] = {-50.0f, 0.0f, 0.001f};
-        for (size_t k = 0; k < sizeof(below) / sizeof(below[0]); k++) {
-            render_source(&x, src, &p, src->cold + below[k], src->target, 321);
-            CHECK(px_is(&x, 0, full.px[0].r, full.px[0].g, full.px[0].b));
-            for (size_t i = 1; i < 25; i++) {
-                CHECK(px_is(&x, i, rest.r, rest.g, rest.b));
-            }
-        }
+    /* Above the target the bar stays full. */
+    render_source(&frame, &k_sources[0], &p, 320.0f, 220.0f, 321);
+    CHECK_FRAME(&frame, k_full_321, 25);
 
-        /* At the target and above it, every pixel is lit like the full bar. */
-        render_source(&x, src, &p, src->target + 100.0f, src->target, 321);
-        CHECK(same_frame(&x, &full));
+    /* The thermometer draws the same literal bar for the same fraction of its own scale. */
+    {
+        pd_profile_t bp = solid_profile(PD_FX_THERMOMETER, color, 50);
+
+        bp.rest = rest;
+        render_source(&frame, &k_sources[1], &bp, 62.5f, 100.0f, 321);
+        CHECK_FRAME(&frame, k_half_321, 25);
+        render_source(&frame, &k_sources[1], &bp, 100.0f, 100.0f, 321);
+        CHECK_FRAME(&frame, k_full_321, 25);
     }
     printf("temperature fill ok\n");
 }
@@ -547,34 +924,35 @@ static void test_temperature_fill(void)
 /*
  * Temperature effects: the position gradient.
  *
- * Justification. The contract is docs/DESIGN.md section 7: the base color of LED i is the gradient at the
- * bar position k = (i + 0.5) / n, hue 172 * (1 - k) on the 256-step wheel, blue at the first pixel and
- * red at the last, and it depends on the position, not on the absolute temperature. The plausible defects
- * are the old absolute scale (colors that shift with the temperature or the target), a reversed gradient,
- * and a hue taken at the pixel edge instead of its center. test_temperature_fill catches a gradient that is
- * stretched over the lit part only. No other test covers these: the old tests asserted colors for fixed
- * temperatures.
+ * Contract: docs/API.md: the lit part shows a position gradient from blue at the first pixel to red at
+ * the last, not the absolute temperature, so a reached target gives the same gradient for every target.
+ * Defect caught: the old absolute-temperature color scale, a reversed gradient, or a hue taken at the
+ * pixel edge instead of its center. The other temperature tests fix frames at other phases; only this
+ * test fixes a reached target at one phase, checks a second reached target against it, and checks the
+ * first, middle, and last channel directly.
  */
 static void test_temperature_gradient(void)
 {
     pd_rgb_t color = {10, 20, 30};
+    pd_profile_t p = solid_profile(PD_FX_TEMPERATURE, color, 50);
+    pd_fx_frame_t frame;
 
-    for (size_t s = 0; s < 2; s++) {
-        const temp_source_t *src = &k_sources[s];
-        pd_profile_t p = solid_profile(src->fx, color, 50);
-        pd_fx_frame_t full, other;
+    render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, 700);
+    CHECK_FRAME(&frame, k_reached_700, 25);
+    /* A different target gives the same literal gradient when it is reached. */
+    render_source(&frame, &k_sources[0], &p, 300.0f, 300.0f, 700);
+    CHECK_FRAME(&frame, k_reached_700, 25);
+    /* Blue at the first pixel, green at the middle, red at the last, from the literal vector. */
+    CHECK(px_is(&frame, 0, 0, 6, 79));
+    CHECK(px_is(&frame, 12, 0, 230, 0));
+    CHECK(px_is(&frame, 24, 96, 6, 0));
 
-        render_source(&full, src, &p, src->target, src->target, 700);
-        /* A different target gives the same colors for a reached target. */
-        render_source(&other, src, &p, src->reached, src->reached, 700);
-        CHECK(same_frame(&full, &other));
-        /* Blue at the first pixel (hue 169), green in the middle (hue 86), red at the last pixel (hue 3). */
-        CHECK(full.px[0].r == 0 && full.px[0].b > full.px[0].g);
-        CHECK(full.px[12].g > full.px[12].r && full.px[12].g > full.px[12].b);
-        CHECK(full.px[24].b == 0 && full.px[24].r > full.px[24].g);
-        /* Blue falls and red rises over the bar, measured against the wave level of each pixel. */
-        CHECK(full.px[0].b * 255 / max_channel(&full, 0) > full.px[8].b * 255 / max_channel(&full, 8));
-        CHECK(full.px[24].r * 255 / max_channel(&full, 24) > full.px[16].r * 255 / max_channel(&full, 16));
+    /* The thermometer draws the same literal gradient for its own reached target. */
+    {
+        pd_profile_t bp = solid_profile(PD_FX_THERMOMETER, color, 50);
+
+        render_source(&frame, &k_sources[1], &bp, 100.0f, 100.0f, 700);
+        CHECK_FRAME(&frame, k_reached_700, 25);
     }
     printf("temperature gradient ok\n");
 }
@@ -582,88 +960,102 @@ static void test_temperature_gradient(void)
 /*
  * Temperature effects: the wave animation.
  *
- * Justification. The contract is docs/DESIGN.md section 7: the lit part always animates with the wave of
- * PD_FX_WAVE at the profile speed (offset = i*256/n - phase, moving from pixel 0 toward the last pixel),
- * and scales each color by 64 + sine * 191 / 255, so the colors never go dark (about 25 percent at the
- * lowest). The plausible defects are a static bar, a wave that runs toward pixel 0, a wave with another
- * phase or spread than the wave effect, a level floor of zero (colors that go black), a floor that is
- * not applied to the boundary, and a wave that ignores the speed. No existing test covers these: the old
- * temperature effects did not animate at all.
+ * Contract: docs/API.md: the lit part always animates with a wave at the profile speed (offset =
+ * i*256/n - phase, moving from pixel 0 toward the last pixel), and scales each color by 64 + sine *
+ * 191 / 255, so the colors never go dark. Defect caught: a static bar, a wave that runs toward pixel 0,
+ * another phase or spread than the wave effect, a zero floor, a floor missing on the boundary, or a wave
+ * that ignores the speed. No other test checks several phases and speeds together, the 64-of-255 floor,
+ * or a boundary that keeps the wave; test_effects covers the wave effect itself, and the old test used
+ * the wave effect as its own oracle.
  */
 static void test_temperature_wave(void)
 {
     pd_rgb_t color = {10, 20, 30};
+    pd_profile_t p = solid_profile(PD_FX_TEMPERATURE, color, 50);
+    pd_fx_frame_t frame;
+    int lowest = 255;
 
-    for (size_t s = 0; s < 2; s++) {
-        const temp_source_t *src = &k_sources[s];
-        pd_profile_t p = solid_profile(src->fx, color, 50);
-        uint32_t period = pd_fx_period_ms(50);
-        pd_fx_frame_t frame, at0, at1;
-        int lowest = 255;
+    p.rest = (pd_rgb_t){5, 9, 13};
 
-        /* The level of each pixel (its largest channel) follows the wave effect at several times and speeds. */
-        static const uint32_t times[] = {0u, 1u, 333u, 1111u, 1999u, 123456u};
-        static const uint8_t speeds[] = {50u, 20u, 100u};
-        for (size_t k = 0; k < 3; k++) {
-            p.speed = speeds[k];
-            for (size_t t = 0; t < sizeof(times) / sizeof(times[0]); t++) {
-                int levels[25];
-                wave_levels(levels, times[t], speeds[k]);
-                render_source(&frame, src, &p, src->target, src->target, times[t]);
-                for (size_t i = 0; i < 25; i++) {
-                    CHECK(max_channel(&frame, i) == levels[i]);
-                }
+    /* The level of every pixel follows the literal wave at three speeds and four phases. */
+    static const struct {
+        uint8_t speed;          /* Profile speed of the case. */
+        uint32_t time_ms;       /* Render time of the case. */
+        const uint8_t *level;   /* Literal largest channel of every pixel. */
+    } k_cases[] = {
+        {50u, 0u, k_wave_levels_at_0},
+        {50u, 333u, k_wave_levels_50_333},
+        {50u, 1111u, k_wave_levels_50_1111},
+        {20u, 0u, k_wave_levels_at_0},
+        {20u, 333u, k_wave_levels_20_333},
+        {100u, 0u, k_wave_levels_at_0},
+        {100u, 333u, k_wave_levels_100_333},
+    };
+
+    for (size_t k = 0; k < sizeof(k_cases) / sizeof(k_cases[0]); k++) {
+        p.speed = k_cases[k].speed;
+        render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, k_cases[k].time_ms);
+        CHECK_LEVELS(&frame, k_cases[k].level, 25);
+    }
+    p.speed = 50;
+
+    /* The floor: over a full period no lit pixel falls below 64 of 255, and the dip reaches it. */
+    for (uint32_t t = 0; t < pd_fx_period_ms(50); t += 7) {
+        render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, t);
+        for (size_t i = 0; i < 25; i++) {
+            int level = max_channel(&frame, i);
+
+            CHECK(level >= 64);
+            if (level < lowest) {
+                lowest = level;
             }
         }
-        p.speed = 50;
+    }
+    CHECK(lowest >= 64 && lowest <= 66);
 
-        /* The floor: over a full period, no lit pixel falls below 64 of 255, and the dip reaches it. */
-        for (uint32_t t = 0; t < period; t += 7) {
-            render_source(&frame, src, &p, src->target, src->target, t);
-            for (size_t i = 0; i < 25; i++) {
-                int level = max_channel(&frame, i);
-                CHECK(level >= 64);
-                if (level < lowest) {
-                    lowest = level;
-                }
+    /* The boundary pixel keeps the wave level: its blended part is lit, and the rest follows. */
+    render_source(&frame, &k_sources[0], &p, 130.0f, 220.0f, 0);
+    CHECK(px_is(&frame, 12, 2, 91, 6));
+    for (size_t i = 13; i < 25; i++) {
+        CHECK(px_is(&frame, i, 5, 9, 13));
+    }
+
+    /* The bar at 0 ms is the literal frame, a quarter period later another literal frame, and one full
+     * period later the 0 ms frame again. */
+    render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, 0);
+    CHECK_FRAME(&frame, k_wave_full_50_0, 25);
+    render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, 507);
+    CHECK_FRAME(&frame, k_wave_full_50_507, 25);
+    render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, 2028);
+    CHECK_FRAME(&frame, k_wave_full_50_0, 25);
+
+    /* The crest moves toward the last pixel: the literal peak index is 6 at 0 ms and 8 at 126 ms. */
+    render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, 126);
+    {
+        size_t peak = 0;
+
+        for (size_t i = 1; i < 25; i++) {
+            if (max_channel(&frame, i) > max_channel(&frame, peak)) {
+                peak = i;
             }
         }
-        CHECK(lowest >= 64 && lowest <= 66);
+        CHECK(peak == 8);
+    }
 
-        /* The boundary pixel keeps the wave level: its unblended part never goes dark. */
-        render_source(&frame, src, &p, src->half, src->target, 0);
-        CHECK(!px_is(&frame, 12, 0, 0, 0));
+    /* A faster speed gives its own literal frames, and they repeat after the 500 ms period. */
+    {
+        pd_profile_t fast = solid_profile(PD_FX_TEMPERATURE, color, 100);
 
-        /* The bar animates, and it repeats after one period. */
-        render_source(&at0, src, &p, src->target, src->target, 0);
-        render_source(&at1, src, &p, src->target, src->target, period / 4u);
-        CHECK(!same_frame(&at0, &at1));
-        render_source(&at1, src, &p, src->target, src->target, period);
-        CHECK(same_frame(&at0, &at1));
-
-        /* The wave moves toward the last pixel: a short time later the pattern matches the old one shifted up. */
-        render_source(&at1, src, &p, src->target, src->target, period / 16u);
-        {
-            int up = 0, down = 0;
-            for (size_t i = 3; i < 22; i++) {
-                int d_up = max_channel(&at1, i) - max_channel(&at0, i - 1);
-                int d_down = max_channel(&at1, i) - max_channel(&at0, i + 1);
-                up += d_up < 0 ? -d_up : d_up;
-                down += d_down < 0 ? -d_down : d_down;
-            }
-            CHECK(up < down);
-        }
-
-        /* A faster speed gives a different frame at the same time, and the period follows the speed. */
-        {
-            pd_profile_t fast = solid_profile(src->fx, color, 100);
-            render_source(&at0, src, &p, src->target, src->target, 300);
-            render_source(&at1, src, &fast, src->target, src->target, 300);
-            CHECK(!same_frame(&at0, &at1));
-            render_source(&at0, src, &fast, src->target, src->target, 0);
-            render_source(&at1, src, &fast, src->target, src->target, pd_fx_period_ms(100));
-            CHECK(same_frame(&at0, &at1));
-        }
+        fast.rest = (pd_rgb_t){5, 9, 13};
+        render_source(&frame, &k_sources[0], &fast, 220.0f, 220.0f, 0);
+        CHECK_FRAME(&frame, k_wave_full_100_0, 25);
+        render_source(&frame, &k_sources[0], &fast, 220.0f, 220.0f, 300);
+        CHECK_FRAME(&frame, k_wave_full_100_300, 25);
+        render_source(&frame, &k_sources[0], &fast, 220.0f, 220.0f, 500);
+        CHECK_FRAME(&frame, k_wave_full_100_0, 25);
+        /* The same time at speed 50 is the other literal frame. */
+        render_source(&frame, &k_sources[0], &p, 220.0f, 220.0f, 300);
+        CHECK_FRAME(&frame, k_wave_full_50_300, 25);
     }
     printf("temperature wave ok\n");
 }
@@ -671,57 +1063,57 @@ static void test_temperature_wave(void)
 /*
  * Temperature effects: an unknown temperature and the ignored fill option.
  *
- * Justification. The contract is docs/DESIGN.md section 7: with an unknown actual temperature the whole bar
- * shows the profile `color` with the same wave and the same 25 percent floor, and both effects ignore
- * `fill`. The plausible defects are a flat or black bar when the temperature is unknown (the old effect
- * used a static fill), a missing floor on the fallback color, a rest color or a boundary that leaks into
- * the unknown bar, a progress fill that cuts the bar, and a known target that still shapes the unknown
- * bar. No existing test covers the wave and floor of the unknown bar or the fill option on the bed source.
+ * Contract: docs/API.md: with an unknown actual temperature the whole bar shows the profile `color` with
+ * the same wave and the same 25 percent floor, and both effects ignore `fill`. Defect caught: a flat or
+ * black bar, a missing floor, a rest color or boundary that leaks into the unknown bar, a progress fill
+ * that cuts the bar, or a known target that shapes the unknown bar. test_temperature_sources fixes one
+ * unknown frame at phase 0; only this test covers four phases, both targets, and the ignored fill option.
+ * The old test used the wave effect and a scaled() copy of engine arithmetic as its oracle.
  */
 static void test_temperature_unknown_and_fill(void)
 {
     pd_rgb_t color = {200, 100, 50};
+    pd_profile_t p = solid_profile(PD_FX_TEMPERATURE, color, 50);
+    pd_fx_frame_t frame;
 
-    for (size_t s = 0; s < 2; s++) {
-        const temp_source_t *src = &k_sources[s];
-        pd_profile_t p = solid_profile(src->fx, color, 50);
-        pd_fx_frame_t frame, other;
-        static const uint32_t times[] = {0u, 500u, 1234u, 1999u};
+    p.rest = (pd_rgb_t){9, 9, 9};
+    /* The unknown bar is the profile color on every pixel, waved, at each literal phase. */
+    static const struct {
+        uint32_t time_ms;          /* Render time of the case. */
+        const uint8_t (*px)[3];    /* Literal expected frame. */
+    } k_unknown[] = {
+        {0u, k_unknown_color_0},
+        {500u, k_unknown_color_500},
+        {1234u, k_unknown_color_1234},
+        {1999u, k_unknown_color_1999},
+    };
 
-        p.rest = (pd_rgb_t){9, 9, 9};
-        for (size_t t = 0; t < sizeof(times) / sizeof(times[0]); t++) {
-            int levels[25];
-            wave_levels(levels, times[t], 50);
-            /* The unknown bar is the profile color on every pixel, waved, with a known target of this source. */
-            render_source(&frame, src, &p, NAN, src->target, times[t]);
-            for (size_t i = 0; i < 25; i++) {
-                CHECK(px_is(&frame, i, scaled(color.r, levels[i]), scaled(color.g, levels[i]),
-                            scaled(color.b, levels[i])));
-            }
-            /* The target and the other heater do not change it. */
-            render_source(&other, src, &p, NAN, NAN, times[t]);
-            CHECK(same_frame(&frame, &other));
-        }
+    for (size_t k = 0; k < sizeof(k_unknown) / sizeof(k_unknown[0]); k++) {
+        uint32_t t = k_unknown[k].time_ms;
 
-        /* Both effects ignore fill: a fill profile with a known progress draws the same frame. */
-        for (int known = 0; known < 2; known++) {
-            pd_profile_t filled = p;
-            pd_fx_frame_t plain, with_fill;
-            float actual = known ? src->half : NAN;
-            pd_fx_params_t in = {.count = 25, .time_ms = 700, .progress = 47};
+        render_source(&frame, &k_sources[0], &p, NAN, 220.0f, t);
+        CHECK_FRAME(&frame, k_unknown[k].px, 25);
+        /* The target and the other heater do not change it. */
+        render_source(&frame, &k_sources[0], &p, NAN, NAN, t);
+        CHECK_FRAME(&frame, k_unknown[k].px, 25);
+    }
 
-            filled.fill = true;
-            if (src->fx == PD_FX_TEMPERATURE) {
-                in.nozzle = actual;
-                in.nozzle_target = src->target;
-            } else {
-                in.bed = actual;
-                in.bed_target = src->target;
-            }
-            pd_fx_render(&plain, &p, &in);
-            pd_fx_render(&with_fill, &filled, &in);
-            CHECK(same_frame(&plain, &with_fill));
-        }
+    /* Both effects ignore fill: a fill profile with known progress 47 draws the literal plain frame. Unknown progress
+     * disables the fill mask on its own, so these cases MUST pass a known progress to reach the temperature exemption. */
+    p.fill = true;
+    render_source_progress(&frame, &k_sources[0], &p, 130.0f, 220.0f, 700, 47);
+    CHECK_FRAME(&frame, k_half_700_fill, 25);
+    render_source_progress(&frame, &k_sources[0], &p, NAN, 220.0f, 700, 47);
+    CHECK_FRAME(&frame, k_unknown_700_fill, 25);
+    {
+        pd_profile_t bp = solid_profile(PD_FX_THERMOMETER, color, 50);
+
+        bp.rest = (pd_rgb_t){9, 9, 9};
+        bp.fill = true;
+        render_source_progress(&frame, &k_sources[1], &bp, 62.5f, 100.0f, 700, 47);
+        CHECK_FRAME(&frame, k_half_700_fill, 25);
+        render_source_progress(&frame, &k_sources[1], &bp, NAN, 100.0f, 700, 47);
+        CHECK_FRAME(&frame, k_unknown_700_fill, 25);
     }
     printf("temperature unknown and fill ok\n");
 }
@@ -729,7 +1121,7 @@ static void test_temperature_unknown_and_fill(void)
 /*
  * Cylon scanner: the bouncing head, the side the tail sits on, and the tail length.
  *
- * Justification. The contract is docs/DESIGN.md section 7: one lit head sweeps to the far end and
+ * Justification. The contract is docs/API.md (`cylon`): one lit head sweeps to the far end and
  * back once per period, with an exponential cooling tail of 3/32 of the bar behind it, raised to
  * 1/2.2 so the gamma stage of the output does not erase it. The plausible defects are a head that
  * only sweeps one way, a tail drawn ahead of the head instead of behind it, a missing inverse gamma
@@ -875,8 +1267,10 @@ static void test_chase_head(void)
         CHECK(head_index(&last) == 11);
         CHECK(last.px[0].r == 0);
         CHECK(head_index(&start) == 0);
-        CHECK(same_frame(&start, &first));
-        CHECK(start.px[11].r != 0);
+        /* One period later the whole frame is the literal 0 ms frame, tail included. */
+        CHECK_RED(&start, k_chase_head_0, 12);
+        CHECK_RED(&first, k_chase_head_0, 12);
+        CHECK(start.px[11].r == k_chase_head_0[11]);
     }
     printf("chase head ok\n");
 }
@@ -935,7 +1329,6 @@ static void test_chase_tail(void)
 static void test_twin_chase(void)
 {
     pd_profile_t twin = solid_profile(PD_FX_TWIN_CHASE, (pd_rgb_t){255, 255, 255}, 50);
-    pd_profile_t single = solid_profile(PD_FX_CHASE, (pd_rgb_t){255, 255, 255}, 50);
 
     /* At every exact head step the two heads are six pixels apart and both tails give eight lit pixels. */
     for (uint32_t k = 0; k < 12; k++) {
@@ -948,22 +1341,14 @@ static void test_twin_chase(void)
         CHECK(lit_pixels(&frame) == 8);
     }
 
-    /* Each pixel is the brighter of the two single-head frames half a ring apart. */
+    /* Every exact head step gives the literal two-head frame: the second head half a ring away and each
+     * pixel at the larger level of the two heads. */
     for (uint32_t k = 0; k < 12; k++) {
         pd_fx_frame_t frame;
-        pd_fx_frame_t a;
-        pd_fx_frame_t b;
         pd_fx_params_t in = {.count = 12, .time_ms = k * 169u, .progress = -1};
 
         pd_fx_render(&frame, &twin, &in);
-        pd_fx_render(&a, &single, &in);
-        in.time_ms += 1014u;
-        pd_fx_render(&b, &single, &in);
-        for (size_t i = 0; i < 12; i++) {
-            uint8_t want = a.px[i].r > b.px[i].r ? a.px[i].r : b.px[i].r;
-
-            CHECK(frame.px[i].r == want);
-        }
+        CHECK_RED(&frame, k_twin[k], 12);
     }
     printf("twin chase ok\n");
 }
@@ -1006,36 +1391,29 @@ static void test_rainbow_chase(void)
         CHECK(frame.px[4].g > 250);
     }
 
-    /* Phase 64 is (131, 255, 0): the four lit pixels keep the head red-to-green ratio within rounding. */
+    /* Phase 64 is hue 64: the literal frame shows the whole four-pixel trail in that one hue. */
     {
         pd_fx_frame_t frame;
         pd_fx_params_t in = {.count = 12, .time_ms = 507, .progress = -1};
 
         pd_fx_render(&frame, &profile, &in);
-        CHECK(px_is(&frame, 3, 131, 255, 0));
-        CHECK(lit_pixels(&frame) == 4);
-        for (size_t i = 0; i < 12; i++) {
-            int diff = (int)frame.px[i].r * 255 - 131 * (int)frame.px[i].g;
-
-            CHECK(frame.px[i].b == 0 && diff <= 128 && diff >= -128);
-        }
+        CHECK_FRAME(&frame, k_rainbow_chase_507, 12);
     }
 
-    /* The hue advances with the phase: three points of one lap show three different head colors. */
+    /* The hue advances with the phase: three points of one lap show the literal head colors red, hue 21,
+     * and hue 42. */
     {
-        pd_fx_frame_t a;
-        pd_fx_frame_t b;
-        pd_fx_frame_t c;
+        pd_fx_frame_t frame;
         pd_fx_params_t in = {.count = 12, .time_ms = 0, .progress = -1};
 
-        pd_fx_render(&a, &profile, &in);
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(px_is(&frame, 0, 255, 0, 0));
         in.time_ms = 169;
-        pd_fx_render(&b, &profile, &in);
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(px_is(&frame, 1, 255, 124, 0));
         in.time_ms = 338;
-        pd_fx_render(&c, &profile, &in);
-        CHECK(!px_is(&a, 0, b.px[1].r, b.px[1].g, b.px[1].b));
-        CHECK(!px_is(&b, 1, c.px[2].r, c.px[2].g, c.px[2].b));
-        CHECK(a.px[0].g < b.px[1].g && b.px[1].g < c.px[2].g);
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(px_is(&frame, 2, 255, 249, 0));
     }
     printf("rainbow chase ok\n");
 }
@@ -1120,60 +1498,51 @@ static void test_effects(void)
     }
 
     /*
-     * Wave with fill, and wave and rainbow direction. Contract: the UI preview (ui/src/lib/fx.ts) animates the effect
-     * on the done part of a fill bar and moves the wave crest and the rainbow from pixel 0 toward the last pixel. It
-     * fails if fill falls back to a static bar, if the effect leaks above the boundary, or if the wave or the rainbow
-     * runs toward pixel 0 again. The static fill test above cannot see these defects, because a static effect does
-     * not change over time, and test_effects checks only frame counts for the animated effects.
+     * Wave with fill and its direction. Contract: docs/API.md says a profile with fill runs the effect on the
+     * done part of the bar and `rest` fills the remainder, and the wave moves from pixel 0 toward the last
+     * pixel. Defect caught: fill falls back to a static bar, the effect leaks above the boundary, or the wave
+     * runs toward pixel 0. The static fill group above cannot see these because a static effect does not
+     * change over time; no other test renders a filled animated effect.
      */
     {
         pd_profile_t profile = solid_profile(PD_FX_WAVE, (pd_rgb_t){255, 255, 255}, 50);
         pd_fx_params_t start = {.count = 25, .time_ms = 0, .progress = 47};
         pd_fx_params_t later = start;
-        pd_fx_frame_t plain;
-        pd_fx_frame_t a;
         size_t peak_a = 0;
         size_t peak_b = 0;
-        bool moved = false;
-        later.time_ms = pd_fx_period_ms(50) / 8u;
-        /* Unfilled frames: the crest moves toward higher pixel indexes. */
-        pd_fx_render(&a, &profile, &start);
-        pd_fx_render(&plain, &profile, &later);
+
+        later.time_ms = 253;
+        /* The literal crest positions are 6 at 0 ms and 9 at 253 ms. */
+        pd_fx_render(&frame, &profile, &start);
         for (size_t i = 1; i < 25; i++) {
-            if (a.px[i].r > a.px[peak_a].r) peak_a = i;
-            if (plain.px[i].r > plain.px[peak_b].r) peak_b = i;
+            if (frame.px[i].r > frame.px[peak_a].r) peak_a = i;
         }
-        CHECK(peak_b > peak_a && peak_b - peak_a <= 4);
-        /* Filled frame: the done part matches the unfilled wave and animates; the rest stays the rest color. */
+        CHECK(peak_a == 6);
+        pd_fx_render(&frame, &profile, &later);
+        for (size_t i = 1; i < 25; i++) {
+            if (frame.px[i].r > frame.px[peak_b].r) peak_b = i;
+        }
+        CHECK(peak_b == 9);
+        /* The filled frame is the literal vector: the done part waves, pixel 11 is the 47 percent boundary,
+         * and the rest is (1,2,3). */
         profile.fill = true;
         profile.rest = (pd_rgb_t){1, 2, 3};
         pd_fx_render(&frame, &profile, &later);
-        for (size_t i = 0; i < 11; i++) {
-            CHECK(px_is(&frame, i, plain.px[i].r, plain.px[i].g, plain.px[i].b));
-            moved = moved || frame.px[i].r != a.px[i].r;
-        }
-        CHECK(moved);
-        for (size_t i = 12; i < 25; i++) {
-            CHECK(px_is(&frame, i, 1, 2, 3));
-        }
+        CHECK_FRAME(&frame, k_wave_fill_253, 25);
     }
 
     /*
-     * Rainbow direction, justified by the contract above: the preview moves the rainbow toward the last pixel, and a
-     * rainbow that runs toward pixel 0 again fails here. A phase step of 32 on 16 pixels (16 hue steps each) shifts
-     * the pattern exactly 2 pixels up. No other test compares rainbow frames over time.
+     * Rainbow direction. Contract: the rainbow moves from pixel 0 toward the last pixel, and a phase step of
+     * 32 on 16 pixels (16 hue steps each) shifts the pattern exactly two pixels up. Defect caught: a rainbow
+     * that runs toward pixel 0, or a per-pixel hue that does not follow the phase. No other test compares
+     * rainbow frames over time; the literal frame fixes every pixel of the shifted pattern.
      */
     {
         pd_profile_t profile = solid_profile(PD_FX_RAINBOW, (pd_rgb_t){255, 255, 255}, 50);
-        pd_fx_params_t start = {.count = 16, .time_ms = 0, .progress = -1};
-        pd_fx_params_t later = start;
-        pd_fx_frame_t a;
-        later.time_ms = (pd_fx_period_ms(50) * 32u + 255u) / 256u;
-        pd_fx_render(&a, &profile, &start);
+        pd_fx_params_t later = {.count = 16, .time_ms = 254, .progress = -1};
+
         pd_fx_render(&frame, &profile, &later);
-        for (size_t i = 0; i + 2 < 16; i++) {
-            CHECK(px_is(&frame, i + 2, a.px[i].r, a.px[i].g, a.px[i].b));
-        }
+        CHECK_FRAME(&frame, k_rainbow_16_254, 16);
     }
 
     /* A fill profile without a known progress ignores the rest color. */
@@ -1190,7 +1559,11 @@ static void test_effects(void)
         }
     }
 
-    /* A count of 0 renders nothing, and a large count is clamped to the strip size. */
+    /* A count of 0 renders nothing, and a count of 200 is clamped to the documented 100-LED strip. The
+     * literal capacity is the contract value from docs/API.md (`light.led_count` is 1..100); the production
+     * constant sizes the frame buffer only. Defect caught: a clamp that follows a changed production
+     * constant, writes past the strip, or drops the last valid pixel. No other test renders an oversized
+     * count. */
     {
         pd_profile_t profile = solid_profile(PD_FX_STATIC, color, 50);
         pd_fx_params_t zero = {.count = 0, .time_ms = 0, .progress = -1};
@@ -1198,8 +1571,8 @@ static void test_effects(void)
         pd_fx_render(&frame, &profile, &zero);
         CHECK(frame.count == 0);
         pd_fx_render(&frame, &profile, &big);
-        CHECK(frame.count == PD_LED_MAX);
-        CHECK(px_is(&frame, PD_LED_MAX - 1, 10, 20, 30));
+        CHECK(frame.count == 100);
+        CHECK(px_is(&frame, 99, 10, 20, 30));
     }
 
     /* An unknown effect value falls back to the static color. */
@@ -1277,30 +1650,22 @@ static void test_effective_speed(void)
     printf("effective speed ok\n");
 }
 
-static int frames_equal(const pd_fx_frame_t *a, const pd_fx_frame_t *b)
-{
-    return a->count == b->count && memcmp(a->px, b->px, a->count * sizeof(a->px[0])) == 0;
-}
-
+/*
+ * Contract: pd_fx_clock_tick returns the monotonic time while the effect and the speed stay the same, so
+ * the animation does not drift without a speed change. Defect caught: an offset applied on the first tick
+ * or on every tick of an unchanged speed, which makes the bar step on every frame. No other test covers
+ * the unchanged clock; the continuity test below changes the speed and cannot see a constant offset.
+ */
 static void test_clock_unchanged(void)
 {
-    /* While the speed never changes, the clock gives the same frames as the monotonic time. */
+    /* The returned animation time is the literal monotonic input time. */
     for (int fx = 0; fx < PD_FX_COUNT; fx++) {
-        pd_profile_t profile = solid_profile((pd_fx_t)fx, (pd_rgb_t){200, 100, 50}, 37);
         pd_fx_clock_t clock;
-        pd_fx_frame_t plain;
-        pd_fx_frame_t clocked;
-        pd_fx_params_t a = {.count = 25, .time_ms = 0, .progress = -1};
-        pd_fx_params_t b = {.count = 25, .time_ms = 0, .progress = -1};
         int same = 1;
 
         memset(&clock, 0, sizeof(clock));
         for (uint32_t t = 123456; t < 123456 + 20000; t += 33) {
-            a.time_ms = t;
-            b.time_ms = pd_fx_clock_tick(&clock, t, (pd_fx_t)fx, 37);
-            pd_fx_render(&plain, &profile, &a);
-            pd_fx_render(&clocked, &profile, &b);
-            same = same && b.time_ms == t && frames_equal(&plain, &clocked);
+            same = same && pd_fx_clock_tick(&clock, t, (pd_fx_t)fx, 37) == t;
         }
         CHECK(same);
     }
@@ -1324,15 +1689,36 @@ static void test_clock_unchanged(void)
     printf("clock unchanged ok\n");
 }
 
-/* Cycle length of an effect at a speed, as the tests expect it. */
-static uint32_t test_cycle(pd_fx_t fx, uint8_t speed)
-{
-    uint32_t period = pd_fx_period_ms(speed);
+/*
+ * Literal cycle lengths of the effects that the continuity test drives: the documented animation period
+ * at each speed, and for the strobe the flash period max(334, period / 6). These are test data, not a
+ * call to pd_fx_period_ms, so a broken period table cannot move the expected cycle with it.
+ */
+static const struct {
+    uint8_t speed;      /* Profile speed of the row. */
+    uint32_t period;    /* Animation period of the row in milliseconds. */
+    uint32_t flash;     /* Strobe flash period of the row in milliseconds. */
+} k_cycles[] = {
+    {20u, 4699u, 783u},
+    {25u, 4085u, 680u},
+    {36u, 3002u, 500u},
+    {52u, 1918u, 334u},
+    {60u, 1533u, 334u},
+    {68u, 1225u, 334u},
+    {84u, 783u, 334u},
+    {90u, 662u, 334u},
+    {100u, 500u, 334u},
+};
 
-    if (fx == PD_FX_STROBE) {
-        return period / 6u < 334u ? 334u : period / 6u;
+/* Returns the literal cycle length of one effect at one tested speed, or 0 when the row is absent. */
+static uint32_t literal_cycle(pd_fx_t fx, uint8_t speed)
+{
+    for (size_t i = 0; i < sizeof(k_cycles) / sizeof(k_cycles[0]); i++) {
+        if (k_cycles[i].speed == speed) {
+            return fx == PD_FX_STROBE ? k_cycles[i].flash : k_cycles[i].period;
+        }
     }
-    return period;
+    return 0;
 }
 
 /* Smallest distance between two cycle fractions, 0..0.5. */
@@ -1350,14 +1736,12 @@ static double circ_delta(double a, double b)
 }
 
 /*
- * Justification (changed list). The contract is docs/DESIGN.md section 7: the two temperature effects animate
- * with the wave period, so a speed change (a fan that follows speed_fan) must keep their position in the
- * cycle like the other animated effects. The plausible defect is a missing cycle length for them in the
- * clock, which makes the wave jump on every speed step. No existing test covers it: the list held only the
- * seven older animated effects, and the old temperature effects had no cycle.
- *
- * The chase effects use the same one-lap cycle, so they are in the list too: a missing cycle length in
- * cycle_ms() would make the head jump on a speed change.
+ * Contract: pd_fx_clock_tick keeps the position inside the effect cycle when the speed changes, for every
+ * animated effect, so a fan that follows speed_fan does not make the bar jump. The cycle is the animation
+ * period, or the strobe flash period. Defect caught: a missing or wrong cycle length for an effect, a
+ * proportional position that is not carried across the change, or a strobe change that adds a flash.
+ * No other test covers a speed change; test_clock_unchanged holds the speed fixed. The expected cycle
+ * lengths below are literal test data.
  */
 static void test_clock_continuity(void)
 {
@@ -1386,8 +1770,14 @@ static void test_clock_continuity(void)
             /* Each speed lasts a random-ish number of frames. */
             for (int i = 0; i < 17 + (int)(seg % 5) * 11; i++, t += 33) {
                 uint8_t speed = speeds[seg];
-                uint32_t cycle = test_cycle(fx, speed);
-                uint32_t anim = pd_fx_clock_tick(&clock, t, fx, speed);
+                uint32_t cycle = literal_cycle(fx, speed);
+                uint32_t anim;
+
+                if (cycle == 0) {
+                    CHECK(!"speed missing from k_cycles");
+                    break;
+                }
+                anim = pd_fx_clock_tick(&clock, t, fx, speed);
                 double frac = (double)(anim % cycle) / (double)cycle;
 
                 if (last_frac >= 0.0) {
@@ -1424,66 +1814,28 @@ static void test_clock_continuity(void)
         CHECK(changes >= 8);
         CHECK(max_step_ok);
         if (fx == PD_FX_BREATHING) {
-            /* The change must not step more than the steepest steady frame at the fastest speed, plus rounding. */
-            pd_profile_t fast = solid_profile(PD_FX_BREATHING, (pd_rgb_t){255, 255, 255}, 100);
-            pd_fx_params_t at = {.count = 25, .time_ms = 0, .progress = -1};
-            pd_fx_frame_t ref;
-            int steady = 0;
-            int prev = -1;
-
-            for (uint32_t ms = 0; ms < 5000; ms += 33) {
-                at.time_ms = ms;
-                pd_fx_render(&ref, &fast, &at);
-                if (prev >= 0) {
-                    int d = (int)ref.px[0].r - prev;
-                    steady = (d < 0 ? -d : d) > steady ? (d < 0 ? -d : d) : steady;
-                }
-                prev = ref.px[0].r;
-            }
-            CHECK(steady > 40 && steady < 70);
-            CHECK(max_level_jump <= steady + 3);
+            /* The change must not step more than the literal steepest steady frame at speed 100, which is
+             * 53 of 255 per 33 ms, plus rounding. */
+            CHECK(max_level_jump <= 53 + 3);
         }
     }
 
-    /* Rendered check for every effect: the frame right after a speed change stays near the frame before it. */
-    for (size_t k = 0; k < sizeof(fxs) / sizeof(fxs[0]); k++) {
-        pd_fx_t fx = fxs[k];
-        pd_profile_t profile = solid_profile(fx, (pd_rgb_t){255, 255, 255}, 20);
+    /* The aligned animation time reaches the renderer: at 1000 ms the wave runs at speed 20, and at
+     * 1033 ms the speed rises to 80, where the documented scaling puts the position 192 ms into the new
+     * cycle. The literal frame fixes every pixel of that aligned wave; a missing cycle length leaves the
+     * time at 1033 ms and fails. */
+    {
         pd_fx_clock_t clock;
         pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1};
-        pd_fx_frame_t before;
-        pd_fx_frame_t after;
-        pd_fx_frame_t expect;
-        int worst = 0;
+        pd_profile_t profile = solid_profile(PD_FX_WAVE, (pd_rgb_t){255, 255, 255}, 80);
+        pd_fx_frame_t frame;
 
-        if (fx == PD_FX_STROBE) {
-            continue; /* A pulse train has no smooth level to compare. */
-        }
-        for (uint32_t start = 1000; start < 1000 + 9000; start += 97) {
-            memset(&clock, 0, sizeof(clock));
-            /* Run at speed 20 until start, change to 80 at start + 33. */
-            in.time_ms = pd_fx_clock_tick(&clock, start, fx, 20);
-            profile.speed = 20;
-            pd_fx_render(&before, &profile, &in);
-            in.time_ms = pd_fx_clock_tick(&clock, start + 33, fx, 80);
-            profile.speed = 80;
-            pd_fx_render(&after, &profile, &in);
-            /* The frame the old speed would show one frame later: the changed speed may move at most one step further. */
-            in.time_ms = start + 33;
-            profile.speed = 20;
-            pd_fx_render(&expect, &profile, &in);
-            for (size_t i = 0; i < 25; i++) {
-                int dr = (int)after.px[i].r - expect.px[i].r;
-                int dg = (int)after.px[i].g - expect.px[i].g;
-                int db = (int)after.px[i].b - expect.px[i].b;
-                int d = (dr < 0 ? -dr : dr) + (dg < 0 ? -dg : dg) + (db < 0 ? -db : db);
-                if (d > worst) {
-                    worst = d;
-                }
-            }
-        }
-        /* Without alignment the effects would differ by hundreds. With it only the rounding step stays. */
-        CHECK(worst <= 3 * 40);
+        memset(&clock, 0, sizeof(clock));
+        (void)pd_fx_clock_tick(&clock, 1000, PD_FX_WAVE, 20);
+        in.time_ms = pd_fx_clock_tick(&clock, 1033, PD_FX_WAVE, 80);
+        CHECK(in.time_ms == 192);
+        pd_fx_render(&frame, &profile, &in);
+        CHECK_FRAME(&frame, k_clock_wave_80_1033, 25);
     }
     printf("clock continuity ok\n");
 }
@@ -1523,18 +1875,6 @@ static int frame_symmetric(const pd_fx_frame_t *frame)
         }
     }
     return 1;
-}
-
-static size_t spark_count(const pd_fx_music_state_t *st, size_t count)
-{
-    size_t lit = 0;
-
-    for (size_t i = 0; i < count; i++) {
-        if (st->spark_level[i] != 0u) {
-            lit++;
-        }
-    }
-    return lit;
 }
 
 /*
@@ -1973,11 +2313,13 @@ static void test_music_bloom(void)
 }
 
 /*
- * Invariants: each new beat starts a symmetric ring at the center, travel takes about 600 ms at speed 1 and
- * 250 ms at speed 100, the effect keeps at most four slots with the oldest replaced, and birth brightness
- * is at least 50 percent. Plausible defects: a ring that moves only one way, a travel time that ignores the
- * speed, a fifth ring that overwrites a live younger ring, or a birth level below the minimum. No existing
- * test renders rings; test_music_beat covers only the beat flash.
+ * Contract: docs/API.md: `rings` sends a symmetric ring from the center outward on each beat, travel takes
+ * about 600 ms at speed 1 and 250 ms at speed 100, the effect keeps four rings with the oldest replaced,
+ * and birth brightness is at least 50 percent. Defect caught: a ring that moves only one way, a travel
+ * time that ignores the speed, a fifth ring that overwrites a younger ring, or a birth level below the
+ * minimum. No other test renders rings; test_music_beat covers only the beat flash. The replacement case
+ * reads the rendered pixels after the fifth beat, not the private ring slots, so a different correct
+ * storage representation cannot fail it.
  */
 static void test_music_rings(void)
 {
@@ -2027,29 +2369,21 @@ static void test_music_rings(void)
     CHECK(seen >= 200 && seen <= 300);
     printf("music rings speed 100 travel %u ms\n", (unsigned)seen);
 
-    /* A new ring replaces the oldest slot, so the effect keeps at most four rings. */
+    /* The fifth beat replaces the oldest ring: after five beats 100 ms apart at speed 1 the visible
+     * pattern at 420 ms is the literal frame. A ring from the first beat would still be bright at distance
+     * 8 (pixels 4 and 20); both are the glow in the literal frame, so a replacement that overwrote a
+     * younger ring fails here. */
     m.speed = 1;
     memset(&st, 0, sizeof(st));
     in = sound(255, 0);
     pd_fx_music(&frame, 25, &m, &in, 0, &st);
     for (uint32_t beat = 1; beat <= 5; beat++) {
         in.beat_seq = beat;
-        pd_fx_music(&frame, 25, &m, &in, 10u * beat, &st);
+        pd_fx_music(&frame, 25, &m, &in, 10u + 100u * (beat - 1u), &st);
     }
-    {
-        size_t active = 0;
-
-        for (size_t k = 0; k < 4; k++) {
-            if (st.rings[k].active) {
-                active++;
-            }
-        }
-        CHECK(active == 4);
-        CHECK(st.ring_next == 1);
-        /* The newest ring took the slot of the oldest ring. */
-        CHECK(st.rings[0].birth_ms == 50);
-        CHECK(st.rings[1].birth_ms == 20);
-    }
+    pd_fx_music(&frame, 25, &m, &in, 420, &st);
+    CHECK_FRAME(&frame, k_rings_5beats_420, 25);
+    CHECK(px_is(&frame, 4, 51, 51, 51) && px_is(&frame, 20, 51, 51, 51));
 
     /* A ring keeps at least half brightness even when the level at birth is zero. */
     memset(&st, 0, sizeof(st));
@@ -2071,11 +2405,12 @@ static void test_music_rings(void)
 }
 
 /*
- * Invariants: the center pixel follows the current loudness, older values move outward at about 10 pixels
- * per second at speed 1 and 30 at speed 100, and the hue moves by loudness * 170 / 255 while the value
- * follows loudness. Plausible defects: a stream that never shifts, a push rate that ignores speed, a hue
- * that is fixed or inverted, or a value that ignores loudness. No existing test renders flow; the level
- * test covers a different one-sided renderer.
+ * Contract: docs/API.md: `flow` streams loudness colors from the center outward; the center pixel follows
+ * the current loudness, older values move outward at about 10 pixels per second at speed 1 and 30 at speed
+ * 100, and the hue moves by loudness * 170 / 255 while the value follows loudness. Defect caught: a stream
+ * that never shifts, a push rate that ignores the speed, a hue that is fixed or inverted, or a value that
+ * ignores loudness. No other test renders flow; the level test covers a different one-sided renderer. The
+ * push-rate cases read the displaced rendered pixels, not the private history array.
  */
 static void test_music_flow(void)
 {
@@ -2127,23 +2462,29 @@ static void test_music_flow(void)
     pd_fx_music(&frame, 25, &m, &in, 200, &st);
     CHECK(px_is(&frame, 14, 64, 62, 0));
 
-    /* Over a longer window the history moves ten pixels in one second at speed 1 and thirty per second at speed 100. */
+    /* Over a longer window the loudness value reaches distance 10 in one second at speed 1 and distance 3
+     * in 100 ms at speed 100. The displaced value is visible at the right-side pixel 12 + d and at its
+     * mirror; the next distance outward is the glow. */
     m = make_music(PD_MFX_FLOW, (pd_rgb_t){255, 0, 0}, 1, 1);
     memset(&st, 0, sizeof(st));
     in = sound(255, 0);
     pd_fx_music(&frame, 25, &m, &in, 0, &st);
     in.level = 0;
     pd_fx_music(&frame, 25, &m, &in, 1000, &st);
-    CHECK(st.flow_hist[10] == 64);
-    printf("music flow speed 1 rate %u px/s\n", (unsigned)(10u * 1000u / 1000u));
+    CHECK(px_is(&frame, 22, 64, 62, 0));
+    CHECK(px_is(&frame, 2, 64, 62, 0));
+    CHECK(px_is(&frame, 23, 51, 0, 0));
+    printf("music flow speed 1 rate 10 px/s\n");
     m.speed = 100;
     memset(&st, 0, sizeof(st));
     in = sound(255, 0);
     pd_fx_music(&frame, 25, &m, &in, 0, &st);
     in.level = 0;
     pd_fx_music(&frame, 25, &m, &in, 100, &st);
-    CHECK(st.flow_hist[3] == 64);
-    printf("music flow speed 100 rate %u px/s\n", (unsigned)(3u * 1000u / 100u));
+    CHECK(px_is(&frame, 15, 64, 62, 0));
+    CHECK(px_is(&frame, 9, 64, 62, 0));
+    CHECK(px_is(&frame, 16, 51, 0, 0));
+    printf("music flow speed 100 rate 30 px/s\n");
 
     /* The even count mirrors around the middle pair. */
     memset(&st, 0, sizeof(st));
@@ -2154,57 +2495,62 @@ static void test_music_flow(void)
 }
 
 /*
- * Invariants: the spark generator is deterministic for the same input, a loud frame spawns level / 64
- * sparks, each new beat adds six sparks, and sparks fade to the glow at the release speed. Plausible
- * defects: a generator seeded from a global or the clock, a missing or repeated beat burst, a spawn count
- * off by one, or sparks that never clear. No existing test renders spark; the glow test covers only the
- * empty frame.
+ * Contract: docs/API.md: `spark` shows random sparks, denser when loud, with a burst on each beat. The
+ * generator is deterministic for the same input state, a loud frame spawns level / 64 sparks, each new
+ * beat adds six sparks, and sparks fade to the glow at the release speed. Defect caught: a generator
+ * seeded from a global or the clock, a missing or repeated beat burst, a spawn count off by one, or
+ * sparks that never clear. No other test renders spark; the glow test covers only the empty frame. The
+ * counts read rendered pixels above the glow and the literal frames fix the exact deterministic pixels,
+ * not the private spark arrays.
  */
 static void test_music_spark(void)
 {
     pd_fx_frame_t a;
-    pd_fx_frame_t b;
-    pd_fx_music_state_t sa;
-    pd_fx_music_state_t sb;
+    pd_fx_music_state_t st;
     pd_music_t m = make_music(PD_MFX_SPARK, (pd_rgb_t){255, 255, 255}, 100, 50);
     pd_audio_level_t in = sound(0, 0);
 
-    /* Two renderers with the same input make the same random sparks. */
-    memset(&sa, 0, sizeof(sa));
-    memset(&sb, 0, sizeof(sb));
-    for (uint32_t t = 0; t <= 500; t += 10) {
+    /* One state through the level ramp gives the literal frames at 0, 100, and 200 ms. */
+    memset(&st, 0, sizeof(st));
+    for (uint32_t t = 0; t <= 200; t += 10) {
         in.level = (uint8_t)((t / 10u) * 13u);
         in.beat_seq = t / 100u;
-        pd_fx_music(&a, 25, &m, &in, t, &sa);
-        pd_fx_music(&b, 25, &m, &in, t, &sb);
-        CHECK(a.count == b.count);
-        CHECK(memcmp(a.px, b.px, a.count * sizeof(a.px[0])) == 0);
+        pd_fx_music(&a, 25, &m, &in, t, &st);
+        if (t == 0) {
+            CHECK_FRAME(&a, k_spark_seq_0, 25);
+        }
+        if (t == 100) {
+            CHECK_FRAME(&a, k_spark_seq_100, 25);
+        }
+        if (t == 200) {
+            CHECK_FRAME(&a, k_spark_seq_200, 25);
+        }
     }
 
     /* A loud frame spawns three sparks, and a new beat adds six more. */
-    memset(&sa, 0, sizeof(sa));
+    memset(&st, 0, sizeof(st));
     in = sound(255, 0);
-    pd_fx_music(&a, 100, &m, &in, 0, &sa);
-    CHECK(spark_count(&sa, 100) == 3);
-    memset(&sa, 0, sizeof(sa));
+    pd_fx_music(&a, 100, &m, &in, 0, &st);
+    CHECK(lit_above_glow(&a) == 3);
+    memset(&st, 0, sizeof(st));
     in = sound(0, 0);
-    pd_fx_music(&a, 100, &m, &in, 0, &sa);
-    CHECK(spark_count(&sa, 100) == 0);
+    pd_fx_music(&a, 100, &m, &in, 0, &st);
+    CHECK(lit_above_glow(&a) == 0);
     in.beat_seq = 1;
-    pd_fx_music(&a, 100, &m, &in, 10, &sa);
-    CHECK(spark_count(&sa, 100) == 6);
+    pd_fx_music(&a, 100, &m, &in, 10, &st);
+    CHECK(lit_above_glow(&a) == 6);
 
     /* Without new sparks the beat burst fades to the glow at the release speed. */
-    memset(&sa, 0, sizeof(sa));
+    memset(&st, 0, sizeof(st));
     in = sound(0, 0);
-    pd_fx_music(&a, 25, &m, &in, 0, &sa);
+    pd_fx_music(&a, 25, &m, &in, 0, &st);
     in.beat_seq = 1;
-    pd_fx_music(&a, 25, &m, &in, 10, &sa);
-    CHECK(spark_count(&sa, 25) == 6);
+    pd_fx_music(&a, 25, &m, &in, 10, &st);
+    CHECK(lit_above_glow(&a) == 6);
     for (uint32_t t = 20; t <= 210; t += 10) {
-        pd_fx_music(&a, 25, &m, &in, t, &sa);
+        pd_fx_music(&a, 25, &m, &in, t, &st);
     }
-    CHECK(spark_count(&sa, 25) == 0);
+    CHECK(lit_above_glow(&a) == 0);
     for (size_t i = 0; i < 25; i++) {
         CHECK(px_is(&a, i, 51, 51, 51));
     }

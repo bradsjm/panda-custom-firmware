@@ -24,6 +24,19 @@
 
 /** Returns a result with status and reason. */
 pwr_result_t pwr_result_make(uint16_t status, pwr_reason_t reason);
+/**
+ * Returns true when the owner must flush the due records before it reports result. True only for a successful
+ * command that changed the relay: an off write is due at once, and its outcome is part of the result.
+ */
+bool pwr_command_commit_first(pwr_result_t result, const pwr_effects_t *fx);
+/**
+ * Returns the result of a command after the owner applied fx and flushed the due writes. relay_off_ok is
+ * pwr_persist_relay_ok() after the flush; energy_ok and settings_ok are the outcomes of an energy reset and a
+ * settings save. A successful command becomes 503 PERSIST_FAILED when a required write failed. A failed on
+ * write is not an error: the relay is on and the record retries.
+ */
+pwr_result_t pwr_command_final_result(pwr_result_t result, const pwr_effects_t *fx, bool relay_off_ok,
+                                      bool energy_ok, bool settings_ok);
 
 /** Initializes the logic from settings and the boot records and applies the boot policy into l->boot_effects. */
 void pwr_logic_init(pwr_logic_t *l, const pwr_settings_t *settings, const pwr_boot_records_t *records, int64_t now_us);

@@ -119,6 +119,10 @@ static void fill_text(char *dst, size_t cap)
 }
 
 // Checks the factory defaults and the exact root member set of a heater settings document.
+// Test justification. Contract: products/breath/API.md "Native settings member" and breath_settings.h. Defect that
+// fails the test: a default that differs from the contract (target 55 C, purge 300 s, stored session 8 h, filter life
+// 300 h, schema version 1) or a root member set that differs. No stronger test: this is the only case that checks the
+// factory defaults before any patch. The expected numbers are literals, so a changed production default fails here.
 static void test_defaults(void)
 {
     static const char *const keys[] = {"version", "device", "wifi", "source", "printer", "ha", "heater"};
@@ -143,12 +147,13 @@ static void test_defaults(void)
     CHECK(s.printer.source == PD_SRC_BAMBU);
     CHECK(s.printer.auto_address);
     CHECK(s.printer.pr_serial[0] == '\0' && s.printer.pr_ip[0] == '\0');
-    // The heater section takes the contract 7.1 defaults.
-    CHECK(s.heater.version == BREATH_SETTINGS_VERSION);
-    CHECK(s.heater.target_c == BREATH_TARGET_DEFAULT_C);
-    CHECK(s.heater.purge_s == BREATH_PURGE_DEFAULT_S);
-    CHECK(s.heater.session_h == BREATH_SESSION_DEFAULT_H);
-    CHECK(s.heater.filter_life_h == BREATH_FILTER_LIFE_DEFAULT_H);
+    // The heater section takes the defaults of products/breath/API.md "Native settings member": target 55 C, purge
+    // 300 s, stored session 8 h, filter life 300 h. The member schema version is 1 (breath_settings.h).
+    CHECK(s.heater.version == 1);
+    CHECK(s.heater.target_c == 55);
+    CHECK(s.heater.purge_s == 300);
+    CHECK(s.heater.session_h == 8);
+    CHECK(s.heater.filter_life_h == 300);
     json = pd_settings_to_json(false);
     CHECK(json != NULL && root_keys_are(json, keys, sizeof(keys) / sizeof(keys[0])));
     free(json);
@@ -209,6 +214,10 @@ static void test_core_patches(void)
 }
 
 // Checks the source rule: Bambu and none apply, Home Assistant and DDP are refused.
+// Test justification. Contract: products/breath/API.md shared printer section: Bambu or none only. Defect that fails
+// the test: a refused source (ddp, ha, cloud) is accepted, a refused patch changes the record, or an accepted source
+// is not stored. No stronger test: test_nested_printer_source covers the nested member only. The refusal text is not a
+// stable value, so only the error result, the clear change mask, and the unchanged record are asserted.
 static void test_source_rules(void)
 {
     uint32_t mask = 0;   // Changed groups of the last patch.
@@ -223,7 +232,6 @@ static void test_source_rules(void)
     // A patch that names only a refused source must fail and keep the whole record.
     CHECK(apply("{\"source\":\"ddp\",\"device\":{\"lang\":\"zh\"}}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
     CHECK(mask == 0 && err[0] != '\0');
-    CHECK(strstr(err, "source must be one of: none, bambu") != NULL);
     CHECK(apply("{\"source\":\"ha\"}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
     CHECK(mask == 0 && err[0] != '\0');
     CHECK(apply("{\"source\":\"cloud\"}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
@@ -289,6 +297,10 @@ static void test_printer_binding(void)
 }
 
 // U-5: the nested printer source of amendment U10 applies, and a refused nested value changes nothing.
+// Test justification. Contract: products/breath/API.md, the nested printer source. Defect that fails the test: a
+// nested source is ignored, a refused nested value still changes the stored source, or a nested source and a binding
+// change do not apply together. No stronger test: the root source cases do not send the nested member. The refusal is
+// checked by the error result, the clear change mask, and the stored source, not by its text.
 static void test_nested_printer_source(void)
 {
     uint32_t mask = 0;   // Changed groups of the last patch.
@@ -307,7 +319,7 @@ static void test_nested_printer_source(void)
     CHECK(strcmp(s.printer.pr_serial, "01P00A") == 0);
     // The heater accepts Bambu or none only in the nested form too.
     CHECK(apply("{\"printer\":{\"source\":\"ha\"}}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(mask == 0 && strstr(err, "printer.source must be one of: none, bambu") != NULL);
+    CHECK(mask == 0 && err[0] != '\0');
     pd_settings_get(&s);
     CHECK(s.printer.source == PD_SRC_NONE);
     // One patch may carry the nested source and a binding change.

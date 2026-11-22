@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure output-test state machine, admission rules, and the request queue with completion slots. Standard C only;
- * no FreeRTOS, no GPIO, no timer, no logging. The owner task executes the effects in breath_effects_t.
+ * Pure heater admission and driver-failure rules, the request queue with completion slots, and the owner state
+ * machine. Standard C only; no FreeRTOS, no GPIO, no timer, no logging. The owner task executes the effects in
+ * breath_effects_t.
  * Owner: Breath product. Contract: contract.md sections 6.3, 6.4, 7.2, 8, and 10 slice 2.
  */
 #pragma once
@@ -20,34 +21,6 @@
 
 /** Slot value of a producer that does not wait for a result. */
 #define BREATH_SLOT_NONE 0xFFFFu
-
-/** One output-test state machine. */
-typedef struct {
-    breath_output_state_t state; /**< Current state. */
-    bool heater_on;              /**< The requested heater level is high. */
-    bool blower_on;              /**< The requested blower level is high. */
-    bool led_on;                 /**< The requested LED level is high. */
-    int8_t led_gpio;             /**< Selected LED GPIO, -1 for none. */
-    bool pulse_consumed;         /**< The single pulse of this boot is used. */
-    bool locked;                 /**< A fault locked the owner for this boot. */
-    bool lock_after_postrun;     /**< The post-run must end in the locked state. */
-    bool driver_fault;           /**< An output driver fault is latched. */
-    bool ota_active;             /**< OTA closed admission. */
-    bool deadline_ready;         /**< Last observed deadline readiness. */
-    bool watchdog_ready;         /**< Last observed watchdog readiness. */
-    bool driver_ok;              /**< Last observed driver readiness. */
-    bool sensor_inhibit;         /**< Last observed thermistor inhibit. */
-    uint32_t test_sequence;      /**< Number of started tests. */
-    uint64_t led_deadline_us;    /**< Absolute LED deadline. */
-    uint64_t blower_deadline_us; /**< Absolute blower deadline or post-run end. */
-    uint64_t heater_deadline_us; /**< Absolute heater pulse deadline. */
-    uint64_t prerun_end_us;      /**< Absolute end of the blower pre-run. */
-    uint32_t pulse_duration_ms;  /**< Requested pulse duration. */
-    uint32_t pulse_target_c;     /**< Requested target in degrees C, 0 for none. */
-    uint64_t postrun_start_us;   /**< Time the heater turned off and the post-run began. */
-    breath_stop_reason_t last_stop; /**< Reason of the latest stop. */
-    breath_test_report_t test;   /**< Running or latest test. */
-} breath_logic_t;
 
 /** Phase of one completion slot. */
 typedef enum {
@@ -95,33 +68,12 @@ typedef enum {
     BREATH_WAIT_STALE        /**< The ticket does not match the slot: *out holds 503. */
 } breath_wait_t;
 
-/** Initializes the state machine in idle, with no test and no consumed pulse. */
-void breath_logic_init(breath_logic_t *state, uint64_t now_us);
-/**
- * Admits and starts one request. Returns 400 for bad arguments, 409 for an active test, a locked owner, a used
- * pulse, a thermistor inhibit, or OTA, and 503 for missing deadline, watchdog, or driver readiness. Timed tests
- * return 202 after their start. fx is cleared first and holds only the requested changes.
- */
-breath_result_t breath_logic_request(breath_logic_t *state, const breath_request_t *request,
-                                     const breath_inputs_t *inputs, uint64_t now_us, breath_effects_t *fx);
-/** Runs the time rules: pre-run, pulse completion, post-run completion, LED end, blower end, and aborts. */
-void breath_logic_step(breath_logic_t *state, const breath_inputs_t *inputs, uint64_t now_us,
-                       breath_effects_t *fx);
-/** Applies an OTA admission change. A running pulse aborts, the LEDs turn off, and a blower post-run is preserved. */
-void breath_logic_ota(breath_logic_t *state, bool active, uint64_t now_us, breath_effects_t *fx);
-/** Returns true when deadline_us is armed and now_us reached it. */
-bool breath_deadline_due(uint64_t now_us, uint64_t deadline_us);
 /**
  * Returns the first reason that forbids heating at now_us. The order is driver, watchdog, deadline, OTA, sample
  * presence, staleness, and per-channel fault. There is no software temperature cutoff: the bonded thermal cutoff
  * and the self-limiting PTC cover the element. Returns BREATH_STOP_NONE when heating is allowed.
  */
 breath_stop_reason_t breath_heater_abort_reason(const breath_inputs_t *inputs, uint64_t now_us);
-/** Builds one output snapshot. Remaining times and admission readiness use now_us. */
-void breath_logic_snapshot(const breath_logic_t *state, uint64_t now_us, breath_output_snapshot_t *out);
-/** Latches an owner or driver fault: all outputs off, the test aborted, and heating locked. */
-void breath_logic_fault(breath_logic_t *state, breath_stop_reason_t reason, uint64_t now_us,
-                        breath_effects_t *fx);
 
 /** Clears the hub. */
 void breath_hub_init(breath_hub_t *hub);
@@ -257,6 +209,17 @@ void breath_owner_driver_failed(breath_owner_state_t *state, uint64_t now_us);
  * blower path; heater and LED failures use the heater-only kill and keep cooling (finding S4).
  */
 bool breath_owner_driver_failoff_required(breath_output_fault_t failed);
+/** The two production output-kill paths that a driver failure can take. */
+typedef struct {
+    void (*heater_off)(void); /**< Drives the heater low and keeps the blower and the LEDs. */
+    void (*all_off)(void);    /**< Drives every output low. */
+} breath_failoff_ops_t;
+/**
+ * Runs the output kill of one driver write failure through ops. Only a blower or unknown failure takes all_off; a
+ * heater or LED failure takes heater_off, so the cooling airflow survives. Returns true when all_off ran. Keeping
+ * this dispatch here makes the owner failure path, not a test copy, the single authority on which path runs.
+ */
+bool breath_owner_driver_failoff_run(breath_output_fault_t failed, const breath_failoff_ops_t *ops);
 /**
  * Runs one complete owner pass: ISR reconciliation, safety, policy, thermostat, then the heater, blower, and
  * four-bit LED effects. The caller applies the effects and publishes only after the GPIO writes. The blower runs

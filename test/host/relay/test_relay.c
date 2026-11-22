@@ -2,8 +2,31 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Host tests for pd_relay_logic.c: the SNAPSHOT codec, the serial filter, the rank order, and a
- * simulated bus of Panda devices that share one printer connection. */
+/*
+ * Host tests for pd_relay_logic.c, the shared printer-data relay described in docs/API.md, section
+ * "Panda device data sharing (UDP)".
+ *
+ * Contract:
+ * - The SNAPSHOT codec writes the documented TLV fields (link, phase, progress, fan, remaining time,
+ *   layers, temperatures, job name, generation, report age, RSSI, and material), decodes them back, skips
+ *   an unknown field from a newer relay, treats a missing optional field as unknown, and refuses a short
+ *   buffer, a bad magic, another major version, an unknown type, a bad TLV length, an unterminated
+ *   serial, and an out-of-range enum value.
+ * - A device hears only packets for its own printer serial, ranks peers by revision then MAC, and
+ *   follows the documented role rules: one DIRECT device per serial, takeover after the peer timeout, a
+ *   working relay keeps the connection against a higher revision, RSSI thresholds and hysteresis, yield,
+ *   auth-failed stand-down, and the health flags.
+ *
+ * Defect that makes it fail: a codec that accepts a malformed packet or loses a field, a serial filter
+ * that admits another printer or drops its own, an election that leaves two DIRECT relays or none, a
+ * lower-MAC device that steals a working connection, a relay that claims again after an auth failure, or
+ * a takeover that fires before the timeout. The simulated multi-device bus catches defects that need
+ * several nodes and many ticks, such as two relays that never converge or a flapping takeover.
+ *
+ * Why no stronger test covers it: no other host suite builds pd_relay_logic.c, and the firmware radio
+ * cannot run on the host. The simulation runs the real role logic and the real codec between nodes; only
+ * the radio delivery, the clock, and the RSSI values are simulated.
+ */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>

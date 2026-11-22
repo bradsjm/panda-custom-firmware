@@ -2,8 +2,23 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Host tests for pd_bambu_parse.c and the pd_printer.c link transitions: report merge, HA validator,
- * SSDP parser, and the Bambu and HA link states. */
+/*
+ * Host tests of pd_bambu_parse.c and the pd_printer.c link transitions: the report merge, the HA validator, the
+ * SSDP parser, the AMS material cache, the fan level, and the Bambu and HA link states. Owner: printer.
+ * Contract: pd_bambu_parse.h (system contract 5.2) and pd_printer.h.
+ *
+ * Contract: a report merges only into a status `print` object and keeps absent fields; a document above 32768 bytes or
+ * 2048 tokens is refused as a whole; RUNNING at layer 0 is the start G-code; a live link becomes stale after 60 s
+ * without a report; a new session trusts a known phase only when its report is younger than 60 s; an AMS tray takes
+ * its material from the report cache and is unknown, never the previous material, after a malformed id or a binding
+ * change; the source selects one adapter, and ddp has no printer link.
+ * Defect that makes the tests fail: a merge that clears absent fields, a delta that drops the phase or a live error,
+ * a fan level or an AMS tray resolved from the wrong slot, a link that goes live without a phase or never goes stale,
+ * a takeover that restores a stale error or counts a job, and an adapter that runs while another source is selected.
+ * Why no stronger test exists: the parser and the merge are pure and consume the recorded report fixtures; the real
+ * link tasks need MQTT and a printer on a network. This suite drives the real pd_printer.c through stubs of the clock,
+ * the task, and the printer clients, so it reaches every link transition without hardware.
+ */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -324,6 +339,10 @@ static void test_nulls_and_types(void)
     CHECK(merge(&st, "nulls.json", &chg) == PD_BP_MERGED && !chg);
 }
 
+/* Contract: pd_bambu_parse.h report limits. Defect: a document above the byte limit or the token cap is merged
+ * instead of refused, so one large report overruns the fixed buffers. No stronger test: no other case sends a
+ * document at the size and token limits. The size inputs are the literal 32769 and 32768, so a changed limit fails
+ * here. */
 static void test_reject_ignore(void)
 {
     pd_bp_state_t st, before;
@@ -340,8 +359,8 @@ static void test_reject_ignore(void)
     CHECK(pd_bp_merge(&st, "null", 4, NULL) == PD_BP_IGNORED);
     CHECK(pd_bp_merge(&st, "not json", 8, NULL) == PD_BP_REJECTED);
 
-    /* Oversized document: valid JSON padded above 32 KiB is rejected as a whole. */
-    size_t big = PD_BP_MAX_DOC + 1;
+    /* Oversized document: valid JSON padded above the 32768-byte limit is rejected as a whole. */
+    size_t big = 32769;
     char *b = malloc(big + 1);
     memset(b, ' ', big);
     const char *head = "{\"print\":{\"gcode_state\":\"IDLE\"}}";
@@ -349,8 +368,8 @@ static void test_reject_ignore(void)
     b[big] = 0;
     CHECK(pd_bp_merge(&st, b, big, NULL) == PD_BP_REJECTED);
     CHECK(memcmp(&st, &before, sizeof st) == 0);
-    /* The same padded document at exactly 32 KiB is accepted. */
-    CHECK(pd_bp_merge(&st, b, PD_BP_MAX_DOC, NULL) == PD_BP_MERGED);
+    /* The same padded document at exactly 32768 bytes is accepted. */
+    CHECK(pd_bp_merge(&st, b, 32768, NULL) == PD_BP_MERGED);
     CHECK(st.snap.phase == PD_PHASE_IDLE);
     free(b);
 
@@ -372,6 +391,10 @@ static void test_reject_ignore(void)
     free(t);
 }
 
+/* Contract: pd_bambu_parse.h session freshness. Defect: a new session trusts an unknown phase or a phase whose
+ * report is stale, or drops a phase it should trust, so the link goes live without a state or waits after a
+ * reconnect. No stronger test: the relay cases stub the printer module. The ages are the literal 60000000 and
+ * 61000000 us, so a changed stale age fails here. */
 static void test_session_phase(void)
 {
     pd_bp_state_t st;
@@ -416,11 +439,12 @@ static void test_session_phase(void)
     CHECK(st.phase_fresh);
     st.snap.phase = PD_PHASE_IDLE;
     st.snap.last_report_us = 1000000;
-    pd_bp_session_start(&st, 1000000 + (int64_t)(PD_STALE_S - 1) * 1000000);
+    /* 60000000 us: 59 s after the report, so the phase is still trusted. */
+    pd_bp_session_start(&st, 60000000);
     CHECK(st.phase_fresh);
     CHECK(pd_bp_link_after_report(&st, PD_LINK_CONNECTING) == PD_LINK_LIVE);
-    /* An old report drops the trust. */
-    pd_bp_session_start(&st, 1000000 + (int64_t)PD_STALE_S * 1000000);
+    /* 61000000 us: 60 s after the report, at the stale age, drops the trust. */
+    pd_bp_session_start(&st, 61000000);
     CHECK(!st.phase_fresh);
     /* Untrusted phase, then a delta without gcode_state refreshes the report time: a reconnect stays untrusted. */
     merged(&st, "delta_temps.json");
@@ -546,13 +570,35 @@ static void link_settings(pd_settings_t *cfg, pd_source_t source)
     snprintf(cfg->printer.pr_code, sizeof cfg->printer.pr_code, "12345678");
 }
 
+/* Puts the link state into a known baseline before a link test: no printer source, no HA client, not direct. A source
+ * change resets the snapshot and the epoch, so each case starts from the same state whatever ran before it. */
+static void link_reset(void)
+{
+    pd_settings_t cfg; /* Baseline settings. */
+
+    CHECK(pd_printer_start() == ESP_OK);
+    link_settings(&cfg, PD_SRC_DDP);
+    test_settings_set(&cfg);
+    pd_printer_ha_up(false);
+    pd_printer_relay_direct(false);
+    pd_printer_apply(PD_CHG_SOURCE | PD_CHG_PRINTER);
+    test_printer_ticks(1);
+}
+
+/* Contract: pd_printer.h link transitions, the connection epoch, and the source selection. Defect: a report without
+ * a phase makes the link live, a reconnect keeps LIVE, an offline or auth failure is ignored, or a stale link becomes
+ * waiting again. No stronger test: the settings tests cover only the stored source. The case starts from a reset
+ * source, so it does not depend on the order of the other cases. */
 static void test_link_transitions(void)
 {
     /* Settings, the epoch after the first tick, the snapshot, and a report document. */
     pd_settings_t cfg;
+
+    link_reset();
     link_settings(&cfg, PD_SRC_BAMBU);
     test_settings_set(&cfg);
     CHECK(pd_printer_start() == ESP_OK);
+    pd_printer_apply(PD_CHG_SOURCE | PD_CHG_PRINTER);
     test_printer_ticks(1);
     uint32_t epoch = pd_printer_bambu_epoch();
     pd_printer_snapshot_t snap;
@@ -613,12 +659,23 @@ static void test_link_transitions(void)
     CHECK(snap.link == PD_LINK_AUTH_FAILED);
 }
 
+/* Contract: pd_printer.h HA source and pd_printer_ha_up(). Defect: the HA client flag moves the link while another
+ * source is selected, a source change to HA does not wait for a snapshot, or a disconnect while waiting does not
+ * return to connecting. No stronger test: the HA parser case stops at the snapshot. The case sets its own Bambu
+ * source first, so it does not depend on the order of the other cases. */
 static void test_ha_link(void)
 {
     /* Settings with the HA source, the snapshot, and a snapshot document. */
     pd_settings_t cfg;
     pd_printer_snapshot_t snap;
     size_t n;
+
+    /* Start from a bound Bambu source, whatever the previous case left. */
+    link_reset();
+    link_settings(&cfg, PD_SRC_BAMBU);
+    test_settings_set(&cfg);
+    pd_printer_apply(PD_CHG_SOURCE | PD_CHG_PRINTER);
+    test_printer_ticks(1);
 
     /* The HA client comes up while the source is still Bambu: the flag is set, the link is not. */
     pd_printer_ha_up(true);
@@ -665,7 +722,18 @@ static void test_ddp_source(void)
     pd_printer_snapshot_t snap;
     size_t n;
 
-    /* The source is HA with a live link now: the receiver is off. */
+    /* Start from a live HA link, whatever the previous case left: the receiver is off. */
+    link_reset();
+    link_settings(&cfg, PD_SRC_HA);
+    test_settings_set(&cfg);
+    pd_printer_ha_up(true);
+    pd_printer_apply(PD_CHG_SOURCE);
+    test_printer_ticks(1);
+    char *doc = slurp("ha_ok.json", &n);
+    CHECK(pd_printer_ha_input(doc, n) == ESP_OK);
+    free(doc);
+    pd_printer_get(&snap);
+    CHECK(snap.source == PD_SRC_HA && snap.link == PD_LINK_LIVE);
     CHECK(!test_ddp_on());
 
     /* A source change to ddp turns the receiver on, ends the printer link, and stops the adapters. */
@@ -682,7 +750,7 @@ static void test_ddp_source(void)
     pd_printer_ha_up(true);
     pd_printer_get(&snap);
     CHECK(snap.link == PD_LINK_OFF);
-    char *doc = slurp("ha_ok.json", &n);
+    doc = slurp("ha_ok.json", &n);
     CHECK(pd_printer_ha_input(doc, n) == ESP_OK);
     free(doc);
     pd_printer_get(&snap);
@@ -701,6 +769,10 @@ static void test_ddp_source(void)
     CHECK(snap.source == PD_SRC_HA && snap.link == PD_LINK_WAITING);
 }
 
+/* Contract: pd_printer.h pd_printer_relay_input(): only a follower snapshot for the bound serial applies, and never
+ * while this device is direct. Defect: a direct device applies a follower snapshot, an unbound serial changes the
+ * snapshot, or the new_job flag is lost. No stronger test: no other case sends relay input. The case starts not
+ * direct and from another source, so it does not depend on the order of the other cases. */
 static void test_relay_gate(void)
 {
     /* Settings with a new Bambu binding, the snapshot, and a follower snapshot. */
@@ -708,6 +780,8 @@ static void test_relay_gate(void)
     pd_printer_snapshot_t snap, before, in;
     size_t n;
 
+    /* Start not direct and from another source, so the new binding is a fresh connection. */
+    link_reset();
     /* The relay has not allowed the connection yet, so the client stays off. */
     link_settings(&cfg, PD_SRC_BAMBU);
     snprintf(cfg.printer.pr_serial, sizeof cfg.printer.pr_serial, "01P00A3B7654321");

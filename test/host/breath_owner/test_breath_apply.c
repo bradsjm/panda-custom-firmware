@@ -22,9 +22,9 @@
  *
  * Why no stronger test covers it: the physical SSR, relay polarity, and interrupt latency remain hardware checks.
  * This suite proves the real driver decision and the real GPIO write order over a recording stub; it does not prove
- * electrical behavior. The owner's failure branch of apply_effects() is reached through the production pure
- * classifier breath_owner_driver_failoff_required() and the production fail-off functions, because breath_control.c
- * needs the full ESP-IDF task and network stack and cannot be linked on the host.
+ * electrical behavior. The owner's failure branch of apply_effects() calls the production pure dispatcher
+ * breath_owner_driver_failoff_run() with the production fail-off functions; that is the same call apply_effects()
+ * makes, because breath_control.c needs the full ESP-IDF task and network stack and cannot be linked on the host.
  */
 #include <math.h>
 #include <stdbool.h>
@@ -43,6 +43,12 @@ static int g_checks, g_fail;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 #define RUN(fn) do { int _b = g_fail; fn(); printf("%s %s\n", g_fail == _b ? "ok  " : "FAIL", #fn); } while (0)
 #define REPORT() do { printf("%d checks, %d failed\n", g_checks, g_fail); return g_fail ? 1 : 0; } while (0)
+
+/** The production output-kill paths, as breath_control.c passes them to the dispatcher. */
+static const breath_failoff_ops_t k_failoff_ops = {
+    .heater_off = breath_outputs_heater_off_iram,
+    .all_off = breath_outputs_failoff_iram,
+};
 
 /** Builds one fresh usable sensor view. */
 static breath_sensor_view_t sensor(double c)
@@ -130,8 +136,8 @@ static uint64_t prime_blower(breath_owner_state_t *st, breath_owner_inputs_t *in
     fake_esp_time_us = (int64_t)now;
     breath_outputs_set_sample_valid(now + BREATH_SAMPLE_STALE_US);
     CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
-    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == BREATH_BLOWER_LEVEL_ON);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
+    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 1);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
     return now;
 }
 
@@ -152,7 +158,7 @@ static void test_prerun_500ms_real_apply(void)
 
     outputs_reset();
     now = prime_blower(&st, &in);
-    CHECK(fake_gpio_first(BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_ON) < 0);
+    CHECK(fake_gpio_first(BREATH_PIN_HEATER, 1) < 0);
 
     now = 1499999u;
     fake_esp_time_us = (int64_t)now;
@@ -160,7 +166,7 @@ static void test_prerun_500ms_real_apply(void)
     CHECK(fx.heater_set && !fx.heater_on);
     breath_outputs_set_sample_valid(now + BREATH_SAMPLE_STALE_US);
     CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
-    CHECK(fake_gpio_first(BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_ON) < 0);
+    CHECK(fake_gpio_first(BREATH_PIN_HEATER, 1) < 0);
 
     now = 1500000u;
     fake_esp_time_us = (int64_t)now;
@@ -168,11 +174,11 @@ static void test_prerun_500ms_real_apply(void)
     CHECK(fx.heater_set && fx.heater_on);
     breath_outputs_set_sample_valid(now + BREATH_SAMPLE_STALE_US);
     CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
-    heater_on = fake_gpio_first(BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_ON);
-    blower_on = fake_gpio_first(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_ON);
+    heater_on = fake_gpio_first(BREATH_PIN_HEATER, 1);
+    blower_on = fake_gpio_first(BREATH_PIN_BLOWER, 1);
     CHECK(heater_on >= 0);
     CHECK(blower_on >= 0 && blower_on < heater_on);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_ON);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
     CHECK(st.lease.valid);
 }
 
@@ -196,16 +202,16 @@ static void test_interrupt_stale_at_100ms(void)
     fake_esp_time_us = 1000000;
     breath_outputs_set_sample_valid(1100000u);
     CHECK(breath_outputs_apply(&fx, 1000000u, NULL) == ESP_OK);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_ON);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
 
     fake_esp_time_us = 1099999;
     (void)deadline_alarm(NULL, NULL, NULL);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_ON);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
     CHECK(s_deadline.heater_forced_off_seq == 0u);
 
     fake_esp_time_us = 1100000;
     (void)deadline_alarm(NULL, NULL, NULL);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
     CHECK(!s_deadline.heater_on);
     CHECK(s_deadline.heater_forced_off_seq == 1u);
     CHECK(s_deadline.heater_forced_off_us == 1100000u);
@@ -233,7 +239,7 @@ static void test_lease_expiry_late_arm_refused(void)
     CHECK(fx.heater_on);
     breath_outputs_set_sample_valid(now + BREATH_SAMPLE_STALE_US);
     CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_ON);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
     CHECK(st.lease.valid && st.lease.expires_us == 1600000u);
     stale = fx;
 
@@ -245,13 +251,13 @@ static void test_lease_expiry_late_arm_refused(void)
     CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_LEASE);
     breath_outputs_set_sample_valid(1600000u); /* The sample went stale with the lease. */
     CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
 
     /* A late arm of the effect set from before the expiry is refused by the final atomic check. */
     CHECK(breath_outputs_apply(&stale, now, NULL) == ESP_ERR_INVALID_STATE);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
-    CHECK(fake_gpio_last(BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_ON) <
-          fake_gpio_last(BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_OFF));
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
+    CHECK(fake_gpio_last(BREATH_PIN_HEATER, 1) <
+          fake_gpio_last(BREATH_PIN_HEATER, 0));
 }
 
 /**
@@ -277,7 +283,7 @@ static void test_readiness_loss_stops_heat(void)
         CHECK(fx.heater_on);
         breath_outputs_set_sample_valid(1600000u);
         CHECK(breath_outputs_apply(&fx, 1500000u, NULL) == ESP_OK);
-        CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_ON);
+        CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
 
         expected = c == 2u ? BREATH_FAULT_DRIVER : BREATH_FAULT_OWNER;
         if (c == 0u) {
@@ -294,17 +300,7 @@ static void test_readiness_loss_stops_heat(void)
         CHECK(st.safety.latched && st.safety.fault == expected);
         breath_outputs_set_sample_valid(0u);
         CHECK(breath_outputs_apply(&fx, 1550000u, NULL) == ESP_OK);
-        CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
-    }
-}
-
-/** Repeats the failure dispatch of breath_control.c over the production classifier and fail-off functions. */
-static void driver_failure_dispatch(breath_output_fault_t failed)
-{
-    if (breath_owner_driver_failoff_required(failed)) {
-        breath_outputs_failoff_iram();
-    } else {
-        breath_outputs_heater_off_iram();
+        CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
     }
 }
 
@@ -312,9 +308,9 @@ static void driver_failure_dispatch(breath_output_fault_t failed)
  * Contract: a heater or LED write failure kills the heater only and keeps the blower postrun; a blower write failure
  * takes the all-output fail-off; a refused arm keeps the blower; no case leaves the heater high. Defect: a
  * classification that keeps the blower high after a blower failure, or drops the postrun and leaves the element hot
- * after a heater or LED failure. Why no stronger test: the real driver and its failure groups run here; the
- * apply_effects() branch itself needs breath_control.c and the ESP-IDF task stack, so its decision is reproduced
- * with the production pure classifier and the production fail-off calls.
+ * after a heater or LED failure. Why no stronger test: the real driver and its failure groups run here, and the
+ * dispatch is the production breath_owner_driver_failoff_run() that apply_effects() calls; only the ESP-IDF task
+ * stack that reaches apply_effects() cannot run on the host.
  */
 static void test_apply_failure_keeps_postrun(void)
 {
@@ -335,12 +331,12 @@ static void test_apply_failure_keeps_postrun(void)
     fake_gpio_fail_writes = 1;
     CHECK(breath_outputs_apply(&fx, 1500000u, &failed) == ESP_FAIL);
     CHECK(failed == BREATH_OUTPUT_FAULT_HEATER);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
     CHECK(!breath_owner_driver_failoff_required(failed));
     breath_owner_driver_failed(&st, 1500000u);
-    driver_failure_dispatch(failed);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
-    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == BREATH_BLOWER_LEVEL_ON);
+    CHECK(!breath_owner_driver_failoff_run(failed, &k_failoff_ops));
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
+    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 1);
     CHECK(st.postrun_active && st.safety.fault == BREATH_FAULT_DRIVER);
 
     /* LED write failure: the heater is already high in this pass, so the failure path must drop it. */
@@ -350,7 +346,7 @@ static void test_apply_failure_keeps_postrun(void)
     breath_owner_step(&st, &in, 1500000u, &fx);
     breath_outputs_set_sample_valid(1600000u);
     CHECK(breath_outputs_apply(&fx, 1500000u, NULL) == ESP_OK);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_ON);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
     fake_esp_time_us = 1501000;
     breath_owner_step(&st, &in, 1501000u, &fx);
     CHECK(fx.heater_on);
@@ -362,9 +358,9 @@ static void test_apply_failure_keeps_postrun(void)
     CHECK(failed == BREATH_OUTPUT_FAULT_LED);
     CHECK(!breath_owner_driver_failoff_required(failed));
     breath_owner_driver_failed(&st, 1501000u);
-    driver_failure_dispatch(failed);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
-    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == BREATH_BLOWER_LEVEL_ON);
+    CHECK(!breath_owner_driver_failoff_run(failed, &k_failoff_ops));
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
+    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 1);
 
     /* Refused arm because the sample bound passed: heater low, blower kept, and the owner latches stale. */
     outputs_reset();
@@ -375,12 +371,12 @@ static void test_apply_failure_keeps_postrun(void)
     failed = BREATH_OUTPUT_FAULT_NONE;
     CHECK(breath_outputs_apply(&fx, 1500000u, &failed) == ESP_ERR_INVALID_STATE);
     CHECK(failed == BREATH_OUTPUT_FAULT_NONE);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
     breath_outputs_heater_off_iram();
     breath_owner_arm_refused(&st, false, 1500000u);
     CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_STALE);
     CHECK(st.postrun_active);
-    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == BREATH_BLOWER_LEVEL_ON);
+    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 1);
 
     /* Blower write failure: the heater was written high first, so the all-output fail-off must drop both. */
     outputs_reset();
@@ -396,9 +392,9 @@ static void test_apply_failure_keeps_postrun(void)
     CHECK(failed == BREATH_OUTPUT_FAULT_BLOWER);
     CHECK(breath_owner_driver_failoff_required(failed));
     breath_owner_driver_failed(&st, 1500000u);
-    driver_failure_dispatch(failed);
-    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == BREATH_HEATER_LEVEL_OFF);
-    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == BREATH_BLOWER_LEVEL_OFF);
+    CHECK(breath_owner_driver_failoff_run(failed, &k_failoff_ops));
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
+    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 0);
 }
 
 int main(void)

@@ -24,6 +24,31 @@ pwr_result_t pwr_result_make(uint16_t status, pwr_reason_t reason)
     return r;
 }
 
+/** Returns true when the owner must flush before it reports the result. */
+bool pwr_command_commit_first(pwr_result_t result, const pwr_effects_t *fx)
+{
+    return result.status == 200 && fx->persist_relay;
+}
+
+/** Returns the result after the effects and the due writes. */
+pwr_result_t pwr_command_final_result(pwr_result_t result, const pwr_effects_t *fx, bool relay_off_ok,
+                                      bool energy_ok, bool settings_ok)
+{
+    if (result.status != 200) {
+        return result;
+    }
+    if (fx->persist_relay && !fx->relay_on && !relay_off_ok) {
+        return pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
+    }
+    if (fx->energy_reset && !energy_ok) {
+        return pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
+    }
+    if (fx->settings_apply && !settings_ok) {
+        return pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
+    }
+    return result;
+}
+
 /* ------------------------------------------------------------------------------------------
  * Boot
  * ---------------------------------------------------------------------------------------- */

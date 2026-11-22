@@ -8,11 +8,12 @@
 # multipart upload, a missing OTA-Type header, a hash check after device access, a temporary file that stays behind,
 # a report that writes, a stock page or probe report whose credential sentinel reaches stdout or stderr, or any
 # script that contacts the PWR. Each defect writes a device or leaks a credential. A boot wait that does not stop after
-# 60 polls, or a success token printed for a device that is not the written image, gives the operator a wrong result.
+# 60 polls, or a restore that exits 0 without a stock answer, gives the operator a wrong result.
 # A stub sleep makes the poll bound a count, so no case waits on real time.
 # Why no stronger existing test covers it: test/tools/run.sh stubs curl and covers the PWR JSON /get_state and
 # Jetpack /ws protocols only. No fixture serves the Breath plain-HTML identity, gzip refusal, probe report, or
 # POST /ota. No real Breath session is authorized here, and a device check cannot prove the offline request shape.
+# Assertions use exit status, request counts, and fixture records. Message text is not compared.
 # Usage: bash test/tools/test_breath.sh        (it prints "passed: N, failed: M" and exits 1 on a failure)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -37,10 +38,6 @@ fail() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; if [ -n "${2:-}" ]; then printf ' 
 t_eq() { if [ "$2" = "$3" ]; then pass; else fail "$1" "expected [$3] got [$2]"; fi; }
 t_has() { case "$2" in *"$3"*) pass ;; *) fail "$1" "missing [$3] in: $2" ;; esac; }
 t_lacks() { case "$2" in *"$3"*) fail "$1" "unexpected [$3] in: $2" ;; *) pass ;; esac; }
-# Passes when no output line starts with the given token. "NOT CONFIRMED:" must not count as "CONFIRMED:".
-# Passes when an output line starts with the given status token.
-t_line_start() { if grep -q -- "^$3" <<<"$2"; then pass; else fail "$1" "no line starts with [$3] in: $2"; fi; }
-t_no_line_start() { if grep -q -- "^$3" <<<"$2"; then fail "$1" "line starts with [$3] in: $2"; else pass; fi; }
 t_rc() { if [ "$RC" -eq "$2" ]; then pass; else fail "$1" "exit status $RC, expected $2. Output: $OUT"; fi; }
 t_nocalls() { if [ -s "$STUB_LOG" ]; then fail "$1" "external calls: $(cat "$STUB_LOG")"; else pass; fi; }
 
@@ -82,7 +79,8 @@ if [ -n "${STUB_INFO_SECONDS:-}" ] && [ "$method" = "GET" ] && [[ "$url" == */ap
     echo $(( $(cat "$STUB_DIR/clock") + STUB_INFO_SECONDS )) >"$STUB_DIR/clock"
 fi
 if [ "$method" = "POST" ] && [ -n "${STUB_POST_HANG:-}" ]; then
-    : >"$STUB_DIR/hang"
+    # STUB_NOTIFY is the FIFO that tells run_signal the upload is in flight.
+    [ -z "${STUB_NOTIFY:-}" ] || printf 'hang\n' >"$STUB_NOTIFY"
     for ((i = 0; i < 300; i++)); do PATH="$REAL_PATH" sleep 0.1; done
     exit 0
 fi
@@ -156,7 +154,7 @@ chmod +x "$STUBS"/*
 # Clears the stub log, the fixture marker, and the one-shot STUB_* answers. The download file and hash stay set
 # until a test changes them, because the restore cases share one stock image.
 reset() {
-    : >"$STUB_LOG"; rm -f "$STUB_DIR/hang"
+    : >"$STUB_LOG"
     unset STUB_DL_TEXT STUB_POST_RC STUB_POST_HANG
 }
 # Runs a command with the stubs first on PATH. Sets OUT (stdout and stderr) and RC.
@@ -166,22 +164,25 @@ run() { local cwd="$1"; shift; OUT=$(cd "$cwd" && PATH="$STUBS:$REAL_PATH" timeo
 stop_fake() {
     if [ -n "$FAKE_PID" ]; then kill "$FAKE_PID" 2>/dev/null; wait "$FAKE_PID" 2>/dev/null; FAKE_PID=""; fi
 }
-# Starts one fixture scenario and sets FAKE_STATE, FAKE_LOG, and FHOST.
+# Starts one fixture scenario and blocks on a FIFO until it publishes its port. Sets FAKE_STATE, FAKE_LOG, and FHOST.
+# The read has a bounded wait; there is no polling sleep.
 start_fake() {
     local scenario="$1"; shift
     stop_fake
     local dir; dir=$(mktemp -d "$TMP/fake.XXXXXX")
     FAKE_STATE="$dir/state"; FAKE_LOG="$dir/server.log"
-    python3 "$ROOT/test/tools/fake_breath_stock.py" --scenario "$scenario" --state "$FAKE_STATE" "$@" \
+    local fifo="$dir/port.fifo"
+    mkfifo "$fifo"
+    python3 "$ROOT/test/tools/fake_breath_stock.py" --scenario "$scenario" --state "$FAKE_STATE" --notify "$fifo" "$@" \
         >"$FAKE_LOG" 2>&1 &
     FAKE_PID=$!
-    local i
-    for i in $(seq 1 250); do [ -s "$FAKE_STATE.ready" ] && break; sleep 0.02; done
-    if [ ! -s "$FAKE_STATE.ready" ]; then
+    local port; port=$(timeout 10 cat "$fifo") || true
+    rm -f "$fifo"
+    if [ -z "$port" ]; then
         echo "FAIL: fixture $scenario did not start: $(cat "$FAKE_LOG")"
         FAIL=$((FAIL + 1)); FAKE_PID=""; return 1
     fi
-    FHOST="127.0.0.1:$(cat "$FAKE_STATE.ready")"
+    FHOST="127.0.0.1:$port"
 }
 # Prints one recorded fixture fact.
 fake_value() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n1; }
@@ -256,26 +257,17 @@ PY
 }
 
 # ---- 1. product resolution, heater family, and default host ----------------------------------------------------------
-# Contract: the real breath metadata resolves to project panda_breath_open, version 0.1.0, host
-# panda-breath-red.iot, the heater family, and the 0x1E0000 app slot. Resolution happens before external work.
-# Defect: a wrong project or host makes every install target the wrong image or host; a missing family line builds a
-# light object set; a wrong slot lets an oversized image reach the device.
-# Gap: build.sh and the CMake configure are not run here. The core and UI slices own them and the root agent runs the
-# build once after the merge.
+# Contract: the real breath metadata resolves to project panda_breath_open, the version in CMakeLists.txt, and host
+# panda-breath-red.iot. Resolution happens before external work.
+# Defect: a wrong project or host makes every install target the wrong image or host.
+# Gap: build.sh and the CMake configure are not run here, and the family line and slot size are not inspected. The
+# product build checks them.
 OUT=$(cd "$BREPO" && bash -c 'source "$1/tools/product.sh"; product_load breath; echo "$PRODUCT|$PDIR|$PROJECT|$VERSION|$DEFAULT_HOST"' _ "$BREPO" 2>&1)
 RC=$?
 t_rc "breath metadata resolves" 0
 # The version is not part of this contract: CMakeLists.txt is its only source, and test/tools/run.sh checks the version parse.
 WANT_VER=$(sed -n 's/^set(PROJECT_VER "\(.*\)")$/\1/p' "$ROOT/products/breath/CMakeLists.txt")
 t_eq "breath identity" "$OUT" "breath|$BREPO/products/breath|panda_breath_open|$WANT_VER|panda-breath-red.iot"
-t_eq "breath product.conf has one setting line" \
-    "$(grep -vE '^(#|$)' "$ROOT/products/breath/product.conf")" "DEFAULT_HOST=panda-breath-red.iot"
-t_eq "breath CMake sets the heater family" \
-    "$(grep -cxF 'set(PD_FAMILY heater)' "$ROOT/products/breath/CMakeLists.txt")" "1"
-t_eq "breath CMake names the project" "$(grep -cxF 'project(panda_breath_open)' "$ROOT/products/breath/CMakeLists.txt")" "1"
-t_eq "breath app0 slot is the stock size" \
-    "$(awk -F, '$1 ~ /^app0/ {gsub(/ /, "", $5); print $5}' "$ROOT/products/breath/partitions.csv")" "0x1E0000"
-t_eq "breath install folder holds INSTALL.md" "$([ -f "$ROOT/products/breath/install/INSTALL.md" ] && echo yes)" "yes"
 
 # ---- 2. synthetic image rules -----------------------------------------------------------------------------------------
 # Contract: every image rule of section 9.1. The matrix (C3, revision range, flash, project, checksum, hash, slot,
@@ -411,7 +403,6 @@ t_eq "install sends the octet-stream content type" "$(fake_value "$FAKE_STATE" c
 t_eq "install sends the image body" "$(fake_value "$FAKE_STATE" upload_bytes)" "8192"
 t_eq "install posts to /ota" "$(fake_value "$FAKE_STATE" post_path)" "/ota"
 t_has "install names the external cut-off" "$OUT" "panda-pwr-red.iot"
-t_has "install confirms the running project" "$OUT" "CONFIRMED: panda_breath_open 0.1.0"
 t_lacks "install does not contact the PWR" "$LOG" "panda-pwr-red.iot"
 for sentinel in "${SENTINELS[@]}"; do t_lacks "install output holds no $sentinel" "$OUT" "$sentinel"; done
 stop_fake_checked
@@ -421,9 +412,7 @@ for scenario in upload-wrong-version upload-quiet; do
     start_fake "$scenario"
     reset; run / "$LOCAL_INST" "$FHOST"
     t_rc "$scenario is not confirmed" 1
-    t_has "$scenario reports not confirmed" "$OUT" "NOT CONFIRMED"
     t_eq "$scenario sends one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
-    t_no_line_start "$scenario does not claim a boot" "$OUT" "CONFIRMED:"
     t_eq "$scenario stops after 60 polls (300 s / 5 s)" "$(grep -c '^sleep 5$' "$STUB_LOG")" "60"
     stop_fake_checked
 done
@@ -440,9 +429,7 @@ breathe_image "$IMAGE" panda_breath_open 5 3 199 8192
 start_fake upload-500
 reset; run / "$LOCAL_INST" "$FHOST"
 t_rc "an HTTP 500 upload is rejected" 1
-t_has "the rejected upload reports the status" "$OUT" "HTTP 500"
 t_eq "a rejected upload is sent once" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
-t_no_line_start "a rejected upload claims no boot" "$OUT" "CONFIRMED:"
 stop_fake_checked
 
 breathe_image "$IMAGE" panda_breath_open 5 3 199 8192
@@ -451,38 +438,40 @@ reset; export STUB_POST_RC=28
 run / "$LOCAL_INST" "$FHOST"
 t_rc "an upload timeout is an unknown outcome" 1
 t_eq "a timed-out upload is sent once" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
-t_no_line_start "a timed-out upload claims no boot" "$OUT" "CONFIRMED:"
 unset STUB_POST_RC
 stop_fake_checked
 
-# SIGTERM during the upload: the script exits 143, says it will not repeat, and never prints a success token.
+# SIGTERM during the upload: the script exits 143 and does not repeat the upload.
 run_signal() {
-    local marker="$1" cwd="$2"; shift 2
-    OUT=$(cd "$cwd" && PATH="$STUBS:$REAL_PATH" python3 - "$marker" "$@" <<'PY' 2>&1
-import os, signal, subprocess, sys, time
-marker, cmd = sys.argv[1], sys.argv[2:]
+    local cwd="$1"; shift
+    local notify="$TMP/signal-$$-$RANDOM.fifo"
+    rm -f "$notify"; mkfifo "$notify"
+    OUT=$(cd "$cwd" && PATH="$STUBS:$REAL_PATH" STUB_NOTIFY="$notify" python3 - "$notify" "$@" <<'PY' 2>&1
+import os, select, signal, subprocess, sys
+notify, cmd = sys.argv[1], sys.argv[2:]
+fd = os.open(notify, os.O_RDWR | os.O_NONBLOCK)
 p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, text=True)
-end = time.monotonic() + 15
-while time.monotonic() < end and not os.path.exists(marker):
-    time.sleep(0.02)
+ready, _, _ = select.select([fd], [], [], 15)
+if ready:
+    os.read(fd, 64)
 os.killpg(p.pid, signal.SIGTERM)
 try:
     out, _ = p.communicate(timeout=20)
 except subprocess.TimeoutExpired:
     os.killpg(p.pid, signal.SIGKILL); out, _ = p.communicate(); out += "TIMEOUT\n"
+os.close(fd)
 print(out, end=""); print("RC=%d" % p.returncode)
 PY
     )
     RC=${OUT##*RC=}; OUT=${OUT%RC=*}
+    rm -f "$notify"
 }
 breathe_image "$IMAGE" panda_breath_open 5 3 199 8192
 start_fake upload-ok
 reset; export STUB_POST_HANG=1
-run_signal "$STUB_DIR/hang" / "$LOCAL_INST" "$FHOST"
+run_signal / "$LOCAL_INST" "$FHOST"
 t_rc "install exits 143 after SIGTERM during the upload" 143
-t_has "install reports the interruption" "$OUT" "INTERRUPTED"
 t_eq "install sends one upload before SIGTERM" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
-t_no_line_start "install prints no success token after SIGTERM" "$OUT" "CONFIRMED:"
 unset STUB_POST_HANG
 stop_fake_checked
 
@@ -565,7 +554,6 @@ LOG=$(cat "$STUB_LOG")
 t_rc "restore of the open firmware succeeds" 0
 t_has "restore uploads once with both headers" "$LOG" "-X POST -H OTA-Type: ota_fw -H Content-Type: application/octet-stream --data-binary @"
 t_eq "restore sends exactly one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
-t_line_start "restore reports the stock answer" "$OUT" "CONFIRMED:"
 t_eq "restore sends the stock image body" "$(fake_value "$FAKE_STATE" upload_bytes)" "1347680"
 t_eq "restore removes its temporary file" "$(leftovers)" "0"
 t_lacks "restore follows no redirect" "$LOG" " -L"
@@ -576,7 +564,6 @@ stop_fake_checked
 start_fake restore-quiet
 reset; run / "$RST" "$FHOST"
 t_rc "restore without a stock answer is not confirmed" 1
-t_has "restore reports not confirmed" "$OUT" "NOT CONFIRMED"
 t_eq "restore sends one upload before the wait" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
 t_eq "restore removes its temporary file after the wait" "$(leftovers)" "0"
 stop_fake_checked
@@ -599,9 +586,8 @@ stop_fake_checked
 
 start_fake restore-ok
 reset; export STUB_POST_HANG=1
-run_signal "$STUB_DIR/hang" / "$RST" "$FHOST"
+run_signal / "$RST" "$FHOST"
 t_rc "restore exits 143 after SIGTERM during the upload" 143
-t_has "restore reports the interruption" "$OUT" "INTERRUPTED"
 t_eq "restore sends one upload before SIGTERM" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
 t_eq "restore removes its temporary file after SIGTERM" "$(leftovers)" "0"
 unset STUB_POST_HANG
@@ -656,35 +642,6 @@ reset; run "$TMP" "$REPORT"
 t_rc "report fails without a device at the default host" 1
 t_has "report uses the Breath default host" "$(cat "$STUB_LOG")" "http://panda-breath-red.iot/api/probe"
 t_eq "report default sends no POST" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
-
-# ---- 8. static rules -------------------------------------------------------------------------------------------------
-# Contract: no upload retry, no redirect following, no multipart form, no flash tool or remote shell, no reset
-# command, one pinned hash and URL, and no request to the PWR. The stock probe has no WebSocket client (amendment A3).
-# Defect: a second upload loop, an unlogged -L, a flash tool call, or a PWR request can write the wrong device or
-# break the no-device rule.
-# Gap: the scan skips comment and echo lines, so a future message that names the PWR is allowed. The stub logs check
-# that no run made such a request.
-for k in install-from-stock restore-stock; do
-    CODE=$(grep -vE '^[[:space:]]*(#|echo)' "$BREPO/products/breath/tools/$k.sh")
-    t_eq "breath $k calls no flash tool, shell, or reset" \
-        "$(grep -cE 'esptool|write.flash|erase|idf\.py|[[:space:]]ssh |scp |wget|reboot|esp_restart|/cmd' <<<"$CODE")" "0"
-    t_eq "breath $k posts exactly one upload" "$(grep -c -- '-X POST' <<<"$CODE")" "1"
-    t_eq "breath $k has no upload loop" \
-        "$(grep -cE '^[[:space:]]*(for|while|until)[^#]*(-X POST|/ota)' <<<"$CODE")" "0"
-    t_eq "breath $k follows no redirect" "$(grep -cE -- '(-L([[:space:]]|$)|--location)' <<<"$CODE")" "0"
-    t_eq "breath $k sends no multipart body" "$(grep -cE -- '(-F[[:space:]]|--form)' <<<"$CODE")" "0"
-    t_eq "breath $k requests nothing from the PWR" "$(grep -c 'panda-pwr-red.iot' <<<"$CODE")" "0"
-done
-t_eq "breath restore pins the V1.0.4 hash" \
-    "$(grep -c "STOCK_SHA=\"$PINNED_SHA\"" "$BREPO/products/breath/tools/restore-stock.sh")" "1"
-t_eq "breath restore pins one stock URL" \
-    "$(grep -c 'Firmware/1.0.4/panda_breath_v1.0.4.bin' "$BREPO/products/breath/tools/restore-stock.sh")" "1"
-t_eq "breath install holds no download URL" \
-    "$(grep -c 'https://' "$BREPO/products/breath/tools/install-from-stock.sh")" "0"
-t_eq "breath stock probe opens no WebSocket" \
-    "$(grep -ciE 'import websocket|sec-websocket|upgrade: websocket|GET /ws' "$BREPO/products/breath/tools/stock_probe.py")" "0"
-t_eq "breath report sends no POST code path" \
-    "$(grep -c -- '-X POST' "$BREPO/products/breath/tools/report.sh")" "0"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

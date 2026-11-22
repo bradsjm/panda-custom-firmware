@@ -249,6 +249,10 @@ static void test_malformed_sections(void)
     CHECK(accepts("{\"unknown_root\":1}"));
 }
 
+/* Contract: a patch with one invalid member is refused and changes nothing. Defect it catches: a partial
+ * apply that keeps the valid fields before the invalid one fails. Why no stronger test covers it: the range
+ * and sparse-patch tests use one field at a time. The checks are the rejection result, the unchanged bytes,
+ * and a non-empty error; the error wording is not asserted. */
 static void test_no_partial_update(void)
 {
     pwr_settings_t s, before;
@@ -260,7 +264,6 @@ static void test_no_partial_update(void)
                           "\"protect\":{\"limit_w\":700,\"limit_s\":40,\"sustained_min\":0}}}", err, sizeof(err)));
     CHECK(memcmp(&s, &before, sizeof(s)) == 0);
     CHECK(err[0] != '\0');
-    CHECK(strstr(err, "sustained_min") != NULL);
 }
 
 static void test_sparse_patch_and_roundtrip(void)
@@ -331,6 +334,10 @@ static void test_diff_bits(void)
     CHECK(PWR_CHG_POWER == (1u << 6) && PWR_CHG_TOUCH == (1u << 7));
 }
 
+/* Contract: a document that names another product family is refused, while a document without foreign
+ * keys passes. Defect it catches: a settings apply that accepts a foreign family's keys. Why no stronger
+ * test covers it: this is the only caller of pwr_settings_reject_foreign. The checks are the boolean
+ * results and the NULL-buffer safety; the error wording is not asserted. */
 static void test_family_rejection(void)
 {
     const char *docs[] = {
@@ -344,7 +351,6 @@ static void test_family_rejection(void)
         cJSON *root = J(docs[i]);
         err[0] = '\0';
         CHECK(!pwr_settings_reject_foreign(root, err, sizeof(err)));
-        CHECK(strstr(err, "is not a setting of this product") != NULL);
         cJSON_Delete(root);
     }
     /* Documents without the foreign keys pass, including unknown ones. */
@@ -358,15 +364,11 @@ static void test_family_rejection(void)
         CHECK(!pwr_settings_reject_foreign(root, NULL, 0)); /* A NULL error buffer is safe. */
         cJSON_Delete(root);
     }
-    /* The error names the key. */
-    {
-        cJSON *root = J("{\"source\":\"ha\"}");
-        CHECK(!pwr_settings_reject_foreign(root, err, sizeof(err)));
-        CHECK(strncmp(err, "source ", 7) == 0);
-        cJSON_Delete(root);
-    }
 }
 
+/* Contract: an output setting change is refused while OTA runs and passes without OTA; a non-output change
+ * passes during OTA. Defect it catches: admitting an output change during an upload. Why no stronger test
+ * covers it: pwr_settings_patch is the only other validation path and it has no OTA state. */
 static void test_ota_gate(void)
 {
     pwr_settings_t cur, cand;
@@ -376,7 +378,6 @@ static void test_ota_gate(void)
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     cand.usb1_follow = true;
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
-    CHECK(strstr(err, "ota") != NULL);
     CHECK(pwr_settings_ota_admit(&cur, &cand, false, err, sizeof(err)));
     cand = cur; cand.auto_off = true;
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));

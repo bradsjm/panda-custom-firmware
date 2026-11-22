@@ -32,6 +32,9 @@ typedef struct {
     bool gpio_relay, gpio_usb;           /* Simulated outputs. */
     bool fail_relay, fail_trip, fail_energy; /* Fault injection for the writes. */
     int writes_relay, writes_trip, writes_energy, relay_attempts, trip_attempts, energy_attempts;
+    int writes_relay_at_result;          /* relay_last writes visible when the command result was formed. */
+    bool relay_present_at_result;        /* Stored relay_last presence when the result was formed. */
+    bool relay_val_at_result;            /* Stored relay_last value when the result was formed. */
     int trips;                           /* Trip log events. */
     int trip_clears;                     /* Trip clear log events. */
     pwr_cmd_source_t last_clear_source;  /* Source of the latest trip clear. */
@@ -195,16 +198,14 @@ static pwr_result_t sim_exec(sim_t *s, const pwr_command_t *cp)
     res = pwr_logic_command(&s->l, &c, s->now, &fx);
     s->last_fx = fx;
     sim_apply(s, &fx);
-    if (res.status == 200 && fx.persist_relay) {
+    if (pwr_command_commit_first(res, &fx)) {
         /* An off change must be committed before the result returns. */
         sim_flush(s, s->l.ota);
-        if (!fx.relay_on && !pwr_persist_relay_ok(&s->ps)) {
-            res = pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
-        }
     }
-    if (res.status == 200 && fx.energy_reset && !s->last_energy_reset_ok) {
-        res = pwr_result_make(503, PWR_REASON_PERSIST_FAILED);
-    }
+    res = pwr_command_final_result(res, &fx, pwr_persist_relay_ok(&s->ps), s->last_energy_reset_ok, true);
+    s->writes_relay_at_result = s->writes_relay;
+    s->relay_present_at_result = s->nvs.relay_present;
+    s->relay_val_at_result = s->nvs.relay_val;
     pwr_hub_finish(&s->hub, &c, res);
     sim_flush(s, s->l.ota);
     return res;

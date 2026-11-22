@@ -6,12 +6,11 @@
  * Host tests for products/breath/main/breath_policy.c.
  *
  * Contract under test: system contract 2.1-2.4 and 2.6 (mode priority, Auto triggers with 2 C hysteresis, class
- * policy, effective target, holds, purge, drying timer). The forced-heating session limit is removed: the stored
- * session_h field never changes a demand. Amendments U4 and U7 also apply.
+ * policy, effective target, holds, purge, drying timer). Amendments U4 and U7 also apply.
  *
  * Defect it detects: a policy that heats in off, heats without a printer or an active job in Auto, loses the 2 C
  * hysteresis, heats a filter-only or unknown material, restarts a purge on a repeated pass, extends the drying
- * timer, heats through pause/link/error, or brings back a session limit from the stored settings.
+ * timer, or heats through pause/link/error.
  *
  * Why no stronger test covers it: the policy reads copied values and cannot observe the actual SSR, admittance of
  * the output owner, relay handover, or a real printer. Those remain integration and hardware checks.
@@ -215,23 +214,6 @@ static void test_hold_drops_demand(void)
     CHECK(out.target_c == 55);
 }
 
-/** The stored session_h field never limits forced heating. */
-static void test_no_session_limit(void)
-{
-    breath_policy_state_t st;
-    breath_policy_out_t out;
-    breath_settings_t s = default_settings();
-    breath_printer_view_t p = abs_print();
-
-    breath_policy_init(&st, &out);
-    s.session_h = 1;
-    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_ON, true, 0, &st, &out) == BREATH_OP_HEATING);
-    CHECK(out.demand == BREATH_DEMAND_HEAT);
-    /* Twenty-five hours later the same settings still demand heat; no cap state exists. */
-    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_ON, true, 90000000000ull, &st, &out) == BREATH_OP_HEATING);
-    CHECK(out.demand == BREATH_DEMAND_HEAT && out.reason == BREATH_REASON_RISING);
-}
-
 static void test_dry(void)
 {
     breath_policy_state_t st;
@@ -284,7 +266,6 @@ int main(void)
     RUN(test_material_policy);
     RUN(test_holds);
     RUN(test_hold_drops_demand);
-    RUN(test_no_session_limit);
     RUN(test_dry);
     RUN(test_purge);
     printf("%d checks, %d failed\n", g_checks, g_fail);

@@ -102,7 +102,6 @@ python3 ui/devserver.py [--product status|jetpack|pwr|breath]  # in-memory mock 
 ```bash
 bash test/host/<suite>/run.sh     # audio bootguard breath_* ddp fx heater_settings light ota printer relay settings pwr_*
 bash test/tools/run.sh            # offline script tests; prints "passed: N, failed: M"
-python3 -m unittest discover -s ui -p 'test_devserver.py'
 cd ui && bun test src/lib && bunx tsc --noEmit
 ```
 
@@ -110,7 +109,7 @@ cd ui && bun test src/lib && bunx tsc --noEmit
 - `pwr_*` suites share the `CHECK`, `CHECK_NEAR`, `RUN`, and `REPORT` macros in `test/host/pwr_common/pwr_test.h`.
 - No aggregate runner and no CI exist. The README `## Tests` list is the suite registry. To add a suite, copy a neighbor's `run.sh`, then add the suite to that list.
 - Every test file header states the contract, the defect that makes it fail, and why no stronger test covers it.
-- No coverage target exists. Run the suites that cover the code you change. For UI or API changes, run the mock tests and `bun run build` (size gate).
+- No coverage target exists. Run the suites that cover the code you change. For UI or API changes, run the UI unit tests and `bun run build` (size gate).
 - Hardware behavior cannot be checked here. Do not claim device verification from host tests.
 
 ## Copy

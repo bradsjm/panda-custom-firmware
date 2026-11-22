@@ -326,7 +326,10 @@ static void test_arrays_and_counts(void)
     CHECK(breath_probe_render(&snapshot, out, sizeof(out), &written));
     CHECK(count_of(out, "\"role\":\"chamber\"") == 1u);
     CHECK(count_of(out, "\"role\":\"element\"") == 1u);
-    CHECK(count_of(out, "\"active_low\":true") == BREATH_BUTTON_COUNT);
+    /* Contract: the board has four buttons (breath_board.h: "Number of button records in every report" is 4).
+     * Defect: the renderer emits a dropped or duplicated button record. Why no stronger test: the rendered count is
+     * the only observable proof of the bound; a production-constant expectation would shrink together with the defect. */
+    CHECK(count_of(out, "\"active_low\":true") == 4u);
     CHECK(count_of(out, "\"channel\":0") == 1u);
     CHECK(count_of(out, "\"channel\":1") == 1u);
     CHECK(count_of(out, "\"gpio\":2") == 1u);
@@ -466,9 +469,13 @@ static void test_credential_records_length_only(void)
         }
     }
     CHECK(breath_probe_render(&snapshot, out, sizeof(out), &written));
-    CHECK(find(out, "SECR") == NULL);
-    CHECK(find(out, "LEAK") == NULL);
-    CHECK(find(out, "PASS") == NULL);
+    /* Contract: credential records are length-only, so the secret bytes never reach the document, not even as hex.
+     * Defect: a renderer that hex-encodes a length-only record ("SECR" is 53454352, "LEAK" is 4c45414b, "PASS" is
+     * 50415353 in the lowercase output of jw_hex). Why no stronger test: a plaintext search passes while the hex
+     * leak ships; the hex search plus the per-record policy checks below cover the whole path. */
+    CHECK(find(out, "53454352") == NULL);
+    CHECK(find(out, "4c45414b") == NULL);
+    CHECK(find(out, "50415353") == NULL);
     CHECK(find(out, "\"value_hex\":\"01020304\"") != NULL);
     CHECK(find(out, "\"value_policy\":\"hex\"") != NULL);
     CHECK(record_is_length_only(out, "wifi_info"));
@@ -508,7 +515,11 @@ static void test_maximum_inventory(void)
     }
     CHECK(breath_probe_render(&snapshot, out, sizeof(out), &written));
     CHECK(written == strlen(out));
-    CHECK(count_of(out, "\"key\":\"") == BREATH_NVS_KEYS_MAX);
+    /* Contract: the inventory reads at most 32 stock NVS keys (breath_board.h: BREATH_NVS_KEYS_MAX is 32).
+     * Defect: a bound that silently drops records from a full inventory. Why no stronger test: the fixture fills
+     * exactly 32 records, so the rendered count is the only direct proof; a production-constant expectation would
+     * shrink together with the defect. */
+    CHECK(count_of(out, "\"key\":\"") == 32u);
     CHECK(find(out, "\"label\":\"p15\"") != NULL);
 }
 

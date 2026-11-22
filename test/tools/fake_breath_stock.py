@@ -16,8 +16,9 @@ It listens on 127.0.0.1 and answers from one scenario. It writes request facts t
 after every request, so the test can assert what the client did. It uses the standard library only and never
 contacts a real device or the network.
 
-Usage: fake_breath_stock.py --scenario <name> --state <state file> [--project P] [--version V] [--build B]
-The ready file <state file>.ready holds the TCP port once the server listens.
+Usage: fake_breath_stock.py --scenario <name> --state <state file> [--notify <fifo>] [--project P] [--version V] [--build B]
+The ready file <state file>.ready holds the TCP port once the server listens. With --notify, the port is also written
+to the FIFO, so the test blocks on a notification instead of polling the ready file.
 
 Scenarios:
   stock-plain        /api/info 302; / is plain HTML with all four markers and the credential sentinels
@@ -383,6 +384,10 @@ def serve(args):
     temporary = Path(str(ready) + ".tmp")
     temporary.write_text("%d\n" % port, encoding="ascii")
     temporary.replace(ready)
+    if args.notify:
+        # Blocks until the test opens the FIFO for reading, so the server is listening before the test connects.
+        with open(args.notify, "w", encoding="ascii") as fifo:
+            fifo.write("%d\n" % port)
     write_state()
     server.serve_forever()
     return 0
@@ -396,6 +401,7 @@ def main(argv):
         "probe-busy", "probe-bad-layout", "probe-error", "probe-bad-json", "upload-ok", "upload-wrong-version",
         "upload-500", "upload-quiet", "upload-hang", "restore-ok", "restore-quiet", "restore-500"))
     parser.add_argument("--state", required=True)
+    parser.add_argument("--notify")
     parser.add_argument("--project", default=DEFAULT_PROJECT)
     parser.add_argument("--version", default=DEFAULT_VERSION)
     parser.add_argument("--build", default=DEFAULT_BUILD)

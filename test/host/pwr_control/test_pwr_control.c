@@ -6,7 +6,18 @@
  * zero, pause-reason combinations, safe mode and init failure, every relay_boot mode against every record state,
  * the command queue (depth 8), deadlines (exactly 400 ms), waiter limit (500 ms), completion-slot lifetime and
  * reuse, source labels, the OTA gate, and the snapshot. No physical button or Touch is exercised: BUTTON and
- * TOUCH are logical source labels only. */
+ * TOUCH are logical source labels only.
+ *
+ * Contract: the relay and USB1 state, the countdown and its pause reasons, the boot policy, and the command queue
+ * follow products/pwr/API.md and the phase3 contract, including the 400 ms command deadline and the 500 ms waiter
+ * limit.
+ * Defect that makes these tests fail: a relay that switches without a command, a countdown that drifts, restarts, or
+ * resumes while a pause reason holds, a boot mode that ignores the stored record or a lockout, a queue that loses,
+ * duplicates, or misorders a command, a result delivered to the wrong waiter slot, or an OTA gate that lets an
+ * output command through.
+ * Why no stronger test covers it: the owner task, the GPIO writes, the TLS/HTTP callers, and the physical button need
+ * ESP-IDF or a device. This pure unit is the whole decision layer that the host can run, so it is the deepest
+ * reachable oracle. */
 #include <string.h>
 
 #include "pwr_sim.h"
