@@ -891,9 +891,125 @@ static void test_ssdp(void)
     CHECK(found.model[0] == 0 && found.name[0] == 0);
 }
 
+/* Contract: system contract 5.2 parser rules. AMS tray_now resolves to a 24-byte material string through a
+ * 16 x 4 cache; 254 is the external spool and 255 unloaded; deltas keep prior metadata; null and empty clear;
+ * malformed or unsupported ids are unknown at once; reconnect marks tray and material unconfirmed; a binding
+ * change clears the cache; print.chamber_temper is optional. pd_bp_apply_peer copies relay metadata.
+ * Defect caught: resolving a missing slot to the prior material or to a default, keeping a stale tray after a
+ * change, accepting 254/255 as AMS slots, or losing metadata through the relay. No stronger test exists: the
+ * merge is the only consumer of these report shapes, so exact fixtures exercise the whole path without hardware. */
+static void test_ams_metadata(void)
+{
+    pd_bp_state_t st;
+    bool chg;
+    pd_bp_reset(&st);
+    CHECK(st.snap.tray_kind == PD_TRAY_NONE && st.snap.tray_ams == -1 && st.snap.tray_slot == -1);
+    CHECK(st.snap.material[0] == 0 && st.snap.tray_field.state == PD_FIELD_MISSING);
+    merged(&st, "ams_full.json");
+    CHECK(st.snap.tray_kind == PD_TRAY_AMS && st.snap.tray_ams == 0 && st.snap.tray_slot == 1);
+    CHECK_STR(st.snap.material, "PETG");
+    CHECK(st.snap.tray_field.state == PD_FIELD_FRESH && st.snap.material_field.state == PD_FIELD_FRESH);
+    CHECK(st.snap.chamber_valid && st.snap.chamber_c > 38.3f && st.snap.chamber_c < 38.5f);
+    CHECK(st.snap.bed_field.state == PD_FIELD_FRESH);
+    /* A delta without AMS keeps the material and tray; the bed keeps its value but not its freshness. */
+    CHECK(merge(&st, "ams_delta.json", &chg) == PD_BP_MERGED && chg);
+    CHECK_STR(st.snap.material, "PETG");
+    CHECK(st.snap.tray_kind == PD_TRAY_AMS && st.snap.tray_slot == 1);
+    CHECK(st.snap.bed == 60.5f && st.snap.bed_field.state == PD_FIELD_MISSING);
+    CHECK(st.snap.chamber_valid && st.snap.chamber_c > 38.3f);
+    /* A tray change resolves from the cache; a slot with no cached entry is unknown at once. */
+    merged(&st, "ams_tray_change.json");
+    CHECK(st.snap.tray_ams == 1 && st.snap.tray_slot == 1);
+    CHECK_STR(st.snap.material, "PLA-CF");
+    {
+        const char *j = "{\"print\":{\"ams\":{\"tray_now\":\"9\"}}}";
+        bool c2;
+        CHECK(pd_bp_merge(&st, j, strlen(j), &c2) == PD_BP_MERGED && c2);
+        CHECK(st.snap.tray_kind == PD_TRAY_AMS && st.snap.tray_ams == 2 && st.snap.tray_slot == 1);
+        CHECK(st.snap.material[0] == 0 && st.snap.material_field.state == PD_FIELD_MISSING);
+    }
+    /* Documented 254 is the external spool. */
+    merged(&st, "ams_external.json");
+    CHECK(st.snap.tray_kind == PD_TRAY_EXT && st.snap.external_spool && st.snap.tray_ams == -1);
+    CHECK_STR(st.snap.material, "ABS");
+    /* An explicit empty tray_type clears the cached entry and the active material. */
+    merged(&st, "ams_full.json");
+    CHECK_STR(st.snap.material, "PETG");
+    merged(&st, "ams_unknown_material.json");
+    CHECK(st.snap.tray_kind == PD_TRAY_AMS && st.snap.tray_slot == 2);
+    CHECK(st.snap.material[0] == 0 && st.snap.material_field.state == PD_FIELD_MISSING);
+    /* A malformed unit id, an unsupported tray_now, and an ambiguous vt_tray are unknown, never the prior tray. */
+    merged(&st, "ams_malformed.json");
+    CHECK(st.snap.tray_kind == PD_TRAY_NONE && st.snap.material[0] == 0 && !st.snap.external_spool);
+    /* Null tray_now and null vt_tray clear the active spool and the external record. */
+    merged(&st, "ams_external.json");
+    merged(&st, "ams_null.json");
+    CHECK(st.snap.tray_kind == PD_TRAY_NONE && !st.snap.external_spool && st.snap.material[0] == 0);
+    /* Reconnect marks tray and material unconfirmed until a report names the tray again. */
+    merged(&st, "ams_full.json");
+    {
+        int64_t t = st.snap.last_report_us + 1000000;
+        pd_bp_session_start(&st, t < 2 ? 2 : t);
+    }
+    CHECK(st.snap.tray_field.state == PD_FIELD_UNCONFIRMED);
+    CHECK(st.snap.material_field.state == PD_FIELD_UNCONFIRMED);
+    merged(&st, "ams_delta.json");
+    CHECK(st.snap.tray_field.state == PD_FIELD_UNCONFIRMED);
+    CHECK(st.snap.material_field.state == PD_FIELD_UNCONFIRMED);
+    merged(&st, "ams_tray_change.json");
+    CHECK(st.snap.tray_field.state == PD_FIELD_FRESH);
+    CHECK(st.snap.material_field.state == PD_FIELD_FRESH);
+    /* A binding change clears the cache: a later delta cannot resolve the old material. */
+    pd_bp_reset(&st);
+    merged(&st, "ams_delta.json");
+    CHECK(st.snap.tray_kind == PD_TRAY_NONE && st.snap.material[0] == 0);
+    {
+        const char *j = "{\"print\":{\"ams\":{\"tray_now\":\"1\"}}}";
+        CHECK(pd_bp_merge(&st, j, strlen(j), NULL) == PD_BP_MERGED);
+        CHECK(st.snap.tray_kind == PD_TRAY_AMS && st.snap.tray_slot == 1 && st.snap.material[0] == 0);
+    }
+    /* Relay metadata copies through pd_bp_apply_peer; absent metadata is unknown. */
+    {
+        pd_printer_snapshot_t in;
+        pd_printer_snapshot_t none;
+        pd_bp_reset(&st);
+        memset(&in, 0, sizeof in);
+        in.link = PD_LINK_LIVE;
+        in.phase = PD_PHASE_PRINTING;
+        in.tray_kind = PD_TRAY_AMS;
+        in.tray_ams = 1;
+        in.tray_slot = 2;
+        snprintf(in.material, sizeof in.material, "PETG");
+        in.chamber_valid = true;
+        in.chamber_c = 41.0f;
+        in.phase_field.state = PD_FIELD_FRESH;
+        in.bed_field.state = PD_FIELD_FRESH;
+        in.tray_field.state = PD_FIELD_FRESH;
+        in.material_field.state = PD_FIELD_FRESH;
+        CHECK(pd_bp_apply_peer(&st, &in, false));
+        CHECK(st.snap.tray_kind == PD_TRAY_AMS && st.snap.tray_ams == 1 && st.snap.tray_slot == 2);
+        CHECK_STR(st.snap.material, "PETG");
+        CHECK(st.snap.chamber_valid && st.snap.chamber_c == 41.0f);
+        CHECK(st.snap.material_field.state == PD_FIELD_FRESH);
+        memset(&none, 0, sizeof none);
+        none.link = PD_LINK_LIVE;
+        none.phase = PD_PHASE_PRINTING;
+        none.tray_ams = -1;
+        none.tray_slot = -1;
+        none.chamber_c = NAN;
+        none.phase_field.state = PD_FIELD_MISSING;
+        none.bed_field.state = PD_FIELD_MISSING;
+        none.tray_field.state = PD_FIELD_MISSING;
+        none.material_field.state = PD_FIELD_MISSING;
+        CHECK(pd_bp_apply_peer(&st, &none, false));
+        CHECK(st.snap.tray_kind == PD_TRAY_NONE && st.snap.material[0] == 0 && !st.snap.chamber_valid);
+    }
+}
+
 int main(void)
 {
     test_full_and_delta();
+    test_ams_metadata();
     test_phase_map();
     test_start_sequence();
     test_print_error();

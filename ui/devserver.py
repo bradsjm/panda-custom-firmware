@@ -32,9 +32,10 @@ safe-mode route table. --touch-pair-after sets when the fake Touch answers a bin
 which hold an auto hotspot open after setup. The mock models the status codes and the route table, not the radio, the meter, or
 hardware timing. A valid POST /cmd frame and GET /get_power record an HTTP contact of the Touch, which keeps power.touch.reachable true
 for 180 s.
---product breath serves the Panda Breath probe firmware of the heater family (products/breath/API.md): the core settings and state only,
-the heater /api/info features, setup, and OTA. It refuses the power commands and power routes. It does not serve GET /api/probe,
-which the UI does not read.
+--product breath serves the Panda Breath native heater firmware of products/breath/API.md: the heater and printer state members, the
+heater settings member and printer section, GET /api/heater/history and /api/heater/faults, the heater commands, setup, and OTA. It
+refuses the power commands, the probe commands, and the power routes. --breath-scenario selects a heater fixture (UI contract 14), for
+example auto-heating, hold-pause, relay-rev3, fault-welded, or dry-running; it is refused for the other products.
 Power test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, and broker host "bad" is not reachable.
 """
 import argparse
@@ -1956,26 +1957,100 @@ def ws_frame(text: str) -> bytes:
     return head + data
 
 
-# Root settings members that a heater device refuses (products/breath/main/breath_ext.c), checked by key presence.
-HEATER_FOREIGN_KEYS = ("light", "source", "printer", "pwr", "power", "touch", "heater", "probe")
+# Root settings members that a heater device refuses, checked by key presence. The heater and printer members are its own.
+HEATER_FOREIGN_KEYS = ("light", "pwr", "power", "touch", "probe")
+# The material class policy defaults (system contract 2.2).
+HEATER_CLASSES = {"pla": (False, 35), "petg": (False, 40), "tpu": (False, 35), "abs": (True, 45), "asa": (True, 45), "pc": (True, 55),
+                  "pa": (True, 50), "other": (False, 40)}
+# The fault codes of products/breath/API.md.
+HEATER_FAULTS = ("cutoff", "overtemp", "sensor_open", "sensor_short", "sensor_adc", "stale", "lease", "driver", "failed_heater",
+                 "not_warming", "welded", "latch_unreadable", "owner")
+# The --breath-scenario fixtures: name -> (op, reason, inhibit, mode, extra). extra names further changes that apply_scenario makes.
+HEATER_SCENARIOS = {
+    "auto-heating": ("heating", "rising", None, "auto", ""), "auto-no-printer": ("auto_wait", "no_printer", "no_printer", "auto", "unbind"),
+    "auto-idle": ("auto_wait", "idle", None, "auto", "idle"), "auto-bed-low": ("auto_wait", "bed_low", None, "auto", "bedlow"),
+    "auto-filter-pla": ("filter", "material_off", "material_off", "auto", "pla"),
+    "auto-filter-unknown": ("filter", "material_unknown", "material_unknown", "auto", "unknown"),
+    "auto-job-lock": ("filter", "job_lock", "job_lock", "auto", "joblock"), "auto-unconfirmed": ("filter", "unconfirmed", "unconfirmed", "auto", "unconf"),
+    "relay-rev3": ("filter", "old_relay", "old_relay", "auto", "rev3"), "relay-direct": ("heating", "at_target", None, "auto", "direct"),
+    "relay-listen": ("auto_wait", "link", "link", "auto", "listen"), "relay-claim": ("auto_wait", "link", "link", "auto", "claim"),
+    "relay-follow-wait": ("auto_wait", "link", "link", "auto", "fwait"),
+    "target-zero": ("filter", "target_zero", "target_zero", "auto", "zero"), "prerun": ("prerun", "prerun", "prerun", "auto", ""),
+    "foldback": ("heating", "foldback", "foldback", "auto", "fold"),
+    "hold-pause": ("hold", "pause", "pause", "auto", "pause"), "hold-link": ("hold", "link", "link", "auto", "offline"),
+    "hold-stale": ("hold", "stale", "stale", "auto", "stale"), "hold-reconnect": ("hold", "reconnect", "reconnect", "auto", ""),
+    "hold-error": ("hold", "error", "error", "auto", "err"), "rearm": ("auto_wait", "rearm", "rearm", "auto", ""),
+    "cap": ("auto_wait", "cap", "cap", "auto", ""), "unbound": ("hold", "unbound", "no_printer", "on", "unbind"),
+    "link-offline": ("hold", "link", "link", "auto", "offline"), "link-auth": ("hold", "link", "link", "auto", "auth"),
+    "link-connecting": ("auto_wait", "link", "link", "auto", "conn"),
+    "on-heating": ("heating", "rising", None, "on", ""), "on-standalone": ("heating", "rising", None, "on", "unbind"),
+    "dry-ready": ("hold", "dry_ready", None, "dry", ""), "dry-running": ("heating", "at_target", None, "dry", "dryrun"),
+    "dry-done": ("hold", "dry_done", "dry_done", "dry", ""), "purge": ("purge", "purge", None, "auto", "purge"),
+    "cooldown": ("cooldown", "cooldown", None, "off", "cool"), "off": ("off", "user", None, "off", ""),
+    "off-cooling": ("cooldown", "cooldown", None, "off", "cool"), "update-failed": ("off", "update_failed", None, "off", ""),
+    "ota": ("update", "update", "update", "off", ""),
+    **{f"fault-{c}": ("fault", c, None, "off", "fault") for c in HEATER_FAULTS},
+    "fault-persist": ("fault", "not_warming", None, "off", "fpersist"), "clear-persist-fail": ("fault", "not_warming", None, "off", "cfail"),
+    "inhibit-sensor": ("auto_wait", "idle", "sensor", "auto", "sensor"), "inhibit-strap": ("auto_wait", "idle", "strap", "auto", ""),
+    "inhibit-timer": ("auto_wait", "idle", "timer", "auto", ""), "inhibit-watchdog": ("auto_wait", "idle", "watchdog", "auto", ""),
+    "owner-down": ("fault", "owner", None, "off", "owner"),
+    "filter-due": ("heating", "at_target", None, "auto", "fdue"), "filter-unknown": ("heating", "at_target", None, "auto", "funk"),
+    "filter-persist": ("heating", "at_target", None, "auto", "fper"),
+    "history-gaps": ("heating", "at_target", None, "auto", "gaps"), "history-lost": ("heating", "at_target", None, "auto", "lost"),
+    "reboot": ("heating", "at_target", None, "on", "reboot"),
+    "faults-10": ("off", "user", None, "off", "f10"), "faults-empty": ("off", "user", None, "off", "f0"),
+    "faults-fail": ("off", "user", None, "off", "ffail"),
+}
+# The history ring size of the mock, in seconds.
+HEATER_RING = 900
 
 
 class HeaterMock(PowerMock):
-    """Fake heater probe device (--product breath): the power mock's Wi-Fi, broker, hotspot, log, OTA, and restart behavior with the
-    core documents only. The inherited power owner keeps its idle internal state, but no settings member, state member, command, or
-    route of the power family reaches the API."""
+    """Fake Panda Breath (--product breath): the power mock's Wi-Fi, broker, hotspot, log, OTA, and restart behavior with the native
+    heater documents of products/breath/API.md: the heater and printer state members, the heater settings member, the history and fault
+    routes, and the heater commands. It models documents and status codes, not thermal physics: temperatures follow simple ramps."""
 
     FAMILY = "heater"  # The UI bundle family that / serves.
     APP_MAX = 0x1E0000  # The heater app slot, products/breath/partitions.csv.
 
-    def __init__(self, setup: bool = False):
-        """Creates the fake heater device. setup=True gives a fresh device without a saved network."""
-        super().__init__(setup)
+    def __init__(self, setup: bool = False, scenario: str = "auto-heating", clock=time.monotonic):
+        """Creates the fake heater device. setup=True gives a fresh device without a saved network or printer; scenario selects one
+        of HEATER_SCENARIOS."""
+        if scenario not in HEATER_SCENARIOS:
+            raise ValueError(f"Unknown scenario {scenario}")
+        super().__init__(setup, clock=clock)
         self.brand(self.cfg)
-        self.cfg["ha"]["enabled"] = False  # The heater UI has no broker step; the probe firmware publishes nothing.
+        self.cfg["ha"]["enabled"] = False
+        self.cfg["source"] = "none" if setup else "bambu"
+        self.cfg["printer"] = {"name": "" if setup else "Workshop P1S", "serial": "" if setup else "01P00A3B1234567",
+                               "ip": "" if setup else "192.168.1.42", "model": "" if setup else "C12", "auto_address": True,
+                               "access_code": "" if setup else "12345678"}
+        self.cfg["heater"] = {"target_c": 55, "filter_trig_c": 30, "heat_trig_c": 70,
+                              "dry": {"preset": "pla", "custom_c": 55, "custom_h": 12},
+                              "classes": {k: {"heat": v[0], "target_c": v[1]} for k, v in HEATER_CLASSES.items()},
+                              "purge_s": 300, "session_h": 8, "filter_life_h": 300, "off_chamber_c": 0, "off_element_c": 0}
         self.log = []
         self.seq = 0
+        self.scenario = scenario
+        self.boot_id = 17
+        self.pending = False  # True answers each heater command with 202.
+        self.h = {}  # The heater state fields that the scenario sets.
+        self.p = {}  # The printer state fields that the scenario sets.
+        self.ring = []  # The history ring: points, oldest first.
+        self.hseq = 1000  # The newest history sequence.
+        self.h_at = self.now()  # The time of the newest history point.
+        self.lost = False  # True answers history with lost true.
+        self.faults = []  # The fault history, newest first.
+        self.faults_fail = False  # True answers the fault route with 500.
+        self.clear_fail = False  # True keeps the latch after a 200 clear.
+        self.fault_at = None  # The time the clear cool window started.
+        self.reboot_at = None  # The time a reboot fixture changes boot_id.
+        self.scan_pr_until = 0.0  # End time of a printer scan.
         self.event("info", f"Started Panda Breath {self.version}")
+        self.apply_breath(scenario)
+        # A heater history of 10 minutes with heater cycles before the start.
+        for i in range(600):
+            self.push(self.hseq - 600 + i + 1, i)
 
     @staticmethod
     def brand(cfg: dict) -> None:
@@ -1983,46 +2058,349 @@ class HeaterMock(PowerMock):
         cfg["device"]["hostname"] = PRODUCTS["breath"]["hostname"]
         cfg["wifi"]["ap_ssid"] = PRODUCTS["breath"]["ap_ssid"]
 
+    def apply_breath(self, name: str) -> None:
+        """Puts the device into one --breath-scenario fixture."""
+        op, reason, inhibit, mode, x = HEATER_SCENARIOS[name]
+        self.h = {"op": op, "reason": reason, "inhibit": inhibit, "mode": mode, "selected": "auto" if mode == "off" else mode,
+                  "fault": reason if op == "fault" else None, "x": x}
+        self.p = {"link": "live", "relay": "follow", "relay_ip": "192.168.1.50", "relay_rev": 4, "phase": "printing", "bed": 71.5,
+                  "material": "ABS", "cls": "abs", "meta": "ok", "job": ["abs"]}
+        if x == "unbind":
+            self.cfg["source"] = "none"
+            self.cfg["printer"].update(name="", serial="", ip="", model="")
+            self.p.update(link="offline", relay="off", relay_ip="", relay_rev=None, phase="unknown", bed=None, material="", cls="other", meta="none", job=[])
+        elif x in ("idle", "bedlow"):
+            self.p.update(phase="idle" if x == "idle" else "preparing", bed=24.0 if x == "idle" else 28.0)
+        elif x == "pla":
+            self.p.update(material="PLA", cls="pla", job=["pla"])
+        elif x == "unknown":
+            self.p.update(material="", cls="other", meta="unknown", job=[])
+        elif x == "joblock":
+            self.p.update(material="ABS", cls="abs", job=["pla", "abs"])
+        elif x == "unconf":
+            self.p.update(meta="unconfirmed")
+        elif x == "rev3":
+            self.p.update(relay_rev=3, meta="old_relay", material="", cls="other", job=[])
+        elif x == "direct":
+            self.p.update(relay="direct", relay_ip="", relay_rev=None)
+        elif x in ("listen", "claim"):
+            self.p.update(relay=x, relay_ip="", relay_rev=None, link="waiting")
+        elif x == "fwait":
+            self.p.update(relay="follow", relay_ip="", relay_rev=None, link="waiting")
+        elif x == "pause":
+            self.p.update(phase="paused")
+        elif x == "offline":
+            self.p.update(link="offline")
+        elif x == "stale":
+            self.p.update(link="stale")
+        elif x == "auth":
+            self.p.update(link="auth_failed")
+        elif x == "conn":
+            self.p.update(link="connecting")
+        elif x == "err":
+            self.p.update(phase="failed")
+        elif x == "zero":
+            self.cfg["heater"]["target_c"] = 0
+        elif x in ("f10", "fault", "fpersist", "cfail"):
+            self.faults = [self.fault_entry(42 - i, HEATER_FAULTS[i % 11], 17 if i < 3 else 16) for i in range(10 if x == "f10" else 2)]
+        if op == "fault":
+            self.faults.insert(0, self.fault_entry(43, reason, self.boot_id))
+            self.fault_at = None
+        self.lost = x == "lost"
+        self.faults_fail = x == "ffail"
+        self.clear_fail = x == "cfail"
+        self.reboot_at = self.now() + 20 if x == "reboot" else None
+        self.event("info", f"Fixture {name}")
+
+    def fault_entry(self, seq: int, code: str, boot: int) -> dict:
+        """Returns one fault history record."""
+        return {"seq": seq, "code": code, "boot": boot, "up_s": 5421 - seq, "mode": "auto", "target_c": 45, "ch_c": 38.1, "el_c": 71.9,
+                "ch_ok": True, "el_ok": True, "heat": False, "air": True, "m": {"ch_rise": {"v": 0.4, "ok": True}, "on_s": 60}}
+
+    def temps(self, i: float) -> tuple:
+        """Returns the chamber °C, element °C, target, and output bits of second i: a heater cycle with a 40 s period."""
+        op = self.h["op"]
+        heat = op == "heating" and int(i) % 40 < 18
+        air = op in ("heating", "filter", "prerun", "hold", "purge", "cooldown", "fault")
+        ch = 41.0 + 3.0 * math.sin(i / 60.0) if op != "off" else 24.0
+        el = ch + (25.0 if heat else 12.0) if air else ch + 1.0
+        tgt = self.eff_target()
+        return round(ch, 1), round(el, 1), tgt, (1 if heat else 0) | (2 if air else 0)
+
+    def push(self, s: int, i: float) -> None:
+        """Adds one history point with sequence s."""
+        c, e, tgt, f = self.temps(i)
+        gap = self.h["x"] == "gaps" and s % 97 < 6
+        self.ring.append({"s": s, "c": None if gap else c, "e": None if gap else e, "t": tgt, "f": f})
+        del self.ring[:-HEATER_RING]
+
+    def eff_target(self):
+        """Returns the effective target of the fixture, or None."""
+        H = self.cfg["heater"]
+        if self.h["op"] in ("off", "fault", "update", "auto_wait") or H["target_c"] == 0:
+            return None
+        if self.h["mode"] == "dry":
+            return 55 if H["dry"]["preset"] == "pla" else 65 if H["dry"]["preset"] == "petg" else H["dry"]["custom_c"]
+        if self.h["mode"] == "on":
+            return H["target_c"]
+        cl = H["classes"][self.p["cls"]]
+        return min(H["target_c"], cl["target_c"]) if cl["heat"] and self.h["op"] != "filter" else None
+
+    def tick(self) -> None:
+        """Advances the power mock timers, the history ring at one point per second, and the reboot fixture."""
+        super().tick()
+        now = self.now()
+        while now - self.h_at >= 1.0:
+            self.h_at += 1.0
+            self.hseq += 1
+            self.push(self.hseq, self.hseq)
+        if self.reboot_at is not None and now >= self.reboot_at:
+            self.reboot_at = None
+            self.boot_id += 1
+            self.h.update(op="auto_wait", reason="idle", mode="auto", selected="auto")
+            self.ring = []
+
     def settings(self, creds: bool) -> dict:
-        """Returns the core settings document: version, device, wifi, and ha."""
+        """Returns the settings document: the core members, the printer section, and the heater member."""
         d = super().settings(creds)
         del d["pwr"]
+        if not creds:
+            d["printer"] = {k: v for k, v in d["printer"].items() if k != "access_code"}
+            d["printer"]["access_code_set"] = bool(self.cfg["printer"]["access_code"])
         return d
 
+    def heater_doc(self) -> dict:
+        """Returns the heater member of the state document."""
+        H, h, x = self.cfg["heater"], self.h, self.h["x"]
+        pt = self.ring[-1] if self.ring else None
+        c, e, tgt, f = self.temps(self.hseq)
+        sensor = h["inhibit"] == "sensor" or h["reason"] in ("sensor_open", "sensor_short", "sensor_adc")
+        cl = H["classes"][self.p["cls"]]
+        used = None if x == "funk" else 312.0 if x == "fdue" else 12.4
+        life = H["filter_life_h"]
+        fc = h["fault"]
+        cool = self.fault_at is not None and self.now() - self.fault_at >= 30
+        if fc and h["mode"] == "off" and self.fault_at is None:
+            self.fault_at = self.now()
+        wait = None if self.fault_at is None else max(0, int(30 - (self.now() - self.fault_at)))
+        block = None if not fc else "off" if h["mode"] != "off" else "valid" if sensor else None if cool else "cool"
+        led = lambda m: ("blink1" if fc else "on") if h["mode"] == m else "off"
+        dry_run = x == "dryrun"
+        return {
+            "mode": h["mode"], "selected": h["selected"], "enabled": h["mode"] != "off", "op": h["op"], "reason": h["reason"],
+            "inhibit": h["inhibit"],
+            "target": {"eff_c": self.eff_target(), "src": "dry" if h["mode"] == "dry" else "shared" if h["mode"] == "on" else "class" if self.eff_target() else "none",
+                       "shared_c": H["target_c"], "class_c": cl["target_c"]},
+            "chamber": {"c": None if sensor else c, "raw_c": None if sensor else c + 0.6, "valid": not sensor, "age_ms": 40, "fault": "open" if sensor else None},
+            "element": {"c": e, "raw_c": e + 0.4, "valid": True, "age_ms": 40, "fault": None},
+            "heater_on": bool(f & 1), "blower_on": bool(f & 2), "foldback": h["reason"] == "foldback",
+            "dry": {"preset": H["dry"]["preset"], "target_c": 55, "hours": 12, "running": dry_run, "left_s": 27000 if dry_run else None,
+                    "total_s": 43200 if dry_run else None},
+            "session_left_s": 28140 if h["op"] in ("heating", "hold") else None, "purge_left_s": 214 if h["op"] == "purge" else None,
+            "cool_s": 42 if h["op"] == "cooldown" else None,
+            "material": {"name": self.p["material"], "cls": self.p["cls"], "heat": cl["heat"], "cls_target_c": cl["target_c"], "job": self.p["job"],
+                         "job_lock": x == "joblock", "meta": self.p["meta"]},
+            "filter": {"used_h": used, "left_h": None if used is None else max(0.0, life - used), "life_h": life, "due": used is not None and used >= life,
+                       "persist_ok": x != "fper"},
+            "fault": {"code": fc, "seq": 43 if fc else None, "persist_ok": x != "fpersist",
+                      "clear": {"ready": bool(fc) and block is None, "block": block, "wait_s": wait if fc and block == "cool" else None, "ack": fc == "welded"}},
+            "leds": {"auto": led("auto"), "on": led("on"), "dry": led("dry"), "power": "off" if h["mode"] == "off" else "on"},
+            "boot_id": self.boot_id, "seq": pt["s"] if pt else self.hseq, "point": pt,
+        }
+
+    def printer_doc(self) -> dict:
+        """Returns the printer member of the state document."""
+        P, C = self.p, self.cfg["printer"]
+        fresh = {"state": "fresh", "age_s": 2}
+        stale = {"state": "stale", "age_s": 75}
+        f = stale if P["link"] == "stale" else {"state": "missing", "age_s": None} if P["link"] != "live" else fresh
+        return {"source": self.cfg["source"], "link": P["link"], "phase": P["phase"], "progress": 42, "remaining_min": 63, "layer": 120,
+                "total_layers": 300, "nozzle": 230.1, "nozzle_target": 230, "bed": P["bed"], "bed_target": 70 if P["bed"] else None,
+                "fan": 40, "stage": 0, "stage_text": "Printing" if P["phase"] == "printing" else "", "error": P["phase"] == "failed",
+                "warning": False, "print_error": 50348044 if P["phase"] == "failed" else 0, "job": "bracket.3mf" if P["link"] == "live" else "",
+                "age_s": 75 if P["link"] == "stale" else 2, "name": C["name"], "model": C["model"], "serial": C["serial"], "ip": C["ip"],
+                "relay": P["relay"], "relay_ip": P["relay_ip"], "relay_rssi": -54 if P["relay_ip"] else None, "rssi_smooth": -55,
+                "tray": {"kind": "ams", "ams": 0, "slot": 2} if P["material"] else {"kind": "none", "ams": None, "slot": None},
+                "material": P["material"], "chamber": 38.5 if P["link"] == "live" else None, "relay_rev": P["relay_rev"],
+                "fields": {"phase": f, "bed": f, "tray": dict(f, state="unconfirmed") if P["meta"] == "unconfirmed" else f,
+                           "material": dict(f, state="unconfirmed") if P["meta"] == "unconfirmed" else f}}
+
     def state(self) -> dict:
-        """Returns the core state document, without the power member."""
+        """Returns the state document: the core members, heater, and printer."""
         d = super().state()
         del d["power"]
         d["ha"]["base"] = "panda_breath/188b0eafdaf0"
+        d["heater"] = self.heater_doc()
+        d["printer"] = self.printer_doc()
         return d
 
+    def hist_page(self, after, limit) -> dict:
+        """Returns one GET /api/heater/history page: points after the cursor, at most limit (1 to 120)."""
+        pts = [p for p in self.ring if after is None or p["s"] > after][:limit]
+        first = self.ring[0]["s"] if self.ring else 0
+        return {"boot_id": self.boot_id, "interval_s": 1, "next": pts[-1]["s"] if pts else (after or self.hseq),
+                "lost": self.lost or (after is not None and after < first - 1), "points": pts}
+
     def info(self) -> dict:
-        """Returns the /api/info document of the heater firmware: the core identity, the heater features, and the probe fields."""
+        """Returns the /api/info document of the heater firmware."""
         return {"product": PRODUCTS["breath"]["name"], "version": self.version, "project": PRODUCTS["breath"]["project"],
                 "build": self.build, "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4", "running": "app1",
                 "safe_mode": False,
                 "inactive": {"label": "app0", "project": "panda_breath", "version": "V1.0.4", "valid": True, "is_stock": True},
                 "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "features": dict(PRODUCTS["breath"]["features"]),
-                "family": "heater", "probe_schema_version": 1, "probe_api": "/api/probe", "app_slot_bytes": self.APP_MAX}
+                "family": "heater", "app_slot_bytes": self.APP_MAX}
+
+    def set_fixture(self, **kw) -> None:
+        """Sets test fixtures: scenario (a HEATER_SCENARIOS name) and pending (202 answers). Unknown names raise ValueError."""
+        for k, v in kw.items():
+            if k == "scenario" and v in HEATER_SCENARIOS:
+                self.apply_breath(v)
+            elif k == "pending" and v in (True, False):
+                self.pending = v
+            else:
+                raise ValueError(f"Unknown fixture {k}={v!r}")
 
     def apply(self, doc) -> list:
-        """Refuses a patch with a foreign root member (400, nothing changes), then applies the core members. Returns the changed
-        core groups."""
-        if isinstance(doc, dict):
-            for key in HEATER_FOREIGN_KEYS:
-                if key in doc:
-                    raise ValueError(f"the heater product has no {key} settings")
-        return [g for g in super().apply(doc) if g in ("device", "wifi", "ha")]
+        """Refuses a foreign root member (400), checks and applies the heater, printer, and source members, then the core members.
+        Returns the changed groups."""
+        if not isinstance(doc, dict):
+            raise ValueError("settings must be an object")
+        for key in HEATER_FOREIGN_KEYS:
+            if key in doc:
+                raise ValueError(f"the heater product has no {key} settings")
+        cand = copy.deepcopy(self.cfg)
+        changed = []
+        if "heater" in doc:
+            hp = doc["heater"]
+            H = cand["heater"]
+            rng = {"target_c": (0, 60), "filter_trig_c": (0, 120), "heat_trig_c": (0, 120), "purge_s": (0, 1800), "session_h": (1, 24),
+                   "filter_life_h": (1, 5000)}
+            for k, v in hp.items():
+                if k in rng:
+                    if not isinstance(v, int) or isinstance(v, bool) or not rng[k][0] <= v <= rng[k][1]:
+                        raise ValueError(f"heater.{k} must be a whole number from {rng[k][0]} to {rng[k][1]}")
+                    H[k] = v
+                elif k in ("off_chamber_c", "off_element_c"):
+                    if not pwr_is_number(v) or not -5 <= v <= 5:
+                        raise ValueError(f"heater.{k} must be a number from -5 to 5")
+                    H[k] = v
+                elif k == "dry":
+                    if self.h["x"] == "dryrun":
+                        raise MockHttpError(409, "drying runs: stop drying to change the preset")
+                    for dk, dv in v.items():
+                        if dk == "preset" and dv in ("pla", "petg", "custom"):
+                            H["dry"]["preset"] = dv
+                        elif dk == "custom_c" and isinstance(dv, int) and 40 <= dv <= 60:
+                            H["dry"]["custom_c"] = dv
+                        elif dk == "custom_h" and isinstance(dv, int) and 0 <= dv <= 99:
+                            H["dry"]["custom_h"] = dv
+                        else:
+                            raise ValueError(f"heater.dry.{dk} is not valid")
+                elif k == "classes":
+                    for ck, cv in v.items():
+                        if ck not in HEATER_CLASSES:
+                            raise ValueError(f"heater.classes.{ck} is not a class")
+                        if "heat" in cv:
+                            H["classes"][ck]["heat"] = bool(cv["heat"])
+                        if "target_c" in cv:
+                            if not isinstance(cv["target_c"], int) or not 30 <= cv["target_c"] <= 60:
+                                raise ValueError(f"heater.classes.{ck}.target_c must be from 30 to 60")
+                            H["classes"][ck]["target_c"] = cv["target_c"]
+                else:
+                    raise ValueError(f"heater.{k} is not a setting")
+            changed.append("heater")
+        if "source" in doc:
+            if doc["source"] not in ("bambu", "none"):
+                raise ValueError("source must be bambu or none")
+            cand["source"] = doc["source"]
+            changed.append("printer")
+        pr = doc.get("printer")
+        if isinstance(pr, dict):
+            if pr.get("source") == "none":
+                cand["source"] = "none"
+                cand["printer"].update(name="", serial="", ip="", model="", access_code="")
+            else:
+                for k in ("name", "serial", "ip", "model", "auto_address", "access_code"):
+                    if k in pr:
+                        cand["printer"][k] = pr[k]
+            changed.append("printer")
+        core = {k: v for k, v in doc.items() if k not in ("heater", "printer", "source")}
+        self.cfg, before = cand, self.cfg
+        try:
+            changed += [g for g in super().apply(core) if g in ("device", "wifi", "ha")] if core else []
+        except Exception:
+            self.cfg = before
+            raise
+        if "printer" in changed:
+            if self.cfg["source"] == "none":
+                self.apply_breath("auto-no-printer" if self.h["mode"] != "on" else "unbound")
+            else:
+                self.apply_breath("link-auth" if self.cfg["printer"]["access_code"] == "00000000" else "auto-heating")
+        return changed
 
     def command(self, doc) -> tuple:
-        """Runs a core command. A power owner command is unknown here (404), as on the heater firmware."""
-        if isinstance(doc, dict) and doc.get("cmd") in PWR_OWNER_COMMANDS:
-            raise MockHttpError(404, "unknown command")
+        """Runs a heater or core command. A power owner or probe command is unknown here (404)."""
+        if not isinstance(doc, dict) or not isinstance(doc.get("cmd"), str):
+            raise MockHttpError(400, "missing cmd field")
+        name, h = doc["cmd"], self.h
+        if name in PWR_OWNER_COMMANDS or name in ("led", "blower", "heater", "stop"):
+            raise MockHttpError(404, "command is not available in this firmware")
+        if name in ("heater_mode", "heater_enable", "drying_start", "drying_stop", "filter_reset", "fault_clear", "printer_refresh"):
+            if h["x"] == "owner":
+                raise MockHttpError(503, "heater control is not running")
+            if name in ("heater_mode", "heater_enable") and h["op"] == "update":
+                raise MockHttpError(409, "a firmware update is running")
+            out = self.heater_command(name, doc)
+            return (202, {"ok": True, "pending": True}) if self.pending else out
+        if name == "printer_scan":
+            self.scan_pr_until = self.now() + 3
+            return 200, {"ok": True}
         out = super().command(doc)
-        if doc.get("cmd") == "factory_reset":
+        if name == "factory_reset":
             self.brand(self.cfg)
             self.cfg["ha"]["enabled"] = False
         return out
+
+    def heater_command(self, name: str, doc: dict) -> tuple:
+        """Runs one heater command on the fixture state."""
+        h = self.h
+        if name == "heater_mode":
+            m = doc.get("mode")
+            if m not in ("auto", "on", "dry"):
+                raise MockHttpError(400, "mode must be auto, on, or dry")
+            if h["fault"]:
+                raise MockHttpError(409, "a fault is latched: clear it first")
+            h.update(mode=m, selected=m, inhibit=None, x="")
+            h.update({"auto": {"op": "heating", "reason": "rising"}, "on": {"op": "heating", "reason": "rising"},
+                      "dry": {"op": "hold", "reason": "dry_ready"}}[m] if self.cfg["source"] == "bambu" or m != "auto" else {"op": "auto_wait", "reason": "no_printer"})
+        elif name == "heater_enable":
+            if not isinstance(doc.get("on"), bool):
+                raise MockHttpError(400, "on must be true or false")
+            if doc["on"]:
+                if h["fault"]:
+                    raise MockHttpError(409, "a fault is latched: clear it first")
+                return self.heater_command("heater_mode", {"mode": h["selected"]})
+            h.update(mode="off", op="fault" if h["fault"] else "off", reason=h["fault"] or "user")
+        elif name == "drying_start":
+            if h["mode"] != "dry":
+                raise MockHttpError(409, "drying needs Dry mode")
+            h.update(op="heating", reason="at_target", x="dryrun")
+        elif name == "drying_stop":
+            h.update(op="cooldown", reason="dry_done", x="")
+        elif name == "filter_reset":
+            self.h["x"] = "" if self.h["x"] in ("fdue", "funk") else self.h["x"]
+        elif name == "fault_clear":
+            if not h["fault"]:
+                raise MockHttpError(409, "no fault is latched")
+            d = self.heater_doc()["fault"]["clear"]
+            if d["block"]:
+                raise MockHttpError(409, f"cannot clear: {d['block']}")
+            if d["ack"] and doc.get("ack") is not True:
+                raise MockHttpError(409, "acknowledge the heater relay check first")
+            if not self.clear_fail:
+                h.update(fault=None, op="off", reason="user", x="")
+                self.fault_at = None
+        return 200, {"ok": True}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2105,8 +2483,26 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, m.state())
                 if u.path == "/api/settings":
                     return self.send_json(200, m.settings(parse_qs(u.query).get("credentials") == ["1"]))
-                if m.FAMILY != "power":
-                    pass  # A heater device has no power routes; they fall through to the JSON 404 below.
+                if m.FAMILY == "heater":
+                    q = parse_qs(u.query)  # The query members.
+                    if u.path == "/api/heater/history":
+                        try:
+                            after = int(q["after"][0]) if "after" in q else None
+                            limit = int(q.get("limit", ["120"])[0])
+                        except ValueError:
+                            return self.send_json(400, {"ok": False, "error": "after and limit must be whole numbers"})
+                        if not 1 <= limit <= 120:
+                            return self.send_json(400, {"ok": False, "error": "limit must be from 1 to 120"})
+                        return self.send_json(200, m.hist_page(after, limit))
+                    if u.path == "/api/heater/faults":
+                        if m.faults_fail:
+                            return self.send_json(500, {"ok": False, "error": "fault records unreadable"})
+                        return self.send_json(200, {"boot_id": m.boot_id, "persist_ok": m.h["x"] != "fpersist", "faults": m.faults[:10]})
+                    if u.path == "/api/printers":
+                        busy = m.now() < m.scan_pr_until
+                        prs = [] if busy else [{"serial": "01P00A3B1234567", "ip": "192.168.1.42", "model": "C12", "name": "Workshop P1S"},
+                                                {"serial": "03919A3B0400123", "ip": "192.168.1.77", "model": "N2S", "name": "A1 mini"}]
+                        return self.send_json(200, {"busy": busy, "printers": prs})
                 elif u.path == "/api/power/history":
                     return self.send_json(200, {"interval_s": 1, "power_w": list(m.history)})
                 elif u.path == "/get_power":
@@ -2352,6 +2748,8 @@ if __name__ == "__main__":
     ap.add_argument("--link", choices=["connecting", "waiting", "stale", "offline", "auth_failed"], help="hold the printer link of a printer source")
     ap.add_argument("--pwr-scenario", choices=PWR_SCENARIOS, default="normal",
                     help="power fixture of --product pwr, for example tripped, touch-lost, or touch-http")
+    ap.add_argument("--breath-scenario", choices=list(HEATER_SCENARIOS), default="auto-heating",
+                    help="heater fixture of --product breath, for example fault-welded, hold-pause, or relay-rev3")
     ap.add_argument("--pwr-safe-mode", action="store_true", help="serve the safe-mode recovery fixture of --product pwr")
     ap.add_argument("--touch-pair-after", type=float, default=8.0, help="seconds into a Touch bind window after which the fake Touch answers; 0 never")
     ap.add_argument("--ap-clients", type=int, help="clients on the hotspot of --product pwr; the default is 1 with --setup, else 0")
@@ -2364,14 +2762,18 @@ if __name__ == "__main__":
         if ARGS.product == "breath":
             if ARGS.pwr_scenario != "normal" or ARGS.pwr_safe_mode:
                 ap.error("--pwr-scenario and --pwr-safe-mode apply to --product pwr only")
-            MOCK = HeaterMock(ARGS.setup)
+            MOCK = HeaterMock(ARGS.setup, ARGS.breath_scenario)
         else:
+            if ARGS.breath_scenario != "auto-heating":
+                ap.error("--breath-scenario applies to --product breath only")
             MOCK = PowerMock(ARGS.setup, ARGS.pwr_scenario, ARGS.pwr_safe_mode, pair_after=ARGS.touch_pair_after)
         if ARGS.ap_clients is not None:
             MOCK.ap_clients = ARGS.ap_clients
     else:
         if ARGS.pwr_scenario != "normal" or ARGS.pwr_safe_mode:
             ap.error("--pwr-scenario and --pwr-safe-mode apply to --product pwr only")
+        if ARGS.breath_scenario != "auto-heating":
+            ap.error("--breath-scenario applies to --product breath only")
         Mock.follow = ARGS.follow
         Mock.stream_hold = ARGS.stream == "on"
         Mock.link_hold = ARGS.link

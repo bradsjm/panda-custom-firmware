@@ -1,6 +1,6 @@
 /* The shared first-use setup wizard: the step frame, the language step, the Wi-Fi step, the Back and Next navigation, and the
  * focus handling. Owner: ui/src/parts. Contract: a family wizard supplies the headings, the Wi-Fi picker mount, the navigation
- * rules of every step, and its own steps from step 3: two on a light or power product (four steps), one on a heater product (three
+ * rules of every step, and its own steps from step 3: two on every product (four steps). A one-step family keeps the shorter form (three
  * steps). */
 import type { ComponentChildren, JSX } from 'preact';
 import { signal } from '@preact/signals';

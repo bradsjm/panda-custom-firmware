@@ -580,7 +580,8 @@ static void test_codec_rssi(void)
     pd_printer_snapshot_t s;
     uint32_t gen = 0;
     memcpy(self.mac, MAC_A, sizeof(self.mac));
-    CHECK(PD_RELAY_PROTO_REV == 3 && PD_RELAY_PROTO_MAJOR == 1 && PD_RELAY_TLV_ELECT == 19);
+    CHECK(PD_RELAY_PROTO_REV == 4 && PD_RELAY_MATERIAL_MIN_REV == 4 && PD_RELAY_PROTO_MAJOR == 1 &&
+          PD_RELAY_TLV_ELECT == 19 && PD_RELAY_TLV_MATERIAL == 20);
 
     /* REQUEST_FULL: header plus exactly the RSSI field, and never field 19, whatever elect says. */
     pd_relay_elect_t inc = {.incumbent = true, .rssi = -72};
@@ -1465,9 +1466,78 @@ static void test_sim_health(void)
     }
 }
 
+/* Contract: a revision-4 SNAPSHOT carries heater metadata in field 20 (contract 5.3, amendment R1): resolved
+ * material, active tray, chamber temperature, and the four field ages, before the seven-byte RSSI and AGE_S
+ * tail, inside the 256-byte cap. A revision-3 packet without field 20 decodes with unknown material, no tray,
+ * and no chamber value, never as a heat-capable default. A malformed field 20 rejects the packet.
+ * Defect caught: metadata missing, misplaced, or truncated, a legacy packet decoded as PLA, or the volatile
+ * tail moved. No stronger test exists: the packet is the only interface between the two families. */
+static void test_material_tlv(void)
+{
+    const int64_t now = 200000000LL;
+    uint8_t pkt[PD_RELAY_MAX_PKT];
+    pd_relay_rank_t self = {.rev = PD_RELAY_PROTO_REV, .rssi = -60};
+    pd_printer_snapshot_t s, out;
+    pd_relay_hdr_t h;
+    uint32_t gen = 0;
+    memcpy(self.mac, MAC_A, sizeof(self.mac));
+    memset(&s, 0, sizeof s);
+    s.link = PD_LINK_LIVE;
+    s.phase = PD_PHASE_PRINTING;
+    snprintf(s.job, sizeof s.job, "j.3mf");
+    s.job_gen = 3;
+    s.tray_kind = PD_TRAY_AMS;
+    s.tray_ams = 1;
+    s.tray_slot = 2;
+    snprintf(s.material, sizeof s.material, "PETG");
+    s.chamber_valid = true;
+    s.chamber_c = 45.6f;
+    s.phase_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 2};
+    s.bed_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 3};
+    s.tray_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 4};
+    s.material_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 5};
+    s.last_report_us = now - 10000000LL;
+
+    size_t len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now);
+    CHECK(len > 0 && len <= PD_RELAY_MAX_PKT);
+    size_t mat_at = find_tlv(pkt, len, PD_RELAY_TLV_MATERIAL);
+    size_t rssi_at = find_tlv(pkt, len, 18);
+    size_t age_at = find_tlv(pkt, len, 17);
+    CHECK(mat_at != 0 && rssi_at == mat_at + 2 + pkt[mat_at + 1]);
+    CHECK(rssi_at + 3 == age_at && age_at + 4 == len);
+    CHECK(pd_relay_decode_hdr(pkt, len, &h) && h.from.rev == PD_RELAY_PROTO_REV);
+    CHECK(pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
+    CHECK(out.tray_kind == PD_TRAY_AMS && out.tray_ams == 1 && out.tray_slot == 2);
+    CHECK(strcmp(out.material, "PETG") == 0);
+    CHECK(out.chamber_valid && out.chamber_c > 45.5f && out.chamber_c < 45.7f);
+    /* Sender age plus the ten seconds since its last report. */
+    CHECK(out.phase_field.state == PD_FIELD_FRESH && out.phase_field.age_s == 12);
+    CHECK(out.bed_field.state == PD_FIELD_FRESH && out.bed_field.age_s == 13);
+    CHECK(out.tray_field.state == PD_FIELD_FRESH && out.tray_field.age_s == 14);
+    CHECK(out.material_field.state == PD_FIELD_FRESH && out.material_field.age_s == 15);
+
+    /* A revision-3 sender omits field 20: metadata is unknown, not a default material. */
+    self.rev = 3;
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now);
+    CHECK(len > 0 && find_tlv(pkt, len, PD_RELAY_TLV_MATERIAL) == 0);
+    CHECK(pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
+    CHECK(out.tray_kind == PD_TRAY_NONE && !out.external_spool && out.material[0] == 0);
+    CHECK(!out.chamber_valid && out.tray_ams == -1 && out.tray_slot == -1);
+    CHECK(out.material_field.state == PD_FIELD_MISSING && out.tray_field.state == PD_FIELD_MISSING);
+
+    /* A truncated field 20 rejects the packet. */
+    self.rev = PD_RELAY_PROTO_REV;
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now);
+    mat_at = find_tlv(pkt, len, PD_RELAY_TLV_MATERIAL);
+    CHECK(mat_at != 0 && pkt[mat_at + 1] >= 14);
+    pkt[mat_at + 1] = 13;
+    CHECK(!pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
+}
+
 int main(void)
 {
     test_codec();
+    test_material_tlv();
     test_codec_rejects();
     test_codec_rssi();
     test_rank();

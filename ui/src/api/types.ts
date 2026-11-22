@@ -168,8 +168,29 @@ export interface PowerSettings extends CoreSettings {
   pwr: PwrSettings;
 }
 
-/* Settings document of a heater product from GET /api/settings, without credentials: the core members only. */
-export type HeaterSettings = CoreSettings;
+/* One material class code of a heater product (products/breath/API.md, "Frozen enum strings"). */
+export type MatCls = 'pla' | 'petg' | 'tpu' | 'abs' | 'asa' | 'pc' | 'pa' | 'other';
+/* The heater member of a heater settings document (products/breath/API.md, "Native settings member"). */
+export interface HeaterCfg {
+  target_c: number;
+  filter_trig_c: number;
+  heat_trig_c: number;
+  dry: { preset: 'pla' | 'petg' | 'custom'; custom_c: number; custom_h: number };
+  classes: Record<MatCls, { heat: boolean; target_c: number }>;
+  purge_s: number;
+  session_h: number;
+  filter_life_h: number;
+  off_chamber_c: number;
+  off_element_c: number;
+}
+
+/* Settings document of a heater product from GET /api/settings, without credentials: the core members, the printer section, and
+ * the heater member. */
+export interface HeaterSettings extends CoreSettings {
+  source: 'bambu' | 'none';
+  printer: Settings['printer'];
+  heater: HeaterCfg;
+}
 
 /* The settings document of any family. */
 export type DeviceSettings = Settings | PowerSettings | HeaterSettings;
@@ -291,8 +312,98 @@ export interface PowerState extends CoreState {
   power: PowerSnap;
 }
 
-/* State document of a heater product from GET /api/state and the WebSocket state message: the core members only. */
-export type HeaterState = CoreState;
+/* One temperature channel of a heater product: calibrated and raw °C, validity, age, and the sensor fault. */
+export interface HeaterTemp {
+  c: number | null;
+  raw_c: number | null;
+  valid: boolean;
+  age_ms: number | null;
+  fault: 'open' | 'short' | 'adc' | 'bound' | null;
+}
+/* One second of graph history: sequence, chamber, element, and target °C or null, and the output bits (1 heater, 2 blower). */
+export interface HeaterPoint {
+  s: number;
+  c: number | null;
+  e: number | null;
+  t: number | null;
+  f: number;
+}
+/* One panel LED value. */
+export type LedVal = 'off' | 'on' | 'blink1' | 'blink2';
+/* The heater member of a heater state document (products/breath/API.md, "Native state document"). */
+export interface HeaterSnap {
+  mode: 'auto' | 'on' | 'dry' | 'off';
+  selected: 'auto' | 'on' | 'dry';
+  enabled: boolean;
+  op: string;
+  reason: string;
+  inhibit: string | null;
+  target: { eff_c: number | null; src: 'shared' | 'class' | 'dry' | 'none'; shared_c: number | null; class_c: number | null };
+  chamber: HeaterTemp;
+  element: HeaterTemp;
+  heater_on: boolean;
+  blower_on: boolean;
+  foldback: boolean;
+  dry: { preset: 'pla' | 'petg' | 'custom'; target_c: number; hours: number; running: boolean; left_s: number | null; total_s: number | null };
+  session_left_s: number | null;
+  purge_left_s: number | null;
+  cool_s: number | null;
+  material: { name: string; cls: MatCls; heat: boolean; cls_target_c: number; job: MatCls[]; job_lock: boolean; meta: string };
+  filter: { used_h: number | null; left_h: number | null; life_h: number; due: boolean; persist_ok: boolean };
+  fault: { code: string | null; seq: number | null; persist_ok: boolean; clear: { ready: boolean; block: string | null; wait_s: number | null; ack: boolean } };
+  leds: { auto: LedVal; on: LedVal; dry: LedVal; power: LedVal };
+  boot_id: number;
+  seq: number;
+  point: HeaterPoint | null;
+}
+/* The validity of one heater-critical printer field. */
+export interface FieldState {
+  state: 'fresh' | 'stale' | 'missing' | 'unconfirmed';
+  age_s: number | null;
+}
+/* The printer member of a heater state document: the light printer members and the heater additions. */
+export interface HeaterPrinter extends PrinterState {
+  tray: { kind: 'ams' | 'ext' | 'none'; ams: number | null; slot: number | null };
+  material: string;
+  chamber: number | null;
+  relay_rev: number | null;
+  fields: { phase: FieldState; bed: FieldState; tray: FieldState; material: FieldState };
+}
+/* State document of a heater product from GET /api/state and the WebSocket state message. */
+export interface HeaterState extends CoreState {
+  heater: HeaterSnap;
+  printer: HeaterPrinter;
+}
+/* GET /api/heater/history answer. */
+export interface HeaterHistory {
+  boot_id: number;
+  interval_s: number;
+  next: number;
+  lost: boolean;
+  points: HeaterPoint[];
+}
+/* One fault record of GET /api/heater/faults. */
+export interface FaultEntry {
+  seq: number;
+  code: string;
+  boot: number;
+  up_s: number;
+  mode: string;
+  target_c: number | null;
+  ch_c: number | null;
+  el_c: number | null;
+  ch_ok: boolean;
+  el_ok: boolean;
+  heat: boolean;
+  air: boolean;
+  m: Record<string, unknown>;
+}
+/* GET /api/heater/faults answer. */
+export interface FaultHistory {
+  boot_id: number;
+  persist_ok: boolean;
+  faults: FaultEntry[];
+}
 
 /* GET /api/power/history answer of a power product: the active power of the last 60 s, one entry per second (products/pwr/API.md). */
 export interface PowerHistory {

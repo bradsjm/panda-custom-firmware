@@ -16,6 +16,7 @@ import { PSCHEMA, SCHEMA, checkObj, differs } from '../lib/settingsFile';
 import { GROUPS, type Group } from '../api/types';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
+import { HeaterDeviceSettings } from '../parts/HeaterDeviceSettings';
 import { LightDeviceSettings } from '../parts/LightDeviceSettings';
 import { PasswordInput } from '../parts/PasswordInput';
 import { SaveLine } from '../parts/SaveLine';
@@ -197,6 +198,7 @@ export function Device(): JSX.Element | null {
   keepOpen.current = new Set(Object.entries({
     grpWifi: wifiOpen || (!W.connected && !!W.error),
     ...(__PD_FAMILY__ === 'light' ? { grpSrc: light && pendIds.has('grpSrc'), grpStrip: light && pendIds.has('grpStrip') } : {}),
+    ...(__PD_FAMILY__ === 'heater' ? { grpHFlt: ht && !!(s as { heater?: { fault: { code: string | null } } }).heater?.fault.code } : {}),
     grpAp: (apDirty && apChanged) || busy === 'ap' || !!apSsidErr || !!apPassErr || !!apIpErr,
     grpHost: (hostDirty && hostChanged) || busy === 'host' || !!hostErr,
     grpFw: fwMeter || !goOff || fwNote.tone === 'bad',
@@ -517,6 +519,7 @@ export function Device(): JSX.Element | null {
       {/* The light data source and LED strip groups exist only on a light product. The light part reports the pending work of
         * each group, so the page keeps that group open when it shows again. */}
       {__PD_FAMILY__ === 'light' && light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={(id, on) => setPendIds(o => withOpen(o, id, on))} /> : null}
+      {__PD_FAMILY__ === 'heater' && ht ? <HeaterDeviceSettings open={openIds} onToggle={toggle} /> : null}
       <Section id="grpAp" title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
         <form
           class="panel"

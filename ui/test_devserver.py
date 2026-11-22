@@ -15,6 +15,7 @@ and Wi-Fi error texts, the mock join hooks) is checked by status, field, or "has
 """
 import json
 import math
+import subprocess
 import sys
 import threading
 import unittest
@@ -1105,10 +1106,10 @@ class HttpRoutes(unittest.TestCase):
 
 
 class HeaterMockRoutes(unittest.TestCase):
-    """Contract: --product breath serves what the heater probe firmware serves to the UI (products/breath/API.md): /api/info with the
-    heater family flags and no light members, core-only settings and state documents, a 400 for a foreign settings root member with
-    nothing changed, a 404 for a power command and for the power routes, the 0x1E0000 OTA slot, and the heater bundle
-    components/pd_common/www/heater/index.html.gz at /.
+    """Contract: --product breath serves what the native heater firmware serves to the UI (products/breath/API.md): /api/info with the
+    heater family flags, settings with the heater member and printer section, state with the heater and printer members, a 400 for a
+    foreign settings root member with nothing changed, a 404 for a power or probe command and for the power routes, the 0x1E0000 OTA
+    slot, and the heater bundle components/pd_common/www/heater/index.html.gz at /.
     Defect: the mock serves the power or light bundle, or leaks a pwr or power member, so a browser run of --product breath checks a
     page or document that the heater firmware does not ship; or it accepts a power setting or command that the firmware refuses.
     Why no stronger test: the existing mock tests cover status, jetpack, and pwr only, and the heater firmware cannot run here."""
@@ -1136,29 +1137,32 @@ class HeaterMockRoutes(unittest.TestCase):
         """Gives each test a fresh heater mock of a fresh device."""
         ds.MOCK = ds.HeaterMock(True)
 
-    def test_info_and_documents_are_heater_core_only(self):
-        """/api/info names the heater family; settings and state hold the core members only."""
+    def test_info_and_documents_are_heater_documents(self):
+        """/api/info names the heater family; settings and state hold the core, heater, and printer members only."""
         code, _, info = self.call("GET", "/api/info")
         self.assertEqual(code, 200)
         self.assertEqual({k: info["features"].get(k) for k in ("light", "power", "touch", "heater", "probe")},
                          {"light": False, "power": False, "touch": False, "heater": True, "probe": True})
         self.assertEqual((info["family"], info["app_slot_bytes"], info["project"]), ("heater", 1966080, "panda_breath_open"))
-        self.assertEqual(sorted(self.call("GET", "/api/settings")[2]), ["device", "ha", "version", "wifi"])
-        self.assertEqual(sorted(self.call("GET", "/api/state")[2]), ["ha", "log_seq", "setup_done", "uptime_s", "wifi"])
+        self.assertEqual(sorted(self.call("GET", "/api/settings")[2]), ["device", "ha", "heater", "printer", "source", "version", "wifi"])
+        self.assertEqual(sorted(self.call("GET", "/api/state")[2]), ["ha", "heater", "log_seq", "printer", "setup_done", "uptime_s", "wifi"])
+        self.assertNotIn("access_code", self.call("GET", "/api/settings")[2]["printer"])
 
     def test_foreign_settings_and_power_commands_are_refused(self):
-        """Every foreign root member returns 400 and changes nothing; power commands return 404; core settings save."""
+        """Every foreign root member returns 400 and changes nothing; power and probe commands return 404; core settings save."""
         before = self.call("GET", "/api/settings")[2]
-        for key in ("light", "source", "printer", "pwr", "power", "touch", "heater", "probe"):
+        for key in ("light", "pwr", "power", "touch", "probe"):
             code, _, body = self.call("POST", "/api/settings", {key: {}, "device": {"setup_done": True}})
             self.assertEqual((code, body["ok"]), (400, False), key)
+        self.assertEqual(self.call("POST", "/api/settings", {"heater": {"target_c": 61}})[0], 400)
         self.assertEqual(self.call("GET", "/api/settings")[2], before)
-        # The power owner commands of products/pwr/API.md, written out so a command dropped from the mock list still fails here.
+        # The power owner commands of products/pwr/API.md and the removed probe commands, written out so a dropped name still fails.
         for name in ("relay_set", "usb1_set", "follow_set", "auto_off_set", "countdown_start", "countdown_cancel", "energy_reset",
-                     "protect_trip", "protect_profile_reset", "touch_bind_start", "touch_unbind"):
+                     "protect_trip", "protect_profile_reset", "touch_bind_start", "touch_unbind", "led", "blower", "heater", "stop"):
             self.assertEqual(self.call("POST", "/api/command", {"cmd": name, "on": True})[0], 404, name)
-        self.assertEqual(self.call("POST", "/api/settings", {"device": {"setup_done": True}})[0], 200)
-        self.assertTrue(self.call("GET", "/api/settings")[2]["device"]["setup_done"])
+        self.assertEqual(self.call("POST", "/api/settings", {"device": {"setup_done": True}, "heater": {"target_c": 40}})[0], 200)
+        got = self.call("GET", "/api/settings")[2]
+        self.assertEqual((got["device"]["setup_done"], got["heater"]["target_c"]), (True, 40))
 
     def test_power_routes_are_absent(self):
         """The power history route answers the JSON 404 of an absent API path."""
@@ -1182,6 +1186,99 @@ class HeaterMockRoutes(unittest.TestCase):
         code, headers, body = self.call("GET", "/")
         self.assertEqual((code, headers["Content-Encoding"]), (200, "gzip"))
         self.assertEqual(body, page.read_bytes())
+
+
+class HeaterMockNative(unittest.TestCase):
+    """Contract: the heater mock models the native routes and commands of products/breath/API.md that the UI reads: the state member
+    shapes, history pages of at most 120 points with a next cursor, fault history newest first, the welded fault clear that needs ack,
+    the 409 of Start drying outside Dry, and the --breath-scenario option that only --product breath accepts.
+    Defect: a mock shape that differs from the API document, so a browser check of --product breath passes against a document the
+    firmware does not send; a fault clear that admits a welded fault without the acknowledgement; or a scenario that silently applies
+    to another product.
+    Why no stronger test: the firmware routes cannot run here, and the existing heater mock tests cover only the probe documents."""
+
+    call = HttpRoutes.call
+
+    @classmethod
+    def setUpClass(cls):
+        """Starts the handler on a free port."""
+        ds.ARGS = Namespace(no_ws=True)
+        ds.PRODUCT = ds.PRODUCTS["breath"]
+        ds.MOCK = ds.HeaterMock(False)
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), ds.Handler)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        """Stops the server."""
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        """Gives each test a fresh bound heater mock with a fixed clock."""
+        self.t = [1000.0]
+        ds.MOCK = ds.HeaterMock(False, clock=lambda: self.t[0])
+
+    def test_state_member_shapes(self):
+        """The heater and printer members carry the documented member names."""
+        st = self.call("GET", "/api/state")[2]
+        self.assertEqual(sorted(st["heater"]), sorted(["mode", "selected", "enabled", "op", "reason", "inhibit", "target", "chamber", "element",
+                                                       "heater_on", "blower_on", "foldback", "dry", "session_left_s", "purge_left_s", "cool_s",
+                                                       "material", "filter", "fault", "leds", "boot_id", "seq", "point"]))
+        self.assertEqual(sorted(st["heater"]["point"]), ["c", "e", "f", "s", "t"])
+        self.assertEqual(sorted(st["heater"]["fault"]["clear"]), ["ack", "block", "ready", "wait_s"])
+        self.assertEqual(sorted(st["heater"]["leds"]), ["auto", "dry", "on", "power"])
+        for k in ("tray", "material", "chamber", "relay_rev", "fields"):
+            self.assertIn(k, st["printer"])
+        self.assertEqual(sorted(st["printer"]["fields"]), ["bed", "material", "phase", "tray"])
+
+    def test_history_pages(self):
+        """History answers at most 120 points after the cursor with next at the newest returned point, and refuses limit 121."""
+        code, _, a = self.call("GET", "/api/heater/history?limit=120")
+        self.assertEqual((code, len(a["points"]), a["interval_s"]), (200, 120, 1))
+        self.assertEqual(a["next"], a["points"][-1]["s"])
+        b = self.call("GET", f"/api/heater/history?after={a['next']}&limit=120")[2]
+        self.assertEqual(b["points"][0]["s"], a["next"] + 1)
+        self.assertEqual(sorted(b["points"][0]), ["c", "e", "f", "s", "t"])
+        self.assertEqual(self.call("GET", "/api/heater/history?limit=121")[0], 400)
+        self.assertEqual(self.call("GET", "/api/heater/history?after=1&limit=5")[2]["lost"], True)
+
+    def test_faults_route(self):
+        """The fault route lists at most 10 records newest first; faults-fail answers 500."""
+        ds.MOCK.set_fixture(scenario="faults-10")
+        code, _, d = self.call("GET", "/api/heater/faults")
+        self.assertEqual((code, len(d["faults"]), d["persist_ok"]), (200, 10, True))
+        self.assertEqual([f["seq"] for f in d["faults"][:3]], [42, 41, 40])
+        ds.MOCK.set_fixture(scenario="faults-fail")
+        self.assertEqual(self.call("GET", "/api/heater/faults")[0], 500)
+
+    def test_welded_clear_needs_ack_and_cool_window(self):
+        """A welded fault refuses heat and a clear inside the 30 s window, then refuses a clear without ack, then clears with ack."""
+        ds.MOCK.set_fixture(scenario="fault-welded")
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "heater_mode", "mode": "auto"})[0], 409)
+        self.assertEqual(self.call("GET", "/api/state")[2]["heater"]["fault"]["clear"]["block"], "cool")
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "fault_clear", "ack": True})[0], 409)
+        self.t[0] += 31
+        clear = self.call("GET", "/api/state")[2]["heater"]["fault"]["clear"]
+        self.assertEqual((clear["ready"], clear["ack"]), (True, True))
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "fault_clear"})[0], 409)
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "fault_clear", "ack": True})[0], 200)
+        h = self.call("GET", "/api/state")[2]["heater"]
+        self.assertEqual((h["fault"]["code"], h["mode"]), (None, "off"))
+
+    def test_drying_start_needs_dry_and_pending_fixture(self):
+        """Start drying outside Dry is 409; the pending fixture answers 202."""
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "drying_start"})[0], 409)
+        ds.MOCK.set_fixture(pending=True)
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "heater_mode", "mode": "dry"})[:1], (202,))
+
+    def test_breath_scenario_is_refused_for_other_products(self):
+        """--breath-scenario with another product exits with status 2 before serving."""
+        for prod in ("status", "pwr"):
+            r = subprocess.run([sys.executable, str(Path(ds.__file__)), "--product", prod, "--breath-scenario", "off", "--port", "0"],
+                               capture_output=True, timeout=20)
+            self.assertEqual(r.returncode, 2, prod)
 
 
 if __name__ == "__main__":

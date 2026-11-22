@@ -4,9 +4,9 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { lang, t, type Key } from './i18n';
-import { cfg, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
+import { cfg, devSection, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
 import {
-  activity, circleAlert, flame, house, loaderCircle, lightbulb, moon, power, settings, sun, x,
+  activity, circleAlert, flame, house, loaderCircle, lightbulb, moon, power, printer, settings, sun, x,
 } from './icons';
 import { allowedScreen } from './lib/capabilities';
 import { Beacon } from './parts/Beacon';
@@ -15,6 +15,8 @@ import { Icon } from './parts/Icon';
 import { Note } from './parts/Note';
 import { Toast } from './parts/Toast';
 import { Device } from './screens/Device';
+import { Heater } from './screens/Heater';
+import { HeaterPrinter } from './screens/HeaterPrinter';
 import { HeaterSetup } from './screens/HeaterSetup';
 import { HomeAssistant } from './screens/HomeAssistant';
 import { Lights } from './screens/Lights';
@@ -33,8 +35,15 @@ const TABS: { id: Screen; icon: string; label: Key }[] = [
 ];
 /* The power tabs in header order. */
 const PTABS: { id: Screen; icon: string; label: Key }[] = [{ id: 'power', icon: power, label: 'nav_power' }, TABS[2], TABS[3]];
-/* The heater tabs: the Settings page only. */
-const HTABS: { id: Screen; icon: string; label: Key }[] = [TABS[3]];
+/* The heater tabs in header order (UI contract 1.1). */
+const HTABS: { id: Screen; icon: string; label: Key }[] = [
+  { id: 'heater', icon: flame, label: 'nav_heater' }, { id: 'printer', icon: printer, label: 'nav_printer' }, TABS[2], TABS[3],
+];
+/* The heater deep-link suffixes: the Heater page group headings and the Settings group headings (UI contract 1.2). */
+const HLINKS: Record<string, string> = {
+  'heater/graph': 'hgT', 'heater/filter': 'hfT', 'device/triggers': 'grpHTrig', 'device/material': 'grpHMat', 'device/filter': 'grpHFil',
+  'device/sensors': 'grpHSen', 'device/faults': 'grpHFlt',
+};
 /* The color-scheme meta element that the head script also sets. */
 const themeMeta = document.querySelector('meta[name="color-scheme"]') as HTMLMetaElement;
 /* The favicon link from the page head. */
@@ -58,6 +67,14 @@ export function go(id: string): void {
   /* fam: the resolved family; to: the permitted screen id. */
   const fam = family.value;
   if (fam === 'loading') return;
+  /* A heater deep link opens its page, then its group: a Settings group through the group request, a Heater group by focus. */
+  if (__PD_FAMILY__ === 'heater' && fam === 'heater' && HLINKS[id]) {
+    /* g: the group heading id; pg: the page of the link. */
+    const g = HLINKS[id], pg = id.split('/')[0];
+    if (pg === 'device') devSection.value = g;
+    else setTimeout(() => document.getElementById(g)?.focus(), 50);
+    id = pg;
+  }
   let to = allowedScreen(id, fam) as Screen;
   if (to === 'plights' && cfg.value && !printerSet.value) to = 'lights';
   if (to !== id) history.replaceState(null, '', '#' + to);
@@ -156,7 +173,15 @@ export function App(): JSX.Element {
           )
           : null}
         {__PD_FAMILY__ === 'power' && fam === 'power' ? <Power /> : null}
-        {fam === 'loading' || fam === 'heater' ? null : <HomeAssistant />}
+        {__PD_FAMILY__ === 'heater' && fam === 'heater'
+          ? (
+            <>
+              <Heater />
+              <HeaterPrinter />
+            </>
+          )
+          : null}
+        {fam === 'loading' ? null : <HomeAssistant />}
         {fam === 'loading' ? null : <Device />}
         {__PD_FAMILY__ === 'light' && fam === 'light' ? <Setup /> : null}
         {__PD_FAMILY__ === 'power' && fam === 'power' ? <PowerSetup /> : null}

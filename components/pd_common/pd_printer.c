@@ -163,8 +163,9 @@ void pd_printer_bambu_session_start(uint32_t epoch)
 
 bool pd_printer_bambu_feed(uint32_t epoch, const char *json, size_t len)
 {
-    /* Working copy of the merge state. The merge runs without the lock. */
-    pd_bp_state_t w;
+    /* Working copy of the merge state in static storage: the state is large (the AMS cache) and the Bambu
+     * task stack is small. Only this one task feeds reports, so the buffer is never shared between calls. */
+    static pd_bp_state_t w;
     /* Merge outcome. */
     bool changed = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);

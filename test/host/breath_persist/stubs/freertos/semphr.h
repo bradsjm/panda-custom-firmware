@@ -1,0 +1,7 @@
+/** Host stub of semphr.h. Mutexes are no-ops: the host tests run on one thread. */
+#pragma once
+#include "FreeRTOS.h"
+typedef void *SemaphoreHandle_t;
+static inline SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (SemaphoreHandle_t)1; }
+static inline int xSemaphoreTake(SemaphoreHandle_t h, uint32_t t) { (void)h; (void)t; return pdTRUE; }
+static inline int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return pdTRUE; }

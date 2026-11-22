@@ -25,11 +25,11 @@
 /** Wire format version. A packet with a different major is dropped. */
 #define PD_RELAY_PROTO_MAJOR 1
 /**
- * Rank of this build. It stays 3 until a build emits the heater metadata field 20; that build moves it to
- * PD_RELAY_MATERIAL_MIN_REV for both families (contract 5.3, amendment R1). A revision-3 receiver skips the unknown
+ * Rank of this build. Both printer families emit the heater metadata field 20 when they hold the direct connection,
+ * so both report PD_RELAY_MATERIAL_MIN_REV (contract 5.3, amendment R1). A revision-3 receiver skips the unknown
  * field; a heater that follows a revision-3 sender stays filter-only because it has no material data.
  */
-#define PD_RELAY_PROTO_REV 3
+#define PD_RELAY_PROTO_REV PD_RELAY_MATERIAL_MIN_REV
 /** First protocol revision that may carry the heater metadata field. */
 #define PD_RELAY_MATERIAL_MIN_REV 4
 /** Length of the resolved material string in the heater metadata field, including the terminating zero. */
@@ -45,7 +45,7 @@
  */
 #define PD_RELAY_TLV_ELECT 19
 /**
- * Id of the optional heater metadata field of a SNAPSHOT, 23 bytes before its string payload: a flags byte
+ * Id of the optional heater metadata field of a SNAPSHOT, 14 bytes before its string payload: a flags byte
  * (bit 0 chamber temperature present, bit 1 active tray present, bit 2 material present, bit 3 external spool),
  * the tray kind byte, the AMS unit and slot as int8 each (-1 for none), the chamber temperature as int16
  * deci-degrees (BREATH_DECI_INVALID when absent), the phase, bed, tray, and material ages as uint16 seconds, then

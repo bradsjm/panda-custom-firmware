@@ -235,6 +235,119 @@ The V1.0.4 UI reads these `settings` keys from the device: `custom_temp`, `custo
 `wifi`, `sta`, `ap`, `printer`, `ha`, and `response` objects. `warehouse` probably means chamber (inferred from the HA
 `chamber_temp` entity).
 
+### Stock `/ws` wire evidence (V1.0.4, exact types)
+
+Source: the pinned image `panda_breath_v1.0.4.bin` (SHA-256
+`8123e670122723dd5b9596526923dcaa22b881553d1212be8f6d018f692fd694`). The plain-HTML UI starts at file offset
+`32140` (`0x7D8C`, the only `<!DOCTYPE`) and ends at `244279`; its length is 212140 bytes. The UI JavaScript below is
+the fixture consumer, so these values are observed, not inferred. UI line numbers refer to that extracted file.
+Minimal fixtures live in `test/host/breath_legacy/fixtures/`.
+
+All numeric settings are JSON numbers. `work_on` is a JSON boolean. `language` is the JSON string `en` or `zh`
+(`ui.html:3011`, `3014`).
+
+| Root | Member | Scalar type and accepted values | Evidence |
+|---|---|---|---|
+| `settings` | `set_temp` | number, integer 0 to 60 | `ui.html:1518`, `4420-4448` |
+| `settings` | `filtertemp` | number, integer 0 to 120 | `ui.html:1550` |
+| `settings` | `hotbedtemp` | number, integer 0 to 120 (the UI clamps 40 to 120) | `ui.html:1582`, `4460-4488` |
+| `settings` | `filament_temp` | number, integer 40 to 60 | `ui.html:1637` |
+| `settings` | `filament_timer` | number, integer 0 to 99 | `ui.html:1689` |
+| `settings` | `filament_drying_mode` | number: 1 PLA, 2 PETG, 3 custom | `ui.html:1638`, `1690`, `1822-1844` |
+| `settings` | `isrunning` | number 0 or 1, never a boolean | `ui.html:1728` |
+| `settings` | `work_mode` | number: 1 Auto, 2 On, 3 Dry | `ui.html:1822-1844` |
+| `settings` | `work_on` | boolean `true`/`false` | `ui.html:4306-4318` |
+| `settings` | `language` | string `en` or `zh` | `ui.html:3011` |
+| `settings` | `printer_type` | number: 1 BambuLab, 2 Klipper | `ui.html:3018-3030` |
+| `settings` | `reset` | number 1 | `ui.html:3660` |
+| `settings` | `factory_reset` | number 1 | `ui.html:2917` |
+
+Read-only settings and their exact values:
+
+| Member | Scalar type and value | Evidence |
+|---|---|---|
+| `custom_temp` | number, 40 to 60 | `ui.html:4489-4510` |
+| `custom_timer` | number, 0 to 99 | `ui.html:4512-4538` |
+| `filament_button` | number: 1 PLA, 2 PETG, 3 custom; 0 means unset | `ui.html:4541-4596` |
+| `fw_version` | string; V1.0.4 sends `V1.0.4` (image offset `0x6348`) | `ui.html:3300` |
+| `ptc_heater_status` | any presence triggers the "PTC Heater Abnormal" dialog; the UI does not read the value | `ui.html:3399-3401`, `2431-2434` |
+| `ptc_sensor_status` | number: 0 normal, 1 short circuit, 2 open circuit | `ui.html:3383-3391`, `2415-2425` |
+| `warehouse_sensor_status` | number: 0 normal, 1 short circuit, 2 open circuit | `ui.html:3393-3403`, `2427-2430` |
+| `remaining_seconds` | number, seconds | `ui.html:3362-3377` |
+| `warehouse_temper` | number, degrees C; below 15 shows `<15°C` | `ui.html:3379-3382`, `4401-4418` |
+
+The sensor-status polarity is therefore 0 = healthy, 1 = short, 2 = open. A non-zero value opens a dialog for the
+matching channel; it is not a boolean. `ptc_heater_status` is the exception: the stock UI treats the key's presence,
+not its value, as an abnormal-heater signal.
+
+`response` envelope:
+
+- `response.type` is a string and `response.ok` is a boolean (`ui.html:4433-4436`).
+- The UI branches on these type strings: `set_hostname`, `set_ap`, `set_hotspot_ip`, `factory_reset`, `printer_type`,
+  `ota_fw`, `ota_img`, `ota_get_img`, and `ota_unknown` (`ui.html:4441-4474`). The image also holds `ota_gif`
+  (offset `0x63a4`), which this UI version does not branch on.
+- `set_hostname`, `set_hotspot_ip`, and `factory_reset` offer a restart handler when `ok` is true
+  (`ui.html:4450-4456`). Settings writes that stock accepts without a dialog need no response.
+
+Other roots:
+
+| Root | Request shape and reply shape |
+|---|---|
+| `wifi` | `{"scan":1}`. Reply `wifi.scan` number: 0 idle, 1 scanning, 2 done; `wifi.list` is an array of objects with at least string `ssid` (the UI reads only `ssid`) (`ui.html:3237-3262`, `3677`). Save is `{"ssid":string,"password":string}` (`ui.html:3723`). |
+| `sta` | `{"hostname":string}` (`ui.html:3770`). Reply `sta.ip` string, `sta.hostname` string, `sta.state` number: 1 no SSID, 2 connecting, 3 connected, 4 reconnecting, 5 password error (`ui.html:3266-3290`, `3736-3760`). |
+| `ap` | `{"on":0\|1}`; `{"ssid":string,"password":string,"ip":string}` (`ui.html:3793-3818`). Reply `ap.ssid`, `ap.password`, `ap.ip` strings and `ap.on` number 0 or 1 (`ui.html:3292-3304`). |
+| `printer` | `{"scan":1}`. Reply `printer.scan` number: 0 idle, 1 scanning, 2 done (Klipper adds 3 to 6 for IP-change states); `printer.list` array; `printer.state` number 1 to 7 (see below) (`ui.html:3444-3490`, `4199-4270`). |
+| `printer` (bind) | `{"name":string,"sn":string,"access_code":string,"ip":string}` for Bambu; `{"name":string,"ip":string,"port":number}` for Klipper (`ui.html:3853-3870`). |
+| `printer` (disconnect) | `{"disconnect":1}` (`ui.html:3109`). |
+| `printer` (scan port) | `{"scan_port":number}` for Klipper only (`ui.html:3705-3709`). Unsupported by this firmware. |
+| `ha` | `{"ip":string,"port":number,"user":string,"password":string}`; the UI maps port 0 to 1883 before it sends (`ui.html:3908-3918`). `{"disconnect":1}` (`ui.html:3919-3930`). |
+| `ha` (status) | `ha.ip`, `ha.port`, `ha.user`, `ha.password`, and `ha.state` number: 1 invalid, 2 connecting, 3 connected, 4 IP error, 5 serial error, 6 access-code error, 7 unknown error (`ui.html:3922-3936`, `3938-4000`). The firmware also holds the string `auth_err_reason` (offset `0x629c`). |
+
+`wifi.list` entries are `{"ssid":string}`-shaped for the UI. `printer.list` entries are
+`{"name":string,"sn":string,"ip":string,"access_code":string}` for Bambu and
+`{"name":string,"ip":string,"port":number}` for Klipper (`ui.html:3494-3556`). `printer.state` values: 1 unbound,
+2 binding, 3 bound, 4 IP error, 5 serial error, 6 access-code error, 7 unknown error (`ui.html:4199-4267`).
+
+### Home Assistant discovery identifiers (V1.0.4 strings)
+
+Source: image strings at these offsets, cross-checked against the UI field names. The firmware formats the discovery
+path as `homeassistant/<component>/%s/<state key>/config`, and the same substitution fills `unique_id` as
+`%s_<state key>` and the device `identifiers` array. The `%s` value is built by `%s_%s` (offset `0x6b00`) from the
+literal `panda_breath` and a 12-digit MAC string. The app-level MAC formatters use uppercase `%02X`
+(`Panda_Breath_%02X...` at `0x6114` for the AP SSID and `Panda_Breath__%02X...` at `0x69b4` for the MQTT client
+ID), so the discovery prefix is `panda_breath_<MAC12>` with an uppercase MAC (inferred from the shared formatter;
+the discovery call site itself was not disassembled).
+
+| State key | Component | Discovery path |
+|---|---|---|
+| `chamber_temp` | sensor | `homeassistant/sensor/panda_breath_<MAC12>/chamber_temp/config` |
+| `work_on` | switch | `homeassistant/switch/panda_breath_<MAC12>/work_on/config` |
+| `mode` | select | `homeassistant/select/panda_breath_<MAC12>/mode/config` |
+| `filament_drying_mode` | select | `homeassistant/select/panda_breath_<MAC12>/filament_drying_mode/config` |
+| `target_temp` | number | `homeassistant/number/panda_breath_<MAC12>/target_temp/config` |
+| `filter_temp` | number | `homeassistant/number/panda_breath_<MAC12>/filter_temp/config` |
+| `heater_temp` | number | `homeassistant/number/panda_breath_<MAC12>/heater_temp/config` |
+| `custom_temp` | number | `homeassistant/number/panda_breath_<MAC12>/custom_temp/config` |
+| `custom_timer` | number | `homeassistant/number/panda_breath_<MAC12>/custom_timer/config` |
+| `drying_remaining_min` | sensor | `homeassistant/sensor/panda_breath_<MAC12>/drying_remaining_min/config` |
+| `drying_running` | switch | `homeassistant/switch/panda_breath_<MAC12>/drying_running/config` |
+| `printer_sn` | sensor | `homeassistant/sensor/panda_breath_<MAC12>/printer_sn/config` |
+| `printer_bind` | sensor | `homeassistant/sensor/panda_breath_<MAC12>/printer_bind/config` |
+| `printer_ip` | sensor | `homeassistant/sensor/panda_breath_<MAC12>/printer_ip/config` |
+| `printer_name` | sensor | `homeassistant/sensor/panda_breath_<MAC12>/printer_name/config` |
+
+The device block is `{"identifiers":["%s"],"name":"%s","manufacturer":"BTT","model":"Panda Breath",
+"sw_version":"%s"}`, appended to every discovery document together with
+`"availability_topic":"%s/%s/availability"` and `"payload_available":"online"`,
+`"payload_not_available":"offline"` (offset `0x6bb0`). The state and command topics use `%s/%s/state` and
+`%s/%s/command` (offsets `0x6b08`, `0x6b14`), that is `panda_breath/<MAC12>/state` and `/command`.
+
+Exact ranges and options in the discovery documents: `target_temp` 0 to 60 °C, `filter_temp` 0 to 120 °C,
+`heater_temp` 40 to 120 °C, `custom_temp` 40 to 60 °C, `custom_timer` 1 to 99 h, `mode` options
+`["auto mode","power on","filament drying"]`, `filament_drying_mode` options `["pla","petg","custom"]`.
+`work_on` and `drying_running` commands are quoted strings with `payload_on:"ON"` and `payload_off:"OFF"`.
+The tag `%s` at the end of each template is where the availability and device members are appended.
+
 ### Temperature limits
 
 - The chamber target is 0 to 60 °C in the UI and in the Home Assistant `target_temp` entity (observed). A
@@ -280,10 +393,10 @@ Decoded from the `btt_mqtt` task:
 | Item | Value |
 |---|---|
 | Transport | MQTT, port 1883 when the stored port is 0. TLS use was not decoded. |
-| Unique ID | `panda_breath_<MAC12>` |
+| Unique ID prefix | `panda_breath_<MAC12>`, uppercase MAC; entity ID is `<prefix>_<state key>` |
 | Topics | `panda_breath/<MAC12>/state`, `/command`, `/availability` |
 | Availability | `online`, `offline` |
-| Discovery | `homeassistant/<component>/<unique ID>/<name>/config` |
+| Discovery | `homeassistant/<component>/<unique ID>/<state key>/config`, for example `homeassistant/sensor/panda_breath_<MAC12>/chamber_temp/config` |
 | Device | `manufacturer: BTT`, `model: Panda Breath`, `sw_version` from the firmware, name from the AP SSID |
 
 | Entity | Platform | State key | Range or options |

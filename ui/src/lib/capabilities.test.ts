@@ -1,8 +1,9 @@
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 /* Tests of the product family resolution and the route guard in capabilities.ts.
  * Contract: resolveCaps and resolveFamily return light, power, or heater only for the family flag of /api/info with the documents of
- * that family, and allowedScreen keeps each family on its own routes. The heater family needs heater true with core-only settings
- * and state documents, and the light and power results stay the same.
+ * that family, and allowedScreen keeps each family on its own routes. The heater family needs heater true with settings and state
+ * documents that carry the core, heater, and printer members and no light or power member, and the light and power results stay
+ * the same.
  * Defect: a heater identity that resolves as bad, so setup does not open; a document with light or pwr members that resolves as
  * heater; or a light or power result that changes when the heater family is added.
  * Why no stronger test: the browser UI has no test runner, and the existing cases covered only the light and power families. */
@@ -13,9 +14,9 @@ const lightCfg = { device: {}, wifi: {}, ha: {}, printer: {}, light: {}, source:
 const lightSt = { wifi: {}, ha: {}, printer: {}, light: {} };
 const powerCfg = { device: {}, wifi: {}, ha: {}, pwr: { protect: {}, touch: {} } };
 const powerSt = { wifi: {}, ha: {}, power: { meter: {}, touch: {}, protect: {} } };
-/* The core-only documents of the heater firmware: settings version, device, wifi, ha; state with no family member. */
-const heaterCfg = { version: 1, device: {}, wifi: {}, ha: {} };
-const heaterSt = { uptime_s: 1, wifi: {}, ha: {}, setup_done: false, log_seq: 0 };
+/* The documents of the heater firmware: the core members plus the heater and printer objects (products/breath/API.md). */
+const heaterCfg = { version: 1, device: {}, wifi: {}, ha: {}, source: 'none', printer: {}, heater: {} };
+const heaterSt = { uptime_s: 1, wifi: {}, ha: {}, setup_done: false, log_seq: 0, heater: {}, printer: {} };
 /* The /api/info features of the heater firmware. */
 const heaterF = { audio: false, logo: false, ring: false, diagnostics: false, light: false, power: false, touch: false, heater: true, probe: true };
 
@@ -71,33 +72,43 @@ test('heater flag resolves alone; contradictions with it are rejected', () => {
   expect(resolveCaps({ ...heaterF, heater: false })).toBeNull();
 });
 
-/* Contract: resolveFamily returns heater for the heater identity with core-only documents, and bad when a settings or state document
- * carries a light, printer, pwr, or power member; the light and power identities stay bad with core-only documents.
- * Defect: a heater identity resolves as bad, so setup does not open, or a document with light or pwr members resolves as heater,
- * so the heater page reads a foreign document. Why: the existing cases cover only light and power documents. */
-test('heater family needs core-only documents', () => {
+/* Contract: resolveFamily returns heater for the heater identity with heater documents, and bad when a settings or state document
+ * carries a light, pwr, or power member or lacks the heater or printer object; the light and power identities stay bad with heater
+ * documents, and a light document with a heater member is not a light document.
+ * Defect: a heater identity resolves as bad, so the heater screens do not open, or a document with light or pwr members resolves as
+ * heater, so the heater page reads a foreign document. Why: the existing cases cover only light and power documents. */
+test('heater family needs heater documents', () => {
   expect(resolveFamily(heaterF, true, heaterCfg, heaterSt)).toBe('heater');
   expect(resolveFamily(heaterF, true, lightCfg, lightSt)).toBe('bad');
   expect(resolveFamily(heaterF, true, powerCfg, powerSt)).toBe('bad');
-  for (const k of ['light', 'printer', 'pwr', 'power']) {
+  for (const k of ['light', 'pwr', 'power']) {
     expect(resolveFamily(heaterF, true, { ...heaterCfg, [k]: {} }, heaterSt)).toBe('bad');
     expect(resolveFamily(heaterF, true, heaterCfg, { ...heaterSt, [k]: {} })).toBe('bad');
   }
+  for (const k of ['heater', 'printer']) {
+    const { [k]: _c, ...c } = heaterCfg;
+    const { [k]: _s, ...s } = heaterSt;
+    expect(resolveFamily(heaterF, true, c, heaterSt)).toBe('bad');
+    expect(resolveFamily(heaterF, true, heaterCfg, s)).toBe('bad');
+  }
+  expect(resolveFamily(undefined, true, { ...lightCfg, heater: {} }, { ...lightSt, heater: {} })).toBe('bad');
   expect(resolveFamily(undefined, true, heaterCfg, heaterSt)).toBe('bad');
   expect(resolveFamily({ light: false, power: true, touch: true }, true, heaterCfg, heaterSt)).toBe('bad');
 });
 
-/* Contract: without an identity, core-only documents wait for /api/info (loading) instead of the light fallback or bad.
+/* Contract: without an identity, heater documents wait for /api/info (loading) instead of the light fallback or bad.
  * Defect: a heater whose first /api/info request failed shows the unsupported product page, or mounts light screens.
  * Why: the existing failed-identity case covers only light and power documents. */
 test('a failed identity waits for heater documents', () => {
   expect(resolveFamily(undefined, false, heaterCfg, heaterSt)).toBe('loading');
 });
 
-/* Contract: the heater routes are device and setup, and the home is device. Defect: a heater page that opens a light, power, or
- * Home Assistant route, or a setup route that falls back to the home. Why: the existing route cases cover only light, power, and bad. */
-test('heater routes are device and setup, home device', () => {
-  expect(allowedScreen('device', 'heater')).toBe('device');
-  expect(allowedScreen('setup', 'heater')).toBe('setup');
-  for (const id of ['status', 'lights', 'plights', 'ha', 'power', 'x', '']) expect(allowedScreen(id, 'heater')).toBe('device');
+/* Contract: the heater routes are heater, printer, ha, device, and setup, and the home is heater (UI contract 1.1). Defect: a
+ * heater page that opens a light or power route, or a heater route that falls back to the home. Why: the existing route cases cover
+ * only light, power, and bad. */
+test('heater routes and home heater', () => {
+  for (const id of ['heater', 'printer', 'ha', 'device', 'setup']) expect(allowedScreen(id, 'heater')).toBe(id);
+  for (const id of ['status', 'lights', 'plights', 'power', 'x', '']) expect(allowedScreen(id, 'heater')).toBe('heater');
+  expect(allowedScreen('heater', 'light')).toBe('status');
+  expect(allowedScreen('printer', 'power')).toBe('power');
 });

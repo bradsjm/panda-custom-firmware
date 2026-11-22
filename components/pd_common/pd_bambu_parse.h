@@ -33,6 +33,12 @@ typedef enum {
     PD_BP_REJECTED,   /**< Oversized, malformed, or out of memory. Nothing changed. */
 } pd_bp_result_t;
 
+/** One cached AMS tray material (system contract 5.2). */
+typedef struct {
+    bool present;                    /**< A valid tray_type was merged for this unit and slot. */
+    char material[PD_MATERIAL_LEN];  /**< Material string, empty when the tray is empty or unknown. */
+} pd_bp_tray_cache_t;
+
 /** Merge state for the Bambu report stream. The snapshot is embedded. */
 typedef struct {
     pd_printer_snapshot_t snap; /**< Merged printer snapshot. */
@@ -42,6 +48,9 @@ typedef struct {
     bool hms_warning;           /**< An HMS entry with common or unknown severity is present. */
     bool phase_fresh;           /**< The phase is trusted: a valid gcode_state in this session, a kept phase, or a live relay's snapshot. */
     bool gcode_running;         /**< The last gcode_state was RUNNING, so layer_num refines the phase. */
+    pd_bp_tray_cache_t trays[16][4]; /**< AMS material cache: 16 units by 4 slots, retained across deltas. */
+    bool ext_present;           /**< The external spool record has a valid material string. */
+    char ext_material[PD_MATERIAL_LEN]; /**< External spool material from print.vt_tray.tray_type. */
 } pd_bp_state_t;
 
 /** Fills a merge state with the "nothing known" snapshot. Keeps source and job_gen as zero. */

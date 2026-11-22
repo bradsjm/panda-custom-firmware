@@ -1,0 +1,78 @@
+// @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
+/* Tests of the pure heater-page helpers in heater.ts.
+ * Contract: statusKeys gives the title, line, and action of UI contract table 3.3; notices orders the stack of table 7.1, shows at most
+ * 3, always shows the welded fault, and folds the rest; addPoint and mergeHist keep a contiguous, gap-marked history of at most 600
+ * points per boot (section 4.5); yAxis keeps the 20 to 60 °C floor (4.4); CLASS_DEFAULTS equals system contract 2.2.
+ * Defect: a hold reason that shows the waiting line or no Re-arm action; a welded fault folded below lower notices; a missed second
+ * drawn as a joined line, a backfill that drops older points, or a boot change that mixes two boots; a y-axis that jumps in normal
+ * use; a class default that heats PLA.
+ * Why no stronger test: the UI has no component test runner, and these rules are new with the heater screens. */
+import { expect, test } from 'bun:test';
+import { addPoint, CLASS_DEFAULTS, duty, mergeHist, notices, statusKeys, yAxis } from './heater';
+
+/* Returns one point. */
+const pt = (s, c = 40) => ({ s, c, e: 60, t: 45, f: 3 });
+/* The gap point of a sequence. */
+const gp = s => ({ s, c: null, e: null, t: null, f: 0 });
+
+test('status keys follow table 3.3', () => {
+  expect(statusKeys('hold', 'link')).toEqual({ title: 'ht_op_hold', line: 'ht_r_hold_link', line2: null, act: null });
+  expect(statusKeys('hold', 'rearm')).toEqual({ title: 'ht_op_hold', line: 'ht_r_rearm', line2: null, act: 'rearm' });
+  expect(statusKeys('hold', 'dry_ready')).toEqual({ title: 'ht_op_dry_ready', line: 'ht_r_dry_ready', line2: null, act: 'dry' });
+  expect(statusKeys('auto_wait', 'no_printer')).toEqual({ title: 'ht_op_wait', line: 'ht_r_no_printer', line2: null, act: 'connect' });
+  expect(statusKeys('filter', 'old_relay').act).toBe('relay');
+  expect(statusKeys('cooldown', 'cap')).toEqual({ title: 'ht_op_cool', line: 'ht_r_cap', line2: 'ht_r_cool', act: null });
+  expect(statusKeys('fault', 'welded')).toEqual({ title: 'ht_op_fault', line: 'ht_r_fault', line2: null, act: 'clear' });
+  expect(statusKeys('heating', 'nonsense')).toEqual({ title: 'ht_op_heat', line: null, line2: null, act: null });
+  expect(statusKeys('nonsense', 'idle').title).toBe('unknown');
+});
+
+/* The inputs of a quiet device. */
+const quiet = { fault: null, faultPersist: true, inhibit: null, reach: true, ota: false, link: 'live', oldRelay: false, filterPersist: true, filterDue: false, dismissed: new Set() };
+
+test('notice stack keeps priority, shows 3, and folds the rest', () => {
+  expect(notices(quiet)).toEqual({ show: [], more: 0 });
+  expect(notices({ ...quiet, fault: 'welded', faultPersist: false, reach: false, filterDue: true, filterPersist: false, oldRelay: true }))
+    .toEqual({ show: ['welded', 'fault_persist', 'offline'], more: 3 });
+  expect(notices({ ...quiet, filterDue: true, inhibit: 'pause' })).toEqual({ show: ['info', 'filter_due'], more: 0 });
+  expect(notices({ ...quiet, filterDue: true, dismissed: new Set(['filter_due']) })).toEqual({ show: [], more: 0 });
+  expect(notices({ ...quiet, inhibit: 'sensor', link: 'stale' })).toEqual({ show: ['inhibit', 'link'], more: 0 });
+});
+
+test('a later point appends gap points and asks for a backfill', () => {
+  /* h: a held history of seq 10 and 11. */
+  const h = { boot: 1, pts: [pt(10), pt(11)] };
+  expect(addPoint(h, 1, pt(12))).toEqual({ h: { boot: 1, pts: [pt(10), pt(11), pt(12)] }, fill: null });
+  expect(addPoint(h, 1, pt(14))).toEqual({ h: { boot: 1, pts: [pt(10), pt(11), gp(12), gp(13), pt(14)] }, fill: 11 });
+  expect(addPoint(h, 1, pt(11)).h).toBe(h);
+  expect(addPoint(h, 2, pt(3))).toEqual({ h: { boot: 2, pts: [pt(3)] }, fill: -1 });
+});
+
+test('a backfill fills gaps, keeps older points, and a boot change replaces', () => {
+  /* h: a history with one live point after a boot. */
+  const h = { boot: 1, pts: [pt(20), gp(21), pt(22)] };
+  expect(mergeHist(h, 1, [pt(18), pt(21, 41)])).toEqual({ boot: 1, pts: [pt(18), gp(19), pt(20), pt(21, 41), pt(22)] });
+  expect(mergeHist(h, 2, [pt(5), pt(7)])).toEqual({ boot: 2, pts: [pt(5), gp(6), pt(7)] });
+  /* long: 700 returned points keep only the newest 600. */
+  const long = mergeHist({ boot: null, pts: [] }, 1, Array.from({ length: 700 }, (_, i) => pt(i + 1)));
+  expect([long.pts.length, long.pts[0].s, long.pts[599].s]).toEqual([600, 101, 700]);
+});
+
+test('y axis keeps the 20 to 60 floor and grows in 10 degree steps', () => {
+  expect(yAxis([])).toEqual([20, 60]);
+  expect(yAxis([24, 55])).toEqual([20, 60]);
+  expect(yAxis([15, 66])).toEqual([10, 70]);
+  expect(yAxis([30, 58.5])).toEqual([20, 70]);
+});
+
+test('duty counts heater and blower seconds', () => {
+  expect(duty([{ f: 3 }, { f: 2 }, { f: 0 }, { f: 2 }])).toEqual([25, 75]);
+  expect(duty([])).toEqual([0, 0]);
+});
+
+test('class defaults equal system contract 2.2', () => {
+  expect(CLASS_DEFAULTS).toEqual({
+    pla: { heat: false, target_c: 35 }, petg: { heat: false, target_c: 40 }, tpu: { heat: false, target_c: 35 }, abs: { heat: true, target_c: 45 },
+    asa: { heat: true, target_c: 45 }, pc: { heat: true, target_c: 55 }, pa: { heat: true, target_c: 50 }, other: { heat: false, target_c: 40 },
+  });
+});

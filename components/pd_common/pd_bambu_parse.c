@@ -204,6 +204,15 @@ static void set_s(char *dst, size_t size, const char *v, bool *chg)
     }
 }
 
+/** Copies one presence-and-age field and records a change. */
+static void set_field(pd_printer_field_t *dst, const pd_printer_field_t *src, bool *chg)
+{
+    if (dst->state != src->state || dst->age_s != src->age_s) {
+        *dst = *src;
+        *chg = true;
+    }
+}
+
 /** Merges an optional integer member in [lo, hi]. Null makes it -1. Other values are ignored. */
 static void merge_int(jparse_ctx_t *j, const char *name, int32_t lo, int32_t hi, int32_t *dst, bool *chg)
 {
@@ -314,6 +323,321 @@ static void merge_hms(jparse_ctx_t *j, pd_bp_state_t *w)
     w->hms_warning = warn;
 }
 
+/** Returns true when the token is the JSON null literal. */
+static bool tok_is_null(jparse_ctx_t *j, const json_tok_t *t)
+{
+    return t->type == JSMN_PRIMITIVE && t->end - t->start == 4 && memcmp(j->js + t->start, "null", 4) == 0;
+}
+
+/**
+ * Reads a member as an integer in [lo, hi]. Accepts a JSON number or a decimal string, the two documented
+ * representations of tray and unit ids (contract 5.2).
+ */
+static vget_t get_int_like(jparse_ctx_t *j, const char *name, int lo, int hi, int *out)
+{
+    /* Token of the member value, or NULL when the member is absent. */
+    json_tok_t *t = json_obj_get_val_tok(j, name, JSMN_UNDEFINED);
+    if (!t) {
+        return V_ABSENT;
+    }
+    if (tok_is_null(j, t)) {
+        return V_NULL;
+    }
+    if (t->type == JSMN_PRIMITIVE) {
+        /* Parsed number. */
+        double d = 0;
+        if (get_num(j, name, &d) != V_VALUE || d != floor(d) || d < lo || d > hi) {
+            return V_BAD;
+        }
+        *out = (int)d;
+        return V_VALUE;
+    }
+    if (t->type != JSMN_STRING) {
+        return V_BAD;
+    }
+    /* Decimal text of a string member. */
+    char text[12];
+    if (get_str(j, name, text, sizeof(text)) != V_VALUE) {
+        return V_BAD;
+    }
+    /* End of the decimal text that strtol consumed. */
+    char *end = NULL;
+    long v = strtol(text, &end, 10);
+    if (text[0] == 0 || end == text || *end != 0 || v < lo || v > hi) {
+        return V_BAD;
+    }
+    *out = (int)v;
+    return V_VALUE;
+}
+
+/** Returns true when a material string is empty or holds only spaces. */
+static bool material_blank(const char *s)
+{
+    for (; *s; s++) {
+        if (*s != ' ' && *s != '\t') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Stores one cached tray material and records a change. An empty string clears the entry. */
+static void set_tray_cache(pd_bp_state_t *w, int unit, int slot, const char *material, bool *chg)
+{
+    /* Cache entry under test. */
+    pd_bp_tray_cache_t *e = &w->trays[unit][slot];
+    /* New presence: a non-blank material string. */
+    bool present = material != NULL && !material_blank(material);
+    if (e->present != present) {
+        e->present = present;
+        *chg = true;
+    }
+    if (present) {
+        set_s(e->material, sizeof(e->material), material, chg);
+    } else if (e->material[0]) {
+        e->material[0] = 0;
+        *chg = true;
+    }
+    /* A refreshed entry of the active tray also refreshes the resolved material. */
+    if (present && w->snap.tray_kind == PD_TRAY_AMS && w->snap.tray_ams == unit && w->snap.tray_slot == slot) {
+        set_s(w->snap.material, sizeof(w->snap.material), material, chg);
+        w->snap.material_field.state = PD_FIELD_FRESH;
+        w->snap.material_field.age_s = 0;
+    }
+}
+
+/** Reads the ams array of one ams object into the cache. Missing members retain their prior entry. */
+static void merge_ams_units(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
+{
+    /* Element count of the ams array. */
+    int n = 0;
+    if (json_obj_get_array(j, "ams", &n) != OS_SUCCESS) {
+        return;
+    }
+    if (n > 16) {
+        n = 16;
+    }
+    for (int i = 0; i < n; i++) {
+        if (json_arr_get_object(j, (uint32_t)i) != OS_SUCCESS) {
+            continue;
+        }
+        /* Unit id. An unsupported or malformed id leaves the unit unknown, so its trays keep no new value. */
+        int unit = -1;
+        if (get_int_like(j, "id", 0, 15, &unit) == V_VALUE) {
+            /* Element count of the tray array. */
+            int tn = 0;
+            if (json_obj_get_array(j, "tray", &tn) == OS_SUCCESS) {
+                if (tn > 4) {
+                    tn = 4;
+                }
+                for (int t = 0; t < tn; t++) {
+                    if (json_arr_get_object(j, (uint32_t)t) != OS_SUCCESS) {
+                        continue;
+                    }
+                    /* Tray id inside the unit. */
+                    int slot = -1;
+                    if (get_int_like(j, "id", 0, 3, &slot) == V_VALUE) {
+                        /* Material of this tray. */
+                        char material[PD_MATERIAL_LEN];
+                        /* Read result of tray_type. */
+                        vget_t r = get_str(j, "tray_type", material, sizeof(material));
+                        if (r == V_VALUE) {
+                            set_tray_cache(w, unit, slot, material, chg);
+                        } else if (r == V_NULL) {
+                            set_tray_cache(w, unit, slot, NULL, chg);
+                        }
+                        /* A malformed value or an absent member retains the prior entry. */
+                    }
+                    json_arr_leave_object(j);
+                }
+                json_obj_leave_array(j);
+            }
+        }
+        json_arr_leave_object(j);
+    }
+    json_obj_leave_array(j);
+}
+
+/** Reads print.vt_tray into the external spool record. Null clears it. */
+static void merge_external(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
+{
+    /* Token of the member, or NULL when it is absent. */
+    json_tok_t *t = json_obj_get_val_tok(j, "vt_tray", JSMN_UNDEFINED);
+    if (!t) {
+        return;
+    }
+    if (tok_is_null(j, t) || t->type != JSMN_OBJECT || json_obj_get_object(j, "vt_tray") != OS_SUCCESS) {
+        /* Null or an ambiguous external-tray shape makes the external spool unknown. */
+        if (w->ext_present) {
+            w->ext_present = false;
+            *chg = true;
+        }
+        w->ext_material[0] = 0;
+        if (w->snap.tray_kind == PD_TRAY_EXT) {
+            w->snap.material[0] = 0;
+            w->snap.material_field.state = PD_FIELD_MISSING;
+            w->snap.material_field.age_s = 0;
+        }
+        return;
+    }
+    /* Optional id: when present it must be 254, the documented external id (contract 5.2). */
+    int id = -1;
+    vget_t ir = get_int_like(j, "id", 0, 255, &id);
+    if (ir == V_VALUE && id != 254) {
+        /* An ambiguous external-tray shape makes the external spool unknown. */
+        if (w->ext_present) {
+            w->ext_present = false;
+            *chg = true;
+        }
+        w->ext_material[0] = 0;
+        if (w->snap.tray_kind == PD_TRAY_EXT) {
+            w->snap.material[0] = 0;
+            w->snap.material_field.state = PD_FIELD_MISSING;
+            w->snap.material_field.age_s = 0;
+        }
+        json_obj_leave_object(j);
+        return;
+    }
+    /* Material of the external spool. */
+    char material[PD_MATERIAL_LEN];
+    vget_t r = get_str(j, "tray_type", material, sizeof(material));
+    if (r == V_VALUE) {
+        /* New presence of the external record. */
+        bool present = !material_blank(material);
+        if (w->ext_present != present) {
+            w->ext_present = present;
+            *chg = true;
+        }
+        if (present) {
+            set_s(w->ext_material, sizeof(w->ext_material), material, chg);
+        } else if (w->ext_material[0]) {
+            w->ext_material[0] = 0;
+            *chg = true;
+        }
+        if (present && w->snap.tray_kind == PD_TRAY_EXT) {
+            set_s(w->snap.material, sizeof(w->snap.material), material, chg);
+            w->snap.material_field.state = PD_FIELD_FRESH;
+            w->snap.material_field.age_s = 0;
+        }
+    } else if (r == V_NULL) {
+        w->ext_present = false;
+        w->ext_material[0] = 0;
+        *chg = true;
+        if (w->snap.tray_kind == PD_TRAY_EXT) {
+            w->snap.material[0] = 0;
+            w->snap.material_field.state = PD_FIELD_MISSING;
+            w->snap.material_field.age_s = 0;
+        }
+    }
+    json_obj_leave_object(j);
+}
+
+/** Stores the resolved active tray fields and records changes. */
+static void set_active(pd_printer_snapshot_t *s, pd_tray_kind_t kind, int ams, int slot, bool external,
+                       const char *material, bool material_known, bool *chg)
+{
+    if (s->tray_kind != kind) {
+        s->tray_kind = kind;
+        *chg = true;
+    }
+    if (s->tray_ams != ams) {
+        s->tray_ams = (int16_t)ams;
+        *chg = true;
+    }
+    if (s->tray_slot != slot) {
+        s->tray_slot = (int16_t)slot;
+        *chg = true;
+    }
+    if (s->external_spool != external) {
+        s->external_spool = external;
+        *chg = true;
+    }
+    if (material_known) {
+        set_s(s->material, sizeof(s->material), material, chg);
+    } else if (s->material[0]) {
+        s->material[0] = 0;
+        *chg = true;
+    }
+    s->tray_field.state = PD_FIELD_FRESH;
+    s->tray_field.age_s = 0;
+    s->material_field.state = material_known ? PD_FIELD_FRESH : PD_FIELD_MISSING;
+    s->material_field.age_s = 0;
+}
+
+/**
+ * Merges print.ams.tray_now, the AMS tray cache, and print.vt_tray. Resolves the active tray to a material
+ * string; an unresolved, unsupported, or unloaded id becomes unknown at once (contract 5.2).
+ */
+static void merge_material(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
+{
+    /* Active tray id from this document, -1 when the document does not name one. */
+    int tray_now = -1;
+    /* True when the document carries tray_now in a valid or null/malformed form. */
+    bool named = false;
+    if (json_obj_get_object(j, "ams") == OS_SUCCESS) {
+        /* Read result of tray_now. Null or malformed counts as unloaded. */
+        vget_t r = get_int_like(j, "tray_now", 0, 255, &tray_now);
+        if (r == V_VALUE) {
+            named = true;
+        } else if (r != V_ABSENT) {
+            tray_now = 255;
+            named = true;
+        }
+        merge_ams_units(j, w, chg);
+        json_obj_leave_object(j);
+    }
+    merge_external(j, w, chg);
+
+    if (!named) {
+        /* A delta without tray_now keeps the active tray and its material. */
+        return;
+    }
+    if (tray_now == 255) {
+        /* Documented unloaded value: the active spool is unknown. */
+        set_active(&w->snap, PD_TRAY_NONE, -1, -1, false, NULL, false, chg);
+    } else if (tray_now == 254) {
+        /* Documented external-spool value. */
+        set_active(&w->snap, PD_TRAY_EXT, -1, -1, true, w->ext_material, w->ext_present, chg);
+    } else if (tray_now >= 0 && tray_now <= 63) {
+        /* AMS tray index: unit = index / 4, slot = index % 4. */
+        int unit = tray_now / 4;
+        int slot = tray_now % 4;
+        pd_bp_tray_cache_t *e = &w->trays[unit][slot];
+        set_active(&w->snap, PD_TRAY_AMS, unit, slot, false, e->material, e->present && e->material[0] != 0, chg);
+    } else {
+        /* An unsupported id is unknown, never the previously active tray. */
+        set_active(&w->snap, PD_TRAY_NONE, -1, -1, false, NULL, false, chg);
+    }
+}
+
+/** Merges the optional print.chamber_temper member. Null makes it unknown; absent keeps it. */
+static void merge_chamber(jparse_ctx_t *j, pd_printer_snapshot_t *s, bool *chg)
+{
+    /* Parsed temperature. */
+    double d = 0;
+    /* Read result. */
+    vget_t r = get_num(j, "chamber_temper", &d);
+    if (r == V_NULL) {
+        if (s->chamber_valid) {
+            s->chamber_valid = false;
+            *chg = true;
+        }
+        set_f(&s->chamber_c, NAN, chg);
+    } else if (r == V_VALUE && isfinite(d) && d > -300.0 && d < 3000.0) {
+        if (!s->chamber_valid) {
+            s->chamber_valid = true;
+            *chg = true;
+        }
+        set_f(&s->chamber_c, (float)d, chg);
+    } else if (r == V_BAD) {
+        if (s->chamber_valid) {
+            s->chamber_valid = false;
+            *chg = true;
+        }
+        set_f(&s->chamber_c, NAN, chg);
+    }
+}
+
 pd_phase_t pd_bp_phase_from_gcode_state(const char *s)
 {
     /** Table row: gcode_state token and its phase. */
@@ -355,6 +679,14 @@ void pd_bp_reset(pd_bp_state_t *st)
     st->snap.bed = NAN;
     st->snap.bed_target = NAN;
     st->snap.stage = -1;
+    st->snap.tray_ams = -1;
+    st->snap.tray_slot = -1;
+    st->snap.chamber_c = NAN;
+    /* A missed report is not a confirmed value, so every heater-critical field starts missing. */
+    st->snap.phase_field.state = PD_FIELD_MISSING;
+    st->snap.bed_field.state = PD_FIELD_MISSING;
+    st->snap.tray_field.state = PD_FIELD_MISSING;
+    st->snap.material_field.state = PD_FIELD_MISSING;
 }
 
 void pd_bp_session_start(pd_bp_state_t *st, int64_t now_us)
@@ -365,6 +697,13 @@ void pd_bp_session_start(pd_bp_state_t *st, int64_t now_us)
                   now_us - st->snap.last_report_us < (int64_t)PD_STALE_S * 1000000;
 
     st->phase_fresh = recent;
+    /* A reconnect invalidates heat authorization until a report confirms the active tray and its material. */
+    if (st->snap.tray_field.state == PD_FIELD_FRESH) {
+        st->snap.tray_field.state = PD_FIELD_UNCONFIRMED;
+    }
+    if (st->snap.material_field.state == PD_FIELD_FRESH) {
+        st->snap.material_field.state = PD_FIELD_UNCONFIRMED;
+    }
 }
 
 pd_link_t pd_bp_link_after_report(const pd_bp_state_t *st, pd_link_t cur)
@@ -401,11 +740,15 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
     /* Text of gcode_file and subtask_name. */
     char name[sizeof(w->gcode_file)];
 
-    if (get_str(j, "gcode_state", gs, sizeof(gs)) == V_VALUE) {
+    /* Read result of gcode_state. */
+    vget_t gs_r = get_str(j, "gcode_state", gs, sizeof(gs));
+    if (gs_r == V_VALUE) {
         new_phase = pd_bp_phase_from_gcode_state(gs);
         reported = new_phase;
         /* Only RUNNING maps to printing, and that phase also covers the start G-code. */
         w->gcode_running = new_phase == PD_PHASE_PRINTING;
+        s->phase_field.state = PD_FIELD_FRESH;
+        s->phase_field.age_s = 0;
         if (new_phase != PD_PHASE_UNKNOWN) {
             /* This session has now reported a phase of its own. */
             w->phase_fresh = true;
@@ -447,6 +790,26 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
     merge_float(j, "bed_temper", &s->bed, &chg);
     merge_float(j, "bed_target_temper", &s->bed_target, &chg);
     merge_fan(j, &s->fan, &chg);
+    /* Presence of the heater-critical bed field. Traffic without it must not refresh the cached value. */
+    {
+        /* Parsed bed value. */
+        double bed = 0;
+        /* Read result. */
+        vget_t br = get_num(j, "bed_temper", &bed);
+        if (br == V_VALUE && bed > -300.0 && bed < 3000.0) {
+            s->bed_field.state = PD_FIELD_FRESH;
+            s->bed_field.age_s = 0;
+        } else if (br == V_NULL) {
+            s->bed_field.state = PD_FIELD_MISSING;
+            s->bed_field.age_s = 0;
+        } else if (br == V_ABSENT && s->bed_field.state == PD_FIELD_FRESH) {
+            /* A delta without bed_temper keeps the value but not its freshness. */
+            s->bed_field.state = PD_FIELD_MISSING;
+        }
+    }
+    /* AMS, external-spool, and chamber metadata (contract 5.2). */
+    merge_material(j, w, &chg);
+    merge_chamber(j, s, &chg);
 
     /* RUNNING at layer_num 0 is the start sequence: heating, homing, nozzle wipe, and leveling before layer 1. */
     if (w->gcode_running) {
@@ -509,10 +872,9 @@ pd_bp_result_t pd_bp_merge(pd_bp_state_t *st, const char *json, size_t len, bool
         /* Text of the command member. Acks carry other commands than push_status. */
         char cmd[24];
         if (get_str(&d.ctx, "command", cmd, sizeof(cmd)) != V_VALUE || strcmp(cmd, "push_status") == 0) {
-            /* Working copy, so that the state stays whole until the merge ends. */
-            pd_bp_state_t w = *st;
-            bool chg = merge_print(&d.ctx, &w);
-            *st = w;
+            /* merge_print never fails, so the state changes only on a MERGED result. The state is large
+             * (the AMS cache is 16 x 4 entries), so it is merged in place and not copied onto the stack. */
+            bool chg = merge_print(&d.ctx, st);
             if (changed) {
                 *changed = chg;
             }
@@ -630,6 +992,31 @@ bool pd_bp_apply_ha(pd_bp_state_t *st, const pd_ha_input_t *in)
         s->print_error = 0;
         chg = true;
     }
+    /* HA carries no AMS, external-spool, or chamber data: the metadata becomes unknown. */
+    if (s->tray_kind != PD_TRAY_NONE) {
+        s->tray_kind = PD_TRAY_NONE;
+        chg = true;
+    }
+    tmp = s->tray_ams;
+    set_i32(&tmp, -1, &chg);
+    s->tray_ams = (int16_t)tmp;
+    tmp = s->tray_slot;
+    set_i32(&tmp, -1, &chg);
+    s->tray_slot = (int16_t)tmp;
+    if (s->external_spool) {
+        s->external_spool = false;
+        chg = true;
+    }
+    set_s(s->material, sizeof(s->material), "", &chg);
+    if (s->chamber_valid) {
+        s->chamber_valid = false;
+        chg = true;
+    }
+    set_f(&s->chamber_c, NAN, &chg);
+    /* The HA input has no tray or material metadata, so those fields are missing. */
+    pd_printer_field_t missing = {.state = PD_FIELD_MISSING, .age_s = 0};
+    set_field(&s->tray_field, &missing, &chg);
+    set_field(&s->material_field, &missing, &chg);
     set_s(s->job, sizeof(s->job), "", &chg);
     return chg;
 }
@@ -690,6 +1077,31 @@ bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool n
         s->print_error = in->print_error;
         chg = true;
     }
+    /* Heater metadata of the relay packet (contract 5.3). Absent fields decode as unknown. */
+    if (s->tray_kind != in->tray_kind) {
+        s->tray_kind = in->tray_kind;
+        chg = true;
+    }
+    tmp = s->tray_ams;
+    set_i32(&tmp, in->tray_ams, &chg);
+    s->tray_ams = (int16_t)tmp;
+    tmp = s->tray_slot;
+    set_i32(&tmp, in->tray_slot, &chg);
+    s->tray_slot = (int16_t)tmp;
+    set_s(s->material, sizeof(s->material), in->material, &chg);
+    if (s->external_spool != in->external_spool) {
+        s->external_spool = in->external_spool;
+        chg = true;
+    }
+    if (s->chamber_valid != in->chamber_valid) {
+        s->chamber_valid = in->chamber_valid;
+        chg = true;
+    }
+    set_f(&s->chamber_c, in->chamber_c, &chg);
+    set_field(&s->phase_field, &in->phase_field, &chg);
+    set_field(&s->bed_field, &in->bed_field, &chg);
+    set_field(&s->tray_field, &in->tray_field, &chg);
+    set_field(&s->material_field, &in->material_field, &chg);
     set_s(s->job, sizeof(s->job), in->job, &chg);
     return chg;
 }

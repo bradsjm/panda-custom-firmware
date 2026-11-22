@@ -1,0 +1,112 @@
+/* The Printer page of a heater product (UI contract 2.2): the link notice, the Printer data row, the print facts, the active
+ * material, the per-field data validity, and the printer binding with Change and Disconnect. Heater build only. */
+import type { JSX } from 'preact';
+import { t, type Key } from '../i18n';
+import { saveCfg } from '../api/http';
+import { circleAlert, info as infoIc, loaderCircle, printer as printerIc, triangleAlert } from '../icons';
+import { fmtAgo, modelName } from '../lib/format';
+import { heaterCfg, heaterState, screen } from '../store';
+import { ask } from '../parts/Confirm';
+import { Icon } from '../parts/Icon';
+import { Note } from '../parts/Note';
+import { toast } from '../parts/Toast';
+import { clsLabel, fmtC, PrinterDataRow } from '../parts/HeaterBits';
+import { HeaterBind } from '../parts/HeaterBind';
+
+/* The validity rows: field member and name key. */
+const FIELDS = [['phase', 'hp_v_phase'], ['bed', 'hp_v_bed'], ['tray', 'hp_v_tray'], ['material', 'hp_v_mat']] as const;
+
+/* The Printer page. */
+export function HeaterPrinter(): JSX.Element | null {
+  /* S, C: the heater state and settings. */
+  const S = heaterState.value, C = heaterCfg.value;
+  if (!S || !C) return null;
+  /* P: the printer state; none: no printer source; bound: a printer is bound. */
+  const P = S.printer, h = S.heater;
+  const none = C.source === 'none';
+  /* Disconnects the printer after the confirm. */
+  const disc = async (): Promise<void> => {
+    if (!await ask(t('hp_disc_t'), [t('hp_disc_p')], t('hp_disconnect'), true)) return;
+    saveCfg({ printer: { source: 'none' } }).catch(e => toast((e as Error).message));
+  };
+  /* note: the link notice of a bound printer. */
+  const note = none ? null
+    : P.link === 'auth_failed' ? <Note tone="bad" icon={circleAlert} title={t('n_code_t')} body={t('n_code_p')} />
+    : P.link === 'offline' ? <Note tone="warn" icon={triangleAlert} title={t('n_off_t', P.name)} body={t('n_off_p', fmtAgo(P.age_s))} />
+    : P.link === 'stale' ? <Note tone="warn" icon={triangleAlert} title={t('hp_n_stale_t')} body={t('hp_n_stale_p', fmtAgo(P.age_s))} />
+    : P.link === 'connecting' || P.link === 'waiting' ? <Note tone="info" icon={loaderCircle} title={t('n_conn', P.name)} />
+    : P.phase === 'paused' ? <Note tone="info" icon={infoIc} title={t('hp_n_pause_t')} />
+    : P.error ? <Note tone="warn" icon={triangleAlert} title={t('hp_n_err_t')} body={t('hp_n_err_p', P.print_error)} />
+    : null;
+  /* Temp: a reading with its target. */
+  const temp = (v: number | null, tg: number | null): JSX.Element => <>{v === null ? t('unavail') : `${v.toFixed(0)} °C`}{tg ? <span>{t('target', tg)}</span> : null}</>;
+  return (
+    <section class="screen" data-screen="printer" hidden={screen.value !== 'printer'}>
+      <h1 class="hph">{t('nav_printer')}</h1>
+      {note}
+      {none
+        ? null
+        : (
+          <>
+            <div class="panel">
+              <PrinterDataRow S={S} />
+              <div class="row">
+                <span class={`dot ${P.link === 'live' ? 'ok' : P.link === 'offline' || P.link === 'auth_failed' ? 'bad' : 'warn'}`} />
+                <div class="grow"><b>{P.name || C.printer.name}</b><small>{[modelName(P.model || C.printer.model), t(`l_${P.link}` as Key)].filter(Boolean).join(' · ')}</small></div>
+              </div>
+              {P.job ? <div class="row"><div class="grow"><small>{t('printer')}</small><b>{P.job}</b></div></div> : null}
+            </div>
+            <div class="panel hero" style={{ 'margin-top': '16px' }}>
+              <h2 class="hph2">{t('hp_g_print')}</h2>
+              <dl class="facts">
+                <div><dt>{t('hp_v_phase')}</dt><dd>{t(P.error ? 'ph_attention' : (`ph_${P.phase}` as Key))}{P.stage_text || P.job ? <span>{P.stage_text || P.job}</span> : null}</dd></div>
+                <div><dt>{t('bed')}</dt><dd>{temp(P.bed, P.bed_target)}</dd></div>
+                <div><dt>{t('nozzle')}</dt><dd>{temp(P.nozzle, P.nozzle_target)}</dd></div>
+                {P.chamber === null ? null : <div><dt>{t('hp_cmp_l')}</dt><dd>{`${P.chamber.toFixed(0)} °C`}<span>{t('hp_cmp_v', h.chamber.c === null ? '?' : h.chamber.c.toFixed(1))}</span></dd></div>}
+              </dl>
+              {P.chamber === null ? null : <p class="hint" style={{ 'margin-top': '12px' }}>{t('hp_cmp_h')}</p>}
+            </div>
+            <div class="panel" style={{ 'margin-top': '16px' }}>
+              <div class="row"><div class="grow">{t('hp_v_tray')}</div><span class="val">{P.tray.kind === 'ams' ? t('hp_tray_ams', (P.tray.ams ?? 0) + 1, (P.tray.slot ?? 0) + 1) : P.tray.kind === 'ext' ? t('hp_tray_ext') : t('hp_tray_none')}</span></div>
+              <div class="row"><div class="grow">{t('hm_mat_l')}</div><span class="val">{P.material || t('unknown')}</span></div>
+              <div class="row"><div class="grow">{t('hm_cls_l')}</div><span class="val">{h.material.heat ? t('hm_cls_heat', clsLabel(h.material.cls), h.material.cls_target_c) : t('hm_cls_filter', clsLabel(h.material.cls))}</span></div>
+            </div>
+            <h2 class="hph2" style={{ margin: '24px 0 10px' }}>{t('hp_g_valid')}</h2>
+            <div class="panel">
+              {FIELDS.map(([f, k]) => {
+                /* v: the field validity. */
+                const v = P.fields[f];
+                return (
+                  <div class="row" key={f}>
+                    <div class="grow">{t(k)}</div>
+                    <span class={`val${v.state === 'stale' ? ' warnt' : v.state === 'missing' ? ' hdim' : ''}`}>
+                      {v.state === 'fresh' ? t('hp_fresh', fmtAgo(v.age_s)) : v.state === 'stale' ? t('hp_stale', fmtAgo(v.age_s)) : v.state === 'missing' ? t('hp_missing') : <><Icon i={loaderCircle} spin /> {t('hm_unconfirmed')}</>}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            <p class="hint" style={{ margin: '8px 0 0' }}>{t('hp_valid_h')}</p>
+          </>
+        )}
+      <h2 class="hph2" style={{ margin: '24px 0 10px' }}>{t('hp_g_bind')}</h2>
+      {none
+        ? (
+          <div class="panel" style={{ 'margin-bottom': '16px' }}>
+            <div class="row"><Icon i={printerIc} /><div class="grow"><b>{t('hp_empty_t')}</b><small>{t('hp_empty_p')}</small></div></div>
+          </div>
+        )
+        : (
+          <div class="panel" style={{ 'margin-bottom': '16px' }}>
+            <div class="row">
+              <div class="grow"><b>{C.printer.name || P.name}</b><small>{modelName(C.printer.model)} · <span class="mono">{C.printer.serial}</span></small></div>
+            </div>
+            <div class="btns">
+              <button class="btn danger sm" type="button" onClick={() => void disc()}>{t('hp_disconnect')}</button>
+            </div>
+          </div>
+        )}
+      <HeaterBind />
+    </section>
+  );
+}

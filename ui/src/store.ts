@@ -1,7 +1,7 @@
 /* UI state for the whole page: browser preferences, the device documents, and the current screen. */
 import { computed, signal } from '@preact/signals';
 import { FXS, STATUS_FXS, isPrinterSource, type DeviceSettings, type DeviceState, type Features, type Fx, type Info, type LightState, type LogEvent } from './api/types';
-import { isLightCfg, isLightState, isPowerCfg, isPowerState, resolveCaps, resolveFamily } from './lib/capabilities';
+import { isHeaterCfg, isHeaterState, isLightCfg, isLightState, isPowerCfg, isPowerState, resolveCaps, resolveFamily } from './lib/capabilities';
 
 /* Browser storage for UI preferences only: theme, selected state, language. Device settings live on the device. */
 export const prefs = {
@@ -36,6 +36,10 @@ export const st = computed(() => (isLightState(deviceState.value) ? deviceState.
 export const powerCfg = computed(() => (isPowerCfg(deviceCfg.value) ? deviceCfg.value : null));
 /* The power state view, or null when the document is not a power document. */
 export const powerState = computed(() => (isPowerState(deviceState.value) ? deviceState.value : null));
+/* The heater settings view, or null when the document is not a heater document. */
+export const heaterCfg = computed(() => (isHeaterCfg(deviceCfg.value) ? deviceCfg.value : null));
+/* The heater state view, or null when the document is not a heater document. */
+export const heaterState = computed(() => (isHeaterState(deviceState.value) ? deviceState.value : null));
 /* Firmware identity from GET /api/info. */
 export const info = signal<Info | null>(null);
 /* The resolved product family. It decides the routes and which screens mount. */
@@ -69,8 +73,9 @@ export const reach = signal(true);
 /* True once settings and state have arrived. */
 export const ready = signal(false);
 
-/* The page that shows. "plights" is the Printer lights tab. "power" is the home of a power product. */
-export type Screen = 'status' | 'lights' | 'plights' | 'ha' | 'device' | 'setup' | 'power';
+/* The page that shows. "plights" is the Printer lights tab. "power" is the home of a power product. "heater" is the home of a heater
+ * product and "printer" its Printer page. */
+export type Screen = 'status' | 'lights' | 'plights' | 'ha' | 'device' | 'setup' | 'power' | 'heater' | 'printer';
 /* The page that shows now. */
 export const screen = signal<Screen>('status');
 /* The setup step to show, set by navigation links and startup recovery. */

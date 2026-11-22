@@ -8,6 +8,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { get } from '../api/http';
 import type { PowerHistory } from '../api/types';
+import { segPaths } from '../lib/graph';
 import { fmtVal } from '../lib/power';
 import { powerState, reach } from '../store';
 
@@ -27,30 +28,6 @@ function graphTop(max: number): number {
   const want = Math.max(MIN_TOP, max * 1.1);
   const dec = 10 ** Math.floor(Math.log10(want));
   return dec * (STEPS.find(s => s * dec >= want) ?? 10);
-}
-
-/* Returns the line path and the area path of the points in a viewBox of SPAN - 1 by 100. The points align right, so the newest sits
- * at the right edge and a short history leaves the left side empty. A null point ends a segment, which draws a gap. A lone point
- * draws a dot from the round cap of its zero-length line. */
-function graphPaths(pts: Pt[], top: number): [string, string] {
-  /* line, area: the two paths; seg: the [x, y] points of the open segment. */
-  let line = '', area = '';
-  let seg: [number, number][] = [];
-  /* Closes the open segment and adds it to both paths. */
-  const close = (): void => {
-    if (!seg.length) return;
-    /* xy: the segment as path coordinates. */
-    const xy = seg.map(([x, y]) => `${x} ${y}`).join('L');
-    line += `M${xy}${seg.length === 1 ? 'h0' : ''}`;
-    if (seg.length > 1) area += `M${seg[0][0]} 100L${xy}L${seg[seg.length - 1][0]} 100Z`;
-    seg = [];
-  };
-  pts.forEach((v, i) => {
-    if (v === null) close();
-    else seg.push([SPAN - pts.length + i, +(100 - (Math.max(0, v) / top) * 100).toFixed(2)]);
-  });
-  close();
-  return [line, area];
 }
 
 /* The power graph. It reads the history once on mount and again each time the browser tab shows again, and adds the current reading
@@ -110,7 +87,7 @@ export function MeterGraph(): JSX.Element {
    * maximum of the shown points. */
   const ok = pts.filter((v): v is number => v !== null);
   const top = graphTop(ok.length ? Math.max(...ok) : 0);
-  const [line, area] = graphPaths(pts, top);
+  const [line, area] = segPaths(pts, SPAN - pts.length, top, 0);
   const name = ok.length ? t('pw_graph', SPAN, fmtVal(Math.min(...ok), 1, 'W'), fmtVal(Math.max(...ok), 1, 'W')) : t('pw_graph_none', SPAN);
   return (
     <div class="pwgraph" role="img" aria-label={name}>

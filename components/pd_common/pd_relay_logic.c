@@ -17,6 +17,10 @@
 #define ELECT_FIRST_REV 3
 /** Bytes of a SNAPSHOT body other than the job name: the fixed TLVs (RSSI included) and the two-byte JOB header. */
 #define SNAP_FIXED_LEN (79 + RSSI_TLV_LEN)
+/** Bytes of the heater metadata field before its material string: flags, tray kind, AMS unit, slot, chamber, and four ages. */
+#define MATERIAL_FIXED_LEN 14
+/** Chamber value in the heater metadata field that means "no value". */
+#define MATERIAL_DECI_INVALID INT16_MIN
 
 /** Writes a little-endian 16-bit value. */
 static void put_u16(uint8_t *p, uint16_t v)
@@ -119,9 +123,18 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
             job_len++;
         }
     }
+    /* A revision-4 sender includes the heater metadata field with the resolved material (amendment R1). */
+    bool with_meta = with_snap && self->rev >= PD_RELAY_MATERIAL_MIN_REV;
+    /* Length of the material string without its zero. */
+    size_t mat_len = 0;
+    if (with_meta) {
+        while (mat_len < PD_RELAY_MATERIAL_LEN - 1 && snap->material[mat_len] != 0) {
+            mat_len++;
+        }
+    }
     /* Length of the packet, and the write cursor. */
     size_t need = PD_RELAY_HDR_LEN + (with_snap ? SNAP_FIXED_LEN + job_len : RSSI_TLV_LEN) +
-                  (with_elect ? ELECT_TLV_LEN : 0);
+                  (with_elect ? ELECT_TLV_LEN : 0) + (with_meta ? 2 + MATERIAL_FIXED_LEN + mat_len : 0);
     size_t o;
     if (cap < need) {
         return 0;
@@ -177,6 +190,56 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
     buf[o++] = (uint8_t)job_len;
     memcpy(buf + o, snap->job, job_len);
     o += job_len;
+    if (with_meta) {
+        /* Flags, tray kind, AMS unit and slot, chamber temperature, and the four field ages. */
+        uint8_t flags = 0;
+        if (snap->chamber_valid) {
+            flags |= PD_RELAY_MAT_CHAMBER;
+        }
+        if (snap->tray_kind != PD_TRAY_NONE) {
+            flags |= PD_RELAY_MAT_TRAY;
+        }
+        if (mat_len > 0) {
+            flags |= PD_RELAY_MAT_MATERIAL;
+        }
+        if (snap->external_spool) {
+            flags |= PD_RELAY_MAT_EXTERNAL;
+        }
+        int acht = snap->tray_ams;
+        int sc = snap->tray_slot;
+        buf[o++] = PD_RELAY_TLV_MATERIAL;
+        buf[o++] = (uint8_t)(MATERIAL_FIXED_LEN + mat_len);
+        buf[o++] = flags;
+        buf[o++] = (uint8_t)snap->tray_kind;
+        buf[o++] = (uint8_t)(acht >= -1 && acht <= 15 ? (int8_t)acht : (int8_t)-1);
+        buf[o++] = (uint8_t)(sc >= -1 && sc <= 3 ? (int8_t)sc : (int8_t)-1);
+        /* Chamber in deci-degrees, or the invalid marker. */
+        int32_t dc = MATERIAL_DECI_INVALID;
+        if (snap->chamber_valid && isfinite(snap->chamber_c)) {
+            double scaled = (double)snap->chamber_c * 10.0 + (snap->chamber_c < 0 ? -0.5 : 0.5);
+            if (scaled > 32766.0) {
+                scaled = 32766.0;
+            }
+            if (scaled < -32767.0) {
+                scaled = -32767.0;
+            }
+            dc = (int32_t)scaled;
+        }
+        put_u16(buf + o, (uint16_t)(int16_t)dc);
+        o += 2;
+        /* Field ages; 0xFFFF marks a field that the sender does not hold as fresh. */
+        uint16_t ages[4];
+        ages[0] = snap->phase_field.state == PD_FIELD_FRESH ? snap->phase_field.age_s : 0xFFFF;
+        ages[1] = snap->bed_field.state == PD_FIELD_FRESH ? snap->bed_field.age_s : 0xFFFF;
+        ages[2] = snap->tray_field.state == PD_FIELD_FRESH ? snap->tray_field.age_s : 0xFFFF;
+        ages[3] = snap->material_field.state == PD_FIELD_FRESH ? snap->material_field.age_s : 0xFFFF;
+        for (int i = 0; i < 4; i++) {
+            put_u16(buf + o, ages[i]);
+            o += 2;
+        }
+        memcpy(buf + o, snap->material, mat_len);
+        o += mat_len;
+    }
     put_tlv_u8(buf, &o, PD_RELAY_TLV_RSSI, (uint8_t)self->rssi);
     /* Age of the last valid report, 0xFFFF when the sender has none. */
     uint16_t age = 0xFFFF;
@@ -293,6 +356,14 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
     s.bed = NAN;
     s.bed_target = NAN;
     s.stage = -1;
+    s.tray_ams = -1;
+    s.tray_slot = -1;
+    s.chamber_c = NAN;
+    /* Without field 20 the heater metadata is unknown, never a default material. */
+    s.phase_field.state = PD_FIELD_MISSING;
+    s.bed_field.state = PD_FIELD_MISSING;
+    s.tray_field.state = PD_FIELD_MISSING;
+    s.material_field.state = PD_FIELD_MISSING;
     /* Read cursor, the LINK flag, the AGE_S value, and the sender's job counter. */
     size_t o = PD_RELAY_HDR_LEN;
     bool have_link = false;
@@ -412,6 +483,66 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
             memcpy(s.job, v, tl);
             s.job[tl] = 0;
             break;
+        case PD_RELAY_TLV_MATERIAL:
+            /* Heater metadata of a revision-4 sender (contract 5.3). Absent flags keep the field unknown. */
+            if (tl < MATERIAL_FIXED_LEN || tl > MATERIAL_FIXED_LEN + PD_RELAY_MATERIAL_LEN - 1) {
+                return false;
+            }
+            {
+                uint8_t flags = v[0];
+                uint8_t kind = v[1];
+                int8_t ams = (int8_t)v[2];
+                int8_t slot = (int8_t)v[3];
+                int16_t dc = (int16_t)get_u16(v + 4);
+                uint16_t ages[4];
+                for (int i = 0; i < 4; i++) {
+                    ages[i] = get_u16(v + 6 + 2 * i);
+                }
+                if (kind > (uint8_t)PD_TRAY_EXT || ams < -1 || ams > 15 || slot < -1 || slot > 3) {
+                    return false;
+                }
+                if (flags & PD_RELAY_MAT_CHAMBER) {
+                    if (dc != MATERIAL_DECI_INVALID) {
+                        s.chamber_valid = true;
+                        s.chamber_c = (float)dc / 10.0f;
+                    }
+                }
+                if (flags & PD_RELAY_MAT_TRAY) {
+                    s.tray_kind = (pd_tray_kind_t)kind;
+                    s.tray_ams = ams;
+                    s.tray_slot = slot;
+                    s.tray_field.state = ages[2] == 0xFFFF ? PD_FIELD_MISSING : PD_FIELD_FRESH;
+                    s.tray_field.age_s = ages[2] == 0xFFFF ? 0 : ages[2];
+                }
+                if (flags & PD_RELAY_MAT_EXTERNAL) {
+                    s.external_spool = true;
+                    if (s.tray_kind == PD_TRAY_NONE) {
+                        s.tray_kind = PD_TRAY_EXT;
+                        s.tray_field.state = PD_FIELD_FRESH;
+                    }
+                }
+                if (flags & PD_RELAY_MAT_MATERIAL) {
+                    /* Material bytes follow the fixed part; a blank string is unknown. */
+                    size_t ml = (size_t)tl - MATERIAL_FIXED_LEN;
+                    bool blank = true;
+                    for (size_t i = 0; i < ml; i++) {
+                        if (v[MATERIAL_FIXED_LEN + i] != ' ' && v[MATERIAL_FIXED_LEN + i] != '\t') {
+                            blank = false;
+                        }
+                    }
+                    if (ml > 0 && !blank) {
+                        memcpy(s.material, v + MATERIAL_FIXED_LEN, ml);
+                        s.material[ml] = 0;
+                        s.material_field.state = ages[3] == 0xFFFF ? PD_FIELD_MISSING : PD_FIELD_FRESH;
+                        s.material_field.age_s = ages[3] == 0xFFFF ? 0 : ages[3];
+                    }
+                }
+                s.phase_field.state = ages[0] == 0xFFFF ? PD_FIELD_MISSING : PD_FIELD_FRESH;
+                s.phase_field.age_s = ages[0] == 0xFFFF ? 0 : ages[0];
+                s.bed_field.state = ages[1] == 0xFFFF ? PD_FIELD_MISSING : PD_FIELD_FRESH;
+                s.bed_field.age_s = ages[1] == 0xFFFF ? 0 : ages[1];
+            }
+            break;
         case PD_RELAY_TLV_RSSI:
             /* The value reaches the logic through the header; here only the length is checked. */
             if (tl != 1) {
@@ -437,6 +568,11 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
         /* Report time from the age, kept above zero so it stays a valid time. */
         int64_t last = now_us - (int64_t)age_s * 1000000;
         s.last_report_us = last < 1 ? 1 : last;
+        /* Reconstruct each field age from the sender age plus the transport time since its last report. */
+        s.phase_field.age_s += age_s;
+        s.bed_field.age_s += age_s;
+        s.tray_field.age_s += age_s;
+        s.material_field.age_s += age_s;
     }
     *out = s;
     *peer_job_gen = job_gen;

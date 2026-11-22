@@ -15,22 +15,27 @@ export interface Caps {
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /* Returns true when a document has every named member as an object, so a family view can read it. */
 const has = (d: unknown, ...k: string[]): boolean => isObj(d) && k.every(n => isObj(d[n]));
-/* Returns true when a document is a light settings document without a power section. */
-export const isLightCfg = (d: DeviceSettings | null): d is Settings => has(d, 'device', 'wifi', 'ha', 'printer', 'light') && !('pwr' in d!);
+/* Returns true when a document is a light settings document without a power or heater section. */
+export const isLightCfg = (d: DeviceSettings | null): d is Settings =>
+  has(d, 'device', 'wifi', 'ha', 'printer', 'light') && !('pwr' in d!) && !('heater' in d!);
 /* Returns true when a document is a power settings document without light members. */
 export const isPowerCfg = (d: DeviceSettings | null): d is PowerSettings =>
   has(d, 'device', 'wifi', 'ha', 'pwr') && has((d as PowerSettings).pwr, 'protect', 'touch') && !('light' in d!) && !('printer' in d!);
-/* Returns true when a document is a light state document without a power member. */
-export const isLightState = (d: DeviceState | null): d is State => has(d, 'wifi', 'ha', 'printer', 'light') && !('power' in d!);
+/* Returns true when a document is a light state document without a power or heater member. */
+export const isLightState = (d: DeviceState | null): d is State =>
+  has(d, 'wifi', 'ha', 'printer', 'light') && !('power' in d!) && !('heater' in d!);
 /* Returns true when a document is a power state document without light members. */
 export const isPowerState = (d: DeviceState | null): d is PowerState =>
   has(d, 'wifi', 'ha', 'power') && has((d as PowerState).power, 'meter', 'touch', 'protect') && !('light' in d!);
 /* The root members of the light and power documents. A heater document has none of them. */
-const FOREIGN = ['light', 'printer', 'pwr', 'power'];
-/* Returns true when a document is a heater settings document: the core members and no light or power member. */
-export const isHeaterCfg = (d: DeviceSettings | null): d is HeaterSettings => has(d, 'device', 'wifi', 'ha') && FOREIGN.every(k => !(k in d!));
-/* Returns true when a document is a heater state document: the core members and no light or power member. */
-export const isHeaterState = (d: DeviceState | null): d is HeaterState => has(d, 'wifi', 'ha') && FOREIGN.every(k => !(k in d!));
+const FOREIGN = ['light', 'pwr', 'power'];
+/* Returns true when a document is a heater settings document: the core members, the heater and printer objects, and no light or
+ * power member. */
+export const isHeaterCfg = (d: DeviceSettings | null): d is HeaterSettings =>
+  has(d, 'device', 'wifi', 'ha', 'heater', 'printer') && FOREIGN.every(k => !(k in d!));
+/* Returns true when a document is a heater state document: the core members, the heater and printer objects, and no light or power
+ * member. */
+export const isHeaterState = (d: DeviceState | null): d is HeaterState => has(d, 'wifi', 'ha', 'heater', 'printer') && FOREIGN.every(k => !(k in d!));
 
 /* The family keys of the features object. touch is a power capability, not a family of its own. */
 const FAMILY_KEYS = ['light', 'power', 'heater', 'touch'] as const;
@@ -64,12 +69,11 @@ export function resolveFamily(f: Partial<Features> | null | undefined, known: bo
   return 'bad';
 }
 
-/* The routes of each family and its home, the first entry. An unsupported product keeps only the common settings pages. A heater
- * product has the Device settings page and the setup wizard only. */
+/* The routes of each family and its home, the first entry. An unsupported product keeps only the common settings pages. */
 const ROUTES: Record<Family, string[]> = {
   light: ['status', 'lights', 'plights', 'ha', 'device', 'setup'],
   power: ['power', 'ha', 'device', 'setup'],
-  heater: ['device', 'setup'],
+  heater: ['heater', 'printer', 'ha', 'device', 'setup'],
   bad: ['device', 'ha'],
   loading: [],
 };
