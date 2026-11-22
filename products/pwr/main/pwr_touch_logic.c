@@ -1260,7 +1260,9 @@ static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t
         return;
     }
     if (s->wire_state == PWR_LINK_HELLO) {
-        if (now_us >= s->bind_deadline_us) {
+        if (now_us >= s->bind_deadline_us && !s->rec_pending) {
+            /* An accepted record that waits for the network (for example held during a firmware upload) keeps the
+             * round: its completion sends the link-up or, on failure, lets this timeout run. */
             give_up(s, out);
             return;
         }
@@ -1450,8 +1452,8 @@ int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
         }
         break;
     case PWR_LINK_HELLO:
-        if (s->bind_deadline_us < t) {
-            t = s->bind_deadline_us;
+        if (!s->rec_pending && s->bind_deadline_us < t) {
+            t = s->bind_deadline_us; /* No give-up deadline while a record waits for the network. */
         }
         if (s->peer_ready && s->hello_due_us < t) {
             t = s->hello_due_us;
@@ -1517,6 +1519,9 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
         }
         out->have_http = true;
         out->http_age_ds = (uint32_t)((age + 50000) / 100000);
+        if (age < PWR_TOUCH_HTTP_PRESENT_US) {
+            out->reachable = true; /* The Touch works over its HTTP fallback while ESP-NOW is lost. */
+        }
     }
     out->wifi_channel = s->station_up ? s->station_channel : 0;
     out->channel_conflict = s->net_conflict && (s->wire_state == PWR_LINK_LINKED || s->wire_state == PWR_LINK_HELLO);
@@ -1525,8 +1530,8 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
         out->error = PWR_TOUCH_ERR_TRANSPORT;
     } else if (s->persist_error || s->persist_pending) {
         out->error = s->have_saved ? PWR_TOUCH_ERR_PERSIST : PWR_TOUCH_ERR_ERASE;
-    } else if (s->wire_state == PWR_LINK_LINKED && !s->alive) {
-        out->error = PWR_TOUCH_ERR_LOST;
+    } else if (s->wire_state == PWR_LINK_LINKED && !s->alive && !out->reachable) {
+        out->error = PWR_TOUCH_ERR_LOST; /* Lost only when no transport reaches the Touch. */
     } else if (out->channel_conflict && !out->reachable) {
         out->error = PWR_TOUCH_ERR_CONFLICT;
     }
@@ -1540,7 +1545,7 @@ void pwr_touch_logic_record_applied(pwr_touch_logic_t *s, bool accepted, int64_t
     }
     s->rec_pending = false;
     if (!accepted) {
-        publish(out); /* State 4 stays active until its own 20 s timeout. */
+        publish(out); /* State 4 stays active until its own 20 s timeout, which may already be due. */
         return;
     }
     tx_add(out, PWR_TOUCH_TX_LINKUP, s->rec_src);

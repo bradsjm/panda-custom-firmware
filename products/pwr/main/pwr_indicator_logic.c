@@ -46,8 +46,8 @@ pwr_ind_state_t pwr_indicator_state(const pwr_snapshot_t *s, bool hotspot)
     if (hotspot) {
         return PWR_IND_HOTSPOT;
     }
-    if (s->touch.state == PWR_TOUCH_LOST || s->touch.channel_conflict) {
-        return PWR_IND_LINK_ERROR;
+    if ((s->touch.state == PWR_TOUCH_LOST || s->touch.channel_conflict) && !s->touch.reachable) {
+        return PWR_IND_LINK_ERROR; /* The same rule as the web error text and the HA problem sensor. */
     }
     return s->relay ? PWR_IND_RELAY_ON : PWR_IND_OFF;
 }

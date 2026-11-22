@@ -978,8 +978,18 @@ static void ws_scan_clients(httpd_handle_t server)
  * OTA state
  * ---------------------------------------------------------------------------------------- */
 
-/** Marks an OTA upload as running. Returns false when one is already running. */
-static bool ota_flag_begin(void)
+/** Result of starting an upload. */
+typedef enum {
+    OTA_BEGIN_OK,      /**< The upload runs and the radio is held. */
+    OTA_BEGIN_RUNNING, /**< Another upload runs. */
+    OTA_BEGIN_RADIO,   /**< A Wi-Fi join, scan, or settings apply runs; the upload can start once it ends. */
+} ota_begin_t;
+
+/**
+ * Marks an OTA upload as running and holds every radio change of the network manager until the upload ends, so no
+ * join, disconnect, channel change, or scan drops the transfer.
+ */
+static ota_begin_t ota_flag_begin(void)
 {
     /* True when this caller started the upload. */
     bool started = false;
@@ -991,16 +1001,27 @@ static bool ota_flag_begin(void)
         }
         xSemaphoreGive(s_lock);
     }
-    return started;
+    if (!started) {
+        return OTA_BEGIN_RUNNING;
+    }
+    if (!pd_net_radio_hold(true)) { /* Outside s_lock: the hold waits for a running manager pass. */
+        if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+            atomic_store(&s_ota_active, false);
+            xSemaphoreGive(s_lock);
+        }
+        return OTA_BEGIN_RADIO;
+    }
+    return OTA_BEGIN_OK;
 }
 
-/** Clears the OTA flag after a failed upload. */
+/** Clears the OTA flag after a failed upload and releases the radio hold, so held network work runs. */
 static void ota_flag_clear(void)
 {
     if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         atomic_store(&s_ota_active, false);
         xSemaphoreGive(s_lock);
     }
+    pd_net_radio_hold(false);
 }
 
 /**
@@ -1908,9 +1929,16 @@ static esp_err_t handle_ota(httpd_req_t *req)
         close_connection(req);
         return pd_web_send_error(req, "400 Bad Request", "image is larger than the inactive slot");
     }
-    if (!ota_flag_begin()) {
+    switch (ota_flag_begin()) {
+    case OTA_BEGIN_RUNNING:
         close_connection(req);
         return pd_web_send_error(req, "400 Bad Request", "an update is already running");
+    case OTA_BEGIN_RADIO:
+        close_connection(req);
+        return pd_web_send_error(req, "503 Service Unavailable", "Wi-Fi is changing. Try again in a few seconds");
+    case OTA_BEGIN_OK:
+    default:
+        break;
     }
 
     pd_ext_ota(true);

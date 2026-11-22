@@ -10,7 +10,10 @@
  * dim level of 40, and no channel exceeds 40. (3) The WS2812 encoding is one SPI byte per bit (0xF0 for one, 0xC0 for
  * zero), most significant bit first, in the order G, R, B, as decoded from the stock image; a wrong order or bit order would
  * show the wrong colour on the first device. No existing test covers the LED: it is new. The colour order of the real part
- * is inferred, so the test checks the constant, not the hardware. */
+ * is inferred, so the test checks the constant, not the hardware. (4) The link error shows only while the Touch is
+ * unreachable, the same rule as the web error text and the HA problem sensor; a defect that lights it while the HTTP
+ * fallback works would contradict the web UI. The Touch projection test pins reachable itself; only this test pins
+ * that the LED reads it. */
 #include <string.h>
 
 #include "pwr_indicator_logic.h"
@@ -31,6 +34,9 @@ static void test_priority(void)
     CHECK(pwr_indicator_state(&s, false) == PWR_IND_RELAY_ON);
     s.touch.state = PWR_TOUCH_LOST;
     CHECK(pwr_indicator_state(&s, false) == PWR_IND_LINK_ERROR);
+    s.touch.reachable = true; /* The HTTP fallback reaches the Touch: no link error, the same rule as web and HA. */
+    CHECK(pwr_indicator_state(&s, false) == PWR_IND_RELAY_ON);
+    s.touch.reachable = false;
     s.touch.state = PWR_TOUCH_LINKED;
     s.touch.channel_conflict = true;
     CHECK(pwr_indicator_state(&s, false) == PWR_IND_LINK_ERROR);

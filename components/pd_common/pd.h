@@ -355,6 +355,13 @@ esp_err_t pd_net_retry(void);
 void pd_net_force_ap(void);
 /** Returns true when the station has an IP address. */
 bool pd_net_sta_up(void);
+/**
+ * Holds or releases every radio change of the network manager for a firmware upload. After a hold returns true no
+ * join, disconnect, channel change, scan, hotspot change, or settings apply starts until the release; held work stays
+ * pending and runs after the release. A hold returns false and holds nothing while a manager pass, a join, or a scan
+ * runs (it can still move the radio); retry a moment later.
+ */
+bool pd_net_radio_hold(bool hold);
 /** Returns the 12-hex-digit lowercase station MAC string used in IDs, for example "188b0eafdaf0". */
 const char *pd_net_mac_id(void);
 

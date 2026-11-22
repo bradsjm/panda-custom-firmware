@@ -48,9 +48,15 @@ if [ "$(info_field project <<<"$INFO")" != "$IMG_PROJECT" ]; then
 fi
 
 echo "uploading to http://$HOST/ota ..."
-# Upload response body, then the HTTP status code on the last line.
-RESPONSE=$(curl -sS -m 300 -w '\n%{http_code}' -X POST -H "OTA-Type: ota_fw" -H "Content-Type: application/octet-stream" \
-    --data-binary @"$IMAGE" "http://$HOST/ota") || { echo "ERROR: upload failed. Check that the device is reachable, then run this script again."; exit 1; }
+# A 503 means the device was changing Wi-Fi when the upload arrived and accepted nothing: try again a few times.
+for ATTEMPT in 1 2 3 4 5; do
+    # Upload response body, then the HTTP status code on the last line.
+    RESPONSE=$(curl -sS -m 300 -w '\n%{http_code}' -X POST -H "OTA-Type: ota_fw" -H "Content-Type: application/octet-stream" \
+        --data-binary @"$IMAGE" "http://$HOST/ota") || { echo "ERROR: upload failed. Check that the device is reachable, then run this script again."; exit 1; }
+    [ "$(tail -n1 <<<"$RESPONSE")" = "503" ] && [ "$ATTEMPT" -lt 5 ] || break
+    echo "device busy changing Wi-Fi, retrying in 3 s ..."
+    sleep 3
+done
 if [ "$(tail -n1 <<<"$RESPONSE")" != "200" ]; then
     echo "ERROR: upload returned HTTP $(tail -n1 <<<"$RESPONSE"): $(sed '$d' <<<"$RESPONSE")"; exit 1
 fi

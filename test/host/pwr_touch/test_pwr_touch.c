@@ -900,11 +900,13 @@ static void test_supervision(void)
 }
 
 /* Contract: the stored link state is the wire value (0, 1, 4, 5, 6) plus alive (S7); the snapshot projects it to
- * the published state, reachable, and error. LOST is linked and not alive; error ranks transport, durability,
- * loss, then channel conflict. Every value below is a literal wire state, not a helper result.
+ * the published state, reachable, and error. LOST is linked and not alive; reachable is a live link or an HTTP
+ * contact under 180 s; the lost error shows only while unreachable; error ranks transport, durability, loss, then
+ * channel conflict. Every value below is a literal wire state, not a helper result.
  * Defect it catches: a mutated projection (for example linked-and-lost publishing LINKED, gave-up publishing
  * BINDING, or alive leaking into reachable outside LINKED), which would hide a dead Touch from the UI, the
- * indicator, and Home Assistant. Why no stronger test covers it: the supervision test proves one loss through
+ * indicator, and Home Assistant, or a lost text next to a working HTTP fallback (two published lines that
+ * contradict each other). Why no stronger test covers it: the supervision test proves one loss through
  * the timers; only the table pins every stored combination against an independent expectation. */
 static void test_link_projection_table(void)
 {
@@ -936,6 +938,13 @@ static void test_link_projection_table(void)
     memset(&s, 0, sizeof(s)); /* Linked and not alive: LOST, unreachable, lost error. */
     s.wire_state = PWR_LINK_LINKED;
     pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_LOST && !o.reachable && o.error == PWR_TOUCH_ERR_LOST);
+    /* Lost over ESP-NOW but an HTTP contact 179.9 s old: reachable, and no lost text, so the two published lines agree. */
+    s.have_http = true;
+    s.http_last_us = 1000000;
+    pwr_touch_logic_snapshot(&s, 1000000 + 179900000, &o);
+    CHECK(o.state == PWR_TOUCH_LOST && o.reachable && o.error == PWR_TOUCH_ERR_NONE);
+    pwr_touch_logic_snapshot(&s, 1000000 + 180000000, &o); /* 180 s: the window ended. */
     CHECK(o.state == PWR_TOUCH_LOST && !o.reachable && o.error == PWR_TOUCH_ERR_LOST);
     memset(&s, 0, sizeof(s)); /* Gave up: disabled like never bound. */
     s.wire_state = PWR_LINK_GAVE_UP;
@@ -1126,6 +1135,43 @@ static void test_record_accept_and_channel(void)
     CHECK(h.s.alive && h.s.keepalive_sent == false);
     h_tick(&h, 1200);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_KEEPALIVE));
+}
+
+/* Contract: while an accepted record waits for the network to apply it (for example while a firmware upload holds the
+ * radio), the hello round does not time out; the completion then links the Touch. After a failed completion the 20 s
+ * timeout runs.
+ * Defect it catches: a hello timeout during the wait that drops the candidate, so the later completion finds nothing
+ * pending and pairing never completes.
+ * Why no stronger test: test_hello_round covers a refusal that completes at once; only this test lets the deadline pass
+ * while the completion is still outstanding. */
+static void test_record_wait_holds_hello_timeout(void)
+{
+    H h;
+    pwr_touch_rx_t rx;
+    uint8_t body[PWR_TOUCH_CRED_LEN];
+    int64_t late;
+
+    h_bind(&h, 1000, 1, 11);
+    h_ack_hop(&h, 1000);
+    h_connect(&h, TOUCH, 1100);
+    record_body(body, "home", "secret", 11);
+    rx_record(&rx, TOUCH, 4, 4, -40, body);
+    h_rx(&h, &rx);
+    late = h.s.bind_deadline_us + US(60); /* The network applies the record a minute after the window. */
+    h_tick(&h, late);
+    CHECK(h.s.wire_state == 4 && h.s.have_peer);
+    pwr_touch_logic_record_applied(&h.s, true, late, &h.fx);
+    CHECK(h.s.wire_state == 5 && h.fx.tx[0].kind == PWR_TOUCH_TX_LINKUP);
+    /* A failed completion after the window lets the timeout end the round at once. */
+    h_bind(&h, 1000, 1, 11);
+    h_ack_hop(&h, 1000);
+    h_connect(&h, TOUCH, 1100);
+    h_rx(&h, &rx);
+    h_tick(&h, late);
+    CHECK(h.s.wire_state == 4);
+    pwr_touch_logic_record_applied(&h.s, false, late, &h.fx);
+    h_tick(&h, late);
+    CHECK(h.s.wire_state == 6 && !h.s.have_peer);
 }
 
 /* ---------------------------------------------------------------- P7 status */
@@ -1605,6 +1651,7 @@ int main(void)
     RUN(test_local_unbind);
     RUN(test_bind_sweep);
     RUN(test_hello_round);
+    RUN(test_record_wait_holds_hello_timeout);
     RUN(test_record_accept_and_channel);
     RUN(test_status_encoder);
     RUN(test_status_builder_ip_history);

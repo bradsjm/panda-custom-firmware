@@ -74,6 +74,14 @@ static const char *TAG = "ps_net";
 
 /** Lock for every shared variable below. Held only for short copies. */
 static SemaphoreHandle_t s_lock;
+/** Serializes one manager pass with pd_net_radio_hold(): a hold starts only between passes. */
+static SemaphoreHandle_t s_pass_lock;
+/** True while a firmware upload holds the radio (written under s_pass_lock, read by the manager task). */
+static bool s_radio_hold;
+/** Set before a hold waits for s_pass_lock, so a running pass stops before any disruptive call. */
+static atomic_bool s_hold_req;
+/** True while a manager pass runs: an upload that arrives then is refused, because the pass may move the radio. */
+static atomic_bool s_in_pass;
 /** Default station network interface. */
 static esp_netif_t *s_sta_netif;
 /** Default hotspot network interface. */
@@ -1206,6 +1214,24 @@ static void touch_record_apply_tick(int64_t now_us)
     if (!req.pending) {
         return;
     }
+    if (up && touch_sta_channel(true) == req.channel) {
+        bool same; /* The connected station already uses the record's network. */
+
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        same = strcmp(s_cfg.sta_ssid, req.ssid) == 0 && strcmp(s_cfg.sta_pass, req.password) == 0;
+        if (same) {
+            /* A refreshed record that names the connected network and channel changes nothing: completing it without a
+             * disconnect keeps the station, its IP, and any transfer in progress. */
+            s_trec_apply.pending = false;
+            s_trec_done_gen = req.generation;
+            s_trec_done = true;
+            s_trec_ok = true;
+        }
+        xSemaphoreGive(s_lock);
+        if (same) {
+            return;
+        }
+    }
     if (up || connecting) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_self_disc = true; /* Our own call: no error text and no backoff. */
@@ -1532,14 +1558,62 @@ static void net_tick(void)
     dns_start(); /* Creates a missing captive DNS task while the hotspot runs. */
 }
 
-/** Manager task: runs net_tick() once per second or when woken. */
+/**
+ * Manager task: runs net_tick() once per second or when woken. While a firmware upload holds the radio, no pass runs:
+ * every queued change (settings apply, join, Touch record, Touch channel policy and bind hop, scan, hotspot) stays
+ * pending and runs on the first pass after the release.
+ */
 static void net_task(void *arg)
 {
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
-        net_tick();
+        xSemaphoreTake(s_pass_lock, portMAX_DELAY);
+        /* Handshake with pd_net_radio_hold(): this side sets s_in_pass, then reads s_hold_req; the hold sets
+         * s_hold_req, then reads s_in_pass. One of them sees the other, so a pass never starts radio work while an
+         * upload is admitted: the pass skips, or the upload is refused. */
+        atomic_store(&s_in_pass, true);
+        if (!s_radio_hold && !atomic_load(&s_hold_req)) {
+            net_tick();
+        }
+        atomic_store(&s_in_pass, false);
+        xSemaphoreGive(s_pass_lock);
     }
+}
+
+bool pd_net_radio_hold(bool hold)
+{
+    bool busy; /* A join or a scan runs in the driver: it may still move the radio. */
+
+    if (s_pass_lock == NULL) {
+        return true;
+    }
+    if (!hold) {
+        xSemaphoreTake(s_pass_lock, portMAX_DELAY);
+        s_radio_hold = false;
+        atomic_store(&s_hold_req, false);
+        xSemaphoreGive(s_pass_lock);
+        wake_task(); /* Held work runs now. */
+        return true;
+    }
+    atomic_store(&s_hold_req, true); /* A pass that has not started yet skips its radio work. */
+    if (atomic_load(&s_in_pass)) {
+        atomic_store(&s_hold_req, false); /* A running pass may move the radio: the upload must wait for it. */
+        return false;
+    }
+    xSemaphoreTake(s_pass_lock, portMAX_DELAY);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    busy = s_connecting || s_scan_busy || s_scan_want;
+#ifdef PD_FAMILY_POWER
+    busy = busy || s_tscan == TSCAN_RUN;
+#endif
+    xSemaphoreGive(s_lock);
+    s_radio_hold = !busy;
+    if (busy) {
+        atomic_store(&s_hold_req, false);
+    }
+    xSemaphoreGive(s_pass_lock);
+    return !busy;
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -1741,8 +1815,9 @@ esp_err_t pd_net_start(void)
     }
     pd_net_mac_id();
     s_lock = xSemaphoreCreateMutex();
+    s_pass_lock = xSemaphoreCreateMutex();
     s_dns_done = xSemaphoreCreateBinary();
-    if (s_lock == NULL || s_dns_done == NULL) {
+    if (s_lock == NULL || s_pass_lock == NULL || s_dns_done == NULL) {
         return ESP_ERR_NO_MEM;
     }
     pd_settings_get(&c);

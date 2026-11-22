@@ -83,6 +83,8 @@
 #define PWR_TOUCH_HELLO_WINDOW_US 20000000LL
 /** Period of the keepalive while the link is alive. */
 #define PWR_TOUCH_KEEPALIVE_US 5000000
+/** HTTP presence window: an HTTP contact keeps the Touch reachable this long (three times the 1 minute HTTP cadence). */
+#define PWR_TOUCH_HTTP_PRESENT_US 180000000LL
 /** Receive age at which the link clears alive. The state and the peer stay. */
 #define PWR_TOUCH_LOST_AFTER_US 10000000
 /** Period of the loss probe while alive is false. */
