@@ -5,8 +5,8 @@
  * the field allows one, and rejects a blank, a space, a fraction on an integer field, a value outside the bounds, and
  * non-finite text; fmtDur() renders whole seconds as m:ss below one hour and h:mm:ss above it, with the minutes zero-padded;
  * cdLeft() subtracts elapsed seconds only from a ticking countdown, never goes below zero, never raises a value to 1, and
- * keeps the stored value while the countdown is frozen; cdHint() names the running control, the auto power-off gate, the
- * update freeze, the paused controls, and the idle control.
+ * keeps the stored value while the countdown is frozen; cdHint() names the running control, the auto power-off gate, and the
+ * idle control, and returns null for the update freeze and the paused controls, which the row shows without a hint.
  * Defect: a field that silently accepts a blank, an out-of-range value, Infinity, or a fraction on an integer field, so a save
  * sends a value the device refuses; a duration that drops the hours or misplaces the seconds; a frozen control-1 countdown
  * that visually counts down with auto power-off off, or an active display clamped up to 1.
@@ -65,15 +65,16 @@ test('countdown display ticks only while ticking and shows zero', () => {
   expect(cdLeft(null, true, 5)).toBeNull();
 });
 
-/* Contract: the hint names the condition that holds the stored value: the update freeze, the auto power-off gate, a running
- * control, a paused control (2 or 3), or the idle control.
- * Defect: a hint that promises a decrement while the gate is off, hides the update freeze, or treats control 2 as idle.
+/* Contract: the hint names the condition that holds the stored value only when the row cannot show it: the auto power-off
+ * gate, a running control, or the idle control. The update freeze and the paused controls (2 or 3) give no hint.
+ * Defect: a hint that promises a decrement while the gate is off, a hint that repeats the visible paused or update state, or a
+ * hint that treats control 2 as idle.
  * Why no stronger test: the page has no component test; these are the only assertions on the hint choice. */
 test('countdown hint follows control, gate, and update freeze', () => {
   expect(cdHint(1, true, true)).toBe('cd_h');
   expect(cdHint(1, false, false)).toBe('cd_gate_h');
-  expect(cdHint(1, true, false)).toBe('cd_ota_h');
+  expect(cdHint(1, true, false)).toBeNull();
   expect(cdHint(0, false, false)).toBe('cd_idle_h');
-  expect(cdHint(2, false, false)).toBe('cd_paused_h');
-  expect(cdHint(3, true, true)).toBe('cd_paused_h');
+  expect(cdHint(2, false, false)).toBeNull();
+  expect(cdHint(3, true, true)).toBeNull();
 });

@@ -62,15 +62,15 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   const ph: Phase = P.phase;
   const pct = P.progress;
   if (src === 'none' || src === 'ddp') {
-    /* rx: true with the DDP receiver; file, why: the source line and the explanation, which depend on the source and the stream. */
+    /* rx: true with the DDP receiver; file: the source line; why: the stream explanation of the DDP receiver, or null. */
     const rx = src === 'ddp';
     const file = rx ? 'h_ddp_file' : musicMode.value ? 'h_music_file' : 'h_manual_file';
-    const why = rx ? (s.light.stream ? 'now_stream_w' : 'now_between_streams_w') : musicMode.value ? 'h_music_p' : 'h_manual_p';
+    const why = rx ? (s.light.stream ? 'now_stream_w' : 'now_between_streams_w') : null;
     return (
       <div id="hero" class="panel hero">
         <p class="file">{t(file)}</p>
         <div class="hero-row"><h2>{t(s.light.power ? 'h_manual_on' : 'h_manual_off')}</h2></div>
-        <p style={{ color: 'var(--text-2)' }}>{t(why)}</p>
+        {why === null ? null : <p style={{ color: 'var(--text-2)' }}>{t(why)}</p>}
         <div class="btns" style={{ padding: '16px 0 0' }}>
           <a class="btn primary" href="#lights"><Icon i={lightbulb} />{t('h_change_light')}</a>
           <a class="btn" href="#setup" onClick={() => (setupStep.value = 3)}><Icon i={printer} />{t('h_connect')}</a>
@@ -307,7 +307,7 @@ export function Status(): JSX.Element | null {
         <div class="panel">
           <div class="row">
             <Icon i={power} />
-            <div class="grow"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b><small>{t(features.value.logo ? 'ring_power_hint' : 'power_hint')}</small></div>
+            <div class="grow"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b>{features.value.logo ? <small>{t('ring_power_hint')}</small> : null}</div>
             <PowerSwitch label={features.value.ring ? t('ring_on') : undefined} />
           </div>
         </div>

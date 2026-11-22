@@ -153,7 +153,6 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
       </Section>
       <Section id="grpHSen" title={t('hs_sen')} value={t('hs_sen_v', fmtC(h.chamber.c), fmtC(h.element.c))} open={open.has('grpHSen')} onToggle={onToggle}>
         <div class="panel">
-          <p class="hint" style={{ padding: '12px 16px 0' }}>{t('hs_off_note')}</p>
           {(['chamber', 'element'] as const).map(k => (
             <div class="row" key={k}>
               <div class="grow">{t(k === 'chamber' ? 'hg_ch' : 'hg_el')}</div>

@@ -6,7 +6,7 @@ import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { MUSIC_FXS, MUSIC_PALS, type AudioDoc, type MicState, type MusicFx, type MusicProfile } from '../api/types';
 import { get } from '../api/http';
-import { t } from '../i18n';
+import { hasText, t, type Key } from '../i18n';
 import { mic } from '../icons';
 import { Icon } from './Icon';
 
@@ -117,6 +117,8 @@ export function MusicBlock({ m, set, meter, micState, power }: {
 }): JSX.Element {
   /* pal: the palette, fixed when an older device does not report one. */
   const pal = m.palette ?? 'fixed';
+  /* palH: the description key of the palette, which Fixed omits. */
+  const palH = `mpal_${pal}_h` as Key;
   return (
     <div class="musicblock">
       <MicRow state={micState} power={power} />
@@ -136,12 +138,12 @@ export function MusicBlock({ m, set, meter, micState, power }: {
           {/* The palette picks where the base color comes from. It takes a full row, so the three labels stay on one line from 320 px. */}
           <div class="full">
             <span class="lbl" id="mpalL">{t('music_colors')}</span>
-            <div class="seg wide" role="group" aria-labelledby="mpalL" aria-describedby="mpalH">
+            <div class="seg wide" role="group" aria-labelledby="mpalL" aria-describedby={hasText(palH) ? 'mpalH' : undefined}>
               {MUSIC_PALS.map(k => (
                 <button key={k} type="button" data-mpal={k} aria-pressed={pal === k} onClick={() => set({ palette: k })}>{t(`mpal_${k}`)}</button>
               ))}
             </div>
-            <small class="hint fieldhint" id="mpalH">{t(`mpal_${pal}_h`)}</small>
+            {hasText(palH) ? <small class="hint fieldhint" id="mpalH">{t(palH)}</small> : null}
           </div>
           <label>
             <span class="lbl">{t('color')}</span>

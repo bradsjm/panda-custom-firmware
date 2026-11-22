@@ -19,13 +19,13 @@ const LINES: Record<string, [string, StatusKeys['act']]> = {
   idle: ['ht_r_idle', null], bed_low: ['ht_r_bed_low', null], rearm: ['ht_r_rearm', 'rearm'],
   below_heat: ['ht_r_below_heat', null], material_off: ['ht_r_material_off', 'material'], material_unknown: ['ht_r_material_unknown', null],
   old_relay: ['ht_r_old_relay', 'relay'], unconfirmed: ['ht_r_unconfirmed', null], job_lock: ['ht_r_job_lock', null],
-  target_zero: ['ht_r_target_zero', null], prerun: ['ht_r_prerun', null], rising: ['ht_r_rising', null], at_target: ['ht_r_at_target', null],
+  target_zero: ['ht_r_target_zero', null], prerun: ['ht_r_prerun', null], at_target: ['ht_r_at_target', null],
   foldback: ['ht_r_foldback', null], pause: ['ht_r_pause', null],
 };
-/* The hold reasons whose line differs from the waiting line of the same reason. */
-const HOLD: Record<string, [string, StatusKeys['act']]> = {
+/* The hold reasons whose display differs from the waiting line of the same reason. A null line leaves the line to the title. */
+const HOLD: Record<string, [string | null, StatusKeys['act']]> = {
   link: ['ht_r_hold_link', null], stale: ['ht_r_hold_stale', null], reconnect: ['ht_r_hold_reconnect', null], error: ['ht_r_hold_error', null],
-  unbound: ['ht_r_unbound', null], dry_ready: ['ht_r_dry_ready', 'dry'], dry_done: ['ht_r_dry_done', 'dry'],
+  unbound: ['ht_r_unbound', null], dry_ready: [null, 'dry'], dry_done: [null, 'dry'],
 };
 /* The title key of each operating state. */
 const TITLES: Record<string, string> = {
@@ -39,7 +39,7 @@ export function statusKeys(op: string, reason: string): StatusKeys {
   /* k: the result without a line. */
   const k: StatusKeys = { title: TITLES[op] ?? 'unknown', line: null, line2: null, act: null };
   /* pick: the line and action from a table. */
-  const pick = (r: [string, StatusKeys['act']] | undefined): StatusKeys => (r ? { ...k, line: r[0], act: r[1] } : k);
+  const pick = (r: [string | null, StatusKeys['act']] | undefined): StatusKeys => (r ? { ...k, line: r[0], act: r[1] } : k);
   switch (op) {
     case 'off':
       return reason === 'update_failed' ? { ...k, line: 'ht_r_update_failed' } : reason === 'user' ? { ...k, line: 'ht_r_off' } : k;

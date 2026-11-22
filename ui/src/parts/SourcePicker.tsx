@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Radio choices for the printer-data source, shared by Device and Setup. */
 import type { JSX } from 'preact';
-import { t } from '../i18n';
+import { hasText, t, type Key } from '../i18n';
 import { house, lightbulb, printer, radioReceiver } from '../icons';
 import { Icon } from './Icon';
 import type { Source } from '../api/types';
@@ -26,13 +26,17 @@ export function SourcePicker({ name, value, onPick, only, bare }: {
   bare?: boolean;
 }): JSX.Element {
   /* rows: the shown choice labels, in picker order. */
-  const rows = CHOICES.filter(({ k }) => !only || only.includes(k)).map(({ k, icon }) => (
-    <label key={k} class="choice">
-      <input type="radio" name={name} value={k} checked={value === k} onChange={() => onPick(k)} />
-      <Icon i={icon} />
-      <span class="grow"><b>{t(`src_${k}`)}</b><small>{t(`src_${k}_n`)}</small></span>
-    </label>
-  ));
+  const rows = CHOICES.filter(({ k }) => !only || only.includes(k)).map(({ k, icon }) => {
+    /* nk: the description key, which the choices that need no description omit. */
+    const nk = `src_${k}_n` as Key;
+    return (
+      <label key={k} class="choice">
+        <input type="radio" name={name} value={k} checked={value === k} onChange={() => onPick(k)} />
+        <Icon i={icon} />
+        <span class="grow"><b>{t(`src_${k}`)}</b>{hasText(nk) ? <small>{t(nk)}</small> : null}</span>
+      </label>
+    );
+  });
   if (bare) return <>{rows}</>;
   return (
     <fieldset class="srcs">

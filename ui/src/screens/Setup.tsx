@@ -423,7 +423,7 @@ export function Setup(): JSX.Element | null {
   /* steps: the two light steps, the printer source and the summary. */
   const steps: [WizardStep, WizardStep] = [
     {
-      heading: { stepNoId: 'stepno3', titleId: 'h-su3', describedBy: 'stepno3', title: t('su3_title'), lead: t('su3_lead') },
+      heading: { stepNoId: 'stepno3', titleId: 'h-su3', describedBy: 'stepno3', title: t('su3_title') },
       body: (
         <>
           {/* One fieldset holds all four source radios: the direct printer and Home Assistant at the top, the DDP receiver and

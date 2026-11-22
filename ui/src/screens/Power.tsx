@@ -57,7 +57,7 @@ export function Power(): JSX.Element | null {
   /* M: the meter; P: the protection state; left: the shown stored seconds, interpolated only while ticking. */
   const M = p.meter, P = p.protect;
   const left = cdLeft(p.countdown_left_s, p.countdown_ticking, Math.max(0, now - at) / 1000);
-  /* cdh: the hint key of the countdown row. */
+  /* cdh: the hint key of the countdown row, or null when the row explains itself. */
   const cdh = cdHint(p.countdown_ctl, p.auto_off, p.countdown_ticking);
   /* Requests a relay level. Switching on during a lockout first asks, because it clears the trip and energizes the outlet. */
   const relay = async (on: boolean): Promise<void> => {
@@ -121,7 +121,7 @@ export function Power(): JSX.Element | null {
           </div>
           <Msg l={C.line.usb} />
           <div class="row">
-            <div class="grow"><b id="pwFolL">{t('pw_follow')}</b><small>{t('pw_follow_h')}</small></div>
+            <div class="grow"><b id="pwFolL">{t('pw_follow')}</b></div>
             <input type="checkbox" role="switch" id="pwFollow" aria-labelledby="pwFolL" checked={p.usb1_follow} disabled={C.busy.follow} onChange={e => { e.currentTarget.checked = p.usb1_follow; void C.run('follow', 'follow_set', { on: !p.usb1_follow }, true); }} />
           </div>
           <Msg l={C.line.follow} />
@@ -187,7 +187,7 @@ export function Power(): JSX.Element | null {
             <Icon i={timer} />
             <div class="grow">
               <b>{t(`cd_${p.countdown}`)}{left === null ? '' : ' · ' + t('cd_left_v', fmtDur(left))}</b>
-              <small>{t(cdh)}</small>
+              {cdh === null ? null : <small>{t(cdh)}</small>}
             </div>
             <span class="val">{t('pw_auto')} {t(p.auto_off ? 'on' : 'off')}</span>
           </div>

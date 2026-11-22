@@ -38,7 +38,7 @@ function lineArgs(k: string, S: HeaterState, C: HeaterSettings): (string | numbe
     case 'ht_r_below_heat': return [bed, C.heater.heat_trig_c];
     case 'ht_r_material_off': case 'ht_r_job_lock': return [clsLabel(h.material.cls)];
     case 'ht_r_old_relay': return [P.relay_ip];
-    case 'ht_r_rising': case 'ht_r_at_target': return [h.target.eff_c ?? 0];
+    case 'ht_r_at_target': return [h.target.eff_c ?? 0];
     case 'ht_r_hold_stale': return [fmtAgo(P.age_s)];
     case 'ht_r_purge': return [fmtDur(h.purge_left_s ?? 0)];
     case 'ht_r_fault': return [faultTitle(h.fault.code ?? '')];
@@ -306,12 +306,12 @@ export function Heater(): JSX.Element | null {
                 ? (
                   <div class="row">
                     <label class="grow">
-                      <span class="lbl">{t('he_custom_c')}</span>
+                      <span class="lbl">{t('he_custom_c')} (°C)</span>
                       <input type="number" min={40} max={60} defaultValue={C.heater.dry.custom_c}
                         onBlur={e => { saveCfg({ heater: { dry: { custom_c: Number(e.currentTarget.value) } } }).catch((err: Error) => toast(err.message)); }} />
                     </label>
                     <label class="grow">
-                      <span class="lbl">{t('he_custom_h')}</span>
+                      <span class="lbl">{t('he_custom_h')} (h)</span>
                       <input type="number" min={1} max={99} defaultValue={C.heater.dry.custom_h}
                         onBlur={e => { saveCfg({ heater: { dry: { custom_h: Number(e.currentTarget.value) } } }).catch((err: Error) => toast(err.message)); }} />
                     </label>

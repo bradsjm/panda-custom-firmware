@@ -11,6 +11,11 @@ import { toast } from '../parts/Toast';
 /* Every string key. The type check on t() replaces the run-time key check of the old build script. */
 export type Key = keyof typeof en;
 
+/* Returns true when the key has an English text, so a caller can leave out a hint that no product needs. */
+export function hasText(k: Key): boolean {
+  return k in en;
+}
+
 /* Current UI language code. Components that call t() re-render when it changes. */
 export const lang = signal<'en' | 'zh'>('en');
 

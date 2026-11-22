@@ -279,11 +279,10 @@ export function Lights(): JSX.Element | null {
                   <h2 id="betweenL">{t('between')}</h2>
                   <div class="panel">
                     <div class="segrow">
-                      <div class="seg wide" role="group" aria-labelledby="betweenL" aria-describedby="betweenH">
+                      <div class="seg wide" role="group" aria-labelledby="betweenL">
                         <button type="button" data-between="idle" aria-pressed={!im} onClick={() => set({ idle_music: false })}>{t('between_idle')}</button>
                         <button type="button" data-between="music" aria-pressed={im} onClick={() => set({ idle_music: true })}>{t('show_music')}</button>
                       </div>
-                      <small class="hint fieldhint" id="betweenH">{t('between_h')}</small>
                     </div>
                     {im ? music : null}
                   </div>
@@ -303,9 +302,7 @@ export function Lights(): JSX.Element | null {
                   * brightness floor and the live fan and temperatures (previewFrame). */}
                 <LightPreview class="ringmini edstrip" frame={previewFrame(v.manual, 60)} />
                 <div class="form2">
-                  <ProfileFields p={v.manual} label={manualTitle} onChange={setManual}>
-                    {rx ? <p class="hint full" id="betweenStreamsH">{t('between_streams_h')}</p> : null}
-                  </ProfileFields>
+                  <ProfileFields p={v.manual} label={manualTitle} onChange={setManual} />
                 </div>
               </div>
             </div>

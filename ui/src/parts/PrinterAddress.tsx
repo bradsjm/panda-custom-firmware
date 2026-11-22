@@ -39,14 +39,14 @@ export function PrinterAddress({ id, auto, onAuto, ip, onIp, error, after }: {
           class="mono"
           inputMode="decimal"
           autoComplete="off"
-          aria-describedby={`${id}IpH ${id}IpE`}
+          aria-describedby={auto ? `${id}IpH ${id}IpE` : `${id}IpE`}
           readOnly={auto}
           placeholder={auto ? (id === 'b' ? t('ip_auto_ph') : '') : '192.168.1.42'}
           value={ip}
           aria-invalid={error ? 'true' : undefined}
           onInput={e => onIp(e.currentTarget.value)}
         />
-        <small class="hint fieldhint" id={`${id}IpH`}>{t(auto ? (id === 'b' ? 'ip_auto_b' : 'ip_auto') : 'ip_fixed')}</small>
+        {auto ? <small class="hint fieldhint" id={`${id}IpH`}>{t(id === 'b' ? 'ip_auto_b' : 'ip_auto')}</small> : null}
         <small class="msg bad" id={`${id}IpE`} role="alert">{error}</small>
       </div>
       {after}

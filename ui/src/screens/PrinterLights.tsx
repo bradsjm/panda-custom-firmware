@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { STATES, TEMP_FXS, type LightSettings, type LightState, type Profile } from '../api/types';
 import { cmd } from '../api/http';
-import { t } from '../i18n';
+import { t, type Key } from '../i18n';
 import { chevronLeft, hourglass, info, loaderCircle, play, timer, undo2 } from '../icons';
 import { autoState, useAutoLight } from '../lib/autoLight';
 import { cfg, prefs, screen, st, trackHeight } from '../store';
@@ -28,6 +28,8 @@ const STANDBY = [0, 5, 15, 30, 60, 120, 240];
 const HOLDS = [0, 5, 15, 30, 60, 120, 240];
 /* The printer states whose editor shows the follow-the-fan switch. */
 const FAN_STATES: readonly LightState[] = ['preparing', 'heating', 'printing', 'paused'];
+/* The state descriptions, by state. A state whose name is enough has none. */
+const ST_DESC: Partial<Record<LightState, Key>> = { idle: 'sth_idle', preparing: 'sth_preparing', heating: 'sth_heating', finished: 'sth_finished' };
 /* Profile fields that a slider or a color picker changes, which save after the debounce, as on the Lights page. */
 const SLOW_KEYS: readonly (keyof Profile)[] = ['color', 'brightness', 'speed', 'rest'];
 /* The narrowest state panel that shows the lifecycle diagram as the picker. Its .life block is 32px narrower, so the diagram then
@@ -191,6 +193,8 @@ export function PrinterLights(): JSX.Element | null {
   const edPreview = <LightPreview class="ringmini edstrip" frame={nodeFrame(id, nodeProfile(id, v.states, im ? v.music : undefined))} />;
   /* editor: the editor of the picked state, under the chip row or under the diagram. With Between prints Music the Idle item is
    * Music mode: one line and a link to Lights replace the Idle editor. */
+  /* desc: the description key of the picked state, or undefined when its name is enough. */
+  const desc = ST_DESC[id];
   const editor = im && id === 'idle'
     ? (
       <div class="editor" id="editor">
@@ -203,7 +207,7 @@ export function PrinterLights(): JSX.Element | null {
       <div class="editor" id="editor">
         <div class="edhead">
           <h3 id="edTitle">{t(`st_${id}`)}</h3>
-          <p class="hint">{t(`sth_${id}`)}</p>
+          {desc ? <p class="hint">{t(desc)}</p> : null}
         </div>
         {edPreview}
         {/* A color drag saves 500 ms after its last move. The change event of a color input, which bubbles here, commits the
@@ -228,7 +232,7 @@ export function PrinterLights(): JSX.Element | null {
                         onChange={e => putState({ ...p, speed_fan: e.currentTarget.checked })}
                       />
                     )
-                    : <span class="val" id="fanOff">{t('speed_fan_off')}</span>}
+                    : null}
                 </div>
               )
               : null}
@@ -289,11 +293,15 @@ export function PrinterLights(): JSX.Element | null {
         {narrow ? null : undoBtn}
       </div>
       <h1 id="h-plights" tabIndex={-1}>{t('pl_customize')}</h1>
-      <div class="note info" id="plNote">
-        <Icon i={info} />
-        {/* The Music clause shows only while Between prints is Music. */}
-        <p>{t(im ? 'pl_note_music' : 'pl_note')}</p>
-      </div>
+      {/* The note shows only while Between prints is Music. */}
+      {im
+        ? (
+          <div class="note info" id="plNote">
+            <Icon i={info} />
+            <p>{t('pl_note_music')}</p>
+          </div>
+        )
+        : null}
       <div class="group" id="statesGroup">
         <h2>{t('each_state')}</h2>
         {/* A narrow panel: the chip row sticks under the Beacon while the editor under it scrolls, and its trailing end holds Undo
