@@ -24,7 +24,7 @@ typedef struct httpd_req httpd_req_t;
 #elif defined(PD_FAMILY_POWER)
 #define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_POWER | PD_CHG_TOUCH)
 #else
-#define PD_EXT_SETTINGS_CHANGE_MASK 0u
+#define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HEATER)
 #endif
 
 /** Result of one extension API command: the outcome, the HTTP status class, and the error text. */
@@ -116,9 +116,11 @@ void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object);
  * ok false, a status, and an error text.
  */
 bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t *result);
-#ifdef PD_FAMILY_LIGHT
-/** Serves GET /api/printers: the printers found by the last discovery scan. Light family only. */
+#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+/** Serves GET /api/printers: the printers found by the last discovery scan. Light and heater families. */
 esp_err_t pd_ext_printers(httpd_req_t *req);
+#endif
+#ifdef PD_FAMILY_LIGHT
 /** Serves the extension audio route. Light family only. */
 esp_err_t pd_ext_audio(httpd_req_t *req);
 #endif

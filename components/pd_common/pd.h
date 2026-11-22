@@ -22,7 +22,8 @@
 #elif defined(PD_FAMILY_POWER)
 #include "pwr_types.h"
 #else
-/* The heater family includes no product type header: its product values are in the probe report. */
+/* The heater family takes the pure Breath types and, below, the shared printer section. */
+#include "breath_types.h"
 #endif
 
 /* ------------------------------------------------------------------------------------------
@@ -109,7 +110,7 @@ typedef enum {
     PD_AP_OFF = 2,    /**< Hotspot off. The 5 s button hold still opens it until restart. */
 } pd_ap_mode_t;
 
-#ifdef PD_FAMILY_LIGHT
+#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
 #include "pd_printer.h"
 #endif
 
@@ -128,7 +129,7 @@ typedef struct {
     char ap_pass[PD_LEN_PASS];        /**< Hotspot password. Default PD_AP_PASS_DEFAULT. */
     char ap_ip[PD_LEN_IP];            /**< Hotspot IPv4 address. Default PD_AP_IP_DEFAULT. */
 
-#ifdef PD_FAMILY_LIGHT
+#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
     pd_printer_settings_t printer;    /**< Printer settings section. Owned by the extension that uses a printer. */
 #endif
 
@@ -143,6 +144,8 @@ typedef struct {
     pd_light_settings_t light;        /**< Light settings section. Owned by the light extension. */
 #elif defined(PD_FAMILY_POWER)
     pwr_settings_t pwr;               /**< Power settings section. Owned by the power extension. */
+#elif defined(PD_FAMILY_HEATER)
+    breath_settings_t heater;         /**< Heater settings section. Owned by the Breath extension. */
 #endif
 } pd_settings_t;
 
@@ -156,6 +159,7 @@ enum {
     PD_CHG_LIGHT = 1u << 5,    /**< Any light setting. */
     PD_CHG_POWER = 1u << 6,    /**< Any power setting except the Touch preference. */
     PD_CHG_TOUCH = 1u << 7,    /**< The Touch link preference of a power product. */
+    PD_CHG_HEATER = 1u << 8,   /**< Any heater setting of a Breath product. */
 };
 
 #ifdef PD_FAMILY_LIGHT
@@ -173,10 +177,17 @@ typedef struct {
     pd_printer_snapshot_t printer; /**< Printer snapshot copied from the printer module. */
 } pd_ext_ha_capture_t;
 #elif defined(PD_FAMILY_HEATER)
-/** Reserved state-document capture of the heater family. The probe report is on GET /api/probe. */
-typedef struct { uint8_t reserved; /**< Unused. */ } pd_ext_state_capture_t;
-/** Reserved Home Assistant capture of the heater family. */
-typedef struct { uint8_t reserved; /**< Unused. */ } pd_ext_ha_capture_t;
+/** Extension state for the state document: one coherent applied Breath snapshot. */
+typedef struct {
+    uint8_t reserved;           /**< Reserved and zero. The probe capture code sets it; Slice G replaces that code. */
+    breath_snapshot_t snapshot; /**< Applied state copied from the Breath owner. */
+} pd_ext_state_capture_t;
+
+/** Extension state for the Home Assistant state document: one coherent applied Breath snapshot. */
+typedef struct {
+    uint8_t reserved;           /**< Reserved and zero. The probe capture code sets it; Slice G replaces that code. */
+    breath_snapshot_t snapshot; /**< Applied state copied from the Breath owner. */
+} pd_ext_ha_capture_t;
 #else
 /** Extension state for the state document: one coherent power snapshot. */
 typedef struct {
@@ -239,11 +250,11 @@ char *pd_settings_to_json(bool credentials);
 esp_err_t pd_settings_flush(void);
 /** Erases this firmware's settings namespace only. Stock app_nvs stays untouched. */
 esp_err_t pd_settings_factory_reset(void);
-#ifdef PD_FAMILY_LIGHT
+#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
 /**
  * Saves a new printer IP after an SSDP address change. Applies it only when the source is Bambu,
  * auto_address is on, and the bound serial equals `serial`; else returns ESP_ERR_INVALID_STATE
- * and changes nothing. Writes flash only on change. Light family only.
+ * and changes nothing. Writes flash only on change. Light and heater families.
  */
 esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip);
 #endif

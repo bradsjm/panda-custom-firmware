@@ -31,8 +31,12 @@ static const char *TAG = "ps_settings";
 #define PD_NVS_NS "psfw"
 /** NVS key of the settings record. */
 #define PD_NVS_KEY "cfg"
-/** Largest stored record in bytes, including the terminating zero. */
+/** Largest stored record in bytes, including the terminating zero. The heater record has a larger bound. */
+#ifdef PD_FAMILY_HEATER
+#define PD_RECORD_MAX 3072
+#else
 #define PD_RECORD_MAX 2048
+#endif
 /** Largest settings document accepted by pd_settings_apply_json(). */
 #define PD_DOC_MAX 8192
 /** Current settings schema version. */

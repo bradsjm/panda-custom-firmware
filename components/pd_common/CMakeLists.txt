@@ -30,11 +30,22 @@ set(PD_CORE_SRCS
     "pd_ota_check.c"
 )
 
-# Light extension sources: the extension hooks, light settings, the light engine, and the printer, relay, DDP, and audio
-# modules that feed it. The core calls none of the printer modules directly: it reaches them only through the pd_ext.h hooks.
+# Shared printer sources: the parser, Bambu client, SSDP discovery, relay, and relay logic. They link into the light
+# and heater families, never into power. The core reaches them only through the pd_ext.h hooks and the printer owner.
+set(PD_PRINTER_SRCS
+    "pd_printer_names.c"
+    "pd_printer.c"
+    "pd_bambu.c"
+    "pd_bambu_parse.c"
+    "pd_ssdp.c"
+    "pd_relay.c"
+    "pd_relay_logic.c"
+)
+
+# Light extension sources: the extension hooks, light settings, the light engine, and the DDP, audio, and fan-input
+# modules that feed it. The printer sources come from PD_PRINTER_SRCS.
 set(PD_LIGHT_SRCS
     "pd_light_names.c"
-    "pd_printer_names.c"
     "pd_light_ext.c"
     "pd_light_settings.c"
     "pd_light_web.c"
@@ -42,12 +53,6 @@ set(PD_LIGHT_SRCS
     "pd_fx.c"
     "pd_light.c"
     "pd_fan.c"
-    "pd_printer.c"
-    "pd_bambu.c"
-    "pd_bambu_parse.c"
-    "pd_ssdp.c"
-    "pd_relay.c"
-    "pd_relay_logic.c"
     "pd_ddp.c"
     "pd_ddp_parse.c"
     "pd_audio.c"
@@ -65,13 +70,14 @@ else()
     set(PD_EMBED_FILES "www/${PD_FAMILY}/index.html.gz")
 endif()
 if(CMAKE_BUILD_EARLY_EXPANSION OR PD_FAMILY STREQUAL "light")
-    list(APPEND PD_SRCS ${PD_LIGHT_SRCS})
+    list(APPEND PD_SRCS ${PD_LIGHT_SRCS} ${PD_PRINTER_SRCS})
 elseif(PD_FAMILY STREQUAL "power")
     # Pure Touch channel and access-point policy of pd_net.c. Only the power family builds it.
     list(APPEND PD_SRCS "pd_net_policy.c")
 elseif(PD_FAMILY STREQUAL "heater")
     # The heater network code reuses the quiet background-join rule from this pure policy file, without the Touch manager.
-    list(APPEND PD_SRCS "pd_net_policy.c")
+    # The heater family links the shared printer set and no light engine, DDP, audio, or fan-input source.
+    list(APPEND PD_SRCS "pd_net_policy.c" ${PD_PRINTER_SRCS})
 endif()
 
 idf_component_register(
@@ -84,14 +90,15 @@ idf_component_register(
     EMBED_FILES ${PD_EMBED_FILES}
 )
 
-# Exactly one family macro for every source that includes pd.h. The power family also puts the product main
-# directory on the include path, because pd.h includes pwr_types.h from it. The heater public core types need no
-# product include directory.
+# Exactly one family macro for every source that includes pd.h. The power and heater families also put the product
+# main directory on the include path, because pd.h includes pwr_types.h or breath_types.h from it.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(PD_FAMILY STREQUAL "light")
         target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_LIGHT=1)
     elseif(PD_FAMILY STREQUAL "heater")
+        idf_build_get_property(project_dir PROJECT_DIR)
         target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_HEATER=1)
+        target_include_directories(${COMPONENT_LIB} PUBLIC "${project_dir}/main")
     else()
         idf_build_get_property(project_dir PROJECT_DIR)
         target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_POWER=1)

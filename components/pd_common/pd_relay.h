@@ -24,8 +24,16 @@
 #define PD_RELAY_PORT 47474
 /** Wire format version. A packet with a different major is dropped. */
 #define PD_RELAY_PROTO_MAJOR 1
-/** Rank of this build. Increase it when a TLV field or the relay behavior is added. */
+/**
+ * Rank of this build. It stays 3 until a build emits the heater metadata field 20; that build moves it to
+ * PD_RELAY_MATERIAL_MIN_REV for both families (contract 5.3, amendment R1). A revision-3 receiver skips the unknown
+ * field; a heater that follows a revision-3 sender stays filter-only because it has no material data.
+ */
 #define PD_RELAY_PROTO_REV 3
+/** First protocol revision that may carry the heater metadata field. */
+#define PD_RELAY_MATERIAL_MIN_REV 4
+/** Length of the resolved material string in the heater metadata field, including the terminating zero. */
+#define PD_RELAY_MATERIAL_LEN 24
 /** Header length in bytes. The body follows it: the SNAPSHOT fields, the RSSI and ELECT fields for a CLAIM, or only RSSI for REQUEST_FULL. */
 #define PD_RELAY_HDR_LEN 37
 /** Id of the RSSI field: the sender's current smoothed station RSSI as an int8 in dBm. It is in every packet type. */
@@ -36,6 +44,23 @@
  * frozen election RSSI as an int8 in dBm (PD_RELAY_RSSI_UNKNOWN when unknown).
  */
 #define PD_RELAY_TLV_ELECT 19
+/**
+ * Id of the optional heater metadata field of a SNAPSHOT, 23 bytes before its string payload: a flags byte
+ * (bit 0 chamber temperature present, bit 1 active tray present, bit 2 material present, bit 3 external spool),
+ * the tray kind byte, the AMS unit and slot as int8 each (-1 for none), the chamber temperature as int16
+ * deci-degrees (BREATH_DECI_INVALID when absent), the phase, bed, tray, and material ages as uint16 seconds, then
+ * the resolved material string. A revision-4 sender emits it when it holds the direct printer connection; an older
+ * receiver skips it. Absent metadata decodes as unknown and never as a heat-capable class.
+ */
+#define PD_RELAY_TLV_MATERIAL 20
+/** Bit of the heater metadata flags byte that marks a present chamber temperature. */
+#define PD_RELAY_MAT_CHAMBER 0x01
+/** Bit of the heater metadata flags byte that marks a present active tray. */
+#define PD_RELAY_MAT_TRAY 0x02
+/** Bit of the heater metadata flags byte that marks a present resolved material. */
+#define PD_RELAY_MAT_MATERIAL 0x04
+/** Bit of the heater metadata flags byte that marks the external spool. */
+#define PD_RELAY_MAT_EXTERNAL 0x08
 /** Bit of the ELECT flags byte that marks an incumbent. */
 #define PD_RELAY_ELECT_INCUMBENT 0x01
 /** RSSI value that means unknown. It ranks below every real value. */
@@ -86,6 +111,23 @@ typedef struct {
     int8_t rssi;    /**< Smoothed station RSSI in dBm, PD_RELAY_RSSI_UNKNOWN when unknown. In a header it is the current RSSI; the candidate order reads it as the frozen election RSSI. A higher value wins at an equal revision. */
     uint8_t mac[6]; /**< Station MAC. The lower MAC wins at an equal revision and RSSI. */
 } pd_relay_rank_t;
+
+/** Heater metadata of a revision-4 SNAPSHOT (field 20). Every absent member stays zero. */
+typedef struct {
+    bool chamber_valid;   /**< chamber_c holds the printer-reported value. */
+    int16_t chamber_dc;   /**< Chamber temperature in 0.1 C. */
+    bool tray_valid;      /**< tray_kind, tray_ams, and tray_slot hold a value. */
+    pd_tray_kind_t tray_kind; /**< Active spool kind. */
+    int8_t tray_ams;      /**< AMS unit id, -1 for none. */
+    int8_t tray_slot;     /**< Tray id inside the unit, -1 for none. */
+    bool external_spool;  /**< The external spool is active. */
+    bool material_valid;  /**< material holds a resolved string. */
+    char material[PD_RELAY_MATERIAL_LEN]; /**< Resolved active material, empty when unknown. */
+    uint16_t phase_age_s;    /**< Age of the phase field in seconds. */
+    uint16_t bed_age_s;      /**< Age of the bed field in seconds. */
+    uint16_t tray_age_s;     /**< Age of the active tray field in seconds. */
+    uint16_t material_age_s; /**< Age of the material field in seconds. */
+} pd_relay_material_t;
 
 /** Election metadata of a CLAIM (field 19). */
 typedef struct {

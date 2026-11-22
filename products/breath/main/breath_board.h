@@ -184,3 +184,137 @@
 #define BREATH_PARTITION_EXPECTED_COUNT 6
 /** Application slot size in bytes, from the documented candidate table. */
 #define BREATH_APP_SLOT_BYTES 1966080
+
+/* ------------------------------------------------------------------------------------------------
+ * Thermostat and policy values (system contract 2, 3, and 7.1)
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Default shared target in degrees C. In On it is the chamber target; in Auto it caps the class target. Assumption. */
+#define BREATH_TARGET_DEFAULT_C 55
+/** Lowest shared target in degrees C. Zero disables heating but permits filtration. Design value. */
+#define BREATH_TARGET_MIN_C 0
+/** Highest shared target in degrees C. Design value. */
+#define BREATH_TARGET_MAX_C 60
+/** Default measured-bed filter trigger in degrees C. Design assumption, vendor default is not decoded. */
+#define BREATH_FILTER_TRIGGER_C 30
+/** Default measured-bed heater trigger in degrees C. Design assumption, vendor default is not decoded. */
+#define BREATH_HEATER_TRIGGER_C 70
+/** Trigger release hysteresis in degrees C. Design assumption. */
+#define BREATH_TRIGGER_HYSTERESIS_C 2
+/** Lowest accepted bed trigger in degrees C. */
+#define BREATH_TRIGGER_MIN_C 0
+/** Highest accepted bed trigger in degrees C. */
+#define BREATH_TRIGGER_MAX_C 120
+/** Default purge time in seconds. Design assumption. */
+#define BREATH_PURGE_DEFAULT_S 300
+/** Lowest accepted purge time in seconds. Zero disables the optional purge. */
+#define BREATH_PURGE_MIN_S 0
+/** Highest accepted purge time in seconds. */
+#define BREATH_PURGE_MAX_S 1800
+/** Default session limit in hours. Design assumption. */
+#define BREATH_SESSION_DEFAULT_H 8
+/** Lowest accepted session limit in hours. */
+#define BREATH_SESSION_MIN_H 1
+/** Highest accepted session limit in hours. */
+#define BREATH_SESSION_MAX_H 24
+/** Default filter life in hours. Design assumption. */
+#define BREATH_FILTER_LIFE_DEFAULT_H 300
+/** Lowest accepted filter life in hours. */
+#define BREATH_FILTER_LIFE_MIN_H 1
+/** Highest accepted filter life in hours. */
+#define BREATH_FILTER_LIFE_MAX_H 5000
+/** Lowest accepted sensor offset in degrees C. An offset never weakens a cutoff (guard temperature). */
+#define BREATH_SENSOR_OFFSET_MIN_C (-5.0)
+/** Highest accepted sensor offset in degrees C. */
+#define BREATH_SENSOR_OFFSET_MAX_C 5.0
+/** Lowest accepted class target in degrees C. */
+#define BREATH_CLASS_TARGET_MIN_C 30
+/** Highest accepted class target in degrees C. */
+#define BREATH_CLASS_TARGET_MAX_C 60
+/** Lowest accepted custom drying target in degrees C. Vendor range. */
+#define BREATH_DRY_CUSTOM_MIN_C 40
+/** Highest accepted custom drying target in degrees C. Vendor range. */
+#define BREATH_DRY_CUSTOM_MAX_C 60
+/** Lowest accepted custom drying time in hours that can be stored. */
+#define BREATH_DRY_CUSTOM_MIN_H 0
+/** Highest accepted custom drying time in hours. */
+#define BREATH_DRY_CUSTOM_MAX_H 99
+/** PLA drying preset target in degrees C. Vendor value. */
+#define BREATH_DRY_PLA_C 55
+/** PLA drying preset time in hours. Vendor value. */
+#define BREATH_DRY_PLA_H 12
+/** PETG drying preset target in degrees C. Vendor value. */
+#define BREATH_DRY_PETG_C 60
+/** PETG drying preset time in hours. Vendor value. */
+#define BREATH_DRY_PETG_H 12
+
+/* ------------------------------------------------------------------------------------------------
+ * Safety values of system contract 3
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Chamber guard temperature that latches an overtemperature fault, in degrees C. Assumption. */
+#define BREATH_CHAMBER_LIMIT_C 65.0
+/** Element temperature that suspends heating, in degrees C. Assumption based on measured overshoot. */
+#define BREATH_ELEMENT_FOLDBACK_OFF_C 74.0
+/** Element temperature below which heating is permitted again, in degrees C. Assumption. */
+#define BREATH_ELEMENT_FOLDBACK_ON_C 68.0
+/** Heater lease duration in microseconds. A lease is renewed only after a complete valid owner pass. */
+#define BREATH_HEATER_LEASE_US 100000
+/** Minimum off interval before the thermostat re-energizes the heater, in microseconds. */
+#define BREATH_THERMOSTAT_MIN_OFF_US 2000000
+/** Chamber temperature below the target that permits re-energizing, in degrees C. */
+#define BREATH_THERMOSTAT_ON_BELOW_C 2.0
+/** Prediction horizon used for the chamber slope, in seconds. Measured post-off rise. */
+#define BREATH_THERMOSTAT_HORIZON_S 8
+/** Largest positive-slope allowance added to the predicted chamber temperature, in degrees C. */
+#define BREATH_THERMOSTAT_ALLOWANCE_C 4.0
+/** Number of one-second chamber means that the slope uses. */
+#define BREATH_THERMOSTAT_SLOPE_POINTS 10
+/** Period of one regulation evaluation in microseconds. */
+#define BREATH_THERMOSTAT_PERIOD_US 100000
+/** Printer report and heater-critical field age that stops heat, in seconds. */
+#define BREATH_PRINTER_STALE_S 60
+/** Continuous healthy printer time before demand resumes, in microseconds. */
+#define BREATH_PRINTER_RECONNECT_US 5000000
+/** Welded-relay observation grace after a heater-off transition, in microseconds. */
+#define BREATH_WELDED_GRACE_US 12000000
+/** Welded-relay comparison window, in microseconds. */
+#define BREATH_WELDED_WINDOW_US 10000000
+/** Element rise in the welded window that starts a suspicion, in degrees C. */
+#define BREATH_WELDED_RISE_C 3.0
+/** Increase of element minus chamber in the welded window, in degrees C. */
+#define BREATH_WELDED_DELTA_C 2.0
+/** Accumulated heater-on time of the failed-heater test, in microseconds. */
+#define BREATH_FAILED_HEATER_ON_US 10000000
+/** Element rise that passes the failed-heater test, in degrees C. */
+#define BREATH_FAILED_HEATER_RISE_C 2.0
+/** Cool-start element temperature below which the failed-heater test runs, in degrees C. */
+#define BREATH_FAILED_HEATER_COOL_C 60.0
+/** Initial settling period of the not-warming test, in microseconds. */
+#define BREATH_NOT_WARMING_SETTLE_US 60000000
+/** Comparison window of the not-warming test, in microseconds. */
+#define BREATH_NOT_WARMING_WINDOW_US 300000000
+/** Least heater-on time inside a not-warming window, in microseconds. */
+#define BREATH_NOT_WARMING_ON_US 60000000
+/** Chamber rise below which a not-warming window trips, in degrees C. */
+#define BREATH_NOT_WARMING_RISE_C 1.0
+/** Persistent-deficit bound of the not-warming test, in microseconds. */
+#define BREATH_NOT_WARMING_DEFICIT_US 600000000
+/** Chamber deficit that arms the not-warming test, in degrees C. */
+#define BREATH_NOT_WARMING_DEFICIT_C 5.0
+/** Chamber distance to the target that resets the not-warming window, in degrees C. */
+#define BREATH_NOT_WARMING_RESET_C 3.0
+/** Fault-clear cool window, in microseconds. Both guard temperatures must stay below the end value. */
+#define BREATH_FAULT_CLEAR_COOL_US 30000000
+/** Normal cooldown minimum in microseconds. */
+#define BREATH_COOLDOWN_MIN_US 30000000
+
+/* Evidence labels of the values above. docs/hardware.md defines the labels. */
+/** Evidence label of the vendor drying presets. */
+#define BREATH_DRY_PRESET_EVIDENCE "decoded"
+/** Evidence label of the thermal thresholds without enclosure logs. */
+#define BREATH_THERMAL_ASSUMPTION_EVIDENCE "assumption"
+/** Evidence label of the existing probe cutoffs and sample rules. */
+#define BREATH_SAFETY_RETAINED_EVIDENCE "retained"
+/** Evidence label of values measured on the owner's unit. */
+#define BREATH_MEASURED_EVIDENCE "observed"

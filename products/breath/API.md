@@ -10,6 +10,9 @@ The product directory and this contract describe the probe build only. They do n
 contracts to the device. The light contract is [`../../docs/API.md`](../../docs/API.md) and the power contract is
 [`../pwr/API.md`](../pwr/API.md).
 
+The probe document in this file is the behavior of the current probe build. The native heater contract at the end of
+this file freezes the interface that the full firmware slices implement; it is not a claim about the probe build.
+
 ## Product identity
 
 | Item | Value |
@@ -401,3 +404,202 @@ probe document. It starts no button task and assigns no gesture. The pins are ac
 No firmware path guarantees cooling through power loss, CPU lockup, a welded SSR, or an incorrect active-level
 inference. The external Panda PWR relay at `panda-pwr-red.iot` is the manual mains cut-off. That relay also supplies
 the printer. This firmware and the scripts never contact, query, or operate it.
+
+# Native heater contract
+
+This section freezes the interface of the full Breath firmware. It is the contract that the controller, persistence,
+compatibility, web, and UI slices implement. The probe section above remains the behavior of the current probe build.
+Names, enum strings, and JSON member names in this section are frozen: a later slice must not rename them without a
+new interface change.
+
+## Native state document
+
+`GET /api/state` returns one object. The shared core writes the core members. The Breath extension adds one object
+member `heater` and one object member `printer`. The light and power families do not publish either member.
+
+```json
+{
+  "heater": {
+    "mode": "auto", "selected": "auto", "enabled": true,
+    "op": "heating", "reason": "rising", "inhibit": null,
+    "target": {"eff_c": 45, "src": "class", "shared_c": 55, "class_c": 45},
+    "chamber": {"c": 41.2, "raw_c": 41.8, "valid": true, "age_ms": 40, "fault": null},
+    "element": {"c": 66.0, "raw_c": 66.4, "valid": true, "age_ms": 40, "fault": null},
+    "heater_on": true, "blower_on": true, "foldback": false,
+    "dry": {"preset": "pla", "target_c": 55, "hours": 12, "running": false, "left_s": null, "total_s": null},
+    "session_left_s": 28140,
+    "purge_left_s": null, "cool_s": null,
+    "material": {"name": "ABS", "cls": "abs", "heat": true, "cls_target_c": 45,
+                 "job": ["abs"], "job_lock": false, "meta": "ok"},
+    "filter": {"used_h": 12.4, "left_h": 287.6, "life_h": 300, "due": false, "persist_ok": true},
+    "fault": {"code": null, "seq": null, "persist_ok": true,
+              "clear": {"ready": false, "block": "off", "wait_s": null, "ack": false}},
+    "leds": {"auto": "on", "on": "off", "dry": "off", "power": "blink2"},
+    "boot_id": 17, "seq": 1234,
+    "point": {"s": 1234, "c": 41.2, "e": 66.0, "t": 45, "f": 3}
+  },
+  "printer": {
+    "link": "live", "phase": "printing", "stage_text": "Printing",
+    "bed": 71.5, "bed_target": 70, "nozzle": 230.1, "nozzle_target": 230,
+    "error": false, "warning": false, "print_error": 0,
+    "job": "bracket.3mf", "age_s": 2, "name": "X1C", "model": "BL-P001",
+    "serial": "01P00A3B1234567", "ip": "192.168.1.42",
+    "tray": {"kind": "ams", "ams": 0, "slot": 2},
+    "material": "ABS", "chamber": 38.5,
+    "relay": "follow", "relay_ip": "192.168.1.50", "relay_rssi": -54, "rssi_smooth": -55,
+    "relay_rev": 4,
+    "fields": {
+      "phase": {"state": "fresh", "age_s": 2},
+      "bed": {"state": "fresh", "age_s": 2},
+      "tray": {"state": "fresh", "age_s": 2},
+      "material": {"state": "fresh", "age_s": 2}
+    }
+  }
+}
+```
+
+`heater` members:
+
+| Member | Type | Rule |
+|---|---|---|
+| `mode` | string | `auto`, `on`, `dry`, `off`. `off` while disabled. |
+| `selected` | string | `auto`, `on`, or `dry`, kept in RAM while off. |
+| `enabled` | boolean | Operator enabled state. Not persisted. |
+| `op` | string | One operating state code, table below. |
+| `reason` | string | One reason code, table below. |
+| `inhibit` | string or null | First inhibit code, table below. |
+| `target.eff_c` | number or null | Effective target in °C. |
+| `target.src` | string | `shared`, `class`, `dry`, or `none`. |
+| `target.shared_c`, `target.class_c` | number or null | Inputs of the effective target. |
+| `chamber`, `element` | object | `c` calibrated °C, `raw_c` unadjusted °C, `valid`, `age_ms`, `fault` (`open`, `short`, `adc`, `bound`, or null). |
+| `heater_on`, `blower_on` | boolean | Applied output, not requested output. |
+| `foldback` | boolean | Element foldback suspends heating. |
+| `dry` | object | Preset `pla`, `petg`, or `custom`, `target_c`, `hours`, `running`, `left_s`, `total_s`. |
+| `session_left_s` | number or null | Session seconds left. |
+| `purge_left_s` | number or null | Purge seconds left. |
+| `cool_s` | number or null | Cooldown seconds elapsed. |
+| `material.name` | string | Resolved material, empty when unknown. |
+| `material.cls` | string | One material class code, table below. |
+| `material.heat`, `material.cls_target_c` | boolean, number | Class policy. |
+| `material.job` | array of strings | Classes observed in this job. |
+| `material.job_lock` | boolean | A filter-only class was seen in this job. |
+| `material.meta` | string | `ok`, `none`, `unknown`, `unconfirmed`, `old_relay`, or `missing`. |
+| `filter` | object | `used_h`, `left_h`, `life_h`, `due`, `persist_ok`. Null hours mean unknown. |
+| `fault.code` | string or null | Latest latched fault code from the table below. |
+| `fault.seq` | number or null | Fault sequence. |
+| `fault.persist_ok` | boolean | The latest latch commit succeeded. |
+| `fault.clear` | object | `ready`, `block` (string or null), `wait_s` (number or null), `ack`. |
+| `leds` | object | `auto`, `on`, `dry`, `power`, each `off`, `on`, `blink1`, or `blink2`. |
+| `boot_id` | number | Boot identifier. A change resets graph history. |
+| `seq` | number | Sequence of `point.s`. |
+| `point` | object | `s`, `c`, `e`, `t`, `f`. Temperatures are °C, null for a gap. `f` bit 0 heater applied, bit 1 blower applied. |
+
+`printer` members are the light printer members (`link`, `phase`, `stage_text`, `bed`, `bed_target`, `nozzle`,
+`nozzle_target`, `error`, `warning`, `print_error`, `job`, `age_s`, `name`, `model`, `serial`, `ip`, `relay`,
+`relay_ip`, `relay_rssi`, `rssi_smooth`) plus:
+
+| Member | Type | Rule |
+|---|---|---|
+| `tray` | object | `kind` `ams`, `ext`, or `none`; `ams` and `slot` numbers or null. |
+| `material` | string | Resolved active material, empty when unknown. |
+| `chamber` | number or null | Printer-reported chamber temperature. Comparison only; never a safety input. |
+| `relay_rev` | number or null | Peer protocol revision; null when this device is direct. |
+| `fields` | object | `phase`, `bed`, `tray`, `material`; each `state` (`fresh`, `stale`, `missing`, `unconfirmed`) and `age_s`. |
+
+## Commands and results
+
+`POST /api/command` takes one JSON object with `cmd`.
+
+| `cmd` | Arguments | Admission |
+|---|---|---|
+| `heater_mode` | `mode`: `auto`, `on`, `dry`; optional `rearm: true` | 409 during OTA, with a latched fault, or when the mode is not implemented. |
+| `heater_enable` | `on`: boolean | Off always stops heat and preserves required cooling. |
+| `drying_start` | none | Requires Dry mode, a nonzero custom time for `custom`, and no latched fault. Repeated start is idempotent. |
+| `drying_stop` | none | Cancels the timer and starts cooldown. |
+| `filter_reset` | none | Commits a new replacement baseline. |
+| `fault_clear` | optional `ack: true` | Requires off mode, both sensors valid and below 40 °C for 30 s, and no off-state heating trend. `ack` is additionally required for `welded`. |
+| `printer_scan` | none | Uses the shared printer owner. |
+| `printer_refresh` | none | Requests one full report, subject to its rate limit. |
+| `printer_disconnect` | none | Removes the binding through `POST /api/settings {"printer":{"source":"none"}}`. |
+
+Probe command names (`led`, `blower`, `heater`, `stop`) are removed from the full firmware. They return 404 with the
+error text "command is not available in this firmware". They do not control an output beside the thermostat.
+
+Result conventions are unchanged from the probe section: 200 complete, 202 pending, 400 invalid, 409 inhibited,
+conflict, or OTA, 503 unavailable. Failure bodies keep `{"ok":false,"error":"..."}`.
+
+## Graph history
+
+`GET /api/heater/history?after=<seq>&limit=<n>` returns one complete document or an error, never partial JSON.
+`limit` is 1 to 120. The interval is one second.
+
+```json
+{"boot_id":17,"interval_s":1,"next":1234,"lost":false,
+ "points":[{"s":1200,"c":41.2,"e":66.0,"t":45,"f":3}]}
+```
+
+`next` is the cursor after the newest returned point. `lost` is true when older points were overwritten before the
+requested cursor. A `null` temperature is an invalid or missed second; the ring stores gaps, not repeated readings.
+The response buffer is static and bounded.
+
+## Fault history
+
+`GET /api/heater/faults` returns the newest 10 records, newest first.
+
+```json
+{"boot_id":17,"persist_ok":true,
+ "faults":[{"seq":42,"code":"not_warming","boot":16,"up_s":5421,"mode":"auto",
+            "target_c":45,"ch_c":38.1,"el_c":71.9,"ch_ok":true,"el_ok":true,
+            "heat":false,"air":true,
+            "m":{"ch_rise":{"v":0.4,"ok":true},"on_s":60}}]}
+```
+
+Members per entry: `seq`, `code`, `boot`, `up_s`, `mode`, `target_c`, `ch_c`, `el_c`, `ch_ok`, `el_ok`, `heat`,
+`air`, and `m`. `m` holds detector measurements; a value is `{"v":number,"ok":boolean}`. `persist_ok` is false when
+the latest fault record commit failed. There is no invented wall-clock timestamp.
+
+## Frozen enum strings
+
+Operating state (`heater.op`): `off`, `auto_wait`, `filter`, `prerun`, `heating`, `hold`, `purge`, `cooldown`,
+`fault`, `update`.
+
+Reason (`heater.reason`): `none`, `user`, `update_failed`, `no_printer`, `link`, `reconnect`, `idle`, `bed_low`,
+`rearm`, `cap`, `below_heat`, `material_off`, `material_unknown`, `old_relay`, `unconfirmed`, `job_lock`,
+`target_zero`, `prerun`, `rising`, `at_target`, `foldback`, `pause`, `stale`, `error`, `unbound`, `dry_ready`,
+`dry_done`, `purge`, `cooldown`, `update`.
+
+Inhibit (`heater.inhibit`): `not_ready`, `sensor`, `strap`, `timer`, `watchdog`, `foldback`, `prerun`, `link`,
+`stale`, `reconnect`, `pause`, `error`, `rearm`, `cap`, `dry_done`, `update`, `reboot`, `material_off`,
+`material_unknown`, `old_relay`, `unconfirmed`, `job_lock`, `target_zero`, `no_printer`.
+
+Fault (`heater.fault.code`): `cutoff`, `overtemp`, `sensor_open`, `sensor_short`, `sensor_adc`, `stale`, `lease`,
+`driver`, `failed_heater`, `not_warming`, `welded`, `latch_unreadable`, `owner`.
+
+Material class: `pla`, `petg`, `tpu`, `abs`, `asa`, `pc`, `pa`, `other`.
+
+The firmware names, the native document, the stock legacy mapping, and the UI use these exact strings. A host test
+checks the firmware name arrays against this list.
+
+## Native settings member
+
+`GET /api/settings` and `POST /api/settings` carry one `heater` object and the existing printer section.
+
+| Member | Type and range | Default |
+|---|---|---|
+| `heater.target_c` | integer 0-60 °C | 55 |
+| `heater.filter_trig_c` | integer 0-120 °C | 30 |
+| `heater.heat_trig_c` | integer 0-120 °C | 70 |
+| `heater.dry.preset` | `pla`, `petg`, `custom` | `pla` |
+| `heater.dry.custom_c` | integer 40-60 °C | 55 |
+| `heater.dry.custom_h` | integer 0-99 h | 12 |
+| `heater.classes.<cls>` | object `{heat:boolean, target_c:30-60}` for the eight class names | table of system contract 2.2 |
+| `heater.purge_s` | integer 0-1800 s | 300 |
+| `heater.session_h` | integer 1-24 h | 8 |
+| `heater.filter_life_h` | integer 1-5000 h | 300 |
+| `heater.off_chamber_c` | number -5 to +5 °C | 0 |
+| `heater.off_element_c` | number -5 to +5 °C | 0 |
+
+The shared `printer` section accepts the source `bambu` or `none` only. A patch with `source` `ha` or `ddp` is
+rejected. The heater record limit is 3072 bytes; the HTTP body limit stays 4096 bytes. Active mode, enable state,
+levels, timers, graph samples, and the material cache are never persisted. Changing the Dry preset or custom values
+while drying runs returns 409.

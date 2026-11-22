@@ -15,6 +15,17 @@ idf_component_register(
         "breath_inventory.c"
         "breath_probe_logic.c"
         "breath_probe_json.c"
+        "breath_policy.c"
+        "breath_thermostat.c"
+        "breath_safety.c"
+        "breath_panel_logic.c"
+        "breath_history.c"
+        "breath_persist.c"
+        "breath_store.c"
+        "breath_legacy.c"
+        "breath_printer.c"
+        "breath_settings.c"
+        "breath_ha.c"
     INCLUDE_DIRS "."
     REQUIRES
         pd_common

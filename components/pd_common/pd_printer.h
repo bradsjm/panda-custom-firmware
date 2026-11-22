@@ -3,8 +3,9 @@
  * section, the printer snapshot, discovery results, the sharing status, the name tables, and the printer data
  * functions.
  *
- * Light family only. pd.h includes this header after its length constants, so it needs PD_LEN_NAME and its
- * siblings from pd.h and is not standalone. Owner: light extension.
+ * Light or heater family. pd.h includes this header after its length constants, so it needs PD_LEN_NAME and its
+ * siblings from pd.h and is not standalone. Owner: shared printer module. The heater build uses the same parser,
+ * transport, and relay; its settings accept only the Bambu or None source.
  */
 #pragma once
 
@@ -13,9 +14,11 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#ifndef PD_FAMILY_LIGHT
-#error "pd_printer.h belongs to the light family build"
+#if !defined(PD_FAMILY_LIGHT) && !defined(PD_FAMILY_HEATER)
+#error "pd_printer.h belongs to the light or heater family build"
 #endif
+/** Length of one resolved AMS or external-spool material string, including the terminating zero (contract 5.2). */
+#define PD_MATERIAL_LEN 24
 
 /* ------------------------------------------------------------------------------------------
  * Shared printer value types
@@ -51,6 +54,27 @@ typedef enum {
     PD_LINK_WAITING,      /**< Connected to the data source, waiting for the first valid report. */
 } pd_link_t;
 
+/** Kind of the active spool (system contract 5.2). */
+typedef enum {
+    PD_TRAY_NONE = 0, /**< No active tray, or the material is not confirmed. */
+    PD_TRAY_AMS,      /**< An AMS unit and slot. */
+    PD_TRAY_EXT       /**< The external spool, print.vt_tray. */
+} pd_tray_kind_t;
+
+/** Presence state of one heater-critical printer field (system contract 5.2). */
+typedef enum {
+    PD_FIELD_FRESH = 0,   /**< Present and within its age bound. */
+    PD_FIELD_STALE,       /**< Present, but older than its bound. */
+    PD_FIELD_MISSING,     /**< Absent from the report. */
+    PD_FIELD_UNCONFIRMED  /**< Present, but not confirmed for the current session. */
+} pd_field_state_t;
+
+/** One heater-critical printer field with its presence and age. */
+typedef struct {
+    pd_field_state_t state; /**< Presence state. */
+    uint32_t age_s;         /**< Age in seconds, 0 when not present. */
+} pd_printer_field_t;
+
 /** Printer settings section: the selected source and the bound printer. The source is a root member of the settings document. */
 typedef struct {
     pd_source_t source;               /**< Selected source: a printer source, none, or ddp. Default Bambu. */
@@ -83,6 +107,17 @@ typedef struct {
     char job[64];            /**< Job or file name, empty when unknown. */
     uint32_t job_gen;        /**< Increments on each new job. Lets the light reset its hold. */
     int64_t last_report_us;  /**< esp_timer time of the last valid report, 0 when none. */
+    pd_tray_kind_t tray_kind; /**< Active spool kind. */
+    int16_t tray_ams;        /**< AMS unit id, -1 when not an AMS tray. */
+    int16_t tray_slot;       /**< Tray id inside the AMS unit, -1 when not an AMS tray. */
+    char material[PD_MATERIAL_LEN]; /**< Resolved active material string, empty when unknown. */
+    bool external_spool;     /**< True when the active spool is the external one. */
+    bool chamber_valid;      /**< True when chamber_c holds the printer-reported value. */
+    float chamber_c;         /**< Optional printer chamber temperature, for comparison only. */
+    pd_printer_field_t phase_field; /**< Phase presence and age. */
+    pd_printer_field_t bed_field;   /**< Bed temperature presence and age. */
+    pd_printer_field_t tray_field;  /**< Active tray presence and age. */
+    pd_printer_field_t material_field; /**< Material presence and age. */
 } pd_printer_snapshot_t;
 
 /** One discovered printer from an SSDP scan. */
@@ -108,6 +143,8 @@ typedef struct {
     char peer_ip[PD_LEN_IP]; /**< Panda device whose data this device applies, empty when none. */
     int8_t self_rssi;        /**< Smoothed station RSSI of this device in dBm, -128 when unknown. */
     int8_t peer_rssi;        /**< RSSI of the followed relay in dBm as it reported it, -128 when unknown or none. */
+    bool rev_valid;          /**< True when the peer reported a protocol revision. */
+    uint8_t rev;             /**< Peer relay protocol revision. A following heater needs 4 or later for material data. */
 } pd_relay_status_t;
 
 /* ------------------------------------------------------------------------------------------

@@ -402,7 +402,10 @@ static void reconfigure(bool retry)
     }
     pd_bambu_apply(bound && direct, cfg->printer.pr_ip, cfg->printer.pr_serial, cfg->printer.pr_code, retry);
     pd_relay_apply(bound, cfg->printer.pr_serial, retry);
+#ifdef PD_FAMILY_LIGHT
+    /* DDP is a light-only source. The heater build never links the DDP receiver, and its settings accept Bambu or None. */
     pd_ddp_apply(cfg->printer.source == PD_SRC_DDP);
+#endif
     free(cfg);
 }
 
