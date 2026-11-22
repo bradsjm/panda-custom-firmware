@@ -609,16 +609,17 @@ traffic, **inferred** means a design choice or a static decode. The stock link e
 | `last_rx_s` | number or null | Age of the last admitted peer frame in seconds, rounded to 0.1. Null before any frame. It updates with each state publication. |
 | `channel` | integer or null | The stored or runtime Touch channel. |
 | `wifi_channel` | integer or null | The channel of the associated station. Null when it is not associated. |
-| `channel_conflict` | bool | The Wi-Fi network and the Touch channel differ and cannot coexist. |
+| `channel_conflict` | bool | True while the station is associated on a channel other than the stored Touch channel, in state `linked` or `hello`. The firmware never moves or drops the station for the Touch link. |
 | `persist_ok` | bool | False while the current bind or unbind record operation is not durable. It describes the current request, not proof that no old peer record remains on flash. |
 | `error` | string | Empty, or a stable text for a transport failure, a pending record write or erase, a channel conflict, or a lost link. The channel conflict text and the lost text are absent while `reachable` is true. |
 | `reachable` | bool | True when `state` is `linked`, or when the last HTTP contact is less than 180 s old. The Touch link pause uses the same value. |
-| `http_last_s` | number or null | Age of the last HTTP contact in seconds, rounded to 0.1. Null before the first contact since boot. It updates with each state publication. |
+| `http_last_s` | number or null | Age of the last HTTP contact in seconds, rounded to 0.1. Null before the first contact since boot. It updates with each state publication, including the end of the presence window. |
 
-An HTTP contact is one `POST /cmd` body that decodes as a valid AA frame (the poll included), or one
-`GET /get_power` request. The presence window is 180 s, three times the observed 1-minute HTTP cadence.
-An HTTP contact never changes `state`, `last_rx_s`, `peer`, or the stored peer record, and it sends no
-ESP-NOW message.
+A `POST /cmd` body that is a valid AA frame with a handler result of 0 sets the Touch HTTP address to its client
+IPv4 address. That address stays for the boot. A `GET /get_power` request is an HTTP contact only from that
+address; a request from any other client changes nothing. The presence window is 180 s, three times the observed
+1-minute HTTP cadence, and it ends without a further request. An HTTP contact never changes `state`, `last_rx_s`,
+`peer`, or the stored peer record, and it sends no ESP-NOW message. It works with or without a bound peer.
 
 `lost` means no admitted peer frame for 10 s. It is the supervision timer of this firmware, not a measured
 Touch offline threshold. The Touch itself shows stale values, not an offline state. The link recovers on
@@ -632,8 +633,9 @@ the next admitted frame. `state` and `channel_conflict` describe the ESP-NOW lin
   200 ms. The window ends 20 s after the bind event and the state becomes `hello` or `disabled`; it does
   not reopen automatically. The station does not stay pinned during the sweep; a repeated start in the
   bind state restarts the 20 s timer, and a start during an active hello round is ignored. Stepping stops
-  joins and scans, the setup hotspot follows the channel, so a browser or Home Assistant can disconnect,
-  and Wi-Fi scans answer busy. The initial advertisement body is zero; later advertisements carry the
+  joins and scans and turns the setup hotspot off for the window, so a browser or Home Assistant on the
+  hotspot disconnects and Wi-Fi scans answer busy. The hotspot returns after the window under its normal
+  rules. The initial advertisement body is zero; later advertisements carry the
   deduplicated ten-MAC list. A second physical hold in the linked state is a local unbind. No encrypted peer is
   installed during the window, so the reply of an already paired Touch is not dropped; a window that ends without
   a reply installs the previous peer again. A local unbind during a replacement window sends no unbind message.
@@ -644,9 +646,9 @@ the next admitted frame. `state` and `channel_conflict` describe the ESP-NOW lin
   about once per second and the firmware answers each poll with the 67-byte status frame. A window that
   ends without a reply restores the previous peer, or `disabled` without one. No automatic rediscovery
   follows. When an admitted frame from the bound peer arrives on another legal channel, which happens
-  when the router moves both devices, the firmware stores the new channel, writes the peer record once,
-  and requests the bound policy on the new channel. Moving the Touch to another channel needs no new
-  bind window while its frames still arrive.
+  when the router moves both devices, the firmware stores the new channel and writes the peer record
+  once. It does not move, pin, or drop the station for the Touch link. Moving the Touch to another
+  channel needs no new bind window while its frames still arrive.
 - The peer record is the eight-byte versioned blob `psfw/touch_peer`. A missing record means unbound. A
   malformed or unreadable record disables the link with a notice and is never erased at boot. If the write
   fails, the candidate stays live in this boot with `persist_ok` false and the write retries every 5 s. If
@@ -727,6 +729,10 @@ ESP-NOW channel differ. About once per minute it sends `POST /cmd` and then `GET
   `408 Request Timeout` `text/plain` body `Server closed this connection` and closes the session; any
   other receive failure closes it without a response. A wrong method answers the exact stock `405`
   `text/plain` body `Specified method is invalid for this resource` and closes.
+- A command that the other transport applied less than 500 ms before is not applied again. The request
+  answers `pwr_ok`, changes nothing, and logs the diagnostic `ignored: duplicate of the other transport`.
+  The key is the command number, the declared length, and the two CRC bytes. A status poll is never a
+  duplicate, and a frame that the handler refuses is never stored.
 - `POST /cmd` and `GET /get_power` work also when the ESP-NOW adapter did not start. `power.touch.state` stays
   `disabled` with the transport error, and the commands, the pause, and `reachable` still work over HTTP.
 - An HTTP contact is presence, not an ESP-NOW link. It does not change `power.touch.state`, does not refresh
@@ -736,8 +742,8 @@ ESP-NOW channel differ. About once per minute it sends `POST /cmd` and then `GET
   `Content-Length: 67`) and the cmd 1 status frame, with no `Cache-Control`, `Connection`, `Server`, `Date`,
   or chunked encoding. The frame comes from the owner's ordered status barrier, so it includes every Touch
   mutation admitted before the request. Before the owner runs, a zero/default 67-byte frame is served
-  rather than an error. The status barrier event is also the HTTP contact; it is applied before the
-  frame is built.
+  rather than an error. A request from the learned Touch HTTP address is also an HTTP contact; it is
+  applied before the frame is built.
 
 There is no authentication on these routes, as on every route of this firmware.
 
@@ -745,11 +751,10 @@ There is no authentication on these routes, as on every route of this firmware.
 
 | Failure | Result |
 |---|---|
-| ESP-NOW or the peer install fails | `error` is the transport text. Relay and protection are not affected. `touch_bind_start` and `touch_unbind` answer `503`. The HTTP fallback keeps working: `/cmd` and `/get_power` are served, `reachable` follows the HTTP contacts, and a Touch countdown runs while a contact is inside the 180 s window. The Touch link makes one start attempt per boot, so a restart of the device makes a new attempt. |
+| ESP-NOW or the peer install fails | `error` is the transport text. Relay and protection are not affected. `touch_bind_start` and `touch_unbind` answer `503`. The HTTP fallback keeps working: `/cmd` and `/get_power` are served, `reachable` follows the HTTP contacts from the learned address, and a Touch countdown runs while a contact is inside the 180 s window. The Touch link makes one start attempt per boot, so a restart of the device makes a new attempt. |
 | Receive queue full | The new message is dropped and counted. The owner logs one throttled notice. |
 | Unknown or malformed message | No effect. A throttled serial line and at most one event-log notice per class every 5 s. A command number above 8 is a malformed frame and `POST /cmd` answers `pwr_failed`. Raw records and credentials are never printed. |
-| Channel conflict, priority `wifi` | The station stays on its channel. A reconcile returns stay: the firmware never repins or drops a connected station. `channel_conflict` is true, the Touch link can become `lost`, and HTTP contacts keep the Touch reachable and its countdown running. |
-| Channel conflict, priority `touch` | The station does not join. The radio stays on the Touch channel. |
+| Channel conflict | The station stays on its channel. The firmware never repins or drops a connected station for the Touch link. `channel_conflict` is true, the Touch link can become `lost`, and HTTP contacts from the learned address keep the Touch reachable and its countdown running. |
 | OTA | Output commands from the Touch are refused. Polls, status replies, and link supervision continue. |
 
 ## Energy

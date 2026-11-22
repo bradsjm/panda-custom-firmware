@@ -295,11 +295,9 @@ typedef enum {
 /** Length of the runtime checkpoint blob: version, control, bed, nozzle, and a little-endian u32 time left. */
 #define PWR_RUNTIME_BLOB_LEN 8
 
-/** One stock-config runtime checkpoint: countdown control, raw Touch limits, and the stored time left. */
+/** One stock-config runtime checkpoint: countdown control and the stored time left. The Touch limits are RAM only. */
 typedef struct {
     uint8_t control;   /**< Raw stock countdown control, 0..3. */
-    uint8_t bed_raw;   /**< Raw bed limit byte. */
-    uint8_t nozzle_raw;/**< Raw nozzle limit byte. */
     uint32_t left_s;   /**< Stored seconds left. */
 } pwr_runtime_t;
 
@@ -419,19 +417,38 @@ typedef enum {
     PWR_WRITE_TRIP_CLEAR,  /**< Delete the lockout record. */
     PWR_WRITE_RELAY_LAST,  /**< Write relay_last. */
     PWR_WRITE_ENERGY,      /**< Write a checkpoint of the energy total. */
-    PWR_WRITE_ENERGY_RESET /**< Write zero as the energy total. */
+    PWR_WRITE_ENERGY_RESET,/**< Write zero as the energy total. */
+    PWR_WRITE_SLOT,        /**< Write one named key: the runtime checkpoint or the Touch peer record. */
+    PWR_WRITE_SLOT_ERASE   /**< Delete one named key. */
 } pwr_write_kind_t;
+
+/** Named keys that the one scheduler writes. */
+typedef enum {
+    PWR_SLOT_RUNTIME = 0, /**< The stock-config runtime checkpoint. */
+    PWR_SLOT_TOUCH_PEER,  /**< The Panda Touch peer record. */
+    PWR_SLOT_COUNT        /**< Number of slots. */
+} pwr_slot_t;
 
 /** One planned record write. The values are immutable and carry the generation that created them. */
 typedef struct {
     pwr_write_kind_t kind;       /**< Kind of write, PWR_WRITE_NONE when nothing is due. */
     uint64_t generation;         /**< Generation of the plan. Stale completions are ignored. */
+    pwr_slot_t slot;             /**< Slot of PWR_WRITE_SLOT or PWR_WRITE_SLOT_ERASE. */
     bool relay_on;               /**< Value of PWR_WRITE_RELAY_LAST. */
     pwr_trip_record_t trip;      /**< Value of PWR_WRITE_TRIP_SET. */
     uint32_t trip_generation;    /**< Trip generation of a TRIP_SET or TRIP_CLEAR plan. */
     uint64_t energy_mwh;         /**< Value of an energy write. */
     bool ota;                    /**< True when the plan is an OTA checkpoint write. */
 } pwr_write_plan_t;
+
+/** State of one named key in the scheduler. */
+typedef struct {
+    bool pending;   /**< A write or erase waits. */
+    bool erase;     /**< The pending operation is an erase. */
+    uint64_t gen;   /**< Generation of the latest request. */
+    int64_t due_us; /**< Earliest time of the next attempt. */
+    bool fail;      /**< The latest attempt failed: a request keeps this retry time. */
+} pwr_slot_state_t;
 
 /** Persistence scheduling state. The adapter performs the NVS set and commit. */
 typedef struct {
@@ -459,6 +476,8 @@ typedef struct {
     uint64_t energy_gen;    /**< Counter of energy plans. */
     bool ota_relay_done;    /**< The OTA relay checkpoint was attempted. */
     bool ota_energy_done;   /**< The OTA energy checkpoint was attempted. */
+    /* named keys: runtime checkpoint and Touch peer record */
+    pwr_slot_state_t slot[PWR_SLOT_COUNT]; /**< One deferred write or erase per named key. */
 } pwr_persist_state_t;
 
 /* ------------------------------------------------------------------------------------------

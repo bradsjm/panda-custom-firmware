@@ -1174,15 +1174,13 @@ static void test_runtime_codec_and_boot(void)
     pwr_effects_t fx;
     memset(&r, 0, sizeof(r));
     r.control = 2;
-    r.bed_raw = 0x81;
-    r.nozzle_raw = 0xFE;
     r.left_s = 0x11223344u;
     pwr_runtime_encode(&r, blob);
-    CHECK(blob[0] == PWR_RUNTIME_VERSION && blob[1] == 2 && blob[2] == 0x81 && blob[3] == 0xFE);
+    CHECK(blob[0] == PWR_RUNTIME_VERSION && blob[1] == 2 && blob[2] == 0 && blob[3] == 0);
     CHECK(blob[4] == 0x44 && blob[5] == 0x33 && blob[6] == 0x22 && blob[7] == 0x11);
     memset(&out, 0, sizeof(out));
     CHECK(pwr_runtime_decode(blob, sizeof(blob), &out) == PWR_REC_OK);
-    CHECK(out.control == 2 && out.bed_raw == 0x81 && out.nozzle_raw == 0xFE && out.left_s == 0x11223344u);
+    CHECK(out.control == 2 && out.left_s == 0x11223344u);
     CHECK(pwr_runtime_decode(blob, sizeof(blob) - 1, &out) == PWR_REC_MISSING);
     blob[0] = PWR_RUNTIME_VERSION + 1;
     CHECK(pwr_runtime_decode(blob, sizeof(blob), &out) == PWR_REC_ERROR);
@@ -1194,9 +1192,12 @@ static void test_runtime_codec_and_boot(void)
     s.nvs.runtime_present = true;
     s.nvs.runtime_len = PWR_RUNTIME_BLOB_LEN;
     blob[1] = 3;
+    blob[2] = 0x81; /* A checkpoint written by an older firmware still carries the limit bytes. */
+    blob[3] = 0xFE;
     memcpy(s.nvs.runtime_blob, blob, sizeof(blob));
     sim_boot(&s, false, false);
-    CHECK(s.l.countdown.control == 3 && s.l.bed_raw == 0x81 && s.l.nozzle_raw == 0xFE && s.l.countdown.left_s == 0x11223344u);
+    CHECK(s.l.countdown.control == 3 && s.l.countdown.left_s == 0x11223344u);
+    CHECK(s.l.bed_raw == 0 && s.l.nozzle_raw == 0 && !s.l.bed_seen && !s.l.nozzle_seen);
     sim_new(&s);
     s.cfg.countdown_s = 77;
     sim_boot(&s, false, false);

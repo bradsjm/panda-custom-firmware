@@ -44,6 +44,9 @@ typedef struct {
     uint8_t dead_cycles;        /**< Consecutive poll cycles without any successful read. */
     uint32_t fail_log;          /**< Counter that throttles the failure log. */
     bool open;                  /**< True after the UART driver was installed. */
+    bool rx_wait;               /**< A read request is outstanding: poll instead of sending a new one. */
+    uint8_t rx_len;             /**< Reply length of the outstanding read. */
+    int64_t rx_deadline_us;     /**< Time at which the outstanding read counts as failed. */
     uint16_t touch_word;        /**< Last successful stock 0x42 word, already byte-swapped; zero until one arrives. */
     bool touch_word_have;       /**< A 0x42 read succeeded at least once. */
 } pwr_meter_t;

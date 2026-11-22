@@ -36,4 +36,5 @@ esp_err_t uart_set_pin(uart_port_t port, int tx, int rx, int rts, int cts);
 esp_err_t uart_flush_input(uart_port_t port);
 int uart_write_bytes(uart_port_t port, const void *data, size_t len);
 int uart_read_bytes(uart_port_t port, void *data, uint32_t len, TickType_t ticks);
+esp_err_t uart_get_buffered_data_len(uart_port_t port, size_t *size);
 esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t ticks);

@@ -2108,25 +2108,10 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/settings", .method = HTTP_POST, .handler = handle_settings_post},
     {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
-#ifdef PD_FAMILY_HEATER
-    {.uri = "/api/heater/history", .method = HTTP_GET, .handler = pd_ext_heater_history},
-    {.uri = "/api/heater/faults", .method = HTTP_GET, .handler = pd_ext_heater_faults},
-#endif
-#ifdef PD_FAMILY_POWER
-    /* The Panda Touch routes accept every method so that their handlers can answer the stock 405 bytes for a wrong
-     * method. The wildcard GET routes would otherwise shadow the server's default 405 response. */
-    {.uri = "/cmd", .method = HTTP_ANY, .handler = pd_ext_touch_cmd},
-    {.uri = "/get_power", .method = HTTP_ANY, .handler = pd_ext_touch_get_power},
-    {.uri = "/update_ele_data", .method = HTTP_GET, .handler = pd_ext_update_ele_data},
-    {.uri = "/api/power/history", .method = HTTP_GET, .handler = pd_ext_power_history},
-#endif
 #if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
     {.uri = "/api/printers", .method = HTTP_GET, .handler = handle_printers},
 #endif
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
-#ifdef PD_FAMILY_LIGHT
-    {.uri = "/api/audio", .method = HTTP_GET, .handler = pd_ext_audio},
-#endif
     {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
     {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
     {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
@@ -2134,6 +2119,13 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = handle_portal},
+};
+
+/**
+ * Every fallback route. They register last, so the extension routes and the specific core routes always win.
+ * The API catch-all answers JSON 404; the wildcard GET serves the embedded page.
+ */
+static const httpd_uri_t s_tail_routes[] = {
     {.uri = "/api/*", .method = HTTP_ANY, .handler = handle_api_not_found},
     {.uri = "/*", .method = HTTP_GET, .handler = handle_not_found},
 };
@@ -2149,8 +2141,6 @@ static const httpd_uri_t s_safe_routes[] = {
     {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = handle_portal},
     {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/api/*", .method = HTTP_ANY, .handler = handle_api_not_found},
-    {.uri = "/*", .method = HTTP_GET, .handler = handle_not_found},
 };
 
 /* ------------------------------------------------------------------------------------------
@@ -2409,17 +2399,40 @@ static bool route_is_diagnostics(const httpd_uri_t *route)
 }
 
 /**
- * Starts the HTTP server on port 80 with the given route table. The diagnostics routes register only when
- * diagnostics is true. Stores the number of registered routes in *registered. Leaves s_server NULL on failure.
+ * Registers one route table on the running server. The diagnostics routes register only when diagnostics is true.
+ * Adds the number of registered routes to *registered.
  */
-static esp_err_t start_server(const httpd_uri_t *routes, size_t count, bool diagnostics, size_t *registered)
+static esp_err_t register_routes(const httpd_uri_t *routes, size_t count, bool diagnostics, size_t *registered)
+{
+    size_t i;      /* Loop index over the route table. */
+    esp_err_t err; /* Result of one registration. */
+
+    for (i = 0; i < count; i++) {
+        if (!diagnostics && route_is_diagnostics(&routes[i])) {
+            continue;
+        }
+        err = httpd_register_uri_handler(s_server, &routes[i]);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "cannot register %s: %s", routes[i].uri, esp_err_to_name(err));
+            return err;
+        }
+        (*registered)++;
+    }
+    return ESP_OK;
+}
+
+/**
+ * Starts the HTTP server on port 80. The core routes register first, then the extension routes, then the fallback
+ * routes, so a specific route always wins over the API fallback. The diagnostics routes register only when diagnostics is
+ * true. Stores the number of registered routes in *registered. Leaves s_server NULL on failure.
+ */
+static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const httpd_uri_t *ext, size_t ext_count,
+                              const httpd_uri_t *tail, size_t tail_count, bool diagnostics, size_t *registered)
 {
     /* HTTP server configuration. */
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     /* Result of the start and registration calls. */
     esp_err_t err;
-    /* Loop index over the route table. */
-    size_t i;
 
     if (s_lock == NULL) {
         s_lock = xSemaphoreCreateMutex();
@@ -2430,7 +2443,7 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, bool diag
     config.server_port = 80;
     config.stack_size = 6144;
     config.max_open_sockets = PD_WEB_HTTPD_SOCKETS;
-    config.max_uri_handlers = (uint16_t)count; /* Upper bound: the diagnostics routes may stay unregistered. */
+    config.max_uri_handlers = (uint16_t)(count + ext_count + tail_count); /* Upper bound: diagnostics may stay out. */
     config.lru_purge_enable = true;
     /* TCP keep-alive closes a socket whose peer vanished (for example a phone that left Wi-Fi) in about 20 s. */
     config.keep_alive_enable = true;
@@ -2447,20 +2460,18 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, bool diag
         return err;
     }
     *registered = 0;
-    for (i = 0; i < count; i++) {
-        if (!diagnostics && route_is_diagnostics(&routes[i])) {
-            continue;
-        }
-        err = httpd_register_uri_handler(s_server, &routes[i]);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "cannot register %s: %s", routes[i].uri, esp_err_to_name(err));
-            httpd_stop(s_server);
-            s_server = NULL;
-            return err;
-        }
-        (*registered)++;
+    err = register_routes(routes, count, diagnostics, registered);
+    if (err == ESP_OK && ext != NULL && ext_count != 0) {
+        err = register_routes(ext, ext_count, true, registered);
     }
-    return ESP_OK;
+    if (err == ESP_OK && tail != NULL && tail_count != 0) {
+        err = register_routes(tail, tail_count, true, registered);
+    }
+    if (err != ESP_OK) {
+        httpd_stop(s_server);
+        s_server = NULL;
+    }
+    return err;
 }
 
 /** Starts the HTTP server, the WebSocket push timer, and the liveness check. */
@@ -2474,7 +2485,12 @@ esp_err_t pd_web_start(void)
     if (s_server != NULL) {
         return ESP_OK;
     }
-    err = start_server(s_routes, sizeof(s_routes) / sizeof(s_routes[0]), pd_product()->diagnostics, &registered);
+    const httpd_uri_t *ext; /* Extension routes of this family. */
+    size_t ext_count = 0;   /* Number of extension routes. */
+
+    ext = pd_ext_web_routes(&ext_count);
+    err = start_server(s_routes, sizeof(s_routes) / sizeof(s_routes[0]), ext, ext_count, s_tail_routes,
+                       sizeof(s_tail_routes) / sizeof(s_tail_routes[0]), pd_product()->diagnostics, &registered);
     if (err != ESP_OK) {
         return err;
     }
@@ -2500,7 +2516,8 @@ esp_err_t pd_web_start_safe(void)
     if (s_server != NULL) {
         return ESP_OK;
     }
-    err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]), false, &registered);
+    err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]), NULL, 0, NULL, 0, false,
+                       &registered);
     if (err != ESP_OK) {
         return err;
     }

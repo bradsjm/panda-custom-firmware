@@ -96,6 +96,26 @@ bool pd_ext_settings_migrate(pd_settings_t *s)
     return pwr_settings_migrate(&s->pwr);
 }
 
+uint32_t pd_ext_settings_intent(const cJSON *root)
+{
+    const cJSON *pwr; /* Power section of the document. */
+    const cJSON *cd;  /* Countdown duration member. */
+
+    if (root == NULL) {
+        return 0;
+    }
+    pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");
+    cd = pwr != NULL ? cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s") : NULL;
+    return cJSON_IsNumber(cd) ? 1u : 0u; /* Bit 0: an explicit duration write, even of an unchanged value. */
+}
+
+void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after)
+{
+    if ((intent & 1u) != 0 && after != NULL) {
+        pwr_control_countdown_duration_written(after->pwr.countdown_s); /* Reload the stored time left. */
+    }
+}
+
 void pd_ext_ota(bool active)
 {
     pwr_control_ota(active);

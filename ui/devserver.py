@@ -984,6 +984,8 @@ PWR_TOUCH_LOST_ERROR = "Touch link lost"
 PWR_TOUCH_CONFLICT_ERROR = "Touch channel differs from Wi-Fi"
 # Seconds that one HTTP contact of the Touch keeps it reachable (PWR_TOUCH_HTTP_PRESENT_US): three times its 1-minute HTTP cadence.
 PWR_TOUCH_HTTP_PRESENT = 180.0
+# Client address of the fake Touch of the touch-http fixture, as the device learns it from a valid POST /cmd.
+PWR_TOUCH_HTTP_FIXTURE_IP = "10.0.0.9"
 # Seconds between the HTTP polls of the fake Touch of the touch-http fixture: the observed cadence of POST /cmd and GET /get_power.
 PWR_TOUCH_HTTP_EVERY = 60.0
 # The highest AA command number that the frame parser accepts; the stock parser rejects the numbers above it.
@@ -1352,7 +1354,7 @@ class PowerMock:
         self.epoch = 0  # Trip generation: a trip advances it, and an ON command admitted before the trip is discarded.
         self.touch = {"state": "disabled", "peer": None, "stored_peer": None, "channel": None, "wifi_channel": 6, "conflict": False,
                       "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "lost_age": None,
-                      "http_at": None}  # Touch link; http_at is the time of the last HTTP contact since boot, or None.
+                      "http_at": None, "http_ip": None}  # Touch link; http_at and http_ip are the last HTTP contact and the learned client address, or None.
         self.touch_limits_seen = False  # True once the fake Touch has linked since boot and sent its cmd 3 limits; RAM only, like the firmware.
         self.touch_limits = copy.deepcopy(PWR_TOUCH_LIMITS)  # The RAM cmd 3 limits of this fake device, changed by Touch cmd 3.
         self.touch_http_poll = False  # True makes the fake Touch send its HTTP poll every PWR_TOUCH_HTTP_EVERY s (touch-http fixture).
@@ -1439,7 +1441,8 @@ class PowerMock:
             self.link_peer(now)
             t.update(state="lost", lost_age=31.4, wifi_channel=11, conflict=True, error=PWR_TOUCH_CONFLICT_ERROR)
             self.touch_http_poll = True
-            self.touch_http(now)
+            t["http_ip"] = PWR_TOUCH_HTTP_FIXTURE_IP  # The fixture Touch is the learned client of this scenario.
+            self.touch_http(now, PWR_TOUCH_HTTP_FIXTURE_IP)
         elif name == "ota":
             self.set_relay(True)
             self.cfg["pwr"]["auto_off"] = True
@@ -1772,7 +1775,7 @@ class PowerMock:
         touch-http fixture sends its HTTP poll."""
         t = self.touch
         if self.touch_http_poll and (t["http_at"] is None or now - t["http_at"] >= PWR_TOUCH_HTTP_EVERY):
-            self.touch_http(now)
+            self.touch_http(now, PWR_TOUCH_HTTP_FIXTURE_IP)
         if t["state"] == "binding":
             if self.pair_after and now >= t["bind_at"] + self.pair_after:
                 self.link_peer(now)
@@ -1789,18 +1792,19 @@ class PowerMock:
         if t["peer"] and t["state"] in ("linked", "lost"):
             self.touch_limits_seen = True  # A linked Touch sends its cmd 3 limits within seconds; a lost link was linked before.
 
-    def touch_http(self, now: float) -> None:
-        """Records one HTTP contact of the Touch: a valid POST /cmd frame or a GET /get_power. It changes no ESP-NOW state, no
-        last_rx_s, and no peer."""
+    def touch_http(self, now: float, ip: str) -> None:
+        """Records one HTTP contact of the Touch from the learned client address. It changes no ESP-NOW state, no last_rx_s,
+        and no peer."""
+        if self.touch["http_ip"] is None or ip != self.touch["http_ip"]:
+            return
         self.touch["http_at"] = now
 
-    def touch_http_frame(self, raw: bytes) -> int:
+    def touch_http_frame(self, raw: bytes, ip: str) -> int:
         """Applies one POST /cmd body with the stock decode, table, and handler rules, and returns the stock handler result.
-        A body that decodes is an HTTP contact even when its handler refuses it."""
+        A body whose handler result is 0 teaches the Touch HTTP address and is an HTTP contact from that address."""
         cmd = pwr_aa_http_decode(raw)
         if cmd < 0:
             return -1
-        self.touch_http(self.now())
         result = pwr_http_handler_result(cmd, raw)
         if result != 0:
             return result
@@ -1838,6 +1842,8 @@ class PowerMock:
                 self.cfg["wifi"]["ssid"] = ssid.decode("utf-8", "replace")
                 self.cfg["wifi"]["password"] = password.decode("utf-8", "replace")
                 self.event("info", "Touch replaced the station credentials (not saved)")
+        self.touch["http_ip"] = ip  # The owner accepted the action: the address is learned now.
+        self.touch_http(self.now(), ip)
         return 0
 
     def touch_status_frame(self) -> bytes:
@@ -2061,7 +2067,8 @@ class PowerMock:
         self.relay = False if self.lockout else (boot == "on" or (boot == "last" and self.relay_last))
         self.usb1 = self.relay if p["usb1_follow"] else False
         t = self.touch
-        t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0, http_at=None)
+        t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0,
+                 http_at=None, http_ip=None)  # The learned HTTP address is boot-local, like the firmware state.
         self.touch_limits_seen = False  # The limits are RAM only; the Touch sends them again after it links.
         self.touch_limits = copy.deepcopy(PWR_TOUCH_LIMITS)  # The RAM limit bytes return to the fake fixture values.
         self.history = []  # The history ring is RAM only: it starts empty with the boot after the restart.
@@ -2628,8 +2635,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_stock_text(405, "Specified method is invalid for this resource", "text/plain")
                 elif u.path == "/get_power":
                     # The Panda Touch HTTP fallback status: the 67-byte cmd 1 frame from the fake state, with no cache header.
-                    # The request is an HTTP contact of the Touch. The mock does not model the UART or the meter status bits.
-                    m.touch_http(m.now())
+                    # The request is an HTTP contact only from the learned Touch address. The mock does not model the UART or
+                    # the meter status bits.
+                    m.touch_http(m.now(), self.client_address[0])
                     data = m.touch_status_frame()
                     self.send_response(200)
                     self.send_header("Content-Type", "application/octet-stream")
@@ -2675,7 +2683,7 @@ class Handler(BaseHTTPRequestHandler):
             # Both bodies use text/html and carry no cache header.
             with LOCK:
                 m.tick()
-                result = m.touch_http_frame(raw)
+                result = m.touch_http_frame(raw, self.client_address[0])
             return self.send_stock_text(200, "pwr_ok" if result == 0 else "pwr_failed", "text/html")
         if u.path in ("/api/settings", "/api/command") and not (m.safe_mode and u.path == "/api/settings"):
             settings = u.path == "/api/settings"  # True for the settings route.

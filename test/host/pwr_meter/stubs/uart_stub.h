@@ -20,5 +20,9 @@ void fake_uart_reply(uint8_t reg, const uint8_t *data, size_t len, int fail);
 unsigned fake_uart_reads(uint8_t reg);
 /** Returns the number of completed UART transactions (one write plus its optional read). */
 unsigned fake_uart_transactions(void);
+/** Holds the scripted reply: uart_get_buffered_data_len reports no byte until the hold is released. */
+void fake_uart_hold(bool hold);
+/** Largest timeout that uart_read_bytes received, in ticks. Reset by the test before a scenario. */
+extern uint32_t fake_uart_max_timeout;
 /** Copies the raw data bytes of the latest reply for reg. Returns the byte count. */
 size_t fake_uart_last_data(uint8_t reg, uint8_t out[4]);

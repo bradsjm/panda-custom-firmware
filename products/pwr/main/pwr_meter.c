@@ -84,26 +84,72 @@ esp_err_t pwr_meter_open(pwr_meter_t *m)
 
 bool pwr_meter_busy(const pwr_meter_t *m)
 {
-    return m->phase == PWR_METER_PHASE_INIT || (m->phase == PWR_METER_PHASE_POLL && m->step != 0);
+    return m->rx_wait || m->phase == PWR_METER_PHASE_INIT || (m->phase == PWR_METER_PHASE_POLL && m->step != 0);
 }
 
-/** Reads one register of len data bytes. Returns false on a timeout, a short reply, or a checksum fault. */
-static bool hlw_read(uint8_t reg, size_t len, uint32_t *value)
+/** Sends one read request. Returns false when the request could not be written. */
+static bool hlw_read_start(uint8_t reg)
 {
-    uint8_t req[2];                 /* Read request. */
-    uint8_t reply[PWR_HLW_REPLY_MAX]; /* Reply: data bytes and checksum. */
+    uint8_t req[2];                                 /* Read request. */
     size_t req_len = pwr_hlw_encode_read(reg, req); /* Request length. */
-    int got;                        /* Bytes received. */
 
     (void)uart_flush_input(PWR_METER_UART);
-    if (uart_write_bytes(PWR_METER_UART, req, req_len) != (int)req_len) {
-        return false;
+    return uart_write_bytes(PWR_METER_UART, req, req_len) == (int)req_len;
+}
+
+/** Result of one polled read. */
+typedef enum {
+    READ_PENDING = 0, /**< The reply is not complete yet. */
+    READ_OK,          /**< The reply decoded. */
+    READ_FAIL         /**< The deadline passed, the read was short, or the reply failed the checksum. */
+} read_result_t;
+
+/** Polls the outstanding read without waiting. The caller clears rx_wait on any result other than pending. */
+static read_result_t hlw_read_poll(pwr_meter_t *m, uint8_t reg, size_t len, uint32_t *value, int64_t now_us)
+{
+    uint8_t reply[PWR_HLW_REPLY_MAX]; /* Reply: data bytes and checksum. */
+    size_t have = 0;                  /* Bytes buffered by the driver. */
+    int got;                          /* Bytes read. */
+
+    if (now_us >= m->rx_deadline_us) {
+        return READ_FAIL; /* A reply that arrives after the deadline is not accepted late. */
     }
-    got = uart_read_bytes(PWR_METER_UART, reply, len + 1, pdMS_TO_TICKS(METER_TIMEOUT_MS));
+    if (uart_get_buffered_data_len(PWR_METER_UART, &have) != ESP_OK || have < len + 1) {
+        return READ_PENDING;
+    }
+    got = uart_read_bytes(PWR_METER_UART, reply, len + 1, 0);
     if (got != (int)(len + 1)) {
-        return false;
+        return READ_FAIL;
     }
-    return pwr_hlw_decode_reply(reg, reply, len + 1, len, value);
+    return pwr_hlw_decode_reply(reg, reply, len + 1, len, value) ? READ_OK : READ_FAIL;
+}
+
+/**
+ * Runs one read step without waiting. The first call sends the request and returns PENDING; later calls poll the
+ * driver buffer. READ_OK or READ_FAIL clears rx_wait, so the caller can continue with the existing result handling.
+ */
+static read_result_t read_step(pwr_meter_t *m, uint8_t reg, uint8_t len, uint32_t *value, int64_t now_us)
+{
+    read_result_t r; /* Result of this step. */
+
+    if (!m->rx_wait) {
+        if (!hlw_read_start(reg)) {
+            return READ_FAIL;
+        }
+        m->rx_wait = true;
+        m->rx_len = len;
+        m->rx_deadline_us = now_us + (int64_t)METER_TIMEOUT_MS * 1000;
+        return READ_PENDING;
+    }
+    if (m->rx_len != len) {
+        m->rx_wait = false;
+        return READ_FAIL; /* Not reachable: the step machine never changes the reply length while a read waits. */
+    }
+    r = hlw_read_poll(m, reg, len, value, now_us);
+    if (r != READ_PENDING) {
+        m->rx_wait = false;
+    }
+    return r;
 }
 
 /** Writes 1..4 data bytes to a register. Returns false when the frame could not be sent. */
@@ -152,11 +198,14 @@ static void init_fail(pwr_meter_t *m, const char *what)
     pwr_meter_init_failed(&m->init, now);
     m->phase = PWR_METER_PHASE_IDLE;
     m->step = 0;
+    m->rx_wait = false;
 }
 
 /** Runs one init step. Returns after one transaction. */
 static void init_step(pwr_meter_t *m)
 {
+    int64_t now = esp_timer_get_time(); /* Time of this step. */
+    read_result_t r;                    /* Result of a polled read. */
     size_t count = 0; /* Entries of the init table. */
     const pwr_hlw_init_reg_t *table = pwr_hlw_init_table(&count); /* Stock init registers. */
     uint32_t value = 0; /* Readback or coefficient value. */
@@ -198,12 +247,20 @@ static void init_step(pwr_meter_t *m)
         }
     } else if (s < coef_first) {
         i = s - read_first;
-        if (!hlw_read(table[i].reg, 2, &value) || !pwr_hlw_readback_ok(table[i].value, value)) {
+        r = read_step(m, table[i].reg, 2, &value, now);
+        if (r == READ_PENDING) {
+            return; /* Complete on a later step, without blocking. */
+        }
+        if (r == READ_FAIL || !pwr_hlw_readback_ok(table[i].value, value)) {
             init_fail(m, "register readback");
             return;
         }
     } else if (s == hf_step) {
-        if (!hlw_read(PWR_HLW_REG_HFCONST, 2, &value)) {
+        r = read_step(m, PWR_HLW_REG_HFCONST, 2, &value, now);
+        if (r == READ_PENDING) {
+            return;
+        }
+        if (r == READ_FAIL) {
             init_fail(m, "HFConst read");
             return;
         }
@@ -216,7 +273,11 @@ static void init_step(pwr_meter_t *m)
         uint16_t *dst[4] = {&m->coef.rms_iac, &m->coef.rms_uc, &m->coef.power_pac, &m->coef.energy_ac}; /* Targets. */
 
         i = s - coef_first;
-        if (!hlw_read(s_coef_reg[i], 2, &value)) {
+        r = read_step(m, s_coef_reg[i], 2, &value, now);
+        if (r == READ_PENDING) {
+            return;
+        }
+        if (r == READ_FAIL) {
             init_fail(m, "coefficient read");
             return;
         }
@@ -233,6 +294,7 @@ static void init_step(pwr_meter_t *m)
         m->fail_log = 0;
         m->phase = PWR_METER_PHASE_POLL;
         m->step = 0;
+        m->rx_wait = false;
         m->dead_cycles = 0;
         m->next_us = 0;
         ESP_LOGI(TAG, "meter initialized");
@@ -264,18 +326,24 @@ static bool finish_cycle(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample)
 static bool poll_step(pwr_meter_t *m, pwr_sample_t *sample)
 {
     const poll_step_t *p = &s_poll[m->step]; /* Register of this step. */
+    read_result_t r;                         /* Result of the polled read. */
     uint32_t raw = 0;                        /* Raw register value. */
     double value = 0;                        /* Converted value. */
     bool ok;                                 /* True while the read and conversion worked. */
     int64_t now;                             /* Completion time of the transaction. */
     pwr_field_t field = PWR_FIELD_COUNT;     /* Field fed by the step. */
 
-    if (m->step == 0) {
-        m->cycle_start_us = esp_timer_get_time();
+    now = esp_timer_get_time();
+    if (m->step == 0 && !m->rx_wait) {
+        m->cycle_start_us = now;
         m->cycle_reads = 0;
         pwr_meter_view_begin_cycle(&m->view);
     }
-    ok = hlw_read(p->reg, p->len, &raw);
+    r = read_step(m, p->reg, p->len, &raw, now);
+    if (r == READ_PENDING) {
+        return false; /* The owner keeps running; the reply is collected on a later step. */
+    }
+    ok = r == READ_OK;
     now = esp_timer_get_time();
     if (ok) {
         switch (p->reg) {

@@ -53,8 +53,10 @@ pwr_result_t pwr_control_command_async(pwr_cmd_kind_t kind, pwr_cmd_source_t sou
                                        bool have_seconds);
 /**
  * Requests the emergency off (P7). The event goes to the head of the one ring in the slot reserved from ordinary
- * events, so admission never waits for normal capacity, never times out, and never drops it. Returns 200 when applied,
- * or 503 with PWR_REASON_TIMEOUT when the transport wait for the applied result ended; the emergency then still applies.
+ * events and carries no applied-result ticket, so the request never waits for normal capacity or for a free ticket.
+ * The caller waits on the owner's emergency signal, not on a 10 ms poll. Returns 200 when the owner applied it while
+ * the logic was ready, 503 with PWR_REASON_NOT_READY when the logic was not ready, or 503 with PWR_REASON_TIMEOUT when
+ * the transport wait ended; a queued emergency then still applies.
  */
 pwr_result_t pwr_control_emergency(pwr_cmd_source_t source);
 /**
@@ -64,6 +66,8 @@ pwr_result_t pwr_control_emergency(pwr_cmd_source_t source);
 void pwr_control_settings_changed(void);
 /** Wakes the owner from an interrupt handler (the button edge). It never blocks. */
 void pwr_control_wake_from_isr(void);
+/** Wakes the owner from another task. Never blocks; the network manager uses it as its change callback. */
+void pwr_control_wake(void);
 /**
  * Runs the OTA request/acknowledgement handshake. The request is one event in arrival order in its own reserved tail
  * slot, so a full ordinary ring cannot lose it and an earlier command applies first. The caller waits for the applied
@@ -73,12 +77,12 @@ void pwr_control_wake_from_isr(void);
 void pwr_control_ota(bool active);
 /**
  * Copies one received Touch message into the one ordered ring. Called by the ESP-NOW receive callback: it allocates
- * nothing, touches no settings or outputs, and waits at most about 51 ms (the stock queue-send budget) for a free ring
- * slot, holding no lock while it waits. Returns ESP_OK, ESP_ERR_NO_MEM when the ordinary ring stays full for the whole
- * budget (the new message is dropped and counted), or ESP_ERR_INVALID_STATE for null metadata, an over-long message,
- * or a ring that does not exist.
+ * nothing and waits for no slot, holding no lock while it runs. Returns ESP_OK, ESP_ERR_NO_MEM when the ordinary ring
+ * is full (the new message is dropped and counted), or ESP_ERR_INVALID_STATE for null metadata, an over-long
+ * message, or a ring that does not exist.
  */
-esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx);
+esp_err_t pwr_control_touch_rx(const uint8_t source[6], const uint8_t destination[6], uint8_t channel, int8_t rssi,
+                               const uint8_t *data, uint16_t length, uint32_t generation);
 /** Counts one message that the receive callback dropped before the copy (null metadata or a bad length). */
 void pwr_control_touch_rx_drop(void);
 /** Reports that the ordered event ring exists, which the owner creates. Returns ESP_OK or ESP_ERR_NO_MEM. */
@@ -86,15 +90,15 @@ esp_err_t pwr_control_touch_rx_open(void);
 /**
  * Applies a fully received HTTP frame through the owner; 0 is stock success. Copies at most the first 260 initialized
  * backing bytes before admission, uses content_len & 0xff as the handler length, and waits for the generation-matched
- * applied result. A transport timeout answers -1 and leaves the frame queued. client_mac is the HTTP client's MAC
- * address (all zero when unknown): the frame counts as Touch presence only when it is the bound Touch's address.
+ * applied result. A transport timeout answers -1 and leaves the frame queued. client_ip is the HTTP client's IPv4
+ * address in network order (0 when unknown): a valid frame from that address teaches the Touch HTTP address.
  */
-int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, const uint8_t client_mac[6]);
+int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, uint32_t client_ip);
 /**
  * Builds an ordered HTTP status frame from the status barrier event; always writes 67 bytes. The request counts as
- * Touch presence only when client_mac is the bound Touch's address, so another client of /get_power is not the Touch.
+ * Touch presence only from the learned Touch HTTP address, so another client of /get_power is not the Touch.
  */
-void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], const uint8_t client_mac[6]);
+void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], uint32_t client_ip);
 /**
  * Records a successful explicit settings duration write, including an unchanged value. It admits one payload-free
  * duration event; when the owner applies it, it reloads the time left from the duration in the store, so the runtime

@@ -112,8 +112,6 @@ void pwr_logic_init(pwr_logic_t *l, const pwr_settings_t *settings, const pwr_bo
     if (r->runtime_state == PWR_REC_OK) {
         l->countdown.control = r->runtime.control;
         l->countdown.left_s = r->runtime.left_s;
-        l->bed_raw = r->runtime.bed_raw;
-        l->nozzle_raw = r->runtime.nozzle_raw;
     }
     if (r->trip_state == PWR_REC_OK) {
         l->lockout = true;
@@ -640,8 +638,8 @@ void pwr_runtime_encode(const pwr_runtime_t *r, uint8_t out[PWR_RUNTIME_BLOB_LEN
 {
     out[0] = PWR_RUNTIME_VERSION;
     out[1] = r->control;
-    out[2] = r->bed_raw;
-    out[3] = r->nozzle_raw;
+    out[2] = 0; /* The Touch limits are RAM only: the bytes stay reserved and always zero. */
+    out[3] = 0;
     out[4] = (uint8_t)(r->left_s & 0xFFu);
     out[5] = (uint8_t)((r->left_s >> 8) & 0xFFu);
     out[6] = (uint8_t)((r->left_s >> 16) & 0xFFu);
@@ -661,8 +659,6 @@ pwr_rec_state_t pwr_runtime_decode(const uint8_t *data, size_t n, pwr_runtime_t 
     }
     memset(&r, 0, sizeof(r));
     r.control = data[1];
-    r.bed_raw = data[2];
-    r.nozzle_raw = data[3];
     r.left_s = (uint32_t)data[4] | ((uint32_t)data[5] << 8) | ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
     *out = r;
     return PWR_REC_OK;

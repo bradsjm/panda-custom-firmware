@@ -105,6 +105,10 @@
 #define PWR_TOUCH_TX_RETRIES 3
 /** Number of immutably captured status replies that wait for their service tick. */
 #define PWR_TOUCH_STATUS_QUEUE 10
+/** Window in which the same command on the other transport is a duplicate, in microseconds. */
+#define PWR_TOUCH_DEDUP_US 500000LL
+/** Number of recent commands kept for cross-transport duplicate suppression. */
+#define PWR_TOUCH_DEDUP_SLOTS 4
 
 /** The one stored link state (S7). Values equal the stock wire states; LOST is not stored: linked and not
  * alive is a projection computed in pwr_touch_logic_snapshot. */
@@ -214,7 +218,8 @@ typedef enum {
     PWR_TOUCH_REASON_CRC,         /**< Rejected: CRC, or CRC bytes not present in the backing storage. */
     PWR_TOUCH_REASON_PAYLOAD,     /**< Rejected: payload length of a known command. */
     PWR_TOUCH_REASON_CREDENTIALS, /**< Rejected: unterminated credential strings. */
-    PWR_TOUCH_REASON_BIND_REPLY   /**< Admitted: a connect request or an advertisement-list append. */
+    PWR_TOUCH_REASON_BIND_REPLY,  /**< Admitted: a connect request or an advertisement-list append. */
+    PWR_TOUCH_REASON_DUPLICATE    /**< Ignored: the other transport applied the same command within 500 ms. */
 } pwr_touch_reason_t;
 
 /* ------------------------------------------------------------------------------------------
@@ -258,7 +263,6 @@ typedef struct {
     bool station_up;         /**< Station associated. */
     uint8_t legal[PWR_TOUCH_MAX_CHANNELS]; /**< Legal channels of the country, in ascending order. */
     uint8_t legal_count;     /**< Number of legal channels. */
-    bool conflict;           /**< Wi-Fi and the Touch channel differ and cannot coexist. */
     uint32_t record_generation; /**< Record request whose driver apply completed. */
     bool record_done;           /**< The record request reached a terminal driver result. */
     bool record_ok;             /**< Driver credential/channel application succeeded. */
@@ -272,8 +276,7 @@ typedef enum {
     PWR_TOUCH_EV_UNBIND,      /**< Local unbind. */
     PWR_TOUCH_EV_DONE,        /**< Completion of an effect. */
     PWR_TOUCH_EV_PREFERENCE,  /**< The link priority setting changed. It no longer drives stock link policy. */
-    PWR_TOUCH_EV_HTTP_FRAME,  /**< One raw AA frame from POST /cmd: rx.data and rx.length hold the frame, rx.arrival_us its arrival. It is an HTTP contact, not link presence. */
-    PWR_TOUCH_EV_HTTP_CONTACT /**< One /cmd or /get_power request: contact_us holds its arrival and rx.source the client MAC; it counts only from the bound peer. It is not link presence. */
+    PWR_TOUCH_EV_HTTP_CONTACT /**< One /get_power request: contact_us holds its arrival and contact_ip the client address; it counts only from the learned Touch address. It is not link presence. */
 } pwr_touch_event_kind_t;
 
 /** Effects whose completion the adapter reports. */
@@ -286,13 +289,31 @@ typedef enum {
 /** One input event. The payload member used follows the kind. */
 typedef struct {
     pwr_touch_event_kind_t kind;   /**< Event kind. */
-    pwr_touch_rx_t rx;             /**< PWR_TOUCH_EV_RX, or the frame of PWR_TOUCH_EV_HTTP_FRAME. */
+    pwr_touch_rx_t rx;             /**< PWR_TOUCH_EV_RX. */
     pwr_touch_net_t net;           /**< PWR_TOUCH_EV_NET. */
     pwr_touch_done_kind_t done;    /**< PWR_TOUCH_EV_DONE: effect kind. */
     bool ok;                       /**< PWR_TOUCH_EV_DONE: success. PWR_TOUCH_EV_PREFERENCE: prefer the Touch channel. */
     uint32_t generation;           /**< PWR_TOUCH_EV_DONE: generation the effect carried. */
     int64_t contact_us;            /**< PWR_TOUCH_EV_HTTP_CONTACT: arrival time of the request. */
+    uint32_t contact_ip;           /**< PWR_TOUCH_EV_HTTP_CONTACT: client IPv4 in network order, 0 unknown. */
 } pwr_touch_input_t;
+
+/** Transport that delivered one command frame. */
+typedef enum {
+    PWR_TOUCH_VIA_ENOW = 0, /**< ESP-NOW AA frame. */
+    PWR_TOUCH_VIA_HTTP      /**< POST /cmd body. */
+} pwr_touch_via_t;
+
+/** One recently applied command key for cross-transport duplicate suppression. */
+typedef struct {
+    bool used;       /**< The slot holds a key. */
+    bool matched;    /**< A copy arrived on the other transport and was suppressed. */
+    uint8_t via;     /**< Transport of the stored frame, a pwr_touch_via_t value. */
+    uint8_t cmd;     /**< AA command number. */
+    uint8_t n;       /**< Declared payload length. */
+    uint8_t crc[2];  /**< Low byte first CRC bytes of the frame. */
+    int64_t at_us;   /**< Arrival time of the stored frame. */
+} pwr_touch_recent_t;
 
 /** Message kinds the logic asks the adapter to send. */
 typedef enum {
@@ -327,8 +348,7 @@ typedef struct {
 /** Network manager request modes. They equal pd_net_touch_mode_t. */
 typedef enum {
     PWR_TOUCH_NET_RELEASE = 0,   /**< Remove every Touch constraint. */
-    PWR_TOUCH_NET_BIND,          /**< Exclusive binding on the requested channel. */
-    PWR_TOUCH_NET_BOUND          /**< Retained for compatibility; the stock linked state issues no request. */
+    PWR_TOUCH_NET_BIND           /**< Exclusive binding on the requested channel. */
 } pwr_touch_net_mode_t;
 
 /** Network manager request. The fields equal pd_net_touch_request_t. */
@@ -336,8 +356,6 @@ typedef struct {
     uint32_t generation;           /**< Request generation, answered in pwr_touch_net_t. */
     pwr_touch_net_mode_t mode;     /**< Mode. */
     uint8_t channel;               /**< Bind hop channel, 0 while the legal list is unknown. */
-    bool prefer_touch;             /**< Retained for compatibility; it no longer selects the stock channel. */
-    bool reconcile_ap;             /**< Retained for compatibility; unused by the stock bind sweep. */
 } pwr_touch_net_request_t;
 
 /** Owner action kinds decoded from a Touch command. */
@@ -352,7 +370,7 @@ typedef enum {
     PWR_TOUCH_ACT_CD_CONTROL,       /**< Raw stock countdown control value 0..255; above 3 is ignored by the setter. */
     PWR_TOUCH_ACT_LIMIT,            /**< Raw limit byte with its selector 0 or 1. */
     PWR_TOUCH_ACT_RECORD,           /**< Raw 103-byte link record body, with its transport sender. */
-    PWR_TOUCH_ACT_CREDENTIALS       /**< Cmd 8 credentials in record; the owner replaces saved credentials. */
+    PWR_TOUCH_ACT_CREDENTIALS       /**< Cmd 8 credentials in record; the owner saves them when no network is stored. */
 } pwr_touch_action_kind_t;
 
 /** One by-value action copied out of protocol dispatch. */
@@ -415,6 +433,12 @@ typedef struct {
     int64_t last_rx_us;            /**< Arrival time of the newest admitted message. */
     bool have_http;                /**< An HTTP contact arrived since boot. */
     int64_t http_last_us;          /**< Arrival time of the newest HTTP contact. */
+    uint32_t http_ip;              /**< Client IPv4 that the last accepted /cmd frame came from, network order. */
+    bool http_ip_known;            /**< http_ip holds an address. */
+    bool http_present;             /**< The HTTP contact is inside its presence window. */
+    bool http_pending;             /**< A valid POST /cmd frame waits for its owner result. */
+    uint32_t http_pending_ip;      /**< Client address to learn when the owner accepts that frame. */
+    int64_t http_pending_us;       /**< Arrival time of that frame. */
     bool boot_pending;             /**< Boot effects not yet emitted. */
     int64_t boot_us;               /**< Time of the boot effects. */
     uint32_t generation;           /**< Peer table generation published in completions. */
@@ -432,7 +456,6 @@ typedef struct {
     uint8_t net_channel;           /**< Radio channel of the latest network status. */
     bool station_up;               /**< Station associated, for the status reply send gate. */
     uint8_t station_channel;       /**< Associated station channel, 0 when unassociated. */
-    bool net_conflict;             /**< A Touch channel conflict was reported. */
     int64_t bind_start_us;         /**< Admission time of the bind window. */
     int64_t bind_deadline_us;      /**< End of the bind or hello window. */
     uint8_t hop_index;             /**< Position in the ascending cyclic country list. */
@@ -451,6 +474,9 @@ typedef struct {
     bool lost_reported;            /**< The three-strike lost flag is set. */
     int64_t probe_due_us;          /**< Time of the next probe. */
     bool prefer_touch;             /**< Retained preference, no longer selects the channel. */
+    pwr_touch_recent_t recent[PWR_TOUCH_DEDUP_SLOTS]; /**< Recent command keys, oldest overwritten first. */
+    uint8_t recent_next;           /**< Next slot to overwrite. */
+    pwr_touch_recent_t pending;    /**< Key of the last mapped command, stored when the owner accepts it. */
 } pwr_touch_logic_t;
 
 /* ------------------------------------------------------------------------------------------
@@ -508,20 +534,32 @@ void pwr_touch_logic_init(pwr_touch_logic_t *s, const pwr_touch_peer_t *stored_o
 void pwr_touch_logic_set_own(pwr_touch_logic_t *s, const uint8_t addr[6]);
 /**
  * Handles one event. out is cleared first. A rejected message changes no link state and fills only out->diag.
- * An HTTP frame or contact records the HTTP diagnostic time only: it never changes the ESP-NOW link.
+ * An HTTP contact records the presence time only: it never changes the ESP-NOW link.
  */
 void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event, int64_t now_us,
                            pwr_touch_effects_t *out);
 /**
- * Handles one raw HTTP AA frame without copying it. available is the number of initialized bytes and the stock
- * parser receives (uint8_t)available as the logical frame length. It changes no link state and sends nothing.
+ * Handles one raw HTTP AA frame without copying it. available is the number of initialized bytes and frame_len is
+ * the stock logical length (content_len & 0xFF). A valid frame whose handler result is 0 from a known client address
+ * becomes the learned Touch HTTP address and an HTTP contact. It changes no link state and sends nothing.
  */
-void pwr_touch_logic_http_frame(pwr_touch_logic_t *s, const uint8_t *frame, size_t available, int64_t arrival_us,
-                                pwr_touch_effects_t *out);
-/** Runs every due timer once, including the advertisement hop, hello, loss, probes, and keepalive. */
+void pwr_touch_logic_http_frame(pwr_touch_logic_t *s, const uint8_t *frame, size_t available, uint8_t frame_len,
+                                uint32_t client_ip, int64_t arrival_us, pwr_touch_effects_t *out);
+/**
+ * Commits or discards the duplicate key and the HTTP identity of the last mapped action. Only an action that the owner
+ * applied with result 0 stores its key, becomes the learned Touch HTTP address, and counts as an HTTP contact. A
+ * refused action stores and learns nothing, so the copy on the other transport can still apply. Owner task only.
+ * Returns effects through out, which the caller cleared.
+ */
+void pwr_touch_logic_action_commit(pwr_touch_logic_t *s, bool accepted, pwr_touch_effects_t *out);
+/** Runs every due timer once, including the advertisement hop, hello, loss, probes, keepalive, and HTTP presence. */
 void pwr_touch_logic_tick(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t *out);
-/** Returns the earliest due time, or INT64_MAX when no timer runs. */
+/** Returns the earliest due time, or INT64_MAX when no timer runs. Includes the HTTP presence deadline. */
 int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s);
+/** Returns the time at which the HTTP presence ends, or INT64_MAX when the presence is not set. */
+int64_t pwr_touch_logic_http_deadline(const pwr_touch_logic_t *s);
+/** Clears the HTTP presence once its window ended. Returns true on the transition, so the caller publishes once. */
+bool pwr_touch_logic_http_expire(pwr_touch_logic_t *s, int64_t now_us);
 /** Copies the state for publication. A linked but not alive link reports LINKED with reachable false. */
 void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_touch_snapshot_t *out);
 /**

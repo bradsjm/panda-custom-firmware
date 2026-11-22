@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -63,6 +64,18 @@ typedef struct httpd_req {
     size_t hdr_count;            /**< Number of extra headers. */
     unsigned sends;              /**< Response send calls. */
 } httpd_req_t;
+
+/** One route table entry, with the fields that the compiled product files initialize. */
+typedef struct httpd_uri {
+    const char *uri;                     /**< Path pattern. */
+    httpd_method_t method;               /**< Method. */
+    esp_err_t (*handler)(httpd_req_t *r); /**< Handler. */
+    void *user_ctx;                      /**< Handler context. */
+    bool is_websocket;                   /**< True for a WebSocket route. */
+    bool handle_ws_control_frames;       /**< Hand the WebSocket control frames to the handler. */
+    const char *supported_subprotocol;   /**< WebSocket subprotocol. */
+    void *ws_post_handshake_cb;          /**< WebSocket post-handshake callback. */
+} httpd_uri_t;
 
 /** Number of response sends since the test reset it: an owner fake checks that the reply starts after application. */
 extern unsigned httpd_test_sends;

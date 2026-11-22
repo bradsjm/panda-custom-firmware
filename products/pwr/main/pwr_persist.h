@@ -73,6 +73,16 @@ pwr_write_plan_t pwr_persist_due(const pwr_persist_state_t *s, int64_t now_us, b
 void pwr_persist_energy_reset(pwr_persist_state_t *s, int64_t now_us);
 /** True while an armed zero write has not retired. */
 bool pwr_persist_energy_reset_pending(const pwr_persist_state_t *s);
+/**
+ * Requests one named-key write or erase. A request replaces the pending operation of the same key and increments its
+ * generation; it is due now, unless an earlier attempt of that key failed, in which case the retry time stays. An OTA
+ * gate never delays a named key.
+ */
+void pwr_persist_slot_request(pwr_persist_state_t *s, pwr_slot_t slot, bool erase, int64_t now_us);
+/** Cancels a pending named-key operation. A write already in flight still completes and is ignored. */
+void pwr_persist_slot_cancel(pwr_persist_state_t *s, pwr_slot_t slot);
+/** True while the named key has no failed attempt: the last attempt succeeded, or none ran. */
+bool pwr_persist_slot_ok(const pwr_persist_state_t *s, pwr_slot_t slot);
 /** Returns the plan of an explicit energy reset (value zero). It does not depend on the due state. */
 pwr_write_plan_t pwr_persist_energy_reset_plan(const pwr_persist_state_t *s);
 /**

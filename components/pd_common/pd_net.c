@@ -18,10 +18,10 @@
  * One task ("pd_net") evaluates the rules once per second and runs all Wi-Fi mode changes.
  * Event handlers only record facts and wake the task. Public functions never block on Wi-Fi.
  *
- * Touch policy (power family only): the Panda Touch link asks through pd_net_touch_request() for exclusive binding
- * channels or for a preferred channel. The manager task alone then quiesces the station, changes the radio channel,
- * scans for the saved network, pins the BSSID and channel of the strongest matching access point on the Touch
- * channel, and reports conflicts. The decisions are in the pure pd_net_policy.c. Light builds do not compile it.
+ * Touch policy (power family only): the Panda Touch link asks through pd_net_touch_request() for exclusive binding on
+ * one channel. The manager task alone then quiesces the station and moves the radio to that channel. A bound Touch
+ * never changes the station: the firmware does not scan, pin, or disconnect a connected station. The decisions are in
+ * the pure pd_net_policy.c. Light builds do not compile it.
  *
  * Captive DNS: the "ps_dns" task exists only while the hotspot runs. Only the startup code and then the
  * manager task start or stop it. The hotspot-on path starts it, the hotspot-off path stops it before the
@@ -71,6 +71,9 @@ static const char *TAG = "ps_net";
 #define SCAN_TRIES 10
 /** DHCP server option value that offers the DNS server address (OFFER_DNS in dhcpserver.h). */
 #define DHCPS_OFFER_DNS 0x02
+/** Longest wait of a radio hold for a running manager pass, in milliseconds. One pass can sleep 500 ms before a
+ * settings apply. */
+#define RADIO_HOLD_WAIT_MS 2000
 
 /** Lock for every shared variable below. Held only for short copies. */
 static SemaphoreHandle_t s_lock;
@@ -80,8 +83,6 @@ static SemaphoreHandle_t s_pass_lock;
 static bool s_radio_hold;
 /** Set before a hold waits for s_pass_lock, so a running pass stops before any disruptive call. */
 static atomic_bool s_hold_req;
-/** True while a manager pass runs: an upload that arrives then is refused, because the pass may move the radio. */
-static atomic_bool s_in_pass;
 /** Default station network interface. */
 static esp_netif_t *s_sta_netif;
 /** Default hotspot network interface. */
@@ -108,6 +109,8 @@ static char s_mac_id[13];
 static volatile bool s_sta_up;
 /** Station IPv4 address text, empty when not connected. */
 static char s_sta_ip[PD_LEN_IP];
+/** Signal strength of the associated station in dBm, 0 when not associated. Under s_lock. */
+static int8_t s_sta_rssi;
 /** Last join failure in plain words, empty when none. */
 static char s_sta_error[48];
 /** True while a join attempt is running and has no IP yet. */
@@ -156,68 +159,30 @@ static size_t s_scan_n;
 #ifdef PD_FAMILY_POWER
 /** True after the held-back background join was logged, so the line appears once per hold (manager task only). */
 static bool s_gate_logged;
-/** Largest number of access points kept from one directed policy scan. */
-#define PD_TSCAN_MAX 12
-/** A directed policy scan is abandoned after this time, in microseconds. */
-#define PD_TSCAN_TIMEOUT_US (10LL * 1000000LL)
-/** A selection result stays usable for the next join for this long, in microseconds. */
-#define PD_TDEC_FRESH_US (5LL * 1000000LL)
 
 _Static_assert((int)PD_NET_TOUCH_RELEASE == (int)PD_NETPOL_MODE_RELEASE &&
-                  (int)PD_NET_TOUCH_BIND == (int)PD_NETPOL_MODE_BIND &&
-                  (int)PD_NET_TOUCH_BOUND == (int)PD_NETPOL_MODE_BOUND,
+                  (int)PD_NET_TOUCH_BIND == (int)PD_NETPOL_MODE_BIND,
                   "pd_net_touch_mode_t must match pd_netpol_mode_t");
-
-/** State of the directed policy scan. */
-enum {
-    TSCAN_IDLE = 0, /**< No policy scan. */
-    TSCAN_RUN,      /**< The driver scans for the saved network. */
-    TSCAN_DONE,     /**< Results wait in s_tscan_ap. */
-};
 
 /** Latest request of the Touch link. Under s_lock. */
 static pd_net_touch_request_t s_treq;
 /** Touch channel manager state. Under s_lock. */
 static pd_netpol_mgr_t s_tmgr;
-/** True while a one-shot reconciliation is requested. Under s_lock. */
-static bool s_trec_pending;
-/** True when the pending reconciliation ignores the rate limit. Under s_lock. */
-static bool s_trec_force;
-/** esp_timer time before which an unforced reconciliation does not start. Under s_lock. */
-static int64_t s_trec_next_us;
-/** Directed policy scan state, one of the TSCAN_ values. Under s_lock. */
-static int s_tscan;
-/** True when the finished policy scan serves a reconciliation, false when it serves a join. Under s_lock. */
-static bool s_tscan_reconcile;
-/** esp_timer time when the policy scan started. Under s_lock. */
-static int64_t s_tscan_us;
-/** Results of the policy scan. Written by the event task before TSCAN_DONE, read by the manager task after it. */
-static pd_netpol_ap_t s_tscan_ap[PD_TSCAN_MAX];
-/** Number of valid entries in s_tscan_ap. */
-static size_t s_tscan_n;
-/** Last selection result. Under s_lock. */
-static pd_netpol_decision_t s_tdec;
-/** True while s_tdec waits for the next join. Under s_lock. */
-static bool s_tdec_fresh;
-/** esp_timer time of s_tdec. Under s_lock. */
-static int64_t s_tdec_us;
-/** True when the last selection found a channel conflict. Under s_lock. */
-static bool s_tconflict;
-/** True when the last selection holds the Touch channel instead of joining. Under s_lock. */
-static bool s_thold;
-/** True when the next join is pinned to s_tpin_bssid and s_tpin_channel. Under s_lock. */
-static bool s_tpin_valid;
-/** BSSID of the pinned access point. Never leaves this module. Under s_lock. */
-static uint8_t s_tpin_bssid[6];
-/** Channel of the pinned access point. Under s_lock. */
-static uint8_t s_tpin_channel;
+/** Channel of the associated station, 0 when not associated. Under s_lock. */
+static uint8_t s_sta_channel;
+/** Primary channel of the radio, 0 when unknown. Under s_lock. */
+static uint8_t s_radio_channel;
+/** Legal channels of the country setting. Under s_lock. */
+static uint8_t s_tlegal[PD_NETPOL_CH_MAX];
+/** Number of entries in s_tlegal. Under s_lock. */
+static uint8_t s_tlegal_n;
+/** Change callback of the power extension, set once by the owner. */
+static void (*s_touch_notify)(void);
 
 /** One accepted stock record waiting for the network owner. Under s_lock. */
 typedef struct {
     bool pending;        /**< A request waits for an idle station. */
     uint32_t generation; /**< Generation that the completion publishes. */
-    char ssid[33];       /**< Station SSID from the record. */
-    char password[65];   /**< Station password from the record. */
     uint8_t channel;     /**< Station channel from record byte 108. */
 } touch_record_req_t;
 
@@ -235,12 +200,8 @@ static void touch_record_apply_tick(int64_t now_us);
 
 /** Reports whether exclusive binding owns the radio. Defined with the Touch policy code. */
 static bool touch_bind_active(void);
-/** Reports whether a user scan must not start now. Defined with the Touch policy code. */
-static bool touch_scan_blocked(void);
-/** Reads a finished policy scan from the driver. Defined with the Touch policy code. */
-static void touch_scan_collect(void);
-/** Returns the hotspot channel: the Touch channel while it holds the radio, else fallback. Defined with the Touch policy code. */
-static uint8_t touch_ap_channel(uint8_t fallback);
+/** Publishes a network change to the registered extension callback. Defined with the Touch policy code. */
+static void touch_notify(void);
 #endif
 
 /* ------------------------------------------------------------------------------------------
@@ -338,15 +299,6 @@ static bool sta_configure(const pd_settings_t *c)
     wc.sta.pmf_cfg.capable = true;
     wc.sta.pmf_cfg.required = false;
     wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-#ifdef PD_FAMILY_POWER
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (s_tpin_valid) { /* Touch policy: join only this access point on this channel. */
-        wc.sta.bssid_set = true;
-        memcpy(wc.sta.bssid, s_tpin_bssid, sizeof(wc.sta.bssid));
-        wc.sta.channel = s_tpin_channel;
-    }
-    xSemaphoreGive(s_lock);
-#endif
     if (c->sta_ssid[0] != '\0') { /* The driver rejects an empty SSID. */
         err = esp_wifi_set_config(WIFI_IF_STA, &wc);
         if (err != ESP_OK) {
@@ -426,7 +378,11 @@ static void ap_set(bool on, const pd_settings_t *c)
     memcpy(wc.ap.password, c->ap_pass, strnlen(c->ap_pass, sizeof(wc.ap.password)));
     wc.ap.channel = 1;
 #ifdef PD_FAMILY_POWER
-    wc.ap.channel = touch_ap_channel(wc.ap.channel);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_radio_channel >= 1 && s_radio_channel <= PD_NETPOL_CH_MAX) {
+        wc.ap.channel = s_radio_channel; /* Keep the channel that the Touch link uses: the hotspot must not move it. */
+    }
+    xSemaphoreGive(s_lock);
 #endif
     wc.ap.max_connection = 4;
     wc.ap.authmode = strlen(c->ap_pass) >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
@@ -442,6 +398,9 @@ static void ap_set(bool on, const pd_settings_t *c)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_ap_on = true;
+#ifdef PD_FAMILY_POWER
+    s_radio_channel = wc.ap.channel; /* The hotspot moves the unassociated radio to its channel. */
+#endif
     s_ap_quiet_us = esp_timer_get_time();
     xSemaphoreGive(s_lock);
     pd_log_event(PD_LOG_INFO, "Hotspot on: %s at %s", c->ap_ssid, ap_ip_text(c));
@@ -451,6 +410,11 @@ static void ap_set(bool on, const pd_settings_t *c)
 /** Returns true when the hotspot should run now under the rules in the file header. */
 static bool ap_wanted(const pd_settings_t *c, int64_t now)
 {
+#ifdef PD_FAMILY_POWER
+    if (touch_bind_active()) {
+        return false; /* The bind lease owns the radio: the hotspot stays off for the window. */
+    }
+#endif
     bool configured = c->sta_ssid[0] != '\0'; /* A station SSID is stored. */
     bool force;                               /* The button forced the hotspot. */
     bool up;                                  /* Station has an IP. */
@@ -615,8 +579,8 @@ static void scan_try_start(void)
         return;
     }
 #ifdef PD_FAMILY_POWER
-    if (touch_scan_blocked()) {
-        return; /* The request waits until binding or the policy scan ends. */
+    if (touch_bind_active()) {
+        return; /* The request waits until binding ends. */
     }
 #endif
     memset(&sc, 0, sizeof(sc));
@@ -664,7 +628,11 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         snprintf(ssid, sizeof(ssid), "%s", s_cfg.sta_ssid);
         s_sta_up = false;
         s_sta_ip[0] = '\0';
+        s_sta_rssi = 0;
         s_connecting = false;
+#ifdef PD_FAMILY_POWER
+        s_sta_channel = 0;
+#endif
         if (s_down_since_us == 0) {
             s_down_since_us = now;
         }
@@ -678,12 +646,6 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             s_retry_at_us = now + (int64_t)s_backoff_ms * 1000;
             s_backoff_ms = (s_backoff_ms * 2 > BACKOFF_MAX_MS) ? BACKOFF_MAX_MS : s_backoff_ms * 2;
         }
-#ifdef PD_FAMILY_POWER
-        if (!self && s_tpin_valid) { /* A stale pin must not survive a lost link: the next join selects again. */
-            s_tpin_valid = false;
-            s_sta_reconfig = true;
-        }
-#endif
         xSemaphoreGive(s_lock);
         if (!self && was_up) {
             pd_log_event(PD_LOG_WARN, "Lost Wi-Fi %s", ssid);
@@ -692,26 +654,29 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         }
         pd_state_touch();
         wake_task();
+#ifdef PD_FAMILY_POWER
+        touch_notify();
+#endif
         break;
     }
+#ifdef PD_FAMILY_POWER
+    case WIFI_EVENT_STA_CONNECTED: {
+        const wifi_event_sta_connected_t *d = data; /* Connection details. */
+
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_sta_channel = d->channel;
+        s_radio_channel = d->channel;
+        xSemaphoreGive(s_lock);
+        touch_notify();
+        break;
+    }
+#endif
     case WIFI_EVENT_SCAN_DONE: {
         bool expected; /* True when a scan of ours is running. */
-#ifdef PD_FAMILY_POWER
-        bool policy;   /* True when the directed policy scan of the Touch link ran. */
-#endif
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
         expected = s_scan_busy && !s_scan_want;
-#ifdef PD_FAMILY_POWER
-        policy = s_tscan == TSCAN_RUN;
-#endif
         xSemaphoreGive(s_lock);
-#ifdef PD_FAMILY_POWER
-        if (policy) {
-            touch_scan_collect();
-            break;
-        }
-#endif
         if (expected) {
             scan_collect();
         }
@@ -753,6 +718,9 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
         xSemaphoreGive(s_lock);
         pd_log_event(PD_LOG_INFO, "Joined Wi-Fi %s as %s", ssid, ip);
         wake_task();
+#ifdef PD_FAMILY_POWER
+        touch_notify();
+#endif
     } else if (id == IP_EVENT_STA_LOST_IP) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_sta_up = false;
@@ -761,6 +729,9 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
             s_down_since_us = esp_timer_get_time();
         }
         xSemaphoreGive(s_lock);
+#ifdef PD_FAMILY_POWER
+        touch_notify();
+#endif
         pd_log_event(PD_LOG_WARN, "Lost the Wi-Fi address");
         wake_task();
     }
@@ -810,6 +781,30 @@ static void sta_restart(void)
     pd_state_touch();
 }
 
+/**
+ * Refreshes the cached station signal for every family, and for the power family its channel. The manager task runs
+ * this once per pass, so the status calls make no driver call and no lock is held during one.
+ */
+static void station_cache_refresh(void)
+{
+    bool up;             /* Station has an IP. */
+    wifi_ap_record_t ap; /* Current access point. */
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    up = s_sta_up;
+    xSemaphoreGive(s_lock);
+    if (!up || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_sta_rssi = ap.rssi;
+#ifdef PD_FAMILY_POWER
+    s_sta_channel = ap.primary;
+    s_radio_channel = ap.primary;
+#endif
+    xSemaphoreGive(s_lock);
+}
+
 #ifdef PD_FAMILY_POWER
 /* ------------------------------------------------------------------------------------------
  * Touch channel and access-point policy (power family)
@@ -823,7 +818,6 @@ static pd_netpol_request_t touch_req_locked(void)
     r.generation = s_treq.generation;
     r.mode = (pd_netpol_mode_t)s_treq.mode;
     r.channel = s_treq.channel;
-    r.prefer_touch = s_treq.prefer_touch;
     return r;
 }
 
@@ -837,28 +831,6 @@ static bool touch_bind_active(void)
     return bind;
 }
 
-static bool touch_scan_blocked(void)
-{
-    bool blocked; /* Binding or a policy scan owns the scanner. */
-
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    blocked = s_treq.mode == PD_NET_TOUCH_BIND || s_tscan == TSCAN_RUN;
-    xSemaphoreGive(s_lock);
-    return blocked;
-}
-
-static uint8_t touch_ap_channel(uint8_t fallback)
-{
-    uint8_t ch = fallback; /* Channel to use. */
-
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (s_treq.mode != PD_NET_TOUCH_RELEASE && s_treq.channel != 0 && !s_sta_up) {
-        ch = s_treq.channel; /* The radio sits on the Touch channel, so the hotspot shares it. */
-    }
-    xSemaphoreGive(s_lock);
-    return ch;
-}
-
 /** Fills out with the legal channels of the country setting. Returns the count. */
 static size_t touch_legal(uint8_t out[PD_NETPOL_CH_MAX])
 {
@@ -870,472 +842,143 @@ static size_t touch_legal(uint8_t out[PD_NETPOL_CH_MAX])
     return pd_netpol_legal_channels(country.schan, country.nchan, out);
 }
 
-/** Returns the primary channel of the radio, 0 when unknown. */
-static uint8_t touch_radio_channel(void)
+/** Refreshes the cached legal channel list. Manager task only. */
+static void touch_legal_cache(void)
 {
-    uint8_t primary = 0;          /* Primary channel. */
-    wifi_second_chan_t second;    /* Secondary channel, unused. */
+    uint8_t legal[PD_NETPOL_CH_MAX]; /* Legal channels of the country setting. */
+    uint8_t n;                       /* Number of legal channels. */
 
-    if (esp_wifi_get_channel(&primary, &second) != ESP_OK) {
-        return 0;
-    }
-    return primary;
-}
-
-/** Returns the channel of the associated station, 0 when it is not up. */
-static uint8_t touch_sta_channel(bool up)
-{
-    wifi_ap_record_t ap; /* Current access point. */
-
-    if (up && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-        return ap.primary;
-    }
-    return 0;
-}
-
-/** Delays the next join by the current backoff and doubles it, as a failed join does. */
-static void touch_backoff(int64_t now)
-{
+    n = (uint8_t)touch_legal(legal); /* Driver call outside the lock. */
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_retry_at_us = now + (int64_t)s_backoff_ms * 1000;
-    s_backoff_ms = (s_backoff_ms * 2 > BACKOFF_MAX_MS) ? BACKOFF_MAX_MS : s_backoff_ms * 2;
+    s_tlegal_n = n;
+    memcpy(s_tlegal, legal, sizeof(s_tlegal));
     xSemaphoreGive(s_lock);
 }
 
-/** Starts a directed scan for the saved network. Returns false when the driver refuses. */
-static bool touch_scan_start(const pd_settings_t *c, bool for_reconcile, int64_t now)
+/** Publishes a network change to the registered extension callback. Called without s_lock. */
+static void touch_notify(void)
 {
-    ESP_LOGI(TAG, "Touch policy scan starts (%s)", for_reconcile ? "reconcile" : "join");
-    wifi_scan_config_t sc;           /* Scan parameters. */
-    uint8_t ssid[PD_LEN_SSID];       /* Saved network name for the driver. */
-    esp_err_t err;                   /* Result of the driver call. */
-
-    memset(&sc, 0, sizeof(sc));
-    memset(ssid, 0, sizeof(ssid));
-    memcpy(ssid, c->sta_ssid, strnlen(c->sta_ssid, sizeof(ssid) - 1));
-    sc.ssid = ssid;
-    sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_tscan = TSCAN_RUN; /* Set first: the done event can arrive before the call returns. */
-    s_tscan_reconcile = for_reconcile;
-    s_tscan_us = now;
-    xSemaphoreGive(s_lock);
-    err = esp_wifi_scan_start(&sc, false);
-    if (err != ESP_OK) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tscan = TSCAN_IDLE;
-        xSemaphoreGive(s_lock);
-        ESP_LOGW(TAG, "policy scan start failed: %s", esp_err_to_name(err));
-        return false;
+    if (s_touch_notify != NULL) {
+        s_touch_notify();
     }
-    return true;
 }
 
-static void touch_scan_collect(void)
+void pd_net_touch_set_notify(void (*fn)(void))
 {
-    uint16_t n = 0;           /* Number of access points the driver holds. */
-    wifi_ap_record_t *raw;    /* Raw records from the driver. */
-    size_t count = 0;         /* Entries kept. */
-    size_t i;                 /* Raw record index. */
-    bool pass_set;            /* The saved network has a password. */
-
-    esp_wifi_scan_get_ap_num(&n);
-    if (n > PD_TSCAN_MAX) {
-        n = PD_TSCAN_MAX;
-    }
-    raw = calloc(PD_TSCAN_MAX, sizeof(*raw));
-    if (raw == NULL || esp_wifi_scan_get_ap_records(&n, raw) != ESP_OK) {
-        n = 0;
-        esp_wifi_clear_ap_list();
-    }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    pass_set = s_cfg.sta_pass[0] != '\0';
-    xSemaphoreGive(s_lock);
-    for (i = 0; i < n && raw != NULL; i++) {
-        pd_netpol_ap_t *a = &s_tscan_ap[count]; /* Entry under construction. */
-
-        memset(a, 0, sizeof(*a));
-        memcpy(a->ssid, raw[i].ssid, sizeof(a->ssid) - 1);
-        memcpy(a->bssid, raw[i].bssid, sizeof(a->bssid));
-        a->channel = raw[i].primary;
-        a->rssi = raw[i].rssi;
-        a->compatible = !pass_set || raw[i].authmode >= WIFI_AUTH_WPA_PSK; /* The station threshold of sta_configure(). */
-        count++;
-    }
-    free(raw);
-    s_tscan_n = count;
-    ESP_LOGI(TAG, "Touch policy scan found %u access point(s) with the saved network name", (unsigned)count);
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_tscan = TSCAN_DONE;
-    xSemaphoreGive(s_lock);
-    wake_task();
+    s_touch_notify = fn; /* Written once by the power owner before any Touch request; never cleared. */
 }
 
-/** Stores a selection result as the conflict state and as the decision for the next join. */
-static void touch_store_decision(const pd_netpol_decision_t *d, int64_t now)
-{
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_tdec = *d;
-    s_tdec_fresh = true;
-    s_tdec_us = now;
-    s_tconflict = d->conflict;
-    s_thold = d->action == PD_NETPOL_JOIN_HOLD;
-    xSemaphoreGive(s_lock);
-    pd_state_touch();
-}
-
-/** Applies a selection to the next join. Returns true when the normal join may start now. */
-static bool touch_apply_decision(const pd_settings_t *c, const pd_netpol_decision_t *d, int64_t now)
-{
-    if (d->action == PD_NETPOL_JOIN_PIN) {
-        ESP_LOGI(TAG, "Touch join decision: access point on channel %u", (unsigned)d->channel);
-    } else if (d->action == PD_NETPOL_JOIN_HOLD) {
-        ESP_LOGI(TAG, "Touch join decision: hold%s", d->not_found ? " (network not found)" : " (no access point on the Touch channel)");
-    } else {
-        ESP_LOGI(TAG, "Touch join decision: normal join%s", d->not_found ? " (network not found)" : (d->conflict ? " (conflict)" : ""));
-    }
-    if (d->action == PD_NETPOL_JOIN_HOLD) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tpin_valid = false;
-        if (d->not_found) {
-            snprintf(s_sta_error, sizeof(s_sta_error), "Network not found");
-        }
-        xSemaphoreGive(s_lock);
-        touch_backoff(now); /* The next policy scan follows the normal backoff. */
-        return false;
-    }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_tpin_valid = d->action == PD_NETPOL_JOIN_PIN;
-    if (s_tpin_valid) {
-        memcpy(s_tpin_bssid, d->bssid, sizeof(s_tpin_bssid));
-        s_tpin_channel = d->channel;
-    }
-    xSemaphoreGive(s_lock);
-    if (!sta_configure(c)) { /* Also clears an older pin from the driver when the join is not pinned. */
-        touch_backoff(now);
-        return false;
-    }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_sta_reconfig = false;
-    xSemaphoreGive(s_lock);
-    return true;
-}
 
 /**
- * Decides whether a due join may start under the Touch policy. Returns true when the normal join logic may start it.
- * A join waits for a directed scan, then pins the strongest matching access point on the Touch channel.
- */
-static bool touch_join_decide(const pd_settings_t *c, int64_t now)
-{
-    pd_netpol_request_t req;   /* Latest request. */
-    pd_netpol_decision_t d;    /* Selection result. */
-    int state;                 /* Policy scan state. */
-    bool pin;                  /* A pin is already set. */
-    bool fresh;                /* A recent selection waits for this join. */
-    int64_t scan_us;           /* Policy scan start time. */
-
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    req = touch_req_locked();
-    state = s_tscan;
-    pin = s_tpin_valid;
-    fresh = s_tdec_fresh && (now - s_tdec_us) < PD_TDEC_FRESH_US;
-    scan_us = s_tscan_us;
-    d = s_tdec;
-    xSemaphoreGive(s_lock);
-
-    if (req.mode != PD_NETPOL_MODE_BOUND) {
-        return false; /* Binding: no join. */
-    }
-    if (pin) {
-        return true; /* A reconciliation already chose the access point. */
-    }
-    if (fresh) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tdec_fresh = false;
-        xSemaphoreGive(s_lock);
-        return touch_apply_decision(c, &d, now);
-    }
-    if (state == TSCAN_DONE) {
-        pd_netpol_select(s_tscan_ap, s_tscan_n, c->sta_ssid, req.channel, req.prefer_touch, &d);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tscan = TSCAN_IDLE;
-        xSemaphoreGive(s_lock);
-        touch_store_decision(&d, now);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tdec_fresh = false;
-        xSemaphoreGive(s_lock);
-        return touch_apply_decision(c, &d, now);
-    }
-    if (state == TSCAN_RUN) {
-        if ((now - scan_us) > PD_TSCAN_TIMEOUT_US) {
-            xSemaphoreTake(s_lock, portMAX_DELAY);
-            s_tscan = TSCAN_IDLE;
-            xSemaphoreGive(s_lock);
-            esp_wifi_scan_stop();
-            touch_backoff(now);
-        }
-        return false;
-    }
-    if (!touch_scan_start(c, false, now)) {
-        touch_backoff(now);
-    }
-    return false;
-}
-
-/** Marks a due join as started, as the normal join logic does. Returns the cause text for the log. */
-static const char *touch_join_commit(int64_t now)
-{
-    const char *cause; /* Cause of the join. */
-
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    cause = s_join_now ? s_join_cause : "background";
-    s_connecting = true;
-    s_join_now = false;
-    s_conn_start_us = now;
-    s_self_disc = false;
-    xSemaphoreGive(s_lock);
-    return cause;
-}
-
-/** Runs the reconciliation of a linked station with the Touch channel: scan, then stay, reconnect pinned, or drop. With Wi-Fi priority (prefer_touch false) the association stays. up and connecting are captured together under the lock. */
-static void touch_reconcile(const pd_settings_t *c, const pd_netpol_request_t *req, bool up, bool connecting,
-                            uint8_t sta_channel, int64_t now)
-{
-    bool pending;             /* A reconciliation is requested. */
-    bool force;               /* The request ignores the rate limit. */
-    int64_t next_us;          /* Earliest time of an unforced reconciliation. */
-    int state;                /* Policy scan state. */
-    bool for_reconcile;       /* The finished scan serves a reconciliation. */
-    int64_t scan_us;          /* Policy scan start time. */
-    pd_netpol_decision_t d;   /* Selection result. */
-    pd_netpol_rec_t rec;      /* Reconciliation result. */
-    pd_netpol_pass_t pass;    /* Decision of this pass. */
-
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    pending = s_trec_pending;
-    force = s_trec_force;
-    next_us = s_trec_next_us;
-    state = s_tscan;
-    for_reconcile = s_tscan_reconcile;
-    scan_us = s_tscan_us;
-    xSemaphoreGive(s_lock);
-
-    if (state == TSCAN_DONE && for_reconcile) {
-        pd_netpol_select(s_tscan_ap, s_tscan_n, c->sta_ssid, req->channel, req->prefer_touch, &d);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tscan = TSCAN_IDLE;
-        xSemaphoreGive(s_lock);
-        touch_store_decision(&d, now); /* A join that follows uses this result without a second scan. */
-        if (!up) {
-            return;
-        }
-        rec = pd_netpol_reconcile(&d, req->prefer_touch, sta_channel, req->channel);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (rec == PD_NETPOL_REC_REPIN) {
-            s_tpin_valid = true;
-            memcpy(s_tpin_bssid, d.bssid, sizeof(s_tpin_bssid));
-            s_tpin_channel = d.channel;
-            s_tdec_fresh = false;
-        } else if (rec == PD_NETPOL_REC_DROP) {
-            s_tpin_valid = false;
-        } else {
-            s_tdec_fresh = false;
-        }
-        xSemaphoreGive(s_lock);
-        if (rec != PD_NETPOL_REC_STAY) {
-            if (rec == PD_NETPOL_REC_REPIN) {
-                pd_log_event(PD_LOG_INFO, "Wi-Fi moves to the Touch channel");
-            } else {
-                pd_log_event(PD_LOG_INFO, "Wi-Fi released for the Touch channel");
-            }
-            sta_restart();
-        }
-        return;
-    }
-    if (state == TSCAN_RUN && for_reconcile && (now - scan_us) > PD_TSCAN_TIMEOUT_US) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tscan = TSCAN_IDLE;
-        xSemaphoreGive(s_lock);
-        esp_wifi_scan_stop();
-        return;
-    }
-    if (!pending || state != TSCAN_IDLE) {
-        return;
-    }
-    pass = pd_netpol_reconcile_pass(pending, up, connecting, sta_channel, req->channel);
-    if (pass == PD_NETPOL_PASS_KEEP) {
-        return; /* A join is in flight: the request stays pending and runs after the association. */
-    }
-    if (pass == PD_NETPOL_PASS_CLEAR) {
-        /* Not joined: the join logic scans by itself. Already on the Touch channel: nothing to do. */
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_trec_pending = false;
-        s_trec_force = false;
-        if (!up && force) {
-            s_retry_at_us = 0; /* A changed priority takes effect at once. */
-            s_tdec_fresh = false;
-        }
-        xSemaphoreGive(s_lock);
-        return;
-    }
-    if (!pd_netpol_reconcile_due(pending, force, now, next_us)) {
-        return;
-    }
-    if (touch_scan_start(c, true, now)) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_trec_pending = false;
-        s_trec_force = false;
-        s_trec_next_us = now + (int64_t)s_backoff_ms * 1000; /* No scan per poll: the network backoff paces it. */
-        xSemaphoreGive(s_lock);
-    }
-}
-
-/**
- * Applies one waiting stock record: the station credentials and the channel from record byte 108, then a normal join.
- * A connected station is dropped first and the request stays pending until it is idle. The operation writes no NVS and
- * no hotspot setting.
+ * Applies one waiting stock record: the channel from record byte 108 only. The credentials reach the station through
+ * the settings store and its fan-out, so this path writes no settings record, calls no station configuration, and
+ * never disconnects a running station. A connected station completes the request without a change. The request stays
+ * pending while another station or radio operation runs.
  */
 static void touch_record_apply_tick(int64_t now_us)
 {
     touch_record_req_t req; /* Request copy. */
-    pd_settings_t c;        /* Candidate station configuration. */
     bool up;                /* Station has an IP. */
-    bool connecting;        /* A join runs. */
-    bool scanning;          /* A scan owns the radio. */
-    bool cfg_ok;            /* The driver accepted the station configuration. */
-    esp_err_t ch_err;       /* Result of the channel change. */
+    bool busy;              /* A station or radio operation owns the interface. */
+    uint8_t out_channel;    /* Record channel that the radio now uses. */
+    esp_err_t err;          /* Result of the channel change. */
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     req = s_trec_apply;
     up = s_sta_up;
-    connecting = s_connecting;
-    scanning = s_scan_busy || s_scan_want || s_tscan == TSCAN_RUN;
+    busy = s_sta_reconfig || s_self_disc || s_connecting || s_scan_busy || s_scan_want || s_pending_mask != 0;
     xSemaphoreGive(s_lock);
     if (!req.pending) {
         return;
     }
-    if (up && touch_sta_channel(true) == req.channel) {
-        bool same; /* The connected station already uses the record's network. */
-
+    if (busy) {
+        return; /* Apply once the station and the radio are idle; the request stays pending. */
+    }
+    if (up) {
+        /* A running station keeps its association: the saved network already reached it through the settings fan-out. */
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        same = strcmp(s_cfg.sta_ssid, req.ssid) == 0 && strcmp(s_cfg.sta_pass, req.password) == 0;
-        if (same) {
-            /* A refreshed record that names the connected network and channel changes nothing: completing it without a
-             * disconnect keeps the station, its IP, and any transfer in progress. */
-            s_trec_apply.pending = false;
-            s_trec_done_gen = req.generation;
-            s_trec_done = true;
-            s_trec_ok = true;
-        }
+        s_trec_apply.pending = false;
+        s_trec_done_gen = req.generation;
+        s_trec_done = true;
+        s_trec_ok = true;
         xSemaphoreGive(s_lock);
-        if (same) {
-            return;
-        }
+        pd_state_touch();
+        touch_notify();
+        return;
     }
-    if (up || connecting) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_self_disc = true; /* Our own call: no error text and no backoff. */
-        xSemaphoreGive(s_lock);
-        esp_wifi_disconnect();
-        return; /* Apply once the station is idle. */
-    }
-    if (scanning) {
-        return; /* Apply once the radio is free; the request stays pending. */
+    err = req.channel >= 1 && req.channel <= 14 ? esp_wifi_set_channel(req.channel, WIFI_SECOND_CHAN_NONE)
+                                                : ESP_ERR_INVALID_ARG;
+    out_channel = err == ESP_OK ? req.channel : s_radio_channel;
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "record channel %u failed: %s", (unsigned)req.channel, esp_err_to_name(err));
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    c = s_cfg;
-    xSemaphoreGive(s_lock);
-    memset(c.sta_ssid, 0, sizeof(c.sta_ssid));
-    memset(c.sta_pass, 0, sizeof(c.sta_pass));
-    snprintf(c.sta_ssid, sizeof(c.sta_ssid), "%s", req.ssid);
-    snprintf(c.sta_pass, sizeof(c.sta_pass), "%s", req.password);
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_tpin_valid = false; /* A stock record replaces the old Touch pin. */
-    s_trec_pending = false;
-    s_trec_force = false;
-    s_tdec_fresh = false;
-    s_tconflict = false;
-    s_thold = false;
-    xSemaphoreGive(s_lock);
-    cfg_ok = sta_configure(&c);
-    ch_err = req.channel >= 1 && req.channel <= 14 ? esp_wifi_set_channel(req.channel, WIFI_SECOND_CHAN_NONE)
-                                                   : ESP_ERR_INVALID_ARG;
-    if (ch_err != ESP_OK) {
-        ESP_LOGW(TAG, "record channel %u failed: %s", (unsigned)req.channel, esp_err_to_name(ch_err));
-    }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    snprintf(s_cfg.sta_ssid, sizeof(s_cfg.sta_ssid), "%s", req.ssid); /* In-memory only: the record owns NVS. */
-    snprintf(s_cfg.sta_pass, sizeof(s_cfg.sta_pass), "%s", req.password);
     s_trec_apply.pending = false;
     s_trec_done_gen = req.generation;
     s_trec_done = true;
-    s_trec_ok = cfg_ok && ch_err == ESP_OK;
+    s_trec_ok = err == ESP_OK;
     if (s_trec_ok) {
-        s_join_now = true; /* Restore normal station joining with the accepted credentials. */
+        s_radio_channel = out_channel; /* The radio now sits on the record channel. */
+    }
+    if (s_trec_ok && s_cfg.sta_ssid[0] != '\0') {
+        s_join_now = true; /* Join the network that the settings fan-out stored. */
         s_join_cause = "record";
         s_retry_at_us = 0;
-        s_backoff_ms = BACKOFF_MIN_MS;
-        s_sta_error[0] = '\0';
     }
     xSemaphoreGive(s_lock);
     pd_state_touch();
+    touch_notify();
     (void)now_us;
 }
 
 /** Runs one pass of the Touch channel manager: quiesce, channel change, and reconciliation. */
+/** Runs one pass of the Touch channel manager: quiesce the station and move the radio to the bind channel. */
 static void touch_tick(const pd_settings_t *c, int64_t now)
 {
     pd_netpol_request_t req;      /* Latest request. */
     pd_netpol_in_t in;            /* Facts for the pure manager. */
     pd_netpol_out_t out;          /* Actions of the pure manager. */
+    pd_netpol_mgr_t before;       /* Manager state before this step. */
     uint8_t legal[PD_NETPOL_CH_MAX]; /* Legal channels. */
-    size_t legal_n = 0;           /* Number of legal channels. */
-    bool up;                      /* Station has an IP. */
-    bool connecting;              /* A join runs. */
-    bool user_scan;               /* A user scan runs. */
+    size_t legal_n;               /* Number of legal channels. */
+    bool ap_on;                   /* The hotspot runs and shares the radio. */
+    bool changed;                 /* A published manager field changed. */
     esp_err_t err;                /* Result of the driver calls. */
 
+    (void)now;
     memset(&in, 0, sizeof(in));
     xSemaphoreTake(s_lock, portMAX_DELAY);
     req = touch_req_locked();
-    up = s_sta_up;
-    connecting = s_connecting;
-    user_scan = s_scan_busy && !s_scan_want;
-    in.policy_scanning = s_tscan == TSCAN_RUN;
-    in.conflict = s_tconflict;
-    in.hold = s_thold;
+    in.sta_up = s_sta_up;
+    in.sta_connecting = s_connecting;
+    in.scan_running = s_scan_busy && !s_scan_want;
+    in.sta_channel = s_sta_channel;
+    in.radio_channel = s_radio_channel;
+    ap_on = s_ap_on;
     xSemaphoreGive(s_lock);
-    if (req.mode == PD_NETPOL_MODE_RELEASE) {
+    if (req.mode == PD_NETPOL_MODE_BIND && ap_on) {
+        ap_set(false, c); /* The hotspot shares the radio: stop it before the channel change. */
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        pd_netpol_mgr_step(&s_tmgr, &req, &in, legal, 0, &out);
-        s_tconflict = false;
-        s_thold = false;
-        s_tdec_fresh = false;
-        s_trec_pending = false;
+        ap_on = s_ap_on; /* A failed mode change keeps the hotspot on: the manager must stay in QUIESCE. */
         xSemaphoreGive(s_lock);
+    }
+    in.ap_on = ap_on;
+    legal_n = touch_legal(legal);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    before = s_tmgr;
+    pd_netpol_mgr_step(&s_tmgr, &req, &in, legal, req.mode == PD_NETPOL_MODE_RELEASE ? 0 : legal_n, &out);
+    changed = s_tmgr.ready != before.ready || s_tmgr.error != before.error ||
+              s_tmgr.ack_generation != before.ack_generation || s_tmgr.ack_channel != before.ack_channel ||
+              s_tmgr.fail_valid != before.fail_valid;
+    xSemaphoreGive(s_lock);
+    if (changed) {
+        touch_notify(); /* The Touch owner re-reads the manager status instead of waking on a timer. */
+    }
+    if (req.mode == PD_NETPOL_MODE_RELEASE) {
         return;
     }
-    in.sta_up = up;
-    in.sta_connecting = connecting;
-    in.scan_running = user_scan;
-    in.sta_channel = touch_sta_channel(up);
-    in.radio_channel = touch_radio_channel();
-    legal_n = touch_legal(legal);
-    if (req.mode == PD_NETPOL_MODE_BOUND && up && in.sta_channel == req.channel) {
-        in.conflict = false; /* Station and Touch share the channel: the conflict is gone. */
-        in.hold = false;
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tconflict = false;
-        s_thold = false;
-        xSemaphoreGive(s_lock);
-    }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    pd_netpol_mgr_step(&s_tmgr, &req, &in, legal, legal_n, &out);
-    xSemaphoreGive(s_lock);
-
     if (out.cancel_scan) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_tscan = TSCAN_IDLE; /* Cleared first, so the done event of the stop is ignored. */
         s_scan_busy = false;
         s_scan_want = false;
         xSemaphoreGive(s_lock);
@@ -1344,8 +987,7 @@ static void touch_tick(const pd_settings_t *c, int64_t now)
     if (out.disconnect) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_self_disc = true; /* Our own call: no error text, no backoff. */
-        s_tpin_valid = false;
-        s_sta_reconfig = true; /* The driver configuration loses its pin once the station is idle. */
+        s_sta_reconfig = true; /* The station configuration is written again once the station is idle. */
         xSemaphoreGive(s_lock);
         if (esp_wifi_disconnect() != ESP_OK) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1359,12 +1001,13 @@ static void touch_tick(const pd_settings_t *c, int64_t now)
             ESP_LOGW(TAG, "set channel %u failed: %s", (unsigned)out.channel, esp_err_to_name(err));
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (err == ESP_OK) {
+            s_radio_channel = out.channel;
+        }
         pd_netpol_mgr_channel_result(&s_tmgr, req.generation, out.channel, err == ESP_OK);
         xSemaphoreGive(s_lock);
         pd_state_touch();
-    }
-    if (req.mode == PD_NETPOL_MODE_BOUND) {
-        touch_reconcile(c, &req, up, connecting, in.sta_channel, now);
+        touch_notify();
     }
 }
 #endif
@@ -1416,9 +1059,6 @@ static void net_tick(void)
     wifi_sta_list_t list;   /* Hotspot clients. */
     int clients;            /* Number of hotspot clients. */
     esp_err_t err;          /* Result of the driver calls. */
-#ifdef PD_FAMILY_POWER
-    bool touch_join = false; /* True when the Touch policy decides a due join. */
-#endif
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     mask = s_pending_mask;
@@ -1435,7 +1075,9 @@ static void net_tick(void)
     c = s_cfg;
     xSemaphoreGive(s_lock);
     now = esp_timer_get_time();
+    station_cache_refresh();
 #ifdef PD_FAMILY_POWER
+    touch_legal_cache();
     touch_record_apply_tick(now);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     c = s_cfg; /* The record application may have replaced the station credentials. */
@@ -1504,9 +1146,8 @@ static void net_tick(void)
     do_connect = c.sta_ssid[0] != '\0' && !s_sta_up && !s_connecting && now >= s_retry_at_us &&
                  (s_join_now || background);
 #ifdef PD_FAMILY_POWER
-    if (do_connect && s_treq.mode != PD_NET_TOUCH_RELEASE) {
-        touch_join = true; /* The Touch policy starts the join below, or holds it back. */
-        do_connect = false;
+    if (do_connect && s_treq.mode == PD_NET_TOUCH_BIND) {
+        do_connect = false; /* The bind lease owns the radio: no station join during the window. */
     }
 #endif
     timed_out = s_connecting && !s_sta_up && (now - s_conn_start_us) > JOIN_TIMEOUT_US;
@@ -1525,12 +1166,6 @@ static void net_tick(void)
         s_conn_start_us = now;
     }
     xSemaphoreGive(s_lock);
-#ifdef PD_FAMILY_POWER
-    if (touch_join && !timed_out && touch_join_decide(&c, now)) {
-        do_connect = true;
-        cause = touch_join_commit(now);
-    }
-#endif
     if (timed_out) {
         ESP_LOGW(TAG, "join attempt timed out after %d s", (int)(JOIN_TIMEOUT_US / 1000000));
         esp_wifi_disconnect();
@@ -1569,14 +1204,9 @@ static void net_task(void *arg)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
         xSemaphoreTake(s_pass_lock, portMAX_DELAY);
-        /* Handshake with pd_net_radio_hold(): this side sets s_in_pass, then reads s_hold_req; the hold sets
-         * s_hold_req, then reads s_in_pass. One of them sees the other, so a pass never starts radio work while an
-         * upload is admitted: the pass skips, or the upload is refused. */
-        atomic_store(&s_in_pass, true);
         if (!s_radio_hold && !atomic_load(&s_hold_req)) {
             net_tick();
         }
-        atomic_store(&s_in_pass, false);
         xSemaphoreGive(s_pass_lock);
     }
 }
@@ -1596,17 +1226,13 @@ bool pd_net_radio_hold(bool hold)
         wake_task(); /* Held work runs now. */
         return true;
     }
-    atomic_store(&s_hold_req, true); /* A pass that has not started yet skips its radio work. */
-    if (atomic_load(&s_in_pass)) {
-        atomic_store(&s_hold_req, false); /* A running pass may move the radio: the upload must wait for it. */
-        return false;
+    atomic_store(&s_hold_req, true); /* A pass that starts now skips its radio work. */
+    if (xSemaphoreTake(s_pass_lock, pdMS_TO_TICKS(RADIO_HOLD_WAIT_MS)) != pdTRUE) {
+        atomic_store(&s_hold_req, false);
+        return false; /* A pass is still running after the bound: the upload must wait for it. */
     }
-    xSemaphoreTake(s_pass_lock, portMAX_DELAY);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     busy = s_connecting || s_scan_busy || s_scan_want;
-#ifdef PD_FAMILY_POWER
-    busy = busy || s_tscan == TSCAN_RUN;
-#endif
     xSemaphoreGive(s_lock);
     s_radio_hold = !busy;
     if (busy) {
@@ -1870,6 +1496,24 @@ esp_err_t pd_net_start(void)
         return err;
     }
     s_driver_started = true;
+#ifdef PD_FAMILY_POWER
+    {
+        uint8_t primary = 0;             /* Primary channel of the radio. */
+        wifi_second_chan_t second;       /* Secondary channel, unused. */
+        uint8_t legal[PD_NETPOL_CH_MAX]; /* Legal channels of the country setting. */
+
+        if (esp_wifi_get_channel(&primary, &second) != ESP_OK) {
+            primary = 0;
+        }
+        uint8_t legal_n = (uint8_t)touch_legal(legal); /* Driver call outside the lock. */
+
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        memcpy(s_tlegal, legal, sizeof(s_tlegal));
+        s_tlegal_n = legal_n;
+        s_radio_channel = primary;
+        xSemaphoreGive(s_lock);
+    }
+#endif
     /* Modem sleep drops broadcast frames, and the relay depends on them. The device is always powered, so it stays awake. */
     err = esp_wifi_set_ps(WIFI_PS_NONE);
     if (err != ESP_OK) {
@@ -1931,24 +1575,16 @@ esp_err_t pd_net_retry(void)
 
 void pd_net_status(pd_net_status_t *out)
 {
-    wifi_ap_record_t ap;   /* Current access point, for the signal strength. */
-    int8_t rssi = 0;       /* Signal strength in dBm. */
-    bool up;               /* Station has an IP. */
-
     memset(out, 0, sizeof(*out));
     if (!s_started) {
         return;
-    }
-    up = s_sta_up;
-    if (up && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-        rssi = ap.rssi;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     out->sta_configured = s_cfg.sta_ssid[0] != '\0';
     out->sta_connected = s_sta_up;
     snprintf(out->sta_ip, sizeof(out->sta_ip), "%s", s_sta_ip);
     snprintf(out->ssid, sizeof(out->ssid), "%s", s_cfg.sta_ssid);
-    out->rssi = s_sta_up ? rssi : 0;
+    out->rssi = s_sta_up ? s_sta_rssi : 0;
     out->sta_since_s = s_sta_up ? (uint32_t)(s_ip_since_us / 1000000) : 0;
     snprintf(out->sta_error, sizeof(out->sta_error), "%s", s_sta_up ? "" : s_sta_error);
     out->ap_on = s_ap_on;
@@ -1958,7 +1594,7 @@ void pd_net_status(pd_net_status_t *out)
 }
 
 #ifdef PD_FAMILY_POWER
-void pd_net_touch_record_apply(uint32_t generation, const char ssid[33], const char password[65], uint8_t channel)
+void pd_net_touch_record_apply(uint32_t generation, uint8_t channel)
 {
     if (!s_started) {
         return;
@@ -1967,12 +1603,6 @@ void pd_net_touch_record_apply(uint32_t generation, const char ssid[33], const c
     memset(&s_trec_apply, 0, sizeof(s_trec_apply));
     s_trec_apply.pending = true;
     s_trec_apply.generation = generation;
-    if (ssid != NULL) {
-        snprintf(s_trec_apply.ssid, sizeof(s_trec_apply.ssid), "%s", ssid);
-    }
-    if (password != NULL) {
-        snprintf(s_trec_apply.password, sizeof(s_trec_apply.password), "%s", password);
-    }
     s_trec_apply.channel = channel;
     s_trec_done = false;
     s_trec_ok = false;
@@ -1990,29 +1620,6 @@ void pd_net_touch_request(const pd_net_touch_request_t *request)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     prev = s_treq;
     s_treq = *request;
-    s_treq.reconcile_ap = false; /* One-shot flag: kept as pending state, not as part of the request. */
-    if (request->mode == PD_NET_TOUCH_BOUND) {
-        if (prev.mode != PD_NET_TOUCH_BOUND || prev.channel != request->channel ||
-            prev.prefer_touch != request->prefer_touch) {
-            s_trec_pending = true; /* A new bound policy reconciles at once. */
-            s_trec_force = true;
-            s_tdec_fresh = false;
-        } else if (request->reconcile_ap) {
-            s_trec_pending = true;
-        }
-    } else {
-        s_trec_pending = false;
-        s_trec_force = false;
-    }
-    if (request->mode != PD_NET_TOUCH_BOUND) {
-        s_tpin_valid = false; /* No Touch pin outside the bound mode. */
-        s_tdec_fresh = false;
-        s_tconflict = false;
-        s_thold = false;
-    }
-    if (prev.mode != PD_NET_TOUCH_RELEASE && request->mode == PD_NET_TOUCH_RELEASE) {
-        s_sta_reconfig = true; /* Write the station configuration again without the pin once it is idle. */
-    }
     if (prev.mode == PD_NET_TOUCH_BIND && request->mode != PD_NET_TOUCH_BIND) {
         s_retry_at_us = 0; /* Binding ended: the join policy resumes at once. */
     }
@@ -2022,33 +1629,24 @@ void pd_net_touch_request(const pd_net_touch_request_t *request)
 
 void pd_net_touch_status(pd_net_touch_status_t *out)
 {
-    bool up;                  /* Station has an IP. */
-    uint8_t sta_channel;      /* Channel of the associated station. */
-
     memset(out, 0, sizeof(*out));
     if (!s_started) {
         return;
     }
-    up = s_sta_up;
-    out->legal_count = (uint8_t)touch_legal(out->legal);
-    out->channel = touch_radio_channel();
-    sta_channel = touch_sta_channel(up);
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    out->legal_count = s_tlegal_n;
+    memcpy(out->legal, s_tlegal, sizeof(out->legal));
+    out->channel = s_radio_channel;
     out->generation = pd_netpol_mgr_status_generation(&s_tmgr); /* A failed change publishes its generation. */
     out->ready = s_tmgr.ready;
     out->error = s_tmgr.error;
     out->phase = s_tmgr.phase;
     out->binding = s_treq.mode == PD_NET_TOUCH_BIND;
     out->station_up = s_sta_up;
-    out->station_channel = sta_channel;
-    out->conflict = s_tconflict;
+    out->station_channel = s_sta_channel;
     out->record_generation = s_trec_done_gen;
     out->record_done = s_trec_done;
     out->record_ok = s_trec_ok;
-    if (s_tconflict) {
-        out->conflict_target = s_tdec.target_channel;
-        out->conflict_actual = sta_channel != 0 ? sta_channel : s_tdec.actual_channel;
-    }
     xSemaphoreGive(s_lock);
 }
 #endif

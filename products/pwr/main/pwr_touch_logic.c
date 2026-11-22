@@ -64,6 +64,9 @@ static void tx_add(pwr_touch_effects_t *out, pwr_touch_tx_kind_t kind, const uin
     memcpy(t->dest, dest, 6);
 }
 
+/** Records one HTTP contact from the learned Touch address. Defined with the HTTP path. */
+static void http_contact(pwr_touch_logic_t *s, int64_t at_us, pwr_touch_effects_t *out);
+
 /** Issues one network manager request with a fresh generation. */
 static void net_request(pwr_touch_logic_t *s, pwr_touch_effects_t *out, pwr_touch_net_mode_t mode, uint8_t channel)
 {
@@ -72,8 +75,6 @@ static void net_request(pwr_touch_logic_t *s, pwr_touch_effects_t *out, pwr_touc
     out->net.generation = s->net_gen;
     out->net.mode = mode;
     out->net.channel = channel;
-    out->net.prefer_touch = s->prefer_touch;
-    out->net.reconcile_ap = false;
 }
 
 /** Clears the advertisement peer list. */
@@ -756,14 +757,13 @@ static void diag_command(pwr_touch_effects_t *out, const pwr_touch_command_t *c,
  * Maps one decoded AA command to the owner action and the stock handler result. Returns the stock handler result:
  * 0 for a valid listed handler, -1 for a handler admission failure. The owner still applies the mutation rules.
  */
-static int command_action(pwr_touch_logic_t *s, int64_t arrival_us, const pwr_touch_command_t *c,
-                          pwr_touch_effects_t *out)
+static int command_action(pwr_touch_logic_t *s, pwr_touch_via_t via, const uint8_t *frame, int64_t arrival_us,
+                          const pwr_touch_command_t *c, pwr_touch_effects_t *out)
 {
     pwr_touch_action_t *a = &out->action; /* Action to fill. */
     int result = 0;                       /* Stock handler result. */
 
-    (void)s; /* The mapping uses no link state; the value stays in the signature for the owner adapter. */
-
+    s->pending.used = false; /* A new mapping replaces any key that an earlier event did not commit. */
     a->arrival_us = arrival_us;
     switch (c->kind) {
     case PWR_TOUCH_CMD_POLL:
@@ -838,6 +838,40 @@ static int command_action(pwr_touch_logic_t *s, int64_t arrival_us, const pwr_to
         return -1;
     }
     if (a->kind != PWR_TOUCH_ACT_NONE) {
+        uint8_t lo = frame[3 + c->n]; /* Low CRC byte of the frame key. */
+        uint8_t hi = frame[4 + c->n]; /* High CRC byte of the frame key. */
+        uint8_t i;                    /* Slot index. */
+
+        for (i = 0; i < PWR_TOUCH_DEDUP_SLOTS; i++) {
+            pwr_touch_recent_t *r = &s->recent[i]; /* Scanned slot. */
+            int64_t dt;                            /* Age of the stored key. */
+
+            if (!r->used || r->matched || r->via == (uint8_t)via || r->cmd != c->cmd || r->n != c->n ||
+                r->crc[0] != lo || r->crc[1] != hi) {
+                continue;
+            }
+            dt = arrival_us - r->at_us;
+            if (dt < 0 || dt > PWR_TOUCH_DEDUP_US) {
+                continue;
+            }
+            /* The same command already applied on the other transport: answer success and change nothing. */
+            r->matched = true;
+            a->kind = PWR_TOUCH_ACT_NONE;
+            out->diag.reason = PWR_TOUCH_REASON_DUPLICATE;
+            out->diag.type = 5;
+            out->diag.state = 5;
+            out->diag.cmd = c->cmd;
+            out->diag.declared_len = c->n;
+            return 0;
+        }
+        /* The key is stored only after the owner applies the action, so a refused copy blocks nothing. */
+        s->pending = (pwr_touch_recent_t){.used = true,
+                                          .matched = false,
+                                          .via = (uint8_t)via,
+                                          .cmd = c->cmd,
+                                          .n = c->n,
+                                          .crc = {lo, hi},
+                                          .at_us = arrival_us};
         diag_command(out, c, PWR_TOUCH_REASON_ADMITTED);
     } else if (result == 0) {
         diag_command(out, c, PWR_TOUCH_REASON_ADMITTED);
@@ -1079,7 +1113,7 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
             out->diag.declared_len = env.body_len;
             break;
         }
-        result = command_action(s, rx->arrival_us, &cmd, out);
+        result = command_action(s, PWR_TOUCH_VIA_ENOW, env.body, rx->arrival_us, &cmd, out);
         (void)result; /* The ESP-NOW dispatcher discards the handler result. */
         break;
     default:
@@ -1095,7 +1129,7 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
 static void handle_net(pwr_touch_logic_t *s, const pwr_touch_net_t *net, int64_t now_us, pwr_touch_effects_t *out)
 {
     bool changed = net->station_up != s->station_up || net->station_channel != s->station_channel ||
-                   net->conflict != s->net_conflict || net->channel != s->net_channel; /* Visible fields. */
+                   net->channel != s->net_channel; /* Visible fields. */
     uint8_t i; /* Legal list index. */
 
     s->legal_count = net->legal_count > PWR_TOUCH_MAX_CHANNELS ? PWR_TOUCH_MAX_CHANNELS : net->legal_count;
@@ -1108,7 +1142,6 @@ static void handle_net(pwr_touch_logic_t *s, const pwr_touch_net_t *net, int64_t
     s->net_channel = net->channel;
     s->station_up = net->station_up;
     s->station_channel = net->station_channel;
-    s->net_conflict = net->conflict;
     note_channel(s, net->channel);
     if (s->wire_state == PWR_LINK_ADVERTISE && s->hop_wait_ack && net->generation == s->net_gen) {
         if (net->ready && net->channel_ok && net->channel == s->hop_channel) {
@@ -1239,9 +1272,31 @@ static void local_unbind(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
     publish(out);
 }
 
+void pwr_touch_logic_action_commit(pwr_touch_logic_t *s, bool accepted, pwr_touch_effects_t *out)
+{
+    if (s->pending.used) {
+        if (accepted) {
+            s->recent[s->recent_next] = s->pending; /* A stored key suppresses one copy on the other transport. */
+            s->recent_next = (uint8_t)((s->recent_next + 1u) % PWR_TOUCH_DEDUP_SLOTS);
+        }
+        s->pending.used = false;
+    }
+    if (s->http_pending) {
+        s->http_pending = false;
+        if (accepted) {
+            s->http_ip = s->http_pending_ip;
+            s->http_ip_known = true;
+            http_contact(s, s->http_pending_us, out);
+        }
+    }
+}
+
 /** Runs the bind and hello timers. */
 static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t *out)
 {
+    if (pwr_touch_logic_http_expire(s, now_us)) {
+        publish(out); /* The Touch left its HTTP presence window: reachable may fall. */
+    }
     if (s->wire_state == PWR_LINK_ADVERTISE) {
         if (now_us >= s->bind_deadline_us) {
             give_up(s, out);
@@ -1304,17 +1359,32 @@ static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t
     }
 }
 
+/** Records one HTTP contact from the learned Touch address: the presence time and its publish transitions. */
+static void http_contact(pwr_touch_logic_t *s, int64_t at_us, pwr_touch_effects_t *out)
+{
+    bool first = !s->have_http;     /* No earlier contact since boot. */
+    bool was_present = s->http_present; /* Presence before this contact. */
+
+    if (!s->have_http || at_us > s->http_last_us) {
+        s->http_last_us = at_us > 0 ? at_us : 0;
+    }
+    s->have_http = true;
+    s->http_present = true;
+    if (first || !was_present) {
+        publish(out);
+    }
+}
+
 /** Handles one raw HTTP AA frame. It changes no link state and sends nothing. */
-void pwr_touch_logic_http_frame(pwr_touch_logic_t *s, const uint8_t *frame, size_t available, int64_t arrival_us,
-                                pwr_touch_effects_t *out)
+void pwr_touch_logic_http_frame(pwr_touch_logic_t *s, const uint8_t *frame, size_t available, uint8_t frame_len,
+                                uint32_t client_ip, int64_t arrival_us, pwr_touch_effects_t *out)
 {
     pwr_touch_command_t cmd;  /* Decoded AA command. */
     pwr_touch_reason_t why;   /* AA validation result. */
-    uint8_t frame_len;        /* Logical length, modulo 256 as the stock parser receives it. */
     int result;               /* Stock handler result. */
 
     fx_clear(out);
-    frame_len = (uint8_t)(available & 0xFFu);
+    s->http_pending = false; /* A refused or malformed frame must not replace the learned address. */
     if (!aa_validate(frame, available, frame_len, &why)) {
         out->diag.reason = why;
         out->diag.type = 5;
@@ -1335,16 +1405,15 @@ void pwr_touch_logic_http_frame(pwr_touch_logic_t *s, const uint8_t *frame, size
         out->handler_result = -1;
         out->handler_result_valid = true;
     } else {
-        out->handler_result = command_action(s, arrival_us, &cmd, out);
+        out->handler_result = command_action(s, PWR_TOUCH_VIA_HTTP, frame, arrival_us, &cmd, out);
         out->handler_result_valid = true;
     }
-    if (!s->have_http || arrival_us > s->http_last_us) {
-        s->http_last_us = arrival_us > 0 ? arrival_us : 0;
+    if (out->handler_result == 0 && client_ip != 0) {
+        /* The address is learned, and the frame counts as a contact, only after the owner accepts the action. */
+        s->http_pending = true;
+        s->http_pending_ip = client_ip;
+        s->http_pending_us = arrival_us;
     }
-    if (!s->have_http) {
-        publish(out);
-    }
-    s->have_http = true;
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -1385,21 +1454,11 @@ void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event,
                            pwr_touch_effects_t *out)
 {
     fx_clear(out);
-    if (event->kind == PWR_TOUCH_EV_HTTP_FRAME) {
-        pwr_touch_logic_http_frame(s, event->rx.data, event->rx.length, event->rx.arrival_us, out);
-        return;
-    }
     if (event->kind == PWR_TOUCH_EV_HTTP_CONTACT) {
-        if (!s->have_peer || memcmp(event->rx.source, s->peer.addr, 6) != 0) {
-            return; /* Another HTTP client (a browser, a script) or an unknown address is not the Touch. */
+        if (!s->http_ip_known || event->contact_ip != s->http_ip) {
+            return; /* Another HTTP client (a browser, a script) or an unlearned address is not the Touch. */
         }
-        if (!s->have_http || event->contact_us > s->http_last_us) {
-            s->http_last_us = event->contact_us;
-        }
-        if (!s->have_http) {
-            publish(out);
-        }
-        s->have_http = true;
+        http_contact(s, event->contact_us, out);
         return;
     }
     flush_boot(s, out);
@@ -1433,6 +1492,20 @@ void pwr_touch_logic_tick(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effect
     fx_clear(out);
     flush_boot(s, out);
     run_timers(s, now_us, out);
+}
+
+int64_t pwr_touch_logic_http_deadline(const pwr_touch_logic_t *s)
+{
+    return s->http_present ? s->http_last_us + PWR_TOUCH_HTTP_PRESENT_US : INT64_MAX;
+}
+
+bool pwr_touch_logic_http_expire(pwr_touch_logic_t *s, int64_t now_us)
+{
+    if (!s->http_present || now_us < pwr_touch_logic_http_deadline(s)) {
+        return false;
+    }
+    s->http_present = false;
+    return true;
 }
 
 int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
@@ -1478,6 +1551,9 @@ int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
         break;
     default:
         break;
+    }
+    if (pwr_touch_logic_http_deadline(s) < t) {
+        t = pwr_touch_logic_http_deadline(s); /* The presence end changes reachable, so the owner must wake for it. */
     }
     return t;
 }
@@ -1527,7 +1603,9 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
         }
     }
     out->wifi_channel = s->station_up ? s->station_channel : 0;
-    out->channel_conflict = s->net_conflict && (s->wire_state == PWR_LINK_LINKED || s->wire_state == PWR_LINK_HELLO);
+    out->channel_conflict = s->have_peer && s->station_up && s->station_channel != 0 && s->peer.channel != 0 &&
+                            s->station_channel != s->peer.channel &&
+                            (s->wire_state == PWR_LINK_LINKED || s->wire_state == PWR_LINK_HELLO);
     out->persist_ok = !s->persist_pending && !s->persist_error;
     if (s->transport_error) {
         out->error = PWR_TOUCH_ERR_TRANSPORT;

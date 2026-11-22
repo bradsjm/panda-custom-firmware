@@ -117,14 +117,16 @@ typedef struct {
     int64_t arrival_us;      /**< Producer or callback time; never a command deadline. */
     uint16_t ticket;         /**< Applied-result ticket, or PWR_TICKET_NONE. */
     uint32_t ticket_generation; /**< Ticket generation at admission. */
-    uint8_t source[6];       /**< ESP-NOW transport source, or the HTTP client MAC address (all zero when unknown). */
+    uint8_t source[6];       /**< ESP-NOW transport source. Zero for HTTP events. */
     uint8_t destination[6];  /**< ESP-NOW transport destination. */
+    uint32_t client_ip;      /**< HTTP events: client IPv4 in network order, 0 unknown. */
     uint8_t channel;         /**< Radio channel recorded at reception. */
     int8_t rssi;             /**< Receive signal strength. */
     uint32_t generation;     /**< Link generation published when the callback ran. */
     uint16_t length;         /**< ESP-NOW message length. */
     uint8_t frame_len;       /**< HTTP logical frame length: content_len & 0xff. */
     bool ota_active;         /**< PWR_EVENT_OTA: true holds the gate, false releases it. */
+    uint32_t emergency_gen;  /**< PWR_EVENT_EMERGENCY: request generation that the owner acknowledges. */
     union {
         pwr_command_t command;  /**< PWR_EVENT_COMMAND payload. */
         uint8_t bytes[PWR_EVENT_BYTES]; /**< PWR_EVENT_TOUCH_RX or PWR_EVENT_TOUCH_HTTP_FRAME bytes. */

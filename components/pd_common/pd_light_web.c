@@ -340,6 +340,19 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
 }
 
 /** Serves GET /api/audio, or a 404 on a product without audio. ?reset=1 clears the statistics first; ?gain_db=N also queues a gain change. */
+/** Light extension routes: the audio capture diagnostics. */
+static const httpd_uri_t s_light_routes[] = {
+    {.uri = "/api/audio", .method = HTTP_GET, .handler = pd_ext_audio},
+};
+
+const httpd_uri_t *pd_ext_web_routes(size_t *count)
+{
+    if (count != NULL) {
+        *count = sizeof(s_light_routes) / sizeof(s_light_routes[0]);
+    }
+    return s_light_routes;
+}
+
 esp_err_t pd_ext_audio(httpd_req_t *req)
 {
     /* Query string copy. Both keys fit; a longer query is rejected. */

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /* Host stub of lwip/sockets.h: the host socket API. The fake request socket is not open, so getpeername() fails and
- * the client MAC address stays all zero. */
+ * the client IPv4 address stays 0. */
 #pragma once
 
 #include <netinet/in.h>

@@ -7,12 +7,11 @@
  * set, and no credential reaches the event log.
  *
  * Contract: products/pwr/API.md and the shared settings store define the Touch credential routes. apply_wifi_if_unset
- * saves only when no station network exists. replace_wifi always replaces a non-empty pair (stock cmd 8), keeps
- * setup_done and every other field, and marks the record dirty without waiting for flash. A successful explicit
- * pwr.countdown_s write notifies the owner with the admitted value, also when the value did not change.
+ * saves only when no station network exists; the owner calls it for both the raw link record and cmd 8. A successful
+ * explicit pwr.countdown_s write notifies the owner with the admitted value, also when the value did not change.
  * Defect that makes these tests fail: a check-then-save race that overwrites a network saved between the two steps,
- * a failed or refused save that still sets the new network in RAM, setup_done set by this route, or a password
- * written to the event log.
+ * a failed or refused save that still sets the new network in RAM, setup_done set by this route, a password written
+ * to the event log, or a second credential route that replaces a saved network.
  * Why no stronger test covers it: the HTTP and ESP-NOW callers, the settings lock, and NVS need ESP-IDF, so the host
  * runs the real settings-store function with the NVS boundary stubbed. No other suite calls this function, and a
  * device test could not inject the concurrent API save or the NVS write failure. */
@@ -61,12 +60,55 @@ esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *c
 void pd_ext_settings_release(void) { g_tokens--; }
 static uint32_t g_dur_writes[8]; /* Values of the duration-write notifications. */
 static int g_dur_count;          /* Number of duration-write notifications. */
-void pd_power_countdown_duration_written(uint32_t seconds)
+uint32_t pd_ext_settings_intent(const cJSON *root)
 {
+    const cJSON *pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");                            /* Power section. */
+    const cJSON *cd = pwr != NULL ? cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s") : NULL; /* Duration member. */
+
+    return cJSON_IsNumber(cd) ? 1u : 0u; /* Bit 0: an explicit duration write, as the power extension reports. */
+}
+void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after)
+{
+    if ((intent & 1u) == 0 || after == NULL) {
+        return;
+    }
     if (g_dur_count < (int)(sizeof(g_dur_writes) / sizeof(g_dur_writes[0]))) {
-        g_dur_writes[g_dur_count] = seconds;
+        g_dur_writes[g_dur_count] = after->pwr.countdown_s;
     }
     g_dur_count++;
+}
+
+static void boot(void);
+static esp_err_t api(const char *json);
+/* Stored settings text of a namespace, from the settings-suite NVS stub. */
+extern const char *fake_nvs_text(const char *ns);
+
+/* Sets auto_off on a candidate: the typed owner update of the power family. */
+static void auto_off_true(pd_settings_t *cand, void *ctx)
+{
+    (void)ctx;
+    cand->pwr.auto_off = true;
+}
+
+/* Contract: one typed owner update changes only its named field, persists, reports the power change bit, and keeps an
+ * earlier API value in the stored record. Defect it catches: a typed write that replaces the whole power section, or
+ * one that skips flash. Why no stronger test covers it: the owner task and NVS need ESP-IDF; this is the real store
+ * function with the NVS boundary stubbed. */
+static void test_typed_update(void)
+{
+    pd_settings_t s;
+    uint32_t mask = 0;
+    const char *text;
+
+    boot();
+    CHECK(api("{\"pwr\":{\"protect\":{\"limit_w\":1234}}}") == ESP_OK);
+    g_changed = 0;
+    CHECK(pd_settings_update(auto_off_true, NULL, true, &mask) == ESP_OK);
+    CHECK((mask & PD_CHG_POWER) != 0 && g_changed == 1 && g_tokens == 0);
+    pd_settings_get(&s);
+    CHECK(s.pwr.auto_off && s.pwr.protect.limit_w == 1234.0);
+    text = fake_nvs_text("psfw");
+    CHECK(text != NULL && strstr(text, "\"auto_off\":true") != NULL && strstr(text, "\"limit_w\":1234") != NULL);
 }
 
 /* Applies a settings patch like the API does. */
@@ -181,39 +223,6 @@ static void test_no_credentials_in_event_log(void)
     }
 }
 
-/* Contract: replace_wifi replaces an existing station network (stock cmd 8), in one transaction, and marks the record
- * dirty instead of writing flash. Defect it catches: the old if-unset route that silently ignored a second record, a
- * replacement that clears setup_done, or a caller that waits for a flash write. Why no stronger test covers it: the
- * ESP-NOW caller and NVS need ESP-IDF; this is the real store function with the NVS boundary stubbed. */
-static void test_replace_wifi_replaces_existing(void)
-{
-    bool applied = false;
-    pd_settings_t s;
-
-    boot();
-    CHECK(api("{\"wifi\":{\"ssid\":\"OldNet\",\"password\":\"oldpass1\"}}") == ESP_OK);
-    pd_settings_get(&s);
-    g_changed = 0;
-    CHECK(pd_settings_replace_wifi("TouchNet", "touchpass1", &applied) == ESP_OK && applied);
-    pd_settings_get(&s);
-    CHECK(strcmp(s.sta_ssid, "TouchNet") == 0 && strcmp(s.sta_pass, "touchpass1") == 0);
-    CHECK(g_changed == 1 && (g_mask & PD_CHG_WIFI) != 0 && g_tokens == 0);
-    /* The same pair again is a repeated success and still notifies, as the stock applies and notifies again. */
-    g_changed = 0;
-    applied = true;
-    CHECK(pd_settings_replace_wifi("TouchNet", "touchpass1", &applied) == ESP_OK && !applied);
-    CHECK(g_changed == 1);
-    /* Empty or over-long fields change nothing. */
-    g_changed = 0;
-    CHECK(pd_settings_replace_wifi("", "touchpass1", &applied) == ESP_ERR_INVALID_ARG && !applied);
-    CHECK(pd_settings_replace_wifi("TouchNet",
-                                   "0123456789012345678901234567890123456789012345678901234567890123456789",
-                                   &applied) == ESP_ERR_INVALID_ARG && !applied); /* 70 characters: the field holds 64. */
-    CHECK(g_changed == 0 && g_tokens == 0);
-    pd_settings_get(&s);
-    CHECK(strcmp(s.sta_ssid, "TouchNet") == 0);
-}
-
 /* Contract: one explicit countdown duration write reports its admitted value to the owner, including a write of the
  * stored value; a patch without the field or a refused patch reports nothing. Defect it catches: a boolean dirty flag
  * that loses repeated writes, or a notification driven by the change mask so an unchanged value never reloads the
@@ -239,7 +248,7 @@ int main(void)
     RUN(test_does_not_overwrite_api_saved_network);
     RUN(test_failures_change_nothing);
     RUN(test_no_credentials_in_event_log);
-    RUN(test_replace_wifi_replaces_existing);
     RUN(test_duration_write_notification);
+    RUN(test_typed_update);
     REPORT();
 }

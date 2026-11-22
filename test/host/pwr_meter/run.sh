@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the host tests of the PWR meter logic and driver: HLW8110 frame codec, conversion vectors, per-field
 # freshness, init retry, the energy counter modes, the stock 0x42 status word, the stock-facing telemetry gate, and
-# the real pwr_meter.c step machine against a scripted UART device. Needs only gcc.
+# the real pwr_meter.c step machine against a scripted UART device, including its non-blocking read deadline. Needs
+# only gcc.
 # Usage: test/host/pwr_meter/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

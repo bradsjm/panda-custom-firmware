@@ -761,24 +761,26 @@ static void meter_boot(pwr_meter_t *m)
 
     fake_meter_now_us = 1000;
     CHECK(pwr_meter_open(m) == ESP_OK);
-    for (i = 0; i < 300 && m->phase != PWR_METER_PHASE_POLL; i++) {
-        fake_meter_now_us += 100000;
+    for (i = 0; i < 400 && m->phase != PWR_METER_PHASE_POLL; i++) {
+        fake_meter_now_us += 5000; /* Below the 100 ms read deadline, so every polled reply is accepted. */
         (void)pwr_meter_step(m, fake_meter_now_us, &sample);
     }
     CHECK(m->phase == PWR_METER_PHASE_POLL);
 }
 
-/** Runs one complete six-transaction poll cycle. Returns true when a protection sample was ready. */
+/** Runs one complete six-transaction poll cycle. Each read takes a start step and a poll step; a failed read waits
+ * out its 100 ms deadline. Returns true when a protection sample was ready. */
 static bool meter_cycle(pwr_meter_t *m, pwr_sample_t *sample)
 {
-    bool got = false;
     int i;
 
-    for (i = 0; i < 6; i++) {
+    for (i = 0; i < 500; i++) {
         fake_meter_now_us += 1000;
-        got = pwr_meter_step(m, fake_meter_now_us, sample) || got;
+        if (pwr_meter_step(m, fake_meter_now_us, sample)) {
+            return true;
+        }
     }
-    return got;
+    return false;
 }
 
 /* Contract: a stock Touch energy reset zeroes the one live accumulator at once, so the stock projection reads zero
@@ -921,6 +923,82 @@ static void test_meter_driver_cycle(void)
     }
 }
 
+/* Contract: a meter read never blocks the owner. A read starts without waiting, stays pending while the reply is not
+ * buffered, and fails at the 100 ms deadline; no uart_read_bytes call uses a nonzero timeout. Defect it catches: a
+ * blocking uart_read_bytes that turns one slow reply into a 100 ms owner stall. Why no stronger test: the owner task
+ * is not host-compiled; the driver and the scripted UART are the shipped parts that can be driven. */
+static void test_meter_read_never_blocks(void)
+{
+    pwr_meter_t m;
+    pwr_sample_t sample;
+    uint8_t freq[2] = {0x22, 0xF5};
+    uint8_t cur[3] = {0x00, 0x40, 0x00};
+    uint8_t volt[3] = {0x10, 0x00, 0x00};
+    uint8_t power[4] = {0x00, 0x10, 0x00, 0x00};
+    uint8_t energy[3] = {0x00, 0x10, 0x00};
+    uint8_t status[2] = {0x80, 0x00};
+    int64_t start;
+    int i;
+
+    meter_defaults();
+    meter_boot(&m);
+    fake_uart_reply(0x23, freq, 2, 0);
+    fake_uart_reply(0x24, cur, 3, 0);
+    fake_uart_reply(0x26, volt, 3, 0);
+    fake_uart_reply(0x2C, power, 4, 0);
+    fake_uart_reply(0x28, energy, 3, 0);
+    fake_uart_reply(0x42, status, 2, 0);
+    fake_meter_now_us = m.next_us;
+    start = fake_meter_now_us;
+    fake_uart_hold(true);
+    fake_uart_max_timeout = 0;
+    for (i = 0; i < 20; i++) {
+        fake_meter_now_us = start + (int64_t)i * 5000; /* 0 to 95 ms. */
+        CHECK(!pwr_meter_step(&m, fake_meter_now_us, &sample));
+    }
+    CHECK(m.rx_wait && m.step == 0);        /* The read is still outstanding, with no owner wait. */
+    CHECK(fake_uart_max_timeout == 0);      /* No uart_read_bytes call used a nonzero timeout. */
+    fake_meter_now_us = start + 101000;     /* Past the 100 ms deadline. */
+    CHECK(!pwr_meter_step(&m, fake_meter_now_us, &sample));
+    CHECK(!m.rx_wait && m.step == 1);       /* The failed read advanced the cycle. */
+    fake_uart_hold(false);
+}
+
+/* Contract: a reply that arrives after the 100 ms deadline is refused, never accepted late. Defect it catches: a
+ * deadline checked only while the reply is missing, so a late reply succeeds and its field is timestamped late.
+ * Why no stronger test: the driver and scripted UART are the shipped parts; the owner task is not host-compiled. */
+static void test_meter_late_reply_fails(void)
+{
+    pwr_meter_t m;
+    pwr_sample_t sample;
+    uint8_t freq[2] = {0x22, 0xF5};
+    uint8_t cur[3] = {0x00, 0x40, 0x00};
+    uint8_t volt[3] = {0x10, 0x00, 0x00};
+    uint8_t power[4] = {0x00, 0x10, 0x00, 0x00};
+    uint8_t energy[3] = {0x00, 0x10, 0x00};
+    uint8_t status[2] = {0x80, 0x00};
+
+    meter_defaults();
+    meter_boot(&m);
+    fake_uart_reply(0x23, freq, 2, 0);
+    fake_uart_reply(0x24, cur, 3, 0);
+    fake_uart_reply(0x26, volt, 3, 0);
+    fake_uart_reply(0x2C, power, 4, 0);
+    fake_uart_reply(0x28, energy, 3, 0);
+    fake_uart_reply(0x42, status, 2, 0);
+    fake_meter_now_us = m.next_us;
+    fake_uart_hold(true);
+    CHECK(!pwr_meter_step(&m, fake_meter_now_us, &sample)); /* Starts the read. */
+    fake_meter_now_us += 95000;
+    CHECK(!pwr_meter_step(&m, fake_meter_now_us, &sample)); /* Still inside the deadline. */
+    CHECK(m.rx_wait);
+    fake_uart_hold(false);                                   /* The reply arrives late. */
+    fake_meter_now_us += 15000;                              /* 110 ms: past the deadline. */
+    CHECK(!pwr_meter_step(&m, fake_meter_now_us, &sample));
+    CHECK(!m.rx_wait && m.step == 1);                        /* Refused, not accepted. */
+    CHECK(m.cycle_reads == 0);                               /* A late reply is not counted as a good read. */
+}
+
 /* Contract: the stock status word read keeps the last good value across a failed read, and the stock voltage and
  * frequency gate zeros only the projected Touch telemetry. The native per-field view and the protection sample keep
  * the measured values, so the stock projection never changes protection data.
@@ -1016,7 +1094,7 @@ static void test_published_view_is_one_cycle(void)
     fake_meter_now_us = m.next_us;
     fake_uart_reply(0x26, volt2, 3, 0);
     fake_uart_reply(0x28, energy2, 3, 0);
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 8; i++) {
         fake_meter_now_us += 1000;
         (void)pwr_meter_step(&m, fake_meter_now_us, &sample);
     }
@@ -1026,7 +1104,7 @@ static void test_published_view_is_one_cycle(void)
     CHECK_NEAR(v, 196.08, 0.01); /* The published view still holds the completed cycle. */
     CHECK(pwr_energy_kwh(&m.energy) > 0.0);           /* The accumulator already counted the new delta. */
     CHECK(pwr_energy_kwh(&m.published_energy) == 0.0); /* The published total waits for the cycle end. */
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < 4; i++) {
         fake_meter_now_us += 1000;
         (void)pwr_meter_step(&m, fake_meter_now_us, &sample);
     }
@@ -1071,6 +1149,8 @@ int main(void)
     RUN(test_touch_values_gate);
     RUN(test_live_energy_kwh);
     RUN(test_meter_driver_cycle);
+    RUN(test_meter_read_never_blocks);
+    RUN(test_meter_late_reply_fails);
     RUN(test_meter_gate_and_last_word);
     RUN(test_published_view_is_one_cycle);
     RUN(test_touch_energy_reset_clear);

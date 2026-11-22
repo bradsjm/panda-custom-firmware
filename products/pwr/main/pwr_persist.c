@@ -183,6 +183,7 @@ static bool energy_due(const pwr_persist_state_t *s, int64_t now_us)
 pwr_write_plan_t pwr_persist_due(const pwr_persist_state_t *s, int64_t now_us, bool ota)
 {
     pwr_write_plan_t plan; /* Result. */
+    int i;                 /* Named-key index. */
 
     memset(&plan, 0, sizeof(plan));
     if (s->trip_kind != PWR_WRITE_NONE && now_us >= s->trip_due_us) {
@@ -216,6 +217,15 @@ pwr_write_plan_t pwr_persist_due(const pwr_persist_state_t *s, int64_t now_us, b
         plan.kind = PWR_WRITE_ENERGY;
         plan.generation = s->energy_gen;
         plan.energy_mwh = s->energy_ram_mwh;
+        return plan;
+    }
+    for (i = 0; i < PWR_SLOT_COUNT; i++) {
+        if (s->slot[i].pending && now_us >= s->slot[i].due_us) {
+            plan.kind = s->slot[i].erase ? PWR_WRITE_SLOT_ERASE : PWR_WRITE_SLOT;
+            plan.slot = (pwr_slot_t)i;
+            plan.generation = s->slot[i].gen;
+            return plan;
+        }
     }
     return plan;
 }
@@ -243,6 +253,36 @@ void pwr_persist_energy_reset(pwr_persist_state_t *s, int64_t now_us)
 bool pwr_persist_energy_reset_pending(const pwr_persist_state_t *s)
 {
     return s->energy_reset_pending;
+}
+
+void pwr_persist_slot_request(pwr_persist_state_t *s, pwr_slot_t slot, bool erase, int64_t now_us)
+{
+    pwr_slot_state_t *sl; /* Named key to update. */
+
+    if ((unsigned)slot >= (unsigned)PWR_SLOT_COUNT) {
+        return;
+    }
+    sl = &s->slot[slot];
+    sl->pending = true;
+    sl->erase = erase;
+    sl->gen++;
+    if (!sl->fail) {
+        sl->due_us = now_us; /* A failed key keeps its retry time so a retry storm cannot start. */
+    }
+}
+
+void pwr_persist_slot_cancel(pwr_persist_state_t *s, pwr_slot_t slot)
+{
+    if ((unsigned)slot >= (unsigned)PWR_SLOT_COUNT) {
+        return;
+    }
+    s->slot[slot].pending = false;
+    s->slot[slot].fail = false;
+}
+
+bool pwr_persist_slot_ok(const pwr_persist_state_t *s, pwr_slot_t slot)
+{
+    return (unsigned)slot < (unsigned)PWR_SLOT_COUNT && !s->slot[slot].fail;
 }
 
 /** Reports the outcome of a plan. */
@@ -308,6 +348,24 @@ void pwr_persist_complete(pwr_persist_state_t *s, const pwr_write_plan_t *plan, 
             s->energy_reset_due_us = now_us + PWR_PERSIST_RETRY_US; /* The flush loop retries. */
         }
         break;
+    case PWR_WRITE_SLOT:
+    case PWR_WRITE_SLOT_ERASE: {
+        pwr_slot_state_t *sl = &s->slot[plan->slot]; /* Named key of the plan. */
+
+        if (success) {
+            if (plan->generation == sl->gen) {
+                sl->pending = false;
+                sl->fail = false;
+            } else {
+                sl->fail = false;
+                sl->due_us = now_us; /* A newer request waits for the next pass. */
+            }
+        } else {
+            sl->fail = true;
+            sl->due_us = now_us + PWR_PERSIST_RETRY_US;
+        }
+        break;
+    }
     case PWR_WRITE_NONE:
     default:
         break;

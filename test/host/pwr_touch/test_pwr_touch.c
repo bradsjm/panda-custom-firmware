@@ -43,6 +43,7 @@ extern int fake_espnow_added;
 extern int fake_espnow_status_calls;
 extern int64_t fake_now_us;
 extern int fake_nvs_erased;
+extern int fake_nvs_fail;
 extern int fake_nvs_written;
 extern uint8_t fake_nvs_blob[128];
 extern size_t fake_nvs_len;
@@ -906,33 +907,53 @@ static void test_supervision(void)
  * check that reads the radio-dependent snapshot and drops the real Touch's contacts when ESP-NOW failed to start.
  * Why no stronger test covers it: test_link_projection_table sets have_http directly; only this test feeds contact
  * events through the logic. */
-static void test_http_contact_only_from_peer(void)
+static void test_http_contact_only_from_learned_ip(void)
 {
     pwr_touch_logic_t s;
     pwr_touch_input_t in;
     pwr_touch_effects_t fx;
-    static const uint8_t other[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    pwr_touch_snapshot_t snap;
+    uint8_t f[16];
+    size_t fn;
+    const uint32_t ip_a = 0x0100000A; /* 10.0.0.1 in network order. */
+    const uint32_t ip_b = 0x0200000A; /* 10.0.0.2 in network order. */
 
     memset(&s, 0, sizeof(s));
     memset(&in, 0, sizeof(in));
     in.kind = PWR_TOUCH_EV_HTTP_CONTACT;
     in.contact_us = 5000000;
-    memcpy(in.rx.source, TOUCH, 6);
-    pwr_touch_logic_event(&s, &in, 5000000, &fx); /* No bound peer: nothing counts. */
+    in.contact_ip = ip_a;
+    pwr_touch_logic_event(&s, &in, 5000000, &fx); /* No learned address: nothing counts. */
     CHECK(!s.have_http);
-    s.have_peer = true; /* A saved peer, radio not started (wire state idle). */
-    memcpy(s.peer.addr, TOUCH, 6);
-    memcpy(in.rx.source, other, 6);
-    pwr_touch_logic_event(&s, &in, 5000000, &fx);
-    CHECK(!s.have_http);
-    memset(in.rx.source, 0, 6); /* Unknown client address. */
-    pwr_touch_logic_event(&s, &in, 5000000, &fx);
-    CHECK(!s.have_http);
-    memcpy(in.rx.source, TOUCH, 6);
-    pwr_touch_logic_event(&s, &in, 5000000, &fx);
-    CHECK(s.have_http && s.http_last_us == 5000000);
+    /* A valid cmd 2 frame from ip A teaches the address after the owner accepts it, and is itself a contact. */
+    fn = aa_build(f, 2, (const uint8_t[]){0, 0}, 2, 0);
+    pwr_touch_logic_http_frame(&s, f, fn, (uint8_t)fn, ip_a, 6000000, &fx);
+    CHECK(!s.http_ip_known && !s.have_http); /* The owner result decides. */
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_logic_action_commit(&s, true, &fx);
+    CHECK(s.http_ip_known && s.http_ip == ip_a && s.have_http && s.http_present);
+    CHECK(s.http_last_us == 6000000 && fx.publish);
+    pwr_touch_logic_snapshot(&s, 6000000, &snap);
+    CHECK(snap.reachable); /* HTTP presence works without a bound peer. */
+    /* Another client and an unknown address never reset the age. */
+    in.contact_us = 7000000;
+    in.contact_ip = ip_b;
+    pwr_touch_logic_event(&s, &in, 7000000, &fx);
+    CHECK(s.http_last_us == 6000000);
+    pwr_touch_logic_snapshot(&s, 7000000, &snap);
+    CHECK(snap.http_age_ds == 10); /* 1.0 s: the other client did not reset the age. */
+    in.contact_ip = 0;
+    in.contact_us = 8000000;
+    pwr_touch_logic_event(&s, &in, 8000000, &fx);
+    CHECK(s.http_last_us == 6000000);
+    /* The learned address counts. */
+    in.contact_ip = ip_a;
+    in.contact_us = 9000000;
+    pwr_touch_logic_event(&s, &in, 9000000, &fx);
+    CHECK(s.http_last_us == 9000000);
+    pwr_touch_logic_snapshot(&s, 9000000, &snap);
+    CHECK(snap.reachable && snap.http_age_ds == 0);
 }
-
 /* Contract: the stored link state is the wire value (0, 1, 4, 5, 6) plus alive (S7); the snapshot projects it to
  * the published state, reachable, and error. LOST is linked and not alive; reachable is a live link or an HTTP
  * contact under 180 s; the lost error shows only while unreachable; error ranks transport, durability, loss, then
@@ -1001,17 +1022,30 @@ static void test_link_projection_table(void)
     s.persist_pending = true;
     pwr_touch_logic_snapshot(&s, 1000000, &o);
     CHECK(o.state == PWR_TOUCH_LOST && !o.reachable && o.error == PWR_TOUCH_ERR_ERASE);
-    memset(&s, 0, sizeof(s)); /* A channel conflict reports only while unreachable. */
+    memset(&s, 0, sizeof(s)); /* A station on another channel than the stored Touch channel is a conflict. */
     s.wire_state = PWR_LINK_HELLO;
-    s.net_conflict = true;
+    s.have_peer = true;
+    s.peer.channel = 6;
+    s.station_up = true;
+    s.station_channel = 11;
     pwr_touch_logic_snapshot(&s, 1000000, &o);
-    CHECK(o.state == PWR_TOUCH_HELLO && !o.reachable && o.error == PWR_TOUCH_ERR_CONFLICT);
+    CHECK(o.channel_conflict && o.state == PWR_TOUCH_HELLO && !o.reachable && o.error == PWR_TOUCH_ERR_CONFLICT);
+    s.station_channel = 6; /* The station and the Touch now share the channel. */
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(!o.channel_conflict && o.error == PWR_TOUCH_ERR_NONE);
+    s.station_channel = 11;
+    s.station_up = false; /* No association: no conflict. */
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(!o.channel_conflict && o.error == PWR_TOUCH_ERR_NONE);
     memset(&s, 0, sizeof(s));
     s.wire_state = PWR_LINK_LINKED;
     s.alive = true;
-    s.net_conflict = true;
+    s.have_peer = true;
+    s.peer.channel = 6;
+    s.station_up = true;
+    s.station_channel = 11;
     pwr_touch_logic_snapshot(&s, 1000000, &o);
-    CHECK(o.state == PWR_TOUCH_LINKED && o.reachable && o.error == PWR_TOUCH_ERR_NONE);
+    CHECK(o.channel_conflict && o.state == PWR_TOUCH_LINKED && o.reachable && o.error == PWR_TOUCH_ERR_NONE);
 }
 
 /* Contract: the local unbind sends exactly one 04/05 with body 5A A5 before the peer is removed, and a second
@@ -1171,6 +1205,65 @@ static void test_record_accept_and_channel(void)
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_KEEPALIVE));
 }
 
+/* Contract: a command that the other transport applied within 500 ms is answered with success and no action, while
+ * the same command twice on one transport applies twice and a repeat outside the window applies again.
+ * Defect it catches: a missing or same-transport dedup that applies a Touch command twice, or a permanent match that
+ * swallows a genuine repeat. Why no stronger test: the logic is the whole decision layer; both entry points are the
+ * real ones the owner and the adapter call. */
+static void test_cross_transport_duplicate(void)
+{
+    H h;
+    pwr_touch_rx_t rx;
+    static const uint8_t secs[4] = {0x78, 0x56, 0x34, 0x12}; /* 0x12345678 seconds. */
+    uint8_t f[16];
+    size_t fn;
+
+    h_linked(&h, 1000000);
+    fn = aa_build(f, 4, secs, 4, 0);
+    rx_frame_rx(&rx, 4, secs, 4, 0);
+    h_rx(&h, &rx); /* ESP-NOW first. */
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_DURATION && h.fx.action.seconds == 0x12345678);
+    memset(&h.fx, 0, sizeof(h.fx));
+    pwr_touch_logic_action_commit(&h.s, true, &h.fx); /* The owner applied it: the key is stored. */
+    /* The same frame over HTTP 100 ms later is a duplicate: success, no action. */
+    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1500000, &h.fx);
+    CHECK(h.fx.handler_result_valid && h.fx.handler_result == 0 && h.fx.action.kind == PWR_TOUCH_ACT_NONE);
+    CHECK(h.fx.diag.reason == PWR_TOUCH_REASON_DUPLICATE);
+    /* Outside the 500 ms window it applies again. */
+    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1950001, &h.fx);
+    CHECK(h.fx.handler_result == 0 && h.fx.action.kind == PWR_TOUCH_ACT_DURATION &&
+          h.fx.action.seconds == 0x12345678);
+    pwr_touch_logic_action_commit(&h.s, true, &h.fx); /* Stored with the HTTP transport. */
+    /* Two identical ESP-NOW frames both apply: the suppression is cross-transport only. */
+    h.now = 2550001;
+    h_rx(&h, &rx);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_DURATION);
+    pwr_touch_logic_action_commit(&h.s, true, &h.fx);
+    h.now = 2551000;
+    h_rx(&h, &rx);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_DURATION);
+}
+
+/* Contract: an HTTP frame whose handler result is -1 teaches no address and records no contact. Defect it catches:
+ * learning the address before the handler admission, so a refused frame makes the Touch reachable. Why no stronger
+ * test: the HTTP entry point is the real logic call. */
+static void test_http_mapping_failure_learns_nothing(void)
+{
+    pwr_touch_logic_t s;
+    pwr_touch_effects_t fx;
+    uint8_t f[16];
+    size_t fn;
+
+    memset(&s, 0, sizeof(s));
+    pwr_touch_logic_init(&s, NULL, 0);
+    pwr_touch_logic_set_own(&s, OWN);
+    fn = aa_build(f, 3, (const uint8_t[]){2, 0}, 2, 0); /* Cmd 3 selector 2: handler result -1. */
+    pwr_touch_logic_http_frame(&s, f, fn, (uint8_t)fn, 0x0100000A, 1000, &fx);
+    CHECK(fx.handler_result_valid && fx.handler_result == -1 && fx.action.kind == PWR_TOUCH_ACT_NONE);
+    pwr_touch_logic_action_commit(&s, false, &fx);
+    CHECK(!s.have_http && !s.http_ip_known);
+}
+
 /* Contract: while an accepted record waits for the network to apply it (for example while a firmware upload holds the
  * radio), the hello round does not time out; the completion then links the Touch. After a failed completion the 20 s
  * timeout runs.
@@ -1178,6 +1271,31 @@ static void test_record_accept_and_channel(void)
  * pending and pairing never completes.
  * Why no stronger test: test_hello_round covers a refusal that completes at once; only this test lets the deadline pass
  * while the completion is still outstanding. */
+/* Contract: a refused action stores no duplicate key and learns no HTTP address, so the copy on the other transport
+ * still applies; an accepted action stores the key and learns the address. Defect it catches: bookkeeping before the
+ * owner result, which drops a command that neither copy applied. */
+static void test_action_commit_requires_acceptance(void)
+{
+    H h;
+    pwr_touch_rx_t rx;
+    uint8_t f[16];
+    size_t fn;
+
+    h_linked(&h, 1000000);
+    fn = aa_build(f, 2, (const uint8_t[]){0, 1}, 2, 0); /* Relay on. */
+    rx_frame_rx(&rx, 2, (const uint8_t[]){0, 1}, 2, 0);
+    h_rx(&h, &rx);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RELAY && h.fx.action.on);
+    pwr_touch_logic_action_commit(&h.s, false, &h.fx); /* The owner refused it, for example during an upload. */
+    CHECK(!h.s.http_ip_known);
+    /* The other transport copy still applies within the window. */
+    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1500000, &h.fx);
+    CHECK(h.fx.handler_result == 0 && h.fx.action.kind == PWR_TOUCH_ACT_RELAY && h.fx.action.on);
+    CHECK(!h.s.http_ip_known);
+    pwr_touch_logic_action_commit(&h.s, true, &h.fx);
+    CHECK(h.s.http_ip_known && h.s.http_ip == 0x0100000A);
+}
+
 static void test_record_wait_holds_hello_timeout(void)
 {
     H h;
@@ -1581,90 +1699,324 @@ static void test_adapter_bind_record_and_http(void)
     pwr_touch_handle_rx(&rx, base + 400, &fx);
     CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
     CHECK(fake_espnow_sent == sent); /* No S3 before the driver result. */
-    /* Acceptance sends S3 and writes version 2. */
+    /* Acceptance sends S3 and requests the version 2 write. */
     memset(&fx, 0, sizeof(fx));
     pwr_touch_record_applied(true, base + 401, &fx);
     CHECK(fake_espnow_sent == sent + 1 && fake_espnow_last[0] == 5 && fake_espnow_last[1] == 5 &&
           fake_espnow_last[11] == 0);
+    CHECK(fx.persist_record); /* The owner must write the record through its scheduler. */
+    {
+        const uint8_t *blob = pwr_touch_record_blob();
+
+        CHECK(blob != NULL && blob[0] == 2);
+        CHECK(blob != NULL && memcmp(blob + 1, TOUCH, 6) == 0 && memcmp(blob + 7, "home", 4) == 0 &&
+              memcmp(blob + 40, "secret", 6) == 0 && blob[109] == 6);
+    }
     fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
     memset(&fx, 0, sizeof(fx));
-    step_at(base + 402, &fx);
-    CHECK(fake_nvs_written == 1);
-    CHECK(fake_nvs_len == PWR_TOUCH_RECORD_LEN && fake_nvs_blob[0] == 2);
-    CHECK(memcmp(fake_nvs_blob + 1, TOUCH, 6) == 0 && memcmp(fake_nvs_blob + 7, "home", 4) == 0 &&
-          memcmp(fake_nvs_blob + 40, "secret", 6) == 0 && fake_nvs_blob[109] == 6);
-    /* A changed 03/05 record is saved even when the driver application fails: stock copies and marks it dirty
+    pwr_touch_record_persisted(true, base + 402, &fx); /* The owner write succeeded. */
+    CHECK(pwr_touch_record_blob() == NULL && fx.publish);
+    /* A changed 03/05 record is requested even when the driver application fails: stock copies and marks it dirty
      * first, and only link completion and S3 wait for the result. */
     record_body(rec, "lab", "pw", 11);
     rx_record(&rx, TOUCH, 3, 5, -40, rec);
     memset(&fx, 0, sizeof(fx));
     fake_now_us = base + 600000;
     pwr_touch_handle_rx(&rx, base + 600000, &fx);
-    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD && fake_nvs_written == 1);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD && pwr_touch_record_blob() == NULL);
     memset(&fx, 0, sizeof(fx));
     pwr_touch_record_applied(false, base + 600001, &fx);
-    CHECK(fake_nvs_written == 1); /* NVS runs on the next owner step, not in the completion. */
+    CHECK(fx.persist_record); /* The request reaches the owner before any driver result. */
+    CHECK(pwr_touch_record_blob() != NULL && pwr_touch_record_blob()[0] == 2 &&
+          memcmp(pwr_touch_record_blob() + 7, "lab", 3) == 0 && pwr_touch_record_blob()[109] == 11);
     memset(&fx, 0, sizeof(fx));
-    step_at(base + 600002, &fx);
-    CHECK(fake_nvs_written == 2 && fake_nvs_blob[0] == 2 && memcmp(fake_nvs_blob + 7, "lab", 3) == 0 &&
-          fake_nvs_blob[109] == 11);
-    /* The same 03/05 record again (past the 500 ms record gate) is not written again: stock compares the 109 bytes
-     * before it marks the record dirty. A defect that writes every refresh fails the count below. */
+    pwr_touch_record_persisted(true, base + 600002, &fx);
+    CHECK(pwr_touch_record_blob() == NULL);
+    /* The same 03/05 record again (past the 500 ms record gate) is not requested again: the stock compares the
+     * 109 bytes before it marks the record dirty. */
     memset(&fx, 0, sizeof(fx));
     fake_now_us = base + 1200000;
     pwr_touch_handle_rx(&rx, base + 1200000, &fx);
     CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
     memset(&fx, 0, sizeof(fx));
     pwr_touch_record_applied(true, base + 1200001, &fx);
-    memset(&fx, 0, sizeof(fx));
-    step_at(base + 1200002, &fx);
-    CHECK(fake_nvs_written == 2);
+    CHECK(!fx.persist_record && pwr_touch_record_blob() == NULL);
 
     /* HTTP mapping: cmd 2 selector 2 value 2 keeps pause 2. */
     fn = aa_build(f, 2, (const uint8_t[]){2, 2}, 2, 0);
     memset(&fx, 0, sizeof(fx));
-    pwr_touch_handle_http_frame(f, fn, base + 10000, base + 10000, &fx);
+    pwr_touch_handle_http_frame(f, fn, (uint8_t)fn, 0, base + 10000, base + 10000, &fx);
     CHECK(fx.handler_result_valid && fx.handler_result == 0 && fx.has_action &&
           fx.action.kind == PWR_TOUCH_ACT_CD_CONTROL && fx.action.value == 2);
     /* HTTP has no cmd 1. */
     fn = aa_build(f, 1, NULL, 0, 0);
     memset(&fx, 0, sizeof(fx));
-    pwr_touch_handle_http_frame(f, fn, base + 10000, base + 10000, &fx);
+    pwr_touch_handle_http_frame(f, fn, (uint8_t)fn, 0, base + 10000, base + 10000, &fx);
     CHECK(fx.handler_result_valid && fx.handler_result == -1 && !fx.has_action);
     /* Cmd 5 with the actual length 7 succeeds; a padded actual length 8 fails. */
     fn = aa_build(f, 5, NULL, 0, 0);
     memset(&fx, 0, sizeof(fx));
-    pwr_touch_handle_http_frame(f, fn, base + 10000, base + 10000, &fx);
+    pwr_touch_handle_http_frame(f, fn, (uint8_t)fn, 0, base + 10000, base + 10000, &fx);
     CHECK(fx.handler_result == 0 && fx.action.kind == PWR_TOUCH_ACT_ENERGY_RESET);
     fn = aa_build(f, 5, NULL, 0, 1);
     memset(&fx, 0, sizeof(fx));
-    pwr_touch_handle_http_frame(f, fn, base + 10000, base + 10000, &fx);
+    pwr_touch_handle_http_frame(f, fn, (uint8_t)fn, 0, base + 10000, base + 10000, &fx);
     CHECK(fx.handler_result == -1 && fx.action.kind == PWR_TOUCH_ACT_NONE);
     /* A selector above 4: value 0 is a successful no-op, value 2 is a handler failure. */
     fn = aa_build(f, 2, (const uint8_t[]){9, 0}, 2, 0);
     memset(&fx, 0, sizeof(fx));
-    pwr_touch_handle_http_frame(f, fn, base + 10000, base + 10000, &fx);
+    pwr_touch_handle_http_frame(f, fn, (uint8_t)fn, 0, base + 10000, base + 10000, &fx);
     CHECK(fx.handler_result == 0 && !fx.has_action);
     fn = aa_build(f, 2, (const uint8_t[]){9, 2}, 2, 0);
     memset(&fx, 0, sizeof(fx));
-    pwr_touch_handle_http_frame(f, fn, base + 10000, base + 10000, &fx);
+    pwr_touch_handle_http_frame(f, fn, (uint8_t)fn, 0, base + 10000, base + 10000, &fx);
     CHECK(fx.handler_result == -1 && !fx.has_action);
     /* Modulo-256 logical length: a 9-byte frame followed by 256 bytes arrives as 265 backing bytes. */
     memset(http, 0, sizeof(http));
     fn = aa_build(http, 2, (const uint8_t[]){2, 1}, 2, 0);
     memset(http + fn, 0x77, 256);
     memset(&fx, 0, sizeof(fx));
-    pwr_touch_handle_http_frame(http, fn + 256, base + 10000, base + 10000, &fx);
+    pwr_touch_handle_http_frame(http, fn + 256, (uint8_t)fn, 0, base + 10000, base + 10000, &fx);
     CHECK(fx.handler_result == 0 && fx.action.kind == PWR_TOUCH_ACT_CD_CONTROL && fx.action.value == 1);
-    /* Local unbind clears the association and erases the record. */
+    /* Local unbind clears the association and requests the record erase from the owner scheduler. */
     memset(&fx, 0, sizeof(fx));
     CHECK(pwr_touch_unbind(base + 100000, &fx) == PWR_TOUCH_CMD_ERASE_PENDING);
+    CHECK(fx.persist_erase); /* The owner must erase the stored record. */
     memset(&fx, 0, sizeof(fx));
     step_at(base + 100001, &fx);
-    CHECK(fake_nvs_erased == 1);
     s = (pwr_touch_snapshot_t){0};
     pwr_touch_snapshot(&s, base + 100002);
     CHECK(s.state == PWR_TOUCH_DISABLED && !s.have_peer);
+}
+
+/** Fills the version 2 blob that one record body must produce: version, TOUCH, ssid, password, opaque, channel. */
+static void expected_record_blob(uint8_t out[PWR_TOUCH_RECORD_LEN], const char *ssid, const char *password,
+                                 uint8_t channel)
+{
+    memset(out, 0, PWR_TOUCH_RECORD_LEN);
+    out[0] = 2; /* Version 2. */
+    memcpy(out + 1, TOUCH, 6);
+    memcpy(out + 7, ssid, strlen(ssid));
+    memcpy(out + 40, password, strlen(password));
+    out[105] = 0x11;
+    out[106] = 0x22;
+    out[107] = 0x33;
+    out[108] = 0x44;
+    out[109] = channel;
+}
+
+/* Contract: a record whose channel or address fails the boot decoder never reaches NVS, while a valid record is
+ * still saved before its driver result (stock order) and a failed driver result keeps it. Defect it catches: a record
+ * with channel 0 written as a version 2 blob that the boot path can never restore, or a decode check placed after the
+ * write. Why no stronger test: the adapter is the real product file; the NVS stub records every blob and its length. */
+static void test_record_save_requires_decodable_blob(void)
+{
+    pwr_touch_owner_fx_t fx;
+    pwr_touch_rx_t rx;
+    uint8_t rec[PWR_TOUCH_CRED_LEN];
+    uint8_t expected[PWR_TOUCH_RECORD_LEN];
+    int64_t base = 40000000;
+    int i;
+
+    /* Drain the send slot and queue left by the previous test, then open a fresh bind window. */
+    fake_espnow_send_err = ESP_OK;
+    for (i = 0; i < 8; i++) {
+        memset(&fx, 0, sizeof(fx));
+        step_at(base, &fx);
+        fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+        base += 1000;
+    }
+    fake_net_status.legal_count = 11;
+    for (i = 0; i < 11; i++) {
+        fake_net_status.legal[i] = (uint8_t)(i + 1);
+    }
+    memset(&fx, 0, sizeof(fx));
+    step_at(base, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
+    fake_net_status.generation++;
+    fake_net_status.ready = true;
+    fake_net_status.error = PD_NETPOL_ERR_NONE;
+    fake_net_status.channel = 1;
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 100, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 101, &fx);
+    rx_connect(&rx, TOUCH);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 200;
+    pwr_touch_handle_rx(&rx, base + 200, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 201, &fx);
+
+    /* Channel 0 passes the link logic but fails the boot decoder: nothing may be requested. */
+    record_body(rec, "home", "secret", 0);
+    rx_record(&rx, TOUCH, 4, 4, -40, rec);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 400;
+    pwr_touch_handle_rx(&rx, base + 400, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_applied(true, base + 401, &fx);
+    CHECK(!fx.persist_record && !fx.persist_erase && pwr_touch_record_blob() == NULL);
+
+    /* A valid record with a refused driver result is still requested first, as the stock does. */
+    record_body(rec, "home", "secret", 6);
+    rx_record(&rx, TOUCH, 3, 5, -40, rec);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 600000;
+    pwr_touch_handle_rx(&rx, base + 600000, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    CHECK(pwr_touch_record_blob() == NULL);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_applied(false, base + 600001, &fx);
+    CHECK(fx.persist_record);
+    expected_record_blob(expected, "home", "secret", 6);
+    CHECK(pwr_touch_record_blob() != NULL &&
+          memcmp(pwr_touch_record_blob(), expected, PWR_TOUCH_RECORD_LEN) == 0);
+}
+
+/* Contract: an HTTP contact from the learned address keeps the Touch reachable with no peer and no ESP-NOW link, and
+ * the presence ends 180 s later with one publish. Defect it catches: an HTTP presence that never expires without a new
+ * request, so a powered-off Touch stays reachable. Why no stronger test: the real adapter runs against driver stubs,
+ * and the owner step is the exact call that publishes. */
+static void test_http_presence_expires_without_peer(void)
+{
+    pwr_touch_owner_fx_t fx;
+    pwr_touch_snapshot_t s;
+    uint8_t f[16];
+    size_t fn;
+    int64_t base = 60000000;
+
+    /* Drop the link that the record test left: this test needs no peer and no ESP-NOW presence. */
+    memset(&fx, 0, sizeof(fx));
+    (void)pwr_touch_unbind(base, &fx);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 1, &fx);
+    pwr_touch_snapshot(&s, base + 2);
+    CHECK(s.state == PWR_TOUCH_DISABLED);
+    CHECK(!s.reachable && !s.have_http);
+    fn = aa_build(f, 2, (const uint8_t[]){0, 0}, 2, 0);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_handle_http_frame(f, fn, (uint8_t)fn, 0x0100000A, base, base, &fx);
+    CHECK(fx.handler_result_valid && fx.handler_result == 0);
+    pwr_touch_snapshot(&s, base);
+    CHECK(!s.have_http); /* The address is learned only after the owner accepts the action. */
+    pwr_touch_action_done(true, &fx);
+    pwr_touch_snapshot(&s, base);
+    CHECK(s.reachable && s.have_http);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + PWR_TOUCH_HTTP_PRESENT_US - 1, &fx);
+    CHECK(!fx.publish);
+    pwr_touch_snapshot(&s, base + PWR_TOUCH_HTTP_PRESENT_US - 1);
+    CHECK(s.reachable);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + PWR_TOUCH_HTTP_PRESENT_US + 1, &fx);
+    CHECK(fx.publish);
+    pwr_touch_snapshot(&s, base + PWR_TOUCH_HTTP_PRESENT_US + 1);
+    CHECK(!s.reachable && s.have_http);
+}
+
+/* Contract: an accepted record that equals the durable record cancels the pending write of a superseded record, so
+ * the owner writes nothing older. Defect it catches: a pending B surviving an accepted A because A equals the saved
+ * bytes, which later makes B durable. Why no stronger test: the adapter is the real product file; the owner scheduler
+ * and NVS are covered by the pwr_persist suite. */
+static void test_record_cancel_superseded_write(void)
+{
+    pwr_touch_owner_fx_t fx;
+    pwr_touch_rx_t rx;
+    uint8_t a_rec[PWR_TOUCH_CRED_LEN];
+    uint8_t b_rec[PWR_TOUCH_CRED_LEN];
+    uint8_t a_blob[PWR_TOUCH_RECORD_LEN];
+    int64_t base = 250000000;
+    int i;
+
+    /* Drain the send slot and queue, then open a fresh link. */
+    fake_espnow_send_err = ESP_OK;
+    for (i = 0; i < 8; i++) {
+        memset(&fx, 0, sizeof(fx));
+        step_at(base, &fx);
+        fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+        base += 1000;
+    }
+    fake_net_status.legal_count = 11;
+    for (i = 0; i < 11; i++) {
+        fake_net_status.legal[i] = (uint8_t)(i + 1);
+    }
+    memset(&fx, 0, sizeof(fx));
+    step_at(base, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
+    fake_net_status.generation++;
+    fake_net_status.ready = true;
+    fake_net_status.error = PD_NETPOL_ERR_NONE;
+    fake_net_status.channel = 1;
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 100, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 101, &fx);
+    rx_connect(&rx, TOUCH);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 200;
+    pwr_touch_handle_rx(&rx, base + 200, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 201, &fx);
+
+    /* A is requested and written by the owner. */
+    record_body(a_rec, "alpha", "pw1", 3);
+    rx_record(&rx, TOUCH, 4, 4, -40, a_rec);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 400;
+    pwr_touch_handle_rx(&rx, base + 400, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_applied(true, base + 401, &fx);
+    CHECK(fx.persist_record && pwr_touch_record_blob() != NULL);
+    expected_record_blob(a_blob, "alpha", "pw1", 3);
+    CHECK(memcmp(pwr_touch_record_blob(), a_blob, PWR_TOUCH_RECORD_LEN) == 0);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_persisted(true, base + 402, &fx); /* The owner wrote A: it is durable. */
+    CHECK(pwr_touch_record_blob() == NULL);
+
+    /* B is accepted, then its write fails: the scheduler keeps it for the 5 s retry. */
+    record_body(b_rec, "lab", "pw", 11);
+    rx_record(&rx, TOUCH, 3, 5, -40, b_rec);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 700000;
+    pwr_touch_handle_rx(&rx, base + 700000, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_applied(true, base + 700001, &fx);
+    CHECK(fx.persist_record && pwr_touch_record_blob() != NULL && pwr_touch_record_blob()[109] == 11);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_persisted(false, base + 700002, &fx); /* The owner write failed. */
+    CHECK(pwr_touch_record_blob() != NULL && pwr_touch_record_blob()[109] == 11); /* B stays for its retry. */
+    {
+        pwr_touch_snapshot_t snap; /* The failed write leaves no durable record known. */
+
+        pwr_touch_snapshot(&snap, base + 700003);
+        CHECK(!snap.persist_ok && snap.error == PWR_TOUCH_ERR_ERASE);
+    }
+
+    /* A is accepted again and equals the durable record: it cancels the pending B write. */
+    rx_record(&rx, TOUCH, 3, 5, -40, a_rec);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 1400000;
+    pwr_touch_handle_rx(&rx, base + 1400000, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_applied(true, base + 1400001, &fx);
+    CHECK(fx.persist_cancel && !fx.persist_record && pwr_touch_record_blob() == NULL);
+    {
+        pwr_touch_snapshot_t snap; /* The durable record is the accepted one: no operation remains. */
+
+        pwr_touch_snapshot(&snap, base + 1400002);
+        CHECK(snap.persist_ok && snap.error == PWR_TOUCH_ERR_NONE);
+    }
 }
 
 /* ---------------------------------------------------------------- main */
@@ -1685,7 +2037,10 @@ int main(void)
     RUN(test_local_unbind);
     RUN(test_bind_sweep);
     RUN(test_hello_round);
-    RUN(test_http_contact_only_from_peer);
+    RUN(test_http_contact_only_from_learned_ip);
+    RUN(test_cross_transport_duplicate);
+    RUN(test_action_commit_requires_acceptance);
+    RUN(test_http_mapping_failure_learns_nothing);
     RUN(test_record_wait_holds_hello_timeout);
     RUN(test_record_accept_and_channel);
     RUN(test_status_encoder);
@@ -1693,5 +2048,8 @@ int main(void)
     RUN(test_record_codec);
     RUN(test_adapter_queue_and_retry);
     RUN(test_adapter_bind_record_and_http);
+    RUN(test_record_save_requires_decodable_blob);
+    RUN(test_record_cancel_superseded_write);
+    RUN(test_http_presence_expires_without_peer);
     REPORT();
 }

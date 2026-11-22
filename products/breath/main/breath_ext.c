@@ -148,6 +148,18 @@ void pd_ext_settings_reset(pd_settings_t *settings)
     }
 }
 
+uint32_t pd_ext_settings_intent(const cJSON *root)
+{
+    (void)root;
+    return 0; /* The heater family has no deferred settings intent. */
+}
+
+void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after)
+{
+    (void)intent;
+    (void)after;
+}
+
 esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *serial, const char *ip, bool *changed)
 {
     return pd_printer_settings_printer_ip(candidate, serial, ip, changed);

@@ -21,6 +21,8 @@
 
 /** Opaque HTTP request type, the same type that esp_http_server.h declares. */
 typedef struct httpd_req httpd_req_t;
+/** Opaque URI handler type, the same type that esp_http_server.h declares. */
+typedef struct httpd_uri httpd_uri_t;
 
 /** Settings change bits that belong to the extension. Factory reset reports them with the core bits. */
 #ifdef PD_FAMILY_LIGHT
@@ -166,6 +168,21 @@ const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index);
 void pd_ext_ota(bool active);
 /** Runs the extension action of a short button press. */
 void pd_ext_button_short(void);
+/**
+ * Returns the extension HTTP routes of this family, or NULL with *count 0 when it has none. The core registers them
+ * after its own routes and before the tail routes, so a specific extension route wins over the API fallback.
+ */
+const httpd_uri_t *pd_ext_web_routes(size_t *count);
+/**
+ * Returns the extension settings intent of one parsed settings document, before the document is freed. The power
+ * family uses bit 0 for a pwr.countdown_s JSON number; the other families return 0.
+ */
+uint32_t pd_ext_settings_intent(const cJSON *root);
+/**
+ * Reports the committed settings record after a successful write. intent is the value that pd_ext_settings_intent()
+ * returned for the same document, so an explicit write of an unchanged value still reports.
+ */
+void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after);
 
 #ifdef PD_FAMILY_HEATER
 /** Serves GET /api/heater/history. Heater family only. */

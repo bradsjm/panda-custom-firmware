@@ -245,6 +245,15 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
  */
 esp_err_t pd_settings_try_apply_json(const char *json, size_t len, uint32_t *changed_mask, char *err,
                                      size_t err_len);
+/**
+ * Applies one typed change to a candidate record under the writer lock, without a JSON document. mutate edits the
+ * candidate; ctx is passed to it. The change runs the same admission, validation through commit_candidate(), and
+ * change notification as an API write. With persist true the record is written before this returns. On success
+ * changed_mask receives the changed groups. A power-family caller is the extension itself, so no extension applied
+ * hook runs here.
+ */
+esp_err_t pd_settings_update(void (*mutate)(pd_settings_t *cand, void *ctx), void *ctx, bool persist,
+                             uint32_t *changed_mask);
 #ifdef PD_FAMILY_POWER
 /**
  * Saves a Wi-Fi network only when no station SSID is stored. The check and the save run under the writer lock of the
@@ -253,19 +262,6 @@ esp_err_t pd_settings_try_apply_json(const char *json, size_t len, uint32_t *cha
  * stored network, or a validation failure, leaves the settings unchanged and sets *applied false. Power family only.
  */
 esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password, bool *applied);
-/**
- * Replaces the station network with a non-empty SSID and password pair, also when a network is already saved. The
- * check, the replacement, and the notification run in one store transaction under the writer lock. setup_done and
- * every other field stay as they are, and the record is marked dirty instead of being written now, so the caller
- * never waits for flash. *applied is true when the in-memory record changed. Power family only.
- */
-esp_err_t pd_settings_replace_wifi(const char *ssid, const char *password, bool *applied);
-/**
- * Reports a successful explicit write of the countdown duration field, including a write of the stored value. The
- * settings store calls it after the candidate was admitted, so the owner reloads the stored time left. Implemented by
- * the power product, which copies the value into its ordered write ring. Power family only.
- */
-void pd_power_countdown_duration_written(uint32_t seconds);
 #endif
 /**
  * Serializes settings to JSON. With credentials=false, password and access-code fields are
@@ -356,10 +352,11 @@ void pd_net_force_ap(void);
 /** Returns true when the station has an IP address. */
 bool pd_net_sta_up(void);
 /**
- * Holds or releases every radio change of the network manager for a firmware upload. After a hold returns true no
- * join, disconnect, channel change, scan, hotspot change, or settings apply starts until the release; held work stays
- * pending and runs after the release. A hold returns false and holds nothing while a manager pass, a join, or a scan
- * runs (it can still move the radio); retry a moment later.
+ * Holds or releases every radio change of the network manager for a firmware upload. A hold waits up to 2 s for a
+ * running manager pass. After a hold returns true no join, disconnect, channel change, scan, hotspot change, or
+ * settings apply starts until the release; held work stays pending and runs after the release. A hold returns false
+ * and holds nothing while a join or a scan runs, or while a pass is still running after the 2 s wait (it can still
+ * move the radio); retry a moment later.
  */
 bool pd_net_radio_hold(bool hold);
 /** Returns the 12-hex-digit lowercase station MAC string used in IDs, for example "188b0eafdaf0". */
@@ -372,19 +369,16 @@ const char *pd_net_mac_id(void);
 typedef enum {
     PD_NET_TOUCH_RELEASE = 0, /**< Remove every Touch constraint. The normal network policy resumes. */
     PD_NET_TOUCH_BIND,        /**< Exclusive binding: no joins or scans, the radio sits on the requested channel. */
-    PD_NET_TOUCH_BOUND,       /**< A peer is bound: the station prefers the stored Touch channel. */
 } pd_net_touch_mode_t;
 
 /** Request from the Touch link. The manager keeps the latest one and acts on it in its own task. */
 typedef struct {
     uint32_t generation;       /**< Request generation, echoed in pd_net_touch_status_t.generation. */
     pd_net_touch_mode_t mode;  /**< Requested channel ownership. */
-    uint8_t channel;           /**< Requested dwell channel (bind) or stored Touch channel (bound). Ignored for release. */
-    bool prefer_touch;         /**< The Touch link wins a channel conflict. False: Wi-Fi wins. */
-    bool reconcile_ap;         /**< One-shot: ask for one access-point reconciliation. Rate limited by the network backoff. */
+    uint8_t channel;           /**< Requested dwell channel. Ignored for release. */
 } pd_net_touch_request_t;
 
-/** Phase of the AP selection and channel manager. */
+/** Phase of the channel manager. */
 typedef pd_netpol_phase_t pd_net_touch_phase_t;
 
 /** Failure of the Touch channel manager. */
@@ -401,10 +395,7 @@ typedef struct {
     uint8_t legal[PD_NETPOL_CH_MAX]; /**< Legal channels of the country setting, in order. */
     uint8_t legal_count;        /**< Number of valid entries in legal. */
     bool binding;               /**< Exclusive binding is active. */
-    pd_net_touch_phase_t phase; /**< AP selection phase. */
-    bool conflict;              /**< A matching access point exists, but none on the Touch channel. */
-    uint8_t conflict_target;    /**< Touch channel while conflict is set, else 0. */
-    uint8_t conflict_actual;    /**< Station or strongest matching access-point channel while conflict is set, else 0. */
+    pd_net_touch_phase_t phase; /**< Channel manager phase. */
     uint32_t record_generation; /**< Record request whose driver apply completed. */
     bool record_done;           /**< The record request reached a terminal driver result. */
     bool record_ok;             /**< Driver credential/channel application succeeded. */
@@ -417,9 +408,18 @@ typedef struct {
 void pd_net_touch_request(const pd_net_touch_request_t *request);
 /** Copies the Touch channel manager status. Zeroed before the network started. */
 void pd_net_touch_status(pd_net_touch_status_t *out);
-/** Requests stock-record credentials and channel through the network owner. */
-void pd_net_touch_record_apply(uint32_t generation, const char ssid[33],
-                               const char password[65], uint8_t channel);
+/**
+ * Registers the change callback of the Touch owner. The network manager calls it, outside its lock, after a manager
+ * status change, a record completion, and every station connection or address change, so the owner re-reads the
+ * status instead of waking on a timer. fn is set once; it never changes and is never cleared.
+ */
+void pd_net_touch_set_notify(void (*fn)(void));
+/**
+ * Requests the channel of one accepted stock record through the network owner. The credentials reach the station
+ * through the settings store and its fan-out, which this path never repeats. A connected station completes the
+ * request without a change. Power family only.
+ */
+void pd_net_touch_record_apply(uint32_t generation, uint8_t channel);
 #endif
 
 /* ------------------------------------------------------------------------------------------

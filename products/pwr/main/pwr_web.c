@@ -16,8 +16,6 @@
 #include <string.h>
 
 #include "cJSON.h"
-#include "lwip/etharp.h"
-#include "lwip/priv/tcpip_priv.h"
 #include "lwip/sockets.h"
 
 #include "pd.h"
@@ -29,8 +27,10 @@
 
 /** Largest JSON body of GET /api/power/history: 60 entries of "6553.4," plus the fixed members. */
 #define PWR_HISTORY_JSON_MAX (PWR_HISTORY_LEN * 8u + 64u)
-/** Receive buffer of POST /cmd: the stock firmware's fixed 4096-byte web buffer. */
+/** Body limit of POST /cmd: the stock firmware's fixed 4096-byte web buffer. A larger body is drained and refused. */
 #define PWR_WEB_CMD_BUF 4096u
+/** Size of the receive area that the owner parses: the largest declared AA payload and CRC position, zero padded. */
+#define PWR_WEB_CMD_AREA PWR_EVENT_BYTES
 /** Exact body of the stock 408 reply: "Server closed this connection", 29 bytes. */
 #define PWR_WEB_TIMEOUT_BODY "Server closed this connection"
 /** Length of PWR_WEB_TIMEOUT_BODY. */
@@ -39,6 +39,24 @@
 #define PWR_WEB_METHOD_BODY "Specified method is invalid for this resource"
 /** Length of PWR_WEB_METHOD_BODY. */
 #define PWR_WEB_METHOD_LEN 45u
+
+/** Power extension routes: the Panda Touch fallback and the power monitoring routes. */
+static const httpd_uri_t s_power_routes[] = {
+    /* The Panda Touch routes accept every method so that their handlers answer the stock 405 bytes for a wrong
+     * method. The wildcard tail routes would otherwise shadow the server's default 405 response. */
+    {.uri = "/cmd", .method = HTTP_ANY, .handler = pd_ext_touch_cmd},
+    {.uri = "/get_power", .method = HTTP_ANY, .handler = pd_ext_touch_get_power},
+    {.uri = "/update_ele_data", .method = HTTP_GET, .handler = pd_ext_update_ele_data},
+    {.uri = "/api/power/history", .method = HTTP_GET, .handler = pd_ext_power_history},
+};
+
+const httpd_uri_t *pd_ext_web_routes(size_t *count)
+{
+    if (count != NULL) {
+        *count = sizeof(s_power_routes) / sizeof(s_power_routes[0]);
+    }
+    return s_power_routes;
+}
 
 /** Adds a number rounded to a fixed scale (10, 100, 1000, ...), or null when ok is false. Returns false on allocation failure. */
 static bool add_num_or_null(cJSON *object, const char *key, bool ok, double value, double scale)
@@ -387,7 +405,7 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
  * Static receive area of POST /cmd. It is the stock firmware's fixed 4096-byte web buffer, outside the HTTP task stack,
  * and it is zeroed before every request so that the parser's declared CRC bytes have defined backing storage.
  */
-static uint8_t s_cmd_body[PWR_WEB_CMD_BUF];
+static uint8_t s_cmd_body[PWR_WEB_CMD_AREA];
 
 /**
  * Sends one exact response head and body: status line, Content-Type, Content-Length, empty line, body. The caller adds
@@ -420,28 +438,37 @@ static esp_err_t send_method_invalid(httpd_req_t *req)
     return ESP_FAIL;
 }
 
-static void client_mac(httpd_req_t *req, uint8_t mac[6]);
+static uint32_t client_ip(httpd_req_t *req);
 
 esp_err_t pd_ext_touch_cmd(httpd_req_t *req)
 {
     size_t total = 0;  /* Body bytes received or drained. */
     bool oversize;     /* True when the body does not fit the stock 4096-byte buffer. */
     int got;           /* Bytes of one receive call. */
-    uint8_t mac[6];    /* Client MAC address, all zero when unknown. */
+    uint32_t ip;       /* Client IPv4 address, 0 when unknown. */
+    uint8_t scratch[128]; /* Tail of a body beyond the event area: drained, never parsed. */
 
     if (req->method != HTTP_POST) {
         return send_method_invalid(req);
     }
-    memset(s_cmd_body, 0, sizeof(s_cmd_body));
-    oversize = req->content_len > sizeof(s_cmd_body);
+    memset(s_cmd_body, 0, sizeof(s_cmd_body)); /* The stock staging area is zeroed before every request. */
+    oversize = req->content_len > PWR_WEB_CMD_BUF;
     while (total < req->content_len) {
-        size_t want = req->content_len - total;                            /* Bytes this call may take. */
-        char *dst = oversize ? (char *)s_cmd_body : (char *)s_cmd_body + total; /* Destination of this call. */
+        size_t want = req->content_len - total; /* Bytes this call may take. */
+        uint8_t *dst;                           /* Destination of this call. */
+        size_t room;                            /* Bytes that the destination may take. */
 
-        if (want > sizeof(s_cmd_body)) {
-            want = sizeof(s_cmd_body); /* A body above 4096 bytes is drained through the same buffer. */
+        if (!oversize && total < sizeof(s_cmd_body)) {
+            dst = s_cmd_body + total;
+            room = sizeof(s_cmd_body) - total;
+        } else {
+            dst = scratch; /* Above the event area, or above the stock buffer: drain without parsing. */
+            room = sizeof(scratch);
         }
-        got = httpd_req_recv(req, dst, want);
+        if (want > room) {
+            want = room;
+        }
+        got = httpd_req_recv(req, (char *)dst, want);
         if (got == HTTPD_SOCK_ERR_TIMEOUT) {
             return send_timeout(req);
         }
@@ -456,80 +483,54 @@ esp_err_t pd_ext_touch_cmd(httpd_req_t *req)
         (void)send_reply(req, "200 OK", "text/html", "pwr_failed", 10);
         return ESP_FAIL;
     }
-    client_mac(req, mac);
-    if (pwr_control_touch_http_frame(s_cmd_body, total, mac) == 0) {
+    ip = client_ip(req);
+    /* The logical handler length is content_len & 0xff; the backing area is the zero-padded event area. */
+    if (pwr_control_touch_http_frame(s_cmd_body, req->content_len, ip) == 0) {
         return send_reply(req, "200 OK", "text/html", "pwr_ok", 6);
     }
     return send_reply(req, "200 OK", "text/html", "pwr_failed", 10);
 }
 
-/** One ARP lookup run in the lwIP thread: the IPv4 address in, the MAC address out. */
-typedef struct {
-    struct tcpip_api_call_data call; /**< lwIP call header. */
-    ip4_addr_t ip;                   /**< Address to look up. */
-    uint8_t mac[6];                  /**< Found MAC address. */
-    bool found;                      /**< True when the ARP table holds the address. */
-} arp_lookup_t;
-
-/** Looks up one address in the ARP table. Runs in the lwIP thread, which owns the table. */
-static err_t arp_lookup_fn(struct tcpip_api_call_data *call)
-{
-    arp_lookup_t *a = (arp_lookup_t *)call; /* The call header is the first member. */
-    struct eth_addr *eth = NULL;            /* Table entry MAC. */
-    const ip4_addr_t *ip = NULL;            /* Table entry address. */
-
-    a->found = etharp_find_addr(NULL, &a->ip, &eth, &ip) >= 0 && eth != NULL;
-    if (a->found) {
-        memcpy(a->mac, eth->addr, sizeof(a->mac));
-    }
-    return ERR_OK;
-}
-
 /**
- * Writes the MAC address of the HTTP client of req, or all zero when it is unknown (another subnet or no ARP entry).
- * The owner counts an HTTP contact as Touch presence only when this address is the bound Touch's: any other client
- * that reads /get_power, such as a browser or a script, is not the Touch.
+ * Returns the IPv4 address of the HTTP client of req in network order, or 0 when it is unknown. The owner counts an
+ * HTTP contact as Touch presence only from the address that sent a valid POST /cmd, so any other client that reads
+ * /get_power, such as a browser or a script, is not the Touch.
  */
-static void client_mac(httpd_req_t *req, uint8_t mac[6])
+static uint32_t client_ip(httpd_req_t *req)
 {
     struct sockaddr_storage addr;    /* Client address. */
     socklen_t len = sizeof(addr);    /* Address length. */
-    arp_lookup_t a;                  /* Lookup in the lwIP thread. */
 
-    memset(mac, 0, 6);
-    memset(&a, 0, sizeof(a));
     if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&addr, &len) != 0) {
-        return;
+        return 0;
     }
     if (addr.ss_family == AF_INET) {
-        a.ip.addr = ((struct sockaddr_in *)&addr)->sin_addr.s_addr;
+        return ((struct sockaddr_in *)&addr)->sin_addr.s_addr;
 #if LWIP_IPV6
     } else if (addr.ss_family == AF_INET6) {
         const struct sockaddr_in6 *a6 = (const struct sockaddr_in6 *)&addr; /* IPv4-mapped client address. */
+        uint32_t ip = 0;                                                   /* Last four bytes of the address. */
 
         if (!IN6_IS_ADDR_V4MAPPED(&a6->sin6_addr)) {
-            return;
+            return 0;
         }
-        memcpy(&a.ip.addr, &a6->sin6_addr.s6_addr[12], 4);
+        memcpy(&ip, &a6->sin6_addr.s6_addr[12], sizeof(ip));
+        return ip;
 #endif
-    } else {
-        return;
     }
-    if (tcpip_api_call(arp_lookup_fn, &a.call) == ERR_OK && a.found) {
-        memcpy(mac, a.mac, 6);
-    }
+    return 0;
 }
 
 esp_err_t pd_ext_touch_get_power(httpd_req_t *req)
 {
     uint8_t frame[PWR_TOUCH_STATUS_FRAME]; /* Ordered status frame from the owner barrier: always 67 bytes. */
-    uint8_t mac[6];                        /* Client MAC address, all zero when unknown. */
+    uint32_t ip;                           /* Client IPv4 address, 0 when unknown. */
 
     if (req->method != HTTP_GET) {
         return send_method_invalid(req);
     }
-    client_mac(req, mac);
-    pwr_control_touch_status(frame, mac); /* A contact from the bound Touch is presence. A stopped owner writes the default. */
+    ip = client_ip(req);
+    pwr_control_touch_status(frame, ip); /* A contact from the learned Touch address is presence. A stopped owner writes the default. */
     httpd_resp_set_status(req, "200 OK");
     httpd_resp_set_type(req, "application/octet-stream");
     return httpd_resp_send(req, (const char *)frame, (ssize_t)sizeof(frame));

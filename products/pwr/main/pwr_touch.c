@@ -31,12 +31,10 @@ static const char *TAG = "pwr_touch";
 #define FOLLOWUP_MAX 8
 /** Minimum time between two serial or event-log lines of one diagnostic class, in microseconds. */
 #define DIAG_THROTTLE_US 5000000LL
-/** Number of diagnostic reason classes. */
-#define DIAG_CLASSES (PWR_TOUCH_REASON_BIND_REPLY + 1)
+/** Number of diagnostic reason classes, including the terminal duplicate reason. */
+#define DIAG_CLASSES (PWR_TOUCH_REASON_DUPLICATE + 1)
 /** Number of transmissions of the owner that may wait for the single send slot. */
 #define TXQ_DEPTH 6
-/** Retry delay of a failed peer-record write or erase. */
-#define RECORD_RETRY_US 5000000LL
 
 /** ESP-NOW primary master key of the Touch vendor link. Fixed by the stock firmware. */
 static const uint8_t k_pmk[ESP_NOW_KEY_LEN] = {0x70, 0x6d, 0x6b, 0x5f, 0x70, 0x61, 0x6e, 0x64, 0x61, 0x5f, 0x70, 0x6f, 0x77, 0x65, 0x72, 0x00};
@@ -70,6 +68,8 @@ static bool s_started;
 static bool s_logic_ready;
 /** True after the command tables initialized, independent of the radio result. */
 static bool s_commands_ready;
+/** True while an OTA upload holds every transmission (owner task only). */
+static bool s_tx_hold;
 /** True when pwr_touch_start() failed, so the snapshot reports a transport error (owner task only). */
 static bool s_start_failed;
 /** True after esp_now_init() succeeded (owner task only). */
@@ -98,8 +98,6 @@ static unsigned s_bind_cb_base;
 static bool s_bind_counting;
 /** Time of the last bind-window frame count line (owner task only). */
 static int64_t s_bind_count_log_us;
-/** Scratch of the receive callback. The ESP-NOW callbacks run in one task, so the scratch needs no lock. */
-static pwr_touch_rx_t s_cb_rx;
 
 /** Owner transmissions waiting for the send slot (owner task only). */
 static tx_item_t s_txq[TXQ_DEPTH];
@@ -137,16 +135,16 @@ static uint8_t s_status_head;
 static uint8_t s_status_count;
 /** Time of the next status-reply service tick (owner task only). */
 static int64_t s_drain_next_us;
-/** Version 2 blob waiting for its NVS write (owner task only). */
+/** Version 2 blob waiting for the owner write (owner task only). */
 static uint8_t s_nvs_blob[PWR_TOUCH_RECORD_LEN];
 /** True when s_nvs_blob holds a record to write (owner task only). */
 static bool s_nvs_have_blob;
-/** True when a record write or erase waits for NVS (owner task only). */
-static bool s_nvs_pending;
-/** True when the pending NVS operation is an erase (owner task only). */
-static bool s_nvs_erase;
-/** Time of the next record write or erase attempt (owner task only). */
-static int64_t s_nvs_due_us;
+/** True when the owner must request a write of s_nvs_blob (owner task only). */
+static bool s_persist_record;
+/** True when the owner must request an erase of the stored record (owner task only). */
+static bool s_persist_erase;
+/** True when the owner must cancel the pending record operation (owner task only). */
+static bool s_persist_cancel;
 /** The record captured from the latest RECORD action (owner task only). */
 static pwr_touch_record_t s_rec;
 /** True when s_rec holds a record captured from the latest RECORD action (owner task only). */
@@ -169,15 +167,10 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
         pwr_control_touch_rx_drop();
         return;
     }
-    memcpy(s_cb_rx.source, info->src_addr, 6);
-    memcpy(s_cb_rx.destination, info->des_addr, 6);
-    s_cb_rx.channel = info->rx_ctrl != NULL ? (uint8_t)info->rx_ctrl->channel : 0u;
-    s_cb_rx.rssi = info->rx_ctrl != NULL ? (int8_t)info->rx_ctrl->rssi : 0;
-    s_cb_rx.length = (uint16_t)len;
-    s_cb_rx.arrival_us = esp_timer_get_time();
-    s_cb_rx.generation = atomic_load(&s_cb_gen);
-    memcpy(s_cb_rx.data, data, (size_t)len);
-    (void)pwr_control_touch_rx(&s_cb_rx);
+    (void)pwr_control_touch_rx(info->src_addr, info->des_addr,
+                               info->rx_ctrl != NULL ? (uint8_t)info->rx_ctrl->channel : 0u,
+                               info->rx_ctrl != NULL ? (int8_t)info->rx_ctrl->rssi : 0, data, (uint16_t)len,
+                               atomic_load(&s_cb_gen));
 }
 
 /** Records the completion of the one in-flight send. The owner consumes it on its next step. */
@@ -254,51 +247,6 @@ static rec_load_t record_load(pwr_touch_record_t *rec)
     return REC_VALID;
 }
 
-/** Writes the version 2 record blob. Returns true only after the commit succeeded. */
-static bool record_write(const uint8_t *blob)
-{
-    nvs_handle_t h; /* Handle of the namespace. */
-    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h); /* Result of the NVS calls. */
-
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "peer record: nvs_open failed: %s", esp_err_to_name(err));
-        return false;
-    }
-    err = nvs_set_blob(h, KEY_PEER, blob, PWR_TOUCH_RECORD_LEN);
-    if (err == ESP_OK) {
-        err = nvs_commit(h); /* A set without a commit is no persistence. */
-    }
-    nvs_close(h);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "peer record write failed: %s", esp_err_to_name(err));
-    }
-    return err == ESP_OK;
-}
-
-/** Erases the peer record. Returns true only after the commit succeeded. */
-static bool record_erase(void)
-{
-    nvs_handle_t h; /* Handle of the namespace. */
-    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h); /* Result of the NVS calls. */
-
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "peer record: nvs_open failed: %s", esp_err_to_name(err));
-        return false;
-    }
-    err = nvs_erase_key(h, KEY_PEER);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        err = ESP_OK; /* An empty key counts as success. */
-    }
-    if (err == ESP_OK) {
-        err = nvs_commit(h);
-    }
-    nvs_close(h);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "peer record erase failed: %s", esp_err_to_name(err));
-    }
-    return err == ESP_OK;
-}
-
 /* ------------------------------------------------------------------------------------------
  * Transport
  * ---------------------------------------------------------------------------------------- */
@@ -371,10 +319,11 @@ static void peer_remove(const uint8_t addr[6])
     }
 }
 
-/** Returns true when a new send may start now: idle slot, no completion to consume, no retry wait. */
+/** Returns true when a new send may start now: idle slot, no completion to consume, no retry wait, no OTA hold. */
 static bool transport_ready(void)
 {
-    return s_now_ready && !atomic_load(&s_tx_busy) && atomic_load(&s_send_status) < 0 && !s_retry_pending;
+    return s_now_ready && !s_tx_hold && !atomic_load(&s_tx_busy) && atomic_load(&s_send_status) < 0 &&
+           !s_retry_pending;
 }
 
 /** Starts one send. Only the owner task calls this. */
@@ -440,6 +389,18 @@ static void status_retries_exhausted(int64_t now_us, pwr_touch_owner_fx_t *out)
     if (s_fx.publish) {
         out->publish = true;
     }
+    if (s_persist_record) {
+        out->persist_record = true;
+        s_persist_record = false;
+    }
+    if (s_persist_erase) {
+        out->persist_erase = true;
+        s_persist_erase = false;
+    }
+    if (s_persist_cancel) {
+        out->persist_cancel = true;
+        s_persist_cancel = false;
+    }
 }
 
 /** Consumes one send completion, starts a due retry, and pumps the owner queue. */
@@ -474,7 +435,7 @@ static void transport_poll(int64_t now_us, pwr_touch_owner_fx_t *out)
         s_inflight_is_retry = false;
         s_inflight_retryable = false;
     }
-    if (s_retry_pending && now_us >= s_retry_due_us && !atomic_load(&s_tx_busy) &&
+    if (s_retry_pending && !s_tx_hold && now_us >= s_retry_due_us && !atomic_load(&s_tx_busy) &&
         atomic_load(&s_send_status) < 0) {
         if (!do_send(s_retry_frame, s_retry_len, true, true)) {
             s_retry_pending = false;
@@ -514,10 +475,8 @@ static void emit_tx(const pwr_touch_tx_t *tx)
 /** Schedules the record erase and marks the snapshot as pending. */
 static void schedule_erase(void)
 {
-    s_nvs_pending = true;
-    s_nvs_erase = true;
+    s_persist_erase = true;
     s_nvs_have_blob = false;
-    s_nvs_due_us = 0;
     s_logic.persist_pending = true;
 }
 
@@ -563,8 +522,6 @@ static void apply_transport(followup_t *fu, int *nfu, int64_t now_us)
         req.generation = s_fx.net.generation;
         req.mode = (pd_net_touch_mode_t)s_fx.net.mode;
         req.channel = s_fx.net.channel;
-        req.prefer_touch = s_fx.net.prefer_touch;
-        req.reconcile_ap = s_fx.net.reconcile_ap;
         pd_net_touch_request(&req);
     }
     (void)now_us;
@@ -591,6 +548,18 @@ static void collect_owner(pwr_touch_owner_fx_t *out)
     }
     if (s_fx.publish) {
         out->publish = true;
+    }
+    if (s_persist_record) {
+        out->persist_record = true;
+        s_persist_record = false;
+    }
+    if (s_persist_erase) {
+        out->persist_erase = true;
+        s_persist_erase = false;
+    }
+    if (s_persist_cancel) {
+        out->persist_cancel = true;
+        s_persist_cancel = false;
     }
     if (s_fx.diag.reason != PWR_TOUCH_REASON_NONE) {
         out->diag = s_fx.diag;
@@ -646,7 +615,6 @@ static void net_poll(int64_t now_us, pwr_touch_owner_fx_t *out)
     net.station_up = st.station_up;
     net.legal_count = st.legal_count > PWR_TOUCH_MAX_CHANNELS ? PWR_TOUCH_MAX_CHANNELS : st.legal_count;
     memcpy(net.legal, st.legal, net.legal_count);
-    net.conflict = st.conflict;
     net.record_generation = st.record_generation;
     net.record_done = st.record_done;
     net.record_ok = st.record_ok;
@@ -659,44 +627,6 @@ static void net_poll(int64_t now_us, pwr_touch_owner_fx_t *out)
     s_in.kind = PWR_TOUCH_EV_NET;
     s_in.net = net;
     feed(now_us, out);
-}
-
-/** Runs the pending record write or erase. Owner task only. */
-static void nvs_poll(int64_t now_us, pwr_touch_owner_fx_t *out)
-{
-    bool ok; /* Result of the NVS operation. */
-
-    if (!s_nvs_pending || now_us < s_nvs_due_us) {
-        return;
-    }
-    if (s_nvs_erase) {
-        ok = record_erase();
-    } else if (s_nvs_have_blob) {
-        ok = record_write(s_nvs_blob);
-    } else {
-        s_nvs_pending = false;
-        return;
-    }
-    if (ok) {
-        if (s_nvs_erase) {
-            s_nvs_saved_known = false; /* No stored record remains to compare. */
-        } else if (s_nvs_have_blob) {
-            memcpy(s_nvs_saved, s_nvs_blob, sizeof(s_nvs_saved));
-            s_nvs_saved_known = true;
-        }
-        s_nvs_pending = false;
-        s_nvs_have_blob = false;
-        s_nvs_due_us = 0;
-    } else {
-        s_nvs_due_us = now_us + RECORD_RETRY_US;
-    }
-    memset(&s_in, 0, sizeof(s_in));
-    s_in.kind = PWR_TOUCH_EV_DONE;
-    s_in.done = PWR_TOUCH_DONE_RECORD;
-    s_in.ok = ok;
-    s_in.generation = s_logic.generation;
-    pwr_touch_logic_event(&s_logic, &s_in, now_us, &s_fx);
-    settle(out, now_us);
 }
 
 /** Takes one queued status reply when its 200 ms service tick is due. */
@@ -775,6 +705,7 @@ esp_err_t pwr_touch_start(bool prefer_touch)
         s_logic.have_saved = true; /* Unknown content: a later local unbind erases it. Boot never erases. */
         pd_log_event(PD_LOG_WARN, "Touch peer record is unreadable, the Touch link stays off");
     }
+    pd_net_touch_set_notify(pwr_control_wake); /* A status change wakes the owner instead of a 50 ms poll. */
     err = now_ensure();
     if (err != ESP_OK) {
         s_start_failed = true; /* Commands stay ready: /cmd answers, the link does not run. */
@@ -828,24 +759,69 @@ int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us)
 /** Completes one captured raw record: save it first, then let the driver result drive link completion. */
 void pwr_touch_record_applied(bool accepted, int64_t now_us, pwr_touch_owner_fx_t *out)
 {
+    bool durable_match = false; /* The accepted record equals the durable one: no write is needed. */
+
     if (!s_logic_ready) {
         return;
     }
     if (s_rec_valid) {
+        uint8_t candidate[PWR_TOUCH_RECORD_LEN]; /* Encoded record before it may replace a pending write. */
+
         /* Stock copies the changed record and marks it dirty before the driver apply, so a later driver failure
          * cannot discard it. Only the link completion and S3 wait for accepted. An unchanged record is not saved
          * again, as the stock compares the 109 bytes before it marks the record dirty. */
-        pwr_touch_record_encode(&s_rec, s_nvs_blob);
-        if (!s_nvs_saved_known || memcmp(s_nvs_blob, s_nvs_saved, sizeof(s_nvs_saved)) != 0) {
+        pwr_touch_record_encode(&s_rec, candidate);
+        if (!pwr_touch_record_decode(candidate, sizeof(candidate), NULL, NULL)) {
+            /* A record that the boot decoder would reject must never reach NVS: it could never be read back. */
+            pd_log_event(PD_LOG_WARN, "Touch link record not saved: its channel or address is invalid");
+        } else if (!s_nvs_saved_known || memcmp(candidate, s_nvs_saved, sizeof(s_nvs_saved)) != 0) {
+            memcpy(s_nvs_blob, candidate, sizeof(s_nvs_blob)); /* Keep an outstanding write intact until here. */
             s_nvs_have_blob = true;
-            s_nvs_pending = true;
-            s_nvs_erase = false;
-            s_nvs_due_us = now_us;
+            s_persist_record = true;
             s_logic.persist_pending = true;
+        } else if (s_nvs_have_blob || s_logic.persist_pending || s_logic.persist_error) {
+            /* The accepted record is already durable: drop a superseded write or erase so flash cannot end older.
+             * A failed attempt leaves persist_pending false, so the pending blob and the error latch count too. */
+            s_nvs_have_blob = false;
+            s_persist_cancel = true;
+            s_logic.persist_pending = false;
+            durable_match = true;
         }
         s_rec_valid = false; /* The record is copied; another RECORD action captures the next one. */
     }
     pwr_touch_logic_record_applied(&s_logic, accepted, now_us, &s_fx);
+    if (durable_match) {
+        /* The accepted record is the durable one: the failed or armed operation left no pending state behind. */
+        s_logic.persist_pending = false;
+        s_logic.persist_error = false;
+        s_logic.have_saved = true;
+        out->publish = true;
+    }
+    settle(out, now_us);
+}
+
+const uint8_t *pwr_touch_record_blob(void)
+{
+    return s_nvs_have_blob ? s_nvs_blob : NULL;
+}
+
+void pwr_touch_record_persisted(bool ok, int64_t now_us, pwr_touch_owner_fx_t *out)
+{
+    if (ok) {
+        if (s_nvs_have_blob) {
+            memcpy(s_nvs_saved, s_nvs_blob, sizeof(s_nvs_saved)); /* A durable write: an identical record is skipped. */
+            s_nvs_saved_known = true;
+        } else {
+            s_nvs_saved_known = false; /* A durable erase: no stored record remains to compare. */
+        }
+        s_nvs_have_blob = false;
+    }
+    memset(&s_in, 0, sizeof(s_in));
+    s_in.kind = PWR_TOUCH_EV_DONE;
+    s_in.done = PWR_TOUCH_DONE_RECORD;
+    s_in.ok = ok;
+    s_in.generation = s_logic.generation;
+    pwr_touch_logic_event(&s_logic, &s_in, now_us, &s_fx);
     settle(out, now_us);
 }
 
@@ -861,19 +837,19 @@ void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_own
     feed(now_us, out);
 }
 
-void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arrival_us, int64_t now_us,
-                                 pwr_touch_owner_fx_t *out)
+void pwr_touch_handle_http_frame(const uint8_t *frame, size_t available, uint8_t frame_len, uint32_t client_ip,
+                                 int64_t arrival_us, int64_t now_us, pwr_touch_owner_fx_t *out)
 {
     (void)now_us; /* HTTP contact time never changes the link timers. */
     memset(out, 0, sizeof(*out));
-    if (!s_logic_ready || frame == NULL || len == 0) {
+    if (!s_logic_ready || frame == NULL || available == 0) {
         return;
     }
-    pwr_touch_logic_http_frame(&s_logic, frame, len, arrival_us, &s_fx);
+    pwr_touch_logic_http_frame(&s_logic, frame, available, frame_len, client_ip, arrival_us, &s_fx);
     collect_owner(out);
 }
 
-void pwr_touch_handle_http_contact(const uint8_t client_mac[6], int64_t arrival_us, int64_t now_us,
+void pwr_touch_handle_http_contact(uint32_t client_ip, int64_t arrival_us, int64_t now_us,
                                    pwr_touch_owner_fx_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -883,18 +859,39 @@ void pwr_touch_handle_http_contact(const uint8_t client_mac[6], int64_t arrival_
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_HTTP_CONTACT;
     s_in.contact_us = arrival_us;
-    memcpy(s_in.rx.source, client_mac, 6); /* The logic counts it only from the bound peer, also when the radio failed. */
+    s_in.contact_ip = client_ip; /* The logic counts it only from the learned Touch address. */
     feed(now_us, out);
+}
+
+void pwr_touch_tx_hold(bool hold)
+{
+    s_tx_hold = hold; /* Queued frames and status replies stay queued for the release. */
+}
+
+void pwr_touch_action_done(bool accepted, pwr_touch_owner_fx_t *out)
+{
+    pwr_touch_effects_t fx; /* Effects of the commit: only the publish flag is used. */
+
+    if (!s_logic_ready) {
+        return;
+    }
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_logic_action_commit(&s_logic, accepted, &fx);
+    if (fx.publish) {
+        out->publish = true; /* The first contact, or the start of a new presence window, changes the snapshot. */
+    }
 }
 
 void pwr_touch_step(int64_t now_us, pwr_touch_owner_fx_t *out)
 {
     if (!s_started) {
+        if (s_logic_ready && pwr_touch_logic_http_expire(&s_logic, now_us)) {
+            out->publish = true; /* The HTTP presence ended: reachable may fall. */
+        }
         return;
     }
     net_poll(now_us, out);
     transport_poll(now_us, out);
-    nvs_poll(now_us, out);
     if (s_logic.wire_state == PWR_LINK_ADVERTISE) {
         if (!s_bind_counting) {
             s_bind_counting = true; /* A new window: the count starts at zero. */
@@ -960,8 +957,9 @@ int64_t pwr_touch_deadline(int64_t now_us)
 {
     int64_t t; /* Earliest due time. */
 
+    (void)now_us; /* Kept for the caller's clock; no wait depends on it after the network notify callback. */
     if (!s_started) {
-        return INT64_MAX;
+        return s_logic_ready ? pwr_touch_logic_http_deadline(&s_logic) : INT64_MAX;
     }
     t = pwr_touch_logic_deadline(&s_logic);
     if (s_status_count > 0 && s_drain_next_us < t) {
@@ -969,12 +967,6 @@ int64_t pwr_touch_deadline(int64_t now_us)
     }
     if (s_retry_pending && s_retry_due_us < t) {
         t = s_retry_due_us;
-    }
-    if (s_nvs_pending && s_nvs_due_us < t) {
-        t = s_nvs_due_us;
-    }
-    if (s_logic.wire_state == PWR_LINK_ADVERTISE && now_us + 50000 < t) {
-        t = now_us + 50000; /* Poll the network manager while the bind sweep waits for a hop acknowledgement. */
     }
     return t;
 }
@@ -1037,6 +1029,8 @@ static const char *reason_text(pwr_touch_reason_t reason)
         return "rejected: credentials";
     case PWR_TOUCH_REASON_BIND_REPLY:
         return "admitted: bind message";
+    case PWR_TOUCH_REASON_DUPLICATE:
+        return "ignored: duplicate of the other transport";
     case PWR_TOUCH_REASON_NONE:
     default:
         return "";

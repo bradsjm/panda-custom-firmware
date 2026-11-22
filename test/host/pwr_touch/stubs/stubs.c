@@ -23,6 +23,7 @@ int fake_espnow_deleted;
 int fake_espnow_added;
 int64_t fake_now_us;
 int fake_nvs_erased;
+int fake_nvs_fail; /* Nonzero makes the next blob set fail, as a full or failing flash. */
 int fake_nvs_written;
 int fake_espnow_calls;
 int fake_espnow_status_calls;
@@ -175,6 +176,9 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *val, size_t 
 {
     (void)h;
     (void)key;
+    if (fake_nvs_fail) {
+        return ESP_FAIL; /* The failed write leaves the stored blob as it was. */
+    }
     if (len > sizeof(s_blob)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -225,9 +229,16 @@ esp_err_t pwr_control_touch_rx_open(void)
     return ESP_OK;
 }
 
-esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx)
+esp_err_t pwr_control_touch_rx(const uint8_t source[6], const uint8_t destination[6], uint8_t channel, int8_t rssi,
+                               const uint8_t *data, uint16_t length, uint32_t generation)
 {
-    (void)rx;
+    (void)source;
+    (void)destination;
+    (void)channel;
+    (void)rssi;
+    (void)data;
+    (void)length;
+    (void)generation;
     return ESP_OK;
 }
 
@@ -261,12 +272,19 @@ void pd_net_touch_status(pd_net_touch_status_t *out)
     *out = fake_net_status;
 }
 
-void pd_net_touch_record_apply(uint32_t generation, const char ssid[33], const char password[65], uint8_t channel)
+void pd_net_touch_record_apply(uint32_t generation, uint8_t channel)
 {
     (void)generation;
-    (void)ssid;
-    (void)password;
     (void)channel;
+}
+
+void pd_net_touch_set_notify(void (*fn)(void))
+{
+    (void)fn;
+}
+
+void pwr_control_wake(void)
+{
 }
 
 /* Keep the callback pointers referenced so the compiler does not warn about the stored values. */

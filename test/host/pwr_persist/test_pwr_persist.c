@@ -734,6 +734,66 @@ static void test_energy_reboot_monotonic(void)
     }
 }
 
+/* Contract: the one scheduler serializes the named keys after the lockout, energy reset, relay, and energy plans;
+ * a failed write retries 5 s later with the same generation; a request during a write keeps the key pending after a
+ * stale success. Defect it catches: a key written outside the scheduler, a lost request during a write, a stale
+ * completion that clears a newer request, or a retry storm.
+ * Why no stronger test: the owner NVS adapter needs ESP-IDF; the pure scheduler is the whole ordering layer. */
+static void test_slot_scheduler(void)
+{
+    pwr_persist_state_t ps;
+    pwr_boot_records_t br;
+    pwr_write_plan_t plan;
+    uint64_t gen;
+
+    memset(&br, 0, sizeof(br));
+    br.energy_state = PWR_REC_OK;
+    pwr_persist_init(&ps, &br, US(0));
+    /* Order: relay, then the runtime slot, then the Touch peer slot. */
+    pwr_persist_relay_changed(&ps, false, US(0));
+    pwr_persist_slot_request(&ps, PWR_SLOT_RUNTIME, false, US(0));
+    pwr_persist_slot_request(&ps, PWR_SLOT_TOUCH_PEER, false, US(0));
+    plan = pwr_persist_due(&ps, US(0), false);
+    CHECK(plan.kind == PWR_WRITE_RELAY_LAST);
+    pwr_persist_complete(&ps, &plan, true, US(0));
+    plan = pwr_persist_due(&ps, US(0), false);
+    CHECK(plan.kind == PWR_WRITE_SLOT && plan.slot == PWR_SLOT_RUNTIME);
+    gen = plan.generation;
+    pwr_persist_complete(&ps, &plan, true, US(0));
+    CHECK(pwr_persist_slot_ok(&ps, PWR_SLOT_RUNTIME));
+    plan = pwr_persist_due(&ps, US(0), false);
+    CHECK(plan.kind == PWR_WRITE_SLOT && plan.slot == PWR_SLOT_TOUCH_PEER);
+    pwr_persist_complete(&ps, &plan, true, US(0));
+    CHECK(pwr_persist_due(&ps, US(0), false).kind == PWR_WRITE_NONE);
+
+    /* A failed write retries after 5 s with the same generation. */
+    pwr_persist_slot_request(&ps, PWR_SLOT_RUNTIME, false, US(10));
+    gen = ps.slot[PWR_SLOT_RUNTIME].gen;
+    plan = pwr_persist_due(&ps, US(10), false);
+    CHECK(plan.kind == PWR_WRITE_SLOT && plan.generation == gen);
+    pwr_persist_complete(&ps, &plan, false, US(10));
+    CHECK(!pwr_persist_slot_ok(&ps, PWR_SLOT_RUNTIME));
+    CHECK(pwr_persist_due(&ps, US(14), false).kind == PWR_WRITE_NONE);
+    plan = pwr_persist_due(&ps, US(15), false);
+    CHECK(plan.kind == PWR_WRITE_SLOT && plan.generation == gen);
+    pwr_persist_complete(&ps, &plan, true, US(15));
+    CHECK(pwr_persist_slot_ok(&ps, PWR_SLOT_RUNTIME) &&
+          pwr_persist_due(&ps, US(15), false).kind == PWR_WRITE_NONE);
+
+    /* A request during a write keeps the key pending after the stale success. */
+    pwr_persist_slot_request(&ps, PWR_SLOT_TOUCH_PEER, false, US(20));
+    plan = pwr_persist_due(&ps, US(20), false);
+    CHECK(plan.kind == PWR_WRITE_SLOT && plan.slot == PWR_SLOT_TOUCH_PEER);
+    pwr_persist_slot_request(&ps, PWR_SLOT_TOUCH_PEER, true, US(20)); /* An erase replaces the write mid-flight. */
+    pwr_persist_complete(&ps, &plan, true, US(20));                   /* Stale: older generation. */
+    CHECK(ps.slot[PWR_SLOT_TOUCH_PEER].pending);
+    plan = pwr_persist_due(&ps, US(20), false);
+    CHECK(plan.kind == PWR_WRITE_SLOT_ERASE && plan.slot == PWR_SLOT_TOUCH_PEER &&
+          plan.generation == ps.slot[PWR_SLOT_TOUCH_PEER].gen);
+    pwr_persist_complete(&ps, &plan, true, US(20));
+    CHECK(!ps.slot[PWR_SLOT_TOUCH_PEER].pending);
+}
+
 int main(void)
 {
     RUN(test_command_result_rules);
@@ -764,5 +824,6 @@ int main(void)
     RUN(test_touch_energy_reset_keeps_later_count);
     RUN(test_energy_reset_scheduler_single_writer);
     RUN(test_energy_reboot_monotonic);
+    RUN(test_slot_scheduler);
     REPORT();
 }

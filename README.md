@@ -157,14 +157,14 @@ bash test/host/pwr_control/run.sh   # power owner state machine, ordered Touch i
 bash test/host/pwr_touch/run.sh     # Touch envelope, AA codec, R/S matrix, bind sweep, status bytes, record v2
 bash test/host/pwr_web/run.sh       # POST /cmd and GET /get_power wire bytes, /api/command mapping
 bash test/host/pwr_ha/run.sh        # power HA discovery, topic routes, pause button, full-u32 duration number
-bash test/host/pwr_meter/run.sh     # HLW8110 frame codec, conversions, energy modes, 0x42 stock word
+bash test/host/pwr_meter/run.sh     # HLW8110 codec, conversions, energy modes, 0x42 word, non-blocking reads
 bash test/host/pwr_history/run.sh   # last-minute power ring: order, wrap, gaps, clamp
-bash test/host/pwr_persist/run.sh   # relay and energy record writes, retries, generations
+bash test/host/pwr_persist/run.sh   # record writes, retries, generations, one scheduler for every key
 bash test/host/pwr_protect/run.sh   # P1, P1b, P2, P4, P5, P7, P8 and profile checks
 bash test/host/pwr_button/run.sh    # button edges, the 2 s bind trigger, native short press
-bash test/host/pwr_credentials/run.sh # cmd 8 credential replacement, record replacement, no forced NVS
+bash test/host/pwr_credentials/run.sh # credential save only when unset; typed owner settings update
 bash test/host/pwr_indicator/run.sh # indicator patterns and fault display
-bash test/host/pwr_netpolicy/run.sh # bind channel sweep, accepted-record channel, no bound re-pin
+bash test/host/pwr_netpolicy/run.sh # legal channels, bind lease, release keep window, join gate
 bash test/host/breath_sensor/run.sh  # strap, divider, NTC table, sensor faults
 bash test/host/breath_change/run.sh  # native, stock /ws, and HA change parsing, one settings patch, request order
 bash test/host/breath_ha/run.sh      # 36 discovery configs, command templates, flat and nested HA state

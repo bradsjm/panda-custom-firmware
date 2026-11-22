@@ -29,6 +29,11 @@ static unsigned s_transactions;
 static uint8_t s_last[256][4];
 /** Data length of the latest reply per register. */
 static size_t s_last_len[256];
+/** True while the scripted reply is held back. */
+static bool s_hold;
+/** Reply bytes that the driver sees as buffered. */
+static size_t s_buffered;
+uint32_t fake_uart_max_timeout; /* Largest timeout passed to uart_read_bytes. */
 
 /** Returns the inverted byte sum over the header, register, and data. */
 static uint8_t uart_checksum(uint8_t reg, const uint8_t *data, size_t len)
@@ -60,6 +65,11 @@ unsigned fake_uart_reads(uint8_t reg)
 unsigned fake_uart_transactions(void)
 {
     return s_transactions;
+}
+
+void fake_uart_hold(bool hold)
+{
+    s_hold = hold; /* A held reply stays scripted and becomes visible when the hold is released. */
 }
 
 size_t fake_uart_last_data(uint8_t reg, uint8_t out[4])
@@ -116,6 +126,8 @@ int uart_write_bytes(uart_port_t port, const void *data, size_t len)
     if (len == 2 && (p[1] & 0x80u) == 0) {
         s_read_reg = p[1];
         s_read_valid = true;
+        /* The scripted reply lands in the driver buffer at once, unless the test holds it back. */
+        s_buffered = s_fail[s_read_reg] ? 0 : s_data_len[s_read_reg] + 1u;
         return (int)len;
     }
     s_read_valid = false; /* A write is not followed by a reply. */
@@ -139,7 +151,9 @@ int uart_read_bytes(uart_port_t port, void *data, uint32_t len, TickType_t ticks
     size_t n;            /* Data bytes to produce. */
 
     (void)port;
-    (void)ticks;
+    if ((uint32_t)ticks > fake_uart_max_timeout) {
+        fake_uart_max_timeout = (uint32_t)ticks;
+    }
     if (!s_read_valid || len < 1) {
         return 0;
     }
@@ -153,7 +167,18 @@ int uart_read_bytes(uart_port_t port, void *data, uint32_t len, TickType_t ticks
     s_last_len[reg] = n;
     memcpy(out, s_data[reg], n);
     out[n] = uart_checksum(reg, s_data[reg], n);
+    s_buffered = 0; /* The read consumed the reply. */
     return (int)(n + 1u);
+}
+
+esp_err_t uart_get_buffered_data_len(uart_port_t port, size_t *size)
+{
+    (void)port;
+    if (size == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *size = s_hold ? 0 : s_buffered;
+    return ESP_OK;
 }
 
 esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t ticks)

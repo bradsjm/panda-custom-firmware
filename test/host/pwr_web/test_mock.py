@@ -6,11 +6,12 @@
 Contract: products/pwr/API.md and parity-plan.md P8. The mock is the executable form of the UI contract: the raw
 countdown control (byte 42) has one presentation for control 2 and 3, control 1 with auto power-off off is frozen,
 an upload freezes the countdown, zero duration expires once, a repeated duration write reloads the time left and keeps
-the tick phase, and POST /cmd is the Touch HTTP fallback with pwr_ok only for a stock handler result of 0.
+the tick phase, POST /cmd is the Touch HTTP fallback with pwr_ok only for a stock handler result of 0, and a
+GET /get_power contact counts only from the address that a valid POST /cmd came from.
 
 Defect this test catches: a mock that keeps the old "control 2 cancels" rule, that counts down while auto power-off is
 off or an upload runs, that lets a repeated duration write change the control, that reports byte 42 as a remapped or
-boolean value, or that returns pwr_ok for cmd 1.
+boolean value, that returns pwr_ok for cmd 1, or that treats any /get_power client as the Touch.
 
 Why no stronger test covers it: this is the only test of ui/devserver.py. The browser UI has no unit seam for the mock
 process, and a real device cannot show the mock's fixed fixtures.
@@ -139,6 +140,45 @@ class Mock:
         return headers, body
 
 
+def test_http_contact_requires_learned_address(mock):
+    """A GET /get_power contact counts only from the address that a valid POST /cmd came from."""
+    assert mock.state()["touch"]["http_last_s"] is None, "no contact exists before a valid /cmd"
+    mock.get_power()
+    assert mock.state()["touch"]["http_last_s"] is None, "an unlearned client is not the Touch"
+    assert mock.cmd(touch_selector(0, 1))[2] == "pwr_ok", "a valid cmd teaches the address"
+    assert mock.state()["touch"]["http_last_s"] is not None, "the valid /cmd is itself a contact"
+    mock.get_power()
+    assert mock.state()["touch"]["http_last_s"] is not None, "the learned address stays a contact"
+
+
+def test_restart_clears_learned_http_address(mock):
+    """The learned Touch HTTP address is boot-local: a restart forgets it until a new valid POST /cmd."""
+    assert mock.cmd(touch_selector(0, 1))[2] == "pwr_ok"
+    assert mock.state()["touch"]["http_last_s"] is not None
+    status, _ = mock.command({"cmd": "restart"})
+    assert status == 200, status
+    power = None
+    deadline = time.time() + 6
+    while time.time() < deadline:
+        try:
+            power = mock.state()
+            break
+        except Exception:  # noqa: BLE001 - the restart answers 503 until the fake device boots.
+            time.sleep(0.05)
+    assert power is not None, "the mock did not finish its restart"
+    assert power["touch"]["http_last_s"] is None, "the restart forgets the learned address"
+    mock.get_power()
+    assert mock.state()["touch"]["http_last_s"] is None, "GET /get_power alone must not restore presence"
+
+
+def test_touch_http_scenario_starts(mock):
+    """The touch-http fixture starts and its fake Touch is the learned HTTP contact."""
+    power = mock.state()["touch"]
+    assert power["state"] == "lost" and power["channel_conflict"], power
+    assert power["http_last_s"] is not None, "the fixture Touch contacts the device over HTTP"
+    assert power["reachable"], "the fixture contact keeps the Touch reachable"
+
+
 def test_fallback_bodies(mock):
     """POST /cmd is the stock fallback: pwr_ok only for a handler result of 0, pwr_failed otherwise, 405 for GET.
 
@@ -239,8 +279,10 @@ def test_ota_freezes(mock):
 def main():
     failures = 0
     with Mock() as mock:
-        for test in (test_fallback_bodies, test_status_frame_and_shared_pause, test_gate_disabled_freezes,
-                     test_zero_duration_expires_once, test_repeated_duration_write_reloads):
+        for test in (test_http_contact_requires_learned_address, test_fallback_bodies,
+                     test_status_frame_and_shared_pause, test_gate_disabled_freezes,
+                     test_zero_duration_expires_once, test_repeated_duration_write_reloads,
+                     test_restart_clears_learned_http_address):
             try:
                 test(mock)
                 print("ok   %s" % test.__name__)
@@ -254,6 +296,13 @@ def main():
         except Exception as err:  # noqa: BLE001
             failures += 1
             print("FAIL %s: %s" % (test_ota_freezes.__name__, err))
+    with Mock("--pwr-scenario", "touch-http") as mock:
+        try:
+            test_touch_http_scenario_starts(mock)
+            print("ok   %s" % test_touch_http_scenario_starts.__name__)
+        except Exception as err:  # noqa: BLE001
+            failures += 1
+            print("FAIL %s: %s" % (test_touch_http_scenario_starts.__name__, err))
     print("%d failed" % failures)
     return 1 if failures else 0
 

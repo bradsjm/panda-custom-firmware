@@ -151,19 +151,21 @@ int httpd_req_recv(httpd_req_t *req, char *buf, size_t buf_len)
 
 /* ------------------------------------------------------------------------------------------ owner and core fakes */
 
-int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, const uint8_t client_mac[6])
+int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, uint32_t client_ip)
 {
-    (void)client_mac; /* The presence check runs in the owner, not in the HTTP handler. */
-    size_t copy = content_len < sizeof(fake_frame_copy) ? content_len : sizeof(fake_frame_copy); /* Bytes copied. */
-    size_t i;                                                                                    /* Tail index. */
+    (void)client_ip; /* The presence check runs in the owner, not in the HTTP handler. */
+    size_t room = content_len < PWR_EVENT_BYTES ? content_len : PWR_EVENT_BYTES; /* Bytes the owner may read. */
+    size_t copy = room < sizeof(fake_frame_copy) ? room : sizeof(fake_frame_copy); /* Bytes copied to the fake. */
+    size_t i;                                                                       /* Tail index. */
 
     fake_frame_calls++;
     fake_frame_len = content_len;
+    memset(fake_frame_copy, 0, sizeof(fake_frame_copy));
     memcpy(fake_frame_copy, frame, copy);
     fake_applied_before_reply = httpd_test_sends == 0;
     /* The stock staging area is zeroed before every request, so the parser's declared CRC positions stay defined. */
     fake_tail_zero = true;
-    for (i = copy; i < copy + 8 && i < 4096u; i++) {
+    for (i = copy; i < PWR_EVENT_BYTES; i++) {
         if (frame[i] != 0) {
             fake_tail_zero = false;
         }
@@ -176,9 +178,9 @@ int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, const
     return fake_http_result;
 }
 
-void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], const uint8_t client_mac[6])
+void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], uint32_t client_ip)
 {
-    (void)client_mac;
+    (void)client_ip;
     fake_status_calls++;
     memcpy(out, stub_status, PWR_TOUCH_STATUS_FRAME);
 }
