@@ -1,0 +1,62 @@
+{
+  "source": "bambu",
+  "printer": {
+    "name": "X1 Carbon",
+    "serial": "01p00a3b1234567",
+    "ip": "192.168.1.42",
+    "access_code": "12345678",
+    "model": "BL-P001",
+    "auto_address": true
+  },
+  "light": {
+    "power": true,
+    "mode": "printer",
+    "brightness": 65,
+    "idle_music": true,
+    "reverse": false,
+    "standby_min": 30,
+    "finish_hold_min": 5,
+    "led_count": 25,
+    "color_order": "GRB",
+    "current_ma": 600,
+    "manual": {
+      "fx": "static",
+      "color": "#3366cc",
+      "brightness": 80,
+      "speed": 40,
+      "speed_fan": false,
+      "fill": false,
+      "rest": "#000000"
+    },
+    "music": {
+      "fx": "level",
+      "color": "#00b0ff",
+      "palette": "rainbow",
+      "brightness": 90,
+      "speed": 60,
+      "sensitivity": 55
+    },
+    "states": {
+      "idle": {
+        "fx": "breathing",
+        "color": "#ffffff",
+        "brightness": 20,
+        "speed": 30
+      },
+      "printing": {
+        "fx": "static",
+        "color": "#00c853",
+        "brightness": 70,
+        "speed": 50,
+        "fill": true,
+        "rest": "#101010"
+      },
+      "paused": {
+        "fx": "wave",
+        "color": "#ffb000",
+        "brightness": 75,
+        "speed": 35
+      }
+    }
+  }
+}

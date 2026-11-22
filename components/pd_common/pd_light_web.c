@@ -22,9 +22,6 @@
 #include "pd_ext.h"
 #include "pd_web_internal.h"
 
-/** Largest number of discovered printers returned by the API. */
-#define PD_WEB_PRINTER_MAX 8
-
 /** Adds a string member, substituting an empty string for NULL. */
 static void add_string(cJSON *object, const char *name, const char *value)
 {
@@ -159,8 +156,9 @@ void pd_ext_state_frame_capture(pd_ext_state_capture_t *out)
 }
 
 /** Appends the light object to the state document, and the logo frame when the product has a logo. */
-bool pd_ext_state_json(cJSON *root, pd_ext_state_capture_t *capture)
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture)
 {
+    (void)settings;
     /* Light status copied by pd_ext_state_status_capture(). */
     const pd_light_status_t *light = &capture->status;
     /* Logo frame copied from the light module. */
@@ -251,7 +249,7 @@ void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object)
     cJSON_AddNumberToObject(object, "logo_count", pd_product()->logo != NULL ? pd_product()->logo->count : 0);
 }
 
-/** Runs the light commands (power, preview, preview_stop, color_test, lighting_reset) and the printer commands (printer_scan, refresh). Returns true when the name is recognized. */
+/** Runs the light commands (power, preview, preview_stop, color_test, lighting_reset). Returns true when the name is recognized. */
 static bool run_command(const char *name, const cJSON *root, bool *ok, char *message, size_t message_size)
 {
     /* Result of the called function. */
@@ -315,28 +313,6 @@ static bool run_command(const char *name, const cJSON *root, bool *ok, char *mes
             *ok = false;
             snprintf(message, message_size, "cannot start the color test: %s",
                      esp_err_to_name(err));
-        }
-    } else if (strcmp(name, "printer_scan") == 0) {
-        err = pd_printer_scan_start();
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            *ok = false;
-            snprintf(message, message_size, "cannot start the printer scan: %s",
-                     esp_err_to_name(err));
-        }
-    } else if (strcmp(name, "refresh") == 0) {
-        err = pd_printer_request_full();
-        if (err != ESP_OK) {
-            /* Seconds until a full report is allowed again. */
-            uint32_t wait_s = pd_printer_full_wait_s();
-
-            *ok = false;
-            if (wait_s > 0) {
-                snprintf(message, message_size, "full report not due for %u s",
-                         (unsigned)wait_s);
-            } else {
-                snprintf(message, message_size, "cannot request a full report: %s",
-                         esp_err_to_name(err));
-            }
         }
     } else if (strcmp(name, "lighting_reset") == 0) {
         err = pd_settings_reset_lighting();
@@ -404,55 +380,4 @@ esp_err_t pd_ext_audio(httpd_req_t *req)
         }
     }
     return pd_web_send_json_owned(req, "200 OK", pd_audio_diag_json());
-}
-
-/** Serves GET /api/printers. */
-esp_err_t pd_ext_printers(httpd_req_t *req)
-{
-    /* Discovery results copied from the printer module. */
-    pd_found_printer_t *printers;
-    /* Number of results copied. */
-    size_t count;
-    /* True while a scan is running. */
-    bool busy = false;
-    /* Root of the response document. */
-    cJSON *root;
-    /* Printers array of the response document. */
-    cJSON *array;
-    /* Serialized response document. */
-    char *json;
-    /* Loop index over the results. */
-    size_t i;
-
-    printers = malloc(sizeof(*printers) * PD_WEB_PRINTER_MAX);
-    if (printers == NULL) {
-        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
-    }
-    count = pd_printer_scan_results(printers, PD_WEB_PRINTER_MAX, &busy);
-    root = cJSON_CreateObject();
-    if (root == NULL) {
-        free(printers);
-        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
-    }
-    cJSON_AddBoolToObject(root, "busy", busy);
-    array = cJSON_AddArrayToObject(root, "printers");
-    if (array != NULL) {
-        for (i = 0; i < count; i++) {
-            /* One printer record. */
-            cJSON *item = cJSON_CreateObject();
-
-            if (item == NULL) {
-                break;
-            }
-            add_string(item, "serial", printers[i].serial);
-            add_string(item, "ip", printers[i].ip);
-            add_string(item, "model", printers[i].model);
-            add_string(item, "name", printers[i].name);
-            cJSON_AddItemToArray(array, item);
-        }
-    }
-    free(printers);
-    json = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    return pd_web_send_json_owned(req, "200 OK", json);
 }

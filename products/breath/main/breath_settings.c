@@ -33,7 +33,7 @@ static const breath_class_policy_t k_class_defaults[BREATH_MATERIAL_CLASS_COUNT]
 /** Writable and read-only member names of one heater settings object, in serialization order. */
 static const char *const k_settings_members[] = {
     "version", "target_c", "filter_trig_c", "heat_trig_c", "dry",        "classes",
-    "purge_s", "session_h", "filter_life_h", "off_chamber_c", "off_element_c",
+    "purge_s", "filter_life_h", "off_chamber_c", "off_element_c",
 };
 
 /** Member names of the "dry" object. */
@@ -264,7 +264,6 @@ void breath_settings_defaults(breath_settings_t *settings)
     settings->dry.custom_h = BREATH_DRY_PLA_H;
     memcpy(settings->classes, k_class_defaults, sizeof(settings->classes));
     settings->purge_s = BREATH_PURGE_DEFAULT_S;
-    settings->session_h = BREATH_SESSION_DEFAULT_H;
     settings->filter_life_h = BREATH_FILTER_LIFE_DEFAULT_H;
     settings->off_chamber_c = 0.0f;
     settings->off_element_c = 0.0f;
@@ -309,9 +308,6 @@ bool breath_settings_migrate(breath_settings_t *settings)
     if (settings->purge_s > BREATH_PURGE_MAX_S) {
         settings->purge_s = BREATH_PURGE_MAX_S;
     }
-    if (settings->session_h < BREATH_SESSION_MIN_H || settings->session_h > BREATH_SESSION_MAX_H) {
-        settings->session_h = BREATH_SESSION_DEFAULT_H;
-    }
     if (settings->filter_life_h < BREATH_FILTER_LIFE_MIN_H || settings->filter_life_h > BREATH_FILTER_LIFE_MAX_H) {
         settings->filter_life_h = BREATH_FILTER_LIFE_DEFAULT_H;
     }
@@ -326,7 +322,7 @@ bool breath_settings_migrate(breath_settings_t *settings)
     return memcmp(&before, settings, sizeof(*settings)) != 0;
 }
 
-/** Applies one heater patch. With load set, a stored session_h is installed instead of refused. */
+/** Applies one heater patch. With load set, a stored session_h member is skipped so an old record loads. */
 static bool patch_impl(breath_settings_t *candidate, const cJSON *root, bool load, char *err, size_t err_len)
 {
     breath_settings_t next;         /* Candidate under construction. */
@@ -353,6 +349,10 @@ static bool patch_impl(breath_settings_t *candidate, const cJSON *root, bool loa
     }
     next = *candidate;
     cJSON_ArrayForEach(member, source) {
+        /* session_h was removed from the settings. A stored record that still holds it loads; a client patch is refused. */
+        if (load && member->string != NULL && strcmp(member->string, "session_h") == 0) {
+            continue;
+        }
         if (member->string == NULL || !name_in(member->string, k_settings_members,
                                                 sizeof(k_settings_members) / sizeof(k_settings_members[0]))) {
             if (member->string != NULL) {
@@ -360,22 +360,6 @@ static bool patch_impl(breath_settings_t *candidate, const cJSON *root, bool loa
                 return bad(err, err_len, "%s", detail);
             }
             return bad(err, err_len, "%s", "unknown heater settings member");
-        }
-    }
-    /* session_h stays in the stored record so an old record loads, but no client may change it. */
-    if (load) {
-        if (!read_int(source, "session_h", BREATH_SESSION_MIN_H, BREATH_SESSION_MAX_H, &value, &found, err,
-                      err_len)) {
-            return false;
-        }
-        if (found) {
-            next.session_h = (uint8_t)value;
-        }
-    } else {
-        const cJSON *session = cJSON_GetObjectItemCaseSensitive(source, "session_h"); /* Session member. */
-
-        if (session != NULL && (!is_number(session) || (double)candidate->session_h != session->valuedouble)) {
-            return bad(err, err_len, "%s", "session_h is not supported");
         }
     }
     /* version is reported, never chosen by a client. A malformed value is still refused. */
@@ -482,7 +466,6 @@ bool breath_settings_json(cJSON *root, const breath_settings_t *settings)
         }
     }
     return cJSON_AddNumberToObject(heater, "purge_s", settings->purge_s) != NULL &&
-           cJSON_AddNumberToObject(heater, "session_h", settings->session_h) != NULL &&
            cJSON_AddNumberToObject(heater, "filter_life_h", settings->filter_life_h) != NULL &&
            cJSON_AddNumberToObject(heater, "off_chamber_c", settings->off_chamber_c) != NULL &&
            cJSON_AddNumberToObject(heater, "off_element_c", settings->off_element_c) != NULL;

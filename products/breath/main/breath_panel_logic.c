@@ -34,7 +34,6 @@ void breath_panel_init(breath_panel_state_t *state, breath_panel_out_t *out)
 /** Fills one request for a short key action. */
 static void short_request(breath_key_t key, bool enabled, breath_request_t *request)
 {
-    request->kind = BREATH_REQUEST_NONE;
     request->cmd = BREATH_CMD_NONE;
     switch (key) {
     case BREATH_KEY_AUTO:
@@ -88,7 +87,6 @@ void breath_panel_step(breath_panel_state_t *state, const breath_panel_input_t *
         return;
     }
     *out = (breath_panel_out_t){0};
-    out->request.kind = BREATH_REQUEST_NONE;
     if (state == NULL || in == NULL) {
         decode_leds(0, 0, out);
         return;
@@ -135,8 +133,7 @@ void breath_panel_step(breath_panel_state_t *state, const breath_panel_input_t *
         out->hotspot_request = true;
         out->have_request = false;
         out->request.cmd = BREATH_CMD_NONE;
-        out->request.kind = BREATH_REQUEST_NONE;
-    }
+        }
 
     if (!in->owner_ok || in->ota_active) {
         decode_leds(0, 0, out);

@@ -535,8 +535,14 @@ uint32_t pd_settings_version(void)
     return v;
 }
 
-esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uint32_t *changed_mask,
-                                 char *err, size_t err_len)
+/**
+ * Validates and applies a partial settings document, waiting at most wait ticks for the writer lock.
+ * The whole patch is validated before any change. A lock wait that ends first changes nothing and
+ * returns ESP_ERR_TIMEOUT with err set. On success the record is committed, the change mask is
+ * returned, and pd_settings_changed() is called with both locks released.
+ */
+static esp_err_t apply_json(const char *json, size_t len, bool persist, TickType_t wait, uint32_t *changed_mask,
+                            char *err, size_t err_len)
 {
     pd_settings_t cand;      /* Candidate record: copy of the current one plus the patch. */
     cJSON *root;             /* Parsed patch. */
@@ -578,7 +584,11 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
     }
 #endif
 
-    xSemaphoreTake(s_wr, portMAX_DELAY);
+    if (xSemaphoreTake(s_wr, wait) != pdTRUE) {
+        cJSON_Delete(root);
+        snprintf(err, err_len, "Settings are busy");
+        return ESP_ERR_TIMEOUT;
+    }
     pd_settings_get(&cand);
     if (!patch_settings(&cand, root, err, err_len, false)) {
         xSemaphoreGive(s_wr);
@@ -620,6 +630,18 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
     }
 #endif
     return res;
+}
+
+esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uint32_t *changed_mask,
+                                 char *err, size_t err_len)
+{
+    return apply_json(json, len, persist, portMAX_DELAY, changed_mask, err, err_len);
+}
+
+esp_err_t pd_settings_try_apply_json(const char *json, size_t len, uint32_t *changed_mask, char *err,
+                                     size_t err_len)
+{
+    return apply_json(json, len, false, 0, changed_mask, err, err_len);
 }
 
 #ifdef PD_FAMILY_POWER

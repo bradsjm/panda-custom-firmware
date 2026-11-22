@@ -145,7 +145,7 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
         <div class="panel">
           <NumForm id="hfil" flds={FIL} C={H} />
           <div class="row">
-            <div class="grow">{h.filter.used_h === null ? t('hf_unknown') : t('hf_left_v', (h.filter.left_h ?? 0).toFixed(1), h.filter.life_h)}</div>
+            <div class="grow">{h.filter.used_h === null ? t('hf_unknown') : t('hf_left_v', (h.filter.left_h ?? 0).toFixed(1), H.filter_life_h)}</div>
             <button class="btn sm" type="button" aria-disabled={!reach.value ? 'true' : undefined} onClick={() => void fReset()}><Icon i={rotateCcw} /><span>{t('hf_reset')}</span></button>
           </div>
           <Msg l={R.line.filter} />
@@ -190,8 +190,7 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
                         <b>{faultTitle(f.code)}</b>
                         <small class="hint">{f.boot === h.boot_id ? t('hx_when_this', fmtAgo(Math.max(0, S.uptime_s - f.up_s))) : t('hx_when_boot', f.boot, fmtDur(f.up_s))}</small>
                         <small class="hint">{t('hx_vals', modeName(f.mode), f.target_c === null ? t('unavail') : `${f.target_c} °C`, f.ch_ok ? fmtC(f.ch_c) : t('unavail'), f.el_ok ? fmtC(f.el_c) : t('unavail'), t(f.heat ? 'on' : 'off'), t(f.air ? 'on' : 'off'))}</small>
-                        <details><summary>{t('hx_details')}</summary><dl>{Object.entries(f.m).map(([k, v]) => <><dt key={k}>{k}</dt><dd>{JSON.stringify(v)}</dd></>)}</dl></details>
-                      </li>
+                                    </li>
                     ))}
                   </ol>
                 )}

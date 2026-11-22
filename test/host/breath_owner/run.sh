@@ -15,13 +15,13 @@ gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,unde
     -fno-sanitize-recover=undefined -I"$BREATH" \
     "$HERE/test_breath_owner.c" "$BREATH/breath_control_logic.c" "$BREATH/breath_policy.c" \
     "$BREATH/breath_panel_logic.c" "$BREATH/breath_safety.c" "$BREATH/breath_thermostat.c" \
-    "$BREATH/breath_probe_logic.c" -lm \
+    "$BREATH/breath_sensor_logic.c" -lm \
     -o "$OUT/test_breath_owner"
 gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
     -fno-sanitize-recover=undefined -I"$HERE/stubs" -I"$BREATH" \
     "$HERE/test_breath_apply.c" "$BREATH/breath_control_logic.c" "$BREATH/breath_policy.c" \
     "$BREATH/breath_panel_logic.c" "$BREATH/breath_safety.c" "$BREATH/breath_thermostat.c" \
-    "$BREATH/breath_probe_logic.c" \
+    "$BREATH/breath_sensor_logic.c" \
     "$HERE/stubs/stubs.c" -lm -o "$OUT/test_breath_apply"
 "$OUT/test_breath_owner"
 "$OUT/test_breath_apply"

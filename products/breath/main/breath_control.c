@@ -30,8 +30,9 @@
 
 #include "breath_board.h"
 #include "breath_control_logic.h"
+#include "breath_change.h"
+#include "breath_policy.h"
 #include "breath_inputs.h"
-#include "breath_inventory.h"
 #include "breath_settings.h"
 #include "breath_outputs.h"
 #include "breath_printer.h"
@@ -40,8 +41,12 @@
 
 /** Log tag of the owner. */
 static const char *TAG = "breath_ctl";
-/** Owner task stack in bytes: the state machine, one snapshot build, and one log line. */
-#define OWNER_STACK 4096
+/**
+ * Owner task stack in bytes: the state machine, one snapshot build, one log line, and one settings commit of a change.
+ * The settings apply (pd_settings_try_apply_json) holds a 640-byte candidate record and a cJSON parse on this stack,
+ * so 4096 left too little margin; the large locals of execute_change are file-scope statics.
+ */
+#define OWNER_STACK 6144
 /** Owner task priority. */
 #define OWNER_PRIORITY 5
 /** Longest wait for the first owner pass in milliseconds. */
@@ -50,15 +55,9 @@ static const char *TAG = "breath_ctl";
 #define WAIT_POLL_MS 2
 /** Largest number of queued requests that the owner executes in one pass. */
 #define REQUESTS_PER_PASS 4
-/** Extra wait beyond the admission window before the API waiter gives up, in microseconds. */
-#define WAIT_GUARD_US 50000
 
 /** Snapshot of the owner data that the HTTP task copies. */
 typedef struct {
-    breath_output_snapshot_t outputs;               /**< Output-owner snapshot. */
-    breath_ntc_sample_t ntc[BREATH_ADC_CHANNEL_COUNT]; /**< Latest converted samples. */
-    breath_zc_snapshot_t zero_cross;                /**< Latest zero-cross statistics. */
-    breath_button_report_t buttons[BREATH_BUTTON_COUNT]; /**< Latest button records. */
     uint32_t sequence;                              /**< Publication sequence. */
     bool ota_active;                                /**< OTA admission state. */
     breath_snapshot_t native;                       /**< Applied native snapshot. */
@@ -81,6 +80,12 @@ static TaskHandle_t s_task;
 static breath_hub_t s_hub;
 /** Operating state machine and its lease. Owner task only. */
 static breath_owner_state_t s_owner;
+/** Candidate owner state of one change check. Owner task only; file scope because the owner stack is small. */
+static breath_owner_state_t s_scratch;
+/** Candidate settings record of one change check. Owner task only; file scope because the owner stack is small. */
+static pd_settings_t s_change_settings;
+/** Owner state that breath_change_requests reads for one change. Owner task only; file scope for the same reason. */
+static breath_snapshot_t s_change_current;
 /** Graph ring. Owner task only. */
 static breath_history_t s_history;
 /** Fault list of this boot. Owner task only. */
@@ -97,8 +102,6 @@ static breath_filter_tracker_t s_filter;
 static breath_inputs_t s_inputs;
 /** Latest view. Guarded by s_view_lock. */
 static owner_view_t s_view;
-/** Boot inventory, immutable after breath_control_start(). */
-static breath_inventory_t s_inventory;
 /** Strap result, immutable after breath_control_start(). */
 static breath_strap_report_t s_strap;
 
@@ -159,20 +162,13 @@ static void build_native(breath_snapshot_t *out, uint64_t now_us)
     out->target.valid = s_owner.policy_out.target_c > 0;
     out->target.eff_c = s_owner.policy_out.target_c;
     out->target.src = s_owner.policy_out.src;
-    out->target.shared_c = s_owner.inputs.settings.target_c;
     out->target.class_valid = s_owner.policy_out.cls_valid;
     out->target.class_c = s_owner.policy_out.cls_target_c;
     out->chamber = s_owner.inputs.chamber;
     out->element = s_owner.inputs.element;
     out->heater_on = s_owner.heater_cmd;
     out->blower_on = s_owner.blower_cmd;
-    /* Compatibility shapes of release 0.2: no foldback mechanism and no forced-heating session remain. */
-    out->foldback = false;
-    out->have_session_left = false;
-    out->session_left_s = 0u;
-    out->dry.preset = s_owner.inputs.settings.dry.preset;
     out->dry.target_c = s_owner.policy_out.target_c;
-    out->dry.hours = s_owner.inputs.settings.dry.custom_h;
     out->dry.running = s_owner.policy.dry_running;
     if (s_owner.policy.dry_running && s_owner.policy.dry_end_us > now_us) {
         out->dry.have_left = true;
@@ -190,22 +186,15 @@ static void build_native(breath_snapshot_t *out, uint64_t now_us)
     out->filter.used_valid = s_filter.used_valid;
     out->filter.used_h = (float)((double)s_filter.record.used_s / 3600.0);
     out->filter.left_valid = s_filter.used_valid;
-    out->filter.life_h = s_owner.inputs.settings.filter_life_h;
-    out->filter.left_h = out->filter.life_h > out->filter.used_h ? out->filter.life_h - out->filter.used_h : 0.0f;
-    out->filter.due = out->filter.used_valid && out->filter.used_h >= (float)out->filter.life_h;
+    /* The remaining time and the due flag are derived runtime values; the configured life stays in the settings. */
+    float filter_life_h = (float)s_owner.inputs.settings.filter_life_h;
+    out->filter.left_h = filter_life_h > out->filter.used_h ? filter_life_h - out->filter.used_h : 0.0f;
+    out->filter.due = out->filter.used_valid && out->filter.used_h >= filter_life_h;
     out->filter.persist_ok = s_filter.persist_ok;
     out->fault.latched = s_owner.safety.latched;
     out->fault.code = s_owner.safety.fault;
     out->fault.have_seq = s_owner.fault_seq != 0u;
     out->fault.seq = s_owner.fault_seq;
-    /* Faults are RAM only: the history and the clear admission keep their shapes with fixed values. */
-    out->fault.persist_ok = false;
-    out->fault.clear.ready = false;
-    out->fault.clear.have_block = false;
-    out->fault.clear.have_wait = false;
-    out->fault.clear.wait_s = 0u;
-    out->fault.clear.ack = false;
-    memset(out->fault.clear.block, 0, sizeof(out->fault.clear.block));
     out->relay_rev_valid = s_owner.inputs.printer.relay_rev_valid;
     out->relay_rev = s_owner.inputs.printer.relay_rev;
     for (i = 0; i < BREATH_LED_COUNT_MASK; i++) {
@@ -248,8 +237,6 @@ static void update_fault_history(uint64_t now_us)
     entry->element_dc = entry->element_ok ? (int16_t)lround(s_owner.inputs.element.c * 10.0) : BREATH_DECI_INVALID;
     entry->heater_on = s_owner.heater_cmd;
     entry->blower_on = s_owner.blower_cmd;
-    /* No detector measurements: the RAM history publishes an empty m object. */
-    entry->measurement_count = 0u;
     s_faults.sequence = s_owner.fault_seq;
     s_faults.count = s_faults.count < BREATH_FAULT_HISTORY_MAX ? s_faults.count + 1u : BREATH_FAULT_HISTORY_MAX;
 }
@@ -257,27 +244,11 @@ static void update_fault_history(uint64_t now_us)
 /** Copies the latest owner data into the view. Owner task only. */
 static void publish_view(uint64_t now_us)
 {
-    breath_output_snapshot_t outputs; /* Output snapshot under construction. */
-    breath_zc_snapshot_t zero_cross;  /* Zero-cross snapshot under construction. */
-    breath_button_report_t buttons[BREATH_BUTTON_COUNT]; /* Button records under construction. */
     breath_snapshot_t native;         /* Native snapshot under construction. */
 
     update_fault_history(now_us);
-    memset(&outputs, 0, sizeof(outputs));
-    outputs.state = s_owner.safety.latched ? BREATH_OUTPUT_LOCKED : (s_owner.heater_cmd ? BREATH_OUTPUT_HEATER_PULSE
-                                                                                       : BREATH_OUTPUT_IDLE);
-    outputs.heater_commanded_on = s_owner.heater_cmd;
-    outputs.blower_commanded_on = s_owner.blower_cmd;
-    outputs.heater_inhibit = s_owner.safety_out.heat_allowed ? BREATH_INHIBIT_NONE : (breath_inhibit_t)s_owner.safety_out.inhibit_code;
-    outputs.heater_admission_ready = s_owner.safety_out.heat_allowed;
-    breath_inputs_zero_cross(now_us, &zero_cross);
-    breath_inputs_buttons(buttons);
     build_native(&native, now_us);
     (void)xSemaphoreTake(s_view_lock, portMAX_DELAY);
-    s_view.outputs = outputs;
-    memcpy(s_view.ntc, s_inputs.ntc, sizeof(s_view.ntc));
-    s_view.zero_cross = zero_cross;
-    memcpy(s_view.buttons, buttons, sizeof(s_view.buttons));
     s_view.ota_active = atomic_load(&s_ota_active);
     s_view.native = native;
     s_view.history = s_history;
@@ -455,68 +426,113 @@ static void sample_and_step(uint64_t now_us)
     publish_view(now_us);
 }
 
-/** Executes one native request and completes its slot. Probe output tests never reach the owner. */
-static void execute_request(const breath_queue_item_t *item, uint64_t now_us)
+/** Commits a new filter baseline. Owner task only; a change carries it alone. */
+static breath_result_t execute_filter_reset(uint64_t now_us)
+{
+    breath_filter_record_t record; /* New baseline record. */
+
+    if (!breath_filter_reset_record(&s_filter, s_owner.enabled, s_owner.heater_cmd, s_owner.postrun_active,
+                                    &record)) {
+        return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
+    }
+    if (breath_store_save_filter(&record) != ESP_OK) {
+        /* A failed save keeps the old baseline and the unknown or dirty state. */
+        breath_filter_reset_done(&s_filter, &record, false, now_us / 1000000u);
+        return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
+    }
+    breath_filter_reset_done(&s_filter, &record, true, now_us / 1000000u);
+    return breath_result_make(BREATH_STATUS_OK, BREATH_REASON_COMPLETED);
+}
+
+/**
+ * Executes one whole change: validate the patch on a copy, check every runtime action on the scratch owner state,
+ * then commit the settings in RAM, then commit the scratch owner state. A refusal at any step applies nothing.
+ * Owner task only.
+ */
+static breath_result_t execute_change(const breath_change_t *change, uint64_t now_us)
 {
     breath_result_t result = breath_result_make(BREATH_STATUS_OK, BREATH_REASON_COMPLETED); /* Result. */
+    breath_request_t requests[3];  /* Runtime actions of this change. */
+    size_t request_count = 0;      /* Runtime actions built. */
+    breath_snapshot_t *current = &s_change_current; /* Owner state that breath_change_requests reads. */
+    pd_settings_t *cand = &s_change_settings;       /* Candidate settings: current record plus the patch. */
+    char err[96] = "";             /* Codec refusal text of this pass; the caller already reported it. */
+    cJSON *root = NULL;            /* Settings patch root. */
+    const cJSON *heater;           /* Patch "heater" member. */
+    char *text = NULL;             /* Serialized patch. */
+    bool has_settings;             /* The change holds a settings member. */
 
-    if (!breath_probe_output_supported(item->request.kind)) {
-        result = breath_result_make(BREATH_STATUS_UNKNOWN, BREATH_REASON_BAD_ARGUMENT);
-    } else {
-        switch (item->request.cmd) {
-        case BREATH_CMD_MODE:
-            breath_owner_set_mode(&s_owner, item->request.mode, item->request.enable, item->request.rearm, now_us);
-            break;
-        case BREATH_CMD_ENABLE:
-            if (!breath_owner_set_enabled(&s_owner, item->request.enable, false, now_us)) {
-                result = breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_LOCKED);
-            }
-            break;
-        case BREATH_CMD_DRYING_START:
-            if (s_owner.selected == BREATH_MODE_DRY) {
-                uint8_t hours = s_owner.inputs.settings.dry.preset == BREATH_DRY_PLA ? BREATH_DRY_PLA_H
-                                : s_owner.inputs.settings.dry.preset == BREATH_DRY_PETG ? BREATH_DRY_PETG_H
-                                                                                        : s_owner.inputs.settings.dry.custom_h;
-                if (!breath_owner_drying_start(&s_owner, hours, now_us)) {
-                    result = breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
-                }
-            }
-            break;
-        case BREATH_CMD_DRYING_STOP:
-            breath_owner_drying_stop(&s_owner);
-            break;
-        case BREATH_CMD_FILTER_RESET:
-            {
-                breath_filter_record_t record; /* New baseline record. */
-
-                if (!breath_filter_reset_record(&s_filter, s_owner.enabled, s_owner.heater_cmd,
-                                                s_owner.postrun_active, &record)) {
-                    result = breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
-                    break;
-                }
-                if (breath_store_save_filter(&record) != ESP_OK) {
-                    /* A failed save keeps the old baseline and the unknown or dirty state. */
-                    breath_filter_reset_done(&s_filter, &record, false, now_us / 1000000u);
-                    result = breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
-                    break;
-                }
-                breath_filter_reset_done(&s_filter, &record, true, now_us / 1000000u);
-            }
-            break;
-        case BREATH_CMD_FAULT_CLEAR:
-            /* The command is an alias for Off. The ack member of the old guarded clear is ignored. */
-            (void)breath_owner_set_enabled(&s_owner, false, false, now_us);
-            break;
-        case BREATH_CMD_PRINTER_SCAN:
-        case BREATH_CMD_PRINTER_REFRESH:
-        case BREATH_CMD_PRINTER_DISCONNECT:
-            result = breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
-            break;
-        case BREATH_CMD_NONE:
-        default:
-            result = breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
-            break;
+    has_settings = breath_change_has_settings(change);
+    pd_settings_get(cand);
+    if (has_settings) {
+        root = cJSON_CreateObject();
+        if (root == NULL || !breath_change_settings_json(change, root)) {
+            cJSON_Delete(root);
+            return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
         }
+        heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
+        if (!breath_settings_patch(&cand->heater, heater, err, sizeof(err))) {
+            cJSON_Delete(root);
+            return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+        }
+        text = cJSON_PrintUnformatted(root);
+        cJSON_Delete(root);
+        if (text == NULL) {
+            return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+        }
+    }
+    memset(current, 0, sizeof(*current));
+    current->enabled = s_owner.enabled;
+    if (!breath_change_requests(change, current, requests, &request_count, err, sizeof(err))) {
+        cJSON_free(text);
+        return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+    }
+    /* breath_change_requests admits a filter reset only alone: it is a filter baseline, not a runtime action. */
+    if (request_count == 1u && requests[0].cmd == BREATH_CMD_FILTER_RESET) {
+        cJSON_free(text);
+        return execute_filter_reset(now_us);
+    }
+    if (request_count > 0u) {
+        result = breath_owner_batch_check(&s_owner, &s_scratch, requests, request_count, &cand->heater, now_us);
+        if (result.status >= BREATH_STATUS_BAD_REQUEST) {
+            cJSON_free(text);
+            return result;
+        }
+    }
+    if (text != NULL) {
+        uint32_t mask = 0;        /* Changed groups. */
+        esp_err_t applied;        /* Settings commit result. */
+
+        /* RAM only, no lock wait: a settings save in progress must not block this task or lapse the heater lease. */
+        applied = pd_settings_try_apply_json(text, strlen(text), &mask, err, sizeof(err));
+        cJSON_free(text);
+        if (applied != ESP_OK) {
+            if (applied == ESP_ERR_TIMEOUT) {
+                return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_SETTINGS_BUSY);
+            }
+            return applied == ESP_ERR_INVALID_STATE
+                       ? breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_LOCKED)
+                       : breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+        }
+    }
+    if (request_count > 0u) {
+        s_owner = s_scratch;
+    }
+    return result;
+}
+
+/** Executes one native request and completes its slot. */
+static void execute_request(const breath_queue_item_t *item, uint64_t now_us)
+{
+    breath_result_t result; /* Result of the request. */
+
+    switch (item->request.cmd) {
+    case BREATH_CMD_CHANGE:
+        result = execute_change(&item->request.change, now_us);
+        break;
+    default:
+        result = breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+        break;
     }
     publish_view(now_us);
     (void)xSemaphoreTake(s_hub_lock, portMAX_DELAY);
@@ -577,6 +593,9 @@ static void owner_task(void *argument)
             breath_queue_item_t item; /* Queued request. */
             bool have;                /* A request was taken. */
 
+            /* Fresh time for each request: a slow request earlier in this pass must not stretch the admission
+             * window of the next one, or a request whose waiter timed out could still start. */
+            now = (uint64_t)esp_timer_get_time();
             (void)xSemaphoreTake(s_hub_lock, portMAX_DELAY);
             have = breath_hub_next(&s_hub, now, &item);
             (void)xSemaphoreGive(s_hub_lock);
@@ -641,7 +660,6 @@ esp_err_t breath_control_start(void)
     if (input_error != ESP_OK) {
         ESP_LOGE(TAG, "input setup failed: %s", esp_err_to_name(input_error));
     }
-    (void)breath_inventory_read(&s_inventory);
     breath_inputs_strap(&s_strap);
     {
         breath_filter_record_t record; /* Loaded filter record. */
@@ -682,56 +700,6 @@ esp_err_t breath_control_start(void)
     return atomic_load(&s_ready) ? ESP_OK : ESP_FAIL;
 }
 
-void breath_control_get(breath_probe_snapshot_t *out)
-{
-    static const int k_button_gpio[BREATH_BUTTON_COUNT] = {BREATH_PIN_BUTTON_DRY, BREATH_PIN_BUTTON_AUTO,
-                                                           BREATH_PIN_BUTTON_POWER, BREATH_PIN_BUTTON_ON};
-    unsigned i; /* Channel index. */
-
-    if (out == NULL) {
-        return;
-    }
-    memset(out, 0, sizeof(*out));
-    out->now_us = (uint64_t)esp_timer_get_time();
-    out->uptime_ms = out->now_us / 1000u;
-    out->ready = atomic_load(&s_ready);
-    out->ota_active = atomic_load(&s_ota_active);
-    out->gpio18 = breath_outputs_entry_state();
-    out->inventory = s_inventory;
-    out->strap = s_strap;
-    out->adc.unit = BREATH_ADC_UNIT;
-    out->adc.bit_width = BREATH_ADC_BIT_WIDTH;
-    out->adc.attenuation_db = BREATH_ADC_ATTEN_DB;
-    out->adc.supply_mv_assumed = BREATH_ADC_SUPPLY_MV;
-    out->adc.sample_period_ms = BREATH_ADC_SAMPLE_PERIOD_MS;
-    out->button_count = BREATH_BUTTON_COUNT;
-    /* A failed owner start can leave the view lock absent. The report then keeps the zeroed view and the owner-unavailable inhibit below. */
-    if (s_view_lock != NULL) {
-        (void)xSemaphoreTake(s_view_lock, portMAX_DELAY);
-        out->snapshot_seq = s_view.sequence;
-        out->outputs = s_view.outputs;
-        out->zero_cross = s_view.zero_cross;
-        memcpy(out->buttons, s_view.buttons, sizeof(out->buttons));
-        memcpy(out->adc.channels, s_view.ntc, sizeof(out->adc.channels));
-        (void)xSemaphoreGive(s_view_lock);
-    }
-    for (i = 0; i < BREATH_ADC_CHANNEL_COUNT; i++) {
-        out->adc.channels[i].channel = (uint8_t)i;
-        out->adc.channels[i].gpio = (uint8_t)i;
-        out->adc.channels[i].role = i == BREATH_ADC_ROLE_ELEMENT ? BREATH_ADC_ROLE_ELEMENT : BREATH_ADC_ROLE_CHAMBER;
-    }
-    for (i = 0; i < BREATH_BUTTON_COUNT; i++) {
-        /* The report always names the four board buttons, also before the owner's first pass. */
-        out->buttons[i].gpio = k_button_gpio[i];
-        out->buttons[i].active_low = true;
-    }
-    if (!out->ready) {
-        out->outputs.state = BREATH_OUTPUT_IDLE;
-        out->outputs.heater_admission_ready = false;
-        out->outputs.heater_inhibit = BREATH_INHIBIT_OWNER_UNAVAILABLE;
-    }
-}
-
 breath_result_t breath_control_request(const breath_request_t *request)
 {
     uint16_t slot;             /* Reserved completion slot. */
@@ -744,10 +712,6 @@ breath_result_t breath_control_request(const breath_request_t *request)
     }
     if (!atomic_load(&s_ready)) {
         return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
-    }
-    if (!breath_probe_output_supported(request->kind)) {
-        /* /api/probe is read-only in the full firmware: the thermostat is the only output path. */
-        return breath_result_make(BREATH_STATUS_UNKNOWN, BREATH_REASON_BAD_ARGUMENT);
     }
     if (atomic_load(&s_ota_active)) {
         return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_OTA);
@@ -780,12 +744,8 @@ breath_result_t breath_control_request(const breath_request_t *request)
         if (wait != BREATH_WAIT_PENDING) {
             return result;
         }
-        if (now > queued_us + BREATH_CMD_WAIT_US + WAIT_GUARD_US) {
-            (void)xSemaphoreTake(s_hub_lock, portMAX_DELAY);
-            breath_hub_release(&s_hub, slot, generation);
-            (void)xSemaphoreGive(s_hub_lock);
-            return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_EXPIRED);
-        }
+        /* No second expiry here: breath_hub_wait owns the queued timeout, and an executing slot stays pending
+         * until the owner completes it. The owner refuses a queued request older than the admission window. */
         vTaskDelay(pdMS_TO_TICKS(WAIT_POLL_MS));
     }
 }
@@ -821,6 +781,65 @@ void breath_control_ota(bool active)
             ESP_LOGE(TAG, "owner did not acknowledge the OTA end");
         }
     }
+}
+
+breath_result_t breath_control_change(const breath_change_t *change, bool persist, char *err, size_t err_len)
+{
+    breath_snapshot_t snapshot;     /* Applied state for the enabled default. */
+    breath_request_t built[3];      /* Owner requests, built only to validate the combination. */
+    size_t built_count = 0;         /* Requests built. */
+    breath_request_t request;       /* The one change request. */
+    breath_result_t result;         /* Result of the owner. */
+    bool has_settings;              /* The change holds a settings member. */
+
+    if (change == NULL) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "%s", "missing change");
+        }
+        return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+    }
+    breath_control_snapshot(&snapshot);
+    if (!breath_change_requests(change, &snapshot, built, &built_count, err, err_len)) {
+        return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+    }
+    has_settings = breath_change_has_settings(change);
+    if (has_settings) {
+        pd_settings_t cand;          /* Candidate settings: current record plus the patch. */
+        cJSON *root;                 /* Settings patch root. */
+        const cJSON *heater;         /* Patch "heater" member. */
+
+        /* Pre-validate the patch on a copy so a bad value returns its codec text here. The owner validates again. */
+        root = cJSON_CreateObject();
+        if (root == NULL || !breath_change_settings_json(change, root)) {
+            cJSON_Delete(root);
+            if (err != NULL && err_len > 0) {
+                snprintf(err, err_len, "%s", "out of memory");
+            }
+            return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+        }
+        heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
+        pd_settings_get(&cand);
+        if (!breath_settings_patch(&cand.heater, heater, err, err_len)) {
+            cJSON_Delete(root);
+            return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+        }
+        cJSON_Delete(root);
+    }
+    request = (breath_request_t){0};
+    request.cmd = BREATH_CMD_CHANGE;
+    request.change = *change;
+    result = breath_control_request(&request);
+    if (result.status >= BREATH_STATUS_BAD_REQUEST) {
+        return result;
+    }
+    if (persist && has_settings && pd_settings_flush() != ESP_OK) {
+        if (err != NULL && err_len > 0) {
+            snprintf(err, err_len, "%s", "settings applied but not saved to flash");
+        }
+        return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_NONE);
+    }
+    pd_activity();
+    return result;
 }
 
 bool breath_control_ready(void)
@@ -880,16 +899,10 @@ bool breath_control_faults(breath_faults_record_t *out)
 const char *breath_result_text(breath_result_t result)
 {
     switch (result.reason) {
-    case BREATH_REASON_STARTED:
     case BREATH_REASON_COMPLETED:
     case BREATH_REASON_ALREADY_OFF:
-    case BREATH_REASON_STOP_REQUESTED:
     case BREATH_REASON_NONE:
         return "";
-    case BREATH_REASON_ACTIVE_TEST:
-        return "another output test is running";
-    case BREATH_REASON_PULSE_CONSUMED:
-        return "the heater pulse is already used in this boot";
     case BREATH_REASON_LOCKED:
         return "heating is locked after a fault";
     case BREATH_REASON_SENSOR:
@@ -910,6 +923,8 @@ const char *breath_result_text(breath_result_t result)
         return "the output owner watchdog is not available";
     case BREATH_REASON_DRIVER_FAULT:
         return "an output driver reported a fault";
+    case BREATH_REASON_SETTINGS_BUSY:
+        return "settings are being saved; send the change again";
     default:
         return "the request failed";
     }

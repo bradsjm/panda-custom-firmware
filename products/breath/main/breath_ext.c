@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Panda Breath extension hooks other than the probe route and the commands: startup stages, the shared printer
- * settings with the heater settings member, empty state and Home Assistant additions, and the OTA handshake. The
- * heater family accepts the Bambu or none source and no light, power, Touch, or probe root member.
+ * Panda Breath extension hooks: startup stages, the shared printer settings with the heater settings member, the
+ * native state additions, the Home Assistant additions, and the OTA handshake. The heater family accepts the Bambu
+ * or none source and no light, power, or Touch root member.
  * Owner: Breath product. Contract: system contract 6.6, 7.1, and 10.3, amendments A5 and A7.
  */
 #include <stdbool.h>
@@ -32,7 +32,7 @@ static const char *TAG = "breath_ext";
 
 /** Root settings members that belong to another product family and are never valid here. */
 static const char *const k_foreign_members[] = {
-    "light", "pwr", "power", "touch", "probe",
+    "light", "pwr", "power", "touch",
 };
 
 void pd_ext_start(pd_ext_start_stage_t stage)
@@ -41,8 +41,8 @@ void pd_ext_start(pd_ext_start_stage_t stage)
 
     switch (stage) {
     case PD_EXT_START_EARLY:
-        /* The owner reads the inventory, starts the inputs, and samples before it acknowledges. A failed start
-         * leaves every output off and every output command gets 503. */
+        /* The owner starts the inputs and samples before it acknowledges. A failed start leaves every output off
+         * and every output command gets 503. */
         err = breath_control_start();
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "output owner failed to start: %s", esp_err_to_name(err));
@@ -199,12 +199,12 @@ bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ex
     return breath_native_printer_json(root, settings, &capture->snapshot, &printer, &relay, now_us);
 }
 
-bool pd_ext_state_json(cJSON *root, pd_ext_state_capture_t *capture)
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture)
 {
     if (root == NULL || capture == NULL) {
         return false;
     }
-    return breath_native_heater_json(root, &capture->snapshot);
+    return breath_native_heater_json(root, &settings->heater, &capture->snapshot);
 }
 
 void pd_ext_ha_printer_capture(pd_ext_ha_capture_t *out)
@@ -246,5 +246,5 @@ void pd_ext_ota(bool active)
 
 void pd_ext_button_short(void)
 {
-    /* No shared button task: descriptor button_gpio is -1 and the physical buttons are probe inputs only. */
+    /* No shared button task: descriptor button_gpio is -1 and the panel task reads the four buttons itself. */
 }

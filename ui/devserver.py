@@ -36,8 +36,8 @@ hardware timing. A valid POST /cmd frame and GET /get_power record an HTTP conta
 for 180 s.
 --product breath serves the Panda Breath native heater firmware of products/breath/API.md: the heater and printer state members, the
 heater settings member and printer section, GET /api/heater/history and /api/heater/faults, the heater commands, setup, and OTA. It
-refuses the power commands, the probe commands, and the power routes. --breath-scenario selects a heater fixture (UI contract 14), for
-example auto-heating, hold-pause, relay-rev3, fault-welded, or dry-running; it is refused for the other products.
+refuses the power commands and the power routes. --breath-scenario selects a heater fixture (UI contract 14), for
+example auto-heating, hold-pause, relay-rev3, fault-driver, or dry-running; it is refused for the other products.
 Power test hooks: Wi-Fi password "wrongpass" fails to join, "hangpass" never answers, and broker host "bad" is not reachable.
 """
 import argparse
@@ -118,11 +118,11 @@ PRODUCTS = {
             "ha_id": "panda_pwr", "led_count": 0,
             "features": {"diagnostics": False, "light": False, "power": True, "touch": True},
             "effects": [], "logo_effects": [], "logo_count": 0},
-    # The heater family has core documents only: /api/info carries the core identity, the family flags, and the probe fields.
+    # The heater family has core documents only: /api/info carries the core identity and the family flags.
     "breath": {"name": "Panda Breath", "project": "panda_breath_open", "hostname": "pandabreath", "ap_ssid": "PandaBreath-DAF0",
                "ha_id": "panda_breath", "led_count": 0,
                "features": {"audio": False, "logo": False, "ring": False, "diagnostics": False, "light": False, "power": False,
-                            "touch": False, "heater": True, "probe": True},
+                            "touch": False, "heater": True},
                "effects": [], "logo_effects": [], "logo_count": 0},
 }
 # The served product, set from --product at start.
@@ -2093,13 +2093,12 @@ def ws_frame(text: str) -> bytes:
 
 
 # Root settings members that a heater device refuses, checked by key presence. The heater and printer members are its own.
-HEATER_FOREIGN_KEYS = ("light", "pwr", "power", "touch", "probe")
+HEATER_FOREIGN_KEYS = ("light", "pwr", "power", "touch")
 # The material class policy defaults (system contract 2.2).
 HEATER_CLASSES = {"pla": (False, 35), "petg": (False, 40), "tpu": (False, 35), "abs": (True, 45), "asa": (True, 45), "pc": (True, 55),
                   "pa": (True, 50), "other": (False, 40)}
 # The fault codes of products/breath/API.md.
-HEATER_FAULTS = ("cutoff", "overtemp", "sensor_open", "sensor_short", "sensor_adc", "stale", "lease", "driver", "failed_heater",
-                 "not_warming", "welded", "latch_unreadable", "owner")
+HEATER_FAULTS = ("sensor_open", "sensor_short", "sensor_adc", "stale", "lease", "driver", "owner")
 # The --breath-scenario fixtures: name -> (op, reason, inhibit, mode, extra). extra names further changes that apply_scenario makes.
 HEATER_SCENARIOS = {
     "auto-heating": ("heating", "rising", None, "auto", ""), "auto-no-printer": ("auto_wait", "no_printer", "no_printer", "auto", "unbind"),
@@ -2107,31 +2106,29 @@ HEATER_SCENARIOS = {
     "auto-filter-pla": ("filter", "material_off", "material_off", "auto", "pla"),
     "auto-filter-unknown": ("filter", "material_unknown", "material_unknown", "auto", "unknown"),
     "auto-job-lock": ("filter", "job_lock", "job_lock", "auto", "joblock"), "auto-unconfirmed": ("filter", "unconfirmed", "unconfirmed", "auto", "unconf"),
-    "relay-rev3": ("filter", "old_relay", "old_relay", "auto", "rev3"), "relay-direct": ("heating", "at_target", None, "auto", "direct"),
+    "relay-rev3": ("filter", "old_relay", "old_relay", "auto", "rev3"), "relay-direct": ("heating", "rising", None, "auto", "direct"),
     "relay-listen": ("auto_wait", "link", "link", "auto", "listen"), "relay-claim": ("auto_wait", "link", "link", "auto", "claim"),
     "relay-follow-wait": ("auto_wait", "link", "link", "auto", "fwait"),
-    "target-zero": ("filter", "target_zero", "target_zero", "auto", "zero"), "prerun": ("prerun", "prerun", "prerun", "auto", ""),
-    "foldback": ("heating", "foldback", "foldback", "auto", "fold"),
+    "target-zero": ("filter", "target_zero", "target_zero", "auto", "zero"),
     "hold-pause": ("hold", "pause", "pause", "auto", "pause"), "hold-link": ("hold", "link", "link", "auto", "offline"),
     "hold-stale": ("hold", "stale", "stale", "auto", "stale"), "hold-reconnect": ("hold", "reconnect", "reconnect", "auto", ""),
     "hold-error": ("hold", "error", "error", "auto", "err"), "rearm": ("auto_wait", "rearm", "rearm", "auto", ""),
-    "unbound": ("hold", "unbound", "no_printer", "on", "unbind"),
     "link-offline": ("hold", "link", "link", "auto", "offline"), "link-auth": ("hold", "link", "link", "auto", "auth"),
     "link-connecting": ("auto_wait", "link", "link", "auto", "conn"),
     "on-heating": ("heating", "rising", None, "on", ""), "on-standalone": ("heating", "rising", None, "on", "unbind"),
-    "dry-ready": ("hold", "dry_ready", None, "dry", ""), "dry-running": ("heating", "at_target", None, "dry", "dryrun"),
+    "dry-ready": ("hold", "dry_ready", None, "dry", ""), "dry-running": ("heating", "rising", None, "dry", "dryrun"),
     "dry-done": ("hold", "dry_done", "dry_done", "dry", ""), "purge": ("purge", "purge", None, "auto", "purge"),
     "cooldown": ("cooldown", "cooldown", None, "off", "cool"), "off": ("off", "user", None, "off", ""),
-    "off-cooling": ("cooldown", "cooldown", None, "off", "cool"), "update-failed": ("off", "update_failed", None, "off", ""),
+    "off-cooling": ("cooldown", "cooldown", None, "off", "cool"),
     "ota": ("update", "update", "update", "off", ""),
     **{f"fault-{c}": ("fault", c, None, "off", "fault") for c in HEATER_FAULTS},
     "inhibit-sensor": ("auto_wait", "idle", "sensor", "auto", "sensor"), "inhibit-strap": ("auto_wait", "idle", "strap", "auto", ""),
-    "inhibit-timer": ("auto_wait", "idle", "timer", "auto", ""), "inhibit-watchdog": ("auto_wait", "idle", "watchdog", "auto", ""),
+    "inhibit-timer": ("auto_wait", "idle", "timer", "auto", ""),
     "owner-down": ("fault", "owner", None, "off", "owner"),
-    "filter-due": ("heating", "at_target", None, "auto", "fdue"), "filter-unknown": ("heating", "at_target", None, "auto", "funk"),
-    "filter-persist": ("heating", "at_target", None, "auto", "fper"),
-    "history-gaps": ("heating", "at_target", None, "auto", "gaps"), "history-lost": ("heating", "at_target", None, "auto", "lost"),
-    "reboot": ("heating", "at_target", None, "on", "reboot"),
+    "filter-due": ("heating", "rising", None, "auto", "fdue"), "filter-unknown": ("heating", "rising", None, "auto", "funk"),
+    "filter-persist": ("heating", "rising", None, "auto", "fper"),
+    "history-gaps": ("heating", "rising", None, "auto", "gaps"), "history-lost": ("heating", "rising", None, "auto", "lost"),
+    "reboot": ("heating", "rising", None, "on", "reboot"),
     "faults-10": ("off", "user", None, "off", "f10"), "faults-empty": ("off", "user", None, "off", "f0"),
     "faults-fail": ("off", "user", None, "off", "ffail"),
 }
@@ -2162,7 +2159,7 @@ class HeaterMock(PowerMock):
         self.cfg["heater"] = {"target_c": 55, "filter_trig_c": 30, "heat_trig_c": 70,
                               "dry": {"preset": "pla", "custom_c": 55, "custom_h": 12},
                               "classes": {k: {"heat": v[0], "target_c": v[1]} for k, v in HEATER_CLASSES.items()},
-                              "purge_s": 300, "session_h": 8, "filter_life_h": 300, "off_chamber_c": 0, "off_element_c": 0}
+                              "purge_s": 300, "filter_life_h": 300, "off_chamber_c": 0, "off_element_c": 0}
         self.log = []
         self.seq = 0
         self.scenario = scenario
@@ -2234,7 +2231,7 @@ class HeaterMock(PowerMock):
         elif x == "zero":
             self.cfg["heater"]["target_c"] = 0
         elif x in ("f10", "fault"):
-            self.faults = [self.fault_entry(42 - i, HEATER_FAULTS[i % 11], 17 if i < 3 else 16) for i in range(10 if x == "f10" else 2)]
+            self.faults = [self.fault_entry(42 - i, HEATER_FAULTS[i % len(HEATER_FAULTS)], 17 if i < 3 else 16) for i in range(10 if x == "f10" else 2)]
         if op == "fault":
             self.faults.insert(0, self.fault_entry(43, reason, self.boot_id))
         self.lost = x == "lost"
@@ -2245,13 +2242,13 @@ class HeaterMock(PowerMock):
     def fault_entry(self, seq: int, code: str, boot: int) -> dict:
         """Returns one fault history record."""
         return {"seq": seq, "code": code, "boot": boot, "up_s": 5421 - seq, "mode": "auto", "target_c": 45, "ch_c": 38.1, "el_c": 71.9,
-                "ch_ok": True, "el_ok": True, "heat": False, "air": True, "m": {}}
+                "ch_ok": True, "el_ok": True, "heat": False, "air": True}
 
     def temps(self, i: float) -> tuple:
         """Returns the chamber °C, element °C, target, and output bits of second i: a heater cycle with a 40 s period."""
         op = self.h["op"]
         heat = op == "heating" and int(i) % 40 < 18
-        air = op in ("heating", "filter", "prerun", "hold", "purge", "cooldown", "fault")
+        air = op in ("heating", "filter", "hold", "purge", "cooldown", "fault")
         ch = 41.0 + 3.0 * math.sin(i / 60.0) if op != "off" else 24.0
         el = ch + (25.0 if heat else 12.0) if air else ch + 1.0
         tgt = self.eff_target()
@@ -2318,17 +2315,16 @@ class HeaterMock(PowerMock):
                        "shared_c": H["target_c"], "class_c": cl["target_c"]},
             "chamber": {"c": None if sensor else c, "raw_c": None if sensor else c + 0.6, "valid": not sensor, "age_ms": 40, "fault": "open" if sensor else None},
             "element": {"c": e, "raw_c": e + 0.4, "valid": True, "age_ms": 40, "fault": None},
-            "heater_on": bool(f & 1), "blower_on": bool(f & 2), "foldback": False,
+            "heater_on": bool(f & 1), "blower_on": bool(f & 2),
             "dry": {"preset": H["dry"]["preset"], "target_c": 55, "hours": 12, "running": dry_run, "left_s": 27000 if dry_run else None,
                     "total_s": 43200 if dry_run else None},
-            "session_left_s": None, "purge_left_s": 214 if h["op"] == "purge" else None,
+            "purge_left_s": 214 if h["op"] == "purge" else None,
             "cool_s": 42 if h["op"] == "cooldown" else None,
             "material": {"name": self.p["material"], "cls": self.p["cls"], "heat": cl["heat"], "cls_target_c": cl["target_c"], "job": self.p["job"],
                          "job_lock": x == "joblock", "meta": self.p["meta"]},
             "filter": {"used_h": used, "left_h": None if used is None else max(0.0, life - used), "life_h": life, "due": used is not None and used >= life,
                        "persist_ok": x != "fper"},
-            "fault": {"code": fc, "seq": 43 if fc else None, "persist_ok": False,
-                      "clear": {"ready": False, "block": None, "wait_s": None, "ack": False}},
+            "fault": {"code": fc, "seq": 43 if fc else None},
             "leds": {"auto": led("auto"), "on": led("on"), "dry": led("dry"), "power": "off" if h["mode"] == "off" else "on"},
             "boot_id": self.boot_id, "seq": pt["s"] if pt else self.hseq, "point": pt,
         }
@@ -2373,7 +2369,7 @@ class HeaterMock(PowerMock):
                 "safe_mode": False,
                 "inactive": {"label": "app0", "project": "panda_breath", "version": "V1.0.4", "valid": True, "is_stock": True},
                 "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "features": dict(PRODUCTS["breath"]["features"]),
-                "family": "heater", "app_slot_bytes": self.APP_MAX}
+                "family": "heater"}
 
     def set_fixture(self, **kw) -> None:
         """Sets test fixtures: scenario (a HEATER_SCENARIOS name) and pending (202 answers). Unknown names raise ValueError."""
@@ -2398,9 +2394,6 @@ class HeaterMock(PowerMock):
         if "heater" in doc:
             hp = doc["heater"]
             H = cand["heater"]
-            if "session_h" in hp and (not isinstance(hp["session_h"], int) or isinstance(hp["session_h"], bool)
-                                      or hp["session_h"] != H["session_h"]):
-                raise MockHttpError(400, "session_h is not supported")
             rng = {"target_c": (0, 60), "filter_trig_c": (0, 120), "heat_trig_c": (0, 120), "purge_s": (0, 1800),
                    "filter_life_h": (1, 5000)}
             for k, v in hp.items():
@@ -2408,15 +2401,11 @@ class HeaterMock(PowerMock):
                     if not isinstance(v, int) or isinstance(v, bool) or not rng[k][0] <= v <= rng[k][1]:
                         raise ValueError(f"heater.{k} must be a whole number from {rng[k][0]} to {rng[k][1]}")
                     H[k] = v
-                elif k == "session_h":
-                    continue  # Accepted only when unchanged, checked above; the stored value is never patched.
                 elif k in ("off_chamber_c", "off_element_c"):
                     if not pwr_is_number(v) or not -5 <= v <= 5:
                         raise ValueError(f"heater.{k} must be a number from -5 to 5")
                     H[k] = v
                 elif k == "dry":
-                    if self.h["x"] == "dryrun":
-                        raise MockHttpError(409, "drying runs: stop drying to change the preset")
                     for dk, dv in v.items():
                         if dk == "preset" and dv in ("pla", "petg", "custom"):
                             H["dry"]["preset"] = dv
@@ -2463,19 +2452,19 @@ class HeaterMock(PowerMock):
             raise
         if "printer" in changed:
             if self.cfg["source"] == "none":
-                self.apply_breath("auto-no-printer" if self.h["mode"] != "on" else "unbound")
+                self.apply_breath("auto-no-printer" if self.h["mode"] != "on" else "link-offline")
             else:
                 self.apply_breath("link-auth" if self.cfg["printer"]["access_code"] == "00000000" else "auto-heating")
         return changed
 
     def command(self, doc) -> tuple:
-        """Runs a heater or core command. A power owner or probe command is unknown here (404)."""
+        """Runs a heater or core command. A power owner command is unknown here (404)."""
         if not isinstance(doc, dict) or not isinstance(doc.get("cmd"), str):
             raise MockHttpError(400, "missing cmd field")
         name, h = doc["cmd"], self.h
-        if name in PWR_OWNER_COMMANDS or name in ("led", "blower", "heater", "stop"):
+        if name in PWR_OWNER_COMMANDS:
             raise MockHttpError(404, "command is not available in this firmware")
-        if name in ("heater_mode", "heater_enable", "drying_start", "drying_stop", "filter_reset", "fault_clear", "printer_refresh"):
+        if name in ("heater_mode", "heater_enable", "drying_start", "drying_stop", "filter_reset"):
             if h["x"] == "owner":
                 raise MockHttpError(503, "heater control is not running")
             if name in ("heater_mode", "heater_enable") and h["op"] == "update":
@@ -2499,7 +2488,7 @@ class HeaterMock(PowerMock):
             if m not in ("auto", "on", "dry"):
                 raise MockHttpError(400, "mode must be auto, on, or dry")
             if h["fault"]:
-                raise MockHttpError(409, "a fault is latched: clear it first")
+                raise MockHttpError(409, "a fault is latched: turn the heater off first")
             h.update(mode=m, selected=m, inhibit=None, x="")
             h.update({"auto": {"op": "heating", "reason": "rising"}, "on": {"op": "heating", "reason": "rising"},
                       "dry": {"op": "hold", "reason": "dry_ready"}}[m] if self.cfg["source"] == "bambu" or m != "auto" else {"op": "auto_wait", "reason": "no_printer"})
@@ -2508,16 +2497,13 @@ class HeaterMock(PowerMock):
                 raise MockHttpError(400, "on must be true or false")
             if doc["on"]:
                 if h["fault"]:
-                    raise MockHttpError(409, "a fault is latched: clear it first")
+                    raise MockHttpError(409, "a fault is latched: turn the heater off first")
                 return self.heater_command("heater_mode", {"mode": h["selected"]})
-            h.update(mode="off", op="off", reason="user", fault=None, x="")
-        elif name == "fault_clear":
-            # fault_clear is the Off alias: the same order as the firmware Off path. The ack member is ignored.
             h.update(mode="off", op="off", reason="user", fault=None, x="")
         elif name == "drying_start":
             if h["mode"] != "dry":
                 raise MockHttpError(409, "drying needs Dry mode")
-            h.update(op="heating", reason="at_target", x="dryrun")
+            h.update(op="heating", reason="rising", x="dryrun")
         elif name == "drying_stop":
             h.update(op="cooldown", reason="dry_done", x="")
         elif name == "filter_reset":
@@ -2629,7 +2615,7 @@ class Handler(BaseHTTPRequestHandler):
                     if u.path == "/api/heater/faults":
                         if m.faults_fail:
                             return self.send_json(500, {"ok": False, "error": "fault records unreadable"})
-                        return self.send_json(200, {"boot_id": m.boot_id, "persist_ok": False, "faults": m.faults[:10]})
+                        return self.send_json(200, {"boot_id": m.boot_id, "faults": m.faults[:10]})
                     if u.path == "/api/printers":
                         busy = m.now() < m.scan_pr_until
                         prs = [] if busy else [{"serial": "01P00A3B1234567", "ip": "192.168.1.42", "model": "C12", "name": "Workshop P1S"},
@@ -2885,7 +2871,7 @@ if __name__ == "__main__":
     ap.add_argument("--pwr-scenario", choices=PWR_SCENARIOS, default="normal",
                     help="power fixture of --product pwr, for example tripped, touch-lost, or touch-http")
     ap.add_argument("--breath-scenario", choices=list(HEATER_SCENARIOS), default="auto-heating",
-                    help="heater fixture of --product breath, for example fault-welded, hold-pause, or relay-rev3")
+                    help="heater fixture of --product breath, for example fault-driver, hold-pause, or relay-rev3")
     ap.add_argument("--pwr-safe-mode", action="store_true", help="serve the safe-mode recovery fixture of --product pwr")
     ap.add_argument("--touch-pair-after", type=float, default=8.0, help="seconds into a Touch bind window after which the fake Touch answers; 0 never")
     ap.add_argument("--ap-clients", type=int, help="clients on the hotspot of --product pwr; the default is 1 with --setup, else 0")

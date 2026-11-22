@@ -24,7 +24,6 @@ static void fx_clear(breath_effects_t *fx)
 {
     memset(fx, 0, sizeof(*fx));
     fx->led_gpio = -1;
-    fx->stop_reason = BREATH_STOP_NONE;
 }
 
 breath_stop_reason_t breath_heater_abort_reason(const breath_inputs_t *inputs, uint64_t now_us)
@@ -261,6 +260,11 @@ breath_wait_t breath_hub_wait(breath_hub_t *hub, uint16_t slot, uint32_t generat
         *out = breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_EXPIRED);
         return BREATH_WAIT_STALE;
     }
+    if (entry->phase == BREATH_SLOT_EXECUTING) {
+        /* The owner started this request, so it completes on its own. The waiter deadline covers only a queued
+         * request: a queued request older than BREATH_CMD_DEADLINE_US is refused, so it can never start late. */
+        return BREATH_WAIT_PENDING;
+    }
     if (now_us >= queued_us + BREATH_CMD_WAIT_US) {
         entry->waiter = false;
         *out = breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_EXPIRED);
@@ -438,11 +442,6 @@ static void owner_fail(breath_owner_state_t *state, breath_fault_code_t fault, u
     }
 }
 
-bool breath_probe_output_supported(breath_request_kind_t kind)
-{
-    return kind != BREATH_REQUEST_LED && kind != BREATH_REQUEST_BLOWER && kind != BREATH_REQUEST_HEATER;
-}
-
 void breath_owner_init(breath_owner_state_t *state, uint64_t now_us)
 {
     (void)now_us;
@@ -552,6 +551,47 @@ void breath_owner_drying_stop(breath_owner_state_t *state)
         state->policy.dry_running = false;
         state->policy.dry_end_us = 0u;
     }
+}
+
+breath_result_t breath_owner_batch_check(breath_owner_state_t *state, breath_owner_state_t *scratch,
+                                         const breath_request_t *requests, size_t count,
+                                         const breath_settings_t *settings, uint64_t now_us)
+{
+    size_t i; /* Request index. */
+
+    if (state == NULL || scratch == NULL || settings == NULL || (count > 0u && requests == NULL)) {
+        return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+    }
+    *scratch = *state;
+    scratch->inputs.settings = *settings;
+    for (i = 0; i < count; i++) {
+        switch (requests[i].cmd) {
+        case BREATH_CMD_MODE:
+            breath_owner_set_mode(scratch, requests[i].mode, requests[i].enable, requests[i].rearm, now_us);
+            break;
+        case BREATH_CMD_ENABLE:
+            if (!breath_owner_set_enabled(scratch, requests[i].enable, false, now_us)) {
+                return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_LOCKED);
+            }
+            break;
+        case BREATH_CMD_DRYING_START:
+            /* Drying starts only in Dry mode; the hours come from the candidate settings of this change. */
+            if (scratch->selected == BREATH_MODE_DRY &&
+                !breath_owner_drying_start(scratch, breath_dry_hours(&settings->dry), now_us)) {
+                return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+            }
+            break;
+        case BREATH_CMD_DRYING_STOP:
+            breath_owner_drying_stop(scratch);
+            break;
+        case BREATH_CMD_NONE:
+        case BREATH_CMD_FILTER_RESET:
+        case BREATH_CMD_CHANGE:
+        default:
+            return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
+        }
+    }
+    return breath_result_make(BREATH_STATUS_OK, BREATH_REASON_COMPLETED);
 }
 
 void breath_owner_ota_cancel(breath_owner_state_t *state, uint64_t now_us)

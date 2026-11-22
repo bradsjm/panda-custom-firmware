@@ -6,20 +6,19 @@
  * Host tests for products/breath/main/breath_settings.c.
  *
  * Contract under test: system contract 7.1 and API.md "Native settings member". The suite covers every documented
- * member and range boundary, refusal of foreign members and wrong scalar types, the refusal of any native session_h
- * change, the acceptance of a stored session_h on the load path, all-or-nothing patching,
- * migration clamps, JSON round-trip to one canonical model, per-field change bits, and the 3072-byte record bound.
+ * member and range boundary, refusal of foreign members and wrong scalar types, the refusal of a native session_h
+ * member, the skip of a stored session_h on the load path, all-or-nothing patching, migration clamps, JSON
+ * round-trip to one canonical model, per-field change bits, and the 3072-byte record bound.
  *
  * Defect it detects: a member that accepts an out-of-range or fractional value, a foreign member that is silently
- * ignored, a native session_h write that is accepted, an unchanged session_h that is refused, a stored record with a
- * non-default session_h that is refused as a whole and loses every other setting,
- * a patch that changes part of the candidate before it fails, a field missing from the document, a migration that
- * leaves a refused value, or a worst-case document larger than the NVS record limit.
+ * ignored, a native session_h member that is accepted, a stored record with a session_h that is refused as a whole
+ * and loses every other setting, a patch that changes part of the candidate before it fails, a field missing from
+ * the document, a migration that leaves a refused value, or a worst-case document larger than the NVS record limit.
  *
  * Why no stronger test covers it: the codec is pure, so this suite is the strongest check of its behavior. The
- * core settings record writer and the HTTP body limit are adapter behavior owned by Slice G and the core suites;
- * the stored default of session_h and the record bound are covered by the core heater settings suite; the load
- * path is the only consumer of the tolerant variant, so this unit test is its direct check.
+ * core settings record writer and the HTTP body limit are adapter behavior owned by the core suites; the record
+ * bound is covered by the core heater settings suite; the load path is the only consumer of the tolerant variant,
+ * so this unit test is its direct check.
  */
 #include <math.h>
 #include <stdbool.h>
@@ -89,7 +88,6 @@ static void max_settings(breath_settings_t *s)
         s->classes[i].target_c = 60;
     }
     s->purge_s = 1800;
-    s->session_h = 24;
     s->filter_life_h = 5000;
     s->off_chamber_c = 5.0f;
     s->off_element_c = 5.0f;
@@ -125,7 +123,6 @@ static void test_defaults(void)
     CHECK(s.classes[BREATH_CLASS_OTHER].heat == false);
     CHECK(s.classes[BREATH_CLASS_OTHER].target_c == 40);
     CHECK(s.purge_s == 300);
-    CHECK(s.session_h == 8);
     CHECK(s.filter_life_h == 300);
     CHECK(s.off_chamber_c == 0.0f);
     CHECK(s.off_element_c == 0.0f);
@@ -148,7 +145,6 @@ static void test_migrate(void)
     s.classes[BREATH_CLASS_PC].target_c = 61;
     s.classes[BREATH_CLASS_PA].target_c = 29;
     s.purge_s = 1801;
-    s.session_h = 25;
     s.filter_life_h = 0;
     s.off_chamber_c = 5.1f;
     s.off_element_c = -5.1f;
@@ -163,7 +159,6 @@ static void test_migrate(void)
     CHECK(s.classes[BREATH_CLASS_PC].target_c == 55);
     CHECK(s.classes[BREATH_CLASS_PA].target_c == 50);
     CHECK(s.purge_s == 1800);
-    CHECK(s.session_h == 8);
     CHECK(s.filter_life_h == 300);
     CHECK(s.off_chamber_c == 0.0f);
     CHECK(s.off_element_c == 0.0f);
@@ -176,9 +171,8 @@ static void test_patch_all_fields(void)
     const cJSON *cls;    /* Class object. */
 
     breath_settings_defaults(&s);
-    s.session_h = 24; /* session_h is stored, never patched: an unchanged value is accepted. */
     CHECK(patch_json(&s,
-        "{\"target_c\":0,\"filter_trig_c\":0,\"heat_trig_c\":120,\"purge_s\":0,\"session_h\":24,"
+        "{\"target_c\":0,\"filter_trig_c\":0,\"heat_trig_c\":120,\"purge_s\":0,"
         "\"filter_life_h\":5000,\"off_chamber_c\":-5,\"off_element_c\":5.0,"
         "\"dry\":{\"preset\":\"custom\",\"custom_c\":40,\"custom_h\":0},"
         "\"classes\":{\"pla\":{\"heat\":true,\"target_c\":30},\"pc\":{\"target_c\":60}}}"));
@@ -186,7 +180,6 @@ static void test_patch_all_fields(void)
     CHECK(s.filter_trig_c == 0);
     CHECK(s.heat_trig_c == 120);
     CHECK(s.purge_s == 0);
-    CHECK(s.session_h == 24);
     CHECK(s.filter_life_h == 5000);
     CHECK(s.off_chamber_c == -5.0f);
     CHECK(s.off_element_c == 5.0f);
@@ -230,7 +223,6 @@ static void test_patch_refuses_ranges(void)
         }
         CHECK(!patch_json(&s, bad[i]));
         CHECK(s.target_c == 55); /* A refused patch changes nothing. */
-        CHECK(s.session_h == 8);
     }
 }
 
@@ -247,9 +239,9 @@ static void test_patch_wrapper_and_read_only(void)
     CHECK(!patch_json(&s, "{\"heater\":{\"printer\":{}}}"));
 }
 
-/* Contract: session_h stays in the stored record and document, but a patch may carry only its current value.
- * Defect: a client changes the session limit, or an old record loses its value on an unrelated patch. Why no
- * stronger test: the codec is pure; the native route returns the same error through the core settings apply path. */
+/* Contract: session_h is not a settings member. A native patch that carries it is refused as an unknown member and
+ * changes nothing. Defect: a removed session limit that a client can still write. Why no stronger test: the codec is
+ * pure; the native route returns the same refusal through the core settings apply path. */
 static void test_patch_session_h_refused(void)
 {
     breath_settings_t s;      /* Candidate. */
@@ -261,7 +253,6 @@ static void test_patch_session_h_refused(void)
     root = parse("{\"session_h\":12}");
     CHECK(root != NULL);
     CHECK(!breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK(s.session_h == 8);
     CHECK(s.target_c == 42); /* A refused patch changes nothing. */
     cJSON_Delete(root);
 
@@ -274,21 +265,21 @@ static void test_patch_session_h_refused(void)
 
     root = parse("{\"heater\":{\"session_h\":8}}");
     CHECK(root != NULL);
-    CHECK(breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK(s.session_h == 8);
+    CHECK(!breath_settings_patch(&s, root, err, sizeof(err)));
+    CHECK(s.target_c == 42);
     cJSON_Delete(root);
 
     root = parse("{\"target_c\":50}");
     CHECK(root != NULL);
     CHECK(breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK((s.target_c == 50 && s.session_h == 8));
+    CHECK(s.target_c == 50);
     cJSON_Delete(root);
 }
 
-/* Contract: a stored record that contains a non-default session_h still loads, and the value is installed but never
- * used. Defect: the whole record is refused, so the load falls back to factory defaults and loses Wi-Fi, printer, and
- * heater settings. Why no stronger test: the load path is the only consumer of breath_settings_patch_load, so this
- * unit test is its direct check; the core reboot test covers the surrounding record load with the default value. */
+/* Contract: a stored record that contains a session_h still loads, and every other member applies. Defect: the whole
+ * record is refused, so the load falls back to factory defaults and loses Wi-Fi, printer, and heater settings. Why no
+ * stronger test: the load path is the only consumer of breath_settings_patch_load, so this unit test is its direct
+ * check. */
 static void test_patch_session_h_load(void)
 {
     breath_settings_t s; /* Candidate record. */
@@ -299,7 +290,6 @@ static void test_patch_session_h_load(void)
     root = parse("{\"session_h\":12,\"target_c\":50}");
     CHECK(root != NULL);
     CHECK(breath_settings_patch_load(&s, root, err, sizeof(err)));
-    CHECK(s.session_h == 12);
     CHECK(s.target_c == 50);
     cJSON_Delete(root);
 
@@ -308,15 +298,15 @@ static void test_patch_session_h_load(void)
     root = parse("{\"session_h\":12,\"target_c\":50}");
     CHECK(root != NULL);
     CHECK(!breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK(s.session_h == 8 && s.target_c == 55);
+    CHECK(s.target_c == 55);
     cJSON_Delete(root);
 
-    /* A stored value outside the range is a corrupt record, not a supported session_h. */
+    /* A stored session_h of any value is skipped, because the member no longer exists. */
     breath_settings_defaults(&s);
-    root = parse("{\"session_h\":25}");
+    root = parse("{\"session_h\":25,\"target_c\":45}");
     CHECK(root != NULL);
-    CHECK(!breath_settings_patch_load(&s, root, err, sizeof(err)));
-    CHECK(s.session_h == 8);
+    CHECK(breath_settings_patch_load(&s, root, err, sizeof(err)));
+    CHECK(s.target_c == 45);
     cJSON_Delete(root);
 
     /* A stored record without session_h loads like a native patch. */
@@ -324,7 +314,7 @@ static void test_patch_session_h_load(void)
     root = parse("{\"target_c\":45}");
     CHECK(root != NULL);
     CHECK(breath_settings_patch_load(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 45 && s.session_h == 8);
+    CHECK(s.target_c == 45);
     cJSON_Delete(root);
 }
 
@@ -354,9 +344,7 @@ static void test_json_round_trip(void)
     CHECK(text != NULL);
     length = text != NULL ? (int)strlen(text) : 0;
     CHECK(length < 3072);
-    /* A stored record supplies session_h; the document is never allowed to choose it. */
     breath_settings_defaults(&back);
-    back.session_h = s.session_h;
     CHECK(breath_settings_patch(&back, member(root, "heater"), NULL, 0));
     CHECK(memcmp(&s, &back, sizeof(s)) == 0);
     cJSON_free(text);

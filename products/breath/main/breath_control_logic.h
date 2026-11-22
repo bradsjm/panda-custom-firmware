@@ -96,7 +96,13 @@ bool breath_hub_submit(breath_hub_t *hub, const breath_request_t *request, uint6
 bool breath_hub_next(breath_hub_t *hub, uint64_t now_us, breath_queue_item_t *out);
 /** Completes the request that the owner executed. A late completion after the waiter left only frees the slot. */
 void breath_hub_finish(breath_hub_t *hub, const breath_queue_item_t *item, breath_result_t result);
-/** Polls the waiter of a submitted request. queued_us is the admission time of the request. */
+/**
+ * Polls the waiter of a submitted request. queued_us is the admission time of the request.
+ * BREATH_CMD_WAIT_US bounds only a request the owner has not started. A slot in
+ * BREATH_SLOT_EXECUTING returns BREATH_WAIT_PENDING until the owner completes it, because its
+ * result is already on the way. That is safe: the owner refuses a queued request older than
+ * BREATH_CMD_DEADLINE_US, and that window is shorter than BREATH_CMD_WAIT_US.
+ */
 breath_wait_t breath_hub_wait(breath_hub_t *hub, uint16_t slot, uint32_t generation, uint64_t queued_us,
                               uint64_t now_us, breath_result_t *out);
 /** Returns the number of slots in use. */
@@ -173,11 +179,6 @@ bool breath_lease_renew(breath_heater_lease_t *lease, uint64_t now_us, uint64_t 
 bool breath_lease_expired(const breath_heater_lease_t *lease, uint64_t now_us);
 /** Clears a lease without changing its renewal count. */
 void breath_lease_cancel(breath_heater_lease_t *lease);
-/**
- * Returns false for the probe output tests (LED, blower, heater pulse). The full firmware keeps /api/probe
- * read-only and refuses those command names; the thermostat is the only output path.
- */
-bool breath_probe_output_supported(breath_request_kind_t kind);
 /** Initializes the owner in Auto, enabled, with no latch and no heat. */
 void breath_owner_init(breath_owner_state_t *state, uint64_t now_us);
 /**
@@ -198,6 +199,16 @@ bool breath_owner_set_enabled(breath_owner_state_t *state, bool enabled, bool re
 bool breath_owner_drying_start(breath_owner_state_t *state, uint8_t hours, uint64_t now_us);
 /** Stops the drying timer without touching the selected mode. */
 void breath_owner_drying_stop(breath_owner_state_t *state);
+/**
+ * Checks a whole change against a copy of the owner state. scratch receives *state with settings copied into
+ * inputs.settings, and then every request applies to scratch in order. A refused request returns its status and
+ * reason, and *state stays byte-identical. On success it returns 200 completed and scratch holds the new state; the
+ * caller commits *scratch to *state only after the settings commit succeeds. A filter reset is not a runtime action:
+ * it is refused here, and the owner runs it alone.
+ */
+breath_result_t breath_owner_batch_check(breath_owner_state_t *state, breath_owner_state_t *scratch,
+                                         const breath_request_t *requests, size_t count,
+                                         const breath_settings_t *settings, uint64_t now_us);
 /** Cancels the active session at OTA entry; the next start must be explicit, Auto with rearm (F11). */
 void breath_owner_ota_cancel(breath_owner_state_t *state, uint64_t now_us);
 /** Reconciles a refused heater arm: heater low, the postrun runs, and a non-OTA refusal latches stale (F5). */

@@ -51,7 +51,7 @@ const ENTS: { kind: EntKind; name: EntName; only?: 'standalone' | 'connected'; n
 
 /* One heater state as the entity values read it: the heater member and the printer member. */
 type HeaterView = HeaterSnap & Pick<HeaterState, 'printer'>;
-/* The 39 heater entities that HA discovery creates (system contract 9), in discovery order: kind, name, and the
+/* The 36 heater entities that HA discovery creates (system contract 9), in discovery order: kind, name, and the
  * current value from the heater state and settings. Buttons have no value. A null reading is unavailable. */
 const HENTS: [EntKind, Key, ((h: HeaterView, c: HeaterSettings) => string)?][] = [
   /* Stock entities. */
@@ -67,7 +67,7 @@ const HENTS: [EntKind, Key, ((h: HeaterView, c: HeaterSettings) => string)?][] =
   ['sensor', 'he_dry_left', h => (h.dry.left_s === null ? t('unavail') : fmtDur(h.dry.left_s))],
   ['switch', 'he_dry_run', h => onOff(h.dry.running)],
   ['sensor', 'he_pr_sn', (_h, c) => c.printer.serial || t('unavail')],
-  ['sensor', 'he_pr_bind', (_h, c) => onOff(c.source === 'bambu')],
+  ['sensor', 'he_pr_bind', (_h, c) => onOff(c.source === 'bambu' && !!c.printer.serial)],
   ['sensor', 'he_pr_ip', (_h, c) => c.printer.ip || t('unavail')],
   ['sensor', 'he_pr_name', (_h, c) => c.printer.name || t('unavail')],
   /* Added entities. */
@@ -91,7 +91,6 @@ const HENTS: [EntKind, Key, ((h: HeaterView, c: HeaterSettings) => string)?][] =
   ['number', 'he_f_life', (_h, c) => `${c.heater.filter_life_h} h`],
   ['number', 'he_purge', (_h, c) => `${c.heater.purge_s} s`],
   ['button', 'he_f_reset'],
-  ['button', 'he_f_clear'],
   ['button', 'he_restart'],
 ];
 

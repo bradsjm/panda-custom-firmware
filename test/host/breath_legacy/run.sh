@@ -9,10 +9,12 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROD="$HERE/../../../products/breath/main"
 VENDOR="$HERE/../heater_settings/vendor"
+CORE="$HERE/../../../components/pd_common"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -I"$VENDOR" -I"$PROD" \
+    -I"$VENDOR" -I"$PROD" -I"$CORE" -I"$HERE/../pwr_ha/stubs" -DPD_FAMILY_HEATER=1 \
     "$HERE/test_breath_legacy.c" "$PROD/breath_legacy.c" "$PROD/breath_settings.c" "$PROD/breath_policy.c" \
+    "$PROD/breath_printer.c" \
     "$VENDOR/cJSON.c" -lm -o "$OUT/test_breath_legacy"
 "$OUT/test_breath_legacy" "$HERE/fixtures"

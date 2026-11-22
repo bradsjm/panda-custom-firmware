@@ -24,7 +24,7 @@
 /** Log tag of the entry point. */
 static const char *TAG = "breath_main";
 
-/** Panda Breath identity and hardware values. The probe has no diagnostics route and no shared button task. */
+/** Panda Breath identity and hardware values. The heater build has no diagnostics route and no shared button task. */
 static const pd_product_t k_product = {
     .family = PD_FAMILY_ID_HEATER,
     .name = "Panda Breath",
@@ -36,7 +36,7 @@ static const pd_product_t k_product = {
     .ha_id = "panda_breath",
     .ha_origin_name = "Panda Breath firmware",
     .ha_origin_url = "https://github.com/bradsjm/panda-custom-firmware",
-    .button_gpio = -1, /* The core starts no button task; the physical buttons are probe inputs only. */
+    .button_gpio = -1, /* The core starts no button task; the panel task reads the four buttons itself. */
     .diagnostics = false,
 };
 

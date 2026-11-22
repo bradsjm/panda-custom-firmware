@@ -182,7 +182,6 @@ export interface HeaterCfg {
   dry: { preset: 'pla' | 'petg' | 'custom'; custom_c: number; custom_h: number };
   classes: Record<MatCls, { heat: boolean; target_c: number }>;
   purge_s: number;
-  session_h: number;
   filter_life_h: number;
   off_chamber_c: number;
   off_element_c: number;
@@ -354,14 +353,12 @@ export interface HeaterSnap {
   element: HeaterTemp;
   heater_on: boolean;
   blower_on: boolean;
-  foldback: boolean;
   dry: { preset: 'pla' | 'petg' | 'custom'; target_c: number; hours: number; running: boolean; left_s: number | null; total_s: number | null };
-  session_left_s: number | null;
   purge_left_s: number | null;
   cool_s: number | null;
   material: { name: string; cls: MatCls; heat: boolean; cls_target_c: number; job: MatCls[]; job_lock: boolean; meta: string };
   filter: { used_h: number | null; left_h: number | null; life_h: number; due: boolean; persist_ok: boolean };
-  fault: { code: string | null; seq: number | null; persist_ok: boolean; clear: { ready: boolean; block: string | null; wait_s: number | null; ack: boolean } };
+  fault: { code: string | null; seq: number | null };
   leds: { auto: LedVal; on: LedVal; dry: LedVal; power: LedVal };
   boot_id: number;
   seq: number;
@@ -407,12 +404,10 @@ export interface FaultEntry {
   el_ok: boolean;
   heat: boolean;
   air: boolean;
-  m: Record<string, unknown>;
 }
 /* GET /api/heater/faults answer. */
 export interface FaultHistory {
   boot_id: number;
-  persist_ok: boolean;
   faults: FaultEntry[];
 }
 
@@ -455,8 +450,6 @@ export interface Features {
   touch?: boolean;
   /* The heater family flag. */
   heater?: boolean;
-  /* True when the probe report route of a heater product exists. The UI does not read the report. */
-  probe?: boolean;
 }
 
 /* Firmware identity and capabilities from GET /api/info. */

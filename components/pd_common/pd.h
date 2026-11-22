@@ -38,7 +38,7 @@
 typedef enum {
     PD_FAMILY_ID_LIGHT = 0, /**< Light products: the light, printer, relay, DDP, and audio extension. */
     PD_FAMILY_ID_POWER = 1, /**< Power products: the relay and USB output, meter, and protection extension. */
-    PD_FAMILY_ID_HEATER = 2, /**< Heater products: the bounded probe report and manual output tests. */
+    PD_FAMILY_ID_HEATER = 2, /**< Heater products: the chamber heater and filter controller. */
 } pd_family_t;
 
 /** Family constant of this build. A descriptor whose family differs from it is refused at startup. */
@@ -183,13 +183,13 @@ typedef struct {
 #elif defined(PD_FAMILY_HEATER)
 /** Extension state for the state document: one coherent applied Breath snapshot. */
 typedef struct {
-    uint8_t reserved;           /**< Reserved and zero. The probe capture code sets it; Slice G replaces that code. */
+    uint8_t reserved;           /**< Reserved and zero. */
     breath_snapshot_t snapshot; /**< Applied state copied from the Breath owner. */
 } pd_ext_state_capture_t;
 
 /** Extension state for the Home Assistant state document: one coherent applied Breath snapshot. */
 typedef struct {
-    uint8_t reserved;           /**< Reserved and zero. The probe capture code sets it; Slice G replaces that code. */
+    uint8_t reserved;           /**< Reserved and zero. */
     breath_snapshot_t snapshot; /**< Applied state copied from the Breath owner. */
 } pd_ext_ha_capture_t;
 #else
@@ -236,6 +236,15 @@ void pd_settings_defaults(pd_settings_t *s);
  */
 esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uint32_t *changed_mask,
                                  char *err, size_t err_len);
+/**
+ * Applies a partial settings document in RAM only, without waiting for the writer lock.
+ * Same validation and change notification as pd_settings_apply_json() with persist=false, but a
+ * settings write that holds the writer lock makes this return ESP_ERR_TIMEOUT with err set and
+ * nothing changed. A caller that must not block, such as the heater owner, uses this and asks the
+ * client to send the change again.
+ */
+esp_err_t pd_settings_try_apply_json(const char *json, size_t len, uint32_t *changed_mask, char *err,
+                                     size_t err_len);
 #ifdef PD_FAMILY_POWER
 /**
  * Saves a Wi-Fi network only when no station SSID is stored. The check and the save run under the writer lock of the

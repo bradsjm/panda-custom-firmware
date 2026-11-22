@@ -16,6 +16,11 @@
 /** Report age above which the view is not live, in microseconds (60 s). */
 #define BREATH_PRINTER_LIVE_US 60000000ll
 
+bool breath_printer_bound(const pd_settings_t *settings)
+{
+    return settings != NULL && settings->printer.source == PD_SRC_BAMBU && settings->printer.pr_serial[0] != '\0';
+}
+
 /** Maps one shared tray kind to the Breath tray kind. */
 static breath_tray_kind_t tray_kind_of(pd_tray_kind_t kind)
 {

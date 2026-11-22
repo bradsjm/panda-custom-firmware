@@ -8,7 +8,7 @@ file. This file holds the rules, the checklist, the comparison, and the method t
 | Panda Status V1 | [`hardware-status.md`](hardware-status.md) | `status` | Supported |
 | Panda Jetpack v2 | [`hardware-jetpack-v2.md`](hardware-jetpack-v2.md) | `jetpack_v2` | Light firmware, checked on the owner's unit |
 | Panda PWR | [`hardware-pwr.md`](hardware-pwr.md) | `pwr` | Complete. Runs on the owner's PWR (owner report, 2026-11-16). |
-| Panda Breath | [`hardware-breath.md`](hardware-breath.md) | `breath` | Probe firmware only. Reports hardware facts; chamber-heater control is not supported. |
+| Panda Breath | [`hardware-breath.md`](hardware-breath.md) | `breath` | Chamber heater and filter. Auto, On, and Dry control, Bambu printer link, Home Assistant. |
 
 A device file or a mention in these files is not a support claim. Firmware behavior, wire contracts, and install
 procedures stay with each product (`products/<slug>/`, `docs/API.md`, `products/pwr/API.md`). They link here for

@@ -9,7 +9,7 @@ import heaterCss from '../heater.css?inline';
 import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
 import type { HeaterSettings, HeaterSnap, HeaterState } from '../api/types';
-import { circleAlert, info as infoIc, loaderCircle, octagonX, play, rotateCcw, square, triangleAlert } from '../icons';
+import { circleAlert, info as infoIc, loaderCircle, play, rotateCcw, square, triangleAlert } from '../icons';
 import { notices, statusKeys, type NoticeId } from '../lib/heater';
 import { fmtDur, num, useCommands } from '../lib/power';
 import { fmtAgo } from '../lib/format';
@@ -38,7 +38,6 @@ function lineArgs(k: string, S: HeaterState, C: HeaterSettings): (string | numbe
     case 'ht_r_below_heat': return [bed, C.heater.heat_trig_c];
     case 'ht_r_material_off': case 'ht_r_job_lock': return [clsLabel(h.material.cls)];
     case 'ht_r_old_relay': return [P.relay_ip];
-    case 'ht_r_at_target': return [h.target.eff_c ?? 0];
     case 'ht_r_hold_stale': return [fmtAgo(P.age_s)];
     case 'ht_r_purge': return [fmtDur(h.purge_left_s ?? 0)];
     case 'ht_r_fault': return [faultTitle(h.fault.code ?? '')];
@@ -156,10 +155,10 @@ export function Heater(): JSX.Element | null {
   /* Renders one notice. */
   const note = (id: NoticeId): JSX.Element | null => {
     switch (id) {
-      case 'welded': case 'fault': case 'owner':
+      case 'fault': case 'owner':
         return (
-          <div class={id === 'welded' ? 'urgent note-wrap' : 'note-wrap'} key={id}>
-            <Note tone="bad" icon={id === 'welded' ? octagonX : circleAlert} title={faultTitle(h.fault.code ?? '')} body={fb.body}>
+          <div class="note-wrap" key={id}>
+            <Note tone="bad" icon={circleAlert} title={faultTitle(h.fault.code ?? '')} body={fb.body}>
               <p class="hint">{t('hx_seen', h.fault.seq ?? 0, fmtDur(S.uptime_s))}</p>
               {fb.checks.length ? <Checks items={fb.checks} /> : null}
               <div class="btns">
@@ -172,7 +171,7 @@ export function Heater(): JSX.Element | null {
         );
       case 'inhibit': {
         /* ik: the inhibit text keys; sens: the sensor with a fault. */
-        const ik = ({ sensor: ['hi_sensor_t', 'hi_sensor_p'], strap: ['hi_strap_t', 'hi_strap_p'], timer: ['hi_timer_t', 'hi_restart_p'], watchdog: ['hi_wdt_t', 'hi_restart_p'] } as Record<string, [Key, Key]>)[h.inhibit ?? ''];
+        const ik = ({ sensor: ['hi_sensor_t', 'hi_sensor_p'], strap: ['hi_strap_t', 'hi_strap_p'], timer: ['hi_timer_t', 'hi_restart_p'] } as Record<string, [Key, Key]>)[h.inhibit ?? ''];
         const sens = h.element.fault ? h.element : h.chamber;
         return <Note key={id} tone="warn" icon={triangleAlert} title={t(ik[0])} body={t(ik[1], t(h.element.fault ? 'hx_s_element' : 'hx_s_chamber'), t(`hi_w_${sens.fault ?? 'adc'}` as Key))} />;
       }
@@ -205,7 +204,7 @@ export function Heater(): JSX.Element | null {
         return <Note key={id} tone="warn" icon={triangleAlert} title={t('hf_persist')} />;
       case 'filter_due':
         return (
-          <Note key={id} tone="warn" icon={triangleAlert} title={t('hf_due_t')} body={t('hf_due_p', (h.filter.used_h ?? 0).toFixed(1), h.filter.life_h)}>
+          <Note key={id} tone="warn" icon={triangleAlert} title={t('hf_due_t')} body={t('hf_due_p', (h.filter.used_h ?? 0).toFixed(1), C.heater.filter_life_h)}>
             <div class="btns">
               <a class="btn sm" href="#heater/filter" onClick={e => { e.preventDefault(); document.getElementById('hfT')?.scrollIntoView(); }}>{t('hf_reset')}</a>
               <button class="btn sm" type="button" onClick={() => dismiss(id)}>{t('dismiss')}</button>
@@ -361,7 +360,7 @@ export function Heater(): JSX.Element | null {
               {h.selected === 'auto'
                 ? (
                   <>
-                    <div class="row"><div class="grow">{h.target.src === 'none' || h.target.eff_c === null ? t('ht_eff_none') : t('ht_eff_v', h.target.eff_c, clsLabel(h.material.cls), h.target.class_c ?? '?', h.target.shared_c ?? C.heater.target_c)}</div></div>
+                    <div class="row"><div class="grow">{h.target.src === 'none' || h.target.eff_c === null ? t('ht_eff_none') : t('ht_eff_v', h.target.eff_c, clsLabel(h.material.cls), h.target.class_c ?? '?', C.heater.target_c)}</div></div>
                     <div class="row">
                       <div class="grow">{t('ht_trig_v', C.heater.filter_trig_c, C.heater.heat_trig_c)}</div>
                       <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHTrig')}>{t('change')}</a>

@@ -3,9 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure probe logic of the Panda Breath: zero-cross edge statistics, strap classification, raw thermistor fault
- * classification, divider conversion, and the DragonBreath table estimate. Standard C only; the host suite links
- * this unit without ESP-IDF.
+ * Pure sensor logic of the Panda Breath: strap classification, raw thermistor fault classification, divider
+ * conversion, and the DragonBreath table estimate. Standard C only; the host suite links this unit without ESP-IDF.
  * Owner: Breath product. Contract: contract.md sections 6.4, 7.1, and 8.
  */
 #pragma once
@@ -14,17 +13,6 @@
 #include <stdint.h>
 
 #include "breath_types.h"
-
-/** Clears a zero-cross accumulator. */
-void breath_zc_init(breath_zc_accum_t *state);
-/**
- * Feeds one rising edge at edge_us. The first edge creates no period. Raw statistics include bounce and long
- * gaps; accepted statistics reject an interval below BREATH_ZC_REJECT_BELOW_US and measure the next interval
- * from the last accepted edge.
- */
-void breath_zc_feed(breath_zc_accum_t *state, uint64_t edge_us);
-/** Copies the statistics into out. Means and frequencies are valid only when a period exists. */
-void breath_zc_snapshot(const breath_zc_accum_t *state, uint64_t now_us, breath_zc_snapshot_t *out);
 
 /**
  * Classifies one strap test. Stable (0,0) is low, stable (1,1) is high, stable (1,0) is floating, and any

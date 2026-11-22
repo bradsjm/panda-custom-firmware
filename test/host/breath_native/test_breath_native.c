@@ -94,7 +94,6 @@ static void fill_snapshot(void)
     g_snap.target.valid = true;
     g_snap.target.eff_c = 45;
     g_snap.target.src = BREATH_TARGET_SHARED;
-    g_snap.target.shared_c = 45;
     g_snap.target.class_valid = false;
     g_snap.chamber.valid = true;
     g_snap.chamber.calibrated_valid = true;
@@ -112,13 +111,8 @@ static void fill_snapshot(void)
     g_snap.element.fault = BREATH_NTC_FAULT_NONE;
     g_snap.heater_on = true;
     g_snap.blower_on = true;
-    g_snap.foldback = false;
-    g_snap.dry.preset = BREATH_DRY_PETG;
     g_snap.dry.target_c = 60;
-    g_snap.dry.hours = 12;
     g_snap.dry.running = false;
-    g_snap.have_session_left = true;
-    g_snap.session_left_s = 28140;
     g_snap.have_cool = true;
     g_snap.cool_s = 42;
     memcpy(g_snap.material.name, "PETG", 5);
@@ -133,18 +127,11 @@ static void fill_snapshot(void)
     g_snap.filter.used_h = 12.5f;
     g_snap.filter.left_valid = true;
     g_snap.filter.left_h = 487.5f;
-    g_snap.filter.life_h = 500;
     g_snap.filter.persist_ok = true;
     g_snap.fault.latched = true;
-    g_snap.fault.code = BREATH_FAULT_NOT_WARMING;
+    g_snap.fault.code = BREATH_FAULT_SENSOR_OPEN;
     g_snap.fault.have_seq = true;
     g_snap.fault.seq = 42;
-    g_snap.fault.persist_ok = true;
-    g_snap.fault.clear.ready = false;
-    g_snap.fault.clear.have_block = true;
-    memcpy(g_snap.fault.clear.block, "cool", 5);
-    g_snap.fault.clear.have_wait = true;
-    g_snap.fault.clear.wait_s = 12;
     g_snap.leds[0] = BREATH_LED_ON;
     g_snap.leds[1] = BREATH_LED_OFF;
     g_snap.leds[2] = BREATH_LED_BLINK1;
@@ -220,7 +207,7 @@ static void test_heater_state_field_set(void)
 {
     static const char *const k_heater[] = {
         "mode", "selected", "enabled", "op", "reason", "inhibit", "target", "chamber", "element", "heater_on",
-        "blower_on", "foldback", "dry", "session_left_s", "purge_left_s", "cool_s", "material", "filter", "fault",
+        "blower_on", "dry", "purge_left_s", "cool_s", "material", "filter", "fault",
         "leds", "boot_id", "seq", "point",
     };
     static const char *const k_target[] = {"eff_c", "src", "shared_c", "class_c"};
@@ -228,8 +215,7 @@ static void test_heater_state_field_set(void)
     static const char *const k_dry[] = {"preset", "target_c", "hours", "running", "left_s", "total_s"};
     static const char *const k_material[] = {"name", "cls", "heat", "cls_target_c", "job", "job_lock", "meta"};
     static const char *const k_filter[] = {"used_h", "left_h", "life_h", "due", "persist_ok"};
-    static const char *const k_fault[] = {"code", "seq", "persist_ok", "clear"};
-    static const char *const k_clear[] = {"ready", "block", "wait_s", "ack"};
+    static const char *const k_fault[] = {"code", "seq"};
     static const char *const k_leds[] = {"auto", "on", "dry", "power"};
     pd_ext_state_capture_t capture; /* Snapshot capture. */
     cJSON *root;                    /* State document. */
@@ -241,7 +227,12 @@ static void test_heater_state_field_set(void)
     pd_ext_state_status_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(pd_ext_state_json(root, &capture));
+    pd_settings_t settings = {0};
+    settings.heater.target_c = 45;
+    settings.heater.dry.preset = BREATH_DRY_PETG;
+    settings.heater.dry.custom_h = 12;
+    settings.heater.filter_life_h = 500;
+    CHECK(pd_ext_state_json(root, &settings, &capture));
     heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
     CHECK(has_keys(heater, k_heater, sizeof(k_heater) / sizeof(k_heater[0])));
     CHECK(cJSON_GetObjectItemCaseSensitive(heater, "mode")->valuestring != NULL &&
@@ -252,9 +243,7 @@ static void test_heater_state_field_set(void)
     CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(heater, "dry"), k_dry, 6));
     CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(heater, "material"), k_material, 7));
     CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(heater, "filter"), k_filter, 5));
-    CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(heater, "fault"), k_fault, 4));
-    CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(heater, "fault"), "clear"),
-                   k_clear, 4));
+    CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(heater, "fault"), k_fault, 2));
     CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(heater, "leds"), k_leds, 4));
     CHECK(cJSON_GetObjectItemCaseSensitive(heater, "inhibit")->type == cJSON_NULL);
     CHECK(cJSON_GetObjectItemCaseSensitive(heater, "dry")->child != NULL);
@@ -262,7 +251,6 @@ static void test_heater_state_field_set(void)
     point = cJSON_GetObjectItemCaseSensitive(heater, "point");
     CHECK(point != NULL && point->type == cJSON_Object);
     CHECK(cJSON_GetObjectItemCaseSensitive(point, "c")->valuedouble == 41.5);
-    CHECK(cJSON_GetObjectItemCaseSensitive(heater, "session_left_s")->valuedouble == 28140);
     CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(heater, "op")->valuestring, "heating") == 0);
     cJSON_Delete(root);
 }
@@ -311,12 +299,12 @@ static void test_printer_state_field_set(void)
     cJSON_Delete(root);
 }
 
-/* U-2: the fault list uses the UI schema faults, boot_id, persist_ok, and the FaultEntry fields. */
+/* U-2: the fault list uses the UI schema faults, boot_id, and the FaultEntry fields. */
 static void test_faults_field_set(void)
 {
-    static const char *const k_root[] = {"boot_id", "persist_ok", "faults"};
+    static const char *const k_root[] = {"boot_id", "faults"};
     static const char *const k_entry[] = {
-        "seq", "code", "boot", "up_s", "mode", "target_c", "ch_c", "el_c", "ch_ok", "el_ok", "heat", "air", "m",
+        "seq", "code", "boot", "up_s", "mode", "target_c", "ch_c", "el_c", "ch_ok", "el_ok", "heat", "air",
     };
     pd_ext_state_capture_t capture; /* Snapshot capture. */
     cJSON *root;                    /* Document. */
@@ -328,7 +316,7 @@ static void test_faults_field_set(void)
     g_faults.sequence = 42;
     g_faults.count = 1;
     g_faults.entries[0].seq = 42;
-    g_faults.entries[0].code = BREATH_FAULT_NOT_WARMING;
+    g_faults.entries[0].code = BREATH_FAULT_SENSOR_OPEN;
     g_faults.entries[0].boot_id = 16;
     g_faults.entries[0].uptime_s = 5421;
     g_faults.entries[0].mode = BREATH_MODE_AUTO;
@@ -339,24 +327,19 @@ static void test_faults_field_set(void)
     g_faults.entries[0].element_ok = false;
     g_faults.entries[0].heater_on = false;
     g_faults.entries[0].blower_on = true;
-    g_faults.entries[0].measurement_count = 1;
-    snprintf(g_faults.entries[0].measurements[0].name, BREATH_MEASUREMENT_NAME_LEN, "ch_rise");
-    g_faults.entries[0].measurements[0].value = 0.4;
-    g_faults.entries[0].measurements[0].valid = true;
     g_have_faults = true;
     memset(&capture, 0, sizeof(capture));
     pd_ext_state_status_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     CHECK(breath_native_faults_json(root, &g_faults, &capture.snapshot));
-    CHECK(has_keys(root, k_root, 3));
+    CHECK(has_keys(root, k_root, 2));
     CHECK(cJSON_GetObjectItemCaseSensitive(root, "boot_id")->valuedouble == 17);
-    CHECK(cJSON_GetObjectItemCaseSensitive(root, "persist_ok")->type == cJSON_True);
     faults = cJSON_GetObjectItemCaseSensitive(root, "faults");
     CHECK(cJSON_GetArraySize(faults) == 1);
     entry = cJSON_GetArrayItem(faults, 0);
     CHECK(has_keys(entry, k_entry, sizeof(k_entry) / sizeof(k_entry[0])));
-    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(entry, "code")->valuestring, "not_warming") == 0);
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(entry, "code")->valuestring, "sensor_open") == 0);
     CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(entry, "mode")->valuestring, "auto") == 0);
     CHECK(cJSON_GetObjectItemCaseSensitive(entry, "ch_c")->valuedouble == 38.1);
     CHECK(cJSON_GetObjectItemCaseSensitive(entry, "el_c")->type == cJSON_NULL);
@@ -377,11 +360,9 @@ static void test_faults_empty_list(void)
     fill_snapshot();
     memset(&capture, 0, sizeof(capture));
     pd_ext_state_status_capture(&capture);
-    capture.snapshot.fault.persist_ok = false;
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     CHECK(breath_native_faults_json(root, &record, &capture.snapshot));
-    CHECK(cJSON_GetObjectItemCaseSensitive(root, "persist_ok")->type == cJSON_False);
     faults = cJSON_GetObjectItemCaseSensitive(root, "faults");
     CHECK(cJSON_IsArray(faults));
     CHECK(cJSON_GetArraySize(faults) == 0);

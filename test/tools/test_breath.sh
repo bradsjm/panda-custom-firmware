@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Contract this file protects: contract.md sections 9.1 to 9.6, as amendment A3 replaces stock recognition, and the
-# fixed probe limits. It covers image validation, HTTP-only stock recognition, one raw upload, the bounded /api/info
-# boot check, the pinned-hash restore, the GET-only report, and the credential rule.
+# Contract this file protects: contract.md sections 9.1 to 9.5, as amendment A3 replaces stock recognition. It covers
+# image validation, HTTP-only stock recognition, one raw upload, the bounded /api/info boot check, the pinned-hash
+# restore, the heater idle gate, and the credential rule.
 # Defect that makes it fail: an upload before local validation, a client that follows a redirect or posts twice, a
 # multipart upload, a missing OTA-Type header, a hash check after device access, a temporary file that stays behind,
-# a report that writes, a stock page or probe report whose credential sentinel reaches stdout or stderr, or any
-# script that contacts the PWR. Each defect writes a device or leaks a credential. A boot wait that does not stop after
-# 60 polls, or a restore that exits 0 without a stock answer, gives the operator a wrong result.
+# a restore during an active heater or blower, a stock page whose credential sentinel reaches stdout or stderr, or
+# any script that contacts the PWR. Each defect writes a device or leaks a credential. A boot wait that does not stop
+# after 60 polls, or a restore that exits 0 without a stock answer, gives the operator a wrong result.
 # A stub sleep makes the poll bound a count, so no case waits on real time.
 # Why no stronger existing test covers it: test/tools/run.sh stubs curl and covers the PWR JSON /get_state and
-# Jetpack /ws protocols only. No fixture serves the Breath plain-HTML identity, gzip refusal, probe report, or
+# Jetpack /ws protocols only. No fixture serves the Breath plain-HTML identity, gzip refusal, heater state, or
 # POST /ota. No real Breath session is authorized here, and a device check cannot prove the offline request shape.
 # Assertions use exit status, request counts, and fixture records. Message text is not compared.
 # Usage: bash test/tools/test_breath.sh        (it prints "passed: N, failed: M" and exits 1 on a failure)
@@ -207,7 +207,6 @@ chmod +x "$BREPO/tools/"*.sh "$BREPO/products/breath/tools/"*.sh "$BREPO/product
 INST="$BREPO/tools/install-from-stock.sh"
 LOCAL_INST="$BREPO/products/breath/tools/install-from-stock.sh"
 RST="$BREPO/products/breath/tools/restore-stock.sh"
-REPORT="$BREPO/products/breath/tools/report.sh"
 PROBE="$BREPO/products/breath/tools/stock_probe.py"
 IMAGE="$BREPO/dist/breath/panda_breath_open.bin"
 
@@ -477,10 +476,10 @@ stop_fake_checked
 
 # ---- 6. stock restore ----------------------------------------------------------------------------------------------
 # Contract: section 9.4. The pinned V1.0.4 hash and image header are checked before any device request. The device
-# must run the open project on esp32c3, with the expected app-slot layout and no active output test. One raw POST
-# follows; stock is confirmed through the bounded identity check; the temporary file is always removed.
-# Defect: a device request before the hash check, an upload to the wrong device, an upload during an output test, a
-# repeated upload, a leftover download, or a stock claim without an identity answer.
+# must run the open project on esp32c3, with an idle heater and a stopped blower. One raw POST follows; stock is
+# confirmed through the bounded identity check; the temporary file is always removed.
+# Defect: a device request before the hash check, an upload to the wrong device, an upload while the heater or blower
+# runs, a repeated upload, a leftover download, or a stock claim without an identity answer.
 # Gap: the pinned URL is never downloaded (the stub supplies the file). TLS and the real stock image are untested.
 STOCKIMG="$TMP/stock-v1.0.4.bin"
 breathe_image "$STOCKIMG" panda_breath 5 3 199 1347680
@@ -540,15 +539,13 @@ reset; run / "$RST" "$FHOST"
 t_rc "restore refuses another chip" 1
 t_eq "restore sends nothing to another chip" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
 stop_fake_checked
-for mode in missing bad-layout busy; do
-    start_fake restore-ok --probe "$mode"
-    reset; run / "$RST" "$FHOST"
-    t_rc "restore refuses the probe report $mode" 1
-    t_eq "restore sends nothing with probe $mode" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
-    stop_fake_checked
-done
+start_fake state-busy
+reset; run / "$RST" "$FHOST"
+t_rc "restore refuses a busy heater" 1
+t_eq "restore sends nothing while the heater or blower runs" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
+stop_fake_checked
 
-start_fake restore-ok
+start_fake state-idle
 reset; run / "$RST" "$FHOST"
 LOG=$(cat "$STUB_LOG")
 t_rc "restore of the open firmware succeeds" 0
@@ -575,7 +572,7 @@ t_eq "restore sends one upload on HTTP 500" "$(grep -c -- '-X POST' "$STUB_LOG")
 t_eq "restore removes its temporary file after HTTP 500" "$(leftovers)" "0"
 stop_fake_checked
 
-start_fake restore-ok
+start_fake state-idle
 reset; export STUB_POST_RC=28
 run / "$RST" "$FHOST"
 t_rc "restore reports an upload timeout" 1
@@ -584,7 +581,7 @@ t_eq "restore removes its temporary file after a timeout" "$(leftovers)" "0"
 unset STUB_POST_RC
 stop_fake_checked
 
-start_fake restore-ok
+start_fake state-idle
 reset; export STUB_POST_HANG=1
 run_signal / "$RST" "$FHOST"
 t_rc "restore exits 143 after SIGTERM during the upload" 143
@@ -601,47 +598,6 @@ t_has "restore uses the Breath default host" "$(cat "$STUB_LOG")" "http://panda-
 t_lacks "restore default does not contact the PWR" "$(cat "$STUB_LOG")" "panda-pwr-red.iot"
 t_eq "restore default sends no upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
 unset TMPDIR STUB_DL_FILE STUB_SHA; reset
-
-# ---- 7. read-only report ---------------------------------------------------------------------------------------------
-# Contract: report.sh sends one GET /api/probe and prints the documented fields with python3 stdlib. It performs no
-# POST and prints no credential value.
-# Defect: a report that writes to the device, starts an output test, or prints a length-only NVS value.
-# Gap: the report is a text format. Only the named fields and the absence of sentinels are asserted.
-start_fake probe-ok
-reset; run "$TMP" "$REPORT" "$FHOST"
-LOG=$(cat "$STUB_LOG")
-t_rc "report of a probe document succeeds" 0
-t_has "report prints the schema version" "$OUT" "schema_version: 1"
-t_has "report prints the project" "$OUT" "project: panda_breath_open"
-t_has "report prints the active level with its label" "$OUT" "boot.gpio18.active_level_evidence: inferred"
-t_has "report prints the conservative temperature" "$OUT" "adc.channels[0].conservative_temperature_c: 25.5"
-t_has "report prints the mains frequency label" "$OUT" "zero_cross.mains_frequency_hz_assuming_two_edges: 50.0"
-t_has "report prints the output state" "$OUT" "outputs.state: idle"
-t_has "report reads /api/probe once" "$LOG" "http://$FHOST/api/probe"
-t_eq "report sends exactly one request" "$(grep -c '^curl ' "$STUB_LOG")" "1"
-t_lacks "report sends no POST" "$LOG" "-X POST"
-for sentinel in "${SENTINELS[@]}"; do t_lacks "report output holds no $sentinel" "$OUT" "$sentinel"; done
-stop_fake_checked
-
-start_fake probe-busy
-reset; run "$TMP" "$REPORT" "$FHOST"
-t_rc "report still reads an active test" 0
-t_has "report prints the active output state" "$OUT" "outputs.state: heater_pulse"
-t_has "report prints the heater command" "$OUT" "outputs.heater_commanded_on: true"
-t_lacks "report sends no POST during an active test" "$(cat "$STUB_LOG")" "-X POST"
-stop_fake_checked
-
-for scenario in probe-error probe-bad-json; do
-    start_fake "$scenario"
-    reset; run "$TMP" "$REPORT" "$FHOST"
-    t_rc "report fails on $scenario" 1
-    t_lacks "report sends no POST on $scenario" "$(cat "$STUB_LOG")" "-X POST"
-    stop_fake_checked
-done
-reset; run "$TMP" "$REPORT"
-t_rc "report fails without a device at the default host" 1
-t_has "report uses the Breath default host" "$(cat "$STUB_LOG")" "http://panda-breath-red.iot/api/probe"
-t_eq "report default sends no POST" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
 
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -27,13 +27,12 @@ bool breath_settings_migrate(breath_settings_t *settings);
 /**
  * Validates one native "heater" patch object and applies it to candidate. The whole object is checked before any
  * change. Returns false and writes a reason into err for a malformed type, a non-finite number, a value out of range,
- * or a change of the stored session_h.
+ * or an unknown member.
  */
 bool breath_settings_patch(breath_settings_t *candidate, const cJSON *root, char *err, size_t err_len);
 /**
- * Validates one stored "heater" record and applies it to candidate. It uses the same rules, but accepts and installs
- * a stored session_h in 1-24 so an old record loads. A value out of that range is still refused as a corrupt record.
- * The installed session_h is never used by the control logic.
+ * Validates one stored "heater" record and applies it to candidate. It uses the same rules, but skips a stored
+ * session_h member so an old record still loads. Every other unknown member is still refused.
  */
 bool breath_settings_patch_load(breath_settings_t *candidate, const cJSON *root, char *err, size_t err_len);
 /** Appends the "heater" settings member to root. Returns false on allocation failure. */

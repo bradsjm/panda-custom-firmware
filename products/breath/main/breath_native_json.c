@@ -14,6 +14,8 @@
 
 #include "breath_native_json.h"
 
+#include "breath_policy.h"
+
 /** Wire names of breath_mode_t, in enum order, for the state and fault documents. */
 static const char *const k_mode_names[] = {"auto", "on", "dry", "off"};
 
@@ -111,7 +113,7 @@ static bool add_field(cJSON *parent, const char *name, breath_field_state_t stat
     return ok;
 }
 
-bool breath_native_heater_json(cJSON *root, const breath_snapshot_t *snap)
+bool breath_native_heater_json(cJSON *root, const breath_settings_t *settings, const breath_snapshot_t *snap)
 {
     cJSON *node;      /* Heater object. */
     cJSON *target;    /* Target object. */
@@ -120,7 +122,6 @@ bool breath_native_heater_json(cJSON *root, const breath_snapshot_t *snap)
     cJSON *job;       /* Job class array. */
     cJSON *filter;    /* Filter object. */
     cJSON *fault;     /* Fault object. */
-    cJSON *clear;     /* Fault-clear object. */
     cJSON *leds;      /* LED object. */
     cJSON *point;     /* Graph point object. */
     const char *inhibit; /* Inhibit wire name or NULL. */
@@ -128,7 +129,7 @@ bool breath_native_heater_json(cJSON *root, const breath_snapshot_t *snap)
     uint8_t i;           /* Job class index. */
     bool ok = true;      /* Result. */
 
-    if (root == NULL || snap == NULL) {
+    if (root == NULL || settings == NULL || snap == NULL) {
         return false;
     }
     node = cJSON_AddObjectToObject(root, "heater");
@@ -151,27 +152,25 @@ bool breath_native_heater_json(cJSON *root, const breath_snapshot_t *snap)
     }
     ok = add_int_or_null(target, "eff_c", snap->target.valid, (double)snap->target.eff_c);
     ok = ok && cJSON_AddStringToObject(target, "src", breath_target_source_name(snap->target.src)) != NULL;
-    ok = ok && cJSON_AddNumberToObject(target, "shared_c", (double)snap->target.shared_c) != NULL;
+    ok = ok && cJSON_AddNumberToObject(target, "shared_c", (double)settings->target_c) != NULL;
     ok = ok && add_int_or_null(target, "class_c", snap->target.class_valid, (double)snap->target.class_c);
 
     ok = ok && add_sensor(node, "chamber", &snap->chamber);
     ok = ok && add_sensor(node, "element", &snap->element);
     ok = ok && cJSON_AddBoolToObject(node, "heater_on", snap->heater_on) != NULL;
     ok = ok && cJSON_AddBoolToObject(node, "blower_on", snap->blower_on) != NULL;
-    ok = ok && cJSON_AddBoolToObject(node, "foldback", snap->foldback) != NULL;
 
     dry = ok ? cJSON_AddObjectToObject(node, "dry") : NULL;
     if (dry == NULL) {
         return false;
     }
-    ok = cJSON_AddStringToObject(dry, "preset", breath_dry_preset_name(snap->dry.preset)) != NULL;
+    ok = cJSON_AddStringToObject(dry, "preset", breath_dry_preset_name(settings->dry.preset)) != NULL;
     ok = ok && cJSON_AddNumberToObject(dry, "target_c", (double)snap->dry.target_c) != NULL;
-    ok = ok && cJSON_AddNumberToObject(dry, "hours", (double)snap->dry.hours) != NULL;
+    ok = ok && cJSON_AddNumberToObject(dry, "hours", (double)breath_dry_hours(&settings->dry)) != NULL;
     ok = ok && cJSON_AddBoolToObject(dry, "running", snap->dry.running) != NULL;
     ok = ok && add_int_or_null(dry, "left_s", snap->dry.have_left, snap->dry.left_s);
     ok = ok && add_int_or_null(dry, "total_s", snap->dry.have_total, snap->dry.total_s);
 
-    ok = ok && add_int_or_null(node, "session_left_s", snap->have_session_left, snap->session_left_s);
     ok = ok && add_int_or_null(node, "purge_left_s", snap->have_purge_left, snap->purge_left_s);
     ok = ok && add_int_or_null(node, "cool_s", snap->have_cool, snap->cool_s);
 
@@ -204,7 +203,7 @@ bool breath_native_heater_json(cJSON *root, const breath_snapshot_t *snap)
     }
     ok = add_float_or_null(filter, "used_h", snap->filter.used_valid, (double)snap->filter.used_h);
     ok = ok && add_float_or_null(filter, "left_h", snap->filter.left_valid, (double)snap->filter.left_h);
-    ok = ok && cJSON_AddNumberToObject(filter, "life_h", (double)snap->filter.life_h) != NULL;
+    ok = ok && cJSON_AddNumberToObject(filter, "life_h", (double)settings->filter_life_h) != NULL;
     ok = ok && cJSON_AddBoolToObject(filter, "due", snap->filter.due) != NULL;
     ok = ok && cJSON_AddBoolToObject(filter, "persist_ok", snap->filter.persist_ok) != NULL;
 
@@ -215,17 +214,6 @@ bool breath_native_heater_json(cJSON *root, const breath_snapshot_t *snap)
     ok = (code != NULL ? cJSON_AddStringToObject(fault, "code", code)
                        : cJSON_AddNullToObject(fault, "code")) != NULL;
     ok = ok && add_int_or_null(fault, "seq", snap->fault.have_seq, snap->fault.seq);
-    ok = ok && cJSON_AddBoolToObject(fault, "persist_ok", snap->fault.persist_ok) != NULL;
-    clear = ok ? cJSON_AddObjectToObject(fault, "clear") : NULL;
-    if (clear == NULL) {
-        return false;
-    }
-    ok = cJSON_AddBoolToObject(clear, "ready", snap->fault.clear.ready) != NULL;
-    ok = ok && (snap->fault.clear.have_block
-                    ? cJSON_AddStringToObject(clear, "block", snap->fault.clear.block)
-                    : cJSON_AddNullToObject(clear, "block")) != NULL;
-    ok = ok && add_int_or_null(clear, "wait_s", snap->fault.clear.have_wait, snap->fault.clear.wait_s);
-    ok = ok && cJSON_AddBoolToObject(clear, "ack", snap->fault.clear.ack) != NULL;
 
     leds = ok ? cJSON_AddObjectToObject(node, "leds") : NULL;
     if (leds == NULL) {
@@ -392,7 +380,6 @@ bool breath_native_faults_json(cJSON *root, const breath_faults_record_t *record
         return false;
     }
     ok = cJSON_AddNumberToObject(root, "boot_id", (double)snap->boot_id) != NULL;
-    ok = ok && cJSON_AddBoolToObject(root, "persist_ok", snap->fault.persist_ok) != NULL;
     faults = ok ? cJSON_AddArrayToObject(root, "faults") : NULL;
     if (faults == NULL) {
         return false;
@@ -401,8 +388,6 @@ bool breath_native_faults_json(cJSON *root, const breath_faults_record_t *record
         const breath_fault_entry_t *e = &record->entries[i]; /* Source entry. */
         const char *code = breath_fault_name(e->code);       /* Wire code. */
         cJSON *item = cJSON_CreateObject();                  /* Entry object. */
-        cJSON *m;                                            /* Measurement object. */
-        uint8_t j;                                           /* Measurement index. */
 
         if (item == NULL) {
             return false;
@@ -419,26 +404,6 @@ bool breath_native_faults_json(cJSON *root, const breath_faults_record_t *record
         ok = ok && cJSON_AddBoolToObject(item, "el_ok", e->element_ok) != NULL;
         ok = ok && cJSON_AddBoolToObject(item, "heat", e->heater_on) != NULL;
         ok = ok && cJSON_AddBoolToObject(item, "air", e->blower_on) != NULL;
-        m = ok ? cJSON_AddObjectToObject(item, "m") : NULL;
-        if (m == NULL) {
-            cJSON_Delete(item);
-            return false;
-        }
-        for (j = 0; j < e->measurement_count && j < BREATH_FAULT_MEASUREMENT_MAX; j++) {
-            cJSON *measurement; /* One measurement object. */
-
-            if (!e->measurements[j].valid) {
-                continue;
-            }
-            measurement = cJSON_CreateObject();
-            if (measurement == NULL || cJSON_AddNumberToObject(measurement, "v", e->measurements[j].value) == NULL ||
-                cJSON_AddBoolToObject(measurement, "ok", true) == NULL ||
-                !cJSON_AddItemToObject(m, e->measurements[j].name, measurement)) {
-                cJSON_Delete(measurement);
-                cJSON_Delete(item);
-                return false;
-            }
-        }
         if (!ok || !cJSON_AddItemToArray(faults, item)) {
             cJSON_Delete(item);
             return false;

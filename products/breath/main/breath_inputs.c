@@ -4,8 +4,8 @@
  */
 /**
  * Panda Breath input adapter. It initializes ADC1 channels 0 and 1 with 12 dB attenuation and curve-fitting
- * calibration, runs the GPIO19 strap test once, and installs the GPIO7 zero-cross and GPIO2/8/9/10 button edge
- * interrupts. It never writes an output GPIO and owns no task.
+ * calibration, runs the GPIO19 strap test once, and installs the GPIO2/8/9/10 button edge interrupts. It never
+ * writes an output GPIO and owns no task.
  * Owner: Breath product. Contract: contract.md sections 6.4 and 7.1.
  */
 #include "breath_inputs.h"
@@ -25,7 +25,7 @@
 #include "freertos/task.h"
 
 #include "breath_board.h"
-#include "breath_probe_logic.h"
+#include "breath_sensor_logic.h"
 
 /** Log tag of the input adapter. */
 static const char *TAG = "breath_in";
@@ -45,21 +45,11 @@ static adc_cali_handle_t s_cali[BREATH_ADC_CHANNEL_COUNT];
 /** True when the calibration handle of a channel exists. */
 static bool s_cali_ok[BREATH_ADC_CHANNEL_COUNT];
 
-/** Zero-cross accumulator. */
-static breath_zc_accum_t s_zero_cross;
-/** Lock of the zero-cross accumulator. */
-static portMUX_TYPE s_zero_cross_lock = portMUX_INITIALIZER_UNLOCKED;
-
-/** Button edge counters. */
+/** Button levels, written by the button ISR. */
 static struct {
-    uint32_t rising[BREATH_BUTTON_COUNT];     /**< Rising-edge counts, saturated. */
-    uint32_t falling[BREATH_BUTTON_COUNT];    /**< Falling-edge counts, saturated. */
-    bool overflow[BREATH_BUTTON_COUNT];       /**< A counter saturated. */
-    bool have_last[BREATH_BUTTON_COUNT];      /**< A last-edge time exists. */
-    uint64_t last_us[BREATH_BUTTON_COUNT];    /**< Last-edge time. */
-    int previous[BREATH_BUTTON_COUNT];        /**< Level before the last edge. */
+    int level[BREATH_BUTTON_COUNT]; /**< Level after the last edge. */
 } s_buttons;
-/** Lock of the button edge counters. */
+/** Lock of the button levels. */
 static portMUX_TYPE s_buttons_lock = portMUX_INITIALIZER_UNLOCKED;
 
 /** Strap test result, filled once at init. */
@@ -78,25 +68,6 @@ static int button_index(int gpio)
     return -1;
 }
 
-/** Increments a saturated counter and reports saturation. */
-static bool sat_increment(uint32_t *value)
-{
-    if (*value == UINT32_MAX) {
-        return true;
-    }
-    (*value)++;
-    return false;
-}
-
-/** GPIO interrupt handler of the zero-cross input. */
-static void zero_cross_isr(void *arg)
-{
-    (void)arg;
-    portENTER_CRITICAL_ISR(&s_zero_cross_lock);
-    breath_zc_feed(&s_zero_cross, (uint64_t)esp_timer_get_time());
-    portEXIT_CRITICAL_ISR(&s_zero_cross_lock);
-}
-
 /** GPIO interrupt handler of one button. arg is the GPIO number. */
 static void button_isr(void *arg)
 {
@@ -109,14 +80,7 @@ static void button_isr(void *arg)
     }
     level = gpio_get_level((gpio_num_t)gpio);
     portENTER_CRITICAL_ISR(&s_buttons_lock);
-    s_buttons.previous[index] = level;
-    if (level != 0) {
-        s_buttons.overflow[index] |= sat_increment(&s_buttons.rising[index]);
-    } else {
-        s_buttons.overflow[index] |= sat_increment(&s_buttons.falling[index]);
-    }
-    s_buttons.last_us[index] = (uint64_t)esp_timer_get_time();
-    s_buttons.have_last[index] = true;
+    s_buttons.level[index] = level;
     portEXIT_CRITICAL_ISR(&s_buttons_lock);
 }
 
@@ -228,34 +192,12 @@ esp_err_t breath_inputs_init(void)
     esp_err_t err;        /* Result of one call. */
     unsigned i;           /* Button index. */
 
-    breath_zc_init(&s_zero_cross);
     strap_test();
     adc_init();
     err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "GPIO ISR service failed: %s", esp_err_to_name(err));
         first_error = err;
-    }
-    memset(&config, 0, sizeof(config));
-    config.pin_bit_mask = 1ULL << BREATH_PIN_ZERO_CROSS;
-    config.mode = GPIO_MODE_INPUT;
-    config.pull_up_en = GPIO_PULLUP_ENABLE;
-    config.pull_down_en = GPIO_PULLDOWN_DISABLE;
-    config.intr_type = GPIO_INTR_POSEDGE;
-    err = gpio_config(&config);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "zero-cross pin setup failed: %s", esp_err_to_name(err));
-        if (first_error == ESP_OK) {
-            first_error = err;
-        }
-    } else {
-        err = gpio_isr_handler_add((gpio_num_t)BREATH_PIN_ZERO_CROSS, zero_cross_isr, NULL);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "zero-cross ISR setup failed: %s", esp_err_to_name(err));
-            if (first_error == ESP_OK) {
-                first_error = err;
-            }
-        }
     }
     for (i = 0; i < BREATH_BUTTON_COUNT; i++) {
         memset(&config, 0, sizeof(config));
@@ -272,7 +214,7 @@ esp_err_t breath_inputs_init(void)
             }
             continue;
         }
-        s_buttons.previous[i] = gpio_get_level((gpio_num_t)k_button_gpio[i]);
+        s_buttons.level[i] = gpio_get_level((gpio_num_t)k_button_gpio[i]);
         err = gpio_isr_handler_add((gpio_num_t)k_button_gpio[i], button_isr, (void *)(intptr_t)k_button_gpio[i]);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "button GPIO %d ISR setup failed: %s", k_button_gpio[i], esp_err_to_name(err));
@@ -346,23 +288,8 @@ void breath_inputs_buttons(breath_button_report_t out[BREATH_BUTTON_COUNT])
     portENTER_CRITICAL(&s_buttons_lock);
     for (i = 0; i < BREATH_BUTTON_COUNT; i++) {
         out[i].gpio = k_button_gpio[i];
-        out[i].level = s_buttons.previous[i] != 0 ? 1 : 0;
+        out[i].level = s_buttons.level[i] != 0 ? 1 : 0;
         out[i].active_low = true;
-        out[i].rising_edges = s_buttons.rising[i];
-        out[i].falling_edges = s_buttons.falling[i];
-        out[i].counter_overflow = s_buttons.overflow[i];
-        out[i].have_last_edge = s_buttons.have_last[i];
-        out[i].last_edge_us = s_buttons.last_us[i];
     }
     portEXIT_CRITICAL(&s_buttons_lock);
-}
-
-void breath_inputs_zero_cross(uint64_t now_us, breath_zc_snapshot_t *out)
-{
-    if (out == NULL) {
-        return;
-    }
-    portENTER_CRITICAL(&s_zero_cross_lock);
-    breath_zc_snapshot(&s_zero_cross, now_us, out);
-    portEXIT_CRITICAL(&s_zero_cross_lock);
 }

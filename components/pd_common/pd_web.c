@@ -39,6 +39,10 @@
 #include "pd_web_internal.h"
 #include "pd_ota_check.h"
 
+#if defined(PD_FAMILY_HEATER) && !CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT
+#error "The heater build needs CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT for stock chat clients"
+#endif
+
 /** First byte of the gzip-compressed UI image embedded from www/index.html.gz. Both families embed it. */
 extern const uint8_t index_html_gz_start[] asm("_binary_index_html_gz_start");
 /** One past the last byte of the gzip-compressed UI image. */
@@ -67,6 +71,8 @@ static const char *TAG = "ps_web";
 #define PD_WEB_DIAG_CHUNK 1024
 /** Largest number of Wi-Fi scan results returned by the API. */
 #define PD_WEB_SCAN_MAX 20
+/** Largest number of discovered printers returned by the API. */
+#define PD_WEB_PRINTER_MAX 8
 /** HTTP status of an unknown command: 400 on the light family (unchanged wire), 404 on the power and heater families. */
 #ifdef PD_FAMILY_LIGHT
 #define PD_WEB_UNKNOWN_COMMAND_STATUS 400u
@@ -106,6 +112,8 @@ static size_t s_ws_count;
 /** Legacy format flag of each tracked client, parallel to s_ws_fds. */
 static bool s_ws_legacy[PD_WEB_WS_MAX];
 #ifdef PD_FAMILY_HEATER
+/** Sockets whose handshake asked for the chat subprotocol, -1 for a free slot. Guarded by s_lock. */
+static int s_ws_chat_pending[PD_WEB_HTTPD_SOCKETS] = {-1, -1, -1};
 /** Time of the last legacy settings push, in microseconds. */
 static int64_t s_legacy_push_us;
 #endif
@@ -151,7 +159,7 @@ static const struct {
     {PD_CHG_DEVICE, "device"},   {PD_CHG_WIFI, "wifi"},     {PD_CHG_SOURCE, "source"},
     {PD_CHG_PRINTER, "printer"}, {PD_CHG_HA, "ha"},         {PD_CHG_LIGHT, "light"},
 #elif defined(PD_FAMILY_HEATER)
-    /* The heater probe keeps no product settings, so only the core groups can change. */
+    /* The heater family keeps no product settings, so only the core groups can change. */
     {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
 #else
     {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
@@ -407,7 +415,7 @@ static char *build_state_json(bool with_type)
         return NULL;
     }
 
-    if (!pd_ext_state_json(root, &capture)) {
+    if (!pd_ext_state_json(root, &settings, &capture)) {
         cJSON_Delete(root);
         return NULL;
     }
@@ -520,6 +528,11 @@ static bool ws_send_text(httpd_handle_t server, int fd, const char *json)
     return httpd_ws_send_frame_async(server, fd, &frame) == ESP_OK;
 }
 
+#ifdef PD_FAMILY_HEATER
+/** Removes one socket from the chat-pending set. Guarded by s_lock. Defined after the client list helper. */
+static void ws_chat_pending_remove_locked(int fd);
+#endif
+
 /** Removes one socket number from the tracked client list. */
 static void ws_remove_client(int fd)
 {
@@ -539,8 +552,105 @@ static void ws_remove_client(int fd)
             break;
         }
     }
+#ifdef PD_FAMILY_HEATER
+    ws_chat_pending_remove_locked(fd);
+#endif
     xSemaphoreGive(s_lock);
 }
+
+#ifdef PD_FAMILY_HEATER
+/** Removes one socket from the chat-pending set. Guarded by s_lock. */
+static void ws_chat_pending_remove_locked(int fd)
+{
+    for (size_t i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
+        if (s_ws_chat_pending[i] == fd) {
+            s_ws_chat_pending[i] = -1;
+        }
+    }
+}
+
+/** Removes one socket from the chat-pending set. Takes the lock itself. */
+static void ws_chat_pending_remove(int fd)
+{
+    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    ws_chat_pending_remove_locked(fd);
+    xSemaphoreGive(s_lock);
+}
+
+/** Takes one socket out of the chat-pending set. Returns true when the handshake asked for chat. Lock held. */
+static bool ws_chat_pending_take_locked(int fd)
+{
+    for (size_t i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
+        if (s_ws_chat_pending[i] == fd) {
+            s_ws_chat_pending[i] = -1;
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Trims spaces and tabs around one protocol token in place. */
+static void ws_trim_token(char **token)
+{
+    char *end; /* End of the trimmed token. */
+
+    while (**token == ' ' || **token == '\t') {
+        (*token)++;
+    }
+    end = *token + strlen(*token);
+    while (end > *token && (end[-1] == ' ' || end[-1] == '\t')) {
+        end--;
+    }
+    *end = '\0';
+}
+
+/**
+ * Classifies a WebSocket handshake. A client that names the chat subprotocol is recorded as pending, so the next
+ * client scan marks its socket as a stock legacy client. Runs in the HTTP server task. Returns ESP_OK in every case.
+ */
+static esp_err_t ws_post_handshake(httpd_req_t *req)
+{
+    char proto[128];      /* Sec-WebSocket-Protocol value. */
+    size_t proto_len;     /* Header length. */
+    char *token;          /* Current protocol token. */
+    char *comma;          /* Next comma. */
+    int fd;               /* Socket of the handshake. */
+
+    if (req == NULL) {
+        return ESP_OK;
+    }
+    proto_len = httpd_req_get_hdr_value_len(req, "Sec-WebSocket-Protocol");
+    if (proto_len == 0 || proto_len >= sizeof(proto) ||
+        httpd_req_get_hdr_value_str(req, "Sec-WebSocket-Protocol", proto, sizeof(proto)) != ESP_OK) {
+        return ESP_OK;
+    }
+    token = proto;
+    while (token != NULL) {
+        comma = strchr(token, ',');
+        if (comma != NULL) {
+            *comma = '\0';
+        }
+        ws_trim_token(&token);
+        if (strcmp(token, "chat") == 0) {
+            fd = httpd_req_to_sockfd(req);
+            if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+                for (size_t i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
+                    if (s_ws_chat_pending[i] == -1) {
+                        s_ws_chat_pending[i] = fd;
+                        break;
+                    }
+                }
+                xSemaphoreGive(s_lock);
+            }
+            break;
+        }
+        token = comma != NULL ? comma + 1 : NULL;
+    }
+    return ESP_OK;
+}
+#endif
 
 /**
  * Closes one server socket and drops it from the tracked WebSocket list.
@@ -550,6 +660,9 @@ static void web_close_socket(httpd_handle_t hd, int fd)
 {
     (void)hd;
     ws_remove_client(fd);
+#ifdef PD_FAMILY_HEATER
+    ws_chat_pending_remove(fd);
+#endif
     close(fd); /* The descriptor may be invalid when the network stack closed it first. */
 }
 
@@ -793,6 +906,9 @@ static void ws_scan_clients(httpd_handle_t server)
             next_count--;
         }
         next_legacy[next_count] = false;
+#ifdef PD_FAMILY_HEATER
+        next_legacy[next_count] = ws_chat_pending_take_locked(fd);
+#endif
         next[next_count++] = fd;
     }
     /* Record which clients are new. */
@@ -835,6 +951,17 @@ static void ws_scan_clients(httpd_handle_t server)
             ws_remove_client(fresh[i]);
             continue;
         }
+#ifdef PD_FAMILY_HEATER
+        if (ws_is_legacy(fresh[i])) {
+            char *hello = pd_ext_legacy_ws_hello(); /* Legacy settings snapshot. */
+
+            if (hello != NULL) {
+                (void)ws_send_legacy(server, fresh[i], hello);
+                cJSON_free(hello);
+            }
+            continue;
+        }
+#endif
         if (state_json != NULL && !ws_send_text(server, fresh[i], state_json)) {
             ws_drop_failed(fresh[i]);
             continue;
@@ -924,6 +1051,59 @@ static esp_err_t handle_root(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
+#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+/** Serves GET /api/printers: the printers found by the last discovery scan. */
+static esp_err_t handle_printers(httpd_req_t *req)
+{
+    /* Discovery results copied from the printer module. */
+    pd_found_printer_t *printers;
+    /* Number of results copied. */
+    size_t count;
+    /* True while a scan is running. */
+    bool busy = false;
+    /* Root of the response document. */
+    cJSON *root;
+    /* Printers array of the response document. */
+    cJSON *array;
+    /* Serialized response document. */
+    char *json;
+    /* Loop index over the results. */
+    size_t i;
+
+    printers = malloc(sizeof(*printers) * PD_WEB_PRINTER_MAX);
+    if (printers == NULL) {
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    count = pd_printer_scan_results(printers, PD_WEB_PRINTER_MAX, &busy);
+    root = cJSON_CreateObject();
+    if (root == NULL) {
+        free(printers);
+        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    cJSON_AddBoolToObject(root, "busy", busy);
+    array = cJSON_AddArrayToObject(root, "printers");
+    if (array != NULL) {
+        for (i = 0; i < count; i++) {
+            /* One printer record. */
+            cJSON *item = cJSON_CreateObject();
+
+            if (item == NULL) {
+                break;
+            }
+            add_string(item, "serial", printers[i].serial);
+            add_string(item, "ip", printers[i].ip);
+            add_string(item, "model", printers[i].model);
+            add_string(item, "name", printers[i].name);
+            cJSON_AddItemToArray(array, item);
+        }
+    }
+    free(printers);
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return pd_web_send_json_owned(req, "200 OK", json);
+}
+#endif
+
 /**
  * Handles a frame sent by a WebSocket client.
  * The protocol is server to client only. Connection tracking happens in ws_scan_clients().
@@ -955,14 +1135,6 @@ static esp_err_t handle_ws_frame(httpd_req_t *req)
         bool selected = false;              /* True when this frame selects the legacy format. */
         char *reply = NULL;                 /* Legacy reply, when any. */
 #ifdef PD_FAMILY_HEATER
-        char proto[64];                     /* Sec-WebSocket-Protocol request header. */
-        size_t proto_len = httpd_req_get_hdr_value_len(req, "Sec-WebSocket-Protocol");
-
-        if (proto_len > 0 && proto_len < sizeof(proto) &&
-            httpd_req_get_hdr_value_str(req, "Sec-WebSocket-Protocol", proto, sizeof(proto)) == ESP_OK &&
-            strstr(proto, "chat") != NULL) {
-            ws_set_legacy(fd);
-        }
         if (ws_is_legacy(fd)) {
             reply = pd_ext_legacy_ws_request((const char *)frame.payload, frame.len, &selected);
             if (reply == NULL) {
@@ -1309,7 +1481,30 @@ static bool command_shared(const char *name, bool *ok, char *message, size_t mes
             *ok = false;
             snprintf(message, message_size, "no Wi-Fi network is saved");
         }
-    } else {
+    }
+#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+    else if (strcmp(name, "printer_scan") == 0) {
+        err = pd_printer_scan_start();
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            *ok = false;
+            snprintf(message, message_size, "cannot start the printer scan: %s", esp_err_to_name(err));
+        }
+    } else if (strcmp(name, "refresh") == 0) {
+        err = pd_printer_request_full();
+        if (err != ESP_OK) {
+            /* Seconds until a full report is allowed again. */
+            uint32_t wait_s = pd_printer_full_wait_s();
+
+            *ok = false;
+            if (wait_s > 0) {
+                snprintf(message, message_size, "full report not due for %u s", (unsigned)wait_s);
+            } else {
+                snprintf(message, message_size, "cannot request a full report: %s", esp_err_to_name(err));
+            }
+        }
+    }
+#endif
+    else {
         return false;
     }
     return true;
@@ -1500,7 +1695,7 @@ static const char s_page_head2[] =
 #ifdef PD_FAMILY_LIGHT
 #define PD_WEB_DEVICE_NOUN "light bar"
 #elif defined(PD_FAMILY_HEATER)
-#define PD_WEB_DEVICE_NOUN "heater probe"
+#define PD_WEB_DEVICE_NOUN "heater"
 #else
 #define PD_WEB_DEVICE_NOUN "power switch"
 #endif
@@ -1872,7 +2067,12 @@ static esp_err_t handle_ota(httpd_req_t *req)
  */
 static const httpd_uri_t s_routes[] = {
     {.uri = "/", .method = HTTP_GET, .handler = handle_root},
+#ifdef PD_FAMILY_HEATER
+    {.uri = "/ws", .method = HTTP_GET, .handler = handle_ws_frame, .is_websocket = true,
+     .supported_subprotocol = "chat", .ws_post_handshake_cb = ws_post_handshake},
+#else
     {.uri = "/ws", .method = HTTP_GET, .handler = handle_ws_frame, .is_websocket = true},
+#endif
     {.uri = "/ota", .method = HTTP_POST, .handler = handle_ota},
     {.uri = "/api/state", .method = HTTP_GET, .handler = handle_state},
     {.uri = "/api/info", .method = HTTP_GET, .handler = handle_info},
@@ -1881,8 +2081,6 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
 #ifdef PD_FAMILY_HEATER
-    /* The probe report is heater-only and sits before the /api wildcard. Safe mode serves no probe report. */
-    {.uri = "/api/probe", .method = HTTP_GET, .handler = pd_ext_probe},
     {.uri = "/api/heater/history", .method = HTTP_GET, .handler = pd_ext_heater_history},
     {.uri = "/api/heater/faults", .method = HTTP_GET, .handler = pd_ext_heater_faults},
 #endif
@@ -1895,7 +2093,7 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/power/history", .method = HTTP_GET, .handler = pd_ext_power_history},
 #endif
 #if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
-    {.uri = "/api/printers", .method = HTTP_GET, .handler = pd_ext_printers},
+    {.uri = "/api/printers", .method = HTTP_GET, .handler = handle_printers},
 #endif
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
 #ifdef PD_FAMILY_LIGHT

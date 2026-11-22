@@ -41,8 +41,6 @@ static breath_inhibit_code_t fault_inhibit(breath_fault_code_t fault)
     case BREATH_FAULT_DRIVER:
     case BREATH_FAULT_OWNER:
         return BREATH_INHIBIT_CODE_TIMER;
-    case BREATH_FAULT_CUTOFF:
-    case BREATH_FAULT_OVERTEMP:
     case BREATH_FAULT_SENSOR_OPEN:
     case BREATH_FAULT_SENSOR_SHORT:
     case BREATH_FAULT_SENSOR_ADC:

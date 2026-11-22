@@ -26,7 +26,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "breath_probe_logic.h"
+#include "breath_sensor_logic.h"
 #include "breath_safety.h"
 
 static int g_checks, g_fail;

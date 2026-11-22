@@ -56,6 +56,11 @@ typedef struct {
     bool purge_ended;              /**< A purge transition ended this pass. */
 } breath_policy_out_t;
 
+/**
+ * Returns the drying duration in hours of one preset: the PLA or PETG preset hours, or the custom hours for any
+ * other preset. This is the only function that maps a dry preset to its duration.
+ */
+uint8_t breath_dry_hours(const breath_dry_settings_t *dry);
 /** Fills the state and the decision with the safe idle defaults. */
 void breath_policy_init(breath_policy_state_t *state, breath_policy_out_t *out);
 /**

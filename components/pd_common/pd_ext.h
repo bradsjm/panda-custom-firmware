@@ -5,7 +5,7 @@
 /**
  * Selected product extension interface. The core calls these functions at fixed points. This build links
  * exactly one implementation: the light extension (pd_light_*.c) in a light build, the power extension
- * (products/pwr/main) in a power build, or the heater probe extension (products/breath/main) in a heater build.
+ * (products/pwr/main) in a power build, or the heater extension (products/breath/main) in a heater build.
  * The interface holds ordinary functions, not callbacks or tables.
  * Owner: core. The light extension implements it in pd_light_ext.c, pd_light_settings.c, pd_light_web.c, and
  * pd_light_ha.c. The power and heater extensions implement it in the product main component.
@@ -110,8 +110,8 @@ void pd_ext_state_relay_capture(pd_ext_state_capture_t *out);
 /** Appends the printer object to the state document before the extension members. Returns false on a fatal allocation failure. */
 bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
                                int64_t now_us);
-/** Appends the extension members to the state document. Reuses capture->frame_hex as scratch. Returns false on a fatal allocation failure. */
-bool pd_ext_state_json(cJSON *root, pd_ext_state_capture_t *capture);
+/** Appends the extension members to the state document. settings is the same record that the core captured for this document. Returns false on a fatal allocation failure. */
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture);
 /** Appends the extension members of one stage to the /api/info document. */
 void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object);
 /**
@@ -120,10 +120,6 @@ void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object);
  * ok false, a status, and an error text.
  */
 bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t *result);
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
-/** Serves GET /api/printers: the printers found by the last discovery scan. Light and heater families. */
-esp_err_t pd_ext_printers(httpd_req_t *req);
-#endif
 #ifdef PD_FAMILY_LIGHT
 /** Serves the extension audio route. Light family only. */
 esp_err_t pd_ext_audio(httpd_req_t *req);
@@ -172,11 +168,6 @@ void pd_ext_ota(bool active);
 void pd_ext_button_short(void);
 
 #ifdef PD_FAMILY_HEATER
-/**
- * Serves GET /api/probe: the read-only heater probe report. The core registers the route in the heater build only,
- * before the /api wildcard, and not in safe mode. The product extension writes the document and answers the request.
- */
-esp_err_t pd_ext_probe(httpd_req_t *req);
 /** Serves GET /api/heater/history. Heater family only. */
 esp_err_t pd_ext_heater_history(httpd_req_t *req);
 /** Serves GET /api/heater/faults. Heater family only. */

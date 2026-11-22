@@ -79,7 +79,6 @@ static breath_owner_inputs_t owner_inputs(double chamber_c, double element_c)
     in.settings.filter_trig_c = 30;
     in.settings.heat_trig_c = 70;
     in.settings.purge_s = 300u;
-    in.settings.session_h = 8u;
     in.settings.filter_life_h = 300u;
     in.settings.dry.preset = BREATH_DRY_PLA;
     in.settings.dry.custom_c = 50;

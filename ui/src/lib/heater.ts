@@ -13,23 +13,22 @@ export interface StatusKeys {
   act: 'connect' | 'material' | 'relay' | 'rearm' | 'dry' | 'off' | null;
 }
 
-/* The line key and the action of each auto_wait, filter, prerun, heating, and hold reason. */
+/* The line key and the action of each auto_wait, filter, heating, and hold reason. */
 const LINES: Record<string, [string, StatusKeys['act']]> = {
   no_printer: ['ht_r_no_printer', 'connect'], link: ['ht_r_link', null], reconnect: ['ht_r_reconnect', null],
   idle: ['ht_r_idle', null], bed_low: ['ht_r_bed_low', null], rearm: ['ht_r_rearm', 'rearm'],
   below_heat: ['ht_r_below_heat', null], material_off: ['ht_r_material_off', 'material'], material_unknown: ['ht_r_material_unknown', null],
   old_relay: ['ht_r_old_relay', 'relay'], unconfirmed: ['ht_r_unconfirmed', null], job_lock: ['ht_r_job_lock', null],
-  target_zero: ['ht_r_target_zero', null], prerun: ['ht_r_prerun', null], at_target: ['ht_r_at_target', null],
-  foldback: ['ht_r_foldback', null], pause: ['ht_r_pause', null],
+  target_zero: ['ht_r_target_zero', null], pause: ['ht_r_pause', null],
 };
 /* The hold reasons whose display differs from the waiting line of the same reason. A null line leaves the line to the title. */
 const HOLD: Record<string, [string | null, StatusKeys['act']]> = {
   link: ['ht_r_hold_link', null], stale: ['ht_r_hold_stale', null], reconnect: ['ht_r_hold_reconnect', null], error: ['ht_r_hold_error', null],
-  unbound: ['ht_r_unbound', null], dry_ready: [null, 'dry'], dry_done: [null, 'dry'],
+  dry_ready: [null, 'dry'], dry_done: [null, 'dry'],
 };
 /* The title key of each operating state. */
 const TITLES: Record<string, string> = {
-  off: 'ht_op_off', auto_wait: 'ht_op_wait', filter: 'ht_op_filter', prerun: 'ht_op_prerun', heating: 'ht_op_heat', hold: 'ht_op_hold',
+  off: 'ht_op_off', auto_wait: 'ht_op_wait', filter: 'ht_op_filter', heating: 'ht_op_heat', hold: 'ht_op_hold',
   purge: 'ht_op_purge', cooldown: 'ht_op_cool', fault: 'ht_op_fault', update: 'ht_op_update',
 };
 
@@ -42,7 +41,7 @@ export function statusKeys(op: string, reason: string): StatusKeys {
   const pick = (r: [string | null, StatusKeys['act']] | undefined): StatusKeys => (r ? { ...k, line: r[0], act: r[1] } : k);
   switch (op) {
     case 'off':
-      return reason === 'update_failed' ? { ...k, line: 'ht_r_update_failed' } : reason === 'user' ? { ...k, line: 'ht_r_off' } : k;
+      return reason === 'user' ? { ...k, line: 'ht_r_off' } : k;
     case 'hold':
       if (reason === 'dry_ready') return { ...pick(HOLD[reason]), title: 'ht_op_dry_ready' };
       if (reason === 'dry_done') return { ...pick(HOLD[reason]), title: 'ht_op_dry_done' };
@@ -56,7 +55,7 @@ export function statusKeys(op: string, reason: string): StatusKeys {
       return { ...k, line: 'ht_r_fault', act: 'off' };
     case 'update':
       return { ...k, line: 'ht_r_update' };
-    case 'auto_wait': case 'filter': case 'prerun': case 'heating':
+    case 'auto_wait': case 'filter': case 'heating':
       return pick(LINES[reason]);
     default:
       return k;
@@ -64,7 +63,7 @@ export function statusKeys(op: string, reason: string): StatusKeys {
 }
 
 /* One notice of the heater notice stack (UI contract 7.1), N1 first. */
-export type NoticeId = 'welded' | 'fault' | 'owner' | 'inhibit' | 'offline' | 'update' | 'error' | 'link' | 'info'
+export type NoticeId = 'fault' | 'owner' | 'inhibit' | 'offline' | 'update' | 'error' | 'link' | 'info'
   | 'old_relay' | 'filter_persist' | 'filter_due';
 /* The inputs of the notice stack. */
 export interface NoticeIn {
@@ -82,18 +81,16 @@ export interface NoticeIn {
   dismissed: ReadonlySet<NoticeId>;
 }
 /* The inhibits that show the safety notice N5. */
-const SAFETY = ['sensor', 'strap', 'timer', 'watchdog'];
+const SAFETY = ['sensor', 'strap', 'timer'];
 /* The inhibits of the printer error notice N8 and the printer info notice N10. */
 const PR_ERR = ['error', 'rearm'];
 const PR_INFO = ['pause', 'reconnect'];
 
-/* Returns the notices to show, in priority order, and the count of folded lower notices. At most 3 show; the welded fault always
- * shows. */
+/* Returns the notices to show, in priority order, and the count of folded lower notices. At most 3 show. */
 export function notices(n: NoticeIn): { show: NoticeId[]; more: number } {
   /* all: every applicable notice in priority order. */
   const all: NoticeId[] = [];
-  if (n.fault === 'welded') all.push('welded');
-  else if (n.fault === 'owner') all.push('owner');
+  if (n.fault === 'owner') all.push('owner');
   else if (n.fault) all.push('fault');
   if (n.inhibit && SAFETY.includes(n.inhibit)) all.push('inhibit');
   if (!n.reach) all.push('offline');
@@ -110,7 +107,7 @@ export function notices(n: NoticeIn): { show: NoticeId[]; more: number } {
   return { show: all.slice(0, 3), more: Math.max(0, all.length - 3) };
 }
 /* The stack priority, N1 to N13. */
-const ORDER: NoticeId[] = ['welded', 'fault', 'owner', 'inhibit', 'offline', 'update', 'error', 'link', 'info', 'old_relay',
+const ORDER: NoticeId[] = ['fault', 'owner', 'inhibit', 'offline', 'update', 'error', 'link', 'info', 'old_relay',
   'filter_persist', 'filter_due'];
 
 /* The graph history held in memory: the boot id and the points by contiguous sequence, oldest first. */

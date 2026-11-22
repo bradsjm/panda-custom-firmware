@@ -15,18 +15,17 @@
 
 #include "esp_err.h"
 
+#include "breath_change.h"
 #include "breath_types.h"
 #include "breath_history.h"
 #include "breath_persist.h"
 
 /**
- * Starts the input and inventory adapters, then creates the owner task and waits up to one second for its first
- * pass. The inventory is read once here, before any output admission. A failed input start is logged; the probe
- * report still runs and heater admission stays refused.
+ * Starts the input adapter, then creates the owner task and waits up to one second for its first pass. A failed
+ * input start is logged and heater admission stays refused.
  */
 esp_err_t breath_control_start(void);
 /** Copies one coherent report snapshot. It performs no ADC conversion, flash read, output write, or wait for a test. */
-void breath_control_get(breath_probe_snapshot_t *out);
 /** Copies the applied native snapshot (read-only route and HA adapters). */
 void breath_control_snapshot(breath_snapshot_t *out);
 /** Copies one graph page newer than after. Returns the number of points copied. */
@@ -34,10 +33,16 @@ uint32_t breath_control_history_page(uint32_t after, uint32_t limit, breath_hist
 /** Copies the RAM fault list of this boot. Returns false only when the owner view is unavailable. */
 bool breath_control_faults(breath_faults_record_t *out);
 /**
- * Submits one request and waits at most 150 ms for admission or execution. Timed tests return 202 after the owner
- * starts them. A 400, 409, or 503 changes no output.
+ * Submits one request and waits at most 150 ms for admission or execution. A 400, 409, or 503 changes no output.
  */
 breath_result_t breath_control_request(const breath_request_t *request);
+/**
+ * Applies one validated change from any protocol as one all-or-nothing request. The combination is validated, then
+ * the settings patch is validated on a copy, then the owner applies the settings and every runtime action on a
+ * scratch state before it commits either. A refusal changes nothing and fills err. persist true writes the settings
+ * record to flash after the owner commits. Returns 200 completed, the owner result, or 409 during OTA.
+ */
+breath_result_t breath_control_change(const breath_change_t *change, bool persist, char *err, size_t err_len);
 /**
  * Applies an OTA admission change. On start it bumps the kill generation, drives the heater and the LEDs low, and
  * waits up to 200 ms for the owner; a missing acknowledgement still leaves the outputs off. A stopped upload

@@ -49,7 +49,7 @@ bool breath_native_printer_json(cJSON *root, const pd_settings_t *settings, cons
     (void)root; (void)settings; (void)snap; (void)printer; (void)relay; (void)now_us; return true;
 }
 // Stub of the heater state serializer.
-bool breath_native_heater_json(cJSON *root, const breath_snapshot_t *snap) { (void)root; (void)snap; return true; }
+bool breath_native_heater_json(cJSON *root, const breath_settings_t *settings, const breath_snapshot_t *snap) { (void)root; (void)settings; (void)snap; return true; }
 
 // Settings change hook that pd_app.c implements in the firmware.
 static uint32_t g_cb_mask, g_cb_count;
@@ -148,11 +148,10 @@ static void test_defaults(void)
     CHECK(s.printer.auto_address);
     CHECK(s.printer.pr_serial[0] == '\0' && s.printer.pr_ip[0] == '\0');
     // The heater section takes the defaults of products/breath/API.md "Native settings member": target 55 C, purge
-    // 300 s, stored session 8 h, filter life 300 h. The member schema version is 1 (breath_settings.h).
+    // 300 s, filter life 300 h. The member schema version is 1 (breath_settings.h).
     CHECK(s.heater.version == 1);
     CHECK(s.heater.target_c == 55);
     CHECK(s.heater.purge_s == 300);
-    CHECK(s.heater.session_h == 8);
     CHECK(s.heater.filter_life_h == 300);
     json = pd_settings_to_json(false);
     CHECK(json != NULL && root_keys_are(json, keys, sizeof(keys) / sizeof(keys[0])));
@@ -162,7 +161,7 @@ static void test_defaults(void)
 // Checks that every refused root member fails the patch and leaves the whole record unchanged.
 static void test_refused_roots(void)
 {
-    static const char *const keys[] = {"light", "pwr", "power", "touch", "probe"};
+    static const char *const keys[] = {"light", "pwr", "power", "touch"};
     static const char *const values[] = {"null", "{}", "\"\"", "0", "{\"x\":1}"};
     size_t i, j;
 
@@ -438,7 +437,6 @@ static void test_record_bound(void)
         s.heater.classes[i].target_c = BREATH_CLASS_TARGET_MAX_C;
     }
     s.heater.purge_s = BREATH_PURGE_MAX_S;
-    s.heater.session_h = BREATH_SESSION_MAX_H;
     s.heater.filter_life_h = BREATH_FILTER_LIFE_MAX_H;
     s.heater.off_chamber_c = (float)BREATH_SENSOR_OFFSET_MAX_C;
     s.heater.off_element_c = (float)BREATH_SENSOR_OFFSET_MIN_C;
@@ -451,8 +449,8 @@ static void test_record_bound(void)
     free(text);
 }
 
-// A stored record with a non-default session_h still loads; the field is kept but never used. A whole-record refusal
-// here would drop the other stored settings and fall back to defaults.
+// A stored record with a removed session_h member still loads, and the other stored settings apply. A whole-record
+// refusal here would drop the stored settings and fall back to defaults.
 static void test_stored_session_h_load(void)
 {
     nvs_handle_t h;  // Fake flash handle.
@@ -464,8 +462,43 @@ static void test_stored_session_h_load(void)
     nvs_close(h);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.heater.session_h == 10);
     CHECK(s.heater.target_c == 41);
+}
+
+// Test justification. Contract: pd.h "Settings", pd_settings_try_apply_json(). Defect that fails the test: a
+// no-wait apply that blocks on the writer lock, applies while another writer holds it, or reports success without a
+// change. No stronger test: the real contention is between the HTTP task and a flash write on hardware; here the
+// test holds the writer lock directly and the counting mutex stub fails the zero-wait take. The refusal text is not
+// a stable value, so only its presence is checked.
+static void test_try_apply_while_writer_lock_held(void)
+{
+    static const char *const patch = "{\"device\":{\"lang\":\"zh\"}}"; // Settings patch.
+    uint32_t mask = 0;  // Changed groups.
+    char err[96] = "";  // Refusal text, only checked for presence.
+    char *before;       // Record before the contended apply.
+    char *after;        // Record after the contended apply.
+    pd_settings_t s;    // Loaded record.
+
+    reboot();
+    CHECK(apply("{\"device\":{\"lang\":\"en\"}}", &mask, err, sizeof(err)) == ESP_OK);
+    before = pd_settings_to_json(true);
+    CHECK(before != NULL);
+    CHECK(xSemaphoreTake(s_wr, 0) == pdTRUE);
+    mask = 7;
+    err[0] = '\0';
+    CHECK(pd_settings_try_apply_json(patch, strlen(patch), &mask, err, sizeof(err)) == ESP_ERR_TIMEOUT);
+    CHECK(mask == 0);
+    CHECK(err[0] != '\0');
+    after = pd_settings_to_json(true);
+    CHECK(after != NULL && strcmp(before, after) == 0);
+    free(after);
+    CHECK(xSemaphoreGive(s_wr) == pdTRUE);
+    mask = 0;
+    CHECK(pd_settings_try_apply_json(patch, strlen(patch), &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_DEVICE);
+    pd_settings_get(&s);
+    CHECK(strcmp(s.lang, "zh") == 0);
+    free(before);
 }
 
 int main(void)
@@ -480,6 +513,7 @@ int main(void)
     test_bad_core_values();
     test_record_bound();
     test_stored_session_h_load();
+    test_try_apply_while_writer_lock_held();
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
 }

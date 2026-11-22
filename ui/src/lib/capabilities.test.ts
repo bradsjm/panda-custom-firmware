@@ -20,7 +20,7 @@ const powerSt = { wifi: {}, ha: {}, power: { meter: {}, touch: {}, protect: {} }
 const heaterCfg = { version: 1, device: {}, wifi: {}, ha: {}, source: 'none', printer: {}, heater: {} };
 const heaterSt = { uptime_s: 1, wifi: {}, ha: {}, setup_done: false, log_seq: 0, heater: {}, printer: {} };
 /* The /api/info features of the heater firmware. */
-const heaterF = { audio: false, logo: false, ring: false, diagnostics: false, light: false, power: false, touch: false, heater: true, probe: true };
+const heaterF = { audio: false, logo: false, ring: false, diagnostics: false, light: false, power: false, touch: false, heater: true };
 
 /* The light and power expectations below carry heater: false since Caps gained the heater flag. Defect: a light or power identity
  * that sets the heater flag. These cases were the only resolveCaps checks before the heater family. */

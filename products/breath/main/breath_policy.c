@@ -14,28 +14,26 @@
 
 /** Frozen wire names of breath_op_state_t, in enum order. */
 static const char *const k_op_names[BREATH_OP_COUNT] = {
-    "off", "auto_wait", "filter", "prerun", "heating", "hold", "purge", "cooldown", "fault", "update",
+    "off", "auto_wait", "filter", "heating", "hold", "purge", "cooldown", "fault", "update",
 };
 
 /** Frozen wire names of breath_op_reason_t, in enum order. */
 static const char *const k_reason_names[BREATH_REASON_COUNT] = {
-    "none", "user", "update_failed", "no_printer", "link", "reconnect", "idle", "bed_low", "rearm", "cap",
-    "below_heat", "material_off", "material_unknown", "old_relay", "unconfirmed", "job_lock", "target_zero",
-    "prerun", "rising", "at_target", "foldback", "pause", "stale", "error", "unbound", "dry_ready", "dry_done",
-    "purge", "cooldown", "update",
+    "none", "user", "no_printer", "link", "reconnect", "idle", "bed_low", "rearm", "below_heat",
+    "material_off", "material_unknown", "old_relay", "unconfirmed", "job_lock", "target_zero", "rising",
+    "pause", "stale", "error", "dry_ready", "dry_done", "purge", "cooldown", "update",
 };
 
 /** Frozen wire names of breath_inhibit_code_t, in enum order. */
 static const char *const k_inhibit_names[BREATH_INHIBIT_CODE_COUNT] = {
-    "none", "not_ready", "sensor", "strap", "timer", "watchdog", "foldback", "prerun", "link", "stale",
-    "reconnect", "pause", "error", "rearm", "cap", "dry_done", "update", "reboot", "material_off",
-    "material_unknown", "old_relay", "unconfirmed", "job_lock", "target_zero", "no_printer",
+    "none", "not_ready", "sensor", "strap", "timer", "link", "stale", "reconnect", "pause", "error",
+    "rearm", "dry_done", "update", "material_off", "material_unknown", "old_relay", "unconfirmed",
+    "job_lock", "target_zero", "no_printer",
 };
 
 /** Frozen wire names of breath_fault_code_t, in enum order. */
 static const char *const k_fault_names[BREATH_FAULT_COUNT] = {
-    "none", "cutoff", "overtemp", "sensor_open", "sensor_short", "sensor_adc", "stale", "lease", "driver",
-    "failed_heater", "not_warming", "welded", "latch_unreadable", "owner",
+    "none", "sensor_open", "sensor_short", "sensor_adc", "stale", "lease", "driver", "owner",
 };
 
 /** Frozen wire names of breath_led_state_t, in enum order. */
@@ -321,6 +319,20 @@ static bool printer_hold(const breath_printer_view_t *printer, breath_policy_sta
         return true;
     }
     return false;
+}
+
+uint8_t breath_dry_hours(const breath_dry_settings_t *dry)
+{
+    if (dry == NULL) {
+        return 0;
+    }
+    if (dry->preset == BREATH_DRY_PLA) {
+        return BREATH_DRY_PLA_H;
+    }
+    if (dry->preset == BREATH_DRY_PETG) {
+        return BREATH_DRY_PETG_H;
+    }
+    return dry->custom_h;
 }
 
 void breath_policy_init(breath_policy_state_t *state, breath_policy_out_t *out)

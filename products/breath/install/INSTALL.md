@@ -1,21 +1,20 @@
-# Install and use the Panda Breath probe firmware
+# Install and use the Panda Breath firmware
 
 **Scope.** These steps apply to the `breath` product only: an ESP32-C3 Panda Breath chamber heater and filter running
-the probe firmware. The probe reports hardware facts and runs bounded manual output tests. It is not a
-thermostat, it has no printer link, and it has no Home Assistant heater entity. This directory is not a support claim
-for chamber-heater control. The wire contract is [`../API.md`](../API.md); the hardware evidence and its labels are in
+this firmware. The firmware runs Auto, On, and Dry modes, follows a Bambu Lab printer, publishes Home Assistant
+entities, and answers stock `chat` WebSocket clients. This directory is not a support claim for another device. The
+wire contract is [`../API.md`](../API.md); the hardware evidence and its labels are in
 [`../../../docs/hardware-breath.md`](../../../docs/hardware-breath.md).
 
 ## Status
 
-- The probe firmware has not run on a device. No check of the SSR, the blower, the thermistors, or the bootloader ran
-  for this build.
-- The heater active level is **inferred**. GPIO18 as the heater output is also inferred. The SSR may react to the
-  opposite level or not at all. Keep the external mains cut-off within reach at every output test.
+- Firmware 0.4.0 runs on the owner's unit (owner report, 2026-11-22).
+- The heater output, blower, thermistors, and panel buttons were observed on 2026-11-21. The facts that remain open
+  are listed in [`../../../docs/hardware-breath.md`](../../../docs/hardware-breath.md) under "Not established".
 - The stock firmware writes no project check in its OTA handler (decoded). The image checks in the install script are
   therefore the only guard against a wrong image.
-- Whether the retained stock bootloader loads this newer application is not established. First boot is an explicit
-  hardware gate, not a validated result.
+- The retained stock bootloader loads this application on the owner's unit. A first boot on another unit is still a
+  hardware gate.
 
 ## Safety
 
@@ -24,7 +23,7 @@ printer. Cut that relay to remove mains from the heater. **The printer also stop
 print runs before you cut the relay. Reach the relay control through its own interface first, so that you can cut
 mains independently of this computer and of the Breath.
 
-The probe firmware and its scripts never contact, query, or operate that PWR. They print the procedure only.
+The firmware and its scripts never contact, query, or operate that PWR. They print the procedure only.
 
 If heating, airflow, or an LED differs from the commanded state, cut mains at that relay. Do not wait for a command
 or a timeout. A welded SSR, a CPU lockup, and power loss are outside the firmware's control.
@@ -35,7 +34,7 @@ or a timeout. A welded SSR, a CPU lockup, and power loss are outside the firmwar
 2. Confirm that the relay control at `panda-pwr-red.iot` works from a second device.
 3. Get the approval of the device owner for the write. A script that exists is not an approval to run it.
 4. Build the image with `./tools/build.sh breath`. The image must be at most 1966080 bytes (`0x1E0000`).
-5. Do not open the stock web UI and start a heater, filter, or drying run during the install.
+5. Do not start a heater, filter, or drying run during the install.
 
 The stock device must answer on your network and must run stock V1.0.3 or later. The test device serves its page as
 plain HTML (observed 2026-11-21). The decoded releases V1.0.3 and V1.0.4 serve plain HTML; V1.0.1 and V1.0.2 serve
@@ -72,106 +71,45 @@ device may restart on its own or not at all.
 
 If the result is `NOT CONFIRMED`:
 
-- Do not send a reset command. The probe firmware exposes none for this purpose.
+- Do not send a reset command. This firmware exposes none for this purpose.
 - Check `http://<host>/api/info`. Only the open firmware answers it.
 - If nothing answers, cut mains at the PWR relay and power-cycle the Breath by hand.
-- When it starts, look for the setup hotspot `PandaBreath-XXXX`. The probe imports no stock Wi-Fi credentials, so it
-  may not join your network until you set it up.
+- When it starts, look for the setup hotspot `PandaBreath-XXXX`. The firmware imports no stock Wi-Fi credentials, so
+  it may not join your network until you set it up.
 
-Finish the setup flow so that the device joins your network. The setup flow stores the core Wi-Fi settings. There
-is no probe page.
+## Use
 
-## Probe procedure
+Finish the setup flow so that the device joins your network. The setup flow stores the core Wi-Fi settings. The
+heater pages are then available at `http://<host>/`.
 
-Follow this order. The external cut-off must be available at every step.
+- **Heater page.** Select Auto, On, or Dry, set the shared target and the class targets, start or stop drying, and
+  reset the filter baseline. The page shows the operating state, the reason, the chamber and element temperatures, the
+  filter hours, and the active material.
+- **Printer page.** Bind a Bambu Lab printer with its serial, IP address, and access code, or scan for it. A Panda
+  relay can follow another device. The heater holds heat when the printer link or a heater-critical field is stale.
+- **Home Assistant page.** Enable the broker, discovery, and the 36 heater entities. The commands use the shared
+  `panda_breath/<MAC12>/command` topic.
+- **Settings page.** Set the language, Wi-Fi, host name, target temperatures, purge time, filter life, and the drying
+  presets.
+- **Panel buttons.** Dry, Auto, and Power select a mode; On selects On. A 5 s Power hold opens the hotspot.
 
-1. **Check that no print runs.** The relay also powers the printer.
-2. **Identify the PWR relay** at `panda-pwr-red.iot` as the external mains cut-off.
-3. **Verify that you can reach that relay control independently.**
-4. **Install the probe firmware** with the first-install command above.
-5. **Collect the read-only report.** It performs GET requests only:
+`heater_enable` with `on:false` is the Off path. It stops the heater, cancels the lease and drying, clears the RAM
+fault latch, and keeps the selected mode. A fault is RAM only; a restart also clears it.
 
-   ```bash
-   products/breath/tools/report.sh panda-breath-red.iot
-   ```
+The device also serves the native API, the stock `/ws` format, and the heater history and fault routes. The exact
+documents are in [`../API.md`](../API.md).
 
-   The report prints the boot, partition, security, strap, button, ADC, zero-cross, output, and NVS inventory fields
-   of [`../API.md`](../API.md). It prints no credential value: `wifi_info`, `bambu_mqtt_info`, and `ha_mqtt_info`
-   appear by type and length only.
+## Update
 
-6. **Review the pin, ADC, strap, and boot evidence.** Keep the labels: heater level `inferred`, sensor roles
-   `inferred`, zero-cross input `decoded`, buttons `inferred`. Record the actual partition rows, the security flags,
-   and the chip revision. Do not treat a decoded or inferred value as a measurement of this board.
-
-7. **Run each LED test separately.** Start with GPIO4, then 5, 6, and 21. Use 1000 ms:
-
-   ```bash
-   curl -sS -X POST http://panda-breath-red.iot/api/command \
-     -H 'Content-Type: application/json' -d '{"cmd":"probe_led","gpio":4,"duration_ms":1000}'
-   ```
-
-   Record which physical LED lights for each GPIO. Repeat with the other pins, one at a time.
-
-8. **Run the blower test and observe airflow.** Use 5000 ms:
-
-   ```bash
-   curl -sS -X POST http://panda-breath-red.iot/api/command \
-     -H 'Content-Type: application/json' -d '{"cmd":"probe_blower","on":true,"duration_ms":5000}'
-   ```
-
-   The blower is on or off only. The report shows `zero_cross` statistics, which indicate whether the mains input
-   reaches the optocoupler.
-
-9. **Run one explicitly requested heater pulse.** Use the shortest useful duration first, for example 1000 ms:
-
-   ```bash
-   curl -sS -X POST http://panda-breath-red.iot/api/command \
-     -H 'Content-Type: application/json' -d '{"cmd":"probe_heater_pulse","duration_ms":1000}'
-   ```
-
-   The pulse lasts at most 120 s. Add `"target_c": 60` to end it when the element estimate reaches 60 °C. The blower
-   turns on 500 ms before the pulse and runs 30 to 300 s after it, until both estimates are at or below 40 °C. The
-   pulse aborts at an estimated 80 °C on either thermistor, using the strap reference (82 kΩ on the observed unit), or
-   at any thermistor fault or stale sample. One pulse is allowed per boot, and an aborted pulse stays consumed. A rejected request does not
-   consume the allowance.
-
-   If the element heats when no pulse runs, or does not heat during a pulse, cut mains at the PWR relay. Record the
-   observed behavior and do not repeat the pulse until the active level is established.
-
-   `probe_stop` stops the heater and the LEDs. The required heater post-run continues:
-
-   ```bash
-   curl -sS -X POST http://panda-breath-red.iot/api/command \
-     -H 'Content-Type: application/json' -d '{"cmd":"probe_stop"}'
-   ```
-
-10. **Collect the final report.** Run `report.sh` again and save both reports. The difference shows the observed
-    edges, ADC ages, output outcomes, and stop reasons.
-
-Do not use a reboot as an automatic way to get another pulse. A reboot permits another manual pulse, and the
-procedure must not rely on that.
-
-## What the install changes
-
-- It writes one application image through the receiver's OTA implementation. That implementation writes the inactive
-  app slot and selects it.
-- It does not write the bootloader, the partition table, or `otadata` directly.
-- It keeps NVS, including the stock namespaces and records. The probe does not import the stock Wi-Fi, printer, or
-  broker credentials. It reads the credential records by length only.
-- It does not mount or write the `spiffs` partition.
-- No rollback is configured. The other slot keeps the previous image until the next update writes it. The shared
-  boot guard can enter safe mode after repeated crashes. It never erases NVS.
-
-## Update the probe
-
-Later probe builds use the shared update path:
+Later builds use the shared update path:
 
 ```bash
 ./tools/build.sh breath
 ./tools/ota.sh breath panda-breath-red.iot
 ```
 
-An update during an active output test is not part of this procedure. Wait for `outputs.state` to be `idle`.
+The OTA start forces the heater and the blower off, closes output admission, and restarts after a successful upload.
+Wait for the heater and blower to stop before you start an update. Do not repeat an upload whose result is unknown.
 
 ## Return to stock
 
@@ -183,12 +121,16 @@ The host defaults to `panda-breath-red.iot`. The script downloads the pinned sto
 `Firmware/1.0.4/panda_breath_v1.0.4.bin` from
 `https://raw.githubusercontent.com/bigtreetech/Panda_Breath/76642ab/Firmware/1.0.4/panda_breath_v1.0.4.bin`, checks
 its SHA-256 `8123e670122723dd5b9596526923dcaa22b881553d1212be8f6d018f692fd694` and its image header, and only then
-contacts the device. It requires:
+contacts the device. It requires `GET /api/info` project `panda_breath_open` on chip `esp32c3`, and an idle heater:
 
-- `GET /api/info` project `panda_breath_open` on chip `esp32c3`.
-- A readable `GET /api/probe` partition report with `matches_expected` true and the app slots `app0` at `0x10000`
-  with `0x1E0000` bytes and `app1` at `0x1F0000` with `0x1E0000` bytes.
-- `outputs.state` `idle` with the heater and blower not commanded on.
+- `GET /api/state` must return `heater.heater_on` false and `heater.blower_on` false. Otherwise the script refuses
+  with `ERROR: the heater or the blower is on. Turn the heater off and wait for the blower to stop before a restore.
+  Nothing was sent.`
+- A missing or unreadable state document is refused with `ERROR: http://<host>/api/state did not return the heater
+  state. Nothing was sent.`
+
+The install never writes the partition table, so the restore does not check its layout. The core OTA handler rejects
+an image larger than the app slot.
 
 It sends one raw `POST /ota` with the same two headers, then waits up to 300 seconds for a stock identity answer.
 
@@ -200,24 +142,18 @@ It sends one raw `POST /ota` with the same two headers, then waits up to 300 sec
 
 ## Recovery
 
-The probe keeps the stock bootloader, partition table, and NVS. The shared boot guard starts safe mode after repeated
-crashes and serves the restricted recovery page.
+The firmware keeps the stock bootloader, partition table, and NVS. The shared boot guard starts safe mode after
+repeated crashes and serves the restricted recovery page. NVS is never erased by the boot guard.
 
-A USB write needs the on-board CH340K bridge, and no USB procedure is documented for this probe. A USB write can
+A USB write needs the on-board CH340K bridge, and no USB procedure is documented for this product. A USB write can
 erase or replace the bootloader, the partition table, or NVS. It needs a separate approval and its own procedure. Do
 not use `idf.py flash` or a generic esptool write from this package.
-
-## Checks after a restore
-
-- `GET /` returns the stock page. `GET /api/info` returns a redirect on stock firmware (observed 2026-11-21).
-- The stock firmware serves its own UI, printer link, and heater control again.
-- The probe report is absent.
 
 ## Offline tests
 
 ```bash
 python3 test/tools/test_breath_image.py   # synthetic C3 image rules
-bash test/tools/test_breath.sh            # recognition, install, restore, and report behavior
+bash test/tools/test_breath.sh            # recognition, install, idle gate, and restore behavior
 bash test/tools/run.sh                    # the shared offline registry, which includes test_breath.sh
 ```
 

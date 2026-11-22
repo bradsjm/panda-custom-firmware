@@ -1,51 +1,73 @@
-# Panda Breath probe firmware
+# Panda Breath heater firmware
 
-`breath` is the probe-only firmware for the BIQU (BIGTREETECH) Panda Breath chamber heater and filter. It reports
-hardware facts through `GET /api/probe` and runs bounded manual output tests through `POST /api/command`. It has no
-thermostat, no temperature target, no printer connection, and no Home Assistant heater entity. **A product directory
-is not a support claim.** Chamber-heater control is not supported by this product.
+`breath` is the chamber heater and filter firmware for the BIQU (BIGTREETECH) Panda Breath. It controls the heater,
+blower, and filter in Auto, On, and Dry modes, follows a Bambu Lab printer over the LAN, and publishes its state to
+Home Assistant. It also answers the stock `chat` WebSocket clients. It runs on the owner's unit (owner report,
+2026-11-22). **A product directory is not a support claim.**
 
 The hardware evidence, with its observed, decoded, and inferred labels, is in
 [`../../docs/hardware-breath.md`](../../docs/hardware-breath.md). The wire contract is [`API.md`](API.md). The install
-and probe procedure is [`install/INSTALL.md`](install/INSTALL.md).
+and use guide is [`install/INSTALL.md`](install/INSTALL.md).
+
+## Design rules
+
+- **One read source.** Configuration values come only from the settings record (`pd_settings_get`). Runtime values
+  come only from the owner snapshot (`breath_control_snapshot`). A derived value has one pure function that every
+  surface calls: `breath_printer_bound` for the stock `printer_bind`, `breath_dry_hours` for the Dry preset hours, and
+  the native JSON renderers for the web, stock `/ws`, and Home Assistant documents.
+- **One write path.** Every change from `POST /api/command`, stock `/ws`, and Home Assistant parses into one
+  `breath_change_t` and goes through `breath_control_change()`. It validates the whole change, then sends one owner
+  request that carries it. The owner checks every runtime action on a scratch copy of its state, commits the settings
+  in RAM, and only then commits the checked runtime state, so a refused change applies nothing. A filter reset is a
+  standalone change. The four panel buttons already go through the owner state machine.
 
 ## Scope
 
-The probe:
+The firmware:
 
-- Starts with every output low, before any request.
-- Reads the bootloader header, the partition table, otadata, security flags, the stock NVS record names and sizes,
-  the reference-resistor strap, the four buttons, both ADC channels, and the zero-cross input.
-- Reports them, with labels and nulls, on `GET /api/probe`.
-- Runs one LED, one blower, or one heater pulse at a time, plus a stop action.
-- Allows one heater pulse per boot, with the blower forced on and an abort at an estimated 80 °C element temperature
-  or at any thermistor fault or stale sample.
-- Serves the shared setup and OTA interface without a probe page.
+- Starts with every output off, before any request, and enforces every heater deadline in a 1 ms ISR.
+- Reads both thermistors, the reference-resistor strap, and the four panel buttons.
+- Runs Auto, On, and Dry modes with the material class policy, measured-bed triggers, purge, and cooldown.
+- Tracks filter use, remaining life, and the replacement due flag. The filter baseline survives a restart.
+- Follows a Bambu Lab printer directly or through a Panda relay, with the 60 s stale rule and heater-critical field
+  checks.
+- Publishes the native state, the heater history, and the fault list. It controls the same state from the web UI,
+  stock `/ws`, and its 36 Home Assistant entities.
+- Serves the shared setup, settings, OTA, and recovery interface with the heater UI bundle.
 
-It does not implement a thermostat, a printer link, phase-angle blower control, persistent output state, a generic
-GPIO write, credential import, or an automatic test retry.
+It does not import stock Wi-Fi credentials, drive a phase-angle blower, write a generic GPIO, or keep fault records
+across a restart. Faults are RAM only, and the Off path clears the latch.
 
 ## Source map
 
 | File | Kind | Owns |
 |---|---|---|
 | `main/app_main.c` | ESP only | First safe-pin call, shutdown registration, product descriptor, `pd_start`. |
-| `main/breath_board.h` | Pure constants | Pins, levels, timing limits, ADC constants. |
-| `main/breath_types.h` | Pure | Measurements, requests, results, snapshots, bounded capacities. |
-| `main/breath_ext.c` | ESP only | Startup stages, no-op hooks, settings rejection, OTA handshake. |
-| `main/breath_web.c` | ESP only | Probe route, info features, command parsing, status mapping. |
-| `main/breath_control.c/.h` | ESP only | The one owner task, request queue, snapshot publication, ADC scheduling. |
+| `main/breath_board.h` | Pure constants | Pins, levels, safety limits, ADC and NTC constants. |
+| `main/breath_types.h` | Pure | Measurements, requests, results, views, settings, and bounded capacities. |
+| `main/breath_ext.c` | ESP only | Startup stages, settings members, state additions, and the OTA handshake. |
+| `main/breath_change.c/.h` | Pure + cJSON | The native, stock `/ws`, and Home Assistant parsers, the one settings patch, and the owner request order. |
+| `main/breath_web.c` | ESP only | The heater commands, history and fault routes, and the stock `/ws` adapters. |
+| `main/breath_ha.c` | ESP only | Home Assistant state, the 36 discovery entities, commands, and availability. |
+| `main/breath_control.c/.h` | ESP only | The one owner task, request queue, snapshot publication, ADC scheduling, and `breath_control_change`. |
 | `main/breath_outputs.c/.h` | ESP only | Pin setup, owner writes, hardware deadline ISR, fail-off paths. |
-| `main/breath_inputs.c/.h` | ESP only | ADC calibration, strap test, button and zero-cross interrupts. No task. |
-| `main/breath_inventory.c/.h` | ESP only | Bounded flash, partition, security, OTA, and NVS reads. No task. |
-| `main/breath_control_logic.c/.h` | Pure | Output-test state machine and admission rules. |
-| `main/breath_probe_logic.c/.h` | Pure | Divider conversion, NTC estimate, strap classification, edge statistics. |
-| `main/breath_probe_json.c/.h` | Pure | Bounded JSON writer for the report. |
+| `main/breath_inputs.c/.h` | ESP only | ADC calibration, strap test, and button interrupts. No task. |
+| `main/breath_control_logic.c/.h` | Pure | Owner state machine, admission rules, and mode transitions. |
+| `main/breath_policy.c/.h` | Pure | Mode, material, trigger, purge, drying, and Dry preset hours. |
+| `main/breath_sensor_logic.c/.h` | Pure | Divider conversion, NTC estimate, strap classification, and sensor faults. |
+| `main/breath_safety.c/.h` | Pure | Heat admission: sensor validity, staleness, table bounds, strap, printer holds, output readiness, fault latch. |
+| `main/breath_thermostat.c/.h` | Pure | Predicted switch-off, dwell, and trend. |
+| `main/breath_panel_logic.c/.h` | Pure | Debounce, gestures, and the LED mask. |
+| `main/breath_history.c/.h` | Pure | One-second graph ring. |
+| `main/breath_native_json.c/.h` | Pure + cJSON | Native heater, printer, history, and fault documents. |
+| `main/breath_persist.c/.h` | Pure + NVS glue | Filter record, checksums, and retention. |
+| `main/breath_store.c/.h` | ESP only | NVS record load and save. |
+| `main/breath_printer.c/.h` | Pure | Shared printer snapshot to the Breath view, and `breath_printer_bound`. |
+| `main/breath_settings.c/.h` | Pure + cJSON | Heater settings defaults, ranges, migration, patch, and document. |
 | `tools/install-from-stock.sh` | Script | Validate the local image, recognize stock over HTTP, upload once, poll for the boot. |
-| `tools/restore-stock.sh` | Script | Verify the pinned V1.0.4 image and restore stock once. |
+| `tools/restore-stock.sh` | Script | Verify the pinned V1.0.4 image, require an idle heater, and restore stock once. |
 | `tools/image_check.py` | Script | Read-only C3 application-image validation. |
 | `tools/stock_probe.py` | Script | Bounded, HTTP-only stock identity check. No WebSocket. |
-| `tools/report.sh` | Script | `GET /api/probe` and a structured report. It starts no test. |
 
 Product metadata:
 
@@ -54,12 +76,12 @@ Product metadata:
 | `CMakeLists.txt` | `panda_breath_open`, `PROJECT_VER` (the only version source), `PD_FAMILY heater`, shared components, cJSON nesting limit. |
 | `product.conf` | `DEFAULT_HOST=panda-breath-red.iot`. |
 | `partitions.csv` | Stock-compatible rows with `app0` and `app1` of `0x1E0000`. |
-| `sdkconfig.defaults` | C3 flash, no console, watchdog, OTA, and timer settings. |
+| `sdkconfig.defaults` | C3 flash, no console, watchdog, OTA, WebSocket post-handshake, and timer settings. |
 
 The shared core is in `components/pd_common/`. The product `CMakeLists.txt` sets `PD_FAMILY heater`, so the core links
 the heater hooks of this product and not the light or power extension. The firmware embeds the heater UI bundle
-(`components/pd_common/www/heater/index.html.gz`): a three-step setup (language, Wi-Fi, finish) and the Settings page. It has
-no probe page and no Home Assistant page. `python3 ui/devserver.py --product breath` serves it with a mock device.
+(`components/pd_common/www/heater/index.html.gz`): setup, the Heater page, the Printer page, settings, Home Assistant,
+and diagnostics. `python3 ui/devserver.py --product breath` serves it with a mock device.
 
 ## Build and package
 
@@ -81,13 +103,24 @@ install path in [`install/INSTALL.md`](install/INSTALL.md) writes one app image 
 ## Test
 
 ```bash
-bash test/host/breath_probe/run.sh      # edge statistics, strap, divider, NTC table, faults
-bash test/host/breath_control/run.sh    # output state machine, admission, pulse allowance, aborts
-bash test/host/breath_json/run.sh       # schema, nulls, escaping, inventory bounds, overflow
+bash test/host/breath_sensor/run.sh     # strap, divider, NTC table, sensor faults
+bash test/host/breath_change/run.sh     # native, stock /ws, and HA parsing, one settings patch, request order
+bash test/host/breath_ha/run.sh         # 36 discovery configs, command templates, flat and nested HA state
+bash test/host/breath_control/run.sh    # owner state machine, admission, aborts
+bash test/host/breath_owner/run.sh      # owner pass, 100 ms lease, ISR-off reconciliation, boot latch
+bash test/host/breath_legacy/run.sh     # stock /ws settings and status documents
+bash test/host/breath_history/run.sh    # graph ring order, gaps, cursor, wrap, lost flag
+bash test/host/breath_native/run.sh     # native state, fault and history JSON field sets
+bash test/host/breath_policy/run.sh     # mode, material, trigger, purge and dry policy
+bash test/host/breath_safety/run.sh     # sensor faults, detectors, and fault decisions
+bash test/host/breath_thermostat/run.sh # predicted switch-off, dwell and trend
+bash test/host/breath_panel/run.sh      # debounce, gestures, LED mask order
+bash test/host/breath_persist/run.sh    # record codecs, checksums and retention rules
+bash test/host/breath_settings/run.sh   # heater settings defaults, ranges, migration and diff
 bash test/host/heater_settings/run.sh   # third family, core-only settings, foreign-family rejection
 bash test/host/ota/run.sh               # OTA image head, C3 acceptance and wrong-chip rejection
 python3 test/tools/test_breath_image.py # synthetic C3 image rules
-bash test/tools/test_breath.sh          # HTTP recognition, install, restore, and report
+bash test/tools/test_breath.sh          # HTTP recognition, install, idle gate, and restore
 bash test/tools/run.sh                  # the shared offline registry, which includes the Breath suite
 ```
 
@@ -96,15 +129,9 @@ synthetic images. No test contacts a device or downloads the stock image.
 
 ## Status
 
-Probe firmware. No build or test result from this directory is a device result. These hardware facts remain
-open and are listed in [`../../docs/hardware-breath.md`](../../docs/hardware-breath.md):
+Chamber-heater and filter firmware, version 0.4.0. It runs on the owner's unit (owner report, 2026-11-22). No build or
+test result from this directory is a device result. The hardware facts that remain open are listed in
+[`../../docs/hardware-breath.md`](../../docs/hardware-breath.md) under "Not established".
 
-- The SSR active level and the heater output role (inferred).
-- GPIO0 and GPIO1 sensor roles, the NTC part, and the table conversion (inferred).
-- The stock partition table from a flash dump (decoded vendor and DragonBreath evidence only).
-- The installed bootloader version, secure boot and flash encryption state, and V1.0.4 boot under the retained
-  bootloader.
-- Blower drive timing, LED and button pin assignments, and thermistor accuracy.
-
-The heater active level is inferred. Keep the external mains cut-off at `panda-pwr-red.iot` within reach at every
-output test. That relay also powers the printer.
+The external mains cut-off is the PWR relay at `panda-pwr-red.iot`. That relay also powers the printer. Keep it within
+reach when you work on the heater.

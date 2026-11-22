@@ -21,8 +21,6 @@
 #define BREATH_HEATER_LEVEL_OFF 0
 /** Level of BREATH_PIN_HEATER that requests heat. Inferred: the SSR active level is not established. */
 #define BREATH_HEATER_LEVEL_ON 1
-/** Evidence label of BREATH_HEATER_LEVEL_ON. docs/hardware-breath.md "Not established". */
-#define BREATH_HEATER_ACTIVE_LEVEL_EVIDENCE "inferred"
 
 /** GPIO of the blower TRIAC gate. DragonBreath holds it high for on (confirmed). */
 #define BREATH_PIN_BLOWER 3
@@ -43,15 +41,7 @@
 #define BREATH_LED_LEVEL_OFF 0
 /** Level of every mode and power LED that is on. */
 #define BREATH_LED_LEVEL_ON 1
-/** Number of LEDs that the probe can test. */
-#define BREATH_LED_COUNT 4
 
-/** GPIO of the mains zero-cross input: pull-up and rising edges (confirmed). */
-#define BREATH_PIN_ZERO_CROSS 7
-/** Edge of the zero-cross input that the interrupt counts. */
-#define BREATH_ZC_EDGE_RISING 1
-/** Shortest accepted interval between zero-cross edges in microseconds. DragonBreath design value, not decoded stock. */
-#define BREATH_ZC_REJECT_BELOW_US 4000
 
 /** GPIO of the reference-resistor strap: low selects 82 kOhm, high selects 33 kOhm. */
 #define BREATH_PIN_STRAP 19
@@ -72,23 +62,15 @@
 #define BREATH_PIN_BUTTON_ON 10
 /** Number of button records in every report. */
 #define BREATH_BUTTON_COUNT 4
-/** Level of a button while it is pressed (active low, decoded). */
-#define BREATH_BUTTON_LEVEL_PRESSED 0
 
-/** GPIO of ADC1 channel 0: PTC element NTC. Observed 2026-11-21: it rises about 4 C on a 5 s heater pulse (docs/hardware-breath.md). DragonBreath maps it the other way. */
+/** GPIO of ADC1 channel 0: PTC element NTC. Observed 2026-11-21: it rises about 4 C on a 5 s heater pulse. */
 #define BREATH_PIN_ADC_ELEMENT 0
 /** GPIO of ADC1 channel 1: chamber NTC. Observed 2026-11-21: it rises under 0.5 C on the same pulse. */
 #define BREATH_PIN_ADC_CHAMBER 1
-/** ADC unit of both NTCs. */
-#define BREATH_ADC_UNIT 1
 /** ADC1 channel of the element NTC. */
 #define BREATH_ADC_CHANNEL_ELEMENT 0
 /** ADC1 channel of the chamber NTC. */
 #define BREATH_ADC_CHANNEL_CHAMBER 1
-/** ADC resolution in bits, as the stock firmware configures it. */
-#define BREATH_ADC_BIT_WIDTH 12
-/** ADC attenuation in dB. 12 dB is required because the NTC pin sits near 1.6 V at ambient. */
-#define BREATH_ADC_ATTEN_DB 12
 /** Assumed 3.3 V divider supply in millivolts. */
 #define BREATH_ADC_SUPPLY_MV 3300
 /** Configured sample period of both ADC channels in milliseconds. */
@@ -115,32 +97,10 @@
  * Output limits and safety values
  * ---------------------------------------------------------------------------------------------- */
 
-/** Shortest accepted LED test in milliseconds. */
-#define BREATH_LED_MIN_MS 1
-/** Longest accepted LED test in milliseconds. */
-#define BREATH_LED_MAX_MS 5000
-/** Default LED test in milliseconds. */
-#define BREATH_LED_DEFAULT_MS 1000
-/** Shortest accepted blower test in milliseconds. */
-#define BREATH_BLOWER_MIN_MS 1
-/** Longest accepted blower test in milliseconds. It is also the blower post-run bound. */
-#define BREATH_BLOWER_MAX_MS 30000
-/** Default blower test in milliseconds. */
-#define BREATH_BLOWER_DEFAULT_MS 5000
-/** Shortest accepted heater pulse in milliseconds. */
-#define BREATH_HEATER_MIN_MS 1
-/** Longest accepted heater pulse in milliseconds. Probe 0.2 raises it from 10 s for the heat-up measurement. */
-#define BREATH_HEATER_MAX_MS 120000
-/** Lowest accepted target temperature of a heater pulse, in degrees C. */
-#define BREATH_HEATER_TARGET_MIN_C 30
-/** Highest accepted target temperature of a heater pulse, in degrees C. */
-#define BREATH_HEATER_TARGET_MAX_C 75
 /** Blower pre-run before a heater pulse, in microseconds. */
 #define BREATH_HEATER_PRERUN_US 500000
 /** A sample set older than this many microseconds aborts heating. */
 #define BREATH_SAMPLE_STALE_US 100000
-/** Shortest blower post-run after the heater turns off, in microseconds. */
-#define BREATH_POSTRUN_MIN_US 30000000
 /** Longest blower post-run after the heater turns off, in microseconds. The hardware deadline enforces it. */
 #define BREATH_POSTRUN_MAX_US 300000000
 /** Fixed blower post-run after the actual heater-off time, in microseconds. No temperature qualification. */
@@ -156,36 +116,15 @@
 #define BREATH_SLOT_COUNT 6
 /** Longest time from admission to execution, in microseconds. A later request changes no output. */
 #define BREATH_CMD_DEADLINE_US 100000
-/** Longest API wait for an admission or execution result, in microseconds. */
+/**
+ * Longest API wait for a queued request to start, in microseconds. It is longer than
+ * BREATH_CMD_DEADLINE_US, so a request that reaches this timeout was already refused by the owner
+ * and can never start. A request the owner is executing is not bounded by this value; the waiter
+ * keeps waiting until the owner completes it.
+ */
 #define BREATH_CMD_WAIT_US 150000
 /** Longest wait for the owner to acknowledge an OTA admission change, in microseconds. */
 #define BREATH_OTA_ACK_WAIT_US 200000
-/** Number of stock NVS keys the inventory reads. */
-#define BREATH_NVS_KEYS_MAX 32
-/** Size of the static report buffer in bytes. */
-#define BREATH_REPORT_CAPACITY 24576
-/** Number of partition records the inventory keeps. */
-#define BREATH_PARTITION_MAX 16
-/** Number of report error entries. */
-#define BREATH_ERROR_MAX 8
-/** Largest value that the inventory keeps for one allowlisted NVS record. */
-#define BREATH_NVS_VALUE_MAX 8
-/** Length of a NVS key including the terminating zero. */
-#define BREATH_NVS_KEY_LEN 16
-/** Length of a partition label including the terminating zero. */
-#define BREATH_PARTITION_LABEL_LEN 17
-/** Size of the bootloader image header that the report reads at flash offset zero. */
-#define BREATH_BOOTLOADER_HEADER_LEN 24
-/** Size of one otadata entry. */
-#define BREATH_OTADATA_ENTRY_LEN 32
-/** Size of the partition-table sector that the report reads. */
-#define BREATH_PARTITION_TABLE_LEN 4096
-/** Default offset of the partition table. */
-#define BREATH_PARTITION_TABLE_OFFSET 0x8000
-/** Number of expected partition-table rows. */
-#define BREATH_PARTITION_EXPECTED_COUNT 6
-/** Application slot size in bytes, from the documented candidate table. */
-#define BREATH_APP_SLOT_BYTES 1966080
 
 /* ------------------------------------------------------------------------------------------------
  * Thermostat and policy values (system contract 2, 3, and 7.1)
@@ -213,12 +152,6 @@
 #define BREATH_PURGE_MIN_S 0
 /** Highest accepted purge time in seconds. */
 #define BREATH_PURGE_MAX_S 1800
-/** Default session limit in hours. Design assumption. */
-#define BREATH_SESSION_DEFAULT_H 8
-/** Lowest accepted session limit in hours. */
-#define BREATH_SESSION_MIN_H 1
-/** Highest accepted session limit in hours. */
-#define BREATH_SESSION_MAX_H 24
 /** Default filter life in hours. Design assumption. */
 #define BREATH_FILTER_LIFE_DEFAULT_H 300
 /** Lowest accepted filter life in hours. */
@@ -266,12 +199,3 @@
 #define BREATH_PRINTER_STALE_S 60
 /** Continuous healthy printer time before demand resumes, in microseconds. */
 #define BREATH_PRINTER_RECONNECT_US 5000000
-/* Evidence labels of the values above. docs/hardware.md defines the labels. */
-/** Evidence label of the vendor drying presets. */
-#define BREATH_DRY_PRESET_EVIDENCE "decoded"
-/** Evidence label of the thermal thresholds without enclosure logs. */
-#define BREATH_THERMAL_ASSUMPTION_EVIDENCE "assumption"
-/** Evidence label of the existing probe cutoffs and sample rules. */
-#define BREATH_SAFETY_RETAINED_EVIDENCE "retained"
-/** Evidence label of values measured on the owner's unit. */
-#define BREATH_MEASURED_EVIDENCE "observed"

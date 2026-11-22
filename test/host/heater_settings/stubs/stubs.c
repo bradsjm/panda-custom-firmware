@@ -7,10 +7,51 @@
 #include <string.h>
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 
 int fake_nvs_fail_write, fake_nvs_writes, fake_nvs_opened_n;
 char fake_nvs_opened[8][16];
+
+// Counting mutexes: the settings suite holds the writer lock and checks the no-wait apply path.
+#define PD_STUB_MUTEX_MAX 64
+static char s_mutex_held[PD_STUB_MUTEX_MAX];
+static int s_mutex_n;
+
+// Returns a fresh mutex handle, or NULL when the small pool is exhausted.
+SemaphoreHandle_t xSemaphoreCreateMutex(void)
+{
+    if (s_mutex_n >= PD_STUB_MUTEX_MAX) {
+        return NULL;
+    }
+    return &s_mutex_held[s_mutex_n++];
+}
+
+// Takes a mutex. A zero-wait take fails while it is held; a nonzero wait models the acquire.
+int xSemaphoreTake(SemaphoreHandle_t h, unsigned t)
+{
+    char *held = h; // State of the mutex.
+
+    if (h == NULL) {
+        return pdFALSE;
+    }
+    if (*held) {
+        return t == 0u ? pdFALSE : pdTRUE; // A nonzero wait models the acquire on this single thread.
+    }
+    *held = 1;
+    return pdTRUE;
+}
+
+// Releases a mutex.
+int xSemaphoreGive(SemaphoreHandle_t h)
+{
+    if (h == NULL) {
+        return pdFALSE;
+    }
+    *(char *)h = 0;
+    return pdTRUE;
+}
+
 static char *s_store[8];      // One value per namespace slot, key "cfg" only.
 static char s_ns[8][16];
 static int s_ns_n;

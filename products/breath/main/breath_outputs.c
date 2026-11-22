@@ -59,8 +59,6 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 /** Deadline and kill record. */
 static deadline_record_t s_deadline;
-/** GPIO18 state captured at application entry. */
-static breath_gpio18_entry_t s_entry;
 /** GPTimer handle of the 1 ms deadline. */
 static gptimer_handle_t s_timer;
 /** True when the deadline timer started. */
@@ -129,12 +127,6 @@ bool breath_outputs_boot_safe(void)
         ESP_LOGE(TAG, "heater pin setup failed: %s", esp_err_to_name(err));
         return false;
     }
-    s_entry.input_enabled_at_entry = input_enabled;
-    s_entry.raw_input_bit_at_entry = raw_bit;
-    s_entry.have_input_level = true;
-    s_entry.input_level_before_output_setup = (uint8_t)(level != 0 ? 1 : 0);
-    s_entry.configured_off_level = BREATH_HEATER_LEVEL_OFF;
-    s_entry.active_level = BREATH_HEATER_LEVEL_ON;
 
     /* Blower latch first, then its output direction. */
     REG_WRITE(GPIO_OUT_W1TC_REG, 1u << BREATH_PIN_BLOWER);
@@ -152,7 +144,7 @@ bool breath_outputs_boot_safe(void)
         ESP_LOGE(TAG, "LED pin setup failed: %s", esp_err_to_name(err));
         return false;
     }
-    ESP_LOGI(TAG, "outputs off: gpio18 entry input=%d raw=%u level=%d", input_enabled ? 1 : 0, raw_bit, level);
+    ESP_LOGI(TAG, "outputs off");
     return true;
 }
 
@@ -285,11 +277,6 @@ uint32_t breath_outputs_consume_heater_forced_off(uint64_t *off_us)
     s_deadline.heater_forced_off_us = 0u;
     portEXIT_CRITICAL(&s_lock);
     return seq;
-}
-
-breath_gpio18_entry_t breath_outputs_entry_state(void)
-{
-    return s_entry;
 }
 
 void breath_outputs_bump_kill(void)

@@ -22,7 +22,7 @@
 #include "breath_types.h"
 
 /** Appends the heater member of the state document (UI contract 2.0). Returns false on allocation failure. */
-bool breath_native_heater_json(cJSON *root, const breath_snapshot_t *snap);
+bool breath_native_heater_json(cJSON *root, const breath_settings_t *settings, const breath_snapshot_t *snap);
 
 /**
  * Appends the printer member of the heater state document: the light printer members and the heater additions
@@ -40,7 +40,7 @@ bool breath_native_printer_json(cJSON *root, const pd_settings_t *settings, cons
 bool breath_native_history_json(cJSON *root, const breath_history_page_t *page);
 
 /**
- * Appends the fault list document of GET /api/heater/faults (UI contract 7.4). boot_id and persist_ok come from
- * the live snapshot; the entries come from the stored record, newest first. Returns false on allocation failure.
+ * Appends the fault list document of GET /api/heater/faults (UI contract 7.4). boot_id comes from the live
+ * snapshot; the entries come from the stored record, newest first. Returns false on allocation failure.
  */
 bool breath_native_faults_json(cJSON *root, const breath_faults_record_t *record, const breath_snapshot_t *snap);

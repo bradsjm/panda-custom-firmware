@@ -1,0 +1,518 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/*
+ * Host tests for products/breath/main/breath_ha.c.
+ *
+ * Contract under test: contract.md section 9. Discovery publishes exactly the 36 entities of the entity table on the
+ * stock topic pattern, every command template parses back through breath_change_stock_ha into the member it names,
+ * the state document carries the stock flat keys plus the nested heater object and the printer object, and every
+ * configuration value in that document comes from the settings record while every runtime value comes from the one
+ * applied snapshot.
+ *
+ * Defect it detects: a missing, duplicated, or renamed discovery entity, a command template that does not parse, a
+ * flat printer field that ignores the settings, a heater object that differs from the native state document for the
+ * same inputs, or a printer-bind flag that disagrees with breath_printer_bound.
+ *
+ * Why no stronger test covers it: the entity table and the command templates are static data in breath_ha.c. This
+ * suite reads the shipped raw publish payloads and walks the shipped table; a device run cannot show the discovery
+ * document set or the exact command payload.
+ */
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "esp_err.h"
+
+#include "pd.h"
+#include "pd_ext.h"
+
+#include "breath_change.h"
+#include "breath_control.h"
+#include "breath_native_json.h"
+
+#include "test_hooks.h"
+
+static int g_checks, g_fail;
+
+#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#define RUN(fn) do { int _before = g_fail; fn(); printf("%s %s\n", g_fail == _before ? "ok  " : "FAIL", #fn); } while (0)
+#define REPORT() do { printf("%d checks, %d failed\n", g_checks, g_fail); return g_fail ? 1 : 0; } while (0)
+
+/** Mac prefix that the stub MAC produces. */
+#define MAC "A1B2C3D4E5F6"
+/** Unique-id prefix that the stub MAC produces. */
+#define PREFIX "panda_breath_" MAC
+
+/** One expected discovery entity. */
+typedef struct {
+    const char *key;       /**< Discovery key. */
+    const char *component; /**< HA component. */
+    const char *name;      /**< Entity name. */
+    bool state;            /**< Has a state topic. */
+    bool command;          /**< Has a command topic. */
+} expected_entity_t;
+
+/** The 36 discovery entities, in publish order. */
+static const expected_entity_t k_expected[] = {
+    {"chamber_temp", "sensor", "Chamber Temperature", true, false},
+    {"work_on", "switch", "Work On", true, true},
+    {"mode", "select", "Working Mode", true, true},
+    {"filament_drying_mode", "select", "Filament Drying Mode", true, true},
+    {"target_temp", "number", "Target Temperature", true, true},
+    {"filter_temp", "number", "Filter Trigger Temperature", true, true},
+    {"heater_temp", "number", "Heater Trigger Temperature", true, true},
+    {"custom_temp", "number", "Custom Temperature", true, true},
+    {"custom_timer", "number", "Custom Timer", true, true},
+    {"drying_remaining_min", "sensor", "Drying Remaining Time", true, false},
+    {"drying_running", "switch", "Drying Timer Running", true, true},
+    {"printer_sn", "sensor", "Printer SN", true, false},
+    {"printer_bind", "sensor", "Printer Bind Status", true, false},
+    {"printer_ip", "sensor", "Printer IP", true, false},
+    {"printer_name", "sensor", "Printer Name", true, false},
+    {"element_temp", "sensor", "Element temperature", true, false},
+    {"effective_target", "sensor", "Effective chamber target", true, false},
+    {"operating_state", "sensor", "Operating state", true, false},
+    {"inhibit_reason", "sensor", "Inhibit reason", true, false},
+    {"active_material", "sensor", "Active material", true, false},
+    {"material_class", "sensor", "Material class", true, false},
+    {"filter_used", "sensor", "Filter used hours", true, false},
+    {"filter_left", "sensor", "Filter remaining hours", true, false},
+    {"purge_left", "sensor", "Purge time remaining", true, false},
+    {"latest_fault", "sensor", "Latest fault", true, false},
+    {"heater_active", "binary_sensor", "Heater active", true, false},
+    {"blower_active", "binary_sensor", "Blower active", true, false},
+    {"filter_due", "binary_sensor", "Filter replacement due", true, false},
+    {"heater_fault", "binary_sensor", "Heater fault", true, false},
+    {"printer_link_problem", "binary_sensor", "Printer link problem", true, false},
+    {"sensor_problem", "binary_sensor", "Sensor problem", true, false},
+    {"persist_problem", "binary_sensor", "Persistence problem", true, false},
+    {"filter_life", "number", "Filter life", true, true},
+    {"purge_duration", "number", "Purge duration", true, true},
+    {"filter_reset", "button", "Reset filter", false, true},
+    {"restart", "button", "Restart", false, true},
+};
+
+/** Number of expected entities. */
+#define EXPECTED_COUNT (sizeof(k_expected) / sizeof(k_expected[0]))
+
+/** Returns the parsed payload of one discovery entity, or NULL. */
+static cJSON *config_at(size_t index)
+{
+    const char *payload = test_publish_payload(index); /* Raw payload. */
+
+    return cJSON_Parse(payload);
+}
+
+/** Returns the config object of one expected key, or NULL. */
+static cJSON *config_of(const char *key)
+{
+    for (size_t i = 0; i < EXPECTED_COUNT; i++) {
+        if (strcmp(k_expected[i].key, key) == 0) {
+            return config_at(i);
+        }
+    }
+    return NULL;
+}
+
+/** Returns the string member, or NULL. */
+static const char *str_member(const cJSON *obj, const char *name)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, name); /* Member. */
+
+    return cJSON_IsString(item) ? item->valuestring : NULL;
+}
+
+/** Renders one command template with a value. */
+static const char *render(const char *tpl, const char *value)
+{
+    static char out[256];                /* Rendered command. */
+    const char *int_marker = "{{ value |int }}"; /* Integer placeholder. */
+    const char *str_marker = "{{ value }}";      /* String placeholder. */
+    const char *found;                   /* Placeholder position. */
+    const char *close;                   /* Placeholder end. */
+    size_t before;                       /* Text before the placeholder. */
+    size_t after;                        /* Text after the placeholder. */
+
+    found = strstr(tpl, int_marker);
+    if (found == NULL) {
+        found = strstr(tpl, str_marker);
+    }
+    if (found == NULL) {
+        snprintf(out, sizeof(out), "%s", tpl);
+        return out;
+    }
+    before = (size_t)(found - tpl);
+    close = strstr(found, "}}");
+    after = close != NULL ? (size_t)(close - tpl) + 2 : strlen(tpl);
+    snprintf(out, sizeof(out), "%.*s%s%s", (int)before, tpl, value, tpl + after);
+    return out;
+}
+
+/** Parses one rendered command as a Home Assistant command. */
+static bool parse_command(const char *text, breath_change_t *out)
+{
+    cJSON *root = cJSON_Parse(text); /* Command. */
+    char err[96] = "";              /* Reason. */
+    bool ok;                        /* Result. */
+
+    if (root == NULL) {
+        return false;
+    }
+    ok = breath_change_stock_ha(root, out, err, sizeof(err));
+    cJSON_Delete(root);
+    return ok;
+}
+
+/* Contract: discovery publishes the 36 entities of the table on the stock topic and unique-id pattern. Defect: a
+ * missing, duplicated, renamed, or wrongly addressed entity. Why no stronger test: the table is static data in the
+ * production file, and this test reads the shipped payloads. */
+static void test_discovery_set(void)
+{
+    test_reset();
+    CHECK(pd_ext_ha_discovery_publish(false));
+    CHECK(test_publish_count() == EXPECTED_COUNT);
+    for (size_t i = 0; i < EXPECTED_COUNT; i++) {
+        char topic[160]; /* Expected topic. */
+        char uid[80];    /* Expected unique id. */
+        cJSON *root;     /* Config. */
+        cJSON *device;   /* Device block. */
+        const char *avail; /* Availability topic. */
+
+        snprintf(topic, sizeof(topic), "homeassistant/%s/%s/%s/config", k_expected[i].component, PREFIX,
+                 k_expected[i].key);
+        snprintf(uid, sizeof(uid), "%s_%s", PREFIX, k_expected[i].key);
+        CHECK(strcmp(test_publish_topic(i), topic) == 0);
+        CHECK(test_publish_qos(i) == 1 && test_publish_retain(i) == 1);
+        root = config_at(i);
+        CHECK(root != NULL);
+        if (root == NULL) {
+            continue;
+        }
+        CHECK(strcmp(str_member(root, "name"), k_expected[i].name) == 0);
+        CHECK(strcmp(str_member(root, "unique_id"), uid) == 0);
+        device = cJSON_GetObjectItemCaseSensitive(root, "device");
+        CHECK(cJSON_IsObject(device));
+        CHECK(strcmp(str_member(device, "identifiers"), PREFIX) == 0);
+        avail = str_member(root, "availability_topic");
+        CHECK(avail != NULL && strcmp(avail, "panda_breath/a1b2c3d4e5f6/availability") == 0);
+        CHECK((str_member(root, "state_topic") != NULL) == k_expected[i].state);
+        CHECK((str_member(root, "command_topic") != NULL) == k_expected[i].command);
+        if (k_expected[i].command) {
+            const char *command = str_member(root, "command_topic"); /* Command topic. */
+            CHECK(command != NULL &&
+                  (strcmp(command, "panda_breath/a1b2c3d4e5f6/command") == 0 ||
+                   strcmp(command, "panda_breath/a1b2c3d4e5f6/restart") == 0));
+        }
+        cJSON_Delete(root);
+    }
+}
+
+/* Contract: removal publishes an empty retained payload for every entity. Defect: a stale retained entity that
+ * survives discovery removal. Why no stronger test: the publisher call is the only removal path. */
+static void test_discovery_removal(void)
+{
+    test_reset();
+    CHECK(pd_ext_ha_discovery_publish(true));
+    CHECK(test_publish_count() == EXPECTED_COUNT);
+    for (size_t i = 0; i < EXPECTED_COUNT; i++) {
+        CHECK(test_publish_payload(i)[0] == '\0');
+        CHECK(test_publish_qos(i) == 1 && test_publish_retain(i) == 1);
+    }
+}
+
+/* Contract: every command template, rendered with a representative value, parses back into the member that its
+ * entity names. Defect: a template with a wrong key, a malformed JSON body, or a value that the parser refuses. Why
+ * no stronger test: the templates are static data in the production table, and this test reads them from the shipped
+ * discovery payloads. */
+static void test_command_templates(void)
+{
+    static const struct {
+        const char *key;
+        const char *value;
+        int field; /* 1 enable, 2 mode, 3 preset, 4 running, 5 target, 6 filter, 7 heat, 8 custom c, 9 custom h,
+                    * 10 life, 11 purge, 12 reset. */
+    } cases[] = {
+        {"work_on", "ON", 1},
+        {"mode", "power on", 2},
+        {"filament_drying_mode", "petg", 3},
+        {"target_temp", "45", 5},
+        {"filter_temp", "31", 6},
+        {"heater_temp", "72", 7},
+        {"custom_temp", "44", 8},
+        {"custom_timer", "7", 9},
+        {"drying_running", "ON", 4},
+        {"filter_life", "250", 10},
+        {"purge_duration", "120", 11},
+        {"filter_reset", "", 12},
+    };
+
+    test_reset();
+    CHECK(pd_ext_ha_discovery_publish(false));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        cJSON *cfg = config_of(cases[i].key); /* Config. */
+        const char *tpl;                       /* Template or button payload. */
+        breath_change_t c;                     /* Parsed change. */
+        bool ok;                               /* Parse result. */
+
+        CHECK(cfg != NULL);
+        if (cfg == NULL) {
+            continue;
+        }
+        tpl = str_member(cfg, "command_template");
+        if (tpl == NULL) {
+            tpl = str_member(cfg, "payload_press");
+        }
+        CHECK(tpl != NULL);
+        if (tpl == NULL) {
+            cJSON_Delete(cfg);
+            continue;
+        }
+        ok = parse_command(cases[i].value[0] != '\0' ? render(tpl, cases[i].value) : tpl, &c);
+        CHECK(ok);
+        if (!ok) {
+            cJSON_Delete(cfg);
+            continue;
+        }
+        switch (cases[i].field) {
+        case 1:
+            CHECK(c.have_enable && c.enable);
+            break;
+        case 2:
+            CHECK(c.have_mode && c.mode == BREATH_MODE_ON);
+            break;
+        case 3:
+            CHECK(c.have_preset && c.preset == BREATH_DRY_PETG);
+            break;
+        case 4:
+            CHECK(c.have_running && c.running);
+            break;
+        case 5:
+            CHECK(c.have_target && c.target_c == 45);
+            break;
+        case 6:
+            CHECK(c.have_filter_trig && c.filter_trig_c == 31);
+            break;
+        case 7:
+            CHECK(c.have_heat_trig && c.heat_trig_c == 72);
+            break;
+        case 8:
+            CHECK(c.have_custom_c && c.custom_c == 44);
+            break;
+        case 9:
+            CHECK(c.have_custom_h && c.custom_h == 7);
+            break;
+        case 10:
+            CHECK(c.have_filter_life && c.filter_life_h == 250);
+            break;
+        case 11:
+            CHECK(c.have_purge && c.purge_s == 120);
+            break;
+        case 12:
+            CHECK(c.filter_reset);
+            break;
+        default:
+            CHECK(false);
+            break;
+        }
+        cJSON_Delete(cfg);
+    }
+}
+
+/** Fills the settings and the applied snapshot of the state tests. */
+static void base_state(pd_settings_t *settings, breath_snapshot_t *snapshot)
+{
+    memset(settings, 0, sizeof(*settings));
+    settings->printer.source = PD_SRC_BAMBU;
+    snprintf(settings->printer.pr_serial, sizeof(settings->printer.pr_serial), "01P00A3B1234567");
+    snprintf(settings->printer.pr_ip, sizeof(settings->printer.pr_ip), "192.168.1.42");
+    snprintf(settings->printer.pr_name, sizeof(settings->printer.pr_name), "X1C");
+    settings->heater.target_c = 55;
+    settings->heater.filter_trig_c = 30;
+    settings->heater.heat_trig_c = 70;
+    settings->heater.dry.preset = BREATH_DRY_PLA;
+    settings->heater.dry.custom_c = 50;
+    settings->heater.dry.custom_h = 12;
+    settings->heater.purge_s = 300;
+    settings->heater.filter_life_h = 300;
+
+    memset(snapshot, 0, sizeof(*snapshot));
+    snapshot->mode = BREATH_MODE_AUTO;
+    snapshot->selected = BREATH_MODE_AUTO;
+    snapshot->enabled = true;
+    snapshot->op = BREATH_OP_HEATING;
+    snapshot->reason = BREATH_REASON_RISING;
+    snapshot->target.valid = true;
+    snapshot->target.eff_c = 45;
+    snapshot->target.src = BREATH_TARGET_SHARED;
+    snapshot->chamber.valid = true;
+    snapshot->chamber.c = 38.4;
+    snapshot->element.valid = true;
+    snapshot->element.c = 71.9;
+    snapshot->dry.running = true;
+    snapshot->dry.have_left = true;
+    snapshot->dry.left_s = 600;
+    snapshot->filter.used_valid = true;
+    snapshot->filter.used_h = 12.5f;
+    snapshot->filter.left_valid = true;
+    snapshot->filter.left_h = 287.5f;
+    snapshot->filter.due = false;
+    snapshot->filter.persist_ok = true;
+    snapshot->fault.latched = false;
+    snapshot->fault.code = BREATH_FAULT_CODE_NONE;
+}
+
+/* Contract: the state document carries the stock flat keys from settings and snapshot, and its heater object is
+ * byte-identical to the native heater object for the same inputs. Defect: a flat value from the wrong source, a
+ * printer field that ignores the binding, or a second heater renderer that drifts from the native one. Why no
+ * stronger test: the two renderers are the production functions, and the test compares their serialized output. */
+static void test_state_document(void)
+{
+    pd_settings_t settings;       /* Settings. */
+    breath_snapshot_t snapshot;   /* Applied state. */
+    pd_ext_ha_capture_t capture;  /* Capture. */
+    cJSON *root;                  /* State document. */
+    cJSON *expected;              /* Native heater document. */
+    cJSON *heater;                /* State heater object. */
+    cJSON *native;                /* Native heater object. */
+    char *a;                      /* Serialized state heater. */
+    char *b;                      /* Serialized native heater. */
+
+    base_state(&settings, &snapshot);
+    test_set_snapshot(&snapshot);
+    memset(&capture, 0, sizeof(capture));
+    capture.snapshot = snapshot;
+    root = cJSON_CreateObject();
+    CHECK(root != NULL);
+    CHECK(pd_ext_ha_state_json(root, &settings, &capture));
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "work_on")));
+    CHECK(strcmp(str_member(root, "printer_sn"), "01P00A3B1234567") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "printer_bind")->valuedouble == 1);
+    CHECK(strcmp(str_member(root, "printer_ip"), "192.168.1.42") == 0);
+    CHECK(strcmp(str_member(root, "printer_name"), "X1C") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "target_temp")->valuedouble == 55);
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "filter_temp")->valuedouble == 30);
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "heater_temp")->valuedouble == 70);
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "filter_life_h")->valuedouble == 300);
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "purge_s")->valuedouble == 300);
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "chamber_temp")->valuedouble == 38.4);
+
+    expected = cJSON_CreateObject();
+    CHECK(expected != NULL);
+    CHECK(breath_native_heater_json(expected, &settings.heater, &snapshot));
+    native = cJSON_GetObjectItemCaseSensitive(expected, "heater");
+    heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
+    CHECK(heater != NULL && native != NULL);
+    a = heater != NULL ? cJSON_PrintUnformatted(heater) : NULL;
+    b = native != NULL ? cJSON_PrintUnformatted(native) : NULL;
+    CHECK(a != NULL && b != NULL && strcmp(a, b) == 0);
+    cJSON_free(a);
+    cJSON_free(b);
+    cJSON_Delete(expected);
+    cJSON_Delete(root);
+
+    settings.printer.source = PD_SRC_NONE;
+    settings.printer.pr_serial[0] = '\0';
+    root = cJSON_CreateObject();
+    CHECK(root != NULL);
+    CHECK(pd_ext_ha_state_json(root, &settings, &capture));
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "printer_bind")->valuedouble == 0);
+    CHECK(strcmp(str_member(root, "printer_sn"), "") == 0);
+    cJSON_Delete(root);
+}
+
+/* Contract: the printer object of the HA state document is the native printer object. Defect: an empty placeholder
+ * instead of the shared printer snapshot. Why no stronger test: the native printer renderer is the production
+ * function and the test reads its members. */
+static void test_printer_object(void)
+{
+    pd_settings_t settings;       /* Settings. */
+    breath_snapshot_t snapshot;   /* Applied state. */
+    pd_ext_ha_capture_t capture;  /* Capture. */
+    pd_printer_snapshot_t printer; /* Shared printer snapshot. */
+    pd_relay_status_t relay;      /* Sharing status. */
+    cJSON *root;                  /* State document. */
+    cJSON *node;                  /* Printer object. */
+
+    base_state(&settings, &snapshot);
+    memset(&printer, 0, sizeof(printer));
+    printer.link = PD_LINK_LIVE;
+    printer.phase = PD_PHASE_PRINTING;
+    printer.progress = 42;
+    printer.remaining_min = 63;
+    memset(&relay, 0, sizeof(relay));
+    test_set_snapshot(&snapshot);
+    test_set_printer(&printer);
+    test_set_relay(&relay);
+    memset(&capture, 0, sizeof(capture));
+    capture.snapshot = snapshot;
+    root = cJSON_CreateObject();
+    CHECK(root != NULL);
+    CHECK(pd_ext_ha_printer_json(root, &settings, &capture, ""));
+    node = cJSON_GetObjectItemCaseSensitive(root, "printer");
+    CHECK(cJSON_IsObject(node));
+    CHECK(strcmp(str_member(node, "link"), "live") == 0);
+    CHECK(strcmp(str_member(node, "phase"), "printing") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "progress")->valuedouble == 42);
+    cJSON_Delete(root);
+}
+
+/* Contract: /command parses through one write path with persist false, defers a settings flush only for a settings
+ * member, and a refused frame changes nothing. Defect: a command applied with a flash write on every MQTT frame, or
+ * an invalid mode applied as Auto. Why no stronger test: the adapter is the only HA command entry. */
+static void test_command_adapter(void)
+{
+    breath_change_t change; /* Recorded change. */
+    bool persist = true;    /* Persist flag. */
+    const char *frame = "{\"target_temp\":45,\"filter_reset\":true}"; /* Frame. */
+
+    test_reset();
+    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
+    CHECK(test_last_change(&change, &persist));
+    CHECK(change.have_target && change.target_c == 45);
+    CHECK(change.filter_reset);
+    CHECK(!persist);
+    CHECK(test_defer_flush_count() == 1);
+
+    test_reset();
+    frame = "{\"mode\":\"turbo\"}";
+    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
+    CHECK(!test_last_change(&change, &persist));
+    CHECK(test_defer_flush_count() == 0);
+
+    test_reset();
+    frame = "{\"work_on\":\"OFF\"}";
+    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
+    CHECK(test_last_change(&change, &persist));
+    CHECK(change.have_enable && !change.enable);
+    CHECK(test_defer_flush_count() == 0);
+
+    CHECK(!pd_ext_ha_command("/state", frame, strlen(frame)));
+}
+
+/* Contract: the extension subscribes to the command topic only. Defect: a missing command topic or a fabricated
+ * one. Why no stronger test: the core topic table is the only reader. */
+static void test_topics(void)
+{
+    CHECK(pd_ext_ha_topic(PD_EXT_HA_TOPICS_BEFORE_RESTART, 0) != NULL);
+    CHECK(strcmp(pd_ext_ha_topic(PD_EXT_HA_TOPICS_BEFORE_RESTART, 0), "/command") == 0);
+    CHECK(pd_ext_ha_topic(PD_EXT_HA_TOPICS_BEFORE_RESTART, 1) == NULL);
+    CHECK(pd_ext_ha_topic(PD_EXT_HA_TOPICS_AFTER_RESTART, 0) == NULL);
+}
+
+int main(void)
+{
+    RUN(test_discovery_set);
+    RUN(test_discovery_removal);
+    RUN(test_command_templates);
+    RUN(test_state_document);
+    RUN(test_printer_object);
+    RUN(test_command_adapter);
+    RUN(test_topics);
+    REPORT();
+}

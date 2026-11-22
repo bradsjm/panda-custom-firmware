@@ -3,21 +3,19 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /*
- * Host tests for products/breath/main/breath_probe_logic.c.
+ * Host tests for products/breath/main/breath_sensor_logic.c.
  *
- * Contract under test: contract.md sections 6.4, 7.1, and 8. The suite covers zero-cross statistics (empty, one
- * edge, 50/60 Hz-like intervals, bounce, long gaps, counter saturation), every strap class, divider boundaries,
- * table interpolation and bounds, raw open/short thresholds, calibration and conversion faults, and the
+ * Contract under test: contract.md sections 6.4, 7.1, and 8. The suite covers every strap class, divider
+ * boundaries, table interpolation and bounds, raw open/short thresholds, calibration and conversion faults, and the
  * hotter-of-two-reference element estimate.
  *
- * Defect it detects: an off-by-one or clamp error in the edge statistics, a wrong strap verdict, a divider that
- * divides by zero or accepts mv above the supply, a table index or interpolation error, an open/short threshold
- * shifted by one count, a conversion fault that is reported as success, or a cutoff estimate that follows the
- * strap instead of the hotter 33 kOhm value.
+ * Defect it detects: a wrong strap verdict, a divider that divides by zero or accepts mv above the supply, a table
+ * index or interpolation error, an open/short threshold shifted by one count, a conversion fault that is reported
+ * as success, or a cutoff estimate that follows the strap instead of the hotter 33 kOhm value.
  *
- * Why no stronger test covers it: the hardware cannot be driven from the host. The ADC, the strap pull-ups, and
- * the zero-cross comparator need the board; this suite proves the arithmetic and classification that the adapters
- * feed. Interrupt latency and actual thermistor identity remain hardware checks.
+ * Why no stronger test covers it: the hardware cannot be driven from the host. The ADC and the strap pull-ups need
+ * the board; this suite proves the arithmetic and classification that the adapter feeds. Actual thermistor
+ * identity remains a hardware check.
  */
 #include <math.h>
 #include <stdbool.h>
@@ -25,7 +23,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "breath_probe_logic.h"
+#include "breath_sensor_logic.h"
 
 static int g_checks, g_fail;
 
@@ -35,125 +33,6 @@ static int g_checks, g_fail;
     __FILE__, __LINE__, #a, #b, _a, _b); } } while (0)
 #define RUN(fn) do { int _before = g_fail; fn(); printf("%s %s\n", g_fail == _before ? "ok  " : "FAIL", #fn); } while (0)
 #define REPORT() do { printf("%d checks, %d failed\n", g_checks, g_fail); return g_fail ? 1 : 0; } while (0)
-
-/* ---------------------------------------------------------------- zero cross */
-
-static void test_zero_cross_empty_and_first_edge(void)
-{
-    breath_zc_accum_t state;
-    breath_zc_snapshot_t snap;
-
-    breath_zc_init(&state);
-    breath_zc_snapshot(&state, 0u, &snap);
-    CHECK(snap.raw_edges == 0u && snap.raw_periods == 0u);
-    CHECK(snap.accepted_edges == 0u && snap.accepted_periods == 0u);
-    CHECK(!snap.raw_have_period && !snap.accepted_have_period);
-    CHECK(!snap.have_last_edge && !snap.counter_overflow);
-    CHECK(!snap.have_mains_frequency);
-
-    breath_zc_feed(&state, 1000u);
-    breath_zc_snapshot(&state, 2000u, &snap);
-    CHECK(snap.raw_edges == 1u && snap.raw_periods == 0u);   /* The first edge creates no period. */
-    CHECK(snap.accepted_edges == 1u && snap.accepted_periods == 0u);
-    CHECK(snap.have_last_edge && snap.last_edge_us == 1000u);
-    CHECK(!snap.raw_have_period && !snap.have_mains_frequency);
-}
-
-static void test_zero_cross_50hz(void)
-{
-    breath_zc_accum_t state;
-    breath_zc_snapshot_t snap;
-    unsigned i;
-
-    breath_zc_init(&state);
-    for (i = 0; i <= 5u; i++) {
-        breath_zc_feed(&state, (uint64_t)i * 10000u);
-    }
-    breath_zc_snapshot(&state, 60000u, &snap);
-    CHECK(snap.raw_edges == 6u && snap.raw_periods == 5u);
-    CHECK(snap.raw_min_period_us == 10000u && snap.raw_max_period_us == 10000u);
-    CHECK_NEAR(snap.raw_mean_period_us, 10000.0, 1e-6);
-    CHECK_NEAR(snap.raw_edge_frequency_hz, 100.0, 1e-6);
-    CHECK(snap.accepted_edges == 6u && snap.accepted_periods == 5u);
-    CHECK_NEAR(snap.accepted_mean_period_us, 10000.0, 1e-6);
-    CHECK_NEAR(snap.accepted_edge_frequency_hz, 100.0, 1e-6);
-    CHECK(snap.have_mains_frequency);
-    CHECK_NEAR(snap.mains_frequency_hz, 50.0, 1e-6);
-    CHECK(snap.rejected_close_edges == 0u);
-    CHECK(!snap.counter_overflow);
-}
-
-static void test_zero_cross_60hz(void)
-{
-    breath_zc_accum_t state;
-    breath_zc_snapshot_t snap;
-    unsigned i;
-
-    breath_zc_init(&state);
-    for (i = 0; i <= 5u; i++) {
-        breath_zc_feed(&state, (uint64_t)i * 8333u);
-    }
-    breath_zc_snapshot(&state, 41665u, &snap);
-    CHECK(snap.raw_periods == 5u);
-    CHECK_NEAR(snap.raw_mean_period_us, 8333.0, 1e-6);
-    CHECK_NEAR(snap.raw_edge_frequency_hz, 1000000.0 / 8333.0, 1e-6);
-    CHECK_NEAR(snap.mains_frequency_hz, 60.0, 0.01);
-}
-
-static void test_zero_cross_bounce(void)
-{
-    breath_zc_accum_t state;
-    breath_zc_snapshot_t snap;
-
-    breath_zc_init(&state);
-    breath_zc_feed(&state, 0u);
-    breath_zc_feed(&state, 10000u);
-    breath_zc_feed(&state, 10100u); /* Bounce 100 us after the accepted edge. */
-    breath_zc_feed(&state, 20000u);
-    breath_zc_snapshot(&state, 20000u, &snap);
-    CHECK(snap.raw_edges == 4u && snap.raw_periods == 3u);
-    CHECK(snap.raw_min_period_us == 100u && snap.raw_max_period_us == 10000u);
-    CHECK_NEAR(snap.raw_mean_period_us, (10000.0 + 100.0 + 9900.0) / 3.0, 1e-6);
-    CHECK(snap.accepted_edges == 3u && snap.accepted_periods == 2u);
-    CHECK(snap.rejected_close_edges == 1u);
-    CHECK(snap.accepted_min_period_us == 10000u && snap.accepted_max_period_us == 10000u);
-    CHECK_NEAR(snap.accepted_mean_period_us, 10000.0, 1e-6);
-}
-
-static void test_zero_cross_long_gap(void)
-{
-    breath_zc_accum_t state;
-    breath_zc_snapshot_t snap;
-
-    breath_zc_init(&state);
-    breath_zc_feed(&state, 0u);
-    breath_zc_feed(&state, 10000u);
-    breath_zc_feed(&state, 200000u); /* A 190 ms mains gap stays in both statistics. */
-    breath_zc_snapshot(&state, 200000u, &snap);
-    CHECK(snap.raw_periods == 2u && snap.accepted_periods == 2u);
-    CHECK(snap.raw_max_period_us == 190000u && snap.accepted_max_period_us == 190000u);
-    CHECK_NEAR(snap.raw_mean_period_us, 100000.0, 1e-6);
-    CHECK_NEAR(snap.accepted_mean_period_us, 100000.0, 1e-6);
-}
-
-static void test_zero_cross_counter_saturation(void)
-{
-    breath_zc_accum_t state;
-    breath_zc_snapshot_t snap;
-
-    breath_zc_init(&state);
-    state.raw_edges = UINT32_MAX - 1u;
-    state.accepted_edges = UINT32_MAX - 1u;
-    state.raw_periods = UINT32_MAX - 1u;
-    state.accepted_periods = UINT32_MAX - 1u;
-    breath_zc_feed(&state, 0u);
-    breath_zc_feed(&state, 10000u);
-    breath_zc_feed(&state, 20000u);
-    breath_zc_snapshot(&state, 20000u, &snap);
-    CHECK(snap.raw_edges == UINT32_MAX && snap.accepted_edges == UINT32_MAX);
-    CHECK(snap.raw_periods == UINT32_MAX && snap.accepted_periods == UINT32_MAX);
-    CHECK(snap.counter_overflow);
-}
 
 /* ---------------------------------------------------------------- strap */
 
@@ -379,12 +258,6 @@ static void test_ntc_convert_faults(void)
 
 int main(void)
 {
-    RUN(test_zero_cross_empty_and_first_edge);
-    RUN(test_zero_cross_50hz);
-    RUN(test_zero_cross_60hz);
-    RUN(test_zero_cross_bounce);
-    RUN(test_zero_cross_long_gap);
-    RUN(test_zero_cross_counter_saturation);
     RUN(test_strap_all_classes);
     RUN(test_ntc_raw_thresholds);
     RUN(test_divider_boundaries);

@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure probe logic of the Panda Breath. It owns the zero-cross statistics, the strap classification, the raw
- * thermistor fault ladder, the divider conversion, and the DragonBreath table estimate. It calls no ESP-IDF
- * function and no driver, so the host suite exercises the same code that the firmware links.
+ * Pure sensor logic of the Panda Breath. It owns the strap classification, the raw thermistor fault ladder, the
+ * divider conversion, and the DragonBreath table estimate. It calls no ESP-IDF function and no driver, so the host
+ * suite exercises the same code that the firmware links.
  * Owner: Breath product. Contract: contract.md sections 6.4, 7.1, and 8.
  */
-#include "breath_probe_logic.h"
+#include "breath_sensor_logic.h"
 
 #include <math.h>
 #include <string.h>
@@ -34,130 +34,6 @@ static const double k_ntc_table_kohm[BREATH_NTC_TABLE_COUNT] = {
       4.9,   4.8,   4.7,   4.5,   4.4,   4.3,   4.2,   4.1,   3.9,   3.8, /* 112-121 */
       3.7,   3.6,   3.5,   3.4                                         /* 122-125 */
 };
-
-/** Increments a saturated counter. Returns true when the counter saturated. */
-static bool sat_increment(uint32_t *value)
-{
-    if (*value == UINT32_MAX) {
-        return true;
-    }
-    (*value)++;
-    return false;
-}
-
-void breath_zc_init(breath_zc_accum_t *state)
-{
-    if (state != NULL) {
-        memset(state, 0, sizeof(*state));
-    }
-}
-
-void breath_zc_feed(breath_zc_accum_t *state, uint64_t edge_us)
-{
-    uint64_t raw_period;      /* Interval from the last raw edge. */
-    uint64_t accepted_period; /* Interval from the last accepted edge. */
-
-    if (state == NULL) {
-        return;
-    }
-    if (!state->have_raw_edge) {
-        /* The first edge establishes the reference and creates no period. */
-        state->have_raw_edge = true;
-        state->last_raw_us = edge_us;
-        state->have_accepted_edge = true;
-        state->last_accepted_us = edge_us;
-        state->counter_overflow |= sat_increment(&state->raw_edges);
-        state->counter_overflow |= sat_increment(&state->accepted_edges);
-        return;
-    }
-    raw_period = edge_us >= state->last_raw_us ? edge_us - state->last_raw_us : 0u;
-    if (edge_us >= state->last_raw_us) {
-        state->last_raw_us = edge_us;
-    }
-    state->counter_overflow |= sat_increment(&state->raw_edges);
-    if (state->raw_periods != UINT32_MAX) {
-        if (state->raw_periods == 0u) {
-            state->raw_min_us = raw_period;
-            state->raw_max_us = raw_period;
-        } else {
-            if (raw_period < state->raw_min_us) {
-                state->raw_min_us = raw_period;
-            }
-            if (raw_period > state->raw_max_us) {
-                state->raw_max_us = raw_period;
-            }
-        }
-        state->raw_sum_us += raw_period;
-        state->raw_periods++;
-    } else {
-        state->counter_overflow = true;
-    }
-    if (raw_period < BREATH_ZC_REJECT_BELOW_US) {
-        /* Bounce: keep the last accepted edge, so the next accepted interval keeps the phase. */
-        state->counter_overflow |= sat_increment(&state->rejected_close_edges);
-        return;
-    }
-    accepted_period = edge_us >= state->last_accepted_us ? edge_us - state->last_accepted_us : 0u;
-    if (edge_us >= state->last_accepted_us) {
-        state->last_accepted_us = edge_us;
-    }
-    state->counter_overflow |= sat_increment(&state->accepted_edges);
-    if (state->accepted_periods != UINT32_MAX) {
-        if (state->accepted_periods == 0u) {
-            state->accepted_min_us = accepted_period;
-            state->accepted_max_us = accepted_period;
-        } else {
-            if (accepted_period < state->accepted_min_us) {
-                state->accepted_min_us = accepted_period;
-            }
-            if (accepted_period > state->accepted_max_us) {
-                state->accepted_max_us = accepted_period;
-            }
-        }
-        state->accepted_sum_us += accepted_period;
-        state->accepted_periods++;
-    } else {
-        state->counter_overflow = true;
-    }
-}
-
-void breath_zc_snapshot(const breath_zc_accum_t *state, uint64_t now_us, breath_zc_snapshot_t *out)
-{
-    (void)now_us; /* Ages are computed by the renderer from the retained timestamps. */
-
-    if (state == NULL || out == NULL) {
-        return;
-    }
-    memset(out, 0, sizeof(*out));
-    out->raw_edges = state->raw_edges;
-    out->raw_periods = state->raw_periods;
-    out->accepted_edges = state->accepted_edges;
-    out->accepted_periods = state->accepted_periods;
-    out->rejected_close_edges = state->rejected_close_edges;
-    out->counter_overflow = state->counter_overflow;
-    out->have_last_edge = state->have_raw_edge;
-    out->last_edge_us = state->last_raw_us;
-    if (state->raw_periods != 0u) {
-        out->raw_have_period = true;
-        out->raw_min_period_us = state->raw_min_us;
-        out->raw_max_period_us = state->raw_max_us;
-        out->raw_mean_period_us = (double)state->raw_sum_us / (double)state->raw_periods;
-        if (out->raw_mean_period_us > 0.0) {
-            out->raw_edge_frequency_hz = 1000000.0 / out->raw_mean_period_us;
-        }
-    }
-    if (state->accepted_periods != 0u) {
-        out->accepted_have_period = true;
-        out->accepted_min_period_us = state->accepted_min_us;
-        out->accepted_max_period_us = state->accepted_max_us;
-        out->accepted_mean_period_us = (double)state->accepted_sum_us / (double)state->accepted_periods;
-        if (out->accepted_mean_period_us > 0.0) {
-            out->accepted_edge_frequency_hz = 1000000.0 / out->accepted_mean_period_us;
-            out->have_mains_frequency = true;
-            out->mains_frequency_hz = out->accepted_edge_frequency_hz / 2.0;
-        }
-    }
-}
 
 breath_strap_class_t breath_strap_classify(const uint8_t up[BREATH_STRAP_SAMPLES],
                                            const uint8_t down[BREATH_STRAP_SAMPLES])

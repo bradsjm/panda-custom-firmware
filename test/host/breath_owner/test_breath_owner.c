@@ -77,7 +77,6 @@ static breath_owner_inputs_t inputs(double chamber_c, double element_c)
     in.settings.filter_trig_c = 30;
     in.settings.heat_trig_c = 70;
     in.settings.purge_s = 300u;
-    in.settings.session_h = 8u;
     in.settings.filter_life_h = 300u;
     in.settings.dry.preset = BREATH_DRY_PLA;
     in.settings.dry.custom_c = 50;
@@ -320,15 +319,6 @@ static void test_report_age_60s_reconnect_5s(void)
 }
 
 /** Probe output commands are refused; the probe JSON stays read-only. */
-static void test_probe_commands(void)
-{
-    CHECK(!breath_probe_output_supported(BREATH_REQUEST_LED));
-    CHECK(!breath_probe_output_supported(BREATH_REQUEST_BLOWER));
-    CHECK(!breath_probe_output_supported(BREATH_REQUEST_HEATER));
-    CHECK(breath_probe_output_supported(BREATH_REQUEST_STOP));
-    CHECK(breath_probe_output_supported(BREATH_REQUEST_NONE));
-}
-
 /** Finding S7: an explicit On or Dry start clears the recovered printer error block; Auto still needs rearm. */
 static void test_explicit_start_clears_job_block(void)
 {
@@ -998,13 +988,118 @@ static void test_panel_power_off(void)
     CHECK(st.op == BREATH_OP_OFF);
 }
 
+/* Contract: a refused member of a combined change leaves the owner state byte-identical, so a target or mode that
+ * precedes the refusal is not applied. Defect: each request of a frame applied on its own, so a Dry mode committed
+ * before the zero-hour drying start was refused. Why no stronger test: the owner task and the settings record cannot
+ * run on the host; this drives the pure check that the owner executes. */
+static void test_batch_check_refuses_without_commit(void)
+{
+    breath_owner_state_t st;              /* Owner state under test. */
+    breath_owner_state_t scratch;         /* Candidate state. */
+    breath_owner_state_t before;          /* Saved copy. */
+    breath_owner_inputs_t in = inputs(25.0, 30.0); /* Copied inputs. */
+    breath_settings_t settings = in.settings;      /* Candidate settings. */
+    breath_request_t requests[2];         /* Dry mode plus a drying start. */
+    breath_result_t result;               /* Check result. */
+    uint64_t now = 1000000u;              /* Fixed time. */
+
+    settings.dry.preset = BREATH_DRY_CUSTOM;
+    settings.dry.custom_h = 0u;
+    memset(requests, 0, sizeof(requests));
+    requests[0].cmd = BREATH_CMD_MODE;
+    requests[0].mode = BREATH_MODE_DRY;
+    requests[0].enable = true;
+    requests[1].cmd = BREATH_CMD_DRYING_START;
+    breath_owner_init(&st, now);
+    before = st;
+
+    result = breath_owner_batch_check(&st, &scratch, requests, 2u, &settings, now);
+    CHECK(result.status == BREATH_STATUS_BAD_REQUEST);
+    CHECK(result.reason == BREATH_REASON_BAD_ARGUMENT);
+    CHECK(memcmp(&st, &before, sizeof(st)) == 0);
+    CHECK(st.selected == BREATH_MODE_AUTO);
+    CHECK(st.enabled);
+    CHECK(!st.policy.dry_running);
+}
+
+/* Contract: the same combined change succeeds when the custom time is nonzero, and only the caller's commit copies
+ * the checked state. Defect: a batch that applies to the live state on success would run the state machine before
+ * the settings commit, and a batch that checks only the last request would accept the pair. Why no stronger test:
+ * the flash record and the owner task cannot run on the host. */
+static void test_batch_check_accepts_dry_start(void)
+{
+    breath_owner_state_t st;              /* Owner state under test. */
+    breath_owner_state_t scratch;         /* Candidate state. */
+    breath_owner_state_t before;          /* Saved copy. */
+    breath_owner_inputs_t in = inputs(25.0, 30.0); /* Copied inputs. */
+    breath_settings_t settings = in.settings;      /* Candidate settings. */
+    breath_request_t requests[2];         /* Dry mode plus a drying start. */
+    breath_result_t result;               /* Check result. */
+    uint64_t now = 1000000u;              /* Fixed time. */
+
+    settings.dry.preset = BREATH_DRY_CUSTOM;
+    settings.dry.custom_h = 8u;
+    memset(requests, 0, sizeof(requests));
+    requests[0].cmd = BREATH_CMD_MODE;
+    requests[0].mode = BREATH_MODE_DRY;
+    requests[0].enable = true;
+    requests[1].cmd = BREATH_CMD_DRYING_START;
+    breath_owner_init(&st, now);
+    before = st;
+
+    result = breath_owner_batch_check(&st, &scratch, requests, 2u, &settings, now);
+    CHECK(result.status == BREATH_STATUS_OK);
+    CHECK(result.reason == BREATH_REASON_COMPLETED);
+    CHECK(memcmp(&st, &before, sizeof(st)) == 0); /* Nothing is live until the caller commits. */
+    CHECK(scratch.selected == BREATH_MODE_DRY);
+    CHECK(scratch.enabled);
+    CHECK(scratch.policy.dry_running);
+    CHECK(scratch.policy.dry_end_us == now + 28800000000ull);
+    CHECK(scratch.inputs.settings.dry.custom_h == 8u);
+
+    st = scratch;
+    CHECK(st.selected == BREATH_MODE_DRY);
+    CHECK(st.policy.dry_running);
+}
+
+/* Contract: the first refused request stops the batch, so a later member is not applied either. Defect: an enable
+ * refusal after a partial apply left the remaining request applied to the live state. Why no stronger test: the
+ * Auto re-arm refusal itself is covered by the enable path tests; this covers its position in a batch. */
+static void test_batch_check_stops_at_first_refusal(void)
+{
+    breath_owner_state_t st;              /* Owner state under test. */
+    breath_owner_state_t scratch;         /* Candidate state. */
+    breath_owner_state_t before;          /* Saved copy. */
+    breath_owner_inputs_t in = inputs(25.0, 30.0); /* Copied inputs. */
+    breath_settings_t settings = in.settings;      /* Candidate settings. */
+    breath_request_t requests[2];         /* Enable plus a drying stop. */
+    breath_result_t result;               /* Check result. */
+    uint64_t now = 1000000u;              /* Fixed time. */
+
+    memset(requests, 0, sizeof(requests));
+    requests[0].cmd = BREATH_CMD_ENABLE;
+    requests[0].enable = true;
+    requests[1].cmd = BREATH_CMD_DRYING_STOP;
+    breath_owner_init(&st, now);
+    st.enabled = false;
+    st.auto_rearm_required = true; /* Auto needs an explicit re-arm after an OTA cancel. */
+    st.policy.dry_running = true;
+    before = st;
+
+    result = breath_owner_batch_check(&st, &scratch, requests, 2u, &settings, now);
+    CHECK(result.status == BREATH_STATUS_CONFLICT);
+    CHECK(result.reason == BREATH_REASON_LOCKED);
+    CHECK(memcmp(&st, &before, sizeof(st)) == 0);
+    CHECK(!st.enabled);
+    CHECK(st.policy.dry_running); /* The drying stop after the refusal did not run. */
+}
+
 int main(void)
 {
     RUN(test_prerun);
     RUN(test_stalled_lease);
     RUN(test_isr_record);
     RUN(test_report_age_60s_reconnect_5s);
-    RUN(test_probe_commands);
     RUN(test_explicit_start_clears_job_block);
     RUN(test_arm_refused);
     RUN(test_driver_fault_keeps_cooling);
@@ -1024,5 +1119,8 @@ int main(void)
     RUN(test_dry_deadline_rejects_unexpected_stop);
     RUN(test_repeated_failure_keeps_postrun_finished);
     RUN(test_panel_power_off);
+    RUN(test_batch_check_refuses_without_commit);
+    RUN(test_batch_check_accepts_dry_start);
+    RUN(test_batch_check_stops_at_first_refusal);
     REPORT();
 }

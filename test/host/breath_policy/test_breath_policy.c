@@ -44,7 +44,6 @@ static breath_settings_t default_settings(void)
     s.dry.custom_c = 50;
     s.dry.custom_h = 6;
     s.purge_s = 300;
-    s.session_h = 8;
     s.filter_life_h = 300;
     for (unsigned i = 0; i < BREATH_MATERIAL_CLASS_COUNT; i++) {
         s.classes[i].heat = heat[i];

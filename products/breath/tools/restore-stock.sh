@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Returns a Panda Breath that runs the open probe firmware to the published stock firmware V1.0.4 over the network.
+# Returns a Panda Breath that runs the open firmware to the published stock firmware V1.0.4 over the network.
 # It downloads the pinned stock image, checks its SHA-256 and its image header before any device request, requires
-# /api/info of the open project on esp32c3, requires a readable probe partition report with the expected app-slot
-# layout and no active output test, and sends the image to POST /ota exactly once.
+# /api/info of the open project on esp32c3, requires a readable heater state with the heater and blower stopped, and
+# sends the image to POST /ota exactly once.
 # The script follows no redirect, never repeats an upload, and never contacts the PWR.
 # EXPERIMENTAL: existing is not authorizing. Read products/breath/install/INSTALL.md first.
 # Usage: tools/restore-stock.sh breath [host]
@@ -103,37 +103,27 @@ if [ "$DEV_CHIP" != "esp32c3" ]; then
     exit 1
 fi
 
-# Checks the probe report on stdin. It prints one fixed word: ok, unreadable, bad-layout, or busy.
-# The expected app-slot layout is app0 at 0x10000 with 0x1E0000 bytes and app1 at 0x1F0000 with 0x1E0000 bytes.
-probe_verdict() { python3 -c '
+# Checks the heater state on stdin. It prints one fixed word: idle, busy, or unreadable.
+state_verdict() { python3 -c '
 import json, sys
 try:
     document = json.load(sys.stdin)
 except ValueError:
     print("unreadable"); sys.exit(2)
-if not isinstance(document, dict):
+heater = document.get("heater") if isinstance(document, dict) else None
+if not isinstance(heater, dict):
     print("unreadable"); sys.exit(2)
-boot = document.get("boot") or {}
-table = boot.get("partition_table") or {}
-entries = table.get("entries") if isinstance(table.get("entries"), list) else []
-if table.get("error") is not None or table.get("matches_expected") is not True:
-    print("bad-layout"); sys.exit(2)
-slots = {(entry.get("offset"), entry.get("size")) for entry in entries
-         if isinstance(entry, dict) and entry.get("type") == 0}
-if (0x10000, 0x1E0000) not in slots or (0x1F0000, 0x1E0000) not in slots:
-    print("bad-layout"); sys.exit(2)
-outputs = document.get("outputs") or {}
-if (outputs.get("state") != "idle" or outputs.get("heater_commanded_on") is True
-        or outputs.get("blower_commanded_on") is True):
+if heater.get("heater_on") is True or heater.get("blower_on") is True:
     print("busy"); sys.exit(4)
-print("ok"); sys.exit(0)'; }
+print("idle"); sys.exit(0)'; }
 
-PROBE_JSON=$(curl -fsS -m 10 "http://$HOST/api/probe") || { echo "ERROR: http://$HOST/api/probe did not answer. This script needs the probe report."; exit 1; }
-PROBE_STATE=$(probe_verdict <<<"$PROBE_JSON") || true
-case "$PROBE_STATE" in
-    ok) echo "probe:  app-slot layout matches, no output test is active" ;;
-    busy) echo "ERROR: an output test is active. Stop it and wait for the heater post-run before a restore. Nothing was sent."; exit 1 ;;
-    *) echo "ERROR: the probe partition report is unreadable or does not match the expected app-slot layout. Nothing was sent."; exit 1 ;;
+STATE_JSON=$(curl -fsS -m 10 "http://$HOST/api/state") || {
+    echo "ERROR: http://$HOST/api/state did not return the heater state. Nothing was sent."; exit 1; }
+STATE=$(state_verdict <<<"$STATE_JSON") || true
+case "$STATE" in
+    idle) echo "heater: off, blower stopped" ;;
+    busy) echo "ERROR: the heater or the blower is on. Turn the heater off and wait for the blower to stop before a restore. Nothing was sent."; exit 1 ;;
+    *) echo "ERROR: http://$HOST/api/state did not return the heater state. Nothing was sent."; exit 1 ;;
 esac
 
 echo "uploading to http://$HOST/ota (writes the inactive app slot, then the device restarts) ..."

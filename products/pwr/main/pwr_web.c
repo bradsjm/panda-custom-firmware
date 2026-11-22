@@ -256,8 +256,9 @@ bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ex
     return true; /* No printer object. */
 }
 
-bool pd_ext_state_json(cJSON *root, pd_ext_state_capture_t *capture)
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture)
 {
+    (void)settings;
     return pwr_state_add_json(root, &capture->power);
 }
 

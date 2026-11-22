@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Installs the open Panda Breath probe firmware once, over Wi-Fi, on a device that still runs stock firmware.
+# Installs the open Panda Breath firmware once, over Wi-Fi, on a device that still runs stock firmware.
 # It sends dist/breath/panda_breath_open.bin as the raw body of one POST /ota with OTA-Type: ota_fw and
 # Content-Type: application/octet-stream. It follows no redirect and never repeats an upload.
 # The stock updater checks no project name (decoded, docs/hardware-breath.md), so the image checks are the only guard.
 # It checks the image locally, recognizes stock firmware with GET only, prints the external mains cut-off procedure,
 # sends one upload, and polls GET /api/info for up to 300 s. It never sends a reset command and never contacts the PWR.
-# EXPERIMENTAL: the heater active level is inferred, not measured. Read products/breath/install/INSTALL.md first.
 # Existing is not authorizing.
 # Usage: tools/install-from-stock.sh breath <host>   (for example: tools/install-from-stock.sh breath panda-breath-red.iot)
 #        This is the product-local script behind that command. Build first with tools/build.sh breath.
@@ -62,7 +61,6 @@ esac
 echo "EXTERNAL CUT-OFF: the Panda PWR relay at panda-pwr-red.iot supplies mains to both the Breath and the printer."
 echo "Check that no print runs before you cut that relay. The printer stops when you cut it."
 echo "This script does not contact, query, or operate the PWR. Reach the relay control by its own interface."
-echo "The heater active level is inferred, not measured. If heating or airflow differs from the command, cut mains."
 
 # Message for an interrupted run. The upload cannot be undone by this script, and the script never repeats it.
 SENT=0
@@ -122,7 +120,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     if INFO=$(curl -fsS -m 5 "http://$HOST/api/info" 2>/dev/null); then
         if matches_image <<<"$INFO"; then
             echo "CONFIRMED: $IMG_PROJECT $IMG_VERSION is running at $HOST."
-            echo "Next: follow products/breath/install/INSTALL.md for the read-only report and the output tests."
+            echo "Next: follow products/breath/install/INSTALL.md section Use for the web interface and the heater modes."
             exit 0
         fi
     fi

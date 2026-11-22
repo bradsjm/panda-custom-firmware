@@ -4,11 +4,11 @@
 /* Tests of the pure heater-page helpers in heater.ts.
  * Contract: statusKeys gives the title, line, and action of UI contract table 3.3, with no session-cap reason and a Turn off action
  * for a latched fault; a state or hold reason whose title and facts carry the message has a null line, so a line never repeats the
- * visible title, target, or action; notices orders the stack of table 7.1, shows at most 3, always shows the welded fault, and folds the rest,
+ * visible title, target, or action; notices orders the stack of table 7.1, shows at most 3, always shows a fault, and folds the rest,
  * with no fault-persistence notice for RAM-only faults; addPoint and mergeHist keep a contiguous, gap-marked history of at most 600
  * points per boot (section 4.5); yAxis keeps the 20 to 60 °C floor (4.4); CLASS_DEFAULTS equals system contract 2.2.
  * Defect: a hold reason that shows the waiting line or no Re-arm action; a rising or ready-to-dry line that repeats the visible
- * title or target; a removed session-cap line still shown; a welded fault
+ * title or target; a removed session-cap line still shown; a driver fault
  * folded below lower notices; a RAM-only fault shown as a persistence failure; a missed second drawn as a joined line, a backfill
  * that drops older points, or a boot change that mixes two boots; a y-axis that jumps in normal use; a class default that heats PLA.
  * Why no stronger test: the UI has no component test runner, and these rules are new with the heater screens. */
@@ -27,7 +27,7 @@ test('status keys follow table 3.3', () => {
   expect(statusKeys('auto_wait', 'no_printer')).toEqual({ title: 'ht_op_wait', line: 'ht_r_no_printer', line2: null, act: 'connect' });
   expect(statusKeys('filter', 'old_relay').act).toBe('relay');
   expect(statusKeys('cooldown', 'dry_done')).toEqual({ title: 'ht_op_cool', line: 'ht_r_dry_done', line2: 'ht_r_cool', act: null });
-  expect(statusKeys('fault', 'welded')).toEqual({ title: 'ht_op_fault', line: 'ht_r_fault', line2: null, act: 'off' });
+  expect(statusKeys('fault', 'driver')).toEqual({ title: 'ht_op_fault', line: 'ht_r_fault', line2: null, act: 'off' });
   expect(statusKeys('heating', 'rising')).toEqual({ title: 'ht_op_heat', line: null, line2: null, act: null });
   expect(statusKeys('heating', 'nonsense')).toEqual({ title: 'ht_op_heat', line: null, line2: null, act: null });
   expect(statusKeys('nonsense', 'idle').title).toBe('unknown');
@@ -38,8 +38,8 @@ const quiet = { fault: null, inhibit: null, reach: true, ota: false, link: 'live
 
 test('notice stack keeps priority, shows 3, and folds the rest', () => {
   expect(notices(quiet)).toEqual({ show: [], more: 0 });
-  expect(notices({ ...quiet, fault: 'welded', reach: false, filterDue: true, filterPersist: false, oldRelay: true }))
-    .toEqual({ show: ['welded', 'offline', 'old_relay'], more: 2 });
+  expect(notices({ ...quiet, fault: 'driver', reach: false, filterDue: true, filterPersist: false, oldRelay: true }))
+    .toEqual({ show: ['fault', 'offline', 'old_relay'], more: 2 });
   expect(notices({ ...quiet, filterDue: true, inhibit: 'pause' })).toEqual({ show: ['info', 'filter_due'], more: 0 });
   expect(notices({ ...quiet, filterDue: true, dismissed: new Set(['filter_due']) })).toEqual({ show: [], more: 0 });
   expect(notices({ ...quiet, inhibit: 'sensor', link: 'stale' })).toEqual({ show: ['inhibit', 'link'], more: 0 });

@@ -19,18 +19,12 @@ export const clsLabel = (c: string): string => clsName(c) ?? t('hm_other');
 
 /* The text of one fault code: title, body keys, the What to check keys, and whether a restart comes first (UI contract 7.2). */
 const FAULTS: Record<string, [Key, Key, Key[]]> = {
-  cutoff: ['hx_cutoff_t', 'hx_cutoff_p', ['hx_c_air', 'hx_c_filter']],
-  overtemp: ['hx_overtemp_t', 'hx_overtemp_p', ['hx_c_cover', 'hx_c_ext_heat']],
   sensor_open: ['hx_open_t', 'hx_open_p', ['hx_c_wiring']],
   sensor_short: ['hx_short_t', 'hx_short_p', ['hx_c_wiring']],
   sensor_adc: ['hx_adc_t', 'hx_adc_p', []],
   stale: ['hx_stale_t', 'hx_stale_p', []],
   lease: ['hx_lease_t', 'hx_lease_p', []],
   driver: ['hx_driver_t', 'hx_driver_p', []],
-  failed_heater: ['hx_failed_t', 'hx_failed_p', ['hx_c_mains', 'hx_c_element']],
-  not_warming: ['hx_notwarm_t', 'hx_notwarm_p', ['hx_c_cover', 'hx_c_filter', 'hx_c_air', 'hx_c_capacity']],
-  welded: ['hx_welded_t', 'hx_welded_p', ['hx_c_welded']],
-  latch_unreadable: ['hx_latch_t', 'hx_latch_p', []],
   owner: ['hx_owner_t', 'hi_restart_p', []],
 };
 /* The fault codes whose recovery starts with a restart. */
@@ -47,8 +41,8 @@ export function faultBody(h: HeaterSnap): { body: string; checks: string[] } {
   /* sensor, deg: the named sensor and its reading. */
   const sensor = t(el ? 'hx_s_element' : 'hx_s_chamber');
   const deg = ((el ? h.element.c : h.chamber.c) ?? 0).toFixed(0);
-  /* body: the overtemp body names the chamber reading; the others name the sensor first. */
-  const body = h.fault.code === 'overtemp' ? t(f[1], (h.chamber.c ?? 0).toFixed(0)) : t(f[1], sensor, deg);
+  /* body: the fault body names the sensor and its reading. */
+  const body = t(f[1], sensor, deg);
   return { body, checks: f[2].map(k => t(k)) };
 }
 
