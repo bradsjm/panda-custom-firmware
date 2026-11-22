@@ -714,7 +714,7 @@ static void status_drain(int64_t now_us)
         return;
     }
     s_drain_next_us = now_us + PWR_TOUCH_TICK_US;
-    if (!transport_ready() || s_logic.wire_state != 5) {
+    if (!transport_ready() || s_logic.wire_state != PWR_LINK_LINKED) {
         return; /* Keep the immutable frame for a later tick. */
     }
     frame = s_statusq[s_status_head];
@@ -805,7 +805,7 @@ int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us)
     if (!s_started || !s_logic_ready || status == NULL) {
         return -1;
     }
-    if (s_logic.wire_state != 5 || !s_logic.peer_ready) {
+    if (s_logic.wire_state != PWR_LINK_LINKED || !s_logic.peer_ready) {
         return -1;
     }
     if (!s_logic.alive && !s_net.station_up) {
@@ -893,7 +893,7 @@ void pwr_touch_step(int64_t now_us, pwr_touch_owner_fx_t *out)
     net_poll(now_us, out);
     transport_poll(now_us, out);
     nvs_poll(now_us, out);
-    if (s_logic.wire_state == 1) {
+    if (s_logic.wire_state == PWR_LINK_ADVERTISE) {
         if (!s_bind_counting) {
             s_bind_counting = true; /* A new window: the count starts at zero. */
             s_bind_cb_base = atomic_load(&s_cb_total);
@@ -925,7 +925,7 @@ pwr_touch_cmd_result_t pwr_touch_bind_start(int64_t now_us, pwr_touch_owner_fx_t
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_BIND_START;
     feed(now_us, out);
-    return s_logic.wire_state == 1 ? PWR_TOUCH_CMD_OK : PWR_TOUCH_CMD_UNAVAILABLE;
+    return s_logic.wire_state == PWR_LINK_ADVERTISE ? PWR_TOUCH_CMD_OK : PWR_TOUCH_CMD_UNAVAILABLE;
 }
 
 pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *out)
@@ -971,7 +971,7 @@ int64_t pwr_touch_deadline(int64_t now_us)
     if (s_nvs_pending && s_nvs_due_us < t) {
         t = s_nvs_due_us;
     }
-    if (s_logic.wire_state == 1 && now_us + 50000 < t) {
+    if (s_logic.wire_state == PWR_LINK_ADVERTISE && now_us + 50000 < t) {
         t = now_us + 50000; /* Poll the network manager while the bind sweep waits for a hop acknowledgement. */
     }
     return t;

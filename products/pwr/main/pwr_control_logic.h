@@ -26,6 +26,13 @@
 /** Returns a result with status and reason. */
 pwr_result_t pwr_result_make(uint16_t status, pwr_reason_t reason);
 /**
+ * Runs one event of one deferred owner write (E6) and reports whether the owner must attempt the write now.
+ * REQUEST arms DUE at now_us, coalescing with work already held; DEFER parks it in RETRY_WAIT for one
+ * interval; POLL moves RETRY_WAIT to DUE once due_us passes and reports DUE; DONE parks a failure in
+ * RETRY_WAIT and latches failing, or clears to IDLE on success; CLEAR drops to IDLE silently. Pure: no I/O.
+ */
+bool pwr_retry_next(pwr_retry_t *r, pwr_retry_event_t ev, bool ok, int64_t now_us);
+/**
  * Returns true when the owner must flush the due records before it reports result. True only for a successful
  * command that changed the relay: an off write is due at once, and its outcome is part of the result.
  */

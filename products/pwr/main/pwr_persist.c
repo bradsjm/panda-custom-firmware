@@ -192,6 +192,12 @@ pwr_write_plan_t pwr_persist_due(const pwr_persist_state_t *s, int64_t now_us, b
         plan.trip = s->trip_rec;
         return plan;
     }
+    if (s->energy_reset_pending && now_us >= s->energy_reset_due_us) {
+        plan.kind = PWR_WRITE_ENERGY_RESET; /* The one energy writer: armed resets run here. */
+        plan.generation = s->energy_gen;
+        plan.energy_mwh = 0;
+        return plan;
+    }
     if (s->relay_dirty && now_us >= s->relay_due_us) {
         plan.kind = PWR_WRITE_RELAY_LAST;
         plan.generation = s->relay_gen;
@@ -224,6 +230,19 @@ pwr_write_plan_t pwr_persist_energy_reset_plan(const pwr_persist_state_t *s)
     plan.generation = s->energy_gen;
     plan.energy_mwh = 0;
     return plan;
+}
+
+/** Arms an explicit energy zero write. */
+void pwr_persist_energy_reset(pwr_persist_state_t *s, int64_t now_us)
+{
+    s->energy_reset_pending = true;
+    s->energy_reset_due_us = now_us;
+}
+
+/** True while an armed zero write has not retired. */
+bool pwr_persist_energy_reset_pending(const pwr_persist_state_t *s)
+{
+    return s->energy_reset_pending;
 }
 
 /** Reports the outcome of a plan. */
@@ -279,11 +298,14 @@ void pwr_persist_complete(pwr_persist_state_t *s, const pwr_write_plan_t *plan, 
         s->energy_last_attempt_us = now_us;
         s->energy_attempted = true;
         if (success) {
+            s->energy_reset_pending = false;
             s->energy_reported_mwh = 0;
             s->energy_ram_mwh = 0;
             s->energy_valid = true;
             s->energy_last_ok_us = now_us;
             s->energy_gen++;
+        } else {
+            s->energy_reset_due_us = now_us + PWR_PERSIST_RETRY_US; /* The flush loop retries. */
         }
         break;
     case PWR_WRITE_NONE:
@@ -293,13 +315,16 @@ void pwr_persist_complete(pwr_persist_state_t *s, const pwr_write_plan_t *plan, 
 }
 
 /** Reports the outcome of an energy reset and clears the accumulator on success. */
-void pwr_persist_complete_energy_reset(pwr_persist_state_t *s, pwr_energy_t *e, bool success, int64_t now_us)
+void pwr_persist_complete_energy_reset(pwr_persist_state_t *s, pwr_energy_t *e, bool ram_cleared, bool success,
+                                       int64_t now_us)
 {
     pwr_write_plan_t plan = pwr_persist_energy_reset_plan(s); /* The reset plan. */
 
     pwr_persist_complete(s, &plan, success, now_us);
-    if (success) {
+    if (success && !ram_cleared) {
         pwr_energy_reset(e);
+    } else if (success) {
+        s->energy_ram_mwh = e->total_mwh; /* RAM kept counting after the Touch reset: that total stays reported. */
     }
 }
 

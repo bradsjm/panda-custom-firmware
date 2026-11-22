@@ -104,6 +104,16 @@
 /** Number of immutably captured status replies that wait for their service tick. */
 #define PWR_TOUCH_STATUS_QUEUE 10
 
+/** The one stored link state (S7). Values equal the stock wire states; LOST is not stored: linked and not
+ * alive is a projection computed in pwr_touch_logic_snapshot. */
+typedef enum {
+    PWR_LINK_IDLE = 0,    /**< No peer and no window. */
+    PWR_LINK_ADVERTISE = 1, /**< Bind advertisement window. */
+    PWR_LINK_HELLO = 4,   /**< Hello round until the credential record. */
+    PWR_LINK_LINKED = 5,  /**< Linked peer. */
+    PWR_LINK_GAVE_UP = 6  /**< The bind or hello window expired. */
+} pwr_link_state_t;
+
 /* ------------------------------------------------------------------------------------------
  * Codec types
  * ---------------------------------------------------------------------------------------- */
@@ -387,7 +397,7 @@ typedef struct {
 
 /** Link logic state. Holds no power snapshot and no key bytes. A rejected message leaves the state unchanged. */
 typedef struct {
-    uint8_t wire_state;            /**< Stock state: 0 idle, 1 advertising, 4 hello, 5 linked, 6 gave up. */
+    pwr_link_state_t wire_state;   /**< The one stored link state, equal to the stock wire values; plus alive. */
     bool have_own;                 /**< The station address is set. Until then every message is rejected. */
     uint8_t own[6];                /**< Station address. */
     bool alive;                    /**< Stock link-alive flag, cleared by ten seconds without admitted traffic. */

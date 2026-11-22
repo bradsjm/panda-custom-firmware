@@ -18,13 +18,6 @@
 /** Highest legal channel number. */
 #define TOUCH_CHANNEL_MAX 14
 
-/** Stock wire states. */
-#define WIRE_IDLE 0    /**< No peer and no window. */
-#define WIRE_ADVERT 1  /**< Bind advertisement window. */
-#define WIRE_HELLO 4   /**< Hello round until the credential record. */
-#define WIRE_LINKED 5  /**< Linked peer. */
-#define WIRE_GAVE_UP 6 /**< The bind or hello window expired. */
-
 /** One broadcast address. */
 static const uint8_t k_broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 /** One all-zero address. */
@@ -621,7 +614,7 @@ const char *pwr_touch_state_name(pwr_touch_state_t state)
  * ---------------------------------------------------------------------------------------- */
 
 /** Updates the published state if it changed. */
-static void set_wire_state(pwr_touch_logic_t *s, pwr_touch_effects_t *out, uint8_t state)
+static void set_wire_state(pwr_touch_logic_t *s, pwr_touch_effects_t *out, pwr_link_state_t state)
 {
     if (s->wire_state != state) {
         s->wire_state = state;
@@ -688,7 +681,7 @@ static void give_up(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
     s->hop_ok = false;
     s->bind_deadline_us = 0;
     advert_clear(s);
-    set_wire_state(s, out, WIRE_GAVE_UP);
+    set_wire_state(s, out, PWR_LINK_GAVE_UP);
     net_request(s, out, PWR_TOUCH_NET_RELEASE, 0);
     publish(out);
 }
@@ -712,7 +705,7 @@ static void drop_peer(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
     s->probe_strikes = 0;
     s->lost_reported = false;
     s->rec_pending = false;
-    set_wire_state(s, out, WIRE_IDLE);
+    set_wire_state(s, out, PWR_LINK_IDLE);
     publish(out);
 }
 
@@ -886,7 +879,7 @@ static rx_class_t admit(const pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, pw
 {
     memset(d, 0, sizeof(*d));
     diag_identify(d, rx);
-    d->binding = s->wire_state == WIRE_ADVERT;
+    d->binding = s->wire_state == PWR_LINK_ADVERTISE;
     if (rx->length < PWR_TOUCH_ENV_LEN) {
         d->reason = PWR_TOUCH_REASON_SHORT;
         return RX_REJECT;
@@ -985,14 +978,14 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
     if (kind == RX_CONNECT) {
         diag.reason = PWR_TOUCH_REASON_BIND_REPLY;
         out->diag = diag;
-        if (s->wire_state == WIRE_LINKED) {
+        if (s->wire_state == PWR_LINK_LINKED) {
             return; /* The stock connect handler acts only when the link state is not 5. */
         }
         if (env.body_len >= 1 && env.body[0] == 1) {
             advert_append(s, rx->source);
             return; /* A list append never connects. */
         }
-        if (s->wire_state == WIRE_HELLO && s->have_peer) {
+        if (s->wire_state == PWR_LINK_HELLO && s->have_peer) {
             memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
         }
         s->generation++;
@@ -1014,25 +1007,25 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
         out->peer.add_peer = true;
         out->peer.peer = s->peer;
         out->peer.generation = s->generation; /* The broadcast peer stays installed. */
-        set_wire_state(s, out, WIRE_HELLO);
+        set_wire_state(s, out, PWR_LINK_HELLO);
         net_request(s, out, PWR_TOUCH_NET_RELEASE, 0);
         publish(out);
         return;
     }
-    if (s->wire_state == WIRE_LINKED) {
+    if (s->wire_state == PWR_LINK_LINKED) {
         refresh_rx(s, out, at);
     }
     out->diag = diag;
     switch (kind) {
     case RX_LIST:
-        if (s->wire_state == WIRE_LINKED && list_has(env.body, s->own)) {
+        if (s->wire_state == PWR_LINK_LINKED && list_has(env.body, s->own)) {
             tx_add(out, PWR_TOUCH_TX_LIST, s->peer.addr);
         }
         break;
     case RX_KEEPALIVE:
         break;
     case RX_RECORD_FAST:
-        if (s->wire_state != WIRE_LINKED || env.body_len != PWR_TOUCH_CRED_LEN) {
+        if (s->wire_state != PWR_LINK_LINKED || env.body_len != PWR_TOUCH_CRED_LEN) {
             break;
         }
         if (s->have_record && now_us - s->last_record_us < PWR_TOUCH_RECORD_FAST_US) {
@@ -1047,7 +1040,7 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
         diag_command(out, &(pwr_touch_command_t){.cmd = 0, .n = env.body_len}, PWR_TOUCH_REASON_ADMITTED);
         break;
     case RX_RECORD_BIND:
-        if (s->wire_state != WIRE_HELLO || env.body_len != PWR_TOUCH_CRED_LEN) {
+        if (s->wire_state != PWR_LINK_HELLO || env.body_len != PWR_TOUCH_CRED_LEN) {
             break;
         }
         if (s->have_record && now_us - s->last_record_us < PWR_TOUCH_RECORD_BIND_US) {
@@ -1068,7 +1061,7 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
         diag_command(out, &(pwr_touch_command_t){.cmd = 0, .n = env.body_len}, PWR_TOUCH_REASON_ADMITTED);
         break;
     case RX_UNBIND:
-        if (s->wire_state != WIRE_LINKED) {
+        if (s->wire_state != PWR_LINK_LINKED) {
             break;
         }
         drop_peer(s, out);
@@ -1076,7 +1069,7 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
         out->peer.add_broadcast = true;
         break;
     case RX_FRAME:
-        if (s->wire_state != WIRE_LINKED) {
+        if (s->wire_state != PWR_LINK_LINKED) {
             break;
         }
         memset(&cmd, 0, sizeof(cmd));
@@ -1117,7 +1110,7 @@ static void handle_net(pwr_touch_logic_t *s, const pwr_touch_net_t *net, int64_t
     s->station_channel = net->station_channel;
     s->net_conflict = net->conflict;
     note_channel(s, net->channel);
-    if (s->wire_state == WIRE_ADVERT && s->hop_wait_ack && net->generation == s->net_gen) {
+    if (s->wire_state == PWR_LINK_ADVERTISE && s->hop_wait_ack && net->generation == s->net_gen) {
         if (net->ready && net->channel_ok && net->channel == s->hop_channel) {
             s->hop_wait_ack = false;
             s->hop_ok = true;
@@ -1130,7 +1123,7 @@ static void handle_net(pwr_touch_logic_t *s, const pwr_touch_net_t *net, int64_t
             s->hop_due_us = now_us + PWR_TOUCH_BIND_HOP_US;
         }
     }
-    if (s->wire_state == WIRE_ADVERT && s->legal_count != 0 && s->hop_channel == 0 && !s->hop_wait_ack) {
+    if (s->wire_state == PWR_LINK_ADVERTISE && s->legal_count != 0 && s->hop_channel == 0 && !s->hop_wait_ack) {
         hop_request(s, out, 0); /* The legal list arrived after the window opened. */
         s->hop_due_us = now_us + PWR_TOUCH_BIND_HOP_US;
     }
@@ -1157,7 +1150,7 @@ static void handle_done(pwr_touch_logic_t *s, const pwr_touch_input_t *ev, int64
         }
         s->peer_ready = true;
         s->transport_error = false;
-        if (s->wire_state == WIRE_HELLO) {
+        if (s->wire_state == PWR_LINK_HELLO) {
             tx_add(out, PWR_TOUCH_TX_HELLO, s->discovery);
             s->hello_due_us = now_us + PWR_TOUCH_HELLO_US;
         }
@@ -1169,12 +1162,12 @@ static void handle_done(pwr_touch_logic_t *s, const pwr_touch_input_t *ev, int64
         }
         if (ev->ok) {
             s->bcast_ready = true;
-            if (s->wire_state == WIRE_ADVERT) {
+            if (s->wire_state == PWR_LINK_ADVERTISE) {
                 advertise_hop(s, out, now_us);
             }
         } else {
             s->transport_error = true;
-            if (s->wire_state == WIRE_ADVERT) {
+            if (s->wire_state == PWR_LINK_ADVERTISE) {
                 give_up(s, out);
             }
         }
@@ -1193,7 +1186,7 @@ static void handle_done(pwr_touch_logic_t *s, const pwr_touch_input_t *ev, int64
 /** Opens or restarts the bind window. */
 static void bind_start(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t now_us)
 {
-    if (s->wire_state == WIRE_HELLO) {
+    if (s->wire_state == PWR_LINK_HELLO) {
         return; /* Event 0 is not accepted during a hello round. */
     }
     if (s->have_peer) {
@@ -1222,7 +1215,7 @@ static void bind_start(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t n
     s->hop_channel = 0;
     s->hop_due_us = now_us + PWR_TOUCH_BIND_HOP_US;
     s->advert_due_us = now_us;
-    set_wire_state(s, out, WIRE_ADVERT);
+    set_wire_state(s, out, PWR_LINK_ADVERTISE);
     hop_request(s, out, 0);
     publish(out);
 }
@@ -1233,7 +1226,7 @@ static void local_unbind(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
     bool had_peer = s->have_peer; /* A peer exists at entry. */
     bool had_saved = s->have_saved; /* A durable record may exist. */
 
-    if (!had_peer && !had_saved && s->wire_state == WIRE_IDLE) {
+    if (!had_peer && !had_saved && s->wire_state == PWR_LINK_IDLE) {
         return; /* Already unbound. */
     }
     if (had_peer && s->peer_ready) {
@@ -1249,7 +1242,7 @@ static void local_unbind(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
 /** Runs the bind and hello timers. */
 static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t *out)
 {
-    if (s->wire_state == WIRE_ADVERT) {
+    if (s->wire_state == PWR_LINK_ADVERTISE) {
         if (now_us >= s->bind_deadline_us) {
             give_up(s, out);
             return;
@@ -1266,7 +1259,7 @@ static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t
         advertise_hop(s, out, now_us);
         return;
     }
-    if (s->wire_state == WIRE_HELLO) {
+    if (s->wire_state == PWR_LINK_HELLO) {
         if (now_us >= s->bind_deadline_us) {
             give_up(s, out);
             return;
@@ -1280,7 +1273,7 @@ static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t
         }
         return;
     }
-    if (s->wire_state != WIRE_LINKED || !s->peer_ready) {
+    if (s->wire_state != PWR_LINK_LINKED || !s->peer_ready) {
         return;
     }
     if (s->alive) {
@@ -1366,7 +1359,7 @@ void pwr_touch_logic_init(pwr_touch_logic_t *s, const pwr_touch_peer_t *stored_o
     memset(s->peer.addr, 0xFF, sizeof(s->peer.addr));
     advert_clear(s);
     if (stored_or_null != NULL) {
-        s->wire_state = WIRE_LINKED;
+        s->wire_state = PWR_LINK_LINKED;
         s->have_peer = true;
         s->peer = *stored_or_null;
         s->have_saved = true;
@@ -1376,7 +1369,7 @@ void pwr_touch_logic_init(pwr_touch_logic_t *s, const pwr_touch_peer_t *stored_o
         s->channel = stored_or_null->channel;
         s->keepalive_sent = false;
     } else {
-        s->wire_state = WIRE_IDLE;
+        s->wire_state = PWR_LINK_IDLE;
     }
 }
 
@@ -1445,7 +1438,7 @@ int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
         t = s->boot_us;
     }
     switch (s->wire_state) {
-    case WIRE_ADVERT:
+    case PWR_LINK_ADVERTISE:
         if (s->bind_deadline_us < t) {
             t = s->bind_deadline_us;
         }
@@ -1456,7 +1449,7 @@ int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
             t = s->advert_due_us;
         }
         break;
-    case WIRE_HELLO:
+    case PWR_LINK_HELLO:
         if (s->bind_deadline_us < t) {
             t = s->bind_deadline_us;
         }
@@ -1464,7 +1457,7 @@ int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
             t = s->hello_due_us;
         }
         break;
-    case WIRE_LINKED:
+    case PWR_LINK_LINKED:
         if (s->alive) {
             if (s->have_rx && s->last_rx_us + PWR_TOUCH_LOST_AFTER_US < t) {
                 t = s->last_rx_us + PWR_TOUCH_LOST_AFTER_US;
@@ -1490,14 +1483,14 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
 
     memset(out, 0, sizeof(*out));
     switch (s->wire_state) {
-    case WIRE_ADVERT:
+    case PWR_LINK_ADVERTISE:
         out->state = PWR_TOUCH_BINDING;
         break;
-    case WIRE_HELLO:
+    case PWR_LINK_HELLO:
         out->state = PWR_TOUCH_HELLO;
         break;
-    case WIRE_LINKED:
-        out->state = PWR_TOUCH_LINKED;
+    case PWR_LINK_LINKED:
+        out->state = s->alive ? PWR_TOUCH_LINKED : PWR_TOUCH_LOST; /* LOST is linked and not alive. */
         break;
     default:
         out->state = PWR_TOUCH_DISABLED;
@@ -1508,7 +1501,7 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
         memcpy(out->peer, s->peer.addr, 6);
         out->channel = s->channel != 0 ? s->channel : s->peer.channel;
     }
-    out->reachable = s->wire_state == WIRE_LINKED && s->alive;
+    out->reachable = s->wire_state == PWR_LINK_LINKED && s->alive;
     if (s->have_rx) {
         age = now_us - s->last_rx_us;
         if (age < 0) {
@@ -1526,13 +1519,13 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
         out->http_age_ds = (uint32_t)((age + 50000) / 100000);
     }
     out->wifi_channel = s->station_up ? s->station_channel : 0;
-    out->channel_conflict = s->net_conflict && (s->wire_state == WIRE_LINKED || s->wire_state == WIRE_HELLO);
+    out->channel_conflict = s->net_conflict && (s->wire_state == PWR_LINK_LINKED || s->wire_state == PWR_LINK_HELLO);
     out->persist_ok = !s->persist_pending && !s->persist_error;
     if (s->transport_error) {
         out->error = PWR_TOUCH_ERR_TRANSPORT;
     } else if (s->persist_error || s->persist_pending) {
         out->error = s->have_saved ? PWR_TOUCH_ERR_PERSIST : PWR_TOUCH_ERR_ERASE;
-    } else if (s->wire_state == WIRE_LINKED && !s->alive) {
+    } else if (s->wire_state == PWR_LINK_LINKED && !s->alive) {
         out->error = PWR_TOUCH_ERR_LOST;
     } else if (out->channel_conflict && !out->reachable) {
         out->error = PWR_TOUCH_ERR_CONFLICT;
@@ -1567,14 +1560,14 @@ void pwr_touch_logic_record_applied(pwr_touch_logic_t *s, bool accepted, int64_t
     s->persist_pending = true;
     s->persist_error = false;
     s->generation++;
-    set_wire_state(s, out, WIRE_LINKED);
+    set_wire_state(s, out, PWR_LINK_LINKED);
     publish(out);
 }
 
 void pwr_touch_logic_alive_lost(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t *out)
 {
     fx_clear(out);
-    if (s->wire_state != WIRE_LINKED || !s->alive) {
+    if (s->wire_state != PWR_LINK_LINKED || !s->alive) {
         return;
     }
     s->alive = false;

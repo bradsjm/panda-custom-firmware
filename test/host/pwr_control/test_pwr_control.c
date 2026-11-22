@@ -1216,6 +1216,98 @@ static void test_runtime_codec_and_boot(void)
     CHECK(s.last_fx.settings_stock == false); /* Native durability semantics stay. */
 }
 
+/* Contract: one shared deferred-write machine (E6) serves the runtime checkpoint, the settings retry, the energy
+ * reset, and the Touch record wait. REQUEST arms DUE at once; DEFER parks a known-bad arm in RETRY_WAIT without
+ * an attempt; POLL reports DUE and promotes RETRY_WAIT at due_us; DONE parks a failure in RETRY_WAIT with the
+ * once-only latch, or clears to IDLE on success; CLEAR drops to IDLE silently. Every value below is a literal.
+ * Defect it catches: a mutated transition (for example DONE(false) clearing the latch, DEFER firing from IDLE,
+ * or POLL attempting before due_us), which would double-log, busy-loop NVS, or stall a retry. Why no stronger
+ * test covers it: the owners live in the device-only pwr_control.c task; this pure transition is the whole
+ * shared decision, so the table is the deepest reachable oracle. */
+static void test_retry_transition_table(void)
+{
+    pwr_retry_t r; /* Machine under test. */
+
+    memset(&r, 0, sizeof(r)); /* From IDLE. */
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_REQUEST, true, 100));
+    CHECK(r.state == PWR_RETRY_DUE && r.due_us == 100 && !r.failing);
+    memset(&r, 0, sizeof(r));
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DEFER, true, 100));
+    CHECK(r.state == PWR_RETRY_IDLE && r.due_us == 0 && !r.failing);
+    memset(&r, 0, sizeof(r));
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_POLL, true, 100));
+    CHECK(r.state == PWR_RETRY_IDLE);
+    memset(&r, 0, sizeof(r));
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DONE, true, 100));
+    CHECK(r.state == PWR_RETRY_IDLE && !r.failing);
+    memset(&r, 0, sizeof(r));
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DONE, false, 100));
+    CHECK(r.state == PWR_RETRY_IDLE && !r.failing); /* No latch without outstanding work. */
+    memset(&r, 0, sizeof(r)); /* From DUE, due at 100, no failure latched. */
+    r.state = PWR_RETRY_DUE;
+    r.due_us = 100;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_REQUEST, true, 200));
+    CHECK(r.state == PWR_RETRY_DUE && r.due_us == 200 && !r.failing); /* A newer request is due at once. */
+    r.state = PWR_RETRY_DUE;
+    r.due_us = 100;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DEFER, true, 200));
+    CHECK(r.state == PWR_RETRY_WAIT && r.due_us == 200 + PWR_RETRY_WAIT_US && !r.failing);
+    r.state = PWR_RETRY_DUE;
+    r.due_us = 100;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_POLL, true, 99)); /* Not due yet: no attempt. */
+    CHECK(r.state == PWR_RETRY_DUE && r.due_us == 100);
+    CHECK(pwr_retry_next(&r, PWR_RETRY_EV_POLL, true, 100));
+    CHECK(r.state == PWR_RETRY_DUE);
+    r.state = PWR_RETRY_DUE;
+    r.due_us = 100;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DONE, true, 200));
+    CHECK(r.state == PWR_RETRY_IDLE && !r.failing);
+    r.state = PWR_RETRY_DUE;
+    r.due_us = 100;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DONE, false, 200));
+    CHECK(r.state == PWR_RETRY_WAIT && r.due_us == 200 + PWR_RETRY_WAIT_US && r.failing);
+    r.state = PWR_RETRY_DUE;
+    r.due_us = 100;
+    r.failing = true;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DONE, true, 200));
+    CHECK(r.state == PWR_RETRY_IDLE && !r.failing); /* Success clears a latched failure. */
+    r.state = PWR_RETRY_DUE;
+    r.due_us = 100;
+    r.failing = true;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_CLEAR, true, 200));
+    CHECK(r.state == PWR_RETRY_IDLE && !r.failing);
+    memset(&r, 0, sizeof(r)); /* From RETRY_WAIT, due at 1000, failure latched. */
+    r.state = PWR_RETRY_WAIT;
+    r.due_us = 1000;
+    r.failing = true;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_REQUEST, true, 200));
+    CHECK(r.state == PWR_RETRY_DUE && r.due_us == 200 && r.failing); /* New work preempts the backoff. */
+    r.state = PWR_RETRY_WAIT;
+    r.due_us = 1000;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_POLL, true, 999));
+    CHECK(r.state == PWR_RETRY_WAIT && r.due_us == 1000);
+    CHECK(pwr_retry_next(&r, PWR_RETRY_EV_POLL, true, 1000));
+    CHECK(r.state == PWR_RETRY_DUE);
+    r.state = PWR_RETRY_WAIT;
+    r.due_us = 1000;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DONE, true, 1200));
+    CHECK(r.state == PWR_RETRY_IDLE && !r.failing);
+    r.state = PWR_RETRY_WAIT;
+    r.due_us = 1000;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DONE, false, 1200));
+    CHECK(r.state == PWR_RETRY_WAIT && r.due_us == 1200 + PWR_RETRY_WAIT_US && r.failing);
+    r.state = PWR_RETRY_WAIT;
+    r.due_us = 1000;
+    r.failing = true;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_CLEAR, true, 1200));
+    CHECK(r.state == PWR_RETRY_IDLE && !r.failing);
+    r.state = PWR_RETRY_WAIT; /* An unlatched wait latches on its next failure. */
+    r.due_us = 1000;
+    r.failing = false;
+    CHECK(!pwr_retry_next(&r, PWR_RETRY_EV_DONE, false, 1200));
+    CHECK(r.state == PWR_RETRY_WAIT && r.failing);
+}
+
 /* Contract: a web or HA cancel of a Touch countdown stops it and clears auto_off (saved as that field alone), so the
  * Touch's repeated start is refused and the countdown stays idle; a cancel of an HA countdown leaves auto_off alone.
  * Defect it catches: the web Cancel countdown restarted at once on the owner's PWR (2026-11-15), because auto_off stayed
@@ -1396,6 +1488,7 @@ int main(void)
     RUN(test_native_duration_command);
     RUN(test_touch_link_commands_have_no_power_effect);
     RUN(test_runtime_codec_and_boot);
+    RUN(test_retry_transition_table);
     RUN(test_snapshot_fields_and_ages);
     RUN(test_snapshot_countdown_and_ota);
     REPORT();

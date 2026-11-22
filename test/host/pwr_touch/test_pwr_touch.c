@@ -854,8 +854,8 @@ static void test_command_mapping(void)
  * first keepalive that is due at once. Ten seconds without admitted traffic clears alive but keeps state 5 and the
  * peer; probes go out every 200 ms with flags 0F; three probes set the lost flag; the keepalive stops. Any admitted
  * traffic restores alive at once. The keepalive carries the current channel in byte 4.
- * Defect it catches: a boot hello, a loss that leaves state 5 or enters a separate state, probes on the wrong
- * cadence or flags, a keepalive after loss, or a probe that clears alive permanently.
+ * Defect it catches: a boot hello, a loss that leaves stored state 5, a lost link that does not project LOST,
+ * probes on the wrong cadence or flags, a keepalive after loss, or a probe that clears alive permanently.
  * Why no stronger test: the stock state chart is decoded; the host controls time exactly and sees every effect. */
 static void test_supervision(void)
 {
@@ -881,7 +881,7 @@ static void test_supervision(void)
     CHECK(!h.s.alive && h.s.wire_state == 5 && h.s.have_peer);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_PROBE));
     s = snap(&h);
-    CHECK(s.state == PWR_TOUCH_LINKED && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
+    CHECK(s.state == PWR_TOUCH_LOST && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
     /* Probes every 200 ms, three strikes set the lost report. */
     h_tick(&h, h.now + PWR_TOUCH_PROBE_US - 1);
     CHECK(h.fx.tx_count == 0);
@@ -897,6 +897,78 @@ static void test_supervision(void)
     h_rx(&h, &rx);
     CHECK(h.s.alive && h.s.wire_state == 5 && h.s.probe_strikes == 0 && !h.s.lost_reported);
     CHECK(snap(&h).reachable);
+}
+
+/* Contract: the stored link state is the wire value (0, 1, 4, 5, 6) plus alive (S7); the snapshot projects it to
+ * the published state, reachable, and error. LOST is linked and not alive; error ranks transport, durability,
+ * loss, then channel conflict. Every value below is a literal wire state, not a helper result.
+ * Defect it catches: a mutated projection (for example linked-and-lost publishing LINKED, gave-up publishing
+ * BINDING, or alive leaking into reachable outside LINKED), which would hide a dead Touch from the UI, the
+ * indicator, and Home Assistant. Why no stronger test covers it: the supervision test proves one loss through
+ * the timers; only the table pins every stored combination against an independent expectation. */
+static void test_link_projection_table(void)
+{
+    pwr_touch_logic_t s;   /* Stored link state under test. */
+    pwr_touch_snapshot_t o; /* Projected snapshot. */
+
+    memset(&s, 0, sizeof(s)); /* Idle, dead: disabled, unreachable, no error. */
+    s.wire_state = PWR_LINK_IDLE;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_DISABLED && !o.reachable && o.error == PWR_TOUCH_ERR_NONE);
+    memset(&s, 0, sizeof(s)); /* Alive is meaningless outside linked. */
+    s.wire_state = PWR_LINK_IDLE;
+    s.alive = true;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_DISABLED && !o.reachable && o.error == PWR_TOUCH_ERR_NONE);
+    memset(&s, 0, sizeof(s));
+    s.wire_state = PWR_LINK_ADVERTISE;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_BINDING && !o.reachable && o.error == PWR_TOUCH_ERR_NONE);
+    memset(&s, 0, sizeof(s));
+    s.wire_state = PWR_LINK_HELLO;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_HELLO && !o.reachable && o.error == PWR_TOUCH_ERR_NONE);
+    memset(&s, 0, sizeof(s));
+    s.wire_state = PWR_LINK_LINKED;
+    s.alive = true;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_LINKED && o.reachable && o.error == PWR_TOUCH_ERR_NONE);
+    memset(&s, 0, sizeof(s)); /* Linked and not alive: LOST, unreachable, lost error. */
+    s.wire_state = PWR_LINK_LINKED;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_LOST && !o.reachable && o.error == PWR_TOUCH_ERR_LOST);
+    memset(&s, 0, sizeof(s)); /* Gave up: disabled like never bound. */
+    s.wire_state = PWR_LINK_GAVE_UP;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_DISABLED && !o.reachable && o.error == PWR_TOUCH_ERR_NONE);
+    memset(&s, 0, sizeof(s)); /* Transport faults outrank the link projection. */
+    s.wire_state = PWR_LINK_LINKED;
+    s.alive = true;
+    s.transport_error = true;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_LINKED && o.reachable && o.error == PWR_TOUCH_ERR_TRANSPORT);
+    memset(&s, 0, sizeof(s)); /* A pending record write outranks loss. */
+    s.wire_state = PWR_LINK_LINKED;
+    s.persist_pending = true;
+    s.have_saved = true;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_LOST && !o.reachable && o.error == PWR_TOUCH_ERR_PERSIST);
+    memset(&s, 0, sizeof(s)); /* A pending erase without a saved peer reports erase. */
+    s.wire_state = PWR_LINK_LINKED;
+    s.persist_pending = true;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_LOST && !o.reachable && o.error == PWR_TOUCH_ERR_ERASE);
+    memset(&s, 0, sizeof(s)); /* A channel conflict reports only while unreachable. */
+    s.wire_state = PWR_LINK_HELLO;
+    s.net_conflict = true;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_HELLO && !o.reachable && o.error == PWR_TOUCH_ERR_CONFLICT);
+    memset(&s, 0, sizeof(s));
+    s.wire_state = PWR_LINK_LINKED;
+    s.alive = true;
+    s.net_conflict = true;
+    pwr_touch_logic_snapshot(&s, 1000000, &o);
+    CHECK(o.state == PWR_TOUCH_LINKED && o.reachable && o.error == PWR_TOUCH_ERR_NONE);
 }
 
 /* Contract: the local unbind sends exactly one 04/05 with body 5A A5 before the peer is removed, and a second
@@ -1323,7 +1395,7 @@ static void test_adapter_queue_and_retry(void)
     CHECK(fake_espnow_status_calls == 1 + PWR_TOUCH_TX_RETRIES);
     s = (pwr_touch_snapshot_t){0};
     pwr_touch_snapshot(&s, 30000000);
-    CHECK(s.state == PWR_TOUCH_LINKED && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
+    CHECK(s.state == PWR_TOUCH_LOST && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
     CHECK(pwr_touch_queue_status(&st, 30000000) == -1); /* The gate is closed without station Wi-Fi. */
     /* Any admitted traffic restores alive and a new status reply drains again. */
     rx_base(&rx, TOUCH, OWN, 6, -40, 8, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, NULL, 0, 0);
@@ -1529,6 +1601,7 @@ int main(void)
     RUN(test_unbind_refresh_and_shapes);
     RUN(test_command_mapping);
     RUN(test_supervision);
+    RUN(test_link_projection_table);
     RUN(test_local_unbind);
     RUN(test_bind_sweep);
     RUN(test_hello_round);

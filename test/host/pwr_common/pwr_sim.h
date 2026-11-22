@@ -162,11 +162,9 @@ static void sim_apply(sim_t *s, const pwr_effects_t *fx)
         pwr_protect_profile_reset(&s->p);
     }
     if (fx->energy_reset) {
-        bool ok = !s->fail_energy;
-        s->energy_attempts++;
-        if (ok) { s->nvs.energy_present = true; s->nvs.energy_error = false; s->nvs.energy_mwh = 0; s->writes_energy++; }
-        pwr_persist_complete_energy_reset(&s->ps, &s->e, ok, s->now);
-        s->last_energy_reset_ok = ok;
+        /* One writer owns the energy key: the armed plan runs in the flush loop, as in the owner. */
+        pwr_persist_energy_reset(&s->ps, s->now);
+        s->last_energy_reset_ok = true;
     }
     if (fx->log == PWR_LOG_TRIP) {
         s->trips++;
@@ -202,6 +200,13 @@ static void sim_flush(sim_t *s, bool ota)
             ok = !s->fail_relay;
             if (ok) { s->nvs.relay_present = true; s->nvs.relay_val = plan.relay_on; s->nvs.relay_error = false; s->writes_relay++; }
             break;
+        case PWR_WRITE_ENERGY_RESET:
+            s->energy_attempts++;
+            ok = !s->fail_energy;
+            if (ok) { s->nvs.energy_present = true; s->nvs.energy_error = false; s->nvs.energy_mwh = 0; s->writes_energy++; }
+            pwr_persist_complete_energy_reset(&s->ps, &s->e, false, ok, s->now); /* Native reset: RAM clears on success. */
+            s->last_energy_reset_ok = s->last_energy_reset_ok && ok;
+            break;
         default:
             s->energy_attempts++;
             ok = !s->fail_energy;
@@ -228,8 +233,8 @@ static pwr_result_t sim_exec(sim_t *s, const pwr_command_t *cp)
     res = pwr_logic_command(&s->l, &c, s->now, &fx);
     s->last_fx = fx;
     sim_apply(s, &fx);
-    if (pwr_command_commit_first(res, &fx)) {
-        /* An off change must be committed before the result returns. */
+    if (pwr_command_commit_first(res, &fx) || fx.energy_reset) {
+        /* An off change and an armed reset must be committed before the result returns. */
         sim_flush(s, s->l.ota);
     }
     res = pwr_command_final_result(res, &fx, pwr_persist_relay_ok(&s->ps), s->last_energy_reset_ok, true);

@@ -639,6 +639,80 @@ static void test_energy_reset_atomic_and_failure(void)
     }
 }
 
+/* Contract: an explicit energy reset is one armed plan in the persistence scheduler (E5), so the flush loop is
+ * the only energy writer. The armed plan outranks a due relay write; a failed attempt stays pending and is due
+ * again after one interval; a second arm replaces the first. Every value below is a literal.
+ * Defect it catches: a reset written by a second direct writer instead of the scheduler, a failed reset that is
+ * dropped instead of retried, or an arm that queues behind a relay write and misses the command result. Why no
+ * stronger test covers it: the atomic reset test proves one-shot success and failure, but only the scheduler
+ * order and the retry timing prove the single-writer path; the owner task itself stays device-only. */
+static void test_energy_reset_scheduler_single_writer(void)
+{
+    sim_t s;
+    pwr_write_plan_t plan;
+    energy_boot(&s, 7000);
+    /* A due relay write waits while an armed reset is pending. */
+    pwr_persist_relay_changed(&s.ps, false, s.now);
+    CHECK(pwr_persist_due(&s.ps, s.now, false).kind == PWR_WRITE_RELAY_LAST);
+    pwr_persist_energy_reset(&s.ps, s.now);
+    CHECK(pwr_persist_energy_reset_pending(&s.ps));
+    plan = pwr_persist_due(&s.ps, s.now, false);
+    CHECK(plan.kind == PWR_WRITE_ENERGY_RESET && plan.energy_mwh == 0); /* The scheduler emits the zero plan. */
+    pwr_persist_complete(&s.ps, &plan, true, s.now);
+    CHECK(!pwr_persist_energy_reset_pending(&s.ps) && s.ps.energy_reported_mwh == 0);
+    plan = pwr_persist_due(&s.ps, s.now, false);
+    CHECK(plan.kind == PWR_WRITE_RELAY_LAST); /* The relay write runs after the reset retired. */
+    pwr_persist_complete(&s.ps, &plan, true, s.now);
+    /* A failed reset stays pending and is due again after one interval, not at once. */
+    pwr_persist_energy_update(&s.ps, 9000);
+    s.fail_energy = true;
+    {
+        pwr_result_t r = sim_cmd(&s, PWR_CMD_ENERGY_RESET, PWR_SRC_WEB, false, 0);
+        CHECK(r.status == 503 && r.reason == PWR_REASON_PERSIST_FAILED);
+    }
+    CHECK(pwr_persist_energy_reset_pending(&s.ps));
+    CHECK(pwr_persist_due(&s.ps, s.now, false).kind == PWR_WRITE_NONE);
+    plan = pwr_persist_due(&s.ps, s.now + PWR_PERSIST_RETRY_US, false);
+    CHECK(plan.kind == PWR_WRITE_ENERGY_RESET);
+    /* A second arm while pending replaces the backoff: the write is due at once. */
+    pwr_persist_energy_reset(&s.ps, s.now + PWR_PERSIST_RETRY_US);
+    CHECK(pwr_persist_due(&s.ps, s.now + PWR_PERSIST_RETRY_US, false).kind == PWR_WRITE_ENERGY_RESET);
+    s.fail_energy = false;
+    s.now += PWR_PERSIST_RETRY_US;
+    sim_flush(&s, false);
+    CHECK(!pwr_persist_energy_reset_pending(&s.ps) && s.ps.energy_reported_mwh == 0 && s.nvs.energy_mwh == 0);
+}
+
+/* Contract: the completion of a stock Touch reset keeps the energy counted after the reset, because the Touch reset
+ * already cleared RAM when it applied; a native reset clears RAM only at completion. Values are literals.
+ * Defect it catches: a Touch zero write that succeeds after a failed attempt and clears RAM a second time, which
+ * discards the energy counted during the retry interval.
+ * Why no stronger test covers it: test_energy_reset_scheduler_single_writer checks only the native path, where a second
+ * clear is the intended behavior. */
+static void test_touch_energy_reset_keeps_later_count(void)
+{
+    sim_t s;
+    pwr_write_plan_t plan;
+
+    energy_boot(&s, 7000);
+    pwr_energy_reset(&s.e); /* The Touch reset cleared RAM when it applied. */
+    pwr_persist_energy_reset(&s.ps, s.now);
+    s.e.total_mwh = 12; /* The meter counted 12 mWh while the zero write waited. */
+    pwr_persist_energy_update(&s.ps, 12);
+    plan = pwr_persist_due(&s.ps, s.now, false);
+    CHECK(plan.kind == PWR_WRITE_ENERGY_RESET && plan.energy_mwh == 0);
+    pwr_persist_complete_energy_reset(&s.ps, &s.e, true, true, s.now);
+    CHECK(!pwr_persist_energy_reset_pending(&s.ps));
+    CHECK(s.e.total_mwh == 12); /* Not cleared again. */
+    CHECK(s.ps.energy_ram_mwh == 12 && s.ps.energy_reported_mwh == 0);
+    /* The native path still clears RAM at completion. */
+    pwr_persist_energy_reset(&s.ps, s.now);
+    plan = pwr_persist_due(&s.ps, s.now, false);
+    CHECK(plan.kind == PWR_WRITE_ENERGY_RESET);
+    pwr_persist_complete_energy_reset(&s.ps, &s.e, false, true, s.now);
+    CHECK(s.e.total_mwh == 0);
+}
+
 static void test_energy_reboot_monotonic(void)
 {
     sim_t s;
@@ -687,6 +761,8 @@ int main(void)
     RUN(test_ota_checkpoint_failure_does_not_block);
     RUN(test_energy_unreadable_record);
     RUN(test_energy_reset_atomic_and_failure);
+    RUN(test_touch_energy_reset_keeps_later_count);
+    RUN(test_energy_reset_scheduler_single_writer);
     RUN(test_energy_reboot_monotonic);
     REPORT();
 }

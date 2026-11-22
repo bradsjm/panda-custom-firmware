@@ -25,6 +25,49 @@ pwr_result_t pwr_result_make(uint16_t status, pwr_reason_t reason)
     return r;
 }
 
+/** Runs one event of one deferred owner write. */
+bool pwr_retry_next(pwr_retry_t *r, pwr_retry_event_t ev, bool ok, int64_t now_us)
+{
+    switch (ev) {
+    case PWR_RETRY_EV_REQUEST:
+        r->state = PWR_RETRY_DUE; /* New work is due at once; the failing latch survives coalescing. */
+        r->due_us = now_us;
+        return false;
+    case PWR_RETRY_EV_DEFER:
+        if (r->state != PWR_RETRY_IDLE) { /* A known-bad arm waits one interval without an attempt. */
+            r->state = PWR_RETRY_WAIT;
+            r->due_us = now_us + PWR_RETRY_WAIT_US;
+        }
+        return false;
+    case PWR_RETRY_EV_POLL:
+        if (r->state == PWR_RETRY_WAIT) {
+            if (now_us < r->due_us) {
+                return false;
+            }
+            r->state = PWR_RETRY_DUE; /* The backoff ended; the next attempt is due. */
+        }
+        return r->state == PWR_RETRY_DUE && now_us >= r->due_us;
+    case PWR_RETRY_EV_DONE:
+        if (r->state == PWR_RETRY_IDLE) {
+            return false;
+        }
+        if (ok) {
+            r->state = PWR_RETRY_IDLE; /* Durable: a newer REQUEST re-arms from here. */
+            r->failing = false;
+        } else {
+            r->state = PWR_RETRY_WAIT; /* One interval before the next attempt; the latch logs once. */
+            r->due_us = now_us + PWR_RETRY_WAIT_US;
+            r->failing = true;
+        }
+        return false;
+    case PWR_RETRY_EV_CLEAR:
+    default:
+        r->state = PWR_RETRY_IDLE; /* Durable another way: drop silently. */
+        r->failing = false;
+        return false;
+    }
+}
+
 /** Returns true when the owner must flush before it reports the result. */
 bool pwr_command_commit_first(pwr_result_t result, const pwr_effects_t *fx)
 {

@@ -60,11 +60,19 @@ void pwr_persist_trip_clear(pwr_persist_state_t *s, uint32_t generation, int64_t
 /** Marks the start of an OTA gate: queues a relay_last write of the current relay state and arms the one-time energy checkpoint. */
 void pwr_persist_ota_begin(pwr_persist_state_t *s, bool relay_on, int64_t now_us);
 /**
- * Returns the next due write at now_us, or kind PWR_WRITE_NONE. Order: lockout record, relay_last, energy.
+ * Returns the next due write at now_us, or kind PWR_WRITE_NONE. Order: lockout record, armed energy reset,
+ * relay_last, energy checkpoint.
  * With ota true the energy checkpoint is due once, ignoring its interval and threshold. The relay checkpoint
  * is the write that pwr_persist_ota_begin queued.
  */
 pwr_write_plan_t pwr_persist_due(const pwr_persist_state_t *s, int64_t now_us, bool ota);
+/**
+ * Arms an explicit energy zero write (E5): the scheduler emits it from pwr_persist_due and the owner executes
+ * it in its flush loop, so the energy key has one writer. Due at once, replacing any pending arm.
+ */
+void pwr_persist_energy_reset(pwr_persist_state_t *s, int64_t now_us);
+/** True while an armed zero write has not retired. */
+bool pwr_persist_energy_reset_pending(const pwr_persist_state_t *s);
 /** Returns the plan of an explicit energy reset (value zero). It does not depend on the due state. */
 pwr_write_plan_t pwr_persist_energy_reset_plan(const pwr_persist_state_t *s);
 /**
@@ -75,9 +83,11 @@ pwr_write_plan_t pwr_persist_energy_reset_plan(const pwr_persist_state_t *s);
 void pwr_persist_complete(pwr_persist_state_t *s, const pwr_write_plan_t *plan, bool success, int64_t now_us);
 /**
  * Reports the outcome of an energy reset. On success sets the reported total to zero, marks the record valid,
- * and clears the counter baseline and remainder in e in the same step. On failure nothing changes.
+ * and clears the counter baseline and remainder in e in the same step, unless ram_cleared: a stock Touch reset already
+ * cleared RAM when it applied, so the energy counted since then is kept. On failure nothing changes.
  */
-void pwr_persist_complete_energy_reset(pwr_persist_state_t *s, pwr_energy_t *e, bool success, int64_t now_us);
+void pwr_persist_complete_energy_reset(pwr_persist_state_t *s, pwr_energy_t *e, bool ram_cleared, bool success,
+                                       int64_t now_us);
 /** False while an off write of relay_last is failing (G18). */
 bool pwr_persist_relay_ok(const pwr_persist_state_t *s);
 /** False while a lockout write or delete is failing. */

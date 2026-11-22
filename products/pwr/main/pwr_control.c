@@ -76,8 +76,6 @@ static const char *TAG = "pwr_ctl";
 #define FLUSH_GUARD 6
 /** Receive budget of the stock callback, in milliseconds, for one ingress admission. */
 #define PWR_INGRESS_WAIT_MS 51
-/** Wait before a failed runtime checkpoint write is retried, in microseconds. */
-#define RUNTIME_RETRY_US 5000000LL
 /** NVS key of the stock-config runtime checkpoint (blob of PWR_RUNTIME_BLOB_LEN bytes). */
 #define KEY_RUNTIME "pwr_runtime"
 /** Shortest wait before a Touch timer wake in milliseconds, so a timer that stays due cannot spin the owner. */
@@ -113,34 +111,18 @@ static int s_tokens;
 /** Command kind and reason of the last logged ignored Touch command, so that a repeated refusal logs once. */
 static int s_touch_ignored_last = -1;
 
-/** Pending stock-config checkpoint write (owner task only). */
+/** Newest stock-config checkpoint and its one deferred write (owner task only). */
 typedef struct {
-    bool pending;            /**< A complete snapshot waits for its write. */
+    pwr_retry_t retry;       /**< Deferred-write phase, due time, and log latch. */
     uint64_t generation;     /**< Generation of the pending snapshot. */
-    pwr_runtime_t snapshot;  /**< Newest complete snapshot; immutable until its write completes. */
-    int64_t retry_us;        /**< Earliest retry time after a failure. */
-    bool failing;            /**< A write is failing; the notice is logged once. */
+    pwr_runtime_t snapshot;  /**< Newest complete snapshot; a write copies it to a local blob first. */
 } pwr_runtime_save_t;
 
-/** Pending stock-record network application (owner task only). */
+/** Pending stock-record network application and its one wait (owner task only). */
 typedef struct {
-    bool pending;      /**< A record application waits for its driver completion. */
+    pwr_retry_t retry; /**< PWR_RETRY_DUE while the driver result is outstanding. */
     uint32_t generation; /**< Generation of the request. */
 } pwr_record_apply_t;
-
-/** Pending retry of a failed stock setting write (owner task only). */
-typedef struct {
-    bool pending;     /**< The in-memory record differs from flash and waits for a retry. */
-    bool failing;     /**< A retry is failing; the notice is logged once. */
-    int64_t retry_us; /**< Earliest retry time after a failure. */
-} pwr_settings_retry_t;
-
-/** Pending zero write of a stock Touch energy reset (owner task only). */
-typedef struct {
-    bool pending;     /**< The zero record waits for a successful write. */
-    bool failing;     /**< A write is failing; the notice is logged once. */
-    int64_t retry_us; /**< Earliest retry time after a failure. */
-} pwr_energy_reset_t;
 
 /** Lock of the one ordered event ring and its applied-result tickets. */
 static SemaphoreHandle_t s_ingress_lock;
@@ -163,9 +145,11 @@ static pwr_runtime_save_t s_rt;
 /** Pending record application (owner task only). */
 static pwr_record_apply_t s_rec;
 /** Failed stock setting write that the owner retries (owner task only). */
-static pwr_settings_retry_t s_sr;
-/** Stock Touch energy reset whose zero record the owner retries (owner task only). */
-static pwr_energy_reset_t s_er;
+static pwr_retry_t s_sr;
+/** Armed energy reset and its one completion wait (owner task only). The scheduler owns the write. */
+static pwr_retry_t s_er;
+/** True when the armed zero write belongs to a stock Touch reset, which already cleared RAM (owner task only). */
+static bool s_er_ram_cleared;
 /** Generation counter of record requests (owner task only). */
 static uint32_t s_rec_gen;
 /** Count of Touch messages dropped because the queue was full or absent. */
@@ -544,7 +528,10 @@ static void runtime_request(const pwr_logic_t *l)
     s_rt.snapshot.nozzle_raw = l->nozzle_raw;
     s_rt.snapshot.left_s = l->countdown.left_s;
     s_rt.generation++;
-    s_rt.pending = true;
+    if (s_rt.retry.state != PWR_RETRY_WAIT) {
+        /* Arm at once; while a failed write waits out its backoff, the newer snapshot waits for the same deadline. */
+        (void)pwr_retry_next(&s_rt.retry, PWR_RETRY_EV_REQUEST, true, esp_timer_get_time());
+    }
 }
 
 /**
@@ -556,13 +543,15 @@ static void runtime_flush(void)
     uint8_t blob[PWR_RUNTIME_BLOB_LEN]; /* Encoded snapshot. */
     uint64_t generation;                /* Generation of the bytes being written. */
     bool ok;                            /* True after the commit. */
+    bool was_failing;                   /* Failing latch before this attempt. */
     nvs_handle_t h;                     /* Namespace handle. */
     esp_err_t err;                      /* Result of the NVS calls. */
 
-    if (!s_rt.pending || esp_timer_get_time() < s_rt.retry_us) {
+    if (!pwr_retry_next(&s_rt.retry, PWR_RETRY_EV_POLL, true, esp_timer_get_time())) {
         return;
     }
     generation = s_rt.generation;
+    was_failing = s_rt.retry.failing;
     pwr_runtime_encode(&s_rt.snapshot, blob);
     err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -574,17 +563,17 @@ static void runtime_flush(void)
     }
     ok = err == ESP_OK;
     if (ok) {
-        if (s_rt.generation == generation) {
-            s_rt.pending = false; /* Coalesced: a newer complete request stays pending. */
+        (void)pwr_retry_next(&s_rt.retry, PWR_RETRY_EV_DONE, true, esp_timer_get_time());
+        if (s_rt.generation != generation) {
+            /* Coalesced: a newer complete request arrived during the write. */
+            (void)pwr_retry_next(&s_rt.retry, PWR_RETRY_EV_REQUEST, true, esp_timer_get_time());
         }
-        if (s_rt.failing) {
-            s_rt.failing = false;
+        if (was_failing) {
             pd_log_event(PD_LOG_INFO, "Stock config saved");
         }
     } else {
-        s_rt.retry_us = esp_timer_get_time() + RUNTIME_RETRY_US;
-        if (!s_rt.failing) {
-            s_rt.failing = true;
+        (void)pwr_retry_next(&s_rt.retry, PWR_RETRY_EV_DONE, false, esp_timer_get_time());
+        if (!was_failing) {
             ESP_LOGW(TAG, "runtime checkpoint write failed: %s", esp_err_to_name(err));
             pd_log_event(PD_LOG_WARN, "Stock config not saved, retrying");
         }
@@ -598,52 +587,22 @@ static void runtime_flush(void)
 static void settings_retry_flush(void)
 {
     esp_err_t err; /* Result of the retry write. */
+    bool was_failing; /* Failing latch before this attempt. */
 
-    if (!s_sr.pending || esp_timer_get_time() < s_sr.retry_us) {
+    if (!pwr_retry_next(&s_sr, PWR_RETRY_EV_POLL, true, esp_timer_get_time())) {
         return;
     }
+    was_failing = s_sr.failing;
     err = pd_settings_flush();
     if (err == ESP_OK) {
-        s_sr.pending = false;
-        s_sr.failing = false;
+        (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_DONE, true, esp_timer_get_time());
         pd_log_event(PD_LOG_INFO, "Stock settings saved");
         return;
     }
-    s_sr.retry_us = esp_timer_get_time() + RUNTIME_RETRY_US;
-    if (!s_sr.failing) {
-        s_sr.failing = true;
+    (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_DONE, false, esp_timer_get_time());
+    if (!was_failing) {
         ESP_LOGW(TAG, "stock settings write failed: %s", esp_err_to_name(err));
         pd_log_event(PD_LOG_WARN, "Stock settings not saved, retrying");
-    }
-}
-
-/**
- * Writes the zero record of a stock Touch energy reset. The RAM total and the published value already read zero, so a
- * failed write only delays durability and is retried; the accumulator keeps counting from its new baseline. Owner task
- * only.
- */
-static void energy_reset_flush(void)
-{
-    pwr_write_plan_t plan; /* Reset plan (value zero). */
-    bool ok;               /* True after the commit. */
-
-    if (!s_er.pending || esp_timer_get_time() < s_er.retry_us) {
-        return;
-    }
-    plan = pwr_persist_energy_reset_plan(&s_ps);
-    ok = nvs_write_plan(&plan);
-    pwr_persist_complete(&s_ps, &plan, ok, esp_timer_get_time()); /* No second accumulator reset: it keeps counting. */
-    if (ok) {
-        s_er.pending = false;
-        s_er.failing = false;
-        pd_log_event(PD_LOG_INFO, "Energy total reset");
-        return;
-    }
-    s_er.retry_us = esp_timer_get_time() + RUNTIME_RETRY_US;
-    if (!s_er.failing) {
-        s_er.failing = true;
-        ESP_LOGW(TAG, "energy reset record not saved; retrying");
-        pd_log_event(PD_LOG_ERROR, "Energy reset not saved, retrying");
     }
 }
 
@@ -677,14 +636,15 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
     if (fx->settings_apply) {
         s_settings_save_ok = save_settings(&fx->settings, fx->settings_kind, true);
         if (s_settings_save_ok) {
-            s_sr.pending = false; /* A successful save wrote the whole record, so an earlier failure is durable too. */
-            s_sr.failing = false;
+            /* A successful save wrote the whole record, so an earlier failure is durable too. */
+            (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_CLEAR, true, now);
         } else if (fx->settings_stock) {
             /* A failed stock write must not roll the accepted value back: the store takes it in RAM and marks the record
              * dirty, so a later sparse save builds on it and the retry writes it. */
             if (save_settings(&fx->settings, fx->settings_kind, false)) {
-                s_sr.pending = true;
-                s_sr.retry_us = esp_timer_get_time() + RUNTIME_RETRY_US;
+                /* The save just failed: wait one interval without an immediate retry attempt. */
+                (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_REQUEST, true, now);
+                (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_DEFER, true, now);
             }
         }
         /* Whatever the store holds now is the truth: it drops a failed native change and takes a sibling field that the
@@ -699,21 +659,18 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
     }
     if (fx->energy_reset_touch) {
         /* Stock cmd 5: the one live RAM total reads zero at once, so every client sees it before the record write. The
-         * zero record is queued; a failed write delays durability only, and the accumulator keeps counting. */
+         * zero record is armed in the scheduler; a failed write delays durability only. */
         pwr_energy_reset(&s_m.energy);
         pwr_meter_publish_energy(&s_m);
-        s_er.pending = true;
-        s_er.failing = false;
-        s_er.retry_us = now;
+        pwr_persist_energy_reset(&s_ps, now);
+        (void)pwr_retry_next(&s_er, PWR_RETRY_EV_REQUEST, true, now);
+        s_er_ram_cleared = true;
     }
     if (fx->energy_reset) {
-        pwr_write_plan_t plan = pwr_persist_energy_reset_plan(&s_ps); /* Reset plan (value zero). */
-        bool ok = nvs_write_plan(&plan);                              /* True after the commit. */
-
-        pwr_persist_complete_energy_reset(&s_ps, &s_m.energy, ok, now);
-        pwr_meter_publish_energy(&s_m);
-        s_energy_reset_ok = ok;
-        pd_log_event(ok ? PD_LOG_INFO : PD_LOG_ERROR, ok ? "Energy total reset" : "Energy reset not saved, total unchanged");
+        /* One writer owns the energy key: the armed plan runs in the flush loop before the result returns. */
+        pwr_persist_energy_reset(&s_ps, now);
+        (void)pwr_retry_next(&s_er, PWR_RETRY_EV_REQUEST, true, now);
+        s_er_ram_cleared = false; /* Native reset: RAM clears only when the zero record is durable. */
     }
     switch (fx->log) {
     case PWR_LOG_RELAY:
@@ -783,7 +740,16 @@ static void flush_persist(void)
             return;
         }
         ok = nvs_write_plan(&plan);
-        pwr_persist_complete(&s_ps, &plan, ok, esp_timer_get_time());
+        if (plan.kind == PWR_WRITE_ENERGY_RESET) {
+            /* A Touch reset cleared RAM when it applied: energy counted since then is kept, not reset again. */
+            pwr_persist_complete_energy_reset(&s_ps, &s_m.energy, s_er_ram_cleared, ok, esp_timer_get_time());
+            if (ok) {
+                s_er_ram_cleared = false;
+            }
+            pwr_meter_publish_energy(&s_m);
+        } else {
+            pwr_persist_complete(&s_ps, &plan, ok, esp_timer_get_time());
+        }
         safety_pass(NULL);
         if (!ok) {
             pwr_write_plan_t again = pwr_persist_due(&s_ps, esp_timer_get_time(), s_l.ota); /* Plan after the failure. */
@@ -791,6 +757,33 @@ static void flush_persist(void)
             if (again.kind == plan.kind && again.generation == plan.generation) {
                 return; /* The same plan is due again: leave it to the next iteration. */
             }
+        }
+    }
+}
+
+/**
+ * Completes an armed energy reset after the flush loop ran: durable when the armed plan retired, waiting
+ * otherwise. Logs once per failing streak. Owner task only.
+ */
+static void energy_reset_complete(void)
+{
+    bool ok;          /* True when the armed plan retired. */
+    bool was_failing; /* Failing latch before this completion. */
+
+    if (s_er.state == PWR_RETRY_IDLE) {
+        return;
+    }
+    ok = !pwr_persist_energy_reset_pending(&s_ps);
+    was_failing = s_er.failing;
+    (void)pwr_retry_next(&s_er, PWR_RETRY_EV_DONE, ok, esp_timer_get_time());
+    if (ok) {
+        s_energy_reset_ok = true;
+        pd_log_event(PD_LOG_INFO, "Energy total reset");
+    } else {
+        s_energy_reset_ok = false;
+        if (!was_failing) {
+            ESP_LOGW(TAG, "energy reset record not saved; retrying");
+            pd_log_event(PD_LOG_ERROR, "Energy reset not saved, retrying");
         }
     }
 }
@@ -1043,7 +1036,7 @@ static void touch_record_apply(const pwr_touch_action_t *a)
     (void)pd_settings_replace_wifi(ssid, password, &applied); /* Changed credentials replace a saved network. */
     s_rec_gen++;
     s_rec.generation = s_rec_gen;
-    s_rec.pending = true;
+    (void)pwr_retry_next(&s_rec.retry, PWR_RETRY_EV_REQUEST, true, esp_timer_get_time());
     pd_net_touch_record_apply(s_rec.generation, ssid, password, channel); /* The network owner needs the password. */
     memset(password, 0, sizeof(password)); /* The password never stays in owner storage after the call. */
     pd_log_event(PD_LOG_INFO, "Touch link record accepted, applying its network");
@@ -1055,15 +1048,15 @@ static void touch_record_poll(void)
     pwr_touch_owner_fx_t fx; /* Effects of the completion. */
     int64_t now;             /* Time of the completion. */
 
-    if (!s_rec.pending) {
+    if (s_rec.retry.state == PWR_RETRY_IDLE) {
         return;
     }
     pd_net_touch_status(&s_record_net);
     if (!s_record_net.record_done || s_record_net.record_generation != s_rec.generation) {
         return;
     }
-    s_rec.pending = false;
     now = esp_timer_get_time();
+    (void)pwr_retry_next(&s_rec.retry, PWR_RETRY_EV_DONE, true, now); /* The driver result ends the wait. */
     memset(&fx, 0, sizeof(fx));
     pwr_touch_record_applied(s_record_net.record_ok, now, &fx); /* Only a success lets the link send the reply. */
     touch_adapter_fx(&fx, now);
@@ -1415,8 +1408,11 @@ static pwr_result_t exec_command(const pwr_command_t *cmd)
     } else if (res.status == 200 && cmd->kind == PWR_CMD_TOUCH_UNBIND) {
         res = touch_exec_unbind();
     }
-    if (pwr_command_commit_first(res, &fx)) {
-        flush_persist(); /* An off change commits before the result returns. */
+    if (pwr_command_commit_first(res, &fx) || fx.energy_reset || fx.energy_reset_touch) {
+        flush_persist(); /* An off change and an armed reset run in the one scheduler before the result returns. */
+    }
+    if (fx.energy_reset || fx.energy_reset_touch) {
+        energy_reset_complete();
     }
     res = pwr_command_final_result(res, &fx, pwr_persist_relay_ok(&s_ps), s_energy_reset_ok, s_settings_save_ok);
     if (cmd->source == PWR_SRC_TOUCH && res.status != 200 && res.status != 202) {
@@ -1567,8 +1563,8 @@ static void iteration(void)
     } else {
         safety_pass(NULL);
     }
-    energy_reset_flush(); /* The queued zero record writes after the meter update that follows its RAM reset. */
     flush_persist();
+    energy_reset_complete(); /* A Touch reset armed by apply_fx retires here; the command path already completed it. */
     runtime_flush();
     settings_retry_flush();
 

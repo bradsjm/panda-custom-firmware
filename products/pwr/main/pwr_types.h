@@ -212,6 +212,33 @@ typedef enum {
     PWR_REASON_TOUCH_ERASE_PENDING /**< Runtime unbound, but the peer record removal is pending (503). */
 } pwr_reason_t;
 
+/** Phase of one deferred owner write (E6). Four owners share it: the runtime checkpoint, the settings retry,
+ * the energy reset, and the Touch record wait. */
+typedef enum {
+    PWR_RETRY_IDLE = 0, /**< Nothing outstanding. */
+    PWR_RETRY_DUE,      /**< Work waits; the owner attempts it at once. */
+    PWR_RETRY_WAIT      /**< The latest attempt failed; the owner waits for due_us. */
+} pwr_retry_state_t;
+
+/** Events of one deferred owner write. */
+typedef enum {
+    PWR_RETRY_EV_REQUEST, /**< New work arrived; due at once, coalescing with work already held. */
+    PWR_RETRY_EV_DEFER,   /**< The work is known-bad without an attempt; wait one interval. */
+    PWR_RETRY_EV_POLL,    /**< Ask whether to attempt now; WAIT becomes DUE once due_us passes. */
+    PWR_RETRY_EV_DONE,    /**< An attempt finished; ok says it succeeded. */
+    PWR_RETRY_EV_CLEAR    /**< The work is durable another way; drop it silently. */
+} pwr_retry_event_t;
+
+/** Wait after a failed attempt or a deferred arm, in microseconds. One interval serves every owner. */
+#define PWR_RETRY_WAIT_US 5000000LL
+
+/** One deferred owner write: its phase, its due time, and its once-only failure log latch. */
+typedef struct {
+    pwr_retry_state_t state; /**< Phase. */
+    int64_t due_us;          /**< Earliest attempt time while DUE or RETRY_WAIT. */
+    bool failing;            /**< The latest attempt failed; the owner logged it once. */
+} pwr_retry_t;
+
 /** Result of one command. status is 200, 202, 400, 404, 409, or 503. */
 typedef struct {
     uint16_t status;      /**< HTTP status. */
@@ -315,7 +342,6 @@ typedef struct {
     bool usb1;                     /**< Commanded USB1 level; equals the pin after a successful write. */
     bool ota;                      /**< OTA gate. */
     pwr_countdown_t countdown;     /**< The one stock countdown; its duration stays in settings.countdown_s. */
-    uint32_t pause_reasons;        /**< PWR_PAUSE_* bits set by the producers. */
     bool lockout;                  /**< RAM trip latch. */
     pwr_trip_record_t trip;        /**< Latched trip, valid while lockout. */
     bool trip_known;               /**< True when trip holds a real record (false for an unreadable record). */
@@ -425,6 +451,8 @@ typedef struct {
     bool energy_valid;      /**< False when the stored record is unreadable, until an explicit reset. */
     uint64_t energy_reported_mwh; /**< Last committed total. */
     uint64_t energy_ram_mwh; /**< Latest RAM total. */
+    bool energy_reset_pending; /**< An explicit zero write waits in the scheduler (E5); the only energy writer. */
+    int64_t energy_reset_due_us; /**< Earliest time of the pending zero write. */
     int64_t energy_last_ok_us; /**< Time of the last successful write or boot. */
     int64_t energy_last_attempt_us; /**< Time of the last attempt, successful or not. */
     bool energy_attempted;  /**< True after the first attempt. */
@@ -442,8 +470,8 @@ typedef enum {
     PWR_TOUCH_DISABLED = 0, /**< No peer and no radio resources. */
     PWR_TOUCH_BINDING,      /**< Bind window: the radio steps through the legal channels and advertises. */
     PWR_TOUCH_HELLO,        /**< Encrypted peer installed, handshake until the first poll. */
-    PWR_TOUCH_LINKED,       /**< The peer polls and the link is supervised. */
-    PWR_TOUCH_LOST          /**< No admitted peer frame for 10 s; the peer is kept. */
+    PWR_TOUCH_LINKED,       /**< Linked and alive: the peer polls and the link is supervised. */
+    PWR_TOUCH_LOST          /**< Linked and not alive: no admitted peer frame for 10 s; the peer is kept. */
 } pwr_touch_state_t;
 
 /** Stable error classes of the Touch link. The text is in pwr_touch_error_text. */
