@@ -33,14 +33,16 @@ static const pd_product_t k_product = {
 
 /**
  * Drives one output pin to its off level and then makes it an output. The level goes into the output register first,
- * so the pin drives the off level from the moment it becomes an output. Returns true when every step succeeded.
+ * so the pin drives the off level from the moment it becomes an output. The input buffer stays on so gpio_get_level
+ * returns the driven level: the Touch status bytes 40 and 43 report these live pin readings, as the stock firmware does.
+ * Returns true when every step succeeded.
  */
 static bool output_off(gpio_num_t pin, int off_level, const char *name)
 {
-    /* Pin configuration: plain output, no pull, no interrupt. */
+    /* Pin configuration: output with the input buffer on (readable level), no pull, no interrupt. */
     const gpio_config_t cfg = {
         .pin_bit_mask = 1ULL << pin,
-        .mode = GPIO_MODE_OUTPUT,
+        .mode = GPIO_MODE_INPUT_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,

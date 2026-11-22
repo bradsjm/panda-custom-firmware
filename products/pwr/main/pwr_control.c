@@ -1583,6 +1583,10 @@ static void publish_snapshot(bool force)
     bool changed;                       /* True when a visible field changed. */
 
     pwr_snapshot_build(&s_l, &s_p, &s_ps, &s_m.energy, &s_m.view, now, &next);
+    /* The web UI and Home Assistant report the same live pin readings as Touch status bytes 40 and 43, as the stock
+     * /get_state does (power_state = GPIO7 != 1, usb_state = GPIO18 == 1), so every client shows one output state. */
+    next.relay = gpio_get_level(PWR_PIN_RELAY) != 1;
+    next.usb1 = gpio_get_level(PWR_PIN_USB1) == 1;
     pwr_touch_snapshot(&next.touch, now);
     xSemaphoreTake(s_snap_lock, portMAX_DELAY);
     prev = s_snap;

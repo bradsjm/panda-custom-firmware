@@ -3,7 +3,7 @@
 # Panda PWR firmware. ESP-IDF v5.5.5, target esp32c2. Shared code lives in ../../components.
 cmake_minimum_required(VERSION 3.16)
 # App version stored in the image header. It is the only firmware version source.
-set(PROJECT_VER "0.1.13")
+set(PROJECT_VER "0.1.14")
 # Product family of the shared core: power builds no light, printer, or audio code. tools/build.sh reads this line.
 set(PD_FAMILY power)
 # Shared components of all Panda products.
