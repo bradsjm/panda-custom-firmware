@@ -76,7 +76,7 @@ void pwr_button_service(int64_t now_us)
     switch (act) {
     case PWR_BUTTON_TOGGLE:
         pd_log_event(PD_LOG_INFO, "Button: short press");
-        pd_ext_button_short(); /* Toggles the relay with source BUTTON through the owner queue. */
+        pd_ext_button_short(); /* Toggles the relay with source BUTTON through the one ordered owner ring. */
         break;
     case PWR_BUTTON_BIND_HOLD:
         pd_log_event(PD_LOG_INFO, "Button: two-second hold, Touch bind or unbind");

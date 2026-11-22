@@ -26,7 +26,8 @@ typedef struct {
     pwr_logic_t l;
     pwr_protect_t p;
     pwr_persist_state_t ps;
-    pwr_hub_t hub;
+    pwr_event_ring_t events;
+    pwr_ticket_pool_t tickets;
     pwr_energy_t e;
     pwr_meter_view_t mv;
     pwr_settings_t cfg;
@@ -49,6 +50,14 @@ typedef struct {
 } sim_t;
 
 static void sim_apply(sim_t *s, const pwr_effects_t *fx);
+
+/* Copies the one store into the logic cache the way the owner does before each event and each safety pass. */
+static void sim_settings_refresh(sim_t *s)
+{
+    if (pwr_logic_settings_refresh(&s->l, &s->cfg)) {
+        pwr_protect_reconfigure(&s->p, &s->l.settings.protect, s->now);
+    }
+}
 
 /* Boots the simulator from the fake NVS. Time continues from s->now. */
 static void sim_boot(sim_t *s, bool safe_mode, bool init_failed)
@@ -80,8 +89,8 @@ static void sim_boot(sim_t *s, bool safe_mode, bool init_failed)
     pwr_logic_init(&s->l, &s->cfg, &r, s->now);
     pwr_persist_init(&s->ps, &r, s->now);
     pwr_protect_init(&s->p, &s->cfg.protect, s->now);
-    pwr_hub_init(&s->hub);
-    pwr_hub_set_trip_generation(&s->hub, s->l.admission_epoch);
+    pwr_event_ring_init(&s->events);
+    pwr_ticket_pool_init(&s->tickets);
     pwr_energy_init(&s->e, PWR_ENERGY_UNKNOWN);
     s->e.total_mwh = s->ps.energy_ram_mwh;
     pwr_meter_view_init(&s->mv);
@@ -112,7 +121,6 @@ static void sim_new(sim_t *s)
 /* Applies the effects of one logic call: GPIO first, then persistence, then publish. */
 static void sim_apply(sim_t *s, const pwr_effects_t *fx)
 {
-    pwr_hub_set_trip_generation(&s->hub, s->l.admission_epoch); /* Published after every logic call, as the adapter does (tested by test_emergency_during_lockout_invalidates_queued_on). */
     if (fx->relay_apply) {
         if (fx->relay_on != s->gpio_relay) {
             if (fx->relay_on) s->relay_on_events++; else s->relay_off_events++;
@@ -125,7 +133,6 @@ static void sim_apply(sim_t *s, const pwr_effects_t *fx)
     }
     if (fx->persist_trip_set) {
         pwr_persist_trip_set(&s->ps, &fx->trip_record, s->now);
-        pwr_hub_set_trip_generation(&s->hub, s->l.admission_epoch);
         s->last_trip_check = fx->trip_record.check;
     }
     if (fx->persist_trip_clear) {
@@ -135,8 +142,21 @@ static void sim_apply(sim_t *s, const pwr_effects_t *fx)
         pwr_persist_relay_changed(&s->ps, fx->relay_on, s->now);
     }
     if (fx->settings_apply) {
-        s->cfg = fx->settings;
+        /* The owner saves one sparse field group, so a sibling field that another writer changed stays. */
+        switch (fx->settings_kind) {
+        case PWR_CMD_FOLLOW_SET:
+            s->cfg.usb1_follow = fx->settings.usb1_follow;
+            break;
+        case PWR_CMD_DURATION_SET:
+            s->cfg.countdown_s = fx->settings.countdown_s;
+            break;
+        case PWR_CMD_AUTO_OFF_SET:
+        default:
+            s->cfg.auto_off = fx->settings.auto_off;
+            break;
+        }
         s->settings_saves++;
+        sim_settings_refresh(s); /* The owner adopts what the store accepted; a failed write would revert here. */
     }
     if (fx->profile_reset) {
         pwr_protect_profile_reset(&s->p);
@@ -199,7 +219,7 @@ static void sim_flush(sim_t *s, bool ota)
     }
 }
 
-/* Executes one command that the hub handed out, with persistence and result rules. Returns the result. */
+/* Executes one command event, with persistence and result rules. Returns the result. */
 static pwr_result_t sim_exec(sim_t *s, const pwr_command_t *cp)
 {
     pwr_result_t res = {0, PWR_REASON_OK};
@@ -216,23 +236,123 @@ static pwr_result_t sim_exec(sim_t *s, const pwr_command_t *cp)
     s->writes_relay_at_result = s->writes_relay;
     s->relay_present_at_result = s->nvs.relay_present;
     s->relay_val_at_result = s->nvs.relay_val;
-    pwr_hub_finish(&s->hub, &c, res);
     sim_flush(s, s->l.ota);
     return res;
 }
 
-/* Submits a command through the hub and runs it at once, as one owner iteration would. Returns the result. */
+/* Pushes one native command event with the admission epoch observed now. */
+static bool sim_push_cmd(sim_t *s, pwr_cmd_kind_t kind, pwr_cmd_source_t src, bool on, uint32_t seconds,
+                         bool have_seconds)
+{
+    pwr_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_COMMAND;
+    ev.epoch = s->l.admission_epoch;
+    ev.arrival_us = s->now;
+    ev.ticket = PWR_TICKET_NONE;
+    ev.payload.command.kind = kind;
+    ev.payload.command.source = src;
+    ev.payload.command.on = on;
+    ev.payload.command.seconds = seconds;
+    ev.payload.command.have_seconds = have_seconds;
+    ev.payload.command.observed_trip_generation = s->l.admission_epoch;
+    return pwr_event_ring_push(&s->events, &ev);
+}
+
+/* Commits one settings record the way an external writer does. The store is the only copy and no event is admitted: the
+ * owner reads it at the next refresh. */
+static bool sim_settings_write(sim_t *s, const pwr_settings_t *next)
+{
+    s->cfg = *next;
+    return true;
+}
+
+/* Admits one payload-free explicit duration event, as the settings store hook does. */
+static bool sim_push_duration(sim_t *s)
+{
+    pwr_event_t ev;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_DURATION_SET;
+    ev.epoch = s->l.admission_epoch;
+    ev.arrival_us = s->now;
+    ev.ticket = PWR_TICKET_NONE;
+    return pwr_event_ring_push(&s->events, &ev);
+}
+
+/* Admits one OTA gate request (active) or release at the ring tail, as the OTA caller does. */
+static bool sim_push_ota(sim_t *s, bool active)
+{
+    pwr_event_t ev;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_OTA;
+    ev.ota_active = active;
+    ev.epoch = s->l.admission_epoch;
+    ev.arrival_us = s->now;
+    ev.ticket = PWR_TICKET_NONE;
+    return pwr_event_ring_push(&s->events, &ev);
+}
+
+/* Pops the oldest event. */
+static bool sim_next(sim_t *s, pwr_event_t *ev)
+{
+    return pwr_event_ring_pop(&s->events, ev);
+}
+
+/* Applies one event the way the owner does: commands and settings in ring order. Returns the result. */
+static pwr_result_t sim_event(sim_t *s, const pwr_event_t *ev)
+{
+    pwr_effects_t fx;
+    pwr_result_t res = {200, PWR_REASON_OK};
+
+    sim_settings_refresh(s); /* Every event applies with the store's committed settings. */
+    switch (ev->kind) {
+    case PWR_EVENT_COMMAND:
+        return sim_exec(s, &ev->payload.command);
+    case PWR_EVENT_DURATION_SET:
+        /* Payload free: the time left reloads from the duration the event refresh just copied from the store. */
+        memset(&fx, 0, sizeof(fx));
+        pwr_logic_countdown_duration(&s->l, s->l.settings.countdown_s, &fx);
+        fx.runtime_save = true;
+        sim_apply(s, &fx);
+        return res;
+    case PWR_EVENT_OTA:
+        pwr_logic_pause(&s->l, PWR_PAUSE_OTA, ev->ota_active, s->now);
+        return res;
+    case PWR_EVENT_EMERGENCY:
+        pwr_logic_emergency_request(&s->l);
+        memset(&fx, 0, sizeof(fx));
+        pwr_logic_tick(&s->l, s->now, &fx);
+        s->last_fx = fx;
+        sim_apply(s, &fx);
+        return res;
+    case PWR_EVENT_TOUCH_RX:
+    case PWR_EVENT_TOUCH_HTTP_FRAME:
+    case PWR_EVENT_TOUCH_HTTP_STATUS:
+    default:
+        return res;
+    }
+}
+
+/* Submits a command event and runs it at once, as one owner iteration would. Returns the result. */
+static pwr_result_t sim_cmd_seconds(sim_t *s, pwr_cmd_kind_t kind, pwr_cmd_source_t src, bool on, uint32_t seconds,
+                                    bool have_seconds)
+{
+    pwr_event_t ev;
+    if (!sim_push_cmd(s, kind, src, on, seconds, have_seconds)) {
+        return pwr_result_make(503, PWR_REASON_BUSY);
+    }
+    if (!sim_next(s, &ev)) {
+        return pwr_result_make(503, PWR_REASON_BUSY);
+    }
+    return sim_event(s, &ev);
+}
+
+/* Submits a command and runs it at once; a nonzero countdown seconds value carries an explicit duration. */
 static pwr_result_t sim_cmd(sim_t *s, pwr_cmd_kind_t kind, pwr_cmd_source_t src, bool on, uint32_t seconds)
 {
-    pwr_result_t rej;
-    pwr_command_t c;
-    if (!pwr_hub_submit(&s->hub, kind, src, on, seconds, s->now, PWR_SLOT_NONE, 0, &rej)) {
-        return rej;
-    }
-    if (!pwr_hub_next(&s->hub, s->now, &c)) {
-        return pwr_result_make(503, PWR_REASON_EXPIRED);
-    }
-    return sim_exec(s, &c);
+    return sim_cmd_seconds(s, kind, src, on, seconds, kind == PWR_CMD_COUNTDOWN_START && seconds != 0);
 }
 
 /* One owner iteration at the current time with an optional new sample. */
@@ -242,6 +362,7 @@ static void sim_iter(sim_t *s, const pwr_sample_t *sample)
     pwr_effects_t fx;
     memset(&req, 0, sizeof(req));
     if (s->l.ready) {
+        sim_settings_refresh(s); /* The safety pass reads the store first. */
         if (sample != NULL) {
             pwr_protect_sample(&s->p, sample, s->gpio_relay, s->now, &req);
         }
@@ -256,9 +377,12 @@ static void sim_iter(sim_t *s, const pwr_sample_t *sample)
         pwr_logic_tick(&s->l, s->now, &fx);
         sim_apply(s, &fx);
         {
-            pwr_command_t c;
-            while (pwr_hub_next(&s->hub, s->now, &c)) {   /* The owner drains its queue after the trip checks. */
-                sim_exec(s, &c);
+            pwr_event_t ev;
+            unsigned applied; /* Events applied by this pass. */
+
+            /* The owner applies at most one budget of events, then services the meter, protection, and publication. */
+            for (applied = 0; applied < PWR_EVENT_DRAIN_BUDGET && sim_next(s, &ev); applied++) {
+                sim_event(s, &ev);
             }
         }
     }

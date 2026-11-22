@@ -43,14 +43,13 @@ extern bool fake_tail_zero;
 extern uint8_t fake_frame_copy[HTTPD_TEST_FRAME];
 extern uint8_t stub_status[PWR_TOUCH_STATUS_FRAME];
 extern unsigned fake_status_calls;
-extern unsigned fake_contact_calls;
-extern bool fake_status_after_contact;
 extern pwr_result_t fake_cmd_results[8];
 extern unsigned fake_cmd_result_count;
 extern pwr_cmd_kind_t fake_cmd_kind[8];
 extern pwr_cmd_source_t fake_cmd_source[8];
 extern bool fake_cmd_on[8];
 extern uint32_t fake_cmd_seconds[8];
+extern bool fake_cmd_seconds_set[8];
 extern unsigned fake_cmd_count;
 extern pwr_result_t fake_emergency_result;
 extern unsigned fake_emergency_calls;
@@ -90,8 +89,6 @@ static void reset(httpd_req_t *req)
     fake_tail_zero = true;
     memset(fake_frame_copy, 0, sizeof(fake_frame_copy));
     fake_status_calls = 0;
-    fake_contact_calls = 0;
-    fake_status_after_contact = false;
     fake_cmd_result_count = 0;
     memset(fake_cmd_results, 0, sizeof(fake_cmd_results));
     fake_cmd_count = 0;
@@ -457,9 +454,7 @@ static void test_get_wire(void)
     CHECK(memcmp(req.wire, expected, head) == 0);
     CHECK(memcmp(req.wire + head, stub_status, PWR_TOUCH_STATUS_FRAME) == 0);
     CHECK(req.hdr_count == 0); /* No Cache-Control, Connection, Server, or Date. */
-    CHECK(fake_contact_calls == 1);
-    CHECK(fake_status_calls == 1);
-    CHECK(fake_status_after_contact);
+    CHECK(fake_status_calls == 1); /* The status barrier event is also the HTTP contact. */
 }
 
 /** A stopped owner still gets a 67-byte binary frame (the zero fallback), not an invented 500. */
@@ -493,7 +488,6 @@ static void test_get_method_405(void)
     CHECK(pd_ext_touch_get_power(&req) == ESP_FAIL);
     check_wire(&req, EXPECT_METHOD);
     CHECK(fake_status_calls == 0);
-    CHECK(fake_contact_calls == 0);
 }
 
 /* --------------------------------------------------------------------------------------- POST /api/command */
@@ -563,10 +557,10 @@ static void test_command_start_without_duration(void)
     CHECK(res.ok);
     CHECK(fake_cmd_count == 1);
     CHECK(fake_cmd_kind[0] == PWR_CMD_COUNTDOWN_START);
-    CHECK(fake_cmd_seconds[0] == 0);
+    CHECK(fake_cmd_seconds[0] == 0 && !fake_cmd_seconds_set[0]);
 }
 
-/** An explicit duration, including 0 and UINT32_MAX, is written before the start in the same admission order. */
+/** An explicit duration, including 0 and UINT32_MAX, travels in the one start event (E3). */
 static void test_command_start_with_duration(void)
 {
     pd_ext_command_result_t res; /* Result. */
@@ -574,23 +568,20 @@ static void test_command_start_with_duration(void)
     reset_unused();
     CHECK(run_command("countdown_start", "{\"seconds\":4294967295}", &res));
     CHECK(res.ok);
-    CHECK(fake_cmd_count == 2);
-    CHECK(fake_cmd_kind[0] == PWR_CMD_DURATION_SET);
-    CHECK(fake_cmd_seconds[0] == 4294967295u);
+    CHECK(fake_cmd_count == 1);
+    CHECK(fake_cmd_kind[0] == PWR_CMD_COUNTDOWN_START);
+    CHECK(fake_cmd_seconds[0] == 4294967295u && fake_cmd_seconds_set[0]);
     CHECK(fake_cmd_source[0] == PWR_SRC_WEB);
-    CHECK(fake_cmd_kind[1] == PWR_CMD_COUNTDOWN_START);
-    CHECK(fake_cmd_seconds[1] == 0);
 
     reset_unused();
     CHECK(run_command("countdown_start", "{\"seconds\":0}", &res));
     CHECK(res.ok);
-    CHECK(fake_cmd_count == 2);
-    CHECK(fake_cmd_kind[0] == PWR_CMD_DURATION_SET);
-    CHECK(fake_cmd_seconds[0] == 0);
-    CHECK(fake_cmd_kind[1] == PWR_CMD_COUNTDOWN_START);
+    CHECK(fake_cmd_count == 1);
+    CHECK(fake_cmd_kind[0] == PWR_CMD_COUNTDOWN_START);
+    CHECK(fake_cmd_seconds[0] == 0 && fake_cmd_seconds_set[0]);
 }
 
-/** A refused duration write stops the start, and an invalid "seconds" fails with 400 before any owner call. */
+/** A refused start reports the owner result, and an invalid "seconds" fails with 400 before any owner call. */
 static void test_command_start_bad_duration(void)
 {
     static const char *const bad[] = {"{\"seconds\":-1}", "{\"seconds\":1.5}", "{\"seconds\":4294967296}",
@@ -604,6 +595,7 @@ static void test_command_start_bad_duration(void)
     CHECK(run_command("countdown_start", "{\"seconds\":5}", &res));
     CHECK(!res.ok && res.status == 409u);
     CHECK(fake_cmd_count == 1);
+    CHECK(fake_cmd_kind[0] == PWR_CMD_COUNTDOWN_START && fake_cmd_seconds_set[0] && fake_cmd_seconds[0] == 5);
     for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         reset_unused();
         CHECK(run_command("countdown_start", bad[i], &res));

@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure control logic: relay, USB1, follow, countdown, trip latch and lockout, command execution, the command
- * queue with deadlines, the completion slots, and the state snapshot builder. No FreeRTOS, no GPIO, no NVS.
+ * Pure control logic: relay, USB1, follow, countdown, trip latch and lockout, command execution, the one ordered
+ * event ring, its applied-result tickets, and the state snapshot builder. No FreeRTOS, no GPIO, no NVS.
  * Output requests are fixed data in pwr_effects_t. The owner task applies them in this order: GPIO first,
  * then persistence, then publish.
- * Threading: nothing here locks. The queue and slot functions (pwr_hub_*) are called by producers and the owner
- * under one short caller-held lock. The pwr_logic_* functions run only in the owner task, except
+ * Threading: nothing here locks. The event-ring and ticket functions are called by producers and the owner under
+ * one short caller-held lock. The pwr_logic_* functions run only in the owner task, except
  * pwr_logic_emergency_request, which any task may call.
  * Owner: PWR logic. Contract: phase3-contract.md section 5, DESIGN.md sections 6.1 to 6.7.
  */
@@ -53,10 +53,13 @@ void pwr_logic_tick(pwr_logic_t *l, int64_t now_us, pwr_effects_t *fx);
 void pwr_logic_pause(pwr_logic_t *l, uint32_t reason, bool set, int64_t now_us);
 /** Latches a trip, switches the relay off, and records the effects into fx (not cleared here). Keeps the first latched reason. */
 void pwr_logic_trip(pwr_logic_t *l, const pwr_trip_request_t *req, int64_t now_us, pwr_effects_t *fx);
-/** Requests an emergency trip (P7). Any task may call it. It never waits for the queue. */
+/** Requests an emergency trip (P7). Any task may call it. It never waits for the ring. */
 void pwr_logic_emergency_request(pwr_logic_t *l);
-/** Applies a changed settings record that already passed the OTA gate. fx is cleared first. */
-void pwr_logic_apply_settings(pwr_logic_t *l, const pwr_settings_t *settings, int64_t now_us, pwr_effects_t *fx);
+/**
+ * Copies the power fields of the store into the logic cache. It is a plain read: it changes no output, no countdown
+ * value, and no follow coupling. Returns true when a field differs from the cached value.
+ */
+bool pwr_logic_settings_refresh(pwr_logic_t *l, const pwr_settings_t *settings);
 /** Stores a stock control value; >3 is an ignored successful no-op. */
 void pwr_logic_countdown_set(pwr_logic_t *l, uint8_t control, pwr_effects_t *fx);
 /** Sets duration and left without changing control or the second tick phase. */
@@ -73,67 +76,115 @@ void pwr_runtime_encode(const pwr_runtime_t *r, uint8_t out[PWR_RUNTIME_BLOB_LEN
 /** Decodes one runtime checkpoint; a short, other-version, or out-of-range blob is PWR_REC_MISSING or PWR_REC_ERROR. */
 pwr_rec_state_t pwr_runtime_decode(const uint8_t *data, size_t n, pwr_runtime_t *out);
 
-/** Phase of one completion slot. */
+/** Kinds of the one ordered owner event. Every producer uses one of these; the owner applies them in ring order. */
 typedef enum {
-    PWR_SLOT_FREE = 0,  /**< Unused. */
-    PWR_SLOT_RESERVED,  /**< Held by a producer, not queued yet. */
-    PWR_SLOT_QUEUED,    /**< Queued with a command. */
-    PWR_SLOT_EXECUTING, /**< The owner executes the command. */
-    PWR_SLOT_DONE       /**< Completed, result waiting for the waiter. */
-} pwr_slot_phase_t;
+    PWR_EVENT_TOUCH_RX = 0,     /**< One ESP-NOW receive from the Panda Touch. */
+    PWR_EVENT_TOUCH_HTTP_FRAME, /**< One fully received POST /cmd body. */
+    PWR_EVENT_TOUCH_HTTP_STATUS,/**< One GET /get_power status barrier; it is also the HTTP contact. */
+    PWR_EVENT_COMMAND,          /**< One native command from web, WebSocket, Home Assistant, or the button. */
+    PWR_EVENT_DURATION_SET,     /**< One explicit countdown duration write; it carries no value and reloads the stored duration. */
+    PWR_EVENT_OTA,              /**< One OTA gate request or release, in arrival order in its own reserved tail slot. */
+    PWR_EVENT_EMERGENCY         /**< One emergency off; the producer puts it at the head of the ring. */
+} pwr_event_kind_t;
 
-/** One completion slot. */
+/** Depth of the one ordered event ring: eight ordinary events, one reserved emergency head slot, and one reserved OTA tail slot. */
+#define PWR_EVENT_DEPTH 10
+/** Capacity for ordinary events: the two reserved slots of the emergency off and the OTA request stay outside it. */
+#define PWR_EVENT_NORMAL_DEPTH 8
+/** Capacity that includes the reserved OTA tail slot, so ordinary events cannot occupy it. */
+#define PWR_EVENT_OTA_DEPTH (PWR_EVENT_NORMAL_DEPTH + 1)
+/** Events one owner drain pass applies before it services the meter, protection, link timers, and publication again. */
+#define PWR_EVENT_DRAIN_BUDGET 4
+/** Bytes of one Touch payload: the largest declared AA payload and CRC position (259), zero padded. */
+#define PWR_EVENT_BYTES 260
+/** Ticket id of an event whose producer does not wait. */
+#define PWR_TICKET_NONE 0xFFFFu
+/** Number of applied-result tickets; one per ring position, because a ticket is held only while its event waits. */
+#define PWR_TICKET_COUNT PWR_EVENT_DEPTH
+
+/** One ordered event. Every payload is by value; no pointer to a producer survives the admission call. */
 typedef struct {
-    pwr_slot_phase_t phase; /**< Phase. */
-    uint32_t generation;    /**< Incremented at every release, so a stale ticket cannot read a reused slot. */
-    bool waiter;            /**< True while a waiter still references the slot. */
-    pwr_result_t result;    /**< Result when phase is PWR_SLOT_DONE. */
-} pwr_slot_t;
+    pwr_event_kind_t kind;   /**< Event kind. */
+    uint64_t sequence;       /**< Admission order under the ring lock. The ring order is the application order. */
+    uint32_t epoch;          /**< Admission epoch at arrival, so a trip after the arrival refuses a stale Touch ON. */
+    int64_t arrival_us;      /**< Producer or callback time; never a command deadline. */
+    uint16_t ticket;         /**< Applied-result ticket, or PWR_TICKET_NONE. */
+    uint32_t ticket_generation; /**< Ticket generation at admission. */
+    uint8_t source[6];       /**< ESP-NOW transport source. */
+    uint8_t destination[6];  /**< ESP-NOW transport destination. */
+    uint8_t channel;         /**< Radio channel recorded at reception. */
+    int8_t rssi;             /**< Receive signal strength. */
+    uint32_t generation;     /**< Link generation published when the callback ran. */
+    uint16_t length;         /**< ESP-NOW message length. */
+    uint8_t frame_len;       /**< HTTP logical frame length: content_len & 0xff. */
+    bool ota_active;         /**< PWR_EVENT_OTA: true holds the gate, false releases it. */
+    union {
+        pwr_command_t command;  /**< PWR_EVENT_COMMAND payload. */
+        uint8_t bytes[PWR_EVENT_BYTES]; /**< PWR_EVENT_TOUCH_RX or PWR_EVENT_TOUCH_HTTP_FRAME bytes. */
+    } payload;
+} pwr_event_t;
 
-/** The command queue and completion slots. */
+/** The one ordered event ring. The caller serializes every access. */
 typedef struct {
-    pwr_slot_t slots[PWR_SLOT_COUNT];        /**< Completion slots. */
-    pwr_command_t q[PWR_QUEUE_DEPTH];        /**< Ring of queued commands. */
-    uint8_t q_head;                          /**< Index of the oldest command. */
-    uint8_t q_count;                         /**< Number of queued commands. */
-    uint64_t next_sequence;                  /**< Next admission sequence. */
-    uint32_t trip_generation;                /**< Admission epoch that new admissions observe (pwr_logic_t.admission_epoch). */
-} pwr_hub_t;
+    pwr_event_t items[PWR_EVENT_DEPTH]; /**< Events, oldest at head while count is positive. */
+    uint8_t head;                       /**< Index of the oldest event. */
+    uint8_t count;                      /**< Number of pending events. */
+    uint64_t next_sequence;             /**< Next admission sequence. */
+} pwr_event_ring_t;
 
-/** Outcome of one wait poll. */
+/** Phase of one applied-result ticket. */
 typedef enum {
-    PWR_WAIT_PENDING = 0, /**< Not complete and the wait time is not over: poll again. */
-    PWR_WAIT_DONE,        /**< Complete: *out holds the result and the slot was released. */
-    PWR_WAIT_TIMEOUT,     /**< Wait over: *out holds 202 pending or 503 expired and the waiter released its reference. */
-    PWR_WAIT_STALE        /**< The ticket does not match the slot: *out holds 503 expired. */
-} pwr_wait_t;
+    PWR_TICKET_FREE = 0, /**< Unused. A late completion with an old generation is ignored. */
+    PWR_TICKET_QUEUED,   /**< The event waits in the ring, or the owner applies it. */
+    PWR_TICKET_APPLIED   /**< The owner applied the event; the result waits for the waiter. */
+} pwr_ticket_state_t;
 
-/** Clears the hub. */
-void pwr_hub_init(pwr_hub_t *h);
-/** Sets the admission epoch that new admissions observe. The owner publishes pwr_logic_t.admission_epoch after every logic call and at boot. */
-void pwr_hub_set_trip_generation(pwr_hub_t *h, uint32_t generation);
-/** Reserves a slot for a waiting producer. Returns false when no slot is free. */
-bool pwr_hub_reserve(pwr_hub_t *h, uint16_t *slot, uint32_t *generation);
+/** One applied-result ticket. A producer waits only as long as its own transport allows, then releases it. */
+typedef struct {
+    pwr_ticket_state_t state; /**< Phase. */
+    uint32_t generation;      /**< Incremented at every release, so a stale waiter cannot read a reused ticket. */
+    pwr_result_t result;      /**< Result when state is PWR_TICKET_APPLIED. */
+    uint8_t status[PWR_TOUCH_STATUS_FRAME]; /**< Status barrier output when the ticket carries one. */
+} pwr_ticket_t;
+
+/** The applied-result tickets. The caller serializes every access. */
+typedef struct {
+    pwr_ticket_t items[PWR_TICKET_COUNT]; /**< Ticket storage. */
+} pwr_ticket_pool_t;
+
+/** Clears the event ring. */
+void pwr_event_ring_init(pwr_event_ring_t *r);
+/** Returns the slot limit of one event kind: ordinary events stop at PWR_EVENT_NORMAL_DEPTH, each reserved kind adds its slot. */
+unsigned pwr_event_ring_capacity(const pwr_event_t *ev);
+/** Appends one event at the tail and assigns its sequence. The kind decides how many slots it may use. */
+bool pwr_event_ring_push(pwr_event_ring_t *r, pwr_event_t *ev);
 /**
- * Releases a reservation that was never submitted, or the waiter reference of a slot. A completed or free
- * slot is reclaimed here only when the owner no longer references it.
+ * Puts one event at the head, so the owner applies it before the next queued event. An EMERGENCY may use the reserved
+ * head slot; any other kind uses its own capacity. Returns false when no slot is free for that kind.
  */
-void pwr_hub_release(pwr_hub_t *h, uint16_t slot, uint32_t generation);
+bool pwr_event_ring_push_front(pwr_event_ring_t *r, pwr_event_t *ev);
+/** Copies the oldest event out. Returns false when the ring is empty. */
+bool pwr_event_ring_pop(pwr_event_ring_t *r, pwr_event_t *out);
+/** Returns the number of pending events. */
+unsigned pwr_event_ring_count(const pwr_event_ring_t *r);
+
+/** Clears every ticket. */
+void pwr_ticket_pool_init(pwr_ticket_pool_t *p);
+/** Reserves a free ticket and returns its id and generation. Returns false when all tickets are in use. */
+bool pwr_ticket_reserve(pwr_ticket_pool_t *p, uint16_t *ticket, uint32_t *generation);
+/** Completes a queued ticket with one result. A stale ticket generation is ignored. */
+void pwr_ticket_complete(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation, pwr_result_t result);
+/** Completes a queued ticket with one 67-byte status frame. A stale ticket generation is ignored. */
+void pwr_ticket_complete_status(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation,
+                                const uint8_t frame[PWR_TOUCH_STATUS_FRAME]);
 /**
- * Admits a command. slot is PWR_SLOT_NONE for a producer that does not wait. Returns false with *rejected set to
- * 503 busy when the queue is full, and then releases the reservation. Sets the deadline 400 ms after now_us.
+ * Reads a ticket without releasing it. Returns PWR_TICKET_APPLIED once and copies the result, or
+ * PWR_TICKET_QUEUED while the owner still owes it. A stale id or generation returns PWR_TICKET_FREE.
  */
-bool pwr_hub_submit(pwr_hub_t *h, pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds,
-                    int64_t now_us, uint16_t slot, uint32_t generation, pwr_result_t *rejected);
-/** Pops the next command that has not expired. Expired commands complete with 503 and change nothing. Returns false when none. */
-bool pwr_hub_next(pwr_hub_t *h, int64_t now_us, pwr_command_t *out);
-/** Completes the command the owner executed. A late completion after the waiter left only reclaims the slot. */
-void pwr_hub_finish(pwr_hub_t *h, const pwr_command_t *cmd, pwr_result_t result);
-/** Polls the waiter of a submitted command at now_us. queued_at_us is the admission time of the command. */
-pwr_wait_t pwr_hub_wait(pwr_hub_t *h, uint16_t slot, uint32_t generation, int64_t queued_at_us, int64_t now_us,
-                        pwr_result_t *out);
-/** Returns the number of slots in use. */
-unsigned pwr_hub_slots_used(const pwr_hub_t *h);
+pwr_ticket_state_t pwr_ticket_peek(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation,
+                                   pwr_result_t *result, uint8_t *status_out);
+/** Releases a ticket after its waiter read the result or its transport wait ended. A stale generation is ignored. */
+void pwr_ticket_release(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation);
 
 /**
  * Builds the one coherent snapshot at now_us from the owner state. The energy value is the live accumulator total;

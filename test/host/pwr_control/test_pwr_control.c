@@ -6,20 +6,22 @@
  *
  * Contract: P5, P6, and P8 of the parity plan. One stock countdown (control 0..3, duration in settings.countdown_s,
  * stored left_s, one owner second tick); Touch actions apply the stock handler results and their RAM side effects
- * without the native follow coupling, deadlines, pause reasons, or flash rollback; the native command hub keeps its
- * 400 ms admission deadline and 500 ms waiter limit; the boot policy, the additive runtime checkpoint, the snapshot
- * projection, and the OTA gate behave as the plan states.
+ * without the native follow coupling, deadlines, pause reasons, or flash rollback; settings live only in the one store
+ * and the owner adopts them as a plain read; the one ordered event ring carries every producer and applies in arrival
+ * order, with an OTA request in its own tail slot and an emergency at the head; the boot policy, the additive runtime
+ * checkpoint, the snapshot projection, and the OTA gate behave as the plan states.
  *
  * Defects these tests catch: a second Touch timer or a relay/link gate on the tick, catch-up after a late wake, a
  * duration write that restarts the countdown or leaves left_s stale, a Touch ON that clears a lockout or syncs USB1
- * through follow, a native result changed by a later flash outcome, a runtime blob decoded from another version or
- * with an out-of-range control, a queue that expires or misroutes a native command, and a snapshot that computes the
- * remaining time instead of publishing the stored value.
+ * through follow, a settings refresh that replays the follow transition, a duration event that carries a stale value,
+ * a native result changed by a later flash outcome, a runtime blob decoded from another version or with an
+ * out-of-range control, a ring that reorders or expires a native command, an OTA request that jumps the ring, a
+ * ticket that leaks a result, and a snapshot that computes the remaining time instead of publishing the stored value.
  *
  * Why no stronger test covers it: the owner task, GPIO writes, NVS, ESP-NOW callbacks, and the HTTP/HA callers need
  * ESP-IDF or a device. These pure units are the whole decision layer that the host can run, so they are the deepest
- * reachable oracle. Native hub tests are kept beside the new non-expiring Touch-action tests; the two paths no longer
- * share a deadline. */
+ * reachable oracle. The event-ring tests cover arrival order, emergency priority, and the non-expiring ticket; the
+ * owner task itself stays device-only. */
 #include <string.h>
 
 #include "pwr_sim.h"
@@ -73,14 +75,45 @@ static void test_follow_mode(void)
     CHECK(r.status == 200 && !s.l.settings.usb1_follow);
     r = sim_cmd(&s, PWR_CMD_USB1_SET, PWR_SRC_WEB, false, 0);
     CHECK(r.status == 200 && !s.gpio_usb && s.gpio_relay);
-    /* A settings record changed from outside (POST /api/settings) re-syncs USB1 through apply_settings. */
-    {
-        pwr_settings_t c = s.l.settings;
-        pwr_effects_t fx;
-        c.usb1_follow = true;
-        pwr_logic_apply_settings(&s.l, &c, s.now, &fx);
-        CHECK(fx.usb1_apply && fx.usb1_on && s.l.usb1);
-    }
+}
+
+/* Justification. Invariant: a stock Touch selector 4 action stores the follow flag and nothing else; neither its save
+ * nor a later settings refresh moves USB1, also during an OTA. Defect it catches: a refresh or settings save that
+ * synthesizes the native follow transition, which switched USB1 on with the relay on and bypassed the OTA output gate.
+ * Why no stronger test covers it: the store and the owner task need ESP-IDF; the action, its save model, and the
+ * refresh are the deepest host oracle for this path. */
+static void test_touch_follow_is_store_only(void)
+{
+    sim_t s;
+    pwr_effects_t fx;
+    pwr_touch_action_t act;
+
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0); /* Relay on, USB1 still off. */
+    CHECK(s.gpio_relay && !s.gpio_usb);
+    memset(&act, 0, sizeof(act));
+    act.kind = PWR_TOUCH_ACT_FOLLOW;
+    act.on = true;
+    memset(&fx, 0, sizeof(fx));
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
+    CHECK(fx.settings_apply && fx.settings_stock && !fx.usb1_apply);
+    sim_apply(&s, &fx); /* The owner saves the flag and adopts the store. */
+    CHECK(s.cfg.usb1_follow && s.l.settings.usb1_follow);
+    CHECK(!s.gpio_usb && !s.l.usb1); /* The stock flag never drives the output. */
+    s.now += US(100);
+    sim_iter(&s, NULL); /* A later safety pass refreshes again and still moves nothing. */
+    CHECK(!s.gpio_usb && !s.l.usb1 && s.l.settings.usb1_follow);
+    /* The same action during an OTA stores the flag without passing the output gate. */
+    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
+    act.on = false;
+    memset(&fx, 0, sizeof(fx));
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
+    sim_apply(&s, &fx);
+    act.on = true;
+    memset(&fx, 0, sizeof(fx));
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
+    sim_apply(&s, &fx);
+    CHECK(s.cfg.usb1_follow && !s.gpio_usb && !s.l.usb1);
 }
 
 static void test_auto_off_is_stored_only_no_spontaneous_countdown(void)
@@ -110,9 +143,11 @@ static void test_countdown_setters(void)
     sim_t s;
     pwr_effects_t fx;
     fresh(&s);
-    s.l.settings.countdown_s = 60;
+    s.cfg.countdown_s = 60;
+    sim_settings_refresh(&s);
     memset(&fx, 0, sizeof(fx));
     pwr_logic_countdown_duration(&s.l, 90, &fx);
+    s.cfg.countdown_s = 90; /* The owner's duration save writes the store. */
     CHECK(s.l.settings.countdown_s == 90 && s.l.countdown.left_s == 90 && fx.publish);
     CHECK(s.l.countdown.control == 0);
     pwr_logic_countdown_set(&s.l, 1, &fx);
@@ -127,7 +162,8 @@ static void test_countdown_setters(void)
     pwr_logic_countdown_set(&s.l, 4, &fx);
     CHECK(s.l.countdown.control == 1 && s.l.countdown.left_s == 90); /* Above 3 is an ignored success. */
     /* Native command mapping: start keeps the stored left time, pause uses control 3, cancel reloads. */
-    s.l.settings.auto_off = true;
+    s.cfg.auto_off = true; /* The owner's sparse save of the stored gate. */
+    sim_settings_refresh(&s);
     CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 0).status == 200);
     CHECK(s.l.countdown.control == 1 && s.l.countdown.left_s == 90);
     CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_PAUSE, PWR_SRC_WEB, false, 0).status == 200);
@@ -142,10 +178,12 @@ static void test_countdown_tick_boundaries(void)
     pwr_effects_t fx;
     int64_t t0;
     fresh(&s);
+    s.cfg.auto_off = true;
     s.l.settings.auto_off = true;
     sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
     memset(&fx, 0, sizeof(fx));
     pwr_logic_countdown_duration(&s.l, 3, &fx);
+    s.cfg.countdown_s = 3;
     pwr_logic_countdown_set(&s.l, 1, &fx);
     t0 = s.l.countdown.next_tick_us;
     pwr_logic_tick(&s.l, t0 - 1, &fx);
@@ -170,6 +208,7 @@ static void test_countdown_zero_and_full_u32(void)
     sim_t s;
     pwr_effects_t fx;
     fresh(&s);
+    s.cfg.auto_off = true;
     s.l.settings.auto_off = true;
     sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
     memset(&fx, 0, sizeof(fx));
@@ -182,6 +221,7 @@ static void test_countdown_zero_and_full_u32(void)
     pwr_logic_countdown_duration(&s.l, UINT32_MAX, &fx);
     pwr_logic_countdown_set(&s.l, 1, &fx);
     pwr_logic_countdown_duration(&s.l, UINT32_MAX, &fx);
+    s.cfg.auto_off = true;
     s.l.settings.auto_off = true;
     pwr_logic_tick(&s.l, s.l.countdown.next_tick_us, &fx);
     CHECK(s.l.countdown.left_s == UINT32_MAX - 1u && s.l.relay);
@@ -240,6 +280,8 @@ static void test_countdown_cross_source(void)
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(s.l.countdown.control == 3 && s.l.countdown.left_s == 7 && s.l.settings.countdown_s == 7);
     CHECK(fx.settings_apply && fx.settings_kind == PWR_CMD_DURATION_SET && fx.settings_stock && fx.runtime_save);
+    sim_apply(&s, &fx); /* The owner saves the Touch duration to the store. */
+    CHECK(s.cfg.countdown_s == 7);
     CHECK(s.l.countdown.next_tick_us == s.l.countdown.next_tick_us);
     /* A Touch start resumes at the same left time, and a native cancel reloads from the duration. */
     act.kind = PWR_TOUCH_ACT_CD_CONTROL;
@@ -280,9 +322,10 @@ static void test_countdown_tick_matrix(void)
 }
 
 /* ---------------------------------------------------------------- OTA gate
- * Contract: the OTA gate refuses output changes and output settings while the countdown freezes; cancel, duration,
- * and profile reset stay allowed. Defect: an output command that passes during an upload, or accumulated OTA time
- * expiring the countdown on exit. Why no stronger test: the real handshake and flash checkpoint need a device. */
+ * Contract: one l->ota gate refuses every native command but the profile reset while the countdown freezes; the Touch
+ * stock list still refuses its output actions only. Defect: an output command that passes during an upload, or
+ * accumulated OTA time expiring the countdown on exit. Why no stronger test: the real handshake and flash checkpoint
+ * need a device. */
 
 static void test_ota_blocks_output_commands(void)
 {
@@ -299,9 +342,9 @@ static void test_ota_blocks_output_commands(void)
         r = sim_cmd(&s, PWR_CMD_FOLLOW_SET, PWR_SRC_WEB, true, 0); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
         r = sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_WEB, true, 0); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
         r = sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 5); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
-        r = sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_WEB, false, 0); CHECK(r.status == 200); /* Control is not an output. */
-        CHECK(s.l.countdown.control == 0);
-        sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 5);
+        r = sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_WEB, false, 0); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
+        CHECK(s.l.countdown.control == 1); /* The native gate refuses the whole command set but the profile reset. */
+        r = sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 5); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
         r = sim_cmd(&s, PWR_CMD_ENERGY_RESET, PWR_SRC_WEB, false, 0); CHECK(r.status == 409 && r.reason == PWR_REASON_OTA);
         CHECK(!s.last_fx.energy_reset && s.l.relay && !s.l.settings.usb1_follow && !s.l.settings.auto_off);
         r = sim_cmd(&s, PWR_CMD_PROFILE_RESET, PWR_SRC_WEB, false, 0); CHECK(r.status == 200 && s.last_fx.profile_reset);
@@ -352,7 +395,8 @@ static void test_all_relay_boot_modes_against_all_records(void)
                 CHECK(!s.l.boot_effects.persist_relay && !s.l.boot_effects.persist_trip_set && !s.l.boot_effects.persist_trip_clear);
                 CHECK(s.l.boot_effects.relay_apply && s.l.boot_effects.relay_on == want);
                 if (trip_states[ti] == PWR_REC_OK) {
-                    CHECK(s.l.trip_known && s.l.trip.check == PWR_CHECK_P1 && s.l.trip_generation == 4 && s.hub.trip_generation == 4);
+                    CHECK(s.l.trip_known && s.l.trip.check == PWR_CHECK_P1 && s.l.trip_generation == 4 &&
+                      s.l.admission_epoch == 4);
                 }
                 if (trip_states[ti] == PWR_REC_ERROR) {
                     CHECK(!s.l.trip_known && s.l.trip.check == PWR_CHECK_P4 && s.l.trip_generation == 1);
@@ -403,222 +447,377 @@ static void test_safe_mode_and_init_failure(void)
     }
 }
 
-/* ---------------------------------------------------------------- command queue and deadlines
- * Contract: the native hub keeps depth 8, a 400 ms admission deadline, a 500 ms waiter limit, generation-matched
- * slots, and exact result routing. Defect: a native command that expires late, leaks a slot to a later waiter, or is
- * lost or duplicated. Why no stronger test: the owner task and the HTTP/HA waiters need ESP-IDF; the hub is the
- * shared native queue decision, and the separate Touch ingress has no deadline by design. */
+/* ---------------------------------------------------------------- one ordered event ring and one ticket
+ * Contract: every producer appends one event to the same ring; the owner applies in ring order, an OTA request uses its
+ * own reserved tail slot, an emergency goes to the head in its own reserved slot, one drain pass stops at
+ * PWR_EVENT_DRAIN_BUDGET, and one ticket type has no deadline. Defect: a second stream that reorders Touch, web, HA,
+ * button, settings, or OTA; an OTA request applied before an earlier command or lost on a full ring; an emergency that
+ * waits for ordinary capacity; an unbounded drain that delays protection; a command that expires after a slow owner;
+ * or a ticket that leaks a result to a later waiter. Why no stronger test: the owner task, the locks, and the
+ * HTTP/HA transports need ESP-IDF; the ring and its ticket are the whole ordering and completion decision. */
 
-static void test_queue_depth_8(void)
+static void test_event_ring_arrival_order(void)
 {
-    pwr_hub_t h;
-    pwr_result_t rej;
-    pwr_command_t c;
-    pwr_hub_init(&h);
-    for (int i = 0; i < PWR_QUEUE_DEPTH; i++) {
-        CHECK(pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(10), PWR_SLOT_NONE, 0, &rej));
+    static const pwr_event_kind_t kinds[] = {
+        PWR_EVENT_TOUCH_RX,     PWR_EVENT_TOUCH_HTTP_FRAME, PWR_EVENT_TOUCH_HTTP_STATUS, PWR_EVENT_COMMAND,
+        PWR_EVENT_OTA,          PWR_EVENT_DURATION_SET};
+    static const pwr_cmd_source_t sources[] = {PWR_SRC_WEB, PWR_SRC_HA, PWR_SRC_BUTTON};
+    pwr_event_ring_t r;
+    pwr_event_t ev;
+    uint64_t last = 0;
+    unsigned n = 0;
+
+    pwr_event_ring_init(&r);
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = kinds[i];
+        if (kinds[i] == PWR_EVENT_COMMAND) {
+            ev.payload.command.kind = PWR_CMD_RELAY_SET;
+            ev.payload.command.source = sources[0];
+        } else if (kinds[i] == PWR_EVENT_OTA) {
+            ev.ota_active = true;
+        }
+        CHECK(pwr_event_ring_push(&r, &ev));
+        n++;
     }
-    CHECK(h.q_count == 8);
-    CHECK(!pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(10), PWR_SLOT_NONE, 0, &rej));
-    CHECK(rej.status == 503 && rej.reason == PWR_REASON_BUSY && h.q_count == 8);
-    for (int i = 1; i <= 8; i++) {
-        CHECK(pwr_hub_next(&h, US(10.1), &c) && c.admission_sequence == (uint64_t)i); /* FIFO. */
+    for (size_t i = 1; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = PWR_EVENT_COMMAND;
+        ev.payload.command.kind = PWR_CMD_RELAY_SET;
+        ev.payload.command.source = sources[i];
+        CHECK(pwr_event_ring_push(&r, &ev));
+        n++;
     }
-    CHECK(!pwr_hub_next(&h, US(10.1), &c));
-    CHECK(pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(11), PWR_SLOT_NONE, 0, &rej));
-    CHECK(pwr_hub_next(&h, US(11), &c) && c.admission_sequence == 9);
-    /* Ring wrap-around keeps the order. */
-    for (int round = 0; round < 5; round++) {
-        for (int i = 0; i < 6; i++) CHECK(pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(20), PWR_SLOT_NONE, 0, &rej));
-        uint64_t prev = 0;
-        for (int i = 0; i < 6; i++) { CHECK(pwr_hub_next(&h, US(20), &c) && c.admission_sequence > prev); prev = c.admission_sequence; }
+    CHECK(pwr_event_ring_count(&r) == n);
+    /* Pop in the same order; the sequence is one increasing admission order. */
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[0] && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[1] && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[2] && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[3] && ev.payload.command.source == PWR_SRC_WEB &&
+          ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[4] && ev.ota_active && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[5] && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND && ev.payload.command.source == PWR_SRC_HA && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND && ev.payload.command.source == PWR_SRC_BUTTON && ev.sequence > last);
+    CHECK(!pwr_event_ring_pop(&r, &ev));
+}
+
+static void test_emergency_jumps_the_ring(void)
+{
+    pwr_event_ring_t r;
+    pwr_event_t ev;
+
+    pwr_event_ring_init(&r);
+    /* A Touch ON, then a web command, then the emergency: the emergency is applied before the next event. */
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_COMMAND;
+    ev.payload.command.source = PWR_SRC_TOUCH;
+    CHECK(pwr_event_ring_push(&r, &ev));
+    ev.payload.command.source = PWR_SRC_WEB;
+    CHECK(pwr_event_ring_push(&r, &ev));
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_EMERGENCY;
+    CHECK(pwr_event_ring_push_front(&r, &ev));
+    CHECK(pwr_event_ring_count(&r) == 3);
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_EMERGENCY);
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND && ev.payload.command.source == PWR_SRC_TOUCH);
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND && ev.payload.command.source == PWR_SRC_WEB);
+    CHECK(!pwr_event_ring_pop(&r, &ev));
+}
+
+/* Justification. Invariant: ordinary producers stop at PWR_EVENT_NORMAL_DEPTH, an OTA request still enters its own
+ * reserved tail slot in arrival order, and an emergency still enters its own reserved head slot and is applied first.
+ * Defect it catches: an OTA request that needs ordinary capacity (so a full ring loses it) or that is applied before
+ * an earlier command; an emergency admission that needs ordinary capacity. Why no stronger test covers it: the
+ * owner's admission loop is device-only; the ring enforces the same reserved capacity for both. */
+static void test_event_ring_full_and_wrap(void)
+{
+    pwr_event_ring_t r;
+    pwr_event_t ev;
+    uint64_t prev = 0;
+
+    pwr_event_ring_init(&r);
+    for (int i = 0; i < PWR_EVENT_NORMAL_DEPTH; i++) {
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = PWR_EVENT_COMMAND;
+        ev.payload.command.source = (i % 2) ? PWR_SRC_HA : PWR_SRC_WEB;
+        CHECK(pwr_event_ring_push(&r, &ev));
+    }
+    CHECK(pwr_event_ring_count(&r) == PWR_EVENT_NORMAL_DEPTH);
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_COMMAND;
+    CHECK(!pwr_event_ring_push(&r, &ev)); /* The ordinary capacity is full: a normal producer waits for space. */
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_OTA;
+    ev.ota_active = true;
+    CHECK(pwr_event_ring_push(&r, &ev)); /* A full ordinary ring still admits the OTA request at the tail. */
+    CHECK(pwr_event_ring_count(&r) == PWR_EVENT_OTA_DEPTH);
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_EMERGENCY;
+    CHECK(pwr_event_ring_push_front(&r, &ev)); /* The last reserved slot still admits the emergency. */
+    CHECK(pwr_event_ring_count(&r) == PWR_EVENT_DEPTH);
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_EMERGENCY); /* It is applied before the next event. */
+    for (int i = 0; i < PWR_EVENT_NORMAL_DEPTH; i++) {
+        CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND);
+    }
+    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_OTA); /* The request keeps its arrival position. */
+    for (int i = 0; i < PWR_EVENT_NORMAL_DEPTH; i++) {
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = PWR_EVENT_COMMAND;
+        ev.payload.command.source = PWR_SRC_BUTTON;
+        CHECK(pwr_event_ring_push(&r, &ev));
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_OTA;
+    CHECK(pwr_event_ring_push(&r, &ev));
+    CHECK(pwr_event_ring_count(&r) == PWR_EVENT_OTA_DEPTH);
+    /* Wrap-around keeps the admission order. */
+    while (pwr_event_ring_pop(&r, &ev)) {
+        CHECK(ev.sequence > prev);
+        prev = ev.sequence;
     }
 }
 
-static void test_slots_full_returns_busy_and_releases(void)
-{
-    pwr_hub_t h;
-    pwr_result_t rej;
-    uint16_t slot[PWR_SLOT_COUNT + 1];
-    uint32_t gen[PWR_SLOT_COUNT + 1];
-    int n = 0;
-    pwr_hub_init(&h);
-    while (n < PWR_SLOT_COUNT + 1 && pwr_hub_reserve(&h, &slot[n], &gen[n])) n++;
-    CHECK(n == PWR_SLOT_COUNT && n == 10);                      /* 8 queued + 1 executing + 1 producer reservation. */
-    CHECK(pwr_hub_slots_used(&h) == 10);
-    for (int i = 0; i < 8; i++) CHECK(pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(1), slot[i], gen[i], &rej));
-    CHECK(!pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(1), slot[8], gen[8], &rej));
-    CHECK(rej.status == 503 && rej.reason == PWR_REASON_BUSY);
-    CHECK(pwr_hub_slots_used(&h) == 9);                         /* The failed submit released its reservation. */
-    pwr_hub_release(&h, slot[9], gen[9]);
-    CHECK(pwr_hub_slots_used(&h) == 8);
-    /* A submit with a stale ticket is refused. */
-    CHECK(!pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(1), slot[9], gen[9], &rej) && rej.status == 503);
-}
-
-static void test_deadline_exactly_400ms(void)
-{
-    pwr_hub_t h;
-    pwr_result_t rej, res;
-    pwr_command_t c;
-    uint16_t sa, sb;
-    uint32_t ga, gb;
-    pwr_hub_init(&h);
-    CHECK(pwr_hub_reserve(&h, &sa, &ga) && pwr_hub_reserve(&h, &sb, &gb));
-    CHECK(pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(100), sa, ga, &rej));
-    CHECK(pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(100), sb, gb, &rej));
-    CHECK(h.q[h.q_head].deadline_us == US(100) + 400000);
-    /* One microsecond before the deadline the command starts. */
-    CHECK(pwr_hub_next(&h, US(100) + 399999, &c) && c.completion_slot_id == sa);
-    pwr_hub_finish(&h, &c, pwr_result_make(200, PWR_REASON_OK));
-    CHECK(pwr_hub_wait(&h, sa, ga, US(100), US(100.4), &res) == PWR_WAIT_DONE && res.status == 200);
-    /* At exactly the deadline the second command is discarded with 503 and never handed out. */
-    CHECK(!pwr_hub_next(&h, US(100) + 400000, &c));
-    CHECK(pwr_hub_wait(&h, sb, gb, US(100), US(100.4), &res) == PWR_WAIT_DONE);
-    CHECK(res.status == 503 && res.reason == PWR_REASON_EXPIRED);
-    CHECK(pwr_hub_slots_used(&h) == 0);
-}
-
-static void test_expired_command_has_no_effects(void)
+/* Justification. Invariant: an OTA request admitted after a relay command lets the command apply first, and a full
+ * ordinary ring still admits the request in its reserved tail slot. Defect it catches: a pending OTA state applied
+ * before the ring, which answered 409 to an earlier command and restored the fixed OTA-before-command order. Why no
+ * stronger test covers it: the owner task and the upload transport need ESP-IDF; the sim applies the ring in owner
+ * order without one. */
+static void test_ota_request_keeps_arrival_order(void)
 {
     sim_t s;
+    pwr_event_t ev;
+
+    fresh(&s);
+    CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_HA, true, 0, false)); /* Admitted before the OTA request. */
+    CHECK(sim_push_ota(&s, true));
+    sim_iter(&s, NULL); /* One drain pass applies both in arrival order. */
+    CHECK(s.gpio_relay && s.l.ota); /* The relay command applied, then the gate closed. */
+    CHECK(sim_push_ota(&s, false));
+    sim_iter(&s, NULL);
+    CHECK(!s.l.ota); /* The owner applied the release before it cleared the admission. */
+
+    /* A full ordinary ring still admits the request, behind every earlier command. */
+    fresh(&s);
+    for (int i = 0; i < PWR_EVENT_NORMAL_DEPTH; i++) {
+        CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, false));
+    }
+    CHECK(sim_push_ota(&s, true));
+    CHECK(pwr_event_ring_count(&s.events) == PWR_EVENT_OTA_DEPTH);
+    sim_iter(&s, NULL);
+    sim_iter(&s, NULL);
+    CHECK(!s.l.ota); /* Eight commands drained first; the request still waits for the next pass. */
+    sim_iter(&s, NULL);
+    CHECK(s.l.ota && s.gpio_relay);
+    while (sim_next(&s, &ev)) {
+        (void)sim_event(&s, &ev); /* Nothing follows the request. */
+    }
+}
+
+/* Justification. Invariant: one owner pass applies at most PWR_EVENT_DRAIN_BUDGET events, then the meter, protection,
+ * link timers, and publication run before the next pass; producers that refill freed slots cannot hold the loop.
+ * Defect it catches: an unbounded drain that delays protection and publication under sustained traffic. Why no stronger
+ * test covers it: the owner loop is device-only; the simulator runs the same order and budget as the owner. */
+static void test_drain_budget_leaves_events_for_the_next_pass(void)
+{
+    sim_t s;
+    int queued = PWR_EVENT_DRAIN_BUDGET + 2;
+
+    fresh(&s);
+    for (int i = 0; i < queued; i++) {
+        CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, i < PWR_EVENT_DRAIN_BUDGET, 0, false));
+    }
+    CHECK(pwr_event_ring_count(&s.events) == (unsigned)queued);
+    sim_iter(&s, NULL); /* One pass: one budget, then protection and publication. */
+    CHECK(pwr_event_ring_count(&s.events) == (unsigned)(queued - PWR_EVENT_DRAIN_BUDGET));
+    CHECK(s.gpio_relay); /* The first pass ends on its fourth ON, not on the last queued OFF. */
+    sim_iter(&s, NULL);
+    CHECK(pwr_event_ring_count(&s.events) == 0);
+    CHECK(!s.gpio_relay); /* The remaining events applied in arrival order. */
+}
+
+static void test_ticket_has_no_expiry_after_long_owner_delay(void)
+{
+    sim_t s;
+    pwr_ticket_pool_t pool;
+    uint16_t t = PWR_TICKET_NONE;
+    uint32_t g = 0;
+    pwr_result_t res;
+    pwr_event_t ev;
     pwr_command_t c;
     pwr_effects_t fx;
-    pwr_result_t rej, r;
+    pwr_result_t r;
+
     fresh(&s);
-    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, s.now, PWR_SLOT_NONE, 0, &rej));
-    s.now += 400000;
-    CHECK(!pwr_hub_next(&s.hub, s.now, &c));                  /* Discarded by the queue. */
-    /* Belt and braces: the logic itself also refuses a command past its deadline. */
-    memset(&c, 0, sizeof(c));
-    c.kind = PWR_CMD_RELAY_SET; c.source = PWR_SRC_WEB; c.on = true;
-    c.queued_at_us = s.now - 400000; c.deadline_us = s.now; c.completion_slot_id = PWR_SLOT_NONE;
+    pwr_ticket_pool_init(&pool);
+    CHECK(pwr_ticket_reserve(&pool, &t, &g));
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_COMMAND;
+    ev.ticket = t;
+    ev.ticket_generation = g;
+    ev.payload.command.kind = PWR_CMD_RELAY_SET;
+    ev.payload.command.source = PWR_SRC_WEB;
+    ev.payload.command.on = true;
+    ev.payload.command.observed_trip_generation = s.l.admission_epoch;
+    CHECK(pwr_event_ring_push(&s.events, &ev));
+    /* One hour passes before the owner looks: the queue holds no deadline. */
+    s.now += US(3600);
+    CHECK(pwr_ticket_peek(&pool, t, g, &res, NULL) == PWR_TICKET_QUEUED);
+    CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_COMMAND);
+    c = ev.payload.command;
     r = pwr_logic_command(&s.l, &c, s.now, &fx);
-    CHECK(r.status == 503 && r.reason == PWR_REASON_EXPIRED);
-    CHECK(!fx.relay_apply && !fx.usb1_apply && !fx.persist_relay && !fx.settings_apply && !fx.publish && !s.l.relay);
-    c.deadline_us = s.now + 1;
-    r = pwr_logic_command(&s.l, &c, s.now, &fx);
-    CHECK(r.status == 200 && s.l.relay);
+    CHECK(r.status == 200 && s.gpio_relay == false); /* Applied an hour late: no 503 expired. */
+    sim_apply(&s, &fx);
+    CHECK(s.l.relay && s.gpio_relay);
+    pwr_ticket_complete(&pool, ev.ticket, ev.ticket_generation, r);
+    CHECK(pwr_ticket_peek(&pool, t, g, &res, NULL) == PWR_TICKET_APPLIED && res.status == 200);
+    pwr_ticket_release(&pool, t, g);
+    CHECK(pwr_ticket_peek(&pool, t, g, &res, NULL) == PWR_TICKET_FREE);
 }
 
-static void test_waiter_500ms_pending_and_slot_lifetime(void)
+static void test_ticket_reuse_cannot_leak_a_result(void)
 {
-    pwr_hub_t h;
-    pwr_result_t rej, res;
-    pwr_command_t c;
-    uint16_t s0;
-    uint32_t g0;
-    pwr_hub_init(&h);
-    CHECK(pwr_hub_reserve(&h, &s0, &g0));
-    CHECK(pwr_hub_submit(&h, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, US(10), s0, g0, &rej));
-    /* Started at 100 ms, still executing at 500 ms: the waiter leaves with 202. */
-    CHECK(pwr_hub_next(&h, US(10.1), &c));
-    CHECK(pwr_hub_wait(&h, s0, g0, US(10), US(10) + 499999, &res) == PWR_WAIT_PENDING);
-    CHECK(pwr_hub_wait(&h, s0, g0, US(10), US(10.5), &res) == PWR_WAIT_TIMEOUT && res.status == 202 && res.reason == PWR_REASON_PENDING);
-    CHECK(pwr_hub_slots_used(&h) == 1);                      /* The owner still references the storage. */
-    /* Late completion (700 ms) reclaims the slot because no waiter remains. */
-    pwr_hub_finish(&h, &c, pwr_result_make(200, PWR_REASON_OK));
-    CHECK(pwr_hub_slots_used(&h) == 0);
+    pwr_ticket_pool_t pool;
+    uint16_t t0, t1;
+    uint32_t g0, g1;
+    pwr_result_t res;
+
+    pwr_ticket_pool_init(&pool);
+    CHECK(pwr_ticket_reserve(&pool, &t0, &g0));
+    pwr_ticket_complete(&pool, t0, g0, pwr_result_make(200, PWR_REASON_OK));
+    CHECK(pwr_ticket_peek(&pool, t0, g0, &res, NULL) == PWR_TICKET_APPLIED && res.status == 200);
+    pwr_ticket_release(&pool, t0, g0);
+    CHECK(pwr_ticket_reserve(&pool, &t1, &g1));
+    CHECK(t1 == t0 && g1 != g0); /* Same storage, new generation. */
+    pwr_ticket_complete(&pool, t0, g0, pwr_result_make(409, PWR_REASON_OTA)); /* A late completion is ignored. */
+    CHECK(pwr_ticket_peek(&pool, t1, g1, &res, NULL) == PWR_TICKET_QUEUED);
+    pwr_ticket_complete(&pool, t1, g1, pwr_result_make(409, PWR_REASON_OTA));
+    CHECK(pwr_ticket_peek(&pool, t1, g1, &res, NULL) == PWR_TICKET_APPLIED && res.status == 409 && res.reason == PWR_REASON_OTA);
+    pwr_ticket_release(&pool, t1, g1);
+    /* A producer that stops waiting releases; the queued event still applies but cannot reach it. */
+    CHECK(pwr_ticket_reserve(&pool, &t0, &g0));
+    pwr_ticket_release(&pool, t0, g0);
+    pwr_ticket_complete(&pool, t0, g0, pwr_result_make(200, PWR_REASON_OK));
+    CHECK(pwr_ticket_peek(&pool, t0, g0, &res, NULL) == PWR_TICKET_FREE);
 }
 
-static void test_waiter_timeout_before_start_is_expired(void)
+/* Justification. Invariant: the store is the one copy of the power settings; the owner adopts it before each event, so
+ * a queued command's sparse save and an external write each keep the other's field. Defect it catches: a second
+ * settings copy in the owner that a per-field mask or a staged event keeps in sync, which reverted a field. Why no
+ * stronger test covers it: the store and the owner task need ESP-IDF; the store model and the refresh are the deepest
+ * host oracle. */
+static void test_settings_store_is_the_only_copy(void)
 {
-    pwr_hub_t h;
-    pwr_result_t rej, res;
-    pwr_command_t c;
-    uint16_t s0;
-    uint32_t g0;
-    pwr_hub_init(&h);
-    CHECK(pwr_hub_reserve(&h, &s0, &g0));
-    CHECK(pwr_hub_submit(&h, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, US(10), s0, g0, &rej));
-    CHECK(pwr_hub_wait(&h, s0, g0, US(10), US(10.5), &res) == PWR_WAIT_TIMEOUT && res.status == 503 && res.reason == PWR_REASON_EXPIRED);
-    CHECK(pwr_hub_slots_used(&h) == 1);                      /* Still queued: the owner discards it later. */
-    CHECK(!pwr_hub_next(&h, US(10.6), &c));
-    CHECK(pwr_hub_slots_used(&h) == 0 && h.q_count == 0);
+    sim_t s;
+    pwr_settings_t next;
+    pwr_event_t ev;
+
+    fresh(&s);
+    CHECK(!s.cfg.auto_off);
+    /* A command is queued but not applied, so the store still holds auto_off false. */
+    CHECK(sim_push_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_WEB, true, 0, false));
+    /* An external write commits usb1_follow only. */
+    next = s.cfg;
+    next.usb1_follow = true;
+    CHECK(sim_settings_write(&s, &next));
+    while (sim_next(&s, &ev)) {
+        (void)sim_event(&s, &ev);
+    }
+    CHECK(s.l.settings.auto_off && s.cfg.auto_off);       /* The queued command's sparse save survives. */
+    CHECK(s.l.settings.usb1_follow && s.cfg.usb1_follow); /* The external write applied. */
+    CHECK(!s.gpio_usb);                                   /* The refresh never moves USB1. */
+
+    /* A command saves first, then an external write commits a sibling field: the command's value stays. */
+    CHECK(sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_WEB, false, 0).status == 200);
+    next = s.cfg;
+    next.countdown_s = 90;
+    CHECK(sim_settings_write(&s, &next));
+    sim_iter(&s, NULL);
+    CHECK(!s.cfg.auto_off && !s.l.settings.auto_off && s.l.settings.countdown_s == 90);
 }
 
-static void test_started_command_may_finish_late_waiter_gets_result(void)
+/* Justification. Invariant: an explicit duration write admits one payload-free event, and the owner reloads the time
+ * left from the duration the store holds when it applies, so runtime and store can never disagree whichever write
+ * comes second. Defect it catches: an event that carries the value captured at write time (or an unchanged-value
+ * mask that misses the intent), which left runtime at 60 while the store held 30 after a countdown_start. Why no
+ * stronger test covers it: the hook and the owner task need ESP-IDF; the payload-free event and the store model are
+ * the deepest host oracle. */
+static void test_explicit_duration_write_reloads_the_store(void)
 {
-    pwr_hub_t h;
-    pwr_result_t rej, res;
-    pwr_command_t c;
-    uint16_t s0;
-    uint32_t g0;
-    pwr_hub_init(&h);
-    CHECK(pwr_hub_reserve(&h, &s0, &g0));
-    CHECK(pwr_hub_submit(&h, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, US(10), s0, g0, &rej));
-    CHECK(pwr_hub_next(&h, US(10) + 399999, &c));            /* Started 1 us before the deadline. */
-    CHECK(pwr_hub_wait(&h, s0, g0, US(10), US(10) + 450000, &res) == PWR_WAIT_PENDING);
-    pwr_hub_finish(&h, &c, pwr_result_make(200, PWR_REASON_OK));   /* Completes after the deadline, before 500 ms. */
-    CHECK(pwr_hub_wait(&h, s0, g0, US(10), US(10) + 460000, &res) == PWR_WAIT_DONE && res.status == 200);
-    CHECK(pwr_hub_slots_used(&h) == 0);
-    /* A second poll of the released ticket is stale. */
-    CHECK(pwr_hub_wait(&h, s0, g0, US(10), US(10.47), &res) == PWR_WAIT_STALE && res.status == 503);
+    sim_t s;
+    pwr_settings_t next;
+    pwr_event_t ev;
+
+    /* The write is admitted first; another writer changes the stored duration before the owner applies it. */
+    fresh(&s); /* countdown_s 60. */
+    CHECK(sim_push_duration(&s));
+    next = s.cfg;
+    next.countdown_s = 30;
+    CHECK(sim_settings_write(&s, &next)); /* A countdown_start saved 30 meanwhile. */
+    while (sim_next(&s, &ev)) {
+        (void)sim_event(&s, &ev);
+    }
+    CHECK(s.cfg.countdown_s == 30 && s.l.settings.countdown_s == 30 && s.l.countdown.left_s == 30);
+
+    /* Reverse order: the start is admitted first, then the explicit duration write. */
+    fresh(&s);
+    CHECK(sim_push_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 30, true));
+    CHECK(sim_push_duration(&s));
+    while (sim_next(&s, &ev)) {
+        (void)sim_event(&s, &ev);
+    }
+    CHECK(s.cfg.countdown_s == 30 && s.l.settings.countdown_s == 30 && s.l.countdown.left_s == 30);
+    CHECK(s.l.countdown.control == 1);
 }
 
-static void test_slot_reuse_cannot_leak_results(void)
+static void test_atomic_countdown_start_with_seconds(void)
 {
-    pwr_hub_t h;
-    pwr_result_t rej, res_old, res_new;
-    pwr_command_t c1, c2;
-    uint16_t s1, s2;
-    uint32_t g1, g2;
-    pwr_hub_init(&h);
-    CHECK(pwr_hub_reserve(&h, &s1, &g1));
-    CHECK(pwr_hub_submit(&h, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, US(10), s1, g1, &rej));
-    CHECK(pwr_hub_next(&h, US(10.1), &c1));
-    CHECK(pwr_hub_wait(&h, s1, g1, US(10), US(10.5), &res_old) == PWR_WAIT_TIMEOUT);
-    pwr_hub_finish(&h, &c1, pwr_result_make(200, PWR_REASON_OK));   /* Slot reclaimed, generation bumped. */
-    CHECK(pwr_hub_reserve(&h, &s2, &g2));
-    CHECK(s2 == s1 && g2 != g1);                                     /* Same storage, new generation. */
-    CHECK(pwr_hub_submit(&h, PWR_CMD_RELAY_SET, PWR_SRC_HA, false, 0, US(11), s2, g2, &rej));
-    CHECK(pwr_hub_next(&h, US(11.1), &c2));
-    pwr_hub_finish(&h, &c2, pwr_result_make(409, PWR_REASON_FOLLOW));
-    /* The first waiter polls late: it must not read the second waiter's result, nor free its slot. */
-    CHECK(pwr_hub_wait(&h, s1, g1, US(10), US(10.6), &res_old) == PWR_WAIT_STALE && res_old.reason == PWR_REASON_EXPIRED);
-    pwr_hub_release(&h, s1, g1);                                     /* A stale release is ignored. */
-    CHECK(pwr_hub_wait(&h, s2, g2, US(11), US(11.2), &res_new) == PWR_WAIT_DONE && res_new.status == 409 && res_new.reason == PWR_REASON_FOLLOW);
-    CHECK(pwr_hub_slots_used(&h) == 0);
+    sim_t s;
+    pwr_result_t r;
+
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    /* One event carries the duration and the start: one logic call, one settings save. */
+    r = sim_cmd_seconds(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 42, true);
+    CHECK(r.status == 200 && s.l.settings.countdown_s == 42 && s.l.countdown.left_s == 42 && s.l.countdown.control == 1);
+    CHECK(s.last_fx.settings_apply && s.last_fx.settings_kind == PWR_CMD_DURATION_SET && !s.last_fx.settings_stock);
+    /* An explicit zero is a duration write too, not an absent member. */
+    r = sim_cmd_seconds(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 0, true);
+    CHECK(r.status == 200 && s.l.settings.countdown_s == 0 && s.l.countdown.left_s == 0 && s.l.countdown.control == 1);
+    /* Without the member the stored time left is kept. */
+    s.l.settings.countdown_s = 5;
+    s.cfg.countdown_s = 5;
+    s.l.countdown.left_s = 17;
+    r = sim_cmd_seconds(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 0, false);
+    CHECK(r.status == 200 && s.l.settings.countdown_s == 5 && s.l.countdown.left_s == 17 && s.l.countdown.control == 1);
 }
 
-static void test_waiter_release_then_completion(void)
+static void test_only_emergency_and_profile_reset_pass_ota(void)
 {
-    pwr_hub_t h;
-    pwr_result_t rej;
-    pwr_command_t c;
-    uint16_t s0;
-    uint32_t g0;
-    pwr_hub_init(&h);
-    /* A reservation that is never submitted is reclaimed by release. */
-    CHECK(pwr_hub_reserve(&h, &s0, &g0) && pwr_hub_slots_used(&h) == 1);
-    pwr_hub_release(&h, s0, g0);
-    CHECK(pwr_hub_slots_used(&h) == 0);
-    /* A waiter that gives up (release) while queued: the owner completes and reclaims. */
-    CHECK(pwr_hub_reserve(&h, &s0, &g0));
-    CHECK(pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, US(1), s0, g0, &rej));
-    pwr_hub_release(&h, s0, g0);
-    CHECK(pwr_hub_slots_used(&h) == 1);
-    CHECK(pwr_hub_next(&h, US(1.1), &c));
-    pwr_hub_finish(&h, &c, pwr_result_make(200, PWR_REASON_OK));
-    CHECK(pwr_hub_slots_used(&h) == 0);
-    /* An asynchronous producer needs no slot and no waiter. */
-    CHECK(pwr_hub_submit(&h, PWR_CMD_USB1_SET, PWR_SRC_BUTTON, true, 0, US(2), PWR_SLOT_NONE, 0, &rej));
-    CHECK(pwr_hub_next(&h, US(2.1), &c) && c.completion_slot_id == PWR_SLOT_NONE);
-    pwr_hub_finish(&h, &c, pwr_result_make(200, PWR_REASON_OK));
-    CHECK(pwr_hub_slots_used(&h) == 0);
-}
+    sim_t s;
+    pwr_touch_action_t act;
+    pwr_effects_t fx;
 
-static void test_command_record_holds_values_by_value(void)
-{
-    pwr_hub_t h;
-    pwr_result_t rej;
-    pwr_command_t c;
-    pwr_hub_init(&h);
-    pwr_hub_set_trip_generation(&h, 3);
-    CHECK(pwr_hub_submit(&h, PWR_CMD_COUNTDOWN_START, PWR_SRC_TOUCH, false, 77, US(5), PWR_SLOT_NONE, 0, &rej));
-    CHECK(pwr_hub_next(&h, US(5), &c));
-    CHECK(c.kind == PWR_CMD_COUNTDOWN_START && c.source == PWR_SRC_TOUCH && c.seconds == 77 && !c.on);
-    CHECK(c.queued_at_us == US(5) && c.deadline_us == US(5) + 400000 && c.observed_trip_generation == 3 && c.admission_sequence == 1);
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
+    /* The one native gate refuses every command but the profile reset, in arrival order. */
+    CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_PAUSE, PWR_SRC_WEB, false, 0).status == 409);
+    CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_WEB, false, 0).status == 409);
+    CHECK(sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_WEB, true, 0).status == 409);
+    CHECK(sim_cmd(&s, PWR_CMD_PROFILE_RESET, PWR_SRC_WEB, false, 0).status == 200);
+    /* Touch ingress reads the same l->ota: output actions are refused, stored flags and control are allowed. */
+    memset(&act, 0, sizeof(act));
+    act.kind = PWR_TOUCH_ACT_RELAY;
+    act.on = false;
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
+    act.kind = PWR_TOUCH_ACT_USB1;
+    act.on = true;
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
+    act.kind = PWR_TOUCH_ACT_AUTO_OFF;
+    act.on = true;
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
+    CHECK(s.l.settings.auto_off);
 }
 
 /* ---------------------------------------------------------------- source labels
@@ -642,25 +841,31 @@ static void test_source_labels_in_effects(void)
     }
 }
 
-/* ---------------------------------------------------------------- emergency before command */
+/* ---------------------------------------------------------------- emergency before command
+ * Contract: an emergency off is applied before the next queued event; an ON admitted before it cannot pass it. */
 
 static void test_pending_emergency_runs_before_command(void)
 {
     sim_t s;
     pwr_result_t r;
-    pwr_command_t c;
     pwr_effects_t fx;
-    pwr_result_t rej;
+    pwr_event_t ev;
+
     fresh(&s);
     sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
-    /* An ON is admitted, then an emergency is requested before the owner looks at the queue. */
-    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_HA, true, 0, s.now, PWR_SLOT_NONE, 0, &rej));
-    pwr_logic_emergency_request(&s.l);
-    CHECK(pwr_hub_next(&s.hub, s.now, &c));
-    r = pwr_logic_command(&s.l, &c, s.now, &fx);
-    sim_apply(&s, &fx);
-    CHECK(fx.relay_apply && !fx.relay_on && fx.persist_trip_set && fx.trip_record.check == PWR_CHECK_P7);
+    /* An ON is admitted, then the emergency reaches the head of the same ring. */
+    CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_HA, true, 0, false));
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_EMERGENCY;
+    CHECK(pwr_event_ring_push_front(&s.events, &ev));
+    CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_EMERGENCY);
+    (void)sim_event(&s, &ev);
+    CHECK(s.last_fx.relay_apply && !s.last_fx.relay_on && s.last_fx.persist_trip_set &&
+          s.last_fx.trip_record.check == PWR_CHECK_P7);
     CHECK(!s.gpio_relay && s.l.lockout && !s.l.emergency_pending);
+    CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_COMMAND);
+    r = pwr_logic_command(&s.l, &ev.payload.command, s.now, &fx);
+    sim_apply(&s, &fx);
     CHECK(r.status == 503 && r.reason == PWR_REASON_PRETRIP);         /* The admitted ON did not pass the trip. */
     CHECK(!s.l.relay);
 }
@@ -675,9 +880,8 @@ static void test_emergency_during_lockout_invalidates_queued_on(void)
 {
     sim_t s;
     pwr_result_t r;
-    pwr_command_t c;
     pwr_effects_t fx;
-    pwr_result_t rej;
+    pwr_event_t ev;
     pwr_trip_request_t req;
     uint32_t gen;
     uint32_t epoch;
@@ -694,19 +898,23 @@ static void test_emergency_during_lockout_invalidates_queued_on(void)
     sim_apply(&s, &fx);
     gen = s.l.trip_generation;
     epoch = s.l.admission_epoch;
-    CHECK(s.l.lockout && !s.gpio_relay && s.hub.trip_generation == epoch);
-    /* Lockout latched at generation G. An explicit ON is admitted at G. Then protect_trip is requested. */
-    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, s.now, PWR_SLOT_NONE, 0, &rej));
-    pwr_logic_emergency_request(&s.l);
-    CHECK(pwr_hub_next(&s.hub, s.now, &c));
-    CHECK(c.observed_trip_generation == epoch);
-    r = pwr_logic_command(&s.l, &c, s.now, &fx);
+    CHECK(s.l.lockout && !s.gpio_relay && s.l.admission_epoch == epoch);
+    /* Lockout latched at generation G. An explicit ON is admitted at G. Then the emergency goes to the head. */
+    CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, false));
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_EMERGENCY;
+    CHECK(pwr_event_ring_push_front(&s.events, &ev));
+    CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_EMERGENCY);
+    (void)sim_event(&s, &ev);
+    CHECK(s.last_fx.relay_apply && !s.last_fx.relay_on);
+    CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_COMMAND);
+    CHECK(ev.payload.command.observed_trip_generation == epoch);
+    r = pwr_logic_command(&s.l, &ev.payload.command, s.now, &fx);
     sim_apply(&s, &fx);
     CHECK(r.status == 503 && r.reason == PWR_REASON_PRETRIP);          /* The ON executes after the emergency: rejected. */
     CHECK(!s.gpio_relay && !s.l.relay && s.l.lockout);                 /* The relay stays off and the lockout stays. */
-    CHECK(fx.relay_apply && !fx.relay_on);                             /* The emergency drove the relay off at the adapter. */
     CHECK(s.l.trip.check == PWR_CHECK_P1 && s.l.trip_generation == gen && !fx.persist_trip_set); /* First reason kept, no new record. */
-    CHECK(s.l.admission_epoch == epoch + 1 && s.hub.trip_generation == epoch + 1);
+    CHECK(s.l.admission_epoch == epoch + 1);
     /* An ON admitted after the emergency is explicit and clears the lockout. */
     r = sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
     CHECK(r.status == 200 && s.gpio_relay && !s.l.lockout);
@@ -899,19 +1107,18 @@ static void test_button_toggle_uses_current_state(void)
 {
     sim_t s;
     pwr_result_t r;
-    pwr_command_t c;
-    pwr_result_t rej;
-    pwr_effects_t fx;
+    pwr_event_t ev;
     pwr_trip_request_t req;
+
     fresh(&s);
     /* The published snapshot says relay off. A Touch ON and then the button toggle are queued in this order; both run in one iteration. */
-    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_TOUCH, true, 0, s.now, PWR_SLOT_NONE, 0, &rej));
-    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, s.now, PWR_SLOT_NONE, 0, &rej));
-    CHECK(pwr_hub_next(&s.hub, s.now, &c));
-    r = sim_exec(&s, &c);
+    CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_TOUCH, true, 0, false));
+    CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, false));
+    CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_COMMAND);
+    r = sim_event(&s, &ev);
     CHECK(r.status == 200 && s.gpio_relay);                                 /* The Touch ON ran. */
-    CHECK(pwr_hub_next(&s.hub, s.now, &c));
-    r = sim_exec(&s, &c);
+    CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_COMMAND);
+    r = sim_event(&s, &ev);
     CHECK(r.status == 200 && !s.gpio_relay && !s.l.relay);                  /* The toggle switched the relay OFF, not ON again. */
     r = sim_cmd(&s, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0);
     CHECK(r.status == 200 && s.gpio_relay);                                 /* Off to on. */
@@ -924,27 +1131,27 @@ static void test_button_toggle_uses_current_state(void)
     pwr_logic_pause(&s.l, PWR_PAUSE_OTA, false, s.now);
     /* A toggle admitted before a trip cannot clear it: after the trip the target is ON, and the epoch refuses it. */
     sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
-    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, s.now, PWR_SLOT_NONE, 0, &rej));
+    CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, false));
     memset(&req, 0, sizeof(req));
     req.trip = true;
     req.check = PWR_CHECK_P1;
     req.unit = PWR_UNIT_W;
     req.value = 900;
     req.uptime_us = s.now;
-    memset(&fx, 0, sizeof(fx));
-    pwr_logic_trip(&s.l, &req, s.now, &fx);
-    sim_apply(&s, &fx);
+    {
+        pwr_effects_t fx; /* Effects of the trip. */
+
+        memset(&fx, 0, sizeof(fx));
+        pwr_logic_trip(&s.l, &req, s.now, &fx);
+        sim_apply(&s, &fx);
+    }
     CHECK(s.l.lockout && !s.gpio_relay);
-    CHECK(pwr_hub_next(&s.hub, s.now, &c));
-    r = sim_exec(&s, &c);
+    CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_COMMAND);
+    r = sim_event(&s, &ev);
     CHECK(r.status == 503 && r.reason == PWR_REASON_PRETRIP && !s.gpio_relay && s.l.lockout);
     /* A toggle admitted after the trip is an explicit on and clears the lockout. */
     r = sim_cmd(&s, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0);
     CHECK(r.status == 200 && s.gpio_relay && !s.l.lockout);
-    /* An expired toggle does nothing. */
-    CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, s.now, PWR_SLOT_NONE, 0, &rej));
-    s.now += PWR_CMD_DEADLINE_US + 1;
-    CHECK(!pwr_hub_next(&s.hub, s.now, &c) && s.gpio_relay);
 }
 
 /* ---------------------------------------------------------------- Touch countdown control (cmd 2 selector 2, G22) */
@@ -1154,6 +1361,7 @@ int main(void)
 {
     RUN(test_relay_usb_follow);
     RUN(test_follow_mode);
+    RUN(test_touch_follow_is_store_only);
     RUN(test_auto_off_is_stored_only_no_spontaneous_countdown);
     RUN(test_countdown_setters);
     RUN(test_countdown_tick_boundaries);
@@ -1171,16 +1379,17 @@ int main(void)
     RUN(test_all_relay_boot_modes_against_all_records);
     RUN(test_boot_usb_follows_when_enabled);
     RUN(test_safe_mode_and_init_failure);
-    RUN(test_queue_depth_8);
-    RUN(test_slots_full_returns_busy_and_releases);
-    RUN(test_deadline_exactly_400ms);
-    RUN(test_expired_command_has_no_effects);
-    RUN(test_waiter_500ms_pending_and_slot_lifetime);
-    RUN(test_waiter_timeout_before_start_is_expired);
-    RUN(test_started_command_may_finish_late_waiter_gets_result);
-    RUN(test_slot_reuse_cannot_leak_results);
-    RUN(test_waiter_release_then_completion);
-    RUN(test_command_record_holds_values_by_value);
+    RUN(test_event_ring_arrival_order);
+    RUN(test_emergency_jumps_the_ring);
+    RUN(test_event_ring_full_and_wrap);
+    RUN(test_ota_request_keeps_arrival_order);
+    RUN(test_drain_budget_leaves_events_for_the_next_pass);
+    RUN(test_ticket_has_no_expiry_after_long_owner_delay);
+    RUN(test_ticket_reuse_cannot_leak_a_result);
+    RUN(test_settings_store_is_the_only_copy);
+    RUN(test_explicit_duration_write_reloads_the_store);
+    RUN(test_atomic_countdown_start_with_seconds);
+    RUN(test_only_emergency_and_profile_reset_pass_ota);
     RUN(test_source_labels_in_effects);
     RUN(test_pending_emergency_runs_before_command);
     RUN(test_emergency_during_lockout_invalidates_queued_on);

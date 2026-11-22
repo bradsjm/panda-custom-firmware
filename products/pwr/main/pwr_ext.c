@@ -58,7 +58,7 @@ void pd_ext_apply_printer(uint32_t mask)
 void pd_ext_apply(uint32_t mask)
 {
     if ((mask & (PD_CHG_POWER | PD_CHG_TOUCH)) != 0) {
-        pwr_control_settings_changed(); /* An atomic flag plus a wake-up: no queue, so a change cannot be lost. */
+        pwr_control_settings_changed(); /* The owner reads the one store before it applies the next event. */
     }
 }
 
@@ -104,5 +104,5 @@ void pd_ext_ota(bool active)
 void pd_ext_button_short(void)
 {
     /* Called by pwr_button.c for a short press of the GPIO10 button. The owner picks the target when it executes the toggle. */
-    (void)pwr_control_command_async(PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0);
+    (void)pwr_control_command_async(PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, false);
 }

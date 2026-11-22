@@ -182,9 +182,11 @@ pwr_cmd_kind_t fake_cmd_kind[8];
 pwr_cmd_source_t fake_cmd_source[8];
 bool fake_cmd_on[8];
 uint32_t fake_cmd_seconds[8];
+bool fake_cmd_seconds_set[8];
 unsigned fake_cmd_count;
 
-pwr_result_t pwr_control_command(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds)
+pwr_result_t pwr_control_command(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds,
+                                 bool have_seconds)
 {
     pwr_result_t result = {200, PWR_REASON_OK}; /* Default accepted result. */
     unsigned i = fake_cmd_count;                /* Index of this call. */
@@ -194,6 +196,7 @@ pwr_result_t pwr_control_command(pwr_cmd_kind_t kind, pwr_cmd_source_t source, b
         fake_cmd_source[i] = source;
         fake_cmd_on[i] = on;
         fake_cmd_seconds[i] = seconds;
+        fake_cmd_seconds_set[i] = have_seconds;
     }
     fake_cmd_count++;
     if (i < fake_cmd_result_count) {

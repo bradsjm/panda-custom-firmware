@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure control logic. See pwr_control_logic.h.
+ * Pure control logic: the one ordered event ring, its applied-result tickets, the stock countdown,
+ * Touch action results, the boot policy, the runtime checkpoint, and the snapshot builder.
  * Owner: PWR logic.
  */
 #include <math.h>
@@ -299,9 +300,6 @@ static pwr_result_t do_relay_set(pwr_logic_t *l, const pwr_command_t *cmd, pwr_e
 {
     bool clearing = false; /* True when this ON clears a lockout. */
 
-    if (l->ota) {
-        return pwr_result_make(409, PWR_REASON_OTA);
-    }
     if (cmd->on && cmd->observed_trip_generation != l->admission_epoch) {
         return pwr_result_make(503, PWR_REASON_PRETRIP); /* Admitted before a trip: it cannot clear that trip. */
     }
@@ -342,8 +340,8 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         return pwr_result_make(503, PWR_REASON_NOT_READY);
     }
     service_emergency(l, now_us, fx); /* A requested trip goes first. */
-    if (now_us >= cmd->deadline_us) {
-        return pwr_result_make(503, PWR_REASON_EXPIRED);
+    if (l->ota && cmd->kind != PWR_CMD_PROFILE_RESET) {
+        return pwr_result_make(409, PWR_REASON_OTA); /* One gate for every native source. A Touch action has its own stock list. */
     }
     switch (cmd->kind) {
     case PWR_CMD_RELAY_SET:
@@ -361,9 +359,7 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         break;
     }
     case PWR_CMD_USB1_SET:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-        } else if (l->settings.usb1_follow) {
+        if (l->settings.usb1_follow) {
             res = pwr_result_make(409, PWR_REASON_FOLLOW);
         } else if (l->usb1 != cmd->on) {
             l->usb1 = cmd->on;
@@ -373,10 +369,6 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         }
         break;
     case PWR_CMD_FOLLOW_SET:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-            break;
-        }
         l->settings.usb1_follow = cmd->on;
         if (cmd->on && l->usb1 != l->relay) {
             l->usb1 = l->relay;
@@ -387,10 +379,6 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         fx->settings_kind = PWR_CMD_FOLLOW_SET;
         break;
     case PWR_CMD_AUTO_OFF_SET:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-            break;
-        }
         if (l->settings.auto_off != cmd->on) {
             l->settings.auto_off = cmd->on; /* The gate only: disabling it freezes the ticks and keeps control and time left. */
             settings_to_fx(l, fx);
@@ -399,11 +387,7 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         }
         break;
     case PWR_CMD_COUNTDOWN_START:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA); /* Control 1 is an output-changing request; the gate stops it. */
-            break;
-        }
-        if (cmd->seconds != 0) {
+        if (cmd->have_seconds) {
             pwr_logic_countdown_duration(l, cmd->seconds, fx); /* An explicit duration write goes first. */
             fx->settings_apply = true;
             fx->settings_kind = PWR_CMD_DURATION_SET;
@@ -421,12 +405,8 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         fx->runtime_save = true;
         break;
     case PWR_CMD_ENERGY_RESET:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA);
-        } else {
-            fx->energy_reset = true;
-            fx->publish = true;
-        }
+        fx->energy_reset = true;
+        fx->publish = true;
         break;
     case PWR_CMD_PROFILE_RESET:
         fx->profile_reset = true;
@@ -440,10 +420,7 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         break;
     case PWR_CMD_TOUCH_BIND_START:
     case PWR_CMD_TOUCH_UNBIND:
-        if (l->ota) {
-            res = pwr_result_make(409, PWR_REASON_OTA); /* The owner executes the link change after a 200. */
-        }
-        break;
+        break; /* The owner executes the link change after a 200; the top gate already refused it during OTA. */
     default:
         res = pwr_result_make(404, PWR_REASON_UNKNOWN);
         break;
@@ -475,21 +452,23 @@ void pwr_logic_tick(pwr_logic_t *l, int64_t now_us, pwr_effects_t *fx)
     }
 }
 
-/**
- * Applies a changed settings record. A countdown duration write is applied by the explicit owner notification, not by
- * this diff, so an unchanged duration still reloads the stored time left.
- */
-void pwr_logic_apply_settings(pwr_logic_t *l, const pwr_settings_t *settings, int64_t now_us, pwr_effects_t *fx)
+/** Copies the store into the logic cache and reports whether a field differs. No output or countdown changes here. */
+bool pwr_logic_settings_refresh(pwr_logic_t *l, const pwr_settings_t *settings)
 {
-    (void)now_us;
-    memset(fx, 0, sizeof(*fx));
+    bool changed; /* True when a power field differs from the cached value. */
+
+    changed = l->settings.relay_boot != settings->relay_boot ||
+              l->settings.usb1_follow != settings->usb1_follow ||
+              l->settings.auto_off != settings->auto_off ||
+              l->settings.countdown_s != settings->countdown_s ||
+              l->settings.link_priority != settings->link_priority ||
+              l->settings.protect.limit_w != settings->protect.limit_w ||
+              l->settings.protect.limit_s != settings->protect.limit_s ||
+              l->settings.protect.sustained_w != settings->protect.sustained_w ||
+              l->settings.protect.sustained_min != settings->protect.sustained_min ||
+              l->settings.protect.meter_fail_off != settings->protect.meter_fail_off;
     l->settings = *settings;
-    if (settings->usb1_follow && l->ready && l->usb1 != l->relay) {
-        l->usb1 = l->relay;
-        fx->usb1_apply = true;
-        fx->usb1_on = l->relay;
-        fx->publish = true;
-    }
+    return changed;
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -647,186 +626,155 @@ pwr_rec_state_t pwr_runtime_decode(const uint8_t *data, size_t n, pwr_runtime_t 
 }
 
 /* ------------------------------------------------------------------------------------------
- * Queue and completion slots
+ * One ordered event ring and one applied-result ticket
  * ---------------------------------------------------------------------------------------- */
 
-/** Clears the hub. */
-void pwr_hub_init(pwr_hub_t *h)
+/** Clears the event ring. */
+void pwr_event_ring_init(pwr_event_ring_t *r)
 {
-    memset(h, 0, sizeof(*h));
+    memset(r, 0, sizeof(*r));
 }
 
-/** Sets the trip generation that new admissions observe. */
-void pwr_hub_set_trip_generation(pwr_hub_t *h, uint32_t generation)
+/** Copies one event into a ring slot and assigns its admission sequence. */
+static void ring_store(pwr_event_ring_t *r, uint8_t index, pwr_event_t *ev)
 {
-    h->trip_generation = generation;
+    ev->sequence = ++r->next_sequence;
+    r->items[index] = *ev;
 }
 
-/** Frees a slot and invalidates tickets. */
-static void slot_free(pwr_slot_t *s)
+/** Returns the capacity that applies to one event: each reserved kind may also use its own reserved slot. */
+unsigned pwr_event_ring_capacity(const pwr_event_t *ev)
 {
-    s->phase = PWR_SLOT_FREE;
-    s->waiter = false;
-    s->generation++;
+    if (ev->kind == PWR_EVENT_EMERGENCY) {
+        return PWR_EVENT_DEPTH; /* Ordinary eight plus the OTA slot plus its own head slot. */
+    }
+    if (ev->kind == PWR_EVENT_OTA) {
+        return PWR_EVENT_OTA_DEPTH; /* Ordinary eight plus its own tail slot. */
+    }
+    return PWR_EVENT_NORMAL_DEPTH;
 }
 
-/** Reserves a slot for a waiting producer. */
-bool pwr_hub_reserve(pwr_hub_t *h, uint16_t *slot, uint32_t *generation)
+/** Appends one event at the tail: the normal admission order. */
+bool pwr_event_ring_push(pwr_event_ring_t *r, pwr_event_t *ev)
 {
-    unsigned i; /* Slot index. */
+    uint8_t index; /* Target slot. */
 
-    for (i = 0; i < PWR_SLOT_COUNT; i++) {
-        if (h->slots[i].phase == PWR_SLOT_FREE) {
-            h->slots[i].phase = PWR_SLOT_RESERVED;
-            h->slots[i].waiter = true;
-            *slot = (uint16_t)i;
-            *generation = h->slots[i].generation;
+    if (r->count >= pwr_event_ring_capacity(ev)) {
+        return false;
+    }
+    index = (uint8_t)((r->head + r->count) % PWR_EVENT_DEPTH);
+    ring_store(r, index, ev);
+    r->count++;
+    return true;
+}
+
+/** Puts one event at the head, so the emergency off is applied before the next queued event. */
+bool pwr_event_ring_push_front(pwr_event_ring_t *r, pwr_event_t *ev)
+{
+    if (r->count >= pwr_event_ring_capacity(ev)) {
+        return false;
+    }
+    r->head = (uint8_t)((r->head + PWR_EVENT_DEPTH - 1u) % PWR_EVENT_DEPTH);
+    ring_store(r, r->head, ev);
+    r->count++;
+    return true;
+}
+
+/** Copies the oldest event out. */
+bool pwr_event_ring_pop(pwr_event_ring_t *r, pwr_event_t *out)
+{
+    if (r->count == 0) {
+        return false;
+    }
+    *out = r->items[r->head];
+    r->head = (uint8_t)((r->head + 1u) % PWR_EVENT_DEPTH);
+    r->count--;
+    return true;
+}
+
+/** Returns the number of pending events. */
+unsigned pwr_event_ring_count(const pwr_event_ring_t *r)
+{
+    return r->count;
+}
+
+/** Clears every ticket. */
+void pwr_ticket_pool_init(pwr_ticket_pool_t *p)
+{
+    memset(p, 0, sizeof(*p));
+}
+
+/** Reserves a free ticket. */
+bool pwr_ticket_reserve(pwr_ticket_pool_t *p, uint16_t *ticket, uint32_t *generation)
+{
+    unsigned i; /* Ticket index. */
+
+    for (i = 0; i < PWR_TICKET_COUNT; i++) {
+        if (p->items[i].state == PWR_TICKET_FREE) {
+            p->items[i].state = PWR_TICKET_QUEUED;
+            p->items[i].result = pwr_result_make(503, PWR_REASON_BUSY);
+            memset(p->items[i].status, 0, sizeof(p->items[i].status));
+            *ticket = (uint16_t)i;
+            *generation = p->items[i].generation;
             return true;
         }
     }
     return false;
 }
 
-/** Releases a reservation or the waiter reference of a slot. */
-void pwr_hub_release(pwr_hub_t *h, uint16_t slot, uint32_t generation)
+/** Returns true when the id and generation name a live ticket. */
+static bool ticket_match(const pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation)
 {
-    pwr_slot_t *s; /* Slot. */
+    return ticket < PWR_TICKET_COUNT && p->items[ticket].generation == generation &&
+           p->items[ticket].state != PWR_TICKET_FREE;
+}
 
-    if (slot >= PWR_SLOT_COUNT || h->slots[slot].generation != generation) {
+/** Completes a queued ticket with one result. */
+void pwr_ticket_complete(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation, pwr_result_t result)
+{
+    if (!ticket_match(p, ticket, generation)) {
         return;
     }
-    s = &h->slots[slot];
-    if (s->phase == PWR_SLOT_RESERVED || s->phase == PWR_SLOT_DONE) {
-        slot_free(s);
-    } else if (s->phase != PWR_SLOT_FREE) {
-        s->waiter = false; /* Queued or executing: the owner still references the slot. */
-    }
+    p->items[ticket].result = result;
+    p->items[ticket].state = PWR_TICKET_APPLIED;
 }
 
-/** Admits a command. */
-bool pwr_hub_submit(pwr_hub_t *h, pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds,
-                    int64_t now_us, uint16_t slot, uint32_t generation, pwr_result_t *rejected)
+/** Completes a queued ticket with one 67-byte status frame. */
+void pwr_ticket_complete_status(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation,
+                                const uint8_t frame[PWR_TOUCH_STATUS_FRAME])
 {
-    pwr_command_t *c; /* New queue entry. */
-    bool use_slot = slot != PWR_SLOT_NONE; /* True when a waiter holds a reserved slot. */
-
-    if (use_slot && (slot >= PWR_SLOT_COUNT || h->slots[slot].generation != generation ||
-                     h->slots[slot].phase != PWR_SLOT_RESERVED)) {
-        *rejected = pwr_result_make(503, PWR_REASON_BUSY);
-        return false;
-    }
-    if (h->q_count >= PWR_QUEUE_DEPTH) {
-        *rejected = pwr_result_make(503, PWR_REASON_BUSY);
-        if (use_slot) {
-            slot_free(&h->slots[slot]);
-        }
-        return false;
-    }
-    c = &h->q[(h->q_head + h->q_count) % PWR_QUEUE_DEPTH];
-    memset(c, 0, sizeof(*c));
-    c->kind = kind;
-    c->source = source;
-    c->on = on;
-    c->seconds = seconds;
-    c->queued_at_us = now_us;
-    c->deadline_us = now_us + PWR_CMD_DEADLINE_US;
-    c->admission_sequence = ++h->next_sequence;
-    c->observed_trip_generation = h->trip_generation;
-    c->completion_slot_id = slot;
-    c->completion_generation = generation;
-    h->q_count++;
-    if (use_slot) {
-        h->slots[slot].phase = PWR_SLOT_QUEUED;
-    }
-    return true;
-}
-
-/** Completes the slot of a command with result. */
-static void slot_complete(pwr_hub_t *h, const pwr_command_t *c, pwr_result_t result)
-{
-    pwr_slot_t *s; /* Slot of the command. */
-
-    if (c->completion_slot_id == PWR_SLOT_NONE || c->completion_slot_id >= PWR_SLOT_COUNT) {
+    if (!ticket_match(p, ticket, generation)) {
         return;
     }
-    s = &h->slots[c->completion_slot_id];
-    if (s->generation != c->completion_generation || (s->phase != PWR_SLOT_QUEUED && s->phase != PWR_SLOT_EXECUTING)) {
+    memcpy(p->items[ticket].status, frame, PWR_TOUCH_STATUS_FRAME);
+    p->items[ticket].result = pwr_result_make(200, PWR_REASON_OK);
+    p->items[ticket].state = PWR_TICKET_APPLIED;
+}
+
+/** Reads a ticket without releasing it. */
+pwr_ticket_state_t pwr_ticket_peek(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation,
+                                   pwr_result_t *result, uint8_t *status_out)
+{
+    if (!ticket_match(p, ticket, generation)) {
+        return PWR_TICKET_FREE;
+    }
+    if (result != NULL) {
+        *result = p->items[ticket].result;
+    }
+    if (status_out != NULL) {
+        memcpy(status_out, p->items[ticket].status, PWR_TOUCH_STATUS_FRAME);
+    }
+    return p->items[ticket].state;
+}
+
+/** Releases a ticket and invalidates its generation, so a late completion cannot reach a new waiter. */
+void pwr_ticket_release(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation)
+{
+    if (!ticket_match(p, ticket, generation)) {
         return;
     }
-    if (s->waiter) {
-        s->result = result;
-        s->phase = PWR_SLOT_DONE;
-    } else {
-        slot_free(s); /* The waiter left: reclaim after completion. */
-    }
-}
-
-/** Pops the next command that has not expired. */
-bool pwr_hub_next(pwr_hub_t *h, int64_t now_us, pwr_command_t *out)
-{
-    pwr_command_t c; /* Popped command. */
-
-    while (h->q_count > 0) {
-        c = h->q[h->q_head];
-        h->q_head = (uint8_t)((h->q_head + 1u) % PWR_QUEUE_DEPTH);
-        h->q_count--;
-        if (now_us >= c.deadline_us) {
-            slot_complete(h, &c, pwr_result_make(503, PWR_REASON_EXPIRED));
-            continue;
-        }
-        if (c.completion_slot_id != PWR_SLOT_NONE && c.completion_slot_id < PWR_SLOT_COUNT &&
-            h->slots[c.completion_slot_id].generation == c.completion_generation) {
-            h->slots[c.completion_slot_id].phase = PWR_SLOT_EXECUTING;
-        }
-        *out = c;
-        return true;
-    }
-    return false;
-}
-
-/** Completes the command the owner executed. */
-void pwr_hub_finish(pwr_hub_t *h, const pwr_command_t *cmd, pwr_result_t result)
-{
-    slot_complete(h, cmd, result);
-}
-
-/** Polls the waiter of a submitted command. */
-pwr_wait_t pwr_hub_wait(pwr_hub_t *h, uint16_t slot, uint32_t generation, int64_t queued_at_us, int64_t now_us,
-                        pwr_result_t *out)
-{
-    pwr_slot_t *s; /* Slot. */
-
-    if (slot >= PWR_SLOT_COUNT || h->slots[slot].generation != generation || h->slots[slot].phase == PWR_SLOT_FREE) {
-        *out = pwr_result_make(503, PWR_REASON_EXPIRED);
-        return PWR_WAIT_STALE;
-    }
-    s = &h->slots[slot];
-    if (s->phase == PWR_SLOT_DONE) {
-        *out = s->result;
-        slot_free(s);
-        return PWR_WAIT_DONE;
-    }
-    if (now_us - queued_at_us >= PWR_CMD_WAIT_US) {
-        s->waiter = false; /* The waiter leaves; the owner still owns the storage. */
-        *out = s->phase == PWR_SLOT_EXECUTING ? pwr_result_make(202, PWR_REASON_PENDING)
-                                              : pwr_result_make(503, PWR_REASON_EXPIRED);
-        return PWR_WAIT_TIMEOUT;
-    }
-    return PWR_WAIT_PENDING;
-}
-
-/** Returns the number of slots in use. */
-unsigned pwr_hub_slots_used(const pwr_hub_t *h)
-{
-    unsigned n = 0; /* Count. */
-    unsigned i;     /* Slot index. */
-
-    for (i = 0; i < PWR_SLOT_COUNT; i++) {
-        if (h->slots[i].phase != PWR_SLOT_FREE) {
-            n++;
-        }
-    }
-    return n;
+    p->items[ticket].state = PWR_TICKET_FREE;
+    p->items[ticket].generation++;
 }
 
 /* ------------------------------------------------------------------------------------------

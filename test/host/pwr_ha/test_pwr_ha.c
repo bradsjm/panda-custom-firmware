@@ -45,6 +45,7 @@ extern pwr_cmd_kind_t fake_cmd_kind[8];
 extern pwr_cmd_source_t fake_cmd_source[8];
 extern bool fake_cmd_on[8];
 extern uint32_t fake_cmd_seconds[8];
+extern bool fake_cmd_seconds_set[8];
 extern unsigned fake_cmd_count;
 extern pwr_result_t fake_emergency_result;
 extern unsigned fake_emergency_calls;
@@ -227,7 +228,7 @@ static void test_press_routes(void)
         CHECK(fake_cmd_kind[0] == cases[i].kind);
         CHECK(fake_cmd_source[0] == PWR_SRC_HA);
         CHECK(!fake_cmd_on[0]);
-        CHECK(fake_cmd_seconds[0] == 0);
+        CHECK(fake_cmd_seconds[0] == 0 && !fake_cmd_seconds_set[0]);
         CHECK(fake_settings_get_calls == 0);
         CHECK(fake_activity_calls == 1);
     }

@@ -437,7 +437,7 @@ static void run_owner_command(const ha_topic_t *t, const char *payload)
         res = pwr_control_emergency(PWR_SRC_HA);
     } else {
         /* Start is control 1 only: the HA button does not resend the configured duration. Pause is the stock control 3. */
-        res = pwr_control_command(t->cmd, PWR_SRC_HA, on, seconds);
+        res = pwr_control_command(t->cmd, PWR_SRC_HA, on, seconds, false);
     }
     if (res.status != 200u && res.status != 202u) {
         ESP_LOGW(TAG, "%s refused (%u): %s", t->suffix, (unsigned)res.status, pwr_result_text(res));

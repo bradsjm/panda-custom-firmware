@@ -378,8 +378,14 @@ power fields use the same snapshot as HTTP, so a command result and the next sta
 ## Commands
 
 `POST /api/command` takes `{"cmd":"<name>", ...payload}`. The body must arrive within about 5 s and
-must be at most 1 KiB. The command is admitted to the power owner with a 400 ms start deadline. HTTP
-waits at most 500 ms for a result.
+must be at most 1 KiB. Every command enters the power owner through one ordered event ring: Touch
+ESP-NOW frames, the Touch HTTP fallback and status barrier, web and WebSocket commands, Home Assistant
+commands, button commands, explicit duration writes, the OTA request, and the emergency off. Settings
+are not events: they live only in the one settings store, and the owner reads that store before it
+applies each event and before each safety pass. The owner applies the events in arrival order; there is
+no start deadline. The caller waits until the command is applied. A bounded transport wait of about 5 s
+limits the reply only: when it expires the command is still queued and may apply, and the reply is
+`503`.
 
 | `cmd` | Payload | Result |
 |---|---|---|
@@ -387,11 +393,11 @@ waits at most 500 ms for a result.
 | `usb1_set` | `{"on":true\|false}` required | Switches USB1. Answers `409` while `usb1_follow` is on. |
 | `follow_set` | `{"on":true\|false}` required | Saves `pwr.usb1_follow`. Answers `409` during an OTA. |
 | `auto_off_set` | `{"on":true\|false}` required | Saves `pwr.auto_off`, which gates Touch countdown starts. Answers `409` during an OTA. |
-| `countdown_start` | `{"seconds":0..4294967295}` optional | Sets the control to 1, resuming without changing the time left. An explicit `seconds` first writes the duration and the time left, then starts. A fractional, non-number, or out-of-range `seconds` answers `400`. Answers `409` during an OTA. The HA `start_countdown` button sends no `seconds`, so it never rewrites the stored duration. |
+| `countdown_start` | `{"seconds":0..4294967295}` optional | Sets the control to 1, resuming without changing the time left. An explicit `seconds`, including `0`, writes the duration and the time left and starts in one event; no other producer can interleave a duration write between the two. A fractional, non-number, or out-of-range `seconds` answers `400`. Answers `409` during an OTA. The HA `start_countdown` button sends no `seconds`, so it never rewrites the stored duration. |
 | `countdown_pause` | none | Sets the control to 3 and keeps the time left. |
 | `countdown_cancel` | none | Sets the control to 0 and reloads the time left from the duration. It does not change auto power-off. |
 | `energy_reset` | none | Commits zero as the energy total. Answers `409` during an OTA and `503` with `persist_failed` when the zero write fails. |
-| `protect_trip` | none | Emergency off. Latches P7 like an automatic trip. It bypasses the queue, so it works during an OTA and with a full queue. |
+| `protect_trip` | none | Emergency off. Latches P7 like an automatic trip. It is an emergency event at the head of the ring, so the owner applies it before the next queued event; it works during an OTA and with a full ring. |
 | `protect_profile_reset` | none | Clears the RAM profile. It works during an OTA. |
 | `touch_bind_start` | none | Opens the Touch bind window (120 s when the station is up and kept on its channel, 15 s per legal channel when it is not, 195 s for 13 channels) and answers `200` when the owner accepts it, not when pairing succeeds. A window that is already open stays as it is and answers `200` without a longer deadline. Answers `409` during an OTA and `503` when the Touch link is not running or a peer install is in flight. |
 | `touch_unbind` | none | Sends one best-effort unbind message to the peer, removes the peers, erases the stored peer record, and releases the radio channel. Answers `200` when the Touch is unbound and no record remains, including when nothing was bound. Answers `503` when the runtime is unbound but the record removal failed, with the text that a restart can restore the old peer. Answers `409` during an OTA. |
@@ -401,9 +407,26 @@ waits at most 500 ms for a result.
 `seconds must be a whole number from 0 to 4294967295`. A malformed document answers `400` with
 `invalid JSON`. A document without a string `cmd` answers `400` with `missing cmd field`.
 
-A Touch command answers `202` only when the owner still executes it after 500 ms, `503` for an owner or
-transport that is not available, a full queue, or an expired request, and `400` in safe mode. Any
-unknown name answers `404 {"ok":false,"error":"unknown command"}`.
+HTTP and Home Assistant callers wait until the owner applies the command; there is no fixed waiter
+limit and no start deadline. A `503` with the timeout text means the reply wait ended first: the command
+stays queued and may still apply. A `503` also reports an owner or transport that is not available, and
+`400` reports safe mode. Any unknown name answers `404 {"ok":false,"error":"unknown command"}`.
+
+### Ordering
+
+The one ring carries every producer and the owner is its only consumer. Three consequences are part of the
+contract:
+
+- Settings have one copy: the settings store. The owner copies the committed power fields into its read
+  cache before each event and before each safety pass, so a command applies with the settings committed
+  before it ran. A settings write queues no event of its own, and no second copy exists to fall out of
+  step. A settings read never drives an output: only a native `follow_set` command synchronizes USB1,
+  and a stored Touch follow flag stays a flag.
+- The OTA request is an event in arrival order with its own reserved slot at the tail of the ring. A
+  command admitted before the request still applies first, and a full ordinary ring cannot lose the
+  request. The owner clears the settings admission only after it applies a release.
+- The emergency off is the only event with priority. It is applied before the next queued event, so an
+  output command admitted before it cannot switch an output on after it.
 
 The shared commands `restart`, `boot_inactive`, `wifi_scan`, `wifi_retry`, `log_clear`, and
 `factory_reset` keep their core behavior. `factory_reset` deletes only the settings record. The
@@ -416,15 +439,14 @@ during an OTA answers `409`.
 | Status | Body | Meaning |
 |---|---|---|
 | `200` | `{"ok":true}` | The command completed. |
-| `202` | `{"ok":true,"pending":true}` | The command started but did not complete within 500 ms. It continues. A later state message shows the result. |
 | `400` | `{"ok":false,"error":"..."}` | Bad input: malformed JSON, a missing `cmd`, a wrong payload type, or a value out of range. Safe mode also answers `400 {"ok":false,"error":"not available in safe mode"}` for a command other than `restart` or `boot_inactive`. |
 | `404` | `{"ok":false,"error":"unknown command"}` | Unknown or deferred command name. |
 | `409` | `{"ok":false,"error":"..."}` | A conflict: `USB1 follows the relay (usb1_follow is on)` or `a firmware update is running`. A countdown start has no relay or auto power-off refusal. |
-| `503` | `{"ok":false,"error":"..."}` | Nothing changed or the result is not durable. The text is one of `busy, nothing changed`, `busy, the command expired before it started, nothing changed`, `a protection trip came first, nothing changed`, `power control is not running`, or `persist_failed: the output changed but the record was not saved, retrying`. |
+| `503` | `{"ok":false,"error":"..."}` | The command was not applied, or its durability is not known. The text is one of `the command is queued but the reply wait ended; it still applies`, `a protection trip came first, nothing changed`, `power control is not running`, or `persist_failed: the output changed but the record was not saved, retrying`. |
 
-`202` is not a failure. Do not retry it. A `503` with `busy` or `expired` changed nothing; a later
-state message is authoritative. A `503` with `persist_failed` already changed the output; the record
-write is retried.
+A `503` with the timeout text does not mean nothing changed: the queued event may still apply, and a
+later state message is authoritative. A `503` with `persist_failed` already changed the output; the
+record write is retried. Do not retry the other `503` texts.
 
 ## Home Assistant
 
@@ -569,8 +591,9 @@ shared Wi-Fi signal, IP address, and last-restart diagnostics remain.
 The Touch link is an ESP-NOW link on the radio channel of the station. It uses the fixed vendor key of the
 stock firmware, which is the one approved exception to the no-encryption rule. Only the discovery
 advertisement is plaintext. The link runs in the power owner task and never changes a relay or USB1 output
-by itself: a Touch command goes through the same owner admission as an API command, with source `Touch`,
-a 400 ms deadline from the message arrival, the trip epoch, and the OTA gate. Evidence labels below:
+by itself: a Touch command goes through the same ordered event ring as an API command, with source
+`Touch`, its arrival epoch, and the one OTA gate. It has no start deadline: an admitted frame applies
+when the ring reaches it, however late that is. Evidence labels below:
 **verified** means seen with the clean-room emulator and a real Touch, **observed** means seen in recorded
 traffic, **inferred** means a design choice or a static decode. The stock link evidence is in
 [`../../docs/hardware-pwr.md`](../../docs/hardware-pwr.md#panda-touch-link). The firmware has run on an ESP32-S3 bench build only, not on a PWR.
@@ -693,14 +716,14 @@ ESP-NOW channel differ. About once per minute it sends `POST /cmd` and then `GET
 - `POST /cmd`: the whole request body is read into one zeroed static 4096-byte area, outside the HTTP task
   stack. A body up to 4096 bytes is passed complete; the parser handler length is `(uint8_t)content_len`,
   so a longer body of 265 bytes parses as its low 9 bytes, as the stock decoder does. A body above 4096
-  bytes is drained without dispatch. The frame goes to the power owner and takes the same path as an
-  ESP-NOW frame: the same action mapping, source `touch`, OTA gate, trip lockout, countdown rules, cmd 3
-  RAM limits, and event-log lines. The reply is `200 text/html` with `pwr_ok` only when the stock handler
-  result is 0 after the action was applied. An unchanged accepted setting and an ignored selector above
+  bytes is drained without dispatch. The frame goes to the power owner through the one ordered event ring
+  and takes the same path as an ESP-NOW frame: the same action mapping, source `touch`, OTA gate, trip
+  lockout, countdown rules, cmd 3 RAM limits, and event-log lines. The reply is `200 text/html` with
+  `pwr_ok` only when the stock handler result is 0 after the action was applied. An unchanged accepted setting and an ignored selector above
   4 or countdown above 3 also answer `pwr_ok`. `pwr_failed` is the reply for a malformed frame, a command
   without an HTTP handler (1, 6, 7), an authorized refusal (OTA or trip lockout), an oversize body, or an
-  owner that does not run. The reply waits for the owner to apply the action; it is never a mere queue
-  admission. Neither reply carries a cache header. A receive timeout answers the exact stock
+  owner that does not run. The reply waits for the owner to apply the action. If the caller's transport
+  wait ends first, the reply is `pwr_failed` and the admitted action stays queued. Neither reply carries a cache header. A receive timeout answers the exact stock
   `408 Request Timeout` `text/plain` body `Server closed this connection` and closes the session; any
   other receive failure closes it without a response. A wrong method answers the exact stock `405`
   `text/plain` body `Specified method is invalid for this resource` and closes.
@@ -713,7 +736,8 @@ ESP-NOW channel differ. About once per minute it sends `POST /cmd` and then `GET
   `Content-Length: 67`) and the cmd 1 status frame, with no `Cache-Control`, `Connection`, `Server`, `Date`,
   or chunked encoding. The frame comes from the owner's ordered status barrier, so it includes every Touch
   mutation admitted before the request. Before the owner runs, a zero/default 67-byte frame is served
-  rather than an error. It records an HTTP contact before the frame is built.
+  rather than an error. The status barrier event is also the HTTP contact; it is applied before the
+  frame is built.
 
 There is no authentication on these routes, as on every route of this firmware.
 
@@ -794,10 +818,15 @@ restarts into the other slot.
 
 While an upload runs:
 
+- The request applies in arrival order. An output command admitted before `POST /ota` still applies
+  first; a command admitted after it answers `409`. The request has its own ring slot, so a full
+  ordinary ring does not lose it.
 - Every extension command except `protect_trip` and `protect_profile_reset` answers `409`. This
   includes `relay_set`, `usb1_set`, `follow_set`, `auto_off_set`, `countdown_start`,
   `countdown_cancel`, and `energy_reset`. A protection trip and a profile reset still work. A relay
-  off request does not pass the gate either; use a protection trip or the emergency button.
+  off request does not pass the gate either; use a protection trip or the emergency button. The
+  admission check is the owner's one OTA state, read when the event is applied; Touch output actions
+  use the same state.
 - A settings patch that changes `usb1_follow`, `auto_off`, or `relay_boot` answers `409` with
   `ota: output settings cannot change during an update`. A patch that changes only protection limits
   or other settings passes.

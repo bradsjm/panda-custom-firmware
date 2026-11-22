@@ -471,15 +471,15 @@ static void test_pretrip_queued_on_cannot_clear_trip(void)
     const pwr_cmd_source_t srcs[] = {PWR_SRC_WEB, PWR_SRC_HA, PWR_SRC_BUTTON, PWR_SRC_TOUCH};
     for (size_t i = 0; i < 4; i++) {
         sim_t s;
-        pwr_command_t c;
-        pwr_result_t rej, r;
+        pwr_event_t ev;
+        pwr_result_t r;
         int64_t t0;
         boot_on(&s, 0, 30, 0, 20);
         t0 = T0(&s);
         for (int k = 0; k < 5; k++) sim_sample(&s, t0 + US(k), 9.0, 900);        /* P2 accrued 4 s: one second to the trip. */
-        /* An ON is admitted 300 ms before the trip sample and waits in the queue (not yet executed). */
+        /* An ON is admitted 300 ms before the trip sample and waits in the ring (not yet executed). */
         s.now = t0 + US(4.7);
-        CHECK(pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, srcs[i], true, 0, s.now, PWR_SLOT_NONE, 0, &rej));
+        CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, srcs[i], true, 0, false));
         {
             pwr_sample_t x = smp(t0 + US(5), 9.0, 900);
             pwr_trip_request_t req;
@@ -492,9 +492,9 @@ static void test_pretrip_queued_on_cannot_clear_trip(void)
             sim_apply(&s, &fx);
         }
         CHECK(s.l.lockout && !s.gpio_relay);
-        /* The owner now starts the queued ON: it is still inside its 400 ms, but it predates the trip. */
-        CHECK(pwr_hub_next(&s.hub, s.now, &c));
-        r = sim_exec(&s, &c);
+        /* The owner now applies the queued ON: it predates the trip. */
+        CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_COMMAND);
+        r = sim_exec(&s, &ev.payload.command);
         CHECK(r.status == 503 && r.reason == PWR_REASON_PRETRIP);
         CHECK(s.l.lockout && !s.gpio_relay && !s.l.relay && s.trip_clears == 0 && s.nvs.trip_present);
         /* An ON admitted after the trip works. */
@@ -651,10 +651,13 @@ static void test_output_mismatch_alert_latch(void)
 
 /* ---------------------------------------------------------------- P7 */
 
+/* Justification. Invariant: an emergency off is admitted into a ring whose ordinary slots are full, applied before
+ * the queued commands, and wakes protection for the trip. Defect it catches: an emergency that waits for ordinary
+ * capacity (the old test freed a slot first, which hid it). Why no stronger test covers it: the owner admission loop
+ * is device-only; the ring and the simulator enforce the reserved slot. */
 static void test_p7_with_full_queue_and_ota(void)
 {
     sim_t s;
-    pwr_result_t rej;
     pwr_snapshot_t snap;
     int ok = 0;
     boot_on(&s, 0, 30, 0, 20);
@@ -662,16 +665,31 @@ static void test_p7_with_full_queue_and_ota(void)
     sim_boot(&s, false, false);
     sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 500);
     pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
-    for (int i = 0; i < 12; i++) {
-        if (pwr_hub_submit(&s.hub, PWR_CMD_RELAY_SET, PWR_SRC_HA, i % 2, 0, s.now, PWR_SLOT_NONE, 0, &rej)) ok++;
+    for (int i = 0; i < PWR_EVENT_NORMAL_DEPTH; i++) {
+        if (sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_HA, i % 2, 0, false)) ok++;
     }
-    CHECK(ok == 8 && s.hub.q_count == 8);                                       /* The queue is full. */
-    s.now += US(10);                                                            /* Everything in it is past its deadline. */
-    pwr_logic_emergency_request(&s.l);
-    sim_iter(&s, NULL);                                                         /* Emergency needs no slot, no deadline. */
+    /* Ordinary capacity is full; the emergency slot stays reserved beside the OTA slot. */
+    CHECK(ok == PWR_EVENT_NORMAL_DEPTH && pwr_event_ring_count(&s.events) == PWR_EVENT_NORMAL_DEPTH);
+    {
+        pwr_event_t ev; /* Emergency. */
+
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = PWR_EVENT_EMERGENCY;
+        CHECK(pwr_event_ring_push_front(&s.events, &ev)); /* A full ordinary ring still admits it. */
+        CHECK(pwr_event_ring_count(&s.events) == PWR_EVENT_NORMAL_DEPTH + 1);
+    }
+    s.now += US(10);
+    sim_iter(&s, NULL);                                                         /* One budget: emergency first, then events. */
     CHECK(!s.gpio_relay && !s.gpio_usb && s.l.lockout && s.l.trip.check == PWR_CHECK_P7 && s.trips == 1);
     CHECK(s.l.countdown.control == 0 && s.l.ota);                               /* Trip during OTA cancels the countdown, gate stays. */
     CHECK(s.nvs.trip_present && !s.nvs.relay_val);                              /* Both records written during the OTA. */
+    {
+        pwr_event_t ev; /* Remaining queued command. */
+
+        while (sim_next(&s, &ev)) {
+            (void)sim_event(&s, &ev); /* One bounded pass per iteration; drain the rest for the single-command checks. */
+        }
+    }
     pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now, &snap);
     CHECK(snap.lockout && snap.trip_check == PWR_CHECK_P7 && snap.trip_unit == PWR_UNIT_NONE && snap.persist_ok && snap.ota &&
           snap.countdown == PWR_CD_IDLE);

@@ -191,35 +191,20 @@ typedef struct {
     pwr_cmd_source_t source;       /**< Producer. */
     bool on;                       /**< Payload of the set commands. */
     uint32_t seconds;              /**< Payload of countdown_start or duration_set: the full u32 range. */
-    int64_t queued_at_us;          /**< Monotonic admission time. */
-    int64_t deadline_us;           /**< queued_at_us + PWR_CMD_DEADLINE_US. */
-    uint64_t admission_sequence;   /**< Order of admission. */
+    bool have_seconds;             /**< True when a countdown_start carried an explicit seconds value, including 0. */
     uint32_t observed_trip_generation; /**< Admission epoch seen at admission (pwr_logic_t.admission_epoch). */
-    uint16_t completion_slot_id;   /**< Completion slot, or PWR_SLOT_NONE. */
-    uint32_t completion_generation; /**< Generation of the slot at admission. */
 } pwr_command_t;
-
-/** Command deadline after admission, in microseconds. */
-#define PWR_CMD_DEADLINE_US 400000
-/** Longest wait of an HTTP or HA waiter, in microseconds. */
-#define PWR_CMD_WAIT_US 500000
-/** Queue depth of the owner. */
-#define PWR_QUEUE_DEPTH 8
-/** Number of completion slots: 8 queued, 1 executing, 1 producer reservation. */
-#define PWR_SLOT_COUNT 10
-/** Slot id of a command without a waiter. */
-#define PWR_SLOT_NONE 0xFFFFu
 
 /** Reason codes of a result. */
 typedef enum {
     PWR_REASON_OK = 0,        /**< Completed. */
-    PWR_REASON_PENDING,       /**< Started, not complete when the waiter stopped waiting (202). */
+    PWR_REASON_PENDING,       /**< Queued by a producer that does not wait for the result (202). */
     PWR_REASON_BAD_INPUT,     /**< Malformed payload (400). */
     PWR_REASON_UNKNOWN,       /**< Command the product does not have (404). */
     PWR_REASON_FOLLOW,        /**< USB1 command while usb1_follow is on (409). */
     PWR_REASON_OTA,           /**< Output command or output setting during OTA (409). */
     PWR_REASON_BUSY,          /**< Queue or slot pool full (503). */
-    PWR_REASON_EXPIRED,       /**< Deadline passed before the start; nothing changed (503). */
+    PWR_REASON_TIMEOUT,       /**< The reply wait ended; a queued event may still be applied (503). */
     PWR_REASON_PRETRIP,       /**< ON admitted before a trip; discarded, nothing changed (503). */
     PWR_REASON_NOT_READY,     /**< Owner not running: init failure or safe mode (503). */
     PWR_REASON_PERSIST_FAILED,/**< Output already changed, record write failed (503). */
@@ -324,7 +309,7 @@ typedef struct {
 
 /** Owner logic state. Exclusively accessed by the owner task. */
 typedef struct {
-    pwr_settings_t settings;       /**< Settings the logic runs with. */
+    pwr_settings_t settings;       /**< Read cache of the one settings store; the owner refreshes it before each event and safety pass. */
     bool ready;                    /**< False in safe mode and after an init failure. */
     bool relay;                    /**< Commanded relay level; equals the pin after a successful write. */
     bool usb1;                     /**< Commanded USB1 level; equals the pin after a successful write. */

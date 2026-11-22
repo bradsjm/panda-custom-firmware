@@ -370,19 +370,12 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
         if (!read_seconds(root, &have_seconds, &seconds, result)) {
             return true;
         }
-        if (have_seconds) {
-            /* An explicit duration is the same write as POST /api/settings, then the shared start. The owner applies
-             * the two commands in this admission order, so the start never runs before the new duration. */
-            set_result(result, pwr_control_command(PWR_CMD_DURATION_SET, PWR_SRC_WEB, false, seconds));
-            if (!result->ok) {
-                return true;
-            }
-        }
-        /* Start or resume only: the stored time left is kept, and no relay or auto-off refusal applies. */
-        set_result(result, pwr_control_command(PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 0));
+        /* One command event carries the start and its optional explicit duration, so no other producer can interleave
+         * a duration write between them. Without the member the stored time left is kept. */
+        set_result(result, pwr_control_command(kind, PWR_SRC_WEB, false, seconds, have_seconds));
         return true;
     }
-    set_result(result, pwr_control_command(kind, PWR_SRC_WEB, on, seconds));
+    set_result(result, pwr_control_command(kind, PWR_SRC_WEB, on, seconds, false));
     return true;
 }
 
@@ -469,8 +462,7 @@ esp_err_t pd_ext_touch_get_power(httpd_req_t *req)
     if (req->method != HTTP_GET) {
         return send_method_invalid(req);
     }
-    pwr_control_touch_http_seen();   /* An HTTP contact is a diagnostic reachability mark, not an ESP-NOW link. */
-    pwr_control_touch_status(frame); /* The owner writes all 67 bytes; a stopped owner writes the zero/default frame. */
+    pwr_control_touch_status(frame); /* The status barrier event is also the HTTP contact. A stopped owner writes the default. */
     httpd_resp_set_status(req, "200 OK");
     httpd_resp_set_type(req, "application/octet-stream");
     return httpd_resp_send(req, (const char *)frame, (ssize_t)sizeof(frame));

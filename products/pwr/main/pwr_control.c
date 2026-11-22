@@ -6,11 +6,12 @@
  * PWR owner task. See pwr_control.h.
  *
  * Threading: the owner task is the only writer of GPIO7 and GPIO18 after app_main and the only user of the pure logic,
- * protection, persistence, and meter state (s_l, s_p, s_ps, s_m). Other tasks use four small locks, none of which is
- * held while waiting for another task or for another module: s_hub_lock (native command queue and completion slots),
- * s_snap_lock (the published snapshot), s_gate_lock (OTA gate flag and settings permission tokens), and s_ingress_lock
- * (the one ordered Touch ingress and its applied-result tickets). s_ingress_space is a plain wake signal, given when
- * the owner frees an ingress slot, so the receive callback can wait for capacity without the ingress lock.
+ * protection, persistence, and meter state (s_l, s_p, s_ps, s_m). Other tasks use three small locks, none of which is
+ * held while waiting for another task or for another module: s_snap_lock (the published snapshot), s_gate_lock (the
+ * OTA settings admission and its permission tokens), and s_ingress_lock (the one ordered event ring and its
+ * applied-result tickets). s_ingress_space is a plain wake signal, given when the owner frees a ring slot, so a
+ * producer can wait for capacity without the ring lock. Every producer reaches the owner through that one ring; the
+ * owner applies events in arrival order and an emergency off before the next event.
  * Owner: PWR integration.
  */
 #include <stdatomic.h>
@@ -59,8 +60,8 @@ static const char *TAG = "pwr_ctl";
 #define KEY_TRIP "protect_trip"
 /** Longest wait of the startup acknowledgement in milliseconds. */
 #define BOOT_WAIT_MS 3000
-/** Longest wait for the owner acknowledgement of an OTA gate change in milliseconds. */
-#define OTA_ACK_WAIT_MS 5000
+/** Bounded transport wait of an HTTP or HA caller in milliseconds. The queued event is not dropped. */
+#define PWR_TRANSPORT_WAIT_MS 5000
 /** Longest wait for settings permission tokens to drain at the OTA start in milliseconds. */
 #define OTA_TOKEN_WAIT_MS 2000
 /** Poll interval of waiters in milliseconds. */
@@ -73,16 +74,8 @@ static const char *TAG = "pwr_ctl";
 #define BUTTON_WAIT_MS 20
 /** Largest number of persistence plans one flush runs. */
 #define FLUSH_GUARD 6
-/** Depth of the one ordered Touch ingress: the stock ten-item receive capacity, shared by every Touch producer. */
-#define PWR_INGRESS_DEPTH 10
-/** Bytes of one ingress item. Covers the largest declared AA payload and CRC position (259) with zero padding. */
-#define PWR_INGRESS_BACKING 260
 /** Receive budget of the stock callback, in milliseconds, for one ingress admission. */
 #define PWR_INGRESS_WAIT_MS 51
-/** Depth of the explicit duration-write ring. A later write replaces the newest pending value. */
-#define PWR_DURATIONQ_DEPTH 4
-/** Largest number of ingress items the owner handles per iteration, so the meter and protection still run. */
-#define TOUCH_RX_BUDGET 2
 /** Wait before a failed runtime checkpoint write is retried, in microseconds. */
 #define RUNTIME_RETRY_US 5000000LL
 /** NVS key of the stock-config runtime checkpoint (blob of PWR_RUNTIME_BLOB_LEN bytes). */
@@ -90,87 +83,35 @@ static const char *TAG = "pwr_ctl";
 /** Shortest wait before a Touch timer wake in milliseconds, so a timer that stays due cannot spin the owner. */
 #define TOUCH_MIN_WAIT_MS 2
 
-/** Lock of the command queue and completion slots. */
-static SemaphoreHandle_t s_hub_lock;
 /** Lock of the published snapshot. */
 static SemaphoreHandle_t s_snap_lock;
-/** Lock of the OTA gate flag and the permission token count. */
+/** Lock of the OTA settings admission and the permission token count. */
 static SemaphoreHandle_t s_gate_lock;
-/** Binary semaphore the owner gives after the startup and after each OTA gate change. */
+/** Binary semaphore the owner gives after the startup. */
 static SemaphoreHandle_t s_ack;
 /** Owner task handle. NULL before the start and in safe mode. */
 static TaskHandle_t s_task;
 /** True while the owner accepts commands. */
 static volatile bool s_ready;
-/** Command queue and completion slots. Guarded by s_hub_lock. */
-static pwr_hub_t s_hub;
 /** Newest published snapshot. Guarded by s_snap_lock. */
 static pwr_snapshot_t s_snap;
 /** Projection scratch of the Touch status builder (owner task only). */
 static pwr_snapshot_t s_proj;
+/** Scratch of the link-preference action that a settings refresh may produce (owner task only). It is separate from
+ * s_tfx, because a refresh can run inside the application of a Touch action that still uses s_tfx. */
+static pwr_touch_owner_fx_t s_pref_fx;
 /** Published power history ring, oldest entry first. Guarded by s_snap_lock. */
 static pwr_history_t s_hist;
 /** Owner scratch of the history ring, so the record call runs outside s_snap_lock (owner task only). */
 static pwr_history_t s_hist_next;
 /** Copy of the history ring for one pwr_control_history() call (HTTP server task only). */
 static pwr_history_t s_hist_copy;
-/** OTA gate: set by the OTA starter, read lock-free by producers, written under s_gate_lock. */
-static volatile bool s_ota_gate;
+/** OTA settings admission: set at the request and kept equal to l->ota by the owner. Guarded by s_gate_lock. */
+static bool s_ota_hold;
 /** Number of settings permission tokens in use. Guarded by s_gate_lock. */
 static int s_tokens;
-/** Wanted OTA state, set by the OTA caller and reconciled by the owner. */
-static volatile bool s_ota_want;
-/** True from the moment the OTA caller asks the owner for a gate change until the owner handled it. */
-static volatile bool s_ota_req;
-/** True when power or Touch settings changed since the owner last looked. */
-static atomic_bool s_settings_dirty;
-/** Emergency request: any task stores true, the owner consumes it with an exchange. */
-static atomic_bool s_emergency;
-/** Count of emergency requests the owner imported and fully applied. A requester waits for it to move. */
-static atomic_uint s_emerg_done;
-/** True while the owner holds an imported emergency that its next logic call services (owner task only). */
-static bool s_emerg_taken;
-/** Admission epoch last published to the hub (owner task only). */
-static uint32_t s_hub_epoch;
 /** Command kind and reason of the last logged ignored Touch command, so that a repeated refusal logs once. */
 static int s_touch_ignored_last = -1;
-
-/** Kinds of one ordered Touch ingress item. */
-typedef enum {
-    PWR_INGRESS_RX = 0,      /**< One ESP-NOW receive. */
-    PWR_INGRESS_HTTP_FRAME,  /**< One fully received POST /cmd body. */
-    PWR_INGRESS_HTTP_STATUS  /**< One GET /get_power status barrier. */
-} pwr_ingress_kind_t;
-
-/** No completion ticket. */
-#define PWR_TICKET_NONE 0xFFFFu
-
-/** One ordered Touch ingress item. Every field is owned storage; no pointer to a producer survives the call. */
-typedef struct {
-    pwr_ingress_kind_t kind;      /**< Item kind. */
-    uint64_t sequence;           /**< Admission order under the ingress lock. */
-    uint32_t epoch;              /**< Admission epoch at arrival, so a trip after the arrival refuses a stale ON. */
-    int64_t arrival_us;          /**< Callback or request time; never a command deadline. */
-    uint16_t ticket;             /**< Completion ticket index, or PWR_TICKET_NONE. */
-    uint32_t ticket_generation;  /**< Ticket generation at admission. */
-    uint8_t source[6];           /**< ESP-NOW transport source. */
-    uint8_t destination[6];      /**< ESP-NOW transport destination. */
-    uint8_t channel;             /**< Radio channel recorded at reception. */
-    int8_t rssi;                 /**< Receive signal strength. */
-    uint32_t generation;         /**< Link generation published when the callback ran. */
-    uint16_t length;             /**< ESP-NOW message length, or the HTTP backing length. */
-    uint8_t frame_len;           /**< HTTP logical frame length: content_len & 0xff. */
-    uint8_t bytes[PWR_INGRESS_BACKING]; /**< Immutable copy of the message or of the zero-padded frame. */
-} pwr_ingress_item_t;
-
-/** One applied-result ticket of an HTTP producer. */
-typedef struct {
-    uint32_t generation; /**< Incremented at every release, so a stale waiter cannot read a reused ticket. */
-    bool in_use;         /**< An ingress item or a waiter references the ticket. */
-    bool done;           /**< The owner applied the item. */
-    int result;          /**< Stock handler result of a command item. */
-    uint8_t status[PWR_TOUCH_STATUS_FRAME]; /**< Status barrier output. */
-} pwr_ingress_ticket_t;
 
 /** Pending stock-config checkpoint write (owner task only). */
 typedef struct {
@@ -201,32 +142,20 @@ typedef struct {
     int64_t retry_us; /**< Earliest retry time after a failure. */
 } pwr_energy_reset_t;
 
-/** Lock of the one ordered Touch ingress, its tickets, and the duration-write ring. */
+/** Lock of the one ordered event ring and its applied-result tickets. */
 static SemaphoreHandle_t s_ingress_lock;
-/** Given when the owner frees one ingress slot, so the receive callback waits for capacity without the lock. */
+/** Given when the owner frees one ring slot, so a producer waits for capacity without the ring lock. */
 static SemaphoreHandle_t s_ingress_space;
-/** Ordered ingress ring. Guarded by s_ingress_lock. */
-static pwr_ingress_item_t s_ingress[PWR_INGRESS_DEPTH];
-/** Index of the oldest ingress item. Guarded by s_ingress_lock. */
-static uint8_t s_ingress_head;
-/** Number of pending ingress items. Guarded by s_ingress_lock. */
-static uint8_t s_ingress_count;
-/** Next admission sequence. Guarded by s_ingress_lock. */
-static uint64_t s_ingress_next_seq;
+/** The one ordered event ring. Guarded by s_ingress_lock. */
+static pwr_event_ring_t s_events;
 /** Applied-result tickets. Guarded by s_ingress_lock. */
-static pwr_ingress_ticket_t s_tickets[PWR_INGRESS_DEPTH];
-/** Explicit countdown duration writes, oldest first. Guarded by s_ingress_lock. */
-static uint32_t s_dur_values[PWR_DURATIONQ_DEPTH];
-/** Index of the oldest pending duration write. Guarded by s_ingress_lock. */
-static uint8_t s_dur_head;
-/** Number of pending duration writes. Guarded by s_ingress_lock. */
-static uint8_t s_dur_count;
-/** Pending GET /get_power contact: any task stores true, the owner consumes it with an exchange. Uses no queue slot. */
-static atomic_bool s_http_seen;
-/** Scratch of the receive callback (the ESP-NOW callbacks run in one task). Spares that task's stack. */
-static pwr_ingress_item_t s_cb_item;
-/** Scratch item of the owner (owner task only). */
-static pwr_ingress_item_t s_item;
+static pwr_ticket_pool_t s_tickets;
+/** Scratch event of the receive callback (the ESP-NOW callbacks run in one task). Spares that task's stack. */
+static pwr_event_t s_cb_item;
+/** Scratch event of the HTTP server task: POST /cmd and GET /get_power. */
+static pwr_event_t s_http_item;
+/** Event popped by the owner (owner task only). */
+static pwr_event_t s_item;
 /** Receive view of the owner, rebuilt from one ingress item (owner task only). */
 static pwr_touch_rx_t s_rx_view;
 /** Runtime checkpoint save state (owner task only). */
@@ -360,8 +289,8 @@ const char *pwr_result_text(pwr_result_t result)
         return "a firmware update is running";
     case PWR_REASON_BUSY:
         return "busy, nothing changed";
-    case PWR_REASON_EXPIRED:
-        return "busy, the command expired before it started, nothing changed";
+    case PWR_REASON_TIMEOUT:
+        return "the command is queued but the reply wait ended; it still applies";
     case PWR_REASON_PRETRIP:
         return "a protection trip came first, nothing changed";
     case PWR_REASON_NOT_READY:
@@ -592,26 +521,20 @@ static bool save_settings(const pwr_settings_t *want, pwr_cmd_kind_t kind, bool 
     return true;
 }
 
-/** Moves a pending emergency request into the logic state. The next logic call services it. Owner task only. */
-static void emergency_import(void)
+/** Sets the OTA settings admission. The request closes it before the owner applies the event. */
+static void ota_hold_set(bool hold)
 {
-    if (atomic_exchange(&s_emergency, false)) {
-        pwr_logic_emergency_request(&s_l);
-        s_emerg_taken = true;
+    if (s_gate_lock == NULL) {
+        return;
     }
+    xSemaphoreTake(s_gate_lock, portMAX_DELAY);
+    s_ota_hold = hold;
+    xSemaphoreGive(s_gate_lock);
 }
 
-/** Reports an imported emergency as applied, after its effects ran. Owner task only. */
-static void emergency_ack(void)
-{
-    if (s_emerg_taken) {
-        s_emerg_taken = false;
-        atomic_fetch_add(&s_emerg_done, 1u);
-    }
-}
-
-/** Applies the committed settings to the logic and the protection. force skips the dirty-flag check. Owner task only. */
-static void reconcile_settings(bool force);
+/** Copies the one settings store into the logic read cache. Owner task only. */
+static void settings_refresh(void);
+static void ota_hold_set(bool hold);
 
 /** Captures a complete runtime snapshot for the next checkpoint write. Owner task only. */
 static void runtime_request(const pwr_logic_t *l)
@@ -765,8 +688,8 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
             }
         }
         /* Whatever the store holds now is the truth: it drops a failed native change and takes a sibling field that the
-         * API changed. A failed stock save already put its accepted value there. */
-        reconcile_settings(true);
+         * API changed. A failed stock save already put its accepted value there. The read changes no output. */
+        settings_refresh();
     }
     if (fx->runtime_save) {
         runtime_request(&s_l); /* The checkpoint bytes are captured after RAM and GPIO application. */
@@ -813,13 +736,9 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
     if (fx->publish) {
         s_publish = true;
     }
-    if (s_hub_epoch != s_l.admission_epoch) {
-        /* Every latch and every serviced emergency advances the epoch: an ON admitted before it can no longer run. */
-        s_hub_epoch = s_l.admission_epoch;
-        atomic_store(&s_epoch_pub, s_hub_epoch);
-        xSemaphoreTake(s_hub_lock, portMAX_DELAY);
-        pwr_hub_set_trip_generation(&s_hub, s_hub_epoch);
-        xSemaphoreGive(s_hub_lock);
+    if (atomic_load(&s_epoch_pub) != s_l.admission_epoch) {
+        /* Every latch and every serviced emergency advances the epoch: an event admitted before it cannot pass it. */
+        atomic_store(&s_epoch_pub, s_l.admission_epoch);
     }
 }
 
@@ -833,6 +752,7 @@ static void safety_pass(const pwr_sample_t *sample)
     if (!s_l.ready) {
         return;
     }
+    settings_refresh(); /* Every protection and countdown decision uses the one committed record. */
     memset(&req, 0, sizeof(req));
     if (sample != NULL) {
         pwr_protect_sample(&s_p, sample, s_l.relay, now, &req);
@@ -845,10 +765,8 @@ static void safety_pass(const pwr_sample_t *sample)
         pwr_logic_trip(&s_l, &req, now, &fx);
         apply_fx(&fx, now);
     }
-    emergency_import();
-    pwr_logic_tick(&s_l, now, &fx); /* Emergency flag and countdown. Never switches the relay on. */
+    pwr_logic_tick(&s_l, now, &fx); /* Countdown. Never switches the relay on. */
     apply_fx(&fx, now);
-    emergency_ack();
 }
 
 /** Runs the persistence plans that are due, with a protection pass after each flash operation. Owner task only. */
@@ -881,160 +799,80 @@ static void flush_persist(void)
  * Touch link (owner side)
  * ---------------------------------------------------------------------------------------- */
 
-/** Drains the command queue. Owner task only. */
-static void drain_queue(void);
 /** Wakes the owner task. Any task. */
 static void wake_owner(void);
 
-/** Status builder identity: the stock keeps one station-IP cache per builder. */
-typedef enum {
-    PWR_STATUS_ENOW = 0, /**< The cmd-1 ESP-NOW reply builder. */
-    PWR_STATUS_HTTP      /**< The GET /get_power builder. */
-} pwr_status_builder_t;
-
-/** Reserves a free applied-result ticket. The caller holds s_ingress_lock. */
-static bool ticket_reserve_locked(uint16_t *ticket, uint32_t *generation)
+/** Returns true when the caller is the owner task. */
+static bool in_owner_task(void)
 {
-    unsigned i; /* Ticket index. */
-
-    for (i = 0; i < PWR_INGRESS_DEPTH; i++) {
-        if (!s_tickets[i].in_use) {
-            s_tickets[i].in_use = true;
-            s_tickets[i].done = false;
-            s_tickets[i].result = -1;
-            *ticket = (uint16_t)i;
-            *generation = s_tickets[i].generation;
-            return true;
-        }
-    }
-    return false;
+    return s_task != NULL && xTaskGetCurrentTaskHandle() == s_task;
 }
 
-/** Releases a ticket after its waiter read the result, or after a stale item. */
-static void ticket_release(uint16_t ticket, uint32_t generation)
+/** Pops the oldest event. Returns false when the ring is empty. Owner task only. */
+static bool event_pop(pwr_event_t *out)
 {
-    if (ticket >= PWR_INGRESS_DEPTH) {
-        return;
-    }
-    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    if (s_tickets[ticket].generation == generation) {
-        s_tickets[ticket].in_use = false;
-        s_tickets[ticket].done = false;
-        s_tickets[ticket].generation++;
-    }
-    xSemaphoreGive(s_ingress_lock);
-}
-
-/** Completes one command ticket with the stock handler result. Owner task only. */
-static void ticket_complete(uint16_t ticket, uint32_t generation, int result)
-{
-    if (ticket >= PWR_INGRESS_DEPTH) {
-        return;
-    }
-    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    if (s_tickets[ticket].generation == generation && s_tickets[ticket].in_use) {
-        s_tickets[ticket].result = result;
-        s_tickets[ticket].done = true;
-    }
-    xSemaphoreGive(s_ingress_lock);
-}
-
-/** Completes one status barrier ticket with its 67 bytes. Owner task only. */
-static void ticket_complete_status(uint16_t ticket, uint32_t generation,
-                                   const uint8_t frame[PWR_TOUCH_STATUS_FRAME])
-{
-    if (ticket >= PWR_INGRESS_DEPTH) {
-        return;
-    }
-    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    if (s_tickets[ticket].generation == generation && s_tickets[ticket].in_use) {
-        memcpy(s_tickets[ticket].status, frame, PWR_TOUCH_STATUS_FRAME);
-        s_tickets[ticket].result = 0;
-        s_tickets[ticket].done = true;
-    }
-    xSemaphoreGive(s_ingress_lock);
-}
-
-/** Pops the oldest ingress item. Returns false when the ingress is empty. Owner task only. */
-static bool ingress_pop(pwr_ingress_item_t *out)
-{
-    bool have = false; /* True when an item was copied. */
-
-    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    if (s_ingress_count > 0) {
-        *out = s_ingress[s_ingress_head];
-        s_ingress_head = (uint8_t)((s_ingress_head + 1u) % PWR_INGRESS_DEPTH);
-        s_ingress_count--;
-        xSemaphoreGive(s_ingress_space); /* One slot is free: wake a receive callback that waits for capacity. */
-        have = true;
-    }
-    xSemaphoreGive(s_ingress_lock);
-    return have;
-}
-
-/** Returns true while an ingress item or a duration write waits. Any task. */
-static bool ingress_pending(void)
-{
-    bool any; /* True when something waits. */
+    bool have; /* True when an event was copied. */
 
     if (s_ingress_lock == NULL) {
         return false;
     }
     xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    any = s_ingress_count > 0 || s_dur_count > 0;
-    xSemaphoreGive(s_ingress_lock);
-    return any;
-}
-
-/** Publishes one HTTP item with a ticket. Returns false when the ingress or the ticket pool is full. */
-static bool ingress_push_http(const uint8_t *frame, size_t available, uint8_t frame_len, int64_t arrival_us,
-                              uint16_t *ticket, uint32_t *generation)
-{
-    pwr_ingress_item_t *it; /* Target slot. */
-    bool ok = false;        /* True when the item was published. */
-
-    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    if (s_ingress_count < PWR_INGRESS_DEPTH && ticket_reserve_locked(ticket, generation)) {
-        it = &s_ingress[(s_ingress_head + s_ingress_count) % PWR_INGRESS_DEPTH];
-        memset(it, 0, sizeof(*it));
-        it->kind = PWR_INGRESS_HTTP_FRAME;
-        it->sequence = ++s_ingress_next_seq;
-        it->epoch = atomic_load(&s_epoch_pub);
-        it->arrival_us = arrival_us;
-        it->ticket = *ticket;
-        it->ticket_generation = *generation;
-        it->length = (uint16_t)available;
-        it->frame_len = frame_len;
-        memcpy(it->bytes, frame, available);
-        s_ingress_count++;
-        ok = true;
+    have = pwr_event_ring_pop(&s_events, out);
+    if (have) {
+        xSemaphoreGive(s_ingress_space); /* One slot is free: wake a producer that waits for capacity. */
     }
     xSemaphoreGive(s_ingress_lock);
-    if (ok) {
-        wake_owner();
-    }
-    return ok;
+    return have;
 }
 
-/** Publishes one status barrier with a ticket. Returns false when the ingress or the ticket pool is full. */
-static bool ingress_push_status(int64_t arrival_us, uint16_t *ticket, uint32_t *generation)
+/** Returns true while an event waits. Any task. */
+static bool event_pending(void)
 {
-    pwr_ingress_item_t *it; /* Target slot. */
-    bool ok = false;        /* True when the barrier was published. */
+    unsigned n; /* Pending events. */
 
-    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    if (s_ingress_count < PWR_INGRESS_DEPTH && ticket_reserve_locked(ticket, generation)) {
-        it = &s_ingress[(s_ingress_head + s_ingress_count) % PWR_INGRESS_DEPTH];
-        memset(it, 0, sizeof(*it));
-        it->kind = PWR_INGRESS_HTTP_STATUS;
-        it->sequence = ++s_ingress_next_seq;
-        it->epoch = atomic_load(&s_epoch_pub);
-        it->arrival_us = arrival_us;
-        it->ticket = *ticket;
-        it->ticket_generation = *generation;
-        s_ingress_count++;
-        ok = true;
+    if (s_ingress_lock == NULL) {
+        return false;
     }
+    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
+    n = pwr_event_ring_count(&s_events);
+    xSemaphoreGive(s_ingress_lock);
+    return n > 0;
+}
+
+/** Completes one event ticket with the owner result. Owner task only. */
+static void event_complete(const pwr_event_t *ev, pwr_result_t result)
+{
+    if (ev->ticket == PWR_TICKET_NONE) {
+        return;
+    }
+    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
+    pwr_ticket_complete(&s_tickets, ev->ticket, ev->ticket_generation, result);
+    xSemaphoreGive(s_ingress_lock);
+}
+
+/** Completes one status barrier ticket with its 67 bytes. Owner task only. */
+static void event_complete_status(const pwr_event_t *ev, const uint8_t frame[PWR_TOUCH_STATUS_FRAME])
+{
+    if (ev->ticket == PWR_TICKET_NONE) {
+        return;
+    }
+    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
+    pwr_ticket_complete_status(&s_tickets, ev->ticket, ev->ticket_generation, frame);
+    xSemaphoreGive(s_ingress_lock);
+}
+
+/** Copies one event into the ring without waiting and without a ticket. Button and async producers. */
+static bool event_push_now(pwr_event_t *ev, bool front)
+{
+    bool ok; /* True when the ring took the event. */
+
+    if (s_ingress_lock == NULL) {
+        return false;
+    }
+    ev->ticket = PWR_TICKET_NONE;
+    ev->ticket_generation = 0;
+    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
+    ok = front ? pwr_event_ring_push_front(&s_events, ev) : pwr_event_ring_push(&s_events, ev);
     xSemaphoreGive(s_ingress_lock);
     if (ok) {
         wake_owner();
@@ -1043,35 +881,106 @@ static bool ingress_push_status(int64_t arrival_us, uint16_t *ticket, uint32_t *
 }
 
 /**
- * Waits for the applied result of one ticket and releases it. No command deadline and no fixed waiter limit apply: an
- * admitted Touch item is never dropped for being late. Returns -1 when the owner stopped before it applied the item.
+ * Admits one event in arrival order. Waits for a free ring slot up to deadline_us (0 = no limit). When want_ticket
+ * is true, the ticket is reserved under the same lock as the push, so the owner cannot apply an event without one.
+ * Returns false when the deadline ended or the ring does not exist.
  */
-static int ticket_wait(uint16_t ticket, uint32_t generation, uint8_t *status_out)
+static bool event_admit(pwr_event_t *ev, bool front, bool want_ticket, int64_t deadline_us,
+                        uint16_t *ticket, uint32_t *generation)
 {
     for (;;) {
-        bool done = false; /* True when the owner completed the ticket. */
-        int result = -1;   /* Stock handler result. */
+        bool ok = false;       /* True when the event entered the ring. */
+        uint32_t wait_ms = WAIT_POLL_MS; /* Wait of this attempt. */
+        unsigned capacity;     /* Slot limit for this kind: the reserved slots stay free for their own events. */
 
+        if (s_ingress_lock == NULL) {
+            return false;
+        }
+        capacity = pwr_event_ring_capacity(ev);
         xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-        if (s_tickets[ticket].generation == generation && s_tickets[ticket].done) {
-            done = true;
-            result = s_tickets[ticket].result;
-            if (status_out != NULL) {
-                memcpy(status_out, s_tickets[ticket].status, PWR_TOUCH_STATUS_FRAME);
-            }
+        if (pwr_event_ring_count(&s_events) < capacity &&
+            (!want_ticket || pwr_ticket_reserve(&s_tickets, ticket, generation))) {
+            ev->ticket = want_ticket ? *ticket : PWR_TICKET_NONE;
+            ev->ticket_generation = want_ticket ? *generation : 0;
+            ok = front ? pwr_event_ring_push_front(&s_events, ev) : pwr_event_ring_push(&s_events, ev);
         }
         xSemaphoreGive(s_ingress_lock);
-        if (done) {
-            ticket_release(ticket, generation);
-            return result;
+        if (ok) {
+            wake_owner();
+            return true;
         }
         if (!s_ready) {
-            ticket_release(ticket, generation);
+            return false; /* The owner does not run: a queued event could never be applied. */
+        }
+        if (deadline_us != 0) {
+            int64_t left = deadline_us - esp_timer_get_time(); /* Remaining transport budget. */
+
+            if (left <= 0) {
+                return false;
+            }
+            wait_ms = (uint32_t)((left + 999) / 1000);
+            if (wait_ms == 0) {
+                wait_ms = 1;
+            }
+            if (wait_ms > WAIT_POLL_MS) {
+                wait_ms = WAIT_POLL_MS;
+            }
+        }
+        if (want_ticket) {
+            /* A full ticket pool with a free ring slot clears when the owner finishes the next event. */
+            vTaskDelay(pdMS_TO_TICKS(wait_ms));
+        } else {
+            (void)xSemaphoreTake(s_ingress_space, pdMS_TO_TICKS(wait_ms)); /* Full: wait for a freed slot. */
+        }
+    }
+}
+
+/** Releases a ticket whose waiter stopped waiting. A late completion is then ignored. */
+static void ticket_abandon(uint16_t ticket, uint32_t generation)
+{
+    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
+    pwr_ticket_release(&s_tickets, ticket, generation);
+    xSemaphoreGive(s_ingress_lock);
+}
+
+/**
+ * Waits for the applied result of one ticket and releases it. deadline_us 0 waits without a limit. Returns 1 when
+ * applied, 0 when the transport wait ended (the queued event is not dropped), and -1 when the owner stopped.
+ */
+static int ticket_wait(uint16_t ticket, uint32_t generation, int64_t deadline_us, pwr_result_t *result,
+                       uint8_t *status_out)
+{
+    for (;;) {
+        pwr_ticket_state_t state; /* Ticket state of this poll. */
+
+        xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
+        state = pwr_ticket_peek(&s_tickets, ticket, generation, result, status_out);
+        if (state == PWR_TICKET_APPLIED) {
+            pwr_ticket_release(&s_tickets, ticket, generation);
+            xSemaphoreGive(s_ingress_lock);
+            return 1;
+        }
+        xSemaphoreGive(s_ingress_lock);
+        if (state == PWR_TICKET_FREE) {
+            return -1; /* A stale ticket: its event was already released or the owner stopped. */
+        }
+        if (!s_ready) {
+            ticket_abandon(ticket, generation);
             return -1;
+        }
+        if (deadline_us != 0 && esp_timer_get_time() >= deadline_us) {
+            ticket_abandon(ticket, generation);
+            return 0;
         }
         vTaskDelay(pdMS_TO_TICKS(WAIT_POLL_MS));
     }
 }
+
+/** Status builder identity: the stock keeps one station-IP cache per builder. */
+typedef enum {
+    PWR_STATUS_ENOW = 0, /**< The cmd-1 ESP-NOW reply builder. */
+    PWR_STATUS_HTTP      /**< The GET /get_power builder. */
+} pwr_status_builder_t;
 
 /** Applies the adapter's own owner effects: the publish flag and the diagnostic. Owner task only. */
 static void touch_adapter_fx(pwr_touch_owner_fx_t *fx, int64_t now)
@@ -1309,8 +1218,13 @@ static void touch_apply_action(pwr_touch_owner_fx_t *fx, uint32_t epoch, int64_t
     fx->has_action = false;
 }
 
-/** Applies one ingress item in arrival order. Owner task only. */
-static void ingress_run_item(const pwr_ingress_item_t *it)
+/** Executes one native command and returns its result. Owner task only. */
+static pwr_result_t exec_command(const pwr_command_t *cmd);
+/** Applies one OTA hold request or release. Owner task only. */
+static pwr_result_t apply_ota(bool active);
+
+/** Applies one ordered event. Owner task only. */
+static void apply_event(const pwr_event_t *ev)
 {
     pwr_touch_owner_fx_t tfx;          /* Adapter effects. */
     pwr_effects_t fx;                  /* Logic effects. */
@@ -1318,44 +1232,48 @@ static void ingress_run_item(const pwr_ingress_item_t *it)
     pwr_touch_command_t cmd;           /* Decoded HTTP command. */
     pwr_touch_status_t status;         /* Status source of a barrier. */
     uint8_t frame[PWR_TOUCH_STATUS_FRAME]; /* Barrier output. */
-    int result = 0;                    /* Stock handler result of the item. */
+    int result = 0;                    /* Stock handler result of a Touch item. */
     int64_t now;                       /* Time of the application. */
 
-    safety_pass(NULL); /* The safety pass runs before every Touch mutation. */
+    settings_refresh(); /* The store is the one truth: every event applies with the committed settings. */
+    if (ev->kind == PWR_EVENT_TOUCH_RX || ev->kind == PWR_EVENT_TOUCH_HTTP_FRAME ||
+        ev->kind == PWR_EVENT_TOUCH_HTTP_STATUS) {
+        safety_pass(NULL); /* The safety pass runs before every Touch mutation. */
+    }
     now = esp_timer_get_time();
     memset(&tfx, 0, sizeof(tfx));
-    switch (it->kind) {
-    case PWR_INGRESS_RX:
+    switch (ev->kind) {
+    case PWR_EVENT_TOUCH_RX:
         memset(&s_rx_view, 0, sizeof(s_rx_view));
-        memcpy(s_rx_view.source, it->source, sizeof(s_rx_view.source));
-        memcpy(s_rx_view.destination, it->destination, sizeof(s_rx_view.destination));
-        s_rx_view.channel = it->channel;
-        s_rx_view.rssi = it->rssi;
-        s_rx_view.length = it->length;
-        s_rx_view.arrival_us = it->arrival_us;
-        s_rx_view.generation = it->generation;
-        memcpy(s_rx_view.data, it->bytes,
-               it->length <= sizeof(s_rx_view.data) ? it->length : sizeof(s_rx_view.data));
+        memcpy(s_rx_view.source, ev->source, sizeof(s_rx_view.source));
+        memcpy(s_rx_view.destination, ev->destination, sizeof(s_rx_view.destination));
+        s_rx_view.channel = ev->channel;
+        s_rx_view.rssi = ev->rssi;
+        s_rx_view.length = ev->length;
+        s_rx_view.arrival_us = ev->arrival_us;
+        s_rx_view.generation = ev->generation;
+        memcpy(s_rx_view.data, ev->payload.bytes,
+               ev->length <= sizeof(s_rx_view.data) ? ev->length : sizeof(s_rx_view.data));
         pwr_touch_handle_rx(&s_rx_view, now, &tfx);
         touch_adapter_fx(&tfx, now);
         if (tfx.poll_status) {
             touch_queue_status(PWR_STATUS_ENOW); /* The status is captured at dispatch, before any later command. */
         }
-        touch_apply_action(&tfx, it->epoch, now);
+        touch_apply_action(&tfx, ev->epoch, now);
         break;
-    case PWR_INGRESS_HTTP_FRAME:
-        pwr_touch_handle_http_contact(it->arrival_us, now, &tfx); /* An HTTP contact, not link presence. */
+    case PWR_EVENT_TOUCH_HTTP_FRAME:
+        pwr_touch_handle_http_contact(ev->arrival_us, now, &tfx); /* An HTTP contact, not link presence. */
         touch_adapter_fx(&tfx, now);
         memset(&cmd, 0, sizeof(cmd));
-        if (pwr_touch_decode_dispatch(it->bytes, sizeof(it->bytes), it->frame_len, true, &cmd) < 0) {
+        if (pwr_touch_decode_dispatch(ev->payload.bytes, sizeof(ev->payload.bytes), ev->frame_len, true, &cmd) < 0) {
             result = -1; /* The same shape that admission refused: pwr_failed with no mutation. */
             break;
         }
         memset(&action, 0, sizeof(action));
-        result = touch_http_action(it->bytes, &cmd, it->arrival_us, &action);
+        result = touch_http_action(ev->payload.bytes, &cmd, ev->arrival_us, &action);
         if (result == 0 && action.kind != PWR_TOUCH_ACT_NONE) {
             memset(&fx, 0, sizeof(fx));
-            result = pwr_logic_touch_action(&s_l, &action, it->epoch, now, &fx);
+            result = pwr_logic_touch_action(&s_l, &action, ev->epoch, now, &fx);
             apply_fx(&fx, esp_timer_get_time());
             if (action.kind == PWR_TOUCH_ACT_CREDENTIALS) {
                 touch_credentials_cmd8(&action); /* An ignored application is still a stock 0. */
@@ -1363,57 +1281,64 @@ static void ingress_run_item(const pwr_ingress_item_t *it)
         }
         s_publish = true;
         break;
-    case PWR_INGRESS_HTTP_STATUS:
-        pwr_touch_handle_http_contact(it->arrival_us, now, &tfx);
+    case PWR_EVENT_TOUCH_HTTP_STATUS:
+        pwr_touch_handle_http_contact(ev->arrival_us, now, &tfx); /* The GET itself is the HTTP contact. */
         touch_adapter_fx(&tfx, now);
         touch_build_status(PWR_STATUS_HTTP, &status);
         memset(frame, 0, sizeof(frame));
         if (pwr_touch_encode_status(&status, frame, sizeof(frame)) != PWR_TOUCH_STATUS_FRAME) {
             memset(frame, 0, sizeof(frame)); /* The encoder writes 67 bytes for this capacity; keep the response binary. */
         }
-        ticket_complete_status(it->ticket, it->ticket_generation, frame);
+        event_complete_status(ev, frame);
+        return;
+    case PWR_EVENT_COMMAND:
+        event_complete(ev, exec_command(&ev->payload.command));
+        return;
+    case PWR_EVENT_DURATION_SET:
+        /* The event carries no value: a write that committed after another duration change still yields one answer. */
+        memset(&fx, 0, sizeof(fx));
+        pwr_logic_countdown_duration(&s_l, s_l.settings.countdown_s, &fx); /* The store value copied above. */
+        fx.runtime_save = true;
+        apply_fx(&fx, esp_timer_get_time());
+        return;
+    case PWR_EVENT_OTA:
+        event_complete(ev, apply_ota(ev->ota_active));
+        return;
+    case PWR_EVENT_EMERGENCY:
+        if (!s_l.ready) {
+            event_complete(ev, pwr_result_make(503, PWR_REASON_NOT_READY));
+            return;
+        }
+        pwr_logic_emergency_request(&s_l);
+        safety_pass(NULL); /* The next logic call latches P7 and drives the relay off. */
+        event_complete(ev, pwr_result_make(200, PWR_REASON_OK));
         return;
     default:
         break;
     }
-    if (it->ticket != PWR_TICKET_NONE) {
-        ticket_complete(it->ticket, it->ticket_generation, result);
+    if (ev->ticket != PWR_TICKET_NONE) {
+        event_complete(ev, pwr_result_make(result == 0 ? 200 : 503,
+                                           result == 0 ? PWR_REASON_OK : PWR_REASON_BUSY));
     }
 }
 
-/** Applies pending explicit countdown duration writes in arrival order. Owner task only. */
-static void drain_duration_writes(void)
+/**
+ * Applies at most PWR_EVENT_DRAIN_BUDGET events in arrival order. Producers can refill each freed slot, so the bound
+ * keeps the meter, protection, link timers, and publication on time; the owner wakes at once while events remain.
+ */
+static void drain_events(void)
 {
-    uint32_t values[PWR_DURATIONQ_DEPTH]; /* Copy of the pending writes. */
-    uint8_t n;                            /* Number of pending writes. */
-    uint8_t i;                            /* Write index. */
+    unsigned applied; /* Events applied by this pass. */
 
-    if (s_ingress_lock == NULL) {
-        return;
-    }
-    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    n = s_dur_count;
-    for (i = 0; i < n; i++) {
-        values[i] = s_dur_values[(s_dur_head + i) % PWR_DURATIONQ_DEPTH];
-    }
-    s_dur_head = 0;
-    s_dur_count = 0;
-    xSemaphoreGive(s_ingress_lock);
-    for (i = 0; i < n; i++) {
-        pwr_effects_t fx; /* Effects of the write. */
-
-        memset(&fx, 0, sizeof(fx));
-        pwr_logic_countdown_duration(&s_l, values[i], &fx); /* Duration and time left, also for the same value. */
-        fx.runtime_save = true;
-        apply_fx(&fx, esp_timer_get_time());
+    for (applied = 0; applied < PWR_EVENT_DRAIN_BUDGET && event_pop(&s_item); applied++) {
+        apply_event(&s_item);
     }
 }
 
-/** Starts the adapter once after NETWORK_READY, runs the due link timers, and applies a bounded number of items. */
+/** Starts the adapter once after NETWORK_READY and runs the due link timers and the record completion. */
 static void touch_service(void)
 {
     int64_t now = esp_timer_get_time(); /* Time of the service. */
-    int budget = TOUCH_RX_BUDGET;       /* Items left for this iteration. */
     esp_err_t err;                      /* Result of the adapter start. */
 
     if (!s_touch_tried && atomic_load(&s_net_ready)) {
@@ -1427,20 +1352,10 @@ static void touch_service(void)
         s_publish = true;
     }
     memset(&s_tfx, 0, sizeof(s_tfx));
-    pwr_touch_step(now, &s_tfx); /* Also runs the HTTP presence timer when the ESP-NOW adapter did not start. */
+    pwr_touch_step(now, &s_tfx); /* The HTTP presence timer lives in the link logic, fed by the ordered events. */
     touch_adapter_fx(&s_tfx, now);
-    touch_apply_action(&s_tfx, s_hub_epoch, now);
+    touch_apply_action(&s_tfx, s_l.admission_epoch, now);
     touch_record_poll();
-    if (atomic_exchange(&s_http_seen, false)) {
-        now = esp_timer_get_time();
-        memset(&s_tfx, 0, sizeof(s_tfx));
-        pwr_touch_handle_http_contact(now, now, &s_tfx); /* A GET /get_power contact, taken from a flag. */
-        touch_adapter_fx(&s_tfx, now);
-        s_publish = true;
-    }
-    while (budget-- > 0 && ingress_pop(&s_item)) {
-        ingress_run_item(&s_item);
-    }
     if (atomic_load(&s_rx_dropped) != s_rx_dropped_logged && esp_timer_get_time() - s_rx_drop_log_us >= 5000000LL) {
         s_rx_dropped_logged = atomic_load(&s_rx_dropped);
         s_rx_drop_log_us = esp_timer_get_time();
@@ -1455,7 +1370,7 @@ static pwr_result_t touch_exec_bind(void)
     pwr_touch_cmd_result_t r = pwr_touch_bind_start(esp_timer_get_time(), &s_tfx); /* Adapter result. */
 
     touch_adapter_fx(&s_tfx, esp_timer_get_time());
-    touch_apply_action(&s_tfx, s_hub_epoch, esp_timer_get_time());
+    touch_apply_action(&s_tfx, s_l.admission_epoch, esp_timer_get_time());
     s_publish = true;
     if (r != PWR_TOUCH_CMD_OK) {
         return pwr_result_make(503, PWR_REASON_TOUCH_UNAVAILABLE);
@@ -1470,7 +1385,7 @@ static pwr_result_t touch_exec_unbind(void)
     pwr_touch_cmd_result_t r = pwr_touch_unbind(esp_timer_get_time(), &s_tfx); /* Adapter result. */
 
     touch_adapter_fx(&s_tfx, esp_timer_get_time());
-    touch_apply_action(&s_tfx, s_hub_epoch, esp_timer_get_time());
+    touch_apply_action(&s_tfx, s_l.admission_epoch, esp_timer_get_time());
     s_publish = true;
     if (r == PWR_TOUCH_CMD_UNAVAILABLE) {
         return pwr_result_make(503, PWR_REASON_TOUCH_UNAVAILABLE);
@@ -1483,8 +1398,8 @@ static pwr_result_t touch_exec_unbind(void)
     return pwr_result_make(200, PWR_REASON_OK);
 }
 
-/** Executes one command taken from the queue and completes its slot. Owner task only. */
-static void exec_command(const pwr_command_t *cmd)
+/** Executes one native command and returns its result. One l->ota admission check serves every native source. */
+static pwr_result_t exec_command(const pwr_command_t *cmd)
 {
     int64_t now = esp_timer_get_time(); /* Time of the start. */
     pwr_effects_t fx;                   /* Effects of the command. */
@@ -1492,10 +1407,9 @@ static void exec_command(const pwr_command_t *cmd)
 
     s_settings_save_ok = true;
     s_energy_reset_ok = true;
-    emergency_import(); /* A requested emergency goes before this command. */
-    res = pwr_logic_command(&s_l, cmd, now, &fx);
+    memset(&fx, 0, sizeof(fx));
+    res = pwr_logic_command(&s_l, cmd, now, &fx); /* Its one l->ota gate runs in arrival order. */
     apply_fx(&fx, now);
-    emergency_ack();
     if (res.status == 200 && cmd->kind == PWR_CMD_TOUCH_BIND_START) {
         res = touch_exec_bind();
     } else if (res.status == 200 && cmd->kind == PWR_CMD_TOUCH_UNBIND) {
@@ -1516,81 +1430,57 @@ static void exec_command(const pwr_command_t *cmd)
     } else if (cmd->source == PWR_SRC_TOUCH && fx.publish) {
         s_touch_ignored_last = -1; /* A command that changed the state lets the next refusal log again. */
     }
-    xSemaphoreTake(s_hub_lock, portMAX_DELAY);
-    pwr_hub_finish(&s_hub, cmd, res);
-    xSemaphoreGive(s_hub_lock);
     safety_pass(NULL);
+    return res;
 }
 
-/** Drains the queue. Expired commands complete with 503 inside pwr_hub_next. Owner task only. */
-static void drain_queue(void)
+/** Applies one OTA hold request or release: pause, checkpoints, and the acknowledgement. Owner task only. */
+static pwr_result_t apply_ota(bool active)
 {
-    pwr_command_t cmd; /* Command taken from the queue. */
-    bool have;         /* True when the queue held a command. */
-
-    for (;;) {
-        xSemaphoreTake(s_hub_lock, portMAX_DELAY);
-        have = pwr_hub_next(&s_hub, esp_timer_get_time(), &cmd);
-        xSemaphoreGive(s_hub_lock);
-        if (!have) {
-            return;
-        }
-        exec_command(&cmd);
-    }
-}
-
-/** Follows an OTA gate request: pauses or resumes the countdown, checkpoints the records, and acknowledges. Owner task only. */
-static void reconcile_ota(void)
-{
-    bool want;                          /* Wanted state. */
     int64_t now = esp_timer_get_time(); /* Time of the change. */
 
-    if (!s_ota_req) {
-        return;
+    if (!s_l.ready) {
+        return pwr_result_make(503, PWR_REASON_NOT_READY);
     }
-    s_ota_req = false;
-    want = s_ota_want;
-    if (want && !s_l.ota) {
-        /* The caller waited until every settings token drained, so every admitted change is committed. Apply them now,
-         * independent of the dirty notification, so no output change lands after the upload starts. */
-        reconcile_settings(true);
+    if (active && !s_l.ota) {
+        /* Every settings write that got a token before the request is already in the store, and the event refresh
+         * copied it. The request closed the pre-commit admission already. */
         pwr_logic_pause(&s_l, PWR_PAUSE_OTA, true, now);
         pwr_persist_ota_begin(&s_ps, s_l.relay, now);
         flush_persist(); /* Relay and energy checkpoints. A failure is logged inside and does not stop the upload. */
         log_heap("ota_checkpoint");
-    } else if (!want && s_l.ota) {
+    } else if (!active && s_l.ota) {
         pwr_logic_pause(&s_l, PWR_PAUSE_OTA, false, now);
     }
+    ota_hold_set(s_l.ota);
     s_publish = true;
-    xSemaphoreGive(s_ack);
+    return pwr_result_make(200, PWR_REASON_OK);
 }
 
-static __attribute__((noinline)) void reconcile_settings(bool force)
+/**
+ * Copies the one settings store into the logic read cache. The owner calls it before it applies each event and before
+ * each safety pass, so every decision uses the committed record. The copy itself changes no output and never touches
+ * the countdown; only a changed protection group or Touch preference reconfigures its own subsystem. Owner task only.
+ */
+static void settings_refresh(void)
 {
-    pd_settings_t stored;   /* Current settings. */
-    pwr_effects_t fx;       /* Effects of the new settings. */
-    int64_t now;            /* Time of the change. */
-    pwr_link_priority_t priority; /* Link priority before the change. */
-    bool dirty = atomic_exchange(&s_settings_dirty, false); /* A settings change was announced. */
+    pd_settings_t stored;          /* Committed settings record. */
+    pwr_link_priority_t priority;  /* Link priority before the copy. */
+    int64_t now;                   /* Time of the copy. */
 
-    if (!dirty && !force) {
-        return;
-    }
     pd_settings_get(&stored);
-    if (pwr_settings_diff(&s_l.settings, &stored.pwr) == 0) {
-        return;
+    priority = s_l.settings.link_priority;
+    if (!pwr_logic_settings_refresh(&s_l, &stored.pwr)) {
+        return; /* Nothing committed changed: no subsystem call and no publish. */
     }
     now = esp_timer_get_time();
-    priority = s_l.settings.link_priority;
-    pwr_logic_apply_settings(&s_l, &stored.pwr, now, &fx);
-    apply_fx(&fx, now);
-    pwr_protect_reconfigure(&s_p, &stored.pwr.protect, now);
+    pwr_protect_reconfigure(&s_p, &s_l.settings.protect, now);
     s_publish = true;
-    if (pwr_touch_running() && stored.pwr.link_priority != priority) {
-        memset(&s_tfx, 0, sizeof(s_tfx));
-        pwr_touch_preference(stored.pwr.link_priority == PWR_LINK_TOUCH, now, &s_tfx);
-        touch_adapter_fx(&s_tfx, now);
-        touch_apply_action(&s_tfx, s_hub_epoch, now);
+    if (pwr_touch_running() && s_l.settings.link_priority != priority) {
+        memset(&s_pref_fx, 0, sizeof(s_pref_fx));
+        pwr_touch_preference(s_l.settings.link_priority == PWR_LINK_TOUCH, now, &s_pref_fx);
+        touch_adapter_fx(&s_pref_fx, now);
+        touch_apply_action(&s_pref_fx, s_l.admission_epoch, now);
     }
 }
 
@@ -1653,21 +1543,21 @@ static void record_history(int64_t now_us, bool power_ok, double power_w)
     xSemaphoreGive(s_snap_lock);
 }
 
-/** One owner iteration. Order: OTA, settings, safety, Touch link, commands, one meter transaction, persistence, publish. */
+/**
+ * One owner iteration. Order: station IP, safety, Touch timers, button, one bounded event drain, one meter transaction,
+ * persistence, publish.
+ */
 static void iteration(void)
 {
     pwr_sample_t sample;                /* Sample of a finished poll cycle. */
     int64_t now;                        /* Time of the iteration. */
     bool have_sample;                   /* True when the meter produced a sample. */
 
-    reconcile_ota();
     refresh_station_ip(); /* One station-IP value in the owner record, read once per iteration. */
-    reconcile_settings(false);
-    drain_duration_writes(); /* Explicit duration writes apply before this iteration's Touch items. */
     safety_pass(NULL);
-    touch_service(); /* Bounded: link timers, record completion, and at most TOUCH_RX_BUDGET items. */
+    touch_service(); /* Link timers and the record completion; every mutation arrives as a ring event. */
     pwr_button_service(esp_timer_get_time()); /* One GPIO read and the action of a finished press. */
-    drain_queue();
+    drain_events(); /* One consumer: at most the budget, in arrival order, emergency first. */
 
     have_sample = pwr_meter_step(&s_m, esp_timer_get_time(), &sample);
     pwr_persist_energy_update(&s_ps, s_m.energy.total_mwh);
@@ -1713,12 +1603,7 @@ static void owner_boot(void)
     xSemaphoreTake(s_snap_lock, portMAX_DELAY);
     s_hist = s_hist_next;
     xSemaphoreGive(s_snap_lock);
-    xSemaphoreTake(s_hub_lock, portMAX_DELAY);
-    pwr_hub_init(&s_hub);
-    s_hub_epoch = s_l.admission_epoch;
-    atomic_store(&s_epoch_pub, s_hub_epoch);
-    pwr_hub_set_trip_generation(&s_hub, s_hub_epoch);
-    xSemaphoreGive(s_hub_lock);
+    atomic_store(&s_epoch_pub, s_l.admission_epoch); /* The ring and its tickets were cleared before the task started. */
     err = pwr_meter_open(&s_m);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "meter UART start failed: %s; the meter stays invalid", esp_err_to_name(err));
@@ -1751,11 +1636,8 @@ static uint32_t owner_wait_ms(void)
         ms = BUTTON_WAIT_MS; /* A press is in progress: sample often enough for the 50 ms debounce. */
     }
 
-    if (ingress_pending()) {
-        return 1; /* An admitted Touch item or duration write waits beyond this iteration's budget. */
-    }
-    if (atomic_load(&s_http_seen)) {
-        return 1; /* A GET /get_power contact waits for the owner. */
+    if (event_pending()) {
+        return 1; /* An admitted event waits for the owner. */
     }
     if (due != INT64_MAX) {
         left = (due - now + 999) / 1000;
@@ -1792,25 +1674,19 @@ esp_err_t pwr_control_start(void)
     if (s_task != NULL) {
         return ESP_OK;
     }
-    s_hub_lock = xSemaphoreCreateMutex();
     s_snap_lock = xSemaphoreCreateMutex();
     s_gate_lock = xSemaphoreCreateMutex();
     s_ingress_lock = xSemaphoreCreateMutex();
     s_ingress_space = xSemaphoreCreateBinary();
     s_ack = xSemaphoreCreateBinary();
-    if (s_hub_lock == NULL || s_snap_lock == NULL || s_gate_lock == NULL || s_ingress_lock == NULL ||
+    if (s_snap_lock == NULL || s_gate_lock == NULL || s_ingress_lock == NULL ||
         s_ingress_space == NULL || s_ack == NULL) {
         ESP_LOGE(TAG, "cannot create the owner locks, outputs stay off");
         return ESP_ERR_NO_MEM;
     }
     memset(&s_snap, 0, sizeof(s_snap));
-    memset(s_ingress, 0, sizeof(s_ingress));
-    memset(s_tickets, 0, sizeof(s_tickets));
-    s_ingress_head = 0;
-    s_ingress_count = 0;
-    s_ingress_next_seq = 0;
-    s_dur_head = 0;
-    s_dur_count = 0;
+    pwr_event_ring_init(&s_events);
+    pwr_ticket_pool_init(&s_tickets);
     if (xTaskCreate(owner_task, "pwr_ctl", OWNER_STACK, NULL, OWNER_PRIORITY, &s_task) != pdPASS) {
         s_task = NULL;
         ESP_LOGE(TAG, "cannot create the owner task, outputs stay off");
@@ -1872,83 +1748,93 @@ static void wake_owner(void)
     }
 }
 
-/** Admits one command. With wait set, reserves a slot and waits at most 500 ms for the result. */
-static pwr_result_t submit(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds, bool wait)
+/** Fills the common admission fields of one produced event. */
+static void event_init(pwr_event_t *ev, pwr_event_kind_t kind)
 {
-    pwr_result_t res = pwr_result_make(200, PWR_REASON_OK); /* Result. */
-    pwr_result_t rejected;                                  /* Refusal of the hub. */
-    uint16_t slot = PWR_SLOT_NONE;                          /* Completion slot. */
-    uint32_t generation = 0;                                /* Slot generation. */
-    int64_t queued_at = esp_timer_get_time();               /* Admission time. */
-    bool ok;                                                /* True when the hub admitted the command. */
-    pwr_wait_t w;                                           /* Wait outcome. */
+    memset(ev, 0, sizeof(*ev));
+    ev->kind = kind;
+    ev->epoch = atomic_load(&s_epoch_pub);
+    ev->arrival_us = esp_timer_get_time();
+    ev->ticket = PWR_TICKET_NONE;
+}
+
+/**
+ * Submits one native command. With wait true, an applied-result ticket is reserved with the ring admission and the
+ * caller waits until the owner applied it or its transport wait ends. With wait false, a button producer returns as
+ * soon as the event is queued.
+ */
+static pwr_result_t submit(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds,
+                           bool have_seconds, bool wait)
+{
+    pwr_event_t ev;                     /* Produced event. */
+    pwr_result_t res;                   /* Applied result. */
+    uint16_t ticket = PWR_TICKET_NONE;  /* Applied-result ticket. */
+    uint32_t generation = 0;            /* Ticket generation. */
+    int64_t deadline;                   /* Bounded transport wait. */
 
     if (!s_ready) {
         return pwr_result_make(503, PWR_REASON_NOT_READY);
     }
-    if (s_ota_gate && kind != PWR_CMD_PROFILE_RESET) {
-        return pwr_result_make(409, PWR_REASON_OTA); /* The OTA start closed admission atomically. */
-    }
-    xSemaphoreTake(s_hub_lock, portMAX_DELAY);
-    if (wait && !pwr_hub_reserve(&s_hub, &slot, &generation)) {
-        xSemaphoreGive(s_hub_lock);
-        return pwr_result_make(503, PWR_REASON_BUSY);
-    }
-    ok = pwr_hub_submit(&s_hub, kind, source, on, seconds, queued_at, slot, generation, &rejected);
-    xSemaphoreGive(s_hub_lock);
-    if (!ok) {
-        return rejected;
-    }
-    wake_owner();
+    event_init(&ev, PWR_EVENT_COMMAND);
+    ev.payload.command.kind = kind;
+    ev.payload.command.source = source;
+    ev.payload.command.on = on;
+    ev.payload.command.seconds = seconds;
+    ev.payload.command.have_seconds = have_seconds;
+    ev.payload.command.observed_trip_generation = ev.epoch;
     if (!wait) {
+        if (!event_push_now(&ev, false)) {
+            return pwr_result_make(503, PWR_REASON_BUSY); /* The owner itself produced it and the ring is full. */
+        }
         return pwr_result_make(202, PWR_REASON_PENDING);
     }
-    for (;;) {
-        xSemaphoreTake(s_hub_lock, portMAX_DELAY);
-        w = pwr_hub_wait(&s_hub, slot, generation, queued_at, esp_timer_get_time(), &res);
-        xSemaphoreGive(s_hub_lock);
-        if (w != PWR_WAIT_PENDING) {
-            return res;
-        }
-        vTaskDelay(pdMS_TO_TICKS(WAIT_POLL_MS));
+    deadline = ev.arrival_us + (int64_t)PWR_TRANSPORT_WAIT_MS * 1000;
+    if (!event_admit(&ev, false, true, deadline, &ticket, &generation)) {
+        return pwr_result_make(503, PWR_REASON_BUSY); /* Not admitted: the command was discarded and never applies. */
     }
+    if (ticket_wait(ticket, generation, deadline, &res, NULL) == 1) {
+        return res;
+    }
+    return pwr_result_make(503, PWR_REASON_TIMEOUT); /* The event stays queued and still applies. */
 }
 
-pwr_result_t pwr_control_command(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds)
+pwr_result_t pwr_control_command(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds,
+                                 bool have_seconds)
 {
-    return submit(kind, source, on, seconds, true);
+    return submit(kind, source, on, seconds, have_seconds, true);
 }
 
-pwr_result_t pwr_control_command_async(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds)
+pwr_result_t pwr_control_command_async(pwr_cmd_kind_t kind, pwr_cmd_source_t source, bool on, uint32_t seconds,
+                                       bool have_seconds)
 {
-    return submit(kind, source, on, seconds, false);
+    return submit(kind, source, on, seconds, have_seconds, false);
 }
 
 pwr_result_t pwr_control_emergency(pwr_cmd_source_t source)
 {
-    int64_t start = esp_timer_get_time();        /* Start of the wait. */
-    unsigned before = atomic_load(&s_emerg_done); /* Applied emergencies before this request. */
+    pwr_event_t ev;                    /* Emergency event. */
+    pwr_result_t res;                  /* Applied result. */
+    uint16_t ticket = PWR_TICKET_NONE; /* Applied-result ticket. */
+    uint32_t generation = 0;           /* Ticket generation. */
+    int64_t deadline;                  /* Bounded transport wait. */
 
     if (!s_ready) {
         return pwr_result_make(503, PWR_REASON_NOT_READY);
     }
     pd_log_event(PD_LOG_WARN, "Emergency off requested from %s", source_name(source));
-    atomic_store(&s_emergency, true); /* An atomic flag: independent of the queue, the deadline, follow, and OTA. */
-    wake_owner();
-    for (;;) {
-        if (atomic_load(&s_emerg_done) != before) {
-            return pwr_result_make(200, PWR_REASON_OK); /* The owner applied an emergency after this request began. */
-        }
-        if (esp_timer_get_time() - start >= PWR_CMD_WAIT_US) {
-            return pwr_result_make(202, PWR_REASON_PENDING);
-        }
-        vTaskDelay(pdMS_TO_TICKS(WAIT_POLL_MS));
+    event_init(&ev, PWR_EVENT_EMERGENCY);
+    deadline = ev.arrival_us + (int64_t)PWR_TRANSPORT_WAIT_MS * 1000;
+    /* The head of the ring, in the slot that ordinary events cannot use: admission never times out or drops it. */
+    (void)event_admit(&ev, true, true, 0, &ticket, &generation);
+    if (ticket_wait(ticket, generation, deadline, &res, NULL) == 1) {
+        return res;
     }
+    return pwr_result_make(503, PWR_REASON_TIMEOUT); /* The emergency stays queued and still applies. */
 }
 
 esp_err_t pwr_control_touch_rx_open(void)
 {
-    /* The one ingress and its space signal are created with the owner. */
+    /* The one ring, its tickets, and its space signal are created with the owner. */
     return s_ingress_lock != NULL && s_ingress_space != NULL ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
@@ -1959,18 +1845,14 @@ void pwr_control_touch_rx_drop(void)
 
 esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx)
 {
-    pwr_ingress_item_t *it; /* Target slot. */
-    bool ok = false;        /* True when the message was published. */
-    int64_t deadline;       /* End of the stock receive budget. */
+    int64_t deadline; /* End of the stock receive budget. */
 
-    if (s_ingress_lock == NULL || s_ingress_space == NULL || rx == NULL || rx->length > PWR_TOUCH_MAX_MSG ||
-        rx->length > PWR_INGRESS_BACKING) {
+    if (s_ingress_lock == NULL || rx == NULL || rx->length > PWR_TOUCH_MAX_MSG ||
+        rx->length > sizeof(s_cb_item.payload.bytes)) {
         atomic_fetch_add(&s_rx_dropped, 1u);
         return ESP_ERR_INVALID_STATE;
     }
-    memset(&s_cb_item, 0, sizeof(s_cb_item)); /* The callback copies only owned storage, and spares its own stack. */
-    s_cb_item.kind = PWR_INGRESS_RX;
-    s_cb_item.epoch = atomic_load(&s_epoch_pub);
+    event_init(&s_cb_item, PWR_EVENT_TOUCH_RX); /* Spares the receive callback's stack. */
     s_cb_item.arrival_us = rx->arrival_us;
     memcpy(s_cb_item.source, rx->source, sizeof(s_cb_item.source));
     memcpy(s_cb_item.destination, rx->destination, sizeof(s_cb_item.destination));
@@ -1978,92 +1860,57 @@ esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx)
     s_cb_item.rssi = rx->rssi;
     s_cb_item.generation = rx->generation;
     s_cb_item.length = rx->length;
-    memcpy(s_cb_item.bytes, rx->data, rx->length);
+    memcpy(s_cb_item.payload.bytes, rx->data, rx->length);
     /* The stock waits up to 51 ms for a receive-queue slot and then drops the new message. The callback runs in the
      * Wi-Fi task, so the wait is bounded, and no lock is held while it waits for a slot. */
     deadline = esp_timer_get_time() + (int64_t)PWR_INGRESS_WAIT_MS * 1000;
-    while (!ok) {
-        int64_t left = deadline - esp_timer_get_time(); /* Remaining receive budget, in microseconds. */
-        uint32_t ticks;                                 /* Remaining budget in ticks, at least one. */
-
-        if (left <= 0) {
-            break;
-        }
-        ticks = pdMS_TO_TICKS((uint32_t)((left + 999) / 1000));
-        if (ticks == 0) {
-            ticks = 1;
-        }
-        if (xSemaphoreTake(s_ingress_lock, ticks) != pdTRUE) {
-            break;
-        }
-        if (s_ingress_count < PWR_INGRESS_DEPTH) {
-            it = &s_ingress[(s_ingress_head + s_ingress_count) % PWR_INGRESS_DEPTH];
-            s_cb_item.sequence = ++s_ingress_next_seq;
-            s_cb_item.ticket = PWR_TICKET_NONE;
-            s_cb_item.ticket_generation = 0;
-            s_cb_item.frame_len = 0;
-            *it = s_cb_item;
-            s_ingress_count++;
-            ok = true;
-            xSemaphoreGive(s_ingress_lock);
-            break;
-        }
-        xSemaphoreGive(s_ingress_lock);
-        left = deadline - esp_timer_get_time();
-        if (left <= 0) {
-            break;
-        }
-        ticks = pdMS_TO_TICKS((uint32_t)((left + 999) / 1000));
-        if (ticks == 0) {
-            ticks = 1;
-        }
-        (void)xSemaphoreTake(s_ingress_space, ticks); /* Full: wait for the owner to free a slot, without the lock. */
-    }
-    if (!ok) {
+    if (!event_admit(&s_cb_item, false, false, deadline, NULL, NULL)) {
         atomic_fetch_add(&s_rx_dropped, 1u); /* The budget ended: the new message is dropped, the older ones stay. */
         return ESP_ERR_NO_MEM;
     }
-    wake_owner();
     return ESP_OK;
 }
 
 int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len)
 {
-    static uint8_t backing[PWR_INGRESS_BACKING]; /* Zero-padded staging area of the one HTTP server task. */
-    pwr_touch_command_t cmd;                     /* Admission decode. */
-    uint16_t ticket = PWR_TICKET_NONE;           /* Completion ticket. */
-    uint32_t generation = 0;                     /* Ticket generation. */
-    size_t available;                            /* Bytes copied from the request. */
+    pwr_touch_command_t cmd;           /* Admission decode. */
+    pwr_result_t res;                  /* Applied result. */
+    uint16_t ticket = PWR_TICKET_NONE; /* Applied-result ticket. */
+    uint32_t generation = 0;           /* Ticket generation. */
+    size_t available;                  /* Bytes copied from the request. */
+    int64_t deadline;                  /* Bounded transport wait. */
 
     if (frame == NULL || content_len == 0) {
         return -1;
     }
-    available = content_len < sizeof(backing) ? content_len : sizeof(backing);
-    memset(backing, 0, sizeof(backing)); /* The stock reads the whole body into a zeroed buffer. */
-    memcpy(backing, frame, available);
+    available = content_len < sizeof(s_http_item.payload.bytes) ? content_len : sizeof(s_http_item.payload.bytes);
+    event_init(&s_http_item, PWR_EVENT_TOUCH_HTTP_FRAME); /* The HTTP server task is the only user of this scratch. */
+    s_http_item.length = (uint16_t)available;
+    s_http_item.frame_len = (uint8_t)content_len; /* The stock handler length is content_len & 0xff. */
+    memcpy(s_http_item.payload.bytes, frame, available);
     memset(&cmd, 0, sizeof(cmd));
     /* Independent lengths: the logical frame is content_len & 0xff, the backing area is the whole staging buffer. */
-    if (pwr_touch_decode_dispatch(backing, sizeof(backing), (uint8_t)content_len, true, &cmd) < 0) {
+    if (pwr_touch_decode_dispatch(s_http_item.payload.bytes, sizeof(s_http_item.payload.bytes),
+                                  (uint8_t)content_len, true, &cmd) < 0) {
         return -1; /* Head, tail, CRC, or a command without an HTTP handler: pwr_failed without an owner call. */
     }
-    for (;;) {
-        if (!s_ready) {
-            return -1; /* The owner does not run: the stock command table never initialized. */
-        }
-        if (ingress_push_http(backing, available, (uint8_t)content_len, esp_timer_get_time(), &ticket,
-                              &generation)) {
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(WAIT_POLL_MS)); /* Wait for a slot instead of failing a valid command. */
+    deadline = esp_timer_get_time() + (int64_t)PWR_TRANSPORT_WAIT_MS * 1000;
+    if (!event_admit(&s_http_item, false, true, deadline, &ticket, &generation)) {
+        return -1;
     }
-    return ticket_wait(ticket, generation, NULL);
+    if (ticket_wait(ticket, generation, deadline, &res, NULL) == 1 && res.status == 200) {
+        return 0;
+    }
+    return -1; /* The reply wait ended: the frame stays queued and may still apply. */
 }
 
 void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME])
 {
-    pwr_touch_status_t status;          /* Zero source of the fallback frame. */
-    uint16_t ticket = PWR_TICKET_NONE;  /* Barrier ticket. */
-    uint32_t generation = 0;            /* Ticket generation. */
+    pwr_touch_status_t status;         /* Zero source of the fallback frame. */
+    pwr_result_t res;                  /* Applied result. */
+    uint16_t ticket = PWR_TICKET_NONE; /* Barrier ticket. */
+    uint32_t generation = 0;           /* Ticket generation. */
+    int64_t deadline;                  /* Bounded transport wait. */
 
     if (out == NULL) {
         return;
@@ -2074,50 +1921,29 @@ void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME])
         (void)pwr_touch_encode_status(&status, out, PWR_TOUCH_STATUS_FRAME); /* Binary default, never an error page. */
         return;
     }
-    for (;;) {
-        if (!s_ready) {
-            memset(&status, 0, sizeof(status));
-            (void)pwr_touch_encode_status(&status, out, PWR_TOUCH_STATUS_FRAME);
-            return;
-        }
-        if (ingress_push_status(esp_timer_get_time(), &ticket, &generation)) {
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(WAIT_POLL_MS));
-    }
-    if (ticket_wait(ticket, generation, out) != 0) {
+    event_init(&s_http_item, PWR_EVENT_TOUCH_HTTP_STATUS);
+    deadline = s_http_item.arrival_us + (int64_t)PWR_TRANSPORT_WAIT_MS * 1000;
+    if (!event_admit(&s_http_item, false, true, deadline, &ticket, &generation)) {
         memset(&status, 0, sizeof(status));
-        (void)pwr_touch_encode_status(&status, out, PWR_TOUCH_STATUS_FRAME); /* The owner stopped before the barrier. */
+        (void)pwr_touch_encode_status(&status, out, PWR_TOUCH_STATUS_FRAME);
+        return;
+    }
+    if (ticket_wait(ticket, generation, deadline, &res, out) != 1) {
+        memset(&status, 0, sizeof(status));
+        (void)pwr_touch_encode_status(&status, out, PWR_TOUCH_STATUS_FRAME); /* The barrier did not run in time. */
     }
 }
 
 void pwr_control_countdown_duration_written(uint32_t seconds)
 {
-    bool pushed = false; /* True when the write was recorded. */
+    pwr_event_t ev; /* Payload-free duration event; the owner reads the stored duration when it applies. */
 
-    if (s_ingress_lock == NULL || (s_task != NULL && xTaskGetCurrentTaskHandle() == s_task)) {
-        return; /* The owner's own save already applied the same duration; another task's write must echo back. */
+    (void)seconds; /* The stored value is the truth, so a value captured here could contradict a newer write. */
+    if (s_ingress_lock == NULL || !s_ready || in_owner_task()) {
+        return; /* No owner runs, or the owner's own save already applied the duration; the write must echo back. */
     }
-    xSemaphoreTake(s_ingress_lock, portMAX_DELAY);
-    if (s_dur_count < PWR_DURATIONQ_DEPTH) {
-        s_dur_values[(s_dur_head + s_dur_count) % PWR_DURATIONQ_DEPTH] = seconds;
-        s_dur_count++;
-        pushed = true;
-    } else {
-        /* Full: replace the newest pending value, so the last write still wins in arrival order. */
-        s_dur_values[(s_dur_head + s_dur_count - 1u) % PWR_DURATIONQ_DEPTH] = seconds;
-        pushed = true;
-    }
-    xSemaphoreGive(s_ingress_lock);
-    if (pushed) {
-        wake_owner();
-    }
-}
-
-void pwr_control_touch_http_seen(void)
-{
-    atomic_store(&s_http_seen, true); /* Consumed by the Touch service; a GET never waits for a queue slot. */
-    wake_owner();
+    event_init(&ev, PWR_EVENT_DURATION_SET);
+    (void)event_admit(&ev, false, false, 0, NULL, NULL); /* A settings write waits for a slot; it is never dropped. */
 }
 
 void pwr_control_touch_bind_hold(void)
@@ -2132,14 +1958,14 @@ void pwr_control_touch_bind_hold(void)
     switch (snap.state) {
     case PWR_TOUCH_LINKED:
     case PWR_TOUCH_LOST:
-        (void)pwr_control_command_async(PWR_CMD_TOUCH_UNBIND, PWR_SRC_BUTTON, false, 0);
+        (void)pwr_control_command_async(PWR_CMD_TOUCH_UNBIND, PWR_SRC_BUTTON, false, 0, false);
         break;
     case PWR_TOUCH_HELLO:
         break; /* An active hello round ignores bind event 0. */
     case PWR_TOUCH_DISABLED:
     case PWR_TOUCH_BINDING:
     default:
-        (void)pwr_control_command_async(PWR_CMD_TOUCH_BIND_START, PWR_SRC_BUTTON, false, 0);
+        (void)pwr_control_command_async(PWR_CMD_TOUCH_BIND_START, PWR_SRC_BUTTON, false, 0, false);
         break;
     }
 }
@@ -2155,25 +1981,33 @@ void pwr_control_touch_network_ready(void)
     wake_owner();
 }
 
+/**
+ * Wakes the owner after a committed settings write. Settings live only in the store, so there is no settings event and
+ * no payload: the owner copies the record before it applies each event and before each safety pass. The write is never
+ * dropped and no output changes here. The owner's own save already refreshed the cache.
+ */
 void pwr_control_settings_changed(void)
 {
-    atomic_store(&s_settings_dirty, true);
+    if (s_ingress_lock == NULL || !s_ready || in_owner_task()) {
+        return;
+    }
     wake_owner();
 }
 
 void pwr_control_ota(bool active)
 {
-    int64_t start; /* Start of the token wait. */
+    pwr_event_t ev;                    /* OTA request or release event. */
+    pwr_result_t res;                  /* Applied result. */
+    uint16_t ticket = PWR_TICKET_NONE; /* Acknowledgement ticket. */
+    uint32_t generation = 0;           /* Ticket generation. */
+    int64_t deadline;                  /* Bounded transport wait for the applied result. */
+    int64_t start;                     /* Start of the token wait. */
 
     if (s_task == NULL || !s_ready) {
-        /* Safe mode or a failed start: no owner exists. Only the flag changes, and nothing is paused. */
-        s_ota_gate = active;
-        return;
+        return; /* No owner: every command already answers 503, so there is nothing to close. */
     }
     if (active) {
-        xSemaphoreTake(s_gate_lock, portMAX_DELAY);
-        s_ota_gate = true; /* Closes admission of output commands and settings atomically. */
-        xSemaphoreGive(s_gate_lock);
+        ota_hold_set(true); /* Closes the settings pre-commit gate before the request enters the ring. */
         log_heap("ota_gate_enter");
         start = esp_timer_get_time();
         for (;;) {
@@ -2191,17 +2025,21 @@ void pwr_control_ota(bool active)
             vTaskDelay(pdMS_TO_TICKS(WAIT_POLL_MS));
         }
     }
-    (void)xSemaphoreTake(s_ack, 0);
-    s_ota_want = active;
-    s_ota_req = true;
-    wake_owner();
-    if (xSemaphoreTake(s_ack, pdMS_TO_TICKS(OTA_ACK_WAIT_MS)) != pdTRUE) {
-        ESP_LOGW(TAG, "owner did not acknowledge the OTA gate change in time; the update continues");
+    /* The request is one event in arrival order in its own reserved tail slot: an earlier command applies first and a
+     * full ordinary ring still admits it. The owner applies it and clears the settings hold itself; a producer never
+     * opens the gate early. */
+    event_init(&ev, PWR_EVENT_OTA);
+    ev.ota_active = active;
+    if (!event_admit(&ev, false, true, 0, &ticket, &generation)) {
+        ESP_LOGW(TAG, "no OTA acknowledgement ticket; no owner remains to apply the gate change");
+    } else {
+        deadline = esp_timer_get_time() + (int64_t)PWR_TRANSPORT_WAIT_MS * 1000;
+        if (ticket_wait(ticket, generation, deadline, &res, NULL) != 1) {
+            ESP_LOGW(TAG, "owner did not acknowledge the OTA gate change in time; the event stays queued");
+            ticket_abandon(ticket, generation);
+        }
     }
     if (!active) {
-        xSemaphoreTake(s_gate_lock, portMAX_DELAY);
-        s_ota_gate = false;
-        xSemaphoreGive(s_gate_lock);
         log_heap("ota_gate_exit");
     }
 }
@@ -2220,7 +2058,7 @@ esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *c
     }
     owner = xTaskGetCurrentTaskHandle() == s_task; /* The owner is exempt: its OTA handshake orders its own writes. */
     xSemaphoreTake(s_gate_lock, portMAX_DELAY);
-    ok = owner || pwr_settings_ota_admit(&cur->pwr, &cand->pwr, s_ota_gate, err, err_len);
+    ok = owner || pwr_settings_ota_admit(&cur->pwr, &cand->pwr, s_ota_hold, err, err_len);
     if (ok && !owner) {
         s_tokens++;
     }
