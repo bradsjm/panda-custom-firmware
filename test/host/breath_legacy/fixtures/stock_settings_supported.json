@@ -1,0 +1,3 @@
+{"settings":{"set_temp":45,"isrunning":1,"work_mode":2,"work_on":true,"custom_temp":50,"custom_timer":8,
+"filament_button":3,"fw_version":"V1.0.4","ptc_heater_status":0,"ptc_sensor_status":0,
+"warehouse_sensor_status":0,"remaining_seconds":28800,"warehouse_temper":38}}

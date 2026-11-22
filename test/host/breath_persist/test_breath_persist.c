@@ -1,20 +1,18 @@
 /*
- * Host tests for products/breath/main/breath_persist.c.
+ * Host tests for the filter codec of products/breath/main/breath_persist.c.
  *
- * Contract under test: system contract 7.2 runtime records and section 11 Slice D, with amendment U9. The suite
- * covers the explicit field layout of the filter, fault-list, and latch records; the record caps; version, length,
- * and checksum rejection; filter accounting (used = lifetime - baseline, clamped), replacement-baseline round-trip,
- * and 0.1 h display units; 32-bit generation and sequence wrap; the 15-minute / four-per-hour routine commit gate;
- * newest-first last-ten fault ordering; and the malformed latch mapping to latch_unreadable.
+ * Contract under test: system contract 7.2 and section 11 Slice D. The filter record is the only persisted heater
+ * record: an explicit 25-byte little-endian layout with schema version, generation, lifetime seconds, replacement
+ * baseline, and CRC-32. The suite covers the byte layout, the record cap, version/length/checksum rejection,
+ * usage accounting (used = lifetime - baseline, clamped), 64-bit counters, and the 900 s checkpoint gate.
  *
  * Defect it detects: a decoder that accepts a stale schema, a truncated record, or a damaged byte; a used-hours
- * figure that silently becomes zero or wraps after a large lifetime; a replacement reset that does not survive
- * re-encoding; a checkpoint gate that writes on every blower transition, more than four times an hour, or never
- * after a 64-bit wrap; a fault ring that reorders entries; and a malformed latch that reads as clear.
+ * figure that silently becomes zero or wraps after a large lifetime; a gate that writes on every blower
+ * transition, more often than once per 900 s, or never after a 64-bit wrap.
  *
  * Why no stronger test covers it: NVS, flash endurance, and power-loss timing cannot be exercised from the host.
- * This suite proves the bytes and the decisions the store task writes and reads. Real NVS wear and interrupted
- * commits remain device checks.
+ * This suite proves the bytes the synchronous store writes and reads; the save/load and owner rules run in
+ * test_breath_filter.c, and real NVS wear remains a device check.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -39,30 +37,6 @@ static breath_filter_record_t filter_record(uint64_t lifetime_s, uint64_t baseli
         .baseline_s = baseline_s,
     };
     return r;
-}
-
-/** Builds one fault entry with a sequence and a code. */
-static breath_fault_entry_t fault_entry(uint32_t seq, breath_fault_code_t code)
-{
-    breath_fault_entry_t e = {
-        .seq = seq,
-        .code = code,
-        .boot_id = 0x11223344u,
-        .uptime_s = 3600u,
-        .mode = BREATH_MODE_AUTO,
-        .target_c = 45,
-        .chamber_dc = 401,
-        .element_dc = 512,
-        .chamber_ok = true,
-        .element_ok = true,
-        .heater_on = true,
-        .blower_on = true,
-        .measurement_count = 1,
-    };
-    strcpy(e.measurements[0].name, "ch_rise");
-    e.measurements[0].value = 0.75;
-    e.measurements[0].valid = true;
-    return e;
 }
 
 static void test_filter_golden_and_roundtrip(void)
@@ -135,27 +109,6 @@ static void test_filter_accounting_and_wrap(void)
     CHECK(d.generation == UINT32_MAX && d.lifetime_s == 0x100000001u && d.used_s == 0x100000000u);
 }
 
-static void test_reset_baseline_roundtrip(void)
-{
-    breath_filter_record_t r = filter_record(50000u, 10000u); /**< Record before reset. */
-    breath_filter_record_t d;                                /**< Decode target. */
-    uint8_t b[64];                                           /**< Encoded bytes. */
-    size_t n;                                                /**< Encoded length. */
-
-    n = breath_filter_encode(&r, b, sizeof(b));
-    CHECK(breath_filter_decode(b, n, &d) == BREATH_DECODE_OK && d.used_s == 40000u);
-    /* filter_reset commits the current lifetime as the new baseline, as one record. */
-    d.baseline_s = d.lifetime_s;
-    d.used_s = 0;
-    d.generation += 1;
-    n = breath_filter_encode(&d, b, sizeof(b));
-    CHECK(n == 25);
-    memset(&d, 0, sizeof(d));
-    CHECK(breath_filter_decode(b, n, &d) == BREATH_DECODE_OK);
-    CHECK(d.baseline_s == 50000u && d.lifetime_s == 50000u && d.used_s == 0);
-    CHECK(d.generation == 8);
-}
-
 static void test_commit_rate(void)
 {
     uint64_t last = 0;    /**< Simulated last commit. */
@@ -185,147 +138,11 @@ static void test_commit_rate(void)
     CHECK(!breath_filter_commit_due(UINT64_MAX, UINT64_MAX - 899u));
 }
 
-static void test_faults_ordering_and_wrap(void)
-{
-    breath_faults_record_t r; /**< Fault list with ten newest-first entries. */
-    breath_faults_record_t d; /**< Decoded list. */
-    uint8_t b[BREATH_RECORD_FAULTS_MAX]; /**< Encoded bytes. */
-    size_t n;                /**< Encoded length. */
-    int i;                   /**< Entry index. */
-
-    memset(&r, 0, sizeof(r));
-    r.version = BREATH_RECORD_VERSION;
-    r.sequence = 100;
-    r.count = BREATH_FAULT_HISTORY_MAX;
-    for (i = 0; i < BREATH_FAULT_HISTORY_MAX; i++) {
-        r.entries[i] = fault_entry(100u - (uint32_t)i, i == 0 ? BREATH_FAULT_CUTOFF : BREATH_FAULT_STALE);
-    }
-    n = breath_faults_encode(&r, b, sizeof(b));
-    CHECK(n > 0);
-    CHECK(n <= BREATH_RECORD_FAULTS_MAX);
-    CHECK(n == 6 + 10 * 97 + 4);
-    memset(&d, 0, sizeof(d));
-    CHECK(breath_faults_decode(b, n, &d) == BREATH_DECODE_OK);
-    CHECK(d.count == 10 && d.sequence == 100);
-    for (i = 0; i < BREATH_FAULT_HISTORY_MAX; i++) {
-        CHECK(d.entries[i].seq == 100u - (uint32_t)i); /* Newest first, order preserved. */
-    }
-    CHECK(d.entries[0].code == BREATH_FAULT_CUTOFF);
-    CHECK(d.entries[0].boot_id == 0x11223344u && d.entries[0].uptime_s == 3600u);
-    CHECK(d.entries[0].target_c == 45 && d.entries[0].chamber_dc == 401 && d.entries[0].element_dc == 512);
-    CHECK(d.entries[0].chamber_ok && d.entries[0].element_ok && d.entries[0].heater_on && d.entries[0].blower_on);
-    CHECK(d.entries[0].mode == BREATH_MODE_AUTO);
-    CHECK(strcmp(d.entries[0].measurements[0].name, "ch_rise") == 0);
-    CHECK(d.entries[0].measurements[0].value == 0.75 && d.entries[0].measurements[0].valid);
-
-    /* Sequence wrap: 0xFFFFFFFF is followed by 0 in the newest-first list. */
-    memset(&r, 0, sizeof(r));
-    r.version = BREATH_RECORD_VERSION;
-    r.sequence = 0;
-    r.count = 2;
-    r.entries[0] = fault_entry(0u, BREATH_FAULT_OVERTEMP);
-    r.entries[1] = fault_entry(UINT32_MAX, BREATH_FAULT_DRIVER);
-    n = breath_faults_encode(&r, b, sizeof(b));
-    CHECK(breath_faults_decode(b, n, &d) == BREATH_DECODE_OK);
-    CHECK(d.entries[0].seq == 0u && d.entries[1].seq == UINT32_MAX);
-    /* An empty list is one valid record. */
-    r.count = 0;
-    n = breath_faults_encode(&r, b, sizeof(b));
-    CHECK(n == 10);
-    CHECK(breath_faults_decode(b, n, &d) == BREATH_DECODE_OK && d.count == 0);
-}
-
-static void test_faults_rejects(void)
-{
-    breath_faults_record_t r; /**< Source list. */
-    breath_faults_record_t d; /**< Decode target. */
-    uint8_t b[BREATH_RECORD_FAULTS_MAX + 8]; /**< Encoded bytes. */
-    uint8_t m[BREATH_RECORD_FAULTS_MAX + 8]; /**< Damage copy. */
-    size_t n;                 /**< Encoded length. */
-    int i;                    /**< Entry index. */
-
-    memset(&r, 0, sizeof(r));
-    r.version = BREATH_RECORD_VERSION;
-    r.sequence = 5;
-    r.count = 2;
-    r.entries[0] = fault_entry(5u, BREATH_FAULT_WELDED);
-    r.entries[1] = fault_entry(4u, BREATH_FAULT_DRIVER);
-    n = breath_faults_encode(&r, b, sizeof(b));
-    CHECK(n > 0);
-    CHECK(breath_faults_decode(b, 0, &d) == BREATH_DECODE_ABSENT);
-    CHECK(breath_faults_decode(b, 9, &d) == BREATH_DECODE_BAD_LENGTH);
-    CHECK(breath_faults_decode(b, n - 1, &d) == BREATH_DECODE_BAD_LENGTH);
-    CHECK(breath_faults_decode(b, n + 1, &d) == BREATH_DECODE_BAD_LENGTH);
-    memcpy(m, b, n);
-    m[0] = 9;
-    CHECK(breath_faults_decode(m, n, &d) == BREATH_DECODE_BAD_VERSION);
-    for (i = 1; i < (int)n; i++) {
-        if (i == 5) {
-            continue; /* The count byte changes the expected length instead. */
-        }
-        memcpy(m, b, n);
-        m[i] ^= 0x80;
-        CHECK(breath_faults_decode(m, n, &d) == BREATH_DECODE_BAD_CHECKSUM);
-    }
-    /* Eleven entries cannot be persisted, and a bad code or mode fails closed. */
-    r.count = 11;
-    CHECK(breath_faults_encode(&r, b, sizeof(b)) == 0);
-    r.count = 1;
-    r.entries[0].code = (breath_fault_code_t)BREATH_FAULT_COUNT;
-    CHECK(breath_faults_encode(&r, b, sizeof(b)) == 0);
-    r.entries[0] = fault_entry(5u, BREATH_FAULT_CUTOFF);
-    r.entries[0].mode = (breath_mode_t)99;
-    CHECK(breath_faults_encode(&r, b, sizeof(b)) == 0);
-}
-
-static void test_latch_roundtrip_and_unreadable(void)
-{
-    breath_latch_record_t r = {.version = BREATH_RECORD_VERSION, .code = BREATH_FAULT_CUTOFF,
-                                .sequence = 41u, .valid = true}; /**< Latched fault. */
-    breath_latch_record_t d; /**< Decode target. */
-    uint8_t b[64];           /**< Encoded bytes. */
-    uint8_t m[64];           /**< Damage copy. */
-    size_t n;                /**< Encoded length. */
-
-    n = breath_latch_encode(&r, b, sizeof(b));
-    CHECK(n == 10);
-    CHECK(n <= BREATH_RECORD_LATCH_MAX);
-    CHECK(breath_latch_decode(b, n, &d) == BREATH_DECODE_OK);
-    CHECK(d.valid && d.code == BREATH_FAULT_CUTOFF && d.sequence == 41 && d.version == BREATH_RECORD_VERSION);
-    /* A clear latch is code NONE; the sequence stays for deduplication. */
-    r.code = BREATH_FAULT_CODE_NONE;
-    CHECK(breath_latch_encode(&r, b, sizeof(b)) == 10);
-    CHECK(breath_latch_decode(b, n, &d) == BREATH_DECODE_OK && d.valid && d.code == BREATH_FAULT_CODE_NONE);
-
-    /* Any malformed non-empty record maps to latch_unreadable with valid false (amendment U9). */
-    r.code = BREATH_FAULT_WELDED;
-    n = breath_latch_encode(&r, b, sizeof(b));
-    memset(&d, 0, sizeof(d));
-    CHECK(breath_latch_decode(b, 0, &d) == BREATH_DECODE_ABSENT && !d.valid);
-    CHECK(breath_latch_decode(b, n - 1, &d) == BREATH_DECODE_BAD_LENGTH);
-    CHECK(!d.valid && d.code == BREATH_FAULT_LATCH_UNREADABLE);
-    memcpy(m, b, n);
-    m[0] = 3;
-    CHECK(breath_latch_decode(m, n, &d) == BREATH_DECODE_BAD_VERSION);
-    CHECK(!d.valid && d.code == BREATH_FAULT_LATCH_UNREADABLE);
-    memcpy(m, b, n);
-    m[3] ^= 0x04;
-    CHECK(breath_latch_decode(m, n, &d) == BREATH_DECODE_BAD_CHECKSUM);
-    CHECK(!d.valid && d.code == BREATH_FAULT_LATCH_UNREADABLE);
-    /* An invalid code cannot be encoded at all. */
-    r.code = (breath_fault_code_t)BREATH_FAULT_COUNT;
-    CHECK(breath_latch_encode(&r, b, sizeof(b)) == 0);
-}
-
 int main(void)
 {
     RUN(test_filter_golden_and_roundtrip);
     RUN(test_filter_rejects);
     RUN(test_filter_accounting_and_wrap);
-    RUN(test_reset_baseline_roundtrip);
     RUN(test_commit_rate);
-    RUN(test_faults_ordering_and_wrap);
-    RUN(test_faults_rejects);
-    RUN(test_latch_roundtrip_and_unreadable);
     REPORT();
 }

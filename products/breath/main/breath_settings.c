@@ -1,6 +1,7 @@
 /**
  * Heater settings codec of the Breath extension (system contract 7.1). It owns the defaults, the load-time
- * migration, the strict patch validation, the "heater" settings member, and the change mask. The core settings
+ * migration, the strict native patch validation, the tolerant stored-record load, the "heater" settings member,
+ * and the change mask. The core settings
  * record and the HTTP body limit stay in the core; this unit never touches NVS or a task.
  * Owner: Breath product, Slice E. Contract: system contract 7.1 and 6.2; API.md "Native settings member".
  */
@@ -321,7 +322,8 @@ bool breath_settings_migrate(breath_settings_t *settings)
     return memcmp(&before, settings, sizeof(*settings)) != 0;
 }
 
-bool breath_settings_patch(breath_settings_t *candidate, const cJSON *root, char *err, size_t err_len)
+/** Applies one heater patch. With load set, a stored session_h is installed instead of refused. */
+static bool patch_impl(breath_settings_t *candidate, const cJSON *root, bool load, char *err, size_t err_len)
 {
     breath_settings_t next;         /* Candidate under construction. */
     const cJSON *source = root;     /* Object that holds the heater members. */
@@ -354,6 +356,22 @@ bool breath_settings_patch(breath_settings_t *candidate, const cJSON *root, char
                 return bad(err, err_len, "%s", detail);
             }
             return bad(err, err_len, "%s", "unknown heater settings member");
+        }
+    }
+    /* session_h stays in the stored record so an old record loads, but no client may change it. */
+    if (load) {
+        if (!read_int(source, "session_h", BREATH_SESSION_MIN_H, BREATH_SESSION_MAX_H, &value, &found, err,
+                      err_len)) {
+            return false;
+        }
+        if (found) {
+            next.session_h = (uint8_t)value;
+        }
+    } else {
+        const cJSON *session = cJSON_GetObjectItemCaseSensitive(source, "session_h"); /* Session member. */
+
+        if (session != NULL && (!is_number(session) || (double)candidate->session_h != session->valuedouble)) {
+            return bad(err, err_len, "%s", "session_h is not supported");
         }
     }
     /* version is reported, never chosen by a client. A malformed value is still refused. */
@@ -395,13 +413,6 @@ bool breath_settings_patch(breath_settings_t *candidate, const cJSON *root, char
     if (found) {
         next.purge_s = (uint16_t)value;
     }
-    if (!read_int(source, "session_h", BREATH_SESSION_MIN_H, BREATH_SESSION_MAX_H, &value, &found, err,
-                  err_len)) {
-        return false;
-    }
-    if (found) {
-        next.session_h = (uint8_t)value;
-    }
     if (!read_int(source, "filter_life_h", BREATH_FILTER_LIFE_MIN_H, BREATH_FILTER_LIFE_MAX_H, &value, &found,
                   err, err_len)) {
         return false;
@@ -419,6 +430,16 @@ bool breath_settings_patch(breath_settings_t *candidate, const cJSON *root, char
     }
     *candidate = next;
     return true;
+}
+
+bool breath_settings_patch(breath_settings_t *candidate, const cJSON *root, char *err, size_t err_len)
+{
+    return patch_impl(candidate, root, false, err, err_len);
+}
+
+bool breath_settings_patch_load(breath_settings_t *candidate, const cJSON *root, char *err, size_t err_len)
+{
+    return patch_impl(candidate, root, true, err, err_len);
 }
 
 bool breath_settings_json(cJSON *root, const breath_settings_t *settings)

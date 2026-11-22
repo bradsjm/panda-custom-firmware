@@ -2,11 +2,12 @@
  * Host tests for products/breath/main/breath_policy.c.
  *
  * Contract under test: system contract 2.1-2.4 and 2.6 (mode priority, Auto triggers with 2 C hysteresis, class
- * policy, effective target, holds, purge, session cap, drying timer) and amendments U4 and U7.
+ * policy, effective target, holds, purge, drying timer). The forced-heating session limit is removed: the stored
+ * session_h field never changes a demand. Amendments U4 and U7 also apply.
  *
  * Defect it detects: a policy that heats in off, heats without a printer or an active job in Auto, loses the 2 C
- * hysteresis, heats a filter-only or unknown material, restarts a session or purge on a repeated pass, extends the
- * drying timer, heats through pause/link/error, or ignores the session cap and an explicit re-arm.
+ * hysteresis, heats a filter-only or unknown material, restarts a purge on a repeated pass, extends the drying
+ * timer, heats through pause/link/error, or brings back a session limit from the stored settings.
  *
  * Why no stronger test covers it: the policy reads copied values and cannot observe the actual SSR, admittance of
  * the output owner, relay handover, or a real printer. Those remain integration and hardware checks.
@@ -130,15 +131,25 @@ static void test_material_policy(void)
     CHECK(out.reason == BREATH_REASON_MATERIAL_OFF);
     CHECK(out.inhibit == BREATH_INHIBIT_CODE_MATERIAL_OFF);
     p.material[0] = '\0';
+    p.job_gen++; /* A new job: the material set restarts. */
     breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
     CHECK(out.reason == BREATH_REASON_MATERIAL_UNKNOWN);
     strcpy(p.material, "FILLED ABS");
+    p.job_gen++;
     breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
     CHECK(out.demand == BREATH_DEMAND_HEAT && out.target_c == 45);
+    /* Contract: the policy publishes the active class and class target for the native material view. Defect: the
+     * native snapshot showed the default PLA class while ABS heat was running. Why no stronger test: this is the
+     * pure policy output; the native serializer is covered by the native suite. */
+    CHECK(out.cls == BREATH_CLASS_ABS);
+    CHECK(out.cls_valid);
+    CHECK(out.cls_target_c == 45);
     s.target_c = 35; /* The shared target caps the class target. */
     breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
     CHECK(out.target_c == 35);
+    CHECK(out.cls_target_c == 35);
     s.target_c = 0; /* Zero disables heat but keeps filtration. */
+    p.job_gen++;
     breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
     CHECK(out.demand == BREATH_DEMAND_FILTER);
     CHECK(out.reason == BREATH_REASON_TARGET_ZERO);
@@ -175,29 +186,46 @@ static void test_holds(void)
     CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HEATING);
 }
 
-static void test_session_cap_and_repeat(void)
+/** A printer hold drops the held output target and the demand; no session target survives. */
+static void test_hold_drops_demand(void)
 {
     breath_policy_state_t st;
     breath_policy_out_t out;
     breath_settings_t s = default_settings();
     breath_printer_view_t p = abs_print();
-    uint64_t start; /* Session start anchored by the first heat. */
+
+    breath_policy_init(&st, &out);
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
+    CHECK(out.demand == BREATH_DEMAND_HEAT);
+    CHECK(out.target_c == 45);
+    p.paused = true;
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
+    CHECK(out.op == BREATH_OP_HOLD && out.reason == BREATH_REASON_PAUSE);
+    CHECK(out.target_c == 0);
+    CHECK(out.demand == BREATH_DEMAND_FILTER); /* The measured-bed filter demand survives the hold. */
+    /* On: the shared target is the held target during a link hold. */
+    p.paused = false;
+    p.live = false;
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_ON, true, 0, &st, &out);
+    CHECK(out.reason == BREATH_REASON_LINK);
+    CHECK(out.target_c == 55);
+}
+
+/** The stored session_h field never limits forced heating. */
+static void test_no_session_limit(void)
+{
+    breath_policy_state_t st;
+    breath_policy_out_t out;
+    breath_settings_t s = default_settings();
+    breath_printer_view_t p = abs_print();
 
     breath_policy_init(&st, &out);
     s.session_h = 1;
-    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
-    CHECK(out.session_started && st.session_active);
-    start = st.session_start_us;
-    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 1000000, &st, &out);
-    CHECK(st.session_start_us == start && !out.session_started);
-    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 3599999999ull, &st, &out) == BREATH_OP_HEATING);
-    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 3600000000ull, &st, &out) == BREATH_OP_HOLD);
-    CHECK(out.reason == BREATH_REASON_CAP && out.session_ended);
-    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 5000000000ull, &st, &out) == BREATH_OP_HOLD);
-    CHECK(out.reason == BREATH_REASON_CAP); /* A repeated pass never restarts the cap. */
-    breath_policy_rearm(&st);
-    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 5000000000ull, &st, &out) == BREATH_OP_HEATING);
-    CHECK(st.session_start_us == 5000000000ull); /* Re-arm starts a new cap. */
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_ON, true, 0, &st, &out) == BREATH_OP_HEATING);
+    CHECK(out.demand == BREATH_DEMAND_HEAT);
+    /* Twenty-five hours later the same settings still demand heat; no cap state exists. */
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_ON, true, 90000000000ull, &st, &out) == BREATH_OP_HEATING);
+    CHECK(out.demand == BREATH_DEMAND_HEAT && out.reason == BREATH_REASON_RISING);
 }
 
 static void test_dry(void)
@@ -251,7 +279,8 @@ int main(void)
     RUN(test_auto_trigger_and_hysteresis);
     RUN(test_material_policy);
     RUN(test_holds);
-    RUN(test_session_cap_and_repeat);
+    RUN(test_hold_drops_demand);
+    RUN(test_no_session_limit);
     RUN(test_dry);
     RUN(test_purge);
     printf("%d checks, %d failed\n", g_checks, g_fail);

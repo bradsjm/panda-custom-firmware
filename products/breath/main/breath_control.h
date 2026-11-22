@@ -12,6 +12,8 @@
 #include "esp_err.h"
 
 #include "breath_types.h"
+#include "breath_history.h"
+#include "breath_persist.h"
 
 /**
  * Starts the input and inventory adapters, then creates the owner task and waits up to one second for its first
@@ -21,6 +23,12 @@
 esp_err_t breath_control_start(void);
 /** Copies one coherent report snapshot. It performs no ADC conversion, flash read, output write, or wait for a test. */
 void breath_control_get(breath_probe_snapshot_t *out);
+/** Copies the applied native snapshot (read-only route and HA adapters). */
+void breath_control_snapshot(breath_snapshot_t *out);
+/** Copies one graph page newer than after. Returns the number of points copied. */
+uint32_t breath_control_history_page(uint32_t after, uint32_t limit, breath_history_page_t *page);
+/** Copies the RAM fault list of this boot. Returns false only when the owner view is unavailable. */
+bool breath_control_faults(breath_faults_record_t *out);
 /**
  * Submits one request and waits at most 150 ms for admission or execution. Timed tests return 202 after the owner
  * starts them. A 400, 409, or 503 changes no output.

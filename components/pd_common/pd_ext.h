@@ -173,6 +173,24 @@ void pd_ext_button_short(void);
  * before the /api wildcard, and not in safe mode. The product extension writes the document and answers the request.
  */
 esp_err_t pd_ext_probe(httpd_req_t *req);
+/** Serves GET /api/heater/history. Heater family only. */
+esp_err_t pd_ext_heater_history(httpd_req_t *req);
+/** Serves GET /api/heater/faults. Heater family only. */
+esp_err_t pd_ext_heater_faults(httpd_req_t *req);
+/**
+ * Answers one legacy `/ws` client frame. Returns a newly allocated reply document, or NULL when the frame is not a
+ * stock root. *legacy is set true when the socket must switch to the legacy format (amendment L1).
+ */
+char *pd_ext_legacy_ws_request(const char *payload, size_t len, bool *legacy);
+/** Returns the snapshot that a legacy socket receives on connect, or NULL when unavailable. */
+char *pd_ext_legacy_ws_hello(void);
+/** Returns the 1 Hz legacy settings push, or NULL when unavailable. */
+char *pd_ext_legacy_ws_push(void);
+/**
+ * Publishes the heater discovery documents of the stock paths. removal publishes empty retained payloads for every
+ * known entity instead. Heater family only.
+ */
+bool pd_ext_ha_discovery_publish(bool removal);
 #endif
 
 #ifdef PD_FAMILY_POWER

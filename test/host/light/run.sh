@@ -12,3 +12,5 @@ gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,unde
     "$HERE/test_light.c" "$MAIN/pd_fx.c" "$MAIN/pd_state.c" "$HERE/stubs/stubs.c" \
     -lm -o "$OUT/test_light"
 "$OUT/test_light"
+# U-7 proof: the light state and settings documents are byte-identical to git HEAD for one fixed feed.
+python3 "$HERE/test_light_docs_golden.py"

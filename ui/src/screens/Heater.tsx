@@ -17,7 +17,7 @@ import { Icon } from '../parts/Icon';
 import { Checks, Note } from '../parts/Note';
 import { Msg } from '../parts/Protection';
 import { toast } from '../parts/Toast';
-import { clsLabel, faultBody, faultTitle, fmtC, modeName, PrinterDataRow, RESTART_FAULTS } from '../parts/HeaterBits';
+import { clsLabel, faultBody, faultTitle, fmtC, modeName, PrinterDataRow } from '../parts/HeaterBits';
 import { HeaterGraph } from '../parts/HeaterGraph';
 
 /* The mode keys in physical order (amendment U16), with their LED color. */
@@ -33,7 +33,6 @@ function lineArgs(k: string, S: HeaterState, C: HeaterSettings): (string | numbe
     case 'ht_r_off': return [modeName(h.selected)];
     case 'ht_r_idle': return [C.heater.filter_trig_c];
     case 'ht_r_bed_low': return [bed, C.heater.filter_trig_c];
-    case 'ht_r_cap': return [C.heater.session_h];
     case 'ht_r_below_heat': return [bed, C.heater.heat_trig_c];
     case 'ht_r_material_off': case 'ht_r_job_lock': return [clsLabel(h.material.cls)];
     case 'ht_r_old_relay': return [P.relay_ip];
@@ -50,7 +49,6 @@ function timeFact(h: HeaterSnap): [Key, string] | null {
   if (h.dry.running && h.dry.left_s !== null) return ['time_left', fmtDur(h.dry.left_s)];
   if (h.op === 'purge' && h.purge_left_s !== null) return ['ht_f_purge', fmtDur(h.purge_left_s)];
   if (h.op === 'cooldown' && h.cool_s !== null) return ['ht_f_cool', fmtDur(h.cool_s)];
-  if ((h.op === 'heating' || h.op === 'hold') && h.session_left_s !== null) return ['ht_f_session', fmtDur(h.session_left_s)];
   return null;
 }
 
@@ -147,7 +145,7 @@ export function Heater(): JSX.Element | null {
   /* bound: a printer is bound; N: the notices. */
   const bound = C.source === 'bambu' && !!(C.printer.serial || C.printer.ip);
   const N = notices({
-    fault: h.fault.code, faultPersist: h.fault.persist_ok, inhibit: h.inhibit, reach: reach.value, ota,
+    fault: h.fault.code, inhibit: h.inhibit, reach: reach.value, ota,
     link: bound ? P.link : null, oldRelay: P.relay === 'follow' && P.relay_rev !== null && P.relay_rev < 4, filterPersist: h.filter.persist_ok,
     filterDue: h.filter.due, dismissed: dis,
   });
@@ -163,13 +161,13 @@ export function Heater(): JSX.Element | null {
               <p class="hint">{t('hx_seen', h.fault.seq ?? 0, fmtDur(S.uptime_s))}</p>
               {fb.checks.length ? <Checks items={fb.checks} /> : null}
               <div class="btns">
-                <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHFlt')}>{t(RESTART_FAULTS.includes(h.fault.code ?? '') ? 'restart' : 'hx_go_clear')}</a>
+                <button class="btn sm" type="button" aria-disabled={off || R.busy.off ? 'true' : undefined}
+                  onClick={() => { if (!off && !R.busy.off) void R.run('off', 'heater_enable', { on: false }); }}>{t('hx_turn_off')}</button>
+                <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHFlt')}>{t('hx_go_clear')}</a>
               </div>
             </Note>
           </div>
         );
-      case 'fault_persist':
-        return <Note key={id} tone="warn" icon={triangleAlert} title={t('hx_persist')} />;
       case 'inhibit': {
         /* ik: the inhibit text keys; sens: the sensor with a fault. */
         const ik = ({ sensor: ['hi_sensor_t', 'hi_sensor_p'], strap: ['hi_strap_t', 'hi_strap_p'], timer: ['hi_timer_t', 'hi_restart_p'], watchdog: ['hi_wdt_t', 'hi_restart_p'] } as Record<string, [Key, Key]>)[h.inhibit ?? ''];
@@ -191,7 +189,7 @@ export function Heater(): JSX.Element | null {
             ? <Note key={id} tone="warn" icon={triangleAlert} title={t('n_off_t', P.name)} body={t('n_off_p', fmtAgo(P.age_s))} />
             : <Note key={id} tone="warn" icon={triangleAlert} title={t('hp_n_stale_t')} body={t('hp_n_stale_p', fmtAgo(P.age_s))} />;
       case 'info':
-        return <Note key={id} tone="info" icon={infoIc} title={t(h.inhibit === 'cap' ? 'ht_n_cap_t' : h.inhibit === 'pause' ? 'hp_n_pause_t' : 'ht_op_hold')} body={h.inhibit === 'cap' ? t('ht_r_cap', C.heater.session_h) : h.inhibit === 'reconnect' ? t('ht_r_hold_reconnect') : undefined} />;
+        return <Note key={id} tone="info" icon={infoIc} title={t(h.inhibit === 'pause' ? 'hp_n_pause_t' : 'ht_op_hold')} body={h.inhibit === 'reconnect' ? t('ht_r_hold_reconnect') : undefined} />;
       case 'old_relay':
         return (
           <Note key={id} tone="info" icon={infoIc} title={t('hm_old_relay_t')} body={t('hm_old_relay_p', P.relay_ip)}>
@@ -223,7 +221,7 @@ export function Heater(): JSX.Element | null {
       case 'material': return <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHMat')}>{t('hm_edit')}</a>;
       case 'relay': return <a class="btn sm" href={`http://${P.relay_ip}/`} target="_blank" rel="noopener">{t('hp_open_relay', P.relay_ip)}</a>;
       case 'rearm': return <button class="btn sm" type="button" aria-disabled={off || R.busy.act ? 'true' : undefined} onClick={() => { if (!off && !R.busy.act) rearm(); }}><Icon i={rotateCcw} /><span>{t('ht_rearm')}</span></button>;
-      case 'clear': return <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHFlt')}>{t('hx_go_clear')}</a>;
+      case 'off': return <button class="btn sm" type="button" aria-disabled={off || R.busy.off ? 'true' : undefined} onClick={() => { if (!off && !R.busy.off) void R.run('off', 'heater_enable', { on: false }); }}>{t('hx_turn_off')}</button>;
       default: return null;
     }
   };
@@ -302,6 +300,22 @@ export function Heater(): JSX.Element | null {
                   ))}
                 </div>
               </div>
+              {C.heater.dry.preset === 'custom' && !h.dry.running
+                ? (
+                  <div class="row">
+                    <label class="grow">
+                      <span class="lbl">{t('he_custom_c')}</span>
+                      <input type="number" min={40} max={60} defaultValue={C.heater.dry.custom_c}
+                        onBlur={e => { saveCfg({ heater: { dry: { custom_c: Number(e.currentTarget.value) } } }).catch((err: Error) => toast(err.message)); }} />
+                    </label>
+                    <label class="grow">
+                      <span class="lbl">{t('he_custom_h')}</span>
+                      <input type="number" min={1} max={99} defaultValue={C.heater.dry.custom_h}
+                        onBlur={e => { saveCfg({ heater: { dry: { custom_h: Number(e.currentTarget.value) } } }).catch((err: Error) => toast(err.message)); }} />
+                    </label>
+                  </div>
+                )
+                : null}
               {h.dry.running ? <p class="hint" style={{ padding: '0 16px' }}>{t('hd_locked_h')}</p> : null}
               {h.dry.running && h.dry.left_s !== null
                 ? (

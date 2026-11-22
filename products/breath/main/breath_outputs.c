@@ -45,6 +45,7 @@ typedef struct {
     volatile uint32_t armed_generation;        /**< Kill generation accepted by the current heater arm. */
     volatile bool heater_on;                   /**< The heater level is high. */
     volatile uint64_t heater_forced_off_us;    /**< Time the ISR drove an armed heater low, 0 when it did not. */
+    volatile uint32_t heater_forced_off_seq;   /**< Sequence of the ISR-off record, 0 when none is unconsumed. */
     volatile bool blower_on;                   /**< The blower level is high. */
     volatile bool led_on;                      /**< An LED level is high. */
     volatile uint8_t led_gpio;                 /**< Selected LED GPIO. */
@@ -61,11 +62,18 @@ static gptimer_handle_t s_timer;
 /** True when the deadline timer started. */
 static bool s_deadline_ready;
 
-/** Sets one pin to the requested level and remembers the first driver error. */
-static esp_err_t IRAM_ATTR set_pin(int pin, int level, esp_err_t first)
+/** Sets one pin and remembers the first driver error and the output group that caused it. */
+static esp_err_t IRAM_ATTR set_pin(int pin, int level, esp_err_t first, breath_output_fault_t *failed,
+                                   breath_output_fault_t source)
 {
     esp_err_t err = gpio_set_level((gpio_num_t)pin, level); /* Result of this write. */
 
+    if (err != ESP_OK) {
+        /* A later blower failure overrides an earlier heater or LED failure, because it alone needs the full kill. */
+        if (failed != NULL && (first == ESP_OK || source == BREATH_OUTPUT_FAULT_BLOWER)) {
+            *failed = source;
+        }
+    }
     if (err != ESP_OK && first == ESP_OK) {
         return err;
     }
@@ -73,14 +81,14 @@ static esp_err_t IRAM_ATTR set_pin(int pin, int level, esp_err_t first)
 }
 
 /** Writes all four LED latches low. */
-static esp_err_t IRAM_ATTR leds_low(void)
+static esp_err_t IRAM_ATTR leds_low(esp_err_t first, breath_output_fault_t *failed)
 {
-    esp_err_t err = ESP_OK; /* First driver error. */
+    esp_err_t err = first; /* First driver error of the chain. */
 
-    err = set_pin(BREATH_PIN_LED_DRY, BREATH_LED_LEVEL_OFF, err);
-    err = set_pin(BREATH_PIN_LED_ON, BREATH_LED_LEVEL_OFF, err);
-    err = set_pin(BREATH_PIN_LED_AUTO, BREATH_LED_LEVEL_OFF, err);
-    err = set_pin(BREATH_PIN_LED_POWER, BREATH_LED_LEVEL_OFF, err);
+    err = set_pin(BREATH_PIN_LED_DRY, BREATH_LED_LEVEL_OFF, err, failed, BREATH_OUTPUT_FAULT_LED);
+    err = set_pin(BREATH_PIN_LED_ON, BREATH_LED_LEVEL_OFF, err, failed, BREATH_OUTPUT_FAULT_LED);
+    err = set_pin(BREATH_PIN_LED_AUTO, BREATH_LED_LEVEL_OFF, err, failed, BREATH_OUTPUT_FAULT_LED);
+    err = set_pin(BREATH_PIN_LED_POWER, BREATH_LED_LEVEL_OFF, err, failed, BREATH_OUTPUT_FAULT_LED);
     return err;
 }
 
@@ -164,6 +172,7 @@ static bool IRAM_ATTR deadline_alarm(gptimer_handle_t timer, const gptimer_alarm
         (void)gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_OFF);
         s_deadline.heater_on = false;
         s_deadline.heater_forced_off_us = now_us;
+        s_deadline.heater_forced_off_seq++;
     }
     if (s_deadline.blower_on && now_us >= s_deadline.blower_deadline_us) {
         (void)gpio_set_level((gpio_num_t)BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_OFF);
@@ -259,6 +268,21 @@ uint64_t breath_outputs_heater_forced_off_us(void)
     return at;
 }
 
+uint32_t breath_outputs_consume_heater_forced_off(uint64_t *off_us)
+{
+    uint32_t seq; /* Consumed sequence. */
+
+    portENTER_CRITICAL(&s_lock);
+    seq = s_deadline.heater_forced_off_seq;
+    if (off_us != NULL) {
+        *off_us = s_deadline.heater_forced_off_us;
+    }
+    s_deadline.heater_forced_off_seq = 0u;
+    s_deadline.heater_forced_off_us = 0u;
+    portEXIT_CRITICAL(&s_lock);
+    return seq;
+}
+
 breath_gpio18_entry_t breath_outputs_entry_state(void)
 {
     return s_entry;
@@ -273,14 +297,17 @@ void breath_outputs_bump_kill(void)
     s_deadline.led_on = false;
     s_deadline.led_deadline_us = 0u;
     (void)gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_OFF);
-    (void)leds_low();
+    (void)leds_low(ESP_OK, NULL);
     portEXIT_CRITICAL(&s_lock);
 }
 
-esp_err_t breath_outputs_apply(const breath_effects_t *effects, uint64_t now_us)
+esp_err_t breath_outputs_apply(const breath_effects_t *effects, uint64_t now_us, breath_output_fault_t *failed)
 {
     esp_err_t err = ESP_OK; /* First driver error. */
 
+    if (failed != NULL) {
+        *failed = BREATH_OUTPUT_FAULT_NONE;
+    }
     if (effects == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -290,21 +317,27 @@ esp_err_t breath_outputs_apply(const breath_effects_t *effects, uint64_t now_us)
             /* The final generation check and the write stay in one short critical section. */
             if (!s_deadline_ready || effects->heater_deadline_us == 0u ||
                 s_deadline.kill_generation != effects->heater_arm_generation ||
+                s_deadline.heater_forced_off_seq != effects->heater_reconciled_seq ||
                 s_deadline.sample_valid_until_us == 0u || now_us >= s_deadline.sample_valid_until_us) {
                 err = ESP_ERR_INVALID_STATE;
             } else {
                 s_deadline.heater_deadline_us = effects->heater_deadline_us;
                 s_deadline.armed_generation = effects->heater_arm_generation;
-                s_deadline.heater_forced_off_us = 0u;
                 s_deadline.heater_on = true;
                 if (gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_ON) != ESP_OK) {
                     s_deadline.heater_on = false;
                     err = ESP_FAIL;
+                    if (failed != NULL) {
+                        *failed = BREATH_OUTPUT_FAULT_HEATER;
+                    }
                 }
             }
         } else {
             if (gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_OFF) != ESP_OK) {
                 err = ESP_FAIL;
+                if (failed != NULL) {
+                    *failed = BREATH_OUTPUT_FAULT_HEATER;
+                }
             }
             s_deadline.heater_on = false;
             s_deadline.heater_deadline_us = 0u;
@@ -313,27 +346,48 @@ esp_err_t breath_outputs_apply(const breath_effects_t *effects, uint64_t now_us)
     }
     if (effects->blower_set) {
         if (effects->blower_on && effects->blower_deadline_us != 0u) {
-            err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_ON, err);
+            err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_ON, err, failed, BREATH_OUTPUT_FAULT_BLOWER);
             portENTER_CRITICAL(&s_lock);
             s_deadline.blower_deadline_us = effects->blower_deadline_us;
             s_deadline.blower_on = true;
             portEXIT_CRITICAL(&s_lock);
         } else {
-            err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_OFF, err);
+            err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_OFF, err, failed, BREATH_OUTPUT_FAULT_BLOWER);
             portENTER_CRITICAL(&s_lock);
             s_deadline.blower_on = false;
             s_deadline.blower_deadline_us = 0u;
             portEXIT_CRITICAL(&s_lock);
         }
     }
-    if (effects->led_set) {
+    if (effects->led_mask_set) {
+        /* The four-bit mask replaces the single selected LED. A blink bit uses an absolute monotonic phase. */
+        int8_t pins[BREATH_LED_COUNT_MASK] = {BREATH_PIN_LED_AUTO, BREATH_PIN_LED_ON, BREATH_PIN_LED_DRY,
+                                              BREATH_PIN_LED_POWER}; /* Mask bit to pin. */
+        unsigned i; /* Mask bit. */
+
+        for (i = 0; i < BREATH_LED_COUNT_MASK; i++) {
+            bool on = (effects->led_mask & (1u << i)) != 0u; /* Solid bit. */
+            bool blink = (effects->led_blink_mask & (1u << i)) != 0u; /* Blink bit. */
+
+            if (blink) {
+                uint64_t half = i == 3 ? 250000u : 500000u; /* 2 Hz on the power bit, 1 Hz otherwise. */
+                on = ((now_us / half) & 1u) == 0u;
+            }
+            err = set_pin(pins[i], on ? BREATH_LED_LEVEL_ON : BREATH_LED_LEVEL_OFF, err, failed,
+                          BREATH_OUTPUT_FAULT_LED);
+        }
+        portENTER_CRITICAL(&s_lock);
+        s_deadline.led_on = false;
+        s_deadline.led_deadline_us = 0u;
+        portEXIT_CRITICAL(&s_lock);
+    } else if (effects->led_set) {
         /* Every LED goes low before the selected LED goes high. */
-        err = leds_low();
+        err = leds_low(err, failed);
         portENTER_CRITICAL(&s_lock);
         s_deadline.led_on = false;
         s_deadline.led_deadline_us = 0u;
         if (effects->led_on && effects->led_gpio >= 0 && effects->led_deadline_us != 0u) {
-            err = set_pin(effects->led_gpio, BREATH_LED_LEVEL_ON, err);
+            err = set_pin(effects->led_gpio, BREATH_LED_LEVEL_ON, err, failed, BREATH_OUTPUT_FAULT_LED);
             s_deadline.led_gpio = (uint8_t)effects->led_gpio;
             s_deadline.led_deadline_us = effects->led_deadline_us;
             s_deadline.led_on = true;
@@ -348,13 +402,22 @@ void IRAM_ATTR breath_outputs_failoff_iram(void)
     portENTER_CRITICAL(&s_lock);
     (void)gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_OFF);
     (void)gpio_set_level((gpio_num_t)BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_OFF);
-    (void)leds_low();
+    (void)leds_low(ESP_OK, NULL);
     s_deadline.heater_on = false;
     s_deadline.blower_on = false;
     s_deadline.led_on = false;
     s_deadline.heater_deadline_us = 0u;
     s_deadline.blower_deadline_us = 0u;
     s_deadline.led_deadline_us = 0u;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+void IRAM_ATTR breath_outputs_heater_off_iram(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    (void)gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_OFF);
+    s_deadline.heater_on = false;
+    s_deadline.heater_deadline_us = 0u;
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -366,7 +429,7 @@ void breath_outputs_shutdown(void)
     s_deadline.heater_on = false;
     s_deadline.heater_deadline_us = 0u;
     portEXIT_CRITICAL(&s_lock);
-    (void)leds_low();
+    (void)leds_low(ESP_OK, NULL);
     /* A running blower stays high until reset, as contract section 6.6 requires. */
     ESP_LOGW(TAG, "shutdown: heater and LEDs off, blower left as is");
 }

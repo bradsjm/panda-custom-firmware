@@ -5,7 +5,8 @@
  * exclusive cursor, at most 120 points per page, lost-older flag) and amendment U8.
  *
  * Defect it detects: a missed second that repeats the previous reading or shifts the sequence, a cursor that repeats
- * or skips a point, a page above 120 points, a ring that grows past 600, or a wrap that hides lost history.
+ * or skips a point, a next cursor that is not the last included sequence (finding U-4), a page above 120 points,
+ * a ring that grows past 600, or a wrap that hides lost history.
  *
  * Why no stronger test covers it: the owner's one-second publication and the JSON serialization are integration
  * concerns; this suite proves the ring and page decisions they consume.
@@ -51,13 +52,13 @@ static void test_gaps_and_cursor(void)
     CHECK(page.points[0].s == 1 && page.points[1].s == 2 && page.points[2].s == 3 && page.points[3].s == 4);
     CHECK(page.points[1].c == BREATH_DECI_INVALID && page.points[1].e == BREATH_DECI_INVALID);
     CHECK(page.points[0].c == 201 && page.points[0].t == 550);
-    CHECK(page.next == 5 && !page.lost);
+    CHECK(page.next == 4 && !page.lost); /* next is the last included sequence. */
     CHECK(breath_history_get(&h, 2, 120, &page) == 2);
-    CHECK(page.points[0].s == 3 && page.points[1].s == 4 && page.next == 5);
+    CHECK(page.points[0].s == 3 && page.points[1].s == 4 && page.next == 4);
     CHECK(breath_history_get(&h, 5, 120, &page) == 0);
-    CHECK(page.next == 5 && page.count == 0);
+    CHECK(page.next == 5 && page.count == 0); /* An empty page keeps the cursor. */
     CHECK(breath_history_get(&h, 4, 120, &page) == 0);
-    CHECK(page.next == 5);
+    CHECK(page.next == 4);
 }
 
 static void test_capacity_and_lost(void)
@@ -75,13 +76,13 @@ static void test_capacity_and_lost(void)
     CHECK(breath_history_latest(&h, &latest) && latest.s == 602);
     CHECK(breath_history_get(&h, 0, 500, &page) == 120); /* One page caps at 120. */
     CHECK(page.points[0].s == 3 && page.points[119].s == 122);
-    CHECK(page.next == 123);
+    CHECK(page.next == 122);
     CHECK(breath_history_get(&h, 1, 120, &page) == 120);
     CHECK(page.lost); /* The requested cursor is older than the oldest stored point. */
     CHECK(page.points[0].s == 3);
     CHECK(breath_history_get(&h, 600, 120, &page) == 2);
     CHECK(page.points[0].s == 601 && page.points[1].s == 602);
-    CHECK(breath_history_get(&h, 602, 120, &page) == 0 && page.next == 603);
+    CHECK(breath_history_get(&h, 602, 120, &page) == 0 && page.next == 602);
 }
 
 int main(void)

@@ -13,7 +13,7 @@
 /** One graph page. */
 typedef struct {
     uint32_t boot_id;    /**< Boot identifier of the points. */
-    uint32_t next;       /**< Cursor after the newest returned point. */
+    uint32_t next;       /**< Sequence of the newest returned point; after when the page is empty. */
     bool lost;           /**< Older points were overwritten before this page. */
     uint32_t count;      /**< Number of valid entries in points. */
     breath_point_t points[120]; /**< Points in sequence order. */
@@ -25,10 +25,13 @@ typedef struct {
     uint32_t head;       /**< Index of the oldest point. */
     uint32_t count;      /**< Number of stored points. */
     uint32_t last_seq;   /**< Sequence of the newest point, 0 before the first. */
+    uint32_t boot_id;    /**< Boot identifier carried by every page (amendment G-C3). */
 } breath_history_t;
 
 /** Clears the ring. Start empty after every boot. */
 void breath_history_init(breath_history_t *history);
+/** Sets the boot identifier that pages carry. */
+void breath_history_set_boot_id(breath_history_t *history, uint32_t boot_id);
 /** Appends one point. A sequence that is not last_seq + 1 is stored as a gap. */
 void breath_history_push(breath_history_t *history, const breath_point_t *point);
 /** Copies up to limit points newer than after into page. Returns the number copied. */

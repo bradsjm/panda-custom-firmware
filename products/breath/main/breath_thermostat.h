@@ -1,6 +1,8 @@
 /**
- * Pure thermostat and chamber trend of the Breath heater (system contract 2.5). No ESP-IDF type, no clock read.
- * Owner: Breath product, Slice C. Contract: system contract 2.5, 3, table "Element foldback", and 10.2.
+ * Pure on/off thermostat of the Breath heater (system contract 2.5). No ESP-IDF type, no clock read, no module
+ * pointer. The bonded thermal cutoff and the self-limiting PTC cover the element; this unit only regulates the
+ * chamber with a 2 C band and a 2 s dwell.
+ * Owner: Breath product, Slice C. Contract: system contract 2.5 and 10.2.
  */
 #pragma once
 
@@ -9,42 +11,25 @@
 
 #include "breath_types.h"
 
-/** One-second chamber mean used by the slope. */
-typedef struct {
-    bool valid;      /**< The mean holds a value. */
-    double c;        /**< Chamber temperature in degrees C. */
-} breath_thermostat_mean_t;
-
 /** Thermostat state that survives between passes. */
 typedef struct {
-    bool heat_on;                        /**< Current heat request. */
-    uint64_t last_off_us;                /**< Last heater-off transition. */
-    uint64_t last_eval_us;               /**< Last evaluation time. */
-    uint64_t last_mean_us;               /**< Time of the last accepted one-second mean. */
-    double mean_sum_c;                   /**< Sum of the samples of the current mean. */
-    uint32_t mean_count;                 /**< Samples in the current mean. */
-    breath_thermostat_mean_t means[BREATH_THERMOSTAT_SLOPE_POINTS]; /**< Newest first rolling means. */
-    uint8_t mean_head;                   /**< Index of the newest mean. */
+    bool heat_on;        /**< Current heat request. */
+    uint64_t last_off_us;/**< Last heater-off transition, 0 before the first. */
 } breath_thermostat_state_t;
 
 /** Result of one thermostat evaluation. */
 typedef struct {
     bool heat_request;   /**< Request heater on. */
-    bool foldback;       /**< Element limit suspends heating. */
-    bool at_target;      /**< Predicted chamber temperature reached the target. */
-    bool have_slope;     /**< slope_c_s holds a value. */
-    double slope_c_s;    /**< Chamber slope in degrees C per second. */
-    bool have_predicted; /**< predicted_c holds a value. */
-    double predicted_c;  /**< Predicted chamber temperature in degrees C. */
 } breath_thermostat_out_t;
 
 /** Fills the state and the result with the safe no-heat defaults. */
 void breath_thermostat_init(breath_thermostat_state_t *state, breath_thermostat_out_t *out);
+/** Records an actual heater-off transition at now_us and clears the heat request. */
+void breath_thermostat_stop(breath_thermostat_state_t *state, uint64_t now_us);
 /**
- * Evaluates regulation at BREATH_THERMOSTAT_PERIOD_US. Heat is requested below target minus 2 C and released when the
- * 8 s prediction reaches the target, with a 2 s minimum off interval. Element foldback wins over every request.
- * A stub of Slice A returns no heat request and no foldback.
+ * Runs one regulation pass. Heat is released when the chamber reaches the target and requested again only when the
+ * chamber is at least 2 C below the target and the heater has been off for 2 s. A missing demand, a zero target, or
+ * an invalid or stale chamber releases heat without waiting for the 2 s dwell. The element is not evaluated.
  */
 void breath_thermostat_step(breath_thermostat_state_t *state, int16_t target_c, bool demand_heat,
-                            const breath_sensor_view_t *chamber, const breath_sensor_view_t *element,
-                            uint64_t now_us, breath_thermostat_out_t *out);
+                            const breath_sensor_view_t *chamber, uint64_t now_us, breath_thermostat_out_t *out);

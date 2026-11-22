@@ -8,13 +8,13 @@ export interface StatusKeys {
   line: string | null;
   /* The second line after the first one, for a cooldown that names why it cools. */
   line2: string | null;
-  act: 'connect' | 'material' | 'relay' | 'rearm' | 'dry' | 'clear' | null;
+  act: 'connect' | 'material' | 'relay' | 'rearm' | 'dry' | 'off' | null;
 }
 
 /* The line key and the action of each auto_wait, filter, prerun, heating, and hold reason. */
 const LINES: Record<string, [string, StatusKeys['act']]> = {
   no_printer: ['ht_r_no_printer', 'connect'], link: ['ht_r_link', null], reconnect: ['ht_r_reconnect', null],
-  idle: ['ht_r_idle', null], bed_low: ['ht_r_bed_low', null], rearm: ['ht_r_rearm', 'rearm'], cap: ['ht_r_cap', 'rearm'],
+  idle: ['ht_r_idle', null], bed_low: ['ht_r_bed_low', null], rearm: ['ht_r_rearm', 'rearm'],
   below_heat: ['ht_r_below_heat', null], material_off: ['ht_r_material_off', 'material'], material_unknown: ['ht_r_material_unknown', null],
   old_relay: ['ht_r_old_relay', 'relay'], unconfirmed: ['ht_r_unconfirmed', null], job_lock: ['ht_r_job_lock', null],
   target_zero: ['ht_r_target_zero', null], prerun: ['ht_r_prerun', null], rising: ['ht_r_rising', null], at_target: ['ht_r_at_target', null],
@@ -49,10 +49,9 @@ export function statusKeys(op: string, reason: string): StatusKeys {
       return reason === 'purge' ? { ...k, line: 'ht_r_purge' } : k;
     case 'cooldown':
       if (reason === 'dry_done') return { ...k, line: 'ht_r_dry_done', line2: 'ht_r_cool' };
-      if (reason === 'cap') return { ...k, line: 'ht_r_cap', line2: 'ht_r_cool' };
       return reason === 'cooldown' ? { ...k, line: 'ht_r_cool' } : k;
     case 'fault':
-      return { ...k, line: 'ht_r_fault', act: 'clear' };
+      return { ...k, line: 'ht_r_fault', act: 'off' };
     case 'update':
       return { ...k, line: 'ht_r_update' };
     case 'auto_wait': case 'filter': case 'prerun': case 'heating':
@@ -63,12 +62,11 @@ export function statusKeys(op: string, reason: string): StatusKeys {
 }
 
 /* One notice of the heater notice stack (UI contract 7.1), N1 first. */
-export type NoticeId = 'welded' | 'fault' | 'fault_persist' | 'owner' | 'inhibit' | 'offline' | 'update' | 'error' | 'link' | 'info'
+export type NoticeId = 'welded' | 'fault' | 'owner' | 'inhibit' | 'offline' | 'update' | 'error' | 'link' | 'info'
   | 'old_relay' | 'filter_persist' | 'filter_due';
 /* The inputs of the notice stack. */
 export interface NoticeIn {
   fault: string | null;
-  faultPersist: boolean;
   inhibit: string | null;
   reach: boolean;
   ota: boolean;
@@ -85,7 +83,7 @@ export interface NoticeIn {
 const SAFETY = ['sensor', 'strap', 'timer', 'watchdog'];
 /* The inhibits of the printer error notice N8 and the printer info notice N10. */
 const PR_ERR = ['error', 'rearm'];
-const PR_INFO = ['pause', 'reconnect', 'cap'];
+const PR_INFO = ['pause', 'reconnect'];
 
 /* Returns the notices to show, in priority order, and the count of folded lower notices. At most 3 show; the welded fault always
  * shows. */
@@ -95,7 +93,6 @@ export function notices(n: NoticeIn): { show: NoticeId[]; more: number } {
   if (n.fault === 'welded') all.push('welded');
   else if (n.fault === 'owner') all.push('owner');
   else if (n.fault) all.push('fault');
-  if (n.fault && !n.faultPersist) all.push('fault_persist');
   if (n.inhibit && SAFETY.includes(n.inhibit)) all.push('inhibit');
   if (!n.reach) all.push('offline');
   if (n.ota || n.inhibit === 'update') all.push('update');
@@ -111,7 +108,7 @@ export function notices(n: NoticeIn): { show: NoticeId[]; more: number } {
   return { show: all.slice(0, 3), more: Math.max(0, all.length - 3) };
 }
 /* The stack priority, N1 to N13. */
-const ORDER: NoticeId[] = ['welded', 'fault', 'fault_persist', 'owner', 'inhibit', 'offline', 'update', 'error', 'link', 'info', 'old_relay',
+const ORDER: NoticeId[] = ['welded', 'fault', 'owner', 'inhibit', 'offline', 'update', 'error', 'link', 'info', 'old_relay',
   'filter_persist', 'filter_due'];
 
 /* The graph history held in memory: the boot id and the points by contiguous sequence, oldest first. */
@@ -187,9 +184,3 @@ export const CLASS_DEFAULTS: Record<MatCls, { heat: boolean; target_c: number }>
 };
 /* Returns the shown class name: the upper-case code, or null for Other, which has a translated name. */
 export const clsName = (c: string): string | null => (c === 'other' ? null : c.toUpperCase());
-
-/* The first unmet fault clear precondition for a block code of fault.clear.block, as the index into the precondition list off,
- * valid, cool, trend; -1 when none is unmet. */
-export function preIndex(block: string | null): number {
-  return block === null ? -1 : ['off', 'valid', 'cool', 'trend'].indexOf(block);
-}

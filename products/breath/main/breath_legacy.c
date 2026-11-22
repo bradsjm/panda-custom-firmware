@@ -11,10 +11,15 @@
 
 #include "breath_legacy.h"
 
-/** Writable stock settings members and the range of each integer member. */
+/** Writable stock settings members that this firmware serves. */
 static const char *const k_writable_names[] = {
-    "set_temp", "filtertemp", "hotbedtemp", "filament_temp", "filament_timer", "filament_drying_mode",
-    "isrunning", "work_mode", "work_on", "language", "printer_type", "reset", "factory_reset",
+    "set_temp", "isrunning", "work_mode", "work_on",
+};
+
+/** Stock settings members whose write this firmware refuses without a side effect. */
+static const char *const k_refused_names[] = {
+    "filtertemp", "hotbedtemp", "filament_temp", "filament_timer", "filament_drying_mode",
+    "language", "printer_type", "reset", "factory_reset",
 };
 
 /** Read-only stock status members. A write to one changes nothing and is not an error. */
@@ -94,21 +99,6 @@ static bool read_bool(const cJSON *obj, const char *name, bool *dst, bool *found
     return true;
 }
 
-/** Reads the stock language member: the string "en" or "zh". */
-static bool read_language(const cJSON *obj, char *err, size_t err_len)
-{
-    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, "language"); /* Member or NULL. */
-
-    if (item == NULL) {
-        return true;
-    }
-    if (!cJSON_IsString(item) || item->valuestring == NULL ||
-        (strcmp(item->valuestring, "en") != 0 && strcmp(item->valuestring, "zh") != 0)) {
-        return fail(err, err_len, "%s", "language must be \"en\" or \"zh\"");
-    }
-    return true;
-}
-
 /** Returns the settings object of a legacy frame, or NULL with err filled. */
 static const cJSON *settings_object(const cJSON *root, char *err, size_t err_len)
 {
@@ -158,6 +148,11 @@ static bool validate_settings(const cJSON *settings, char *err, size_t err_len)
                     sizeof(k_read_only_names) / sizeof(k_read_only_names[0]))) {
             continue;
         }
+        if (name_in(member->string, k_refused_names,
+                    sizeof(k_refused_names) / sizeof(k_refused_names[0]))) {
+            snprintf(detail, sizeof(detail), "legacy member \"%s\" is not supported", member->string);
+            return fail(err, err_len, "%s", detail);
+        }
         if (!name_in(member->string, k_writable_names,
                      sizeof(k_writable_names) / sizeof(k_writable_names[0]))) {
             snprintf(detail, sizeof(detail), "unknown writable legacy member \"%s\"", member->string);
@@ -167,43 +162,14 @@ static bool validate_settings(const cJSON *settings, char *err, size_t err_len)
     if (!read_int(settings, "set_temp", 0, 60, &value, &found, err, err_len)) {
         return false;
     }
-    if (!read_int(settings, "filtertemp", 0, 120, &value, &found, err, err_len)) {
-        return false;
-    }
-    if (!read_int(settings, "hotbedtemp", 0, 120, &value, &found, err, err_len)) {
-        return false;
-    }
-    if (!read_int(settings, "filament_temp", 40, 60, &value, &found, err, err_len)) {
-        return false;
-    }
-    if (!read_int(settings, "filament_timer", 0, 99, &value, &found, err, err_len)) {
-        return false;
-    }
-    if (!read_int(settings, "filament_drying_mode", 1, 3, &value, &found, err, err_len)) {
-        return false;
-    }
     if (!read_int(settings, "isrunning", 0, 1, &value, &found, err, err_len)) {
         return false;
     }
+    (void)found;
     if (!read_int(settings, "work_mode", 1, 3, &value, &found, err, err_len)) {
         return false;
     }
     if (!read_bool(settings, "work_on", &enable, &have_enable, err, err_len)) {
-        return false;
-    }
-    if (!read_language(settings, err, err_len)) {
-        return false;
-    }
-    if (!read_int(settings, "printer_type", 1, 2, &value, &found, err, err_len)) {
-        return false;
-    }
-    if (found && value == 2) {
-        return fail(err, err_len, "%s", "printer_type 2 (Klipper) is unsupported");
-    }
-    if (!read_int(settings, "reset", 1, 1, &value, &found, err, err_len)) {
-        return false;
-    }
-    if (!read_int(settings, "factory_reset", 1, 1, &value, &found, err, err_len)) {
         return false;
     }
     return true;
@@ -256,7 +222,38 @@ bool breath_legacy_settings_patch(const cJSON *root, breath_legacy_patch_t *patc
                                                 : BREATH_MODE_DRY;
         next.have_mode = true;
     }
+    if (!read_int(settings, "isrunning", 0, 1, &value, &found, err, err_len)) {
+        *patch = (breath_legacy_patch_t){0};
+        return false;
+    }
+    if (found) {
+        next.running = value != 0;
+        next.have_running = true;
+    }
     *patch = next;
+    return true;
+}
+
+bool breath_legacy_mode_request(const breath_legacy_patch_t *patch, const breath_snapshot_t *snapshot,
+                                breath_request_t *out)
+{
+    breath_request_t request; /* Request under construction. */
+
+    if (patch == NULL || snapshot == NULL || out == NULL) {
+        return false;
+    }
+    if (!patch->have_mode && !patch->have_enable) {
+        return false;
+    }
+    /* A frame that turns work_on off while it starts drying contradicts itself: refuse it before any side effect. */
+    if (patch->have_enable && !patch->enable && patch->have_running && patch->running) {
+        return false;
+    }
+    request = (breath_request_t){0};
+    request.cmd = BREATH_CMD_MODE;
+    request.mode = patch->have_mode ? patch->mode : snapshot->selected;
+    request.enable = patch->have_enable ? patch->enable : snapshot->enabled;
+    *out = request;
     return true;
 }
 
@@ -339,6 +336,22 @@ bool breath_legacy_settings_json(cJSON *root, const breath_settings_t *settings,
     return add_settings(root, settings, snapshot);
 }
 
+bool breath_legacy_settings_json_ex(cJSON *root, const breath_settings_t *settings, const breath_snapshot_t *snapshot,
+                                    const char *language, const char *fw_version)
+{
+    cJSON *obj; /* Settings section. */
+
+    if (root == NULL || settings == NULL || snapshot == NULL || language == NULL || fw_version == NULL) {
+        return false;
+    }
+    if (!add_settings(root, settings, snapshot)) {
+        return false;
+    }
+    obj = cJSON_GetObjectItemCaseSensitive(root, "settings");
+    return obj != NULL && cJSON_AddStringToObject(obj, "language", language) != NULL &&
+           cJSON_AddStringToObject(obj, "fw_version", fw_version) != NULL;
+}
+
 bool breath_legacy_status_json(cJSON *root, const breath_snapshot_t *snapshot)
 {
     cJSON *settings; /* Live settings section. */
@@ -366,4 +379,16 @@ bool breath_legacy_status_json(cJSON *root, const breath_snapshot_t *snapshot)
         return false;
     }
     return true;
+}
+
+bool breath_legacy_unsupported_json(cJSON *root, const char *root_name)
+{
+    cJSON *response; /* Stock response envelope. */
+
+    if (root == NULL || root_name == NULL) {
+        return false;
+    }
+    response = cJSON_AddObjectToObject(root, "response");
+    return response != NULL && cJSON_AddStringToObject(response, "type", root_name) != NULL &&
+           cJSON_AddBoolToObject(response, "ok", false) != NULL;
 }

@@ -202,7 +202,49 @@ static void follow_job(breath_policy_state_t *state, const breath_printer_view_t
         state->purge_armed = false;
         state->purge_running = false;
         state->purge_end_us = 0u;
+        state->job_class_count = 0u;
+        state->job_lock = false;
+        memset(state->job_classes, 0, sizeof(state->job_classes));
     }
+}
+
+/** Records one class as active in the current job. A filter-only class locks automatic heat for the job. */
+static void job_observe(breath_policy_state_t *state, const breath_settings_t *settings, breath_material_class_t cls)
+{
+    uint8_t i; /* Class-list index. */
+    bool known = false; /* The class is already recorded. */
+
+    for (i = 0; i < state->job_class_count; i++) {
+        if (state->job_classes[i] == cls) {
+            known = true;
+            break;
+        }
+    }
+    if (!known && state->job_class_count < BREATH_MATERIAL_CLASS_COUNT) {
+        state->job_classes[state->job_class_count++] = cls;
+    }
+    if (!settings->classes[cls].heat) {
+        state->job_lock = true;
+    }
+}
+
+/** Returns the lowest permitted target across the classes observed in this job. */
+static int16_t job_target(const breath_settings_t *settings, const breath_policy_state_t *state)
+{
+    int16_t target = 0; /* Lowest target seen so far. */
+    uint8_t i;          /* Class-list index. */
+
+    if (state->job_lock) {
+        return 0;
+    }
+    for (i = 0; i < state->job_class_count; i++) {
+        int16_t cap = class_cap(settings, state->job_classes[i]); /* Shared-and-class cap. */
+
+        if (cap > 0 && (target == 0 || cap < target)) {
+            target = cap;
+        }
+    }
+    return target;
 }
 
 /** Fills the safe idle decision. */
@@ -210,6 +252,9 @@ static void decide_idle(breath_policy_out_t *out)
 {
     out->demand = BREATH_DEMAND_NONE;
     out->target_c = 0;
+    out->cls = BREATH_CLASS_OTHER;
+    out->cls_valid = false;
+    out->cls_target_c = 0;
     out->src = BREATH_TARGET_NONE;
     out->op = BREATH_OP_OFF;
     out->reason = BREATH_REASON_USER;
@@ -217,8 +262,6 @@ static void decide_idle(breath_policy_out_t *out)
     out->inhibit = BREATH_INHIBIT_CODE_NONE;
     out->purge_started = false;
     out->purge_ended = false;
-    out->session_started = false;
-    out->session_ended = false;
 }
 
 /** Adds the printer interlocks of contract 2.6. Returns true when a hold owns the pass. */
@@ -276,33 +319,6 @@ static bool printer_hold(const breath_printer_view_t *printer, breath_policy_sta
     return false;
 }
 
-/** Evaluates the session cap for the current demand. */
-static void apply_session_cap(const breath_settings_t *settings, uint64_t now_us, bool want_heat,
-                              breath_policy_state_t *state, breath_policy_out_t *out)
-{
-    uint64_t cap_us; /* Session limit in microseconds. */
-
-    if (want_heat && !state->session_active) {
-        state->session_active = true;
-        state->session_start_us = now_us;
-        out->session_started = true;
-    }
-    if (!state->session_active) {
-        return;
-    }
-    cap_us = (uint64_t)settings->session_h * 3600000000ull;
-    if (now_us - state->session_start_us >= cap_us) {
-        /* Keep the session active at its expired deadline so a repeated pass cannot restart the cap. */
-        state->session_start_us = now_us - cap_us;
-        out->session_ended = true;
-        out->demand = BREATH_DEMAND_NONE;
-        out->op = BREATH_OP_HOLD;
-        out->reason = BREATH_REASON_CAP;
-        out->has_inhibit = true;
-        out->inhibit = BREATH_INHIBIT_CODE_CAP;
-    }
-}
-
 void breath_policy_init(breath_policy_state_t *state, breath_policy_out_t *out)
 {
     if (state != NULL) {
@@ -320,7 +336,6 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
                                      const breath_sensor_view_t *chamber, breath_mode_t mode, bool enabled,
                                      uint64_t now_us, breath_policy_state_t *state, breath_policy_out_t *out)
 {
-    breath_demand_t prior;          /* Demand of the previous pass: the hysteresis memory. */
     bool want_filter = false;       /* Filtration demand. */
     bool want_heat = false;         /* Heating eligibility. */
     bool hold = false;              /* A priority hold owns the pass. */
@@ -335,7 +350,6 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
         }
         return BREATH_OP_OFF;
     }
-    prior = out->demand;
     (void)chamber;
     decide_idle(out);
     if (printer == NULL) {
@@ -345,15 +359,13 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
     follow_job(state, printer);
 
     if (mode == BREATH_MODE_OFF || !enabled) {
-        if (state->session_active) {
-            state->session_active = false;
-            out->session_ended = true;
-        }
         if (state->purge_running) {
             state->purge_running = false;
             out->purge_ended = true;
         }
         state->dry_running = false;
+        state->filter_demand = false;
+        state->heat_demand = false;
         return BREATH_OP_OFF;
     }
 
@@ -420,7 +432,6 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
         out->src = src;
         out->op = BREATH_OP_HEATING;
         out->reason = BREATH_REASON_RISING;
-        apply_session_cap(settings, now_us, true, state, out);
         return out->op;
     }
 
@@ -432,13 +443,18 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
         out->inhibit = BREATH_INHIBIT_CODE_NO_PRINTER;
         return out->op;
     }
+    /* The Auto target is the lowest class target observed in this job, capped by the shared target. */
+    target = job_target(settings, state);
     hold = printer_hold(printer, state, out);
     if (hold) {
-        out->demand = printer->paused && prior != BREATH_DEMAND_NONE ? BREATH_DEMAND_FILTER : BREATH_DEMAND_NONE;
+        out->demand = printer->paused && state->filter_demand ? BREATH_DEMAND_FILTER : BREATH_DEMAND_NONE;
         return out->op;
     }
     material_classify(printer->material, &cls);
     class_known = cls != BREATH_CLASS_OTHER;
+    out->cls = cls;
+    out->cls_valid = class_known;
+    out->cls_target_c = class_known ? class_cap(settings, cls) : 0;
     if (printer->meta != BREATH_META_OK) {
         if (printer->meta == BREATH_META_MISSING || printer->meta == BREATH_META_OLD_RELAY) {
             out->op = BREATH_OP_FILTER;
@@ -456,7 +472,9 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
             out->has_inhibit = true;
             out->inhibit = BREATH_INHIBIT_CODE_MATERIAL_UNKNOWN;
         }
-        if (trigger_held(printer->bed_c, settings->filter_trig_c, prior != BREATH_DEMAND_NONE)) {
+        state->filter_demand = trigger_held(printer->bed_c, settings->filter_trig_c, state->filter_demand);
+        state->heat_demand = false;
+        if (state->filter_demand) {
             out->demand = BREATH_DEMAND_FILTER;
         }
         return out->op;
@@ -486,21 +504,24 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
     }
     state->purge_armed = true;
     state->purge_running = false;
+    job_observe(state, settings, cls);
 
-    want_filter = trigger_held(printer->bed_c, settings->filter_trig_c, prior != BREATH_DEMAND_NONE);
-    want_heat = trigger_held(printer->bed_c, settings->heat_trig_c, prior == BREATH_DEMAND_HEAT);
+    want_filter = trigger_held(printer->bed_c, settings->filter_trig_c, state->filter_demand);
+    want_heat = trigger_held(printer->bed_c, settings->heat_trig_c, state->heat_demand);
+    state->filter_demand = want_filter;
+    state->heat_demand = want_heat;
     if (!want_filter && !want_heat) {
         out->op = BREATH_OP_AUTO_WAIT;
         out->reason = BREATH_REASON_BED_LOW;
         return out->op;
     }
-    target = class_cap(settings, cls);
+    target = job_target(settings, state);
     out->target_c = target;
     out->src = target > 0 ? BREATH_TARGET_CLASS : BREATH_TARGET_NONE;
     out->demand = BREATH_DEMAND_FILTER;
     out->op = BREATH_OP_FILTER;
     out->reason = BREATH_REASON_BELOW_HEAT;
-    if (want_heat && (class_known && settings->classes[cls].heat) && !state->job_error_block) {
+    if (want_heat && class_known && settings->classes[cls].heat && !state->job_lock && !state->job_error_block) {
         if (target <= 0) {
             out->reason = BREATH_REASON_TARGET_ZERO;
             out->has_inhibit = true;
@@ -510,12 +531,23 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
             out->op = BREATH_OP_HEATING;
             out->reason = BREATH_REASON_RISING;
         }
-    } else if (want_heat) {
-        out->reason = class_known ? BREATH_REASON_MATERIAL_OFF : BREATH_REASON_MATERIAL_UNKNOWN;
+    } else if (want_heat && !class_known) {
+        out->reason = BREATH_REASON_MATERIAL_UNKNOWN;
         out->has_inhibit = true;
-        out->inhibit = class_known ? BREATH_INHIBIT_CODE_MATERIAL_OFF : BREATH_INHIBIT_CODE_MATERIAL_UNKNOWN;
+        out->inhibit = BREATH_INHIBIT_CODE_MATERIAL_UNKNOWN;
+    } else if (want_heat && !settings->classes[cls].heat) {
+        out->reason = BREATH_REASON_MATERIAL_OFF;
+        out->has_inhibit = true;
+        out->inhibit = BREATH_INHIBIT_CODE_MATERIAL_OFF;
+    } else if (want_heat && state->job_lock) {
+        out->reason = BREATH_REASON_JOB_LOCK;
+        out->has_inhibit = true;
+        out->inhibit = BREATH_INHIBIT_CODE_JOB_LOCK;
+    } else if (want_heat) {
+        out->reason = BREATH_REASON_MATERIAL_UNKNOWN;
+        out->has_inhibit = true;
+        out->inhibit = BREATH_INHIBIT_CODE_MATERIAL_UNKNOWN;
     }
-    apply_session_cap(settings, now_us, out->demand == BREATH_DEMAND_HEAT, state, out);
     return out->op;
 }
 
@@ -524,7 +556,5 @@ void breath_policy_rearm(breath_policy_state_t *state)
     if (state != NULL) {
         state->job_error_block = false;
         state->job_rearmed = true;
-        state->session_active = false;
-        state->session_start_us = 0u;
     }
 }

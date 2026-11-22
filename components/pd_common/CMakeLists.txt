@@ -30,10 +30,12 @@ set(PD_CORE_SRCS
     "pd_ota_check.c"
 )
 
-# Shared printer sources: the parser, Bambu client, SSDP discovery, relay, and relay logic. They link into the light
-# and heater families, never into power. The core reaches them only through the pd_ext.h hooks and the printer owner.
+# Shared printer sources: the parser, Bambu client, SSDP discovery, relay, relay logic, and the printer settings
+# helpers. They link into the light and heater families, never into power. The core reaches them only through the
+# pd_ext.h hooks and the printer owner.
 set(PD_PRINTER_SRCS
     "pd_printer_names.c"
+    "pd_printer_settings.c"
     "pd_printer.c"
     "pd_bambu.c"
     "pd_bambu_parse.c"

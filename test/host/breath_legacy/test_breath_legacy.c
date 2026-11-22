@@ -2,16 +2,19 @@
  * Host tests for products/breath/main/breath_legacy.c.
  *
  * Contract under test: system contract 6.2 and 6.4, and the stock wire evidence in docs/hardware-breath.md. The
- * suite loads minimal V1.0.4 fixtures (exact key names and scalar types), checks every documented writable key and
- * range, read-only writes, unknown writable names, Klipper refusal, whole-frame rejection, and generated snapshot
- * types.
+ * suite loads minimal V1.0.4 fixtures (exact key names and scalar types), checks the supported writable keys and
+ * their ranges, read-only writes, unknown writable names, the refused stock writes that must have no side effect,
+ * whole-frame rejection, the one mode request of a combined frame, and generated snapshot types.
  *
  * Defect it detects: a legacy key accepted with the wrong scalar type, an unknown writable member that is silently
- * dropped, a read-only write that changes runtime state, a Klipper path that claims success, a generated snapshot
- * with the wrong type or polarity, or a member value that does not match the canonical settings model.
+ * dropped, a read-only write that changes runtime state, a refused stock member that still applies another member
+ * of the same frame, a mode request that forces enable or drops the current enabled state, work_on false together
+ * with isrunning 1 that is admitted, a generated snapshot with the wrong type or polarity, or a member value that
+ * does not match the canonical settings model.
  *
  * Why no stronger test covers it: the translator is pure; the WebSocket framing, legacy socket table, and live
- * push rate are adapter behavior owned by Slice G. Fixtures are minimal extracts, never the stock image.
+ * push rate are adapter behavior owned by Slice G. Fixtures are minimal extracts, never the stock image. The
+ * firmware-side apply path is covered by the build and the device review, and the stock UI is not available here.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -126,7 +129,7 @@ static bool apply(const char *text, breath_legacy_patch_t *patch, char *err, siz
 
 static void test_fixture_writable(void)
 {
-    cJSON *root = load("stock_settings_writable.json"); /* Whole stock settings frame. */
+    cJSON *root = load("stock_settings_supported.json"); /* Stock settings frame with the served writers. */
     breath_legacy_patch_t patch;                        /* Parsed request. */
     char err[128] = {0};                                /* Reason. */
 
@@ -168,7 +171,7 @@ static void test_fixture_refusals(void)
     root = load("stock_settings_klipper.json");
     CHECK(root != NULL);
     CHECK(!breath_legacy_settings_patch(root, &patch, err, sizeof(err)));
-    CHECK(strstr(err, "unsupported") != NULL);
+    CHECK(strstr(err, "not supported") != NULL);
     cJSON_Delete(root);
     root = load("stock_settings_unknown.json");
     err[0] = '\0';
@@ -187,33 +190,21 @@ static void test_every_writable_key(void)
 {
     static const char *const good[] = {
         "{\"settings\":{\"set_temp\":0}}", "{\"settings\":{\"set_temp\":60}}",
-        "{\"settings\":{\"filtertemp\":0}}", "{\"settings\":{\"filtertemp\":120}}",
-        "{\"settings\":{\"hotbedtemp\":0}}", "{\"settings\":{\"hotbedtemp\":120}}",
-        "{\"settings\":{\"filament_temp\":40}}", "{\"settings\":{\"filament_temp\":60}}",
-        "{\"settings\":{\"filament_timer\":0}}", "{\"settings\":{\"filament_timer\":99}}",
-        "{\"settings\":{\"filament_drying_mode\":1}}", "{\"settings\":{\"filament_drying_mode\":3}}",
         "{\"settings\":{\"isrunning\":0}}", "{\"settings\":{\"isrunning\":1}}",
         "{\"settings\":{\"work_mode\":1}}", "{\"settings\":{\"work_mode\":3}}",
         "{\"settings\":{\"work_on\":true}}", "{\"settings\":{\"work_on\":false}}",
-        "{\"settings\":{\"language\":\"en\"}}", "{\"settings\":{\"language\":\"zh\"}}",
-        "{\"settings\":{\"printer_type\":1}}",
-        "{\"settings\":{\"reset\":1}}", "{\"settings\":{\"factory_reset\":1}}",
         "{\"set_temp\":45,\"work_mode\":3,\"work_on\":false}",
+        "{\"settings\":{\"set_temp\":45,\"isrunning\":1,\"work_mode\":2,\"work_on\":true}}",
+        "{\"settings\":{\"custom_temp\":47,\"remaining_seconds\":60,\"warehouse_temper\":41}}",
     };
     static const char *const bad[] = {
         "{\"settings\":{\"set_temp\":-1}}", "{\"settings\":{\"set_temp\":61}}",
-        "{\"settings\":{\"set_temp\":45.5}}", "{\"settings\":{\"filtertemp\":-1}}",
-        "{\"settings\":{\"filtertemp\":121}}", "{\"settings\":{\"hotbedtemp\":-1}}",
-        "{\"settings\":{\"hotbedtemp\":121}}", "{\"settings\":{\"filament_temp\":39}}",
-        "{\"settings\":{\"filament_temp\":61}}", "{\"settings\":{\"filament_timer\":-1}}",
-        "{\"settings\":{\"filament_timer\":100}}", "{\"settings\":{\"filament_drying_mode\":0}}",
-        "{\"settings\":{\"filament_drying_mode\":4}}", "{\"settings\":{\"isrunning\":2}}",
+        "{\"settings\":{\"set_temp\":45.5}}",
+        "{\"settings\":{\"isrunning\":2}}",
         "{\"settings\":{\"isrunning\":true}}", "{\"settings\":{\"work_mode\":0}}",
         "{\"settings\":{\"work_mode\":4}}", "{\"settings\":{\"work_on\":1}}",
-        "{\"settings\":{\"work_on\":\"true\"}}", "{\"settings\":{\"language\":\"de\"}}",
-        "{\"settings\":{\"language\":1}}", "{\"settings\":{\"printer_type\":0}}",
-        "{\"settings\":{\"printer_type\":3}}", "{\"settings\":{\"printer_type\":2}}",
-        "{\"settings\":{\"reset\":0}}", "{\"settings\":{\"factory_reset\":true}}",
+        "{\"settings\":{\"work_on\":\"true\"}}",
+        "{\"settings\":{\"set_temp\":45,\"filtertemp\":35}}",
         "{\"settings\":{\"scan\":1}}",
         "{\"wifi\":{\"scan\":1}}", "{\"settings\":{\"set_temp\":45},\"wifi\":{}}",
     };
@@ -410,6 +401,172 @@ static void test_fixture_type_round_trip(void)
     cJSON_Delete(fixture);
 }
 
+static void test_runtime_patch(void)
+{
+    cJSON *root = parse("{\"settings\":{\"isrunning\":1,\"work_mode\":3}}"); /* Frame. */
+    breath_legacy_patch_t patch; /* Parsed patch. */
+    char err[128] = {0};         /* Reason. */
+
+    CHECK(breath_legacy_settings_patch(root, &patch, err, sizeof(err)));
+    CHECK(patch.have_running);
+    CHECK(patch.running);
+    cJSON_Delete(root);
+}
+
+/* Contract: a combined stock frame becomes one mode request, and a frame that turns work_on off while it starts
+ * drying is refused before any side effect. Defect: the old adapter forced enable true on a mode write, so a stock
+ * Power-off could turn heat on, and an offline frame could start drying after an Off. Why no stronger test: the
+ * request builder is pure and the owner's apply path is covered by the breath_owner suite; no stock UI runs here. */
+static void test_stock_false_combined_mode(void)
+{
+    breath_snapshot_t snapshot; /* Current native state. */
+    breath_request_t request;   /* Built request. */
+    breath_legacy_patch_t patch;/* Parsed patch. */
+    cJSON *root;                /* Frame. */
+    char err[128] = {0};        /* Reason. */
+
+    memset(&snapshot, 0, sizeof(snapshot));
+    snapshot.selected = BREATH_MODE_AUTO;
+    snapshot.enabled = true;
+    root = parse("{\"settings\":{\"work_mode\":2,\"work_on\":false}}");
+    CHECK(root != NULL);
+    CHECK(breath_legacy_settings_patch(root, &patch, err, sizeof(err)));
+    memset(&request, 0xA5, sizeof(request));
+    CHECK(breath_legacy_mode_request(&patch, &snapshot, &request));
+    CHECK(request.cmd == BREATH_CMD_MODE);
+    CHECK(request.mode == BREATH_MODE_ON);
+    CHECK(request.enable == false);
+    cJSON_Delete(root);
+
+    /* A mode-only frame keeps the current enabled state instead of forcing it on. */
+    root = parse("{\"settings\":{\"work_mode\":3}}");
+    CHECK(root != NULL);
+    CHECK(breath_legacy_settings_patch(root, &patch, err, sizeof(err)));
+    snapshot.enabled = false;
+    CHECK(breath_legacy_mode_request(&patch, &snapshot, &request));
+    CHECK(request.mode == BREATH_MODE_DRY);
+    CHECK(request.enable == false);
+    cJSON_Delete(root);
+
+    /* The conflicting frame is refused and leaves the request untouched. */
+    root = parse("{\"settings\":{\"work_mode\":2,\"work_on\":false,\"isrunning\":1}}");
+    CHECK(root != NULL);
+    CHECK(breath_legacy_settings_patch(root, &patch, err, sizeof(err)));
+    request = (breath_request_t){0};
+    request.cmd = BREATH_CMD_ENABLE;
+    request.enable = true;
+    CHECK(!breath_legacy_mode_request(&patch, &snapshot, &request));
+    CHECK(request.cmd == BREATH_CMD_ENABLE);
+    CHECK(request.mode == BREATH_MODE_AUTO);
+    CHECK(request.enable == true);
+    cJSON_Delete(root);
+
+    CHECK(!breath_legacy_mode_request(NULL, &snapshot, &request));
+    CHECK(!breath_legacy_mode_request(&patch, NULL, &request));
+    CHECK(!breath_legacy_mode_request(&patch, &snapshot, NULL));
+    memset(&patch, 0, sizeof(patch));
+    CHECK(!breath_legacy_mode_request(&patch, &snapshot, &request));
+}
+
+/* Contract: the stock writes that this firmware does not serve are refused as a whole frame with no side effect.
+ * Defect: an unsupported write was range-checked and partially applied, or an unsupported frame answered the hello
+ * document as if it succeeded. Why no stronger test: the reply envelope is pure; the route that returns it is
+ * covered by the devserver mock and the build, and the stock UI is not available here. */
+static void test_unsupported_legacy_no_side_effects(void)
+{
+    static const char *const names[] = {
+        "filtertemp", "hotbedtemp", "filament_temp", "filament_timer", "filament_drying_mode",
+        "language", "printer_type", "reset", "factory_reset",
+    };
+    size_t i; /* Name index. */
+
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        char text[128];             /* Frame text. */
+        cJSON *root;                /* Frame. */
+        breath_legacy_patch_t patch;/* Destination. */
+        char err[128] = {0};        /* Reason. */
+
+        snprintf(text, sizeof(text), "{\"settings\":{\"set_temp\":45,\"%s\":1}}", names[i]);
+        patch = (breath_legacy_patch_t){.have_target = true, .target_c = 42, .have_enable = true,
+                                        .enable = true, .have_mode = true, .mode = BREATH_MODE_DRY};
+        root = parse(text);
+        CHECK(root != NULL);
+        CHECK(!breath_legacy_settings_patch(root, &patch, err, sizeof(err)));
+        CHECK(patch.have_target == false);
+        CHECK(patch.have_enable == false);
+        CHECK(patch.have_mode == false);
+        CHECK(patch.have_running == false);
+        CHECK(patch.target_c == 0);
+        CHECK(patch.enable == false);
+        CHECK(patch.mode == BREATH_MODE_AUTO);
+        CHECK(strstr(err, "not supported") != NULL);
+        cJSON_Delete(root);
+    }
+    {
+        cJSON *reply = cJSON_CreateObject(); /* Reply root. */
+        const cJSON *response;               /* Envelope. */
+
+        CHECK(reply != NULL);
+        CHECK(breath_legacy_unsupported_json(reply, "settings"));
+        response = member(reply, "response");
+        CHECK(cJSON_IsObject(response));
+        CHECK(cJSON_IsString(member(response, "type")));
+        CHECK(strcmp(member(response, "type")->valuestring, "settings") == 0);
+        CHECK(cJSON_IsFalse(member(response, "ok")));
+        cJSON_Delete(reply);
+    }
+}
+
+static void test_unsupported_root(void)
+{
+    cJSON *root = cJSON_CreateObject(); /* Reply root. */
+    const cJSON *response;              /* Envelope. */
+
+    CHECK(root != NULL);
+    CHECK(breath_legacy_unsupported_json(root, "wifi"));
+    response = member(root, "response");
+    CHECK(cJSON_IsObject(response));
+    CHECK(cJSON_IsString(member(response, "type")));
+    CHECK(strcmp(member(response, "type")->valuestring, "wifi") == 0);
+    CHECK(cJSON_IsFalse(member(response, "ok")));
+    cJSON_Delete(root);
+}
+
+static void test_fault_only_heater_status(void)
+{
+    breath_settings_t settings; /* Settings. */
+    breath_snapshot_t snapshot; /* Snapshot. */
+    cJSON *out = cJSON_CreateObject(); /* Document. */
+
+    memset(&settings, 0, sizeof(settings));
+    base_snapshot(&snapshot);
+    snapshot.fault.latched = false;
+    CHECK(breath_legacy_settings_json(out, &settings, &snapshot));
+    CHECK(member(member(out, "settings"), "ptc_heater_status") == NULL);
+    cJSON_Delete(out);
+    out = cJSON_CreateObject();
+    snapshot.fault.latched = true;
+    snapshot.fault.code = BREATH_FAULT_CUTOFF;
+    CHECK(breath_legacy_settings_json(out, &settings, &snapshot));
+    CHECK(member(member(out, "settings"), "ptc_heater_status") != NULL);
+    cJSON_Delete(out);
+}
+
+static void test_language_and_version(void)
+{
+    breath_settings_t settings; /* Settings. */
+    breath_snapshot_t snapshot; /* Snapshot. */
+    cJSON *out = cJSON_CreateObject(); /* Document. */
+
+    memset(&settings, 0, sizeof(settings));
+    base_snapshot(&snapshot);
+    CHECK(breath_legacy_settings_json_ex(out, &settings, &snapshot, "zh", "9.9.9"));
+    CHECK(cJSON_IsString(member(member(out, "settings"), "language")));
+    CHECK(strcmp(member(member(out, "settings"), "language")->valuestring, "zh") == 0);
+    CHECK(strcmp(member(member(out, "settings"), "fw_version")->valuestring, "9.9.9") == 0);
+    cJSON_Delete(out);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -425,5 +582,11 @@ int main(int argc, char **argv)
     RUN(test_settings_snapshot);
     RUN(test_status_snapshot);
     RUN(test_fixture_type_round_trip);
+    RUN(test_runtime_patch);
+    RUN(test_stock_false_combined_mode);
+    RUN(test_unsupported_legacy_no_side_effects);
+    RUN(test_unsupported_root);
+    RUN(test_fault_only_heater_status);
+    RUN(test_language_and_version);
     REPORT();
 }

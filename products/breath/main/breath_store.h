@@ -1,41 +1,22 @@
 /**
- * One low-priority NVS worker for the Breath runtime records (namespace "breath"). Producers submit copied values;
- * the output owner never waits on flash. No other module opens the namespace.
+ * Synchronous NVS adapter of the Breath filter record in namespace "breath", key "filter". The owner task calls
+ * both functions; there is no worker, queue, cache, or completion ticket. The old keys "latch" and "faults" are
+ * never read or erased. No other module opens the namespace, and "app_nvs" is never opened here.
  * Owner: Breath product, Slice D. Contract: system contract 7.2 and 10.2.
  */
 #pragma once
-
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
 
 #include "esp_err.h"
 
 #include "breath_persist.h"
 
-/** Kind of a persistence request. */
-typedef enum {
-    BREATH_STORE_FILTER = 0, /**< Checkpoint the filter record. */
-    BREATH_STORE_FAULTS,     /**< Persist the fault list. */
-    BREATH_STORE_LATCH       /**< Persist the latch. */
-} breath_store_kind_t;
-
-/** One completion, tagged with its request generation. */
-typedef struct {
-    breath_store_kind_t kind; /**< Record kind. */
-    uint32_t generation;      /**< Request generation, echoed from breath_store_submit(). */
-    bool ok;                  /**< The commit succeeded. */
-} breath_store_result_t;
-
-/** Starts the worker and loads the records. Call once at boot before the owner starts. */
-esp_err_t breath_store_init(void);
-/** Copies the request and returns its generation without waiting for flash. Returns 0 when the queue is full. */
-uint32_t breath_store_submit(breath_store_kind_t kind, const void *record, size_t len);
-/** Copies the newest completion into out. Returns false when none is pending. */
-bool breath_store_result(breath_store_result_t *out);
-/** Copies the loaded filter record. Returns false when no valid record exists. */
-bool breath_store_filter(breath_filter_record_t *out);
-/** Copies the loaded fault list. Returns false when no valid record exists. */
-bool breath_store_faults(breath_faults_record_t *out);
-/** Copies the loaded latch. Returns false when no valid record exists. */
-bool breath_store_latch(breath_latch_record_t *out);
+/**
+ * Reads and decodes the filter record. Returns ESP_OK with the decoded 25-byte record, ESP_ERR_NVS_NOT_FOUND when
+ * the key is absent, or the read or decode error. The namespace is closed on every path.
+ */
+esp_err_t breath_store_load_filter(breath_filter_record_t *out);
+/**
+ * Encodes and commits the filter record with nvs_set_blob plus nvs_commit. Returns the first error, so a set
+ * without a durable commit is a failure. A failed save leaves the old stored record in place.
+ */
+esp_err_t breath_store_save_filter(const breath_filter_record_t *record);

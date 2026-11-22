@@ -1190,11 +1190,12 @@ class HeaterMockRoutes(unittest.TestCase):
 
 class HeaterMockNative(unittest.TestCase):
     """Contract: the heater mock models the native routes and commands of products/breath/API.md that the UI reads: the state member
-    shapes, history pages of at most 120 points with a next cursor, fault history newest first, the welded fault clear that needs ack,
-    the 409 of Start drying outside Dry, and the --breath-scenario option that only --product breath accepts.
+    shapes with RAM-only faults and a fixed fault-clear compatibility object, history pages of at most 120 points with a next cursor,
+    fault history newest first, Off as the only fault clear, the refusal of a session_h change, the 409 of Start drying outside Dry,
+    and the --breath-scenario option that only --product breath accepts.
     Defect: a mock shape that differs from the API document, so a browser check of --product breath passes against a document the
-    firmware does not send; a fault clear that admits a welded fault without the acknowledgement; or a scenario that silently applies
-    to another product.
+    firmware does not send; a guarded fault clear, a session limit, or a saved fault record that the firmware no longer has; or a
+    scenario that silently applies to another product.
     Why no stronger test: the firmware routes cannot run here, and the existing heater mock tests cover only the probe documents."""
 
     call = HttpRoutes.call
@@ -1220,6 +1221,15 @@ class HeaterMockNative(unittest.TestCase):
         self.t = [1000.0]
         ds.MOCK = ds.HeaterMock(False, clock=lambda: self.t[0])
 
+    def test_nested_printer_source_disconnect(self):
+        """The amendment U10 disconnect payload sets source none and clears the stored binding."""
+        m = ds.MOCK
+        self.assertEqual(m.apply({"printer": {"name": "X1", "serial": "01P00A", "ip": "192.168.1.9"}}), ["printer"])
+        self.assertEqual(m.cfg["source"], "bambu")
+        self.assertEqual(m.apply({"printer": {"source": "none"}}), ["printer"])
+        self.assertEqual(m.cfg["source"], "none")
+        self.assertEqual(m.cfg["printer"]["serial"], "")
+
     def test_state_member_shapes(self):
         """The heater and printer members carry the documented member names."""
         st = self.call("GET", "/api/state")[2]
@@ -1227,7 +1237,8 @@ class HeaterMockNative(unittest.TestCase):
                                                        "heater_on", "blower_on", "foldback", "dry", "session_left_s", "purge_left_s", "cool_s",
                                                        "material", "filter", "fault", "leds", "boot_id", "seq", "point"]))
         self.assertEqual(sorted(st["heater"]["point"]), ["c", "e", "f", "s", "t"])
-        self.assertEqual(sorted(st["heater"]["fault"]["clear"]), ["ack", "block", "ready", "wait_s"])
+        self.assertEqual(st["heater"]["fault"]["clear"], {"ready": False, "block": None, "wait_s": None, "ack": False})
+        self.assertEqual((st["heater"]["fault"]["persist_ok"], st["heater"]["session_left_s"], st["heater"]["foldback"]), (False, None, False))
         self.assertEqual(sorted(st["heater"]["leds"]), ["auto", "dry", "on", "power"])
         for k in ("tray", "material", "chamber", "relay_rev", "fields"):
             self.assertIn(k, st["printer"])
@@ -1245,27 +1256,45 @@ class HeaterMockNative(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/heater/history?after=1&limit=5")[2]["lost"], True)
 
     def test_faults_route(self):
-        """The fault route lists at most 10 records newest first; faults-fail answers 500."""
+        """The fault route lists at most 10 RAM-only records newest first; faults-fail answers 500."""
         ds.MOCK.set_fixture(scenario="faults-10")
         code, _, d = self.call("GET", "/api/heater/faults")
-        self.assertEqual((code, len(d["faults"]), d["persist_ok"]), (200, 10, True))
+        self.assertEqual((code, len(d["faults"]), d["persist_ok"]), (200, 10, False))
         self.assertEqual([f["seq"] for f in d["faults"][:3]], [42, 41, 40])
+        self.assertEqual(d["faults"][0]["m"], {})
         ds.MOCK.set_fixture(scenario="faults-fail")
         self.assertEqual(self.call("GET", "/api/heater/faults")[0], 500)
 
-    def test_welded_clear_needs_ack_and_cool_window(self):
-        """A welded fault refuses heat and a clear inside the 30 s window, then refuses a clear without ack, then clears with ack."""
-        ds.MOCK.set_fixture(scenario="fault-welded")
+    def test_fault_clear_is_off_alias(self):
+        """A latched fault refuses a new mode, and Off (heater_enable false or fault_clear) clears it at once; ack is ignored."""
+        ds.MOCK.set_fixture(scenario="fault-sensor_open")
+        st = self.call("GET", "/api/state")[2]["heater"]
+        self.assertEqual((st["fault"]["code"], st["fault"]["persist_ok"]), ("sensor_open", False))
         self.assertEqual(self.call("POST", "/api/command", {"cmd": "heater_mode", "mode": "auto"})[0], 409)
-        self.assertEqual(self.call("GET", "/api/state")[2]["heater"]["fault"]["clear"]["block"], "cool")
-        self.assertEqual(self.call("POST", "/api/command", {"cmd": "fault_clear", "ack": True})[0], 409)
-        self.t[0] += 31
-        clear = self.call("GET", "/api/state")[2]["heater"]["fault"]["clear"]
-        self.assertEqual((clear["ready"], clear["ack"]), (True, True))
-        self.assertEqual(self.call("POST", "/api/command", {"cmd": "fault_clear"})[0], 409)
-        self.assertEqual(self.call("POST", "/api/command", {"cmd": "fault_clear", "ack": True})[0], 200)
+        # The Turn off action sends heater_enable false: heater off, fault cleared, selected mode kept.
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "heater_enable", "on": False})[0], 200)
         h = self.call("GET", "/api/state")[2]["heater"]
-        self.assertEqual((h["fault"]["code"], h["mode"]), (None, "off"))
+        self.assertEqual((h["fault"]["code"], h["mode"], h["enabled"], h["selected"]), (None, "off", False, "auto"))
+        # A fault_clear frame is the same Off path, and a non-boolean ack is ignored rather than refused.
+        ds.MOCK.set_fixture(scenario="fault-welded")
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "fault_clear", "ack": "yes"})[0], 200)
+        h = self.call("GET", "/api/state")[2]["heater"]
+        self.assertEqual((h["fault"]["code"], h["mode"], h["enabled"]), (None, "off", False))
+        # Dry is cancelled by Off as well.
+        ds.MOCK.set_fixture(scenario="dry-running")
+        self.assertEqual(self.call("POST", "/api/command", {"cmd": "fault_clear"})[0], 200)
+        h = self.call("GET", "/api/state")[2]["heater"]
+        self.assertEqual((h["dry"]["running"], h["mode"]), (False, "off"))
+
+    def test_session_h_refusal(self):
+        """A changed session_h is refused with the exact error and changes nothing; an unchanged value is accepted."""
+        before = self.call("GET", "/api/settings")[2]["heater"]
+        code, _, body = self.call("POST", "/api/settings", {"heater": {"session_h": 12}})
+        self.assertEqual((code, body["ok"], body["error"]), (400, False, "session_h is not supported"))
+        self.assertEqual(self.call("GET", "/api/settings")[2]["heater"], before)
+        code, _, body = self.call("POST", "/api/settings", {"heater": {"session_h": before["session_h"], "target_c": 40}})
+        self.assertEqual((code, body["ok"]), (200, True))
+        self.assertEqual(self.call("GET", "/api/settings")[2]["heater"]["target_c"], 40)
 
     def test_drying_start_needs_dry_and_pending_fixture(self):
         """Start drying outside Dry is 409; the pending fixture answers 202."""

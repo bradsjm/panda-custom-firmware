@@ -1,23 +1,20 @@
 /**
  * Light extension settings: defaults, validation, source and mode rules, JSON members, change detection,
- * the printer source and binding section, the light reset, and the printer IP update. The core settings
- * store calls these functions through the pd_ext.h hooks.
+ * the light reset, and the printer IP update. The shared printer source and binding section lives in
+ * pd_printer_settings.c; this unit delegates to it and keeps the light-only source and mode rules.
  * Owner: light extension. Contract: pd_ext.h "settings hooks". The code was moved from pd_settings.c.
  */
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 #include "cJSON.h"
 
 #include "pd.h"
 #include "pd_ext.h"
+#include "pd_printer_settings.h"
 #include "pd_settings_codec.h"
 
-/** Wire names of the sources, indexed by pd_source_t. */
-static const char *const s_sources[] = {"none", "bambu", "ha", "ddp"};
 /** Wire names of the light modes, indexed by pd_mode_t. */
 static const char *const s_modes[] = {"printer", "manual", "music"};
 /** Wire names of the LED channel orders, indexed by pd_color_order_t. */
@@ -330,41 +327,6 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
     return true;
 }
 
-/** Applies the "printer" section of a patch. */
-static bool patch_printer(pd_settings_t *s, const cJSON *sec, verr_t *e)
-{
-    if (sec == NULL) {
-        return true;
-    }
-    if (!pd_codec_rd_str(sec, "printer.", "name", s->printer.pr_name, sizeof(s->printer.pr_name), 0, true, e) ||
-        !pd_codec_rd_str(sec, "printer.", "serial", s->printer.pr_serial, sizeof(s->printer.pr_serial), 0, true, e)) {
-        return false;
-    }
-    /* The MQTT topic device/<serial>/report is case sensitive, so the stored serial is upper case. */
-    for (char *c = s->printer.pr_serial; *c != '\0'; c++) {
-        *c = (char)toupper((unsigned char)*c);
-    }
-    return pd_codec_rd_ip(sec, "printer.", "ip", s->printer.pr_ip, sizeof(s->printer.pr_ip), false, e) &&
-           pd_codec_rd_secret(sec, "printer.", "access_code", s->printer.pr_code, sizeof(s->printer.pr_code), 1, e) &&
-           pd_codec_rd_str(sec, "printer.", "model", s->printer.pr_model, sizeof(s->printer.pr_model), 0, true, e) &&
-           pd_codec_rd_bool(sec, "printer.", "auto_address", &s->printer.auto_address, e);
-}
-
-/** Applies the source member and the "printer" section of a patch, before the Home Assistant section. */
-static bool patch_source_printer(pd_settings_t *s, const cJSON *root, verr_t *ve)
-{
-    const cJSON *sec = NULL; /* The printer section or NULL. */
-
-    if (cJSON_GetObjectItemCaseSensitive(root, "source") != NULL) {
-        int src = (int)s->printer.source; /* Source index. */
-        if (!pd_codec_rd_enum(root, "", "source", s_sources, COUNT_OF(s_sources), &src, ve)) {
-            return false;
-        }
-        s->printer.source = (pd_source_t)src;
-    }
-    return pd_codec_rd_section(root, "printer", &sec, ve) && patch_printer(s, sec, ve);
-}
-
 /** Applies the light section of a settings patch, with the source and mode rules of the core patch. */
 static bool patch_light_section(pd_settings_t *s, const pd_settings_t *before, const cJSON *root, bool load,
                                 verr_t *ve)
@@ -403,7 +365,8 @@ bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *s, cons
     verr_t ve = {err, err_len}; /* Error message destination. */
 
     if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
-        return patch_source_printer(s, root, &ve);
+        /* The shared helper owns the source member and the printer section; light accepts all four sources. */
+        return pd_printer_settings_patch(s, root, PD_PRINTER_SRC_LIGHT, err, err_len);
     }
     if (!patch_light_section(s, before, root, load, &ve)) {
         return false;
@@ -498,22 +461,6 @@ static cJSON *logo_json(const pd_settings_t *s)
     return o;
 }
 
-/** Appends the source member and the printer section to the settings document under construction. Returns false on allocation failure. */
-static bool source_printer_json(cJSON *root, const pd_settings_t *s, bool credentials)
-{
-    cJSON *pr;        /* Printer section object. */
-    bool ok = true;   /* True while no allocation failed. */
-
-    ok = ok && cJSON_AddStringToObject(root, "source", s_sources[s->printer.source]);
-
-    pr = cJSON_AddObjectToObject(root, "printer");
-    ok = ok && pr != NULL && cJSON_AddStringToObject(pr, "name", s->printer.pr_name) &&
-         cJSON_AddStringToObject(pr, "serial", s->printer.pr_serial) && cJSON_AddStringToObject(pr, "ip", s->printer.pr_ip) &&
-         pd_codec_add_secret(pr, "access_code", s->printer.pr_code, credentials) &&
-         cJSON_AddStringToObject(pr, "model", s->printer.pr_model) && cJSON_AddBoolToObject(pr, "auto_address", s->printer.auto_address);
-    return ok;
-}
-
 /** Appends the light section to the settings document under construction. Returns false on allocation failure. */
 static bool light_json(cJSON *root, const pd_settings_t *s)
 {
@@ -570,7 +517,7 @@ static bool light_json(cJSON *root, const pd_settings_t *s)
 bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_settings_t *s, bool credentials)
 {
     if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
-        return source_printer_json(root, s, credentials);
+        return pd_printer_settings_json(root, s, credentials);
     }
     (void)credentials; /* The light section holds no secrets. */
     return light_json(root, s);
@@ -612,14 +559,7 @@ uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b)
     int st;          /* State index. */
     bool light_same; /* True while all light fields match. */
 
-    if (a->printer.source != b->printer.source) {
-        m |= PD_CHG_SOURCE;
-    }
-    if (strcmp(a->printer.pr_name, b->printer.pr_name) || strcmp(a->printer.pr_serial, b->printer.pr_serial) ||
-        strcmp(a->printer.pr_ip, b->printer.pr_ip) || strcmp(a->printer.pr_code, b->printer.pr_code) ||
-        strcmp(a->printer.pr_model, b->printer.pr_model) || a->printer.auto_address != b->printer.auto_address) {
-        m |= PD_CHG_PRINTER;
-    }
+    m |= pd_printer_settings_diff(a, b);
     light_same = a->light.power == b->light.power && a->light.mode == b->light.mode && a->light.brightness == b->light.brightness &&
                  a->light.idle_music == b->light.idle_music && a->light.reverse == b->light.reverse &&
                  a->light.standby_min == b->light.standby_min &&
@@ -647,19 +587,5 @@ void pd_ext_settings_reset(pd_settings_t *s)
 /** Applies a new printer IP to a candidate when the binding matches. Sets *changed only after a mutation. */
 esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *serial, const char *ip, bool *changed)
 {
-    *changed = false;
-    if (serial == NULL || ip == NULL || strlen(ip) >= PD_LEN_IP || !pd_codec_valid_ipv4(ip, NULL)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (candidate->printer.source != PD_SRC_BAMBU || !candidate->printer.auto_address ||
-        candidate->printer.pr_serial[0] == '\0' || strcasecmp(candidate->printer.pr_serial, serial) != 0) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (strcmp(candidate->printer.pr_ip, ip) == 0) {
-        return ESP_OK;
-    }
-    memset(candidate->printer.pr_ip, 0, sizeof(candidate->printer.pr_ip));
-    memcpy(candidate->printer.pr_ip, ip, strlen(ip));
-    *changed = true;
-    return ESP_OK;
+    return pd_printer_settings_printer_ip(candidate, serial, ip, changed);
 }

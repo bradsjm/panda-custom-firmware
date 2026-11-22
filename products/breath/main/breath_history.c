@@ -32,6 +32,13 @@ static void store(breath_history_t *history, const breath_point_t *point)
     }
 }
 
+void breath_history_set_boot_id(breath_history_t *history, uint32_t boot_id)
+{
+    if (history != NULL) {
+        history->boot_id = boot_id;
+    }
+}
+
 void breath_history_push(breath_history_t *history, const breath_point_t *point)
 {
     breath_point_t gap; /* Explicit gap for a missed second. */
@@ -66,7 +73,7 @@ uint32_t breath_history_get(const breath_history_t *history, uint32_t after, uin
     if (history == NULL || page == NULL) {
         return 0;
     }
-    page->boot_id = 0;
+    page->boot_id = history->boot_id;
     page->next = after;
     page->lost = false;
     page->count = 0;
@@ -82,12 +89,8 @@ uint32_t breath_history_get(const breath_history_t *history, uint32_t after, uin
                 page->lost = true;
             }
             page->points[copied++] = *p;
-            page->next = next_seq(p->s);
+            page->next = p->s;
         }
-    }
-    if (copied == 0u && history->count > 0u && after >= history->last_seq) {
-        page->next = next_seq(history->last_seq);
-        page->lost = false;
     }
     page->count = copied;
     return copied;

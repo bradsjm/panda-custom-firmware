@@ -17,10 +17,8 @@ typedef enum {
     BREATH_DEMAND_HEAT      /**< Heat is eligible; the thermostat decides the element. */
 } breath_demand_t;
 
-/** Session and job state that the policy keeps across passes. */
+/** Job, purge, and drying state that the policy keeps across passes. */
 typedef struct {
-    bool session_active;       /**< A heating session runs. */
-    uint64_t session_start_us; /**< Time of the first heater-on transition. */
     bool job_known;            /**< A printer job identity is recorded. */
     uint32_t job_gen;          /**< Job generation that this policy follows. */
     bool job_rearmed;          /**< Auto was re-armed for the current job. */
@@ -31,6 +29,11 @@ typedef struct {
     uint64_t dry_start_us;     /**< Absolute drying start. */
     uint64_t dry_end_us;       /**< Absolute drying deadline. */
     bool dry_running;          /**< The drying timer runs. */
+    bool filter_demand;        /**< Filter demand latch of the measured-bed trigger. */
+    bool heat_demand;          /**< Heater eligibility latch of the measured-bed trigger. */
+    breath_material_class_t job_classes[BREATH_MATERIAL_CLASS_COUNT]; /**< Classes observed as active in this job. */
+    uint8_t job_class_count;   /**< Number of entries in job_classes. */
+    bool job_lock;             /**< A filter-only class was observed in this job: no automatic heat. */
 } breath_policy_state_t;
 
 /** One policy decision, with the state that the snapshot renders. */
@@ -38,21 +41,22 @@ typedef struct {
     breath_demand_t demand;        /**< Requested demand. */
     int16_t target_c;              /**< Effective target in degrees C; 0 disables heating. */
     breath_target_source_t src;    /**< Source of target_c. */
+    breath_material_class_t cls;   /**< Class of the active material; OTHER when none is known. */
+    bool cls_valid;                /**< cls is a known material class. */
+    int16_t cls_target_c;          /**< Class target in degrees C; 0 when no class is known. */
     breath_op_state_t op;          /**< Suggested operating state. */
     breath_op_reason_t reason;     /**< Reason of op. */
     bool has_inhibit;              /**< inhibit holds a code. */
     breath_inhibit_code_t inhibit; /**< Inhibit that blocks heating. */
     bool purge_started;            /**< A purge transition started this pass. */
     bool purge_ended;              /**< A purge transition ended this pass. */
-    bool session_started;          /**< The session limit began this pass. */
-    bool session_ended;            /**< The session limit ended this pass. */
 } breath_policy_out_t;
 
 /** Fills the state and the decision with the safe idle defaults. */
 void breath_policy_init(breath_policy_state_t *state, breath_policy_out_t *out);
 /**
  * Runs one policy pass. It applies the priority order of system contract 2.1 and the material rules of 2.2.
- * Returns the suggested operating state and writes the demand, target, reason, and purge/session transitions to out.
+ * Returns the suggested operating state and writes the demand, target, reason, and purge transitions to out.
  * A stub of Slice A returns BREATH_DEMAND_NONE with BREATH_REASON_NONE and records no transitions.
  */
 breath_op_state_t breath_policy_step(const breath_settings_t *settings, const breath_printer_view_t *printer,

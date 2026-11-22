@@ -6,7 +6,7 @@ import { t } from '../i18n';
 import { get, saveCfg } from '../api/http';
 import type { FaultHistory, HeaterCfg, MatCls } from '../api/types';
 import { rotateCcw } from '../icons';
-import { CLASS_DEFAULTS, CLASSES, preIndex } from '../lib/heater';
+import { CLASS_DEFAULTS, CLASSES } from '../lib/heater';
 import { fmtDur, num, useCommands } from '../lib/power';
 import { fmtAgo } from '../lib/format';
 import { heaterCfg, heaterState, reach } from '../store';
@@ -22,7 +22,7 @@ import { clsLabel, faultTitle, fmtC, modeName } from './HeaterBits';
 type Fld = [keyof HeaterCfg, number, number, boolean, string, string];
 /* The trigger and timer fields (9.1), the filter life (9.2), and the sensor offsets (9.3). */
 const TRIG: Fld[] = [['filter_trig_c', 0, 120, false, 'hs_ftrig_l', 'hs_ftrig_h'], ['heat_trig_c', 0, 120, false, 'hs_htrig_l', 'hs_htrig_h'],
-  ['purge_s', 0, 1800, false, 'hs_purge_l', 'hs_purge_h'], ['session_h', 1, 24, false, 'hs_sess_l', 'hs_sess_h']];
+  ['purge_s', 0, 1800, false, 'hs_purge_l', 'hs_purge_h']];
 const FIL: Fld[] = [['filter_life_h', 1, 5000, false, 'hf_life_l', 'hf_life_h']];
 const SEN: Fld[] = [['off_chamber_c', -5, 5, true, 'hs_offc_l', 'hs_off_h'], ['off_element_c', -5, 5, true, 'hs_offe_l', 'hs_off_h']];
 
@@ -68,11 +68,10 @@ function NumForm({ id, flds, C }: { id: string; flds: Fld[]; C: HeaterCfg }): JS
 
 /* The heater groups. open, onToggle: the open groups of the page and the toggle report. */
 export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<string>; onToggle: (id: string, open: boolean) => void }): JSX.Element | null {
-  /* S, C: the heater state and settings; R: the command runner; hist: the fault history or its load error; ack: the welded check. */
+  /* S, C: the heater state and settings; R: the command runner; hist: the fault history or its load error. */
   const S = heaterState.value, C = heaterCfg.value;
   const R = useCommands(JSON.stringify(S?.heater.fault ?? null));
   const [hist, setHist] = useState<FaultHistory | 'fail' | null>(null);
-  const [ack, setAck] = useState(false);
   const [mat, setMat] = useState<Record<MatCls, { heat: boolean; target_c: number }> | null>(null);
   const fOpen = open.has('grpHFlt');
   /* Loads the fault history. */
@@ -107,27 +106,13 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
   const defaults = async (): Promise<void> => {
     if (await ask(t('hm_defaults_t'), [t('hm_defaults_p')], t('hm_defaults'), true)) void saveMat(CLASS_DEFAULTS);
   };
-  /* Clears the fault after the confirm. */
-  const clear = async (): Promise<void> => {
-    if (!F.clear.ready || (F.clear.ack && !ack)) return;
-    /* body: the confirm text. */
-    const body = [t('hx_clear_p'), ...(F.code === 'welded' ? [t('hx_clear_welded_p')] : [])];
-    if (!await ask(t('hx_clear_t'), body, t('hx_clear'), true)) return;
-    /* ok: the command was admitted. */
-    const ok = await R.run('clear', 'fault_clear', F.clear.ack ? { ack: true } : {});
-    setAck(false);
-    if (ok) toast(t('hx_cleared'));
-  };
   /* Resets the filter usage after the confirm. */
   const fReset = async (): Promise<void> => {
     if (await ask(t('hf_reset_t'), [t('hf_reset_p', (h.filter.used_h ?? 0).toFixed(1))], t('hf_reset'), true)) void R.run('filter', 'filter_reset');
   };
-  /* pre: the precondition keys; first: the index of the first unmet one. */
-  const pre = ['hx_pre_off', 'hx_pre_valid', 'hx_pre_cool', 'hx_pre_trend'] as const;
-  const first = preIndex(F.clear.block);
   return (
     <>
-      <Section id="grpHTrig" title={t('hs_trig')} value={t('hs_trig_v', H.filter_trig_c, H.heat_trig_c, fmtDur(H.purge_s), H.session_h)} open={open.has('grpHTrig')} onToggle={onToggle}>
+      <Section id="grpHTrig" title={t('hs_trig')} value={t('hs_trig_v', H.filter_trig_c, H.heat_trig_c, fmtDur(H.purge_s))} open={open.has('grpHTrig')} onToggle={onToggle}>
         <div class="panel"><NumForm id="htrig" flds={TRIG} C={H} /></div>
       </Section>
       <Section id="grpHMat" title={t('hs_mat')} value={t('hs_mat_v', CLASSES.filter(c => H.classes[c].heat).length)} open={open.has('grpHMat')} onToggle={onToggle}>
@@ -181,31 +166,13 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
           ? (
             <div class="panel" style={{ 'margin-bottom': '16px' }}>
               <div class="row"><div class="grow"><b>{faultTitle(F.code)}</b><small>{t('hx_seen', F.seq ?? 0, fmtDur(S.uptime_s))}</small></div></div>
-              <p class="lbl" style={{ padding: '8px 16px 0' }}>{t('hx_pre_t')}</p>
-              <ul class="hpre">
-                {pre.map((k, i) => (
-                  <li key={k} id={`hxP${i}`}>
-                    <span class={`dot ${first === -1 || i < first ? 'ok' : 'warn'}`} />{t(k)}
-                    {k === 'hx_pre_cool' && F.clear.wait_s !== null ? <span class="hint" aria-hidden="true">{t('hx_pre_wait', 30 - F.clear.wait_s)}</span> : null}
-                  </li>
-                ))}
-              </ul>
-              {h.mode !== 'off' ? <div class="btns"><button class="btn" type="button" onClick={() => void R.run('off', 'heater_enable', { on: false })}>{t('hx_turn_off')}</button></div> : null}
-              {F.clear.ack
-                ? (
-                  <label class="hack">
-                    <input type="checkbox" checked={ack} onChange={e => setAck(e.currentTarget.checked)} aria-describedby="hxAckH" />
-                    <span>{t('hx_ack_l')}<small class="hint" id="hxAckH">{t('hx_ack_h')}</small></span>
-                  </label>
-                )
-                : null}
+              <p class="hint" style={{ padding: '0 16px 8px' }}>{t('hx_off_rule')}</p>
               <div class="btns">
-                <button class="btn danger" type="button" aria-disabled={!F.clear.ready || (F.clear.ack && !ack) || R.busy.clear ? 'true' : undefined}
-                  aria-describedby={first >= 0 ? `hxP${first}` : undefined} onClick={() => void clear()}>{t('hx_clear')}</button>
+                <button class="btn danger" type="button" aria-disabled={h.mode === 'off' || R.busy.off ? 'true' : undefined}
+                  onClick={() => { if (h.mode !== 'off' && !R.busy.off) void R.run('off', 'heater_enable', { on: false }); }}>{t('hx_turn_off')}</button>
                 <a class="btn sm" href="#heater">{t('hx_go_heater')}</a>
               </div>
-              <Msg l={R.line.clear ?? R.line.off} />
-              {F.persist_ok ? null : <p class="msg bad" style={{ padding: '0 16px 12px' }}>{t('hx_persist')}</p>}
+              <Msg l={R.line.off} />
             </div>
           )
           : null}
@@ -227,7 +194,7 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
                     ))}
                   </ol>
                 )}
-          {hist && hist !== 'fail' && !hist.persist_ok ? <p class="msg bad" style={{ padding: '0 16px 12px' }}>{t('hx_persist')}</p> : null}
+          <p class="hint" style={{ padding: '0 16px 12px' }}>{t('hx_hist_ram')}</p>
         </div>
       </Section>
     </>

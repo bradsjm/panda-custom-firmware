@@ -1,6 +1,9 @@
 /**
- * Pure safety detectors and fault decisions of the Breath heater (system contract 3). It receives values and returns
- * one decision: inhibit code, latch, heat permission, and safety airflow. No ESP-IDF type, no clock read.
+ * Pure safety admission and stop decision of the Breath heater (system contract 3). It receives copied sensor,
+ * printer, and readiness values and returns one decision: inhibit code, latch, and heat permission. No ESP-IDF
+ * type, no clock read, no detector evidence. Hardware covers the thermal protection: a bonded thermal cutoff, a
+ * self-limiting PTC, and a fuse. This unit covers only what the firmware can lose control of: sample validity,
+ * staleness, and output readiness.
  * Owner: Breath product, Slice C. Contract: system contract 3.1-3.4 and 10.2.
  */
 #pragma once
@@ -10,55 +13,45 @@
 
 #include "breath_types.h"
 
-/** Detector evidence of one pass. Only the fields that the detector computed are valid. */
-typedef struct {
-    bool chamber_rise_valid; /**< chamber_rise_c holds a value. */
-    double chamber_rise_c;   /**< Chamber rise of the not-warming window. */
-    bool element_rise_valid; /**< element_rise_c holds a value. */
-    double element_rise_c;   /**< Element rise of the failed-heater test. */
-    uint64_t heater_on_us;   /**< Actual heater-on time in the current test. */
-    bool welded_valid;       /**< welded_rise_c holds a value. */
-    double welded_rise_c;    /**< Element rise while the heater was commanded off. */
-    double welded_delta_c;   /**< Increase of element minus chamber. */
-    bool not_warming;        /**< The not-warming window tripped. */
-    bool failed_heater;      /**< The failed-heater test tripped. */
-    bool welded;             /**< The welded-relay detector tripped. */
-} breath_safety_evidence_t;
-
-/** Detector state that survives between passes. */
+/** Safety state that survives between passes. A fault stays latched until the operator takes the unit off. */
 typedef struct {
     bool latched;                 /**< A fault is latched. */
-    breath_fault_code_t fault;    /**< Latched fault. */
-    breath_inhibit_code_t inhibit;/**< Current inhibit. */
-    uint64_t heater_off_us;       /**< Last heater-off transition. */
-    uint64_t on_since_us;         /**< Start of the current heater-on period, 0 when off. */
-    uint64_t accumulated_on_us;   /**< Accumulated heater-on time of the failed-heater test. */
-    double element_start_c;       /**< Element temperature at the start of the failed-heater test. */
-    uint64_t cool_since_us;       /**< Start of the cool window for fault clear, 0 when not cooling. */
+    breath_fault_code_t fault;    /**< Latched fault, the first cause of this operation. */
+    breath_inhibit_code_t inhibit;/**< Inhibit code of the latest pass. */
 } breath_safety_state_t;
 
 /** One safety decision. */
 typedef struct {
-    bool inhibit;                 /**< An inhibit blocks heating. */
+    bool inhibit;                  /**< An inhibit blocks heating. */
     breath_inhibit_code_t inhibit_code; /**< First inhibit code. */
-    bool heat_allowed;            /**< Heating is admitted now. */
-    bool blower_required;         /**< Cool airflow is required. */
-    bool latch_new;               /**< A new fault was latched this pass. */
-    breath_fault_code_t fault;    /**< Latched fault, BREATH_FAULT_CODE_NONE when none. */
-    breath_safety_evidence_t evidence; /**< Detector evidence for the fault record. */
+    bool heat_allowed;             /**< Both channel values are usable and no fault is latched. */
+    bool latch_new;                /**< A new fault was latched this pass. */
+    breath_fault_code_t fault;     /**< Latched fault, BREATH_FAULT_CODE_NONE when none. */
 } breath_safety_out_t;
+
+/** Inputs of one safety pass. */
+typedef struct {
+    const breath_sensor_view_t *chamber;   /**< Chamber view. */
+    const breath_sensor_view_t *element;   /**< Element view. */
+    const breath_printer_view_t *printer;  /**< Printer view, NULL when none. */
+    bool heater_commanded;  /**< The applied heater level is high. */
+    bool blower_commanded;  /**< The applied blower level is high. */
+    bool enabled;           /**< The operator enabled state. A disabled unit inhibits but never latches. */
+    bool strap_ok;          /**< The reference strap is valid. */
+    bool driver_ok;         /**< No output-driver fault is latched. */
+    bool owner_ok;          /**< The output owner and its watchdog are available. */
+    bool ota_active;        /**< OTA closed heater admission. */
+} breath_safety_inputs_t;
 
 /** Fills the state and the decision with the safe refused result: inhibit not_ready, no heat. */
 void breath_safety_init(breath_safety_state_t *state, breath_safety_out_t *out);
 /**
- * Runs one safety pass over the copied sensor, printer, and output values. A latched fault always refuses heat.
- * A stub of Slice A keeps BREATH_INHIBIT_CODE_NOT_READY and heat_allowed false.
+ * Runs one safety pass over the copied sensor, printer, and readiness values. A latched fault always refuses heat
+ * and presents its first cause. Sensor, staleness, and invalid-value faults latch only while enabled; while
+ * disabled they are a current inhibit. A cold table bound, an invalid strap, OTA, and a printer hold inhibit
+ * without a latch. Driver and owner readiness faults always latch.
  */
-void breath_safety_step(breath_safety_state_t *state, const breath_sensor_view_t *chamber,
-                        const breath_sensor_view_t *element, const breath_printer_view_t *printer,
-                        bool heater_commanded, bool blower_commanded, uint64_t now_us, breath_safety_out_t *out);
-/** Returns true when the fault-clear preconditions of system contract 3.4 hold now. */
-bool breath_safety_clear_ready(const breath_safety_state_t *state, const breath_sensor_view_t *chamber,
-                               const breath_sensor_view_t *element, uint64_t now_us);
-/** Clears the latch. The caller commits the cleared record first and then reopens admission. */
+void breath_safety_step_ex(breath_safety_state_t *state, const breath_safety_inputs_t *inputs, uint64_t now_us,
+                           breath_safety_out_t *out);
+/** Clears the latch and the inhibit. The caller has already taken the unit off and stopped the heater. */
 void breath_safety_clear(breath_safety_state_t *state);

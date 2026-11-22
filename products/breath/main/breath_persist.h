@@ -1,6 +1,7 @@
 /**
- * Pure record codecs and checkpoint decisions of the Breath heater (system contract 7.2). It encodes fields
- * explicitly, never a padded C struct, and never writes flash.
+ * Pure record codec and filter accounting rules of the Breath heater (system contract 7.2). It encodes fields
+ * explicitly, never a padded C struct, and never writes flash. The filter record is the only record this module
+ * persists; the fault list is a RAM-only view of the current boot. The synchronous NVS adapter lives in breath_store.c.
  * Owner: Breath product, Slice D. Contract: system contract 7.2 and 10.2.
  */
 #pragma once
@@ -11,14 +12,10 @@
 
 #include "breath_types.h"
 
-/** Schema version of every Breath runtime record. */
+/** Schema version of the filter record. */
 #define BREATH_RECORD_VERSION 1
 /** Largest encoded filter record in bytes. */
 #define BREATH_RECORD_FILTER_MAX 64
-/** Largest encoded fault-list record in bytes. */
-#define BREATH_RECORD_FAULTS_MAX 1024
-/** Largest encoded latch record in bytes. */
-#define BREATH_RECORD_LATCH_MAX 48
 /** Shortest accepted gap between two routine filter commits, in seconds. */
 #define BREATH_FILTER_COMMIT_MIN_S 900
 
@@ -31,21 +28,13 @@ typedef struct {
     uint64_t used_s;        /**< Derived: lifetime minus baseline, clamped at zero. */
 } breath_filter_record_t;
 
-/** Persisted fault list. */
+/** RAM-only fault list of the current boot. Nothing in this struct is written to flash. */
 typedef struct {
     uint8_t version;        /**< Record version. */
     uint32_t sequence;      /**< Newest fault sequence. */
     uint8_t count;          /**< Number of entries in entries. */
     breath_fault_entry_t entries[BREATH_FAULT_HISTORY_MAX]; /**< Newest first. */
 } breath_faults_record_t;
-
-/** Persisted fault latch. */
-typedef struct {
-    uint8_t version;        /**< Record version. */
-    breath_fault_code_t code; /**< Active fault code, BREATH_FAULT_CODE_NONE when clear. */
-    uint32_t sequence;      /**< Fault sequence that the latch references. */
-    bool valid;             /**< The record passed its checksum and length checks. */
-} breath_latch_record_t;
 
 /** Result of one decode. */
 typedef enum {
@@ -61,13 +50,55 @@ typedef enum {
 size_t breath_filter_encode(const breath_filter_record_t *record, uint8_t *buf, size_t cap);
 /** Decodes the filter record. */
 breath_decode_t breath_filter_decode(const uint8_t *buf, size_t len, breath_filter_record_t *record);
-/** Encodes the fault list into buf. Returns the length, or 0 when cap is too small. */
-size_t breath_faults_encode(const breath_faults_record_t *record, uint8_t *buf, size_t cap);
-/** Decodes the fault list. */
-breath_decode_t breath_faults_decode(const uint8_t *buf, size_t len, breath_faults_record_t *record);
-/** Encodes the latch record into buf. Returns the length, or 0 when cap is too small. */
-size_t breath_latch_encode(const breath_latch_record_t *record, uint8_t *buf, size_t cap);
-/** Decodes the latch record. A malformed record must latch BREATH_FAULT_LATCH_UNREADABLE. */
-breath_decode_t breath_latch_decode(const uint8_t *buf, size_t len, breath_latch_record_t *record);
 /** Returns true when another routine filter commit is due at now_s. */
 bool breath_filter_commit_due(uint64_t now_s, uint64_t last_commit_s);
+
+/** Outcome of the boot load of the filter record. */
+typedef enum {
+    BREATH_FILTER_LOAD_OK = 0,   /**< A valid record was loaded: usage is known. */
+    BREATH_FILTER_LOAD_MISSING,  /**< The key is absent: usage is zero. */
+    BREATH_FILTER_LOAD_UNREADABLE/**< Any other read or decode error: usage is unknown. */
+} breath_filter_load_t;
+
+/**
+ * Owner RAM state of the filter counter. A load error keeps used_valid false, so the published usage stays null
+ * until an explicit reset installs a baseline.
+ */
+typedef struct {
+    breath_filter_record_t record; /**< Current record under construction. */
+    bool used_valid;               /**< Usage is known: the load succeeded or a reset installed a baseline. */
+    bool persist_ok;               /**< The latest load or save succeeded. */
+    bool dirty;                    /**< Usage changed and is not committed. */
+    uint64_t last_attempt_s;       /**< Time of the latest checkpoint attempt in whole seconds. */
+} breath_filter_tracker_t;
+
+/** Initializes the tracker from the boot load outcome. A missing key is zero usage; any error is unknown usage. */
+void breath_filter_tracker_init(breath_filter_tracker_t *tracker, breath_filter_load_t status,
+                                const breath_filter_record_t *record);
+/**
+ * Accounts one second of blower run time. The dirty flag changes only when usage is known; an unreadable record
+ * stays unreadable until BREATH_CMD_FILTER_RESET commits a new baseline.
+ */
+void breath_filter_tracker_account(breath_filter_tracker_t *tracker, bool blower_on);
+/**
+ * Returns true when a routine checkpoint must run: usage is known and dirty, the owner is disabled, the heater is
+ * off, the postrun is finished, and BREATH_FILTER_COMMIT_MIN_S passed since the last attempt. It also records the
+ * attempt time, so a failed save waits another interval.
+ */
+bool breath_filter_checkpoint_due(breath_filter_tracker_t *tracker, bool enabled, bool heater_on,
+                                  bool postrun_active, uint64_t now_s);
+/** Reports one checkpoint outcome. Success clears the dirty flag; a failure keeps it and clears persist_ok. */
+void breath_filter_checkpoint_done(breath_filter_tracker_t *tracker, bool ok);
+/**
+ * Builds the record of an explicit reset when the owner is disabled and idle. The record keeps the measured
+ * lifetime, makes it the new baseline, clears used seconds, and increments the generation. Returns false when the
+ * owner is not disabled idle.
+ */
+bool breath_filter_reset_record(const breath_filter_tracker_t *tracker, bool enabled, bool heater_on,
+                                bool postrun_active, breath_filter_record_t *record);
+/**
+ * Reports one reset outcome at now_s. Only a successful save installs the new baseline and makes usage known. Both
+ * outcomes move the attempt clock, so a routine checkpoint waits another interval after an explicit reset.
+ */
+void breath_filter_reset_done(breath_filter_tracker_t *tracker, const breath_filter_record_t *record, bool ok,
+                              uint64_t now_s);

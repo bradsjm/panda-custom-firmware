@@ -157,7 +157,17 @@ bash test/host/pwr_persist/run.sh   # relay and energy record writes, retries, g
 bash test/host/pwr_protect/run.sh   # P1, P1b, P2, P4, P5, P7, P8 and profile checks
 bash test/host/breath_probe/run.sh  # edge statistics, strap, divider, NTC table, sensor faults
 bash test/host/breath_control/run.sh # heater output state machine, admission, pulse allowance, aborts
+bash test/host/breath_owner/run.sh   # owner pass, 100 ms lease, ISR-off reconciliation, boot latch
 bash test/host/breath_json/run.sh   # probe schema, nulls, escaping, inventory bounds, overflow
+bash test/host/breath_legacy/run.sh  # stock /ws settings keys, snapshot types, L1 root scope, fault-only heater status
+bash test/host/breath_history/run.sh # graph ring order, gaps, cursor, wrap, lost flag
+bash test/host/breath_native/run.sh # native state, fault and history JSON field sets
+bash test/host/breath_policy/run.sh  # mode, material, trigger, purge and session policy
+bash test/host/breath_safety/run.sh  # cutoffs, foldback, detectors, fault decisions
+bash test/host/breath_thermostat/run.sh # predicted switch-off, dwell and trend
+bash test/host/breath_panel/run.sh   # debounce, gestures, LED mask order
+bash test/host/breath_persist/run.sh # record codecs, checksums and retention rules
+bash test/host/breath_settings/run.sh # heater settings defaults, ranges, migration and diff
 bash test/host/heater_settings/run.sh # third family, core-only settings, foreign-family rejection
 bash test/tools/run.sh          # product metadata and script behavior with offline stubs
 ```

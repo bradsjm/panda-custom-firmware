@@ -777,7 +777,7 @@ esp_err_t pd_settings_factory_reset(void)
     return err;
 }
 
-#ifdef PD_FAMILY_LIGHT
+#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
 esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip)
 {
     pd_settings_t cand;  /* Candidate record with the new printer IP. */

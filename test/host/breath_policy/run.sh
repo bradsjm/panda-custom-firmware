@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds and runs the pure Breath mode, material, and printer policy tests: off, Auto triggers and hysteresis, class
-# targets, holds, purge, session cap, and drying timer. Needs only gcc.
+# targets, holds, purge, and drying timer. The stored session limit never changes a demand. Needs only gcc.
 # Usage: test/host/breath_policy/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

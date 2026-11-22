@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds and runs the pure Breath thermostat tests: one-second means, slope, predicted overshoot, 2 C on band, 2 s
-# minimum off, and 74/68 C element foldback. Needs only gcc.
+# Builds and runs the pure Breath thermostat tests: the 2 C on band, the 2 s minimum off, and the immediate release
+# on a missing demand, a zero target, or an invalid or stale chamber. Needs only gcc.
 # Usage: test/host/breath_thermostat/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

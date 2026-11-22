@@ -1,16 +1,20 @@
 /*
  * Host tests for products/breath/main/breath_safety.c.
  *
- * Contract under test: system contract 3 (80 C either-channel cutoff, 65 C chamber limit, 100 ms staleness, sensor
- * faults, 74 C foldback inhibit, failed-heater 2 C/10 s, not-warming, welded 12 s grace plus 10 s rise, and the 30 s
- * fault-clear cool window).
+ * Contract under test: system contract 3 as simplified for hardware-backed protection. The software keeps sample
+ * validity (raw open above 0xFFD, short at or below 0x14 through the real conversion), 100 ms staleness, table
+ * bounds, the reference strap, the printer holds, and output readiness. Every generated fault is RAM only and
+ * keeps its first cause. A sensor, staleness, or invalid-value fault latches only while enabled; while disabled it
+ * is a current inhibit. A cold table bound, an invalid strap, OTA, and a printer hold inhibit without a latch.
+ * Driver and owner readiness faults always latch. A latched fault refuses heat until it is cleared.
  *
- * Defect it detects: a cutoff that uses only one channel or the calibrated value alone, a stale or faulty sensor that
- * still permits heat, a failed-heater pass on no rise, a welded trip from the normal residual rise, a missed sustained
- * off-state rise, or a fault clear before 30 s below 40 C.
+ * Defect it detects: a raw bound that is off by one, a stale or faulted channel that still admits heat, a disabled
+ * unit that latches a new sensor fault, an unlatched output-readiness failure, a printer hold that still permits
+ * heat, or a second cause that replaces the first.
  *
- * Why no stronger test covers it: the ADC, SSR, physical mains, and the 1 ms ISR are not available on the host. The
- * detector's thermal inputs are injected values, not a measured enclosure.
+ * Why no stronger test covers it: the ADC, the SSR, the bonded thermal cutoff, and the 1 ms ISR are not available
+ * on the host. The thermal inputs here are converted samples, not a measured enclosure, and hardware covers the
+ * thermal protection itself.
  */
 #include <math.h>
 #include <stdbool.h>
@@ -18,6 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "breath_probe_logic.h"
 #include "breath_safety.h"
 
 static int g_checks, g_fail;
@@ -25,7 +30,8 @@ static int g_checks, g_fail;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 #define RUN(fn) do { int _b = g_fail; fn(); printf("%s %s\n", g_fail == _b ? "ok  " : "FAIL", #fn); } while (0)
 
-static breath_sensor_view_t view(double c, breath_ntc_fault_t fault, uint32_t age)
+/** Builds one fresh usable channel view. */
+static breath_sensor_view_t view(double c, uint32_t age_ms)
 {
     breath_sensor_view_t v; /* View under construction. */
 
@@ -36,156 +42,329 @@ static breath_sensor_view_t view(double c, breath_ntc_fault_t fault, uint32_t ag
     v.raw_c = c;
     v.c = c;
     v.guard_c = c;
-    v.age_ms = age;
-    v.fault = fault;
+    v.age_ms = age_ms;
+    v.fault = BREATH_NTC_FAULT_NONE;
     v.table_range = BREATH_TABLE_WITHIN;
     return v;
 }
 
-static void test_cutoffs(void)
+/** Builds one channel view from a converted sample, as the owner does. */
+static breath_sensor_view_t view_from_sample(const breath_ntc_sample_t *sample, uint32_t age_ms)
 {
-    breath_safety_state_t st;
-    breath_safety_out_t out;
-    breath_sensor_view_t c = view(60.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_sensor_view_t e = view(50.0, BREATH_NTC_FAULT_NONE, 20);
+    breath_sensor_view_t v; /* View under construction. */
 
-    breath_safety_init(&st, &out);
-    c = view(60.0, BREATH_NTC_FAULT_NONE, 20);
-    e = view(73.9, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 0, &out);
-    CHECK(!out.latch_new && !st.latched);
-    CHECK(out.heat_allowed);
-    c = view(80.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 100000, &out);
-    CHECK(out.latch_new && st.latched && st.fault == BREATH_FAULT_CUTOFF);
-    CHECK(!out.heat_allowed && out.blower_required);
-    breath_safety_init(&st, &out);
-    c = view(64.9, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 0, &out);
-    CHECK(!st.latched);
-    c = view(65.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 100000, &out);
-    CHECK(st.fault == BREATH_FAULT_OVERTEMP);
-    breath_safety_init(&st, &out);
-    c = view(40.0, BREATH_NTC_FAULT_NONE, 20);
-    e = view(80.0, BREATH_NTC_FAULT_NONE, 20); /* Either channel trips the cutoff. */
-    breath_safety_step(&st, &c, &e, NULL, false, false, 0, &out);
-    CHECK(st.fault == BREATH_FAULT_CUTOFF);
+    memset(&v, 0, sizeof(v));
+    v.valid = sample->conservative_ok && sample->fault == BREATH_NTC_FAULT_NONE;
+    v.raw_valid = sample->raw_valid;
+    v.calibrated_valid = sample->conservative_ok;
+    v.raw_c = sample->conservative_temperature_c;
+    v.c = sample->conservative_temperature_c;
+    v.guard_c = sample->conservative_temperature_c;
+    v.age_ms = age_ms;
+    v.fault = sample->fault;
+    v.table_range = sample->table_range;
+    return v;
 }
 
-static void test_stale_and_sensor(void)
+/** Converts one raw sample through the real conversion path. */
+static breath_ntc_sample_t convert(uint16_t raw, uint32_t mv)
+{
+    breath_adc_input_t in;   /* ADC input under construction. */
+    breath_ntc_sample_t out; /* Converted sample. */
+
+    memset(&in, 0, sizeof(in));
+    in.channel = (uint8_t)BREATH_ADC_CHANNEL_CHAMBER;
+    in.gpio = (uint8_t)BREATH_PIN_ADC_CHAMBER;
+    in.read_ok = true;
+    in.calibration_ok = true;
+    in.raw_valid = true;
+    in.raw = raw;
+    in.mv_valid = true;
+    in.mv = mv;
+    in.reference_ohm = BREATH_NTC_REF_LOW_OHM;
+    memset(&out, 0, sizeof(out));
+    breath_ntc_convert(&in, &out);
+    return out;
+}
+
+/** Runs one pass with both channels and the default readiness. */
+static void pass(breath_safety_state_t *st, breath_safety_out_t *out, const breath_sensor_view_t *chamber,
+                 const breath_sensor_view_t *element, bool enabled)
+{
+    breath_safety_inputs_t in; /* Inputs under construction. */
+
+    memset(&in, 0, sizeof(in));
+    in.chamber = chamber;
+    in.element = element;
+    in.enabled = enabled;
+    in.strap_ok = true;
+    in.driver_ok = true;
+    in.owner_ok = true;
+    breath_safety_step_ex(st, &in, 0u, out);
+}
+
+/** The raw bounds of contract 3 pass through the real conversion and then the admission. */
+static void test_sensor_validity_admission(void)
 {
     breath_safety_state_t st;
     breath_safety_out_t out;
-    breath_sensor_view_t c = view(30.0, BREATH_NTC_FAULT_NONE, 99);
-    breath_sensor_view_t e = view(30.0, BREATH_NTC_FAULT_NONE, 20);
+    breath_ntc_sample_t raw;
+    breath_sensor_view_t chamber;
+    breath_sensor_view_t element = view(30.0, 20u);
 
+    /* 4094 is open, 4093 is not. 20 is short, 21 is not. */
+    raw = convert(4094u, 1600u);
+    CHECK(raw.fault == BREATH_NTC_FAULT_OPEN);
+    raw = convert(4093u, 1600u);
+    CHECK(raw.fault == BREATH_NTC_FAULT_NONE);
+    CHECK(raw.table_range == BREATH_TABLE_WITHIN);
+    raw = convert(20u, 1600u);
+    CHECK(raw.fault == BREATH_NTC_FAULT_SHORT);
+    raw = convert(21u, 1600u);
+    CHECK(raw.fault == BREATH_NTC_FAULT_NONE);
+
+    /* The open sample latches sensor_open while enabled and refuses heat. */
     breath_safety_init(&st, &out);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 0, &out);
-    CHECK(!st.latched);
-    c = view(30.0, BREATH_NTC_FAULT_NONE, 100);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 100000, &out);
-    CHECK(st.fault == BREATH_FAULT_STALE);
+    raw = convert(4094u, 1600u);
+    chamber = view_from_sample(&raw, 20u);
+    CHECK(!chamber.valid && chamber.fault == BREATH_NTC_FAULT_OPEN);
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(out.latch_new && st.latched && st.fault == BREATH_FAULT_SENSOR_OPEN);
+    CHECK(!out.heat_allowed && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR);
+
+    /* The short sample latches sensor_short. */
     breath_safety_init(&st, &out);
-    c = view(30.0, BREATH_NTC_FAULT_OPEN, 20);
-    breath_safety_step(&st, &c, &e, NULL, true, true, 0, &out);
-    CHECK(st.fault == BREATH_FAULT_SENSOR_OPEN && !out.heat_allowed);
+    raw = convert(20u, 1600u);
+    chamber = view_from_sample(&raw, 20u);
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(st.latched && st.fault == BREATH_FAULT_SENSOR_SHORT);
+
+    /* A conversion error latches sensor_adc: mv above the supply makes the divider invalid. */
     breath_safety_init(&st, &out);
-    e = view(30.0, BREATH_NTC_FAULT_SHORT, 20);
-    c = view(30.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, true, true, 0, &out);
-    CHECK(st.fault == BREATH_FAULT_SENSOR_SHORT);
+    raw = convert(2000u, 4000u);
+    CHECK(raw.fault == BREATH_NTC_FAULT_CONVERSION_ERROR);
+    chamber = view_from_sample(&raw, 20u);
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(st.latched && st.fault == BREATH_FAULT_SENSOR_ADC);
+
+    /* A non-finite value latches sensor_adc. */
     breath_safety_init(&st, &out);
-    e = view(74.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, true, true, 0, &out);
-    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_FOLDBACK);
+    chamber = view(NAN, 20u);
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(st.latched && st.fault == BREATH_FAULT_SENSOR_ADC);
+    CHECK(!out.heat_allowed);
+
+    /* 4093 and 21 pass the raw bounds and admit heat. */
+    breath_safety_init(&st, &out);
+    raw = convert(4093u, 1600u);
+    chamber = view_from_sample(&raw, 20u);
+    CHECK(chamber.valid);
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(!st.latched && out.heat_allowed && !out.inhibit);
+    raw = convert(21u, 1600u);
+    chamber = view_from_sample(&raw, 20u);
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(chamber.valid && out.heat_allowed);
+
+    /* While disabled the same open fault is an inhibit only. */
+    breath_safety_init(&st, &out);
+    raw = convert(4094u, 1600u);
+    chamber = view_from_sample(&raw, 20u);
+    pass(&st, &out, &chamber, &element, false);
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR);
+    CHECK(!out.heat_allowed);
+
+    /* An invalid strap inhibits without a latch and refuses heat. */
+    breath_safety_init(&st, &out);
+    {
+        breath_safety_inputs_t in; /* Strap case inputs. */
+
+        memset(&in, 0, sizeof(in));
+        in.chamber = &element;
+        in.element = &element;
+        in.enabled = true;
+        in.strap_ok = false;
+        in.driver_ok = true;
+        in.owner_ok = true;
+        breath_safety_step_ex(&st, &in, 0u, &out);
+    }
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_STRAP);
     CHECK(!out.heat_allowed);
 }
 
-static void test_failed_heater(void)
+/** Staleness latches stale while enabled and inhibits only while disabled. */
+static void test_stale_boundary(void)
 {
     breath_safety_state_t st;
     breath_safety_out_t out;
-    breath_sensor_view_t c = view(30.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_sensor_view_t e = view(50.0, BREATH_NTC_FAULT_NONE, 20);
+    breath_sensor_view_t chamber = view(30.0, 99u);
+    breath_sensor_view_t element = view(30.0, 20u);
 
     breath_safety_init(&st, &out);
-    breath_safety_step(&st, &c, &e, NULL, true, true, 1, &out);
-    breath_safety_step(&st, &c, &e, NULL, true, true, 5000000, &out);
-    e = view(51.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, true, 10000001, &out);
-    CHECK(st.fault == BREATH_FAULT_FAILED_HEATER && out.evidence.failed_heater);
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(!st.latched && out.heat_allowed);
+    chamber = view(30.0, 100u);
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(st.latched && st.fault == BREATH_FAULT_STALE);
+    CHECK(!out.heat_allowed);
+
     breath_safety_init(&st, &out);
-    e = view(50.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, true, true, 1, &out);
-    breath_safety_step(&st, &c, &e, NULL, true, true, 5000000, &out);
-    e = view(52.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, true, 10000001, &out);
-    CHECK(!st.latched);
+    pass(&st, &out, &chamber, &element, false);
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR);
+    CHECK(!out.heat_allowed);
 }
 
-static void test_welded_and_residual(void)
+/** A cold table bound inhibits without a latch; the hot bound latches sensor_adc. */
+static void test_table_bounds(void)
 {
     breath_safety_state_t st;
     breath_safety_out_t out;
-    breath_sensor_view_t c = view(30.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_sensor_view_t e = view(40.0, BREATH_NTC_FAULT_NONE, 20);
+    breath_sensor_view_t chamber = view(30.0, 20u);
+    breath_sensor_view_t element = view(30.0, 20u);
 
     breath_safety_init(&st, &out);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 0, &out);
-    e = view(43.0, BREATH_NTC_FAULT_NONE, 20); /* Normal residual rise ends inside the grace. */
-    c = view(31.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, BREATH_WELDED_GRACE_US, &out);
-    e = view(43.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, BREATH_WELDED_GRACE_US + BREATH_WELDED_WINDOW_US, &out);
-    CHECK(!st.latched);
+    chamber.table_range = BREATH_TABLE_COLD_BOUND;
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR);
+    CHECK(!out.heat_allowed);
+
     breath_safety_init(&st, &out);
-    c = view(30.0, BREATH_NTC_FAULT_NONE, 20);
-    e = view(40.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 0, &out);
-    e = view(43.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, BREATH_WELDED_GRACE_US, &out);
-    e = view(47.0, BREATH_NTC_FAULT_NONE, 20); /* Sustained rise after the grace. */
-    c = view(31.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, BREATH_WELDED_GRACE_US + BREATH_WELDED_WINDOW_US, &out);
-    CHECK(st.fault == BREATH_FAULT_WELDED && out.evidence.welded);
-    CHECK(out.blower_required);
+    chamber = view(30.0, 20u);
+    element.table_range = BREATH_TABLE_HOT_BOUND;
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(st.latched && st.fault == BREATH_FAULT_SENSOR_ADC);
 }
 
-static void test_not_warming_and_clear(void)
+/** A bound printer holds heat through every printer interlock. An unbound unit does not inhibit. */
+static void test_printer_holds(void)
 {
     breath_safety_state_t st;
     breath_safety_out_t out;
-    breath_sensor_view_t c = view(30.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_sensor_view_t e = view(40.0, BREATH_NTC_FAULT_NONE, 20);
+    breath_sensor_view_t chamber = view(30.0, 20u);
+    breath_sensor_view_t element = view(30.0, 20u);
+    breath_safety_inputs_t in;
+    breath_printer_view_t printer;
+
+    memset(&printer, 0, sizeof(printer));
+    printer.bound = true;
+    printer.live = true;
+    printer.meta = BREATH_META_OK;
+
+    /* Unbound: no inhibit, heat admitted. */
+    memset(&in, 0, sizeof(in));
+    in.chamber = &chamber;
+    in.element = &element;
+    in.enabled = true;
+    in.strap_ok = true;
+    in.driver_ok = true;
+    in.owner_ok = true;
+    in.printer = &printer;
+    printer.bound = false;
+    breath_safety_init(&st, &out);
+    breath_safety_step_ex(&st, &in, 0u, &out);
+    CHECK(!out.inhibit && out.heat_allowed);
+
+    printer.bound = true;
+    printer.live = false;
+    printer.bed.state = BREATH_FIELD_STALE;
+    breath_safety_init(&st, &out);
+    breath_safety_step_ex(&st, &in, 0u, &out);
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_STALE);
+    CHECK(!out.heat_allowed);
+
+    printer.bed.state = BREATH_FIELD_MISSING;
+    breath_safety_init(&st, &out);
+    breath_safety_step_ex(&st, &in, 0u, &out);
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_LINK);
+
+    printer.live = true;
+    printer.paused = true;
+    breath_safety_init(&st, &out);
+    breath_safety_step_ex(&st, &in, 0u, &out);
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_PAUSE);
+
+    printer.paused = false;
+    printer.error = true;
+    breath_safety_init(&st, &out);
+    breath_safety_step_ex(&st, &in, 0u, &out);
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_ERROR);
+    CHECK(!out.heat_allowed);
+}
+
+/** Driver and owner readiness latch always; OTA inhibits only. */
+static void test_readiness_and_ota(void)
+{
+    breath_safety_state_t st;
+    breath_safety_out_t out;
+    breath_sensor_view_t chamber = view(30.0, 20u);
+    breath_sensor_view_t element = view(30.0, 20u);
+    breath_safety_inputs_t in;
+
+    memset(&in, 0, sizeof(in));
+    in.chamber = &chamber;
+    in.element = &element;
+    in.enabled = false; /* The latch rules do not depend on the operator state. */
+    in.strap_ok = true;
+    in.driver_ok = true;
+    in.owner_ok = true;
 
     breath_safety_init(&st, &out);
-    breath_safety_step(&st, &c, &e, NULL, true, true, 0, &out);
-    breath_safety_step(&st, &c, &e, NULL, true, true, BREATH_NOT_WARMING_DEFICIT_US, &out);
-    CHECK(st.fault == BREATH_FAULT_NOT_WARMING);
+    in.ota_active = true;
+    breath_safety_step_ex(&st, &in, 0u, &out);
+    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_UPDATE);
+    CHECK(!out.heat_allowed);
+    in.ota_active = false;
+
     breath_safety_init(&st, &out);
-    c = view(80.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 0, &out);
-    CHECK(st.latched);
-    c = view(39.0, BREATH_NTC_FAULT_NONE, 20);
-    e = view(39.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 100000000, &out);
-    CHECK(!breath_safety_clear_ready(&st, &c, &e, 100000000 + BREATH_FAULT_CLEAR_COOL_US - 1));
-    CHECK(breath_safety_clear_ready(&st, &c, &e, 100000000 + BREATH_FAULT_CLEAR_COOL_US));
-    c = view(41.0, BREATH_NTC_FAULT_NONE, 20);
-    breath_safety_step(&st, &c, &e, NULL, false, false, 200000000, &out);
-    CHECK(!breath_safety_clear_ready(&st, &c, &e, 300000000));
+    in.driver_ok = false;
+    breath_safety_step_ex(&st, &in, 0u, &out);
+    CHECK(st.latched && st.fault == BREATH_FAULT_DRIVER && out.latch_new);
+    CHECK(!out.heat_allowed && out.inhibit_code == BREATH_INHIBIT_CODE_TIMER);
+    CHECK(!out.heat_allowed);
+    in.driver_ok = true;
+
+    breath_safety_init(&st, &out);
+    in.owner_ok = false;
+    breath_safety_step_ex(&st, &in, 0u, &out);
+    CHECK(st.latched && st.fault == BREATH_FAULT_OWNER && out.latch_new);
+}
+
+/** A latch keeps its first cause and refuses heat until it is cleared. */
+static void test_first_cause_and_clear(void)
+{
+    breath_safety_state_t st;
+    breath_safety_out_t out;
+    breath_sensor_view_t chamber = view(30.0, 20u);
+    breath_sensor_view_t element = view(30.0, 20u);
+
+    breath_safety_init(&st, &out);
+    chamber = view(30.0, 100u); /* Stale first. */
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(st.fault == BREATH_FAULT_STALE && out.latch_new);
+    chamber.valid = false;
+    chamber.calibrated_valid = false;
+    chamber.c = NAN;
+    chamber.guard_c = NAN;
+    chamber.raw_c = NAN;
+    pass(&st, &out, &chamber, &element, true); /* A later cause must not replace the first. */
+    CHECK(st.fault == BREATH_FAULT_STALE && !out.latch_new);
+    CHECK(!out.heat_allowed && out.fault == BREATH_FAULT_STALE);
+
     breath_safety_clear(&st);
     CHECK(!st.latched && st.fault == BREATH_FAULT_CODE_NONE);
+    chamber.age_ms = 20u; /* Fresh but non-finite: the next first cause is the ADC value. */
+    pass(&st, &out, &chamber, &element, true);
+    CHECK(st.latched && st.fault == BREATH_FAULT_SENSOR_ADC && out.latch_new);
 }
 
 int main(void)
 {
-    RUN(test_cutoffs);
-    RUN(test_stale_and_sensor);
-    RUN(test_failed_heater);
-    RUN(test_welded_and_residual);
-    RUN(test_not_warming_and_clear);
+    RUN(test_sensor_validity_admission);
+    RUN(test_stale_boundary);
+    RUN(test_table_bounds);
+    RUN(test_printer_holds);
+    RUN(test_readiness_and_ota);
+    RUN(test_first_cause_and_clear);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

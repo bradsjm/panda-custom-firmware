@@ -17,7 +17,9 @@
 void breath_printer_view_init(breath_printer_view_t *out);
 /**
  * Copies the shared printer snapshot and relay status into the pure view. Field ages come from the snapshot time
- * and now_us. Metadata is BREATH_META_MISSING when this device follows a revision-3 relay.
+ * and now_us. Metadata is BREATH_META_OLD_RELAY when this device follows a relay whose revision is invalid or below
+ * 4, BREATH_META_UNCONFIRMED for an unconfirmed tray or material field, BREATH_META_OK for a non-empty fresh
+ * material, and BREATH_META_UNKNOWN otherwise.
  */
 void breath_printer_view_update(breath_printer_view_t *out, const pd_printer_snapshot_t *snapshot,
                                 const pd_relay_status_t *relay, int64_t now_us);

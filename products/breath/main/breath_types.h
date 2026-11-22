@@ -226,6 +226,7 @@ typedef struct {
     bool ota_active;       /**< An OTA upload closed admission. */
     uint32_t kill_generation; /**< Kill generation at the start of the decision. */
     uint64_t heater_forced_off_us; /**< Time the deadline ISR drove the heater low on its own, 0 for none. */
+    uint32_t heater_forced_off_seq; /**< Sequence of the unconsumed ISR-off record, 0 for none. */
 } breath_inputs_t;
 
 /** Public heater mode. Kept separate from the current operating state. */
@@ -286,8 +287,18 @@ typedef struct {
     uint8_t led_blink_mask;     /**< Blink mask with the same bits. 1 Hz on blink1 bits and 2 Hz on blink2 bits. */
     bool heater_lease;          /**< True when the heater command is a renewable lease, not a fixed pulse. */
     uint64_t heater_lease_us;   /**< Lease duration in microseconds, at most BREATH_HEATER_LEASE_US. */
+    uint32_t heater_reconciled_seq; /**< ISR-off sequence that this arm reconciled, for the final arm check. */
+    bool led_mask_set;          /**< True when the four-bit mask is part of this effect set. */
     bool cooling;               /**< True while safety airflow is required. */
 } breath_effects_t;
+
+/** Output group of one driver write failure. */
+typedef enum {
+    BREATH_OUTPUT_FAULT_NONE = 0, /**< No driver write failed. */
+    BREATH_OUTPUT_FAULT_HEATER,   /**< The heater GPIO write failed. */
+    BREATH_OUTPUT_FAULT_BLOWER,   /**< The blower GPIO write failed. */
+    BREATH_OUTPUT_FAULT_LED      /**< An LED GPIO write failed. */
+} breath_output_fault_t;
 
 /** One test record of the output snapshot. */
 typedef struct {
@@ -761,6 +772,15 @@ typedef struct {
     uint32_t age_s;             /**< Age in seconds, 0 when not present. */
 } breath_printer_field_t;
 
+/**
+ * Folds the printer error flag, the warning flag, and the Failed phase into the single heater-interlock error of
+ * system contract 2.6 (finding F7). A missing phase presence is not an error; the hold stage covers it.
+ */
+static inline bool breath_printer_interlock_error(bool error, bool warning, bool phase_failed)
+{
+    return error || warning || phase_failed;
+}
+
 /** One printer snapshot reduced to the values that pure Breath logic may use (system contract 5). */
 typedef struct {
     bool bound;                  /**< A printer binding exists. */
@@ -945,6 +965,8 @@ typedef struct {
     breath_filter_view_t filter; /**< Filter usage. */
     breath_fault_view_t fault;   /**< Fault latch. */
     breath_led_state_t leds[BREATH_LED_COUNT_MASK]; /**< Auto, On, Dry, Power indications. */
+    bool relay_rev_valid;        /**< relay_rev holds a peer protocol revision (amendment U5). */
+    uint8_t relay_rev;           /**< Peer relay protocol revision. */
     uint32_t boot_id;            /**< Boot identifier. */
     uint32_t seq;                /**< Sequence number of point. */
     breath_point_t point;        /**< Latest graph point. */

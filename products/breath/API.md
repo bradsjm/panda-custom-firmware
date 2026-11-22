@@ -381,8 +381,9 @@ Response bodies keep the shared form:
 
 ## Settings
 
-The probe has no product settings. Defaults, JSON, diff, migrate, and reset add nothing. A `POST /api/settings` patch
-that holds `light`, `source`, `printer`, `pwr`, `power`, `touch`, `heater`, or `probe` is rejected and changes nothing.
+The settings document holds `version`, `device`, `wifi`, `source` (`bambu` or `none`), `printer`, `ha`, and `heater`
+(see the native contract below). A `POST /api/settings` patch that holds `light`, `pwr`, `power`, `touch`, or `probe`, or a
+`source` other than `bambu` or `none`, is rejected and changes nothing.
 
 Wi-Fi, host name, and the language are the shared core settings. Set them in the setup flow or with
 `POST /api/settings`.
@@ -427,13 +428,13 @@ member `heater` and one object member `printer`. The light and power families do
     "element": {"c": 66.0, "raw_c": 66.4, "valid": true, "age_ms": 40, "fault": null},
     "heater_on": true, "blower_on": true, "foldback": false,
     "dry": {"preset": "pla", "target_c": 55, "hours": 12, "running": false, "left_s": null, "total_s": null},
-    "session_left_s": 28140,
+    "session_left_s": null,
     "purge_left_s": null, "cool_s": null,
     "material": {"name": "ABS", "cls": "abs", "heat": true, "cls_target_c": 45,
                  "job": ["abs"], "job_lock": false, "meta": "ok"},
     "filter": {"used_h": 12.4, "left_h": 287.6, "life_h": 300, "due": false, "persist_ok": true},
-    "fault": {"code": null, "seq": null, "persist_ok": true,
-              "clear": {"ready": false, "block": "off", "wait_s": null, "ack": false}},
+    "fault": {"code": null, "seq": null, "persist_ok": false,
+              "clear": {"ready": false, "block": null, "wait_s": null, "ack": false}},
     "leds": {"auto": "on", "on": "off", "dry": "off", "power": "blink2"},
     "boot_id": 17, "seq": 1234,
     "point": {"s": 1234, "c": 41.2, "e": 66.0, "t": 45, "f": 3}
@@ -473,9 +474,9 @@ member `heater` and one object member `printer`. The light and power families do
 | `target.shared_c`, `target.class_c` | number or null | Inputs of the effective target. |
 | `chamber`, `element` | object | `c` calibrated °C, `raw_c` unadjusted °C, `valid`, `age_ms`, `fault` (`open`, `short`, `adc`, `bound`, or null). |
 | `heater_on`, `blower_on` | boolean | Applied output, not requested output. |
-| `foldback` | boolean | Element foldback suspends heating. |
+| `foldback` | boolean | Always false. Kept for the UI shape; the element foldback was removed because the self-limiting PTC and the bonded thermal cutoff cover it. |
 | `dry` | object | Preset `pla`, `petg`, or `custom`, `target_c`, `hours`, `running`, `left_s`, `total_s`. |
-| `session_left_s` | number or null | Session seconds left. |
+| `session_left_s` | number or null | Always null. Kept for the UI shape; the forced-heating session cap was removed. |
 | `purge_left_s` | number or null | Purge seconds left. |
 | `cool_s` | number or null | Cooldown seconds elapsed. |
 | `material.name` | string | Resolved material, empty when unknown. |
@@ -485,10 +486,10 @@ member `heater` and one object member `printer`. The light and power families do
 | `material.job_lock` | boolean | A filter-only class was seen in this job. |
 | `material.meta` | string | `ok`, `none`, `unknown`, `unconfirmed`, `old_relay`, or `missing`. |
 | `filter` | object | `used_h`, `left_h`, `life_h`, `due`, `persist_ok`. Null hours mean unknown. |
-| `fault.code` | string or null | Latest latched fault code from the table below. |
+| `fault.code` | string or null | Latest latched fault code from the table below. The latch is in RAM only. |
 | `fault.seq` | number or null | Fault sequence. |
-| `fault.persist_ok` | boolean | The latest latch commit succeeded. |
-| `fault.clear` | object | `ready`, `block` (string or null), `wait_s` (number or null), `ack`. |
+| `fault.persist_ok` | boolean | Always false: a fault is never written to NVS. |
+| `fault.clear` | object | Fixed `{"ready":false,"block":null,"wait_s":null,"ack":false}`. Kept for the UI shape; Off clears the fault. |
 | `leds` | object | `auto`, `on`, `dry`, `power`, each `off`, `on`, `blink1`, or `blink2`. |
 | `boot_id` | number | Boot identifier. A change resets graph history. |
 | `seq` | number | Sequence of `point.s`. |
@@ -513,17 +514,21 @@ member `heater` and one object member `printer`. The light and power families do
 | `cmd` | Arguments | Admission |
 |---|---|---|
 | `heater_mode` | `mode`: `auto`, `on`, `dry`; optional `rearm: true` | 409 during OTA, with a latched fault, or when the mode is not implemented. |
-| `heater_enable` | `on`: boolean | Off always stops heat and preserves required cooling. |
+| `heater_enable` | `on`: boolean | On enables the selected mode. Off is the Off path: heater off, lease cancelled, `enabled` false, Dry cancelled, RAM fault cleared, and `selected` kept. |
 | `drying_start` | none | Requires Dry mode, a nonzero custom time for `custom`, and no latched fault. Repeated start is idempotent. |
 | `drying_stop` | none | Cancels the timer and starts cooldown. |
 | `filter_reset` | none | Commits a new replacement baseline. |
-| `fault_clear` | optional `ack: true` | Requires off mode, both sensors valid and below 40 °C for 30 s, and no off-state heating trend. `ack` is additionally required for `welded`. |
+| `fault_clear` | optional `ack` boolean | Alias for Off with the same order and result. `ack` is accepted and ignored. |
 | `printer_scan` | none | Uses the shared printer owner. |
 | `printer_refresh` | none | Requests one full report, subject to its rate limit. |
 | `printer_disconnect` | none | Removes the binding through `POST /api/settings {"printer":{"source":"none"}}`. |
 
 Probe command names (`led`, `blower`, `heater`, `stop`) are removed from the full firmware. They return 404 with the
 error text "command is not available in this firmware". They do not control an output beside the thermostat.
+
+After the actual heater-off time the blower keeps running for a fixed 60 s, then stops unless filter demand keeps it
+on longer. A sensor, staleness, lease, OTA, or readiness stop starts the same postrun. Temperatures do not change the
+deadline.
 
 Result conventions are unchanged from the probe section: 200 complete, 202 pending, 400 invalid, 409 inhibited,
 conflict, or OTA, 503 unavailable. Failure bodies keep `{"ok":false,"error":"..."}`.
@@ -547,16 +552,15 @@ The response buffer is static and bounded.
 `GET /api/heater/faults` returns the newest 10 records, newest first.
 
 ```json
-{"boot_id":17,"persist_ok":true,
- "faults":[{"seq":42,"code":"not_warming","boot":16,"up_s":5421,"mode":"auto",
+{"boot_id":17,"persist_ok":false,
+ "faults":[{"seq":42,"code":"sensor_open","boot":16,"up_s":5421,"mode":"auto",
             "target_c":45,"ch_c":38.1,"el_c":71.9,"ch_ok":true,"el_ok":true,
-            "heat":false,"air":true,
-            "m":{"ch_rise":{"v":0.4,"ok":true},"on_s":60}}]}
+            "heat":false,"air":true,"m":{}}]}
 ```
 
-Members per entry: `seq`, `code`, `boot`, `up_s`, `mode`, `target_c`, `ch_c`, `el_c`, `ch_ok`, `el_ok`, `heat`,
-`air`, and `m`. `m` holds detector measurements; a value is `{"v":number,"ok":boolean}`. `persist_ok` is false when
-the latest fault record commit failed. There is no invented wall-clock timestamp.
+The last 10 records and the live latch live in RAM only; they clear at restart and nothing is written to NVS. Members
+per entry: `seq`, `code`, `boot`, `up_s`, `mode`, `target_c`, `ch_c`, `el_c`, `ch_ok`, `el_ok`, `heat`, `air`, and
+`m`. `m` is the fixed empty object `{}`. `persist_ok` is always false. There is no invented wall-clock timestamp.
 
 ## Frozen enum strings
 
@@ -573,7 +577,9 @@ Inhibit (`heater.inhibit`): `not_ready`, `sensor`, `strap`, `timer`, `watchdog`,
 `material_unknown`, `old_relay`, `unconfirmed`, `job_lock`, `target_zero`, `no_printer`.
 
 Fault (`heater.fault.code`): `cutoff`, `overtemp`, `sensor_open`, `sensor_short`, `sensor_adc`, `stale`, `lease`,
-`driver`, `failed_heater`, `not_warming`, `welded`, `latch_unreadable`, `owner`.
+`driver`, `failed_heater`, `not_warming`, `welded`, `latch_unreadable`, `owner`. Only `sensor_open`, `sensor_short`,
+`sensor_adc`, `stale`, `lease`, `driver`, and `owner` are generated now. The other values keep their numbers for old
+records and clients and are never generated.
 
 Material class: `pla`, `petg`, `tpu`, `abs`, `asa`, `pc`, `pa`, `other`.
 
@@ -594,12 +600,92 @@ checks the firmware name arrays against this list.
 | `heater.dry.custom_h` | integer 0-99 h | 12 |
 | `heater.classes.<cls>` | object `{heat:boolean, target_c:30-60}` for the eight class names | table of system contract 2.2 |
 | `heater.purge_s` | integer 0-1800 s | 300 |
-| `heater.session_h` | integer 1-24 h | 8 |
+| `heater.session_h` | integer 1-24 h, stored for old records | 8 |
 | `heater.filter_life_h` | integer 1-5000 h | 300 |
 | `heater.off_chamber_c` | number -5 to +5 °C | 0 |
 | `heater.off_element_c` | number -5 to +5 °C | 0 |
+
+`heater.session_h` stays in the stored record and in the document so an old record loads, but it is never used. A
+stored record that contains `session_h` still loads. Only a native patch that changes it is refused with 400 and the
+error `session_h is not supported`; an unchanged value or an absent member is accepted.
 
 The shared `printer` section accepts the source `bambu` or `none` only. A patch with `source` `ha` or `ddp` is
 rejected. The heater record limit is 3072 bytes; the HTTP body limit stays 4096 bytes. Active mode, enable state,
 levels, timers, graph samples, and the material cache are never persisted. Changing the Dry preset or custom values
 while drying runs returns 409.
+
+# Integrated heater routes and transports
+
+The integrated heater build keeps the probe routes above and adds the native heater routes. All responses are
+`application/json` with `Cache-Control: no-store`. The existing conventions apply: 200 complete, 202 pending,
+400 invalid, 409 inhibited or during OTA (amendment U13), 503 unavailable.
+
+## GET /api/heater/history?after=&limit=
+
+Returns one graph page. `after` is the last sequence the client has (default 0). `limit` is 1 to 120 (default 120);
+a larger value is a 400.
+
+```json
+{"boot_id":7,"interval_s":1,"next":124,"lost":false,
+ "points":[{"s":123,"c":381,"e":512,"t":550,"f":3}]}
+```
+
+Temperatures are deci-degrees; `-32768` is a gap. `f` bit 0 is the applied heater and bit 1 the applied blower.
+A complete document is sent, or an error; never a partial page. A missing owner adapter is a 503.
+
+## GET /api/heater/faults
+
+Returns the RAM-only last-10 fault list of the native Fault history section. The document is `{"boot_id",
+"persist_ok", "faults"}`, `persist_ok` is always false, and each entry carries `m: {}`.
+
+## Commands
+
+| Name | Arguments | Mapping |
+|---|---|---|
+| `heater_mode` | `mode`: `auto`, `on`, `dry`, `off`; optional `rearm` boolean | `breath_control_request` with `BREATH_CMD_MODE` |
+| `heater_enable` | `on`: boolean | `BREATH_CMD_ENABLE` |
+| `drying_start` | none | `BREATH_CMD_DRYING_START` |
+| `drying_stop` | none | `BREATH_CMD_DRYING_STOP` |
+| `filter_reset` | none | `BREATH_CMD_FILTER_RESET` |
+| `fault_clear` | optional `ack` boolean | `BREATH_CMD_FAULT_CLEAR` as the Off alias; `ack` is ignored |
+
+Every command rejects unknown and duplicate members and malformed types with 400. OTA admission returns 409.
+
+## Legacy `/ws` scope (amendment L1)
+
+A socket with no subprotocol starts native. A `chat` subprotocol, or the first valid stock root, switches it to the
+legacy format permanently. Legacy sockets receive the `settings` snapshot on connect, a 1 Hz settings push, and the
+in-scope settings writes:
+
+| Key | Mapping |
+|---|---|
+| `set_temp` | `heater.target_c` |
+| `isrunning` | `drying_start` / `drying_stop`; valid in Dry |
+| `work_mode` | mode request 1 Auto, 2 On, 3 Dry |
+| `work_on` | enable request |
+
+`work_mode` and `work_on` become one mode request. The mode is `work_mode` when present, else the current selected
+mode. The enabled state is `work_on` when present, else the current enabled state, so a mode write never turns heat
+on by itself. A frame with `work_on:false` and `isrunning:1` is refused before any side effect with the unsupported
+response below.
+
+These stock writes are refused without a side effect and answer `{"response":{"type":"settings","ok":false}}`:
+`filtertemp`, `hotbedtemp`, `filament_temp`, `filament_timer`, `filament_drying_mode`, `language`, `printer_type`,
+`reset`, and `factory_reset`. Their values are not validated first. The `wifi`, `sta`, `ap`, `printer`, and `ha` roots
+are out of scope and answer the same envelope with their own root name.
+
+The snapshot keeps the read-only keys, adds `language` and the running app version as `fw_version` (G-E3), and keeps
+`ptc_heater_status` only while a heater fault is latched (G-E5).
+
+## Home Assistant topics
+
+The shared MQTT client publishes `panda_breath/<MAC12>/state`, `/command`, and `/availability` with an uppercase
+MAC. State keeps the stock flat keys (`work_on`, `mode`, `filament_drying_mode`, `target_temp`, `filter_temp`,
+`heater_temp`, `custom_temp`, `custom_timer`, `drying_running`, `chamber_temp`, `drying_remaining_min`,
+`printer_sn`, `printer_bind`, `printer_ip`, `printer_name`) and adds a nested `heater` object. Discovery uses the
+stock paths `homeassistant/<component>/panda_breath_<MAC12>/<state key>/config` and the added entities under the
+same device. The device-based discovery document is suppressed for the heater family. No directly writable heater
+or blower switch is published, and retained commands are ignored.
+
+Deferred: HA switch payloads, HA settings commands, the missing HA entities, stock HA printer fields,
+chat-on-connect, and the firmware-level light regression proof.

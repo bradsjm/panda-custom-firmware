@@ -1,21 +1,22 @@
 /*
  * Host tests for products/breath/main/breath_control_logic.c.
  *
- * Contract under test: contract.md sections 6.3, 6.4, 7.2, 8, and 10 slice 2. The suite covers every state
+ * Contract under test: contract.md sections 6.3, 6.4, 7.2, 8, and 10 slice 2. The suite covers every probe state
  * transition, the LED and blower limits, the 120000 ms heater pulse (probe 0.2), the target stop, the one-pulse-per-
- * boot rule, the 80 C boundary on either channel, an open and a short on either sensor, a stale sample, no deadline
- * extension by a second request, the 30 s blower test bound, the heater post-run of 30 s minimum that ends at 40 C and
- * lasts 300 s at most, operator stop, OTA cancellation, expired commands, and completion-slot generations.
+ * boot rule, an open and a short on either sensor, a stale sample, no deadline extension by a second request, the
+ * 30 s blower test bound, the pulse post-run that ends at 40 C and lasts 300 s at most, operator stop, OTA
+ * cancellation, expired commands, and completion-slot generations. There is no software temperature cutoff: the
+ * bonded thermal cutoff, the self-limiting PTC, and the fuse cover the element.
  *
- * Defect it detects: a state that lets a second test start, a pulse that can be run twice, a cutoff that uses the
- * colder estimate or only one sensor, an abort that leaves the heater level high, a deadline that a later request
- * can extend, a blower test that outlives 30 s, a post-run that stops while the element is hot or outlives 300 s, a
- * target that does not stop the heater, OTA that restores a test or replenishes the pulse, an expired request
- * that still changes an output, or a reused completion slot that returns another request's result.
+ * Defect it detects: a state that lets a second test start, a pulse that can be run twice, an abort that leaves the
+ * heater level high, a deadline that a later request can extend, a blower test that outlives 30 s, a post-run that
+ * stops while the element is hot or outlives 300 s, a target that does not stop the heater, OTA that restores a
+ * test or replenishes the pulse, an expired request that still changes an output, or a reused completion slot that
+ * returns another request's result.
  *
  * Why no stronger test covers it: the SSR, the TRIAC, the NTCs, and the 1 ms timer cannot be exercised from the
- * host. This suite proves the decisions and deadlines the owner executes. Relay polarity, airflow, interrupt
- * latency, and the physical cutoff remain hardware checks.
+ * host. This suite proves the decisions and deadlines the probe state machine executes. Relay polarity, airflow,
+ * interrupt latency, and the physical thermal cutoff remain hardware checks.
  */
 #include <math.h>
 #include <stdbool.h>
@@ -362,75 +363,6 @@ static void test_one_pulse_per_boot(void)
     CHECK(s.logic.pulse_consumed);
     CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 1000, false).status == BREATH_STATUS_CONFLICT);
     CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 1000, false).reason == BREATH_REASON_PULSE_CONSUMED);
-}
-
-static void test_cutoff_boundary_and_hotter_estimate(void)
-{
-    sim_t s;
-    breath_adc_input_t input;
-    breath_ntc_sample_t sample;
-
-    /* The conversion makes the 33 kOhm estimate the hotter one for the same calibrated voltage. */
-    memset(&input, 0, sizeof(input));
-    input.channel = (uint8_t)BREATH_ADC_ROLE_ELEMENT;
-    input.gpio = (uint8_t)BREATH_ADC_ROLE_ELEMENT;
-    input.read_ok = true;
-    input.calibration_ok = true;
-    input.raw_valid = true;
-    input.raw = 0x800u;
-    input.mv_valid = true;
-    input.mv = 1650u;
-    breath_ntc_convert(&input, &sample);
-    CHECK(sample.conservative_ok);
-    CHECK(sample.temperature_33000_c > sample.temperature_82000_c);
-    CHECK(sample.conservative_temperature_c == sample.temperature_33000_c);
-
-    sim_init(&s);
-    start_pulse(&s, 10000);
-    s.inputs.ntc[BREATH_ADC_ROLE_ELEMENT].conservative_temperature_c = 79.999;
-    sim_advance_to(&s, 600000u);
-    sim_step(&s);
-    CHECK(s.heater && s.logic.state == BREATH_OUTPUT_HEATER_PULSE);
-    s.inputs.ntc[BREATH_ADC_ROLE_ELEMENT].conservative_temperature_c = 80.0;
-    sim_advance_to(&s, 620000u);
-    sim_step(&s);
-    CHECK(!s.heater && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
-    CHECK(s.logic.test.outcome == BREATH_OUTCOME_ABORTED);
-    CHECK(s.logic.test.stop_reason == BREATH_STOP_ELEMENT_HOT);
-    CHECK(s.logic.last_stop == BREATH_STOP_ELEMENT_HOT);
-    CHECK(s.logic.test.have_heater_off);
-    /* The element stays at 80 C, so the post-run runs to its 300 s maximum. */
-    sim_advance_to(&s, 300619999u);
-    sim_step(&s);
-    CHECK(s.blower && s.logic.state == BREATH_OUTPUT_HEATER_POSTRUN);
-    sim_advance_to(&s, 300620000u);
-    sim_step(&s);
-    CHECK(!s.blower && s.logic.state == BREATH_OUTPUT_LOCKED);
-    CHECK(sim_request(&s, BREATH_REQUEST_HEATER, 0, 1000, false).reason == BREATH_REASON_LOCKED);
-    CHECK(sim_request(&s, BREATH_REQUEST_LED, 4, 1000, false).reason == BREATH_REASON_LOCKED);
-}
-
-/*
- * Contract: a heater pulse stops at 80 C on either thermistor, whichever role it has. Defect: the cutoff reads one fixed
- * channel, so heat on the other channel goes unseen; probe 0.1.0 watched channel 1 while the element proved to be
- * channel 0 on hardware (2026-11-21). Why no stronger test: test_cutoff_boundary_and_hotter_estimate heats only the
- * element channel.
- */
-static void test_cutoff_on_either_channel(void)
-{
-    unsigned channel; /* Channel that heats. */
-
-    for (channel = 0; channel < 2u; channel++) {
-        sim_t s;
-
-        sim_init(&s);
-        start_pulse(&s, 10000);
-        s.inputs.ntc[channel].conservative_temperature_c = 80.0;
-        sim_advance_to(&s, 600000u);
-        sim_step(&s);
-        CHECK(!s.heater);
-        CHECK(s.logic.test.stop_reason == BREATH_STOP_ELEMENT_HOT);
-    }
 }
 
 static void test_open_and_short_on_either_sensor(void)
@@ -824,8 +756,6 @@ int main(void)
     RUN(test_target_and_cooldown);
     RUN(test_isr_heater_off_reconciles);
     RUN(test_one_pulse_per_boot);
-    RUN(test_cutoff_boundary_and_hotter_estimate);
-    RUN(test_cutoff_on_either_channel);
     RUN(test_open_and_short_on_either_sensor);
     RUN(test_stale_sample);
     RUN(test_no_deadline_extension);

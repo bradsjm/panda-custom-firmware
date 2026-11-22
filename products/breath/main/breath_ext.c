@@ -1,8 +1,8 @@
 /**
- * Panda Breath extension hooks other than the probe route and the commands: startup stages, settings rejection,
- * empty state and Home Assistant additions, and the OTA handshake. The heater product has no product settings and
- * no Home Assistant entities.
- * Owner: Breath product. Contract: contract.md sections 6.6, 7.3, and 10 slice 3, amendments A5 and A7.
+ * Panda Breath extension hooks other than the probe route and the commands: startup stages, the shared printer
+ * settings with the heater settings member, empty state and Home Assistant additions, and the OTA handshake. The
+ * heater family accepts the Bambu or none source and no light, power, Touch, or probe root member.
+ * Owner: Breath product. Contract: system contract 6.6, 7.1, and 10.3, amendments A5 and A7.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -16,15 +16,19 @@
 
 #include "pd.h"
 #include "pd_ext.h"
+#include "pd_printer_settings.h"
+
+#include "breath_native_json.h"
 
 #include "breath_control.h"
+#include "breath_settings.h"
 
 /** Log tag of the extension hooks. */
 static const char *TAG = "breath_ext";
 
 /** Root settings members that belong to another product family and are never valid here. */
 static const char *const k_foreign_members[] = {
-    "light", "source", "printer", "pwr", "power", "touch", "heater", "probe",
+    "light", "pwr", "power", "touch", "probe",
 };
 
 void pd_ext_start(pd_ext_start_stage_t stage)
@@ -41,6 +45,12 @@ void pd_ext_start(pd_ext_start_stage_t stage)
         }
         break;
     case PD_EXT_START_NETWORK_READY:
+        /* The shared printer modules own the transport; the relay path is the normal case (amendment R2). */
+        err = pd_printer_start();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "printer start failed: %s", esp_err_to_name(err));
+        }
+        break;
     case PD_EXT_START_LATE:
     case PD_EXT_START_SAFE:
     default:
@@ -51,17 +61,24 @@ void pd_ext_start(pd_ext_start_stage_t stage)
 
 void pd_ext_apply_printer(uint32_t mask)
 {
-    (void)mask; /* The heater family has no printer. */
+    if ((mask & (PD_CHG_SOURCE | PD_CHG_PRINTER)) != 0u) {
+        pd_printer_apply(mask);
+    }
 }
 
 void pd_ext_apply(uint32_t mask)
 {
-    (void)mask; /* No product setting changes at runtime. */
+    (void)mask; /* The owner copies settings every pass; no module holds a settings copy. */
 }
 
 void pd_ext_settings_defaults(pd_settings_t *settings)
 {
-    (void)settings; /* No product settings. */
+    if (settings != NULL) {
+        /* The printer link is the source of the filament data, so a new record selects Bambu with SSDP following. */
+        settings->printer.source = PD_SRC_BAMBU;
+        settings->printer.auto_address = true;
+        breath_settings_defaults(&settings->heater);
+    }
 }
 
 bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *settings, const pd_settings_t *before,
@@ -69,10 +86,10 @@ bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *setting
 {
     size_t i; /* Forbidden-member index. */
 
-    (void)stage;
-    (void)settings;
     (void)before;
-    (void)load;
+    if (settings == NULL) {
+        return false;
+    }
     if (root == NULL) {
         return true;
     }
@@ -82,52 +99,61 @@ bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *setting
             return false;
         }
     }
-    return true;
+    if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
+        /* Bambu or none only: Home Assistant snapshots and DDP are light sources (system contract 7.1). */
+        return pd_printer_settings_patch_nested(settings, root, PD_PRINTER_SRC_HEATER, error, error_len);
+    }
+    /* Only a "heater" member enters the heater codec; every other core member belongs to another hook stage. */
+    if (cJSON_GetObjectItemCaseSensitive(root, "heater") == NULL) {
+        return true;
+    }
+    return load ? breath_settings_patch_load(&settings->heater, root, error, error_len)
+                : breath_settings_patch(&settings->heater, root, error, error_len);
 }
 
 bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_settings_t *settings,
                           bool credentials)
 {
-    (void)stage;
-    (void)root;
-    (void)settings;
-    (void)credentials;
-    return true; /* No product settings. */
+    if (root == NULL || settings == NULL) {
+        return false;
+    }
+    if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
+        return pd_printer_settings_json(root, settings, credentials);
+    }
+    return breath_settings_json(root, &settings->heater);
 }
 
 uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b)
 {
-    (void)a;
-    (void)b;
-    return 0u;
+    if (a == NULL || b == NULL) {
+        return PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HEATER;
+    }
+    return pd_printer_settings_diff(a, b) |
+           (breath_settings_diff(&a->heater, &b->heater) != 0u ? PD_CHG_HEATER : 0u);
 }
 
 bool pd_ext_settings_migrate(pd_settings_t *settings)
 {
-    (void)settings;
-    return false; /* No product settings to fix. */
+    return settings != NULL && breath_settings_migrate(&settings->heater);
 }
 
 void pd_ext_settings_reset(pd_settings_t *settings)
 {
-    (void)settings; /* No product settings. */
+    if (settings != NULL) {
+        breath_settings_defaults(&settings->heater);
+    }
 }
 
 esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *serial, const char *ip, bool *changed)
 {
-    (void)candidate;
-    (void)serial;
-    (void)ip;
-    if (changed != NULL) {
-        *changed = false;
-    }
-    return ESP_ERR_INVALID_STATE; /* The heater family has no printer binding. */
+    return pd_printer_settings_printer_ip(candidate, serial, ip, changed);
 }
 
 void pd_ext_state_status_capture(pd_ext_state_capture_t *out)
 {
     if (out != NULL) {
         out->reserved = 0u;
+        breath_control_snapshot(&out->snapshot);
     }
 }
 
@@ -135,6 +161,7 @@ void pd_ext_state_frame_capture(pd_ext_state_capture_t *out)
 {
     if (out != NULL) {
         out->reserved = 0u;
+        breath_control_snapshot(&out->snapshot);
     }
 }
 
@@ -142,6 +169,7 @@ void pd_ext_state_printer_capture(pd_ext_state_capture_t *out)
 {
     if (out != NULL) {
         out->reserved = 0u;
+        breath_control_snapshot(&out->snapshot);
     }
 }
 
@@ -149,30 +177,37 @@ void pd_ext_state_relay_capture(pd_ext_state_capture_t *out)
 {
     if (out != NULL) {
         out->reserved = 0u;
+        breath_control_snapshot(&out->snapshot);
     }
 }
 
 bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
                                int64_t now_us)
 {
-    (void)root;
-    (void)settings;
-    (void)capture;
-    (void)now_us;
-    return true;
+    pd_printer_snapshot_t printer; /* Shared printer snapshot. */
+    pd_relay_status_t relay;       /* Sharing status of this device. */
+
+    if (root == NULL || settings == NULL || capture == NULL) {
+        return false;
+    }
+    pd_printer_get(&printer);
+    pd_relay_status(&relay);
+    return breath_native_printer_json(root, settings, &capture->snapshot, &printer, &relay, now_us);
 }
 
 bool pd_ext_state_json(cJSON *root, pd_ext_state_capture_t *capture)
 {
-    (void)root;
-    (void)capture;
-    return true;
+    if (root == NULL || capture == NULL) {
+        return false;
+    }
+    return breath_native_heater_json(root, &capture->snapshot);
 }
 
 void pd_ext_ha_printer_capture(pd_ext_ha_capture_t *out)
 {
     if (out != NULL) {
         out->reserved = 0u;
+        breath_control_snapshot(&out->snapshot);
     }
 }
 
@@ -181,25 +216,8 @@ void pd_ext_ha_capture(pd_ext_ha_capture_t *out, const pd_settings_t *settings)
     (void)settings;
     if (out != NULL) {
         out->reserved = 0u;
+        breath_control_snapshot(&out->snapshot);
     }
-}
-
-bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture)
-{
-    (void)root;
-    (void)settings;
-    (void)capture;
-    return true; /* No Home Assistant heater entities. */
-}
-
-bool pd_ext_ha_printer_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
-                            const char *last_event)
-{
-    (void)root;
-    (void)settings;
-    (void)capture;
-    (void)last_event;
-    return true;
 }
 
 char *pd_ext_ha_logo_state(void)
@@ -215,44 +233,6 @@ bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components,
     (void)settings;
     (void)removal_stubs;
     return true;
-}
-
-bool pd_ext_ha_command(const char *suffix, const char *payload, size_t len)
-{
-    (void)suffix;
-    (void)payload;
-    (void)len;
-    return false;
-}
-
-bool pd_ext_ha_input(const char *suffix, const char *payload, size_t len, bool retained)
-{
-    (void)suffix;
-    (void)payload;
-    (void)len;
-    (void)retained;
-    return false;
-}
-
-void pd_ext_ha_up(bool up)
-{
-    (void)up;
-}
-
-void pd_ext_ha_availability(bool force)
-{
-    (void)force;
-}
-
-void pd_ext_ha_reset(void)
-{
-}
-
-const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index)
-{
-    (void)stage;
-    (void)index;
-    return NULL;
 }
 
 void pd_ext_ota(bool active)

@@ -2,9 +2,9 @@
 import type { JSX, TargetedSubmitEvent } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
-import { cfg, deviceCfg, deviceState, features, linkDevSection, powerCfg, powerState, screen, st } from '../store';
+import { cfg, deviceCfg, deviceState, features, heaterCfg, heaterState, linkDevSection, powerCfg, powerState, screen, st } from '../store';
 import { saveCfg } from '../api/http';
-import { isPrinterSource, type PowerSnap, type PwrSettings, type Settings, type State, type TouchLimit } from '../api/types';
+import { isPrinterSource, type HeaterSettings, type HeaterSnap, type HeaterState, type PowerSnap, type PwrSettings, type Settings, type State, type TouchLimit } from '../api/types';
 import { cable, circleAlert, circleCheck, eyeOff, house, info, loaderCircle, tag } from '../icons';
 import { lastUpdate, fmtLeft } from '../lib/format';
 import { fmtDur, fmtVal } from '../lib/power';
@@ -47,6 +47,54 @@ const ENTS: { kind: EntKind; name: EntName; only?: 'standalone' | 'connected'; n
   { kind: 'sensor', name: 'e_stage', value: s => s.printer.stage_text || t('unknown') },
 ];
 
+/* One heater state as the entity values read it: the heater member and the printer member. */
+type HeaterView = HeaterSnap & Pick<HeaterState, 'printer'>;
+/* The 39 heater entities that HA discovery creates (system contract 9), in discovery order: kind, name, and the
+ * current value from the heater state and settings. Buttons have no value. A null reading is unavailable. */
+const HENTS: [EntKind, Key, ((h: HeaterView, c: HeaterSettings) => string)?][] = [
+  /* Stock entities. */
+  ['sensor', 'he_chamber', h => (h.chamber.c === null ? t('unavail') : `${h.chamber.c} °C`)],
+  ['switch', 'he_work_on', h => onOff(h.enabled)],
+  ['select', 'he_work_mode', h => t(MODE_KEYS[h.mode])],
+  ['select', 'he_dry_mode', (_h, c) => (c.heater.dry.preset === 'custom' ? t('hd_custom') : c.heater.dry.preset.toUpperCase())],
+  ['number', 'he_target', (_h, c) => `${c.heater.target_c} °C`],
+  ['number', 'he_ftrig', (_h, c) => `${c.heater.filter_trig_c} °C`],
+  ['number', 'he_htrig', (_h, c) => `${c.heater.heat_trig_c} °C`],
+  ['number', 'he_custom_c', (_h, c) => `${c.heater.dry.custom_c} °C`],
+  ['number', 'he_custom_h', (_h, c) => `${c.heater.dry.custom_h} h`],
+  ['sensor', 'he_dry_left', h => (h.dry.left_s === null ? t('unavail') : fmtDur(h.dry.left_s))],
+  ['switch', 'he_dry_run', h => onOff(h.dry.running)],
+  ['sensor', 'he_pr_sn', (_h, c) => c.printer.serial || t('unavail')],
+  ['sensor', 'he_pr_bind', (_h, c) => onOff(c.source === 'bambu')],
+  ['sensor', 'he_pr_ip', (_h, c) => c.printer.ip || t('unavail')],
+  ['sensor', 'he_pr_name', (_h, c) => c.printer.name || t('unavail')],
+  /* Added entities. */
+  ['sensor', 'he_element', h => (h.element.c === null ? t('unavail') : `${h.element.c} °C`)],
+  ['sensor', 'he_eff', h => (h.target.eff_c === null ? t('unavail') : `${h.target.eff_c} °C`)],
+  ['sensor', 'he_op', h => h.op],
+  ['sensor', 'he_inhibit', h => h.inhibit ?? 'none'],
+  ['sensor', 'he_material', h => h.material.name || t('unavail')],
+  ['sensor', 'he_class', h => h.material.cls],
+  ['sensor', 'he_f_used', h => (h.filter.used_h === null ? t('unavail') : `${h.filter.used_h} h`)],
+  ['sensor', 'he_f_left', h => (h.filter.left_h === null ? t('unavail') : `${h.filter.left_h} h`)],
+  ['sensor', 'he_purge_left', h => (h.purge_left_s === null ? t('unavail') : fmtDur(h.purge_left_s))],
+  ['sensor', 'he_fault', h => h.fault.code ?? 'none'],
+  ['binary', 'he_heat_on', h => onOff(h.heater_on)],
+  ['binary', 'he_air_on', h => onOff(h.blower_on)],
+  ['binary', 'he_f_due', h => onOff(h.filter.due)],
+  ['binary', 'he_fault_on', h => onOff(h.fault.code !== null)],
+  ['binary', 'he_link_bad', h => onOff(h.printer.link !== 'live')],
+  ['binary', 'he_sensor_bad', h => onOff(!h.chamber.valid || !h.element.valid)],
+  ['binary', 'he_persist_bad', h => onOff(!h.filter.persist_ok)],
+  ['number', 'he_f_life', (_h, c) => `${c.heater.filter_life_h} h`],
+  ['number', 'he_purge', (_h, c) => `${c.heater.purge_s} s`],
+  ['button', 'he_f_reset'],
+  ['button', 'he_f_clear'],
+  ['button', 'he_restart'],
+];
+
+/* The mode word of each heater state. */
+const MODE_KEYS = { auto: 'hm_auto', on: 'hm_on', dry: 'hm_dry', off: 'off' } as const;
 /* Returns the on or off word for a switch value. */
 const onOff = (v: boolean): string => t(v ? 'on' : 'off');
 /* Returns the value of a Touch limit entity: the limit in °C, or with check set the on or off word of its Touch switch.
@@ -62,7 +110,7 @@ const PENTS: [EntKind, Key, ((p: PowerSnap, c: PwrSettings) => string)?][] = [
   ['sensor', 'm_v', p => fmtVal(p.meter.voltage_v, 1, 'V')],
   ['sensor', 'm_a', p => fmtVal(p.meter.current_a, 3, 'A')],
   ['sensor', 'm_w', p => fmtVal(p.meter.power_w, 1, 'W')],
-  ['sensor', 'm_hz', p => fmtVal(p.meter.frequency_hz, 2, 'Hz')],
+  ['sensor', 'm_hz', p => fmtVal(p.meter.frequency_hz, 1, 'Hz')],
   ['sensor', 'm_kwh', p => fmtVal(p.meter.energy_kwh, 3, 'kWh')],
   ['number', 'cd_dur_e', (_p, c) => c.countdown_s + ' s'],
   ['sensor', 'cd_left', p => (p.countdown_left_s === null ? t('unavail') : fmtDur(p.countdown_left_s))],
@@ -203,7 +251,7 @@ export function HomeAssistant(): JSX.Element | null {
 
   /* s, c: the core state and settings documents; ls, lc: the light views; ps, pc: the power views. */
   const s = deviceState.value, c = deviceCfg.value;
-  const ls = st.value, lc = cfg.value, ps = powerState.value, pc = powerCfg.value;
+  const ls = st.value, lc = cfg.value, ps = powerState.value, pc = powerCfg.value, hs = heaterState.value, hc = heaterCfg.value;
   if (!s || !c) return null;
   /* broker: the broker address with port; age: the age of the last printer status; srcText: the source line. */
   const broker = `${c.ha.host}:${c.ha.port}`;
@@ -231,7 +279,7 @@ export function HomeAssistant(): JSX.Element | null {
    * next to the cause; a failed save request is no broker problem and gets no list. */
   const brokerBad = !m.text && line.tone === 'bad';
   /* n: the number of discovered entities. */
-  const n = __PD_FAMILY__ === 'power' && pc ? PENTS.length : ents.length;
+  const n = __PD_FAMILY__ === 'power' && pc ? PENTS.length : __PD_FAMILY__ === 'heater' ? HENTS.length : ents.length;
   return (
     <section class="screen" data-screen="ha" aria-labelledby="h-ha" hidden={screen.value !== 'ha'}>
       <h1 id="h-ha">{t('nav_ha')}</h1>
@@ -240,7 +288,7 @@ export function HomeAssistant(): JSX.Element | null {
           ? (
             <div class="note info">
               <Icon i={info} />
-              <div><p><b>{t('ha_n_off_t')}</b></p><p>{t('ha_n_off_p')}</p></div>
+              <div><p><b>{t('ha_n_off_t')}</b></p><p>{t(__PD_FAMILY__ === 'heater' ? 'ha_n_off_p_heater' : __PD_FAMILY__ === 'power' ? 'ha_n_off_p_power' : 'ha_n_off_p')}</p></div>
             </div>
           )
           : s.ha.connected
@@ -425,6 +473,18 @@ export function HomeAssistant(): JSX.Element | null {
                     <span class="kind">{t(`k_${kind}`)}</span>
                     <b>{t(name)}</b>
                     <span class="v">{s.ha.connected && v ? v(ps.power, pc.pwr) : ''}</span>
+                  </li>
+                ))}
+              </ul>
+            )
+            : __PD_FAMILY__ === 'heater' && c.ha.discovery
+            ? (
+              <ul class="ents">
+                {HENTS.map(([kind, name, v]) => (
+                  <li key={name}>
+                    <span class="kind">{t(`k_${kind}`)}</span>
+                    <b>{t(name)}</b>
+                    <span class="v">{s.ha.connected && hs && hc && v ? v({ ...hs.heater, printer: hs.printer }, hc) : ''}</span>
                   </li>
                 ))}
               </ul>

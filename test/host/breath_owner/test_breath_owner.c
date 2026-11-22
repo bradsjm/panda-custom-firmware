@@ -1,0 +1,1087 @@
+/*
+ * Host tests for the Breath owner pass, the fixed blower postrun, the 100 ms heater lease, and the ISR record
+ * reconciliation (products/breath/main/breath_control_logic.c, breath_owner_* and breath_lease_*).
+ *
+ * Contract under test: the simplified owner of system contract 2 and 3. The owner starts in Auto and enabled. Auto
+ * heats only with a live active print and five healthy seconds of fresh data. A mode request honors its enable
+ * value. The heater arms only after 500 ms of applied blower and a valid lease. The blower runs for heat, for
+ * filter demand, and for a fixed 60 s after the actual heater-off time. Faults are RAM only, hold their first
+ * cause, and need Off before the next operation; Off clears them and keeps the selected mode and the running
+ * postrun. There is no software thermal limit, no session cap, and no fault persistence.
+ *
+ * Defect it detects: an arm without the blower pre-run, a postrun that changes with temperature or does not
+ * anchor at the real heater-off time, an Off that loses the selected mode or fails to clear the latch, a mode
+ * request that forces enabled, a session cap or thermal cutoff that returns, a printer hold that still heats, and
+ * a probe output command that still reaches the owner.
+ *
+ * Why no stronger test covers it: the 1 ms GPTimer, the GPIO registers, and the physical SSR cannot run on the
+ * host. This suite proves the pure decision and its ordering; interrupt latency and the bonded thermal cutoff
+ * remain hardware checks.
+ */
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "breath_control_logic.h"
+
+static int g_checks, g_fail;
+
+#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#define RUN(fn) do { int _b = g_fail; fn(); printf("%s %s\n", g_fail == _b ? "ok  " : "FAIL", #fn); } while (0)
+#define REPORT() do { printf("%d checks, %d failed\n", g_checks, g_fail); return g_fail ? 1 : 0; } while (0)
+
+/** Builds one fresh usable sensor view. */
+static breath_sensor_view_t sensor(double c)
+{
+    breath_sensor_view_t v; /* View under construction. */
+
+    memset(&v, 0, sizeof(v));
+    v.valid = true;
+    v.raw_valid = true;
+    v.calibrated_valid = true;
+    v.raw_c = c;
+    v.c = c;
+    v.guard_c = c;
+    v.age_ms = 20;
+    v.fault = BREATH_NTC_FAULT_NONE;
+    v.table_range = BREATH_TABLE_WITHIN;
+    return v;
+}
+
+/** Builds one unusable sensor view with a conversion fault. */
+static breath_sensor_view_t sensor_fault(breath_ntc_fault_t fault)
+{
+    breath_sensor_view_t v; /* View under construction. */
+
+    memset(&v, 0, sizeof(v));
+    v.age_ms = 20;
+    v.fault = fault;
+    v.table_range = BREATH_TABLE_UNKNOWN;
+    return v;
+}
+
+/** Builds the owner inputs with the ABS class enabled and no printer. */
+static breath_owner_inputs_t inputs(double chamber_c, double element_c)
+{
+    breath_owner_inputs_t in; /* Inputs under construction. */
+
+    memset(&in, 0, sizeof(in));
+    in.settings.version = 1u;
+    in.settings.target_c = 55;
+    in.settings.filter_trig_c = 30;
+    in.settings.heat_trig_c = 70;
+    in.settings.purge_s = 300u;
+    in.settings.session_h = 8u;
+    in.settings.filter_life_h = 300u;
+    in.settings.dry.preset = BREATH_DRY_PLA;
+    in.settings.dry.custom_c = 50;
+    in.settings.dry.custom_h = 12u;
+    {
+        int i; /* Class index. */
+        for (i = 0; i < BREATH_MATERIAL_CLASS_COUNT; i++) {
+            in.settings.classes[i].heat = false;
+            in.settings.classes[i].target_c = 40;
+        }
+        in.settings.classes[BREATH_CLASS_ABS].heat = true;
+        in.settings.classes[BREATH_CLASS_ABS].target_c = 45;
+    }
+    in.chamber = sensor(chamber_c);
+    in.element = sensor(element_c);
+    in.printer.bound = false;
+    in.printer.tray_ams = -1;
+    in.printer.tray_slot = -1;
+    in.printer.bed_c = NAN;
+    in.printer.bed_target_c = NAN;
+    in.printer.nozzle_c = NAN;
+    in.printer.nozzle_target_c = NAN;
+    in.printer.chamber_c = NAN;
+    in.printer.meta = BREATH_META_NONE;
+    in.deadline_ready = true;
+    in.watchdog_ready = true;
+    in.driver_ok = true;
+    in.strap_ok = true;
+    in.kill_generation = 1u;
+    return in;
+}
+
+/** Adds a live ABS print with a hot bed to the inputs. */
+static void add_abs_print(breath_owner_inputs_t *in)
+{
+    in->printer.bound = true;
+    in->printer.live = true;
+    in->printer.job_active = true;
+    in->printer.job_gen = 5u;
+    in->printer.bed_c = 80.0f;
+    in->printer.meta = BREATH_META_OK;
+    strcpy(in->printer.material, "ABS");
+    in->printer.phase.state = BREATH_FIELD_FRESH;
+    in->printer.bed.state = BREATH_FIELD_FRESH;
+    in->printer.tray.state = BREATH_FIELD_FRESH;
+    in->printer.material_field.state = BREATH_FIELD_FRESH;
+}
+
+/** Applies the heater and blower effects to a simulated output level set. */
+static void apply(const breath_effects_t *fx, bool *heater, bool *blower)
+{
+    if (fx->heater_set) {
+        *heater = fx->heater_on;
+    }
+    if (fx->blower_set) {
+        *blower = fx->blower_on;
+    }
+}
+
+/** Runs one pass up to the heater arm and checks the blower pre-run rule. */
+static void test_prerun(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u; /* Start at 1 s: zero is the blower-start sentinel. */
+
+    breath_owner_init(&st, now);
+    CHECK(st.selected == BREATH_MODE_AUTO && st.enabled);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(blower);
+    CHECK(!heater);
+
+    now += 499999u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    now += 1u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+    CHECK(fx.heater_set && fx.heater_lease);
+    CHECK(fx.heater_deadline_us <= now + 100000u);
+    CHECK(fx.led_mask_set);
+    CHECK(st.lease.valid);
+
+    /* A thermostat stop must not delay the heater-off effect, and it anchors the fixed postrun at this pass. */
+    st.thermostat.heat_on = false;
+    st.thermostat.last_off_us = now;
+    breath_owner_step(&st, &in, now + 1000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(blower);
+    CHECK(st.postrun_active && st.postrun_start_us == now + 1000u);
+}
+
+/** A stalled owner loses the lease at 100 ms and the owner pass latches the lease fault. */
+static void test_stalled_lease(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+    CHECK(st.lease.expires_us == now + 100000u);
+    CHECK(!breath_lease_expired(&st.lease, now + 99999u));
+    CHECK(breath_lease_expired(&st.lease, now + 100000u));
+
+    /* The owner did not run for 100 ms. The next pass sees the expiry, turns heat off, and latches a fault. */
+    now += 100000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(fx.heater_set && !fx.heater_on);
+    CHECK(st.safety.latched);
+    CHECK(st.safety.fault == BREATH_FAULT_LEASE);
+    CHECK(st.op == BREATH_OP_FAULT);
+    CHECK(st.postrun_active && st.postrun_start_us == now);
+    /* A latched fault refuses every later arm. */
+    now += 1000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+}
+
+/** A late ISR-off record is reconciled at its own time and is never overwritten by a renewed arm. */
+static void test_isr_record(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+    CHECK(fx.heater_reconciled_seq == 0u);
+
+    /* The ISR drove the heater low at this point. The next pass must consume the record and refuse heat. */
+    in.isr_off_seq = 1u;
+    in.isr_off_us = now + 20000u;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(blower);
+    CHECK(st.isr_seq_seen == 1u);
+    CHECK(st.safety.latched);
+    CHECK(st.safety.fault == BREATH_FAULT_STALE);
+    CHECK(st.op == BREATH_OP_FAULT);
+    CHECK(st.postrun_active && st.postrun_start_us == in.isr_off_us); /* Anchored at the physical off time. */
+    /* A later pass with the same record must not re-arm and must not clear the latch. */
+    now += 200000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(st.safety.latched);
+    CHECK(st.safety.fault == BREATH_FAULT_STALE);
+}
+
+/**
+ * A bound printer resumes eligible demand only after five seconds of continuously healthy data. The 60 s report-age
+ * boundary itself is the adapter's (proven in the native suite); this test drives the resulting live flag.
+ */
+static void test_report_age_60s_reconnect_5s(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+    uint64_t live_us;
+
+    add_abs_print(&in);
+    in.printer.meta = BREATH_META_MISSING; /* Filter-only material, so the healthy period is the only gate. */
+    in.printer.material[0] = '\0';
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(!blower); /* Heat is not wanted yet, so the blower has not started. */
+    CHECK(st.healthy_running && st.healthy_since_us == now);
+    live_us = now;
+
+    now = live_us + 4999999u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    now = live_us + 5000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(blower); /* Heat is wanted now; the blower pre-run starts. */
+    CHECK(!heater);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+
+    /* A link loss resets the healthy period. The running postrun keeps the blower applied. */
+    in.printer.live = false;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater && !st.healthy_running);
+    in.printer.live = true;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater && st.healthy_running);
+    live_us = now;
+    now = live_us + 4999999u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    now = live_us + 5000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater); /* The blower already ran during the postrun, so the pre-run is satisfied. */
+}
+
+/** Probe output commands are refused; the probe JSON stays read-only. */
+static void test_probe_commands(void)
+{
+    CHECK(!breath_probe_output_supported(BREATH_REQUEST_LED));
+    CHECK(!breath_probe_output_supported(BREATH_REQUEST_BLOWER));
+    CHECK(!breath_probe_output_supported(BREATH_REQUEST_HEATER));
+    CHECK(breath_probe_output_supported(BREATH_REQUEST_STOP));
+    CHECK(breath_probe_output_supported(BREATH_REQUEST_NONE));
+}
+
+/** Finding S7: an explicit On or Dry start clears the recovered printer error block; Auto still needs rearm. */
+static void test_explicit_start_clears_job_block(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    uint64_t now = 1000000u;
+
+    add_abs_print(&in);
+    in.printer.error = true;
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.policy.job_error_block);
+    /* The printer recovers, but Auto stays behind the job-specific error block until rearm. */
+    in.printer.error = false;
+    breath_owner_step(&st, &in, now + 1000u, &fx);
+    CHECK(st.policy_out.reason == BREATH_REASON_REARM);
+    CHECK(st.policy_out.demand != BREATH_DEMAND_HEAT);
+    /* An explicit On start is a fresh operator choice and clears the block. */
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now + 2000u);
+    CHECK(!st.policy.job_error_block);
+    breath_owner_step(&st, &in, now + 2000u, &fx);
+    CHECK(st.policy_out.demand == BREATH_DEMAND_HEAT && st.policy_out.reason == BREATH_REASON_RISING);
+
+    /* Dry: the explicit drying start clears the block of the same recovered printer. */
+    in.printer.error = true;
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.policy.job_error_block);
+    in.printer.error = false;
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now + 1000u);
+    CHECK(breath_owner_drying_start(&st, 6u, now + 1000u));
+    breath_owner_step(&st, &in, now + 1000u, &fx);
+    CHECK(st.policy_out.demand == BREATH_DEMAND_HEAT);
+}
+
+/** Finding F5: an arm refusal kills the heater only and keeps the postrun; a driver fault latches. */
+static void test_arm_refused(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater && blower);
+    breath_owner_arm_refused(&st, false, now + 1000u);
+    CHECK(!st.heater_cmd && !st.lease.valid);
+    CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_STALE);
+    CHECK(st.postrun_active && st.postrun_start_us == now + 1000u);
+    breath_owner_step(&st, &in, now + 2000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(fx.blower_set && blower); /* The refused arm did not grow into a blower stop. */
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    breath_owner_arm_refused(&st, true, now + 1000u); /* An OTA kill is not a fault. */
+    CHECK(!st.safety.latched);
+    CHECK(st.postrun_active && !st.lease.valid);
+}
+
+/** Finding S4: a driver failure keeps the postrun airflow; only a blower failure needs the all-output fail-off. */
+static void test_driver_fault_keeps_cooling(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater && blower);
+    breath_owner_driver_failed(&st, now + 1000u);
+    CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_DRIVER);
+    CHECK(st.postrun_active && st.postrun_start_us == now + 1000u);
+    breath_owner_step(&st, &in, now + 2000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(fx.blower_set && blower); /* A heater or LED driver failure keeps the postrun airflow. */
+    CHECK(breath_owner_driver_failoff_required(BREATH_OUTPUT_FAULT_BLOWER));
+    CHECK(!breath_owner_driver_failoff_required(BREATH_OUTPUT_FAULT_HEATER));
+    CHECK(!breath_owner_driver_failoff_required(BREATH_OUTPUT_FAULT_LED));
+    CHECK(breath_owner_driver_failoff_required(BREATH_OUTPUT_FAULT_NONE)); /* Unknown: fail safe. */
+}
+
+/** Finding F6: removing the binding stops On/Dry until an explicit new start. */
+static void test_binding_removed(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    in.printer.bound = true;
+    in.printer.live = true;
+    in.printer.job_active = true;
+    in.printer.meta = BREATH_META_MISSING;
+    in.printer.bed.state = BREATH_FIELD_FRESH;
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    CHECK(breath_owner_drying_start(&st, 12u, now));
+    breath_owner_step(&st, &in, now, &fx); /* The healthy period starts with the live print. */
+    now += 5000000u;
+    breath_owner_step(&st, &in, now, &fx); /* Heat is wanted; the blower pre-run starts. */
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+
+    in.printer.bound = false;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(blower); /* The binding removal is a heater-off transition: the fixed postrun runs. */
+    CHECK(st.binding_block);
+    CHECK(!st.policy.dry_running); /* The binding removal cancels the drying timer. */
+    now += 5000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater); /* No silent transition to standalone heating. */
+
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    CHECK(!st.binding_block);
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater); /* The pre-run completed before the removal, so the new start arms at once. */
+}
+
+/** Finding F7: a warning or a Failed phase reaches the same heater interlock as the error flag. */
+static void test_printer_error_fold(void)
+{
+    CHECK(!breath_printer_interlock_error(false, false, false));
+    CHECK(breath_printer_interlock_error(true, false, false));
+    CHECK(breath_printer_interlock_error(false, true, false));
+    CHECK(breath_printer_interlock_error(false, false, true));
+}
+
+/** Finding F11: OTA cancels On, Dry, and Auto; a failed upload never resumes heat. */
+static void test_ota_failure_stays_off(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+    unsigned i;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    CHECK(breath_owner_drying_start(&st, 12u, now));
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+
+    in.ota_active = true;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(!st.enabled && !st.policy.dry_running);
+    CHECK(st.postrun_active && st.postrun_start_us == now);
+    in.ota_active = false;
+    for (i = 0; i < 10u; i++) {
+        now += 20000u;
+        breath_owner_step(&st, &in, now, &fx);
+        apply(&fx, &heater, &blower);
+        CHECK(!heater); /* A failed upload does not resume forced heat. */
+    }
+
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    CHECK(st.enabled);
+    now += 2000000u; /* The thermostat minimum off interval after the OTA stop. */
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+
+    /* Auto needs an explicit re-arm for this boot after an OTA cancel. */
+    in.ota_active = true;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    in.ota_active = false;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, now);
+    CHECK(!st.enabled);
+    CHECK(!breath_owner_set_enabled(&st, true, false, now));
+    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, true, now);
+    CHECK(st.enabled);
+}
+
+/** Finding F12: a repeated drying start keeps the original deadlines. */
+static void test_dry_start_idempotent(void)
+{
+    breath_owner_state_t st;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    CHECK(!breath_owner_drying_start(&st, 0u, now));
+    CHECK(breath_owner_drying_start(&st, 12u, now));
+    CHECK(st.policy.dry_end_us == 43201000000ull);
+    CHECK(breath_owner_drying_start(&st, 12u, 11000000u));
+    CHECK(st.policy.dry_start_us == 1000000u);
+    CHECK(st.policy.dry_end_us == 43201000000ull);
+}
+
+/** Finding F14: disabling keeps the selected mode; the next enable starts that mode again. */
+static void test_enable_keeps_mode(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    CHECK(breath_owner_set_enabled(&st, false, false, now));
+    CHECK(!st.enabled);
+    CHECK(st.selected == BREATH_MODE_ON);
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+
+    CHECK(breath_owner_set_enabled(&st, true, false, now));
+    CHECK(st.enabled && st.selected == BREATH_MODE_ON);
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater); /* Off is a heater-off transition: the thermostat still waits 2 s. */
+    now += 1500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater); /* The dwell elapsed, but the blower starts its 500 ms pre-run now. */
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+}
+
+/** Auto starts enabled at boot but heats only after a live ABS print is healthy for five seconds. */
+static void test_boot_auto_enabled_waits_for_print(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+    uint64_t live_us;
+    unsigned i;
+
+    breath_owner_init(&st, now);
+    CHECK(st.selected == BREATH_MODE_AUTO && st.enabled);
+    for (i = 0; i < 300u; i++) {
+        breath_owner_step(&st, &in, now, &fx);
+        apply(&fx, &heater, &blower);
+        CHECK(!heater);
+        now += 20000u;
+    }
+    CHECK(st.selected == BREATH_MODE_AUTO && st.enabled);
+    CHECK(st.policy_out.reason == BREATH_REASON_NO_PRINTER);
+
+    add_abs_print(&in);
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    live_us = now;
+    now = live_us + 4999999u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    now = live_us + 5000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(blower); /* The blower pre-run starts when heat becomes wanted. */
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+    CHECK(st.policy_out.target_c == 45);
+}
+
+/** The element and chamber values are not software limits: 50 C chamber and 90 C element heat at target 55. */
+static void test_no_software_thermal_limits(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(50.0, 90.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+    unsigned i;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+    CHECK(st.thermo_out.heat_request);
+    CHECK(!st.safety.latched && st.safety.fault == BREATH_FAULT_CODE_NONE);
+    for (i = 0; i < 50u; i++) {
+        now += 20000u; /* Inside the 100 ms lease: this test is not a lease-boundary test. */
+        breath_owner_step(&st, &in, now, &fx);
+        apply(&fx, &heater, &blower);
+        CHECK(heater);
+        CHECK(!st.safety.latched);
+    }
+}
+
+/** The heater off at 2 s anchors a fixed 60 s postrun; temperatures never shorten it. */
+static void test_postrun_fixed_60s(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_owner_inputs_t cool = inputs(20.0, 20.0);
+    breath_owner_inputs_t hot = inputs(90.0, 90.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+    uint64_t t;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now = 1500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+
+    /* Take the unit off at the actual heater-off time 2000000 us. */
+    now = 2000000u;
+    breath_owner_set_enabled(&st, false, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(blower);
+    CHECK(st.postrun_active && st.postrun_start_us == 2000000u);
+
+    /* Cool and hot temperatures do not change the deadline. */
+    for (t = 3000000u; t < 61999999u; t += 1000000u) {
+        const breath_owner_inputs_t *step_in = (t == 30000000u) ? &cool : (t == 40000000u) ? &hot : &in;
+
+        breath_owner_step(&st, step_in, t, &fx);
+        apply(&fx, &heater, &blower);
+        CHECK(!heater);
+        CHECK(blower);
+        CHECK(st.postrun_start_us == 2000000u); /* No temperature moves the anchor. */
+        CHECK(st.policy_out.demand == BREATH_DEMAND_NONE); /* No filter demand. */
+    }
+    breath_owner_step(&st, &in, 61999999u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(blower);
+    CHECK(st.postrun_active);
+    breath_owner_step(&st, &in, 62000000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!blower);
+    CHECK(!st.postrun_active);
+}
+
+/** Off clears the RAM fault, keeps the selected mode, and an unrepaired sensor still blocks enable. */
+static void test_off_clears_ram_fault(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now = 1500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater && st.lease.valid);
+
+    /* An open chamber trips the first fault: heater off, lease cancelled, fixed postrun. */
+    in.chamber = sensor_fault(BREATH_NTC_FAULT_OPEN);
+    now = 1550000u; /* Inside the lease: the sensor fault is the first cause, not a lease expiry. */
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_SENSOR_OPEN);
+    CHECK(!st.lease.valid);
+    CHECK(st.postrun_active && st.postrun_start_us == now);
+    CHECK(st.op == BREATH_OP_FAULT);
+
+    /* Off: heater low, lease cancelled, fault cleared, selected kept. */
+    breath_owner_set_enabled(&st, false, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(!st.safety.latched && st.safety.fault == BREATH_FAULT_CODE_NONE);
+    CHECK(!st.enabled);
+    CHECK(st.selected == BREATH_MODE_ON);
+    CHECK(!st.heater_cmd && !st.lease.valid);
+    CHECK(st.postrun_start_us == 1550000u); /* The running postrun keeps its deadline. */
+
+    /* An unrepaired sensor still blocks the next enable through admission. */
+    CHECK(breath_owner_set_enabled(&st, true, false, now));
+    now += 100000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_SENSOR_OPEN);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+}
+
+/* Contract: a new enable is a new operation: the heater waits for a new 500 ms blower pre-run and the 2 s off
+ * dwell. Defect: Off left the thermostat heat request set, so a re-enable reheated after only the pre-run. Why no
+ * stronger test: this drives the owner Off path and the thermostat together; the real timer cannot run on the host. */
+static void test_new_enable_requires_new_prerun(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now = 1500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+
+    breath_owner_set_mode(&st, BREATH_MODE_OFF, false, false, 1600000u);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, 1600000u);
+    CHECK(st.enabled && st.selected == BREATH_MODE_ON);
+    breath_owner_step(&st, &in, 1600000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(blower && !heater);
+    breath_owner_step(&st, &in, 2099999u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    breath_owner_step(&st, &in, 2100000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater); /* The 500 ms pre-run is done, but the thermostat still needs 2 s off. */
+    breath_owner_step(&st, &in, 3599999u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    breath_owner_step(&st, &in, 3600000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+}
+
+/** A mode request with enable false selects the mode and leaves every output off. */
+static void test_mode_request_honors_enable_false(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = true;
+    bool blower = true;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, false, false, now);
+    CHECK(st.selected == BREATH_MODE_ON);
+    CHECK(!st.enabled);
+    CHECK(!st.heater_cmd && !st.lease.valid);
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater && !blower);
+    CHECK(st.op == BREATH_OP_OFF);
+}
+
+/** The forced On mode has no session limit: it still heats after 25 hours. */
+static void test_forced_on_has_no_session_cap(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t idle = inputs(60.0, 40.0);
+    breath_owner_inputs_t cool = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+
+    idle.settings.session_h = 1u; /* A one-hour session limit must have no effect. */
+    cool.settings.session_h = 1u;
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &idle, now, &fx); /* At target: heat demand, thermostat holds off. */
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    CHECK(st.policy_out.demand == BREATH_DEMAND_HEAT);
+
+    now = 90000000000ull; /* 25 h later. */
+    breath_owner_step(&st, &cool, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater);
+    now += 500000u;
+    breath_owner_step(&st, &cool, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+    CHECK(!st.safety.latched);
+    CHECK(st.policy_out.reason == BREATH_REASON_RISING);
+}
+
+/** Pause, offline, warning, and Failed each hold heat off for ten 20 ms passes. */
+static void hold_case(bool paused, bool live, bool error)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+    unsigned i;
+
+    add_abs_print(&in);
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx); /* The healthy period starts with the live print. */
+    now += 5000000u;
+    breath_owner_step(&st, &in, now, &fx); /* Heat is wanted; the blower pre-run starts. */
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+
+    /* The adapter folds a warning or a Failed phase into printer.error before this pass (F7). */
+    in.printer.paused = paused;
+    in.printer.live = live;
+    in.printer.error = error;
+    for (i = 0; i < 10u; i++) {
+        now += 20000u;
+        breath_owner_step(&st, &in, now, &fx);
+        apply(&fx, &heater, &blower);
+        CHECK(!heater);
+        CHECK(fx.heater_set && !fx.heater_on);
+        CHECK(st.policy_out.demand != BREATH_DEMAND_HEAT);
+        CHECK(st.safety_out.inhibit);
+        CHECK(!st.safety.latched); /* A hold is an inhibit, never a fault. */
+    }
+}
+
+/** Covers the four printer holds through the real owner pass. */
+static void test_printer_hold_ten_passes(void)
+{
+    hold_case(true, true, false);   /* Pause. */
+    hold_case(false, false, false); /* Offline link. */
+    hold_case(false, true, true);   /* Warning or Failed, folded into error. */
+}
+
+/* Contract: a native mode Off takes the Off path and keeps the selected operating mode. Defect: mode Off assigned
+ * selected=OFF, so a later enable stayed off. Why no stronger test: the owner set_mode path is the only place that
+ * distinguishes a native Off from a disable. */
+static void test_mode_off_keeps_selected(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+
+    breath_owner_init(&st, 1000000u);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, 1000000u);
+    breath_owner_set_mode(&st, BREATH_MODE_OFF, true, false, 1000000u);
+    CHECK(st.selected == BREATH_MODE_ON);
+    CHECK(!st.enabled);
+    CHECK(st.op == BREATH_OP_OFF);
+    breath_owner_step(&st, &in, 1000000u, &fx);
+    CHECK(fx.heater_set && !fx.heater_on);
+}
+
+/* Contract: the Dry deadline is a normal completion. Defect: the capped lease or its ISR-off record latched stale
+ * or lease at the end of a normal drying run. Why no stronger test: this drives the owner reconciliation and the
+ * policy pass together; the real timer cannot run on the host. */
+static void test_dry_deadline_is_normal_stop(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    CHECK(breath_owner_drying_start(&st, 1u, now));
+    st.policy.dry_end_us = now + 1000000u; /* A short deadline for the unit check. */
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.heater_cmd);
+    st.lease.valid = true;
+    st.lease.expires_us = st.policy.dry_end_us;
+    in.sample_valid_until_us = st.policy.dry_end_us + 1u;
+    in.isr_off_seq = 1u;
+    in.isr_off_us = st.policy.dry_end_us;
+    breath_owner_step(&st, &in, st.policy.dry_end_us, &fx);
+    CHECK(!st.safety.latched);
+    CHECK(!st.heater_cmd);
+    CHECK(st.postrun_active);
+    CHECK(st.postrun_start_us == 2000000u);
+    CHECK(!st.policy.dry_running);
+}
+
+/* Contract: an ISR stop at the Dry time is normal only when the lease was capped at that deadline and the sample
+ * stayed valid past it. Defect: an ordinary lease or a stale sample serviced at the Dry time was suppressed as
+ * completion, hiding a loss of control. Why no stronger test: this drives the reconciliation with an explicit
+ * lease and sample record; the real 1 ms ISR cannot run on the host. */
+static void test_dry_deadline_rejects_unexpected_stop(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    CHECK(breath_owner_drying_start(&st, 1u, now));
+    st.policy.dry_end_us = now + 1000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.heater_cmd);
+    st.lease.valid = true;
+    st.lease.expires_us = 1900000u; /* An ordinary lease, not the Dry cap. */
+    in.sample_valid_until_us = 2000001u;
+    in.isr_off_seq = 1u;
+    in.isr_off_us = 2000000u;
+    breath_owner_step(&st, &in, 2000000u, &fx);
+    CHECK(st.safety.latched);
+    CHECK(st.safety.fault == BREATH_FAULT_STALE);
+
+    /* A lease capped at the Dry deadline is still unexpected when the sample expired at that time. */
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    CHECK(breath_owner_drying_start(&st, 1u, now));
+    st.policy.dry_end_us = now + 1000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.heater_cmd);
+    st.lease.valid = true;
+    st.lease.expires_us = st.policy.dry_end_us;
+    in.sample_valid_until_us = st.policy.dry_end_us; /* Not past the deadline. */
+    in.isr_off_seq = 2u;
+    in.isr_off_us = st.policy.dry_end_us;
+    breath_owner_step(&st, &in, st.policy.dry_end_us, &fx);
+    CHECK(st.safety.latched);
+    CHECK(st.safety.fault == BREATH_FAULT_STALE);
+}
+
+/* Contract: a repeated report of an already latched fault does not restart a finished postrun. Defect: every
+ * failed GPIO apply restarted the 60 s postrun forever without a heater-on transition. Why no stronger test: the
+ * repeated call is the production driver-failure path; only the timer cannot run on the host. */
+static void test_repeated_failure_keeps_postrun_finished(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.heater_cmd);
+    breath_owner_driver_failed(&st, now + 1000u);
+    CHECK(st.postrun_active);
+    now += 1000u + BREATH_BLOWER_POSTRUN_US;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(!st.postrun_active);
+    breath_owner_driver_failed(&st, now + 1000u);
+    CHECK(!st.postrun_active); /* The heater was off and the fault was already latched. */
+}
+
+/* Contract: a debounced panel Power short press reaches the owner and takes the Off path. Defect: the panel state
+ * machine was compiled but never called, so the physical Power button did nothing. Why no stronger test: the GPIO
+ * sampling cannot run on the host; this drives the production debounce and the owner command. */
+static void test_panel_power_off(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+
+    breath_owner_init(&st, 900000u);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, 900000u);
+    breath_owner_step(&st, &in, 900000u, &fx); /* Release at boot: a held key is ignored. */
+    in.panel_pressed_mask = (uint8_t)(1u << BREATH_KEY_POWER);
+    breath_owner_step(&st, &in, 1000000u, &fx);
+    breath_owner_step(&st, &in, 1040000u, &fx);
+    in.panel_pressed_mask = 0u;
+    breath_owner_step(&st, &in, 1080000u, &fx);
+    breath_owner_step(&st, &in, 1120000u, &fx);
+    CHECK(!st.enabled);
+    CHECK(st.selected == BREATH_MODE_ON);
+    CHECK(!st.heater_cmd);
+    CHECK(st.op == BREATH_OP_OFF);
+}
+
+int main(void)
+{
+    RUN(test_prerun);
+    RUN(test_stalled_lease);
+    RUN(test_isr_record);
+    RUN(test_report_age_60s_reconnect_5s);
+    RUN(test_probe_commands);
+    RUN(test_explicit_start_clears_job_block);
+    RUN(test_arm_refused);
+    RUN(test_driver_fault_keeps_cooling);
+    RUN(test_binding_removed);
+    RUN(test_printer_error_fold);
+    RUN(test_ota_failure_stays_off);
+    RUN(test_dry_start_idempotent);
+    RUN(test_enable_keeps_mode);
+    RUN(test_boot_auto_enabled_waits_for_print);
+    RUN(test_no_software_thermal_limits);
+    RUN(test_postrun_fixed_60s);
+    RUN(test_off_clears_ram_fault);
+    RUN(test_new_enable_requires_new_prerun);
+    RUN(test_mode_request_honors_enable_false);
+    RUN(test_forced_on_has_no_session_cap);
+    RUN(test_printer_hold_ten_passes);
+    RUN(test_mode_off_keeps_selected);
+    RUN(test_dry_deadline_is_normal_stop);
+    RUN(test_dry_deadline_rejects_unexpected_stop);
+    RUN(test_repeated_failure_keeps_postrun_finished);
+    RUN(test_panel_power_off);
+    REPORT();
+}

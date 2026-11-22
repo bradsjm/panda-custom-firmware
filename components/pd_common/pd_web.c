@@ -99,6 +99,12 @@ static SemaphoreHandle_t s_lock;
 static int s_ws_fds[PD_WEB_WS_MAX] = {-1, -1, -1};
 /** Number of valid entries in s_ws_fds. */
 static size_t s_ws_count;
+/** Legacy format flag of each tracked client, parallel to s_ws_fds. */
+static bool s_ws_legacy[PD_WEB_WS_MAX];
+#ifdef PD_FAMILY_HEATER
+/** Time of the last legacy settings push, in microseconds. */
+static int64_t s_legacy_push_us;
+#endif
 /** True while an OTA upload runs or a successful upload waits for the restart. Atomic: the push timer reads it without a lock. */
 static atomic_bool s_ota_active;
 /** WebSocket sends that failed since boot. Used only in the HTTP server task. */
@@ -523,6 +529,8 @@ static void ws_remove_client(int fd)
         if (s_ws_fds[i] == fd) {
             memmove(&s_ws_fds[i], &s_ws_fds[i + 1],
                     sizeof(s_ws_fds[0]) * (s_ws_count - i - 1));
+            memmove(&s_ws_legacy[i], &s_ws_legacy[i + 1],
+                    sizeof(s_ws_legacy[0]) * (s_ws_count - i - 1));
             s_ws_count--;
             break;
         }
@@ -552,6 +560,92 @@ static bool ws_has_clients(void)
         xSemaphoreGive(s_lock);
     }
     return any;
+}
+
+static void ws_drop_failed(int fd);
+
+/** Marks one tracked client as using the legacy format. */
+static void ws_set_legacy(int fd)
+{
+    size_t i; /* Client index. */
+
+    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    for (i = 0; i < s_ws_count; i++) {
+        if (s_ws_fds[i] == fd) {
+            s_ws_legacy[i] = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+}
+
+/** Returns true when fd uses the legacy format. */
+static bool ws_is_legacy(int fd)
+{
+    size_t i; /* Client index. */
+    bool legacy = false; /* Result. */
+
+    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
+        return false;
+    }
+    for (i = 0; i < s_ws_count; i++) {
+        if (s_ws_fds[i] == fd) {
+            legacy = s_ws_legacy[i];
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return legacy;
+}
+
+/** Sends one reply to a legacy socket, if it still is one. */
+static bool ws_send_legacy(httpd_handle_t server, int fd, const char *json)
+{
+    if (json == NULL) {
+        return true;
+    }
+    if (httpd_ws_get_fd_info(server, fd) != HTTPD_WS_CLIENT_WEBSOCKET) {
+        ws_remove_client(fd);
+        return false;
+    }
+    if (!ws_send_text(server, fd, json)) {
+        ws_drop_failed(fd);
+        return false;
+    }
+    return true;
+}
+
+/** Sends the current legacy settings snapshot to every legacy socket. */
+static void ws_push_legacy(httpd_handle_t server)
+{
+#ifdef PD_FAMILY_HEATER
+    int fds[PD_WEB_WS_MAX]; /* Legacy client copy. */
+    size_t count = 0;       /* Number of legacy clients. */
+    size_t i;               /* Client index. */
+    char *json;             /* Settings snapshot. */
+
+    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    for (i = 0; i < s_ws_count; i++) {
+        if (s_ws_legacy[i]) {
+            fds[count++] = s_ws_fds[i];
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (count == 0) {
+        return;
+    }
+    json = pd_ext_legacy_ws_push();
+    for (i = 0; i < count; i++) {
+        (void)ws_send_legacy(server, fds[i], json);
+    }
+    cJSON_free(json);
+#else
+    (void)server;
+#endif
 }
 
 /** Returns true when fd is present in a client list. */
@@ -599,6 +693,9 @@ static void ws_broadcast(const char *json)
     xSemaphoreGive(s_lock);
 
     for (i = 0; i < count; i++) {
+        if (ws_is_legacy(fds[i])) {
+            continue;
+        }
         /* A tracked fd may have closed and been reused by a plain HTTP client since the scan. */
         if (httpd_ws_get_fd_info(s_server, fds[i]) != HTTPD_WS_CLIENT_WEBSOCKET) {
             ws_remove_client(fds[i]);
@@ -628,6 +725,8 @@ static void ws_scan_clients(httpd_handle_t server)
     int next[PD_WEB_WS_MAX];
     /* Number of entries in next. */
     size_t next_count = 0;
+    /* Legacy flags of the clients in next. */
+    bool next_legacy[PD_WEB_WS_MAX] = {false};
     /* Clients that appeared in this scan. */
     int fresh[PD_WEB_WS_MAX];
     /* Number of entries in fresh. */
@@ -667,7 +766,11 @@ static void ws_scan_clients(httpd_handle_t server)
         int old_fd = s_ws_fds[i];
 
         if (fd_in_list(present, present_count, old_fd)) {
-            next[next_count++] = old_fd;
+            bool was_legacy = s_ws_legacy[i]; /* Format of this old client. */
+
+            next[next_count] = old_fd;
+            next_legacy[next_count] = was_legacy;
+            next_count++;
         }
     }
     /* Add the clients that connected since the previous scan. */
@@ -682,8 +785,10 @@ static void ws_scan_clients(httpd_handle_t server)
 
             victims[victim_count++] = victim;
             memmove(&next[0], &next[1], sizeof(next[0]) * (PD_WEB_WS_MAX - 1));
+            memmove(&next_legacy[0], &next_legacy[1], sizeof(next_legacy[0]) * (PD_WEB_WS_MAX - 1));
             next_count--;
         }
+        next_legacy[next_count] = false;
         next[next_count++] = fd;
     }
     /* Record which clients are new. */
@@ -694,6 +799,7 @@ static void ws_scan_clients(httpd_handle_t server)
         }
     }
     memcpy(s_ws_fds, next, sizeof(next[0]) * next_count);
+    memcpy(s_ws_legacy, next_legacy, sizeof(next_legacy[0]) * next_count);
     s_ws_count = next_count;
     xSemaphoreGive(s_lock);
 
@@ -840,6 +946,40 @@ static esp_err_t handle_ws_frame(httpd_req_t *req)
     }
     frame.payload = payload;
     err = httpd_ws_recv_frame(req, &frame, frame.len);
+    if (err == ESP_OK && frame.len > 0) {
+        int fd = httpd_req_to_sockfd(req); /* Socket of this frame. */
+        bool selected = false;              /* True when this frame selects the legacy format. */
+        char *reply = NULL;                 /* Legacy reply, when any. */
+#ifdef PD_FAMILY_HEATER
+        char proto[64];                     /* Sec-WebSocket-Protocol request header. */
+        size_t proto_len = httpd_req_get_hdr_value_len(req, "Sec-WebSocket-Protocol");
+
+        if (proto_len > 0 && proto_len < sizeof(proto) &&
+            httpd_req_get_hdr_value_str(req, "Sec-WebSocket-Protocol", proto, sizeof(proto)) == ESP_OK &&
+            strstr(proto, "chat") != NULL) {
+            ws_set_legacy(fd);
+        }
+        if (ws_is_legacy(fd)) {
+            reply = pd_ext_legacy_ws_request((const char *)frame.payload, frame.len, &selected);
+            if (reply == NULL) {
+                reply = pd_ext_legacy_ws_hello();
+            }
+        } else {
+            reply = pd_ext_legacy_ws_request((const char *)frame.payload, frame.len, &selected);
+            if (selected) {
+                ws_set_legacy(fd);
+            }
+        }
+        if (reply != NULL) {
+            (void)ws_send_legacy(s_server, fd, reply);
+            cJSON_free(reply);
+        }
+#else
+        (void)fd;
+        (void)selected;
+        (void)reply;
+#endif
+    }
     free(payload);
     return (err == ESP_OK) ? ESP_OK : ESP_FAIL;
 }
@@ -1739,6 +1879,8 @@ static const httpd_uri_t s_routes[] = {
 #ifdef PD_FAMILY_HEATER
     /* The probe report is heater-only and sits before the /api wildcard. Safe mode serves no probe report. */
     {.uri = "/api/probe", .method = HTTP_GET, .handler = pd_ext_probe},
+    {.uri = "/api/heater/history", .method = HTTP_GET, .handler = pd_ext_heater_history},
+    {.uri = "/api/heater/faults", .method = HTTP_GET, .handler = pd_ext_heater_faults},
 #endif
 #ifdef PD_FAMILY_POWER
     {.uri = "/cmd", .method = HTTP_POST, .handler = pd_ext_touch_cmd},
@@ -1913,6 +2055,12 @@ static void web_push_work(void *arg)
     version = pd_state_version();
     had_clients = ws_has_clients();
     ws_scan_clients(s_server);
+#ifdef PD_FAMILY_HEATER
+    if (now_us - s_legacy_push_us >= 1000000) {
+        ws_push_legacy(s_server);
+        s_legacy_push_us = now_us;
+    }
+#endif
     if (!had_clients) {
         s_push_version = version;
         s_push_last_periodic_us = now_us;

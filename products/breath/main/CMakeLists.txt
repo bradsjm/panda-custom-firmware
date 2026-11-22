@@ -20,6 +20,7 @@ idf_component_register(
         "breath_safety.c"
         "breath_panel_logic.c"
         "breath_history.c"
+        "breath_native_json.c"
         "breath_persist.c"
         "breath_store.c"
         "breath_legacy.c"

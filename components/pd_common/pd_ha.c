@@ -145,6 +145,13 @@ static void ha_update_base(void)
         return;
     }
     snprintf(s_mac, sizeof(s_mac), "%s", mac);
+#ifdef PD_FAMILY_HEATER
+    for (size_t i = 0; s_mac[i] != '\0'; i++) {
+        if (s_mac[i] >= 'a' && s_mac[i] <= 'f') {
+            s_mac[i] = (char)(s_mac[i] - 'a' + 'A');
+        }
+    }
+#endif
     snprintf(s_base, sizeof(s_base), "%s/%s", pd_product()->ha_id, s_mac);
     if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         snprintf(s_status.base, sizeof(s_status.base), "%s", s_base);
@@ -823,6 +830,10 @@ static char *ha_build_discovery(bool removal_stubs)
 /** Publishes one retained discovery document, with or without the removal stubs. */
 static bool ha_publish_discovery_document(bool removal_stubs)
 {
+#ifdef PD_FAMILY_HEATER
+    /* The heater family publishes the stock per-entity discovery paths, not the device-based document. */
+    return pd_ext_ha_discovery_publish(removal_stubs);
+#else
     char topic[64];                              /* Discovery topic. */
     char *json = ha_build_discovery(removal_stubs); /* Serialized discovery document. */
     bool published = false;                      /* True when the broker accepted the publish. */
@@ -834,6 +845,7 @@ static bool ha_publish_discovery_document(bool removal_stubs)
     published = pd_ha_publish(topic, json, 1, 1);
     cJSON_free(json);
     return published;
+#endif
 }
 
 /**
@@ -856,10 +868,14 @@ static bool ha_publish_discovery(void)
 /** Removes the discovered device with one empty retained payload. */
 static bool ha_clear_discovery(void)
 {
+#ifdef PD_FAMILY_HEATER
+    return pd_ext_ha_discovery_publish(true);
+#else
     char topic[64]; /* Discovery topic. */
     ha_discovery_topic(topic, sizeof(topic));
     ESP_LOGI(TAG, "Removing Home Assistant discovery");
     return pd_ha_publish(topic, "", 1, 1);
+#endif
 }
 
 /** Subscribes to every topic suffix that the extension lists for one stage. An empty suffix is an unavailable slot and is skipped. */
