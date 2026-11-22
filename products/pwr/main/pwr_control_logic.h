@@ -117,7 +117,7 @@ typedef struct {
     int64_t arrival_us;      /**< Producer or callback time; never a command deadline. */
     uint16_t ticket;         /**< Applied-result ticket, or PWR_TICKET_NONE. */
     uint32_t ticket_generation; /**< Ticket generation at admission. */
-    uint8_t source[6];       /**< ESP-NOW transport source. */
+    uint8_t source[6];       /**< ESP-NOW transport source, or the HTTP client MAC address (all zero when unknown). */
     uint8_t destination[6];  /**< ESP-NOW transport destination. */
     uint8_t channel;         /**< Radio channel recorded at reception. */
     int8_t rssi;             /**< Receive signal strength. */

@@ -273,7 +273,7 @@ typedef enum {
     PWR_TOUCH_EV_DONE,        /**< Completion of an effect. */
     PWR_TOUCH_EV_PREFERENCE,  /**< The link priority setting changed. It no longer drives stock link policy. */
     PWR_TOUCH_EV_HTTP_FRAME,  /**< One raw AA frame from POST /cmd: rx.data and rx.length hold the frame, rx.arrival_us its arrival. It is an HTTP contact, not link presence. */
-    PWR_TOUCH_EV_HTTP_CONTACT /**< One GET /get_power request: contact_us holds its arrival. It is not link presence. */
+    PWR_TOUCH_EV_HTTP_CONTACT /**< One /cmd or /get_power request: contact_us holds its arrival and rx.source the client MAC; it counts only from the bound peer. It is not link presence. */
 } pwr_touch_event_kind_t;
 
 /** Effects whose completion the adapter reports. */

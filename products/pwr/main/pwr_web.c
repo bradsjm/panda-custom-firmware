@@ -16,6 +16,9 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "lwip/etharp.h"
+#include "lwip/priv/tcpip_priv.h"
+#include "lwip/sockets.h"
 
 #include "pd.h"
 #include "pd_ext.h"
@@ -417,11 +420,14 @@ static esp_err_t send_method_invalid(httpd_req_t *req)
     return ESP_FAIL;
 }
 
+static void client_mac(httpd_req_t *req, uint8_t mac[6]);
+
 esp_err_t pd_ext_touch_cmd(httpd_req_t *req)
 {
     size_t total = 0;  /* Body bytes received or drained. */
     bool oversize;     /* True when the body does not fit the stock 4096-byte buffer. */
     int got;           /* Bytes of one receive call. */
+    uint8_t mac[6];    /* Client MAC address, all zero when unknown. */
 
     if (req->method != HTTP_POST) {
         return send_method_invalid(req);
@@ -450,20 +456,80 @@ esp_err_t pd_ext_touch_cmd(httpd_req_t *req)
         (void)send_reply(req, "200 OK", "text/html", "pwr_failed", 10);
         return ESP_FAIL;
     }
-    if (pwr_control_touch_http_frame(s_cmd_body, total) == 0) {
+    client_mac(req, mac);
+    if (pwr_control_touch_http_frame(s_cmd_body, total, mac) == 0) {
         return send_reply(req, "200 OK", "text/html", "pwr_ok", 6);
     }
     return send_reply(req, "200 OK", "text/html", "pwr_failed", 10);
 }
 
+/** One ARP lookup run in the lwIP thread: the IPv4 address in, the MAC address out. */
+typedef struct {
+    struct tcpip_api_call_data call; /**< lwIP call header. */
+    ip4_addr_t ip;                   /**< Address to look up. */
+    uint8_t mac[6];                  /**< Found MAC address. */
+    bool found;                      /**< True when the ARP table holds the address. */
+} arp_lookup_t;
+
+/** Looks up one address in the ARP table. Runs in the lwIP thread, which owns the table. */
+static err_t arp_lookup_fn(struct tcpip_api_call_data *call)
+{
+    arp_lookup_t *a = (arp_lookup_t *)call; /* The call header is the first member. */
+    struct eth_addr *eth = NULL;            /* Table entry MAC. */
+    const ip4_addr_t *ip = NULL;            /* Table entry address. */
+
+    a->found = etharp_find_addr(NULL, &a->ip, &eth, &ip) >= 0 && eth != NULL;
+    if (a->found) {
+        memcpy(a->mac, eth->addr, sizeof(a->mac));
+    }
+    return ERR_OK;
+}
+
+/**
+ * Writes the MAC address of the HTTP client of req, or all zero when it is unknown (another subnet or no ARP entry).
+ * The owner counts an HTTP contact as Touch presence only when this address is the bound Touch's: any other client
+ * that reads /get_power, such as a browser or a script, is not the Touch.
+ */
+static void client_mac(httpd_req_t *req, uint8_t mac[6])
+{
+    struct sockaddr_storage addr;    /* Client address. */
+    socklen_t len = sizeof(addr);    /* Address length. */
+    arp_lookup_t a;                  /* Lookup in the lwIP thread. */
+
+    memset(mac, 0, 6);
+    memset(&a, 0, sizeof(a));
+    if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&addr, &len) != 0) {
+        return;
+    }
+    if (addr.ss_family == AF_INET) {
+        a.ip.addr = ((struct sockaddr_in *)&addr)->sin_addr.s_addr;
+#if LWIP_IPV6
+    } else if (addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a6 = (const struct sockaddr_in6 *)&addr; /* IPv4-mapped client address. */
+
+        if (!IN6_IS_ADDR_V4MAPPED(&a6->sin6_addr)) {
+            return;
+        }
+        memcpy(&a.ip.addr, &a6->sin6_addr.s6_addr[12], 4);
+#endif
+    } else {
+        return;
+    }
+    if (tcpip_api_call(arp_lookup_fn, &a.call) == ERR_OK && a.found) {
+        memcpy(mac, a.mac, 6);
+    }
+}
+
 esp_err_t pd_ext_touch_get_power(httpd_req_t *req)
 {
     uint8_t frame[PWR_TOUCH_STATUS_FRAME]; /* Ordered status frame from the owner barrier: always 67 bytes. */
+    uint8_t mac[6];                        /* Client MAC address, all zero when unknown. */
 
     if (req->method != HTTP_GET) {
         return send_method_invalid(req);
     }
-    pwr_control_touch_status(frame); /* The status barrier event is also the HTTP contact. A stopped owner writes the default. */
+    client_mac(req, mac);
+    pwr_control_touch_status(frame, mac); /* A contact from the bound Touch is presence. A stopped owner writes the default. */
     httpd_resp_set_status(req, "200 OK");
     httpd_resp_set_type(req, "application/octet-stream");
     return httpd_resp_send(req, (const char *)frame, (ssize_t)sizeof(frame));

@@ -151,8 +151,9 @@ int httpd_req_recv(httpd_req_t *req, char *buf, size_t buf_len)
 
 /* ------------------------------------------------------------------------------------------ owner and core fakes */
 
-int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len)
+int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, const uint8_t client_mac[6])
 {
+    (void)client_mac; /* The presence check runs in the owner, not in the HTTP handler. */
     size_t copy = content_len < sizeof(fake_frame_copy) ? content_len : sizeof(fake_frame_copy); /* Bytes copied. */
     size_t i;                                                                                    /* Tail index. */
 
@@ -175,8 +176,9 @@ int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len)
     return fake_http_result;
 }
 
-void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME])
+void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], const uint8_t client_mac[6])
 {
+    (void)client_mac;
     fake_status_calls++;
     memcpy(out, stub_status, PWR_TOUCH_STATUS_FRAME);
 }

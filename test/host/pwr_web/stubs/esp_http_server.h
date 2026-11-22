@@ -73,3 +73,9 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t *req, const char *field, const char *va
 esp_err_t httpd_resp_send(httpd_req_t *req, const char *buf, ssize_t buf_len);
 esp_err_t httpd_resp_sendstr(httpd_req_t *req, const char *buf);
 int httpd_req_recv(httpd_req_t *req, char *buf, size_t buf_len);
+/** Socket of the request: the fake request has none, so -1. */
+static inline int httpd_req_to_sockfd(httpd_req_t *req)
+{
+    (void)req;
+    return -1;
+}

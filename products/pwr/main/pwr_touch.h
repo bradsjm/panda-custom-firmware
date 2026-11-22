@@ -74,11 +74,13 @@ void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_own
 void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arrival_us, int64_t now_us,
                                  pwr_touch_owner_fx_t *out);
 /**
- * Handles one GET /get_power request as an HTTP contact: records the presence time and returns the owner effects.
+ * Handles one /cmd or /get_power request as an HTTP contact. It records the presence time only when client_mac is
+ * the bound peer address (any other client is not the Touch), and returns the owner effects.
  * It changes no link state and no peer, and it sends nothing. It works when the ESP-NOW radio did not start, as long
  * as the logic state exists. arrival_us is the request arrival time.
  */
-void pwr_touch_handle_http_contact(int64_t arrival_us, int64_t now_us, pwr_touch_owner_fx_t *out);
+void pwr_touch_handle_http_contact(const uint8_t client_mac[6], int64_t arrival_us, int64_t now_us,
+                                   pwr_touch_owner_fx_t *out);
 /**
  * Polls the network manager and runs the due timers. Adds the owner effects to *out, which the caller cleared. Bounded work.
  * When the ESP-NOW start failed, it runs only the HTTP presence timer.

@@ -873,7 +873,8 @@ void pwr_touch_handle_http_frame(const uint8_t *frame, size_t len, int64_t arriv
     collect_owner(out);
 }
 
-void pwr_touch_handle_http_contact(int64_t arrival_us, int64_t now_us, pwr_touch_owner_fx_t *out)
+void pwr_touch_handle_http_contact(const uint8_t client_mac[6], int64_t arrival_us, int64_t now_us,
+                                   pwr_touch_owner_fx_t *out)
 {
     memset(out, 0, sizeof(*out));
     if (!s_logic_ready) {
@@ -882,6 +883,7 @@ void pwr_touch_handle_http_contact(int64_t arrival_us, int64_t now_us, pwr_touch
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_HTTP_CONTACT;
     s_in.contact_us = arrival_us;
+    memcpy(s_in.rx.source, client_mac, 6); /* The logic counts it only from the bound peer, also when the radio failed. */
     feed(now_us, out);
 }
 

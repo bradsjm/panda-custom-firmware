@@ -1390,6 +1390,9 @@ void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event,
         return;
     }
     if (event->kind == PWR_TOUCH_EV_HTTP_CONTACT) {
+        if (!s->have_peer || memcmp(event->rx.source, s->peer.addr, 6) != 0) {
+            return; /* Another HTTP client (a browser, a script) or an unknown address is not the Touch. */
+        }
         if (!s->have_http || event->contact_us > s->http_last_us) {
             s->http_last_us = event->contact_us;
         }

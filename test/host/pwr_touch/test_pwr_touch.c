@@ -899,6 +899,40 @@ static void test_supervision(void)
     CHECK(snap(&h).reachable);
 }
 
+/* Contract: an HTTP contact (a /cmd or /get_power request) counts as Touch presence only when the client MAC address is
+ * the bound peer address, also when the ESP-NOW radio is down; another client, an unknown address, or no peer records
+ * nothing. Values are literals.
+ * Defect it catches: a browser or script that reads /get_power and makes a switched-off Touch look connected, or a peer
+ * check that reads the radio-dependent snapshot and drops the real Touch's contacts when ESP-NOW failed to start.
+ * Why no stronger test covers it: test_link_projection_table sets have_http directly; only this test feeds contact
+ * events through the logic. */
+static void test_http_contact_only_from_peer(void)
+{
+    pwr_touch_logic_t s;
+    pwr_touch_input_t in;
+    pwr_touch_effects_t fx;
+    static const uint8_t other[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+
+    memset(&s, 0, sizeof(s));
+    memset(&in, 0, sizeof(in));
+    in.kind = PWR_TOUCH_EV_HTTP_CONTACT;
+    in.contact_us = 5000000;
+    memcpy(in.rx.source, TOUCH, 6);
+    pwr_touch_logic_event(&s, &in, 5000000, &fx); /* No bound peer: nothing counts. */
+    CHECK(!s.have_http);
+    s.have_peer = true; /* A saved peer, radio not started (wire state idle). */
+    memcpy(s.peer.addr, TOUCH, 6);
+    memcpy(in.rx.source, other, 6);
+    pwr_touch_logic_event(&s, &in, 5000000, &fx);
+    CHECK(!s.have_http);
+    memset(in.rx.source, 0, 6); /* Unknown client address. */
+    pwr_touch_logic_event(&s, &in, 5000000, &fx);
+    CHECK(!s.have_http);
+    memcpy(in.rx.source, TOUCH, 6);
+    pwr_touch_logic_event(&s, &in, 5000000, &fx);
+    CHECK(s.have_http && s.http_last_us == 5000000);
+}
+
 /* Contract: the stored link state is the wire value (0, 1, 4, 5, 6) plus alive (S7); the snapshot projects it to
  * the published state, reachable, and error. LOST is linked and not alive; reachable is a live link or an HTTP
  * contact under 180 s; the lost error shows only while unreachable; error ranks transport, durability, loss, then
@@ -1651,6 +1685,7 @@ int main(void)
     RUN(test_local_unbind);
     RUN(test_bind_sweep);
     RUN(test_hello_round);
+    RUN(test_http_contact_only_from_peer);
     RUN(test_record_wait_holds_hello_timeout);
     RUN(test_record_accept_and_channel);
     RUN(test_status_encoder);

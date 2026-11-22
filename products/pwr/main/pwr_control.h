@@ -86,11 +86,15 @@ esp_err_t pwr_control_touch_rx_open(void);
 /**
  * Applies a fully received HTTP frame through the owner; 0 is stock success. Copies at most the first 260 initialized
  * backing bytes before admission, uses content_len & 0xff as the handler length, and waits for the generation-matched
- * applied result. A transport timeout answers -1 and leaves the frame queued.
+ * applied result. A transport timeout answers -1 and leaves the frame queued. client_mac is the HTTP client's MAC
+ * address (all zero when unknown): the frame counts as Touch presence only when it is the bound Touch's address.
  */
-int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len);
-/** Builds an ordered HTTP status frame from the status barrier event; always writes 67 bytes. The event is also the HTTP contact. */
-void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME]);
+int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, const uint8_t client_mac[6]);
+/**
+ * Builds an ordered HTTP status frame from the status barrier event; always writes 67 bytes. The request counts as
+ * Touch presence only when client_mac is the bound Touch's address, so another client of /get_power is not the Touch.
+ */
+void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], const uint8_t client_mac[6]);
 /**
  * Records a successful explicit settings duration write, including an unchanged value. It admits one payload-free
  * duration event; when the owner applies it, it reloads the time left from the duration in the store, so the runtime

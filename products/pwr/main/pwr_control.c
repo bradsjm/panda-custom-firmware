@@ -1255,7 +1255,7 @@ static void apply_event(const pwr_event_t *ev)
         touch_apply_action(&tfx, ev->epoch, now);
         break;
     case PWR_EVENT_TOUCH_HTTP_FRAME:
-        pwr_touch_handle_http_contact(ev->arrival_us, now, &tfx); /* An HTTP contact, not link presence. */
+        pwr_touch_handle_http_contact(ev->source, ev->arrival_us, now, &tfx); /* Counts only from the bound Touch. */
         touch_adapter_fx(&tfx, now);
         memset(&cmd, 0, sizeof(cmd));
         if (pwr_touch_decode_dispatch(ev->payload.bytes, sizeof(ev->payload.bytes), ev->frame_len, true, &cmd) < 0) {
@@ -1275,7 +1275,7 @@ static void apply_event(const pwr_event_t *ev)
         s_publish = true;
         break;
     case PWR_EVENT_TOUCH_HTTP_STATUS:
-        pwr_touch_handle_http_contact(ev->arrival_us, now, &tfx); /* The GET itself is the HTTP contact. */
+        pwr_touch_handle_http_contact(ev->source, ev->arrival_us, now, &tfx); /* Counts only from the bound Touch. */
         touch_adapter_fx(&tfx, now);
         touch_build_status(PWR_STATUS_HTTP, &status);
         memset(frame, 0, sizeof(frame));
@@ -1867,7 +1867,7 @@ esp_err_t pwr_control_touch_rx(const pwr_touch_rx_t *rx)
     return ESP_OK;
 }
 
-int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len)
+int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, const uint8_t client_mac[6])
 {
     pwr_touch_command_t cmd;           /* Admission decode. */
     pwr_result_t res;                  /* Applied result. */
@@ -1883,6 +1883,7 @@ int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len)
     event_init(&s_http_item, PWR_EVENT_TOUCH_HTTP_FRAME); /* The HTTP server task is the only user of this scratch. */
     s_http_item.length = (uint16_t)available;
     s_http_item.frame_len = (uint8_t)content_len; /* The stock handler length is content_len & 0xff. */
+    memcpy(s_http_item.source, client_mac, 6);    /* The HTTP client, for the presence check. */
     memcpy(s_http_item.payload.bytes, frame, available);
     memset(&cmd, 0, sizeof(cmd));
     /* Independent lengths: the logical frame is content_len & 0xff, the backing area is the whole staging buffer. */
@@ -1900,7 +1901,7 @@ int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len)
     return -1; /* The reply wait ended: the frame stays queued and may still apply. */
 }
 
-void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME])
+void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], const uint8_t client_mac[6])
 {
     pwr_touch_status_t status;         /* Zero source of the fallback frame. */
     pwr_result_t res;                  /* Applied result. */
@@ -1918,6 +1919,7 @@ void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME])
         return;
     }
     event_init(&s_http_item, PWR_EVENT_TOUCH_HTTP_STATUS);
+    memcpy(s_http_item.source, client_mac, 6); /* The HTTP client, for the presence check. */
     deadline = s_http_item.arrival_us + (int64_t)PWR_TRANSPORT_WAIT_MS * 1000;
     if (!event_admit(&s_http_item, false, true, deadline, &ticket, &generation)) {
         memset(&status, 0, sizeof(status));
