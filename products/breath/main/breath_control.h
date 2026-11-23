@@ -15,6 +15,8 @@
 
 #include "esp_err.h"
 
+#include "pd.h"
+
 #include "breath_change.h"
 #include "breath_types.h"
 #include "breath_history.h"
@@ -28,6 +30,11 @@ esp_err_t breath_control_start(void);
 /** Copies one coherent report snapshot. It performs no ADC conversion, flash read, output write, or wait for a test. */
 /** Copies the applied native snapshot (read-only route and HA adapters). */
 void breath_control_snapshot(breath_snapshot_t *out);
+/**
+ * Copies the applied snapshot, the printer snapshot, and the relay status of the same owner pass in one lock hold, so
+ * a document never mixes values of two passes. A missing lock zeroes every output.
+ */
+void breath_control_capture(breath_snapshot_t *snapshot, pd_printer_snapshot_t *printer, pd_relay_status_t *relay);
 /** Copies one graph page newer than after. Returns the number of points copied. */
 uint32_t breath_control_history_page(uint32_t after, uint32_t limit, breath_history_page_t *page);
 /** Copies the RAM fault list of this boot. Returns false only when the owner view is unavailable. */

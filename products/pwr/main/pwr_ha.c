@@ -493,3 +493,13 @@ const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index)
     }
     return s_topics[index].suffix;
 }
+
+void pd_ext_ha_discovery_before(void)
+{
+    /* The power family publishes one device document and needs no migration. */
+}
+
+void pd_ext_ha_discovery_after(bool published)
+{
+    (void)published; /* The power family publishes one device document and needs no migration. */
+}

@@ -140,7 +140,7 @@ static void test_filter_missing_zero_corrupt_unknown(void)
     CHECK(tracker.record.lifetime_s == 0u && tracker.record.baseline_s == 0u);
 
     /* An unreadable record is never checkpointed: a write would turn unknown usage into zero usage. */
-    breath_filter_tracker_account(&tracker, true);
+    breath_filter_tracker_account(&tracker, true, 1u);
     CHECK(tracker.record.lifetime_s == 1u && tracker.record.used_s == 0u && !tracker.dirty);
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, false, 100000u));
 
@@ -169,7 +169,7 @@ static void test_filter_failure_keeps_dirty(void)
     fake_nvs_reset();
     breath_filter_tracker_init(&tracker, BREATH_FILTER_LOAD_MISSING, NULL);
     for (i = 0; i < 10; i++) {
-        breath_filter_tracker_account(&tracker, true);
+        breath_filter_tracker_account(&tracker, true, 1u);
     }
     CHECK(tracker.record.lifetime_s == 10u && tracker.dirty);
     /* The first attempt is due at 900 s; the write fails. */
@@ -255,7 +255,7 @@ static void test_filter_checkpoint_only_disabled_idle(void)
     fake_nvs_reset();
     breath_filter_tracker_init(&tracker, BREATH_FILTER_LOAD_MISSING, NULL);
     for (i = 0; i < 5; i++) {
-        breath_filter_tracker_account(&tracker, true);
+        breath_filter_tracker_account(&tracker, true, 1u);
     }
     CHECK(tracker.dirty && tracker.record.lifetime_s == 5u);
     CHECK(!breath_filter_checkpoint_due(&tracker, true, false, false, 900u));   /* enabled */
@@ -269,9 +269,41 @@ static void test_filter_checkpoint_only_disabled_idle(void)
     CHECK(fake_nvs_write_count == 1);
     /* No further write until usage changes and the interval passes again. */
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, false, 1800u));
-    breath_filter_tracker_account(&tracker, true);
+    breath_filter_tracker_account(&tracker, true, 1u);
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, false, 1799u));
     CHECK(breath_filter_checkpoint_due(&tracker, false, false, false, 1800u));
+}
+
+/*
+ * Contract: the elapsed blower seconds are added in one account call, so a stalled owner pass that covers several
+ * seconds keeps the usage total correct, and a pass with the blower off adds nothing. Defect: an account that adds
+ * one second per call and loses the missed seconds, or one that counts time while the blower is off. Why no stronger
+ * test: the checkpoint tests account one second at a time, which cannot show a lost multi-second interval.
+ */
+static void test_filter_account_seconds(void)
+{
+    breath_filter_tracker_t tracker; /* Owner filter state. */
+    breath_filter_record_t record;   /* Loaded baseline. */
+
+    memset(&record, 0, sizeof(record));
+    record.version = BREATH_RECORD_VERSION;
+    record.baseline_s = 100u;
+    record.lifetime_s = 100u;
+    record.used_s = 0u;
+    fake_nvs_reset();
+    breath_filter_tracker_init(&tracker, BREATH_FILTER_LOAD_OK, &record);
+    CHECK(tracker.used_valid);
+
+    breath_filter_tracker_account(&tracker, true, 3u);
+    CHECK(tracker.record.lifetime_s == 103u);
+    CHECK(tracker.record.used_s == 3u);
+    CHECK(tracker.dirty);
+
+    breath_filter_tracker_account(&tracker, false, 3u);
+    CHECK(tracker.record.lifetime_s == 103u);
+
+    breath_filter_tracker_account(&tracker, true, 0u);
+    CHECK(tracker.record.lifetime_s == 103u);
 }
 
 int main(void)
@@ -281,5 +313,6 @@ int main(void)
     RUN(test_filter_failure_keeps_dirty);
     RUN(test_filter_reset_commits_before_baseline);
     RUN(test_filter_checkpoint_only_disabled_idle);
+    RUN(test_filter_account_seconds);
     REPORT();
 }

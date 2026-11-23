@@ -61,6 +61,11 @@ typedef struct {
  * other preset. This is the only function that maps a dry preset to its duration.
  */
 uint8_t breath_dry_hours(const breath_dry_settings_t *dry);
+/**
+ * Returns the drying target in degrees C of one preset: the PLA or PETG preset target, or the custom target for any
+ * other preset. This is the only function that maps a dry preset to its target. A NULL settings record returns 0.
+ */
+int16_t breath_dry_target_c(const breath_dry_settings_t *dry);
 /** Fills the state and the decision with the safe idle defaults. */
 void breath_policy_init(breath_policy_state_t *state, breath_policy_out_t *out);
 /**

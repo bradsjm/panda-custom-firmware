@@ -211,3 +211,26 @@ void breath_ntc_convert(const breath_adc_input_t *input, breath_ntc_sample_t *ou
         out->table_range = range_82000;
     }
 }
+
+breath_sensor_view_t breath_sensor_view(const breath_ntc_sample_t *ntc, double offset_c, uint64_t now_us)
+{
+    breath_sensor_view_t v; /* View under construction. */
+    uint64_t age_us;        /* Sample age. */
+
+    memset(&v, 0, sizeof(v));
+    if (ntc == NULL) {
+        return v;
+    }
+    age_us = now_us > ntc->sample_us ? now_us - ntc->sample_us : 0u;
+    v.valid = ntc->conservative_ok && ntc->fault == BREATH_NTC_FAULT_NONE && !ntc->stale &&
+              age_us < BREATH_SAMPLE_STALE_US;
+    v.raw_valid = ntc->raw_valid;
+    v.calibrated_valid = ntc->conservative_ok;
+    v.raw_c = ntc->conservative_temperature_c;
+    v.c = ntc->conservative_temperature_c + offset_c;
+    v.guard_c = fmax(v.raw_c, v.c);
+    v.age_ms = (uint32_t)(age_us / 1000u);
+    v.fault = ntc->fault;
+    v.table_range = ntc->table_range;
+    return v;
+}

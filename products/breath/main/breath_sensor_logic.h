@@ -38,3 +38,10 @@ bool breath_ntc_temperature_c(double resistance_ohm, double *out_c, breath_table
 
 /** Converts one ADC read into both reference estimates, the hotter estimate, the fault, and the table range. */
 void breath_ntc_convert(const breath_adc_input_t *input, breath_ntc_sample_t *out);
+
+/**
+ * Builds the pure sensor view of one converted sample. raw_c is the unadjusted estimate, c adds offset_c, and guard_c
+ * is the hotter of the two, so a negative offset never weakens a cutoff. Validity and the table range stay those of the
+ * raw sample. A NULL sample returns the zeroed view.
+ */
+breath_sensor_view_t breath_sensor_view(const breath_ntc_sample_t *ntc, double offset_c, uint64_t now_us);

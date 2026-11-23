@@ -26,6 +26,7 @@
 
 #include "breath_native_json.h"
 #include "breath_settings.h"
+#include "pd_ext.h"
 
 #include "pd_settings.c"
 
@@ -71,6 +72,12 @@ void breath_control_ota(bool active) { (void)active; }
 esp_err_t pd_printer_start(void) { return ESP_OK; }
 void pd_printer_apply(uint32_t mask) { (void)mask; }
 void breath_control_snapshot(breath_snapshot_t *out) { memset(out, 0, sizeof(*out)); }
+void breath_control_capture(breath_snapshot_t *snapshot, pd_printer_snapshot_t *printer, pd_relay_status_t *relay)
+{
+    memset(snapshot, 0, sizeof(*snapshot));
+    memset(printer, 0, sizeof(*printer));
+    memset(relay, 0, sizeof(*relay));
+}
 
 // Simulates a restart: forgets the in-memory record and loads from the fake flash again.
 static void reboot(void)
@@ -465,40 +472,88 @@ static void test_stored_session_h_load(void)
     CHECK(s.heater.target_c == 41);
 }
 
-// Test justification. Contract: pd.h "Settings", pd_settings_try_apply_json(). Defect that fails the test: a
-// no-wait apply that blocks on the writer lock, applies while another writer holds it, or reports success without a
-// change. No stronger test: the real contention is between the HTTP task and a flash write on hardware; here the
-// test holds the writer lock directly and the counting mutex stub fails the zero-wait take. The refusal text is not
-// a stable value, so only its presence is checked.
-static void test_try_apply_while_writer_lock_held(void)
+// Test justification. Contract: pd.h "Settings", pd_settings_try_update(). Defect that fails the test: a no-wait
+// update that blocks on the writer lock, applies while another writer holds it, reports success without a change, or
+// commits a typed change without reporting its group. No stronger test: the real contention is between the HTTP task
+// and a flash write on hardware; here the test holds the writer lock directly and the counting mutex stub fails the
+// zero-wait take.
+static void mutate_target(pd_settings_t *cand, void *ctx)
 {
-    static const char *const patch = "{\"device\":{\"lang\":\"zh\"}}"; // Settings patch.
+    (void)ctx;
+    cand->heater.target_c = 41;
+}
+
+static void test_try_update_while_writer_lock_held(void)
+{
     uint32_t mask = 0;  // Changed groups.
-    char err[96] = "";  // Refusal text, only checked for presence.
-    char *before;       // Record before the contended apply.
-    char *after;        // Record after the contended apply.
+    char *before;       // Record before the contended update.
+    char *after;        // Record after the contended update.
     pd_settings_t s;    // Loaded record.
 
     reboot();
-    CHECK(apply("{\"device\":{\"lang\":\"en\"}}", &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(apply("{\"heater\":{\"target_c\":45}}", &mask, NULL, 0) == ESP_OK);
     before = pd_settings_to_json(true);
     CHECK(before != NULL);
     CHECK(xSemaphoreTake(s_wr, 0) == pdTRUE);
     mask = 7;
-    err[0] = '\0';
-    CHECK(pd_settings_try_apply_json(patch, strlen(patch), &mask, err, sizeof(err)) == ESP_ERR_TIMEOUT);
+    CHECK(pd_settings_try_update(mutate_target, NULL, &mask) == ESP_ERR_TIMEOUT);
     CHECK(mask == 0);
-    CHECK(err[0] != '\0');
     after = pd_settings_to_json(true);
     CHECK(after != NULL && strcmp(before, after) == 0);
     free(after);
     CHECK(xSemaphoreGive(s_wr) == pdTRUE);
     mask = 0;
-    CHECK(pd_settings_try_apply_json(patch, strlen(patch), &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(mask == PD_CHG_DEVICE);
+    CHECK(pd_settings_try_update(mutate_target, NULL, &mask) == ESP_OK);
+    CHECK(mask == (1u << 8));
     pd_settings_get(&s);
-    CHECK(strcmp(s.lang, "zh") == 0);
+    CHECK(s.heater.target_c == 41);
     free(before);
+}
+
+// Test justification. Contract: pd_ext.h "pd_ext_change_groups()". Defect that fails the test: a family table that
+// omits a bit the settings codec reports, names a group the API does not, or reports a changed group for an unchanged
+// section. No stronger test: the table is the single mapping from a change bit to a response name, and no other suite
+// reads it.
+static size_t names_of(uint32_t mask, const char **out, size_t max)
+{
+    const pd_ext_change_group_t *groups; // Family change-group table.
+    size_t count = 0;                    // Table rows.
+    size_t n = 0;                        // Names written.
+
+    groups = pd_ext_change_groups(&count);
+    if (groups == NULL) {
+        return 0;
+    }
+    for (size_t i = 0; i < count && n < max; i++) {
+        if ((mask & groups[i].mask) != 0) {
+            out[n++] = groups[i].name;
+        }
+    }
+    return n;
+}
+
+static void test_change_group_table(void)
+{
+    const char *names[8]; // Changed group names.
+    size_t n;             // Number of names.
+    uint32_t mask = 0;    // Changed groups.
+
+    reboot();
+    /* A loaded record may already hold 41, so the test first moves the target away from it. */
+    CHECK(apply("{\"heater\":{\"target_c\":42}}", &mask, NULL, 0) == ESP_OK);
+    CHECK(mask == PD_CHG_HEATER);
+    mask = 0;
+    CHECK(apply("{\"heater\":{\"target_c\":41}}", &mask, NULL, 0) == ESP_OK);
+    n = names_of(mask, names, 8);
+    CHECK(n == 1u);
+    CHECK(n == 1u && strcmp(names[0], "heater") == 0);
+
+    mask = 0;
+    CHECK(apply("{\"printer\":{\"name\":\"P2S\",\"serial\":\"01P00A0000000ZZ\",\"ip\":\"192.168.1.77\","
+                "\"access_code\":\"12345678\",\"model\":\"P1S\"}}", &mask, NULL, 0) == ESP_OK);
+    n = names_of(mask, names, 8);
+    CHECK(n == 1u);
+    CHECK(n == 1u && strcmp(names[0], "printer") == 0);
 }
 
 int main(void)
@@ -513,7 +568,8 @@ int main(void)
     test_bad_core_values();
     test_record_bound();
     test_stored_session_h_load();
-    test_try_apply_while_writer_lock_held();
+    test_try_update_while_writer_lock_held();
+    test_change_group_table();
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
 }

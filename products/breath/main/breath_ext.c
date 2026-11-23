@@ -127,6 +127,20 @@ bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_s
     return breath_settings_json(root, &settings->heater);
 }
 
+/** The change-group table of the heater family, in the documented order. */
+static const pd_ext_change_group_t k_change_groups[] = {
+    {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"},      {PD_CHG_SOURCE, "source"},
+    {PD_CHG_PRINTER, "printer"}, {PD_CHG_HA, "ha"},         {PD_CHG_HEATER, "heater"},
+};
+
+const pd_ext_change_group_t *pd_ext_change_groups(size_t *count)
+{
+    if (count != NULL) {
+        *count = sizeof(k_change_groups) / sizeof(k_change_groups[0]);
+    }
+    return k_change_groups;
+}
+
 uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b)
 {
     if (a == NULL || b == NULL) {
@@ -165,50 +179,42 @@ esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *seria
     return pd_printer_settings_printer_ip(candidate, serial, ip, changed);
 }
 
+/** Captures nothing: the state document is captured once by pd_ext_state_printer_capture(). */
 void pd_ext_state_status_capture(pd_ext_state_capture_t *out)
 {
-    if (out != NULL) {
-        out->reserved = 0u;
-        breath_control_snapshot(&out->snapshot);
-    }
+    (void)out;
 }
 
+/** Captures nothing: the state document is captured once by pd_ext_state_printer_capture(). */
 void pd_ext_state_frame_capture(pd_ext_state_capture_t *out)
 {
-    if (out != NULL) {
-        out->reserved = 0u;
-        breath_control_snapshot(&out->snapshot);
-    }
+    (void)out;
 }
 
+/** Captures the snapshot, the printer snapshot, and the relay status in one lock hold for the state document. */
 void pd_ext_state_printer_capture(pd_ext_state_capture_t *out)
 {
     if (out != NULL) {
         out->reserved = 0u;
-        breath_control_snapshot(&out->snapshot);
+        breath_control_capture(&out->snapshot, &out->printer, &out->relay);
     }
 }
 
+/** Captures nothing: the state document is captured once by pd_ext_state_printer_capture(). */
 void pd_ext_state_relay_capture(pd_ext_state_capture_t *out)
 {
-    if (out != NULL) {
-        out->reserved = 0u;
-        breath_control_snapshot(&out->snapshot);
-    }
+    (void)out;
 }
 
 bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
                                int64_t now_us)
 {
-    pd_printer_snapshot_t printer; /* Shared printer snapshot. */
-    pd_relay_status_t relay;       /* Sharing status of this device. */
-
     if (root == NULL || settings == NULL || capture == NULL) {
         return false;
     }
-    pd_printer_get(&printer);
-    pd_relay_status(&relay);
-    return breath_native_printer_json(root, settings, &capture->snapshot, &printer, &relay, now_us);
+    /* The printer and relay values come from the same owner pass as the snapshot. */
+    return breath_native_printer_json(root, settings, &capture->snapshot, &capture->printer, &capture->relay,
+                                      now_us);
 }
 
 bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture)
@@ -219,36 +225,25 @@ bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_
     return breath_native_heater_json(root, &settings->heater, &capture->snapshot);
 }
 
+/** Captures the snapshot, the printer snapshot, and the relay status in one lock hold for the HA document. */
 void pd_ext_ha_printer_capture(pd_ext_ha_capture_t *out)
 {
     if (out != NULL) {
         out->reserved = 0u;
-        breath_control_snapshot(&out->snapshot);
+        breath_control_capture(&out->snapshot, &out->printer, &out->relay);
     }
 }
 
+/** Captures nothing: the HA document is captured once by pd_ext_ha_printer_capture(). */
 void pd_ext_ha_capture(pd_ext_ha_capture_t *out, const pd_settings_t *settings)
 {
+    (void)out;
     (void)settings;
-    if (out != NULL) {
-        out->reserved = 0u;
-        breath_control_snapshot(&out->snapshot);
-    }
 }
 
 char *pd_ext_ha_logo_state(void)
 {
     return NULL; /* No logo string. */
-}
-
-bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components, const pd_settings_t *settings,
-                          bool removal_stubs)
-{
-    (void)stage;
-    (void)components;
-    (void)settings;
-    (void)removal_stubs;
-    return true;
 }
 
 void pd_ext_ota(bool active)

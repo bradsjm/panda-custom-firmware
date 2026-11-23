@@ -68,13 +68,6 @@ typedef enum {
     BREATH_WAIT_STALE        /**< The ticket does not match the slot: *out holds 503. */
 } breath_wait_t;
 
-/**
- * Returns the first reason that forbids heating at now_us. The order is driver, watchdog, deadline, OTA, sample
- * presence, staleness, and per-channel fault. There is no software temperature cutoff: the bonded thermal cutoff
- * and the self-limiting PTC cover the element. Returns BREATH_STOP_NONE when heating is allowed.
- */
-breath_stop_reason_t breath_heater_abort_reason(const breath_inputs_t *inputs, uint64_t now_us);
-
 /** Clears the hub. */
 void breath_hub_init(breath_hub_t *hub);
 /** Sets the kill generation that new admissions observe. */
@@ -160,8 +153,7 @@ typedef struct {
     uint64_t postrun_start_us;          /**< Actual heater-off time that anchors the postrun. */
     uint64_t blower_start_us;           /**< First blower-on of the current demand. */
     uint32_t isr_seq_seen;              /**< ISR-off sequence that the owner reconciled. */
-    uint8_t led_mask;                   /**< Applied four-bit LED mask. */
-    uint8_t led_blink_mask;             /**< Applied four-bit blink mask. */
+    breath_led_state_t leds[BREATH_LED_COUNT_MASK]; /**< Auto, On, Dry, Power indication. */
     bool healthy_running;               /**< Continuous healthy printer data runs. */
     uint64_t healthy_since_us;          /**< Start of the healthy period. */
     uint32_t boot_id;                   /**< Boot identifier copied into snapshots. */
@@ -170,6 +162,30 @@ typedef struct {
     bool auto_rearm_required;           /**< OTA cancelled the session; Auto needs an explicit re-arm (F11). */
     uint32_t fault_seq;                 /**< Sequence of the latest fault transition of this boot. */
 } breath_owner_state_t;
+
+/** Values that the pure projection cannot read from the owner state: filter usage, boot, and the graph point. */
+typedef struct {
+    bool filter_used_valid;  /**< Filter usage is known. */
+    uint64_t filter_used_s;  /**< Filter use in seconds. */
+    bool filter_persist_ok;  /**< The latest filter record commit succeeded. */
+    uint32_t boot_id;        /**< Boot identifier. */
+    uint32_t seq;            /**< Sequence of the newest graph point. */
+    breath_point_t point;    /**< Newest graph point. */
+} breath_project_extra_t;
+
+/**
+ * Projects one owner state into the applied native snapshot. It reads no module state, no clock, and no lock, so the
+ * owner task can project, compare, and publish in one place. Inhibit prefers the safety code over the policy code.
+ */
+void breath_owner_project(const breath_owner_state_t *state, const breath_project_extra_t *extra, uint64_t now_us,
+                          breath_snapshot_t *out);
+/**
+ * Returns true when a client must see the newer snapshot. It compares the mode, the operating state, the inhibit,
+ * the target, the output levels, the drying flag, the sensor validity, the material, the filter view, the fault, the
+ * LED states, the relay revision, and the sequence. Temperatures, timers, and filter hours reach clients with the
+ * 1 Hz sequence change.
+ */
+bool breath_snapshot_changed(const breath_snapshot_t *a, const breath_snapshot_t *b);
 
 /** Clears a lease. */
 void breath_lease_init(breath_heater_lease_t *lease);

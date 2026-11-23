@@ -97,6 +97,10 @@ static captured_publish_t s_pub[CAPTURE_COUNT];
 static size_t s_pub_count;
 /** Number of deferred flushes. */
 static unsigned s_defer_flush;
+/** True when the Home Assistant discovery migration flag is set. */
+static bool s_ha_migrated;
+/** Zero-based index of the publish that must fail, or -1 for none. */
+static int s_fail_publish_at = -1;
 
 void pd_ha_topic(char *out, size_t len, const char *suffix)
 {
@@ -105,7 +109,8 @@ void pd_ha_topic(char *out, size_t len, const char *suffix)
 
 void pd_ha_unique_id(char *out, size_t len, const char *capability)
 {
-    snprintf(out, len, "panda_breath_a1b2c3d4e5f6_%s", capability != NULL ? capability : "");
+    /* The core upper-cases the station MAC on the heater family, so the unique ids carry it upper case. */
+    snprintf(out, len, "panda_breath_A1B2C3D4E5F6_%s", capability != NULL ? capability : "");
 }
 
 bool pd_ha_text_equals(const char *text, const char *word)
@@ -184,6 +189,10 @@ bool pd_ha_add_availability_entry(cJSON *list, const char *topic)
 
 bool pd_ha_publish(const char *topic, const char *payload, int qos, int retain)
 {
+    if (s_fail_publish_at >= 0 && (int)s_pub_count == s_fail_publish_at) {
+        s_pub_count++;
+        return false;
+    }
     if (s_pub_count >= CAPTURE_COUNT) {
         return false;
     }
@@ -222,6 +231,13 @@ void breath_control_snapshot(breath_snapshot_t *out)
     *out = s_snapshot;
 }
 
+void breath_control_capture(breath_snapshot_t *snapshot, pd_printer_snapshot_t *printer, pd_relay_status_t *relay)
+{
+    *snapshot = s_snapshot;
+    *printer = s_printer;
+    *relay = s_relay;
+}
+
 breath_result_t breath_control_change(const breath_change_t *change, bool persist, char *err, size_t err_len)
 {
     (void)err;
@@ -251,6 +267,25 @@ void pd_relay_status(pd_relay_status_t *out)
 }
 
 /* ------------------------------------------------------------------------------------------ Test controls */
+
+/** Clears the discovery migration flag and the publish failure control. */
+void test_reset_migration(void)
+{
+    s_ha_migrated = false;
+    s_fail_publish_at = -1;
+}
+
+/** Marks the discovery migration flag as set. */
+void test_set_ha_migrated(bool migrated)
+{
+    s_ha_migrated = migrated;
+}
+
+/** Makes the publish at index fail once. */
+void test_fail_publish_at(int index)
+{
+    s_fail_publish_at = index;
+}
 
 /** Clears the captured publishes and the change record. */
 void test_reset(void)
@@ -337,4 +372,17 @@ bool test_last_change(breath_change_t *out, bool *persist)
 void test_set_change_result(breath_result_t result)
 {
     s_change_result = result;
+}
+
+/* ------------------------------------------------------------------------------------------ Store migration flag */
+
+bool breath_store_ha_migrated(void)
+{
+    return s_ha_migrated;
+}
+
+esp_err_t breath_store_set_ha_migrated(void)
+{
+    s_ha_migrated = true;
+    return ESP_OK;
 }

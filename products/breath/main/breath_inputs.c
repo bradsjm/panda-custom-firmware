@@ -20,6 +20,7 @@
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -45,44 +46,8 @@ static adc_cali_handle_t s_cali[BREATH_ADC_CHANNEL_COUNT];
 /** True when the calibration handle of a channel exists. */
 static bool s_cali_ok[BREATH_ADC_CHANNEL_COUNT];
 
-/** Button levels, written by the button ISR. */
-static struct {
-    int level[BREATH_BUTTON_COUNT]; /**< Level after the last edge. */
-} s_buttons;
-/** Lock of the button levels. */
-static portMUX_TYPE s_buttons_lock = portMUX_INITIALIZER_UNLOCKED;
-
 /** Strap test result, filled once at init. */
 static breath_strap_report_t s_strap;
-
-/** Returns the button index of a GPIO, or -1. */
-static int button_index(int gpio)
-{
-    int i; /* Button index. */
-
-    for (i = 0; i < BREATH_BUTTON_COUNT; i++) {
-        if (k_button_gpio[i] == gpio) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-/** GPIO interrupt handler of one button. arg is the GPIO number. */
-static void button_isr(void *arg)
-{
-    int gpio = (int)(intptr_t)arg; /* Button GPIO. */
-    int index = button_index(gpio); /* Index in the report. */
-    int level;                      /* Level after the edge. */
-
-    if (index < 0) {
-        return;
-    }
-    level = gpio_get_level((gpio_num_t)gpio);
-    portENTER_CRITICAL_ISR(&s_buttons_lock);
-    s_buttons.level[index] = level;
-    portEXIT_CRITICAL_ISR(&s_buttons_lock);
-}
 
 /** Runs the 2 ms settle and the three-sample pull-up and pull-down test of GPIO19. */
 static void strap_test(void)
@@ -109,11 +74,11 @@ static void strap_test(void)
         snprintf(s_strap.error, sizeof(s_strap.error), "%s", esp_err_to_name(err));
         return;
     }
-    vTaskDelay(pdMS_TO_TICKS(BREATH_STRAP_SETTLE_MS));
+    esp_rom_delay_us(BREATH_STRAP_SETTLE_MS * 1000u);
     for (i = 0; i < BREATH_STRAP_SAMPLES; i++) {
         s_strap.pull_up_levels[i] = (uint8_t)(gpio_get_level((gpio_num_t)BREATH_PIN_STRAP) != 0 ? 1 : 0);
         if (i + 1u < BREATH_STRAP_SAMPLES) {
-            vTaskDelay(pdMS_TO_TICKS(BREATH_STRAP_SAMPLE_GAP_MS));
+            esp_rom_delay_us(BREATH_STRAP_SAMPLE_GAP_MS * 1000u);
         }
     }
     err = gpio_set_pull_mode((gpio_num_t)BREATH_PIN_STRAP, GPIO_PULLDOWN_ONLY);
@@ -122,11 +87,11 @@ static void strap_test(void)
         (void)gpio_set_pull_mode((gpio_num_t)BREATH_PIN_STRAP, GPIO_FLOATING);
         return;
     }
-    vTaskDelay(pdMS_TO_TICKS(BREATH_STRAP_SETTLE_MS));
+    esp_rom_delay_us(BREATH_STRAP_SETTLE_MS * 1000u);
     for (i = 0; i < BREATH_STRAP_SAMPLES; i++) {
         s_strap.pull_down_levels[i] = (uint8_t)(gpio_get_level((gpio_num_t)BREATH_PIN_STRAP) != 0 ? 1 : 0);
         if (i + 1u < BREATH_STRAP_SAMPLES) {
-            vTaskDelay(pdMS_TO_TICKS(BREATH_STRAP_SAMPLE_GAP_MS));
+            esp_rom_delay_us(BREATH_STRAP_SAMPLE_GAP_MS * 1000u);
         }
     }
     (void)gpio_set_pull_mode((gpio_num_t)BREATH_PIN_STRAP, GPIO_FLOATING);
@@ -194,18 +159,13 @@ esp_err_t breath_inputs_init(void)
 
     strap_test();
     adc_init();
-    err = gpio_install_isr_service(0);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "GPIO ISR service failed: %s", esp_err_to_name(err));
-        first_error = err;
-    }
     for (i = 0; i < BREATH_BUTTON_COUNT; i++) {
         memset(&config, 0, sizeof(config));
         config.pin_bit_mask = 1ULL << k_button_gpio[i];
         config.mode = GPIO_MODE_INPUT;
         config.pull_up_en = GPIO_PULLUP_ENABLE;
         config.pull_down_en = GPIO_PULLDOWN_DISABLE;
-        config.intr_type = GPIO_INTR_ANYEDGE;
+        config.intr_type = GPIO_INTR_DISABLE;
         err = gpio_config(&config);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "button GPIO %d setup failed: %s", k_button_gpio[i], esp_err_to_name(err));
@@ -213,14 +173,6 @@ esp_err_t breath_inputs_init(void)
                 first_error = err;
             }
             continue;
-        }
-        s_buttons.level[i] = gpio_get_level((gpio_num_t)k_button_gpio[i]);
-        err = gpio_isr_handler_add((gpio_num_t)k_button_gpio[i], button_isr, (void *)(intptr_t)k_button_gpio[i]);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "button GPIO %d ISR setup failed: %s", k_button_gpio[i], esp_err_to_name(err));
-            if (first_error == ESP_OK) {
-                first_error = err;
-            }
         }
     }
     return first_error;
@@ -285,11 +237,9 @@ void breath_inputs_buttons(breath_button_report_t out[BREATH_BUTTON_COUNT])
         return;
     }
     memset(out, 0, sizeof(breath_button_report_t) * BREATH_BUTTON_COUNT);
-    portENTER_CRITICAL(&s_buttons_lock);
     for (i = 0; i < BREATH_BUTTON_COUNT; i++) {
         out[i].gpio = k_button_gpio[i];
-        out[i].level = s_buttons.level[i] != 0 ? 1 : 0;
+        out[i].level = gpio_get_level((gpio_num_t)k_button_gpio[i]) != 0 ? 1 : 0;
         out[i].active_low = true;
     }
-    portEXIT_CRITICAL(&s_buttons_lock);
 }

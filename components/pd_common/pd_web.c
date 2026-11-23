@@ -150,23 +150,6 @@ static bool s_live_safe;
 /** Periodic liveness timer, NULL until the check starts. */
 static esp_timer_handle_t s_live_timer;
 
-/** Settings change bits and the group names used in API responses. */
-static const struct {
-    uint32_t mask;    /**< Change bit from pd.h. */
-    const char *name; /**< Group name from API.md. */
-} s_change_groups[] = {
-#ifdef PD_FAMILY_LIGHT
-    {PD_CHG_DEVICE, "device"},   {PD_CHG_WIFI, "wifi"},     {PD_CHG_SOURCE, "source"},
-    {PD_CHG_PRINTER, "printer"}, {PD_CHG_HA, "ha"},         {PD_CHG_LIGHT, "light"},
-#elif defined(PD_FAMILY_HEATER)
-    /* The heater family keeps no product settings, so only the core groups can change. */
-    {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
-#else
-    {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
-    {PD_CHG_POWER, "power"},   {PD_CHG_TOUCH, "touch"},
-#endif
-};
-
 /** Wire names of the event log levels, indexed by pd_log_level_t. */
 static const char *const s_log_level_names[] = {"info", "warn", "error"};
 
@@ -221,14 +204,18 @@ static void add_changed_groups(cJSON *root, uint32_t mask)
     cJSON *array = cJSON_AddArrayToObject(root, "changed");
     /* Loop index over the change group table. */
     size_t i;
+    /* Number of rows in the family change-group table. */
+    size_t count = 0;
+    /* The family change-group table. */
+    const pd_ext_change_group_t *groups = pd_ext_change_groups(&count);
 
-    if (array == NULL) {
+    if (array == NULL || groups == NULL) {
         return;
     }
-    for (i = 0; i < sizeof(s_change_groups) / sizeof(s_change_groups[0]); i++) {
-        if ((mask & s_change_groups[i].mask) != 0) {
+    for (i = 0; i < count; i++) {
+        if ((mask & groups[i].mask) != 0) {
             /* Group name added to the response. */
-            cJSON *name = cJSON_CreateString(s_change_groups[i].name);
+            cJSON *name = cJSON_CreateString(groups[i].name);
 
             if (name != NULL) {
                 cJSON_AddItemToArray(array, name);
@@ -244,10 +231,17 @@ static void log_changed_groups(uint32_t mask)
     char names[64] = "";
     /* Loop index over the change group table. */
     size_t i;
+    /* Number of rows in the family change-group table. */
+    size_t count = 0;
+    /* The family change-group table. */
+    const pd_ext_change_group_t *groups = pd_ext_change_groups(&count);
 
-    for (i = 0; i < sizeof(s_change_groups) / sizeof(s_change_groups[0]); i++) {
-        if ((mask & s_change_groups[i].mask) != 0) {
-            snprintf(names + strlen(names), sizeof(names) - strlen(names), " %s", s_change_groups[i].name);
+    if (groups == NULL) {
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        if ((mask & groups[i].mask) != 0) {
+            snprintf(names + strlen(names), sizeof(names) - strlen(names), " %s", groups[i].name);
         }
     }
     ESP_LOGI(TAG, "settings saved, changed:%s", names[0] != '\0' ? names : " none");

@@ -4,9 +4,9 @@
  */
 /**
  * Pure safety admission and stop decision of the Breath heater (system contract 3). One pass checks sample
- * validity, staleness, table bounds, the reference strap, the printer holds, and output readiness. A latch refuses
- * heat until the operator takes the unit off. Hardware covers the thermal protection: a bonded thermal cutoff, a
- * self-limiting PTC, and a fuse. This unit does not duplicate it.
+ * validity, staleness, table bounds, the reference strap, and output readiness. A latch refuses heat until the
+ * operator takes the unit off. Printer holds belong to the policy. Hardware covers the thermal protection: a
+ * bonded thermal cutoff, a self-limiting PTC, and a fuse. This unit does not duplicate it.
  * Owner: Breath product, Slice C. Contract: system contract 3 and 10.2.
  */
 #include "breath_safety.h"
@@ -141,7 +141,6 @@ void breath_safety_step_ex(breath_safety_state_t *state, const breath_safety_inp
 {
     const breath_sensor_view_t *chamber = in != NULL ? in->chamber : NULL; /* Chamber view. */
     const breath_sensor_view_t *element = in != NULL ? in->element : NULL; /* Element view. */
-    const breath_printer_view_t *printer = in != NULL ? in->printer : NULL; /* Printer view. */
     bool enabled = in != NULL && in->enabled;   /* A disabled unit never latches a sensor fault. */
     bool strap_ok = in == NULL || in->strap_ok; /* Strap default when no inputs are passed. */
     bool driver_ok = in == NULL || in->driver_ok; /* Driver default. */
@@ -184,17 +183,6 @@ void breath_safety_step_ex(breath_safety_state_t *state, const breath_safety_inp
         inhibit_set(out, BREATH_INHIBIT_CODE_SENSOR);
     }
 
-    /* Printer holds of contract 2.6. An unbound unit may heat in On and Dry; Auto is held by the policy. */
-    if (printer != NULL && printer->bound) {
-        if (!printer->live) {
-            inhibit_set(out, printer->bed.state == BREATH_FIELD_STALE ? BREATH_INHIBIT_CODE_STALE
-                                                                      : BREATH_INHIBIT_CODE_LINK);
-        } else if (printer->paused) {
-            inhibit_set(out, BREATH_INHIBIT_CODE_PAUSE);
-        } else if (printer->error) {
-            inhibit_set(out, BREATH_INHIBIT_CODE_ERROR);
-        }
-    }
     if (!strap_ok) {
         inhibit_set(out, BREATH_INHIBIT_CODE_STRAP);
     }

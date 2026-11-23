@@ -122,6 +122,21 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t
     return ESP_OK;
 }
 
+esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out)
+{
+    size_t len = 1u; /* One-byte value. */
+
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return nvs_get_blob(h, key, out, &len);
+}
+
+esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value)
+{
+    return nvs_set_blob(h, key, &value, 1u);
+}
+
 esp_err_t nvs_commit(nvs_handle_t h)
 {
     (void)h;

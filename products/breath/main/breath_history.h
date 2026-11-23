@@ -43,3 +43,9 @@ uint32_t breath_history_get(const breath_history_t *history, uint32_t after, uin
                             breath_history_page_t *page);
 /** Returns the newest point, or false when the ring is empty. */
 bool breath_history_latest(const breath_history_t *history, breath_point_t *out);
+/**
+ * Returns how many whole seconds the ring still has to cover before second. An empty ring needs one point, a ring
+ * that already holds second needs none, and a stall of several seconds needs every missed second. A NULL ring
+ * returns 0.
+ */
+uint32_t breath_history_elapsed(const breath_history_t *history, uint32_t second);

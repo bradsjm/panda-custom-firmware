@@ -169,13 +169,11 @@ void pd_ha_topic(char *out, size_t len, const char *suffix)
     snprintf(out, len, "%s%s", s_base, suffix);
 }
 
-#ifndef PD_FAMILY_HEATER
-/** Builds the retained discovery topic of this bar. The heater family publishes per-entity topics instead. */
+/** Builds the retained device discovery topic of this product. */
 static void ha_discovery_topic(char *out, size_t len)
 {
     snprintf(out, len, "%s/%s_%s/config", HA_DISCOVERY_PREFIX, pd_product()->ha_id, s_mac);
 }
-#endif
 
 /** Builds one component unique id. */
 void pd_ha_unique_id(char *out, size_t len, const char *capability)
@@ -640,8 +638,7 @@ static void ha_publish_state_if_due(bool force)
     }
 }
 
-#ifndef PD_FAMILY_HEATER
-/* Device-based discovery document builders. The heater family publishes the stock per-entity discovery paths. */
+/* Device-based discovery document builders. */
 
 /**
  * Builds all discovery components of the bar for the current source. Source none has the RGB light with
@@ -835,15 +832,10 @@ static char *ha_build_discovery(bool removal_stubs)
     cJSON_Delete(root);
     return json;
 }
-#endif
 
 /** Publishes one retained discovery document, with or without the removal stubs. */
 static bool ha_publish_discovery_document(bool removal_stubs)
 {
-#ifdef PD_FAMILY_HEATER
-    /* The heater family publishes the stock per-entity discovery paths, not the device-based document. */
-    return pd_ext_ha_discovery_publish(removal_stubs);
-#else
     char topic[64];                              /* Discovery topic. */
     char *json = ha_build_discovery(removal_stubs); /* Serialized discovery document. */
     bool published = false;                      /* True when the broker accepted the publish. */
@@ -855,7 +847,6 @@ static bool ha_publish_discovery_document(bool removal_stubs)
     published = pd_ha_publish(topic, json, 1, 1);
     cJSON_free(json);
     return published;
-#endif
 }
 
 /**
@@ -867,25 +858,30 @@ static bool ha_publish_discovery_document(bool removal_stubs)
  */
 static bool ha_publish_discovery(void)
 {
+    bool published; /* Result of the final document. */
+
+    /* The extension runs its migration before the device document and finishes it after the publish attempt. */
+    pd_ext_ha_discovery_before();
+    published = false;
 #ifdef PD_FAMILY_LIGHT
     if (!ha_publish_discovery_document(true)) {
+        pd_ext_ha_discovery_after(false);
         return false;
     }
 #endif
-    return ha_publish_discovery_document(false);
+    published = ha_publish_discovery_document(false);
+    pd_ext_ha_discovery_after(published);
+    return published;
 }
 
 /** Removes the discovered device with one empty retained payload. */
 static bool ha_clear_discovery(void)
 {
-#ifdef PD_FAMILY_HEATER
-    return pd_ext_ha_discovery_publish(true);
-#else
     char topic[64]; /* Discovery topic. */
+
     ha_discovery_topic(topic, sizeof(topic));
     ESP_LOGI(TAG, "Removing Home Assistant discovery");
     return pd_ha_publish(topic, "", 1, 1);
-#endif
 }
 
 /** Subscribes to every topic suffix that the extension lists for one stage. An empty suffix is an unavailable slot and is skipped. */

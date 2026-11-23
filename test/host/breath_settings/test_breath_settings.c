@@ -8,12 +8,14 @@
  * Contract under test: system contract 7.1 and API.md "Native settings member". The suite covers every documented
  * member and range boundary, refusal of foreign members and wrong scalar types, the refusal of a native session_h
  * member, the skip of a stored session_h on the load path, all-or-nothing patching, migration clamps, JSON
- * round-trip to one canonical model, per-field change bits, and the 3072-byte record bound.
+ * round-trip to one canonical model, per-field change bits that ignore struct padding, and the 3072-byte record
+ * bound.
  *
  * Defect it detects: a member that accepts an out-of-range or fractional value, a foreign member that is silently
  * ignored, a native session_h member that is accepted, a stored record with a session_h that is refused as a whole
  * and loses every other setting, a patch that changes part of the candidate before it fails, a field missing from
- * the document, a migration that leaves a refused value, or a worst-case document larger than the NVS record limit.
+ * the document, a migration that leaves a refused value, a change report that depends on struct padding, or a
+ * worst-case document larger than the NVS record limit.
  *
  * Why no stronger test covers it: the codec is pure, so this suite is the strongest check of its behavior. The
  * core settings record writer and the HTTP body limit are adapter behavior owned by the core suites; the record
@@ -351,6 +353,42 @@ static void test_json_round_trip(void)
     cJSON_Delete(root);
 }
 
+/** Returns the field set that the padding test writes into both records. */
+static void padding_settings(breath_settings_t *s)
+{
+    int i;
+
+    s->version = BREATH_SETTINGS_VERSION;
+    s->target_c = 45;
+    s->filter_trig_c = 40;
+    s->heat_trig_c = 35;
+    s->dry.preset = BREATH_DRY_CUSTOM;
+    s->dry.custom_c = 55;
+    s->dry.custom_h = 8;
+    for (i = 0; i < BREATH_MATERIAL_CLASS_COUNT; i++) {
+        s->classes[i].heat = (i % 2) == 0;
+        s->classes[i].target_c = (int8_t)(30 + i);
+    }
+    s->purge_s = 120;
+    s->filter_life_h = 300;
+    s->off_chamber_c = 1.5f;
+    s->off_element_c = -2.5f;
+}
+
+static void test_diff_ignores_padding(void)
+{
+    breath_settings_t a, b; /* Records with different padding and equal fields. */
+
+    memset(&a, 0xFF, sizeof(a));
+    memset(&b, 0x00, sizeof(b));
+    padding_settings(&a);
+    padding_settings(&b);
+    CHECK(breath_settings_diff(&a, &b) == 0);
+    CHECK(breath_settings_migrate(&a) == false);
+    b.off_element_c = -2.0f;
+    CHECK(breath_settings_diff(&a, &b) == 0x100);
+}
+
 static void test_diff(void)
 {
     breath_settings_t a, b; /* Pair. */
@@ -380,5 +418,6 @@ int main(void)
     RUN(test_patch_session_h_load);
     RUN(test_json_round_trip);
     RUN(test_diff);
+    RUN(test_diff_ignores_padding);
     REPORT();
 }

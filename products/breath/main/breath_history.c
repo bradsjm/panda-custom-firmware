@@ -108,3 +108,17 @@ bool breath_history_latest(const breath_history_t *history, breath_point_t *out)
     *out = history->points[(history->head + history->count - 1u) % BREATH_HISTORY_CAPACITY];
     return true;
 }
+
+uint32_t breath_history_elapsed(const breath_history_t *history, uint32_t second)
+{
+    if (history == NULL) {
+        return 0u;
+    }
+    if (history->count == 0u) {
+        return 1u;
+    }
+    if (second <= history->last_seq) {
+        return 0u;
+    }
+    return second - history->last_seq;
+}

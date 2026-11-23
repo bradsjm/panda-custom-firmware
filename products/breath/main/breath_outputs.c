@@ -96,25 +96,9 @@ static esp_err_t IRAM_ATTR leds_low(esp_err_t first, breath_output_fault_t *fail
 
 bool breath_outputs_boot_safe(void)
 {
-    uint32_t input_before;  /* Input register before any change. */
-    uint32_t iomux_before;  /* IO_MUX register before any change. */
-    bool input_enabled;     /* The IO_MUX input enable was already set. */
-    uint8_t raw_bit;        /* GPIO18 input bit before any change. */
-    int level;              /* GPIO18 level sampled before output setup. */
     gpio_config_t output_cfg = {0}; /* Output configuration without pull or interrupt. */
     esp_err_t err;          /* Result of the pin configuration. */
 
-    input_before = REG_READ(GPIO_IN_REG);
-    iomux_before = REG_READ(IO_MUX_GPIO18_REG);
-    /* On the ESP32-C3, GPIO_ENABLE is the output enable. The input sense path is FUN_IE in the IO_MUX. */
-    input_enabled = (iomux_before & FUN_IE) != 0u;
-    raw_bit = (uint8_t)((input_before >> BREATH_PIN_HEATER) & 1u);
-    if (!input_enabled) {
-        /* Enable input sensing only. Do not touch the output enable before the latch is low. */
-        REG_SET_BIT(IO_MUX_GPIO18_REG, FUN_IE);
-        esp_rom_delay_us(20);
-    }
-    level = gpio_get_level(BREATH_PIN_HEATER);
     /* The latch goes low before any direction change, so the pin cannot drive high from reset state. */
     REG_WRITE(GPIO_OUT_W1TC_REG, 1u << BREATH_PIN_HEATER);
     output_cfg.pin_bit_mask = 1ULL << BREATH_PIN_HEATER;
@@ -302,6 +286,14 @@ esp_err_t breath_outputs_apply(const breath_effects_t *effects, uint64_t now_us,
     if (effects == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* The blower starts before the heater, so the element never sees a pass with no airflow. */
+    if (effects->blower_set && effects->blower_on && effects->blower_deadline_us != 0u) {
+        portENTER_CRITICAL(&s_lock);
+        err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_ON, err, failed, BREATH_OUTPUT_FAULT_BLOWER);
+        s_deadline.blower_deadline_us = effects->blower_deadline_us;
+        s_deadline.blower_on = true;
+        portEXIT_CRITICAL(&s_lock);
+    }
     if (effects->heater_set) {
         portENTER_CRITICAL(&s_lock);
         if (effects->heater_on) {
@@ -335,34 +327,37 @@ esp_err_t breath_outputs_apply(const breath_effects_t *effects, uint64_t now_us,
         }
         portEXIT_CRITICAL(&s_lock);
     }
-    if (effects->blower_set) {
-        if (effects->blower_on && effects->blower_deadline_us != 0u) {
-            err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_ON, err, failed, BREATH_OUTPUT_FAULT_BLOWER);
-            portENTER_CRITICAL(&s_lock);
-            s_deadline.blower_deadline_us = effects->blower_deadline_us;
-            s_deadline.blower_on = true;
-            portEXIT_CRITICAL(&s_lock);
-        } else {
-            err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_OFF, err, failed, BREATH_OUTPUT_FAULT_BLOWER);
-            portENTER_CRITICAL(&s_lock);
-            s_deadline.blower_on = false;
-            s_deadline.blower_deadline_us = 0u;
-            portEXIT_CRITICAL(&s_lock);
-        }
+    /* The blower stops last, after the heater write of this pass. */
+    if (effects->blower_set && !(effects->blower_on && effects->blower_deadline_us != 0u)) {
+        portENTER_CRITICAL(&s_lock);
+        err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_OFF, err, failed, BREATH_OUTPUT_FAULT_BLOWER);
+        s_deadline.blower_on = false;
+        s_deadline.blower_deadline_us = 0u;
+        portEXIT_CRITICAL(&s_lock);
     }
-    if (effects->led_mask_set) {
-        /* The four-bit mask replaces the single selected LED. A blink bit uses an absolute monotonic phase. */
+    if (effects->leds_set) {
+        /* One state per LED. A blink state uses an absolute monotonic phase, so a pass never resets the pattern. */
         int8_t pins[BREATH_LED_COUNT_MASK] = {BREATH_PIN_LED_AUTO, BREATH_PIN_LED_ON, BREATH_PIN_LED_DRY,
-                                              BREATH_PIN_LED_POWER}; /* Mask bit to pin. */
-        unsigned i; /* Mask bit. */
+                                              BREATH_PIN_LED_POWER}; /* Index to pin. */
+        unsigned i; /* LED index. */
 
         for (i = 0; i < BREATH_LED_COUNT_MASK; i++) {
-            bool on = (effects->led_mask & (1u << i)) != 0u; /* Solid bit. */
-            bool blink = (effects->led_blink_mask & (1u << i)) != 0u; /* Blink bit. */
+            bool on = false; /* Applied level of this LED. */
 
-            if (blink) {
-                uint64_t half = i == 3 ? 250000u : 500000u; /* 2 Hz on the power bit, 1 Hz otherwise. */
-                on = ((now_us / half) & 1u) == 0u;
+            switch (effects->leds[i]) {
+            case BREATH_LED_ON:
+                on = true;
+                break;
+            case BREATH_LED_BLINK1:
+                on = ((now_us / 500000u) & 1u) == 0u;
+                break;
+            case BREATH_LED_BLINK2:
+                on = ((now_us / 250000u) & 1u) == 0u;
+                break;
+            case BREATH_LED_OFF:
+            default:
+                on = false;
+                break;
             }
             err = set_pin(pins[i], on ? BREATH_LED_LEVEL_ON : BREATH_LED_LEVEL_OFF, err, failed,
                           BREATH_OUTPUT_FAULT_LED);

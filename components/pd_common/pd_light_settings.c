@@ -568,6 +568,20 @@ static bool logo_eq(const pd_settings_t *a, const pd_settings_t *b)
            a->light.logo.brightness == b->light.logo.brightness && a->light.logo.speed == b->light.logo.speed;
 }
 
+/** The change-group table of the light family, in the documented order. */
+static const pd_ext_change_group_t k_change_groups[] = {
+    {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"},     {PD_CHG_SOURCE, "source"},
+    {PD_CHG_PRINTER, "printer"}, {PD_CHG_HA, "ha"},        {PD_CHG_LIGHT, "light"},
+};
+
+const pd_ext_change_group_t *pd_ext_change_groups(size_t *count)
+{
+    if (count != NULL) {
+        *count = sizeof(k_change_groups) / sizeof(k_change_groups[0]);
+    }
+    return k_change_groups;
+}
+
 /** Returns the PD_CHG_SOURCE, PD_CHG_PRINTER, and PD_CHG_LIGHT bits of the groups in which a and b differ. */
 uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b)
 {

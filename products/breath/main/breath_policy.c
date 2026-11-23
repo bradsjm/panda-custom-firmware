@@ -335,6 +335,20 @@ uint8_t breath_dry_hours(const breath_dry_settings_t *dry)
     return dry->custom_h;
 }
 
+int16_t breath_dry_target_c(const breath_dry_settings_t *dry)
+{
+    if (dry == NULL) {
+        return 0;
+    }
+    if (dry->preset == BREATH_DRY_PLA) {
+        return BREATH_DRY_PLA_C;
+    }
+    if (dry->preset == BREATH_DRY_PETG) {
+        return BREATH_DRY_PETG_C;
+    }
+    return dry->custom_c;
+}
+
 void breath_policy_init(breath_policy_state_t *state, breath_policy_out_t *out)
 {
     if (state != NULL) {
@@ -386,9 +400,7 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
     }
 
     if (mode == BREATH_MODE_DRY) {
-        target = settings->dry.preset == BREATH_DRY_PLA   ? BREATH_DRY_PLA_C
-                 : settings->dry.preset == BREATH_DRY_PETG ? BREATH_DRY_PETG_C
-                                                          : settings->dry.custom_c;
+        target = breath_dry_target_c(&settings->dry);
         src = BREATH_TARGET_DRY;
         if (state->dry_running) {
             if (now_us >= state->dry_end_us) {
@@ -471,30 +483,6 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
     out->cls = cls;
     out->cls_valid = class_known;
     out->cls_target_c = class_known ? class_cap(settings, cls) : 0;
-    if (printer->meta != BREATH_META_OK) {
-        if (printer->meta == BREATH_META_MISSING || printer->meta == BREATH_META_OLD_RELAY) {
-            out->op = BREATH_OP_FILTER;
-            out->reason = BREATH_REASON_OLD_RELAY;
-            out->has_inhibit = true;
-            out->inhibit = BREATH_INHIBIT_CODE_OLD_RELAY;
-        } else if (printer->meta == BREATH_META_UNCONFIRMED) {
-            out->op = BREATH_OP_HOLD;
-            out->reason = BREATH_REASON_UNCONFIRMED;
-            out->has_inhibit = true;
-            out->inhibit = BREATH_INHIBIT_CODE_UNCONFIRMED;
-        } else {
-            out->op = BREATH_OP_FILTER;
-            out->reason = BREATH_REASON_MATERIAL_UNKNOWN;
-            out->has_inhibit = true;
-            out->inhibit = BREATH_INHIBIT_CODE_MATERIAL_UNKNOWN;
-        }
-        state->filter_demand = trigger_held(printer->bed_c, settings->filter_trig_c, state->filter_demand);
-        state->heat_demand = false;
-        if (state->filter_demand) {
-            out->demand = BREATH_DEMAND_FILTER;
-        }
-        return out->op;
-    }
     if (!printer->job_active) {
         if (state->purge_armed && !state->purge_running && settings->purge_s > 0u) {
             state->purge_running = true;
@@ -520,6 +508,30 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
     }
     state->purge_armed = true;
     state->purge_running = false;
+    if (printer->meta != BREATH_META_OK) {
+        if (printer->meta == BREATH_META_MISSING || printer->meta == BREATH_META_OLD_RELAY) {
+            out->op = BREATH_OP_FILTER;
+            out->reason = BREATH_REASON_OLD_RELAY;
+            out->has_inhibit = true;
+            out->inhibit = BREATH_INHIBIT_CODE_OLD_RELAY;
+        } else if (printer->meta == BREATH_META_UNCONFIRMED) {
+            out->op = BREATH_OP_HOLD;
+            out->reason = BREATH_REASON_UNCONFIRMED;
+            out->has_inhibit = true;
+            out->inhibit = BREATH_INHIBIT_CODE_UNCONFIRMED;
+        } else {
+            out->op = BREATH_OP_FILTER;
+            out->reason = BREATH_REASON_MATERIAL_UNKNOWN;
+            out->has_inhibit = true;
+            out->inhibit = BREATH_INHIBIT_CODE_MATERIAL_UNKNOWN;
+        }
+        state->filter_demand = trigger_held(printer->bed_c, settings->filter_trig_c, state->filter_demand);
+        state->heat_demand = false;
+        if (state->filter_demand) {
+            out->demand = BREATH_DEMAND_FILTER;
+        }
+        return out->op;
+    }
     job_observe(state, settings, cls);
 
     want_filter = trigger_held(printer->bed_c, settings->filter_trig_c, state->filter_demand);

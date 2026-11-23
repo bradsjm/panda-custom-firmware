@@ -5,15 +5,16 @@
 /*
  * Host tests for products/breath/main/breath_ha.c.
  *
- * Contract under test: contract.md section 9. Discovery publishes exactly the 36 entities of the entity table on the
- * stock topic pattern, every command template parses back through breath_change_stock_ha into the member it names,
- * the state document carries the stock flat keys plus the nested heater object and the printer object, and every
- * configuration value in that document comes from the settings record while every runtime value comes from the one
- * applied snapshot.
+ * Contract under test: contract.md section 9. The discovery components are exactly the 35 rows of the entity table,
+ * and the device discovery document of the core adds the restart button and the device block. Every command template
+ * parses back through breath_change_stock_ha into the member it names. The retired per-entity topics migrate once. The
+ * state document carries the stock flat keys plus the nested heater object and the printer object, and every
+ * configuration value comes from the settings record while every runtime value comes from the applied snapshot.
  *
- * Defect it detects: a missing, duplicated, or renamed discovery entity, a command template that does not parse, a
- * flat printer field that ignores the settings, a heater object that differs from the native state document for the
- * same inputs, or a printer-bind flag that disagrees with breath_printer_bound.
+ * Defect it detects: a missing, duplicated, or renamed discovery component, a component that keeps a per-entity
+ * availability topic or device block, a migration that repeats or is never recorded, a command template that does not
+ * parse, a flat printer field that ignores the settings, a heater object that differs from the native state document
+ * for the same inputs, or a printer-bind flag that disagrees with breath_printer_bound.
  *
  * Why no stronger test covers it: the entity table and the command templates are static data in breath_ha.c. This
  * suite reads the shipped raw publish payloads and walks the shipped table; a device run cannot show the discovery
@@ -35,6 +36,7 @@
 #include "breath_change.h"
 #include "breath_control.h"
 #include "breath_native_json.h"
+#include "breath_store.h"
 
 #include "test_hooks.h"
 
@@ -58,7 +60,7 @@ typedef struct {
     bool command;          /**< Has a command topic. */
 } expected_entity_t;
 
-/** The 36 discovery entities, in publish order. */
+/** The 35 discovery components of the heater family, in table order. */
 static const expected_entity_t k_expected[] = {
     {"chamber_temp", "sensor", "Chamber Temperature", true, false},
     {"work_on", "switch", "Work On", true, true},
@@ -95,7 +97,6 @@ static const expected_entity_t k_expected[] = {
     {"filter_life", "number", "Filter life", true, true},
     {"purge_duration", "number", "Purge duration", true, true},
     {"filter_reset", "button", "Reset filter", false, true},
-    {"restart", "button", "Restart", false, true},
 };
 
 /** Number of expected entities. */
@@ -169,61 +170,110 @@ static bool parse_command(const char *text, breath_change_t *out)
     return ok;
 }
 
-/* Contract: discovery publishes the 36 entities of the table on the stock topic and unique-id pattern. Defect: a
- * missing, duplicated, renamed, or wrongly addressed entity. Why no stronger test: the table is static data in the
- * production file, and this test reads the shipped payloads. */
+/*
+ * Contract: the heater family contributes exactly the 35 table rows as components, each under its key with its
+ * platform, name, and the core unique id, and carrying no per-entity availability topic and no device block. Defect:
+ * a missing, duplicated, renamed, or wrongly addressed component, or a component that keeps the per-entity discovery
+ * members that the device document now supplies. Why no stronger test: the table is static data in the production
+ * file, and this test reads the shipped component object.
+ */
 static void test_discovery_set(void)
 {
-    test_reset();
-    CHECK(pd_ext_ha_discovery_publish(false));
-    CHECK(test_publish_count() == EXPECTED_COUNT);
-    for (size_t i = 0; i < EXPECTED_COUNT; i++) {
-        char topic[160]; /* Expected topic. */
-        char uid[80];    /* Expected unique id. */
-        cJSON *root;     /* Config. */
-        cJSON *device;   /* Device block. */
-        const char *avail; /* Availability topic. */
+    cJSON *components = cJSON_CreateObject(); /* Component map. */
 
-        snprintf(topic, sizeof(topic), "homeassistant/%s/%s/%s/config", k_expected[i].component, PREFIX,
-                 k_expected[i].key);
+    CHECK(components != NULL);
+    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_LIGHT, components, NULL, false));
+    CHECK(cJSON_GetArraySize(components) == (int)EXPECTED_COUNT);
+    for (size_t i = 0; i < EXPECTED_COUNT; i++) {
+        char uid[80];                                        /* Expected unique id. */
+        const cJSON *node = cJSON_GetObjectItemCaseSensitive(components, k_expected[i].key); /* Component. */
+
         snprintf(uid, sizeof(uid), "%s_%s", PREFIX, k_expected[i].key);
-        CHECK(strcmp(test_publish_topic(i), topic) == 0);
-        CHECK(test_publish_qos(i) == 1 && test_publish_retain(i) == 1);
-        root = config_at(i);
-        CHECK(root != NULL);
-        if (root == NULL) {
+        CHECK(cJSON_IsObject(node));
+        if (!cJSON_IsObject(node)) {
             continue;
         }
-        CHECK(strcmp(str_member(root, "name"), k_expected[i].name) == 0);
-        CHECK(strcmp(str_member(root, "unique_id"), uid) == 0);
-        device = cJSON_GetObjectItemCaseSensitive(root, "device");
-        CHECK(cJSON_IsObject(device));
-        CHECK(strcmp(str_member(device, "identifiers"), PREFIX) == 0);
-        avail = str_member(root, "availability_topic");
-        CHECK(avail != NULL && strcmp(avail, "panda_breath/a1b2c3d4e5f6/availability") == 0);
-        CHECK((str_member(root, "state_topic") != NULL) == k_expected[i].state);
-        CHECK((str_member(root, "command_topic") != NULL) == k_expected[i].command);
+        CHECK(strcmp(str_member(node, "platform"), k_expected[i].component) == 0);
+        CHECK(strcmp(str_member(node, "name"), k_expected[i].name) == 0);
+        CHECK(strcmp(str_member(node, "unique_id"), uid) == 0);
+        CHECK(cJSON_GetObjectItemCaseSensitive(node, "device") == NULL);
+        CHECK(cJSON_GetObjectItemCaseSensitive(node, "availability_topic") == NULL);
+        CHECK((str_member(node, "state_topic") != NULL) == k_expected[i].state);
+        CHECK((str_member(node, "command_topic") != NULL) == k_expected[i].command);
         if (k_expected[i].command) {
-            const char *command = str_member(root, "command_topic"); /* Command topic. */
+            const char *command = str_member(node, "command_topic"); /* Command topic. */
+
             CHECK(command != NULL &&
                   (strcmp(command, "panda_breath/a1b2c3d4e5f6/command") == 0 ||
                    strcmp(command, "panda_breath/a1b2c3d4e5f6/restart") == 0));
         }
-        cJSON_Delete(root);
     }
+    /* The remaining stages add nothing; the core adds the restart button itself. */
+    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_PRINTER, components, NULL, false));
+    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_IDENTIFY, components, NULL, false));
+    CHECK(cJSON_GetArraySize(components) == (int)EXPECTED_COUNT);
+    CHECK(cJSON_GetObjectItemCaseSensitive(components, "restart") == NULL);
+    cJSON_Delete(components);
 }
 
-/* Contract: removal publishes an empty retained payload for every entity. Defect: a stale retained entity that
- * survives discovery removal. Why no stronger test: the publisher call is the only removal path. */
-static void test_discovery_removal(void)
+/*
+ * Contract: the migration runs once. The first phase publishes a non-retained marker to each of the 36 retired
+ * topics, the second phase publishes an empty retained payload to all of them and records the flag. A recorded flag
+ * publishes nothing, and a failed publish leaves the flag clear so the next connection repeats the migration. Defect:
+ * a migration that runs on every connection, one that leaves an entity in Home Assistant after the device document,
+ * or one that records success after a failed publish. Why no stronger test: the real broker and Home Assistant are not
+ * available on the host.
+ */
+static void test_discovery_migration(void)
 {
+    static const char *const markers[] = {
+        "homeassistant/sensor/panda_breath_A1B2C3D4E5F6/chamber_temp/config",
+        "homeassistant/button/panda_breath_A1B2C3D4E5F6/restart/config",
+    };
+
     test_reset();
-    CHECK(pd_ext_ha_discovery_publish(true));
-    CHECK(test_publish_count() == EXPECTED_COUNT);
-    for (size_t i = 0; i < EXPECTED_COUNT; i++) {
-        CHECK(test_publish_payload(i)[0] == '\0');
+    test_reset_migration();
+    pd_ext_ha_discovery_before();
+    CHECK(test_publish_count() == 36u);
+    for (size_t i = 0; i < test_publish_count(); i++) {
+        CHECK(strcmp(test_publish_payload(i), "{\"migrate_discovery\":true}") == 0);
+        CHECK(test_publish_qos(i) == 1 && test_publish_retain(i) == 0);
+    }
+    for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+        bool found = false; /* The retired topic was published. */
+
+        for (size_t p = 0; p < test_publish_count(); p++) {
+            if (strcmp(test_publish_topic(p), markers[i]) == 0) {
+                found = true;
+                break;
+            }
+        }
+        CHECK(found);
+    }
+
+    pd_ext_ha_discovery_after(true);
+    CHECK(test_publish_count() == 72u);
+    for (size_t i = 36u; i < test_publish_count(); i++) {
+        CHECK(strcmp(test_publish_payload(i), "") == 0);
         CHECK(test_publish_qos(i) == 1 && test_publish_retain(i) == 1);
     }
+    CHECK(breath_store_ha_migrated());
+
+    /* A recorded migration publishes nothing. */
+    test_reset();
+    pd_ext_ha_discovery_before();
+    pd_ext_ha_discovery_after(true);
+    CHECK(test_publish_count() == 0u);
+
+    /* A failed marker keeps the flag clear and leaves every old topic in place for the next connection. */
+    test_reset();
+    test_reset_migration();
+    test_fail_publish_at(3);
+    pd_ext_ha_discovery_before();
+    CHECK(test_publish_count() == 36u);
+    pd_ext_ha_discovery_after(true);
+    CHECK(test_publish_count() == 36u);
+    CHECK(!breath_store_ha_migrated());
 }
 
 /* Contract: every command template, rendered with a representative value, parses back into the member that its
@@ -252,10 +302,13 @@ static void test_command_templates(void)
         {"filter_reset", "", 12},
     };
 
+    cJSON *components = cJSON_CreateObject(); /* Component map. */
+
     test_reset();
-    CHECK(pd_ext_ha_discovery_publish(false));
+    CHECK(components != NULL);
+    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_LIGHT, components, NULL, false));
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        cJSON *cfg = config_of(cases[i].key); /* Config. */
+        cJSON *cfg = cJSON_Duplicate(cJSON_GetObjectItemCaseSensitive(components, cases[i].key), 1); /* Copy. */
         const char *tpl;                       /* Template or button payload. */
         breath_change_t c;                     /* Parsed change. */
         bool ok;                               /* Parse result. */
@@ -322,6 +375,7 @@ static void test_command_templates(void)
         }
         cJSON_Delete(cfg);
     }
+    cJSON_Delete(components);
 }
 
 /** Fills the settings and the applied snapshot of the state tests. */
@@ -450,7 +504,10 @@ static void test_printer_object(void)
     test_set_printer(&printer);
     test_set_relay(&relay);
     memset(&capture, 0, sizeof(capture));
+    /* The document reads the printer and relay values of the capture, not a second printer read. */
     capture.snapshot = snapshot;
+    capture.printer = printer;
+    capture.relay = relay;
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     CHECK(pd_ext_ha_printer_json(root, &settings, &capture, ""));
@@ -492,6 +549,21 @@ static void test_command_adapter(void)
     CHECK(change.have_enable && !change.enable);
     CHECK(test_defer_flush_count() == 0);
 
+    /* A refused settings command changed nothing, so it must not schedule a flash write. */
+    test_reset();
+    test_set_change_result(breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_SETTINGS_BUSY));
+    frame = "{\"target_temp\":45}";
+    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
+    CHECK(test_last_change(&change, &persist));
+    CHECK(change.have_target);
+    CHECK(test_defer_flush_count() == 0);
+
+    /* An accepted settings command schedules exactly one flush. */
+    test_reset();
+    test_set_change_result(breath_result_make(BREATH_STATUS_OK, BREATH_REASON_COMPLETED));
+    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
+    CHECK(test_defer_flush_count() == 1);
+
     CHECK(!pd_ext_ha_command("/state", frame, strlen(frame)));
 }
 
@@ -508,7 +580,7 @@ static void test_topics(void)
 int main(void)
 {
     RUN(test_discovery_set);
-    RUN(test_discovery_removal);
+    RUN(test_discovery_migration);
     RUN(test_command_templates);
     RUN(test_state_document);
     RUN(test_printer_object);

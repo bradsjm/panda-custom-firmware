@@ -22,6 +22,8 @@ static const char *TAG = "breath_store";
 #define STORE_NAMESPACE "breath"
 /** Key of the filter record. */
 #define STORE_KEY_FILTER "filter"
+/** Key of the Home Assistant discovery migration flag. */
+#define STORE_KEY_HA_MIGRATED "ha_mig"
 
 esp_err_t breath_store_load_filter(breath_filter_record_t *out)
 {
@@ -79,6 +81,49 @@ esp_err_t breath_store_save_filter(const breath_filter_record_t *record)
     nvs_close(handle);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "filter record not written: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+bool breath_store_ha_migrated(void)
+{
+    nvs_handle_t handle; /* Open handle. */
+    uint8_t value = 0u;  /* Stored flag. */
+    esp_err_t err;       /* Outcome of the read. */
+
+    err = nvs_open(STORE_NAMESPACE, NVS_READONLY, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "migration flag namespace open failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    err = nvs_get_u8(handle, STORE_KEY_HA_MIGRATED, &value);
+    nvs_close(handle);
+    if (err != ESP_OK) {
+        if (err != ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGW(TAG, "migration flag read failed: %s", esp_err_to_name(err));
+        }
+        return false;
+    }
+    return value == 1u;
+}
+
+esp_err_t breath_store_set_ha_migrated(void)
+{
+    nvs_handle_t handle; /* Open handle. */
+    esp_err_t err;       /* First error. */
+
+    err = nvs_open(STORE_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "migration flag namespace open failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = nvs_set_u8(handle, STORE_KEY_HA_MIGRATED, 1u);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "migration flag not written: %s", esp_err_to_name(err));
     }
     return err;
 }

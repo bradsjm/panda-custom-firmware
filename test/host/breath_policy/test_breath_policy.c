@@ -170,22 +170,87 @@ static void test_holds(void)
 
     breath_policy_init(&st, &out);
     p.paused = true;
-    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
-    CHECK(out.op == BREATH_OP_HOLD && out.reason == BREATH_REASON_PAUSE);
-    CHECK(out.inhibit == BREATH_INHIBIT_CODE_PAUSE);
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HOLD);
+    CHECK(out.reason == BREATH_REASON_PAUSE && out.inhibit == BREATH_INHIBIT_CODE_PAUSE);
     p.paused = false;
     p.live = false;
-    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
-    CHECK(out.reason == BREATH_REASON_LINK);
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HOLD);
+    CHECK(out.reason == BREATH_REASON_LINK && out.inhibit == BREATH_INHIBIT_CODE_LINK);
+    p.bed.state = BREATH_FIELD_STALE;
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HOLD);
+    CHECK(out.reason == BREATH_REASON_STALE && out.inhibit == BREATH_INHIBIT_CODE_STALE);
+    p.bed.state = BREATH_FIELD_FRESH;
     p.live = true;
+    p.phase.state = BREATH_FIELD_UNCONFIRMED;
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HOLD);
+    CHECK(out.reason == BREATH_REASON_RECONNECT && out.inhibit == BREATH_INHIBIT_CODE_RECONNECT);
+    p.phase.state = BREATH_FIELD_FRESH;
     p.error = true;
     CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HOLD);
-    CHECK(out.reason == BREATH_REASON_ERROR);
+    CHECK(out.reason == BREATH_REASON_ERROR && out.inhibit == BREATH_INHIBIT_CODE_ERROR);
     p.error = false;
     CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HOLD);
-    CHECK(out.reason == BREATH_REASON_REARM);
+    CHECK(out.reason == BREATH_REASON_REARM && out.inhibit == BREATH_INHIBIT_CODE_REARM);
     breath_policy_rearm(&st);
     CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HEATING);
+}
+
+/*
+ * Contract: an idle printer owns the Auto pass whatever the material metadata says, so a Finished or boot-time idle
+ * printer reports idle and can purge a job that armed the purge. Defect: an unknown-material or old-relay check that
+ * runs first reports a filter inhibit on an idle printer and skips the post-print purge. Why no stronger test: the
+ * purge test starts from a healthy metadata job and the material test keeps the job active, so neither covers the
+ * idle printer with unknown metadata.
+ */
+static void test_auto_idle_before_material(void)
+{
+    breath_policy_state_t st;
+    breath_policy_out_t out;
+    breath_settings_t s = default_settings();
+    breath_printer_view_t p = abs_print();
+
+    breath_policy_init(&st, &out);
+    p.job_active = false;
+    p.meta = BREATH_META_UNKNOWN;
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
+    CHECK(out.op == BREATH_OP_AUTO_WAIT && out.reason == BREATH_REASON_IDLE);
+    CHECK(out.has_inhibit == false);
+
+    /* An active job with unknown material reports the filter inhibit and arms the purge. */
+    breath_policy_init(&st, &out);
+    p.job_active = true;
+    p.bed_c = 80.0f;
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_FILTER);
+    CHECK(out.reason == BREATH_REASON_MATERIAL_UNKNOWN);
+    CHECK(out.inhibit == BREATH_INHIBIT_CODE_MATERIAL_UNKNOWN);
+    CHECK(st.purge_armed);
+
+    /* The job ends: the armed purge runs even though the material stays unknown. */
+    p.job_active = false;
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 1000000, &st, &out) == BREATH_OP_PURGE);
+    CHECK(out.purge_started && out.reason == BREATH_REASON_PURGE);
+    CHECK(st.purge_running && st.purge_end_us == 1000000u + 300000000ull);
+}
+
+/*
+ * Contract: breath_dry_target_c is the only mapping from a preset to its drying target, so the Dry mode and the
+ * projected drying view agree. Defect: two mappings that disagree, for example a custom target that a preset ignores.
+ * Why no stronger test: the Dry mode test reads the target through breath_policy_step, which this function now drives,
+ * so only the direct call pins the preset table and the NULL result.
+ */
+static void test_dry_target(void)
+{
+    breath_dry_settings_t dry; /* Preset under test. */
+
+    memset(&dry, 0, sizeof(dry));
+    dry.custom_c = 47;
+    dry.preset = BREATH_DRY_PLA;
+    CHECK(breath_dry_target_c(&dry) == 55);
+    dry.preset = BREATH_DRY_PETG;
+    CHECK(breath_dry_target_c(&dry) == 60);
+    dry.preset = BREATH_DRY_CUSTOM;
+    CHECK(breath_dry_target_c(&dry) == 47);
+    CHECK(breath_dry_target_c(NULL) == 0);
 }
 
 /** A printer hold drops the held output target and the demand; no session target survives. */
@@ -267,6 +332,8 @@ int main(void)
     RUN(test_hold_drops_demand);
     RUN(test_dry);
     RUN(test_purge);
+    RUN(test_auto_idle_before_material);
+    RUN(test_dry_target);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -89,6 +89,16 @@ bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *s, cons
 bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_settings_t *s, bool credentials);
 /** Returns the settings change bits in which the extension settings of a and b differ. */
 uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b);
+/** One row of the settings change-group table: one change bit and its wire name. */
+typedef struct {
+    uint32_t mask;    /**< Change bit of pd.h. */
+    const char *name; /**< Group name of the API response. */
+} pd_ext_change_group_t;
+/**
+ * Returns the complete ordered change-group table of the family and writes its row count to *count. The table names
+ * every bit that a settings response or the serial log can report, in the documented order.
+ */
+const pd_ext_change_group_t *pd_ext_change_groups(size_t *count);
 /** Fixes extension settings that the rules refuse, as the load path needs. Returns true when s changed. */
 bool pd_ext_settings_migrate(pd_settings_t *s);
 /** Resets the extension settings of s to defaults, as the lighting reset needs. */
@@ -198,12 +208,18 @@ char *pd_ext_legacy_ws_request(const char *payload, size_t len, bool *legacy);
 char *pd_ext_legacy_ws_hello(void);
 /** Returns the 1 Hz legacy settings push, or NULL when unavailable. */
 char *pd_ext_legacy_ws_push(void);
-/**
- * Publishes the heater discovery documents of the stock paths. removal publishes empty retained payloads for every
- * known entity instead. Heater family only.
- */
-bool pd_ext_ha_discovery_publish(bool removal);
 #endif
+
+/**
+ * Runs in the Home Assistant publisher task before the retained device discovery document is built and published. The
+ * heater family uses it to retire the per-entity discovery topics of earlier firmware.
+ */
+void pd_ext_ha_discovery_before(void);
+/**
+ * Runs in the publisher task after the discovery publish attempt. published is the result of the final document. The
+ * heater family completes its migration here.
+ */
+void pd_ext_ha_discovery_after(bool published);
 
 #ifdef PD_FAMILY_POWER
 /**

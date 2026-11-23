@@ -167,7 +167,7 @@ bash test/host/pwr_indicator/run.sh # indicator patterns and fault display
 bash test/host/pwr_netpolicy/run.sh # legal channels, bind lease, release keep window, join gate
 bash test/host/breath_sensor/run.sh  # strap, divider, NTC table, sensor faults
 bash test/host/breath_change/run.sh  # native, stock /ws, and HA change parsing, one settings patch, request order
-bash test/host/breath_ha/run.sh      # 36 discovery configs, command templates, flat and nested HA state
+bash test/host/breath_ha/run.sh      # 35 discovery components, retired-topic migration, command templates, HA state
 bash test/host/breath_control/run.sh # heater output state machine, admission, aborts
 bash test/host/breath_owner/run.sh   # owner pass, 100 ms lease, ISR-off reconciliation, boot latch
 bash test/host/breath_legacy/run.sh  # stock /ws settings keys, snapshot types, L1 root scope, fault-only heater status
@@ -176,7 +176,7 @@ bash test/host/breath_native/run.sh # native state, fault and history JSON field
 bash test/host/breath_policy/run.sh  # mode, material, trigger, purge and dry policy
 bash test/host/breath_safety/run.sh  # sensor faults, detectors, and fault decisions
 bash test/host/breath_thermostat/run.sh # predicted switch-off, dwell and trend
-bash test/host/breath_panel/run.sh   # debounce, gestures, LED mask order
+bash test/host/breath_panel/run.sh   # debounce, gestures, LED state priorities
 bash test/host/breath_persist/run.sh # record codecs, checksums and retention rules
 bash test/host/breath_settings/run.sh # heater settings defaults, ranges, migration and diff
 bash test/host/heater_settings/run.sh # third family, core-only settings, foreign-family rejection

@@ -396,12 +396,55 @@ static void test_apply_failure_keeps_postrun(void)
     CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 0);
 }
 
+/*
+ * Contract: the applied write order protects the element. A pass that starts the blower and the heater writes the
+ * blower high first, and a pass that stops both writes the heater low first. Defect: a heater-on write before the
+ * blower write, or a blower-off write that lands before the heater-off write. Why no stronger test: the prerun test
+ * checks the order of one first pass through the owner, and only this test drives the two effect combinations that
+ * the owner rarely produces.
+ */
+static void test_write_order(void)
+{
+    breath_effects_t fx;
+    uint64_t now = 2000000u;
+
+    /* Both on: the blower precedes the heater. */
+    outputs_reset();
+    breath_outputs_set_sample_valid(now + BREATH_SAMPLE_STALE_US);
+    memset(&fx, 0, sizeof(fx));
+    fx.blower_set = true;
+    fx.blower_on = true;
+    fx.blower_deadline_us = now + 1000000u;
+    fx.heater_set = true;
+    fx.heater_on = true;
+    fx.heater_deadline_us = now + 100000u;
+    fx.heater_arm_generation = 0u;
+    fx.heater_lease = true;
+    fx.heater_lease_us = BREATH_HEATER_LEASE_US;
+    CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
+    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 1);
+    CHECK(fake_gpio_first(BREATH_PIN_BLOWER, 1) < fake_gpio_first(BREATH_PIN_HEATER, 1));
+
+    /* Both off: the heater goes low before the blower. */
+    outputs_reset();
+    memset(&fx, 0, sizeof(fx));
+    fx.blower_set = true;
+    fx.blower_on = false;
+    fx.heater_set = true;
+    fx.heater_on = false;
+    CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
+    CHECK(fake_gpio_first(BREATH_PIN_HEATER, 0) < fake_gpio_first(BREATH_PIN_BLOWER, 0));
+}
+
 int main(void)
 {
+    RUN(test_prerun_500ms_real_apply);
     RUN(test_prerun_500ms_real_apply);
     RUN(test_interrupt_stale_at_100ms);
     RUN(test_lease_expiry_late_arm_refused);
     RUN(test_readiness_loss_stops_heat);
     RUN(test_apply_failure_keeps_postrun);
+    RUN(test_write_order);
     REPORT();
 }

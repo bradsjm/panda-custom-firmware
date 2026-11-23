@@ -396,15 +396,16 @@ static esp_err_t nvs_save(const char *text)
 }
 
 /**
- * Validates, saves, and commits a candidate record. The caller holds s_wr. With persist the
- * record is written to flash before it becomes current. Sets *mask to the changed groups.
- * Leaves the current record untouched on any failure.
+ * Validates, saves, and commits a candidate record. The caller holds s_wr. With sized the record is serialized and
+ * checked against PD_RECORD_MAX; a typed change skips both because it changes no string member. With persist the
+ * record is written to flash before it becomes current. Sets *mask to the changed groups. Leaves the current record
+ * untouched on any failure.
  */
-static esp_err_t commit_candidate(const pd_settings_t *cand, bool persist, uint32_t *mask, char *err,
+static esp_err_t commit_candidate(const pd_settings_t *cand, bool persist, bool sized, uint32_t *mask, char *err,
                                   size_t err_len)
 {
     pd_settings_t old;  /* Copy of the current record. */
-    char *text;         /* Candidate record as JSON. */
+    char *text = NULL;  /* Candidate record as JSON, NULL for a typed change. */
     esp_err_t res = ESP_OK; /* Result of the save. */
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -412,18 +413,28 @@ static esp_err_t commit_candidate(const pd_settings_t *cand, bool persist, uint3
     xSemaphoreGive(s_lock);
 
     *mask = diff_mask(&old, cand);
-    text = serialize_record(cand);
-    if (text == NULL) {
-        snprintf(err, err_len, "Out of memory");
-        return ESP_ERR_NO_MEM;
-    }
-    if (strlen(text) >= PD_RECORD_MAX) {
-        free(text);
-        snprintf(err, err_len, "Settings are too large to store. Shorten the names or passwords");
-        *mask = 0;
-        return ESP_ERR_INVALID_SIZE;
+    if (sized) {
+        text = serialize_record(cand);
+        if (text == NULL) {
+            snprintf(err, err_len, "Out of memory");
+            return ESP_ERR_NO_MEM;
+        }
+        if (strlen(text) >= PD_RECORD_MAX) {
+            free(text);
+            snprintf(err, err_len, "Settings are too large to store. Shorten the names or passwords");
+            *mask = 0;
+            return ESP_ERR_INVALID_SIZE;
+        }
     }
     if (persist && (*mask != 0 || s_dirty)) {
+        if (!sized) {
+            text = serialize_record(cand);
+            if (text == NULL) {
+                snprintf(err, err_len, "Out of memory");
+                *mask = 0;
+                return ESP_ERR_NO_MEM;
+            }
+        }
         res = nvs_save(text);
         if (res != ESP_OK) {
             free(text);
@@ -594,7 +605,7 @@ static esp_err_t apply_json(const char *json, size_t len, bool persist, TickType
         return res;
     }
 #endif
-    res = commit_candidate(&cand, persist, &mask, err, err_len);
+    res = commit_candidate(&cand, persist, true, &mask, err, err_len);
 #ifdef PD_FAMILY_POWER
     pd_ext_settings_release();
 #endif
@@ -643,7 +654,7 @@ esp_err_t pd_settings_update(void (*mutate)(pd_settings_t *cand, void *ctx), voi
         return res;
     }
 #endif
-    res = commit_candidate(&cand, persist, &mask, err, sizeof(err));
+    res = commit_candidate(&cand, persist, true, &mask, err, sizeof(err));
 #ifdef PD_FAMILY_POWER
     pd_ext_settings_release();
 #endif
@@ -659,10 +670,48 @@ esp_err_t pd_settings_update(void (*mutate)(pd_settings_t *cand, void *ctx), voi
     return res;
 }
 
-esp_err_t pd_settings_try_apply_json(const char *json, size_t len, uint32_t *changed_mask, char *err,
-                                     size_t err_len)
+esp_err_t pd_settings_try_update(void (*mutate)(pd_settings_t *cand, void *ctx), void *ctx,
+                                 uint32_t *changed_mask)
 {
-    return apply_json(json, len, false, 0, changed_mask, err, err_len);
+    pd_settings_t cand;  /* Candidate record: copy of the current one with the typed change. */
+    uint32_t mask = 0;   /* Changed groups. */
+    esp_err_t res;       /* Result of the gate or the commit. */
+    char err[96];        /* Validation message, only logged by the admission hook. */
+
+    if (changed_mask != NULL) {
+        *changed_mask = 0;
+    }
+    if (s_lock == NULL || mutate == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* A settings writer holds the lock for a flash write: report busy instead of blocking the caller. */
+    if (xSemaphoreTake(s_wr, 0) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    err[0] = '\0';
+    pd_settings_get(&cand);
+    mutate(&cand, ctx);
+#ifdef PD_FAMILY_POWER
+    res = pd_ext_settings_admit(&s_cur, &cand, err, sizeof(err)); /* The owner gate runs before any write. */
+    if (res != ESP_OK) {
+        xSemaphoreGive(s_wr);
+        return res;
+    }
+#endif
+    res = commit_candidate(&cand, false, false, &mask, err, sizeof(err));
+#ifdef PD_FAMILY_POWER
+    pd_ext_settings_release();
+#endif
+    xSemaphoreGive(s_wr);
+    if (res == ESP_OK) {
+        if (changed_mask != NULL) {
+            *changed_mask = mask;
+        }
+        if (mask != 0) {
+            pd_settings_changed(mask);
+        }
+    }
+    return res;
 }
 
 #ifdef PD_FAMILY_POWER
@@ -708,7 +757,7 @@ esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password
         xSemaphoreGive(s_wr);
         return res;
     }
-    res = commit_candidate(&cand, true, &mask, err, sizeof(err));
+    res = commit_candidate(&cand, true, true, &mask, err, sizeof(err));
     pd_ext_settings_release();
     xSemaphoreGive(s_wr);
     if (res == ESP_OK && mask != 0) {
@@ -771,7 +820,7 @@ esp_err_t pd_settings_reset_lighting(void)
     pd_settings_get(&cand);
     pd_ext_settings_reset(&cand);
     msg[0] = '\0';
-    res = commit_candidate(&cand, true, &mask, msg, sizeof(msg));
+    res = commit_candidate(&cand, true, true, &mask, msg, sizeof(msg));
     xSemaphoreGive(s_wr);
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "lighting reset failed: %s", msg);
@@ -870,7 +919,7 @@ esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip)
         return res;
     }
     msg[0] = '\0';
-    res = commit_candidate(&cand, true, &mask, msg, sizeof(msg));
+    res = commit_candidate(&cand, true, true, &mask, msg, sizeof(msg));
     xSemaphoreGive(s_wr);
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "printer IP not saved: %s", msg);

@@ -6,12 +6,13 @@
  * Host tests for products/breath/main/breath_sensor_logic.c.
  *
  * Contract under test: contract.md sections 6.4, 7.1, and 8. The suite covers every strap class, divider
- * boundaries, table interpolation and bounds, raw open/short thresholds, calibration and conversion faults, and the
- * hotter-of-two-reference element estimate.
+ * boundaries, table interpolation and bounds, raw open/short thresholds, calibration and conversion faults, the
+ * hotter-of-two-reference element estimate, and the per-channel calibration offset of the sensor view.
  *
  * Defect it detects: a wrong strap verdict, a divider that divides by zero or accepts mv above the supply, a table
  * index or interpolation error, an open/short threshold shifted by one count, a conversion fault that is reported
- * as success, or a cutoff estimate that follows the strap instead of the hotter 33 kOhm value.
+ * as success, a cutoff estimate that follows the strap instead of the hotter 33 kOhm value, or a calibration offset
+ * that is ignored or lowers the cutoff guard.
  *
  * Why no stronger test covers it: the hardware cannot be driven from the host. The ADC and the strap pull-ups need
  * the board; this suite proves the arithmetic and classification that the adapter feeds. Actual thermistor
@@ -256,6 +257,46 @@ static void test_ntc_convert_faults(void)
     CHECK(sample.fault == BREATH_NTC_FAULT_READ_ERROR);
 }
 
+/*
+ * Contract: breath_sensor_view adds the per-channel calibration offset to the unadjusted estimate but never lowers
+ * guard_c below raw_c, and it keeps validity and the table range from the raw sample. Defect: an ignored offset, an
+ * offset applied to guard_c (a negative offset could weaken the cutoff), validity recomputed from the calibrated
+ * value, or a NULL sample that returns a usable view. Why no stronger test: the owner and the safety suite call the
+ * function through contexts that never vary the offset, so only this suite pins the offset arithmetic.
+ */
+static void test_sensor_view_offset(void)
+{
+    breath_adc_input_t input = make_input(0, 0x800u, 1650u);
+    breath_ntc_sample_t sample;
+    breath_sensor_view_t v;
+
+    input.reference_ohm = 33000u;
+    breath_ntc_convert(&input, &sample);
+    CHECK_NEAR(sample.conservative_temperature_c, 54.1666667, 1e-5);
+
+    v = breath_sensor_view(&sample, 2.0, sample.sample_us + 40000u);
+    CHECK(v.raw_valid && v.calibrated_valid && v.valid);
+    CHECK_NEAR(v.raw_c, 54.1666667, 1e-5);
+    CHECK_NEAR(v.c, 56.1666667, 1e-5);
+    CHECK_NEAR(v.guard_c, 56.1666667, 1e-5);
+    CHECK(v.age_ms == 40u);
+    CHECK(v.table_range == BREATH_TABLE_WITHIN);
+
+    v = breath_sensor_view(&sample, -2.0, sample.sample_us + 40000u);
+    CHECK_NEAR(v.raw_c, 54.1666667, 1e-5);
+    CHECK_NEAR(v.c, 52.1666667, 1e-5);
+    CHECK_NEAR(v.guard_c, 54.1666667, 1e-5);
+
+    sample.fault = BREATH_NTC_FAULT_OPEN;
+    v = breath_sensor_view(&sample, 0.0, sample.sample_us);
+    CHECK(v.valid == false);
+    CHECK(v.fault == BREATH_NTC_FAULT_OPEN);
+
+    v = breath_sensor_view(NULL, 1.0, 0u);
+    CHECK(v.valid == false && v.raw_valid == false && v.calibrated_valid == false);
+    CHECK(v.raw_c == 0.0 && v.c == 0.0 && v.guard_c == 0.0);
+}
+
 int main(void)
 {
     RUN(test_strap_all_classes);
@@ -266,5 +307,6 @@ int main(void)
     RUN(test_ntc_strap_reference);
     RUN(test_ntc_convert_channel1_role);
     RUN(test_ntc_convert_faults);
+    RUN(test_sensor_view_offset);
     REPORT();
 }

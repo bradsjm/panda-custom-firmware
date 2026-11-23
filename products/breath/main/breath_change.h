@@ -39,10 +39,12 @@ bool breath_change_stock_ha(const cJSON *root, breath_change_t *out, char *err, 
 /** Returns true when the change holds at least one settings member. */
 bool breath_change_has_settings(const breath_change_t *change);
 /**
- * Adds one "heater" object with the present settings members to root. Adds nothing when the change holds no
- * settings member. Returns false on allocation failure.
+ * Applies the present settings members of one change to a heater settings record. Every member is checked before any
+ * is written, so a refusal leaves the record unchanged. Returns false and writes "<name> must be a whole number from
+ * <lo> to <hi>" for a member outside its range. err may be NULL.
  */
-bool breath_change_settings_json(const breath_change_t *change, cJSON *root);
+bool breath_change_apply_settings(const breath_change_t *change, breath_settings_t *settings, char *err,
+                                  size_t err_len);
 /**
  * Builds the owner requests in this order: one mode or enable request, then one drying start or stop request. A
  * filter reset is refused when it shares the change with any other settings or runtime member, so it always builds

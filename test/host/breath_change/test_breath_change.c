@@ -309,57 +309,54 @@ static void test_stock_ha_rejections(void)
     }
 }
 
-/* Contract: the settings builder writes only the present members, and the production codec accepts the document.
- * Defect: a settings member is missing, the dry object is malformed, or the patch is refused by the codec. Why no
- * stronger test: this is the only builder of the settings patch from a change. */
-static void test_settings_builder(void)
+/*
+ * Contract: breath_change_apply_settings writes every present member and only those, and it refuses an out-of-range
+ * member without writing any part of the change. Defect: a member that is dropped, a refusal that leaves the earlier
+ * members applied, or a range check that accepts a value the settings codec refuses. Why no stronger test: this is
+ * the only place that maps a parsed change onto the heater settings record, and the settings codec suites take a
+ * JSON document instead.
+ */
+static void test_settings_apply(void)
 {
-    breath_change_t c = {0}; /* Change. */
-    breath_settings_t settings; /* Production settings record. */
-    cJSON *root;             /* Patch document. */
-    cJSON *heater;           /* Heater object. */
-    char err[96] = "";       /* Codec error. */
+    breath_change_t c = {0};   /* Change. */
+    breath_settings_t settings; /* Destination record. */
+    breath_settings_t before;   /* Saved copy. */
+    char err[96] = "";          /* Refusal text. */
 
-    c.have_target = true;
-    c.target_c = 48;
-    c.have_filter_trig = true;
-    c.filter_trig_c = 33;
-    c.have_heat_trig = true;
-    c.heat_trig_c = 68;
-    c.have_preset = true;
-    c.preset = BREATH_DRY_PETG;
-    c.have_custom_c = true;
-    c.custom_c = 52;
-    c.have_custom_h = true;
-    c.custom_h = 10;
-    c.have_purge = true;
-    c.purge_s = 240;
-    c.have_filter_life = true;
-    c.filter_life_h = 420;
-
-    root = cJSON_CreateObject();
-    CHECK(root != NULL);
-    CHECK(breath_change_settings_json(&c, root));
-    heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
-    CHECK(cJSON_IsObject(heater));
     breath_settings_defaults(&settings);
-    CHECK(breath_settings_patch(&settings, heater, err, sizeof(err)));
-    CHECK(settings.target_c == 48);
-    CHECK(settings.filter_trig_c == 33);
-    CHECK(settings.heat_trig_c == 68);
-    CHECK(settings.dry.preset == BREATH_DRY_PETG);
-    CHECK(settings.dry.custom_c == 52);
-    CHECK(settings.dry.custom_h == 10);
-    CHECK(settings.purge_s == 240);
-    CHECK(settings.filter_life_h == 420);
-    cJSON_Delete(root);
+    before = settings;
+    c.have_target = true;
+    c.target_c = 45;
+    c.have_custom_h = true;
+    c.custom_h = 8;
+    CHECK(breath_change_apply_settings(&c, &settings, err, sizeof(err)));
+    CHECK(settings.target_c == 45);
+    CHECK(settings.dry.custom_h == 8);
+    CHECK(settings.filter_trig_c == before.filter_trig_c);
+    CHECK(settings.heat_trig_c == before.heat_trig_c);
+    CHECK(settings.dry.preset == before.dry.preset);
+    CHECK(settings.dry.custom_c == before.dry.custom_c);
+    CHECK(settings.purge_s == before.purge_s);
+    CHECK(settings.filter_life_h == before.filter_life_h);
 
-    memset(&c, 0, sizeof(c));
-    root = cJSON_CreateObject();
-    CHECK(root != NULL);
-    CHECK(breath_change_settings_json(&c, root));
-    CHECK(cJSON_GetObjectItemCaseSensitive(root, "heater") == NULL);
-    cJSON_Delete(root);
+    /* An out-of-range target refuses the whole change. */
+    settings = before;
+    c = (breath_change_t){0};
+    c.have_target = true;
+    c.target_c = BREATH_TARGET_MAX_C + 1;
+    err[0] = '\0';
+    CHECK(!breath_change_apply_settings(&c, &settings, err, sizeof(err)));
+    CHECK(err[0] != '\0');
+    CHECK(memcmp(&settings, &before, sizeof(settings)) == 0);
+
+    /* A valid member earlier in the change is not written when a later member is refused. */
+    c = (breath_change_t){0};
+    c.have_purge = true;
+    c.purge_s = 120;
+    c.have_filter_life = true;
+    c.filter_life_h = BREATH_FILTER_LIFE_MAX_H + 1;
+    CHECK(!breath_change_apply_settings(&c, &settings, NULL, 0));
+    CHECK(memcmp(&settings, &before, sizeof(settings)) == 0);
 }
 
 /* Contract: a mode-only stock frame keeps the snapshot enabled state, and an explicit work_on wins. Defect: the
@@ -466,7 +463,7 @@ int main(void)
     RUN(test_stock_ws_rejections);
     RUN(test_stock_ha_members);
     RUN(test_stock_ha_rejections);
-    RUN(test_settings_builder);
+    RUN(test_settings_apply);
     RUN(test_requests_enabled_default);
     RUN(test_requests_native_and_ha);
     RUN(test_requests_order_and_conflict);

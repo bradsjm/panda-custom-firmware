@@ -329,9 +329,17 @@ Flat state keys: `work_on`, `mode`, `filament_drying_mode`, `target_temp`, `filt
 `printer_bind` (1 only when the source is Bambu and a serial is stored), `printer_ip`, `printer_name`,
 `filter_life_h`, and `purge_s`.
 
-Discovery uses the stock paths `homeassistant/<component>/panda_breath_<MAC12>/<key>/config` and the unique id
-`panda_breath_<MAC12>_<key>`. Every entity has an availability topic. Commands go to `<base>/command` with a
-`command_template`, except `restart`, which uses `<base>/restart` with payload `PRESS`.
+Discovery publishes one device document on `homeassistant/device/panda_breath_<MAC12>/config`, retained with QoS 1.
+The device block carries the name, `BTT` as the manufacturer, `Panda Breath` as the model, and the firmware version.
+The core adds the `restart` button and the diagnostics entities; the keys below are the heater components. Every
+entity keeps the unique id `panda_breath_<MAC12>_<key>`, and the device block replaces the per-entity availability
+topic. Commands go to `<base>/command` with a `command_template`, except `restart`, which uses `<base>/restart` with
+payload `PRESS`.
+
+Earlier firmware published one retained topic per entity on
+`homeassistant/<component>/panda_breath_<MAC12>/<key>/config`. On the first connection after an update, the firmware
+sends `{"migrate_discovery":true}` without retain to those 36 topics and then an empty retained payload to each, and it
+records the completion in NVS key `ha_mig`. The removal runs again after any failed publish.
 
 | Key | Component | Name | Value | Command |
 |---|---|---|---|---|

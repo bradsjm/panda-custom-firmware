@@ -10,6 +10,12 @@
 
 #include "pd.h"
 
+/** Clears the discovery migration flag and the publish failure control. */
+void test_reset_migration(void);
+/** Marks the discovery migration flag as set. */
+void test_set_ha_migrated(bool migrated);
+/** Makes the publish at the given index fail once. */
+void test_fail_publish_at(int index);
 /** Clears the captured publishes and the change record. */
 void test_reset(void);
 /** Sets the applied snapshot. */

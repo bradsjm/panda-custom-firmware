@@ -161,12 +161,12 @@ void breath_filter_tracker_init(breath_filter_tracker_t *tracker, breath_filter_
     }
 }
 
-void breath_filter_tracker_account(breath_filter_tracker_t *tracker, bool blower_on)
+void breath_filter_tracker_account(breath_filter_tracker_t *tracker, bool blower_on, uint32_t seconds)
 {
-    if (tracker == NULL || !blower_on) {
+    if (tracker == NULL || !blower_on || seconds == 0u) {
         return;
     }
-    tracker->record.lifetime_s++;
+    tracker->record.lifetime_s += seconds;
     if (tracker->used_valid) {
         tracker->record.used_s = used_seconds(&tracker->record);
         tracker->dirty = true;

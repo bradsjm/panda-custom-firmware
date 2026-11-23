@@ -48,7 +48,7 @@ across a restart. Faults are RAM only, and the Off path clears the latch.
 | `main/breath_ext.c` | ESP only | Startup stages, settings members, state additions, and the OTA handshake. |
 | `main/breath_change.c/.h` | Pure + cJSON | The native, stock `/ws`, and Home Assistant parsers, the one settings patch, and the owner request order. |
 | `main/breath_web.c` | ESP only | The heater commands, history and fault routes, and the stock `/ws` adapters. |
-| `main/breath_ha.c` | ESP only | Home Assistant state, the 36 discovery entities, commands, and availability. |
+| `main/breath_ha.c` | ESP only | Home Assistant state, the 35 discovery components, the retired-topic migration, and commands. |
 | `main/breath_control.c/.h` | ESP only | The one owner task, request queue, snapshot publication, ADC scheduling, and `breath_control_change`. |
 | `main/breath_outputs.c/.h` | ESP only | Pin setup, owner writes, hardware deadline ISR, fail-off paths. |
 | `main/breath_inputs.c/.h` | ESP only | ADC calibration, strap test, and button interrupts. No task. |
@@ -57,7 +57,7 @@ across a restart. Faults are RAM only, and the Off path clears the latch.
 | `main/breath_sensor_logic.c/.h` | Pure | Divider conversion, NTC estimate, strap classification, and sensor faults. |
 | `main/breath_safety.c/.h` | Pure | Heat admission: sensor validity, staleness, table bounds, strap, printer holds, output readiness, fault latch. |
 | `main/breath_thermostat.c/.h` | Pure | Predicted switch-off, dwell, and trend. |
-| `main/breath_panel_logic.c/.h` | Pure | Debounce, gestures, and the LED mask. |
+| `main/breath_panel_logic.c/.h` | Pure | Debounce, gestures, and the four LED states. |
 | `main/breath_history.c/.h` | Pure | One-second graph ring. |
 | `main/breath_native_json.c/.h` | Pure + cJSON | Native heater, printer, history, and fault documents. |
 | `main/breath_persist.c/.h` | Pure + NVS glue | Filter record, checksums, and retention. |
@@ -105,7 +105,7 @@ install path in [`install/INSTALL.md`](install/INSTALL.md) writes one app image 
 ```bash
 bash test/host/breath_sensor/run.sh     # strap, divider, NTC table, sensor faults
 bash test/host/breath_change/run.sh     # native, stock /ws, and HA parsing, one settings patch, request order
-bash test/host/breath_ha/run.sh         # 36 discovery configs, command templates, flat and nested HA state
+bash test/host/breath_ha/run.sh         # 35 discovery components, retired-topic migration, command templates, HA state
 bash test/host/breath_control/run.sh    # owner state machine, admission, aborts
 bash test/host/breath_owner/run.sh      # owner pass, 100 ms lease, ISR-off reconciliation, boot latch
 bash test/host/breath_legacy/run.sh     # stock /ws settings and status documents
@@ -114,7 +114,7 @@ bash test/host/breath_native/run.sh     # native state, fault and history JSON f
 bash test/host/breath_policy/run.sh     # mode, material, trigger, purge and dry policy
 bash test/host/breath_safety/run.sh     # sensor faults, detectors, and fault decisions
 bash test/host/breath_thermostat/run.sh # predicted switch-off, dwell and trend
-bash test/host/breath_panel/run.sh      # debounce, gestures, LED mask order
+bash test/host/breath_panel/run.sh      # debounce, gestures, LED state priorities
 bash test/host/breath_persist/run.sh    # record codecs, checksums and retention rules
 bash test/host/breath_settings/run.sh   # heater settings defaults, ranges, migration and diff
 bash test/host/heater_settings/run.sh   # third family, core-only settings, foreign-family rejection

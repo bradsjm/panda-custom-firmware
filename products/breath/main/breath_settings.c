@@ -39,6 +39,28 @@ static const char *const k_settings_members[] = {
 /** Member names of the "dry" object. */
 static const char *const k_dry_members[] = {"preset", "custom_c", "custom_h"};
 
+/**
+ * Compares two heater settings by field. Struct padding is never compared, so two records that hold the same values
+ * compare equal whatever their padding bytes are.
+ */
+static bool settings_equal(const breath_settings_t *a, const breath_settings_t *b)
+{
+    uint8_t i; /* Class index. */
+
+    if (a->version != b->version || a->target_c != b->target_c || a->filter_trig_c != b->filter_trig_c ||
+        a->heat_trig_c != b->heat_trig_c || a->dry.preset != b->dry.preset || a->dry.custom_c != b->dry.custom_c ||
+        a->dry.custom_h != b->dry.custom_h || a->purge_s != b->purge_s || a->filter_life_h != b->filter_life_h ||
+        a->off_chamber_c != b->off_chamber_c || a->off_element_c != b->off_element_c) {
+        return false;
+    }
+    for (i = 0; i < BREATH_MATERIAL_CLASS_COUNT; i++) {
+        if (a->classes[i].heat != b->classes[i].heat || a->classes[i].target_c != b->classes[i].target_c) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** Member names of one class policy object. */
 static const char *const k_class_members[] = {"heat", "target_c"};
 
@@ -319,7 +341,7 @@ bool breath_settings_migrate(breath_settings_t *settings)
         settings->off_element_c > BREATH_SENSOR_OFFSET_MAX_C) {
         settings->off_element_c = 0.0f;
     }
-    return memcmp(&before, settings, sizeof(*settings)) != 0;
+    return !settings_equal(&before, settings);
 }
 
 /** Applies one heater patch. With load set, a stored session_h member is skipped so an old record loads. */
@@ -476,5 +498,5 @@ uint32_t breath_settings_diff(const breath_settings_t *a, const breath_settings_
     if (a == NULL || b == NULL) {
         return BREATH_CHG_HEATER;
     }
-    return memcmp(a, b, sizeof(*a)) != 0 ? BREATH_CHG_HEATER : 0u;
+    return settings_equal(a, b) ? 0u : BREATH_CHG_HEATER;
 }

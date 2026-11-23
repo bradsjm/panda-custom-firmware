@@ -18,9 +18,9 @@
 #include "breath_types.h"
 
 /**
- * Sets GPIO18, GPIO3, and the four LEDs off as the first application action. Captures the GPIO18 input-enable
- * state, the pre-change input bit, and the level before output setup. Returns false when a pin configuration
- * failed; app_main must then return without starting the firmware.
+ * Sets GPIO18, GPIO3, and the four LEDs off as the first application action. Each output latch goes low before its
+ * pin becomes an output, so no pin drives high from the reset state. Returns false when a pin configuration failed;
+ * app_main must then return without starting the firmware.
  */
 bool breath_outputs_boot_safe(void);
 /**

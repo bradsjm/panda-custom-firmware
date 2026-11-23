@@ -80,10 +80,10 @@ typedef struct {
 void breath_filter_tracker_init(breath_filter_tracker_t *tracker, breath_filter_load_t status,
                                 const breath_filter_record_t *record);
 /**
- * Accounts one second of blower run time. The dirty flag changes only when usage is known; an unreadable record
- * stays unreadable until BREATH_CMD_FILTER_RESET commits a new baseline.
+ * Accounts the elapsed blower run time. The dirty flag changes only when usage is known; an unreadable record stays
+ * unreadable until BREATH_CMD_FILTER_RESET commits a new baseline.
  */
-void breath_filter_tracker_account(breath_filter_tracker_t *tracker, bool blower_on);
+void breath_filter_tracker_account(breath_filter_tracker_t *tracker, bool blower_on, uint32_t seconds);
 /**
  * Returns true when a routine checkpoint must run: usage is known and dirty, the owner is disabled, the heater is
  * off, the postrun is finished, and BREATH_FILTER_COMMIT_MIN_S passed since the last attempt. It also records the

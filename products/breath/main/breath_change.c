@@ -502,50 +502,76 @@ bool breath_change_has_settings(const breath_change_t *change)
             change->have_custom_c || change->have_custom_h || change->have_purge || change->have_filter_life);
 }
 
-bool breath_change_settings_json(const breath_change_t *change, cJSON *root)
+/** Writes one refusal that names the member, the accepted range, and the whole-number rule. */
+static bool range_error(char *err, size_t err_len, const char *name, int lo, int hi)
 {
-    cJSON *heater; /* Heater object. */
-    cJSON *dry;    /* Dry object. */
-    bool ok = true; /* Result. */
-
-    if (change == NULL || root == NULL || !breath_change_has_settings(change)) {
-        return change != NULL && root != NULL;
+    if (err != NULL && err_len > 0) {
+        snprintf(err, err_len, "%s must be a whole number from %d to %d", name, lo, hi);
     }
-    heater = cJSON_AddObjectToObject(root, "heater");
-    if (heater == NULL) {
+    return false;
+}
+
+bool breath_change_apply_settings(const breath_change_t *change, breath_settings_t *settings, char *err,
+                                  size_t err_len)
+{
+    if (change == NULL || settings == NULL) {
         return false;
     }
+    /* Every member is checked before any is written, so a refusal changes nothing. */
+    if (change->have_target && (change->target_c < BREATH_TARGET_MIN_C || change->target_c > BREATH_TARGET_MAX_C)) {
+        return range_error(err, err_len, "target_c", BREATH_TARGET_MIN_C, BREATH_TARGET_MAX_C);
+    }
+    if (change->have_filter_trig &&
+        (change->filter_trig_c < BREATH_TRIGGER_MIN_C || change->filter_trig_c > BREATH_TRIGGER_MAX_C)) {
+        return range_error(err, err_len, "filter_trig_c", BREATH_TRIGGER_MIN_C, BREATH_TRIGGER_MAX_C);
+    }
+    if (change->have_heat_trig &&
+        (change->heat_trig_c < BREATH_TRIGGER_MIN_C || change->heat_trig_c > BREATH_TRIGGER_MAX_C)) {
+        return range_error(err, err_len, "heat_trig_c", BREATH_TRIGGER_MIN_C, BREATH_TRIGGER_MAX_C);
+    }
+    if (change->have_preset && ((int)change->preset < (int)BREATH_DRY_PLA || (int)change->preset > (int)BREATH_DRY_CUSTOM)) {
+        return range_error(err, err_len, "preset", (int)BREATH_DRY_PLA, (int)BREATH_DRY_CUSTOM);
+    }
+    if (change->have_custom_c &&
+        (change->custom_c < BREATH_DRY_CUSTOM_MIN_C || change->custom_c > BREATH_DRY_CUSTOM_MAX_C)) {
+        return range_error(err, err_len, "custom_c", BREATH_DRY_CUSTOM_MIN_C, BREATH_DRY_CUSTOM_MAX_C);
+    }
+    if (change->have_custom_h &&
+        (change->custom_h < BREATH_DRY_CUSTOM_MIN_H || change->custom_h > BREATH_DRY_CUSTOM_MAX_H)) {
+        return range_error(err, err_len, "custom_h", BREATH_DRY_CUSTOM_MIN_H, BREATH_DRY_CUSTOM_MAX_H);
+    }
+    if (change->have_purge && (change->purge_s < BREATH_PURGE_MIN_S || change->purge_s > BREATH_PURGE_MAX_S)) {
+        return range_error(err, err_len, "purge_s", BREATH_PURGE_MIN_S, BREATH_PURGE_MAX_S);
+    }
+    if (change->have_filter_life &&
+        (change->filter_life_h < BREATH_FILTER_LIFE_MIN_H || change->filter_life_h > BREATH_FILTER_LIFE_MAX_H)) {
+        return range_error(err, err_len, "filter_life_h", BREATH_FILTER_LIFE_MIN_H, BREATH_FILTER_LIFE_MAX_H);
+    }
     if (change->have_target) {
-        ok = ok && cJSON_AddNumberToObject(heater, "target_c", (double)change->target_c) != NULL;
+        settings->target_c = (int8_t)change->target_c;
     }
     if (change->have_filter_trig) {
-        ok = ok && cJSON_AddNumberToObject(heater, "filter_trig_c", (double)change->filter_trig_c) != NULL;
+        settings->filter_trig_c = (int8_t)change->filter_trig_c;
     }
     if (change->have_heat_trig) {
-        ok = ok && cJSON_AddNumberToObject(heater, "heat_trig_c", (double)change->heat_trig_c) != NULL;
+        settings->heat_trig_c = (int8_t)change->heat_trig_c;
     }
-    if (change->have_preset || change->have_custom_c || change->have_custom_h) {
-        dry = cJSON_AddObjectToObject(heater, "dry");
-        if (dry == NULL) {
-            return false;
-        }
-        if (change->have_preset) {
-            ok = ok && cJSON_AddStringToObject(dry, "preset", breath_dry_preset_name(change->preset)) != NULL;
-        }
-        if (change->have_custom_c) {
-            ok = ok && cJSON_AddNumberToObject(dry, "custom_c", (double)change->custom_c) != NULL;
-        }
-        if (change->have_custom_h) {
-            ok = ok && cJSON_AddNumberToObject(dry, "custom_h", (double)change->custom_h) != NULL;
-        }
+    if (change->have_preset) {
+        settings->dry.preset = change->preset;
+    }
+    if (change->have_custom_c) {
+        settings->dry.custom_c = (int8_t)change->custom_c;
+    }
+    if (change->have_custom_h) {
+        settings->dry.custom_h = (uint8_t)change->custom_h;
     }
     if (change->have_purge) {
-        ok = ok && cJSON_AddNumberToObject(heater, "purge_s", (double)change->purge_s) != NULL;
+        settings->purge_s = (uint16_t)change->purge_s;
     }
     if (change->have_filter_life) {
-        ok = ok && cJSON_AddNumberToObject(heater, "filter_life_h", (double)change->filter_life_h) != NULL;
+        settings->filter_life_h = (uint16_t)change->filter_life_h;
     }
-    return ok;
+    return true;
 }
 
 bool breath_change_requests(const breath_change_t *change, const breath_snapshot_t *snapshot, breath_request_t out[3],

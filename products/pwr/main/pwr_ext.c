@@ -86,6 +86,20 @@ bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_s
     return pwr_settings_json(root, &s->pwr);
 }
 
+/** The change-group table of the power family, in the documented order. */
+static const pd_ext_change_group_t k_change_groups[] = {
+    {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
+    {PD_CHG_POWER, "power"},   {PD_CHG_TOUCH, "touch"},
+};
+
+const pd_ext_change_group_t *pd_ext_change_groups(size_t *count)
+{
+    if (count != NULL) {
+        *count = sizeof(k_change_groups) / sizeof(k_change_groups[0]);
+    }
+    return k_change_groups;
+}
+
 uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b)
 {
     return pwr_settings_diff(&a->pwr, &b->pwr);

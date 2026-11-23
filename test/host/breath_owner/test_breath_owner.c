@@ -164,7 +164,7 @@ static void test_prerun(void)
     CHECK(heater);
     CHECK(fx.heater_set && fx.heater_lease);
     CHECK(fx.heater_deadline_us <= now + 100000u);
-    CHECK(fx.led_mask_set);
+    CHECK(fx.leds_set);
     CHECK(st.lease.valid);
 
     /* A thermostat stop must not delay the heater-off effect, and it anchors the fixed postrun at this pass. */
@@ -178,6 +178,54 @@ static void test_prerun(void)
 }
 
 /** A stalled owner loses the lease at 100 ms and the owner pass latches the lease fault. */
+/*
+ * Contract: one heat-admission envelope. safety_out.heat_allowed is the only safety predicate of the lease and the
+ * heater, so an invalid strap or a cold table bound cancels the lease and drops the heater in the same pass. Defect: a
+ * second admission copy in the owner that keeps the lease while safety refuses heat, or a strap and table cause that
+ * the safety unit reports but the owner ignores. Why no stronger test: the safety suite checks the predicate alone,
+ * and the prerun test uses a healthy input set, so only this test ties the causes to the applied heater and lease.
+ */
+static void test_heat_envelope_causes(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u; /* Start at 1 s: zero is the blower-start sentinel. */
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater && st.lease.valid && st.safety_out.heat_allowed);
+
+    in.strap_ok = false;
+    breath_owner_step(&st, &in, now + 1000u, &fx);
+    CHECK(fx.heater_set && !fx.heater_on);
+    CHECK(!st.lease.valid && !st.safety_out.heat_allowed);
+    CHECK(st.safety_out.inhibit && st.safety_out.inhibit_code == BREATH_INHIBIT_CODE_STRAP);
+
+    /* The refused pass stopped the blower and the thermostat dwell, so both come back before the heater returns. */
+    in.strap_ok = true;
+    now += 2000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.safety_out.heat_allowed);
+    now += 2000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(heater);
+
+    in.element.table_range = BREATH_TABLE_COLD_BOUND;
+    breath_owner_step(&st, &in, now + 1000u, &fx);
+    CHECK(fx.heater_set && !fx.heater_on);
+    CHECK(!st.lease.valid && !st.safety_out.heat_allowed);
+    CHECK(st.safety_out.inhibit && st.safety_out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR);
+    (void)blower;
+}
+
 static void test_stalled_lease(void)
 {
     breath_owner_state_t st;
@@ -829,8 +877,8 @@ static void hold_case(bool paused, bool live, bool error)
         CHECK(!heater);
         CHECK(fx.heater_set && !fx.heater_on);
         CHECK(st.policy_out.demand != BREATH_DEMAND_HEAT);
-        CHECK(st.safety_out.inhibit);
-        CHECK(!st.safety.latched); /* A hold is an inhibit, never a fault. */
+        CHECK(st.policy_out.has_inhibit); /* The policy owns the printer hold. */
+        CHECK(!st.safety.latched);        /* A hold is an inhibit, never a fault. */
     }
 }
 
@@ -992,6 +1040,166 @@ static void test_panel_power_off(void)
  * precedes the refusal is not applied. Defect: each request of a frame applied on its own, so a Dry mode committed
  * before the zero-hour drying start was refused. Why no stronger test: the owner task and the settings record cannot
  * run on the host; this drives the pure check that the owner executes. */
+/*
+ * Contract: the 5 s Power hold asks for the hotspot once and changes neither the mode nor the enable state, and the
+ * LED states follow the panel rule: the hotspot blinks the Dry LED in every mode, and a bound printer that is not
+ * live blinks the Auto LED and clears the other mode LEDs. Defect: a hotspot request that repeats on every pass or
+ * falls through to the short Power action, a hotspot blink lost in Auto or On, or a printer problem that leaves the
+ * selected mode LED solid. Why no stronger test: the panel suite covers the pure rule and the hold, and this suite is
+ * the only one that drives them through the owner state.
+ */
+static void test_panel_hotspot_and_leds(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    uint64_t now = 900000u; /* Before the first pass, so the boot release is not a hold. */
+    unsigned i;
+    unsigned requests = 0u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+
+    in.panel_pressed_mask = (uint8_t)(1u << BREATH_KEY_POWER);
+    breath_owner_step(&st, &in, now + 100000u, &fx);
+    breath_owner_step(&st, &in, now + 140000u, &fx);
+    CHECK(!fx.hotspot_request);
+    for (i = 0; i < 60u; i++) {
+        now += 100000u;
+        breath_owner_step(&st, &in, now, &fx);
+        if (fx.hotspot_request) {
+            requests++;
+        }
+    }
+    CHECK(requests == 1u); /* Exactly one pass asks, once per press. */
+    CHECK(st.enabled && st.selected == BREATH_MODE_ON);
+    CHECK(st.heater_cmd == false || fx.heater_set);
+
+    /* The hotspot blinks Dry in Auto. */
+    in.panel_pressed_mask = 0u;
+    breath_owner_step(&st, &in, now + 100000u, &fx);
+    breath_owner_step(&st, &in, now + 200000u, &fx);
+    CHECK(fx.leds_set);
+    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, now + 300000u);
+    in.ap_blink = true;
+    breath_owner_step(&st, &in, now + 300000u, &fx);
+    CHECK(fx.leds[BREATH_KEY_DRY] == BREATH_LED_BLINK1);
+    in.ap_blink = false;
+
+    /* On mode with a bound printer that is not live: Auto blinks and On is off. */
+    in.printer.bound = true;
+    in.printer.live = false;
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now + 400000u);
+    breath_owner_step(&st, &in, now + 400000u, &fx);
+    CHECK(fx.leds[BREATH_KEY_AUTO] == BREATH_LED_BLINK1);
+    CHECK(fx.leds[BREATH_KEY_ON] == BREATH_LED_OFF);
+}
+
+/*
+ * Contract: the pure projection is the only native snapshot. It prefers the safety inhibit over the policy inhibit,
+ * derives the drying total and the remaining minutes from the policy deadlines, counts the purge and cooldown
+ * seconds from now_us, and reports the preset target in every mode. Defect: a projector that reports the policy code
+ * while safety refuses heat, one that keeps the last drying target of another mode, or one that leaves the timer and
+ * cooldown fields unset. Why no stronger test: the native JSON suite covers the serializer, and only this test drives
+ * the projection inputs directly.
+ */
+static void test_owner_project(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    breath_project_extra_t extra;
+    breath_snapshot_t snap;
+    uint64_t now = 1000000u;
+
+    memset(&extra, 0, sizeof(extra));
+    extra.filter_used_valid = true;
+    extra.filter_used_s = 7200u;
+    extra.filter_persist_ok = true;
+    extra.boot_id = 0x1234u;
+    extra.seq = 42u;
+
+    /* Auto with no printer bound: the policy inhibit reaches the snapshot. */
+    breath_owner_init(&st, now);
+    breath_owner_step(&st, &in, now, &fx);
+    breath_owner_project(&st, &extra, now, &snap);
+    CHECK(snap.have_inhibit);
+    CHECK(snap.inhibit == BREATH_INHIBIT_CODE_NO_PRINTER);
+    CHECK(snap.filter.used_valid && snap.filter.used_h == 2.0f);
+    CHECK(snap.filter.persist_ok);
+    CHECK(snap.boot_id == 0x1234u && snap.seq == 42u);
+    CHECK(snap.chamber.valid && snap.element.valid);
+
+    /* The safety code wins over the policy code. */
+    in.strap_ok = false;
+    breath_owner_step(&st, &in, now, &fx);
+    breath_owner_project(&st, &extra, now, &snap);
+    CHECK(snap.have_inhibit && snap.inhibit == BREATH_INHIBIT_CODE_STRAP);
+    in.strap_ok = true;
+
+    /* Dry with the PETG preset: a 12 h timer projects the total and the remaining seconds. */
+    in.settings.dry.preset = BREATH_DRY_PETG;
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    breath_owner_step(&st, &in, now, &fx); /* Copies the candidate settings into the owner inputs. */
+    CHECK(breath_owner_drying_start(&st, breath_dry_hours(&in.settings.dry), now));
+    breath_owner_project(&st, &extra, now + 60000000u, &snap);
+    CHECK(snap.dry.running);
+    CHECK(snap.dry.target_c == 60);
+    CHECK(snap.dry.have_total && snap.dry.total_s == 43200u);
+    CHECK(snap.dry.have_left && snap.dry.left_s == 43140u);
+
+    /* A purge in progress reports its remaining seconds. */
+    memset(&extra, 0, sizeof(extra));
+    st.policy.purge_running = true;
+    st.policy.purge_end_us = now + 214000000u;
+    breath_owner_project(&st, &extra, now, &snap);
+    CHECK(snap.have_purge_left && snap.purge_left_s == 214u);
+
+    /* An active postrun reports the elapsed cooldown. */
+    st.postrun_active = true;
+    st.postrun_start_us = now - 42000000u;
+    breath_owner_project(&st, &extra, now, &snap);
+    CHECK(snap.have_cool && snap.cool_s == 42u);
+}
+
+/*
+ * Contract: a publish happens only when a client must see a change. Temperature digits, sample age, and the timer
+ * seconds ride the 1 Hz sequence change, so they never trigger a touch on their own. Defect: a comparison that
+ * touches the state on every pass, or one that misses a mode, inhibit, LED, or sequence change. Why no stronger test:
+ * the projection test covers the values, and this test isolates the comparison.
+ */
+static void test_snapshot_changed(void)
+{
+    breath_snapshot_t a;
+    breath_snapshot_t b;
+
+    memset(&a, 0, sizeof(a));
+    a.chamber.valid = true;
+    a.chamber.c = 30.0;
+    a.chamber.age_ms = 20u;
+    a.seq = 7u;
+    b = a;
+    CHECK(!breath_snapshot_changed(&a, &b));
+
+    b.chamber.c = 31.5;
+    b.chamber.age_ms = 40u;
+    CHECK(!breath_snapshot_changed(&a, &b));
+
+    b = a;
+    b.op = BREATH_OP_HEATING;
+    CHECK(breath_snapshot_changed(&a, &b));
+
+    b = a;
+    b.leds[3] = BREATH_LED_BLINK2;
+    CHECK(breath_snapshot_changed(&a, &b));
+
+    b = a;
+    b.seq = 8u;
+    CHECK(breath_snapshot_changed(&a, &b));
+}
+
 static void test_batch_check_refuses_without_commit(void)
 {
     breath_owner_state_t st;              /* Owner state under test. */
@@ -1065,6 +1273,46 @@ static void test_batch_check_accepts_dry_start(void)
 /* Contract: the first refused request stops the batch, so a later member is not applied either. Defect: an enable
  * refusal after a partial apply left the remaining request applied to the live state. Why no stronger test: the
  * Auto re-arm refusal itself is covered by the enable path tests; this covers its position in a batch. */
+/*
+ * Contract: a drying start outside Dry mode is a conflict that changes neither the live state nor the scratch copy.
+ * Defect: a start accepted in Auto or On that runs a drying timer the operator never selected, or a refusal that
+ * leaves part of the requested change applied. Why no stronger test: the accepted-start test begins in Dry mode, so
+ * only this test pins the mode gate and the refusal status.
+ */
+static void test_batch_check_refuses_dry_start_outside_dry(void)
+{
+    breath_owner_state_t st;              /* Owner state under test. */
+    breath_owner_state_t scratch;         /* Candidate state. */
+    breath_owner_state_t before;          /* Saved copy. */
+    breath_owner_inputs_t in = inputs(25.0, 30.0); /* Copied inputs. */
+    breath_settings_t settings = in.settings;      /* Candidate settings. */
+    breath_request_t requests[1];         /* One drying start. */
+    breath_result_t result;               /* Check result. */
+    uint64_t now = 1000000u;              /* Fixed time. */
+
+    settings.dry.preset = BREATH_DRY_CUSTOM;
+    settings.dry.custom_h = 8u;
+    memset(requests, 0, sizeof(requests));
+    requests[0].cmd = BREATH_CMD_DRYING_START;
+    breath_owner_init(&st, now);
+    CHECK(st.selected == BREATH_MODE_AUTO);
+    before = st;
+    memset(&scratch, 0xA5, sizeof(scratch));
+
+    result = breath_owner_batch_check(&st, &scratch, requests, 1u, &settings, now);
+    CHECK(result.status == BREATH_STATUS_CONFLICT);
+    CHECK(result.reason == BREATH_REASON_NOT_DRY);
+    CHECK(memcmp(&st, &before, sizeof(st)) == 0);
+    CHECK(!st.policy.dry_running);
+
+    /* On mode is refused the same way. */
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    before = st;
+    result = breath_owner_batch_check(&st, &scratch, requests, 1u, &settings, now);
+    CHECK(result.status == BREATH_STATUS_CONFLICT && result.reason == BREATH_REASON_NOT_DRY);
+    CHECK(memcmp(&st, &before, sizeof(st)) == 0);
+}
+
 static void test_batch_check_stops_at_first_refusal(void)
 {
     breath_owner_state_t st;              /* Owner state under test. */
@@ -1097,6 +1345,7 @@ static void test_batch_check_stops_at_first_refusal(void)
 int main(void)
 {
     RUN(test_prerun);
+    RUN(test_heat_envelope_causes);
     RUN(test_stalled_lease);
     RUN(test_isr_record);
     RUN(test_report_age_60s_reconnect_5s);
@@ -1118,9 +1367,13 @@ int main(void)
     RUN(test_dry_deadline_is_normal_stop);
     RUN(test_dry_deadline_rejects_unexpected_stop);
     RUN(test_repeated_failure_keeps_postrun_finished);
+    RUN(test_panel_hotspot_and_leds);
     RUN(test_panel_power_off);
+    RUN(test_owner_project);
+    RUN(test_snapshot_changed);
     RUN(test_batch_check_refuses_without_commit);
     RUN(test_batch_check_accepts_dry_start);
+    RUN(test_batch_check_refuses_dry_start_outside_dry);
     RUN(test_batch_check_stops_at_first_refusal);
     REPORT();
 }

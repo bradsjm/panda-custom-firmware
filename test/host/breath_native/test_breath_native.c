@@ -52,6 +52,13 @@ static bool g_have_faults;
 
 /* Stub of the owner snapshot copy: returns the known applied snapshot. */
 void breath_control_snapshot(breath_snapshot_t *out) { *out = g_snap; }
+/* Stub of the coherent capture: returns the known snapshot, printer, and relay fixtures. */
+void breath_control_capture(breath_snapshot_t *snapshot, pd_printer_snapshot_t *printer, pd_relay_status_t *relay)
+{
+    *snapshot = g_snap;
+    *printer = g_printer;
+    *relay = g_relay;
+}
 /* Stub of the owner start. */
 esp_err_t breath_control_start(void) { return ESP_OK; }
 /* Stub of one history page. */
@@ -76,10 +83,6 @@ const char *breath_result_text(breath_result_t result) { (void)result; return ""
 esp_err_t pd_printer_start(void) { return ESP_OK; }
 /* Stub of the printer apply. */
 void pd_printer_apply(uint32_t mask) { (void)mask; }
-/* Stub of the printer snapshot copy: returns the known snapshot. */
-void pd_printer_get(pd_printer_snapshot_t *out) { *out = g_printer; }
-/* Stub of the sharing status copy: returns the known status. */
-void pd_relay_status(pd_relay_status_t *out) { *out = g_relay; }
 
 /* Fills the known heater snapshot: On, heating, a valid target, one job, filter usage, and a latched fault. */
 static void fill_snapshot(void)
@@ -224,7 +227,7 @@ static void test_heater_state_field_set(void)
 
     fill_snapshot();
     memset(&capture, 0, sizeof(capture));
-    pd_ext_state_status_capture(&capture);
+    pd_ext_state_printer_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     pd_settings_t settings = {0};
@@ -282,10 +285,15 @@ static void test_printer_state_field_set(void)
     snprintf(settings.printer.pr_ip, sizeof(settings.printer.pr_ip), "192.168.1.42");
     memset(&capture, 0, sizeof(capture));
     pd_ext_state_printer_capture(&capture);
+    /* The document reads the printer snapshot of the same capture, not a second printer read. */
+    snprintf(capture.printer.job, sizeof(capture.printer.job), "%s", "capture-job");
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     CHECK(pd_ext_state_printer_json(root, &settings, &capture, 100000000));
     printer = cJSON_GetObjectItemCaseSensitive(root, "printer");
+    CHECK(printer != NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(printer, "job") != NULL);
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(printer, "job")->valuestring, "capture-job") == 0);
     CHECK(has_keys(printer, k_printer, sizeof(k_printer) / sizeof(k_printer[0])));
     CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(printer, "tray"), k_tray, 3));
     CHECK(has_keys(cJSON_GetObjectItemCaseSensitive(printer, "fields"), k_fields, 4));
@@ -329,7 +337,7 @@ static void test_faults_field_set(void)
     g_faults.entries[0].blower_on = true;
     g_have_faults = true;
     memset(&capture, 0, sizeof(capture));
-    pd_ext_state_status_capture(&capture);
+    pd_ext_state_printer_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     CHECK(breath_native_faults_json(root, &g_faults, &capture.snapshot));
@@ -359,7 +367,7 @@ static void test_faults_empty_list(void)
     memset(&record, 0, sizeof(record));
     fill_snapshot();
     memset(&capture, 0, sizeof(capture));
-    pd_ext_state_status_capture(&capture);
+    pd_ext_state_printer_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     CHECK(breath_native_faults_json(root, &record, &capture.snapshot));

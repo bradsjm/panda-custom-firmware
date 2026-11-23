@@ -13,6 +13,7 @@
 #include "breath_control_logic.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "breath_policy.h"
@@ -24,46 +25,6 @@ static void fx_clear(breath_effects_t *fx)
 {
     memset(fx, 0, sizeof(*fx));
     fx->led_gpio = -1;
-}
-
-breath_stop_reason_t breath_heater_abort_reason(const breath_inputs_t *inputs, uint64_t now_us)
-{
-    unsigned i;                         /* Channel index. */
-
-    if (inputs == NULL) {
-        return BREATH_STOP_DRIVER_FAULT;
-    }
-    if (!inputs->driver_ok) {
-        return BREATH_STOP_DRIVER_FAULT;
-    }
-    if (!inputs->watchdog_ready) {
-        return BREATH_STOP_WATCHDOG;
-    }
-    if (!inputs->deadline_ready) {
-        return BREATH_STOP_DRIVER_FAULT;
-    }
-    if (inputs->ota_active) {
-        return BREATH_STOP_OTA;
-    }
-    if (!inputs->have_sample) {
-        return BREATH_STOP_SENSOR_FAULT;
-    }
-    if (now_us >= inputs->sample_us && now_us - inputs->sample_us >= BREATH_SAMPLE_STALE_US) {
-        return BREATH_STOP_STALE_SAMPLE;
-    }
-    for (i = 0; i < BREATH_ADC_CHANNEL_COUNT; i++) {
-        if (inputs->ntc[i].stale) {
-            return BREATH_STOP_STALE_SAMPLE;
-        }
-        if (inputs->ntc[i].fault != BREATH_NTC_FAULT_NONE) {
-            return BREATH_STOP_SENSOR_FAULT;
-        }
-        if (!inputs->ntc[i].conservative_ok) {
-            return BREATH_STOP_SENSOR_FAULT;
-        }
-    }
-    /* No software temperature cutoff: the bonded thermal cutoff and the self-limiting PTC cover the element. */
-    return BREATH_STOP_NONE;
 }
 
 void breath_hub_init(breath_hub_t *hub)
@@ -340,22 +301,6 @@ void breath_lease_cancel(breath_heater_lease_t *lease)
  * Operating state machine
  * ---------------------------------------------------------------------------------------------- */
 
-/** Returns the relative LED mask of the selected mode. */
-static uint8_t owner_mode_mask(breath_mode_t mode)
-{
-    switch (mode) {
-    case BREATH_MODE_AUTO:
-        return 1u << 0;
-    case BREATH_MODE_ON:
-        return 1u << 1;
-    case BREATH_MODE_DRY:
-        return 1u << 2;
-    case BREATH_MODE_OFF:
-    default:
-        return 0u;
-    }
-}
-
 /** Latches the first fault of this operation. A latch that is already set keeps its first cause. */
 static void owner_latch(breath_owner_state_t *state, breath_fault_code_t fault)
 {
@@ -575,9 +520,11 @@ breath_result_t breath_owner_batch_check(breath_owner_state_t *state, breath_own
             }
             break;
         case BREATH_CMD_DRYING_START:
-            /* Drying starts only in Dry mode; the hours come from the candidate settings of this change. */
-            if (scratch->selected == BREATH_MODE_DRY &&
-                !breath_owner_drying_start(scratch, breath_dry_hours(&settings->dry), now_us)) {
+            /* Drying requires the Dry mode; the hours come from the candidate settings of this change. */
+            if (scratch->selected != BREATH_MODE_DRY) {
+                return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_NOT_DRY);
+            }
+            if (!breath_owner_drying_start(scratch, breath_dry_hours(&settings->dry), now_us)) {
                 return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
             }
             break;
@@ -669,8 +616,6 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
     bool heater_on;                         /* Applied heater command of this pass. */
     bool blower_on;                         /* Applied blower command of this pass. */
     bool prerun_ok;                         /* The blower pre-run completed. */
-    uint8_t mask = 0u;                      /* Solid LED bits. */
-    uint8_t blink = 0u;                     /* Blinking LED bits. */
 
     if (state == NULL || fx == NULL) {
         return;
@@ -684,18 +629,10 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
 
     /* The panel is the operator path: a debounced key request goes through the same owner commands. */
     {
-        breath_panel_input_t panel_in = {
-            .pressed_mask = inputs->panel_pressed_mask,
-            .ota_active = inputs->ota_active,
-            .printer_problem = inputs->printer.bound && !inputs->printer.live,
-            .hotspot_on = inputs->ap_blink,
-            .heater_on = state->heater_cmd,
-            .blower_on = state->blower_cmd,
-            .owner_ok = inputs->deadline_ready && inputs->watchdog_ready,
-        };
-        breath_panel_out_t panel_out; /* Debounced request and indication. */
+        breath_panel_out_t panel_out; /* Debounced request and hotspot hold. */
 
-        breath_panel_step(&state->panel, &panel_in, state->selected, state->enabled, now_us, &panel_out);
+        breath_panel_step(&state->panel, inputs->panel_pressed_mask, state->enabled, now_us, &panel_out);
+        fx->hotspot_request = panel_out.hotspot_request;
         if (panel_out.have_request) {
             if (panel_out.request.cmd == BREATH_CMD_MODE) {
                 breath_owner_set_mode(state, panel_out.request.mode, panel_out.request.enable,
@@ -754,7 +691,6 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
 
     safety_in.chamber = &inputs->chamber;
     safety_in.element = &inputs->element;
-    safety_in.printer = &inputs->printer;
     safety_in.heater_commanded = state->heater_cmd;
     safety_in.blower_commanded = state->blower_cmd;
     safety_in.enabled = state->enabled;
@@ -792,8 +728,7 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
                            state->policy_out.demand == BREATH_DEMAND_HEAT, &inputs->chamber, now_us,
                            &state->thermo_out);
 
-    pass_valid = inputs->deadline_ready && inputs->watchdog_ready && inputs->driver_ok && inputs->strap_ok &&
-                 !inputs->ota_active && !state->safety.latched && inputs->chamber.valid && inputs->element.valid;
+    pass_valid = state->safety_out.heat_allowed;
     if (pass_valid) {
         uint64_t lease_cap = state->policy.dry_running ? state->policy.dry_end_us : 0u; /* Dry deadline or none. */
 
@@ -803,7 +738,7 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
     }
 
     /* 4. Heat decision. A fault, a hold, or a missing admission check refuses heat; the thermostat owns the band. */
-    heat_wanted = pass_valid && state->policy_out.demand == BREATH_DEMAND_HEAT && state->safety_out.heat_allowed &&
+    heat_wanted = pass_valid && state->policy_out.demand == BREATH_DEMAND_HEAT &&
                   !state->binding_block && state->thermo_out.heat_request &&
                   (!inputs->printer.bound ||
                    (state->healthy_running && now_us - state->healthy_since_us >= BREATH_PRINTER_RECONNECT_US));
@@ -845,34 +780,28 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
     fx->blower_on = blower_on;
     fx->blower_deadline_us = blower_on ? now_us + BREATH_HEATER_LEASE_US + BREATH_POSTRUN_MAX_US : 0u;
 
-    /* 5. Four-bit LED mask with the contract 4 priorities. */
-    if (state->enabled && state->selected != BREATH_MODE_OFF) {
-        mask |= owner_mode_mask(state->selected);
-        if (state->selected == BREATH_MODE_AUTO && inputs->printer.bound && !inputs->printer.live) {
-            blink |= 1u << 0; /* Lost-printer blink overrides the Auto solid indication. */
-        }
-        if (state->selected == BREATH_MODE_DRY && inputs->ap_blink) {
-            blink |= 1u << 2; /* AP blink overrides the Dry solid indication. */
-        }
-    }
-    if (heater_on) {
-        blink |= 1u << 3; /* Heater-active blink overrides the Power solid indication. */
-    } else if (blower_on) {
-        mask |= 1u << 3; /* Power solid while an operating action is active. */
+    /* 5. LED states with the contract 4 priorities; the panel rule is the only LED engine. */
+    {
+        const breath_panel_led_input_t leds_in = {
+            .mode = state->selected,
+            .enabled = state->enabled,
+            .ota_active = inputs->ota_active,
+            .printer_problem = inputs->printer.bound && !inputs->printer.live,
+            .hotspot_on = inputs->ap_blink,
+            .heater_on = heater_on,
+            .blower_on = blower_on,
+            .owner_ok = inputs->deadline_ready && inputs->watchdog_ready,
+        };
+
+        breath_panel_leds(&leds_in, state->leds);
+        memcpy(fx->leds, state->leds, sizeof(fx->leds));
+        fx->leds_set = true;
     }
     if (inputs->ota_active) {
-        mask = 0u;
-        blink = 0u;
         state->op = BREATH_OP_UPDATE;
         state->reason = BREATH_REASON_UPDATE;
     }
-    fx->led_mask_set = true;
-    fx->led_mask = mask;
-    fx->led_blink_mask = blink;
-    state->led_mask = mask;
-    state->led_blink_mask = blink;
     fx->cooling = state->postrun_active;
-    fx->publish = true;
     if (state->safety.latched) {
         state->op = BREATH_OP_FAULT;
         state->reason = BREATH_REASON_NATIVE_NONE;
@@ -883,6 +812,111 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
         state->op = BREATH_OP_HEATING;
         state->reason = BREATH_REASON_RISING;
     }
-    (void)mask;
-    (void)blink;
+}
+
+void breath_owner_project(const breath_owner_state_t *state, const breath_project_extra_t *extra, uint64_t now_us,
+                          breath_snapshot_t *out)
+{
+    const breath_project_extra_t none = {0}; /* Fallback when the caller passes no extra values. */
+    float filter_life_h;                     /* Configured filter life in hours. */
+
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (state == NULL) {
+        return;
+    }
+    if (extra == NULL) {
+        extra = &none;
+    }
+    out->mode = state->selected == BREATH_MODE_OFF || !state->enabled ? BREATH_MODE_OFF : state->selected;
+    out->selected = state->selected;
+    out->enabled = state->enabled;
+    out->op = state->op;
+    out->reason = state->reason;
+    out->have_inhibit = state->safety_out.inhibit || state->policy_out.has_inhibit;
+    out->inhibit = state->safety_out.inhibit ? state->safety_out.inhibit_code : state->policy_out.inhibit;
+    out->target.valid = state->policy_out.target_c > 0;
+    out->target.eff_c = state->policy_out.target_c;
+    out->target.src = state->policy_out.src;
+    out->target.class_valid = state->policy_out.cls_valid;
+    out->target.class_c = state->policy_out.cls_target_c;
+    out->chamber = state->inputs.chamber;
+    out->element = state->inputs.element;
+    out->heater_on = state->heater_cmd;
+    out->blower_on = state->blower_cmd;
+    out->dry.target_c = breath_dry_target_c(&state->inputs.settings.dry);
+    out->dry.running = state->policy.dry_running;
+    if (state->policy.dry_running) {
+        out->dry.have_total = true;
+        out->dry.total_s = (uint32_t)((state->policy.dry_end_us - state->policy.dry_start_us) / 1000000u);
+        if (state->policy.dry_end_us > now_us) {
+            out->dry.have_left = true;
+            out->dry.left_s = (uint32_t)((state->policy.dry_end_us - now_us) / 1000000u);
+        }
+    }
+    if (state->policy.purge_running && state->policy.purge_end_us > now_us) {
+        out->have_purge_left = true;
+        out->purge_left_s = (uint32_t)((state->policy.purge_end_us - now_us) / 1000000u);
+    }
+    if (state->postrun_active) {
+        out->have_cool = true;
+        out->cool_s = (uint32_t)((now_us - state->postrun_start_us) / 1000000u);
+    }
+    snprintf(out->material.name, sizeof(out->material.name), "%s", state->inputs.printer.material);
+    out->material.cls = state->policy_out.cls_valid ? state->policy_out.cls : BREATH_CLASS_OTHER;
+    out->material.heat = state->policy_out.cls_valid && state->inputs.settings.classes[state->policy_out.cls].heat;
+    out->material.cls_target_c = state->policy_out.cls_target_c;
+    out->material.meta = state->inputs.printer.meta;
+    out->material.job_lock = state->policy.job_lock;
+    out->material.job_count = state->policy.job_class_count;
+    memcpy(out->material.job, state->policy.job_classes, sizeof(out->material.job));
+    out->filter.used_valid = extra->filter_used_valid;
+    out->filter.used_h = (float)((double)extra->filter_used_s / 3600.0);
+    out->filter.left_valid = extra->filter_used_valid;
+    /* The remaining time and the due flag are derived runtime values; the configured life stays in the settings. */
+    filter_life_h = (float)state->inputs.settings.filter_life_h;
+    out->filter.left_h = filter_life_h > out->filter.used_h ? filter_life_h - out->filter.used_h : 0.0f;
+    out->filter.due = extra->filter_used_valid && out->filter.used_h >= filter_life_h;
+    out->filter.persist_ok = extra->filter_persist_ok;
+    out->fault.latched = state->safety.latched;
+    out->fault.code = state->safety.fault;
+    out->fault.have_seq = state->fault_seq != 0u;
+    out->fault.seq = state->fault_seq;
+    out->relay_rev_valid = state->inputs.printer.relay_rev_valid;
+    out->relay_rev = state->inputs.printer.relay_rev;
+    memcpy(out->leds, state->leds, sizeof(out->leds));
+    out->boot_id = extra->boot_id;
+    out->seq = extra->seq;
+    out->point = extra->point;
+}
+
+bool breath_snapshot_changed(const breath_snapshot_t *a, const breath_snapshot_t *b)
+{
+    unsigned i; /* LED index. */
+
+    if (a == NULL || b == NULL) {
+        return a != b;
+    }
+    if (a->mode != b->mode || a->selected != b->selected || a->enabled != b->enabled || a->op != b->op ||
+        a->reason != b->reason || a->have_inhibit != b->have_inhibit || a->inhibit != b->inhibit ||
+        a->target.valid != b->target.valid || a->target.eff_c != b->target.eff_c ||
+        a->target.src != b->target.src || a->heater_on != b->heater_on || a->blower_on != b->blower_on ||
+        a->dry.running != b->dry.running || a->chamber.valid != b->chamber.valid ||
+        a->element.valid != b->element.valid || strcmp(a->material.name, b->material.name) != 0 ||
+        a->material.cls != b->material.cls || a->material.meta != b->material.meta ||
+        a->material.job_lock != b->material.job_lock || a->filter.used_valid != b->filter.used_valid ||
+        a->filter.due != b->filter.due || a->filter.persist_ok != b->filter.persist_ok ||
+        a->fault.latched != b->fault.latched || a->fault.code != b->fault.code ||
+        a->fault.seq != b->fault.seq || a->relay_rev_valid != b->relay_rev_valid ||
+        a->relay_rev != b->relay_rev || a->seq != b->seq) {
+        return true;
+    }
+    for (i = 0; i < BREATH_LED_COUNT_MASK; i++) {
+        if (a->leds[i] != b->leds[i]) {
+            return true;
+        }
+    }
+    return false;
 }

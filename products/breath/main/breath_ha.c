@@ -29,6 +29,7 @@
 #include "breath_native_json.h"
 #include "breath_printer.h"
 #include "breath_settings.h"
+#include "breath_store.h"
 #include "breath_types.h"
 
 
@@ -59,16 +60,13 @@ bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_e
 bool pd_ext_ha_printer_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
                             const char *last_event)
 {
-    pd_printer_snapshot_t printer; /* Shared printer snapshot. */
-    pd_relay_status_t relay;       /* Sharing status of this device. */
-
     (void)last_event;
     if (root == NULL || settings == NULL || capture == NULL) {
         return false;
     }
-    pd_printer_get(&printer);
-    pd_relay_status(&relay);
-    return breath_native_printer_json(root, settings, &capture->snapshot, &printer, &relay, esp_timer_get_time());
+    /* The printer and relay values come from the same owner pass as the snapshot. */
+    return breath_native_printer_json(root, settings, &capture->snapshot, &capture->printer, &capture->relay,
+                                      esp_timer_get_time());
 }
 
 /** One discovery entity. The table is the only list of the entities that this firmware publishes. */
@@ -182,8 +180,6 @@ static const ha_entity_t k_entities[] = {
      0, "s", NULL, NULL, NULL, NULL, BREATH_PURGE_MIN_S, BREATH_PURGE_MAX_S, true, true, false, false},
     {"filter_reset", "button", "Reset filter", NULL, "{\"filter_reset\":true}", NULL, 0, NULL, NULL, NULL, "config",
      NULL, 0, 0, false, false, false, true},
-    {"restart", "button", "Restart", NULL, "PRESS", NULL, 0, NULL, "restart", NULL, "config", NULL, 0, 0, false,
-     false, true, true},
 };
 
 /** Adds one select option list and reports success. */
@@ -208,14 +204,11 @@ static bool add_options(cJSON *root, const ha_entity_t *entity)
     return true;
 }
 
-/** Builds one discovery config document. */
-static bool build_entity_json(cJSON *root, const ha_entity_t *entity, const char *state, const char *avail,
-                              const char *base, const char *device_id, const char *uid)
+/** Builds one discovery component object: the row members without the availability topic and the device block. */
+static bool build_entity_json(cJSON *root, const ha_entity_t *entity, const char *state, const char *base,
+                              const char *uid)
 {
-    cJSON *device; /* Device block. */
-
-    if (!pd_ha_add_str(root, "name", entity->name) || !pd_ha_add_str(root, "unique_id", uid) ||
-        !pd_ha_add_str(root, "availability_topic", avail)) {
+    if (!pd_ha_add_str(root, "name", entity->name) || !pd_ha_add_str(root, "unique_id", uid)) {
         return false;
     }
     if (entity->has_state && !pd_ha_add_str(root, "state_topic", state)) {
@@ -266,58 +259,111 @@ static bool build_entity_json(cJSON *root, const ha_entity_t *entity, const char
          !pd_ha_add_num(root, "step", 1) || !pd_ha_add_str(root, "mode", "box"))) {
         return false;
     }
-    device = cJSON_AddObjectToObject(root, "device");
-    if (device == NULL) {
-        return false;
-    }
-    return pd_ha_add_str(device, "identifiers", device_id) && pd_ha_add_str(device, "name", pd_product()->name) &&
-           pd_ha_add_str(device, "manufacturer", "BTT") && pd_ha_add_str(device, "model", "Panda Breath") &&
-           pd_ha_add_str(device, "sw_version", esp_app_get_description()->version);
+    return true;
 }
 
-bool pd_ext_ha_discovery_publish(bool removal)
+bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components, const pd_settings_t *settings,
+                          bool removal_stubs)
 {
     char state[64];  /* State topic. */
-    char avail[64];  /* Availability topic. */
     char base[64];   /* Command base topic. */
+    char uid[64];    /* Entity unique id. */
+
+    (void)settings;
+    (void)removal_stubs;
+    if (stage != PD_EXT_HA_COMPONENTS_LIGHT) {
+        return true;
+    }
+    if (components == NULL) {
+        return false;
+    }
+    pd_ha_topic(state, sizeof(state), "/state");
+    pd_ha_topic(base, sizeof(base), "");
+    for (size_t i = 0; i < sizeof(k_entities) / sizeof(k_entities[0]); i++) {
+        const ha_entity_t *entity = &k_entities[i]; /* Entity. */
+        cJSON *component;                           /* Component object. */
+
+        component = cJSON_AddObjectToObject(components, entity->key);
+        pd_ha_unique_id(uid, sizeof(uid), entity->key);
+        if (component == NULL || !pd_ha_add_str(component, "platform", entity->component) ||
+            !build_entity_json(component, entity, state, base, uid)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * One retired per-entity discovery path of the earlier firmware: the 35 rows of the current table plus the restart
+ * button that the core now adds. The topic adds the family and the MAC at runtime.
+ */
+static const struct {
+    const char *component; /**< HA component of the retired entity. */
+    const char *key;       /**< Entity key of the retired entity. */
+} k_retired_topics[] = {
+    {"sensor", "chamber_temp"},          {"switch", "work_on"},           {"select", "mode"},
+    {"select", "filament_drying_mode"},  {"number", "target_temp"},       {"number", "filter_temp"},
+    {"number", "heater_temp"},           {"number", "custom_temp"},       {"number", "custom_timer"},
+    {"sensor", "drying_remaining_min"},  {"switch", "drying_running"},    {"sensor", "printer_sn"},
+    {"sensor", "printer_bind"},          {"sensor", "printer_ip"},        {"sensor", "printer_name"},
+    {"sensor", "element_temp"},          {"sensor", "effective_target"},  {"sensor", "operating_state"},
+    {"sensor", "inhibit_reason"},        {"sensor", "active_material"},   {"sensor", "material_class"},
+    {"sensor", "filter_used"},           {"sensor", "filter_left"},       {"sensor", "purge_left"},
+    {"sensor", "latest_fault"},          {"binary_sensor", "heater_active"}, {"binary_sensor", "blower_active"},
+    {"binary_sensor", "filter_due"},     {"binary_sensor", "heater_fault"}, {"binary_sensor", "printer_link_problem"},
+    {"binary_sensor", "sensor_problem"}, {"binary_sensor", "persist_problem"}, {"number", "filter_life"},
+    {"number", "purge_duration"},        {"button", "filter_reset"},      {"button", "restart"},
+};
+
+/** True while the first migration phase published every message. Home Assistant publisher task only. */
+static bool s_migration_ok;
+
+/** Builds one retired discovery topic. */
+static void retired_topic(char *out, size_t len, const char *component, const char *key)
+{
     char mac[16];    /* Uppercase MAC. */
     char prefix[40]; /* Unique-id prefix. */
-    char topic[128]; /* Discovery topic. */
-    char uid[64];    /* Entity unique id. */
-    bool ok = true;  /* Result. */
 
-    pd_ha_topic(state, sizeof(state), "/state");
-    pd_ha_topic(avail, sizeof(avail), "/availability");
-    pd_ha_topic(base, sizeof(base), "");
     mac12(mac, sizeof(mac));
     snprintf(prefix, sizeof(prefix), "%s_%s", pd_product()->ha_id, mac);
-    for (size_t i = 0; i < sizeof(k_entities) / sizeof(k_entities[0]) && ok; i++) {
-        const ha_entity_t *entity = &k_entities[i]; /* Entity. */
-        cJSON *root;                                /* Config document. */
-        char *json;                                 /* Serialized config. */
+    snprintf(out, len, "homeassistant/%s/%s/%s/config", component, prefix, key);
+}
 
-        snprintf(uid, sizeof(uid), "%s_%s", prefix, entity->key);
-        snprintf(topic, sizeof(topic), "homeassistant/%s/%s/%s/config", entity->component, prefix, entity->key);
-        if (removal) {
-            ok = pd_ha_publish(topic, "", 1, 1);
-            continue;
-        }
-        root = cJSON_CreateObject();
-        if (root == NULL || !build_entity_json(root, entity, state, avail, base, prefix, uid)) {
-            cJSON_Delete(root);
-            ok = false;
-            break;
-        }
-        json = cJSON_PrintUnformatted(root);
-        cJSON_Delete(root);
-        if (json == NULL) {
-            ok = false;
-            break;
-        }
-        ok = pd_ha_publish(topic, json, 1, 1);
-        cJSON_free(json);
+void pd_ext_ha_discovery_before(void)
+{
+    char topic[128]; /* Retired discovery topic. */
+
+    if (breath_store_ha_migrated()) {
+        return;
     }
-    return ok;
+    s_migration_ok = true;
+    for (size_t i = 0; i < sizeof(k_retired_topics) / sizeof(k_retired_topics[0]); i++) {
+        retired_topic(topic, sizeof(topic), k_retired_topics[i].component, k_retired_topics[i].key);
+        /* The marker keeps Home Assistant from treating the empty removal message as a stale entity. */
+        if (!pd_ha_publish(topic, "{\"migrate_discovery\":true}", 1, 0)) {
+            s_migration_ok = false;
+        }
+    }
+}
+
+void pd_ext_ha_discovery_after(bool published)
+{
+    char topic[128]; /* Retired discovery topic. */
+
+    /* A failed marker leaves the old topics in place: Home Assistant needs every marker before a removal, and the next
+     * connection repeats both phases. */
+    if (!published || !s_migration_ok || breath_store_ha_migrated()) {
+        return;
+    }
+    for (size_t i = 0; i < sizeof(k_retired_topics) / sizeof(k_retired_topics[0]); i++) {
+        retired_topic(topic, sizeof(topic), k_retired_topics[i].component, k_retired_topics[i].key);
+        if (!pd_ha_publish(topic, "", 1, 1)) {
+            s_migration_ok = false;
+        }
+    }
+    if (s_migration_ok) {
+        (void)breath_store_set_ha_migrated();
+    }
 }
 
 bool pd_ext_ha_command(const char *suffix, const char *payload, size_t len)
@@ -345,7 +391,8 @@ bool pd_ext_ha_command(const char *suffix, const char *payload, size_t len)
     if (result.status >= BREATH_STATUS_BAD_REQUEST) {
         ESP_LOGW(TAG, "HA command ignored: %s", error[0] != '\0' ? error : breath_result_text(result));
     }
-    if (breath_change_has_settings(&change)) {
+    /* A refused command changed nothing, so it must not schedule a flash write. */
+    if (result.status < BREATH_STATUS_BAD_REQUEST && breath_change_has_settings(&change)) {
         pd_ha_defer_flush();
     }
     return true;

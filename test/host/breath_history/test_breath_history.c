@@ -100,10 +100,37 @@ static void test_capacity_and_lost(void)
     CHECK(breath_history_get(&h, 602, 120, &page) == 0 && page.next == 602);
 }
 
+/*
+ * Contract: breath_history_elapsed is the ring cursor of the one-second graph. An empty ring needs one point, a ring
+ * that already holds the second needs none, and a stall of several seconds reports every missed second. Defect: a
+ * cursor that skips the first second of a boot, that repeats a second that is already stored, or that reports one
+ * second after a multi-second stall so the filter usage and the graph fall behind the uptime. Why no stronger test:
+ * the gap test checks the stored points, and only this test pins the cursor arithmetic that the owner uses.
+ */
+static void test_elapsed_cursor(void)
+{
+    breath_history_t h;
+    breath_point_t p;
+
+    breath_history_init(&h);
+    CHECK(breath_history_elapsed(&h, 0u) == 1u); /* The first point is uptime second 0. */
+    p = point(0);
+    breath_history_push(&h, &p);
+    CHECK(breath_history_elapsed(&h, 0u) == 0u);
+    CHECK(breath_history_elapsed(&h, 1u) == 1u);
+    p = point(7);
+    breath_history_push(&h, &p);
+    CHECK(breath_history_elapsed(&h, 10u) == 3u);
+    CHECK(breath_history_elapsed(&h, 7u) == 0u);
+    CHECK(breath_history_elapsed(&h, 6u) == 0u);
+    CHECK(breath_history_elapsed(NULL, 5u) == 0u);
+}
+
 int main(void)
 {
     RUN(test_gaps_and_cursor);
     RUN(test_capacity_and_lost);
+    RUN(test_elapsed_cursor);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

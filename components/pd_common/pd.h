@@ -181,16 +181,20 @@ typedef struct {
     pd_printer_snapshot_t printer; /**< Printer snapshot copied from the printer module. */
 } pd_ext_ha_capture_t;
 #elif defined(PD_FAMILY_HEATER)
-/** Extension state for the state document: one coherent applied Breath snapshot. */
+/** Extension state for the state document: one coherent applied Breath pass. */
 typedef struct {
-    uint8_t reserved;           /**< Reserved and zero. */
-    breath_snapshot_t snapshot; /**< Applied state copied from the Breath owner. */
+    uint8_t reserved;              /**< Reserved and zero. */
+    breath_snapshot_t snapshot;    /**< Applied state copied from the Breath owner. */
+    pd_printer_snapshot_t printer; /**< Printer snapshot of the same owner pass. */
+    pd_relay_status_t relay;       /**< Relay status of the same owner pass. */
 } pd_ext_state_capture_t;
 
-/** Extension state for the Home Assistant state document: one coherent applied Breath snapshot. */
+/** Extension state for the Home Assistant state document: one coherent applied Breath pass. */
 typedef struct {
-    uint8_t reserved;           /**< Reserved and zero. */
-    breath_snapshot_t snapshot; /**< Applied state copied from the Breath owner. */
+    uint8_t reserved;              /**< Reserved and zero. */
+    breath_snapshot_t snapshot;    /**< Applied state copied from the Breath owner. */
+    pd_printer_snapshot_t printer; /**< Printer snapshot of the same owner pass. */
+    pd_relay_status_t relay;       /**< Relay status of the same owner pass. */
 } pd_ext_ha_capture_t;
 #else
 /** Extension state for the state document: one coherent power snapshot. */
@@ -237,14 +241,14 @@ void pd_settings_defaults(pd_settings_t *s);
 esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uint32_t *changed_mask,
                                  char *err, size_t err_len);
 /**
- * Applies a partial settings document in RAM only, without waiting for the writer lock.
- * Same validation and change notification as pd_settings_apply_json() with persist=false, but a
- * settings write that holds the writer lock makes this return ESP_ERR_TIMEOUT with err set and
- * nothing changed. A caller that must not block, such as the heater owner, uses this and asks the
- * client to send the change again.
+ * Applies one typed change in RAM only, without waiting for the writer lock. mutate edits the candidate; ctx is
+ * passed to it. The mutation must change only fixed-width members (numbers, booleans, enumerations) and must not
+ * allocate, because the record is committed without serializing it. A settings write that holds the writer lock
+ * makes this return ESP_ERR_TIMEOUT with nothing changed; the caller asks the client to send the change again. On
+ * success changed_mask receives the changed groups and the changed hooks run.
  */
-esp_err_t pd_settings_try_apply_json(const char *json, size_t len, uint32_t *changed_mask, char *err,
-                                     size_t err_len);
+esp_err_t pd_settings_try_update(void (*mutate)(pd_settings_t *cand, void *ctx), void *ctx,
+                                 uint32_t *changed_mask);
 /**
  * Applies one typed change to a candidate record under the writer lock, without a JSON document. mutate edits the
  * candidate; ctx is passed to it. The change runs the same admission, validation through commit_candidate(), and

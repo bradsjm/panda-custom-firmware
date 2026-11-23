@@ -79,7 +79,8 @@ typedef enum {
     BREATH_REASON_DEADLINE_UNAVAILABLE, /**< The hardware deadline timer is not ready. */
     BREATH_REASON_WATCHDOG_UNAVAILABLE, /**< The owner task is not subscribed to the task watchdog. */
     BREATH_REASON_DRIVER_FAULT,         /**< An output driver reported a fault. */
-    BREATH_REASON_SETTINGS_BUSY         /**< A settings save holds the store; the change applied nothing. */
+    BREATH_REASON_SETTINGS_BUSY,        /**< A settings save holds the store; the change applied nothing. */
+    BREATH_REASON_NOT_DRY               /**< Drying was requested while the selected mode is not Dry. */
 } breath_reason_t;
 
 /** Result of one admission or request. */
@@ -87,16 +88,6 @@ typedef struct {
     breath_status_t status; /**< HTTP status class. */
     breath_reason_t reason; /**< Detailed reason. */
 } breath_result_t;
-
-/** Reason that an abort check found, or NONE when heating is allowed. */
-typedef enum {
-    BREATH_STOP_NONE = 0,     /**< Heating is allowed. */
-    BREATH_STOP_OTA,          /**< An OTA upload started. */
-    BREATH_STOP_SENSOR_FAULT, /**< Open, short, read, calibration, or conversion fault. */
-    BREATH_STOP_STALE_SAMPLE, /**< The sample set reached the staleness bound. */
-    BREATH_STOP_DRIVER_FAULT, /**< An output driver reported a fault. */
-    BREATH_STOP_WATCHDOG      /**< The owner task watchdog is not available. */
-} breath_stop_reason_t;
 
 /** Reason that heater admission is not ready. */
 typedef enum {
@@ -174,6 +165,18 @@ typedef enum {
     BREATH_MODE_OFF = 3   /**< Operator off. The selected mode stays in RAM. */
 } breath_mode_t;
 
+/** Number of LEDs of the four-bit panel mask. */
+#define BREATH_LED_COUNT_MASK 4
+
+/** LED indication. The wire names are the frozen UI strings of amendment U2. */
+typedef enum {
+    BREATH_LED_OFF = 0,  /**< "off". */
+    BREATH_LED_ON,       /**< "on". */
+    BREATH_LED_BLINK1,   /**< "blink1": 1 Hz, 50 percent duty. */
+    BREATH_LED_BLINK2,   /**< "blink2": 2 Hz, 50 percent duty. */
+    BREATH_LED_STATE_COUNT /**< Number of LED states. */
+} breath_led_state_t;
+
 /** Requested levels and absolute deadlines that the owner applies. */
 typedef struct {
     bool heater_set;              /**< True when the heater level is part of this effect set. */
@@ -187,13 +190,12 @@ typedef struct {
     bool led_on;                  /**< Requested LED level. */
     int8_t led_gpio;              /**< Selected LED GPIO, -1 for none. */
     uint64_t led_deadline_us;     /**< Absolute LED deadline. */
-    bool publish;                 /**< True when the state version should change. */
-    uint8_t led_mask;           /**< Four-bit LED mask: bit 0 auto, bit 1 on, bit 2 dry, bit 3 power. Slice C applies it. */
-    uint8_t led_blink_mask;     /**< Blink mask with the same bits. 1 Hz on blink1 bits and 2 Hz on blink2 bits. */
+    breath_led_state_t leds[BREATH_LED_COUNT_MASK]; /**< Auto, On, Dry, Power indication. */
+    bool leds_set;              /**< True when the LED states are part of this effect set. */
+    bool hotspot_request;       /**< True when the Power hold asks for the hotspot. */
     bool heater_lease;          /**< True when the heater command is a renewable lease, not a fixed pulse. */
     uint64_t heater_lease_us;   /**< Lease duration in microseconds, at most BREATH_HEATER_LEASE_US. */
     uint32_t heater_reconciled_seq; /**< ISR-off sequence that this arm reconciled, for the final arm check. */
-    bool led_mask_set;          /**< True when the four-bit mask is part of this effect set. */
     bool cooling;               /**< True while safety airflow is required. */
 } breath_effects_t;
 
@@ -231,8 +233,6 @@ typedef struct {
 #define BREATH_MATERIAL_LEN 24
 /** Number of material policy classes, in the frozen order. */
 #define BREATH_MATERIAL_CLASS_COUNT 8
-/** Number of LEDs of the four-bit panel mask. */
-#define BREATH_LED_COUNT_MASK 4
 /** Size of the one-second graph ring. */
 #define BREATH_HISTORY_CAPACITY 600
 /** Deci-degree value reserved for an invalid graph temperature. */
@@ -320,15 +320,6 @@ typedef enum {
     BREATH_FAULT_OWNER,               /**< "owner": boot or output-owner failure. */
     BREATH_FAULT_COUNT                /**< Number of fault codes. */
 } breath_fault_code_t;
-
-/** LED indication. The wire names are the frozen UI strings of amendment U2. */
-typedef enum {
-    BREATH_LED_OFF = 0,  /**< "off". */
-    BREATH_LED_ON,       /**< "on". */
-    BREATH_LED_BLINK1,   /**< "blink1": 1 Hz, 50 percent duty. */
-    BREATH_LED_BLINK2,   /**< "blink2": 2 Hz, 50 percent duty. */
-    BREATH_LED_STATE_COUNT /**< Number of LED states. */
-} breath_led_state_t;
 
 /** Source of the effective target. */
 typedef enum {
