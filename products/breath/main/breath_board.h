@@ -158,7 +158,7 @@
 #define BREATH_FILTER_LIFE_MIN_H 1
 /** Highest accepted filter life in hours. */
 #define BREATH_FILTER_LIFE_MAX_H 5000
-/** Lowest accepted sensor offset in degrees C. An offset never weakens a cutoff (guard temperature). */
+/** Lowest accepted sensor offset in degrees C. */
 #define BREATH_SENSOR_OFFSET_MIN_C (-5.0)
 /** Highest accepted sensor offset in degrees C. */
 #define BREATH_SENSOR_OFFSET_MAX_C 5.0

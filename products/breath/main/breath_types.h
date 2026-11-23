@@ -452,7 +452,6 @@ typedef struct {
     bool calibrated_valid;      /**< c holds a calibrated value. */
     double raw_c;               /**< Unadjusted estimate in degrees C. */
     double c;                   /**< Calibrated temperature in degrees C. */
-    double guard_c;             /**< max(raw_c, c): a negative offset never weakens a cutoff. */
     uint32_t age_ms;            /**< Age of the sample set in milliseconds. */
     breath_ntc_fault_t fault;   /**< Conversion fault of the channel. */
     breath_table_range_t table_range; /**< Position inside the resistance table. */

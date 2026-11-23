@@ -15,8 +15,9 @@
 #include "pwr_types.h"
 
 /**
- * Largest gap between two consecutive valid samples that still adds elapsed time, in microseconds. The value
- * equals the P2 delay, so up to four failed one-second meter polls in sequence still add time.
+ * Largest elapsed time that one gap between two consecutive valid samples adds, in microseconds. A longer gap adds
+ * the tolerance. The value equals the P2 delay, so up to four failed one-second meter polls in sequence add their
+ * full time. The energy average still drops a longer gap.
  */
 #define PWR_SAMPLE_TOLERANCE_US 5000000
 /** P2 current ceiling in amperes. Not configurable. */

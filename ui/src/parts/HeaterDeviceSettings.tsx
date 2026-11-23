@@ -35,8 +35,8 @@ function NumForm({ id, flds, C }: { id: string; flds: Fld[]; C: HeaterCfg }): JS
   const [d, setD] = useState<Record<string, string>>(saved);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  /* changed: a field differs from the saved value; bad: the fields that fail their range. */
-  const changed = flds.some(f => d[f[0]] !== saved[f[0]]);
+  /* changed: a field is empty or holds a number that differs from the saved value; bad: the fields that fail their range. */
+  const changed = flds.some(f => (d[f[0]] ?? '').trim() === '' || Number(d[f[0]]) !== Number(saved[f[0]]));
   useEffect(() => {
     if (!changed) setD(saved);
   }, [JSON.stringify(saved)]);

@@ -251,13 +251,9 @@ static void test_repeated_stale_invalid_samples(void)
     x.valid = false;
     sim_iter(&s, &x);
     CHECK(s.p.p2.accrued_us == US(3) && s.p.p2.have_ts);                   /* Unknown is never treated as zero. */
-    /* The next valid sample is 6 s after the last counted one: over the tolerance, adds nothing, rebases. */
+    /* The next valid sample is 6 s after the last counted one: over the tolerance, adds 5 s. */
     sim_sample(&s, t0 + US(9), 9.0, 900);
-    CHECK(s.p.p2.accrued_us == US(3));
-    sim_sample(&s, t0 + US(10), 9.0, 900);
-    CHECK(s.p.p2.accrued_us == US(4) && s.gpio_relay);
-    sim_sample(&s, t0 + US(11), 9.0, 900);
-    CHECK(!s.gpio_relay);                                                  /* 3 s + 1 s + 1 s = 5 s at t=11. */
+    CHECK(!s.gpio_relay);                                                  /* 3 s + 5 s = 8 s at t=9. */
 }
 
 static void test_jitter_intervals_use_elapsed_time(void)
@@ -273,7 +269,7 @@ static void test_jitter_intervals_use_elapsed_time(void)
         if (!s.gpio_relay && trip_at < 0) trip_at = (int)i;
     }
     CHECK(trip_at == 6);                                                    /* First sample at 5.0 s: accrued exactly 5 s. */
-    /* A gap of exactly 5 s counts; 5 s plus 1 us does not. Boundary on the P1 timer: 1 A keeps P2 idle, and
+    /* A gap of exactly 5 s adds 5 s; 5 s plus 1 us adds 5 s too. Boundary on the P1 timer: 1 A keeps P2 idle, and
      * limit_s 30 keeps P1 from tripping. */
     boot_on(&s, 500, 30, 0, 20);
     t0 = T0(&s);
@@ -281,7 +277,7 @@ static void test_jitter_intervals_use_elapsed_time(void)
     sim_sample(&s, t0 + 5000000, 1.0, 500);
     CHECK(s.p.p1.accrued_us == 5000000);
     sim_sample(&s, t0 + 5000000 + 5000001, 1.0, 500);
-    CHECK(s.p.p1.accrued_us == 5000000);
+    CHECK(s.p.p1.accrued_us == 10000000);
     /* Fast samples (0.2 s) add their real elapsed time, not one second each. */
     boot_on(&s, 0, 30, 0, 20);
     t0 = T0(&s);
@@ -291,40 +287,49 @@ static void test_jitter_intervals_use_elapsed_time(void)
     CHECK(!s.gpio_relay);                                                   /* 4.0 s at t=4 plus 1.0 s: 5 s elapsed at t=5. */
 }
 
-static void test_outage_never_trips_instantly(void)
+static void test_outage_adds_at_most_tolerance(void)
 {
     sim_t s;
     int64_t t0;
     pwr_sample_t bad;
+    /* 60 s of invalid data between two qualifying P1 samples adds 5 s, not 60 s: limit_s 30 does not trip. */
     sim_new(&s);
     s.cfg.relay_boot = PWR_BOOT_ON;
+    s.cfg.protect.limit_w = 500;
+    s.cfg.protect.limit_s = 30;
     s.cfg.protect.meter_fail_off = false;                                   /* P8 is not the subject: a 60 s outage would trip it. */
     sim_boot(&s, false, false);
     t0 = T0(&s);
-    sim_sample(&s, t0, 9.0, 900);                                           /* First qualifying sample. */
-    /* 60 s of invalid data, then a qualifying sample: the interval across the outage is not added. */
+    sim_sample(&s, t0, 1.0, 600);                                           /* First qualifying sample. */
     for (int i = 1; i < 60; i++) {
         bad = smp(t0 + US(i), 0, 0);
         bad.valid = false;
         s.now = t0 + US(i);
         sim_iter(&s, &bad);
     }
-    sim_sample(&s, t0 + US(60), 9.0, 900);
-    CHECK(s.gpio_relay && s.p.p2.accrued_us == 0);
-    for (int i = 61; i < 65; i++) { sim_sample(&s, t0 + US(i), 9.0, 900); CHECK(s.gpio_relay); }
-    sim_sample(&s, t0 + US(65), 9.0, 900);
-    CHECK(!s.gpio_relay);
-    /* Accrued time survives an outage: 3 s before, 60 s outage, 2 s after trips at the right moment. */
+    sim_sample(&s, t0 + US(60), 1.0, 600);
+    CHECK(s.gpio_relay && s.p.p1.accrued_us == 5000000);
+    /* Accrued time survives an outage: 3 s before, then the gap adds 5 s and P2 trips at the first sample after it. */
     boot_on(&s, 0, 30, 0, 20);
     t0 = T0(&s);
     for (int i = 0; i <= 3; i++) sim_sample(&s, t0 + US(i), 9.0, 900);
-    CHECK(s.p.p2.accrued_us == US(3));
-    sim_sample(&s, t0 + US(63), 9.0, 900);
     CHECK(s.p.p2.accrued_us == US(3) && s.gpio_relay);
-    sim_sample(&s, t0 + US(64), 9.0, 900);
+    sim_sample(&s, t0 + US(63), 9.0, 900);
+    CHECK(!s.gpio_relay && s.trips == 1 && s.l.trip.check == PWR_CHECK_P2);
+}
+
+/* A sustained overload sampled only every 10 s still trips P2: the second sample adds the 5 s tolerance. Before
+ * the cap, each 10 s gap added nothing and P2 never tripped. */
+static void test_p2_sparse_samples_trip(void)
+{
+    sim_t s;
+    int64_t t0;
+    boot_on(&s, 0, 30, 0, 20);
+    t0 = T0(&s);
+    sim_sample(&s, t0, 9.0, 900);
     CHECK(s.gpio_relay);
-    sim_sample(&s, t0 + US(65), 9.0, 900);
-    CHECK(!s.gpio_relay);                                                   /* 3 + 1 + 1 = 5 s. */
+    sim_sample(&s, t0 + 10000000, 9.0, 900);
+    CHECK(!s.gpio_relay && s.trips == 1 && s.l.trip.check == PWR_CHECK_P2 && s.l.trip.value_milli == 9000);
 }
 
 static void test_relay_edge_and_setting_change_reset_timers(void)
@@ -608,16 +613,14 @@ static void test_p5_welded_relay_alert(void)
     /* Threshold: 0.05 exactly never accrues. */
     for (int i = 6; i < 30; i++) sim_sample(&s, t0 + US(i), 0.05, 12);
     CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
-    /* Same timer rules: invalid does not reset, stale does not add. */
+    /* Same timer rules: invalid does not reset, a long gap adds at most the tolerance. */
     for (int i = 30; i < 33; i++) sim_sample(&s, t0 + US(i), 0.2, 40);
     x = smp(t0 + US(33), 0.0, 0);
     x.valid = false;
     s.now = t0 + US(33);
     sim_iter(&s, &x);
     CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
-    sim_sample(&s, t0 + US(39), 0.2, 40);                                       /* Gap 7 s: over the tolerance, adds 0, rebases. */
-    CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
-    sim_sample(&s, t0 + US(40), 0.2, 40);                                       /* 2 s kept from before the gap + 1 s. */
+    sim_sample(&s, t0 + US(39), 0.2, 40);                                       /* Gap 7 s adds the 5 s tolerance: 2 s + 5 s. */
     CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_WELDED_RELAY);
     /* A relay edge resets it: switching on clears the alert. */
     CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
@@ -1026,7 +1029,8 @@ int main(void)
     RUN(test_simultaneous_checks_priority);
     RUN(test_repeated_stale_invalid_samples);
     RUN(test_jitter_intervals_use_elapsed_time);
-    RUN(test_outage_never_trips_instantly);
+    RUN(test_outage_adds_at_most_tolerance);
+    RUN(test_p2_sparse_samples_trip);
     RUN(test_relay_edge_and_setting_change_reset_timers);
     RUN(test_lockout_across_reboot_each_relay_boot_mode);
     RUN(test_malformed_and_unreadable_lockout_records_fail_closed);

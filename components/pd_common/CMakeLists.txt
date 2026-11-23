@@ -22,7 +22,6 @@ set(PD_CORE_SRCS
     "pd_settings.c"
     "pd_settings_codec.c"
     "pd_net.c"
-    "pd_button.c"
     "pd_ha.c"
     "pd_diag.c"
     "pd_web.c"
@@ -46,11 +45,12 @@ set(PD_PRINTER_SRCS
     "pd_relay_logic.c"
 )
 
-# Light extension sources: the extension hooks, light settings, the light engine, and the DDP, audio, and fan-input
+# Light extension sources: the extension hooks, the BOOT button, light settings, the light engine, and the DDP, audio, and fan-input
 # modules that feed it. The printer sources come from PD_PRINTER_SRCS.
 set(PD_LIGHT_SRCS
     "pd_light_names.c"
     "pd_light_ext.c"
+    "pd_button.c"
     "pd_light_settings.c"
     "pd_light_web.c"
     "pd_light_ha.c"

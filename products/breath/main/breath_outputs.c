@@ -288,11 +288,23 @@ esp_err_t breath_outputs_apply(const breath_effects_t *effects, uint64_t now_us,
     }
     /* The blower starts before the heater, so the element never sees a pass with no airflow. */
     if (effects->blower_set && effects->blower_on && effects->blower_deadline_us != 0u) {
+        esp_err_t blower_err; /**< Result of the blower-on write. */
+
         portENTER_CRITICAL(&s_lock);
-        err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_ON, err, failed, BREATH_OUTPUT_FAULT_BLOWER);
-        s_deadline.blower_deadline_us = effects->blower_deadline_us;
-        s_deadline.blower_on = true;
+        blower_err = set_pin(BREATH_PIN_BLOWER, BREATH_BLOWER_LEVEL_ON, ESP_OK, failed, BREATH_OUTPUT_FAULT_BLOWER);
+        if (blower_err == ESP_OK) {
+            s_deadline.blower_deadline_us = effects->blower_deadline_us;
+            s_deadline.blower_on = true;
+        }
         portEXIT_CRITICAL(&s_lock);
+        if (blower_err != ESP_OK) {
+            /* No confirmed airflow: the heater block must not run, so drive the heater low and stop here. */
+            portENTER_CRITICAL(&s_lock);
+            (void)gpio_set_level((gpio_num_t)BREATH_PIN_HEATER, BREATH_HEATER_LEVEL_OFF);
+            s_deadline.heater_on = false;
+            portEXIT_CRITICAL(&s_lock);
+            return blower_err;
+        }
     }
     if (effects->heater_set) {
         portENTER_CRITICAL(&s_lock);

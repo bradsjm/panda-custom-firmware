@@ -147,9 +147,9 @@ bool pwr_meter_view_take_sample(pwr_meter_view_t *v, int64_t now_us, pwr_sample_
  * live energy, and mains frequency. This is the one stock gate; the snapshot projection applies it to the one
  * view. It zeros voltage, current, power, and energy unless the frequency is 45 to 65 Hz and the voltage is at
  * least 10 V; a current below 0.01 A zeros current and power.
- * The frequency result survives a failed gate. A field that was never read is zero.
+ * The frequency result survives a failed gate. A field that is not fresh at now_us, or was never read, is zero.
  */
-void pwr_meter_touch_values(const pwr_meter_view_t *v, double energy_kwh, float out[5]);
+void pwr_meter_touch_values(const pwr_meter_view_t *v, double energy_kwh, int64_t now_us, float out[5]);
 
 /** Resets the accumulator and sets the counter mode. */
 void pwr_energy_init(pwr_energy_t *e, pwr_energy_mode_t mode);

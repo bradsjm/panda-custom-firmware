@@ -43,12 +43,15 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
   const [devSrc, setDevSrc] = useState<Source | null>(null);
   /* The source form whose save runs, so its Save shows the saving state and cannot run twice. */
   const [busy, setBusy] = useState<Busy>('');
-  /* Resets the source forms when the settings reload or the language changes. */
+  /* dirty: true after a field edit until a save succeeds or the form matches the saved settings again, so a settings reload does
+   * not overwrite the edit. */
+  const [dirty, setDirty] = useState(false);
+  /* Resets the source forms when the settings reload, the language changes, or the form stops being dirty. */
   useLayoutEffect(() => {
     /* nc, ns: the new settings and state documents. */
     const nc = cfg.value;
     const ns = st.value;
-    if (!nc) return;
+    if (!nc || dirty) return;
     setDevAuto(nc.printer.auto_address);
     /* A fixed address shows the saved address, so a save of a new address does not show the old connected one as a change. */
     setDevIp(nc.printer.auto_address ? ((ns && ns.printer.ip) || nc.printer.ip) : nc.printer.ip);
@@ -56,7 +59,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
     setDevCode('');
     setDevCodeErr('');
     setDevSrc(nc.source);
-  }, [cfg.value, lang.value]);
+  }, [cfg.value, lang.value, dirty]);
   /* Follows the state's printer address while the address is automatic. */
   useLayoutEffect(() => {
     if (!devAuto) return;
@@ -78,6 +81,10 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
   useEffect(() => {
     onPending('grpSrc', srcPend);
   }, [srcPend]);
+  /* Follows the saved settings again when the edits return the form to the saved values. */
+  useEffect(() => {
+    if (dirty && !srcChanged && !codeChanged && !ipChanged) setDirty(false);
+  }, [dirty, srcChanged, codeChanged, ipChanged]);
   if (!c || !s) return null;
   /* W: the Wi-Fi state; src: the shown source. */
   const W = s.wifi;
@@ -101,6 +108,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
     setBusy('code');
     try {
       await saveCfg({ printer: { access_code: v } });
+      setDirty(false);
       toast(t('code_saved'));
     } catch (e) {
       toast((e as Error).message);
@@ -133,6 +141,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
     setBusy('ip');
     try {
       await saveCfg({ printer: { ip: v } });
+      setDirty(false);
       toast(t('ip_saved', v));
     } catch (e) {
       toast((e as Error).message);
@@ -144,6 +153,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
     setBusy('src');
     try {
       await saveCfg({ source: src });
+      setDirty(false);
       toast(t('src_saved', t(`src_${src}`)));
       document.querySelector<HTMLInputElement>('#devSrc input:checked')?.focus();
     } catch (e) {
@@ -156,7 +166,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
       {/* The light data source: the source picker with its save line, then the details of the saved source. */}
       <Section id="grpSrc" title={t('src_title')} value={sumSrc} open={open.has('grpSrc')} onToggle={onToggle}>
         <div class="panel" id="devPrinter">
-          <div id="devSrc"><SourcePicker name="src-dev" value={src} onPick={v => setDevSrc(v)} /></div>
+          <div id="devSrc"><SourcePicker name="src-dev" value={src} onPick={v => { setDevSrc(v); setDirty(true); }} /></div>
           {/* The save line shows only after a new pick, so the saved source details follow the picker directly. Discard returns
             * the picker to the saved source and its focus. */}
           {srcChanged || busy === 'src'
@@ -189,7 +199,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
                     auto={devAuto}
                     onAuto={v => { void toggleAuto(v); }}
                     ip={devIp}
-                    onIp={v => setDevIp(v)}
+                    onIp={v => { setDevIp(v); setDirty(true); }}
                     error={devIpErr}
                     after={devAuto
                       ? null
@@ -216,7 +226,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
                       aria-describedby={c.printer.access_code_set ? 'devCodeH devCodeE' : 'devCodeE'}
                       aria-invalid={devCodeErr ? 'true' : undefined}
                       value={devCode}
-                      onInput={e => setDevCode(e.currentTarget.value)}
+                      onInput={e => { setDevCode(e.currentTarget.value); setDirty(true); }}
                     />
                     {/* The short Saved placeholder needs this hint, which tells that an empty field keeps the saved code. */}
                     {c.printer.access_code_set ? <small class="hint fieldhint" id="devCodeH">{t('code_keep_h')}</small> : null}

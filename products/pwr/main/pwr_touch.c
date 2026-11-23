@@ -779,9 +779,9 @@ void pwr_touch_record_applied(bool accepted, int64_t now_us, pwr_touch_owner_fx_
             s_nvs_have_blob = true;
             s_persist_record = true;
             s_logic.persist_pending = true;
-        } else if (s_nvs_have_blob || s_logic.persist_pending || s_logic.persist_error) {
-            /* The accepted record is already durable: drop a superseded write or erase so flash cannot end older.
-             * A failed attempt leaves persist_pending false, so the pending blob and the error latch count too. */
+        } else {
+            /* The accepted record is already durable: drop a superseded write or erase so flash cannot end older,
+             * and clear the pending state that the link completion sets, so an identical re-bind reports saved. */
             s_nvs_have_blob = false;
             s_persist_cancel = true;
             s_logic.persist_pending = false;
@@ -921,6 +921,9 @@ pwr_touch_cmd_result_t pwr_touch_bind_start(int64_t now_us, pwr_touch_owner_fx_t
     }
     s_status_count = 0;
     s_retry_pending = false;
+    s_retry_attempts = 0;         /* A new bind starts without the retry chain of the old link. */
+    s_inflight_retryable = false; /* A completion of the old in-flight frame schedules no retry. */
+    s_inflight_is_retry = false;  /* A completion of an old retry frame reports no exhausted retries. */
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_BIND_START;
     feed(now_us, out);
@@ -965,8 +968,8 @@ int64_t pwr_touch_deadline(int64_t now_us)
     if (s_status_count > 0 && s_drain_next_us < t) {
         t = s_drain_next_us;
     }
-    if (s_retry_pending && s_retry_due_us < t) {
-        t = s_retry_due_us;
+    if (s_retry_pending && !s_tx_hold && s_retry_due_us < t) {
+        t = s_retry_due_us; /* A held radio sends no retry, so the retry adds no deadline. */
     }
     return t;
 }

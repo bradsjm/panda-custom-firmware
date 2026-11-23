@@ -554,9 +554,51 @@ static void test_auto_adapter_direct_rev4_rev3(void)
     CHECK(view.meta == BREATH_META_NONE);
 }
 
+/*
+ * Contract: the heater material meta member names each metadata state with its own UI word (ui/src/screens/Heater.tsx
+ * handles ok, missing, unconfirmed, old_relay, and unknown). Defect: unconfirmed and old_relay folded into unknown or
+ * missing, so the UI showed the wrong material hint. Why no stronger test: the field-set test checks only that the
+ * meta member exists, not its value per state.
+ */
+static void test_material_meta_words(void)
+{
+    static const struct {
+        breath_material_meta_t meta; /* Snapshot metadata state. */
+        const char *word;            /* Expected wire word. */
+    } k_cases[] = {
+        {BREATH_META_OK, "ok"},
+        {BREATH_META_MISSING, "missing"},
+        {BREATH_META_UNCONFIRMED, "unconfirmed"},
+        {BREATH_META_OLD_RELAY, "old_relay"},
+        {BREATH_META_UNKNOWN, "unknown"},
+    };
+    size_t i; /* Case index. */
+
+    for (i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++) {
+        pd_ext_state_capture_t capture; /* Snapshot capture. */
+        pd_settings_t settings = {0};   /* Minimal settings. */
+        cJSON *root;                    /* State document. */
+        cJSON *meta;                    /* material.meta member. */
+
+        fill_snapshot();
+        g_snap.material.meta = k_cases[i].meta;
+        memset(&capture, 0, sizeof(capture));
+        pd_ext_state_capture(&capture);
+        root = cJSON_CreateObject();
+        CHECK(root != NULL);
+        settings.heater.filter_life_h = 500;
+        CHECK(pd_ext_state_json(root, &settings, &capture, 100000000));
+        meta = cJSON_GetObjectItemCaseSensitive(
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "heater"), "material"), "meta");
+        CHECK(cJSON_IsString(meta) && strcmp(meta->valuestring, k_cases[i].word) == 0);
+        cJSON_Delete(root);
+    }
+}
+
 int main(void)
 {
     test_heater_state_field_set();
+    test_material_meta_words();
     test_printer_state_field_set();
     test_faults_field_set();
     test_faults_empty_list();

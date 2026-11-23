@@ -41,7 +41,7 @@ export const SCHEMA: Fields = {
 export const PSCHEMA: Fields = {
   ...CORE,
   pwr: {
-    relay_boot: ['off', 'on', 'last'], usb1_follow: 'b', auto_off: 'b', countdown_s: [1, 86400],
+    relay_boot: ['off', 'on', 'last'], usb1_follow: 'b', auto_off: 'b', countdown_s: [0, 4294967295],
     /* The bed and nozzle limits of older files: the firmware no longer has them, and the check drops them so the file still imports. */
     auto_off_bed_c: 'x', auto_off_nozzle_c: 'x',
     touch: { link_priority: ['wifi', 'touch'] },

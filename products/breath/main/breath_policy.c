@@ -282,6 +282,7 @@ static bool printer_hold(const breath_printer_view_t *printer, breath_policy_sta
     }
     if (printer->error) {
         state->job_error_block = true;
+        state->job_rearmed = false; /* A new error after a re-arm needs another explicit re-arm. */
         out->op = BREATH_OP_HOLD;
         out->reason = BREATH_REASON_ERROR;
         out->has_inhibit = true;

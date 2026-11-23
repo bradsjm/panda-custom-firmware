@@ -1561,10 +1561,46 @@ static void test_material_tlv(void)
     CHECK(!pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
 }
 
+/* Contract: a fresh field age above the 16-bit range encodes as 65534, because 0xFFFF marks a field that is not
+ * fresh; after decode, only a fresh field takes the transport age, and a MISSING field keeps age 0.
+ * Defect caught: a cast that wraps 70000 to 4464 or to the 0xFFFF marker, or a decode that adds the report age to a
+ * MISSING field. No stronger test exists: test_material_tlv uses only small ages on fresh fields. */
+static void test_field_age_range(void)
+{
+    const int64_t now = 200000000LL;
+    uint8_t pkt[PD_RELAY_MAX_PKT];
+    pd_relay_rank_t self = {.rev = PD_RELAY_PROTO_REV, .rssi = -60};
+    pd_printer_snapshot_t s, out;
+    uint32_t gen = 0;
+    memcpy(self.mac, MAC_A, sizeof(self.mac));
+    memset(&s, 0, sizeof s);
+    s.link = PD_LINK_LIVE;
+    s.phase = PD_PHASE_PRINTING;
+    s.tray_kind = PD_TRAY_AMS;
+    s.tray_ams = 0;
+    s.tray_slot = 0;
+    snprintf(s.material, sizeof s.material, "PLA");
+    s.phase_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 70000};
+    s.bed_field = (pd_printer_field_t){.state = PD_FIELD_MISSING, .age_s = 0};
+    s.tray_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 1};
+    s.material_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 1};
+    s.last_report_us = now - 10000000LL;
+
+    size_t len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now);
+    size_t mat_at = find_tlv(pkt, len, PD_RELAY_TLV_MATERIAL);
+    CHECK(len > 0 && mat_at != 0);
+    /* The phase age is the first u16 after the six-byte tray and chamber header of field 20. */
+    CHECK(pkt[mat_at + 2 + 6] == 0xFE && pkt[mat_at + 2 + 7] == 0xFF);
+    CHECK(pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
+    CHECK(out.phase_field.state == PD_FIELD_FRESH && out.phase_field.age_s == 65544);
+    CHECK(out.bed_field.state == PD_FIELD_MISSING && out.bed_field.age_s == 0);
+}
+
 int main(void)
 {
     test_codec();
     test_material_tlv();
+    test_field_age_range();
     test_codec_rejects();
     test_codec_rssi();
     test_rank();

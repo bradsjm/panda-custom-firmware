@@ -447,6 +447,7 @@ static end_t run_session(const target_t *t)
             xSemaphoreTake(s_lock, portMAX_DELAY);
             s_ses.push_due_us = 0;
             s_ses.report_from_us = esp_timer_get_time();
+            report_from_us = s_ses.report_from_us;
             xSemaphoreGive(s_lock);
             push_due_us = 0;
         }
@@ -541,7 +542,10 @@ static void bambu_task(void *arg)
         }
         if (end == END_AUTH) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
-            s_auth_latch = true;
+            /* A target that changed during teardown gets a new attempt instead of the latch. */
+            if (memcmp(&t, &s_want, sizeof(t)) == 0) {
+                s_auth_latch = true;
+            }
             xSemaphoreGive(s_lock);
             pd_printer_bambu_link(s_ses.epoch, PD_LINK_AUTH_FAILED);
             continue;

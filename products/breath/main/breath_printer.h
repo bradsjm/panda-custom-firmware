@@ -18,8 +18,9 @@
 #include "pd_printer.h"
 
 /**
- * Returns true when the settings bind a Bambu printer: the source is Bambu and a serial is stored. This is the only
- * function that decides whether a printer is bound.
+ * Returns true when the settings bind a Bambu printer: the source is Bambu and a serial, an IP, and an access code
+ * are stored, the rule on which the Bambu client connects. This is the only function that decides whether a printer
+ * is bound.
  */
 bool breath_printer_bound(const pd_settings_t *settings);
 /** Fills the view with the unknown, not-bound defaults. */

@@ -228,7 +228,6 @@ breath_sensor_view_t breath_sensor_view(const breath_ntc_sample_t *ntc, double o
     v.calibrated_valid = ntc->conservative_ok;
     v.raw_c = ntc->conservative_temperature_c;
     v.c = ntc->conservative_temperature_c + offset_c;
-    v.guard_c = fmax(v.raw_c, v.c);
     v.age_ms = (uint32_t)(age_us / 1000u);
     v.fault = ntc->fault;
     v.table_range = ntc->table_range;

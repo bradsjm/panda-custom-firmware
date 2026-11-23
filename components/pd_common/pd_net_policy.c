@@ -89,6 +89,9 @@ void pd_netpol_mgr_step(pd_netpol_mgr_t *m, const pd_netpol_request_t *req, cons
         m->phase = PD_NETPOL_PHASE_FAILED;
         m->error = PD_NETPOL_ERR_CHANNEL;
         m->ready = false;
+        m->fail_valid = true; /* The status reports this generation as failed, the same as a set failure. */
+        m->fail_generation = req->generation;
+        m->fail_channel = req->channel;
         out->cancel_scan = in->scan_running;
         out->disconnect = in->sta_up || in->sta_connecting;
         return;

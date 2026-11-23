@@ -454,11 +454,13 @@ void pd_net_touch_record_apply(uint32_t generation, uint8_t channel);
 #endif
 
 /* ------------------------------------------------------------------------------------------
- * Button (pd_button.c, owner: core)
+ * Button (pd_button.c, owner: light extension)
  * ---------------------------------------------------------------------------------------- */
 
-/** Starts the GPIO9 poller. Short press toggles power. A 5 s hold opens the hotspot. */
+#ifdef PD_FAMILY_LIGHT
+/** Starts the GPIO9 poller. Short press toggles power. A 5 s hold opens the hotspot. Light family only. */
 esp_err_t pd_button_start(void);
+#endif
 
 /* ------------------------------------------------------------------------------------------
  * Home Assistant (pd_ha.c, owner: ha)

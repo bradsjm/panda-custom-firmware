@@ -20,8 +20,8 @@ static void timer_reset(pwr_timer_t *t)
 
 /**
  * Feeds one new valid sample to a timer. A sample below the threshold resets it. The first qualifying sample
- * starts it. A later one adds the interval only when the gap is positive and within the sampling tolerance,
- * and always rebases the timestamp, so a missing interval adds nothing.
+ * starts it. A later one adds the interval when the gap is positive, and a longer gap adds the tolerance. It
+ * always rebases the timestamp.
  */
 static void timer_feed(pwr_timer_t *t, bool above, int64_t ts_us)
 {
@@ -37,8 +37,8 @@ static void timer_feed(pwr_timer_t *t, bool above, int64_t ts_us)
         return;
     }
     dt = ts_us - t->last_ts_us;
-    if (dt > 0 && dt <= PWR_SAMPLE_TOLERANCE_US) {
-        t->accrued_us += dt;
+    if (dt > 0) {
+        t->accrued_us += dt < PWR_SAMPLE_TOLERANCE_US ? dt : PWR_SAMPLE_TOLERANCE_US;
     }
     t->last_ts_us = ts_us;
 }

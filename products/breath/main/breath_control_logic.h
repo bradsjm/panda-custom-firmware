@@ -127,7 +127,7 @@ typedef struct {
     bool ap_blink;                   /**< The hotspot runs the Dry AP blink. */
     uint8_t panel_pressed_mask;      /**< Debounced panel keys: bit per breath_key_t, 1 while pressed. */
     uint32_t kill_generation;        /**< Kill generation at the start of the pass. */
-    uint32_t isr_off_seq;            /**< Newest ISR-off record sequence, 0 for none. */
+    uint32_t isr_off_seq;            /**< ISR heater-off records consumed in this pass, 0 for none. */
     uint64_t isr_off_us;             /**< Time of the newest ISR-off record, 0 for none. */
     uint64_t sample_valid_until_us;  /**< ISR sample bound written by the previous owner pass, 0 when none. */
 } breath_owner_inputs_t;
@@ -152,14 +152,12 @@ typedef struct {
     bool postrun_active;                /**< The fixed blower postrun runs. */
     uint64_t postrun_start_us;          /**< Actual heater-off time that anchors the postrun. */
     uint64_t blower_start_us;           /**< First blower-on of the current demand. */
-    uint32_t isr_seq_seen;              /**< ISR-off sequence that the owner reconciled. */
     breath_led_state_t leds[BREATH_LED_COUNT_MASK]; /**< Auto, On, Dry, Power indication. */
     bool healthy_running;               /**< Continuous healthy printer data runs. */
     uint64_t healthy_since_us;          /**< Start of the healthy period. */
     uint32_t boot_id;                   /**< Boot identifier copied into snapshots. */
     bool binding_bound;                 /**< Printer binding state of the previous pass. */
     bool binding_block;                 /**< A removed binding requires an explicit new start (contract 2.3). */
-    bool auto_rearm_required;           /**< OTA cancelled the session; Auto needs an explicit re-arm (F11). */
     uint32_t fault_seq;                 /**< Sequence of the latest fault transition of this boot. */
 } breath_owner_state_t;
 
@@ -202,16 +200,20 @@ void breath_owner_init(breath_owner_state_t *state, uint64_t now_us);
  * selects the mode and takes the Off path. rearm clears a job-specific Auto block. An explicit On or Dry start also
  * clears the printer job_error_block, because the operator chose that mode after the printer recovered (finding
  * S7). Enabling never clears a latch. A mode request with mode off or enabled false takes the Off path, which
- * stops the heater, cancels the lease, disables, cancels drying, clears the RAM latch, and resets the prerun.
+ * stops the heater, cancels the lease, disables, cancels drying, clears the RAM latch (not a driver or owner fault),
+ * and resets the prerun.
  */
 void breath_owner_set_mode(breath_owner_state_t *state, breath_mode_t mode, bool enabled, bool rearm, uint64_t now_us);
 /**
  * Sets the enabled state and keeps the selected mode. Disabling takes the Off path: the heater stops, the lease is
- * cancelled, drying is cancelled, and the RAM latch is cleared. Enabling keeps any latch and never clears one.
- * Enabling Auto after an OTA cancel is refused until rearm is true. Returns false when refused.
+ * cancelled, drying is cancelled, and the RAM latch is cleared unless it is a driver or owner fault. Enabling keeps
+ * any latch and never clears one.
  */
-bool breath_owner_set_enabled(breath_owner_state_t *state, bool enabled, bool rearm, uint64_t now_us);
-/** Starts the drying timer once. A repeated start while running keeps the deadlines (F12). */
+void breath_owner_set_enabled(breath_owner_state_t *state, bool enabled, bool rearm, uint64_t now_us);
+/**
+ * Starts the drying timer once. Refused unless Dry is selected and enabled. A repeated start while running keeps the
+ * deadlines (F12).
+ */
 bool breath_owner_drying_start(breath_owner_state_t *state, uint8_t hours, uint64_t now_us);
 /** Stops the drying timer without touching the selected mode. */
 void breath_owner_drying_stop(breath_owner_state_t *state);
@@ -225,7 +227,7 @@ void breath_owner_drying_stop(breath_owner_state_t *state);
 breath_result_t breath_owner_batch_check(breath_owner_state_t *state, breath_owner_state_t *scratch,
                                          const breath_request_t *requests, size_t count,
                                          const breath_settings_t *settings, uint64_t now_us);
-/** Cancels the active session at OTA entry; the next start must be explicit, Auto with rearm (F11). */
+/** Cancels the active session at OTA entry; the next start must be an explicit enable (F11). */
 void breath_owner_ota_cancel(breath_owner_state_t *state, uint64_t now_us);
 /** Reconciles a refused heater arm: heater low, the postrun runs, and a non-OTA refusal latches stale (F5). */
 void breath_owner_arm_refused(breath_owner_state_t *state, bool ota, uint64_t now_us);

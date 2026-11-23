@@ -6,7 +6,7 @@ import { Fragment, type JSX, type TargetedEvent, type TargetedSubmitEvent } from
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
 import {
-  cfg, devSection, deviceCfg, deviceState, family, info, log, otaRun, powerCfg, scheme, screen, setScheme, setupStep, sysDarkMode,
+  cfg, devSection, deviceCfg, deviceState, family, info, log, otaRun, powerCfg, productName, scheme, screen, setScheme, setupStep, sysDarkMode,
 } from '../store';
 import { cmd, get, loadCfg, loadInfo, saveCfg } from '../api/http';
 import {
@@ -37,6 +37,8 @@ const SLOT_MAX = 0x1f0000;
 const PSLOT_MAX = 0x140000;
 /* Largest app image that fits one app slot on a heater product: 0x1E0000 bytes. */
 const HSLOT_MAX = 0x1e0000;
+/* Largest app image that fits one app slot on the Panda Jetpack: 0x1E0000 bytes. */
+const JSLOT_MAX = 0x1e0000;
 
 /* Returns true when the value names a settings group. */
 const isGroup = (g: string): g is Group => GROUPS.some(x => x === g);
@@ -435,7 +437,9 @@ export function Device(): JSX.Element | null {
       setFwPct(pct);
       setFwNote({ text: t('fw_up', pct), tone: '' });
     };
+    x.timeout = 300000;
     x.onerror = () => end(t('fw_lost'));
+    x.ontimeout = () => end(t('fw_lost'));
     x.onload = () => {
       void (async () => {
         /* j: the JSON answer. */
@@ -451,7 +455,6 @@ export function Device(): JSX.Element | null {
         }
         setFwPct(100);
         setFwNote({ text: t('fw_restart'), tone: '' });
-        otaRun.value = false;
         await new Promise(r => setTimeout(r, (j.restart_ms || 1500) + 3000));
         for (let i = 0; i < 45; i++) {
           try {
@@ -461,6 +464,7 @@ export function Device(): JSX.Element | null {
             await new Promise(r => setTimeout(r, 2000));
           }
         }
+        otaRun.value = false;
         setFileOff(false);
         if (fileRef.current) fileRef.current.value = '';
         /* now: the identity after the update. */
@@ -484,7 +488,7 @@ export function Device(): JSX.Element | null {
       setFwNote({ text: t('fw_not_app'), tone: 'bad' });
       return;
     }
-    if (f.size > (pw ? PSLOT_MAX : ht ? HSLOT_MAX : SLOT_MAX)) {
+    if (f.size > (pw ? PSLOT_MAX : ht ? HSLOT_MAX : productName.value === 'Panda Jetpack' ? JSLOT_MAX : SLOT_MAX)) {
       setFwNote({ text: t('fw_too_big'), tone: 'bad' });
       return;
     }

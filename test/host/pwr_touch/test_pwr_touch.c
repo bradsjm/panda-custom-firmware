@@ -6,7 +6,7 @@
  *
  * Contract: the 12-byte envelope admits only destination magic E0 plus both destinations equal to the station MAC;
  * bytes 3 and 4 never filter; byte 11 declares the body and extra transport bytes are ignored; the source check
- * applies only to type 2. The AA codec uses the actual frame length for the tail and an independent declared length
+ * applies to every state-5 frame. The AA codec uses the actual frame length for the tail and an independent declared length
  * for the CRC and payload. The receive matrix R1 to R7, the send matrix S1 to S7 plus the local unbind, the shared
  * record rate gates, the ten-MAC advertisement list, the ascending cyclic 200 ms bind sweep with a 20 s window, the
  * ten-second loss with 200 ms probes, the 5 s fresh-only keepalive, the 200 ms hello, the deferred immutable status
@@ -14,7 +14,7 @@
  * are all covered by golden bytes or literal timelines.
  *
  * Defect that makes these tests fail: any wire byte at the wrong position, a class or flags filter on receive, an
- * exact transport-length check, a source filter outside type 2, a CRC read outside the backing storage, a table that
+ * exact transport-length check, a state-5 frame admitted from a MAC other than the peer, a CRC read outside the backing storage, a table that
  * admits a command the stock has no handler for, a reply sent before the driver accepts a record, a loss that leaves
  * state 5 or stops probing, a keepalive after loss, a bind hop on the wrong channel or outside 200 ms, a status reply
  * that changes after dispatch, a retry that blocks the owner or loses the frame, or a record migration that erases a
@@ -552,6 +552,24 @@ static void test_envelope_admission(void)
     rx_base(&rx, TOUCH, OWN, 6, -40, 5, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, frame, fn, 7);
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CD_CONTROL && h.fx.action.value == 1);
+    /* A linked-state frame from a MAC other than the peer is rejected as a source error: no command, no unbind. */
+    fn = aa_build(frame, 2, (const uint8_t[]){2, 1}, 2, 0);
+    rx_base(&rx, TOUCH2, OWN, 6, -40, 5, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, frame, fn, 0);
+    h_rx(&h, &rx);
+    CHECK(h.fx.diag.reason == PWR_TOUCH_REASON_SOURCE && h.fx.action.kind == PWR_TOUCH_ACT_NONE);
+    rx_base(&rx, TOUCH2, OWN, 6, -40, 4, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH,
+            (const uint8_t[]){0x5A, 0xA5}, 2, 0);
+    h_rx(&h, &rx);
+    CHECK(h.fx.diag.reason == PWR_TOUCH_REASON_SOURCE && !h.fx.erase_record);
+    CHECK(h.s.wire_state == 5 && h.s.have_peer && memcmp(h.s.peer.addr, TOUCH, 6) == 0);
+    /* The same frames from the peer are admitted. */
+    rx_base(&rx, TOUCH, OWN, 6, -40, 5, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, frame, fn, 0);
+    h_rx(&h, &rx);
+    CHECK(h.fx.diag.reason != PWR_TOUCH_REASON_SOURCE && h.fx.action.kind == PWR_TOUCH_ACT_CD_CONTROL);
+    rx_base(&rx, TOUCH, OWN, 6, -40, 4, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH,
+            (const uint8_t[]){0x5A, 0xA5}, 2, 0);
+    h_rx(&h, &rx);
+    CHECK(h.fx.erase_record && !h.s.have_peer);
 }
 
 /* ---------------------------------------------------------------- P2 receive matrix */
@@ -893,8 +911,8 @@ static void test_supervision(void)
     /* No keepalive while not alive. */
     h_tick(&h, h.now + PWR_TOUCH_KEEPALIVE_US);
     CHECK(!fx_tx(&h.fx, PWR_TOUCH_TX_KEEPALIVE) && fx_tx(&h.fx, PWR_TOUCH_TX_PROBE));
-    /* Any admitted message restores alive and the three-strike flags. */
-    rx_base(&rx, TOUCH2, OWN, 6, -40, 8, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, NULL, 0, 0);
+    /* Any admitted message from the peer restores alive and the three-strike flags. */
+    rx_base(&rx, TOUCH, OWN, 6, -40, 8, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, NULL, 0, 0);
     h_rx(&h, &rx);
     CHECK(h.s.alive && h.s.wire_state == 5 && h.s.probe_strikes == 0 && !h.s.lost_reported);
     CHECK(snap(&h).reachable);
@@ -1138,6 +1156,20 @@ static void test_bind_sweep(void)
     CHECK(h.s.wire_state == 4);
     h_simple(&h, PWR_TOUCH_EV_BIND_START);
     CHECK(h.s.wire_state == 4);
+}
+
+/* Contract: an unacknowledged bind hop adds no deadline; the hop waits for the network manager, not the clock.
+ * Defect it catches: a past hop_due_us returned while hop_wait_ack holds the hop, so the owner wakes at once in a
+ * loop until the manager answers.
+ * Why no stronger test: test_bind_sweep drives the hop timeline through ticks and never reads the deadline. */
+static void test_deadline_skips_gated_hop(void)
+{
+    H h;
+
+    h_bind(&h, 1000, 3, 3);
+    h_tick(&h, 1000 + 200000 + 50);
+    CHECK(h.s.hop_wait_ack && h.s.hop_due_us < 1000 + 200000 + 50);
+    CHECK(pwr_touch_logic_deadline(&h.s) == 1000 + 20000000);
 }
 
 /* Contract: the empty 00/01 connect requires both destinations to be the station MAC (a broadcast transport
@@ -1920,8 +1952,10 @@ static void test_http_presence_expires_without_peer(void)
 }
 
 /* Contract: an accepted record that equals the durable record cancels the pending write of a superseded record, so
- * the owner writes nothing older. Defect it catches: a pending B surviving an accepted A because A equals the saved
- * bytes, which later makes B durable. Why no stronger test: the adapter is the real product file; the owner scheduler
+ * the owner writes nothing older; a failed write keeps the durable record known and reports a persist error; a clean
+ * identical re-bind reports the record as saved. Defect it catches: a pending B surviving an accepted A because A
+ * equals the saved bytes, which later makes B durable; a failed write reported as a pending erase; or a clean re-bind
+ * that leaves persist_ok false forever. Why no stronger test: the adapter is the real product file; the owner scheduler
  * and NVS are covered by the pwr_persist suite. */
 static void test_record_cancel_superseded_write(void)
 {
@@ -1996,10 +2030,10 @@ static void test_record_cancel_superseded_write(void)
     pwr_touch_record_persisted(false, base + 700002, &fx); /* The owner write failed. */
     CHECK(pwr_touch_record_blob() != NULL && pwr_touch_record_blob()[109] == 11); /* B stays for its retry. */
     {
-        pwr_touch_snapshot_t snap; /* The failed write leaves no durable record known. */
+        pwr_touch_snapshot_t snap; /* The failed write keeps the durable A known: a persist error, not an erase. */
 
         pwr_touch_snapshot(&snap, base + 700003);
-        CHECK(!snap.persist_ok && snap.error == PWR_TOUCH_ERR_ERASE);
+        CHECK(!snap.persist_ok && snap.error == PWR_TOUCH_ERR_PERSIST);
     }
 
     /* A is accepted again and equals the durable record: it cancels the pending B write. */
@@ -2016,6 +2050,44 @@ static void test_record_cancel_superseded_write(void)
 
         pwr_touch_snapshot(&snap, base + 1400002);
         CHECK(snap.persist_ok && snap.error == PWR_TOUCH_ERR_NONE);
+    }
+
+    /* A clean re-bind with the same Touch and the durable A record: nothing is written and nothing stays pending. */
+    base += 5000000; /* Past the 2 s record gate after the last A at base + 1.4 s. */
+    for (i = 0; i < 8; i++) {
+        memset(&fx, 0, sizeof(fx));
+        step_at(base, &fx);
+        fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+        base += 1000;
+    }
+    memset(&fx, 0, sizeof(fx));
+    CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
+    fake_net_status.generation++;
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 100, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 101, &fx);
+    rx_connect(&rx, TOUCH);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 200;
+    pwr_touch_handle_rx(&rx, base + 200, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 201, &fx);
+    rx_record(&rx, TOUCH, 4, 4, -40, a_rec);
+    memset(&fx, 0, sizeof(fx));
+    fake_now_us = base + 400;
+    pwr_touch_handle_rx(&rx, base + 400, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_applied(true, base + 401, &fx);
+    CHECK(!fx.persist_record && pwr_touch_record_blob() == NULL);
+    {
+        pwr_touch_snapshot_t snap; /* The identical durable record leaves nothing pending. */
+
+        pwr_touch_snapshot(&snap, base + 402);
+        CHECK(snap.state == PWR_TOUCH_LINKED && snap.persist_ok && snap.error == PWR_TOUCH_ERR_NONE);
     }
 }
 
@@ -2036,6 +2108,7 @@ int main(void)
     RUN(test_link_projection_table);
     RUN(test_local_unbind);
     RUN(test_bind_sweep);
+    RUN(test_deadline_skips_gated_hop);
     RUN(test_hello_round);
     RUN(test_http_contact_only_from_learned_ip);
     RUN(test_cross_transport_duplicate);

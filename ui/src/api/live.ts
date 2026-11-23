@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Live connection: WebSocket with backoff, polling while it is down. */
-import { deviceState, log, logAdd, reach } from '../store';
+import { log, logAdd, reach } from '../store';
 import type { DeviceState, LogEvent } from './types';
-import { get, loadCfg, loadInfo, loadLog } from './http';
+import { commitState, get, loadCfg, loadInfo, loadLog } from './http';
 
-/* Connection state: socket, open flag, retry count, poll timer, first-log flag, last message time, watchdog started. */
-const LIVE = { ws: null as WebSocket | null, up: false, tries: 0, poll: 0, fresh: false, seen: 0, watching: false };
+/* Connection state: socket, open flag, retry count, poll timer, first-log flag, last message time, watchdog started, and the time
+ * the last socket opened. */
+const LIVE = { ws: null as WebSocket | null, up: false, tries: 0, poll: 0, fresh: false, seen: 0, watching: false, openAt: 0 };
 
 /* Takes a new state document. */
 function setState(s: DeviceState): void {
-  deviceState.value = s;
+  commitState(s);
   if (!LIVE.up && s.log_seq !== log.value.seq) {
     loadLog().catch(() => {
       /* retried with the next poll */
@@ -57,7 +58,7 @@ function wsOpen(): void {
   LIVE.ws = ws;
   ws.onopen = () => {
     LIVE.up = true;
-    LIVE.tries = 0;
+    LIVE.openAt = Date.now();
     LIVE.fresh = true;
     LIVE.seen = Date.now();
     pollStop();
@@ -82,6 +83,8 @@ function wsOpen(): void {
     LIVE.ws = null;
     LIVE.up = false;
     pollStart();
+    /* A socket that stayed open for 10 s resets the backoff; one that closes sooner keeps it growing. */
+    if (Date.now() - LIVE.openAt >= 10000) LIVE.tries = 0;
     wsRetry();
   };
   ws.onerror = () => ws.close();

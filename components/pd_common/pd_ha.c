@@ -1009,14 +1009,15 @@ static void ha_client_stop(void)
     s_client = NULL;
     s_last_state_try_us = 0;
     pd_ext_ha_reset();
+    err = esp_mqtt_client_stop(client);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "MQTT client stop failed: %s", esp_err_to_name(err));
+    }
+    /* The client task has stopped, so no later connect event can set these flags again. */
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_on_connect = false;
         s_status.connected = false;
         xSemaphoreGive(s_lock);
-    }
-    err = esp_mqtt_client_stop(client);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "MQTT client stop failed: %s", esp_err_to_name(err));
     }
     err = esp_mqtt_client_destroy(client);
     if (err != ESP_OK) {

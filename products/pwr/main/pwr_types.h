@@ -263,7 +263,6 @@ typedef struct {
     bool settings_apply;        /**< Save `settings` through the settings store. */
     pwr_settings_t settings;    /**< Settings to save. */
     pwr_cmd_kind_t settings_kind; /**< Command whose field group the save patch names. */
-    bool settings_stock;        /**< A stock Touch save: a failed write keeps the accepted value and retries it. */
     bool runtime_save;          /**< Capture a complete runtime checkpoint after application. */
     bool persist_relay;         /**< Call pwr_persist_relay_changed(relay_on). */
     bool persist_trip_set;      /**< Write trip_record as the lockout record. */

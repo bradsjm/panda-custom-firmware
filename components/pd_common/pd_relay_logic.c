@@ -231,12 +231,17 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
         }
         put_u16(buf + o, (uint16_t)(int16_t)dc);
         o += 2;
-        /* Field ages; 0xFFFF marks a field that the sender does not hold as fresh. */
+        /* Field ages; 0xFFFF marks a field that the sender does not hold as fresh. A fresh age clamps to 65534. */
         uint16_t ages[4];
-        ages[0] = snap->phase_field.state == PD_FIELD_FRESH ? snap->phase_field.age_s : 0xFFFF;
-        ages[1] = snap->bed_field.state == PD_FIELD_FRESH ? snap->bed_field.age_s : 0xFFFF;
-        ages[2] = snap->tray_field.state == PD_FIELD_FRESH ? snap->tray_field.age_s : 0xFFFF;
-        ages[3] = snap->material_field.state == PD_FIELD_FRESH ? snap->material_field.age_s : 0xFFFF;
+        const pd_printer_field_t *fields[4] = {&snap->phase_field, &snap->bed_field, &snap->tray_field,
+                                               &snap->material_field}; /**< Source fields in wire order. */
+        for (int i = 0; i < 4; i++) {
+            if (fields[i]->state != PD_FIELD_FRESH) {
+                ages[i] = 0xFFFF;
+            } else {
+                ages[i] = fields[i]->age_s > 65534 ? 65534 : (uint16_t)fields[i]->age_s;
+            }
+        }
         for (int i = 0; i < 4; i++) {
             put_u16(buf + o, ages[i]);
             o += 2;
@@ -572,11 +577,17 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
         /* Report time from the age, kept above zero so it stays a valid time. */
         int64_t last = now_us - (int64_t)age_s * 1000000;
         s.last_report_us = last < 1 ? 1 : last;
-        /* Reconstruct each field age from the sender age plus the transport time since its last report. */
-        s.phase_field.age_s += age_s;
-        s.bed_field.age_s += age_s;
-        s.tray_field.age_s += age_s;
-        s.material_field.age_s += age_s;
+        /*
+         * Reconstruct each fresh field age from the sender age plus the transport time since its last report.
+         * A field that is not fresh keeps age 0.
+         */
+        pd_printer_field_t *fields[4] = {&s.phase_field, &s.bed_field, &s.tray_field,
+                                         &s.material_field}; /**< Decoded fields that take the transport age. */
+        for (int i = 0; i < 4; i++) {
+            if (fields[i]->state == PD_FIELD_FRESH) {
+                fields[i]->age_s += age_s;
+            }
+        }
     }
     *out = s;
     *peer_job_gen = job_gen;

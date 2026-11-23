@@ -385,7 +385,10 @@ static bool material_blank(const char *s)
     return true;
 }
 
-/** Stores one cached tray material and records a change. An empty string clears the entry. */
+/**
+ * Stores one cached tray material and records a change. An empty string clears the entry. A cleared entry of the
+ * active AMS tray also clears the resolved material.
+ */
 static void set_tray_cache(pd_bp_state_t *w, int unit, int slot, const char *material, bool *chg)
 {
     /* Cache entry under test. */
@@ -407,6 +410,12 @@ static void set_tray_cache(pd_bp_state_t *w, int unit, int slot, const char *mat
         set_s(w->snap.material, sizeof(w->snap.material), material, chg);
         w->snap.material_field.state = PD_FIELD_FRESH;
         w->snap.material_field.age_s = 0;
+    } else if (!present && w->snap.tray_kind == PD_TRAY_AMS && w->snap.tray_ams == unit &&
+               w->snap.tray_slot == slot) {
+        w->snap.material[0] = 0;
+        w->snap.material_field.state = PD_FIELD_MISSING;
+        w->snap.material_field.age_s = 0;
+        *chg = true;
     }
 }
 
@@ -522,6 +531,12 @@ static void merge_external(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
             set_s(w->snap.material, sizeof(w->snap.material), material, chg);
             w->snap.material_field.state = PD_FIELD_FRESH;
             w->snap.material_field.age_s = 0;
+        } else if (!present && w->snap.tray_kind == PD_TRAY_EXT) {
+            /* A blank tray_type clears the active external material, the same as a null tray_type. */
+            w->snap.material[0] = 0;
+            w->snap.material_field.state = PD_FIELD_MISSING;
+            w->snap.material_field.age_s = 0;
+            *chg = true;
         }
     } else if (r == V_NULL) {
         w->ext_present = false;

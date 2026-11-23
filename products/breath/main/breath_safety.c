@@ -97,8 +97,7 @@ static channel_check_t check_channel(const breath_sensor_view_t *view)
         result.code = BREATH_FAULT_STALE;
         return result;
     }
-    if (!view->valid || !view->calibrated_valid || !isfinite(view->c) || !isfinite(view->guard_c) ||
-        !isfinite(view->raw_c)) {
+    if (!view->valid || !view->calibrated_valid || !isfinite(view->c) || !isfinite(view->raw_c)) {
         result.faulty = true;
         result.code = BREATH_FAULT_SENSOR_ADC;
         return result;

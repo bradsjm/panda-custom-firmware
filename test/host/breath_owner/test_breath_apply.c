@@ -13,7 +13,8 @@
  * unreconciled; the deadline ISR drops the heater at the 100 ms sample bound; an expired lease keeps the heater off
  * and a later arm of the stale effect set is refused; loss of deadline, watchdog, or driver readiness drops the
  * heater in the same pass; a heater or LED write failure keeps the blower postrun while a blower failure takes the
- * all-output fail-off; and no failure path leaves the heater high.
+ * all-output fail-off; a failed blower-on write never reaches the heater-on write; and no failure path leaves the
+ * heater high.
  *
  * Defect it detects: an effect set that reaches the heater GPIO without the pre-run, a final arm check that accepts
  * an expired sample or an outdated kill generation, a staleness callback that leaves the heater high at the bound,
@@ -61,7 +62,6 @@ static breath_sensor_view_t sensor(double c)
     v.calibrated_valid = true;
     v.raw_c = c;
     v.c = c;
-    v.guard_c = c;
     v.age_ms = 20;
     v.fault = BREATH_NTC_FAULT_NONE;
     v.table_range = BREATH_TABLE_WITHIN;
@@ -305,7 +305,7 @@ static void test_readiness_loss_stops_heat(void)
 
 /**
  * Contract: a heater or LED write failure kills the heater only and keeps the blower postrun; a blower write failure
- * takes the all-output fail-off; a refused arm keeps the blower; no case leaves the heater high. Defect: a
+ * skips the heater write of that pass and takes the all-output fail-off; a refused arm keeps the blower; no case leaves the heater high. Defect: a
  * classification that keeps the blower high after a blower failure, or drops the postrun and leaves the element hot
  * after a heater or LED failure. Why no stronger test: the real driver and its failure groups run here, and the
  * dispatch is the production breath_owner_driver_failoff_run() that apply_effects() calls; only the ESP-IDF task
@@ -377,7 +377,7 @@ static void test_apply_failure_keeps_postrun(void)
     CHECK(st.postrun_active);
     CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 1);
 
-    /* Blower write failure: the heater was written high first, so the all-output fail-off must drop both. */
+    /* Blower write failure: the heater block must not run, and the all-output fail-off drops both outputs. */
     outputs_reset();
     (void)prime_blower(&st, &in);
     fake_esp_time_us = 1500000;
@@ -389,6 +389,8 @@ static void test_apply_failure_keeps_postrun(void)
     fake_gpio_fail_writes = 1;
     CHECK(breath_outputs_apply(&fx, 1500000u, &failed) == ESP_FAIL);
     CHECK(failed == BREATH_OUTPUT_FAULT_BLOWER);
+    CHECK(fake_gpio_first(BREATH_PIN_HEATER, 1) < 0); /* No heater-on write after the failed blower write. */
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0 && !s_deadline.heater_on);
     CHECK(breath_owner_driver_failoff_required(failed));
     breath_owner_driver_failed(&st, 1500000u);
     CHECK(breath_owner_driver_failoff_run(failed, &k_failoff_ops));

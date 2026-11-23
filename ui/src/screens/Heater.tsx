@@ -235,16 +235,18 @@ export function Heater(): JSX.Element | null {
   const dryStop = async (): Promise<void> => {
     if (await ask(t('hd_stop_t'), [t('hd_stop_p', fmtDur(h.dry.left_s ?? 0))], t('hd_stop'), true)) void R.run('dry', 'drying_stop');
   };
+  /* noReset: true while the device is unreachable or an output runs, because the firmware refuses a filter reset then. */
+  const noReset = off || h.heater_on || h.blower_on;
   /* Resets the filter usage after the confirm. */
   const fReset = async (): Promise<void> => {
-    if (off) return;
+    if (noReset) return;
     if (await ask(t('hf_reset_t'), [t('hf_reset_p', (h.filter.used_h ?? 0).toFixed(1))], t('hf_reset'), true)) void R.run('filter', 'filter_reset');
   };
   /* F: the filter state; used: the used share in percent, capped. */
   const F = h.filter;
   const used = F.used_h === null ? 0 : Math.min(100, (F.used_h * 100) / Math.max(1, F.life_h));
   /* preset: the Dry preset buttons. */
-  const presets = [['pla', 'PLA', 55, 12], ['petg', 'PETG', 65, 12], ['custom', t('hd_custom'), C.heater.dry.custom_c, C.heater.dry.custom_h]] as const;
+  const presets = [['pla', 'PLA', 55, 12], ['petg', 'PETG', 60, 12], ['custom', t('hd_custom'), C.heater.dry.custom_c, C.heater.dry.custom_h]] as const;
   return (
     <section class="screen" data-screen="heater" hidden={screen.value !== 'heater'}>
       <style>{heaterCss}</style>
@@ -393,7 +395,7 @@ export function Heater(): JSX.Element | null {
               <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHFil')}>{t('change')}</a>
             </div>
             <div class="btns">
-              <button class="btn sm" type="button" aria-disabled={off ? 'true' : undefined} onClick={() => void fReset()}><Icon i={rotateCcw} /><span>{t('hf_reset')}</span></button>
+              <button class="btn sm" type="button" aria-disabled={noReset ? 'true' : undefined} onClick={() => void fReset()}><Icon i={rotateCcw} /><span>{t('hf_reset')}</span></button>
             </div>
             <Msg l={R.line.filter} />
           </div>

@@ -157,7 +157,7 @@ record; every runtime value comes from the one applied owner snapshot.
 | `material.heat`, `material.cls_target_c` | boolean, number | Class policy. |
 | `material.job` | array of strings | Classes observed in this job. |
 | `material.job_lock` | boolean | A filter-only class was seen in this job. |
-| `material.meta` | string | `ok`, `none`, `unknown`, `unconfirmed`, `old_relay`, or `missing`. |
+| `material.meta` | string | `ok`, `missing`, `unconfirmed`, `old_relay`, or `unknown`. |
 | `filter.used_h`, `filter.left_h` | number or null | Used and remaining hours. |
 | `filter.life_h` | number | Filter life from settings. |
 | `filter.due` | boolean | Used at or above the life. |
@@ -193,10 +193,10 @@ wrong type with 400.
 | `cmd` | Arguments | Admission |
 |---|---|---|
 | `heater_mode` | `mode`: `auto`, `on`, `dry`, `off`; optional `rearm: true` | `auto`, `on`, and `dry` select the mode and enable it. `off` only disables. 409 during OTA. A latched fault keeps heat off until the Off path. |
-| `heater_enable` | `on`: boolean | On enables the selected mode; a latched fault keeps heat off until the Off path. Off is the Off path: heater off, lease cancelled, `enabled` false, Dry cancelled, RAM fault cleared, and `selected` kept. |
-| `drying_start` | none | Requires Dry mode and a nonzero custom time for `custom`. A repeated start while running keeps the deadlines. |
+| `heater_enable` | `on`: boolean | On enables the selected mode; a latched fault keeps heat off until the Off path. Off is the Off path: heater off, lease cancelled, `enabled` false, Dry cancelled, RAM fault cleared, and `selected` kept. A driver or owner fault stays latched until reboot. |
+| `drying_start` | none | Requires Dry mode switched on and a nonzero custom time for `custom`. A repeated start while running keeps the deadlines. |
 | `drying_stop` | none | Cancels the timer and starts cooldown. |
-| `filter_reset` | none | Commits a new replacement baseline. |
+| `filter_reset` | none | Commits a new replacement baseline. 503 while the blower, the heater, or the postrun runs. |
 
 The removed guarded fault-clear command, and the old printer refresh and disconnect commands, return 404. The
 printer scan is `{"cmd":"printer_scan"}` and the full-report request is `{"cmd":"refresh"}` from the shared command
@@ -326,8 +326,8 @@ The state document keeps the stock flat keys and adds the nested `heater` object
 
 Flat state keys: `work_on`, `mode`, `filament_drying_mode`, `target_temp`, `filter_temp`, `heater_temp`, `custom_temp`,
 `custom_timer`, `drying_running`, `drying_remaining_min`, `chamber_temp` (null when invalid), `printer_sn`,
-`printer_bind` (1 only when the source is Bambu and a serial is stored), `printer_ip`, `printer_name`,
-`filter_life_h`, and `purge_s`.
+`printer_bind` (1 only when the source is Bambu and a serial, an IP, and an access code are stored), `printer_ip`,
+`printer_name`, `filter_life_h`, and `purge_s`.
 
 Discovery publishes one device document on `homeassistant/device/panda_breath_<MAC12>/config`, retained with QoS 1.
 The device block carries the name, `BTT` as the manufacturer, `Panda Breath` as the model, and the firmware version.

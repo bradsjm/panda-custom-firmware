@@ -396,6 +396,8 @@ static void reconfigure(bool retry)
         /* The relay changed the role: late callbacks drop, and a new direct session starts connecting. */
         s_epoch++;
         if (direct) {
+            /* The follower link state does not describe the new direct session. */
+            s_bp.snap.link = bound ? PD_LINK_CONNECTING : PD_LINK_OFF;
             pd_bp_session_start(&s_bp, esp_timer_get_time());
         }
     }

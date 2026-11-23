@@ -206,7 +206,7 @@ static void ssdp_task(void *arg)
     int socks[SSDP_NPORTS] = {-1, -1, -1};
     /* Receive buffer and the settings copy. */
     char buf[1024];
-    pd_settings_t cfg;
+    static pd_settings_t cfg; /**< Settings copy. Static: off the 4608-byte ps_ssdp task stack, the only task that runs this function. */
     /* Time of the last open attempt for a missing listener, 0 when none. */
     int64_t open_try_us = 0;
     for (;;) {

@@ -18,7 +18,9 @@
 
 bool breath_printer_bound(const pd_settings_t *settings)
 {
-    return settings != NULL && settings->printer.source == PD_SRC_BAMBU && settings->printer.pr_serial[0] != '\0';
+    /* The same rule that decides whether the Bambu client connects (components/pd_common/pd_printer.c:364). */
+    return settings != NULL && settings->printer.source == PD_SRC_BAMBU && settings->printer.pr_serial[0] != '\0' &&
+           settings->printer.pr_ip[0] != '\0' && settings->printer.pr_code[0] != '\0';
 }
 
 /** Maps one shared tray kind to the Breath tray kind. */

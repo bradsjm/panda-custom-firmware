@@ -43,21 +43,43 @@ export const post = <T,>(p: string, b: unknown): Promise<T> =>
 /* Sends one command to /api/command. A 202 answer resolves with pending true: the command continues. */
 export const cmd = (c: string, x: Record<string, unknown> = {}): Promise<CommandAnswer> => post('/api/command', { cmd: c, ...x });
 
-/* Loads the settings document. */
+/* The number of state commits so far. A state read commits only when no newer state arrived during the read. */
+let stateGen = 0;
+/* The number of state reads started so far. Only the newest read may commit, so an older read cannot discard a newer one. */
+let stateReq = 0;
+/* The number of settings loads started so far. Only the newest load commits its document. */
+let cfgGen = 0;
+
+/* Commits a new state document and marks every older state read as stale. */
+export function commitState(s: DeviceState): void {
+  stateGen++;
+  deviceState.value = s;
+}
+
+/* Loads the settings document. A load that a newer load overtook does not replace the newer document. */
 export async function loadCfg(): Promise<DeviceSettings> {
-  deviceCfg.value = await get<DeviceSettings>('/api/settings');
-  return deviceCfg.value;
+  /* gen: the number of this load; n: the loaded settings document. */
+  const gen = ++cfgGen;
+  const n = await get<DeviceSettings>('/api/settings');
+  if (gen === cfgGen) deviceCfg.value = n;
+  return n;
 }
 /* Reloads the settings document and replaces it only when it changed, so open forms and drafts see no new object without a change.
  * The Lights and Power pages call it on a timer, because the state document does not report settings changes from Home Assistant. */
 export async function refreshCfg(): Promise<void> {
-  /* n: the new settings document. */
+  /* gen: the number of this load; n: the new settings document. */
+  const gen = ++cfgGen;
   const n = await get<DeviceSettings>('/api/settings');
-  if (JSON.stringify(n) !== JSON.stringify(deviceCfg.value)) deviceCfg.value = n;
+  if (gen === cfgGen && JSON.stringify(n) !== JSON.stringify(deviceCfg.value)) deviceCfg.value = n;
 }
-/* Reads the state document once, for a command result that the next live message would show later. */
+/* Reads the state document once, for a command result that the next live message would show later. The read does not replace
+ * a state that arrived while it ran. */
 export async function loadState(): Promise<void> {
-  deviceState.value = await get<DeviceState>('/api/state');
+  /* gen: the state commit count before the read; req: the number of this read; s: the read state document. */
+  const gen = stateGen;
+  const req = ++stateReq;
+  const s = await get<DeviceState>('/api/state');
+  if (req === stateReq && gen === stateGen) commitState(s);
 }
 /* Saves a partial settings document, then reloads the settings. Returns the device answer. */
 export async function saveCfg(patch: object): Promise<SaveAnswer> {

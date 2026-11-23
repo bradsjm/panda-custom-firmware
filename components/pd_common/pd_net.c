@@ -1017,8 +1017,8 @@ static void touch_tick(const pd_settings_t *c, int64_t now)
  */
 static void handle_apply(uint32_t mask)
 {
-    pd_settings_t old;       /* Cached settings before the change. */
-    pd_settings_t now_c;     /* Settings after the change. */
+    static pd_settings_t old;   /**< Cached settings before the change. Static: off the 4096-byte ps_net task stack, the only caller task. */
+    static pd_settings_t now_c; /**< Settings after the change. Static: off the 4096-byte ps_net task stack, the only caller task. */
     bool host_changed;       /* The DHCP host name changed. */
     bool sta_changed;        /* The station SSID or password changed. */
     bool ap_changed;         /* Hotspot name, password, or address changed. */
@@ -1055,7 +1055,7 @@ static void handle_apply(uint32_t mask)
 /** One pass of the manager: settings, join retry, join timeout, scan, and hotspot rules. */
 static void net_tick(void)
 {
-    pd_settings_t c;        /* Cached settings copy. */
+    static pd_settings_t c; /**< Cached settings copy. Static: off the 4096-byte ps_net task stack, the only caller task. */
     uint32_t mask;          /* Setting groups to apply. */
     int64_t now;            /* Current time. */
     bool reconfig;          /* True when a pending station configuration is written now. */

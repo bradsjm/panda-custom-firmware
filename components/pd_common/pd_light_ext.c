@@ -78,7 +78,7 @@ void pd_ext_ota(bool active)
 /** Toggles the master light power through the settings path, so it is saved and propagated. */
 void pd_ext_button_short(void)
 {
-    pd_settings_t s;        /* Current settings. */
+    static pd_settings_t s; /**< Current settings. Static: off the 3072-byte ps_button task stack, the only caller task. */
     pd_light_status_t ls;   /* Current light status. */
     char json[40];          /* Patch document. */
     char err[96];           /* Validation message. */

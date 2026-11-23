@@ -8,15 +8,15 @@
  *
  * Contract under test: system contract 7.2 and section 11 Slice D. The filter record is the only persisted heater
  * record: namespace "breath", key "filter", 25 bytes. A missing key is zero usage; any other read or decode error
- * is unknown usage with persist_ok false. Usage is counted in owner RAM and checkpointed only while the owner is
- * disabled, the heater is off, and the postrun finished, at most once per 900 s. A failed save keeps the record
- * dirty and waits another interval. Filter reset is admitted only when disabled idle, commits first, and installs
+ * is unknown usage with persist_ok false. Usage is counted in owner RAM and checkpointed only while the blower and
+ * the heater are off and the postrun finished, at most once per 900 s. A failed save keeps the record dirty and
+ * waits another interval. Filter reset is admitted only when the outputs are idle, commits first, and installs
  * the new baseline only after ESP_OK. Filter errors never inhibit heating. The stored bytes are compared with an
  * independently specified 25-byte golden record that includes its CRC-32, so a matching encoder defect fails.
  *
  * Defect it detects: a store that returns success without a commit; a layout, field order, or checksum defect in
- * the encoder; a decode error that silently becomes zero usage; a checkpoint while enabled, while heating, or
- * during the postrun; a retry that ignores the 900 s gate; and a reset that installs the baseline before the save.
+ * the encoder; a decode error that silently becomes zero usage; a checkpoint while the blower runs, while heating,
+ * or during the postrun; a retry that ignores the 900 s gate; and a reset that installs the baseline before the save.
  *
  * Why no stronger test covers it: the stub records keys and bytes, not flash behavior. Real NVS power loss, wear,
  * and the blocking time of the flash write in the owner task remain device checks. The owner call sites are in
@@ -188,7 +188,7 @@ static void test_filter_failure_keeps_dirty(void)
 }
 
 /**
- * Contract: filter reset is admitted only when the owner is disabled, the heater is off, and the postrun finished;
+ * Contract: filter reset is admitted only when the blower and the heater are off and the postrun finished;
  * the save commits before the new baseline is installed. Defect: a reset while running, or a failed save that still
  * moves the baseline and hides the old usage. Why no stronger test: this is the production reset rule and the real
  * save; the command wrapper that returns 503 lives in breath_control.c and is not reachable on the host.
@@ -205,8 +205,8 @@ static void test_filter_reset_commits_before_baseline(void)
     breath_filter_tracker_init(&tracker, BREATH_FILTER_LOAD_OK, &stored);
     CHECK(tracker.record.used_s == 4000u);
 
-    /* A running owner refuses the reset before any write. */
-    CHECK(!breath_filter_reset_record(&tracker, true, false, false, &reset_record));
+    /* A running blower, heater, or postrun refuses the reset before any write; an enabled idle owner may reset. */
+    CHECK(!breath_filter_reset_record(&tracker, true, false, false, &reset_record)); /* blower on */
     CHECK(!breath_filter_reset_record(&tracker, false, true, false, &reset_record));
     CHECK(!breath_filter_reset_record(&tracker, false, false, true, &reset_record));
 
@@ -242,12 +242,12 @@ static void test_filter_reset_commits_before_baseline(void)
 }
 
 /**
- * Contract: a checkpoint happens only when usage is dirty, the owner is disabled, the heater is off, the postrun
- * finished, and 900 s passed since the last attempt. Defect: a save while heating, during the postrun, or on every
- * pass. Why no stronger test: the production rule decides the write and the real store executes it; the 20 ms owner
+ * Contract: a checkpoint happens only when usage is dirty, the blower and the heater are off, the postrun finished,
+ * and 900 s passed since the last attempt; the enabled state is not an input, because the owner boots enabled in
+ * Auto. Defect: a save while the blower or heater runs, during the postrun, or on every pass. Why no stronger test: the production rule decides the write and the real store executes it; the 20 ms owner
  * loop that calls it cannot run on the host.
  */
-static void test_filter_checkpoint_only_disabled_idle(void)
+static void test_filter_checkpoint_only_outputs_idle(void)
 {
     breath_filter_tracker_t tracker; /**< Owner filter state. */
     int i;                           /**< Blower second. */
@@ -258,7 +258,7 @@ static void test_filter_checkpoint_only_disabled_idle(void)
         breath_filter_tracker_account(&tracker, true, 1u);
     }
     CHECK(tracker.dirty && tracker.record.lifetime_s == 5u);
-    CHECK(!breath_filter_checkpoint_due(&tracker, true, false, false, 900u));   /* enabled */
+    CHECK(!breath_filter_checkpoint_due(&tracker, true, false, false, 900u));   /* blower on */
     CHECK(!breath_filter_checkpoint_due(&tracker, false, true, false, 900u));   /* heater on */
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, true, 900u));   /* postrun */
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, false, 899u));  /* gate */
@@ -312,7 +312,7 @@ int main(void)
     RUN(test_filter_missing_zero_corrupt_unknown);
     RUN(test_filter_failure_keeps_dirty);
     RUN(test_filter_reset_commits_before_baseline);
-    RUN(test_filter_checkpoint_only_disabled_idle);
+    RUN(test_filter_checkpoint_only_outputs_idle);
     RUN(test_filter_account_seconds);
     REPORT();
 }

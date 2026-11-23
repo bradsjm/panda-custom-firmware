@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "nvs.h"
@@ -230,12 +231,12 @@ static bool apply_effects(const breath_effects_t *effects, uint64_t now_us)
     return false;
 }
 
-/** Runs one routine filter checkpoint when the owner is disabled and idle. Owner task only. */
+/** Runs one routine filter checkpoint when the outputs are idle. Owner task only. */
 static void filter_checkpoint(uint32_t second)
 {
     esp_err_t err; /* Save outcome. */
 
-    if (!breath_filter_checkpoint_due(&s_filter, s_owner.enabled, s_owner.heater_cmd, s_owner.postrun_active,
+    if (!breath_filter_checkpoint_due(&s_filter, s_owner.blower_cmd, s_owner.heater_cmd, s_owner.postrun_active,
                                       second)) {
         return;
     }
@@ -367,7 +368,7 @@ static breath_result_t execute_filter_reset(uint64_t now_us)
 {
     breath_filter_record_t record; /* New baseline record. */
 
-    if (!breath_filter_reset_record(&s_filter, s_owner.enabled, s_owner.heater_cmd, s_owner.postrun_active,
+    if (!breath_filter_reset_record(&s_filter, s_owner.blower_cmd, s_owner.heater_cmd, s_owner.postrun_active,
                                     &record)) {
         return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
     }
@@ -441,6 +442,9 @@ static breath_result_t execute_change(const breath_change_t *change, uint64_t no
     }
     if (request_count > 0u) {
         s_owner = s_scratch;
+    } else if (has_settings) {
+        /* A settings-only change: the next published view derives Dry and filter values from the new record. */
+        s_owner.inputs.settings = cand->heater;
     }
     return result;
 }
@@ -552,7 +556,13 @@ static void owner_task(void *argument)
             if (wait_ms > BREATH_ADC_SAMPLE_PERIOD_MS) {
                 wait_ms = BREATH_ADC_SAMPLE_PERIOD_MS;
             }
-            (void)xSemaphoreTake(s_wake, pdMS_TO_TICKS(wait_ms));
+            TickType_t ticks = pdMS_TO_TICKS(wait_ms); /**< Owner wait in ticks, at least one. */
+
+            if (ticks == 0) {
+                /* 100 Hz tick: 1 to 9 ms truncates to 0 and the priority-5 owner spins. */
+                ticks = 1;
+            }
+            (void)xSemaphoreTake(s_wake, ticks);
         }
     }
 }
@@ -605,7 +615,7 @@ esp_err_t breath_control_start(void)
         esp_err_t store_error;         /* Result of the synchronous load. */
         uint64_t now = (uint64_t)esp_timer_get_time(); /* Boot time. */
 
-        s_boot_id = (uint32_t)(now / 1000u) ^ 0xB4EA7000u;
+        s_boot_id = esp_random() | 1u; /* Random per boot and never zero. */
         breath_owner_init(&s_owner, now);
         breath_history_init(&s_history);
         breath_history_set_boot_id(&s_history, s_boot_id);
@@ -876,7 +886,7 @@ const char *breath_result_text(breath_result_t result)
     case BREATH_REASON_SETTINGS_BUSY:
         return "settings are being saved; send the change again";
     case BREATH_REASON_NOT_DRY:
-        return "drying requires Dry mode; select Dry first";
+        return "drying requires Dry mode switched on; select Dry first";
     default:
         return "the request failed";
     }

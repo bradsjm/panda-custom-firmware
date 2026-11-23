@@ -10,7 +10,7 @@
  *
  * Defect it detects: a policy that heats in off, heats without a printer or an active job in Auto, loses the 2 C
  * hysteresis, heats a filter-only or unknown material, restarts a purge on a repeated pass, extends the drying
- * timer, or heats through pause/link/error.
+ * timer, heats through pause/link/error, or drops the re-arm hold after a second error of a re-armed job.
  *
  * Why no stronger test covers it: the policy reads copied values and cannot observe the actual SSR, admittance of
  * the output owner, relay handover, or a real printer. Those remain integration and hardware checks.
@@ -193,6 +193,12 @@ static void test_holds(void)
     CHECK(out.reason == BREATH_REASON_REARM && out.inhibit == BREATH_INHIBIT_CODE_REARM);
     breath_policy_rearm(&st);
     CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HEATING);
+    /* A second error of the same job after the re-arm asserts the re-arm hold again once it clears. */
+    p.error = true;
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HOLD);
+    p.error = false;
+    CHECK(breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out) == BREATH_OP_HOLD);
+    CHECK(out.reason == BREATH_REASON_REARM && out.inhibit == BREATH_INHIBIT_CODE_REARM);
 }
 
 /*

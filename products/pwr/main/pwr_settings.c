@@ -227,7 +227,7 @@ bool pwr_settings_migrate(pwr_settings_t *s)
     return false;
 }
 
-/** Refuses an output-setting change while an OTA upload runs. */
+/** Refuses an output-setting or countdown-duration change while an OTA upload runs. */
 bool pwr_settings_ota_admit(const pwr_settings_t *cur, const pwr_settings_t *cand, bool ota_active, char *err,
                             size_t err_len)
 {
@@ -237,7 +237,7 @@ bool pwr_settings_ota_admit(const pwr_settings_t *cur, const pwr_settings_t *can
         return true;
     }
     if (cur->usb1_follow != cand->usb1_follow || cur->auto_off != cand->auto_off ||
-        cur->relay_boot != cand->relay_boot) {
+        cur->countdown_s != cand->countdown_s || cur->relay_boot != cand->relay_boot) {
         return pd_codec_bad(&ve, "ota: output settings cannot change during an update");
     }
     return true;

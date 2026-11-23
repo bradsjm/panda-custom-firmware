@@ -332,7 +332,8 @@ char *pd_ext_legacy_ws_request(const char *payload, size_t len, bool *legacy)
             return json;
         }
     }
-    if (cJSON_GetArraySize(root) == 0) {
+    if (cJSON_IsObject(root) && cJSON_GetArraySize(root) == 0) {
+        /* Only an empty object is the stock hello; an empty array or a scalar is not a legacy frame. */
         cJSON_Delete(root);
         if (legacy != NULL) {
             *legacy = true;

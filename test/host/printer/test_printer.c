@@ -11,7 +11,8 @@
  * 2048 tokens is refused as a whole; RUNNING at layer 0 is the start G-code; a live link becomes stale after 60 s
  * without a report; a new session trusts a known phase only when its report is younger than 60 s; an AMS tray takes
  * its material from the report cache and is unknown, never the previous material, after a malformed id or a binding
- * change; the source selects one adapter, and ddp has no printer link.
+ * change; a delta that blanks the active tray clears the material; the source selects one adapter, and ddp has no
+ * printer link.
  * Defect that makes the tests fail: a merge that clears absent fields, a delta that drops the phase or a live error,
  * a fan level or an AMS tray resolved from the wrong slot, a link that goes live without a phase or never goes stale,
  * a takeover that restores a stale error or counts a job, and an adapter that runs while another source is selected.
@@ -1084,10 +1085,40 @@ static void test_ams_metadata(void)
     }
 }
 
+/* Contract: a delta without tray_now that blanks tray_type of the active AMS tray or of the active external spool
+ * clears the resolved material and marks it MISSING. Defect caught: the cache entry clears but the snapshot keeps
+ * the old material as if it were still loaded. No stronger test exists: test_ams_metadata blanks a tray only in a
+ * document that also names tray_now, which resolves the material again and hides the stale snapshot. */
+static void test_active_tray_blank(void)
+{
+    pd_bp_state_t st;
+    bool chg = false;
+    const char *ams = "{\"print\":{\"ams\":{\"ams\":[{\"id\":0,\"tray\":[{\"id\":1,\"tray_type\":\"\"}]}]}}}";
+    const char *ext = "{\"print\":{\"vt_tray\":{\"id\":254,\"tray_type\":\"\"}}}";
+
+    pd_bp_reset(&st);
+    merged(&st, "ams_full.json");
+    CHECK(st.snap.tray_kind == PD_TRAY_AMS && st.snap.tray_ams == 0 && st.snap.tray_slot == 1);
+    CHECK_STR(st.snap.material, "PETG");
+    CHECK(pd_bp_merge(&st, ams, strlen(ams), &chg) == PD_BP_MERGED && chg);
+    CHECK(st.snap.tray_kind == PD_TRAY_AMS && st.snap.tray_slot == 1);
+    CHECK_STR(st.snap.material, "");
+    CHECK(st.snap.material_field.state == PD_FIELD_MISSING);
+
+    merged(&st, "ams_external.json");
+    CHECK_STR(st.snap.material, "ABS");
+    chg = false;
+    CHECK(pd_bp_merge(&st, ext, strlen(ext), &chg) == PD_BP_MERGED && chg);
+    CHECK(st.snap.tray_kind == PD_TRAY_EXT);
+    CHECK_STR(st.snap.material, "");
+    CHECK(st.snap.material_field.state == PD_FIELD_MISSING);
+}
+
 int main(void)
 {
     test_full_and_delta();
     test_ams_metadata();
+    test_active_tray_blank();
     test_phase_map();
     test_start_sequence();
     test_print_error();

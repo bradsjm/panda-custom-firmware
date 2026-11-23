@@ -1880,7 +1880,7 @@ class PowerMock:
         pwr_patch(cand, doc)
         old = self.cfg["pwr"]
         new = cand["pwr"]
-        if self.ota and any(old[k] != new[k] for k in ("usb1_follow", "auto_off", "relay_boot")):
+        if self.ota and any(old[k] != new[k] for k in ("usb1_follow", "auto_off", "relay_boot", "countdown_s")):
             raise MockHttpError(409, "ota: output settings cannot change during an update")
         changed = pwr_changed_groups(self.cfg, cand)
         self.cfg = cand
@@ -2270,13 +2270,18 @@ class HeaterMock(PowerMock):
         self.ring.append({"s": s, "c": None if gap else c, "e": None if gap else e, "t": tgt, "f": f})
         del self.ring[:-HEATER_RING]
 
+    def dry_c(self):
+        """Returns the Dry target of the selected preset in degrees C."""
+        D = self.cfg["heater"]["dry"]
+        return 55 if D["preset"] == "pla" else 60 if D["preset"] == "petg" else D["custom_c"]
+
     def eff_target(self):
         """Returns the effective target of the fixture, or None."""
         H = self.cfg["heater"]
         if self.h["op"] in ("off", "fault", "update", "auto_wait") or H["target_c"] == 0:
             return None
         if self.h["mode"] == "dry":
-            return 55 if H["dry"]["preset"] == "pla" else 65 if H["dry"]["preset"] == "petg" else H["dry"]["custom_c"]
+            return self.dry_c()
         if self.h["mode"] == "on":
             return H["target_c"]
         cl = H["classes"][self.p["cls"]]
@@ -2325,7 +2330,7 @@ class HeaterMock(PowerMock):
             "chamber": {"c": None if sensor else c, "raw_c": None if sensor else c + 0.6, "valid": not sensor, "age_ms": 40, "fault": "open" if sensor else None},
             "element": {"c": e, "raw_c": e + 0.4, "valid": True, "age_ms": 40, "fault": None},
             "heater_on": bool(f & 1), "blower_on": bool(f & 2),
-            "dry": {"preset": H["dry"]["preset"], "target_c": 55, "hours": 12, "running": dry_run, "left_s": 27000 if dry_run else None,
+            "dry": {"preset": H["dry"]["preset"], "target_c": self.dry_c(), "hours": 12, "running": dry_run, "left_s": 27000 if dry_run else None,
                     "total_s": 43200 if dry_run else None},
             "purge_left_s": 214 if h["op"] == "purge" else None,
             "cool_s": 42 if h["op"] == "cooldown" else None,

@@ -173,13 +173,13 @@ void breath_filter_tracker_account(breath_filter_tracker_t *tracker, bool blower
     }
 }
 
-bool breath_filter_checkpoint_due(breath_filter_tracker_t *tracker, bool enabled, bool heater_on,
+bool breath_filter_checkpoint_due(breath_filter_tracker_t *tracker, bool blower_on, bool heater_on,
                                   bool postrun_active, uint64_t now_s)
 {
     if (tracker == NULL || !tracker->used_valid || !tracker->dirty) {
         return false;
     }
-    if (enabled || heater_on || postrun_active) {
+    if (blower_on || heater_on || postrun_active) {
         return false;
     }
     if (!breath_filter_commit_due(now_s, tracker->last_attempt_s)) {
@@ -200,10 +200,10 @@ void breath_filter_checkpoint_done(breath_filter_tracker_t *tracker, bool ok)
     }
 }
 
-bool breath_filter_reset_record(const breath_filter_tracker_t *tracker, bool enabled, bool heater_on,
+bool breath_filter_reset_record(const breath_filter_tracker_t *tracker, bool blower_on, bool heater_on,
                                 bool postrun_active, breath_filter_record_t *record)
 {
-    if (tracker == NULL || record == NULL || enabled || heater_on || postrun_active) {
+    if (tracker == NULL || record == NULL || blower_on || heater_on || postrun_active) {
         return false;
     }
     *record = tracker->record;

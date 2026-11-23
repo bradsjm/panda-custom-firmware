@@ -76,7 +76,7 @@ export function HeaterSetup(): JSX.Element | null {
         <>
           <div class="panel">
             <div class="row"><Icon i={wifi} /><div class="grow">{t('wifi')}</div><span class="val">{W.connected ? W.ssid : c.wifi.ssid || t('wifi_none')}</span></div>
-            <div class="row"><Icon i={printer} /><div class="grow">{t('printer')}</div><span class="val">{!bound ? t('hp_empty_t') : P?.link === 'auth_failed' ? t('sum_code_bad') : P?.relay === 'follow' && P.relay_ip ? t('sum_bambu_via', P.relay_ip) : t('sum_bambu', hc?.printer.name ?? '')}</span></div>
+            <div class="row"><Icon i={printer} /><div class="grow">{t('printer')}</div><span class="val">{!bound ? t('hp_empty_t') : P?.link === 'auth_failed' ? t('sum_code_bad') : P?.relay === 'follow' && P.relay_ip ? t('sum_bambu_via', hc?.printer.name ?? '', P.relay_ip) : t('sum_bambu', hc?.printer.name ?? '')}</span></div>
             <div class="row"><Icon i={flame} /><div class="grow">{t('hm_auto')}</div><span class="val">{bound ? t('hsu_auto_ok') : t('hsu_auto_wait')}</span></div>
           </div>
           {W.ap_on && W.connected

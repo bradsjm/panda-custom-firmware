@@ -65,12 +65,12 @@ document.addEventListener('visibilitychange', () => {
     });
   }
 });
-/* The time between two settings checks on the Lights, Printer lights, and Power pages in milliseconds. */
+/* The time between two settings checks on the Lights, Printer lights, Power, and Heater pages in milliseconds. */
 const CFG_POLL_MS = 5000;
-/* Checks the settings on the Lights, Printer lights, and Power pages, so changes from Home Assistant or the Touch show without a reload. */
+/* Checks the settings on the Lights, Printer lights, Power, and Heater pages, so changes from Home Assistant or the Touch show without a reload. */
 setInterval(() => {
   if (document.visibilityState !== 'visible' || !ready.value || !reach.value) return;
-  if (screen.value !== 'lights' && screen.value !== 'plights' && screen.value !== 'power') return;
+  if (screen.value !== 'lights' && screen.value !== 'plights' && screen.value !== 'power' && screen.value !== 'heater') return;
   refreshCfg().catch(() => {
     /* the next check or the reconnect reloads it */
   });

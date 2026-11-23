@@ -271,9 +271,9 @@ static void test_restart_with_saved_network_joins(void)
     CHECK(pd_netpol_background_join_ok(true, 0, 51LL * 1000000LL, 20LL * 1000000LL, quiet_delay));
 }
 
-/* Invariant: the status publishes the failed request generation while a channel change failed, and the accepted
- * generation otherwise, so the Touch logic can consume a terminal failure. Defect it catches: publishing only the
- * last accepted generation, which no request ever matched after a failure. */
+/* Invariant: the status publishes the failed request generation while a channel change or an illegal channel failed,
+ * and the accepted generation otherwise, so the Touch logic can consume a terminal failure. Defect it catches:
+ * publishing only the last accepted generation, which no request ever matched after a failure. */
 static void test_status_generation_publishes_failure(void)
 {
     pd_netpol_mgr_t m;
@@ -298,6 +298,11 @@ static void test_status_generation_publishes_failure(void)
     CHECK(pd_netpol_mgr_status_generation(&m) == 4);               /* The older failure still shows until the new result. */
     pd_netpol_mgr_channel_result(&m, 5, 6, true);
     CHECK(m.ready && pd_netpol_mgr_status_generation(&m) == 5);
+    /* An illegal channel fails without a set and publishes its own generation. */
+    req.generation = 7;
+    req.channel = 13;
+    pd_netpol_mgr_step(&m, &req, &in, legal, 3, &out);
+    CHECK(!out.set_channel && m.error == PD_NETPOL_ERR_CHANNEL && pd_netpol_mgr_status_generation(&m) == 7);
 }
 
 int main(void)

@@ -250,6 +250,7 @@ void pwr_logic_trip(pwr_logic_t *l, const pwr_trip_request_t *req, int64_t now_u
     /* Existing fault handling stops and reloads the one countdown. Stock has no protection trip path. */
     l->countdown.control = 0;
     l->countdown.left_s = l->settings.countdown_s;
+    fx->runtime_save = true; /* Checkpoint the stopped countdown, so a restart does not resume the old one. */
     if (was_on || new_latch) {
         fx->persist_relay = true;
     }
@@ -329,7 +330,6 @@ static void countdown_expire(pwr_logic_t *l, pwr_effects_t *fx)
     fx->settings_apply = true;
     fx->settings = l->settings;
     fx->settings_kind = PWR_CMD_AUTO_OFF_SET; /* The expiry clears the gate only. */
-    fx->settings_stock = true;
     fx->runtime_save = true;
     fx->log = PWR_LOG_COUNTDOWN;
     fx->log_source = PWR_SRC_AUTO;
@@ -518,8 +518,9 @@ bool pwr_logic_settings_refresh(pwr_logic_t *l, const pwr_settings_t *settings)
 
 /**
  * Applies one decoded Touch action. The stock handler result is 0 unless an authorized fault-state gate refuses the
- * action: the OTA gate for an output change, or the protection lockout for a relay-on. Nothing here uses a deadline,
- * a pause reason, the link state, or the native follow coupling, and no result depends on a later flash outcome.
+ * action: the OTA gate for an output or settings change, or the protection lockout for a relay-on. Nothing here uses a
+ * deadline, a pause reason, the link state, or the native follow coupling, and no result depends on a later flash
+ * outcome.
  */
 int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uint32_t observed_trip_epoch,
                            int64_t now_us, pwr_effects_t *fx)
@@ -547,12 +548,14 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         fx->runtime_save = true; /* Stock selector 0 saves pwr_config on every accepted value. */
         break;
     case PWR_TOUCH_ACT_AUTO_OFF:
-        /* The gate is not an output: the stock handler stores it during an upload too. The frozen tick cannot expire. */
+        if (l->ota) {
+            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
+            break;
+        }
         if (l->settings.auto_off != action->on) {
             l->settings.auto_off = action->on;
             fx->settings_apply = true;
             fx->settings_kind = PWR_CMD_AUTO_OFF_SET;
-            fx->settings_stock = true;
             fx->settings = l->settings;
             fx->runtime_save = true;
             fx->publish = true;
@@ -571,32 +574,45 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         }
         break;
     case PWR_TOUCH_ACT_FOLLOW:
-        /* A stored flag only: no output and no immediate USB1 sync, so the OTA gate does not apply. */
+        if (l->ota) {
+            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
+            break;
+        }
         if (l->settings.usb1_follow != action->on) {
             l->settings.usb1_follow = action->on; /* Stored and echoed only; no USB1 write now or on a later relay write. */
             fx->settings_apply = true;
             fx->settings_kind = PWR_CMD_FOLLOW_SET;
-            fx->settings_stock = true;
             fx->settings = l->settings;
             fx->runtime_save = true;
             fx->publish = true;
         }
         break;
     case PWR_TOUCH_ACT_DURATION:
+        if (l->ota) {
+            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
+            break;
+        }
         pwr_logic_countdown_duration(l, action->seconds, fx); /* Also when the same duration arrives again. */
         fx->settings_apply = true;
         fx->settings_kind = PWR_CMD_DURATION_SET;
-        fx->settings_stock = true;
         fx->settings = l->settings;
         fx->runtime_save = true;
         break;
     case PWR_TOUCH_ACT_CD_CONTROL:
+        if (l->ota) {
+            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
+            break;
+        }
         if (action->value <= 3) {
-            pwr_logic_countdown_set(l, action->value, fx); /* Not an output: the OTA-frozen tick cannot expire it. */
+            pwr_logic_countdown_set(l, action->value, fx);
             fx->runtime_save = true; /* Stock selector 2 saves for every accepted value, also an unchanged one. */
         }
         break;
     case PWR_TOUCH_ACT_LIMIT:
+        if (l->ota) {
+            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
+            break;
+        }
         if (action->selector == 0) {
             l->bed_seen = true;
             if (l->bed_raw != action->value) {
@@ -613,8 +629,12 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         }
         break;
     case PWR_TOUCH_ACT_ENERGY_RESET:
-        /* Stock cmd 5: the RAM result and the published value are zero before the record write. The zero record queues
-         * behind the OTA machinery and no flash result changes the stock handler result. */
+        if (l->ota) {
+            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
+            break;
+        }
+        /* Stock cmd 5: the RAM result and the published value are zero before the record write. No flash result
+         * changes the stock handler result. */
         fx->energy_reset_touch = true;
         fx->publish = true;
         break;
@@ -876,7 +896,7 @@ void pwr_snapshot_build(const pwr_logic_t *l, const pwr_protect_t *p, const pwr_
     out->energy_counting = pwr_energy_counting(e);
     out->energy_degraded = e->degraded;
     /* One stock gating rule on the one meter view: the Touch frame and every other client read this projection. */
-    pwr_meter_touch_values(mv, pwr_energy_kwh(e), out->touch_meter);
+    pwr_meter_touch_values(mv, pwr_energy_kwh(e), now_us, out->touch_meter);
 
     out->lockout = l->lockout;
     out->trip_present = l->lockout;

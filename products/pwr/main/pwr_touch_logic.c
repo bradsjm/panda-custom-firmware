@@ -934,6 +934,10 @@ static rx_class_t admit(const pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, pw
         d->reason = PWR_TOUCH_REASON_DESTINATION;
         return RX_REJECT;
     }
+    if (env->state == 5 && (!s->have_peer || !addr_eq(rx->source, s->peer.addr))) {
+        d->reason = PWR_TOUCH_REASON_SOURCE; /* A linked-state frame comes only from the peer. */
+        return RX_REJECT;
+    }
     switch (env->type) {
     case 0:
         if (env->state != 1) {
@@ -946,10 +950,6 @@ static rx_class_t admit(const pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, pw
         }
         if (env->body_len < PWR_TOUCH_ADVERT_BODY) {
             d->reason = PWR_TOUCH_REASON_LENGTH; /* The stock reads 77 list bytes; refuse an unavailable read. */
-            return RX_REJECT;
-        }
-        if (!s->have_peer || !addr_eq(rx->source, s->peer.addr)) {
-            d->reason = PWR_TOUCH_REASON_SOURCE;
             return RX_REJECT;
         }
         return RX_LIST;
@@ -1207,8 +1207,7 @@ static void handle_done(pwr_touch_logic_t *s, const pwr_touch_input_t *ev, int64
         break;
     case PWR_TOUCH_DONE_RECORD:
         s->persist_pending = false;
-        s->persist_error = !ev->ok;
-        s->have_saved = ev->ok ? s->have_saved : false;
+        s->persist_error = !ev->ok; /* A failed write keeps have_saved, so the snapshot reports a persist error. */
         publish(out);
         break;
     default:
@@ -1520,8 +1519,8 @@ int64_t pwr_touch_logic_deadline(const pwr_touch_logic_t *s)
         if (s->bind_deadline_us < t) {
             t = s->bind_deadline_us;
         }
-        if (s->hop_due_us < t) {
-            t = s->hop_due_us;
+        if (!s->hop_wait_ack && s->hop_due_us < t) {
+            t = s->hop_due_us; /* An unacknowledged hop waits for the manager, not the clock. */
         }
         if (s->hop_ok && s->bcast_ready && s->advert_due_us < t) {
             t = s->advert_due_us;

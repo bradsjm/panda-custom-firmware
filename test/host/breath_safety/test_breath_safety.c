@@ -45,7 +45,6 @@ static breath_sensor_view_t view(double c, uint32_t age_ms)
     v.calibrated_valid = true;
     v.raw_c = c;
     v.c = c;
-    v.guard_c = c;
     v.age_ms = age_ms;
     v.fault = BREATH_NTC_FAULT_NONE;
     v.table_range = BREATH_TABLE_WITHIN;
@@ -343,7 +342,6 @@ static void test_first_cause_and_clear(void)
     chamber.valid = false;
     chamber.calibrated_valid = false;
     chamber.c = NAN;
-    chamber.guard_c = NAN;
     chamber.raw_c = NAN;
     pass(&st, &out, &chamber, &element, true); /* A later cause must not replace the first. */
     CHECK(st.fault == BREATH_FAULT_STALE && !out.latch_new);

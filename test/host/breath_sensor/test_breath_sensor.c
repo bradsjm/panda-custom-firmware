@@ -258,10 +258,9 @@ static void test_ntc_convert_faults(void)
 }
 
 /*
- * Contract: breath_sensor_view adds the per-channel calibration offset to the unadjusted estimate but never lowers
- * guard_c below raw_c, and it keeps validity and the table range from the raw sample. Defect: an ignored offset, an
- * offset applied to guard_c (a negative offset could weaken the cutoff), validity recomputed from the calibrated
- * value, or a NULL sample that returns a usable view. Why no stronger test: the owner and the safety suite call the
+ * Contract: breath_sensor_view adds the per-channel calibration offset to the unadjusted estimate and keeps raw_c,
+ * validity, and the table range from the raw sample. Defect: an ignored offset, an offset applied to raw_c, validity
+ * recomputed from the calibrated value, or a NULL sample that returns a usable view. Why no stronger test: the owner and the safety suite call the
  * function through contexts that never vary the offset, so only this suite pins the offset arithmetic.
  */
 static void test_sensor_view_offset(void)
@@ -278,14 +277,12 @@ static void test_sensor_view_offset(void)
     CHECK(v.raw_valid && v.calibrated_valid && v.valid);
     CHECK_NEAR(v.raw_c, 54.1666667, 1e-5);
     CHECK_NEAR(v.c, 56.1666667, 1e-5);
-    CHECK_NEAR(v.guard_c, 56.1666667, 1e-5);
     CHECK(v.age_ms == 40u);
     CHECK(v.table_range == BREATH_TABLE_WITHIN);
 
     v = breath_sensor_view(&sample, -2.0, sample.sample_us + 40000u);
     CHECK_NEAR(v.raw_c, 54.1666667, 1e-5);
     CHECK_NEAR(v.c, 52.1666667, 1e-5);
-    CHECK_NEAR(v.guard_c, 54.1666667, 1e-5);
 
     sample.fault = BREATH_NTC_FAULT_OPEN;
     v = breath_sensor_view(&sample, 0.0, sample.sample_us);
@@ -294,7 +291,7 @@ static void test_sensor_view_offset(void)
 
     v = breath_sensor_view(NULL, 1.0, 0u);
     CHECK(v.valid == false && v.raw_valid == false && v.calibrated_valid == false);
-    CHECK(v.raw_c == 0.0 && v.c == 0.0 && v.guard_c == 0.0);
+    CHECK(v.raw_c == 0.0 && v.c == 0.0);
 }
 
 int main(void)

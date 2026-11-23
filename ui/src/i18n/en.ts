@@ -364,6 +364,7 @@ export const en = {
   unavail: 'Unavailable',
   cmd_pending: 'Started. The result shows with the next status update.',
   err_int: 'Enter a whole number from {0} to {1}.',
+  err_num: 'Enter a number from {0} to {1}.',
   /* The read-only Touch limit rows of Auto power-off on the Power page. */
   /* The Home Assistant names of the Touch limit entities. */
   ps_wifi_lead: 'The device works with 2.4 GHz networks only.',
@@ -813,7 +814,6 @@ export const en = {
       fw_ha_offline: 'Wi-Fi not connected',
       fw_ha_start: 'Broker client could not start',
       ha_state_topic: 'State topic',
-      err_num: 'Enter a number from {0} to {1}.',
       pw_outputs: 'Outputs',
       pw_relay: 'Relay',
       pw_usb1: 'USB1',
@@ -1141,6 +1141,7 @@ export const en = {
       hp_empty_t: 'No printer',
       hp_empty_p: 'Auto requires a Bambu Lab printer on the same Wi-Fi. On and Dry work without one.',
       pr_wait_heater: 'No answer yet. The device keeps trying. You can continue.',
+      hp_code_need: 'Enter the access code.',
       hp_bind_relay_h: 'When another Panda device already connects to this printer, this device uses its data.',
       hp_disc_t: 'Disconnect the printer?',
       hp_disc_p: 'Auto stops and waits for a printer. A running On session stops and needs a new On.',
@@ -1178,7 +1179,7 @@ export const en = {
       hs_purge_h: 'Blower time after a print ends. 0 turns purge off.',
       hs_offc_l: 'Chamber offset (°C)',
       hs_offe_l: 'Element offset (°C)',
-      hs_off_h: 'Added to the sensor estimate (compare with a reference thermometer). Temperature cutoffs use the higher of the unadjusted and adjusted reading.',
+      hs_off_h: 'Added to the sensor estimate (compare with a reference thermometer).',
       hs_read_v: '{0} (raw estimate {1})',
       fw_ask_p_heater: '{0} installs, then the device restarts. Heating stops at once; On and Dry need a new start after the restart.',
       cf_restart_p_heater: 'Heating stops. After the restart the device selects Auto; On and Dry need a new start. Your settings stay.',

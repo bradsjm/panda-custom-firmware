@@ -9,13 +9,22 @@
  * different speed from the strip; the fill shows a hard edge one pixel early or late instead of the firmware boundary.
  * Why no stronger test: no host suite renders the browser preview, and the C effect tests use the firmware implementation, so only
  * this file can compare the TS preview against the firmware's documented formulas. */
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import type { Profile } from '../api/types';
 
-/* The module registers a reduced-motion query and an animation loop at load; the test provides inert browser globals. */
+/* The module registers a reduced-motion query and an animation loop at load; the test provides inert browser globals and restores
+ * the originals after the file, so a later test file that loads the store gets its own stub. */
+const realMatchMedia = globalThis.matchMedia;
+const realRaf = globalThis.requestAnimationFrame;
 globalThis.matchMedia = () => ({ matches: false });
 globalThis.requestAnimationFrame = () => 0;
 const { fxFrame, fxRate } = await import('./fx');
+afterAll(() => {
+  if (realMatchMedia === undefined) delete globalThis.matchMedia;
+  else globalThis.matchMedia = realMatchMedia;
+  if (realRaf === undefined) delete globalThis.requestAnimationFrame;
+  else globalThis.requestAnimationFrame = realRaf;
+});
 
 /* Returns a full-brightness static profile with the given effect and overrides. */
 const prof = (effect: Profile['effect'], extra: Partial<Profile> = {}): Profile => ({

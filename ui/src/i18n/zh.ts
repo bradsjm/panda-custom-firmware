@@ -357,6 +357,7 @@ export const zh: Partial<Record<Key, string>> = {
   unavail: '不可用',
   cmd_pending: '已开始执行。下一次状态更新显示结果。',
   err_int: '请输入 {0} 到 {1} 的整数。',
+  err_num: '请输入 {0} 到 {1} 的数值。',
   /* The read-only Touch limit rows of Auto power-off on the Power page. */
   /* The Home Assistant names of the Touch limit entities. */
   ps_wifi_lead: '设备只支持 2.4 GHz 网络。',
@@ -806,7 +807,6 @@ export const zh: Partial<Record<Key, string>> = {
       fw_ha_offline: 'Wi-Fi 未连接',
       fw_ha_start: '代理客户端无法启动',
       ha_state_topic: '状态主题',
-      err_num: '请输入 {0} 到 {1} 的数值。',
       pw_outputs: '输出',
       pw_relay: '继电器',
       pw_usb1: 'USB1',
@@ -1134,6 +1134,7 @@ export const zh: Partial<Record<Key, string>> = {
       hp_empty_t: '没有打印机',
       hp_empty_p: '“自动”需要同一 Wi-Fi 上的拓竹打印机。“开启”和“烘干”无需打印机。',
       pr_wait_heater: '暂无响应。你可以继续，设备会持续尝试。',
+      hp_code_need: '请输入访问码。',
       hp_bind_relay_h: '如果另一台 Panda 设备已连接此打印机，本设备使用它的数据。',
       hp_disc_t: '断开打印机？',
       hp_disc_p: '“自动”停止并等待打印机。正在运行的“开启”会停止，需要重新按“开启”。',
@@ -1171,7 +1172,7 @@ export const zh: Partial<Record<Key, string>> = {
       hs_purge_h: '打印结束后风机运行的时间。0 关闭净化。',
       hs_offc_l: '腔体偏移（°C）',
       hs_offe_l: '加热元件偏移（°C）',
-      hs_off_h: '加到传感器估算值上（请与参考温度计对比）。温度切断取未校正读数和校正读数中的较高值。',
+      hs_off_h: '加到传感器估算值上（请与参考温度计对比）。',
       hs_read_v: '{0}（原始估算 {1}）',
       fw_ask_p_heater: '将安装 {0}，然后设备重启。加热立即停止；重启后“开启”和“烘干”需要重新启动。',
       cf_restart_p_heater: '加热停止。重启后设备选择“自动”；“开启”和“烘干”需要重新启动。设置会保留。',

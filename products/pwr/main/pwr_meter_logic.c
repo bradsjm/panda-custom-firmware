@@ -315,19 +315,22 @@ bool pwr_meter_view_take_sample(pwr_meter_view_t *v, int64_t now_us, pwr_sample_
     return true;
 }
 
-/** Returns the latest good value of a field, or zero when it was never read. */
-static double field_value(const pwr_meter_view_t *v, pwr_field_t field)
+/** Returns the fresh value of a field at now_us, or zero when it is stale or was never read. */
+static double field_value(const pwr_meter_view_t *v, pwr_field_t field, int64_t now_us)
 {
-    return v->f[field].have ? v->f[field].value : 0.0;
+    double value = 0.0; /* Fresh value; stays zero when the field is not fresh. */
+
+    (void)pwr_meter_view_fresh(v, field, now_us, &value);
+    return value;
 }
 
 /** Builds the stock-facing telemetry sample. */
-void pwr_meter_touch_values(const pwr_meter_view_t *v, double energy_kwh, float out[5])
+void pwr_meter_touch_values(const pwr_meter_view_t *v, double energy_kwh, int64_t now_us, float out[5])
 {
-    double voltage = field_value(v, PWR_FIELD_VOLTAGE);     /* Voltage in volts. */
-    double current = field_value(v, PWR_FIELD_CURRENT);     /* Current in amperes. */
-    double power = field_value(v, PWR_FIELD_POWER);         /* Active power in watts. */
-    double frequency = field_value(v, PWR_FIELD_FREQUENCY); /* Mains frequency in hertz. */
+    double voltage = field_value(v, PWR_FIELD_VOLTAGE, now_us);     /* Voltage in volts. */
+    double current = field_value(v, PWR_FIELD_CURRENT, now_us);     /* Current in amperes. */
+    double power = field_value(v, PWR_FIELD_POWER, now_us);         /* Active power in watts. */
+    double frequency = field_value(v, PWR_FIELD_FREQUENCY, now_us); /* Mains frequency in hertz. */
     bool mains_ok = frequency >= 45.0 && frequency <= 65.0 && voltage >= 10.0; /* Stock mains gate. */
 
     if (!mains_ok) {

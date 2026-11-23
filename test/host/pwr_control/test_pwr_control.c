@@ -96,24 +96,13 @@ static void test_touch_follow_is_store_only(void)
     act.on = true;
     memset(&fx, 0, sizeof(fx));
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
-    CHECK(fx.settings_apply && fx.settings_stock && !fx.usb1_apply);
+    CHECK(fx.settings_apply && !fx.usb1_apply);
     sim_apply(&s, &fx); /* The owner saves the flag and adopts the store. */
     CHECK(s.cfg.usb1_follow && s.l.settings.usb1_follow);
     CHECK(!s.gpio_usb && !s.l.usb1); /* The stock flag never drives the output. */
     s.now += US(100);
     sim_iter(&s, NULL); /* A later safety pass refreshes again and still moves nothing. */
     CHECK(!s.gpio_usb && !s.l.usb1 && s.l.settings.usb1_follow);
-    /* The same action during an OTA stores the flag without passing the output gate. */
-    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
-    act.on = false;
-    memset(&fx, 0, sizeof(fx));
-    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
-    sim_apply(&s, &fx);
-    act.on = true;
-    memset(&fx, 0, sizeof(fx));
-    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
-    sim_apply(&s, &fx);
-    CHECK(s.cfg.usb1_follow && !s.gpio_usb && !s.l.usb1);
 }
 
 static void test_auto_off_is_stored_only_no_spontaneous_countdown(void)
@@ -196,7 +185,7 @@ static void test_countdown_tick_boundaries(void)
     pwr_logic_tick(&s.l, t0 + US(6), &fx);
     CHECK(fx.relay_apply && !fx.relay_on && !s.l.relay);
     CHECK(s.l.countdown.control == 0 && s.l.countdown.left_s == 3);
-    CHECK(fx.settings_apply && fx.settings_kind == PWR_CMD_AUTO_OFF_SET && fx.settings_stock);
+    CHECK(fx.settings_apply && fx.settings_kind == PWR_CMD_AUTO_OFF_SET);
     CHECK(!fx.settings.auto_off && !s.l.settings.auto_off && fx.settings.countdown_s == 3);
     CHECK(fx.runtime_save && fx.log == PWR_LOG_COUNTDOWN && fx.log_source == PWR_SRC_AUTO);
     pwr_logic_tick(&s.l, t0 + US(7), &fx);
@@ -279,7 +268,7 @@ static void test_countdown_cross_source(void)
     act.seconds = 7;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(s.l.countdown.control == 3 && s.l.countdown.left_s == 7 && s.l.settings.countdown_s == 7);
-    CHECK(fx.settings_apply && fx.settings_kind == PWR_CMD_DURATION_SET && fx.settings_stock && fx.runtime_save);
+    CHECK(fx.settings_apply && fx.settings_kind == PWR_CMD_DURATION_SET && fx.runtime_save);
     sim_apply(&s, &fx); /* The owner saves the Touch duration to the store. */
     CHECK(s.cfg.countdown_s == 7);
     CHECK(s.l.countdown.next_tick_us == s.l.countdown.next_tick_us);
@@ -780,7 +769,7 @@ static void test_atomic_countdown_start_with_seconds(void)
     /* One event carries the duration and the start: one logic call, one settings save. */
     r = sim_cmd_seconds(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 42, true);
     CHECK(r.status == 200 && s.l.settings.countdown_s == 42 && s.l.countdown.left_s == 42 && s.l.countdown.control == 1);
-    CHECK(s.last_fx.settings_apply && s.last_fx.settings_kind == PWR_CMD_DURATION_SET && !s.last_fx.settings_stock);
+    CHECK(s.last_fx.settings_apply && s.last_fx.settings_kind == PWR_CMD_DURATION_SET);
     /* An explicit zero is a duration write too, not an absent member. */
     r = sim_cmd_seconds(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 0, true);
     CHECK(r.status == 200 && s.l.settings.countdown_s == 0 && s.l.countdown.left_s == 0 && s.l.countdown.control == 1);
@@ -806,7 +795,9 @@ static void test_only_emergency_and_profile_reset_pass_ota(void)
     CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_WEB, false, 0).status == 409);
     CHECK(sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_WEB, true, 0).status == 409);
     CHECK(sim_cmd(&s, PWR_CMD_PROFILE_RESET, PWR_SRC_WEB, false, 0).status == 200);
-    /* Touch ingress reads the same l->ota: output actions are refused, stored flags and control are allowed. */
+    /* Touch ingress reads the same l->ota: output actions and every settings-changing action are refused with no
+     * effect. Defect it catches: a Touch AUTO_OFF, follow, duration, countdown, limit, or energy reset that changes
+     * state while the upload holds the settings closed. */
     memset(&act, 0, sizeof(act));
     act.kind = PWR_TOUCH_ACT_RELAY;
     act.on = false;
@@ -816,8 +807,27 @@ static void test_only_emergency_and_profile_reset_pass_ota(void)
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
     act.kind = PWR_TOUCH_ACT_AUTO_OFF;
     act.on = true;
-    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
-    CHECK(s.l.settings.auto_off);
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
+    CHECK(!s.l.settings.auto_off && !fx.settings_apply && !fx.runtime_save);
+    act.kind = PWR_TOUCH_ACT_FOLLOW;
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
+    CHECK(!s.l.settings.usb1_follow && !fx.settings_apply);
+    act.kind = PWR_TOUCH_ACT_DURATION;
+    act.seconds = 12;
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
+    CHECK(s.l.settings.countdown_s == 60 && !fx.settings_apply);
+    act.kind = PWR_TOUCH_ACT_CD_CONTROL;
+    act.value = 1;
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
+    CHECK(s.l.countdown.control == 0 && !fx.runtime_save);
+    act.kind = PWR_TOUCH_ACT_LIMIT;
+    act.selector = 0;
+    act.value = 0x81;
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
+    CHECK(s.l.bed_raw != 0x81 && !fx.runtime_save);
+    act.kind = PWR_TOUCH_ACT_ENERGY_RESET;
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == -1);
+    CHECK(!fx.energy_reset_touch);
 }
 
 /* ---------------------------------------------------------------- source labels
@@ -947,6 +957,31 @@ static void test_native_duration_command(void)
     sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 30);
     r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_WEB, false, 60);
     CHECK(r.status == 200 && s.l.countdown.control == 1 && s.l.countdown.left_s == 60);
+}
+
+/* Contract: a protection trip stops the running countdown, reloads left_s from the duration, and requests a runtime
+ * checkpoint. Defect it catches: a trip without runtime_save, so flash keeps the running countdown and a restart
+ * resumes it after the trip. Why no stronger test covers it: the other trip tests check the relay, lockout, and trip
+ * record, not the countdown checkpoint. */
+static void test_trip_checkpoints_countdown(void)
+{
+    sim_t s;
+    pwr_effects_t fx;
+    pwr_trip_request_t req;
+    fresh(&s);
+    sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0);
+    CHECK(sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_WEB, false, 120).status == 200);
+    CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 0).status == 200);
+    CHECK(s.l.countdown.control == 1);
+    memset(&req, 0, sizeof(req));
+    req.trip = true;
+    req.check = PWR_CHECK_P1;
+    req.unit = PWR_UNIT_W;
+    req.value = 900;
+    req.uptime_us = s.now;
+    memset(&fx, 0, sizeof(fx));
+    pwr_logic_trip(&s.l, &req, s.now, &fx);
+    CHECK(fx.runtime_save && s.l.countdown.control == 0 && s.l.countdown.left_s == 120);
 }
 
 /* Justification. Invariant: the bind and unbind commands pass the logic without any power effect, so the owner runs the
@@ -1214,7 +1249,6 @@ static void test_runtime_codec_and_boot(void)
     s.l.ready = true;
     CHECK(sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_WEB, false, 9).status == 200);
     CHECK(s.l.settings.countdown_s == 9 && s.last_fx.settings_kind == PWR_CMD_DURATION_SET && s.last_fx.runtime_save);
-    CHECK(s.last_fx.settings_stock == false); /* Native durability semantics stay. */
 }
 
 /* Contract: one shared deferred-write machine (E6) serves the runtime checkpoint, the settings retry, the energy
@@ -1323,7 +1357,7 @@ static void test_touch_actions_switches(void)
     act.kind = PWR_TOUCH_ACT_FOLLOW;
     act.on = true;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
-    CHECK(s.l.settings.usb1_follow && fx.settings_apply && fx.settings_kind == PWR_CMD_FOLLOW_SET && fx.settings_stock);
+    CHECK(s.l.settings.usb1_follow && fx.settings_apply && fx.settings_kind == PWR_CMD_FOLLOW_SET);
     CHECK(!fx.usb1_apply); /* Storing follow never drives USB1. */
     act.kind = PWR_TOUCH_ACT_RELAY;
     act.on = true;
@@ -1342,16 +1376,14 @@ static void test_touch_actions_switches(void)
     act.on = true;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(!fx.usb1_apply && !fx.settings_apply);
-    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now); /* Stored flags are not outputs. */
     act.kind = PWR_TOUCH_ACT_FOLLOW;
     act.on = false;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(!s.l.settings.usb1_follow && fx.settings_apply);
-    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, false, s.now);
     act.kind = PWR_TOUCH_ACT_AUTO_OFF;
     act.on = true;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
-    CHECK(s.l.settings.auto_off && fx.settings_apply && fx.settings_kind == PWR_CMD_AUTO_OFF_SET && fx.settings_stock);
+    CHECK(s.l.settings.auto_off && fx.settings_apply && fx.settings_kind == PWR_CMD_AUTO_OFF_SET);
     act.on = false;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(!s.l.settings.auto_off && fx.settings_apply && fx.settings_kind == PWR_CMD_AUTO_OFF_SET);
@@ -1399,9 +1431,6 @@ static void test_touch_action_energy_credentials(void)
     CHECK(fx.energy_reset_touch && !fx.energy_reset && fx.publish);
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(fx.energy_reset_touch && !fx.energy_reset);
-    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
-    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
-    CHECK(fx.energy_reset_touch && !fx.energy_reset); /* RAM result; the zero record queues behind the OTA machinery. */
     /* Credentials and records are adapter work: the pure function changes nothing and still answers 0. */
     act.kind = PWR_TOUCH_ACT_CREDENTIALS;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
@@ -1427,7 +1456,7 @@ static void test_touch_action_duration_control(void)
     s.l.countdown.left_s = 5;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(s.l.countdown.left_s == UINT32_MAX && s.l.countdown.control == 0);
-    /* Control setters keep left; values above 3 are an ignored success; only 1 is refused during OTA. */
+    /* Control setters keep left; values above 3 are an ignored success. */
     s.l.settings.countdown_s = 30;
     s.l.countdown.left_s = 11;
     act.kind = PWR_TOUCH_ACT_CD_CONTROL;
@@ -1437,14 +1466,13 @@ static void test_touch_action_duration_control(void)
     act.value = 7;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(s.l.countdown.control == 3 && !fx.runtime_save);
-    pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
     act.value = 1;
-    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0); /* Control is not an output. */
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(s.l.countdown.control == 1 && s.l.countdown.left_s == 11);
     act.value = 0;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(s.l.countdown.control == 0 && s.l.countdown.left_s == 30); /* 0 reloads from the duration. */
-    act.kind = PWR_TOUCH_ACT_DURATION;                                  /* Duration is not an output change. */
+    act.kind = PWR_TOUCH_ACT_DURATION;
     act.seconds = 12;
     CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
     CHECK(s.l.settings.countdown_s == 12 && s.l.countdown.left_s == 12);
@@ -1487,6 +1515,7 @@ int main(void)
     RUN(test_pending_emergency_runs_before_command);
     RUN(test_emergency_during_lockout_invalidates_queued_on);
     RUN(test_native_duration_command);
+    RUN(test_trip_checkpoints_countdown);
     RUN(test_touch_link_commands_have_no_power_effect);
     RUN(test_runtime_codec_and_boot);
     RUN(test_retry_transition_table);

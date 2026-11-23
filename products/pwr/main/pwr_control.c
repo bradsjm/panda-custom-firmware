@@ -629,17 +629,17 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
         if (s_settings_save_ok) {
             /* A successful save wrote the whole record, so an earlier failure is durable too. */
             (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_CLEAR, true, now);
-        } else if (fx->settings_stock) {
-            /* A failed stock write must not roll the accepted value back: the store takes it in RAM and marks the record
-             * dirty, so a later sparse save builds on it and the retry writes it. */
+        } else {
+            /* A failed save keeps the accepted value in RAM, because the outputs already follow it: the store takes it
+             * and marks the record dirty, so a later sparse save builds on it and the retry writes it. */
             if (save_settings(&fx->settings, fx->settings_kind, false)) {
                 /* The save just failed: wait one interval without an immediate retry attempt. */
                 (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_REQUEST, true, now);
                 (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_DEFER, true, now);
             }
         }
-        /* Whatever the store holds now is the truth: it drops a failed native change and takes a sibling field that the
-         * API changed. A failed stock save already put its accepted value there. The read changes no output. */
+        /* Whatever the store holds now is the truth: it takes a sibling field that the API changed. A failed save
+         * already put its accepted value there, because the outputs already follow it. The read changes no output. */
         settings_refresh();
     }
     if (fx->runtime_save) {
@@ -1647,7 +1647,10 @@ static void owner_boot(void)
     xSemaphoreGive(s_ack);
 }
 
-/** Returns the longest time the owner may sleep: the meter or idle period, shortened by a queued Touch message or a Touch timer. */
+/**
+ * Returns the longest time the owner may sleep: the meter or idle period, shortened by a queued Touch message or a
+ * Touch timer. Returns 0 when an admitted event waits.
+ */
 static uint32_t owner_wait_ms(void)
 {
     uint32_t ms = pwr_meter_busy(&s_m) ? WAIT_POLL_MS : IDLE_WAKE_MS; /* Sleep without a Touch timer. */
@@ -1660,7 +1663,7 @@ static uint32_t owner_wait_ms(void)
     }
 
     if (event_pending()) {
-        return 1; /* An admitted event waits for the owner. */
+        return 0; /* An admitted event waits: no wait. */
     }
     if (due != INT64_MAX) {
         left = (due - now + 999) / 1000;
@@ -1685,9 +1688,17 @@ static void owner_task(void *arg)
     }
     owner_boot();
     for (;;) {
+        uint32_t ms;      /**< Wait in milliseconds; 0 when an event waits. */
+        TickType_t ticks; /**< Wait in ticks; a nonzero wait is at least one tick. */
+
         /* One reset per iteration: the wait is at most IDLE_WAKE_MS, and the body must stay below the 5 s limit. */
         (void)esp_task_wdt_reset();
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(owner_wait_ms()));
+        ms = owner_wait_ms();
+        ticks = pdMS_TO_TICKS(ms);
+        if (ms > 0u && ticks == 0) {
+            ticks = 1; /* The 100 Hz tick truncates a short Touch wait to 0, which busy-spins the owner. */
+        }
+        (void)ulTaskNotifyTake(pdTRUE, ticks);
         iteration();
     }
 }

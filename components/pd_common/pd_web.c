@@ -50,13 +50,15 @@ extern const uint8_t index_html_gz_end[] asm("_binary_index_html_gz_end");
 /** Log tag of this module. */
 static const char *TAG = "ps_web";
 
-/** Number of WebSocket clients the server tracks. */
-#define PD_WEB_WS_MAX 3
 /** Number of client sockets the HTTP server holds at once. The power and heater products need fewer than a light bar. */
 #if defined(PD_FAMILY_POWER) || defined(PD_FAMILY_HEATER)
 #define PD_WEB_HTTPD_SOCKETS 3
+/** Number of WebSocket clients the server tracks. One socket stays free for HTTP requests. */
+#define PD_WEB_WS_MAX 2
 #else
 #define PD_WEB_HTTPD_SOCKETS 7
+/** Number of WebSocket clients the server tracks. One socket stays free for HTTP requests. */
+#define PD_WEB_WS_MAX 3
 #endif
 /** Largest accepted settings request body in bytes. */
 #define PD_WEB_BODY_MAX 4096
@@ -105,7 +107,7 @@ static httpd_handle_t s_server;
 /** Lock for the client list. NULL before pd_web_start(). */
 static SemaphoreHandle_t s_lock;
 /** Tracked client socket numbers, oldest first. */
-static int s_ws_fds[PD_WEB_WS_MAX] = {-1, -1, -1};
+static int s_ws_fds[PD_WEB_WS_MAX];
 /** Number of valid entries in s_ws_fds. */
 static size_t s_ws_count;
 /** Legacy format flag of each tracked client, parallel to s_ws_fds. */
@@ -367,14 +369,14 @@ static esp_err_t read_body(httpd_req_t *req, char *buf, size_t cap, size_t *out_
 /** Builds the state document used by GET /api/state and the state WebSocket message. */
 static char *build_state_json(bool with_type)
 {
-    /* Extension state copied from the extension. */
-    pd_ext_state_capture_t capture;
+    /* Extension state copied from the extension. Static: off the 6144-byte HTTP server task stack, the only caller task. */
+    static pd_ext_state_capture_t capture;
     /* Network status copied from the network module. */
     pd_net_status_t net;
     /* Home Assistant status copied from the HA module. */
     pd_ha_status_t ha;
-    /* Settings copied from the settings module. */
-    pd_settings_t settings;
+    /* Settings copied from the settings module. Static: off the 6144-byte HTTP server task stack, the only caller task. */
+    static pd_settings_t settings;
     /* Current esp_timer time in microseconds. */
     int64_t now_us;
     /* Root of the state document. */
@@ -671,10 +673,14 @@ static bool ws_has_clients(void)
 static void ws_drop_failed(int fd);
 
 #ifdef PD_FAMILY_HEATER
-/** Marks one tracked client as using the legacy format. Only the heater family serves the stock legacy protocol. */
+/**
+ * Marks one client as using the legacy format. Only the heater family serves the stock legacy protocol.
+ * A client that the scan does not track yet goes into the chat-pending set, so the next scan marks it as legacy.
+ */
 static void ws_set_legacy(int fd)
 {
-    size_t i; /* Client index. */
+    size_t i; /**< Client index. */
+    int free_slot = -1; /**< First free chat-pending slot, -1 when none. */
 
     if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
         return;
@@ -682,8 +688,20 @@ static void ws_set_legacy(int fd)
     for (i = 0; i < s_ws_count; i++) {
         if (s_ws_fds[i] == fd) {
             s_ws_legacy[i] = true;
+            xSemaphoreGive(s_lock);
+            return;
+        }
+    }
+    for (i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
+        if (s_ws_chat_pending[i] == fd) {
             break;
         }
+        if (free_slot < 0 && s_ws_chat_pending[i] == -1) {
+            free_slot = (int)i;
+        }
+    }
+    if (i == PD_WEB_HTTPD_SOCKETS && free_slot >= 0) {
+        s_ws_chat_pending[free_slot] = fd;
     }
     xSemaphoreGive(s_lock);
 }
@@ -1140,7 +1158,7 @@ static esp_err_t handle_ws_frame(httpd_req_t *req)
     }
     frame.payload = payload;
     err = httpd_ws_recv_frame(req, &frame, frame.len);
-    if (err == ESP_OK && frame.len > 0) {
+    if (err == ESP_OK && frame.len > 0 && frame.type == HTTPD_WS_TYPE_TEXT) {
         int fd = httpd_req_to_sockfd(req); /* Socket of this frame. */
         bool selected = false;              /* True when this frame selects the legacy format. */
         char *reply = NULL;                 /* Legacy reply, when any. */
@@ -1914,8 +1932,8 @@ static esp_err_t handle_ota(httpd_req_t *req)
     pd_ext_ota(true);
     buffer = malloc(PD_WEB_OTA_BUF);
     if (buffer == NULL) {
-        ota_flag_clear();
         pd_ext_ota(false);
+        ota_flag_clear();
         close_connection(req);
         return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }

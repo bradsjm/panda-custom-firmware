@@ -45,16 +45,23 @@ static const char *sensor_fault_name(breath_ntc_fault_t fault, breath_table_rang
     }
 }
 
-/** Returns the UI material metadata word: ok, missing, or unknown (amendment U5). */
+/** Returns the UI material metadata word: ok, missing, unconfirmed, old_relay, or unknown (amendment U5). */
 static const char *meta_word(breath_material_meta_t meta)
 {
-    if (meta == BREATH_META_OK) {
+    switch (meta) {
+    case BREATH_META_OK:
         return "ok";
-    }
-    if (meta == BREATH_META_MISSING || meta == BREATH_META_OLD_RELAY) {
+    case BREATH_META_MISSING:
         return "missing";
+    case BREATH_META_UNCONFIRMED:
+        return "unconfirmed";
+    case BREATH_META_OLD_RELAY:
+        return "old_relay";
+    case BREATH_META_UNKNOWN:
+    case BREATH_META_NONE:
+    default:
+        return "unknown";
     }
-    return "unknown";
 }
 
 /** Adds a deci-degree temperature in degrees, or null for the invalid sentinel. Returns false on failure. */

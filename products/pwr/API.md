@@ -530,7 +530,7 @@ core. Home Assistant has no reply channel: the next state message shows the resu
 the owner refuses is logged.
 
 Number commands go through the settings admission gate. The settings write is debounced by the
-existing 2 s flush. A change to an output setting during an OTA is refused.
+existing 2 s flush. A change to an output setting or `countdown_s` during an OTA is refused.
 
 ### Home Assistant state document
 
@@ -694,7 +694,7 @@ is written only while the station is connected and keeps its prior bytes after a
 field is zero, not `0.0.0.0`. Bytes 20 to 39 are voltage, current, active power, live energy in kWh, and
 mains frequency as little-endian float32. The stock gate zeros voltage, current, power, and energy unless
 frequency is 45 to 65 Hz and voltage is at least 10 V; a current below 0.01 A zeros current and power.
-Byte 40 is the live relay GPIO7 level (1 when the level is not 1). Byte 41 is the auto power-off gate.
+A field that is 3 s or older reads 0, the same as a field that was never read. Byte 40 is the live relay GPIO7 level (1 when the level is not 1). Byte 41 is the auto power-off gate.
 Byte 42 is the raw stored control 0..3, with no OTA remap. Byte 43 is the live USB1 GPIO18 level (1 when
 the level is 1). Byte 44 is the stored follow flag. Bytes 48 and 49 are the raw cmd 3 limits. Bytes 52 to
 55 are the duration and bytes 56 to 59 the stored time left, both little-endian u32 seconds. Bytes 17 to
@@ -755,7 +755,7 @@ There is no authentication on these routes, as on every route of this firmware.
 | Receive queue full | The new message is dropped and counted. The owner logs one throttled notice. |
 | Unknown or malformed message | No effect. A throttled serial line and at most one event-log notice per class every 5 s. A command number above 8 is a malformed frame and `POST /cmd` answers `pwr_failed`. Raw records and credentials are never printed. |
 | Channel conflict | The station stays on its channel. The firmware never repins or drops a connected station for the Touch link. `channel_conflict` is true, the Touch link can become `lost`, and HTTP contacts from the learned address keep the Touch reachable and its countdown running. |
-| OTA | Output commands from the Touch are refused. Polls, status replies, and link supervision continue. |
+| OTA | Touch output commands and every Touch action that changes a setting, the countdown, a limit, or the energy total are refused. Polls, status replies, and link supervision continue. |
 
 ## Energy
 
@@ -830,11 +830,11 @@ While an upload runs:
   includes `relay_set`, `usb1_set`, `follow_set`, `auto_off_set`, `countdown_start`,
   `countdown_cancel`, and `energy_reset`. A protection trip and a profile reset still work. A relay
   off request does not pass the gate either; use a protection trip or the emergency button. The
-  admission check is the owner's one OTA state, read when the event is applied; Touch output actions
-  use the same state.
-- A settings patch that changes `usb1_follow`, `auto_off`, or `relay_boot` answers `409` with
-  `ota: output settings cannot change during an update`. A patch that changes only protection limits
-  or other settings passes.
+  admission check is the owner's one OTA state, read when the event is applied; Touch actions use
+  the same state.
+- A settings patch that changes `usb1_follow`, `auto_off`, `countdown_s`, or `relay_boot` answers
+  `409` with `ota: output settings cannot change during an update`. A patch that changes only
+  protection limits or other settings passes.
 - A running countdown pauses with reason `ota` and resumes only if the upload fails. A successful
   upload reboots, and the new boot applies `relay_boot`.
 - The start writes `relay_last` and one energy checkpoint. A failed write is logged and does not

@@ -18,9 +18,10 @@ interface Ask {
 /* The question that the dialog shows, or null. */
 const pending = signal<Ask | null>(null);
 
-/* Opens the confirm dialog. Resolves true when the user confirms. */
+/* Opens the confirm dialog. Resolves true when the user confirms. A new question answers the open one false. */
 export function ask(title: string, body: ComponentChildren[], yes: string, danger?: boolean): Promise<boolean> {
   return new Promise(res => {
+    pending.value?.resolve(false);
     pending.value = { title, body, yes, danger: !!danger, resolve: res };
   });
 }

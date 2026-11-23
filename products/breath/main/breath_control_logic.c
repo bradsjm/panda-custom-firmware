@@ -347,7 +347,8 @@ static bool dry_deadline_due(const breath_owner_state_t *state, uint64_t now_us)
 
 /**
  * Takes the unit off, in contract order: heater off, lease cancelled, disabled, drying cancelled, RAM latch
- * cleared, prerun reset. The selected mode and a running postrun deadline are kept. Nothing is written to NVS.
+ * cleared, prerun reset. A driver or owner latch stays, because its cause lasts for the boot. The selected mode and a
+ * running postrun deadline are kept. Nothing is written to NVS.
  */
 static void owner_off(breath_owner_state_t *state, uint64_t now_us)
 {
@@ -360,7 +361,10 @@ static void owner_off(breath_owner_state_t *state, uint64_t now_us)
     breath_thermostat_stop(&state->thermostat, now_us);
     state->enabled = false;
     breath_owner_drying_stop(state);
-    breath_safety_clear(&state->safety);
+    if (state->safety.fault != BREATH_FAULT_DRIVER && state->safety.fault != BREATH_FAULT_OWNER) {
+        /* Driver and owner faults are boot-permanent: clearing them only re-latches a duplicate next pass. */
+        breath_safety_clear(&state->safety);
+    }
     state->safety_out = (breath_safety_out_t){0};
     state->safety_out.inhibit_code = BREATH_INHIBIT_CODE_NONE;
     state->safety_out.fault = BREATH_FAULT_CODE_NONE;
@@ -424,19 +428,10 @@ void breath_owner_set_mode(breath_owner_state_t *state, breath_mode_t mode, bool
         owner_off(state, now_us);
         return;
     }
-    if (mode == BREATH_MODE_AUTO && enabled && state->auto_rearm_required && !rearm) {
-        /* OTA cancelled the previous session: Auto needs an explicit re-arm for this boot (finding F11). */
-        state->selected = mode;
-        state->enabled = false;
-        state->op = BREATH_OP_HOLD;
-        state->reason = BREATH_REASON_REARM;
-        return;
-    }
     state->selected = mode;
     state->enabled = enabled;
     if (enabled && mode != BREATH_MODE_OFF) {
         state->binding_block = false; /* An explicit mode command is a fresh start (contract 2.3). */
-        state->auto_rearm_required = false;
         if (mode == BREATH_MODE_ON || mode == BREATH_MODE_DRY) {
             /* An explicit On or Dry start also clears a printer job block; Auto still needs rearm (finding S7). */
             state->policy.job_error_block = false;
@@ -450,33 +445,28 @@ void breath_owner_set_mode(breath_owner_state_t *state, breath_mode_t mode, bool
     }
 }
 
-bool breath_owner_set_enabled(breath_owner_state_t *state, bool enabled, bool rearm, uint64_t now_us)
+void breath_owner_set_enabled(breath_owner_state_t *state, bool enabled, bool rearm, uint64_t now_us)
 {
     if (state == NULL) {
-        return false;
+        return;
     }
     if (enabled) {
-        if (state->selected == BREATH_MODE_AUTO && state->auto_rearm_required && !rearm) {
-            return false;
-        }
         state->enabled = true;
         state->binding_block = false;
-        state->auto_rearm_required = false;
         if (state->selected == BREATH_MODE_ON || state->selected == BREATH_MODE_DRY) {
             state->policy.job_error_block = false; /* An explicit On or Dry start clears the printer block (S7). */
         }
         if (rearm) {
             breath_policy_rearm(&state->policy);
         }
-        return true;
+        return;
     }
     owner_off(state, now_us);
-    return true;
 }
 
 bool breath_owner_drying_start(breath_owner_state_t *state, uint8_t hours, uint64_t now_us)
 {
-    if (state == NULL || state->selected != BREATH_MODE_DRY || hours == 0u) {
+    if (state == NULL || state->selected != BREATH_MODE_DRY || !state->enabled || hours == 0u) {
         return false;
     }
     if (state->policy.dry_running) {
@@ -515,13 +505,11 @@ breath_result_t breath_owner_batch_check(breath_owner_state_t *state, breath_own
             breath_owner_set_mode(scratch, requests[i].mode, requests[i].enable, requests[i].rearm, now_us);
             break;
         case BREATH_CMD_ENABLE:
-            if (!breath_owner_set_enabled(scratch, requests[i].enable, false, now_us)) {
-                return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_LOCKED);
-            }
+            breath_owner_set_enabled(scratch, requests[i].enable, false, now_us);
             break;
         case BREATH_CMD_DRYING_START:
-            /* Drying requires the Dry mode; the hours come from the candidate settings of this change. */
-            if (scratch->selected != BREATH_MODE_DRY) {
+            /* Drying requires Dry mode switched on; the hours come from the candidate settings of this change. */
+            if (scratch->selected != BREATH_MODE_DRY || !scratch->enabled) {
                 return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_NOT_DRY);
             }
             if (!breath_owner_drying_start(scratch, breath_dry_hours(&settings->dry), now_us)) {
@@ -555,7 +543,6 @@ void breath_owner_ota_cancel(breath_owner_state_t *state, uint64_t now_us)
     breath_lease_cancel(&state->lease);
     breath_thermostat_stop(&state->thermostat, now_us);
     breath_owner_drying_stop(state);
-    state->auto_rearm_required = true;
     state->op = BREATH_OP_UPDATE;
     state->reason = BREATH_REASON_UPDATE;
 }
@@ -612,6 +599,7 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
     breath_safety_inputs_t safety_in = {0}; /* Safety inputs of this pass. */
     bool pass_valid;                        /* Every heat-authorizing check passed. */
     bool heat_wanted;                       /* The policy, thermostat, and admission request heat. */
+    bool admitted;                          /**< The binding and the printer reconnect wait admit heat. */
     bool blower_needed;                     /* Airflow of this pass. */
     bool heater_on;                         /* Applied heater command of this pass. */
     bool blower_on;                         /* Applied blower command of this pass. */
@@ -638,7 +626,7 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
                 breath_owner_set_mode(state, panel_out.request.mode, panel_out.request.enable,
                                       panel_out.request.rearm, now_us);
             } else if (panel_out.request.cmd == BREATH_CMD_ENABLE) {
-                (void)breath_owner_set_enabled(state, panel_out.request.enable, false, now_us);
+                breath_owner_set_enabled(state, panel_out.request.enable, false, now_us);
             }
         }
     }
@@ -660,13 +648,18 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
     }
     state->binding_bound = inputs->printer.bound;
 
-    /* 1. Reconcile an ISR heater-off record before any new arm. A consumed record is never reused. */
-    if (inputs->isr_off_seq != 0u && inputs->isr_off_seq != state->isr_seq_seen) {
-        uint64_t off_us = inputs->isr_off_us != 0u ? inputs->isr_off_us : now_us; /* Actual off time. */
+    /*
+     * 1. Reconcile an ISR heater-off record before any new arm. The driver resets its count when the owner consumes
+     * it, so every nonzero count is a new record.
+     */
+    if (inputs->isr_off_seq != 0u) {
+        uint64_t isr_us = inputs->isr_off_us != 0u ? inputs->isr_off_us : now_us; /**< Physical off time. */
+        uint64_t off_us = isr_us <= now_us ? isr_us : now_us; /**< Interval anchor; a later ISR time is clamped so no
+                                                                 interval underflows. */
 
-        state->isr_seq_seen = inputs->isr_off_seq;
         if (state->heater_cmd) {
-            if (dry_deadline_stop(state, off_us, inputs->sample_valid_until_us)) {
+            /* The stop is classified at its physical time: the ISR can fire after the pass time, at the Dry deadline. */
+            if (dry_deadline_stop(state, isr_us, inputs->sample_valid_until_us)) {
                 /* The Dry deadline is a normal stop, not a stale-sample fault. */
                 state->heater_cmd = false;
                 breath_lease_cancel(&state->lease);
@@ -738,10 +731,18 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
     }
 
     /* 4. Heat decision. A fault, a hold, or a missing admission check refuses heat; the thermostat owns the band. */
-    heat_wanted = pass_valid && state->policy_out.demand == BREATH_DEMAND_HEAT &&
-                  !state->binding_block && state->thermo_out.heat_request &&
-                  (!inputs->printer.bound ||
-                   (state->healthy_running && now_us - state->healthy_since_us >= BREATH_PRINTER_RECONNECT_US));
+    admitted = !state->binding_block &&
+               (!inputs->printer.bound ||
+                (state->healthy_running && now_us - state->healthy_since_us >= BREATH_PRINTER_RECONNECT_US));
+    heat_wanted = pass_valid && state->policy_out.demand == BREATH_DEMAND_HEAT && admitted &&
+                  state->thermo_out.heat_request;
+    if (pass_valid && state->policy_out.demand == BREATH_DEMAND_HEAT && !admitted) {
+        /* The owner refused admission: publish a visible hold, not the policy's heating state. */
+        state->op = BREATH_OP_HOLD;
+        state->reason = state->binding_block ? BREATH_REASON_REARM : BREATH_REASON_RECONNECT;
+        state->policy_out.has_inhibit = true;
+        state->policy_out.inhibit = state->binding_block ? BREATH_INHIBIT_CODE_REARM : BREATH_INHIBIT_CODE_RECONNECT;
+    }
     if (state->heater_cmd && !heat_wanted) {
         /* The actual heater-off time anchors the fixed postrun. */
         breath_thermostat_stop(&state->thermostat, now_us);

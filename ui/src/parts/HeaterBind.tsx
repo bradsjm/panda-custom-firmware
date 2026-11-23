@@ -3,7 +3,7 @@
 /* The printer bind form of a heater product (UI contract 8.1): the scan list, the access code, and Connect with a 20 s wait for a
  * live link. The Printer page and setup step 3 use it. Heater build only; the light Setup is not refactored. */
 import type { JSX } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { cmd, get, saveCfg } from '../api/http';
 import type { FoundPrinter, PrinterScan } from '../api/types';
@@ -22,31 +22,43 @@ export function HeaterBind({ onLive }: { onLive?: () => void }): JSX.Element {
   const [code, setCode] = useState('');
   const [msg, setMsg] = useState<{ text: string; bad: boolean }>({ text: '', bad: false });
   const [wait, setWait] = useState(0);
-  /* Scans for printers: the scan command, then one list read per second for up to 15 s. */
+  /* armed: true when a live link counts as the result of the last save: the link was not live at or since the save start, or the
+   * save kept the printer that was saved before it. */
+  const armed = useRef(false);
+  /* gone: true after the form unmounts, so a running scan loop stops. */
+  const gone = useRef(false);
+  /* Scans for printers: the scan command, then one list read per second for up to 15 s. Stops when the form unmounts. */
   const scan = async (): Promise<void> => {
     setScanning(true);
     try {
       await cmd('printer_scan');
       for (let i = 0; i < 15; i++) {
         await new Promise(r => setTimeout(r, 1000));
+        if (gone.current) return;
         /* j: one list read. */
         const j = await get<PrinterScan>('/api/printers');
+        if (gone.current) return;
         setList(j.printers);
         if (!j.busy) break;
       }
     } catch (e) {
+      if (gone.current) return;
       setMsg({ text: (e as Error).message, bad: true });
     }
-    setScanning(false);
+    if (!gone.current) setScanning(false);
   };
   useEffect(() => {
+    gone.current = false;
     void scan();
+    return () => {
+      gone.current = true;
+    };
   }, []);
   /* link: the printer link of the state. */
   const link = heaterState.value?.printer.link;
   useEffect(() => {
     if (!wait) return;
-    if (link === 'live') {
+    if (link === 'live' && armed.current) {
       setWait(0);
       setMsg({ text: t('pr_ok', pick?.name ?? ''), bad: false });
       onLive?.();
@@ -64,13 +76,22 @@ export function HeaterBind({ onLive }: { onLive?: () => void }): JSX.Element {
     }, 1000);
     return () => clearTimeout(id);
   }, [wait, link]);
+  /* Records every non-live link, also while the save requests run, so a fast connection of the new printer still counts. */
+  useEffect(() => {
+    if (link !== 'live') armed.current = true;
+  }, [link]);
   /* Saves the binding and starts the link wait. */
   const connect = async (): Promise<void> => {
     if (!pick) return;
-    /* keep: the saved code of the same printer stays when the field is empty. */
-    const keep = !code && heaterCfg.value?.printer.access_code_set && heaterCfg.value.printer.serial === pick.serial;
+    /* prev: the printer serial that was saved before this save. An empty field keeps the saved code, which belongs only to it. */
+    const prev = heaterCfg.value?.printer.serial;
+    if (!code && pick.serial !== prev) {
+      setMsg({ text: t('hp_code_need'), bad: true });
+      return;
+    }
+    armed.current = pick.serial === prev || link !== 'live';
     try {
-      await saveCfg({ source: 'bambu', printer: { name: pick.name, serial: pick.serial, ip: pick.ip, model: pick.model, ...(keep ? {} : { access_code: code }) } });
+      await saveCfg({ source: 'bambu', printer: { name: pick.name, serial: pick.serial, ip: pick.ip, model: pick.model, ...(code ? { access_code: code } : {}) } });
       setMsg({ text: t('pr_connecting', pick.name), bad: false });
       setWait(20);
     } catch (e) {

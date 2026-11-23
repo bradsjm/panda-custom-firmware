@@ -4,7 +4,7 @@
  */
 /**
  * BOOT button on GPIO9. Short press toggles the light. A 5 s hold opens the setup hotspot.
- * Owner: core. Contract: pd.h "Button".
+ * Owner: light extension. Contract: pd.h "Button".
  */
 #include <stdio.h>
 #include <string.h>

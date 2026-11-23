@@ -671,9 +671,10 @@ static void test_stock_word_vectors(void)
 
 /* Contract: the stock-facing telemetry gate zeros voltage, current, power, and energy unless the frequency is 45 to
  * 65 Hz and the voltage is at least 10 V. The frequency survives the gate. A current below 0.01 A zeros current and
- * power only.
+ * power only. A stale field reads zero.
  * Defect it catches: a gate that also zeros the frequency, a missing current threshold, a gate that drops voltage
- * when only the current is small, or a snapshot taken from committed rather than live energy.
+ * when only the current is small, a snapshot taken from committed rather than live energy, or a stale value sent to
+ * the Touch as live.
  * Why no stronger test: the stock snapshot rules are decoded constants; the host can place every field at each edge. */
 static void test_touch_values_gate(void)
 {
@@ -685,7 +686,7 @@ static void test_touch_values_gate(void)
     pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 230.0, 0);
     pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 1.25, 0);
     pwr_meter_view_store(&v, PWR_FIELD_POWER, 287.5, 0);
-    pwr_meter_touch_values(&v, 0.5, out);
+    pwr_meter_touch_values(&v, 0.5, 0, out);
     CHECK_NEAR(out[0], 230.0, 1e-6);
     CHECK_NEAR(out[1], 1.25, 1e-6);
     CHECK_NEAR(out[2], 287.5, 1e-6);
@@ -693,30 +694,40 @@ static void test_touch_values_gate(void)
     CHECK_NEAR(out[4], 50.0, 1e-6);
 
     pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 44.9, 0);
-    pwr_meter_touch_values(&v, 0.5, out);
+    pwr_meter_touch_values(&v, 0.5, 0, out);
     CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f);
     CHECK_NEAR(out[4], 44.9, 1e-5);
 
     pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 65.1, 0);
-    pwr_meter_touch_values(&v, 0.5, out);
+    pwr_meter_touch_values(&v, 0.5, 0, out);
     CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f);
     CHECK_NEAR(out[4], 65.1, 1e-5);
 
     pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 50.0, 0);
     pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 9.99, 0);
-    pwr_meter_touch_values(&v, 0.5, out);
+    pwr_meter_touch_values(&v, 0.5, 0, out);
     CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f);
     CHECK(out[4] == 50.0f);
 
     pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 10.0, 0);
     pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 0.009, 0);
-    pwr_meter_touch_values(&v, 0.5, out);
+    pwr_meter_touch_values(&v, 0.5, 0, out);
     CHECK_NEAR(out[0], 10.0, 1e-6);
     CHECK(out[1] == 0.0f && out[2] == 0.0f);
     CHECK_NEAR(out[3], 0.5, 1e-9);
 
     pwr_meter_view_init(&v);
-    pwr_meter_touch_values(&v, 0.5, out);
+    pwr_meter_touch_values(&v, 0.5, 0, out);
+    CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f && out[4] == 0.0f);
+    /* A field 3 s old is stale and reads zero, the same as a missing one; 1 us younger still reads. */
+    pwr_meter_view_store(&v, PWR_FIELD_FREQUENCY, 50.0, 0);
+    pwr_meter_view_store(&v, PWR_FIELD_VOLTAGE, 230.0, 0);
+    pwr_meter_view_store(&v, PWR_FIELD_CURRENT, 1.25, 0);
+    pwr_meter_view_store(&v, PWR_FIELD_POWER, 287.5, 0);
+    pwr_meter_touch_values(&v, 0.5, 2999999, out);
+    CHECK_NEAR(out[0], 230.0, 1e-6);
+    CHECK_NEAR(out[4], 50.0, 1e-6);
+    pwr_meter_touch_values(&v, 0.5, 3000000, out);
     CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f && out[4] == 0.0f);
 }
 
@@ -817,13 +828,13 @@ static void test_touch_energy_reset_clear(void)
     fake_uart_reply(0x28, energy2, 3, 0);
     CHECK(meter_cycle(&m, &sample));
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(vals[3] > 0.0f);
     memcpy(before, vals, sizeof(before));
     /* The reset application: zero the one live accumulator, so the projection reads zero at once. */
     pwr_energy_reset(&m.energy);
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(vals[3] == 0.0f);
     CHECK(vals[0] == before[0] && vals[1] == before[1] && vals[2] == before[2] && vals[4] == before[4]);
     CHECK(word == 0x0080); /* The 0x42 word is not part of the reset. */
@@ -832,14 +843,14 @@ static void test_touch_energy_reset_clear(void)
     fake_uart_reply(0x28, energy2, 3, 0);
     CHECK(meter_cycle(&m, &sample));
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(vals[3] == 0.0f);
     /* A later delta publishes the live total again. */
     fake_meter_now_us = m.next_us;
     fake_uart_reply(0x28, energy3, 3, 0);
     CHECK(meter_cycle(&m, &sample));
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(vals[3] > 0.0f);
 }
 
@@ -883,7 +894,7 @@ static void test_meter_driver_cycle(void)
     CHECK(fake_uart_reads(0x23) == 1 && fake_uart_reads(0x24) == 1 && fake_uart_reads(0x26) == 1);
     CHECK(fake_uart_reads(0x28) == 1 && fake_uart_reads(0x2C) == 1 && fake_uart_reads(0x42) == 1);
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(word == 0x0080); /* The literal reply 80 00 decodes to 0x8000 and swaps to 0x0080. */
     CHECK(fake_uart_last_data(0x42, d) == 2 && d[0] == 0x80 && d[1] == 0x00);
     CHECK_NEAR(vals[0], sample.voltage_v, 1e-3);
@@ -897,7 +908,7 @@ static void test_meter_driver_cycle(void)
     fake_uart_reply(0x42, status2, 2, 0);
     CHECK(meter_cycle(&m, &sample));
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(word == 0x0200);
     {
         const double per_pulse_kwh = 24113.0 * 100000000.0 / ((double)(1u << 29) * 51.0) / 1000000.0;
@@ -910,7 +921,7 @@ static void test_meter_driver_cycle(void)
     CHECK(meter_cycle(&m, &sample));
     CHECK(sample.valid);
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(word == 0x0200);
     /* One transaction per owner step, so the owner keeps its command opportunities between transactions. */
     {
@@ -1032,7 +1043,7 @@ static void test_meter_gate_and_last_word(void)
     CHECK(meter_cycle(&m, &sample));
     CHECK(sample.valid); /* Protection still receives current and power. */
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(word == 0x0680);
     CHECK(vals[0] == 0.0f && vals[1] == 0.0f && vals[2] == 0.0f && vals[3] == 0.0f);
     CHECK_NEAR(vals[4], 3579545.0 / (8.0 * 65535.0), 1e-5);
@@ -1043,7 +1054,7 @@ static void test_meter_gate_and_last_word(void)
     fake_uart_reply(0x26, volt_zero, 3, 0);
     CHECK(meter_cycle(&m, &sample));
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK(vals[0] == 0.0f && vals[3] == 0.0f);
     CHECK_NEAR(vals[4], 50.0, 1e-3);
     /* A current below 0.01 A zeros current and power, and keeps voltage and energy. */
@@ -1051,7 +1062,7 @@ static void test_meter_gate_and_last_word(void)
     fake_uart_reply(0x26, volt_good, 3, 0);
     CHECK(meter_cycle(&m, &sample));
     word = m.touch_word;
-    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), vals);
+    pwr_meter_touch_values(&m.view, pwr_energy_kwh(&m.energy), fake_meter_now_us, vals);
     CHECK_NEAR(vals[0], 196.08, 0.01);
     CHECK(vals[1] == 0.0f && vals[2] == 0.0f);
 }

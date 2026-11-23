@@ -85,20 +85,21 @@ void breath_filter_tracker_init(breath_filter_tracker_t *tracker, breath_filter_
  */
 void breath_filter_tracker_account(breath_filter_tracker_t *tracker, bool blower_on, uint32_t seconds);
 /**
- * Returns true when a routine checkpoint must run: usage is known and dirty, the owner is disabled, the heater is
- * off, the postrun is finished, and BREATH_FILTER_COMMIT_MIN_S passed since the last attempt. It also records the
- * attempt time, so a failed save waits another interval.
+ * Returns true when a routine checkpoint must run: usage is known and dirty, the blower and the heater are off, the
+ * postrun is finished, and BREATH_FILTER_COMMIT_MIN_S passed since the last attempt. The enabled state does not
+ * matter, because the owner boots enabled in Auto. It also records the attempt time, so a failed save waits another
+ * interval.
  */
-bool breath_filter_checkpoint_due(breath_filter_tracker_t *tracker, bool enabled, bool heater_on,
+bool breath_filter_checkpoint_due(breath_filter_tracker_t *tracker, bool blower_on, bool heater_on,
                                   bool postrun_active, uint64_t now_s);
 /** Reports one checkpoint outcome. Success clears the dirty flag; a failure keeps it and clears persist_ok. */
 void breath_filter_checkpoint_done(breath_filter_tracker_t *tracker, bool ok);
 /**
- * Builds the record of an explicit reset when the owner is disabled and idle. The record keeps the measured
- * lifetime, makes it the new baseline, clears used seconds, and increments the generation. Returns false when the
- * owner is not disabled idle.
+ * Builds the record of an explicit reset when the outputs are idle: blower and heater off and no postrun. The record
+ * keeps the measured lifetime, makes it the new baseline, clears used seconds, and increments the generation.
+ * Returns false when an output runs.
  */
-bool breath_filter_reset_record(const breath_filter_tracker_t *tracker, bool enabled, bool heater_on,
+bool breath_filter_reset_record(const breath_filter_tracker_t *tracker, bool blower_on, bool heater_on,
                                 bool postrun_active, breath_filter_record_t *record);
 /**
  * Reports one reset outcome at now_s. Only a successful save installs the new baseline and makes usage known. Both

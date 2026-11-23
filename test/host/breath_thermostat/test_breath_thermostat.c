@@ -41,7 +41,6 @@ static breath_sensor_view_t sensor(double c, uint32_t age_ms)
     v.calibrated_valid = true;
     v.raw_c = c;
     v.c = c;
-    v.guard_c = c;
     v.age_ms = age_ms;
     v.fault = BREATH_NTC_FAULT_NONE;
     v.table_range = BREATH_TABLE_WITHIN;

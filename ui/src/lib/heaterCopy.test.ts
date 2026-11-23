@@ -56,6 +56,7 @@ const SHARED_KEYS = [
   'connect',
   'dismiss',
   'err_int',
+  'err_num',
   'last_known',
   'n_code_p',
   'n_code_t',

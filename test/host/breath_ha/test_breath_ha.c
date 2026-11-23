@@ -14,7 +14,8 @@
  * Defect it detects: a missing, duplicated, or renamed discovery component, a component that keeps a per-entity
  * availability topic or device block, a migration that repeats or is never recorded, a command template that does not
  * parse, a flat printer field that ignores the settings, a heater object that differs from the native state document
- * for the same inputs, or a printer-bind flag that disagrees with breath_printer_bound.
+ * for the same inputs, or a printer-bind flag that disagrees with breath_printer_bound or reports a binding that the
+ * Bambu client cannot connect (a serial without an IP).
  *
  * Why no stronger test covers it: the entity table and the command templates are static data in breath_ha.c. This
  * suite reads the shipped raw publish payloads and walks the shipped table; a device run cannot show the discovery
@@ -383,6 +384,7 @@ static void base_state(pd_settings_t *settings, breath_snapshot_t *snapshot)
     settings->printer.source = PD_SRC_BAMBU;
     snprintf(settings->printer.pr_serial, sizeof(settings->printer.pr_serial), "01P00A3B1234567");
     snprintf(settings->printer.pr_ip, sizeof(settings->printer.pr_ip), "192.168.1.42");
+    snprintf(settings->printer.pr_code, sizeof(settings->printer.pr_code), "12345678");
     snprintf(settings->printer.pr_name, sizeof(settings->printer.pr_name), "X1C");
     settings->heater.target_c = 55;
     settings->heater.filter_trig_c = 30;
@@ -466,6 +468,14 @@ static void test_state_document(void)
     cJSON_free(a);
     cJSON_free(b);
     cJSON_Delete(expected);
+    cJSON_Delete(root);
+
+    /* A serial without an IP does not connect the Bambu client, so it is not a binding. */
+    settings.printer.pr_ip[0] = '\0';
+    root = cJSON_CreateObject();
+    CHECK(root != NULL);
+    CHECK(pd_ext_ha_state_json(root, &settings, &capture, ""));
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "printer_bind")->valuedouble == 0);
     cJSON_Delete(root);
 
     settings.printer.source = PD_SRC_NONE;

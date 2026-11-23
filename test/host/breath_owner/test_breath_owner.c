@@ -47,7 +47,6 @@ static breath_sensor_view_t sensor(double c)
     v.calibrated_valid = true;
     v.raw_c = c;
     v.c = c;
-    v.guard_c = c;
     v.age_ms = 20;
     v.fault = BREATH_NTC_FAULT_NONE;
     v.table_range = BREATH_TABLE_WITHIN;
@@ -290,12 +289,13 @@ static void test_isr_record(void)
     apply(&fx, &heater, &blower);
     CHECK(!heater);
     CHECK(blower);
-    CHECK(st.isr_seq_seen == 1u);
     CHECK(st.safety.latched);
     CHECK(st.safety.fault == BREATH_FAULT_STALE);
     CHECK(st.op == BREATH_OP_FAULT);
     CHECK(st.postrun_active && st.postrun_start_us == in.isr_off_us); /* Anchored at the physical off time. */
-    /* A later pass with the same record must not re-arm and must not clear the latch. */
+    /* A later pass without a new record must not re-arm and must not clear the latch. */
+    in.isr_off_seq = 0u;
+    in.isr_off_us = 0u;
     now += 200000u;
     breath_owner_step(&st, &in, now, &fx);
     apply(&fx, &heater, &blower);
@@ -568,17 +568,31 @@ static void test_ota_failure_stays_off(void)
     apply(&fx, &heater, &blower);
     CHECK(heater);
 
-    /* Auto needs an explicit re-arm for this boot after an OTA cancel. */
+    /* After an OTA cancel the unit is off; a plain Auto start enables Auto, and a job error block still holds. */
+    add_abs_print(&in);
+    in.printer.error = true;
+    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, now);
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.policy.job_error_block);
+    in.printer.error = false;
     in.ota_active = true;
     now += 20000u;
     breath_owner_step(&st, &in, now, &fx);
+    CHECK(!st.enabled);
     in.ota_active = false;
     now += 20000u;
     breath_owner_step(&st, &in, now, &fx);
-    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, now);
     CHECK(!st.enabled);
-    CHECK(!breath_owner_set_enabled(&st, true, false, now));
-    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, true, now);
+    breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, now);
+    CHECK(st.enabled && st.selected == BREATH_MODE_AUTO);
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.policy_out.reason == BREATH_REASON_REARM);
+    CHECK(st.policy_out.demand != BREATH_DEMAND_HEAT);
+    /* The panel Power path also enables after the OTA cancel. */
+    breath_owner_set_enabled(&st, false, false, now);
+    breath_owner_set_enabled(&st, true, false, now);
     CHECK(st.enabled);
 }
 
@@ -610,14 +624,14 @@ static void test_enable_keeps_mode(void)
 
     breath_owner_init(&st, now);
     breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
-    CHECK(breath_owner_set_enabled(&st, false, false, now));
+    breath_owner_set_enabled(&st, false, false, now);
     CHECK(!st.enabled);
     CHECK(st.selected == BREATH_MODE_ON);
     breath_owner_step(&st, &in, now, &fx);
     apply(&fx, &heater, &blower);
     CHECK(!heater);
 
-    CHECK(breath_owner_set_enabled(&st, true, false, now));
+    breath_owner_set_enabled(&st, true, false, now);
     CHECK(st.enabled && st.selected == BREATH_MODE_ON);
     now += 20000u;
     breath_owner_step(&st, &in, now, &fx);
@@ -771,7 +785,7 @@ static void test_off_clears_ram_fault(void)
     CHECK(st.postrun_start_us == 1550000u); /* The running postrun keeps its deadline. */
 
     /* An unrepaired sensor still blocks the next enable through admission. */
-    CHECK(breath_owner_set_enabled(&st, true, false, now));
+    breath_owner_set_enabled(&st, true, false, now);
     now += 100000u;
     breath_owner_step(&st, &in, now, &fx);
     apply(&fx, &heater, &blower);
@@ -910,7 +924,7 @@ static void test_mode_off_keeps_selected(void)
 }
 
 /* Contract: the Dry deadline is a normal completion. Defect: the capped lease or its ISR-off record latched stale
- * or lease at the end of a normal drying run. Why no stronger test: this drives the owner reconciliation and the
+ * or lease at the end of a normal drying run, also when the ISR time is later than the pass time. Why no stronger test: this drives the owner reconciliation and the
  * policy pass together; the real timer cannot run on the host. */
 static void test_dry_deadline_is_normal_stop(void)
 {
@@ -938,6 +952,28 @@ static void test_dry_deadline_is_normal_stop(void)
     CHECK(st.postrun_active);
     CHECK(st.postrun_start_us == 2000000u);
     CHECK(!st.policy.dry_running);
+
+    /* The ISR fires at the deadline during the sampling of a pass that started 3 ms earlier: still a normal stop. */
+    now = 1000000u;
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    CHECK(breath_owner_drying_start(&st, 1u, now));
+    st.policy.dry_end_us = now + 1000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    in.isr_off_seq = 0u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.heater_cmd);
+    st.lease.valid = true;
+    st.lease.expires_us = st.policy.dry_end_us;
+    in.sample_valid_until_us = st.policy.dry_end_us + 1u;
+    in.isr_off_seq = 1u;
+    in.isr_off_us = 2000000u;
+    breath_owner_step(&st, &in, 1997000u, &fx);
+    CHECK(!st.safety.latched);
+    CHECK(!st.heater_cmd);
+    CHECK(st.postrun_active);
+    CHECK(st.postrun_start_us == 1997000u);
 }
 
 /* Contract: an ISR stop at the Dry time is normal only when the lease was capped at that deadline and the sample
@@ -980,7 +1016,7 @@ static void test_dry_deadline_rejects_unexpected_stop(void)
     st.lease.valid = true;
     st.lease.expires_us = st.policy.dry_end_us;
     in.sample_valid_until_us = st.policy.dry_end_us; /* Not past the deadline. */
-    in.isr_off_seq = 2u;
+    in.isr_off_seq = 1u; /* The driver resets its count per consume, so a later record is 1 again. */
     in.isr_off_us = st.policy.dry_end_us;
     breath_owner_step(&st, &in, st.policy.dry_end_us, &fx);
     CHECK(st.safety.latched);
@@ -1270,9 +1306,9 @@ static void test_batch_check_accepts_dry_start(void)
     CHECK(st.policy.dry_running);
 }
 
-/* Contract: the first refused request stops the batch, so a later member is not applied either. Defect: an enable
- * refusal after a partial apply left the remaining request applied to the live state. Why no stronger test: the
- * Auto re-arm refusal itself is covered by the enable path tests; this covers its position in a batch. */
+/* Contract: the first refused request stops the batch, so neither an earlier nor a later member is applied. Defect:
+ * a refusal after a partial apply left the other requests applied to the live state. Why no stronger test: the
+ * drying refusal itself is covered by the outside-Dry test; this covers its position in a batch. */
 /*
  * Contract: a drying start outside Dry mode is a conflict that changes neither the live state nor the scratch copy.
  * Defect: a start accepted in Auto or On that runs a drying timer the operator never selected, or a refusal that
@@ -1320,26 +1356,201 @@ static void test_batch_check_stops_at_first_refusal(void)
     breath_owner_state_t before;          /* Saved copy. */
     breath_owner_inputs_t in = inputs(25.0, 30.0); /* Copied inputs. */
     breath_settings_t settings = in.settings;      /* Candidate settings. */
-    breath_request_t requests[2];         /* Enable plus a drying stop. */
+    breath_request_t requests[3];         /* Enable, a refused drying start, and a drying stop. */
     breath_result_t result;               /* Check result. */
     uint64_t now = 1000000u;              /* Fixed time. */
 
     memset(requests, 0, sizeof(requests));
     requests[0].cmd = BREATH_CMD_ENABLE;
     requests[0].enable = true;
-    requests[1].cmd = BREATH_CMD_DRYING_STOP;
+    requests[1].cmd = BREATH_CMD_DRYING_START; /* Refused: Auto is selected. */
+    requests[2].cmd = BREATH_CMD_DRYING_STOP;
     breath_owner_init(&st, now);
     st.enabled = false;
-    st.auto_rearm_required = true; /* Auto needs an explicit re-arm after an OTA cancel. */
     st.policy.dry_running = true;
     before = st;
 
-    result = breath_owner_batch_check(&st, &scratch, requests, 2u, &settings, now);
+    result = breath_owner_batch_check(&st, &scratch, requests, 3u, &settings, now);
     CHECK(result.status == BREATH_STATUS_CONFLICT);
-    CHECK(result.reason == BREATH_REASON_LOCKED);
+    CHECK(result.reason == BREATH_REASON_NOT_DRY);
     CHECK(memcmp(&st, &before, sizeof(st)) == 0);
-    CHECK(!st.enabled);
+    CHECK(!st.enabled);           /* The enable before the refusal did not reach the live state. */
     CHECK(st.policy.dry_running); /* The drying stop after the refusal did not run. */
+}
+
+/*
+ * Contract: a drying start requires Dry selected and switched on, and a change that enables first and then starts
+ * drying succeeds. Defect: a drying timer that runs while the unit is off, so the panel shows Off with a countdown.
+ * Why no stronger test: the outside-Dry test only covers a different mode, not the enabled state.
+ */
+static void test_dry_start_requires_enabled(void)
+{
+    breath_owner_state_t st;              /* Owner state under test. */
+    breath_owner_state_t scratch;         /* Candidate state. */
+    breath_owner_state_t before;          /* Saved copy. */
+    breath_owner_inputs_t in = inputs(25.0, 30.0); /* Copied inputs. */
+    breath_settings_t settings = in.settings;      /* Candidate settings. */
+    breath_request_t requests[2];         /* Enable and a drying start. */
+    breath_result_t result;               /* Check result. */
+    uint64_t now = 1000000u;              /* Fixed time. */
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, false, false, now);
+    CHECK(st.selected == BREATH_MODE_DRY && !st.enabled);
+    CHECK(!breath_owner_drying_start(&st, 6u, now));
+    CHECK(!st.policy.dry_running);
+
+    memset(requests, 0, sizeof(requests));
+    requests[0].cmd = BREATH_CMD_DRYING_START;
+    before = st;
+    result = breath_owner_batch_check(&st, &scratch, requests, 1u, &settings, now);
+    CHECK(result.status == BREATH_STATUS_CONFLICT && result.reason == BREATH_REASON_NOT_DRY);
+    CHECK(memcmp(&st, &before, sizeof(st)) == 0);
+
+    requests[0].cmd = BREATH_CMD_ENABLE;
+    requests[0].enable = true;
+    requests[1].cmd = BREATH_CMD_DRYING_START;
+    result = breath_owner_batch_check(&st, &scratch, requests, 2u, &settings, now);
+    CHECK(result.status == BREATH_STATUS_OK);
+    CHECK(scratch.enabled && scratch.selected == BREATH_MODE_DRY && scratch.policy.dry_running);
+}
+
+/*
+ * Contract: every nonzero ISR-off count is a new record, because the driver resets the count when the owner consumes
+ * it; an ISR time later than the pass time is clamped to the pass time. Defect: the second ISR kill of a boot arrives
+ * with count 1 again and is ignored, so the owner keeps a heater command the ISR already dropped; or a future ISR
+ * time underflows the postrun interval and ends the postrun in the same pass. Why no stronger test: test_isr_record
+ * covers only the first record with an ISR time equal to the pass time.
+ */
+static void test_isr_second_record_and_future_time(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.heater_cmd);
+    in.isr_off_seq = 1u;
+    in.isr_off_us = now + 10000u;
+    now += 10000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_STALE);
+    CHECK(st.fault_seq == 1u);
+    in.isr_off_seq = 0u;
+    in.isr_off_us = 0u;
+
+    /* The operator clears the fault and heats again: the 2 s thermostat dwell, then a new 500 ms blower pre-run. */
+    breath_owner_set_enabled(&st, false, false, now);
+    breath_owner_set_enabled(&st, true, false, now);
+    now += 2000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.heater_cmd && !st.safety.latched);
+
+    /* The second ISR kill of this boot has count 1 again and must latch a new fault. */
+    in.isr_off_seq = 1u;
+    in.isr_off_us = now + 10000u;
+    now += 10000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(!st.heater_cmd && fx.heater_set && !fx.heater_on);
+    CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_STALE);
+    CHECK(st.fault_seq == 2u);
+
+    /* An ISR time later than the pass time anchors the postrun at the pass time, so the postrun keeps running. */
+    breath_owner_init(&st, 1000000u);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, 1000000u);
+    in.isr_off_seq = 0u;
+    in.isr_off_us = 0u;
+    now = 1000000u;
+    breath_owner_step(&st, &in, now, &fx);
+    now += 500000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.heater_cmd);
+    now += 10000u;
+    in.isr_off_seq = 1u;
+    in.isr_off_us = now + 5000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.postrun_active && st.postrun_start_us == now);
+    in.isr_off_seq = 0u;
+    in.isr_off_us = 0u;
+    breath_owner_step(&st, &in, now + 20000u, &fx);
+    CHECK(st.postrun_active);
+    CHECK(fx.blower_set && fx.blower_on);
+}
+
+/*
+ * Contract: Off keeps a boot-permanent driver or owner fault latched, so the next pass adds no duplicate fault and
+ * starts no new postrun. Defect: Off cleared the driver latch, the next pass re-latched it, and every Off added a
+ * fault history entry and restarted the 60 s postrun. Why no stronger test: test_off_clears_ram_fault covers only a
+ * sensor fault, which Off must clear.
+ */
+static void test_off_keeps_driver_fault(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    uint64_t now = 1000000u;
+
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    in.driver_ok = false;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_DRIVER);
+    CHECK(st.fault_seq == 1u && st.postrun_active);
+    now += 61000000u; /* The fault postrun finishes. */
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(!st.postrun_active);
+
+    breath_owner_set_enabled(&st, false, false, now);
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.safety.latched && st.safety.fault == BREATH_FAULT_DRIVER);
+    CHECK(st.fault_seq == 1u);
+    CHECK(!st.postrun_active);
+    CHECK(fx.blower_set && !fx.blower_on);
+}
+
+/*
+ * Contract: when the policy wants heat but the owner refuses admission, the owner publishes a visible hold: reason
+ * reconnect during the 5 s healthy-data wait of a bound printer, and reason rearm after a removed binding, each with
+ * the matching inhibit. Defect: the state showed the policy's heating state while the heater stayed off, so the UI
+ * offered no Re-arm action. Why no stronger test: test_report_age_60s_reconnect_5s and test_binding_removed check
+ * the heater level only, not the published state.
+ */
+static void test_admission_refusal_is_visible_hold(void)
+{
+    breath_owner_state_t st;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_effects_t fx;
+    breath_snapshot_t snap;
+    uint64_t now = 1000000u;
+
+    add_abs_print(&in);
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.policy_out.demand == BREATH_DEMAND_HEAT);
+    CHECK(st.op == BREATH_OP_HOLD && st.reason == BREATH_REASON_RECONNECT);
+    breath_owner_project(&st, NULL, now, &snap);
+    CHECK(snap.have_inhibit && snap.inhibit == BREATH_INHIBIT_CODE_RECONNECT);
+
+    in.printer.bound = false;
+    now += 20000u;
+    breath_owner_step(&st, &in, now, &fx);
+    CHECK(st.binding_block);
+    CHECK(st.policy_out.demand == BREATH_DEMAND_HEAT);
+    CHECK(st.op == BREATH_OP_HOLD && st.reason == BREATH_REASON_REARM);
+    breath_owner_project(&st, NULL, now, &snap);
+    CHECK(snap.have_inhibit && snap.inhibit == BREATH_INHIBIT_CODE_REARM);
+    CHECK(fx.heater_set && !fx.heater_on);
 }
 
 int main(void)
@@ -1375,5 +1586,9 @@ int main(void)
     RUN(test_batch_check_accepts_dry_start);
     RUN(test_batch_check_refuses_dry_start_outside_dry);
     RUN(test_batch_check_stops_at_first_refusal);
+    RUN(test_dry_start_requires_enabled);
+    RUN(test_isr_second_record_and_future_time);
+    RUN(test_off_keeps_driver_fault);
+    RUN(test_admission_refusal_is_visible_hold);
     REPORT();
 }

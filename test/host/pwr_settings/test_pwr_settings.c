@@ -341,8 +341,8 @@ static void test_diff_bits(void)
     CHECK(PWR_CHG_POWER == (1u << 6) && PWR_CHG_TOUCH == (1u << 7));
 }
 
-/* Contract: an output setting change is refused while OTA runs and passes without OTA; a non-output change
- * passes during OTA. Defect it catches: admitting an output change during an upload. Why no stronger test
+/* Contract: an output setting or countdown duration change is refused while OTA runs and passes without OTA; another
+ * change passes during OTA. Defect it catches: admitting an output or duration change during an upload. Why no stronger test
  * covers it: pwr_settings_patch is the only other validation path and it has no OTA state. */
 static void test_ota_gate(void)
 {
@@ -358,11 +358,13 @@ static void test_ota_gate(void)
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     cand = cur; cand.relay_boot = PWR_BOOT_OFF;
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
-    /* Protection limits, diagnostics fields, the countdown duration, and the Touch preference pass. */
+    cand = cur; cand.countdown_s = 600;
+    CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
+    /* Protection limits, diagnostics fields, and the Touch preference pass. */
     cand = cur; cand.protect.limit_w = 700; cand.protect.limit_s = 50; cand.protect.sustained_w = 300;
     cand.protect.sustained_min = 10; cand.protect.meter_fail_off = false;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
-    cand = cur; cand.countdown_s = 600; cand.link_priority = PWR_LINK_TOUCH;
+    cand = cur; cand.link_priority = PWR_LINK_TOUCH;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     /* An unchanged output setting at its non-default value passes. */
     cur.usb1_follow = true;
