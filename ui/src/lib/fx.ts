@@ -100,19 +100,12 @@ function tempBar(p: Profile, temp: Temp, x: number, n: number): RGB[] {
   return out;
 }
 
-/* Returns the animation rate of a speed, 1 to 100, in effect cycles per second, capped at 1 so a strobe never flashes faster than 3 Hz. */
-const rate = (speed: number): number => Math.min(1, 0.15 + (speed || 1) / 100 * 0.9);
-
-/* The chase effects, which run on the firmware animation period instead of the preview rate. */
-const CHASE_FXS: readonly Fx[] = ['chase', 'twin_chase', 'rainbow_chase'];
-
 /* Returns the firmware animation period of a speed in milliseconds, pd_fx_period_ms: 8000 ms at speed 1 down to 500 ms at speed 100
  * on an exponential curve. The rounded formula reproduces every entry of the firmware k_period_ms table. */
 export const periodMs = (speed: number): number => Math.round(8000 * (1 / 16) ** ((Math.max(1, Math.min(100, Math.round(speed) || 1)) - 1) / 99));
 
 /* Returns the effect cycles per second of an effect at a speed: one firmware period per lap for the chase effects, the preview rate for the others. */
-export const fxRate = (fx: Fx | undefined, speed: number): number =>
-  (fx && CHASE_FXS.includes(fx) ? 1000 / periodMs(speed) : rate(speed));
+export const fxRate = (_fx: Fx | undefined, speed: number): number => 1000 / periodMs(speed);
 
 /* The firmware gamma 2.2 table: index is the linear value, value is round(255 * (i/255)^2.2). */
 const GAMMA = Array.from({ length: 256 }, (_, i) => Math.round(255 * (i / 255) ** 2.2));
@@ -189,20 +182,26 @@ export function mkClock(): Clock {
   };
 }
 
-/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile effect and speed. The chase effects take one lap per firmware period. temp holds the live heater temperatures; without them the temperature effects show a 12 s demo warm-up. */
+/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile effect and speed. x counts firmware periods for every effect. temp holds the live heater temperatures; without them the temperature effects show a 12 s demo warm-up. */
 export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number, temp?: Temp): RGB[] {
   /* out: the frame; base: the main color; b: brightness factor; x: the effect position; fill: progress fill on; lit: lit LED count. */
   const out: RGB[] = [];
   const base = hex(p.color || '#ffffff');
   const b = p.brightness <= 0 ? 0 : 0.3 + 0.7 * p.brightness / 100;
   const x = pos ?? t * fxRate(p.effect, p.speed);
+  /* u: the position inside one firmware period, 0 to 1. */
+  const u = ((x % 1) + 1) % 1;
   const fill = p.fill && pct >= 0 && !TEMP_FXS.includes(p.effect);
-  const lit = Math.round(n * pct / 100);
+  /* rest: the unlit color; litQ8: the lit length in 1/256 pixel units; full: fully lit pixels; frac: the boundary fraction. */
+  const rest = hex(p.rest || '#000000');
+  const litQ8 = fill ? Math.floor((n * Math.min(100, Math.max(0, pct)) * 256) / 100) : 0;
+  const full = litQ8 >> 8;
+  const frac = (litQ8 & 255) / 256;
   /* tempFrame: the temperature bar of this effect, or null for the other effects. */
   const tempFrame = TEMP_FXS.includes(p.effect) ? tempBar(p, temp ?? demoTemp(t), x, n) : null;
   /* chaseFrame: the chase frame at the period phase of x, or null for the other effects. */
-  const chaseFrame = CHASE_FXS.includes(p.effect)
-    ? chase(base, ((x % 1) + 1) % 1, n, p.effect === 'twin_chase', p.effect === 'rainbow_chase')
+  const chaseFrame = p.effect === 'chase' || p.effect === 'twin_chase' || p.effect === 'rainbow_chase'
+    ? chase(base, u, n, p.effect === 'twin_chase', p.effect === 'rainbow_chase')
     : null;
   for (let i = 0; i < n; i++) {
     /* c: the color of LED i. */
@@ -211,12 +210,22 @@ export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number
       c = (tempFrame ?? chaseFrame!)[i];
     } else {
       switch (p.effect) {
-        case 'breathing': c = sc(base, 0.18 + 0.82 * (0.5 - 0.5 * Math.cos(2 * Math.PI * x))); break;
-        case 'strobe': c = ((x * 3) % 1) < 0.5 ? base : [0, 0, 0]; break;
-        case 'wave': c = sc(base, 0.15 + 0.85 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n * 1.6 - x)))); break;
-        case 'marquee': c = Math.floor(i / 3 - x * 6) % 2 === 0 ? base : sc(base, 0.08); break;
-        case 'color_cycle': c = hsv((x * 0.2) % 1); break;
-        case 'rainbow': c = hsv((((i / n) - x * 0.25) % 1 + 1) % 1); break;
+        case 'breathing': c = sc(base, 0.5 + 0.5 * Math.sin(2 * Math.PI * u)); break;
+        case 'strobe': {
+          /* P: the firmware period in milliseconds; F: the flash period, at least 334 ms so the bar never flashes faster than 3 Hz. */
+          const P = periodMs(p.speed), F = Math.max(334, P / 6);
+          c = (x * P) % F < 60 ? base : [0, 0, 0];
+          break;
+        }
+        case 'wave': c = sc(base, 0.5 + 0.5 * Math.sin(2 * Math.PI * (i / n - u))); break;
+        case 'marquee': {
+          /* s: the firmware shift inside the six-pixel dash pattern. */
+          const s = Math.floor(u * n) % 6;
+          c = (i + 6 - s) % 6 < 3 ? base : [0, 0, 0];
+          break;
+        }
+        case 'color_cycle': c = hsv(u); break;
+        case 'rainbow': c = hsv((((i / n) - u) % 1 + 1) % 1); break;
         case 'cylon': {
           /* L: last LED index; u: round-trip fraction; s: unfolded head path; h: head position; w: tail length; d: LEDs since the head passed i. */
           const L = n - 1, u = ((x % 1) + 1) % 1, s = u * 2 * L, h = s <= L ? s : 2 * L - s, w = Math.max(1.5, 3 * L / 31);
@@ -227,7 +236,10 @@ export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number
         default: c = base;
       }
     }
-    if (fill && i >= lit) c = hex(p.rest || '#000000');
+    if (fill) {
+      if (i > full) c = rest;
+      else if (i === full) c = blend(c, rest, 1 - frac);
+    }
     out.push(sc(c, b));
   }
   return out;

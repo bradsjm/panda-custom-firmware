@@ -341,38 +341,6 @@ static void test_diff_bits(void)
     CHECK(PWR_CHG_POWER == (1u << 6) && PWR_CHG_TOUCH == (1u << 7));
 }
 
-/* Contract: a document that names another product family is refused, while a document without foreign
- * keys passes. Defect it catches: a settings apply that accepts a foreign family's keys. Why no stronger
- * test covers it: this is the only caller of pwr_settings_reject_foreign. The checks are the boolean
- * results and the NULL-buffer safety; the error wording is not asserted. */
-static void test_family_rejection(void)
-{
-    const char *docs[] = {
-        "{\"light\":{}}", "{\"light\":null}", "{\"light\":{\"power\":true}}", "{\"source\":\"none\"}",
-        "{\"source\":null}", "{\"printer\":{}}", "{\"printer\":null}", "{\"printer\":{\"ip\":\"1.2.3.4\"}}",
-        "{\"pwr\":{},\"light\":{}}", "{\"wifi\":{},\"pwr\":{\"countdown_s\":5},\"printer\":{}}",
-    };
-    char err[96];
-    size_t i;
-    for (i = 0; i < sizeof(docs) / sizeof(docs[0]); i++) {
-        cJSON *root = J(docs[i]);
-        err[0] = '\0';
-        CHECK(!pwr_settings_reject_foreign(root, err, sizeof(err)));
-        cJSON_Delete(root);
-    }
-    /* Documents without the foreign keys pass, including unknown ones. */
-    {
-        cJSON *root = J("{\"v\":1,\"device\":{},\"wifi\":{},\"ha\":{},\"pwr\":{},\"unknown\":3}");
-        CHECK(pwr_settings_reject_foreign(root, err, sizeof(err)));
-        cJSON_Delete(root);
-    }
-    {
-        cJSON *root = J("{\"light\":{}}");
-        CHECK(!pwr_settings_reject_foreign(root, NULL, 0)); /* A NULL error buffer is safe. */
-        cJSON_Delete(root);
-    }
-}
-
 /* Contract: an output setting change is refused while OTA runs and passes without OTA; a non-output change
  * passes during OTA. Defect it catches: admitting an output change during an upload. Why no stronger test
  * covers it: pwr_settings_patch is the only other validation path and it has no OTA state. */
@@ -465,7 +433,6 @@ int main(void)
     RUN(test_no_partial_update);
     RUN(test_sparse_patch_and_roundtrip);
     RUN(test_diff_bits);
-    RUN(test_family_rejection);
     RUN(test_ota_gate);
     RUN(test_touch_preference_no_radio);
     RUN(test_migrate_reset);

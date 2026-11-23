@@ -462,8 +462,9 @@ class Mock:
     def merge(self, doc: dict) -> list:
         """Merges a partial settings document into the settings and checks each value. Returns the changed groups."""
         changed = []
-        if "pwr" in doc:
-            raise ValueError("pwr is not a setting of this product")  # The power section belongs to the power family only.
+        for key in doc:
+            if key not in LIGHT_SETTING_ROOTS:
+                raise ValueError(f"{key} is not a setting of this product")
         for g, v in doc.items():
             if g == "version":
                 continue
@@ -1019,7 +1020,8 @@ PWR_OWNER_COMMANDS = ("relay_set", "usb1_set", "follow_set", "auto_off_set", "co
 # The commands that need a boolean "on" member.
 PWR_ON_COMMANDS = ("relay_set", "usb1_set", "follow_set", "auto_off_set")
 # Root settings members of the light family, which a power build refuses by key presence.
-PWR_FOREIGN_KEYS = ("light", "source", "printer")
+LIGHT_SETTING_ROOTS = ("version", "device", "wifi", "ha", "source", "printer", "light")
+PWR_SETTING_ROOTS = ("version", "device", "wifi", "ha", "pwr")
 # The small recovery page of the safe-mode fixture. It is not the shared UI.
 PWR_SAFE_PAGE = ("<!doctype html><html><head><meta charset=utf-8><title>Panda PWR recovery</title></head><body><h1>Recovery mode</h1>"
                  "<p>The power switch started in safe mode (mock fixture). Upload a firmware file to repair it.</p>"
@@ -1246,8 +1248,8 @@ def pwr_patch(cfg: dict, doc) -> None:
         w["ap_ssid"] = pwr_text(sec, "wifi.", "ap_ssid", 33, 1, w["ap_ssid"])
         w["ap_password"] = pwr_text(sec, "wifi.", "ap_password", 64, 8, w["ap_password"], secret=True)
         w["ap_ip"] = pwr_ipv4(sec, "wifi.", "ap_ip", w["ap_ip"]) or "192.168.254.1"
-    for key in PWR_FOREIGN_KEYS:
-        if key in doc:  # Key presence decides, even for null or an empty value.
+    for key in doc:
+        if key not in PWR_SETTING_ROOTS:  # Key presence decides, even for null or an empty value.
             raise ValueError(f"{key} is not a setting of this product")
     sec = pwr_section(doc, "ha")
     if sec is not None:
@@ -2100,7 +2102,7 @@ def ws_frame(text: str) -> bytes:
 
 
 # Root settings members that a heater device refuses, checked by key presence. The heater and printer members are its own.
-HEATER_FOREIGN_KEYS = ("light", "pwr", "power", "touch")
+HEATER_SETTING_ROOTS = ("version", "device", "wifi", "ha", "source", "printer", "heater")
 # The material class policy defaults (system contract 2.2).
 HEATER_CLASSES = {"pla": (False, 35), "petg": (False, 40), "tpu": (False, 35), "abs": (True, 45), "asa": (True, 45), "pc": (True, 55),
                   "pa": (True, 50), "other": (False, 40)}
@@ -2393,9 +2395,9 @@ class HeaterMock(PowerMock):
         Returns the changed groups."""
         if not isinstance(doc, dict):
             raise ValueError("settings must be an object")
-        for key in HEATER_FOREIGN_KEYS:
-            if key in doc:
-                raise ValueError(f"the heater product has no {key} settings")
+        for key in doc:
+            if key not in HEATER_SETTING_ROOTS:
+                raise ValueError(f"{key} is not a setting of this product")
         cand = copy.deepcopy(self.cfg)
         changed = []
         if "heater" in doc:

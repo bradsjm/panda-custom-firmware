@@ -37,6 +37,7 @@
 /* ------------------------------------------------------------------------------------------ Fixed product descriptor */
 
 /** Status V1 product descriptor, the same identity as products/status/main/app_main.c. */
+static const pd_audio_hw_t k_audio = {.i2c_sda = 2, .i2c_scl = 3, .i2s_mclk = 0, .i2s_bclk = 1, .i2s_ws = 4, .i2s_din = 10};
 static const pd_product_t s_product = {
     .family = PD_FAMILY_ID_LIGHT,
     .name = "Panda Status",
@@ -52,7 +53,7 @@ static const pd_product_t s_product = {
     .led_count_default = 25,
     .fx_mask = PD_FX_MASK_STATUS,
     .ring = false,
-    .audio = true,
+    .audio = &k_audio,
     .logo = NULL,
     .fan_gpio = -1,
     .diagnostics = false,
@@ -98,6 +99,29 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
     return ESP_OK;
 }
 
+esp_err_t pd_settings_update(pd_settings_mutate_fn mutate, void *ctx, bool persist, uint32_t *changed_mask,
+                             char *err, size_t err_len)
+{
+    pd_settings_t cand; /* Candidate record that the mutator edits. */
+    char sink[96];      /* Refusal buffer when the caller passes none. */
+
+    (void)persist;
+    if (changed_mask != NULL) {
+        *changed_mask = 0;
+    }
+    if (err == NULL || err_len == 0) {
+        err = sink;
+        err_len = sizeof(sink);
+    }
+    err[0] = '\0';
+    cand = s_settings;
+    if (!mutate(&cand, ctx, err, err_len)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_settings = cand;
+    return ESP_OK;
+}
+
 esp_err_t pd_settings_reset_lighting(void)
 {
     return ESP_OK;
@@ -124,8 +148,11 @@ void pd_log_event(pd_log_level_t level, const char *fmt, ...)
     (void)fmt;
 }
 
-size_t pd_log_get(pd_event_t *out, size_t max)
+size_t pd_log_get(pd_event_t *out, size_t max, uint32_t *seq)
 {
+    if (seq != NULL) {
+        *seq = 12;
+    }
     if (max == 0) {
         return 0;
     }

@@ -128,5 +128,11 @@ void pd_fx_crossfade(pd_fx_frame_t *out, const pd_fx_frame_t *a, const pd_fx_fra
 /** Applies the gamma 2.2 table to one 8-bit channel value. */
 uint8_t pd_fx_gamma(uint8_t value);
 
+/**
+ * Scales every frame down by one common factor so the summed estimated LED current stays within
+ * budget_ma. A NULL entry is skipped. The frames keep their relative brightness and color.
+ */
+void pd_fx_limit_many(pd_fx_frame_t *const frames[], size_t count, uint16_t budget_ma);
+
 /** Scales a frame down so its estimated LED current stays within budget_ma. */
 void pd_fx_limit(pd_fx_frame_t *out, uint16_t budget_ma);

@@ -26,6 +26,16 @@ typedef struct {
 /** Largest LED count accepted by settings. */
 #define PD_LED_MAX 100
 
+/** Microphone codec pins of a product. The ES8311 answers on the I2C bus; capture uses I2S. */
+typedef struct {
+    int i2c_sda;  /**< I2C data GPIO of the codec bus. */
+    int i2c_scl;  /**< I2C clock GPIO of the codec bus. */
+    int i2s_mclk; /**< I2S master clock output to the codec. */
+    int i2s_bclk; /**< I2S bit clock output to the codec. */
+    int i2s_ws;   /**< I2S word select output to the codec. */
+    int i2s_din;  /**< I2S data input from the codec ADC. */
+} pd_audio_hw_t;
+
 /** Light mode. Order is the wire order. */
 typedef enum {
     PD_MODE_PRINTER = 0, /**< Per-state profiles follow the printer phase. Needed with a printer source (Bambu or Home Assistant). */
@@ -144,7 +154,7 @@ typedef struct {
         uint8_t brightness;           /**< Logo brightness 0..100 of full scale. Default 50. */
         uint8_t speed;                /**< Logo animation speed 1..100. Default 50. */
     } logo;                           /**< Logo light. Used and exposed only when pd_product()->logo is set. */
-    bool idle_music;                  /**< Printer mode: show the music profile instead of the idle and no-data lights. Default false. */
+    bool idle_music;                  /**< Printer mode with a live link: shows the music profile in place of the idle light. The no-data lights keep precedence. Default false. */
     bool reverse;                     /**< Reverse the strip direction. */
     uint16_t standby_min;             /**< Idle minutes before standby. 0 disables. Default 120. */
     uint16_t finish_hold_min;         /**< Finished-light hold in minutes. Default 15. */
@@ -248,7 +258,7 @@ size_t pd_ddp_frame(pd_rgb_t *out, size_t max);
  * Audio input (pd_audio.c, pd_audio_dsp.c, owner: audio). Microphone capture, sound features, diagnostics.
  * ---------------------------------------------------------------------------------------- */
 
-/** Starts the audio task. It finds the codec at boot and captures with the power on in music mode or with idle music. */
+/** Starts the audio task. It finds the codec at boot and captures only while the light shows music. */
 esp_err_t pd_audio_start(void);
 /**
  * Clears the level statistics now. A gain_db other than -1 also queues a microphone gain change
@@ -268,6 +278,12 @@ typedef struct {
 
 /** Copies the latest sound features. Lock-free for the render task; never blocks. */
 void pd_audio_level(pd_audio_level_t *out);
+/**
+ * Sets whether the light shows music now. The render task calls it every frame with the policy
+ * demand (pd_light_out_t.want_audio): capture runs only while the light shows music. Stored
+ * lock-free for the audio task; never blocks.
+ */
+void pd_audio_want(bool on);
 /**
  * Returns the microphone status for the state document: "off" (not in music mode, power off, or
  * an OTA upload runs), "running", or "failed" (the codec did not start).

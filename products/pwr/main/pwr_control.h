@@ -102,9 +102,10 @@ void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], uint32_t clie
 /**
  * Records a successful explicit settings duration write, including an unchanged value. It admits one payload-free
  * duration event; when the owner applies it, it reloads the time left from the duration in the store, so the runtime
- * can never disagree with a later or earlier duration write.
+ * can never disagree with a later or earlier duration write. It takes no value, because the owner reads the stored
+ * duration and a value captured here could contradict a newer write.
  */
-void pwr_control_countdown_duration_written(uint32_t seconds);
+void pwr_control_countdown_duration_written(void);
 /** Reports the two-second button hold: local unbind when linked or lost, bind event 0 in every other state, and
  *  no action during an active hello round (P11). The link state is read from a snapshot; this call never blocks. */
 void pwr_control_touch_bind_hold(void);

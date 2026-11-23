@@ -85,7 +85,7 @@ static cJSON *discovery(void)
 
     reset();
     CHECK(root != NULL);
-    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_LIGHT, root, &fake_settings, false));
+    CHECK(pd_ext_ha_components(root, &fake_settings, false));
     return root;
 }
 
@@ -186,7 +186,7 @@ static void test_topic_list(void)
     bool cancel = false; /* True when the cancel suffix was seen. */
 
     for (i = 0; i < 64; i++) {
-        const char *suffix = pd_ext_ha_topic(PD_EXT_HA_TOPICS_BEFORE_RESTART, i); /* Suffix under test. */
+        const char *suffix = pd_ext_ha_topic(i); /* Suffix under test. */
 
         if (suffix == NULL) {
             break;
@@ -203,7 +203,7 @@ static void test_topic_list(void)
     }
     CHECK(i == 16u);
     CHECK(pause && start && cancel);
-    CHECK(pd_ext_ha_topic(PD_EXT_HA_TOPICS_AFTER_RESTART, 0) == NULL);
+    CHECK(pd_ext_ha_topic(16) == NULL);
 }
 
 /* Contract: press topics are the stock control routes; start carries no duration and reads no settings.
@@ -356,7 +356,7 @@ static void test_state_config_duration(void)
     memset(&capture, 0, sizeof(capture));
     fake_settings.pwr.countdown_s = 4294967295u;
     fake_settings.pwr.protect.limit_w = 0.0;
-    CHECK(pd_ext_ha_state_json(root, &fake_settings, &capture));
+    CHECK(pd_ext_ha_state_json(root, &fake_settings, &capture, ""));
     config = cJSON_GetObjectItemCaseSensitive(root, "config");
     duration = cJSON_GetObjectItemCaseSensitive(config, "countdown_s");
     CHECK(cJSON_IsNumber(duration) && duration->valuedouble == 4294967295.0);

@@ -7,8 +7,8 @@
  *
  * This unit includes only standard C headers. It performs no driver call, allocation, logging, or locking.
  * It decides what the network manager must do for a bind request, and when a saved network may join in the background.
- * The power family builds this file for the whole policy. The heater family builds it for the quiet background-join
- * rule only: its network code calls pd_netpol_background_join_ok() and no Touch function.
+ * Every family builds this file and calls pd_netpol_background_join_ok(); only the power family calls the Touch
+ * functions.
  */
 #pragma once
 

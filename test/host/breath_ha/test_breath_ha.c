@@ -182,7 +182,7 @@ static void test_discovery_set(void)
     cJSON *components = cJSON_CreateObject(); /* Component map. */
 
     CHECK(components != NULL);
-    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_LIGHT, components, NULL, false));
+    CHECK(pd_ext_ha_components(components, NULL, false));
     CHECK(cJSON_GetArraySize(components) == (int)EXPECTED_COUNT);
     for (size_t i = 0; i < EXPECTED_COUNT; i++) {
         char uid[80];                                        /* Expected unique id. */
@@ -208,9 +208,7 @@ static void test_discovery_set(void)
                    strcmp(command, "panda_breath/a1b2c3d4e5f6/restart") == 0));
         }
     }
-    /* The remaining stages add nothing; the core adds the restart button itself. */
-    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_PRINTER, components, NULL, false));
-    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_IDENTIFY, components, NULL, false));
+    /* The single call adds every entity; the core adds the restart button itself. */
     CHECK(cJSON_GetArraySize(components) == (int)EXPECTED_COUNT);
     CHECK(cJSON_GetObjectItemCaseSensitive(components, "restart") == NULL);
     cJSON_Delete(components);
@@ -306,7 +304,7 @@ static void test_command_templates(void)
 
     test_reset();
     CHECK(components != NULL);
-    CHECK(pd_ext_ha_components(PD_EXT_HA_COMPONENTS_LIGHT, components, NULL, false));
+    CHECK(pd_ext_ha_components(components, NULL, false));
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         cJSON *cfg = cJSON_Duplicate(cJSON_GetObjectItemCaseSensitive(components, cases[i].key), 1); /* Copy. */
         const char *tpl;                       /* Template or button payload. */
@@ -443,7 +441,7 @@ static void test_state_document(void)
     capture.snapshot = snapshot;
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(pd_ext_ha_state_json(root, &settings, &capture));
+    CHECK(pd_ext_ha_state_json(root, &settings, &capture, ""));
     CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "work_on")));
     CHECK(strcmp(str_member(root, "printer_sn"), "01P00A3B1234567") == 0);
     CHECK(cJSON_GetObjectItemCaseSensitive(root, "printer_bind")->valuedouble == 1);
@@ -474,7 +472,7 @@ static void test_state_document(void)
     settings.printer.pr_serial[0] = '\0';
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(pd_ext_ha_state_json(root, &settings, &capture));
+    CHECK(pd_ext_ha_state_json(root, &settings, &capture, ""));
     CHECK(cJSON_GetObjectItemCaseSensitive(root, "printer_bind")->valuedouble == 0);
     CHECK(strcmp(str_member(root, "printer_sn"), "") == 0);
     cJSON_Delete(root);
@@ -510,7 +508,7 @@ static void test_printer_object(void)
     capture.relay = relay;
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(pd_ext_ha_printer_json(root, &settings, &capture, ""));
+    CHECK(pd_ext_ha_state_json(root, &settings, &capture, ""));
     node = cJSON_GetObjectItemCaseSensitive(root, "printer");
     CHECK(cJSON_IsObject(node));
     CHECK(strcmp(str_member(node, "link"), "live") == 0);
@@ -571,10 +569,9 @@ static void test_command_adapter(void)
  * one. Why no stronger test: the core topic table is the only reader. */
 static void test_topics(void)
 {
-    CHECK(pd_ext_ha_topic(PD_EXT_HA_TOPICS_BEFORE_RESTART, 0) != NULL);
-    CHECK(strcmp(pd_ext_ha_topic(PD_EXT_HA_TOPICS_BEFORE_RESTART, 0), "/command") == 0);
-    CHECK(pd_ext_ha_topic(PD_EXT_HA_TOPICS_BEFORE_RESTART, 1) == NULL);
-    CHECK(pd_ext_ha_topic(PD_EXT_HA_TOPICS_AFTER_RESTART, 0) == NULL);
+    CHECK(pd_ext_ha_topic(0) != NULL);
+    CHECK(strcmp(pd_ext_ha_topic(0), "/command") == 0);
+    CHECK(pd_ext_ha_topic(1) == NULL);
 }
 
 int main(void)

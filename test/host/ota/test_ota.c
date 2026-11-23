@@ -9,8 +9,9 @@
  *
  * Contract: the image magic and the project field are checked before the chip fields; a project must equal the own
  * name or a stock name exactly, so a longer name with a stock prefix is refused; a C2 device accepts a chip id 0x000c
- * only, and the device revision must lie between the image minimum and maximum, where 0 and 0xffff mean no bound; the
- * light-family call keeps the old acceptance and accepts any chip id.
+ * only, and the device revision must lie between the image minimum and maximum, where 0 and 0xffff mean no bound; a
+ * call with no chip, or with PD_OTA_CHIP_ANY, keeps the old acceptance and accepts any chip id. No product passes
+ * PD_OTA_CHIP_ANY now: every family checks the chip id of its build target.
  * Defect that makes the tests fail: a prefix match, an ignored chip id, or an ignored revision range lets a foreign or
  * incompatible image overwrite the running firmware, and a device whose other slot holds another product can no
  * longer return to stock over Wi-Fi.
@@ -111,8 +112,8 @@ static void test_power(void) {
     CHECK(!pd_ota_check_head_ex(h, sizeof(h), own, stock, alt, &c2, err, sizeof(err)));
 }
 
-// Checks the stock name matcher and that the light family call keeps its old acceptance.
-// Test justification. Contract: pd_ota_check.h pd_ota_is_stock() and the light-family wrapper. Defect that fails the
+// Checks the stock name matcher and that a call with no chip keeps its old acceptance.
+// Test justification. Contract: pd_ota_check.h pd_ota_is_stock() and the plain wrapper. Defect that fails the
 // test: the matcher accepts a prefix or an empty name, or the wrapper applies a chip rule it never had. No stronger
 // test: the power case uses the extended call. The assertions are match and accept or refuse results.
 static void test_light_and_matcher(void) {
@@ -130,7 +131,7 @@ static void test_light_and_matcher(void) {
     CHECK(!pd_ota_is_stock(NULL, "panda_status", NULL));
     CHECK(!pd_ota_is_stock("", "panda_status", NULL));
 
-    // Light call without alias and chip: the old function keeps its acceptance and any chip id is accepted.
+    // Plain call without alias and chip: the old function keeps its acceptance and any chip id is accepted.
     make_head(h, "panda_breath", 12);
     set_chip(h, 0x0001, 0, 0);
     CHECK(!pd_ota_check_head(h, sizeof(h), "panda_status_open", "panda_status", old_err, sizeof(old_err)));

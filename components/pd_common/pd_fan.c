@@ -5,44 +5,35 @@
 /**
  * Part-cooling fan speed from the PWM line (GPIO input, any-edge interrupt).
  *
- * The fan line carries a 200 Hz PWM signal. The interrupt handler does constant work per edge: it
- * stamps the time, tracks the high time and the period, and stores the duty in percent. The render
- * task reads the value through pd_fan_percent(). A line without an edge for 50 ms or more is steady:
- * 0 percent when low, 100 percent when high. See pd.h "Local fan speed".
+ * The fan line carries a 200 Hz PWM signal. This module owns the GPIO and the interrupt; the measurement
+ * itself is the pure pd_fan_logic.c unit. The interrupt handler stamps the edge into the shared state under
+ * s_mux, and the render task reads the duty through pd_fan_percent(). A line without an edge for 50 ms or
+ * more is steady: 0 percent when low, 100 percent when high. See pd.h "Local fan speed".
  */
 #include "pd.h"
 
 #include "driver/gpio.h"
-#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 
+#include "pd_fan_logic.h"
+
 /** Log tag for this module. */
 static const char *TAG = "ps_fan";
 
-/** Time without an edge in microseconds after which the line counts as steady, 50 ms. */
-#define PD_FAN_STEADY_US 50000
-
-/** Protects the edge state below. The interrupt handler writes it and pd_fan_percent() reads it. */
+/** Protects s_fan. The interrupt handler writes it and pd_fan_percent() reads it. */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 /** True after pd_fan_start() armed the interrupt. */
 static volatile bool s_started;
-/** Line level after the last edge: 1 high, 0 low. Protected by s_mux. */
-static int s_level;
-/** esp_timer time in microseconds of the last edge. Protected by s_mux. */
-static int64_t s_last_edge_us;
-/** esp_timer time in microseconds of the last rising edge, 0 when none yet. Protected by s_mux. */
-static int64_t s_rise_us;
-/** High time in microseconds of the cycle that began at s_rise_us. Valid when s_high_ok is true. Protected by s_mux. */
-static int64_t s_high_us;
-/** True when s_high_us holds the falling edge of the running cycle. Protected by s_mux. */
-static bool s_high_ok;
-/** Latest measured duty 0..100, or -1 when no cycle was measured yet. Protected by s_mux. */
-static int s_pct = -1;
+/** Edge state of the fan line. Protected by s_mux. */
+static pd_fan_state_t s_fan;
 
-/** Handles one edge of the fan line. Constant work: no loops, no logging, no blocking calls. */
-static void IRAM_ATTR fan_isr(void *arg)
+/**
+ * Handles one edge of the fan line. The ISR service is installed without ESP_INTR_FLAG_IRAM, so this
+ * handler and pd_fan_logic.c may run from flash.
+ */
+static void fan_isr(void *arg)
 {
     /* The interrupt time in microseconds. */
     int64_t now = esp_timer_get_time();
@@ -50,31 +41,7 @@ static void IRAM_ATTR fan_isr(void *arg)
     int level = gpio_get_level((gpio_num_t)(intptr_t)arg);
 
     portENTER_CRITICAL_ISR(&s_mux);
-    /* A gap of 50 ms or more ends a steady phase: the old cycle data no longer applies, and the duty continues from the steady value. */
-    if (now - s_last_edge_us >= PD_FAN_STEADY_US) {
-        s_pct = s_level ? 100 : 0;
-        s_rise_us = 0;
-        s_high_ok = false;
-    }
-    if (level) {
-        /* Rising edge: the cycle since the previous rising edge is complete. */
-        if (s_rise_us != 0 && s_high_ok) {
-            /* Period of the completed cycle in microseconds. */
-            int64_t period = now - s_rise_us;
-
-            if (period > 0 && period < PD_FAN_STEADY_US && s_high_us <= period) {
-                s_pct = (int)((100 * s_high_us + period / 2) / period);
-            }
-        }
-        s_rise_us = now;
-        s_high_ok = false;
-    } else if (s_rise_us != 0) {
-        /* Falling edge: the high time of the running cycle ends here. */
-        s_high_us = now - s_rise_us;
-        s_high_ok = true;
-    }
-    s_level = level;
-    s_last_edge_us = now;
+    pd_fan_edge(&s_fan, level, now);
     portEXIT_CRITICAL_ISR(&s_mux);
 }
 
@@ -113,11 +80,7 @@ esp_err_t pd_fan_start(void)
     }
     /* The state before the first edge: the current level, stamped now. */
     portENTER_CRITICAL(&s_mux);
-    s_level = gpio_get_level((gpio_num_t)gpio);
-    s_last_edge_us = esp_timer_get_time();
-    s_rise_us = 0;
-    s_high_ok = false;
-    s_pct = -1;
+    pd_fan_reset(&s_fan, gpio_get_level((gpio_num_t)gpio), esp_timer_get_time());
     portEXIT_CRITICAL(&s_mux);
     err = gpio_isr_handler_add((gpio_num_t)gpio, fan_isr, (void *)(intptr_t)gpio);
     if (err != ESP_OK) {
@@ -134,20 +97,12 @@ int pd_fan_percent(void)
 {
     /* Result: 0..100, or -1. */
     int pct;
-    /* The current time in microseconds. */
-    int64_t now;
 
     if (!s_started) {
         return -1;
     }
-    now = esp_timer_get_time();
     portENTER_CRITICAL(&s_mux);
-    if (now - s_last_edge_us >= PD_FAN_STEADY_US) {
-        /* A steady line: the level is the duty. */
-        pct = s_level ? 100 : 0;
-    } else {
-        pct = s_pct;
-    }
+    pct = pd_fan_read(&s_fan, esp_timer_get_time());
     portEXIT_CRITICAL(&s_mux);
     return pct;
 }

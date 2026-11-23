@@ -22,10 +22,10 @@
 /** Sets s to the factory defaults of the "pwr" section. */
 void pwr_settings_defaults(pwr_settings_t *s);
 /**
- * BEFORE_HA stage: rejects the root members of the other family ("light", "source", "printer"), even when
- * null or empty. Does no I/O. Returns false and fills err on a rejected member.
+ * Returns true when name is a settings root member that the power family owns. The only such member is
+ * "pwr"; every other root member belongs to the core or to another family and is refused.
  */
-bool pwr_settings_reject_foreign(const cJSON *root, char *err, size_t err_len);
+bool pwr_settings_root(const char *name);
 /**
  * AFTER_HA stage: applies the "pwr" member of a settings patch to s. The change is atomic: on any error s
  * stays unchanged. An absent member keeps s. Returns false and fills err on a rejected value.

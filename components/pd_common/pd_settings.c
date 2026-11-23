@@ -56,6 +56,23 @@ static pd_settings_t s_cur;
 static uint32_t s_version;
 /** True when s_cur differs from the flash record. Guarded by s_wr. */
 static bool s_dirty;
+/**
+ * Scratch record of the running writer: a copy of the current record, with its patch or typed change.
+ * Guarded by s_wr, so only one writer uses it at a time. It is static because a record is too large
+ * for a task stack.
+ */
+static pd_settings_t s_cand;
+/**
+ * Settings before the patch of patch_settings(), which the extension source rules compare against.
+ * Guarded by s_wr. Every patch_settings() caller holds s_wr, or is pd_settings_init().
+ */
+static pd_settings_t s_before;
+/**
+ * Factory defaults that record_tree() prunes against, the base of the load path. Guarded by s_wr.
+ * Every record_tree() caller (serialize_record() from commit_candidate(), pd_settings_flush(), and
+ * pd_settings_init()) holds s_wr.
+ */
+static pd_settings_t s_defs;
 
 /** Wire names of the hotspot modes, indexed by pd_ap_mode_t. */
 static const char *const s_ap_modes[] = {"auto", "always", "off"};
@@ -196,10 +213,19 @@ static bool patch_settings(pd_settings_t *s, const cJSON *root, char *err, size_
     const cJSON *sec = NULL;    /* Current section. */
     int ver = 0;                /* Schema version of the document. */
     bool found = false;         /* True when the version member exists. */
-    pd_settings_t before = *s;  /* Settings before the patch, for the extension source rules. */
 
+    s_before = *s; /* Settings before the patch, for the extension source rules. */
     if (!cJSON_IsObject(root)) {
         return pd_codec_bad(&ve, "Settings must be a JSON object");
+    }
+    /* Only the core members and the members of this product family are accepted at the root. */
+    for (const cJSON *child = root->child; child != NULL; child = child->next) {
+        if (child->string == NULL ||
+            (strcmp(child->string, "version") != 0 && strcmp(child->string, "device") != 0 &&
+             strcmp(child->string, "wifi") != 0 && strcmp(child->string, "ha") != 0 &&
+             !pd_ext_settings_root(child->string))) {
+            return pd_codec_bad(&ve, "%s is not a setting of this product", child->string != NULL ? child->string : "");
+        }
     }
     if (!pd_codec_rd_int(root, "", "version", 0, 100000, &ver, &found, &ve)) {
         return false;
@@ -211,16 +237,13 @@ static bool patch_settings(pd_settings_t *s, const cJSON *root, char *err, size_
         !pd_codec_rd_section(root, "wifi", &sec, &ve) || !patch_wifi(s, sec, &ve)) {
         return false;
     }
-    if (!pd_ext_settings_patch(PD_EXT_SETTINGS_BEFORE_HA, s, &before, root, load, err, err_len)) {
-        return false;
-    }
     if (!pd_codec_rd_section(root, "ha", &sec, &ve) || !patch_ha(s, sec, &ve)) {
         return false;
     }
     if (s->ha_enabled && s->ha_host[0] == '\0') {
         return pd_codec_bad(&ve, "ha.host is needed when Home Assistant is enabled");
     }
-    if (!pd_ext_settings_patch(PD_EXT_SETTINGS_AFTER_HA, s, &before, root, load, err, err_len)) {
+    if (!pd_ext_settings_patch(s, &s_before, root, load, err, err_len)) {
         return false;
     }
     s->version = PD_SETTINGS_VERSION;
@@ -255,15 +278,13 @@ static cJSON *settings_tree(const pd_settings_t *s, bool credentials)
          pd_codec_add_secret(wifi, "ap_password", s->ap_pass, credentials) &&
          cJSON_AddStringToObject(wifi, "ap_ip", s->ap_ip);
 
-    ok = ok && pd_ext_settings_json(PD_EXT_SETTINGS_BEFORE_HA, root, s, credentials);
-
     ha = cJSON_AddObjectToObject(root, "ha");
     ok = ok && ha != NULL && cJSON_AddBoolToObject(ha, "enabled", s->ha_enabled) &&
          cJSON_AddStringToObject(ha, "host", s->ha_host) && cJSON_AddNumberToObject(ha, "port", s->ha_port) &&
          cJSON_AddStringToObject(ha, "user", s->ha_user) && pd_codec_add_secret(ha, "password", s->ha_pass, credentials) &&
          cJSON_AddBoolToObject(ha, "discovery", s->ha_discovery);
 
-    ok = ok && pd_ext_settings_json(PD_EXT_SETTINGS_AFTER_HA, root, s, credentials);
+    ok = ok && pd_ext_settings_json(root, s, credentials);
     if (!ok) {
         cJSON_Delete(root);
         return NULL;
@@ -318,13 +339,12 @@ static void prune_defaults(cJSON *node, const cJSON *defs)
  */
 static cJSON *record_tree(const pd_settings_t *s)
 {
-    pd_settings_t defs; /* Factory defaults, the base of the load path. */
-    cJSON *root;        /* Sparse record. */
-    cJSON *base;        /* Default settings document. */
+    cJSON *root; /* Sparse record. */
+    cJSON *base; /* Default settings document. */
 
-    pd_settings_defaults(&defs);
+    pd_settings_defaults(&s_defs);
     root = settings_tree(s, true);
-    base = settings_tree(&defs, true);
+    base = settings_tree(&s_defs, true);
     if (root == NULL || base == NULL) {
         cJSON_Delete(root);
         cJSON_Delete(base);
@@ -399,20 +419,15 @@ static esp_err_t nvs_save(const char *text)
  * Validates, saves, and commits a candidate record. The caller holds s_wr. With sized the record is serialized and
  * checked against PD_RECORD_MAX; a typed change skips both because it changes no string member. With persist the
  * record is written to flash before it becomes current. Sets *mask to the changed groups. Leaves the current record
- * untouched on any failure.
+ * untouched on any failure. s_cur is stable without s_lock because every writer holds s_wr.
  */
 static esp_err_t commit_candidate(const pd_settings_t *cand, bool persist, bool sized, uint32_t *mask, char *err,
                                   size_t err_len)
 {
-    pd_settings_t old;  /* Copy of the current record. */
     char *text = NULL;  /* Candidate record as JSON, NULL for a typed change. */
     esp_err_t res = ESP_OK; /* Result of the save. */
 
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    old = s_cur;
-    xSemaphoreGive(s_lock);
-
-    *mask = diff_mask(&old, cand);
+    *mask = diff_mask(&s_cur, cand);
     if (sized) {
         text = serialize_record(cand);
         if (text == NULL) {
@@ -462,7 +477,6 @@ static esp_err_t commit_candidate(const pd_settings_t *cand, bool persist, bool 
 
 esp_err_t pd_settings_init(void)
 {
-    pd_settings_t loaded;    /* Record read from flash, or defaults. */
     nvs_handle_t h;          /* NVS handle of the namespace. */
     size_t size = 0;         /* Size of the stored text. */
     char *text = NULL;       /* Stored text. */
@@ -480,7 +494,9 @@ esp_err_t pd_settings_init(void)
         ESP_LOGE(TAG, "cannot create the settings locks");
         return ESP_ERR_NO_MEM;
     }
-    pd_settings_defaults(&loaded);
+    /* Init is the first writer: hold s_wr so its scratch record is the only writer of the store. */
+    xSemaphoreTake(s_wr, portMAX_DELAY);
+    pd_settings_defaults(&s_cand);
 
     err = nvs_open(PD_NVS_NS, NVS_READONLY, &h);
     if (err == ESP_OK) {
@@ -494,12 +510,12 @@ esp_err_t pd_settings_init(void)
         nvs_close(h);
     }
     if (root != NULL) {
-        if (!patch_settings(&loaded, root, msg, sizeof(msg), true)) {
+        if (!patch_settings(&s_cand, root, msg, sizeof(msg), true)) {
             ESP_LOGE(TAG, "stored settings are invalid (%s), using defaults", msg);
-            pd_settings_defaults(&loaded);
+            pd_settings_defaults(&s_cand);
         } else {
             ESP_LOGI(TAG, "settings loaded");
-            migrated = pd_ext_settings_migrate(&loaded);
+            migrated = pd_ext_settings_migrate(&s_cand);
         }
         cJSON_Delete(root);
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
@@ -508,11 +524,11 @@ esp_err_t pd_settings_init(void)
         ESP_LOGW(TAG, "stored settings not usable (%s), using defaults", esp_err_to_name(err));
     }
     free(text);
-    s_cur = loaded;
+    s_cur = s_cand;
     s_version = 1;
     if (migrated) {
         /* Save the migrated record once, so the next start finds a valid pair. A failed write is retried by the next flush. */
-        char *rec = serialize_record(&loaded); /* Migrated sparse record. */
+        char *rec = serialize_record(&s_cand); /* Migrated sparse record. */
 
         ESP_LOGI(TAG, "light mode migrated to fit the source");
         if (rec == NULL || strlen(rec) >= PD_RECORD_MAX || nvs_save(rec) != ESP_OK) {
@@ -520,6 +536,7 @@ esp_err_t pd_settings_init(void)
         }
         free(rec);
     }
+    xSemaphoreGive(s_wr);
     return ESP_OK;
 }
 
@@ -555,7 +572,6 @@ uint32_t pd_settings_version(void)
 static esp_err_t apply_json(const char *json, size_t len, bool persist, TickType_t wait, uint32_t *changed_mask,
                             char *err, size_t err_len)
 {
-    pd_settings_t cand;      /* Candidate record: copy of the current one plus the patch. */
     cJSON *root;             /* Parsed patch. */
     uint32_t mask = 0;       /* Changed groups. */
     esp_err_t res;           /* Result of the commit. */
@@ -590,8 +606,8 @@ static esp_err_t apply_json(const char *json, size_t len, bool persist, TickType
         snprintf(err, err_len, "Settings are busy");
         return ESP_ERR_TIMEOUT;
     }
-    pd_settings_get(&cand);
-    if (!patch_settings(&cand, root, err, err_len, false)) {
+    pd_settings_get(&s_cand);
+    if (!patch_settings(&s_cand, root, err, err_len, false)) {
         xSemaphoreGive(s_wr);
         cJSON_Delete(root);
         return ESP_ERR_INVALID_ARG;
@@ -599,13 +615,13 @@ static esp_err_t apply_json(const char *json, size_t len, bool persist, TickType
     cJSON_Delete(root);
 #ifdef PD_FAMILY_POWER
     /* The owner gate decides before any write. The token excludes an OTA start until the commit ends. */
-    res = pd_ext_settings_admit(&s_cur, &cand, err, err_len); /* s_cur is stable: every writer holds s_wr. */
+    res = pd_ext_settings_admit(&s_cur, &s_cand, err, err_len); /* s_cur is stable: every writer holds s_wr. */
     if (res != ESP_OK) {
         xSemaphoreGive(s_wr);
         return res;
     }
 #endif
-    res = commit_candidate(&cand, persist, true, &mask, err, err_len);
+    res = commit_candidate(&s_cand, persist, true, &mask, err, err_len);
 #ifdef PD_FAMILY_POWER
     pd_ext_settings_release();
 #endif
@@ -618,7 +634,9 @@ static esp_err_t apply_json(const char *json, size_t len, bool persist, TickType
             }
             pd_settings_changed(mask);
         }
-        pd_ext_settings_applied(intent, &cand); /* The extension reports an unchanged explicit write itself. */
+        /* After the release: the power hook can wait for an owner queue slot, and s_cand then belongs to
+         * the next writer, so the hook receives the intent only. It reports an unchanged explicit write itself. */
+        pd_ext_settings_applied(intent);
     }
     return res;
 }
@@ -629,13 +647,12 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
     return apply_json(json, len, persist, portMAX_DELAY, changed_mask, err, err_len);
 }
 
-esp_err_t pd_settings_update(void (*mutate)(pd_settings_t *cand, void *ctx), void *ctx, bool persist,
-                             uint32_t *changed_mask)
+esp_err_t pd_settings_update(pd_settings_mutate_fn mutate, void *ctx, bool persist, uint32_t *changed_mask,
+                             char *err, size_t err_len)
 {
-    pd_settings_t cand;  /* Candidate record: copy of the current one with the typed change. */
-    uint32_t mask = 0;   /* Changed groups. */
-    esp_err_t res;       /* Result of the gate or the commit. */
-    char err[96];        /* Validation message, only logged by the admission hook. */
+    uint32_t mask = 0;      /* Changed groups. */
+    esp_err_t res;          /* Result of the gate or the commit. */
+    char internal[96];      /* Message sink when the caller passes no buffer. */
 
     if (changed_mask != NULL) {
         *changed_mask = 0;
@@ -643,18 +660,25 @@ esp_err_t pd_settings_update(void (*mutate)(pd_settings_t *cand, void *ctx), voi
     if (s_lock == NULL || mutate == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (err == NULL || err_len == 0) {
+        err = internal;
+        err_len = sizeof(internal);
+    }
     err[0] = '\0';
     xSemaphoreTake(s_wr, portMAX_DELAY);
-    pd_settings_get(&cand);
-    mutate(&cand, ctx);
+    pd_settings_get(&s_cand);
+    if (!mutate(&s_cand, ctx, err, err_len)) {
+        xSemaphoreGive(s_wr); /* The candidate is scratch, so a refusal changes nothing. */
+        return ESP_ERR_INVALID_ARG;
+    }
 #ifdef PD_FAMILY_POWER
-    res = pd_ext_settings_admit(&s_cur, &cand, err, sizeof(err)); /* The owner gate runs before any write. */
+    res = pd_ext_settings_admit(&s_cur, &s_cand, err, err_len); /* The owner gate runs before any write. */
     if (res != ESP_OK) {
         xSemaphoreGive(s_wr);
         return res;
     }
 #endif
-    res = commit_candidate(&cand, persist, true, &mask, err, sizeof(err));
+    res = commit_candidate(&s_cand, persist, true, &mask, err, err_len);
 #ifdef PD_FAMILY_POWER
     pd_ext_settings_release();
 #endif
@@ -670,10 +694,8 @@ esp_err_t pd_settings_update(void (*mutate)(pd_settings_t *cand, void *ctx), voi
     return res;
 }
 
-esp_err_t pd_settings_try_update(void (*mutate)(pd_settings_t *cand, void *ctx), void *ctx,
-                                 uint32_t *changed_mask)
+esp_err_t pd_settings_try_update(pd_settings_mutate_fn mutate, void *ctx, uint32_t *changed_mask)
 {
-    pd_settings_t cand;  /* Candidate record: copy of the current one with the typed change. */
     uint32_t mask = 0;   /* Changed groups. */
     esp_err_t res;       /* Result of the gate or the commit. */
     char err[96];        /* Validation message, only logged by the admission hook. */
@@ -689,16 +711,19 @@ esp_err_t pd_settings_try_update(void (*mutate)(pd_settings_t *cand, void *ctx),
         return ESP_ERR_TIMEOUT;
     }
     err[0] = '\0';
-    pd_settings_get(&cand);
-    mutate(&cand, ctx);
+    pd_settings_get(&s_cand);
+    if (!mutate(&s_cand, ctx, err, sizeof(err))) {
+        xSemaphoreGive(s_wr); /* The candidate is scratch, so a refusal changes nothing. */
+        return ESP_ERR_INVALID_ARG;
+    }
 #ifdef PD_FAMILY_POWER
-    res = pd_ext_settings_admit(&s_cur, &cand, err, sizeof(err)); /* The owner gate runs before any write. */
+    res = pd_ext_settings_admit(&s_cur, &s_cand, err, sizeof(err)); /* The owner gate runs before any write. */
     if (res != ESP_OK) {
         xSemaphoreGive(s_wr);
         return res;
     }
 #endif
-    res = commit_candidate(&cand, false, false, &mask, err, sizeof(err));
+    res = commit_candidate(&s_cand, false, false, &mask, err, sizeof(err));
 #ifdef PD_FAMILY_POWER
     pd_ext_settings_release();
 #endif
@@ -717,7 +742,6 @@ esp_err_t pd_settings_try_update(void (*mutate)(pd_settings_t *cand, void *ctx),
 #ifdef PD_FAMILY_POWER
 esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password, bool *applied)
 {
-    pd_settings_t cand;      /* Candidate record: copy of the current one plus the network. */
     cJSON *root;             /* Patch document. */
     cJSON *wifi;             /* The "wifi" section of the patch. */
     uint32_t mask = 0;       /* Changed groups. */
@@ -739,25 +763,25 @@ esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password
     }
     err[0] = '\0';
     xSemaphoreTake(s_wr, portMAX_DELAY);
-    pd_settings_get(&cand);
-    if (cand.sta_ssid[0] != '\0') {
+    pd_settings_get(&s_cand);
+    if (s_cand.sta_ssid[0] != '\0') {
         xSemaphoreGive(s_wr); /* A network exists: nothing changes. */
         cJSON_Delete(root);
         return ESP_OK;
     }
-    if (!patch_settings(&cand, root, err, sizeof(err), false)) {
+    if (!patch_settings(&s_cand, root, err, sizeof(err), false)) {
         xSemaphoreGive(s_wr);
         cJSON_Delete(root);
         ESP_LOGW(TAG, "offered network not saved: %s", err);
         return ESP_ERR_INVALID_ARG;
     }
     cJSON_Delete(root);
-    res = pd_ext_settings_admit(&s_cur, &cand, err, sizeof(err)); /* s_cur is stable: every writer holds s_wr. */
+    res = pd_ext_settings_admit(&s_cur, &s_cand, err, sizeof(err)); /* s_cur is stable: every writer holds s_wr. */
     if (res != ESP_OK) {
         xSemaphoreGive(s_wr);
         return res;
     }
-    res = commit_candidate(&cand, true, true, &mask, err, sizeof(err));
+    res = commit_candidate(&s_cand, true, true, &mask, err, sizeof(err));
     pd_ext_settings_release();
     xSemaphoreGive(s_wr);
     if (res == ESP_OK && mask != 0) {
@@ -780,7 +804,6 @@ char *pd_settings_to_json(bool credentials)
 
 esp_err_t pd_settings_flush(void)
 {
-    pd_settings_t snap;  /* Snapshot of the current settings. */
     char *text;          /* Record text. */
     esp_err_t res = ESP_OK; /* Result of the save. */
 
@@ -789,8 +812,8 @@ esp_err_t pd_settings_flush(void)
     }
     xSemaphoreTake(s_wr, portMAX_DELAY);
     if (s_dirty) {
-        pd_settings_get(&snap);
-        text = serialize_record(&snap);
+        pd_settings_get(&s_cand);
+        text = serialize_record(&s_cand);
         if (text == NULL) {
             res = ESP_ERR_NO_MEM;
         } else {
@@ -808,7 +831,6 @@ esp_err_t pd_settings_flush(void)
 #ifdef PD_FAMILY_LIGHT
 esp_err_t pd_settings_reset_lighting(void)
 {
-    pd_settings_t cand;  /* Candidate record with default light settings. */
     uint32_t mask = 0;   /* Changed groups. */
     esp_err_t res;       /* Result of the commit. */
     char msg[96];        /* Error message, only logged. */
@@ -817,10 +839,10 @@ esp_err_t pd_settings_reset_lighting(void)
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_wr, portMAX_DELAY);
-    pd_settings_get(&cand);
-    pd_ext_settings_reset(&cand);
+    pd_settings_get(&s_cand);
+    pd_ext_settings_reset(&s_cand);
     msg[0] = '\0';
-    res = commit_candidate(&cand, true, true, &mask, msg, sizeof(msg));
+    res = commit_candidate(&s_cand, true, true, &mask, msg, sizeof(msg));
     xSemaphoreGive(s_wr);
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "lighting reset failed: %s", msg);
@@ -835,7 +857,6 @@ esp_err_t pd_settings_factory_reset(void)
 {
     nvs_handle_t h;        /* NVS handle of the namespace. */
     esp_err_t err;         /* Result of the NVS calls. */
-    pd_settings_t defs;    /* Default record. */
 #ifdef PD_FAMILY_POWER
     char msg[96];          /* Refusal text of the owner gate, only logged. */
 #endif
@@ -844,10 +865,10 @@ esp_err_t pd_settings_factory_reset(void)
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_wr, portMAX_DELAY);
-    pd_settings_defaults(&defs);
+    pd_settings_defaults(&s_defs);
 #ifdef PD_FAMILY_POWER
     /* The defaults can change an output setting, so the owner gate decides first. The token lasts to the end of the reset. */
-    err = pd_ext_settings_admit(&s_cur, &defs, msg, sizeof(msg)); /* s_cur is stable: every writer holds s_wr. */
+    err = pd_ext_settings_admit(&s_cur, &s_defs, msg, sizeof(msg)); /* s_cur is stable: every writer holds s_wr. */
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "factory reset refused: %s", msg);
         xSemaphoreGive(s_wr);
@@ -856,24 +877,13 @@ esp_err_t pd_settings_factory_reset(void)
 #endif
     err = nvs_open(PD_NVS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
-#ifdef PD_FAMILY_POWER
-        /* The power records (relay_last, energy, protect_trip, touch_peer) live in the same namespace. A factory reset must not
-         * clear a protection lockout or the energy total, so it deletes the settings record only. */
+        /* The same namespace also holds the boot guard boot history ("boots") and, on power, the relay and energy
+         * records. A factory reset must keep the boot history, a protection lockout, and the energy total, so it
+         * deletes the settings record only. */
         err = nvs_erase_key(h, PD_NVS_KEY);
         if (err == ESP_ERR_NVS_NOT_FOUND) {
             err = ESP_OK;
         }
-#elif defined(PD_FAMILY_HEATER)
-        /* The boot guard keeps its boot history in the same namespace. A factory reset must keep that history, so it deletes the
-         * settings record only. */
-        err = nvs_erase_key(h, PD_NVS_KEY);
-        if (err == ESP_ERR_NVS_NOT_FOUND) {
-            err = ESP_OK;
-        }
-#else
-        /* Only the namespace "psfw" is erased. The stock namespace is never opened. */
-        err = nvs_erase_all(h);
-#endif
         if (err == ESP_OK) {
             err = nvs_commit(h);
         }
@@ -881,7 +891,7 @@ esp_err_t pd_settings_factory_reset(void)
     }
     if (err == ESP_OK) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        s_cur = defs;
+        s_cur = s_defs;
         s_version++;
         xSemaphoreGive(s_lock);
         s_dirty = false;
@@ -901,7 +911,6 @@ esp_err_t pd_settings_factory_reset(void)
 #if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
 esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip)
 {
-    pd_settings_t cand;  /* Candidate record with the new printer IP. */
     uint32_t mask = 0;   /* Changed groups. */
     bool changed = false; /* True when the extension changed the candidate. */
     esp_err_t res;       /* Result of the hook or the commit. */
@@ -911,15 +920,15 @@ esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip)
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_wr, portMAX_DELAY);
-    pd_settings_get(&cand);
+    pd_settings_get(&s_cand);
     /* The record may have changed since SSDP matched the printer, so the extension checks it under the writer lock. */
-    res = pd_ext_settings_printer_ip(&cand, serial, ip, &changed);
+    res = pd_ext_settings_printer_ip(&s_cand, serial, ip, &changed);
     if (res != ESP_OK || !changed) {
         xSemaphoreGive(s_wr);
         return res;
     }
     msg[0] = '\0';
-    res = commit_candidate(&cand, true, true, &mask, msg, sizeof(msg));
+    res = commit_candidate(&s_cand, true, true, &mask, msg, sizeof(msg));
     xSemaphoreGive(s_wr);
     if (res != ESP_OK) {
         ESP_LOGE(TAG, "printer IP not saved: %s", msg);

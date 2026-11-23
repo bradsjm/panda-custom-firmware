@@ -385,10 +385,13 @@ static breath_result_t execute_filter_reset(uint64_t now_us)
  * then commit the settings in RAM, then commit the scratch owner state. A refusal at any step applies nothing.
  * Owner task only.
  */
-/** Typed mutation of one change for pd_settings_try_update(). ctx is the breath_change_t. */
-static void change_mutate(pd_settings_t *cand, void *ctx)
+/**
+ * Typed mutation of one change for pd_settings_try_update(). ctx is the breath_change_t. It returns false with
+ * err set when the heater codec refuses the change, so nothing is committed.
+ */
+static bool change_mutate(pd_settings_t *cand, void *ctx, char *err, size_t err_len)
 {
-    (void)breath_change_apply_settings((const breath_change_t *)ctx, &cand->heater, NULL, 0);
+    return breath_change_apply_settings((const breath_change_t *)ctx, &cand->heater, err, err_len);
 }
 
 static breath_result_t execute_change(const breath_change_t *change, uint64_t now_us)

@@ -9,13 +9,16 @@
  * Contract: one 256-frame interleaved stereo block at 16 kHz yields a level 0..255 on the perceptual
  * scale after the adaptive noise floor and automatic gain, plus a beat counter. Silence and low room
  * noise stay at level 0; a steady tone settles within a few steps and does not repeat a beat; a loud step
- * reaches full level in its first block; 120 BPM bass bursts give about two beats per second; a steady
- * bass tone does not repeat a beat; full-scale and alternating full-scale input saturate at 255 without
- * overflow; and a DC offset vanishes with the block mean.
+ * reaches full level in its first block; 120 BPM bass bursts give about two beats per second; the same
+ * burst train with a +4000 or +20000 DC offset on every sample gives the same beats; a steady DC offset
+ * with no signal gives no beats and no level; a steady bass tone does not repeat a beat; full-scale and
+ * alternating full-scale input saturate at 255 without overflow; and a DC offset vanishes with the block
+ * mean.
  *
  * Defect that makes it fail: a gate or gain that reports noise, a level that drifts or clips early, a
- * beat detector that misses bursts or retriggers on a steady tone, an integer overflow on full-scale
- * input, a DC offset that survives the mean removal, or a beat counter that counts silence.
+ * beat detector that misses bursts or retriggers on a steady tone, a low-pass that takes raw samples so
+ * a DC offset hides the beat, an integer overflow on full-scale input, a DC offset that survives the mean
+ * removal, or a beat counter that counts silence.
  *
  * Why no stronger test covers it: no other host suite builds pd_audio_dsp.c, and the DSP depends on a
  * live microphone that no host test can supply. The tests generate their own blocks from a documented
@@ -112,6 +115,22 @@ static void fill_noise(int16_t *block, uint32_t *state, int32_t amplitude)
 
         block[i * 2] = (int16_t)value;
         block[i * 2 + 1] = (int16_t)value;
+    }
+}
+
+/** Adds a constant offset to every sample of both slots. */
+static void add_dc(int16_t *block, int32_t offset)
+{
+    for (size_t i = 0; i < FRAMES * 2; i++) {
+        /* Offset sample kept in the int16 range. */
+        int32_t value = (int32_t)block[i] + offset;
+
+        if (value > 32767) {
+            value = 32767;
+        } else if (value < -32768) {
+            value = -32768;
+        }
+        block[i] = (int16_t)value;
     }
 }
 
@@ -274,6 +293,76 @@ static void test_bass_bursts(void)
            (double)blocks * FRAMES / 16000.0, (double)beats * 16000.0 / (blocks * FRAMES));
 }
 
+/** Runs the 120 BPM bass burst train with a constant DC offset and returns the beat count. */
+static uint32_t run_bursts_with_dc(int32_t dc)
+{
+    /* Interleaved stereo block under construction. */
+    int16_t block[FRAMES * 2];
+    /* Analysis state under test. */
+    pd_audio_dsp_t dsp;
+    /* Phase of each 60 Hz burst. */
+    uint32_t phase = 0;
+    /* Total blocks: about 10 s of audio. */
+    const int blocks = 620;
+    /* Final level and beat counter. */
+    uint8_t level = 0;
+    uint32_t beats = 0;
+
+    pd_audio_dsp_init(&dsp);
+    for (int i = 0; i < blocks; i++) {
+        if (i % 31 < 6) {
+            fill_tone(block, &phase, tone_step(60), 12000);
+        } else {
+            fill_silence(block);
+            phase = 0;
+        }
+        add_dc(block, dc);
+        run_block(&dsp, block, &level, &beats);
+    }
+    return beats;
+}
+
+/**
+ * Checks that a DC offset on the same 120 BPM bass burst train does not hide the beat.
+ * Raw samples feed the low-pass in the old code, so the DC energy dwarfs the bursts.
+ */
+static void test_bass_bursts_dc_offset(void)
+{
+    /* Beats with the offset the hardware can show. */
+    uint32_t beats_small = run_bursts_with_dc(4000);
+    /* Beats with an offset large enough to swamp the raw-sample energy of the old low-pass. */
+    uint32_t beats_large = run_bursts_with_dc(20000);
+
+    CHECK(beats_small >= 17 && beats_small <= 21);
+    CHECK(beats_large >= 17 && beats_large <= 21);
+    printf("120 BPM bass with DC: 4000 -> %u beats, 20000 -> %u beats\n", (unsigned)beats_small,
+           (unsigned)beats_large);
+}
+
+/** Checks that a steady DC offset with no signal produces no beats. */
+static void test_dc_only_no_beats(void)
+{
+    /* Interleaved stereo block under construction. */
+    int16_t block[FRAMES * 2];
+    /* Analysis state under test. */
+    pd_audio_dsp_t dsp;
+    /* Constant DC offset on every sample. */
+    const int32_t dc = 20000;
+    /* Final level and beat counter. */
+    uint8_t level = 0;
+    uint32_t beats = 0;
+
+    pd_audio_dsp_init(&dsp);
+    fill_silence(block);
+    add_dc(block, dc);
+    for (int i = 0; i < 620; i++) {
+        run_block(&dsp, block, &level, &beats);
+    }
+    CHECK(level == 0);
+    CHECK(beats == 0);
+    printf("steady %d DC: level %u, beats %u\n", (int)dc, level, (unsigned)beats);
+}
+
 /** Checks that a steady bass tone does not produce repeated beats. */
 static void test_steady_no_beats(void)
 {
@@ -361,6 +450,8 @@ int main(void)
     test_steady_tone();
     test_loud_step();
     test_bass_bursts();
+    test_bass_bursts_dc_offset();
+    test_dc_only_no_beats();
     test_steady_no_beats();
     test_full_scale();
     if (g_failures != 0) {

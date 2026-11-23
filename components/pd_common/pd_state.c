@@ -117,17 +117,23 @@ void pd_log_event(pd_log_level_t level, const char *fmt, ...)
     pd_state_touch();
 }
 
-size_t pd_log_get(pd_event_t *out, size_t max)
+size_t pd_log_get(pd_event_t *out, size_t max, uint32_t *seq)
 {
     size_t n = 0;       /* Number of events copied. */
     size_t i;           /* Copy index, oldest first. */
     uint32_t first_seq; /* Sequence number of the oldest event to copy. */
 
+    if (seq != NULL) {
+        *seq = 0;
+    }
     if (out == NULL || max == 0 || s_lock == NULL) {
         return 0;
     }
     if (xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
         return 0;
+    }
+    if (seq != NULL) {
+        *seq = s_ring_count > 0 ? s_next_seq - 1 : 0;
     }
     n = (s_ring_count < max) ? s_ring_count : max;
     first_seq = s_next_seq - (uint32_t)n;

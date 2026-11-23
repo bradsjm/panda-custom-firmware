@@ -29,6 +29,7 @@ static const pd_product_t k_product = {
     .family = PD_FAMILY_ID_HEATER,
     .name = "Panda Breath",
     .model = "Panda Breath",
+    .noun = "heater",
     .stock_project = "panda_breath",
     .stock_project_alt = NULL,
     .hostname_default = "pandabreath",

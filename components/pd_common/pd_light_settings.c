@@ -93,6 +93,11 @@ void pd_ext_settings_defaults(pd_settings_t *s)
     light_defaults(s);
 }
 
+bool pd_ext_settings_root(const char *name)
+{
+    return strcmp(name, "source") == 0 || strcmp(name, "printer") == 0 || strcmp(name, "light") == 0;
+}
+
 /* ------------------------------------------------------------------------------------------
  * Validation
  * ---------------------------------------------------------------------------------------- */
@@ -221,7 +226,7 @@ static bool source_connected(pd_source_t src)
 }
 
 /** Returns the plain error for a light mode that the source does not allow, or NULL when the pair is valid. */
-static const char *mode_error(pd_source_t src, pd_mode_t mode)
+const char *pd_light_mode_error(pd_source_t src, pd_mode_t mode)
 {
     if (source_connected(src) && mode != PD_MODE_PRINTER) {
         return "light.mode must be printer while a printer source is set";
@@ -247,10 +252,9 @@ uint32_t pd_ext_settings_intent(const cJSON *root)
     return 0; /* The light family has no deferred settings intent. */
 }
 
-void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after)
+void pd_ext_settings_applied(uint32_t intent)
 {
-    (void)intent;
-    (void)after;
+    (void)intent; /* The light family has no post-write settings work. */
 }
 
 bool pd_ext_settings_migrate(pd_settings_t *s)
@@ -306,7 +310,7 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
     if (s->light.standby_min != 0 && s->light.standby_min < 5) {
         return pd_codec_bad(e, "light.standby_min must be 0 (off) or 5 to 240");
     }
-    if (!pd_product()->audio) {
+    if (pd_product()->audio == NULL) {
         if (mode == (int)PD_MODE_MUSIC) {
             return pd_codec_bad(e, "light.mode cannot be music: this product has no microphone");
         }
@@ -366,7 +370,7 @@ static bool patch_light_section(pd_settings_t *s, const pd_settings_t *before, c
                 s->light.mode = old_mode == PD_MODE_MUSIC ? PD_MODE_MUSIC : PD_MODE_MANUAL;
             }
         }
-        merr = mode_error(s->printer.source, s->light.mode);
+        merr = pd_light_mode_error(s->printer.source, s->light.mode);
         if (merr != NULL) {
             return pd_codec_bad(ve, "%s", merr);
         }
@@ -374,24 +378,17 @@ static bool patch_light_section(pd_settings_t *s, const pd_settings_t *before, c
     return true;
 }
 
-/** Applies the source and printer members before the Home Assistant section, or the light section after it. After the light section it refuses a power section. */
-bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *s, const pd_settings_t *before,
-                           const cJSON *root, bool load, char *err, size_t err_len)
+/** Applies the printer patch and then the light section. After the light section it refuses a power section. */
+bool pd_ext_settings_patch(pd_settings_t *s, const pd_settings_t *before, const cJSON *root, bool load, char *err,
+                           size_t err_len)
 {
     verr_t ve = {err, err_len}; /* Error message destination. */
 
-    if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
-        /* The shared helper owns the source member and the printer section; light accepts all four sources. */
-        return pd_printer_settings_patch(s, root, PD_PRINTER_SRC_LIGHT, err, err_len);
-    }
-    if (!patch_light_section(s, before, root, load, &ve)) {
+    /* The shared helper owns the source member and the printer section; light accepts all four sources. */
+    if (!pd_printer_settings_patch(s, root, PD_PRINTER_SRC_LIGHT, err, err_len)) {
         return false;
     }
-    /* The power section belongs to the other product family. Any value is refused, also null and an empty object. */
-    if (cJSON_GetObjectItemCaseSensitive(root, "pwr") != NULL) {
-        return pd_codec_bad(&ve, "pwr is not a setting of this product");
-    }
-    return true;
+    return patch_light_section(s, before, root, load, &ve);
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -502,7 +499,7 @@ static bool light_json(cJSON *root, const pd_settings_t *s)
             cJSON_AddItemToObject(light, "manual", prof);
         }
     }
-    if (ok && pd_product()->audio) {
+    if (ok && pd_product()->audio != NULL) {
         prof = music_json(&s->light.music);
         ok = prof != NULL;
         if (ok) {
@@ -529,13 +526,12 @@ static bool light_json(cJSON *root, const pd_settings_t *s)
     return ok;
 }
 
-/** Appends the source and printer members before the Home Assistant section, or the light section after it. */
-bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_settings_t *s, bool credentials)
+/** Appends the source and printer members and then the light section. The light section holds no secrets. */
+bool pd_ext_settings_json(cJSON *root, const pd_settings_t *s, bool credentials)
 {
-    if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
-        return pd_printer_settings_json(root, s, credentials);
+    if (!pd_printer_settings_json(root, s, credentials)) {
+        return false;
     }
-    (void)credentials; /* The light section holds no secrets. */
     return light_json(root, s);
 }
 

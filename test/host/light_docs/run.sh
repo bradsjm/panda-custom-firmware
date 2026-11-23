@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the light document regression test. It compiles the light Home Assistant, web, settings, and name
 # modules with the shared printer and settings codec, then compares five serialized documents with the stored output
-# of the pre-heater baseline. PD_SRC selects the components/pd_common tree to compile; the default is this working
-# tree. The expected files come from the baseline tree only.
+# in expected/. PD_SRC selects the components/pd_common tree to compile; the default is this working tree.
 # Usage: test/host/light_docs/run.sh [--write]
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -13,9 +12,6 @@ PD_SRC="${PD_SRC:-$CORE}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 DEFS=(-DPD_FAMILY_LIGHT=1 -DCJSON_NESTING_LIMIT=16)
-if [ "$(cd "$PD_SRC" && pwd -P)" != "$CORE" ]; then
-    DEFS+=(-DPD_BASELINE=1)
-fi
 SRCS=(
     "$HERE/test_light_docs.c"
     "$PD_SRC/pd_light_ha.c"

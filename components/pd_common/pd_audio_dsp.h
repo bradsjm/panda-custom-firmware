@@ -33,7 +33,7 @@ typedef struct {
 typedef struct {
     uint32_t floor;                           /**< Adaptive noise floor in RMS sample units. */
     uint32_t reference;                       /**< Automatic-gain reference in RMS sample units. */
-    int32_t bass_state;                       /**< One-pole low-pass state of the bass path. */
+    int32_t bass_state;                       /**< One-pole low-pass state of the bass path, Q4: 16 times the sample units. */
     uint32_t bass_hist[PD_AUDIO_DSP_AVG_BLOCKS]; /**< Ring of recent block bass energies. */
     uint64_t bass_sum;                        /**< Sum of the valid entries in bass_hist. */
     uint8_t bass_pos;                         /**< Next write position in bass_hist. */
@@ -41,6 +41,9 @@ typedef struct {
     uint8_t beat_wait;                        /**< Blocks left before another beat is accepted. */
     uint32_t beat_seq;                        /**< Beats detected since pd_audio_dsp_init(). */
 } pd_audio_dsp_t;
+
+/** Returns the integer square root of value, rounded down. */
+uint32_t pd_audio_dsp_isqrt(uint64_t value);
 
 /** Clears every analysis value, including the beat counter. Call once before the first block. */
 void pd_audio_dsp_init(pd_audio_dsp_t *dsp);

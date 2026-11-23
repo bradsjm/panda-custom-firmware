@@ -48,22 +48,17 @@ static void mac12(char *out, size_t len)
     }
 }
 
-bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture)
+bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
+                          const char *last_event)
 {
     if (root == NULL || settings == NULL || capture == NULL) {
         return false;
     }
-    return breath_legacy_ha_state_json(root, settings, &capture->snapshot) &&
-           breath_native_heater_json(root, &settings->heater, &capture->snapshot);
-}
-
-bool pd_ext_ha_printer_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
-                            const char *last_event)
-{
+    if (!breath_legacy_ha_state_json(root, settings, &capture->snapshot) ||
+        !breath_native_heater_json(root, &settings->heater, &capture->snapshot)) {
+        return false;
+    }
     (void)last_event;
-    if (root == NULL || settings == NULL || capture == NULL) {
-        return false;
-    }
     /* The printer and relay values come from the same owner pass as the snapshot. */
     return breath_native_printer_json(root, settings, &capture->snapshot, &capture->printer, &capture->relay,
                                       esp_timer_get_time());
@@ -262,8 +257,7 @@ static bool build_entity_json(cJSON *root, const ha_entity_t *entity, const char
     return true;
 }
 
-bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components, const pd_settings_t *settings,
-                          bool removal_stubs)
+bool pd_ext_ha_components(cJSON *components, const pd_settings_t *settings, bool removal_stubs)
 {
     char state[64];  /* State topic. */
     char base[64];   /* Command base topic. */
@@ -271,9 +265,6 @@ bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components,
 
     (void)settings;
     (void)removal_stubs;
-    if (stage != PD_EXT_HA_COMPONENTS_LIGHT) {
-        return true;
-    }
     if (components == NULL) {
         return false;
     }
@@ -421,9 +412,9 @@ void pd_ext_ha_reset(void)
 {
 }
 
-const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index)
+const char *pd_ext_ha_topic(size_t index)
 {
-    if (stage == PD_EXT_HA_TOPICS_BEFORE_RESTART && index == 0) {
+    if (index == 0) {
         return "/command";
     }
     return NULL;

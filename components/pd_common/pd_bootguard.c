@@ -52,8 +52,12 @@ static void recent_push(pd_guard_t *g, pd_reset_t r)
     g->recent[g->recent_n++] = (uint8_t)r;
 }
 
-pd_guard_action_t pd_guard_step(pd_guard_t *g, pd_reset_t r)
+pd_guard_action_t pd_guard_step(pd_guard_t *g, pd_reset_t r, bool *record)
 {
+    if (record != NULL) {
+        *record = r != PD_RST_POWER_ON && r != PD_RST_NORMAL &&
+                  !(g->magic == PD_GUARD_MAGIC && g->fell_back != 0);
+    }
     if (g->magic != PD_GUARD_MAGIC || r == PD_RST_POWER_ON) {
         memset(g, 0, sizeof(*g));
         g->magic = PD_GUARD_MAGIC;

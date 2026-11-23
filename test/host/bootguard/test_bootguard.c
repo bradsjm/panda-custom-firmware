@@ -8,11 +8,13 @@
  *
  * Contract: three crash or hang resets in a row enter safe mode; three more in safe mode switch the app slot once;
  * a healthy run or a power-on reset re-arms the switch; a software restart leaves safe mode; brownout and normal
- * resets never count; an invalid magic starts clean; the history keeps the newest entries; the reason names the last
+ * resets never count; an invalid magic starts clean; the record output asks for a history entry on every abnormal
+ * reset except one hidden by a valid fallback mark; the history keeps the newest entries; the reason names the last
  * kinds and writes a terminated string into a short buffer.
  * Defect that makes the tests fail: an inverted counter, safe mode that never switches, a second switch, a software
- * restart that keeps safe mode, a reset that keeps the fallback mark, an overwritten guard magic, or a reason that
- * overruns or leaves out the newest kind. A test that steps the guard only once cannot see any of them.
+ * restart that keeps safe mode, a reset that keeps the fallback mark, an overwritten guard magic, a record flag that
+ * trusts a fallback mark in garbage, or a reason that overruns or leaves out the newest kind. A test that steps the
+ * guard only once cannot see any of them.
  * Why no stronger test exists: pd_guard_step is the whole decision, and it runs on the host without RTC memory or a
  * partition table. The firmware boot path cannot run here, so the literal reset sequences are the strongest check;
  * test/host/ota covers image selection only.
@@ -56,7 +58,7 @@ static pd_guard_action_t crashes(pd_guard_t *g, pd_reset_t kind, int n)
     int i;
 
     for (i = 0; i < n; i++) {
-        a = pd_guard_step(g, kind);
+        a = pd_guard_step(g, kind, NULL);
     }
     return a;
 }
@@ -90,13 +92,13 @@ static void test_normal_to_safe(void)
 {
     pd_guard_t g = mk_guard(0, 0);
 
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
     CHECK(g.fails == 1);
     CHECK(g.safe == 0);
-    CHECK(pd_guard_step(&g, PD_RST_INT_WDT) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_INT_WDT, NULL) == PD_GUARD_RUN);
     CHECK(g.fails == 2);
     CHECK(g.safe == 0);
-    CHECK(pd_guard_step(&g, PD_RST_TASK_WDT) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_TASK_WDT, NULL) == PD_GUARD_SAFE);
     CHECK(g.fails == 0);
     CHECK(g.safe == 1);
     CHECK(g.fell_back == 0);
@@ -108,10 +110,10 @@ static void test_mixed_crash_and_hang(void)
 {
     pd_guard_t g = mk_guard(0, 0);
 
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
     CHECK(g.fails == 2);
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_SAFE);
     CHECK(g.safe == 1);
 
     g = mk_guard(0, 0);
@@ -119,10 +121,10 @@ static void test_mixed_crash_and_hang(void)
 
     // A non-crash reset between a hang and a crash restarts the count.
     g = mk_guard(0, 0);
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_NORMAL) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_NORMAL, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_RUN);
     CHECK(g.fails == 2);
     CHECK(g.safe == 0);
 }
@@ -133,19 +135,19 @@ static void test_safe_to_switch(void)
     pd_guard_t g = mk_guard(0, 0);
 
     CHECK(crashes(&g, PD_RST_PANIC, 3) == PD_GUARD_SAFE);
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_SAFE);
     CHECK(g.fails == 1);
     CHECK(g.safe == 1);
-    CHECK(pd_guard_step(&g, PD_RST_TASK_WDT) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_TASK_WDT, NULL) == PD_GUARD_SAFE);
     CHECK(g.fails == 2);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_SWITCH);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_SWITCH);
     CHECK(g.fails == 0);
     CHECK(g.fell_back == 1);
     CHECK(g.safe == 1);  // A switch that cannot happen leaves the boot in safe mode.
     CHECK(g.magic == PD_GUARD_MAGIC);
 
     // The restart of the switch itself is a software restart and leaves safe mode.
-    CHECK(pd_guard_step(&g, PD_RST_NORMAL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_NORMAL, NULL) == PD_GUARD_RUN);
     CHECK(g.safe == 0);
     CHECK(g.fell_back == 1);
 }
@@ -155,9 +157,9 @@ static void test_switch_once(void)
 {
     pd_guard_t g = mk_safe(0, 1);
 
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_SAFE);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_SAFE);
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_SAFE);
     CHECK(g.fails == 0);
     CHECK(g.fell_back == 1);
     CHECK(g.safe == 1);
@@ -168,12 +170,12 @@ static void test_switch_once(void)
     CHECK(g.safe == 1);
     CHECK(g.fell_back == 0);
     CHECK(crashes(&g, PD_RST_PANIC, 2) == PD_GUARD_SAFE);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_SWITCH);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_SWITCH);
     CHECK(crashes(&g, PD_RST_PANIC, 3) == PD_GUARD_SAFE);
 
     // A power-on reset also allows a later fallback, from normal mode through safe mode.
     g = mk_guard(0, 1);
-    CHECK(pd_guard_step(&g, PD_RST_POWER_ON) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_POWER_ON, NULL) == PD_GUARD_RUN);
     CHECK(g.fell_back == 0);
     CHECK(crashes(&g, PD_RST_PANIC, 3) == PD_GUARD_SAFE);
     CHECK(crashes(&g, PD_RST_PANIC, 3) == PD_GUARD_SWITCH);
@@ -190,21 +192,21 @@ static void test_software_restart(void)
 {
     pd_guard_t g = mk_guard(0, 0);
 
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_NORMAL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_NORMAL, NULL) == PD_GUARD_RUN);
     CHECK(g.fails == 0);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
     CHECK(g.fails == 1);
 
     // Safe mode ends with a software restart, and the next crashes start again from zero.
     g = mk_safe(2, 0);
-    CHECK(pd_guard_step(&g, PD_RST_NORMAL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_NORMAL, NULL) == PD_GUARD_RUN);
     CHECK(g.safe == 0);
     CHECK(g.fails == 0);
     CHECK(crashes(&g, PD_RST_PANIC, 2) == PD_GUARD_RUN);
     CHECK(g.safe == 0);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_SAFE);
 }
 
 // (f) Brownout and normal resets never count; both clear safe mode and the count.
@@ -214,19 +216,19 @@ static void test_non_crash_resets(void)
     unsigned i;
 
     for (i = 0; i < 100; i++) {
-        CHECK(pd_guard_step(&g, PD_RST_BROWNOUT) == PD_GUARD_RUN);
+        CHECK(pd_guard_step(&g, PD_RST_BROWNOUT, NULL) == PD_GUARD_RUN);
         CHECK(g.fails == 0);
-        CHECK(pd_guard_step(&g, PD_RST_NORMAL) == PD_GUARD_RUN);
+        CHECK(pd_guard_step(&g, PD_RST_NORMAL, NULL) == PD_GUARD_RUN);
         CHECK(g.fails == 0);
         CHECK(g.fell_back == 0);
         CHECK(g.safe == 0);
     }
     g = mk_guard(0, 1);
-    CHECK(pd_guard_step(&g, PD_RST_BROWNOUT) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_BROWNOUT, NULL) == PD_GUARD_RUN);
     CHECK(g.fell_back == 1);
 
     g = mk_safe(1, 0);
-    CHECK(pd_guard_step(&g, PD_RST_BROWNOUT) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_BROWNOUT, NULL) == PD_GUARD_RUN);
     CHECK(g.safe == 0);
     CHECK(g.fails == 0);
 }
@@ -237,7 +239,7 @@ static void test_power_on(void)
     pd_guard_t g = mk_safe(2, 1);
 
     g.recent_n = 2;
-    CHECK(pd_guard_step(&g, PD_RST_POWER_ON) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_POWER_ON, NULL) == PD_GUARD_RUN);
     CHECK(g.fails == 0);
     CHECK(g.fell_back == 0);
     CHECK(g.safe == 0);
@@ -261,7 +263,7 @@ static void test_healthy_keeps_safe(void)
     CHECK(g.fails == 0);
     CHECK(g.safe == 0);
     CHECK(crashes(&g, PD_RST_PANIC, 2) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_SAFE);
 
     // In safe mode, a healthy run then 2 crashes do not switch; the third does.
     g = mk_safe(0, 0);
@@ -269,7 +271,7 @@ static void test_healthy_keeps_safe(void)
     pd_guard_healthy(&g);
     CHECK(crashes(&g, PD_RST_HANG, 2) == PD_GUARD_SAFE);
     CHECK(g.safe == 1);
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_SWITCH);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_SWITCH);
 }
 
 // (i) An invalid magic starts clean; the reset that reveals it does not count.
@@ -278,14 +280,58 @@ static void test_invalid_magic(void)
     pd_guard_t g;
 
     memset(&g, 0xAB, sizeof(g));  // Garbage from fresh RTC memory.
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
     CHECK(g.magic == PD_GUARD_MAGIC);
     CHECK(g.fails == 0);
     CHECK(g.fell_back == 0);
     CHECK(g.safe == 0);
     CHECK(g.recent_n == 0);
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
     CHECK(g.fails == 1);
+}
+
+// (k) The record output names the abnormal resets to save, and a fallback mark hides one only when the magic is valid.
+// Garbage that looks like a fallback mark must not hide a brownout, so the boot history keeps the reset.
+static void test_record_flag(void)
+{
+    pd_guard_t g;
+    bool record;
+
+    // Garbage guard with a stray fallback mark: the brownout is still saved.
+    memset(&g, 0, sizeof(g));
+    g.magic = 0;
+    g.fell_back = 1;
+    record = false;
+    CHECK(pd_guard_step(&g, PD_RST_BROWNOUT, &record) == PD_GUARD_RUN);
+    CHECK(record);
+
+    // A valid guard that already fell back does not save more, so the flash is not worn.
+    g = mk_safe(0, 1);
+    record = true;
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, &record) == PD_GUARD_SAFE);
+    CHECK(!record);
+
+    // A power-on reset starts clean and is never saved, even with a stray fallback mark.
+    g = mk_safe(2, 1);
+    record = true;
+    CHECK(pd_guard_step(&g, PD_RST_POWER_ON, &record) == PD_GUARD_RUN);
+    CHECK(!record);
+
+    // A normal guard saves every crash or hang reset, and a normal reset is never saved.
+    g = mk_guard(0, 0);
+    record = false;
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, &record) == PD_GUARD_RUN);
+    CHECK(record);
+    record = true;
+    CHECK(pd_guard_step(&g, PD_RST_NORMAL, &record) == PD_GUARD_RUN);
+    CHECK(!record);
+    record = false;
+    CHECK(pd_guard_step(&g, PD_RST_HANG, &record) == PD_GUARD_RUN);
+    CHECK(record);
+
+    // A NULL record pointer is accepted.
+    g = mk_guard(0, 0);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
 }
 
 // (j) The safe-mode reason names the last crash and hang kinds, oldest first, and fits any buffer.
@@ -296,15 +342,15 @@ static void test_reason(void)
     char small[8];
     size_t n;
 
-    CHECK(pd_guard_step(&g, PD_RST_PANIC) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_RUN);
-    CHECK(pd_guard_step(&g, PD_RST_TASK_WDT) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_TASK_WDT, NULL) == PD_GUARD_SAFE);
     n = pd_guard_reason(&g, buf, sizeof(buf));
     CHECK(strcmp(buf, "repeated crashes: panic, hang, task watchdog") == 0);
     CHECK(n == strlen(buf));
 
     // A fourth reset in safe mode drops the oldest kind.
-    CHECK(pd_guard_step(&g, PD_RST_HANG) == PD_GUARD_SAFE);
+    CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_SAFE);
     pd_guard_reason(&g, buf, sizeof(buf));
     CHECK(strcmp(buf, "repeated crashes: hang, task watchdog, hang") == 0);
 
@@ -318,7 +364,7 @@ static void test_reason(void)
     CHECK(small[0] == 'x');
 
     // A non-crash reset clears the list.
-    CHECK(pd_guard_step(&g, PD_RST_NORMAL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_NORMAL, NULL) == PD_GUARD_RUN);
     CHECK(g.recent_n == 0);
     pd_guard_reason(&g, buf, sizeof(buf));
     CHECK(strcmp(buf, "repeated crashes") == 0);
@@ -388,6 +434,7 @@ int main(void)
     test_power_on();
     test_healthy_keeps_safe();
     test_invalid_magic();
+    test_record_flag();
     test_reason();
     test_push();
     printf("%d checks, %d failed\n", g_checks, g_failed);

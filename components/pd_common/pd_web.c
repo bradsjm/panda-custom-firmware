@@ -15,8 +15,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "sdkconfig.h"
+
 #include "cJSON.h"
 #include "esp_app_desc.h"
+#include "esp_app_format.h"
+#include "esp_chip_info.h"
 #include "esp_err.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -28,11 +32,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-
-#if defined(PD_FAMILY_POWER) || defined(PD_FAMILY_HEATER)
-#include "esp_app_format.h"
-#include "esp_chip_info.h"
-#endif
 
 #include "pd.h"
 #include "pd_ext.h"
@@ -385,15 +384,11 @@ static char *build_state_json(bool with_type)
     /* Serialized state document. */
     char *json;
 
-    pd_ext_state_printer_capture(&capture);
-    pd_ext_state_status_capture(&capture);
+    pd_ext_state_capture(&capture);
     pd_net_status(&net);
     pd_ha_status(&ha);
-    pd_ext_state_relay_capture(&capture);
     pd_settings_get(&settings);
     now_us = esp_timer_get_time();
-
-    pd_ext_state_frame_capture(&capture);
 
     root = cJSON_CreateObject();
     if (root == NULL) {
@@ -404,12 +399,7 @@ static char *build_state_json(bool with_type)
     }
     cJSON_AddNumberToObject(root, "uptime_s", (double)(now_us / 1000000));
 
-    if (!pd_ext_state_printer_json(root, &settings, &capture, now_us)) {
-        cJSON_Delete(root);
-        return NULL;
-    }
-
-    if (!pd_ext_state_json(root, &settings, &capture)) {
+    if (!pd_ext_state_json(root, &settings, &capture, now_us)) {
         cJSON_Delete(root);
         return NULL;
     }
@@ -459,12 +449,14 @@ static char *build_state_json(bool with_type)
  * A delta document holds only the events after since_seq. seq is the newest
  * sequence number used for the count, so the caller can keep its own cursor.
  */
-static char *build_log_json(bool with_type, bool full, uint32_t seq, uint32_t since_seq)
+static char *build_log_json(bool with_type, bool full, uint32_t since_seq, uint32_t *seq_out)
 {
     /* Newest events copied from the log. */
     pd_event_t *events;
     /* Number of events copied. */
     size_t count;
+    /* Newest sequence number in the same snapshot as the events. */
+    uint32_t seq = 0;
     /* First event copied into the document. */
     size_t start = 0;
     /* Root of the log document. */
@@ -476,7 +468,10 @@ static char *build_log_json(bool with_type, bool full, uint32_t seq, uint32_t si
     if (events == NULL) {
         return NULL;
     }
-    count = pd_log_get(events, PD_WEB_LOG_MAX);
+    count = pd_log_get(events, PD_WEB_LOG_MAX, &seq);
+    if (seq_out != NULL) {
+        *seq_out = seq;
+    }
     if (!full) {
         if (seq <= since_seq) {
             free(events);
@@ -932,7 +927,7 @@ static void ws_scan_clients(httpd_handle_t server)
     }
     pd_activity();
     state_json = build_state_json(true);
-    log_json = build_log_json(true, true, pd_log_seq(), 0);
+    log_json = build_log_json(true, true, 0, NULL);
     if (state_json == NULL) {
         ESP_LOGW(TAG, "cannot build the first state message");
     }
@@ -1269,11 +1264,9 @@ static esp_err_t handle_info(httpd_req_t *req)
     }
     features = cJSON_AddObjectToObject(root, "features");
     if (features != NULL) {
-        pd_ext_info_json(PD_EXT_INFO_FEATURES, features);
         cJSON_AddBoolToObject(features, "diagnostics", pd_product()->diagnostics);
-        pd_ext_info_json(PD_EXT_INFO_FAMILY, features);
     }
-    pd_ext_info_json(PD_EXT_INFO_FIELDS, root);
+    pd_ext_info_json(root, features);
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return pd_web_send_json_owned(req, "200 OK", json);
@@ -1565,10 +1558,10 @@ static esp_err_t handle_command(httpd_req_t *req)
         }
     } else if (strcmp(name, "log_clear") == 0) {
         pd_log_clear();
-        /* Sequence number after the clear, read once so the push cursor matches the document sent. */
-        uint32_t cleared_seq = pd_log_seq();
+        /* Sequence number after the clear, taken from the same snapshot as the document. */
+        uint32_t cleared_seq = 0;
         /* Full log after the clear. Its lower sequence number tells every open client to drop its old events. */
-        char *cleared = build_log_json(true, true, cleared_seq, 0);
+        char *cleared = build_log_json(true, true, 0, &cleared_seq);
         if (cleared != NULL) {
             ws_broadcast(cleared);
             free(cleared);
@@ -1639,7 +1632,7 @@ static esp_err_t handle_wifi_scan(httpd_req_t *req)
 /** Serves GET /api/log. */
 static esp_err_t handle_log(httpd_req_t *req)
 {
-    return pd_web_send_json_owned(req, "200 OK", build_log_json(false, true, pd_log_seq(), 0));
+    return pd_web_send_json_owned(req, "200 OK", build_log_json(false, true, 0, NULL));
 }
 
 /** Sends a 302 redirect to the given location. */
@@ -1706,19 +1699,8 @@ static const char s_page_head2[] =
     "button,input{font:inherit;margin:.3em 0}button{padding:.5em 1em}progress{width:100%}"
     "dt{font-weight:600}dd{margin:0 0 .5em}</style></head><body>";
 
-/** Device noun of the recovery page texts. */
-#ifdef PD_FAMILY_LIGHT
-#define PD_WEB_DEVICE_NOUN "light bar"
-#elif defined(PD_FAMILY_HEATER)
-#define PD_WEB_DEVICE_NOUN "heater"
-#else
-#define PD_WEB_DEVICE_NOUN "power switch"
-#endif
-
-/** Heading and introduction of the recovery page. */
-static const char s_safe_intro[] =
-    "<h1>Recovery mode</h1>"
-    "<p>The " PD_WEB_DEVICE_NOUN " started in safe mode. Upload a firmware file to repair it.</p>";
+/** Format of the introduction of the recovery page: fills in the device noun of the product descriptor. */
+#define PD_WEB_INTRO_FMT "<h1>Recovery mode</h1><p>The %s started in safe mode. Upload a firmware file to repair it.</p>"
 
 /** Upload form and restart buttons of the recovery page. */
 static const char s_page_actions[] =
@@ -1781,10 +1763,14 @@ static esp_err_t handle_safe_root(httpd_req_t *req)
     const esp_partition_t *running = esp_ota_get_running_partition();
     /* Status list built from the running values. */
     char status[320];
+    /* Heading and introduction of the recovery page, with the device noun of the product. */
+    char intro[160];
     /* Page pieces in send order. */
-    const char *const parts[] = {s_page_head1, "Recovery mode", s_page_head2, s_safe_intro, status,
-                                 s_page_actions, s_page_script_open, s_page_script_a, PD_WEB_DEVICE_NOUN,
+    const char *const parts[] = {s_page_head1, "Recovery mode", s_page_head2, intro, status,
+                                 s_page_actions, s_page_script_open, s_page_script_a, pd_product()->noun,
                                  s_page_script_b, s_page_end, NULL};
+
+    snprintf(intro, sizeof(intro), PD_WEB_INTRO_FMT, pd_product()->noun);
 
     snprintf(status, sizeof(status),
              "<dl><dt>Product</dt><dd>%.32s</dd><dt>Version</dt><dd>%.32s</dd>"
@@ -1850,26 +1836,16 @@ static esp_err_t handle_diagnostics_flash(httpd_req_t *req)
 }
 
 /**
- * Returns the chip that an uploaded image must target. The light family takes any chip, as before. The power family
- * is ESP32-C2 only and the heater family is ESP32-C3 only; both check the image header against the running chip revision.
+ * Returns the chip that an uploaded image must target. Every family checks the chip id of its own build target and the
+ * running chip revision, so an image of another chip is refused before it is written.
  */
 static pd_ota_chip_t ota_required_chip(void)
 {
-#ifdef PD_FAMILY_LIGHT
-    return (pd_ota_chip_t){.chip_id = PD_OTA_CHIP_ANY, .revision = 0};
-#elif defined(PD_FAMILY_HEATER)
     /* Running chip description. */
     esp_chip_info_t info;
 
     esp_chip_info(&info);
-    return (pd_ota_chip_t){.chip_id = (uint16_t)ESP_CHIP_ID_ESP32C3, .revision = info.revision};
-#else
-    /* Running chip description. */
-    esp_chip_info_t info;
-
-    esp_chip_info(&info);
-    return (pd_ota_chip_t){.chip_id = (uint16_t)ESP_CHIP_ID_ESP32C2, .revision = info.revision};
-#endif
+    return (pd_ota_chip_t){.chip_id = (uint16_t)CONFIG_IDF_FIRMWARE_CHIP_ID, .revision = info.revision};
 }
 
 /** Serves POST /ota with the stock app-only upload contract. */
@@ -1989,7 +1965,7 @@ static esp_err_t handle_ota(httpd_req_t *req)
                 status = "400 Bad Request";
                 break;
             }
-            err = esp_ota_begin(update, OTA_SIZE_UNKNOWN, &ota);
+            err = esp_ota_begin(update, OTA_WITH_SEQUENTIAL_WRITES, &ota);
             if (err != ESP_OK) {
                 status = "500 Internal Server Error";
                 snprintf(message, sizeof(message), "cannot start the update: %s",
@@ -2299,12 +2275,15 @@ static void web_push_work(void *arg)
         seq = pd_log_seq();
         /* The log_clear command handler sends the cleared log itself and moves the cursor, so only new events remain here. */
         if (seq > s_last_log_seq) {
+            /* Sequence number of the delta snapshot, so the cursor matches the events that were sent. */
+            uint32_t sent_seq = 0;
+
             /* Log document with only the new events. */
-            json = build_log_json(true, false, seq, s_last_log_seq);
+            json = build_log_json(true, false, s_last_log_seq, &sent_seq);
             if (json != NULL) {
                 ws_broadcast(json);
                 free(json);
-                s_last_log_seq = seq;
+                s_last_log_seq = sent_seq;
             }
         }
     }

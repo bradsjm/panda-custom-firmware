@@ -11,17 +11,17 @@
  * IP, once no hotspot client is connected. ap_mode always keeps it on. ap_mode off keeps it off
  * unless the button forced it.
  *
- * Join rules: while the setup is not done and the hotspot runs, only a saved Wi-Fi change or the
- * retry command starts a join. After the setup, background retries wait while a hotspot client is
- * connected and for 30 s after the last client left or the hotspot started.
+ * Join rules: a saved Wi-Fi change or the retry command starts a join at once. A background join
+ * waits only while a hotspot client is connected or the hotspot was busy within the last 30 s, so a
+ * saved network rejoins after a restart before the setup is done.
  *
  * One task ("pd_net") evaluates the rules once per second and runs all Wi-Fi mode changes.
  * Event handlers only record facts and wake the task. Public functions never block on Wi-Fi.
  *
  * Touch policy (power family only): the Panda Touch link asks through pd_net_touch_request() for exclusive binding on
  * one channel. The manager task alone then quiesces the station and moves the radio to that channel. A bound Touch
- * never changes the station: the firmware does not scan, pin, or disconnect a connected station. The decisions are in
- * the pure pd_net_policy.c. Light builds do not compile it.
+ * never changes the station: the firmware does not scan, pin, or disconnect a connected station. Every family builds
+ * the pure pd_net_policy.c and calls its background-join rule; only the power family calls the Touch manager part.
  *
  * Captive DNS: the "ps_dns" task exists only while the hotspot runs. Only the startup code and then the
  * manager task start or stop it. The hotspot-on path starts it, the hotspot-off path stops it before the
@@ -45,10 +45,8 @@
 #include "mdns.h"
 
 #include "pd.h"
-#ifdef PD_FAMILY_HEATER
-/* The heater family reuses the quiet background-join rule of the power family, without the Touch manager. */
+/* The pure background-join rule: every family calls pd_netpol_background_join_ok(). */
 #include "pd_net_policy.h"
-#endif
 
 /** Log tag of this module. */
 static const char *TAG = "ps_net";
@@ -156,10 +154,10 @@ static pd_wifi_ap_t s_scan[PD_SCAN_MAX];
 /** Number of valid entries in s_scan. */
 static size_t s_scan_n;
 
-#ifdef PD_FAMILY_POWER
 /** True after the held-back background join was logged, so the line appears once per hold (manager task only). */
 static bool s_gate_logged;
 
+#ifdef PD_FAMILY_POWER
 _Static_assert((int)PD_NET_TOUCH_RELEASE == (int)PD_NETPOL_MODE_RELEASE &&
                   (int)PD_NET_TOUCH_BIND == (int)PD_NETPOL_MODE_BIND,
                   "pd_net_touch_mode_t must match pd_netpol_mode_t");
@@ -1012,12 +1010,18 @@ static void touch_tick(const pd_settings_t *c, int64_t now)
 }
 #endif
 
-/** Handles changed settings. Compares the new record with the cached one. */
+/**
+ * Handles changed settings. Compares the new record with the cached one and applies the network changes.
+ * A host name or Wi-Fi change drops the station link, so it waits 500 ms first for the HTTP reply that saved
+ * the change to reach the browser. A language or setup_done change never waits.
+ */
 static void handle_apply(uint32_t mask)
 {
-    pd_settings_t old;    /* Cached settings before the change. */
-    pd_settings_t now_c;  /* Settings after the change. */
-    bool ap_changed;      /* Hotspot name, password, or address changed. */
+    pd_settings_t old;       /* Cached settings before the change. */
+    pd_settings_t now_c;     /* Settings after the change. */
+    bool host_changed;       /* The DHCP host name changed. */
+    bool sta_changed;        /* The station SSID or password changed. */
+    bool ap_changed;         /* Hotspot name, password, or address changed. */
 
     pd_settings_get(&now_c);
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1025,20 +1029,25 @@ static void handle_apply(uint32_t mask)
     s_cfg = now_c;
     xSemaphoreGive(s_lock);
 
-    if ((mask & PD_CHG_DEVICE) && strcmp(old.hostname, now_c.hostname) != 0) {
+    host_changed = (mask & PD_CHG_DEVICE) != 0 && strcmp(old.hostname, now_c.hostname) != 0;
+    sta_changed = (mask & PD_CHG_WIFI) != 0 &&
+                  (strcmp(old.sta_ssid, now_c.sta_ssid) != 0 || strcmp(old.sta_pass, now_c.sta_pass) != 0);
+    ap_changed = (mask & PD_CHG_WIFI) != 0 &&
+                 (strcmp(old.ap_ssid, now_c.ap_ssid) != 0 || strcmp(old.ap_pass, now_c.ap_pass) != 0 ||
+                  strcmp(old.ap_ip, now_c.ap_ip) != 0);
+    if (host_changed || sta_changed || ap_changed) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    if (host_changed) {
         apply_hostname(&now_c);
         sta_restart(); /* A new DHCP host name needs a new lease. */
     }
-    if ((mask & PD_CHG_WIFI) != 0) {
-        if (strcmp(old.sta_ssid, now_c.sta_ssid) != 0 || strcmp(old.sta_pass, now_c.sta_pass) != 0) {
-            sta_restart();
-        }
-        ap_changed = strcmp(old.ap_ssid, now_c.ap_ssid) != 0 || strcmp(old.ap_pass, now_c.ap_pass) != 0 ||
-                     strcmp(old.ap_ip, now_c.ap_ip) != 0;
-        if (ap_changed && s_ap_on) {
-            ap_set(false, &now_c); /* Restart the hotspot so it uses the new name, password, and IP. */
-            ap_set(true, &now_c);
-        }
+    if (sta_changed) {
+        sta_restart();
+    }
+    if (ap_changed && s_ap_on) {
+        ap_set(false, &now_c); /* Restart the hotspot so it uses the new name, password, and IP. */
+        ap_set(true, &now_c);
     }
     pd_state_touch();
 }
@@ -1065,9 +1074,6 @@ static void net_tick(void)
     s_pending_mask = 0;
     xSemaphoreGive(s_lock);
     if (mask != 0) {
-        /* Every applied change (Wi-Fi or host name) drops the station link. Wait briefly so the HTTP
-         * reply that saved the change can reach the browser before the link goes down. */
-        vTaskDelay(pdMS_TO_TICKS(500));
         handle_apply(mask);
     }
 
@@ -1121,13 +1127,9 @@ static void net_tick(void)
     xSemaphoreGive(s_lock);
 
     /* Join retry and join timeout. A join attempt can move the hotspot to the router's channel and drop
-     * the phone on it. So while the setup is open, only an explicit attempt (saved change or retry
-     * command) starts a join. After the setup, background attempts wait for the hotspot to be quiet. */
+     * the phone on it. A saved network rejoins after a restart before the setup is done, and the gate
+     * waits only while the hotspot has a client or was busy recently. */
     xSemaphoreTake(s_lock, portMAX_DELAY);
-#ifdef PD_FAMILY_POWER
-    /* The power setup wizard saves setup_done, and a completed auto setup starts in station mode with no hotspot, so this
-     * quiet-join gate does not delay it. A Touch credential save never sets setup_done, so that network can stay unfinished
-     * with the hotspot up. The gate must not hold it off forever: after a restart no explicit join ever follows. */
     background = pd_netpol_background_join_ok(on, clients, now, s_ap_quiet_us, AP_OFF_DELAY_US);
     if (!background && c.sta_ssid[0] != '\0' && !s_sta_up && !s_connecting && !s_join_now && !s_gate_logged) {
         s_gate_logged = true;
@@ -1136,13 +1138,6 @@ static void net_tick(void)
     } else if (background) {
         s_gate_logged = false;
     }
-#elif defined(PD_FAMILY_HEATER)
-    /* The heater setup wizard saves setup_done, but a saved network must reconnect after a restart before the setup finishes.
-     * The gate waits only while a hotspot client is connected or the hotspot was busy recently, so no explicit join is needed. */
-    background = pd_netpol_background_join_ok(on, clients, now, s_ap_quiet_us, AP_OFF_DELAY_US);
-#else
-    background = !(on && (!c.setup_done || clients > 0 || (now - s_ap_quiet_us) < AP_OFF_DELAY_US));
-#endif
     do_connect = c.sta_ssid[0] != '\0' && !s_sta_up && !s_connecting && now >= s_retry_at_us &&
                  (s_join_now || background);
 #ifdef PD_FAMILY_POWER
@@ -1529,9 +1524,15 @@ esp_err_t pd_net_start(void)
         ESP_LOGW(TAG, "mDNS setup failed: %s", esp_err_to_name(err));
     }
 
+    /* The manager task owns every rule, so s_started stays false while the task does not exist: the public
+     * calls then report the network as absent instead of queueing work that never runs. */
+    if (xTaskCreate(net_task, "ps_net", 4096, NULL, 5, &s_task) != pdPASS) {
+        ESP_LOGE(TAG, "cannot create the network task");
+        return ESP_ERR_NO_MEM;
+    }
     s_started = true;
     dns_ok = dns_start(); /* Starts the captive DNS when the hotspot opened at start. The manager retries a failure. */
-    if (xTaskCreate(net_task, "ps_net", 4096, NULL, 5, &s_task) != pdPASS || !dns_ok) {
+    if (!dns_ok) {
         ESP_LOGE(TAG, "cannot create the network tasks");
         return ESP_ERR_NO_MEM;
     }

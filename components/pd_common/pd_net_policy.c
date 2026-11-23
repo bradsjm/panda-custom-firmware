@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure Touch channel policy of the power family. Contract: pd_net_policy.h.
+ * Pure network policy: Touch channels on the power family, the background-join rule on every family. Contract: pd_net_policy.h.
  * Standard C headers only. No driver call, allocation, logging, or locking.
  */
 #include "pd_net_policy.h"

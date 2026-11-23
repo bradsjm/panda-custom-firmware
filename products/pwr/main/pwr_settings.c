@@ -47,25 +47,15 @@ void pwr_settings_defaults(pwr_settings_t *s)
     s->protect.meter_fail_off = true;
 }
 
+bool pwr_settings_root(const char *name)
+{
+    return strcmp(name, "pwr") == 0; /* The only extension root member of the power family. */
+}
+
 /** Resets the "pwr" section of s to defaults. */
 void pwr_settings_reset(pwr_settings_t *s)
 {
     pwr_settings_defaults(s);
-}
-
-/** Rejects the root members of the light family before any other validation. */
-bool pwr_settings_reject_foreign(const cJSON *root, char *err, size_t err_len)
-{
-    static const char *const keys[] = {"light", "source", "printer"}; /* Members of the light family. */
-    verr_t ve = {err, err_len};                                      /* Error message destination. */
-    size_t i;                                                        /* Key index. */
-
-    for (i = 0; i < COUNT_OF(keys); i++) {
-        if (cJSON_GetObjectItemCaseSensitive(root, keys[i]) != NULL) {
-            return pd_codec_bad(&ve, "%s is not a setting of this product", keys[i]);
-        }
-    }
-    return true;
 }
 
 /** Reads an optional integer member in lo..hi as a uint32_t. Rejects wrong types, fractions, NaN, and Inf. */

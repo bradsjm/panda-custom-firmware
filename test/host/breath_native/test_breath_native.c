@@ -9,7 +9,7 @@
  * invalid second, next is the last included sequence), system contract 5 (the printer view copies the shared
  * snapshot, and Auto needs a live print with confirmed material), 7 and 8, and ui/src/api/types.ts (HeaterSnap,
  * HeaterPrinter, HeaterHistory).
- * Defect: before this fix pd_ext_state_json and pd_ext_state_printer_json added nothing, so GET /api/state had no
+ * Defect: before this fix the extension state hook added nothing, so GET /api/state had no
  * heater or printer member and the UI resolved the device as unsupported (U-1). The history route sent deci-degrees
  * with the -32768 sentinel (U-3) and next one past the last included point (U-4). The printer adapter dropped the
  * shared tray, material, chamber, and field records, so Auto could not see a confirmed material and never heated.
@@ -227,7 +227,7 @@ static void test_heater_state_field_set(void)
 
     fill_snapshot();
     memset(&capture, 0, sizeof(capture));
-    pd_ext_state_printer_capture(&capture);
+    pd_ext_state_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     pd_settings_t settings = {0};
@@ -235,7 +235,7 @@ static void test_heater_state_field_set(void)
     settings.heater.dry.preset = BREATH_DRY_PETG;
     settings.heater.dry.custom_h = 12;
     settings.heater.filter_life_h = 500;
-    CHECK(pd_ext_state_json(root, &settings, &capture));
+    CHECK(pd_ext_state_json(root, &settings, &capture, 100000000));
     heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
     CHECK(has_keys(heater, k_heater, sizeof(k_heater) / sizeof(k_heater[0])));
     CHECK(cJSON_GetObjectItemCaseSensitive(heater, "mode")->valuestring != NULL &&
@@ -284,12 +284,12 @@ static void test_printer_state_field_set(void)
     snprintf(settings.printer.pr_serial, sizeof(settings.printer.pr_serial), "01P00A000000001");
     snprintf(settings.printer.pr_ip, sizeof(settings.printer.pr_ip), "192.168.1.42");
     memset(&capture, 0, sizeof(capture));
-    pd_ext_state_printer_capture(&capture);
+    pd_ext_state_capture(&capture);
     /* The document reads the printer snapshot of the same capture, not a second printer read. */
     snprintf(capture.printer.job, sizeof(capture.printer.job), "%s", "capture-job");
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(pd_ext_state_printer_json(root, &settings, &capture, 100000000));
+    CHECK(pd_ext_state_json(root, &settings, &capture, 100000000));
     printer = cJSON_GetObjectItemCaseSensitive(root, "printer");
     CHECK(printer != NULL);
     CHECK(cJSON_GetObjectItemCaseSensitive(printer, "job") != NULL);
@@ -337,7 +337,7 @@ static void test_faults_field_set(void)
     g_faults.entries[0].blower_on = true;
     g_have_faults = true;
     memset(&capture, 0, sizeof(capture));
-    pd_ext_state_printer_capture(&capture);
+    pd_ext_state_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     CHECK(breath_native_faults_json(root, &g_faults, &capture.snapshot));
@@ -367,7 +367,7 @@ static void test_faults_empty_list(void)
     memset(&record, 0, sizeof(record));
     fill_snapshot();
     memset(&capture, 0, sizeof(capture));
-    pd_ext_state_printer_capture(&capture);
+    pd_ext_state_capture(&capture);
     root = cJSON_CreateObject();
     CHECK(root != NULL);
     CHECK(breath_native_faults_json(root, &record, &capture.snapshot));

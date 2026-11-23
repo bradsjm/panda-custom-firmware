@@ -55,12 +55,12 @@ set(PD_LIGHT_SRCS
     "pd_light_web.c"
     "pd_light_ha.c"
     "pd_fx.c"
+    "pd_light_logic.c"
     "pd_light.c"
     "pd_fan.c"
+    "pd_fan_logic.c"
     "pd_ddp.c"
     "pd_ddp_parse.c"
-    "pd_audio.c"
-    "pd_audio_dsp.c"
 )
 
 # Sources, family, and embedded UI asset of the selected family. The early expansion pass takes the light set, which
@@ -74,14 +74,21 @@ else()
     set(PD_EMBED_FILES "www/${PD_FAMILY}/index.html.gz")
 endif()
 if(CMAKE_BUILD_EARLY_EXPANSION OR PD_FAMILY STREQUAL "light")
-    list(APPEND PD_SRCS ${PD_LIGHT_SRCS} ${PD_PRINTER_SRCS})
+    # The light family builds the pure background-join rule of pd_net.c: every family shares it.
+    list(APPEND PD_SRCS ${PD_LIGHT_SRCS} ${PD_PRINTER_SRCS} "pd_net_policy.c")
 elseif(PD_FAMILY STREQUAL "power")
-    # Pure Touch channel and access-point policy of pd_net.c. Only the power family builds it.
+    # Pure Touch channel and access-point policy of pd_net.c. Every family builds the shared background-join rule.
     list(APPEND PD_SRCS "pd_net_policy.c")
 elseif(PD_FAMILY STREQUAL "heater")
     # The heater network code reuses the quiet background-join rule from this pure policy file, without the Touch manager.
     # The heater family links the shared printer set and no light engine, DDP, audio, or fan-input source.
     list(APPEND PD_SRCS "pd_net_policy.c" ${PD_PRINTER_SRCS})
+endif()
+
+# Audio capture links into the light family only when the product sets PD_AUDIO. The early
+# expansion pass takes it unconditionally, so its REQUIRES match the real pass either way.
+if(CMAKE_BUILD_EARLY_EXPANSION OR (PD_FAMILY STREQUAL "light" AND PD_AUDIO))
+    list(APPEND PD_SRCS "pd_audio.c" "pd_audio_dsp.c")
 endif()
 
 idf_component_register(
@@ -99,6 +106,9 @@ idf_component_register(
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(PD_FAMILY STREQUAL "light")
         target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_LIGHT=1)
+        if(PD_AUDIO)
+            target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_HAS_AUDIO=1)
+        endif()
     elseif(PD_FAMILY STREQUAL "heater")
         idf_build_get_property(project_dir PROJECT_DIR)
         target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_HEATER=1)

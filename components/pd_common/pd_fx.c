@@ -1480,29 +1480,49 @@ uint8_t pd_fx_gamma(uint8_t value)
     return k_gamma[value];
 }
 
-/** Scales a frame down to an estimated current budget. */
-void pd_fx_limit(pd_fx_frame_t *out, uint16_t budget_ma)
+/** Scales every frame down by one common factor to an estimated current budget. */
+void pd_fx_limit_many(pd_fx_frame_t *const frames[], size_t count, uint16_t budget_ma)
 {
-    /* Sum of every channel value of the frame, the basis of the current estimate. */
+    /* Sum of every channel value of every frame, the basis of the current estimate. */
     uint32_t units = 0;
     /* Highest channel sum that fits the budget: 20 mA per 255 units in each channel. */
-    uint32_t limit_units;
+    uint32_t limit_units = ((uint32_t)budget_ma * 255u) / 20u;
 
-    if (out == NULL) {
+    if (frames == NULL || count == 0) {
         return;
     }
-    /* The index walks the valid pixels. */
-    for (size_t i = 0; i < out->count && i < PD_LED_MAX; i++) {
-        units += (uint32_t)out->px[i].r + out->px[i].g + out->px[i].b;
+    /* The outer index walks the frames, the inner index the valid pixels of one frame. */
+    for (size_t f = 0; f < count; f++) {
+        const pd_fx_frame_t *frame = frames[f]; /* Frame of this iteration, NULL when skipped. */
+        if (frame == NULL) {
+            continue;
+        }
+        for (size_t i = 0; i < frame->count && i < PD_LED_MAX; i++) {
+            units += (uint32_t)frame->px[i].r + frame->px[i].g + frame->px[i].b;
+        }
     }
-    limit_units = ((uint32_t)budget_ma * 255u) / 20u;
     if (units == 0 || units <= limit_units) {
         return;
     }
-    /* Scale every channel by the same factor so the color stays the same. */
-    for (size_t i = 0; i < out->count && i < PD_LED_MAX; i++) {
-        out->px[i].r = (uint8_t)(((uint32_t)out->px[i].r * limit_units) / units);
-        out->px[i].g = (uint8_t)(((uint32_t)out->px[i].g * limit_units) / units);
-        out->px[i].b = (uint8_t)(((uint32_t)out->px[i].b * limit_units) / units);
+    /* Scale every channel of every frame by the same factor so the colors stay the same. */
+    for (size_t f = 0; f < count; f++) {
+        pd_fx_frame_t *frame = frames[f]; /* Frame of this iteration, NULL when skipped. */
+        if (frame == NULL) {
+            continue;
+        }
+        for (size_t i = 0; i < frame->count && i < PD_LED_MAX; i++) {
+            frame->px[i].r = (uint8_t)(((uint32_t)frame->px[i].r * limit_units) / units);
+            frame->px[i].g = (uint8_t)(((uint32_t)frame->px[i].g * limit_units) / units);
+            frame->px[i].b = (uint8_t)(((uint32_t)frame->px[i].b * limit_units) / units);
+        }
     }
+}
+
+/** Scales a frame down to an estimated current budget. */
+void pd_fx_limit(pd_fx_frame_t *out, uint16_t budget_ma)
+{
+    /* The one frame of this call, NULL when out is NULL. */
+    pd_fx_frame_t *frames[1] = {out};
+
+    pd_fx_limit_many(frames, 1, budget_ma);
 }

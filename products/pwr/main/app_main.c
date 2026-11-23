@@ -20,6 +20,7 @@ static const pd_product_t k_product = {
     .family = PD_FAMILY_ID_POWER,
     .name = "Panda PWR",
     .model = "Panda PWR",
+    .noun = "power switch",
     .stock_project = "panda_pwr",
     .stock_project_alt = "espnow_example",
     .hostname_default = "pandapwr",

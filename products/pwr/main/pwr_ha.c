@@ -235,17 +235,13 @@ static bool build_component(ha_ws_t *w, const ha_component_t *c)
     return append(w, &n, "}");
 }
 
-bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components, const pd_settings_t *settings,
-                          bool removal_stubs)
+bool pd_ext_ha_components(cJSON *components, const pd_settings_t *settings, bool removal_stubs)
 {
     ha_ws_t *w;     /* Workspace. */
     size_t i;       /* Component index. */
     bool ok = true; /* True while every component was added. */
 
     (void)settings;
-    if (stage != PD_EXT_HA_COMPONENTS_LIGHT) {
-        return true; /* No printer components and no identify button. */
-    }
     (void)removal_stubs; /* The core never asks the power family for removal stubs. */
     w = malloc(sizeof(*w));
     if (w == NULL) {
@@ -264,11 +260,7 @@ bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components,
     return ok;
 }
 
-void pd_ext_ha_printer_capture(pd_ext_ha_capture_t *out)
-{
-    (void)out; /* No printer. */
-}
-
+/** Copies the owner snapshot for the Home Assistant state document. The power family has no printer. */
 void pd_ext_ha_capture(pd_ext_ha_capture_t *out, const pd_settings_t *settings)
 {
     (void)settings;
@@ -281,10 +273,13 @@ static bool add_limit(cJSON *object, const char *key, double watts)
     return watts > 0.0 ? pd_ha_add_num(object, key, watts) : pd_ha_add_null(object, key);
 }
 
-bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture)
+/** Appends the power members and then the config object to the Home Assistant state document. The power family has no printer object. */
+bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
+                          const char *last_event)
 {
     cJSON *config; /* Settings the number entities show. */
 
+    (void)last_event;
     if (!pwr_state_add_json(root, &capture->power)) {
         return false;
     }
@@ -294,16 +289,6 @@ bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_e
            pd_ha_add_num(config, "limit_s", (double)settings->pwr.protect.limit_s) &&
            add_limit(config, "sustained_w", settings->pwr.protect.sustained_w) &&
            pd_ha_add_num(config, "sustained_min", (double)settings->pwr.protect.sustained_min);
-}
-
-bool pd_ext_ha_printer_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
-                            const char *last_event)
-{
-    (void)root;
-    (void)settings;
-    (void)capture;
-    (void)last_event;
-    return true; /* No printer object. */
 }
 
 /** Kinds of inbound topic. */
@@ -486,9 +471,9 @@ void pd_ext_ha_reset(void)
 {
 }
 
-const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index)
+const char *pd_ext_ha_topic(size_t index)
 {
-    if (stage != PD_EXT_HA_TOPICS_BEFORE_RESTART || index >= TOPIC_COUNT) {
+    if (index >= TOPIC_COUNT) {
         return NULL; /* The list is finite, and nothing follows the restart topic. */
     }
     return s_topics[index].suffix;

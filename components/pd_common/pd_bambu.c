@@ -64,27 +64,33 @@ typedef enum {
     END_AUTH,    /**< The printer refused the user name or the access code. */
 } end_t;
 
-/** State of the running session. The MQTT task writes most fields, the client task reads them. */
+/**
+ * State of the running session. The MQTT task writes most fields and the client task reads them;
+ * s_lock guards connected_us, report_from_us, push_due_us, and fail. The volatile flags need no lock.
+ */
 typedef struct {
     uint32_t epoch;             /**< Printer epoch for this session. */
     char ip[PD_LEN_IP];         /**< Printer IP of this session. */
     char report_topic[48];      /**< device/<serial>/report. */
     char request_topic[48];     /**< device/<serial>/request. */
     volatile bool connected;    /**< CONNACK accepted. Set after connected_us. */
-    int64_t connected_us;       /**< Time of the accepted CONNACK, for the subscription deadline. */
+    int64_t connected_us;       /**< Time of the accepted CONNACK, for the subscription deadline. Under s_lock. */
     volatile bool refused;      /**< CONNACK refused for user name or authorization. */
-    const char *fail;           /**< Plain-language reason why the connection failed, NULL when none. */
+    const char *fail;           /**< Plain-language reason why the connection failed, NULL when none. Under s_lock. */
     volatile bool got_report;   /**< A valid report with a phase arrived in this session. */
     volatile bool subscribed;   /**< The report subscription was accepted. Set after report_from_us and push_due_us. */
-    int64_t report_from_us;     /**< Start of the report deadline: the later of the subscription and the pushall. */
-    int64_t push_due_us;        /**< Time when the deferred pushall may go out, 0 when none is waiting. Client task only after subscribed. */
+    int64_t report_from_us;     /**< Start of the report deadline: the later of the subscription and the pushall. Under s_lock. */
+    int64_t push_due_us;        /**< Time when the deferred pushall may go out, 0 when none is waiting. Under s_lock. */
     char *buf;                  /**< Reassembly buffer, NULL when no fragmented report is open. */
     int total;                  /**< Total length of the report being reassembled. */
     int got;                    /**< Bytes received so far. */
     bool drop;                  /**< Skip the rest of the current message. */
 } session_t;
 
-/** Protects s_want, s_auth_latch, s_up, and the push bookkeeping. Never held across esp-mqtt calls. */
+/**
+ * Protects s_want, s_auth_latch, s_up, the push bookkeeping, and the locked fields of s_ses.
+ * Never held across esp-mqtt calls.
+ */
 static SemaphoreHandle_t s_lock;
 /** Event group that wakes the client task. */
 static EventGroupHandle_t s_ev;
@@ -209,6 +215,10 @@ static void on_error(esp_mqtt_event_handle_t ev)
 {
     /* Error details from esp-mqtt. */
     esp_mqtt_error_codes_t *e = ev->error_handle;
+    /* New failure reason, NULL when this error gives none. */
+    const char *reason = NULL;
+    /* True when the printer refused the access code. */
+    bool refused = false;
     if (!e) {
         return;
     }
@@ -216,30 +226,39 @@ static void on_error(esp_mqtt_event_handle_t ev)
         ESP_LOGW(TAG, "Printer refused the connection (code %d)", (int)e->connect_return_code);
         if (e->connect_return_code == MQTT_CONNECTION_REFUSE_BAD_USERNAME ||
             e->connect_return_code == MQTT_CONNECTION_REFUSE_NOT_AUTHORIZED) {
-            s_ses.refused = true;
+            refused = true;
         } else {
-            s_ses.fail = "printer refused the connection";
+            reason = "printer refused the connection";
         }
-        xEventGroupSetBits(s_ev, EV_DOWN);
     } else if (e->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
         ESP_LOGW(TAG, "Transport error: tls 0x%x, stack 0x%x, errno %d", e->esp_tls_last_esp_err, e->esp_tls_stack_err,
                  e->esp_transport_sock_errno);
         /* Socket error number of the failed connection. */
         int no = e->esp_transport_sock_errno;
         if (no == ECONNREFUSED) {
-            s_ses.fail = "port 8883 refused the connection";
+            reason = "port 8883 refused the connection";
         } else if (no == ETIMEDOUT || no == EHOSTUNREACH || no == ENETUNREACH ||
                    e->esp_tls_last_esp_err == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT) {
-            s_ses.fail = "printer not reachable";
+            reason = "printer not reachable";
         } else if (no == ECONNRESET) {
-            s_ses.fail = "printer closed the connection";
+            reason = "printer closed the connection";
         } else if (e->esp_tls_last_esp_err != ESP_OK) {
-            s_ses.fail = "secure connection failed";
+            reason = "secure connection failed";
         } else {
-            s_ses.fail = "network error";
+            reason = "network error";
         }
-        xEventGroupSetBits(s_ev, EV_DOWN);
+    } else {
+        return;
     }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (refused) {
+        s_ses.refused = true;
+    }
+    if (reason) {
+        s_ses.fail = reason;
+    }
+    xSemaphoreGive(s_lock);
+    xEventGroupSetBits(s_ev, EV_DOWN);
 }
 
 /** esp-mqtt event handler. Runs in the MQTT task. */
@@ -250,15 +269,20 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     /* Event data of this callback. */
     esp_mqtt_event_handle_t ev = data;
     switch ((esp_mqtt_event_id_t)id) {
-    case MQTT_EVENT_CONNECTED:
-        s_ses.connected_us = esp_timer_get_time();
+    case MQTT_EVENT_CONNECTED: {
+        /* Time of the accepted CONNACK. connected follows it under the same lock. */
+        int64_t connected_us = esp_timer_get_time();
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_ses.connected_us = connected_us;
         s_ses.connected = true;
+        xSemaphoreGive(s_lock);
         ESP_LOGI(TAG, "Connected to the printer");
         if (esp_mqtt_client_subscribe(ev->client, s_ses.report_topic, 0) < 0) {
             ESP_LOGW(TAG, "Subscribe request failed");
             xEventGroupSetBits(s_ev, EV_DOWN);
         }
         break;
+    }
     case MQTT_EVENT_SUBSCRIBED: {
         /* esp-mqtt reports a rejected SUBACK here with error_type SUBSCRIBE_FAILED, not as an error event. */
         if (ev->error_handle && ev->error_handle->error_type == MQTT_ERROR_TYPE_SUBSCRIBE_FAILED) {
@@ -268,10 +292,10 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         /* True when the 5 min rule allows a pushall now. */
         bool push = false;
-        s_ses.report_from_us = esp_timer_get_time();
-        s_ses.push_due_us = 0;
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_up = true;
+        s_ses.report_from_us = esp_timer_get_time();
+        s_ses.push_due_us = 0;
         if (push_wait_locked() == 0) {
             push_record_locked(s_ses.ip);
             push = true;
@@ -295,10 +319,12 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         on_error(ev);
         break;
     case MQTT_EVENT_DISCONNECTED:
+        xSemaphoreTake(s_lock, portMAX_DELAY);
         if (!s_ses.fail && !s_ses.refused) {
             s_ses.fail = "printer closed the connection";
         }
         s_ses.connected = false;
+        xSemaphoreGive(s_lock);
         xEventGroupSetBits(s_ev, EV_DOWN);
         break;
     default:
@@ -309,10 +335,17 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 /** Sends the deferred pushall of this session once the 5 min window is open. Called from the client task. */
 static void send_deferred_pushall(esp_mqtt_client_handle_t client)
 {
-    /* Current time and the outcome of the rule check. */
+    /* Current time and the session fields copied under the lock. */
     int64_t now = esp_timer_get_time();
+    bool subscribed;
+    int64_t push_due_us;
+    /* True when the request goes out in this call. */
     bool go = false;
-    if (!s_ses.subscribed || s_ses.push_due_us == 0 || now < s_ses.push_due_us) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    subscribed = s_ses.subscribed;
+    push_due_us = s_ses.push_due_us;
+    xSemaphoreGive(s_lock);
+    if (!subscribed || push_due_us == 0 || now < push_due_us) {
         return;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -326,8 +359,10 @@ static void send_deferred_pushall(esp_mqtt_client_handle_t client)
     xSemaphoreGive(s_lock);
     if (go) {
         publish_pushall(client);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
         s_ses.push_due_us = 0;
         s_ses.report_from_us = now;
+        xSemaphoreGive(s_lock);
     }
 }
 
@@ -365,7 +400,9 @@ static end_t run_session(const target_t *t)
     esp_mqtt_client_handle_t client = esp_mqtt_client_init(&cfg);
     if (!client) {
         ESP_LOGE(TAG, "esp_mqtt_client_init failed");
+        xSemaphoreTake(s_lock, portMAX_DELAY);
         s_ses.fail = "MQTT client did not start";
+        xSemaphoreGive(s_lock);
         pd_printer_bambu_link(s_ses.epoch, PD_LINK_OFFLINE);
         return END_DOWN;
     }
@@ -376,7 +413,9 @@ static end_t run_session(const target_t *t)
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "MQTT client start failed: %s", esp_err_to_name(err));
+        xSemaphoreTake(s_lock, portMAX_DELAY);
         s_ses.fail = "MQTT client did not start";
+        xSemaphoreGive(s_lock);
         esp_mqtt_client_destroy(client);
         pd_printer_bambu_link(s_ses.epoch, PD_LINK_OFFLINE);
         return END_DOWN;
@@ -387,14 +426,29 @@ static end_t run_session(const target_t *t)
     end_t end = END_DOWN;
     int64_t t0 = esp_timer_get_time();
     for (;;) {
+        /* Session state copied once per iteration under the lock. */
+        bool connected, subscribed, got_report, refused;
+        int64_t connected_us, report_from_us, push_due_us;
         /* Bits that woke the loop. */
         EventBits_t bits = xEventGroupWaitBits(s_ev, EV_RESTART | EV_DOWN | EV_PUSH, pdFALSE, pdFALSE, pdMS_TO_TICKS(1000));
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        connected = s_ses.connected;
+        connected_us = s_ses.connected_us;
+        subscribed = s_ses.subscribed;
+        got_report = s_ses.got_report;
+        refused = s_ses.refused;
+        report_from_us = s_ses.report_from_us;
+        push_due_us = s_ses.push_due_us;
+        xSemaphoreGive(s_lock);
         if (bits & EV_PUSH) {
             xEventGroupClearBits(s_ev, EV_PUSH);
             publish_pushall(client);
             /* A requested pushall replaces the deferred one and restarts the report deadline. */
+            xSemaphoreTake(s_lock, portMAX_DELAY);
             s_ses.push_due_us = 0;
             s_ses.report_from_us = esp_timer_get_time();
+            xSemaphoreGive(s_lock);
+            push_due_us = 0;
         }
         send_deferred_pushall(client);
         if (bits & EV_RESTART) {
@@ -402,23 +456,24 @@ static end_t run_session(const target_t *t)
             break;
         }
         if (bits & EV_DOWN) {
-            end = s_ses.refused ? END_AUTH : END_DOWN;
+            end = refused ? END_AUTH : END_DOWN;
             break;
         }
-        if (!s_ses.connected && esp_timer_get_time() - t0 > CONNECT_TIMEOUT_US) {
+        if (!connected && esp_timer_get_time() - t0 > CONNECT_TIMEOUT_US) {
             ESP_LOGW(TAG, "Connect timed out");
+            xSemaphoreTake(s_lock, portMAX_DELAY);
             s_ses.fail = "no answer in 30 s";
+            xSemaphoreGive(s_lock);
             break;
         }
         /* A connected session has to get its subscription accepted in time. */
-        if (s_ses.connected && !s_ses.subscribed && esp_timer_get_time() - s_ses.connected_us > SUBSCRIBE_TIMEOUT_US) {
+        if (connected && !subscribed && esp_timer_get_time() - connected_us > SUBSCRIBE_TIMEOUT_US) {
             pd_log_event(PD_LOG_WARN, "Printer did not accept the report subscription for %d s, reconnecting",
                          (int)(SUBSCRIBE_TIMEOUT_US / 1000000));
             break;
         }
         /* The deadline runs only after the session had a chance to get a full report. */
-        if (s_ses.subscribed && s_ses.push_due_us == 0 && !s_ses.got_report &&
-            esp_timer_get_time() - s_ses.report_from_us > REPORT_TIMEOUT_US) {
+        if (subscribed && push_due_us == 0 && !got_report && esp_timer_get_time() - report_from_us > REPORT_TIMEOUT_US) {
             pd_log_event(PD_LOG_WARN, "No report from the printer for %d s, reconnecting", (int)(REPORT_TIMEOUT_US / 1000000));
             break;
         }
@@ -470,12 +525,19 @@ static void bambu_task(void *arg)
 
         /* How the session ended. */
         end_t end = run_session(&t);
+        /* Session outcome copied under the lock. The destroyed client no longer writes these fields. */
+        bool got_report;
+        const char *fail;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        got_report = s_ses.got_report;
+        fail = s_ses.fail;
+        xSemaphoreGive(s_lock);
         /* A good session or an authentication failure clears the failure note. A failure logs once per reason. */
-        if (end == END_AUTH || s_ses.got_report) {
+        if (end == END_AUTH || got_report) {
             s_last_fail = NULL;
-        } else if (end == END_DOWN && s_ses.fail && (!s_last_fail || strcmp(s_ses.fail, s_last_fail) != 0)) {
-            pd_log_event(PD_LOG_WARN, "Connect failed: %s (%s, SN %s)", s_ses.fail, t.ip, t.serial);
-            s_last_fail = s_ses.fail;
+        } else if (end == END_DOWN && fail && (!s_last_fail || strcmp(fail, s_last_fail) != 0)) {
+            pd_log_event(PD_LOG_WARN, "Connect failed: %s (%s, SN %s)", fail, t.ip, t.serial);
+            s_last_fail = fail;
         }
         if (end == END_AUTH) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -489,7 +551,7 @@ static void bambu_task(void *arg)
             continue;
         }
         pd_printer_bambu_link(s_ses.epoch, PD_LINK_OFFLINE);
-        if (s_ses.got_report) {
+        if (got_report) {
             backoff = BACKOFF_MIN_MS;
         }
         ESP_LOGI(TAG, "Reconnect in %u ms", (unsigned)backoff);

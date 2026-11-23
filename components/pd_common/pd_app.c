@@ -22,7 +22,7 @@ static const char *TAG = "ps_main";
 
 /** Settings change bits that reach the Home Assistant module. */
 #ifdef PD_FAMILY_LIGHT
-#define APP_HA_MASK (PD_CHG_DEVICE | PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HA)
+#define APP_HA_MASK (PD_CHG_DEVICE | PD_CHG_SOURCE | PD_CHG_HA)
 #else
 #define APP_HA_MASK (PD_CHG_DEVICE | PD_CHG_HA)
 #endif
@@ -71,6 +71,15 @@ void pd_start(const pd_product_t *product)
         ESP_LOGE(TAG, "product descriptor family does not match this firmware build, not starting");
         return;
     }
+#ifdef PD_FAMILY_LIGHT
+#ifndef PD_HAS_AUDIO
+    /* The audio modules are not linked into this build, so a descriptor with a microphone is refused. */
+    if (product->audio != NULL) {
+        ESP_LOGE(TAG, "product descriptor has audio but this firmware build has no audio support, not starting");
+        return;
+    }
+#endif
+#endif
     pd_product_set(product);
 
     /* Never erase the NVS partition: it also holds the stock firmware's records. */

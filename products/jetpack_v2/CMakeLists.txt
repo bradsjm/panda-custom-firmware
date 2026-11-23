@@ -6,6 +6,8 @@ cmake_minimum_required(VERSION 3.16)
 set(PROJECT_VER "0.2.6")
 # Product family: light selects the light extension, power selects the power extension.
 set(PD_FAMILY light)
+# Audio capture: the Jetpack has no microphone, so the audio modules are not linked.
+set(PD_AUDIO OFF)
 # Shared components of all Panda products.
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

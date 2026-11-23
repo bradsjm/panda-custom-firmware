@@ -597,6 +597,57 @@ static void test_current_limit(void)
     printf("current limit ok\n");
 }
 
+// Contract: pd_fx_limit_many() applies one common current budget to several frames, so a ring and a logo
+// over the budget scale by the same factor and a pair at the budget is untouched. A NULL entry is skipped.
+// Defect that makes it fail: a limit that scales each frame by its own factor, counts a NULL entry, or
+// leaves one string out of the sum. Why no stronger test covers it: test/host/light used to check the two
+// strings through private math in pd_light.c; the pure function now owns that math and this suite links it.
+static void test_current_limit_many(void)
+{
+    pd_fx_frame_t ring;
+    pd_fx_frame_t logo;
+    pd_fx_frame_t *frames[2] = {&ring, &logo};
+
+    // 100 mA allows 100 * 255 / 20 = 1275 channel units.
+    // 10 full red pixels are 2550 units: every channel scales by 1275 / 2550, 255 to 127.
+    memset(&ring, 0, sizeof(ring));
+    memset(&logo, 0, sizeof(logo));
+    ring.count = 12;
+    for (size_t i = 0; i < 10; i++) ring.px[i].r = 255;
+    pd_fx_limit_many(frames, 2, 100);
+    for (size_t i = 0; i < 10; i++) CHECK(px_is(&ring, i, 127, 0, 0));
+    CHECK(px_is(&ring, 10, 0, 0, 0));
+
+    // 5 full red pixels are 1275 units, exactly the budget: no change.
+    memset(&ring, 0, sizeof(ring));
+    ring.count = 12;
+    for (size_t i = 0; i < 5; i++) ring.px[i].r = 255;
+    pd_fx_limit_many(frames, 2, 100);
+    for (size_t i = 0; i < 5; i++) CHECK(px_is(&ring, i, 255, 0, 0));
+
+    // The ring and the logo share the budget: 1275 + 1275 units scale both by one half.
+    memset(&ring, 0, sizeof(ring));
+    memset(&logo, 0, sizeof(logo));
+    ring.count = 12;
+    logo.count = 4;
+    for (size_t i = 0; i < 5; i++) ring.px[i].r = 255;
+    for (size_t i = 0; i < 4; i++) logo.px[i].r = 255;
+    logo.px[0].g = 255;
+    pd_fx_limit_many(frames, 2, 100);
+    for (size_t i = 0; i < 5; i++) CHECK(px_is(&ring, i, 127, 0, 0));
+    CHECK(px_is(&logo, 0, 127, 127, 0));
+    CHECK(px_is(&logo, 3, 127, 0, 0));
+
+    // A NULL entry is skipped: the ring alone is 2550 units and scales the same way.
+    memset(&ring, 0, sizeof(ring));
+    frames[1] = NULL;
+    ring.count = 12;
+    for (size_t i = 0; i < 10; i++) ring.px[i].r = 255;
+    pd_fx_limit_many(frames, 2, 100);
+    for (size_t i = 0; i < 10; i++) CHECK(px_is(&ring, i, 127, 0, 0));
+    printf("current limit many ok\n");
+}
+
 static void test_crossfade(void)
 {
     pd_fx_frame_t a;
@@ -2567,6 +2618,7 @@ int main(void)
     test_gamma();
     test_progress_fill();
     test_current_limit();
+    test_current_limit_many();
     test_crossfade();
     test_strobe();
     test_strobe_speed_change();

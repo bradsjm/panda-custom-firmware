@@ -37,9 +37,9 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
   "device":  { "hostname": "pandastatus", "lang": "en", "setup_done": false },
   "wifi":    { "ssid": "", "password": "", "ap_mode": "auto", "ap_ssid": "PandaStatus-DAF0",
                "ap_password": "987654321", "ap_ip": "192.168.254.1" },
+  "ha":      { "enabled": false, "host": "", "port": 1883, "user": "", "password": "", "discovery": true },
   "source":  "bambu",
   "printer": { "name": "", "serial": "", "ip": "", "access_code": "", "model": "", "auto_address": true },
-  "ha":      { "enabled": false, "host": "", "port": 1883, "user": "", "password": "", "discovery": true },
   "light": {
     "power": true, "mode": "printer", "brightness": 50, "reverse": false,
     "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
@@ -152,9 +152,8 @@ takes the larger level. `rainbow_chase` uses the hue of the period phase for all
 `jetpack_v2` offers them and does not offer `cylon`. A profile patch can use only an effect in
 `/api/info.effects`. A name outside the list answers `400` with `<path> must be one of: <names>`.
 
-Music mode captures from the microphone only while `light.power` is true, no OTA upload runs, and either `light.mode`
-is `music` or idle music applies (`light.mode` `printer`, `light.idle_music` true, `source` `bambu` or `ha`). With idle music the
-microphone also stays on during a print. Music mode exists only with source none, so it shows no printer error. Music mode has
+The microphone runs only while the light shows music: music mode, or idle music while the printer is idle on a live link.
+Music mode exists only with source none, so it shows no printer error. Music mode has
 no standby and no finished hold. While idle music shows music, standby does not apply and `light.state` reports `idle`.
 Preparing, printing, paused, finished, and errors show their profiles.
 A record without `light.music` loads its defaults. Firmware older than 0.2.0 rejects `light.mode` `music`,
@@ -503,8 +502,8 @@ no `color`, `effect`, `mode`, or `speed`. It has `"idle_music":"ON"` or `"OFF"`,
 With source `ddp` the state is the same as with a printer source, but it has no `idle_music` field.
 
 In music mode the state reports `"mode":"music"`, the music effect (`Music pulse`, `Music level`, `Music beat`, `Music bloom`,
-`Music rings`, `Music flow`, or `Music spark`),
-`music.color`, `music.brightness` scaled to 0..255, and `music.speed`.
+`Music rings`, `Music flow`, or `Music spark`), `music.color`, and `music.speed`. `brightness` is the master
+brightness scaled to 0..255 in every mode.
 
 With a product that has no audio, the state omits `mode`. It has no `idle_music` field for any source.
 The main light effect list holds the product effects and, with audio, the music effects.
@@ -523,8 +522,9 @@ Light commands on `<base>/light/set` with source `none`:
 
 - An effect whose name starts with `Music` selects music mode and that music effect.
 - Any other effect selects manual mode and sets `manual.effect`.
-- In music mode, `color` and `brightness` write `music.color` and `music.brightness`, and the mode stays music.
-- In manual mode, a color writes `manual.color`, and brightness alone writes the master brightness.
+- `brightness` writes the master brightness in every mode.
+- In music mode, `color` writes `music.color` and the mode stays music.
+- In manual mode, a color writes `manual.color`.
 
 With a printer source or `ddp`, the light takes `state` and `brightness` only, and brightness writes the master brightness.
 

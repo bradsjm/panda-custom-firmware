@@ -302,6 +302,10 @@ static bool ha_cmd_restart(const ha_msg_t *message)
         ESP_LOGD(TAG, "Restart command ignored: invalid value");
         return false;
     }
+    if (pd_web_ota_active()) {
+        ESP_LOGW(TAG, "Restart ignored: firmware upload in progress");
+        return false;
+    }
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_flush_pending = false;
         xSemaphoreGive(s_lock);
@@ -550,20 +554,18 @@ static char *ha_build_state(void)
     char *json = NULL;              /* Serialized state document. */
 
     pd_settings_get(&settings);
-    pd_ext_ha_printer_capture(&capture);
     pd_ext_ha_capture(&capture, &settings);
     pd_net_status(&net);
     uptime_s = esp_timer_get_time() / 1000000;
 
-    event_count = pd_log_get(&event, 1);
+    event_count = pd_log_get(&event, 1, NULL);
     event.msg[sizeof(event.msg) - 1] = '\0';
 
     root = cJSON_CreateObject();
     if (root == NULL) {
         return NULL;
     }
-    ok = pd_ext_ha_state_json(root, &settings, &capture);
-    ok = ok && pd_ext_ha_printer_json(root, &settings, &capture, event_count > 0 ? event.msg : "");
+    ok = pd_ext_ha_state_json(root, &settings, &capture, event_count > 0 ? event.msg : "");
 
     system_object = ok ? cJSON_AddObjectToObject(root, "system") : NULL;
     ok = ok && system_object != NULL;
@@ -662,12 +664,7 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
     }
     pd_ha_topic(state_topic, sizeof(state_topic), "/state");
 
-    if (!pd_ext_ha_components(PD_EXT_HA_COMPONENTS_LIGHT, components, settings, removal_stubs)) {
-        cJSON_Delete(components);
-        return NULL;
-    }
-
-    if (!pd_ext_ha_components(PD_EXT_HA_COMPONENTS_PRINTER, components, settings, removal_stubs)) {
+    if (!pd_ext_ha_components(components, settings, removal_stubs)) {
         cJSON_Delete(components);
         return NULL;
     }
@@ -682,11 +679,6 @@ static cJSON *ha_build_components(const pd_settings_t *settings, bool removal_st
          pd_ha_add_str(component, "command_topic", command_topic) &&
          pd_ha_add_str(component, "payload_press", "PRESS");
     if (!ok) {
-        cJSON_Delete(components);
-        return NULL;
-    }
-
-    if (!pd_ext_ha_components(PD_EXT_HA_COMPONENTS_IDENTIFY, components, settings, removal_stubs)) {
         cJSON_Delete(components);
         return NULL;
     }
@@ -884,14 +876,14 @@ static bool ha_clear_discovery(void)
     return pd_ha_publish(topic, "", 1, 1);
 }
 
-/** Subscribes to every topic suffix that the extension lists for one stage. An empty suffix is an unavailable slot and is skipped. */
-static void ha_subscribe_stage(pd_ext_ha_topics_stage_t stage)
+/** Subscribes to every inbound topic: the extension topics, /restart, and the Home Assistant status. An empty suffix is an unavailable slot and is skipped. */
+static void ha_subscribe_all(void)
 {
     char topic[64]; /* Topic under construction. */
+    int message_id = -1; /* Subscribe message id, negative on failure. */
     size_t index = 0; /* Loop index over the extension topic suffixes. */
     const char *suffix = NULL; /* Topic suffix of this slot. */
-    for (index = 0; (suffix = pd_ext_ha_topic(stage, index)) != NULL; index++) {
-        int message_id = -1; /* Subscribe message id, negative on failure. */
+    for (index = 0; (suffix = pd_ext_ha_topic(index)) != NULL; index++) {
         if (suffix[0] == '\0') {
             continue; /* The product does not have this extension topic. */
         }
@@ -901,20 +893,11 @@ static void ha_subscribe_stage(pd_ext_ha_topics_stage_t stage)
             ESP_LOGW(TAG, "Subscribe to %s failed (%d)", topic, message_id);
         }
     }
-}
-
-/** Subscribes to every inbound topic: the extension topics before the restart topic, /restart, the rest of the extension topics, and the Home Assistant status. */
-static void ha_subscribe_all(void)
-{
-    char topic[64]; /* Topic under construction. */
-    int message_id = -1; /* Subscribe message id, negative on failure. */
-    ha_subscribe_stage(PD_EXT_HA_TOPICS_BEFORE_RESTART);
     pd_ha_topic(topic, sizeof(topic), "/restart");
     message_id = esp_mqtt_client_subscribe(s_client, topic, 1);
     if (message_id < 0) {
         ESP_LOGW(TAG, "Subscribe to %s failed (%d)", topic, message_id);
     }
-    ha_subscribe_stage(PD_EXT_HA_TOPICS_AFTER_RESTART);
     int status_id = esp_mqtt_client_subscribe(s_client, "homeassistant/status", 1); /* Status subscription. */
     if (status_id < 0) {
         ESP_LOGW(TAG, "Subscribe to homeassistant/status failed (%d)", status_id);

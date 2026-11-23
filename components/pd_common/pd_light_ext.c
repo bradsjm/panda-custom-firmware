@@ -41,8 +41,10 @@ void pd_ext_start(pd_ext_start_stage_t stage)
         break;
     case PD_EXT_START_LATE:
         check_start("button", pd_button_start());
-        if (product->audio) {
+        if (product->audio != NULL) {
+#ifdef PD_HAS_AUDIO
             check_start("audio", pd_audio_start());
+#endif
         }
         if (product->fan_gpio >= 0) {
             check_start("fan", pd_fan_start());

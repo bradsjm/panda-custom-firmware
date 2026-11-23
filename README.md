@@ -146,8 +146,10 @@ bash test/host/fx/run.sh        # light effects, music effects, progress fill, g
 bash test/host/light/run.sh     # light state machine, plans and effects
 bash test/host/ddp/run.sh       # DDP packet parse and committed frame rules
 bash test/host/audio/run.sh     # sound level, noise gate, automatic gain, beat detection
+bash test/host/fan/run.sh       # fan PWM duty, three-entry median, steady phase, missed edges
 bash test/host/printer/run.sh   # Bambu report merge, phases, HMS, HA input, SSDP parser
 bash test/host/light_docs/run.sh # light HA, state, and settings documents equal the pre-heater baseline
+bash test/host/light_ha/run.sh  # HA light brightness on the master, refused mode and color commands commit nothing
 bash test/host/relay/run.sh     # relay packets, serial filter, relay choice, handover
 bash test/host/settings/run.sh  # settings validation, secrets, NVS save, size limit
 bash test/host/ota/run.sh       # wrong-product check of the OTA image head

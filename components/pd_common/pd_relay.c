@@ -151,6 +151,9 @@ static void publish_status(const pd_relay_logic_t *rl, int64_t now_us)
         pd_rl_peer_alive(rl, now_us)) {
         ip_text(rl->snap_ip, st.peer_ip, sizeof(st.peer_ip));
         st.peer_rssi = rl->snap_from.rssi;
+        /* The followed device reported its revision, so a heater can tell whether it carries material data. */
+        st.rev_valid = true;
+        st.rev = rl->snap_from.rev;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_shared.status = st;
@@ -369,8 +372,10 @@ static void relay_task(void *arg)
             if (n == 0) {
                 continue;
             }
-            handle_packet(&rl, buf, (size_t)n, from.sin_addr.s_addr, now, &logged_ip);
+            handle_packet(&rl, buf, (size_t)n, from.sin_addr.s_addr, esp_timer_get_time(), &logged_ip);
         }
+        /* The receive loop may have taken time, so refresh the clock before the send decisions. */
+        now = esp_timer_get_time();
         if (sock < 0) {
             publish_status(&rl, now);
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));

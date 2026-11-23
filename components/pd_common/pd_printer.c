@@ -27,6 +27,8 @@ static const char *TAG = "ps_printer";
 
 /** Period of the housekeeping task in milliseconds. */
 #define TICK_MS 250
+/** Minimum time between two full-report requests on a follower, in microseconds: the printer's 5 min pushall rule. */
+#define PD_FULL_INTERVAL_US (300LL * 1000000)
 
 /** Protects every variable below. Never held while calling another module. */
 static SemaphoreHandle_t s_lock;
@@ -52,6 +54,8 @@ static volatile bool s_reconf;
 static volatile bool s_retry;
 /** True while the relay task allows the direct Bambu connection. Written under s_lock, read by reconfigure(). */
 static volatile bool s_direct;
+/** Time of the last accepted full-report request on a follower, 0 when none was made. Under s_lock. */
+static int64_t s_follow_full_us;
 
 /** Sets the link under the lock. Returns true on a change and gives the old value. Lock held. */
 static bool set_link_locked(pd_link_t link, pd_link_t *old)
@@ -349,19 +353,20 @@ static void reconfigure(bool retry)
     pd_settings_t *cfg = malloc(sizeof(*cfg));
     if (!cfg) {
         ESP_LOGE(TAG, "Out of memory reading settings");
+        xSemaphoreTake(s_lock, portMAX_DELAY);
         s_reconf = true;
+        xSemaphoreGive(s_lock);
         return;
     }
     pd_settings_get(cfg);
 
     /* The Bambu client needs a serial, an IP, and an access code. */
     bool bound = cfg->printer.source == PD_SRC_BAMBU && cfg->printer.pr_serial[0] && cfg->printer.pr_ip[0] && cfg->printer.pr_code[0];
-    /* Direct connection that the relay allows, read before the lock. */
-    bool direct = s_direct;
-    /* Change flags and the touch decision. */
-    bool src_changed, target_changed, direct_changed, touch;
+    /* Direct connection that the relay allows, the change flags, and the touch decision. */
+    bool direct, src_changed, target_changed, direct_changed, touch;
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    direct = s_direct;
     src_changed = cfg->printer.source != s_cur.source || (cfg->printer.source == PD_SRC_BAMBU && strcmp(cfg->printer.pr_serial, s_cur.serial) != 0);
     target_changed = cfg->printer.source == PD_SRC_BAMBU &&
                      (strcmp(cfg->printer.pr_ip, s_cur.ip) != 0 || strcmp(cfg->printer.pr_code, s_cur.code) != 0);
@@ -507,26 +512,60 @@ esp_err_t pd_printer_request_full(void)
     if (!s_lock) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* Source and direct flag read under the lock. */
+    /* Source, direct flag, and the follower throttle read under the lock. */
     pd_source_t src;
     bool direct;
+    /* Current time and the follower throttle decision. */
+    int64_t now = esp_timer_get_time();
+    bool throttled = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     src = s_bp.snap.source;
     direct = s_cur.direct;
+    throttled = !direct && s_follow_full_us != 0 && now - s_follow_full_us < PD_FULL_INTERVAL_US;
     xSemaphoreGive(s_lock);
     if (src != PD_SRC_BAMBU) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (throttled) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!direct) {
-        /* A follower asks the relay for the full report instead of the printer. */
-        return pd_relay_request_full();
+        /* A follower asks the relay for the full report instead of the printer, under the same 5 min rule. */
+        esp_err_t err = pd_relay_request_full();
+        if (err == ESP_OK) {
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            s_follow_full_us = now;
+            xSemaphoreGive(s_lock);
+        }
+        return err;
     }
     return pd_bambu_request_full();
 }
 
 uint32_t pd_printer_full_wait_s(void)
 {
-    return pd_bambu_full_wait_s();
+    if (!s_lock) {
+        return 0;
+    }
+    /* Direct flag and the follower request time read under the lock. */
+    bool direct;
+    int64_t follow_us;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    direct = s_cur.direct;
+    follow_us = s_follow_full_us;
+    xSemaphoreGive(s_lock);
+    if (direct) {
+        return pd_bambu_full_wait_s();
+    }
+    if (follow_us == 0) {
+        return 0;
+    }
+    /* Whole seconds left, rounded up, 0 when the interval has passed. */
+    int64_t left = PD_FULL_INTERVAL_US - (esp_timer_get_time() - follow_us);
+    if (left <= 0) {
+        return 0;
+    }
+    return (uint32_t)((left + 999999) / 1000000);
 }
 
 esp_err_t pd_printer_scan_start(void)

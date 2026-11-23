@@ -67,22 +67,21 @@ void pd_ext_settings_defaults(pd_settings_t *s)
     pwr_settings_defaults(&s->pwr);
 }
 
-bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *s, const pd_settings_t *before,
-                           const cJSON *root, bool load, char *err, size_t err_len)
+bool pd_ext_settings_root(const char *name)
+{
+    return pwr_settings_root(name);
+}
+
+bool pd_ext_settings_patch(pd_settings_t *s, const pd_settings_t *before, const cJSON *root, bool load, char *err,
+                           size_t err_len)
 {
     (void)before;
-    if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
-        return pwr_settings_reject_foreign(root, err, err_len);
-    }
     return pwr_settings_patch(&s->pwr, root, load, err, err_len);
 }
 
-bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_settings_t *s, bool credentials)
+bool pd_ext_settings_json(cJSON *root, const pd_settings_t *s, bool credentials)
 {
     (void)credentials;
-    if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
-        return true;
-    }
     return pwr_settings_json(root, &s->pwr);
 }
 
@@ -123,10 +122,10 @@ uint32_t pd_ext_settings_intent(const cJSON *root)
     return cJSON_IsNumber(cd) ? 1u : 0u; /* Bit 0: an explicit duration write, even of an unchanged value. */
 }
 
-void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after)
+void pd_ext_settings_applied(uint32_t intent)
 {
-    if ((intent & 1u) != 0 && after != NULL) {
-        pwr_control_countdown_duration_written(after->pwr.countdown_s); /* Reload the stored time left. */
+    if ((intent & 1u) != 0) {
+        pwr_control_countdown_duration_written(); /* Reload the stored time left in the owner. */
     }
 }
 

@@ -4,9 +4,9 @@
  */
 /**
  * Contract: for one settings fixture and two printer reports, the light family documents are byte-identical to the
- * documents of commit e196cc0, the last commit before the heater family work. The documents are the Home Assistant
- * state document, the extension discovery components, the web state document, and the full and public settings
- * documents of the light extension.
+ * stored baseline, which was rewritten when the positional extension stages were collapsed into single calls. The
+ * documents are the Home Assistant state document, the extension discovery components, the web state document, and
+ * the full and public settings documents of the light extension.
  *
  * Defect that makes this suite fail: a shared change in the compiled light modules or the shared printer and settings
  * code that changes a light document, for example heater behavior that leaks into the light family or a changed
@@ -108,10 +108,7 @@ static bool build_settings(pd_settings_t *out)
     memset(out, 0, sizeof(*out));
     pd_ext_settings_defaults(out);
     before = *out;
-    ok = pd_ext_settings_patch(PD_EXT_SETTINGS_BEFORE_HA, out, &before, root, false, err, sizeof(err));
-    if (ok) {
-        ok = pd_ext_settings_patch(PD_EXT_SETTINGS_AFTER_HA, out, &before, root, false, err, sizeof(err));
-    }
+    ok = pd_ext_settings_patch(out, &before, root, false, err, sizeof(err));
     cJSON_Delete(root);
     if (!ok) {
         fprintf(stderr, "light_docs: settings fixture rejected: %s\n", err);
@@ -163,16 +160,14 @@ static cJSON *build_ha_state(void)
     cJSON *system;
 
     pd_settings_get(&settings);
-    pd_ext_ha_printer_capture(&capture);
     pd_ext_ha_capture(&capture, &settings);
     pd_net_status(&net);
-    event_count = pd_log_get(&event, 1);
+    event_count = pd_log_get(&event, 1, NULL);
     root = cJSON_CreateObject();
     if (root == NULL) {
         return NULL;
     }
-    if (!pd_ext_ha_state_json(root, &settings, &capture) ||
-        !pd_ext_ha_printer_json(root, &settings, &capture, event_count > 0 ? event.msg : "")) {
+    if (!pd_ext_ha_state_json(root, &settings, &capture, event_count > 0 ? event.msg : "")) {
         cJSON_Delete(root);
         return NULL;
     }
@@ -202,9 +197,7 @@ static cJSON *build_ha_components(void)
     if (root == NULL) {
         return NULL;
     }
-    if (!pd_ext_ha_components(PD_EXT_HA_COMPONENTS_LIGHT, root, &settings, false) ||
-        !pd_ext_ha_components(PD_EXT_HA_COMPONENTS_PRINTER, root, &settings, false) ||
-        !pd_ext_ha_components(PD_EXT_HA_COMPONENTS_IDENTIFY, root, &settings, false)) {
+    if (!pd_ext_ha_components(root, &settings, false)) {
         cJSON_Delete(root);
         return NULL;
     }
@@ -222,14 +215,11 @@ static cJSON *build_web_state(void)
     cJSON *root;
     cJSON *node;
 
-    pd_ext_state_printer_capture(&capture);
-    pd_ext_state_status_capture(&capture);
+    pd_ext_state_capture(&capture);
     pd_net_status(&net);
     pd_ha_status(&ha);
-    pd_ext_state_relay_capture(&capture);
     pd_settings_get(&settings);
     now_us = esp_timer_get_time();
-    pd_ext_state_frame_capture(&capture);
 
     root = cJSON_CreateObject();
     if (root == NULL) {
@@ -237,16 +227,7 @@ static cJSON *build_web_state(void)
     }
     cJSON_AddStringToObject(root, "type", "state");
     cJSON_AddNumberToObject(root, "uptime_s", (double)(now_us / 1000000));
-    if (!pd_ext_state_printer_json(root, &settings, &capture, now_us)) {
-        cJSON_Delete(root);
-        return NULL;
-    }
-#ifdef PD_BASELINE
-    /* The baseline hook takes no settings pointer; the light renderer reads the core modules itself. */
-    if (!pd_ext_state_json(root, &capture)) {
-#else
-    if (!pd_ext_state_json(root, &settings, &capture)) {
-#endif
+    if (!pd_ext_state_json(root, &settings, &capture, now_us)) {
         cJSON_Delete(root);
         return NULL;
     }
@@ -295,8 +276,7 @@ static cJSON *build_settings_doc(bool credentials)
     if (root == NULL) {
         return NULL;
     }
-    if (!pd_ext_settings_json(PD_EXT_SETTINGS_BEFORE_HA, root, &settings, credentials) ||
-        !pd_ext_settings_json(PD_EXT_SETTINGS_AFTER_HA, root, &settings, credentials)) {
+    if (!pd_ext_settings_json(root, &settings, credentials)) {
         cJSON_Delete(root);
         return NULL;
     }

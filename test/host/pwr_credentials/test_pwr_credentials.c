@@ -8,7 +8,8 @@
  *
  * Contract: products/pwr/API.md and the shared settings store define the Touch credential routes. apply_wifi_if_unset
  * saves only when no station network exists; the owner calls it for both the raw link record and cmd 8. A successful
- * explicit pwr.countdown_s write notifies the owner with the admitted value, also when the value did not change.
+ * explicit pwr.countdown_s write notifies the owner, also when the value did not change; the notification carries no
+ * value, and the owner reads the committed duration from the store.
  * Defect that makes these tests fail: a check-then-save race that overwrites a network saved between the two steps,
  * a failed or refused save that still sets the new network in RAM, setup_done set by this route, a password written
  * to the event log, or a second credential route that replaces a saved network.
@@ -31,19 +32,17 @@
 static int g_changed;
 static uint32_t g_mask;
 void pd_settings_changed(uint32_t mask) { g_changed++; g_mask = mask; }
-esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) { (void)key; return nvs_erase_all(h); }
 void pd_ext_settings_defaults(pd_settings_t *s) { pwr_settings_defaults(&s->pwr); }
-bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *s, const pd_settings_t *before,
-                           const cJSON *root, bool load, char *err, size_t err_len)
+bool pd_ext_settings_root(const char *name) { return pwr_settings_root(name); }
+bool pd_ext_settings_patch(pd_settings_t *s, const pd_settings_t *before, const cJSON *root, bool load, char *err,
+                           size_t err_len)
 {
     (void)before;
-    if (stage == PD_EXT_SETTINGS_BEFORE_HA) return pwr_settings_reject_foreign(root, err, err_len);
     return pwr_settings_patch(&s->pwr, root, load, err, err_len);
 }
-bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_settings_t *s, bool credentials)
+bool pd_ext_settings_json(cJSON *root, const pd_settings_t *s, bool credentials)
 {
     (void)credentials;
-    if (stage == PD_EXT_SETTINGS_BEFORE_HA) return true;
     return pwr_settings_json(root, &s->pwr);
 }
 uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b) { return pwr_settings_diff(&a->pwr, &b->pwr); }
@@ -58,8 +57,7 @@ esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *c
     return ESP_OK;
 }
 void pd_ext_settings_release(void) { g_tokens--; }
-static uint32_t g_dur_writes[8]; /* Values of the duration-write notifications. */
-static int g_dur_count;          /* Number of duration-write notifications. */
+static int g_dur_count; /* Number of duration-write notifications. */
 uint32_t pd_ext_settings_intent(const cJSON *root)
 {
     const cJSON *pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");                            /* Power section. */
@@ -67,15 +65,11 @@ uint32_t pd_ext_settings_intent(const cJSON *root)
 
     return cJSON_IsNumber(cd) ? 1u : 0u; /* Bit 0: an explicit duration write, as the power extension reports. */
 }
-void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after)
+void pd_ext_settings_applied(uint32_t intent)
 {
-    if ((intent & 1u) == 0 || after == NULL) {
-        return;
+    if ((intent & 1u) != 0) {
+        g_dur_count++;
     }
-    if (g_dur_count < (int)(sizeof(g_dur_writes) / sizeof(g_dur_writes[0]))) {
-        g_dur_writes[g_dur_count] = after->pwr.countdown_s;
-    }
-    g_dur_count++;
 }
 
 static void boot(void);
@@ -83,11 +77,14 @@ static esp_err_t api(const char *json);
 /* Stored settings text of a namespace, from the settings-suite NVS stub. */
 extern const char *fake_nvs_text(const char *ns);
 
-/* Sets auto_off on a candidate: the typed owner update of the power family. */
-static void auto_off_true(pd_settings_t *cand, void *ctx)
+/* Sets auto_off on a candidate and accepts: the typed owner update of the power family. */
+static bool auto_off_true(pd_settings_t *cand, void *ctx, char *err, size_t err_len)
 {
     (void)ctx;
+    (void)err;
+    (void)err_len;
     cand->pwr.auto_off = true;
+    return true;
 }
 
 /* Contract: one typed owner update changes only its named field, persists, reports the power change bit, and keeps an
@@ -103,12 +100,35 @@ static void test_typed_update(void)
     boot();
     CHECK(api("{\"pwr\":{\"protect\":{\"limit_w\":1234}}}") == ESP_OK);
     g_changed = 0;
-    CHECK(pd_settings_update(auto_off_true, NULL, true, &mask) == ESP_OK);
+    CHECK(pd_settings_update(auto_off_true, NULL, true, &mask, NULL, 0) == ESP_OK);
     CHECK((mask & PD_CHG_POWER) != 0 && g_changed == 1 && g_tokens == 0);
     pd_settings_get(&s);
     CHECK(s.pwr.auto_off && s.pwr.protect.limit_w == 1234.0);
     text = fake_nvs_text("psfw");
     CHECK(text != NULL && strstr(text, "\"auto_off\":true") != NULL && strstr(text, "\"limit_w\":1234") != NULL);
+}
+
+/* Contract: the heater root member is refused as an unknown setting and commits nothing, through the production
+ * power root rule. Defect: the old power block list named only light, source, and printer, so a heater member was
+ * accepted and a foreign record could be written. Why no stronger test covers it: the root allow-list runs in the
+ * shared store, and this suite links the real pd_settings.c and pwr_settings.c for the power family. */
+static void test_foreign_root_rejected(void)
+{
+    const char *patch = "{\"heater\":{}}"; /* Root member of the heater family. */
+    char err[96] = "";                      /* Refusal text. */
+    uint32_t mask = 7;                      /* Changed groups, cleared by the call. */
+    char *before;                           /* Record before the refused patch. */
+    char *after;                            /* Record after the refused patch. */
+
+    boot();
+    before = pd_settings_to_json(true);
+    CHECK(before != NULL);
+    CHECK(pd_settings_apply_json(patch, strlen(patch), true, &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
+    CHECK(mask == 0 && err[0] != '\0');
+    after = pd_settings_to_json(true);
+    CHECK(after != NULL && strcmp(before, after) == 0);
+    free(before);
+    free(after);
 }
 
 /* Applies a settings patch like the API does. */
@@ -217,29 +237,36 @@ static void test_no_credentials_in_event_log(void)
     boot();
     pd_log_clear();
     CHECK(pd_settings_apply_wifi_if_unset("SecretNetName", "secretpassword", &applied) == ESP_OK && applied);
-    n = pd_log_get(ev, 40);
+    n = pd_log_get(ev, 40, NULL);
     for (i = 0; i < n; i++) {
         CHECK(strstr(ev[i].msg, "SecretNetName") == NULL && strstr(ev[i].msg, "secretpassword") == NULL);
     }
 }
 
-/* Contract: one explicit countdown duration write reports its admitted value to the owner, including a write of the
- * stored value; a patch without the field or a refused patch reports nothing. Defect it catches: a boolean dirty flag
- * that loses repeated writes, or a notification driven by the change mask so an unchanged value never reloads the
- * shown time left. Why no stronger test covers it: the owner ring and flash need ESP-IDF; this is the store seam. */
+/* Contract: one explicit countdown duration write notifies the owner, and the committed duration is readable from the
+ * store after the apply, including a write of the stored value; a patch without the field or a refused patch reports
+ * nothing. Defect it catches: a boolean dirty flag that loses repeated writes, a notification driven by the change mask
+ * so an unchanged value never reloads the shown time left, or a notification that carries a value of its own instead of
+ * the committed one. Why no stronger test covers it: the owner ring and flash need ESP-IDF; this is the store seam. */
 static void test_duration_write_notification(void)
 {
+    pd_settings_t s;
+
     boot();
     CHECK(api("{\"pwr\":{\"countdown_s\":60}}") == ESP_OK);
-    CHECK(g_dur_count == 1 && g_dur_writes[0] == 60);
+    pd_settings_get(&s);
+    CHECK(g_dur_count == 1 && s.pwr.countdown_s == 60);
     CHECK(api("{\"pwr\":{\"countdown_s\":60}}") == ESP_OK);      /* Unchanged value: the intent still arrives. */
-    CHECK(g_dur_count == 2 && g_dur_writes[1] == 60);
+    pd_settings_get(&s);
+    CHECK(g_dur_count == 2 && s.pwr.countdown_s == 60);
     CHECK(api("{\"pwr\":{\"countdown_s\":0}}") == ESP_OK);
-    CHECK(g_dur_count == 3 && g_dur_writes[2] == 0);
+    pd_settings_get(&s);
+    CHECK(g_dur_count == 3 && s.pwr.countdown_s == 0);
     CHECK(api("{\"pwr\":{\"auto_off\":true}}") == ESP_OK);       /* No duration field: no notification. */
     CHECK(g_dur_count == 3);
     CHECK(api("{\"pwr\":{\"countdown_s\":4294967296}}") != ESP_OK); /* Refused: nothing is admitted or reported. */
-    CHECK(g_dur_count == 3);
+    pd_settings_get(&s);
+    CHECK(g_dur_count == 3 && s.pwr.countdown_s == 0);
 }
 
 int main(void)
@@ -250,5 +277,6 @@ int main(void)
     RUN(test_no_credentials_in_event_log);
     RUN(test_duration_write_notification);
     RUN(test_typed_update);
+    RUN(test_foreign_root_rejected);
     REPORT();
 }

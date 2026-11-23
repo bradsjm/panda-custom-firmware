@@ -48,32 +48,6 @@ typedef enum {
     PD_EXT_START_SAFE   /**< In safe mode, between the network and the safe web server. */
 } pd_ext_start_stage_t;
 
-/** Positions in the settings document at which the extension adds its members. */
-typedef enum {
-    PD_EXT_SETTINGS_BEFORE_HA, /**< The source and printer members, after the wifi section and before the ha section. */
-    PD_EXT_SETTINGS_AFTER_HA   /**< The light section, after the ha section. */
-} pd_ext_settings_stage_t;
-
-/** Parts of the /api/info document that the extension adds. */
-typedef enum {
-    PD_EXT_INFO_FEATURES, /**< Members of the "features" object, before the core diagnostics member. */
-    PD_EXT_INFO_FIELDS,   /**< Members of the document root. */
-    PD_EXT_INFO_FAMILY    /**< The "light", "power", and "touch" members of the "features" object, after the core diagnostics member. */
-} pd_ext_info_stage_t;
-
-/** Parts of the Home Assistant discovery components that the extension adds. */
-typedef enum {
-    PD_EXT_HA_COMPONENTS_LIGHT,    /**< The components of the primary family (light or power), before the printer components. */
-    PD_EXT_HA_COMPONENTS_PRINTER,  /**< The printer components, between the light components and the restart button. */
-    PD_EXT_HA_COMPONENTS_IDENTIFY  /**< The identify button, after the restart button. */
-} pd_ext_ha_components_stage_t;
-
-/** Parts of the inbound topic list that the extension supplies. */
-typedef enum {
-    PD_EXT_HA_TOPICS_BEFORE_RESTART, /**< The topics that the core subscribes to before the restart topic. */
-    PD_EXT_HA_TOPICS_AFTER_RESTART   /**< The topics that the core subscribes to after the restart topic. */
-} pd_ext_ha_topics_stage_t;
-
 /** Starts the extension modules of one startup stage. Logs a failed start and continues. */
 void pd_ext_start(pd_ext_start_stage_t stage);
 /** Routes the source and printer bits of a settings change mask to the printer module without blocking. Runs before the Home Assistant apply. */
@@ -82,11 +56,21 @@ void pd_ext_apply_printer(uint32_t mask);
 void pd_ext_apply(uint32_t mask);
 /** Sets the extension settings of s to factory defaults. */
 void pd_ext_settings_defaults(pd_settings_t *s);
-/** Applies the extension part of one stage of a settings patch. Returns false and fills err when a field is invalid. Both stages receive the same before snapshot. */
-bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *s, const pd_settings_t *before,
-                           const cJSON *root, bool load, char *err, size_t err_len);
-/** Appends the extension settings members of one stage to the settings document. Returns false on allocation failure. */
-bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_settings_t *s, bool credentials);
+/**
+ * Returns true when name is a settings root member that this product family owns. The core accepts its own
+ * members (version, device, wifi, ha) and every member that this hook accepts, and refuses every other root
+ * member for a stored record and an API patch alike.
+ */
+bool pd_ext_settings_root(const char *name);
+/**
+ * Applies the extension part of a settings patch, after the core ha.host check. The light family applies the
+ * printer patch and then the light section; the heater family applies the nested printer patch and then the heater
+ * codec; the power family applies only the power patch. Returns false and fills err when a field is invalid.
+ */
+bool pd_ext_settings_patch(pd_settings_t *s, const pd_settings_t *before, const cJSON *root, bool load, char *err,
+                           size_t err_len);
+/** Appends the extension settings members to the settings document, after the ha section. Returns false on allocation failure. */
+bool pd_ext_settings_json(cJSON *root, const pd_settings_t *s, bool credentials);
 /** Returns the settings change bits in which the extension settings of a and b differ. */
 uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b);
 /** One row of the settings change-group table: one change bit and its wire name. */
@@ -111,21 +95,18 @@ void pd_ext_settings_reset(pd_settings_t *s);
 esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *serial, const char *ip,
                                      bool *changed);
 
-/** Copies the extension status for the state document, at the position of the old status getter. */
-void pd_ext_state_status_capture(pd_ext_state_capture_t *out);
-/** Copies the main extension frame for the state document, at the position of the old frame getter. */
-void pd_ext_state_frame_capture(pd_ext_state_capture_t *out);
-/** Copies the printer snapshot for the state document, at the position of the old printer getter. */
-void pd_ext_state_printer_capture(pd_ext_state_capture_t *out);
-/** Copies the sharing status for the state document, at the position of the old sharing getter. */
-void pd_ext_state_relay_capture(pd_ext_state_capture_t *out);
-/** Appends the printer object to the state document before the extension members. Returns false on a fatal allocation failure. */
-bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
-                               int64_t now_us);
-/** Appends the extension members to the state document. settings is the same record that the core captured for this document. Returns false on a fatal allocation failure. */
-bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture);
-/** Appends the extension members of one stage to the /api/info document. */
-void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object);
+/** Copies the extension state for the state document, in the core capture order. The first line of build_state_json. */
+void pd_ext_state_capture(pd_ext_state_capture_t *out);
+/**
+ * Appends the printer object first and then the extension members to the state document. settings is the same
+ * record that the core captured for this document. Returns false on a fatal allocation failure.
+ */
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture, int64_t now_us);
+/**
+ * Appends the extension members to the /api/info document: the extension members of the features object, after the
+ * core diagnostics member, and the extension members of the document root. features may be NULL.
+ */
+void pd_ext_info_json(cJSON *root, cJSON *features);
 /**
  * Runs one extension API command. Returns true when the name is recognized, even when the command failed. The core
  * sets *result to success (ok true, status 200, empty error) before the call. A recognized command that fails sets
@@ -137,20 +118,25 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
 esp_err_t pd_ext_audio(httpd_req_t *req);
 #endif
 
-/** Copies the printer snapshot for the Home Assistant state document, at the position of the old printer getter. */
-void pd_ext_ha_printer_capture(pd_ext_ha_capture_t *out);
-/** Copies the extension status for the Home Assistant state document. */
+/**
+ * Copies the extension state for the Home Assistant state document: the printer capture merged with the extension
+ * capture. The light family copies the printer snapshot and then the light status; the heater family captures one
+ * coherent owner pass; the power family snapshots the owner.
+ */
 void pd_ext_ha_capture(pd_ext_ha_capture_t *out, const pd_settings_t *settings);
-/** Appends the extension members to the Home Assistant state document. Returns false on allocation failure. */
-bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture);
-/** Appends the printer object to the Home Assistant state document. last_event is the newest event text that the core copied. Returns false on allocation failure. */
-bool pd_ext_ha_printer_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
-                            const char *last_event);
+/**
+ * Appends the extension members first and then the printer object to the Home Assistant state document.
+ * last_event is the newest event text that the core copied. Returns false on allocation failure.
+ */
+bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
+                          const char *last_event);
 /** Builds the Home Assistant logo state document, or returns NULL when the product has no logo or on failure. The core calls it in the light family only. */
 char *pd_ext_ha_logo_state(void);
-/** Adds the extension discovery components of one stage. Returns false on allocation failure. */
-bool pd_ext_ha_components(pd_ext_ha_components_stage_t stage, cJSON *components, const pd_settings_t *settings,
-                          bool removal_stubs);
+/**
+ * Adds the extension discovery components: the family components, then the printer components, then the identify
+ * button. Returns false on allocation failure.
+ */
+bool pd_ext_ha_components(cJSON *components, const pd_settings_t *settings, bool removal_stubs);
 /** Runs one Home Assistant command by topic suffix. Returns true when the suffix is recognized. */
 bool pd_ext_ha_command(const char *suffix, const char *payload, size_t len);
 /**
@@ -165,10 +151,10 @@ void pd_ext_ha_availability(bool force);
 /** Forgets the last published availability, so the next call publishes again. Runs in the publisher task. */
 void pd_ext_ha_reset(void);
 /**
- * Returns the extension topic suffix at an index of one stage, an empty string for a slot that this product does not
- * have, or NULL after the last slot of the stage.
+ * Returns the extension topic suffix at an index, an empty string for a slot that this product does not have, or
+ * NULL after the last slot. The light family lists the pre-restart topics first and then the post-restart topics.
  */
-const char *pd_ext_ha_topic(pd_ext_ha_topics_stage_t stage, size_t index);
+const char *pd_ext_ha_topic(size_t index);
 /**
  * Tells the extension that an OTA upload starts or ends. On the power family the start call is a handshake: it closes
  * output-setting admission, pauses the owner, checkpoints its records, and returns after the owner acknowledged or a
@@ -189,10 +175,12 @@ const httpd_uri_t *pd_ext_web_routes(size_t *count);
  */
 uint32_t pd_ext_settings_intent(const cJSON *root);
 /**
- * Reports the committed settings record after a successful write. intent is the value that pd_ext_settings_intent()
- * returned for the same document, so an explicit write of an unchanged value still reports.
+ * Reports a successful settings write after the store released its writer lock. intent is the value that
+ * pd_ext_settings_intent() returned for the same document, so an explicit write of an unchanged value still
+ * reports. The call receives no record: another writer may reuse the store scratch, so a reader takes the
+ * committed values from pd_settings_get() when it needs them.
  */
-void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after);
+void pd_ext_settings_applied(uint32_t intent);
 
 #ifdef PD_FAMILY_HEATER
 /** Serves GET /api/heater/history. Heater family only. */

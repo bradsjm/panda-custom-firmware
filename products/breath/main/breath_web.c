@@ -180,20 +180,19 @@ static void set_result(pd_ext_command_result_t *result, breath_result_t owner)
     snprintf(result->error, sizeof(result->error), "%s", breath_result_text(owner));
 }
 
-void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object)
+/** Appends the heater members of the features object and the family member of the document root. */
+void pd_ext_info_json(cJSON *root, cJSON *features)
 {
-    if (stage == PD_EXT_INFO_FEATURES) {
-        cJSON_AddBoolToObject(object, "audio", false);
-        cJSON_AddBoolToObject(object, "logo", false);
-        cJSON_AddBoolToObject(object, "ring", false);
-    } else if (stage == PD_EXT_INFO_FIELDS) {
-        cJSON_AddStringToObject(object, "family", BREATH_FAMILY_NAME);
-    } else if (stage == PD_EXT_INFO_FAMILY) {
-        cJSON_AddBoolToObject(object, "light", false);
-        cJSON_AddBoolToObject(object, "power", false);
-        cJSON_AddBoolToObject(object, "touch", false);
-        cJSON_AddBoolToObject(object, "heater", true);
+    if (features != NULL) {
+        cJSON_AddBoolToObject(features, "audio", false);
+        cJSON_AddBoolToObject(features, "logo", false);
+        cJSON_AddBoolToObject(features, "ring", false);
+        cJSON_AddBoolToObject(features, "light", false);
+        cJSON_AddBoolToObject(features, "power", false);
+        cJSON_AddBoolToObject(features, "touch", false);
+        cJSON_AddBoolToObject(features, "heater", true);
     }
+    cJSON_AddStringToObject(root, "family", BREATH_FAMILY_NAME);
 }
 
 bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t *result)

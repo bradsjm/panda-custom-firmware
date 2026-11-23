@@ -66,8 +66,12 @@ const char *pd_reset_name(pd_reset_t r);
  * In safe mode, 3 more such resets return PD_GUARD_SWITCH, once until a healthy run or a power-on reset.
  * Every boot that stays in safe mode returns PD_GUARD_SAFE or PD_GUARD_SWITCH and keeps g->safe set.
  * A non-crash reset clears the count and safe mode. An invalid magic or a power-on reset starts clean.
+ * When record is non-NULL, this function sets *record before it changes any state, so the caller can
+ * save the boot history after the step: true for a crash or hang reset that is not a power-on or normal
+ * reset, and not when a valid guard already fell back, because a crash loop no slot can fix must not
+ * wear the flash. Garbage that looks like a fallback mark is not a valid guard and is still recorded.
  */
-pd_guard_action_t pd_guard_step(pd_guard_t *g, pd_reset_t r);
+pd_guard_action_t pd_guard_step(pd_guard_t *g, pd_reset_t r, bool *record);
 /** Marks the startup as healthy: clears the crash count and the fallback mark, but keeps safe mode. Call after 60 s. */
 void pd_guard_healthy(pd_guard_t *g);
 /**

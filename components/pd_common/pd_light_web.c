@@ -58,25 +58,37 @@ static void add_float_or_null(cJSON *object, const char *name, float value)
     }
 }
 
-/** Copies the printer snapshot at the position of the old printer getter. */
-void pd_ext_state_printer_capture(pd_ext_state_capture_t *out)
+/** Copies the printer snapshot, the light status, the sharing status, and the main LED frame, in core order. */
+void pd_ext_state_capture(pd_ext_state_capture_t *out)
 {
-    pd_printer_get(&out->printer);
-}
+    /* Current LED frame copied from the light module. */
+    pd_rgb_t pixels[PD_LED_MAX];
+    /* LED count returned by the light module. */
+    size_t led_count;
+    /* Loop index over the LED frame. */
+    size_t i;
 
-/** Copies the sharing status at the position of the old sharing getter. */
-void pd_ext_state_relay_capture(pd_ext_state_capture_t *out)
-{
+    pd_printer_get(&out->printer);
+    pd_light_status(&out->status);
     pd_relay_status(&out->relay);
+    led_count = pd_light_frame(pixels, PD_LED_MAX);
+    if (led_count > PD_LED_MAX) {
+        led_count = PD_LED_MAX;
+    }
+    for (i = 0; i < led_count; i++) {
+        snprintf(&out->frame_hex[i * 6], 7, "%02x%02x%02x", (unsigned)pixels[i].r,
+                 (unsigned)pixels[i].g, (unsigned)pixels[i].b);
+    }
+    out->frame_hex[led_count * 6] = '\0';
 }
 
 /** Appends the printer object to the state document. Returns false on a fatal allocation failure. */
-bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
+static bool state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
                                int64_t now_us)
 {
-    /* Printer snapshot copied by pd_ext_state_printer_capture(). */
+    /* Printer snapshot copied by pd_ext_state_capture(). */
     const pd_printer_snapshot_t *printer = &capture->printer;
-    /* Sharing status copied by pd_ext_state_relay_capture(). */
+    /* Sharing status copied by pd_ext_state_capture(). */
     const pd_relay_status_t *relay = &capture->relay;
     /* Text of the current printer stage. */
     char stage_text[32];
@@ -128,38 +140,11 @@ bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ex
     return true;
 }
 
-/** Copies the light status at the position of the old light status getter. */
-void pd_ext_state_status_capture(pd_ext_state_capture_t *out)
-{
-    pd_light_status(&out->status);
-}
-
-/** Copies the main LED frame and formats it as hex, at the position of the old frame getter. */
-void pd_ext_state_frame_capture(pd_ext_state_capture_t *out)
-{
-    /* Current LED frame copied from the light module. */
-    pd_rgb_t pixels[PD_LED_MAX];
-    /* LED count returned by the light module. */
-    size_t led_count;
-    /* Loop index over the LED frame. */
-    size_t i;
-
-    led_count = pd_light_frame(pixels, PD_LED_MAX);
-    if (led_count > PD_LED_MAX) {
-        led_count = PD_LED_MAX;
-    }
-    for (i = 0; i < led_count; i++) {
-        snprintf(&out->frame_hex[i * 6], 7, "%02x%02x%02x", (unsigned)pixels[i].r,
-                 (unsigned)pixels[i].g, (unsigned)pixels[i].b);
-    }
-    out->frame_hex[led_count * 6] = '\0';
-}
-
 /** Appends the light object to the state document, and the logo frame when the product has a logo. */
-bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture)
+static bool state_light_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture)
 {
     (void)settings;
-    /* Light status copied by pd_ext_state_status_capture(). */
+    /* Light status copied by pd_ext_state_capture(). */
     const pd_light_status_t *light = &capture->status;
     /* Logo frame copied from the light module. */
     pd_rgb_t pixels[PD_LED_MAX];
@@ -193,9 +178,11 @@ bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_
     }
     cJSON_AddBoolToObject(node, "color_test", light->color_test);
     cJSON_AddBoolToObject(node, "stream", light->stream);
-    if (pd_product()->audio) {
+    if (pd_product()->audio != NULL) {
+#ifdef PD_HAS_AUDIO
         /* Microphone status for music mode: "off", "running", or "failed". */
         add_string(node, "mic", pd_audio_state());
+#endif
     }
     add_string(node, "frame", capture->frame_hex);
     if (pd_product()->logo != NULL) {
@@ -214,39 +201,44 @@ bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_
     return true;
 }
 
-/** Appends the light members of the /api/info document. */
-void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object)
+/** Appends the printer object first and then the light object to the state document. Returns false on a fatal allocation failure. */
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture, int64_t now_us)
+{
+    if (!state_printer_json(root, settings, capture, now_us)) {
+        return false;
+    }
+    return state_light_json(root, settings, capture);
+}
+
+/** Appends the light members of the features object and of the document root to the /api/info document. */
+void pd_ext_info_json(cJSON *root, cJSON *features)
 {
     /* Effect array under construction. */
     cJSON *list;
     /* Loop index over the effects. */
     int fx;
 
-    if (stage == PD_EXT_INFO_FEATURES) {
-        cJSON_AddBoolToObject(object, "audio", pd_product()->audio);
-        cJSON_AddBoolToObject(object, "logo", pd_product()->logo != NULL);
-        cJSON_AddBoolToObject(object, "ring", pd_product()->ring);
-        return;
+    if (features != NULL) {
+        cJSON_AddBoolToObject(features, "audio", pd_product()->audio != NULL);
+        cJSON_AddBoolToObject(features, "logo", pd_product()->logo != NULL);
+        cJSON_AddBoolToObject(features, "ring", pd_product()->ring);
+        cJSON_AddBoolToObject(features, "light", true);
+        cJSON_AddBoolToObject(features, "power", false);
+        cJSON_AddBoolToObject(features, "touch", false);
     }
-    if (stage == PD_EXT_INFO_FAMILY) {
-        cJSON_AddBoolToObject(object, "light", true);
-        cJSON_AddBoolToObject(object, "power", false);
-        cJSON_AddBoolToObject(object, "touch", false);
-        return;
-    }
-    list = cJSON_AddArrayToObject(object, "effects");
+    list = cJSON_AddArrayToObject(root, "effects");
     for (fx = 0; list != NULL && fx < PD_FX_COUNT; fx++) {
         if ((pd_product()->fx_mask & PD_FX_BIT(fx)) != 0) {
             cJSON_AddItemToArray(list, cJSON_CreateString(pd_fx_name((pd_fx_t)fx)));
         }
     }
-    list = cJSON_AddArrayToObject(object, "logo_effects");
+    list = cJSON_AddArrayToObject(root, "logo_effects");
     for (fx = 0; list != NULL && pd_product()->logo != NULL && fx < PD_FX_COUNT; fx++) {
         if ((pd_product()->logo->fx_mask & PD_FX_BIT(fx)) != 0) {
             cJSON_AddItemToArray(list, cJSON_CreateString(pd_fx_name((pd_fx_t)fx)));
         }
     }
-    cJSON_AddNumberToObject(object, "logo_count", pd_product()->logo != NULL ? pd_product()->logo->count : 0);
+    cJSON_AddNumberToObject(root, "logo_count", pd_product()->logo != NULL ? pd_product()->logo->count : 0);
 }
 
 /** Runs the light commands (power, preview, preview_stop, color_test, lighting_reset). Returns true when the name is recognized. */
@@ -368,9 +360,13 @@ esp_err_t pd_ext_audio(httpd_req_t *req)
     /* Result of the query and reset calls. */
     esp_err_t err;
 
-    if (!pd_product()->audio) {
+    if (pd_product()->audio == NULL) {
         return pd_web_send_error(req, "404 Not Found", "this product has no audio");
     }
+#ifndef PD_HAS_AUDIO
+    /* The audio modules are not linked into this build, so capture can never run. */
+    return pd_web_send_error(req, "404 Not Found", "this product has no audio");
+#else
     err = httpd_req_get_url_query_str(req, query, sizeof(query));
     if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
         return pd_web_send_error(req, "400 Bad Request", "query is too long");
@@ -393,4 +389,5 @@ esp_err_t pd_ext_audio(httpd_req_t *req)
         }
     }
     return pd_web_send_json_owned(req, "200 OK", pd_audio_diag_json());
+#endif
 }

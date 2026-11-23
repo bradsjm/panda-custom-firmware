@@ -23,6 +23,7 @@ static const pd_product_t k_product = {
     .family = PD_FAMILY_ID_LIGHT,
     .name = "Panda Jetpack",
     .model = "Panda Jetpack v2",
+    .noun = "light",
     .stock_project = "panda_jetpack",
     .hostname_default = "pandajetpack",
     .ap_ssid_prefix = "PandaJetpack-",
@@ -37,7 +38,7 @@ static const pd_product_t k_product = {
                PD_FX_BIT(PD_FX_TEMPERATURE) | PD_FX_BIT(PD_FX_THERMOMETER) | PD_FX_BIT(PD_FX_CHASE) |
                PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE),
     .ring = true,
-    .audio = false,
+    .audio = NULL,
     .logo = &k_logo,
     .fan_gpio = 0,
     .diagnostics = true,

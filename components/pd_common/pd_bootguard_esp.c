@@ -190,6 +190,7 @@ void pd_bootguard_start(void)
     pd_guard_action_t action;       /* Decision of the pure guard. */
     uint8_t slot;                   /* Slot that is running now. */
     bool valid;                     /* True when the other slot holds a valid app. */
+    bool record;                    /* True when this boot goes into the saved boot history. */
     esp_err_t err;                  /* Result of the boot-slot call. */
 
     s_reset = map_reason(esp_reset_reason());
@@ -201,11 +202,11 @@ void pd_bootguard_start(void)
     running = esp_ota_get_running_partition();
     slot = running_slot(running);
     history_load();
-    /* After a fallback, a crash loop that no slot can fix saves nothing more, so the flash is not worn. */
-    if (s_reset != PD_RST_POWER_ON && s_reset != PD_RST_NORMAL && s_guard.fell_back == 0) {
+    action = pd_guard_step(&s_guard, s_reset, &record);
+    /* The guard decides the history, so garbage that looks like a fallback mark does not hide a reset. */
+    if (record) {
         history_add(s_reset, slot);
     }
-    action = pd_guard_step(&s_guard, s_reset);
     s_safe = s_guard.safe != 0;
     if (s_safe) {
         pd_guard_reason(&s_guard, s_safe_reason, sizeof(s_safe_reason));

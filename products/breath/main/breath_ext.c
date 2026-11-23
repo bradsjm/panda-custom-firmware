@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -29,11 +30,6 @@
 
 /** Log tag of the extension hooks. */
 static const char *TAG = "breath_ext";
-
-/** Root settings members that belong to another product family and are never valid here. */
-static const char *const k_foreign_members[] = {
-    "light", "pwr", "power", "touch",
-};
 
 void pd_ext_start(pd_ext_start_stage_t stage)
 {
@@ -85,11 +81,14 @@ void pd_ext_settings_defaults(pd_settings_t *settings)
     }
 }
 
-bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *settings, const pd_settings_t *before,
-                           const cJSON *root, bool load, char *error, size_t error_len)
+bool pd_ext_settings_root(const char *name)
 {
-    size_t i; /* Forbidden-member index. */
+    return strcmp(name, "source") == 0 || strcmp(name, "printer") == 0 || strcmp(name, "heater") == 0;
+}
 
+bool pd_ext_settings_patch(pd_settings_t *settings, const pd_settings_t *before, const cJSON *root, bool load,
+                           char *error, size_t error_len)
+{
     (void)before;
     if (settings == NULL) {
         return false;
@@ -97,17 +96,11 @@ bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *setting
     if (root == NULL) {
         return true;
     }
-    for (i = 0; i < sizeof(k_foreign_members) / sizeof(k_foreign_members[0]); i++) {
-        if (cJSON_GetObjectItemCaseSensitive(root, k_foreign_members[i]) != NULL) {
-            snprintf(error, error_len, "the heater product has no %s settings", k_foreign_members[i]);
-            return false;
-        }
+    /* Bambu or none only: Home Assistant snapshots and DDP are light sources (system contract 7.1). */
+    if (!pd_printer_settings_patch_nested(settings, root, PD_PRINTER_SRC_HEATER, error, error_len)) {
+        return false;
     }
-    if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
-        /* Bambu or none only: Home Assistant snapshots and DDP are light sources (system contract 7.1). */
-        return pd_printer_settings_patch_nested(settings, root, PD_PRINTER_SRC_HEATER, error, error_len);
-    }
-    /* Only a "heater" member enters the heater codec; every other core member belongs to another hook stage. */
+    /* Only a "heater" member enters the heater codec; every other core member belongs to another hook. */
     if (cJSON_GetObjectItemCaseSensitive(root, "heater") == NULL) {
         return true;
     }
@@ -115,14 +108,13 @@ bool pd_ext_settings_patch(pd_ext_settings_stage_t stage, pd_settings_t *setting
                 : breath_settings_patch(&settings->heater, root, error, error_len);
 }
 
-bool pd_ext_settings_json(pd_ext_settings_stage_t stage, cJSON *root, const pd_settings_t *settings,
-                          bool credentials)
+bool pd_ext_settings_json(cJSON *root, const pd_settings_t *settings, bool credentials)
 {
     if (root == NULL || settings == NULL) {
         return false;
     }
-    if (stage == PD_EXT_SETTINGS_BEFORE_HA) {
-        return pd_printer_settings_json(root, settings, credentials);
+    if (!pd_printer_settings_json(root, settings, credentials)) {
+        return false;
     }
     return breath_settings_json(root, &settings->heater);
 }
@@ -168,10 +160,9 @@ uint32_t pd_ext_settings_intent(const cJSON *root)
     return 0; /* The heater family has no deferred settings intent. */
 }
 
-void pd_ext_settings_applied(uint32_t intent, const pd_settings_t *after)
+void pd_ext_settings_applied(uint32_t intent)
 {
-    (void)intent;
-    (void)after;
+    (void)intent; /* The heater family has no post-write settings work. */
 }
 
 esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *serial, const char *ip, bool *changed)
@@ -179,20 +170,8 @@ esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *seria
     return pd_printer_settings_printer_ip(candidate, serial, ip, changed);
 }
 
-/** Captures nothing: the state document is captured once by pd_ext_state_printer_capture(). */
-void pd_ext_state_status_capture(pd_ext_state_capture_t *out)
-{
-    (void)out;
-}
-
-/** Captures nothing: the state document is captured once by pd_ext_state_printer_capture(). */
-void pd_ext_state_frame_capture(pd_ext_state_capture_t *out)
-{
-    (void)out;
-}
-
 /** Captures the snapshot, the printer snapshot, and the relay status in one lock hold for the state document. */
-void pd_ext_state_printer_capture(pd_ext_state_capture_t *out)
+void pd_ext_state_capture(pd_ext_state_capture_t *out)
 {
     if (out != NULL) {
         out->reserved = 0u;
@@ -200,45 +179,27 @@ void pd_ext_state_printer_capture(pd_ext_state_capture_t *out)
     }
 }
 
-/** Captures nothing: the state document is captured once by pd_ext_state_printer_capture(). */
-void pd_ext_state_relay_capture(pd_ext_state_capture_t *out)
-{
-    (void)out;
-}
-
-bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
-                               int64_t now_us)
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture, int64_t now_us)
 {
     if (root == NULL || settings == NULL || capture == NULL) {
         return false;
     }
     /* The printer and relay values come from the same owner pass as the snapshot. */
-    return breath_native_printer_json(root, settings, &capture->snapshot, &capture->printer, &capture->relay,
-                                      now_us);
-}
-
-bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture)
-{
-    if (root == NULL || capture == NULL) {
+    if (!breath_native_printer_json(root, settings, &capture->snapshot, &capture->printer, &capture->relay,
+                                    now_us)) {
         return false;
     }
     return breath_native_heater_json(root, &settings->heater, &capture->snapshot);
 }
 
 /** Captures the snapshot, the printer snapshot, and the relay status in one lock hold for the HA document. */
-void pd_ext_ha_printer_capture(pd_ext_ha_capture_t *out)
+void pd_ext_ha_capture(pd_ext_ha_capture_t *out, const pd_settings_t *settings)
 {
+    (void)settings;
     if (out != NULL) {
         out->reserved = 0u;
         breath_control_capture(&out->snapshot, &out->printer, &out->relay);
     }
-}
-
-/** Captures nothing: the HA document is captured once by pd_ext_ha_printer_capture(). */
-void pd_ext_ha_capture(pd_ext_ha_capture_t *out, const pd_settings_t *settings)
-{
-    (void)out;
-    (void)settings;
 }
 
 char *pd_ext_ha_logo_state(void)

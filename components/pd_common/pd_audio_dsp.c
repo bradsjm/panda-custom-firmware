@@ -6,9 +6,10 @@
  * Sound feature extraction for music mode.
  * Owner: audio. Contract: pd.h "Audio input".
  *
- * The analysis is integer-only and uses the C standard library only. The block RMS is measured
- * after removal of the block mean. A noise floor follows quiet blocks, an automatic-gain
- * reference follows loud blocks, and a one-pole low-pass feeds the beat detector.
+ * The analysis is integer-only and uses the C standard library only. The block mean is removed once
+ * per block, and both the RMS and the bass low-pass see the DC-removed samples, so a codec offset does
+ * not reach the beat detector. A noise floor follows quiet blocks, an automatic-gain reference follows
+ * loud blocks, and a one-pole low-pass feeds the beat detector.
  */
 #include "pd_audio_dsp.h"
 
@@ -36,7 +37,7 @@
 #define DSP_BEAT_COOLDOWN 16u
 
 /** Returns the integer square root of value, rounded down. */
-static uint32_t isqrt64(uint64_t value)
+uint32_t pd_audio_dsp_isqrt(uint64_t value)
 {
     /* Root built from the high bit down. */
     uint64_t root = 0;
@@ -59,42 +60,37 @@ static uint32_t isqrt64(uint64_t value)
 }
 
 /** Returns the RMS of the left slot after removal of the block mean. */
-static uint32_t block_rms(const int16_t *block)
+static uint32_t block_rms(const int16_t *block, int32_t mean)
 {
-    /* Sum of the left samples. */
-    int32_t sum = 0;
-    /* Block mean of the left slot. */
-    int32_t mean;
     /* Sum of the squared deviations from the mean. */
     uint64_t squares = 0;
 
-    for (size_t i = 0; i < PD_AUDIO_DSP_BLOCK_FRAMES; i++) {
-        sum += block[i * 2];
-    }
-    mean = sum / (int32_t)PD_AUDIO_DSP_BLOCK_FRAMES;
     for (size_t i = 0; i < PD_AUDIO_DSP_BLOCK_FRAMES; i++) {
         /* Sample after DC removal. */
         int32_t value = (int32_t)block[i * 2] - mean;
 
         squares += (uint64_t)((int64_t)value * value);
     }
-    return isqrt64(squares / PD_AUDIO_DSP_BLOCK_FRAMES);
+    return pd_audio_dsp_isqrt(squares / PD_AUDIO_DSP_BLOCK_FRAMES);
 }
 
-/** Returns the mean square of the low-passed left slot: the block bass energy. */
-static uint32_t bass_energy(pd_audio_dsp_t *dsp, const int16_t *block)
+/**
+ * Returns the mean square of the low-passed left slot: the block bass energy.
+ * The mean is removed before the filter, so a DC offset cannot feed the bass path or its energy.
+ */
+static uint32_t bass_energy(pd_audio_dsp_t *dsp, const int16_t *block, int32_t mean)
 {
     /* Sum of the squared low-pass samples. */
     uint64_t squares = 0;
 
     for (size_t i = 0; i < PD_AUDIO_DSP_BLOCK_FRAMES; i++) {
-        /* Left sample of the frame. */
-        int32_t value = block[i * 2];
+        /* Left sample of the frame after DC removal, in Q4. */
+        int32_t value = ((int32_t)block[i * 2] - mean) * 16;
 
         dsp->bass_state += (value - dsp->bass_state) >> DSP_BASS_SHIFT;
         squares += (uint64_t)((int64_t)dsp->bass_state * dsp->bass_state);
     }
-    return (uint32_t)(squares / PD_AUDIO_DSP_BLOCK_FRAMES);
+    return (uint32_t)((squares / PD_AUDIO_DSP_BLOCK_FRAMES) >> 8);
 }
 
 /** Adds one block energy to the one-second average and returns the average before the add. */
@@ -136,8 +132,12 @@ void pd_audio_dsp_reset(pd_audio_dsp_t *dsp)
 /** Analyzes one block and writes the level and beat counter. */
 void pd_audio_dsp_process(pd_audio_dsp_t *dsp, const int16_t *block, pd_audio_dsp_result_t *out)
 {
+    /* Sum of the left samples. */
+    int32_t sum = 0;
+    /* Block mean of the left slot after DC removal. */
+    int32_t mean;
     /* RMS of this block after DC removal. */
-    uint32_t rms = block_rms(block);
+    uint32_t rms;
     /* Highest floor allowed for the current reference. */
     uint32_t floor_cap;
     /* Noise gate in RMS sample units. */
@@ -150,6 +150,12 @@ void pd_audio_dsp_process(pd_audio_dsp_t *dsp, const int16_t *block, pd_audio_ds
     uint32_t bass_avg;
     /* Level of this block. */
     uint32_t level = 0;
+
+    for (size_t i = 0; i < PD_AUDIO_DSP_BLOCK_FRAMES; i++) {
+        sum += block[i * 2];
+    }
+    mean = sum / (int32_t)PD_AUDIO_DSP_BLOCK_FRAMES;
+    rms = block_rms(block, mean);
 
     if (rms > dsp->reference) {
         dsp->reference = rms;
@@ -188,12 +194,12 @@ void pd_audio_dsp_process(pd_audio_dsp_t *dsp, const int16_t *block, pd_audio_ds
             level = DSP_LEVEL_MAX;
         }
         /* A square-root curve maps the linear amplitude ratio to the perceptual scale the effects expect. */
-        level = isqrt64((uint64_t)level * DSP_LEVEL_MAX);
+        level = pd_audio_dsp_isqrt((uint64_t)level * DSP_LEVEL_MAX);
     }
     out->level = (uint8_t)level;
 
-    energy = bass_energy(dsp, block);
-    bass_rms = isqrt64(energy);
+    energy = bass_energy(dsp, block, mean);
+    bass_rms = pd_audio_dsp_isqrt(energy);
     if (dsp->beat_wait > 0) {
         dsp->beat_wait--;
     }

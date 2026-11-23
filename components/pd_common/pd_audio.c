@@ -7,15 +7,17 @@
  * Owner: audio. Contract: pd.h "Audio input".
  *
  * The module finds the codec on I2C and reads its chip ID once at boot. It opens capture with the
- * power on, no OTA upload, and music showing in music mode or through idle music, analyzes each
- * stereo block, and keeps per-channel level statistics for GET /api/audio. A failed bring-up is
- * logged and stays in the failed stage. The pins are the decoded stock values from
- * docs/hardware-status.md. They are not yet measured.
+ * power on while the render task reports that the light shows music, analyzes each stereo block,
+ * and keeps per-channel level statistics for GET /api/audio. A failed bring-up is
+ * logged and stays in the failed stage. The pins come from the product descriptor
+ * (pd_audio_hw_t); the Status values are the decoded stock values from
+ * docs/hardware-status.md and are not yet measured.
  */
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "cJSON.h"
@@ -28,26 +30,20 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "pd.h"
 #include "pd_audio_dsp.h"
 
+/* This file links only into builds with PD_HAS_AUDIO (light family with PD_AUDIO ON). */
+#ifndef PD_HAS_AUDIO
+#error "pd_audio.c needs PD_HAS_AUDIO"
+#endif
+
 /** Log tag of this module. */
 static const char *TAG = "ps_audio";
 
-/** I2C data pin of the codec bus. GPIO2 is a strapping pin; it is used only after boot. */
-#define AUDIO_I2C_SDA 2
-/** I2C clock pin of the codec bus. */
-#define AUDIO_I2C_SCL 3
-/** I2S master clock output to the codec. */
-#define AUDIO_I2S_MCLK 0
-/** I2S bit clock output. */
-#define AUDIO_I2S_BCLK 1
-/** I2S word select output. */
-#define AUDIO_I2S_WS 4
-/** I2S data input from the codec ADC. The DOUT pin (GPIO7) stays unused. */
-#define AUDIO_I2S_DIN 10
 /** Capture sample rate in Hz. */
 #define AUDIO_RATE_HZ 16000
 /** Stereo frames in one read block: 16 ms at 16 kHz. It is the DSP block size. */
@@ -99,30 +95,49 @@ typedef struct {
 
 /** Diagnostic state. Guarded by s_lock. */
 static audio_diag_t s_diag = {.stage = "starting", .chip_id = -1, .chip_ver = -1, .gain_db = -1};
-/** Lock for s_diag and the pending gain. */
-static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+/** Lock for s_diag and the pending gain. NULL until pd_audio_start creates it; readers use defaults while it is NULL. */
+static SemaphoreHandle_t s_lock;
 /** Gain requested by the web handler, -1 when none. Guarded by s_lock. */
 static int s_gain_req = -1;
 /** Audio task handle, for the stack report. */
 static TaskHandle_t s_task;
 /** One interleaved stereo block of 16-bit samples. Used only by the audio task. */
 static int16_t s_block[AUDIO_BLOCK_FRAMES * 2];
-/** Live flag and level in one aligned word, so a reader never sees a torn value. */
-static volatile uint32_t s_level_word;
-/** Beat counter in one aligned word. It only increases, so a reader can compare snapshots. */
-static volatile uint32_t s_level_beat;
+/**
+ * Sound features in one atomic word: bit 0 is live, bits 1..8 hold the level, bits 9..31 hold
+ * beat_seq & 0x7FFFFF. One load reads a consistent snapshot. pd_fx_music compares beat_seq
+ * only for inequality, so the 23-bit wrap is safe.
+ */
+static _Atomic uint32_t s_level;
+/** True while the light shows music. Set by the render task through pd_audio_want(). */
+static _Atomic bool s_want;
+
+/** Sets whether the light shows music now. Capture runs only while it is true. */
+void pd_audio_want(bool on)
+{
+    atomic_store(&s_want, on);
+}
+
+/** Takes the diagnostic lock. Returns false when audio never started, so readers use defaults. */
+static bool diag_take(void)
+{
+    if (s_lock == NULL) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    return true;
+}
 
 /** Publishes sound features to the render task without a lock or a wait. */
 static void publish_level(bool live, uint8_t level, uint32_t beat_seq)
 {
-    s_level_word = (live ? 1u : 0u) | ((uint32_t)level << 8);
-    s_level_beat = beat_seq;
+    atomic_store(&s_level, (live ? 1u : 0u) | ((uint32_t)level << 1) | ((beat_seq & 0x7FFFFFu) << 9));
 }
 
 /** Marks the published sound features stale and clears the level. */
 static void publish_stopped(void)
 {
-    s_level_word = 0;
+    atomic_store(&s_level, 0);
 }
 
 /** Marks the bring-up as failed with a reason, and logs it in the event log. */
@@ -132,31 +147,34 @@ static void fail(const char *fmt, const char *detail)
     char msg[sizeof(s_diag.error)];
 
     snprintf(msg, sizeof(msg), fmt, detail);
-    taskENTER_CRITICAL(&s_lock);
-    s_diag.stage = "failed";
-    snprintf(s_diag.error, sizeof(s_diag.error), "%s", msg);
-    taskEXIT_CRITICAL(&s_lock);
+    if (diag_take()) {
+        s_diag.stage = "failed";
+        snprintf(s_diag.error, sizeof(s_diag.error), "%s", msg);
+        xSemaphoreGive(s_lock);
+    }
     pd_log_event(PD_LOG_WARN, "Audio: %s", msg);
 }
 
 /** Sets the bring-up stage shown by GET /api/audio. */
 static void set_stage(const char *stage)
 {
-    taskENTER_CRITICAL(&s_lock);
-    s_diag.stage = stage;
-    if (strcmp(stage, "failed") != 0) {
-        s_diag.error[0] = '\0';
+    if (diag_take()) {
+        s_diag.stage = stage;
+        if (strcmp(stage, "failed") != 0) {
+            s_diag.error[0] = '\0';
+        }
+        xSemaphoreGive(s_lock);
     }
-    taskEXIT_CRITICAL(&s_lock);
 }
 
 /** Sets the idle stage: the codec is ready and capture is off. */
 static void set_idle(void)
 {
-    taskENTER_CRITICAL(&s_lock);
-    s_diag.stage = "idle";
-    s_diag.error[0] = '\0';
-    taskEXIT_CRITICAL(&s_lock);
+    if (diag_take()) {
+        s_diag.stage = "idle";
+        s_diag.error[0] = '\0';
+        xSemaphoreGive(s_lock);
+    }
 }
 
 /** Records a capture start failure without stopping the task, so a later retry can work. */
@@ -166,10 +184,11 @@ static void capture_failed(const char *what, esp_err_t err)
     char msg[sizeof(s_diag.error)];
 
     snprintf(msg, sizeof(msg), "%s (code %d)", what, (int)err);
-    taskENTER_CRITICAL(&s_lock);
-    s_diag.stage = "failed";
-    snprintf(s_diag.error, sizeof(s_diag.error), "%s", msg);
-    taskEXIT_CRITICAL(&s_lock);
+    if (diag_take()) {
+        s_diag.stage = "failed";
+        snprintf(s_diag.error, sizeof(s_diag.error), "%s", msg);
+        xSemaphoreGive(s_lock);
+    }
     pd_log_event(PD_LOG_WARN, "Audio: %s", msg);
 }
 
@@ -179,9 +198,10 @@ static void stop_capture(esp_codec_dev_handle_t dev)
     esp_codec_dev_close(dev);
     set_idle();
     publish_stopped();
-    taskENTER_CRITICAL(&s_lock);
-    s_gain_req = -1;
-    taskEXIT_CRITICAL(&s_lock);
+    if (diag_take()) {
+        s_gain_req = -1;
+        xSemaphoreGive(s_lock);
+    }
 }
 
 /** Returns the gain to apply on a new capture: the last read-back, or the default. */
@@ -190,9 +210,11 @@ static int capture_gain(void)
     /* Gain of the last capture, or the default before the first open. */
     int gain;
 
-    taskENTER_CRITICAL(&s_lock);
+    if (!diag_take()) {
+        return AUDIO_GAIN_DB_DEFAULT;
+    }
     gain = s_diag.gain_db >= 0 ? s_diag.gain_db : AUDIO_GAIN_DB_DEFAULT;
-    taskEXIT_CRITICAL(&s_lock);
+    xSemaphoreGive(s_lock);
     return gain;
 }
 
@@ -227,11 +249,12 @@ static int probe_codec(i2c_master_bus_handle_t bus)
         if (i2c_master_probe(bus, addr, 20) != ESP_OK) {
             continue;
         }
-        taskENTER_CRITICAL(&s_lock);
-        if (s_diag.found_count < AUDIO_FOUND_MAX) {
-            s_diag.found[s_diag.found_count++] = addr;
+        if (diag_take()) {
+            if (s_diag.found_count < AUDIO_FOUND_MAX) {
+                s_diag.found[s_diag.found_count++] = addr;
+            }
+            xSemaphoreGive(s_lock);
         }
-        taskEXIT_CRITICAL(&s_lock);
         /* The ES8311 answers at 0x18 with CE low or 0x19 with CE high. */
         if (codec < 0 && (addr == 0x18 || addr == 0x19)) {
             codec = addr;
@@ -246,10 +269,11 @@ static int probe_codec(i2c_master_bus_handle_t bus)
         err = i2c_master_transmit_receive(dev, &k_id_regs[i], 1, &id[i], 1, 50);
     }
     if (err == ESP_OK) {
-        taskENTER_CRITICAL(&s_lock);
-        s_diag.chip_id = (id[0] << 8) | id[1];
-        s_diag.chip_ver = id[2];
-        taskEXIT_CRITICAL(&s_lock);
+        if (diag_take()) {
+            s_diag.chip_id = (id[0] << 8) | id[1];
+            s_diag.chip_ver = id[2];
+            xSemaphoreGive(s_lock);
+        }
         pd_log_event(PD_LOG_INFO, "Audio: codec at 0x%02x, chip ID 0x%02x%02x, version 0x%02x", codec, id[0], id[1], id[2]);
     } else {
         pd_log_event(PD_LOG_WARN, "Audio: codec at 0x%02x, chip ID read failed: %s", codec, esp_err_to_name(err));
@@ -298,49 +322,49 @@ static void measure_block(const int16_t *block)
         }
     }
     for (size_t c = 0; c < 2; c++) {
-        /* Block mean as a real number. */
-        double mean = (double)sum[c] / AUDIO_BLOCK_FRAMES;
-        /* Mean square minus the squared mean: the variance after DC removal. */
-        double var = (double)sq[c] / AUDIO_BLOCK_FRAMES - mean * mean;
-
         dc[c] = (int32_t)(sum[c] / AUDIO_BLOCK_FRAMES);
-        rms[c] = var > 0.0 ? (uint32_t)sqrt(var) : 0;
+        /* Variance after DC removal in integer sample units, floored at zero when rounding goes negative. */
+        int64_t ivar = (int64_t)sq[c] - sum[c] * sum[c] / (int64_t)AUDIO_BLOCK_FRAMES;
+
+        ivar /= (int64_t)AUDIO_BLOCK_FRAMES;
+        rms[c] = pd_audio_dsp_isqrt((uint64_t)(ivar > 0 ? ivar : 0));
     }
     proc_us = (uint32_t)(esp_timer_get_time() - t0);
 
-    taskENTER_CRITICAL(&s_lock);
-    s_diag.proc_us_last = proc_us;
-    if (s_diag.skip > 0) {
-        s_diag.skip--;
-    } else {
-        if (s_diag.blocks == 0) {
-            s_diag.first_us = t0;
-        }
-        s_diag.last_us = t0;
-        s_diag.blocks++;
-        if (proc_us > s_diag.proc_us_max) {
-            s_diag.proc_us_max = proc_us;
-        }
-        for (size_t c = 0; c < 2; c++) {
-            /* Statistics of channel c. */
-            audio_chan_t *ch = &s_diag.ch[c];
+    if (diag_take()) {
+        s_diag.proc_us_last = proc_us;
+        if (s_diag.skip > 0) {
+            s_diag.skip--;
+        } else {
+            if (s_diag.blocks == 0) {
+                s_diag.first_us = t0;
+            }
+            s_diag.last_us = t0;
+            s_diag.blocks++;
+            if (proc_us > s_diag.proc_us_max) {
+                s_diag.proc_us_max = proc_us;
+            }
+            for (size_t c = 0; c < 2; c++) {
+                /* Statistics of channel c. */
+                audio_chan_t *ch = &s_diag.ch[c];
 
-            ch->dc = dc[c];
-            ch->rms = rms[c];
-            ch->peak = peak[c];
-            ch->clips += clips[c];
-            if (rms[c] < ch->rms_min) {
-                ch->rms_min = rms[c];
-            }
-            if (rms[c] > ch->rms_max) {
-                ch->rms_max = rms[c];
-            }
-            if (peak[c] > ch->peak_max) {
-                ch->peak_max = peak[c];
+                ch->dc = dc[c];
+                ch->rms = rms[c];
+                ch->peak = peak[c];
+                ch->clips += clips[c];
+                if (rms[c] < ch->rms_min) {
+                    ch->rms_min = rms[c];
+                }
+                if (rms[c] > ch->rms_max) {
+                    ch->rms_max = rms[c];
+                }
+                if (peak[c] > ch->peak_max) {
+                    ch->peak_max = peak[c];
+                }
             }
         }
+        xSemaphoreGive(s_lock);
     }
-    taskEXIT_CRITICAL(&s_lock);
 }
 
 /** Sets the microphone gain, reads it back from the codec, and starts a new statistics window. */
@@ -359,20 +383,47 @@ static void apply_gain(esp_codec_dev_handle_t dev, int gain_db)
     if (applied != gain_db) {
         ESP_LOGW(TAG, "gain %d dB requested, codec reports %d dB", gain_db, applied);
     }
-    taskENTER_CRITICAL(&s_lock);
-    s_diag.gain_db = applied;
-    reset_stats_locked();
-    taskEXIT_CRITICAL(&s_lock);
+    if (diag_take()) {
+        s_diag.gain_db = applied;
+        reset_stats_locked();
+        xSemaphoreGive(s_lock);
+    }
+}
+
+/**
+ * Releases bring-up resources in reverse creation order. Each handle is released only when
+ * non-NULL, so every failure path can call it with the handles created so far.
+ */
+static void bringup_release(void *codec_if, void *data_if, void *ctrl_if, i2s_chan_handle_t rx,
+                            i2c_master_bus_handle_t bus)
+{
+    if (codec_if != NULL) {
+        audio_codec_delete_codec_if(codec_if);
+    }
+    if (data_if != NULL) {
+        audio_codec_delete_data_if(data_if);
+    }
+    if (ctrl_if != NULL) {
+        audio_codec_delete_ctrl_if(ctrl_if);
+    }
+    if (rx != NULL) {
+        i2s_del_channel(rx);
+    }
+    if (bus != NULL) {
+        i2c_del_master_bus(bus);
+    }
 }
 
 /** Audio task: brings up the codec, then reads and measures blocks forever. */
 static void audio_task(void *arg)
 {
+    /* Microphone codec pins from the product descriptor. */
+    const pd_audio_hw_t *hw = pd_product()->audio;
     /* I2C bus settings for the codec. */
     i2c_master_bus_config_t bus_cfg = {
         .i2c_port = I2C_NUM_0,
-        .sda_io_num = AUDIO_I2C_SDA,
-        .scl_io_num = AUDIO_I2C_SCL,
+        .sda_io_num = hw != NULL ? hw->i2c_sda : -1,
+        .scl_io_num = hw != NULL ? hw->i2c_scl : -1,
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
@@ -388,11 +439,11 @@ static void audio_task(void *arg)
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_RATE_HZ),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
-            .mclk = AUDIO_I2S_MCLK,
-            .bclk = AUDIO_I2S_BCLK,
-            .ws = AUDIO_I2S_WS,
+            .mclk = hw != NULL ? hw->i2s_mclk : -1,
+            .bclk = hw != NULL ? hw->i2s_bclk : -1,
+            .ws = hw != NULL ? hw->i2s_ws : -1,
             .dout = I2S_GPIO_UNUSED,
-            .din = AUDIO_I2S_DIN,
+            .din = hw != NULL ? hw->i2s_din : -1,
         },
     };
     /* I2S receive channel. */
@@ -401,7 +452,7 @@ static void audio_task(void *arg)
     audio_codec_i2c_cfg_t i2c_cfg = {.port = I2C_NUM_0};
     /* Codec data interface settings. */
     audio_codec_i2s_cfg_t i2s_cfg = {.port = I2S_NUM_0};
-    /* ES8311 settings: ADC only, I2S slave, MCLK from GPIO0, no PA pin, right channel left empty. */
+    /* ES8311 settings: ADC only, I2S slave, MCLK from the codec MCLK pin, no PA pin. */
     es8311_codec_cfg_t es_cfg = {
         .codec_mode = ESP_CODEC_DEV_WORK_MODE_ADC,
         .pa_pin = -1,
@@ -414,18 +465,16 @@ static void audio_task(void *arg)
     esp_codec_dev_sample_info_t fs = {.bits_per_sample = 16, .channel = 2, .sample_rate = AUDIO_RATE_HZ};
     /* Codec device handle. */
     esp_codec_dev_handle_t dev = NULL;
+    /* Interface handles owned by the task, NULL until created. */
+    void *ctrl_if = NULL;
+    void *data_if = NULL;
+    void *codec_if = NULL;
     /* Result of the setup calls. */
     esp_err_t err;
     /* Gain waiting to be applied, -1 when none. */
     int gain;
     /* Analysis state of one capture session. */
     pd_audio_dsp_t dsp;
-    /* Latest settings copy. It is read only when the settings version changes. */
-    pd_settings_t cfg;
-    /* Settings version of cfg. */
-    uint32_t cfg_ver = 0;
-    /* True after the first settings read. */
-    bool cfg_valid = false;
     /* True while the codec is open and blocks are read. */
     bool capturing = false;
     /* esp_timer time of the next allowed open attempt, 0 when none. */
@@ -434,16 +483,32 @@ static void audio_task(void *arg)
     pd_audio_dsp_result_t result;
 
     (void)arg;
+    if (hw == NULL) {
+        fail("%s", "no audio pins in the product descriptor");
+        vTaskDelete(NULL);
+        return;
+    }
     set_stage("i2c");
     err = i2c_new_master_bus(&bus_cfg, &bus);
     if (err != ESP_OK) {
-        fail("I2C bus on GPIO2/3 failed: %s", esp_err_to_name(err));
+        /* Formatted reason with the descriptor pins. */
+        char detail[64];
+
+        snprintf(detail, sizeof(detail), "I2C bus on GPIO%d/%d failed: %s", hw->i2c_sda, hw->i2c_scl,
+                 esp_err_to_name(err));
+        fail("%s", detail);
         vTaskDelete(NULL);
         return;
     }
     addr = probe_codec(bus);
     if (addr < 0) {
-        fail("%s", "no ES8311 answered at 0x18 or 0x19 on GPIO2/3");
+        /* Formatted reason with the descriptor pins. */
+        char detail[64];
+
+        snprintf(detail, sizeof(detail), "no ES8311 answered at 0x18 or 0x19 on GPIO%d/%d", hw->i2c_sda,
+                 hw->i2c_scl);
+        fail("%s", detail);
+        bringup_release(NULL, NULL, NULL, NULL, bus);
         vTaskDelete(NULL);
         return;
     }
@@ -455,6 +520,7 @@ static void audio_task(void *arg)
     }
     if (err != ESP_OK) {
         fail("I2S receive channel failed: %s", esp_err_to_name(err));
+        bringup_release(NULL, NULL, NULL, rx, bus);
         vTaskDelete(NULL);
         return;
     }
@@ -463,14 +529,18 @@ static void audio_task(void *arg)
     i2c_cfg.addr = (uint8_t)(addr << 1);
     i2c_cfg.bus_handle = bus;
     i2s_cfg.rx_handle = rx;
-    es_cfg.ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
-    dev_cfg.data_if = audio_codec_new_i2s_data(&i2s_cfg);
-    dev_cfg.codec_if = es_cfg.ctrl_if != NULL ? es8311_codec_new(&es_cfg) : NULL;
-    if (dev_cfg.codec_if != NULL && dev_cfg.data_if != NULL) {
+    ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
+    es_cfg.ctrl_if = ctrl_if;
+    data_if = audio_codec_new_i2s_data(&i2s_cfg);
+    dev_cfg.data_if = data_if;
+    codec_if = ctrl_if != NULL ? es8311_codec_new(&es_cfg) : NULL;
+    dev_cfg.codec_if = codec_if;
+    if (codec_if != NULL && data_if != NULL) {
         dev = esp_codec_dev_new(&dev_cfg);
     }
     if (dev == NULL) {
         fail("%s", "ES8311 device setup failed");
+        bringup_release(codec_if, data_if, ctrl_if, rx, bus);
         vTaskDelete(NULL);
         return;
     }
@@ -480,20 +550,11 @@ static void audio_task(void *arg)
     pd_log_event(PD_LOG_INFO, "Audio: codec ready, capture off");
 
     for (;;) {
-        /* Settings version of this loop. */
-        uint32_t version = pd_settings_version();
-        /* True while master power, no OTA upload, and music mode or idle music allow capture. */
+        /* True while the light shows music. The render task sets it every frame; the OTA plan is
+         * not music, so OTA stops capture. */
         bool want;
 
-        if (!cfg_valid || version != cfg_ver) {
-            pd_settings_get(&cfg);
-            cfg_ver = version;
-            cfg_valid = true;
-        }
-        /* Each loop checks settings and OTA. A block is 16 ms, well inside the 200 ms bound.
-         * Printer mode always has a printer source, so idle music needs no source check. */
-        want = cfg.light.power && !pd_web_ota_active() &&
-               (cfg.light.mode == PD_MODE_MUSIC || (cfg.light.mode == PD_MODE_PRINTER && cfg.light.idle_music));
+        want = atomic_load(&s_want);
 
         if (capturing && !want) {
             stop_capture(dev);
@@ -534,17 +595,20 @@ static void audio_task(void *arg)
             continue;
         }
 
-        taskENTER_CRITICAL(&s_lock);
-        gain = s_gain_req;
-        s_gain_req = -1;
-        taskEXIT_CRITICAL(&s_lock);
+        gain = -1;
+        if (diag_take()) {
+            gain = s_gain_req;
+            s_gain_req = -1;
+            xSemaphoreGive(s_lock);
+        }
         if (gain >= 0) {
             apply_gain(dev, gain);
         }
         if (esp_codec_dev_read(dev, s_block, sizeof(s_block)) != ESP_CODEC_DEV_OK) {
-            taskENTER_CRITICAL(&s_lock);
-            s_diag.read_errors++;
-            taskEXIT_CRITICAL(&s_lock);
+            if (diag_take()) {
+                s_diag.read_errors++;
+                xSemaphoreGive(s_lock);
+            }
             publish_stopped();
             vTaskDelay(pdMS_TO_TICKS(AUDIO_IDLE_POLL_MS));
             continue;
@@ -557,6 +621,16 @@ static void audio_task(void *arg)
 
 esp_err_t pd_audio_start(void)
 {
+    if (pd_product()->audio == NULL) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateMutex();
+        if (s_lock == NULL) {
+            fail("%s", "audio lock could not be created");
+            return ESP_ERR_NO_MEM;
+        }
+    }
     if (xTaskCreate(audio_task, "ps_audio", 6144, NULL, 3, &s_task) != pdPASS) {
         s_task = NULL;
         fail("%s", "audio task could not be created");
@@ -573,7 +647,9 @@ esp_err_t pd_audio_reset(int gain_db)
     if (gain_db != -1 && (gain_db < 0 || gain_db > 42 || gain_db % 6 != 0)) {
         return ESP_ERR_INVALID_ARG;
     }
-    taskENTER_CRITICAL(&s_lock);
+    if (!diag_take()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     running = strcmp(s_diag.stage, "running") == 0;
     if (running) {
         reset_stats_locked();
@@ -581,7 +657,7 @@ esp_err_t pd_audio_reset(int gain_db)
             s_gain_req = gain_db;
         }
     }
-    taskEXIT_CRITICAL(&s_lock);
+    xSemaphoreGive(s_lock);
     return running ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
@@ -591,9 +667,11 @@ const char *pd_audio_state(void)
     /* Stage copied under the lock. */
     const char *stage;
 
-    taskENTER_CRITICAL(&s_lock);
+    if (!diag_take()) {
+        return "off";
+    }
     stage = s_diag.stage;
-    taskEXIT_CRITICAL(&s_lock);
+    xSemaphoreGive(s_lock);
     if (strcmp(stage, "running") == 0) {
         return "running";
     }
@@ -606,16 +684,16 @@ const char *pd_audio_state(void)
 /** Copies the latest sound features without a lock or a wait. */
 void pd_audio_level(pd_audio_level_t *out)
 {
-    /* Level word read once, so the live flag and the level belong together. */
+    /* Level word read once, so the live flag, the level, and the beat sequence belong together. */
     uint32_t word;
 
     if (out == NULL) {
         return;
     }
-    word = s_level_word;
+    word = atomic_load(&s_level);
     out->live = (word & 1u) != 0;
-    out->level = (uint8_t)((word >> 8) & 0xFFu);
-    out->beat_seq = s_level_beat;
+    out->level = (uint8_t)((word >> 1) & 0xFFu);
+    out->beat_seq = (word >> 9) & 0x7FFFFFu;
 }
 
 /** Converts a raw RMS or peak value to dB relative to full scale, rounded to 0.1 dB and floored at -96 dB. */
@@ -626,8 +704,8 @@ static double to_dbfs(uint32_t value)
 
 char *pd_audio_diag_json(void)
 {
-    /* Copy of the diagnostic state taken under the lock. */
-    audio_diag_t d;
+    /* Copy of the diagnostic state taken under the lock, or the start stage before the task runs. */
+    audio_diag_t d = {.stage = "starting", .chip_id = -1, .chip_ver = -1, .gain_db = -1};
     /* Latest sound features published by the audio task. */
     pd_audio_level_t level;
     /* Root of the diagnostic document. */
@@ -644,9 +722,10 @@ char *pd_audio_diag_json(void)
     if (root == NULL) {
         return NULL;
     }
-    taskENTER_CRITICAL(&s_lock);
-    d = s_diag;
-    taskEXIT_CRITICAL(&s_lock);
+    if (diag_take()) {
+        d = s_diag;
+        xSemaphoreGive(s_lock);
+    }
     pd_audio_level(&level);
 
     cJSON_AddStringToObject(root, "stage", d.stage);

@@ -24,12 +24,13 @@
 #include "pd_settings.c"
 
 // Panda Status V1 descriptor, so the factory defaults can be checked against the stock values.
+static const pd_audio_hw_t k_test_audio = {.i2c_sda = 2, .i2c_scl = 3, .i2s_mclk = 0, .i2s_bclk = 1, .i2s_ws = 4, .i2s_din = 10};
 static const pd_product_t k_test_product = {
     .name = "Panda Status", .model = "Panda Status V1", .stock_project = "panda_status",
     .hostname_default = "pandastatus", .ap_ssid_prefix = "PandaStatus-", .ha_id = "panda_status",
     .ha_origin_name = "Panda Status firmware", .ha_origin_url = "https://github.com/bigtreetech/Panda_Status",
     .led_gpio = 5, .button_gpio = 9, .led_count_default = 25,
-    .fx_mask = PD_FX_MASK_STATUS, .ring = false, .audio = true, .logo = NULL, .fan_gpio = -1, .diagnostics = false,
+    .fx_mask = PD_FX_MASK_STATUS, .ring = false, .audio = &k_test_audio, .logo = NULL, .fan_gpio = -1, .diagnostics = false,
 };
 
 // Logo string of the Jetpack-like descriptor: static, breathing, strobe, color_cycle, rainbow.
@@ -49,7 +50,7 @@ static const pd_product_t k_jet_product = {
                PD_FX_BIT(PD_FX_WAVE) | PD_FX_BIT(PD_FX_MARQUEE) | PD_FX_BIT(PD_FX_COLOR_CYCLE) |
                PD_FX_BIT(PD_FX_RAINBOW) | PD_FX_BIT(PD_FX_TEMPERATURE) | PD_FX_BIT(PD_FX_THERMOMETER) |
                PD_FX_BIT(PD_FX_CHASE) | PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE),
-    .ring = true, .audio = false, .logo = &k_test_logo, .fan_gpio = 0, .diagnostics = true,
+    .ring = true, .audio = NULL, .logo = &k_test_logo, .fan_gpio = 0, .diagnostics = true,
 };
 
 static int g_checks;
@@ -736,7 +737,7 @@ static void test_resets(void) {
     reboot();
     pd_settings_get(&s);
     CHECK(!strcmp(s.printer.pr_ip, "192.168.1.63"));
-    // Factory reset erases psfw, restores defaults, and never opens another namespace.
+    // Factory reset deletes the settings record of psfw, restores defaults, and never opens another namespace.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     pd_settings_get(&s);
     CHECK(s.sta_ssid[0] == 0 && s.light.brightness == 50);
@@ -744,6 +745,91 @@ static void test_resets(void) {
     pd_settings_get(&s);
     CHECK(s.sta_ssid[0] == 0 && s.printer.pr_ip[0] == 0);
     for (i = 0; i < fake_nvs_opened_n; i++) CHECK(!strcmp(fake_nvs_opened[i], "psfw"));
+}
+
+/* Writes the boot guard boot history key into the fake flash of the settings namespace. */
+static void store_boots(const char *text);
+
+// Contract: a factory reset deletes only the settings record "cfg" of namespace "psfw", so the boot guard boot
+// history under key "boots" survives. Defect that makes it fail: nvs_erase_all() on the light family, which wiped
+// every key of the namespace and so bricked the boot guard history. Why no stronger test covers it: the set of keys
+// in the namespace is a property of the NVS boundary, which only the fake flash can observe, and the boot guard
+// suite cannot reach the light-family factory reset.
+static void test_factory_reset_keeps_boot_history(void) {
+    char err[96]; uint32_t mask = 0; const char *boots; pd_settings_t s;
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    reboot();
+    CHECK(apply("{\"light\":{\"brightness\":51}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(fake_nvs_text("psfw") != NULL);
+    store_boots("{\"count\":3}");
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    boots = fake_nvs_key_text("psfw", "boots");
+    CHECK(boots != NULL && !strcmp(boots, "{\"count\":3}")); // The boot history survived the reset.
+    CHECK(fake_nvs_text("psfw") == NULL);                     // The settings record did not.
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 50); // The next start reads the defaults.
+}
+
+/* Changes the master brightness on a candidate and refuses the whole write. */
+static bool mutate_refuse(pd_settings_t *cand, void *ctx, char *err, size_t err_len) {
+    (void)ctx;
+    cand->light.brightness = 5;
+    snprintf(err, err_len, "refused by the test");
+    return false;
+}
+
+/* Changes the master brightness on a candidate and accepts. */
+static bool mutate_brightness(pd_settings_t *cand, void *ctx, char *err, size_t err_len) {
+    (void)ctx;
+    (void)err;
+    (void)err_len;
+    cand->light.brightness = 33;
+    return true;
+}
+
+// Contract: a typed mutator that refuses ends the write with ESP_ERR_INVALID_ARG, and the candidate change,
+// version, flash writes, change callbacks, and the serialized record stay as they were. A mutator that accepts
+// commits its change and reports the changed group. Defect that makes it fail: a refusal that still commits the
+// partly edited candidate. Why no stronger test covers it: the refusal contract of pd_settings_update() is only
+// observable at this store seam; production callers run on device tasks.
+static void test_mutator_refusal(void) {
+    pd_settings_t s;
+    uint32_t mask = 0, version;
+    char *before, *after;
+    char err[96] = "";
+    int writes;
+
+    fresh_settings();
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 50);
+    version = pd_settings_version();
+    writes = fake_nvs_writes;
+    g_cb_count = 0;
+    before = pd_settings_to_json(true);
+    CHECK(before != NULL);
+
+    mask = 99;
+    CHECK(pd_settings_update(mutate_refuse, NULL, true, &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
+    CHECK(mask == 0 && err[0] != '\0');
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 50);
+    CHECK(pd_settings_version() == version);
+    CHECK(fake_nvs_writes == writes && g_cb_count == 0);
+    after = pd_settings_to_json(true);
+    CHECK(after != NULL && strcmp(before, after) == 0);
+    free(after);
+
+    // A mutator that accepts commits its change and reports the light group.
+    mask = 0;
+    CHECK(pd_settings_update(mutate_brightness, NULL, false, &mask, NULL, 0) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT && g_cb_count == 1);
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 33);
+    after = json_now(true);
+    CHECK(after != NULL && strstr(after, "\"brightness\":33") != NULL);
+    free(before);
+    free(after);
 }
 
 static void test_bad_stored_record(void) {
@@ -791,6 +877,14 @@ static void store_raw(const char *doc) {
     nvs_handle_t h;
     CHECK(nvs_open("psfw", NVS_READWRITE, &h) == ESP_OK);
     CHECK(nvs_set_str(h, "cfg", doc) == ESP_OK);
+    nvs_close(h);
+}
+
+// Writes the boot guard boot history straight into the fake flash of the settings namespace.
+static void store_boots(const char *text) {
+    nvs_handle_t h;
+    CHECK(nvs_open("psfw", NVS_READWRITE, &h) == ESP_OK);
+    CHECK(nvs_set_str(h, "boots", text) == ESP_OK);
     nvs_close(h);
 }
 
@@ -1436,14 +1530,17 @@ static void test_names_and_log(void) {
         CHECK(pd_state_version() >= v + 40);
     }
     CHECK(pd_log_seq() == 40);
-    n = pd_log_get(ev, 40);
-    CHECK(n == 32 && !strcmp(ev[0].msg, "event 9") && !strcmp(ev[31].msg, "event 40"));
-    n = pd_log_get(ev, 3);
+    {
+        uint32_t snap_seq = 0;
+        n = pd_log_get(ev, 40, &snap_seq);
+        CHECK(n == 32 && snap_seq == 40 && !strcmp(ev[0].msg, "event 9") && !strcmp(ev[31].msg, "event 40"));
+    }
+    n = pd_log_get(ev, 3, NULL);
     CHECK(n == 3 && !strcmp(ev[0].msg, "event 38") && !strcmp(ev[2].msg, "event 40"));
     pd_log_clear();
-    CHECK(pd_log_seq() == 0 && pd_log_get(ev, 40) == 0);
+    CHECK(pd_log_seq() == 0 && pd_log_get(ev, 40, NULL) == 0);
     pd_log_event(PD_LOG_WARN, "after clear");
-    CHECK(pd_log_seq() == 41 && pd_log_get(ev, 40) == 1);
+    CHECK(pd_log_seq() == 41 && pd_log_get(ev, 40, NULL) == 1);
     {
         int64_t t0 = pd_activity_time();
         pd_activity();
@@ -1622,6 +1719,7 @@ static void test_pwr_section_rejected(void) {
         "{\"pwr\":\"x\"}", "{\"pwr\":false}", "{\"device\":{\"lang\":\"zh\"},\"pwr\":{}}",
         "{\"light\":{\"brightness\":10},\"pwr\":null}", "{\"pwr\":{},\"light\":{\"brightness\":10}}",
         "{\"source\":\"none\",\"pwr\":{}}", "{\"ha\":{\"port\":1884},\"pwr\":{}}",
+        "{\"heater\":{}}", "{\"heater\":null}", "{\"foo\":1}",
     };
     char err[96]; uint32_t mask = 7; char *before, *after; size_t i; uint32_t v; pd_settings_t s; int writes;
     CHECK(pd_settings_factory_reset() == ESP_OK);
@@ -1712,6 +1810,8 @@ int main(void) {
     test_speed_fan();
     test_size_limit();
     test_resets();
+    test_factory_reset_keeps_boot_history();
+    test_mutator_refusal();
     test_mode_pairs();
     test_source_change();
     test_setup_flow();

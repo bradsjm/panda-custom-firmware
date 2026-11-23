@@ -6,7 +6,7 @@
 // (PD_FAMILY_HEATER).
 //
 // Contract: pd.h "Settings", system contract 7.1, and system contract 10.3. The heater settings document holds the
-// members version, device, wifi, source, printer, ha, and heater, in that order. The source accepts Bambu or none
+// members version, device, wifi, ha, source, printer, and heater, in that order. The source accepts Bambu or none
 // only; a Home Assistant or DDP source is refused. A printer binding applies and reports PD_CHG_PRINTER, a source
 // change reports PD_CHG_SOURCE, a heater patch reports PD_CHG_HEATER, and a plain device, wifi, or ha patch reports
 // only its own core group. The factory defaults take the product descriptor and the shared printer defaults. The
@@ -132,7 +132,7 @@ static void fill_text(char *dst, size_t cap)
 // factory defaults before any patch. The expected numbers are literals, so a changed production default fails here.
 static void test_defaults(void)
 {
-    static const char *const keys[] = {"version", "device", "wifi", "source", "printer", "ha", "heater"};
+    static const char *const keys[] = {"version", "device", "wifi", "ha", "source", "printer", "heater"};
     pd_settings_t s; // Loaded record.
     char *json;      // Serialized document.
 
@@ -477,10 +477,13 @@ static void test_stored_session_h_load(void)
 // commits a typed change without reporting its group. No stronger test: the real contention is between the HTTP task
 // and a flash write on hardware; here the test holds the writer lock directly and the counting mutex stub fails the
 // zero-wait take.
-static void mutate_target(pd_settings_t *cand, void *ctx)
+static bool mutate_target(pd_settings_t *cand, void *ctx, char *err, size_t err_len)
 {
     (void)ctx;
+    (void)err;
+    (void)err_len;
     cand->heater.target_c = 41;
+    return true;
 }
 
 static void test_try_update_while_writer_lock_held(void)

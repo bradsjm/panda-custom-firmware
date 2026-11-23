@@ -247,49 +247,29 @@ bool pwr_state_add_json(cJSON *root, const pwr_snapshot_t *s)
     return ok;
 }
 
-void pd_ext_state_printer_capture(pd_ext_state_capture_t *out)
-{
-    (void)out; /* No printer. */
-}
-
-void pd_ext_state_status_capture(pd_ext_state_capture_t *out)
+/** Copies the owner snapshot for the state document. The power family has no printer, relay, or frame. */
+void pd_ext_state_capture(pd_ext_state_capture_t *out)
 {
     pwr_control_snapshot(&out->power);
 }
 
-void pd_ext_state_relay_capture(pd_ext_state_capture_t *out)
+/** Appends the power members to the state document. The power family has no printer object. */
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture, int64_t now_us)
 {
-    (void)out; /* No sharing relay. */
-}
-
-void pd_ext_state_frame_capture(pd_ext_state_capture_t *out)
-{
-    (void)out; /* No LED frame. */
-}
-
-bool pd_ext_state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
-                               int64_t now_us)
-{
-    (void)root;
     (void)settings;
-    (void)capture;
     (void)now_us;
-    return true; /* No printer object. */
-}
-
-bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture)
-{
-    (void)settings;
     return pwr_state_add_json(root, &capture->power);
 }
 
-void pd_ext_info_json(pd_ext_info_stage_t stage, cJSON *object)
+/** Appends the power members of the features object to the /api/info document. */
+void pd_ext_info_json(cJSON *root, cJSON *features)
 {
-    if (stage == PD_EXT_INFO_FAMILY) {
+    (void)root; /* The power family adds no document-root members. */
+    if (features != NULL) {
         /* Implemented functions only: the Touch link is a capability of this build, independent of a linked peer. */
-        cJSON_AddBoolToObject(object, "light", false);
-        cJSON_AddBoolToObject(object, "power", true);
-        cJSON_AddBoolToObject(object, "touch", true);
+        cJSON_AddBoolToObject(features, "light", false);
+        cJSON_AddBoolToObject(features, "power", true);
+        cJSON_AddBoolToObject(features, "touch", true);
     }
 }
 

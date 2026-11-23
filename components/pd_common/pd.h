@@ -30,6 +30,13 @@
 #include "breath_types.h"
 #endif
 
+/* Host unit builds compile the light modules without the component CMake, so the build never
+ * defines PD_HAS_AUDIO there. The host stubs provide the audio symbols, so assume audio is
+ * present when the firmware build did not decide. Firmware always defines ESP_PLATFORM. */
+#if !defined(PD_HAS_AUDIO) && !defined(ESP_PLATFORM)
+#define PD_HAS_AUDIO 1
+#endif
+
 /* ------------------------------------------------------------------------------------------
  * Build identity and fixed hardware
  * ---------------------------------------------------------------------------------------- */
@@ -55,6 +62,7 @@ typedef struct {
     pd_family_t family;           /**< Product family. Constant metadata that must match the build family. */
     const char *name;             /**< Display name: boot log, /api/info "product", mDNS instance, HA device name. */
     const char *model;            /**< HA device model. */
+    const char *noun;             /**< Device noun of the recovery page, for example "light bar". */
     const char *stock_project;    /**< ESP-IDF project name of the stock firmware; marks the inactive slot as stock. */
     const char *stock_project_alt; /**< Second stock project name that an update and the inactive slot accept, NULL for none. */
     const char *hostname_default; /**< Factory hostname. */
@@ -70,7 +78,7 @@ typedef struct {
     uint8_t led_count_default;    /**< Factory LED count, 1..PD_LED_MAX. */
     uint32_t fx_mask;             /**< Effects the main string offers in every profile, one PD_FX_BIT() per effect. */
     bool ring;                    /**< True when the main string is a closed ring. The UI draws it as a circle. */
-    bool audio;                   /**< True when the product has the microphone: music mode, music settings, audio API. */
+    const pd_audio_hw_t *audio;   /**< Microphone codec pins, NULL when the product has no microphone. */
     const pd_logo_hw_t *logo;     /**< Logo string, NULL when the product has none. */
     int fan_gpio;                 /**< Part-cooling fan PWM input for the fan speed, -1 to use the printer report. */
 #endif
@@ -116,6 +124,14 @@ typedef enum {
 
 #if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
 #include "pd_printer.h"
+#endif
+
+#ifdef PD_FAMILY_LIGHT
+/**
+ * Returns the plain error for a light mode that the source does not allow, or NULL when the pair is valid.
+ * The settings codec and the Home Assistant command path use the same rule and message.
+ */
+const char *pd_light_mode_error(pd_source_t src, pd_mode_t mode);
 #endif
 
 /** All persisted settings. Stored as one JSON record in NVS namespace "psfw". */
@@ -241,23 +257,31 @@ void pd_settings_defaults(pd_settings_t *s);
 esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uint32_t *changed_mask,
                                  char *err, size_t err_len);
 /**
- * Applies one typed change in RAM only, without waiting for the writer lock. mutate edits the candidate; ctx is
- * passed to it. The mutation must change only fixed-width members (numbers, booleans, enumerations) and must not
- * allocate, because the record is committed without serializing it. A settings write that holds the writer lock
- * makes this return ESP_ERR_TIMEOUT with nothing changed; the caller asks the client to send the change again. On
- * success changed_mask receives the changed groups and the changed hooks run.
+ * Typed change of one settings candidate. It runs under the writer lock on a copy of the current record.
+ * It returns false and fills err to refuse the whole write, and then nothing changes. err_len is the size
+ * of err and is never zero. A mutator that changes only fixed-width members lets the record be committed
+ * without serializing it.
  */
-esp_err_t pd_settings_try_update(void (*mutate)(pd_settings_t *cand, void *ctx), void *ctx,
-                                 uint32_t *changed_mask);
+typedef bool (*pd_settings_mutate_fn)(pd_settings_t *cand, void *ctx, char *err, size_t err_len);
+/**
+ * Applies one typed change in RAM only, without waiting for the writer lock. mutate edits the candidate; ctx is
+ * passed to it. A refusal returns ESP_ERR_INVALID_ARG with nothing changed. The mutation must change only
+ * fixed-width members (numbers, booleans, enumerations) and must not allocate, because the record is committed
+ * without serializing it. A settings write that holds the writer lock makes this return ESP_ERR_TIMEOUT with
+ * nothing changed; the caller asks the client to send the change again. On success changed_mask receives the
+ * changed groups and the changed hooks run.
+ */
+esp_err_t pd_settings_try_update(pd_settings_mutate_fn mutate, void *ctx, uint32_t *changed_mask);
 /**
  * Applies one typed change to a candidate record under the writer lock, without a JSON document. mutate edits the
- * candidate; ctx is passed to it. The change runs the same admission, validation through commit_candidate(), and
- * change notification as an API write. With persist true the record is written before this returns. On success
- * changed_mask receives the changed groups. A power-family caller is the extension itself, so no extension applied
- * hook runs here.
+ * candidate; ctx is passed to it. A refusal returns ESP_ERR_INVALID_ARG and fills err; the whole write is dropped.
+ * err may be NULL, and then the reason is discarded. The change runs the same admission, validation through
+ * commit_candidate(), and change notification as an API write. With persist true the record is written before this
+ * returns. On success changed_mask receives the changed groups. A power-family caller is the extension itself, so
+ * no extension applied hook runs here.
  */
-esp_err_t pd_settings_update(void (*mutate)(pd_settings_t *cand, void *ctx), void *ctx, bool persist,
-                             uint32_t *changed_mask);
+esp_err_t pd_settings_update(pd_settings_mutate_fn mutate, void *ctx, bool persist, uint32_t *changed_mask,
+                             char *err, size_t err_len);
 #ifdef PD_FAMILY_POWER
 /**
  * Saves a Wi-Fi network only when no station SSID is stored. The check and the save run under the writer lock of the
@@ -303,8 +327,11 @@ uint32_t pd_state_version(void);
 void pd_state_touch(void);
 /** Adds one event to the 32-entry log ring, logs it, and touches the state version. */
 void pd_log_event(pd_log_level_t level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-/** Copies up to max newest events, oldest first. Returns the count copied. */
-size_t pd_log_get(pd_event_t *out, size_t max);
+/**
+ * Copies up to max newest events, oldest first. Returns the count copied. When seq is non-NULL it
+ * receives the newest sequence number of the same locked snapshot, or 0 when the log is empty.
+ */
+size_t pd_log_get(pd_event_t *out, size_t max, uint32_t *seq);
 /** Returns the sequence number of the newest event, 0 when the log is empty. */
 uint32_t pd_log_seq(void);
 /** Clears the event log. */

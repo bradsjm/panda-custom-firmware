@@ -505,10 +505,13 @@ typedef struct {
     const pwr_settings_t *want; /**< Settings read cache with the accepted value. */
 } pwr_owner_setting_t;
 
-/** Applies one owner setting to a settings candidate. Runs under the settings writer lock. */
-static void settings_mutate(pd_settings_t *cand, void *ctx)
+/** Applies one owner setting to a settings candidate. Runs under the settings writer lock and accepts. */
+static bool settings_mutate(pd_settings_t *cand, void *ctx, char *err, size_t err_len)
 {
     const pwr_owner_setting_t *u = ctx; /* Requested change. */
+
+    (void)err;
+    (void)err_len;
 
     switch (u->kind) {
     case PWR_CMD_FOLLOW_SET:
@@ -522,6 +525,7 @@ static void settings_mutate(pd_settings_t *cand, void *ctx)
         cand->pwr.auto_off = u->want->auto_off;
         break;
     }
+    return true;
 }
 
 /**
@@ -536,7 +540,7 @@ static bool save_settings(const pwr_settings_t *want, pwr_cmd_kind_t kind, bool 
     uint32_t mask = 0;                    /* Changed groups. */
     esp_err_t err;                        /* Result of the store. */
 
-    err = pd_settings_update(settings_mutate, &u, persist, &mask);
+    err = pd_settings_update(settings_mutate, &u, persist, &mask, NULL, 0);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "settings not saved: %s", esp_err_to_name(err));
         return false;
@@ -1971,11 +1975,11 @@ void pwr_control_touch_status(uint8_t out[PWR_TOUCH_STATUS_FRAME], uint32_t clie
     }
 }
 
-void pwr_control_countdown_duration_written(uint32_t seconds)
+void pwr_control_countdown_duration_written(void)
 {
     pwr_event_t ev; /* Payload-free duration event; the owner reads the stored duration when it applies. */
 
-    (void)seconds; /* The stored value is the truth, so a value captured here could contradict a newer write. */
+    /* The stored value is the truth, so this call carries none, and it reads nothing outside the owner task. */
     if (s_ingress_lock == NULL || !s_ready || in_owner_task()) {
         return; /* No owner runs, or the owner's own save already applied the duration; the write must echo back. */
     }
