@@ -86,6 +86,8 @@ static const char *TAG = "ps_web";
 #define PD_WEB_RECV_RETRIES 5
 /** Longest time to receive a settings or command body, in milliseconds. */
 #define PD_WEB_BODY_MS 5000
+/** Longest time one HTTP or WebSocket send may wait for a stalled peer, in seconds. */
+#define PD_WEB_SEND_TIMEOUT_S 2
 /** Delay before a restart requested by the API or OTA, in milliseconds. */
 #define PD_WEB_RESTART_MS 1500
 /** Period of the WebSocket push timer in milliseconds. */
@@ -2441,6 +2443,7 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const htt
     config.keep_alive_idle = 5;
     config.keep_alive_interval = 5;
     config.keep_alive_count = 3;
+    config.send_wait_timeout = PD_WEB_SEND_TIMEOUT_S;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.close_fn = web_close_socket; /* Drop a closed WebSocket fd before its number is reused. */
 
