@@ -131,9 +131,9 @@ export function HeaterGraph(): JSX.Element {
             <path class="le" d={line(el)} />
             <path class="lc" d={line(ch)} />
           </svg>
-          {ok < 2 ? <span class="empty">{t('hg_empty')}</span> : null}
+          {ok < 2 ? <span class="gempty">{t('hg_empty')}</span> : null}
         </div>
-        <span class="gtop">{bot} °C</span>
+        <span class="gbot">{bot} °C</span>
         <div class="hband"><span>{t('hg_heat')}</span><svg class="bh" viewBox={`0 0 ${win} 1`} preserveAspectRatio="none" aria-hidden="true">{band(1)}</svg></div>
         <div class="hband"><span>{t('hg_air')}</span><svg class="bb" viewBox={`0 0 ${win} 1`} preserveAspectRatio="none" aria-hidden="true">{band(2)}</svg></div>
         <span class="gx"><span>{t('hg_ago', wname)}</span><span>{t('now')}</span></span>

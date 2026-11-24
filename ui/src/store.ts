@@ -72,6 +72,8 @@ export const log = signal<{ seq: number; ev: LogEvent[] }>({ seq: 0, ev: [] });
 export const logAdd = signal<{ n: number; add: LogEvent[] | null } | null>(null);
 /* False while the device does not answer. */
 export const reach = signal(true);
+/* The time in ms of the last state document, or 0 before the first one. The offline notice shows its age. */
+export const seenAt = signal(0);
 /* True once settings and state have arrived. */
 export const ready = signal(false);
 

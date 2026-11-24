@@ -4,19 +4,19 @@
 import type { JSX } from 'preact';
 import { useRef } from 'preact/hooks';
 import { t } from '../i18n';
-import { st } from '../store';
+import { info, productName, st } from '../store';
 import { copy } from '../icons';
 import { Icon } from './Icon';
 import { toast } from './Toast';
 
 /* Returns the HA input topic for printer status. */
 export function haTopic(): string {
-  return ((st.value?.ha.base) || 'panda_status/<id>') + '/printer/input';
+  return ((st.value?.ha.base) || `${(info.value?.project ?? 'panda_status').replace(/_open$/, '')}/<id>`) + '/printer/input';
 }
 
 /* Returns the example automation that sends printer status to the light bar. Entity names are placeholders. */
 function automation(): string {
-  return `alias: Panda Status printer feed
+  return `alias: ${productName.value || 'Panda'} printer feed
 triggers:
   - trigger: state
     entity_id: sensor.p1s_print_status

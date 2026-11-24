@@ -94,10 +94,14 @@ export function MeterGraph(): JSX.Element {
   return (
     <div class="pwgraph" role="img" aria-label={name}>
       <span class="gtop">{top} W</span>
-      <svg viewBox={`0 0 ${SPAN - 1} 100`} preserveAspectRatio="none" aria-hidden="true">
-        <path class="garea" d={area} />
-        <path class="gline" d={line} />
-      </svg>
+      <div class="plot">
+        <svg viewBox={`0 0 ${SPAN - 1} 100`} preserveAspectRatio="none" aria-hidden="true">
+          <path class="garea" d={area} />
+          <path class="gline" d={line} />
+        </svg>
+        {ok.length ? null : <span class="gempty" aria-hidden="true">{t('pw_graph_empty')}</span>}
+      </div>
+      <span class="gbot">0 W</span>
       <span class="gx"><span>{t('age_s', SPAN)}</span><span>{t('now')}</span></span>
     </div>
   );

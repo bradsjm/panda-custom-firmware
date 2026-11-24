@@ -13,6 +13,7 @@ import { house, info as infoIc, loaderCircle, wifi } from '../icons';
 import { checkHa } from '../lib/haCheck';
 import { HostLink } from '../parts/HostLink';
 import { Icon } from '../parts/Icon';
+import { Checks } from '../parts/Note';
 import { PasswordInput } from '../parts/PasswordInput';
 import { SetupWizard, setupGo, type WizardNav, type WizardStep } from '../parts/SetupWizard';
 
@@ -25,6 +26,8 @@ const pass = signal('');
 const dirty = signal(false);
 const haBusy = signal(false);
 const haMsg = signal<{ text: string; tone: '' | 'ok' | 'bad' }>({ text: '', tone: '' });
+/* The elapsed seconds of the broker wait against its deadline, or null outside the wait. */
+const haWait = signal<{ n: number; of: number } | null>(null);
 /* The broker host and port field errors, shown under their fields. */
 const hostErr = signal('');
 const portErr = signal('');
@@ -60,10 +63,13 @@ async function connectHa(): Promise<void> {
   pass.value = '';
   /* ok: the broker connection is up. */
   let ok = false;
+  haWait.value = { n: 0, of: 15 };
   for (let i = 0; i < 15 && !ok; i++) {
     await new Promise(r => setTimeout(r, 1000));
+    haWait.value = { n: i + 1, of: 15 };
     ok = !!deviceState.value?.ha.connected;
   }
+  haWait.value = null;
   haBusy.value = false;
   haMsg.value = ok ? { text: t('ps_ha_ok'), tone: 'ok' } : { text: `${deviceState.value?.ha.error ? t('ha_line_bad', deviceState.value.ha.error.replace(/\.$/, '')) : t('ha_cant')} ${t('ps_ha_later')}`, tone: 'bad' };
   refocus(ok ? 'psNext' : 'psHaGo');
@@ -195,14 +201,21 @@ export function PowerSetup(): JSX.Element | null {
                 {haBusy.value ? <Icon i={loaderCircle} spin /> : null}
                 <span>{haBusy.value ? t('connecting') : t('connect')}</span>
               </button>
-              <span class={`msg${haMsg.value.tone ? ' ' + haMsg.value.tone : ''}`} role="status">{haMsg.value.text}</span>
+              {/* The status region speaks the wait start with its time limit, then the result. The counter sits outside it. */}
+              <span class={`msg${haMsg.value.tone ? ' ' + haMsg.value.tone : ''}`} role="status">
+                {haMsg.value.text}
+                {haWait.value ? <span class="vh"> {t('wait_limit', haWait.value.of)}</span> : null}
+              </span>
+              {haWait.value ? <span class="msg secs" aria-hidden="true">{t('wait_secs', haWait.value.n, haWait.value.of)}</span> : null}
             </div>
+            {/* A broker failure shows the documented causes under its status line, collapsed so the failure text and Connect stay first. */}
+            {haMsg.value.tone === 'bad' ? <Checks items={[t('chk_ha_addr'), t('chk_ha_run'), t('chk_ha_user'), t('chk_ha_lan')]} /> : null}
           </form>
         </>
       ),
     },
     {
-      heading: { title: t('su4_title'), lead: <>{t('su4_open')} <HostLink /></> },
+      heading: { title: t('su4_title'), lead: <>{t('su4_open')} <HostLink />{W.connected && W.ip ? <> · <a class="mono" href={`http://${W.ip}/`}>{`http://${W.ip}/`}</a></> : null}</> },
       body: (
         <>
           <div class="panel">

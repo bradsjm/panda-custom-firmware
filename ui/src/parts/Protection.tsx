@@ -122,16 +122,16 @@ export function Protection(): JSX.Element | null {
           <input type="checkbox" role="switch" id="pLo" aria-labelledby="pLoL" checked={d.lo} onChange={x => dr.set({ lo: x.currentTarget.checked })} />
         </div>
         <div class="pwgrid">
-          <NumField id="pLw" label={t('pr_limit') + ' (W)'} value={d.lw} off={!d.lo} frac on={lw => dr.set({ lw })} err={e('pLw')} hint={t('pr_peak', fmtVal(P.peak_w, 1, 'W'))} />
-          <NumField id="pLs" label={t('pr_limit_s') + ' (s)'} value={d.ls} on={ls => dr.set({ ls })} err={e('pLs')} hint={t('pr_above_s', P.above_limit_s.toFixed(1))} />
+          <NumField id="pLw" label={t('pr_limit_l')} value={d.lw} off={!d.lo} frac on={lw => dr.set({ lw })} err={e('pLw')} hint={t('pr_peak', fmtVal(P.peak_w, 1, 'W'))} />
+          <NumField id="pLs" label={t('pr_limit_s_l')} value={d.ls} on={ls => dr.set({ ls })} err={e('pLs')} hint={t('pr_above_s', P.above_limit_s.toFixed(1))} />
         </div>
         <div class="row topline">
           <div class="grow"><b id="pSoL">{t('pr_sus')}</b><small>{t('pr_sus_h')}</small></div>
           <input type="checkbox" role="switch" id="pSo" aria-labelledby="pSoL" checked={d.so} onChange={x => dr.set({ so: x.currentTarget.checked })} />
         </div>
         <div class="pwgrid">
-          <NumField id="pSw" label={t('pr_sus') + ' (W)'} value={d.sw} off={!d.so} frac on={sw => dr.set({ sw })} err={e('pSw')} hint={t('pr_avg', fmtVal(P.avg_1m_w, 1, 'W'))} />
-          <NumField id="pSm" label={t('pr_sus_min') + ' (min)'} value={d.sm} on={sm => dr.set({ sm })} err={e('pSm')} hint={t('pr_above_m', P.above_sustained_min.toFixed(2))} />
+          <NumField id="pSw" label={t('pr_sus_l')} value={d.sw} off={!d.so} frac on={sw => dr.set({ sw })} err={e('pSw')} hint={t('pr_avg', fmtVal(P.avg_1m_w, 1, 'W'))} />
+          <NumField id="pSm" label={t('pr_sus_min_l')} value={d.sm} on={sm => dr.set({ sm })} err={e('pSm')} hint={t('pr_above_m', P.above_sustained_min.toFixed(2))} />
         </div>
         <div class="row topline">
           <div class="grow"><b id="pMoL">{t('pr_mfail')}</b><small>{t('pr_mfail_h')}</small></div>
@@ -147,7 +147,10 @@ export function Protection(): JSX.Element | null {
           <span class="hint">{t('pr_reset_h')}</span>
         </div>
         <Msg l={C.line.reset} />
-        <div class="btns topline">
+      </div>
+      {/* Emergency off sits in its own panel, apart from Reset profile, so a tap on the wrong button is less likely. */}
+      <div class="panel" style={{ 'margin-top': '16px' }}>
+        <div class="btns">
           <button class="btn danger" type="button" id="pwOff" onClick={() => { void C.run('off', 'protect_trip'); }}>
             <Icon i={octagonX} /><span>{t('pr_off')}</span>
           </button>

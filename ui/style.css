@@ -176,7 +176,8 @@ input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:
 .btn.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
 .btn.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
 .btn.danger{color:var(--bad-text);border-color:color-mix(in srgb,var(--bad) 35%,transparent)}
-.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn[disabled],.btn[aria-disabled=true]{opacity:.45;cursor:not-allowed}
+.btn:has(>input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
 .btn.sm{min-height:36px;padding:6px 12px;font-size:14px}
 .btns{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px;align-items:center}
 /* Segmented control: a gray track; the pressed segment is a raised panel. */
@@ -351,6 +352,7 @@ input[readonly]:hover{border-color:var(--line-strong)}
 .ents .kind{grid-row:span 2;font-size:12px;font-weight:600;color:var(--text-3);background:var(--fill);border-radius:var(--r-sm);padding:3px 6px;min-width:66px;text-align:center}
 .ents .mono{color:var(--text-3);overflow-wrap:anywhere}
 .ents .v{grid-row:span 2;color:var(--text-2);font-variant-numeric:tabular-nums}
+.ents.one .kind,.ents.one .v{grid-row:auto}
 
 /* Device: log, firmware upload box and upload meter. */
 .log{margin:0;padding:12px 16px;max-height:260px;overflow:auto;font:12px/1.6 var(--mono);background:var(--fill);border-top:1px solid var(--line);border-radius:0 0 var(--r-lg) var(--r-lg);white-space:pre-wrap}
@@ -459,11 +461,9 @@ html[data-ready] .loading{display:none}
 .nowrow .btn{margin-left:auto;align-self:center}
 /* The Now showing label: a small group-label style line above the source. */
 .nowlbl{display:block;font-size:13px;font-weight:600;color:var(--text-3)}
-/* The Now showing source line: the bold source and its effect in secondary text. */
+/* The connection title line of the Status page: bold text over secondary text. */
 .nowline{display:block;color:var(--text-2)}
 .nowline b{color:var(--text)}
-/* A live printer error in Now showing uses the bad text color, so the override reads as an alert. */
-.nowrow[data-kind=error] .nowline b{color:var(--bad-text)}
 /* Save status pill: plain text with an icon next to the caption. Saved is a confirmed good outcome, so it is green. */
 .savepill{display:inline-flex;align-items:center;gap:6px;padding:2px 0;font-weight:600;white-space:nowrap;color:var(--text-3)}
 .savepill .ic{width:16px;height:16px}
@@ -478,6 +478,7 @@ html[data-ready] .loading{display:none}
 /* A wide segmented control: it fills its row and splits the width equally. A label that does not fit wraps inside its segment instead of being cut. */
 .seg.wide{display:flex;width:100%}
 .seg.wide button{flex:1 1 0;min-width:0;padding:7px 4px;line-height:1.2;overflow-wrap:normal}
+.seg.wide button small{display:block;margin-top:2px;font-size:12px;font-weight:400;color:var(--text-2)}
 /* A panel block that holds a wide segmented control and its hint. */
 .segrow{padding:12px 16px}
 /* A hint under a field or a control, with a small gap. */
@@ -664,12 +665,15 @@ html[data-family=power] .brand .ic,html[data-family=heater] .brand .ic{color:var
 /* The power graph under the power reading: the y-axis top label, a 72px plot between a dashed top line and a solid 0 W baseline, then
    the time labels of the 60 s x-axis. The plot stretches to the panel width, so the line keeps a 2px stroke at any width. */
 .pwgraph{padding:0 16px 12px}
+.pwgraph .plot{position:relative}
 .pwgraph svg{display:block;width:100%;height:72px;overflow:visible;border-top:1px dashed var(--line-strong);border-bottom:1px solid var(--line-strong)}
 .pwgraph .gline{fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
 .pwgraph .garea{fill:var(--accent-soft)}
 /* The axis labels: metadata text with tabular digits. */
-.gtop,.gx{font-size:12px;line-height:16px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.gtop,.gbot,.gx{font-size:12px;line-height:16px;color:var(--text-3);font-variant-numeric:tabular-nums}
 .gtop{display:block;margin-bottom:4px}
+.gbot{display:block;margin-top:4px}
+.gempty{position:absolute;inset:0;display:grid;place-items:center;color:var(--text-3);font-size:14px}
 .gx{display:flex;justify-content:space-between;margin-top:4px}
 /* Number fields: one column on a phone, two from 640px. */
 .pwgrid{display:grid;grid-template-columns:minmax(0,1fr)}

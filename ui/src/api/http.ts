@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Device API access from docs/API.md. Every failure becomes an Error with plain words. */
 import { t } from '../i18n';
-import { deviceCfg, deviceState, info, log } from '../store';
+import { deviceCfg, deviceState, info, log, seenAt } from '../store';
 import type { CommandAnswer, DeviceSettings, DeviceState, Info, LogDocument, SaveAnswer } from './types';
 
 /* Calls one device endpoint and returns its JSON.
@@ -50,10 +50,11 @@ let stateReq = 0;
 /* The number of settings loads started so far. Only the newest load commits its document. */
 let cfgGen = 0;
 
-/* Commits a new state document and marks every older state read as stale. */
+/* Commits a new state document, records its arrival time, and marks every older state read as stale. */
 export function commitState(s: DeviceState): void {
   stateGen++;
   deviceState.value = s;
+  seenAt.value = Date.now();
 }
 
 /* Loads the settings document. A load that a newer load overtook does not replace the newer document. */

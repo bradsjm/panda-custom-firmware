@@ -2,9 +2,9 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Heater-only styles (UI contract 3.1, 4.3, 5, 7.3; amendment U15). The heater shell injects this sheet, so the light and power
- * builds do not carry it. The panel housing and its LED colors are fixed in both themes, like the Beacon housing. */
-.hhous{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:6px;padding:6px;max-width:560px;border-radius:var(--r-lg);background:linear-gradient(#2B2E33,#121316 60%);box-shadow:var(--shadow-1)}
+/* Heater-only styles (UI contract 3.1, 4.3, 5, 7.3; amendment U15). The app shell injects this sheet in the heater build, so the
+ * light and power builds do not carry it. The panel housing and its LED colors are fixed in both themes, like the Beacon housing. */
+.hhous{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:6px;padding:6px;border-radius:var(--r-lg);background:linear-gradient(#2B2E33,#121316 60%);box-shadow:var(--shadow-1)}
 .hhous [role=group]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .hkey{display:flex;align-items:center;justify-content:center;gap:8px;height:52px;min-width:0;padding:0 6px;border:0;border-radius:var(--r-md);background:#2B2E33;color:#ECEDEF;font:600 14px/1.1 var(--face);cursor:pointer;transition:background-color .15s ease-out}
 .hkey:hover{background:#34383E}
@@ -24,7 +24,7 @@
 .hline .btn{margin-top:10px}
 .connrow{margin:20px -20px -20px;border-top:1px solid var(--line)}
 .hgrp{margin-top:24px}
-.hgrp>h2{font:600 17px/1.3 var(--face);margin:0 0 10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.hgrp>h2{font-size:13px;font-weight:600;color:var(--text-3);margin:0 4px 8px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .hgrp>h2 .seg{margin-left:auto;font-size:14px}
 .hgrp>h2:focus{outline:none}
 .hstep{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -43,8 +43,6 @@
 .hg .le,.hleg .le{stroke:var(--warn-text);stroke-width:1.5}
 .hg .lt,.hleg .lt{stroke:var(--text);stroke-width:1;stroke-dasharray:6 4}
 .hg .gl{stroke:var(--line);stroke-width:1}
-.hg .mc{fill:var(--accent-text)}.hg .me{fill:var(--panel);stroke:var(--warn-text);stroke-width:1.5}
-.hg .empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--text-3);font-size:14px}
 .hband{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:12px;color:var(--text-3)}
 .hband span{flex:none;width:56px}.hband svg{flex:1;height:8px;display:block;background:var(--fill)}
 .hband .bh{fill:var(--warn-text)}.hband .bb{fill:var(--text-3)}
@@ -54,19 +52,15 @@
 .hgtab th:first-child{text-align:left;font-weight:500;color:var(--text-2)}.hgtab thead th{font-size:12px;color:var(--text-3);font-weight:500;border-top:0}
 .hbig{font:600 24px/1.2 var(--face);font-variant-numeric:tabular-nums}
 .meter.warn span{background:var(--warn-text)}
-.hpre{list-style:none;margin:0;padding:8px 16px}
-.hpre li{display:flex;align-items:center;gap:10px;min-height:32px}
-.hack{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 16px;cursor:pointer}
-.hack input{width:20px;height:20px;flex:none}
 .hflt{list-style:none;margin:0;padding:0}
 .hflt li{padding:12px 16px}.hflt li+li{border-top:1px solid var(--line)}
 .hflt dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:6px 0 0;font:13px var(--mono)}
-.urgent{box-shadow:inset 0 0 0 2px var(--bad)!important}
 .hchip{font-size:12px;color:var(--text-3);margin-left:6px;font-weight:400}
 .hmat .row{flex-wrap:wrap}.hmat .row .grow{min-width:55%}
 @media (min-width:640px){.hmat .row{flex-wrap:nowrap}.hmat .row .grow{min-width:0}}
-.hsw{width:48px;height:28px;flex:none}
 .hdim{color:var(--text-3)}
 .hph{font:600 22px/1.3 var(--face);margin:0 0 16px}
 .hph2,.hero .hph2{font:600 17px/1.3 var(--face)}
-.val.bad,.warnt{color:var(--warn-text)}
+.hsec{font-size:13px;font-weight:600;color:var(--text-3);margin:24px 4px 8px}
+.val.bad{color:var(--bad-text)}
+.warnt{color:var(--warn-text)}

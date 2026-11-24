@@ -177,6 +177,8 @@ export function Status(): JSX.Element | null {
   /* code: the new access code in the auth_failed note; saving: true while it is saved. */
   const [code, setCode] = useState('');
   const [saving, setSaving] = useState(false);
+  /* codeErr: the length error of the typed access code, cleared on input. */
+  const [codeErr, setCodeErr] = useState('');
   useEffect(() => {
     const a = logAdd.value;
     if (!a || a.add === null) return;
@@ -244,7 +246,8 @@ export function Status(): JSX.Element | null {
                       /* v: the trimmed code. */
                       const v = code.trim();
                       if (v.length !== 8) {
-                        toast(t('code_len'));
+                        setCodeErr(t('code_len'));
+                        document.getElementById('ncCode')?.focus();
                         return;
                       }
                       setSaving(true);
@@ -265,11 +268,15 @@ export function Status(): JSX.Element | null {
                       placeholder={t('code_new')}
                       aria-label={t('code_new')}
                       style={{ 'max-width': '200px' }}
+                      id="ncCode"
                       value={code}
-                      onInput={e => setCode(e.currentTarget.value)}
+                      aria-invalid={codeErr ? 'true' : undefined}
+                      aria-describedby="ncCodeE"
+                      onInput={e => { setCode(e.currentTarget.value); setCodeErr(''); }}
                     />
                     <button class="btn sm primary" type="submit" disabled={saving}>{t('code_save')}</button>
                   </form>
+                  <span class="msg bad" id="ncCodeE">{codeErr}</span>
                   {/* The direct printer link lists the documented causes of a refused code after the code form. */}
                   {src === 'bambu' ? <Checks items={[t('chk_code_new'), t('chk_lan')]} /> : null}
                 </Note>

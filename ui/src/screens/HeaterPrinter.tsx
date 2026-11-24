@@ -3,6 +3,7 @@
 /* The Printer page of a heater product (UI contract 2.2): the link notice, the Printer data row, the print facts, the active
  * material, the per-field data validity, and the printer binding with Change and Disconnect. Heater build only. */
 import type { JSX } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
 import { circleAlert, info as infoIc, loaderCircle, printer as printerIc, triangleAlert } from '../icons';
@@ -22,6 +23,12 @@ const FIELDS = [['phase', 'hp_v_phase'], ['bed', 'hp_v_bed'], ['tray', 'hp_v_tra
 export function HeaterPrinter(): JSX.Element | null {
   /* S, C: the heater state and settings. */
   const S = heaterState.value, C = heaterCfg.value;
+  /* chg: the bind form is open: always while no printer is bound, and after Change printer. A live link closes it. */
+  const [chg, setChg] = useState(false);
+  /* Opens the form while no printer is bound, so the first bind keeps its form, wait, and result after the save binds the printer. */
+  useEffect(() => {
+    if (C?.source === 'none') setChg(true);
+  }, [C?.source]);
   if (!S || !C) return null;
   /* P: the printer state; none: no printer source; bound: a printer is bound. */
   const P = S.printer, h = S.heater;
@@ -73,7 +80,7 @@ export function HeaterPrinter(): JSX.Element | null {
               <div class="row"><div class="grow">{t('hm_mat_l')}</div><span class="val">{P.material || t('unknown')}</span></div>
               <div class="row"><div class="grow">{t('hm_cls_l')}</div><span class="val">{h.material.heat ? t('hm_cls_heat', clsLabel(h.material.cls), h.material.cls_target_c) : t('hm_cls_filter', clsLabel(h.material.cls))}</span></div>
             </div>
-            <h2 class="hph2" style={{ margin: '24px 0 10px' }}>{t('hp_g_valid')}</h2>
+            <h2 class="hsec">{t('hp_g_valid')}</h2>
             <div class="panel">
               {FIELDS.map(([f, k]) => {
                 /* v: the field validity. */
@@ -91,7 +98,7 @@ export function HeaterPrinter(): JSX.Element | null {
             <p class="hint" style={{ margin: '8px 0 0' }}>{t('hp_valid_h')}</p>
           </>
         )}
-      <h2 class="hph2" style={{ margin: '24px 0 10px' }}>{t('hp_g_bind')}</h2>
+      <h2 class="hsec" id="hpBindH" tabIndex={-1}>{t('hp_g_bind')}</h2>
       {none
         ? (
           <div class="panel" style={{ 'margin-bottom': '16px' }}>
@@ -104,11 +111,17 @@ export function HeaterPrinter(): JSX.Element | null {
               <div class="grow"><b>{C.printer.name || P.name}</b><small>{modelName(C.printer.model)} · <span class="mono">{C.printer.serial}</span></small></div>
             </div>
             <div class="btns">
+              {/* One button opens and closes the form, so the focus stays on it; opening moves the focus to the form heading. */}
+              <button class="btn sm" type="button" id="hpChg" aria-expanded={chg} onClick={() => {
+                setChg(!chg);
+                if (!chg) requestAnimationFrame(() => document.getElementById('hpBindH')?.focus());
+              }}>{t(chg ? 'cancel' : 'hp_change')}</button>
               <button class="btn danger sm" type="button" onClick={() => void disc()}>{t('hp_disconnect')}</button>
             </div>
           </div>
         )}
-      <HeaterBind />
+      {/* The form scans on mount, so it mounts only on the shown page, and for a bound printer only after Change printer. */}
+      {screen.value === 'printer' && (none || chg) ? <HeaterBind onLive={() => setChg(false)} /> : null}
     </section>
   );
 }

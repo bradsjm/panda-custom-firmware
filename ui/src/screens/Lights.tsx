@@ -38,7 +38,8 @@ const CHOICES: { k: 'manual' | 'music'; icon: string }[] = [
 /* Profile fields that a slider or a color picker changes, which save after the debounce. */
 const SLOW_KEYS: readonly (keyof Profile)[] = ['color', 'brightness', 'speed', 'rest'];
 
-/* The Now showing row: what drives the bar, its effect, the reason, and Stop for a preview or the color test. */
+/* The Now showing row: the reason for what the Beacon shows, and Stop for a preview or the color test. The Beacon names the source
+ * and its effect. */
 function NowRow(): JSX.Element | null {
   /* n: the current answer. */
   const n = nowShowing.value;
@@ -48,7 +49,6 @@ function NowRow(): JSX.Element | null {
       <Icon i={eye} />
       <div class="grow">
         <span class="nowlbl">{t('now_showing')}</span>
-        <span class="nowline"><b id="nowTitle">{n.title}</b>{n.detail ? <span id="nowFx">{` · ${n.detail}`}</span> : null}</span>
         <small id="nowWhy">{n.why}</small>
       </div>
       {n.stop

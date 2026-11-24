@@ -66,12 +66,12 @@ export function HeaterSetup(): JSX.Element | null {
       body: (
         <>
           {screen.value === 'setup' ? <HeaterBind onLive={() => (prLive.value = true)} /> : null}
-          <p style={{ 'margin-top': '12px' }}><a href="#setup" onClick={e => { e.preventDefault(); setupGo(4, STEPS); }}>{t('hsu_pr_skip')}</a></p>
+          <p class="lnkrow" style={{ 'margin-top': '12px' }}><button type="button" class="lnk" onClick={() => setupGo(4, STEPS)}>{t('hsu_pr_skip')}</button></p>
         </>
       ),
     },
     {
-      heading: { title: bound && W.connected ? t('su4_title') : t('hsu_sum_title'), lead: <>{t('su4_open')} <HostLink /></> },
+      heading: { title: bound && W.connected ? t('su4_title') : t('hsu_sum_title'), lead: <>{t('su4_open')} <HostLink />{W.connected && W.ip ? <> · <a class="mono" href={`http://${W.ip}/`}>{`http://${W.ip}/`}</a></> : null}</> },
       body: (
         <>
           <div class="panel">

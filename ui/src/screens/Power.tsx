@@ -4,7 +4,7 @@
  * read-only Touch limits, then the countdown that the Touch or this page starts), Protection, and the Touch link.
  * Outputs show only the reported state: a switch never changes from an HTTP answer alone. */
 import type { JSX } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
 import { cable, circleAlert, power as powerIc, rotateCcw, save, thermometer, timer, triangleAlert, x as xIc, zap } from '../icons';
@@ -40,8 +40,14 @@ export function Power(): JSX.Element | null {
   const [now, setNow] = useState(0);
   /* sl: a save result line. */
   const [sl, setSl] = useState<Record<string, Line>>({});
+  /* durSaved: the saved duration that the field last showed, so a saved change elsewhere replaces an unedited field. */
+  const durSaved = useRef('');
   useEffect(() => {
-    if (pc && !dur) setDur(String(pc.pwr.countdown_s));
+    if (!pc) return;
+    /* v: the new saved duration as text. */
+    const v = String(pc.pwr.countdown_s);
+    if (!dur || dur === durSaved.current) setDur(v);
+    durSaved.current = v;
   }, [pc?.pwr.countdown_s]);
   useEffect(() => {
     setAt(Date.now());
@@ -110,13 +116,13 @@ export function Power(): JSX.Element | null {
         <div class="panel">
           <div class="row">
             <Icon i={powerIc} />
-            <div class="grow"><b id="pwRelL">{t('pw_relay')}</b><small>{t(p.relay ? 'on' : 'off')}</small></div>
+            <div class="grow"><b id="pwRelL">{t('pw_relay')}</b></div>
             <input type="checkbox" role="switch" id="pwRelay" aria-labelledby="pwRelL" checked={p.relay} disabled={C.busy.relay} onChange={e => { e.currentTarget.checked = p.relay; void relay(!p.relay); }} />
           </div>
           <Msg l={C.line.relay} />
           <div class="row">
             <Icon i={cable} />
-            <div class="grow"><b id="pwUsbL">{t('pw_usb1')}</b><small>{p.usb1_follow ? t('pw_usb1_follow_h', t(p.usb1 ? 'on' : 'off')) : t(p.usb1 ? 'on' : 'off')}</small></div>
+            <div class="grow"><b id="pwUsbL">{t('pw_usb1')}</b>{p.usb1_follow ? <small>{t('pw_usb1_follow_h', t(p.usb1 ? 'on' : 'off'))}</small> : null}</div>
             <input type="checkbox" role="switch" id="pwUsb" aria-labelledby="pwUsbL" checked={p.usb1} disabled={p.usb1_follow || C.busy.usb} onChange={e => { e.currentTarget.checked = p.usb1; void C.run('usb', 'usb1_set', { on: !p.usb1 }); }} />
           </div>
           <Msg l={C.line.usb} />
@@ -191,7 +197,7 @@ export function Power(): JSX.Element | null {
             </div>
             <span class="val">{t('pw_auto')} {t(p.auto_off ? 'on' : 'off')}</span>
           </div>
-          <NumField id="pwDur" label={t('cd_dur') + ' (s)'} value={dur} on={setDur} err={durErr} hint={t('cd_saved', pc.pwr.countdown_s)} />
+          <NumField id="pwDur" label={t('cd_dur_l')} value={dur} on={setDur} err={durErr} hint={t('cd_saved', pc.pwr.countdown_s)} />
           <div class="btns">
             {p.countdown_ctl === 1
               ? <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_pause'); }}><Icon i={timer} /><span>{t('cd_pause')}</span></button>
@@ -200,6 +206,9 @@ export function Power(): JSX.Element | null {
               <Icon i={timer} /><span>{t('cd_restart')}</span>
             </button>
             {p.countdown_ctl === 0 ? null : <button class="btn sm" type="button" disabled={C.busy.cdx} onClick={() => { void C.run('cdx', 'countdown_cancel'); }}><Icon i={xIc} /><span>{t('cd_cancel')}</span></button>}
+          </div>
+          {/* The saved default duration has its own row, apart from the controls of the running countdown. */}
+          <div class="btns topline">
             <button class="btn sm" type="button" onClick={() => { const s = checkDur(); if (s !== null) void savePwr('cd', { countdown_s: s }).then(ok => ok && toast(t('saved'))); }}>
               <Icon i={save} /><span>{t('cd_default')}</span>
             </button>

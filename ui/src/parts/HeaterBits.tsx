@@ -4,9 +4,10 @@
  * Heater, Printer, Settings, and Setup heater screens import them; no light or power screen does. */
 import type { JSX } from 'preact';
 import { t, type Key } from '../i18n';
-import type { HeaterSnap, HeaterState } from '../api/types';
+import type { FaultHistory, HeaterSnap, HeaterState } from '../api/types';
 import { connText } from '../lib/conn';
 import { clsName } from '../lib/heater';
+import { fmtDur } from '../lib/power';
 import { heaterCfg } from '../store';
 import { Icon } from './Icon';
 
@@ -44,6 +45,14 @@ export function faultBody(h: HeaterSnap): { body: string; checks: string[] } {
   /* body: the fault body names the sensor and its reading. */
   const body = t(f[1], sensor, deg);
   return { body, checks: f[2].map(k => t(k)) };
+}
+
+/* Returns the fault line with the uptime of the fault from the fault history, or the fault number alone while the history has no
+ * entry for it. The state document has no fault time, so the current uptime would count up. */
+export function faultSeen(F: { seq: number | null }, hist: FaultHistory | null): string {
+  /* e: the history entry of the fault. */
+  const e = hist?.faults.find(f => f.seq === F.seq);
+  return e ? t('hx_seen', F.seq ?? 0, fmtDur(e.up_s)) : t('hx_seen_n', F.seq ?? 0);
 }
 
 /* The Printer data row: how this device gets printer data (UI contract 8.3), with the source revision of a followed device and a

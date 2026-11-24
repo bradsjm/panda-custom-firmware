@@ -201,10 +201,7 @@ export function SetupWizard(props: SetupWizardProps): JSX.Element {
                   type="button"
                   lang={l}
                   aria-pressed={lang.value === l}
-                  onClick={() => {
-                    setLang(l, true);
-                    setTimeout(() => setupGo(2), 250);
-                  }}
+                  onClick={() => setLang(l, true)}
                 >
                   {l === 'en' ? 'English' : '中文'}
                 </button>

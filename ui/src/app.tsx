@@ -5,6 +5,7 @@
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
+import heaterCss from './heater.css?inline';
 import { lang, t, type Key } from './i18n';
 import { cfg, devSection, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
 import {
@@ -15,6 +16,7 @@ import { Beacon } from './parts/Beacon';
 import { Confirm } from './parts/Confirm';
 import { Icon } from './parts/Icon';
 import { Note } from './parts/Note';
+import { OfflineNote } from './parts/OfflineNote';
 import { Toast } from './parts/Toast';
 import { Device } from './screens/Device';
 import { Heater } from './screens/Heater';
@@ -162,9 +164,13 @@ export function App(): JSX.Element {
         </button>
       </header>
       {__PD_FAMILY__ === 'light' && fam === 'light' ? <Beacon /> : null}
+      {/* The heater sheet loads once for every heater page; the light and power builds drop it. */}
+      {__PD_FAMILY__ === 'heater' && fam === 'heater' ? <style>{heaterCss}</style> : null}
       <main id="main" tabIndex={-1}>
         <div class="loading" id="boot"><Icon i={loaderCircle} spin /><span>{t('loading')}</span></div>
         {fam === 'bad' ? <Note tone="bad" icon={circleAlert} title={t('fam_bad_t')} body={t('fam_bad_p')} /> : null}
+        {/* A product without a Beacon shows the offline notice on every page. The Heater page places it in its own notice order. */}
+        {(__PD_FAMILY__ === 'power' && fam === 'power') || (__PD_FAMILY__ === 'heater' && fam === 'heater' && screen.value !== 'heater') ? <OfflineNote /> : null}
         {__PD_FAMILY__ === 'light' && fam === 'light'
           ? (
             <>

@@ -292,7 +292,9 @@ export function Device(): JSX.Element | null {
       const doc = await get<Record<string, unknown>>('/api/settings' + (expCred ? '?credentials=1' : ''));
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }));
-      a.download = `panda-${pw ? 'pwr' : 'status'}-${c.device.hostname}.json`;
+      /* slug: the product slug from the firmware project name, such as panda-jetpack. */
+      const slug = (info.value?.project ?? 'panda').replace(/_open$/, '').replace(/_/g, '-');
+      a.download = `${slug}-${c.device.hostname}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -516,11 +518,6 @@ export function Device(): JSX.Element | null {
         <div id="wfPick" style={{ 'margin-top': '12px' }} hidden={!wifiOpen}>
           {wifiOpen ? <WifiPicker id="dev" /> : null}
         </div>
-        {/* The setup wizard link sits after the network controls, because the wizard starts with the Wi-Fi join. It uses the
-          * right-aligned small link button of the Lights page. */}
-        <div class="linkrow">
-          <a class="btn sm" href="#setup" data-setup-step="1" onClick={() => (setupStep.value = 1)}><span>{t('setup_again')}</span><Icon i={chevronRight} /></a>
-        </div>
       </Section>
       {/* The light data source and LED strip groups exist only on a light product. The light part reports the pending work of
         * each group, so the page keeps that group open when it shows again. */}
@@ -733,6 +730,11 @@ export function Device(): JSX.Element | null {
             <button class="btn danger" type="button" data-confirm="factory_reset" onClick={() => { void runCmd('factory_reset'); }}><Icon i={triangleAlert} /><span>{t('freset')}</span></button>
           </div>
           <p class="hint" id="resetMsg" role="status" style={{ padding: '0 16px 12px' }}>{resetMsg}</p>
+        </div>
+        {/* The setup wizard link sits with the restart and reset actions, where a user who wants to set up again looks for it. It
+          * uses the right-aligned small link button of the Lights page. */}
+        <div class="linkrow">
+          <a class="btn sm" href="#setup" data-setup-step="1" onClick={() => (setupStep.value = 1)}><span>{t('setup_again')}</span><Icon i={chevronRight} /></a>
         </div>
       </Section>
     </section>

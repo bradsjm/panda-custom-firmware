@@ -16,6 +16,7 @@ import { Icon } from '../parts/Icon';
 import { Checks, Note } from '../parts/Note';
 import { PasswordInput } from '../parts/PasswordInput';
 import { SaveLine } from '../parts/SaveLine';
+import { Section } from '../parts/Section';
 
 /* Kinds of entities that Home Assistant discovery creates. */
 type EntKind = 'light' | 'select' | 'number' | 'switch' | 'sensor' | 'button' | 'binary';
@@ -94,6 +95,8 @@ const HENTS: [EntKind, Key, ((h: HeaterView, c: HeaterSettings) => string)?][] =
   ['button', 'he_restart'],
 ];
 
+/* The entities whose value is a raw wire value, such as auto_wait or none. The list shows them as Home Assistant does, in monospace. */
+const RAW = new Set<string>(['he_op', 'he_inhibit', 'he_class', 'he_fault', 'pr_alert', 'tc_state']);
 /* The mode word of each heater state. */
 const MODE_KEYS = { auto: 'hm_auto', on: 'hm_on', dry: 'hm_dry', off: 'off' } as const;
 /* Returns the on or off word for a switch value. */
@@ -155,6 +158,8 @@ export function HomeAssistant(): JSX.Element | null {
   const [hostErr, setHostErr] = useState('');
   const [portErr, setPortErr] = useState('');
   const [m, setM] = useState<Msg>({ text: '', tone: '' });
+  /* entsOpen: the collapsed entity list of a power or heater product is open. */
+  const [entsOpen, setEntsOpen] = useState(false);
   /* track: the broker state after the last successful save, or null when the line has nothing to follow. */
   const [track, setTrack] = useState<Track | null>(null);
   /* hostRef, portRef: the fields that get focus after an error. */
@@ -464,56 +469,58 @@ export function HomeAssistant(): JSX.Element | null {
           </div>
         )
         : null}
-      <div class="group">
-        <h2>{t('ha_sees')}</h2>
-        <div class="panel" id="haEnts">
-          {__PD_FAMILY__ === 'power' && c.ha.discovery && ps && pc
-            ? (
-              <ul class="ents">
-                {PENTS.map(([kind, name, v]) => (
-                  <li key={name}>
-                    <span class="kind">{t(`k_${kind}`)}</span>
-                    <b>{t(name)}</b>
-                    <span class="v">{s.ha.connected && v ? v(ps.power, pc.pwr) : ''}</span>
-                  </li>
-                ))}
+      {(__PD_FAMILY__ === 'power' && c.ha.discovery && ps && pc) || (__PD_FAMILY__ === 'heater' && c.ha.discovery)
+        ? (
+          <Section id="grpEnts" title={t('ha_sees')} value={t('ha_ents_n', __PD_FAMILY__ === 'power' ? PENTS.length : HENTS.length)} open={entsOpen} onToggle={(_, o) => setEntsOpen(o)}>
+            <div class="panel" id="haEnts">
+              <ul class="ents one">
+                {__PD_FAMILY__ === 'power' && ps && pc
+                  ? PENTS.map(([kind, name, v]) => (
+                    <li key={name}>
+                      <span class="kind">{t(`k_${kind}`)}</span>
+                      <b>{t(name)}</b>
+                      <span class={`v${RAW.has(name) ? ' mono' : ''}`}>{s.ha.connected && v ? v(ps.power, pc.pwr) : ''}</span>
+                    </li>
+                  ))
+                  : HENTS.map(([kind, name, v]) => (
+                    <li key={name}>
+                      <span class="kind">{t(`k_${kind}`)}</span>
+                      <b>{t(name)}</b>
+                      <span class={`v${RAW.has(name) ? ' mono' : ''}`}>{s.ha.connected && hs && hc && v ? v({ ...hs.heater, printer: hs.printer }, hc) : ''}</span>
+                    </li>
+                  ))}
               </ul>
-            )
-            : __PD_FAMILY__ === 'heater' && c.ha.discovery
-            ? (
-              <ul class="ents">
-                {HENTS.map(([kind, name, v]) => (
-                  <li key={name}>
-                    <span class="kind">{t(`k_${kind}`)}</span>
-                    <b>{t(name)}</b>
-                    <span class="v">{s.ha.connected && hs && hc && v ? v({ ...hs.heater, printer: hs.printer }, hc) : ''}</span>
-                  </li>
-                ))}
-              </ul>
-            )
-            : __PD_FAMILY__ === 'light' && c.ha.discovery && ls && lc
-            ? (
-              <ul class="ents">
-                {ents.map(e => (
-                  <li key={e.name}>
-                    <span class="kind">{t(`k_${e.kind}`)}</span>
-                    {/* A ring product names its main light the ring; without audio the effect speed applies to custom color only. */}
-                    <b>{t(e.name === 'e_light' && features.value.ring ? 'ring' : e.name)}</b>
-                    <span class="v">{s.ha.connected ? e.value(ls, lc) : ''}</span>
-                    <span class="hint">{t(e.name === 'e_speed' && !features.value.audio ? 'e_speed_h_manual' : `${e.name}_h`)}</span>
-                  </li>
-                ))}
-              </ul>
-            )
-            : (
-              <div class="empty" style={{ 'padding': '24px' }}>
-                <Icon i={eyeOff} />
-                <h2 style={{ 'font-size': '18px' }}>{t('disc_off_t')}</h2>
-                <p style={{ 'margin-bottom': '0' }}>{t('disc_off_p')}</p>
-              </div>
-            )}
-        </div>
-      </div>
+            </div>
+          </Section>
+        )
+        : (
+          <div class="group">
+            <h2>{t('ha_sees')}</h2>
+            <div class="panel" id="haEnts">
+              {__PD_FAMILY__ === 'light' && c.ha.discovery && ls && lc
+                ? (
+                  <ul class="ents">
+                    {ents.map(e => (
+                      <li key={e.name}>
+                        <span class="kind">{t(`k_${e.kind}`)}</span>
+                        {/* A ring product names its main light the ring; without audio the effect speed applies to custom color only. */}
+                        <b>{t(e.name === 'e_light' && features.value.ring ? 'ring' : e.name)}</b>
+                        <span class="v">{s.ha.connected ? e.value(ls, lc) : ''}</span>
+                        <span class="hint">{t(e.name === 'e_speed' && !features.value.audio ? 'e_speed_h_manual' : `${e.name}_h`)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )
+                : (
+                  <div class="empty" style={{ 'padding': '24px' }}>
+                    <Icon i={eyeOff} />
+                    <h2 style={{ 'font-size': '18px' }}>{t('disc_off_t')}</h2>
+                    <p style={{ 'margin-bottom': '0' }}>{t('disc_off_p')}</p>
+                  </div>
+                )}
+            </div>
+          </div>
+        )}
     </section>
   );
 }
