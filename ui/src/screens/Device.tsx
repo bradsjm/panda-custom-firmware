@@ -23,6 +23,7 @@ import { LightDeviceSettings } from '../parts/LightDeviceSettings';
 import { PasswordInput } from '../parts/PasswordInput';
 import { SaveLine } from '../parts/SaveLine';
 import { Section, withOpen } from '../parts/Section';
+import { Seg } from '../parts/Seg';
 import { WifiPicker } from '../parts/WifiPicker';
 import { toast } from '../parts/Toast';
 
@@ -628,19 +629,19 @@ export function Device(): JSX.Element | null {
           <div class="row">
             <Icon i={globe} />
             <div class="grow"><b>{t('language')}</b></div>
-            <div class="seg" role="group" aria-label={t('language')}>
+            <Seg role="group" aria-label={t('language')}>
               <button type="button" data-lang="en" aria-pressed={lang.value === 'en'} onClick={() => setLang('en', true)}>English</button>
               <button type="button" data-lang="zh" lang="zh" aria-pressed={lang.value === 'zh'} onClick={() => setLang('zh', true)}>中文</button>
-            </div>
+            </Seg>
           </div>
           <div class="row">
             <Icon i={sun} />
             <div class="grow"><b>{t('scheme')}</b><small><span>{t('scheme_sys')}</span> <span data-sys-now="">{t(sysDarkMode.value ? 'scheme_dark' : 'scheme_light')}</span></small></div>
-            <div class="seg" role="group" aria-label={t('scheme')}>
+            <Seg role="group" aria-label={t('scheme')}>
               <button type="button" data-scheme="system" aria-pressed={scheme.value === 'system'} onClick={() => setScheme('system')}>{t('scheme_system')}</button>
               <button type="button" data-scheme="light" aria-pressed={scheme.value === 'light'} onClick={() => setScheme('light')}>{t('scheme_light')}</button>
               <button type="button" data-scheme="dark" aria-pressed={scheme.value === 'dark'} onClick={() => setScheme('dark')}>{t('scheme_dark')}</button>
-            </div>
+            </Seg>
           </div>
         </div>
       </Section>

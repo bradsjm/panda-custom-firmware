@@ -22,6 +22,7 @@ import { SaveLine } from '../parts/SaveLine';
 import { toast } from '../parts/Toast';
 import { clsLabel, faultBody, faultSeen, faultTitle, fmtC, modeName, PrinterDataRow } from '../parts/HeaterBits';
 import { HeaterGraph } from '../parts/HeaterGraph';
+import { Seg } from '../parts/Seg';
 
 /* The mode keys in physical order (amendment U16), with their LED color. */
 const KEYS = [['auto', 'hm_auto', '#3DDC84'], ['on', 'hm_on', '#FFD43B'], ['dry', 'hm_dry', '#4DABF7']] as const;
@@ -357,14 +358,14 @@ export function Heater(): JSX.Element | null {
             <h2>{t('hm_dry_h')}</h2>
             <div class="panel">
               <div class="row">
-                <div class="seg wide" role="group" aria-label={t('hm_dry_h')}>
+                <Seg class="wide" role="group" aria-label={t('hm_dry_h')}>
                   {presets.map(([id, name, c, hr]) => (
                     <button key={id} type="button" aria-pressed={C.heater.dry.preset === id} disabled={h.dry.running}
                       onClick={() => { saveCfg({ heater: { dry: { preset: id } } }).catch(e => toast((e as Error).message)); }}>
                       {name}<small>{t('hd_preset_v', c, hr)}</small>
                     </button>
                   ))}
-                </div>
+                </Seg>
               </div>
               {C.heater.dry.preset === 'custom' && !h.dry.running
                 ? (

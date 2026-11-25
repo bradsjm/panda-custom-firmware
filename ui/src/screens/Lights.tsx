@@ -26,6 +26,7 @@ import { ProfileFields, usesSpeed } from '../parts/ProfileFields';
 import { focusThemeCard, ThemeCards } from '../parts/ThemeCards';
 import { keepClearOfToast, toast, toastShows, type ToastAction } from '../parts/Toast';
 import { Range } from '../parts/Range';
+import { Seg } from '../parts/Seg';
 import { ColorPick } from '../parts/ColorPick';
 
 /* The theme picks of one run, from the first pick until its Undo toast closes: the Undo action that shows, and the printer lights
@@ -71,8 +72,8 @@ const TABS: readonly LightsTab[] = ['ring', 'logo'];
 /* The open view. */
 const tab = signal<LightsTab>('ring');
 
-/* The Ring and Logo tabs, drawn as text tabs on a hairline (.ltabs), so they differ from a segmented mode toggle. Arrow keys,
- * Home, and End move between them, as in the WAI-ARIA tabs pattern. */
+/* The Ring and Logo tabs, drawn with the sliding pill of the other one-of-n controls (Seg.tsx). Arrow keys, Home, and End move
+ * between them, as in the WAI-ARIA tabs pattern. */
 function LightTabs({ ringLabel }: { ringLabel: string }): JSX.Element {
   /* onKey: moves to the previous, next, first, or last tab and focuses it. */
   const onKey = (e: KeyboardEvent): void => {
@@ -87,7 +88,7 @@ function LightTabs({ ringLabel }: { ringLabel: string }): JSX.Element {
     document.getElementById(`lt-${TABS[to]}`)?.focus();
   };
   return (
-    <div class="ltabs" role="tablist" aria-labelledby="h-lights">
+    <Seg class="ltabs" sel="[aria-selected=true]" role="tablist" aria-labelledby="h-lights">
       {TABS.map(k => (
         <button
           key={k}
@@ -103,7 +104,7 @@ function LightTabs({ ringLabel }: { ringLabel: string }): JSX.Element {
           {k === 'ring' ? ringLabel : t('logo')}
         </button>
       ))}
-    </div>
+    </Seg>
   );
 }
 
@@ -276,10 +277,10 @@ export function Lights(): JSX.Element | null {
                   <h2 id="betweenL">{t('between')}</h2>
                   <div class="panel">
                     <div class="segrow">
-                      <div class="seg wide" role="group" aria-labelledby="betweenL">
+                      <Seg class="wide" role="group" aria-labelledby="betweenL">
                         <button type="button" data-between="idle" aria-pressed={!im} onClick={() => set({ idle_music: false })}>{t('between_idle')}</button>
                         <button type="button" data-between="music" aria-pressed={im} onClick={() => set({ idle_music: true })}>{t('show_music')}</button>
-                      </div>
+                      </Seg>
                     </div>
                     {im ? music : null}
                   </div>

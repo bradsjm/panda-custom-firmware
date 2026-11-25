@@ -12,6 +12,7 @@ import { segPaths } from '../lib/graph';
 import { addPoint, duty, HIST_MAX, mergeHist, yAxis, type Hist } from '../lib/heater';
 import { heaterState, prefs, reach } from '../store';
 import { fmtC } from './HeaterBits';
+import { Seg } from './Seg';
 
 /* The zoom windows in points, one per second. */
 const WINDOWS = [120, 300, 600];
@@ -113,9 +114,9 @@ export function HeaterGraph(): JSX.Element {
     <section class="hgrp">
       <h2 id="hgT" tabIndex={-1}>
         {t('hg_title')}
-        <span class="seg" role="group" aria-label={t('hg_zoom')}>
+        <Seg tag="span" role="group" aria-label={t('hg_zoom')}>
           {WINDOWS.map((w, i) => <button key={w} type="button" aria-pressed={win === w} onClick={() => pick(w)}>{t(WKEYS[i])}</button>)}
-        </span>
+        </Seg>
       </h2>
       <div class="panel hg">
         <ul class="hleg">

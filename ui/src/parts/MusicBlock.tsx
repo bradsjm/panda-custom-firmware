@@ -10,6 +10,7 @@ import { hasText, t, type Key } from '../i18n';
 import { mic } from '../icons';
 import { Icon } from './Icon';
 import { Range } from './Range';
+import { Seg } from './Seg';
 import { ColorPick } from './ColorPick';
 
 /* The segment indexes of the level meter. */
@@ -147,11 +148,11 @@ export function MusicBlock({ m, set, meter, micState, power }: {
           {/* The palette picks where the base color comes from. It takes a full row, so the three labels stay on one line from 320 px. */}
           <div class="full">
             <span class="lbl" id="mpalL">{t('music_colors')}</span>
-            <div class="seg wide" role="group" aria-labelledby="mpalL" aria-describedby={hasText(palH) ? 'mpalH' : undefined}>
+            <Seg class="wide" role="group" aria-labelledby="mpalL" aria-describedby={hasText(palH) ? 'mpalH' : undefined}>
               {MUSIC_PALS.map(k => (
                 <button key={k} type="button" data-mpal={k} aria-pressed={pal === k} onClick={() => set({ palette: k })}>{t(`mpal_${k}`)}</button>
               ))}
-            </div>
+            </Seg>
             {hasText(palH) ? <small class="hint fieldhint" id="mpalH">{t(palH)}</small> : null}
           </div>
           {/* The music color: six quick colors and the native picker. */}

@@ -11,6 +11,7 @@ import { lang, setLang, t } from '../i18n';
 import { SETUP_STEPS, deviceState, screen, setupStep } from '../store';
 import { chevronLeft, chevronRight, circleCheck } from '../icons';
 import { Icon } from './Icon';
+import { Seg } from './Seg';
 import { WifiPicker, joiningSsid } from './WifiPicker';
 
 /* Matches the reduced motion preference, so a scroll to the forward button is instant. */
@@ -202,7 +203,7 @@ export function SetupWizard(props: SetupWizardProps): JSX.Element {
       <div class="setup">
         <StepBox mark={props.stepMark} n={1} hidden={step !== 1}>
           <StepFrame n={1} total={total} heading={props.language}>
-            <div class="big2" role="group" aria-label={t('language')}>
+            <Seg class="big2" role="group" aria-label={t('language')}>
               {(['en', 'zh'] as const).map(l => (
                 <button
                   key={l}
@@ -214,7 +215,7 @@ export function SetupWizard(props: SetupWizardProps): JSX.Element {
                   {l === 'en' ? 'English' : '中文'}
                 </button>
               ))}
-            </div>
+            </Seg>
           </StepFrame>
         </StepBox>
         <StepBox mark={props.stepMark} n={2} hidden={step !== 2}>
