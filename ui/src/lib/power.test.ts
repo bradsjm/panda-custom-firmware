@@ -6,10 +6,13 @@
  * non-finite text; fmtDur() renders whole seconds as m:ss below one hour and h:mm:ss above it, with the minutes zero-padded;
  * cdLeft() subtracts elapsed seconds only from a ticking countdown, never goes below zero, never raises a value to 1, and
  * keeps the stored value while the countdown is frozen; cdHint() names the running control, the auto power-off gate, and the
- * idle control, and returns null for the update freeze and the paused controls, which the row shows without a hint.
+ * idle control, and returns null for the update freeze and the paused controls, which the row shows without a hint; wattsText()
+ * shows one decimal below 100 W after rounding and whole watts from there; loadLevel() draws no bar without a reading or without a
+ * positive limit, measures against the lowest limit, and turns warn at 80% and bad at 100% of it.
  * Defect: a field that silently accepts a blank, an out-of-range value, Infinity, or a fraction on an integer field, so a save
  * sends a value the device refuses; a duration that drops the hours or misplaces the seconds; a frozen control-1 countdown
- * that visually counts down with auto power-off off, or an active display clamped up to 1.
+ * that visually counts down with auto power-off off, or an active display clamped up to 1; a readout of 100.0 W; a load bar
+ * without a configured limit, against the higher limit, or with its warning tone at the wrong threshold.
  * Why no stronger test: these helpers have no other test, and there is no component runner for the power screens that call
  * them, so these literal inputs and outputs are the written contract of the helpers. */
 import { afterAll, expect, test } from 'bun:test';
@@ -17,7 +20,7 @@ import { afterAll, expect, test } from 'bun:test';
 const realMatchMedia = globalThis.matchMedia;
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
 /* A static import would load the store, which reads matchMedia at load, before the stub above exists. */
-const { cdHint, cdLeft, fmtDur, num } = await import('./power');
+const { cdHint, cdLeft, fmtDur, loadLevel, num, wattsText } = await import('./power');
 
 afterAll(() => {
   if (realMatchMedia === undefined) delete globalThis.matchMedia;
@@ -77,4 +80,23 @@ test('countdown hint follows control, gate, and update freeze', () => {
   expect(cdHint(0, false, false)).toBe('cd_idle_h');
   expect(cdHint(2, false, false)).toBeNull();
   expect(cdHint(3, true, true)).toBeNull();
+});
+
+test('the power readout switches to whole watts at 100 W after rounding', () => {
+  expect(wattsText(0)).toBe('0.0');
+  expect(wattsText(99.94)).toBe('99.9');
+  expect(wattsText(99.96)).toBe('100');
+  expect(wattsText(1234.4)).toBe('1234');
+});
+
+test('the load bar needs a reading and a limit, uses the lowest limit, and warns from 80%', () => {
+  expect(loadLevel(500, [null, null])).toBeNull();
+  expect(loadLevel(500, [0, null])).toBeNull();
+  expect(loadLevel(null, [1000])).toBeNull();
+  expect(loadLevel(799, [1000, null])!.tone).toBe('');
+  expect(loadLevel(800, [1000, null])!.tone).toBe('warn');
+  expect(loadLevel(999, [1000, null])!.tone).toBe('warn');
+  expect(loadLevel(1000, [1000, null])!.tone).toBe('bad');
+  expect(loadLevel(500, [2000, 1000])).toEqual({ ref: 1000, pct: 50, fill: 40, tone: '' });
+  expect(loadLevel(3000, [null, 1000])!.fill).toBe(100);
 });

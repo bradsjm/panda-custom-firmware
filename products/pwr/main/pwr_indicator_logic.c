@@ -52,6 +52,29 @@ pwr_ind_state_t pwr_indicator_state(const pwr_snapshot_t *s, bool hotspot)
     return s->relay ? PWR_IND_RELAY_ON : PWR_IND_OFF;
 }
 
+const char *pwr_indicator_name(pwr_ind_state_t state)
+{
+    switch (state) {
+    case PWR_IND_RELAY_ON:
+        return "relay_on";
+    case PWR_IND_LINK_ERROR:
+        return "link_error";
+    case PWR_IND_HOTSPOT:
+        return "hotspot";
+    case PWR_IND_BIND:
+        return "bind";
+    case PWR_IND_OTA:
+        return "ota";
+    case PWR_IND_ALERT:
+        return "alert";
+    case PWR_IND_TRIP:
+        return "trip";
+    case PWR_IND_OFF:
+    default:
+        return "off";
+    }
+}
+
 pwr_ind_rgb_t pwr_indicator_color(pwr_ind_state_t state, uint32_t now_ms)
 {
     pwr_ind_rgb_t c = {0, 0, 0}; /* Dark unless a pattern sets it. */

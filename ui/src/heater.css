@@ -7,7 +7,8 @@
 .hhous{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:6px;padding:6px;border-radius:var(--r-lg);background:linear-gradient(#2B2E33,#121316 60%);box-shadow:var(--shadow-1)}
 .hhous [role=group]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .hkey{display:flex;align-items:center;justify-content:center;gap:8px;height:52px;min-width:0;padding:0 6px;border:0;border-radius:var(--r-md);background:#2B2E33;color:#ECEDEF;font:600 14px/1.1 var(--face);cursor:pointer;transition:background-color .15s ease-out}
-.hkey:hover{background:#34383E}
+@media (hover:hover){.hkey:hover{background:#34383E}}
+.hkey:active{background:#3A3E45}
 .hkey:focus-visible{outline:2px solid #7AA7F5;outline-offset:2px}
 .hkey[aria-pressed=true]{box-shadow:inset 0 0 0 1px rgb(255 255 255/.14)}
 .hkey[aria-disabled=true]{cursor:not-allowed;color:#9EA3AA}
@@ -17,9 +18,12 @@
 .led[data-l=blink1]{animation:hblink 1s steps(1) infinite}.led[data-l=blink2]{animation:hblink .5s steps(1) infinite}
 @keyframes hblink{50%{background:#4A4E55;box-shadow:none}}
 @media (prefers-reduced-motion:reduce){.led[data-l=blink1],.led[data-l=blink2]{animation:none;background:#4A4E55;box-shadow:none;border:2px solid var(--c)}}
-.hmsg{margin:6px 0 10px;min-height:20px}
-.htgt{font-size:13px;color:var(--text-3);margin-left:8px}
-.hrow{display:flex;align-items:flex-end;gap:4px;flex-wrap:wrap;margin:8px 0 4px}
+/* The mode result line at the top of the hero, right under the docked keys. It takes no space while empty; a result appears only
+   after a key press, so the hero moves only in answer to the reader. */
+.hmsg{margin:0 0 8px}
+.hmsg:empty{display:none}
+/* The target line under the chamber scale. */
+.htgt{display:block;margin:6px 0 0;font-size:13px;color:var(--text-3)}
 .hline{font-size:15px;color:var(--text-2);margin-top:6px}
 .hline .btn{margin-top:10px}
 .connrow{margin:20px -20px -20px;border-top:1px solid var(--line)}
@@ -31,7 +35,7 @@
 .hstep input{width:56px;height:42px;border:0;background:none;text-align:center;font:600 16px var(--face);font-variant-numeric:tabular-nums;color:inherit;appearance:textfield;-moz-appearance:textfield}
 .hstep input::-webkit-inner-spin-button,.hstep input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .hstep .stepper{height:44px}
-@media (min-width:900px){.hcols{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start}.hcols>.hgrp{margin-top:24px}}
+@media (min-width:900px){.hcols>.hgrp{margin-top:24px}}
 .hleg{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 8px;padding:0;list-style:none;font-size:13px;color:var(--text-2)}
 .hleg li{display:flex;align-items:center;gap:6px}.hleg svg{width:24px;height:8px}
 .hg{padding:12px 16px}
@@ -39,18 +43,19 @@
 .hg svg.p{display:block;width:100%;height:160px;overflow:visible}
 @media (min-width:900px){.hg svg.p{height:200px}}
 .hg path{fill:none;vector-effect:non-scaling-stroke;stroke-linejoin:round;stroke-linecap:round}
-.hg .lc,.hleg .lc{stroke:var(--accent-text);stroke-width:2.5}
-.hg .le,.hleg .le{stroke:var(--warn-text);stroke-width:1.5}
+/* Graph colors: the chamber in --data, the element and the heater band in --heat, the target dashed in primary text. */
+.hg .lc,.hleg .lc{stroke:var(--data);stroke-width:2.5}
+.hg .le,.hleg .le{stroke:var(--heat);stroke-width:1.5}
 .hg .lt,.hleg .lt{stroke:var(--text);stroke-width:1;stroke-dasharray:6 4}
 .hg .gl{stroke:var(--line);stroke-width:1}
 .hband{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:12px;color:var(--text-3)}
-.hband span{flex:none;width:56px}.hband svg{flex:1;height:8px;display:block;background:var(--fill)}
-.hband .bh{fill:var(--warn-text)}.hband .bb{fill:var(--text-3)}
+.hband span{flex:none;width:56px}.hband svg{flex:1;height:8px;display:block;background:var(--well)}
+.hband .bh{fill:var(--heat)}.hband .bb{fill:var(--text-3)}
 .hgtab{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:12px;font-size:14px;font-variant-numeric:tabular-nums}
 @media (max-width:399px){.hgtab{font-size:13px}.hkey{flex-direction:column;gap:5px;padding:0 2px}}
 .hgtab th,.hgtab td{padding:6px 0 6px 4px;text-align:right;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .hgtab th:first-child{text-align:left;font-weight:500;color:var(--text-2)}.hgtab thead th{font-size:12px;color:var(--text-3);font-weight:500;border-top:0}
-.hbig{font:600 24px/1.2 var(--face);font-variant-numeric:tabular-nums}
+.hbig{font:600 26px/1.2 var(--face);font-variant-numeric:tabular-nums}
 .meter.warn span{background:var(--warn-text)}
 .hflt{list-style:none;margin:0;padding:0}
 .hflt li{padding:12px 16px}.hflt li+li{border-top:1px solid var(--line)}
@@ -64,3 +69,14 @@
 .hsec{font-size:13px;font-weight:600;color:var(--text-3);margin:24px 4px 8px}
 .val.bad{color:var(--bad-text)}
 .warnt{color:var(--warn-text)}
+/* The chamber scale of the hero, 15 to 60 °C: a well track, a fill to the chamber reading (--heat while the heater runs, else
+   tertiary text), and a primary text tick at the target. */
+.hscale{position:relative;height:8px;margin:12px 0 0;border-radius:var(--r-sm);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
+.hscale span{display:block;height:100%;width:var(--p);border-radius:var(--r-sm);background:var(--text-3)}
+.hscale span[data-on]{background:var(--heat)}
+.hscale i{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:var(--text)}
+/* The output dot of the Heater and Blower facts: --heat while the heater runs, --data while the blower runs, else a neutral dot.
+   It eases once on a change; it never animates on its own. */
+.fdot{display:inline-block;width:10px;height:10px;margin-right:8px;border-radius:50%;vertical-align:1px;background:var(--text-4);transition:background-color .2s ease-out}
+.fdot[data-k=heat][data-on]{background:var(--heat)}
+.fdot[data-k=air][data-on]{background:var(--data)}

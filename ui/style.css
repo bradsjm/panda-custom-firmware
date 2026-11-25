@@ -8,21 +8,27 @@
 
 /* Tokens. Each color is light-dark(<light>, <dark>); shadows put light-dark() on the color only. */
 :root{color-scheme:light dark;
- --canvas:light-dark(#F5F6F8,#141518);--panel:light-dark(#FFFFFF,#1C1E22);--fill:light-dark(#F3F5F8,#25282D);--fill-2:light-dark(#EBEEF2,#2D3137);
- --text:light-dark(#1D1F23,#ECEDEF);--text-2:light-dark(#4B5059,#B9BDC4);--text-3:light-dark(#676D77,#8D939C);--text-4:light-dark(#A9AEB6,#5E646D);
+ --canvas:light-dark(#EFF1F4,#0D0F12);--panel:light-dark(#FFFFFF,#16191E);--fill:light-dark(#F3F5F8,#25282D);--fill-2:light-dark(#EBEEF2,#2D3137);
+ /* Recessed wells: progress and meter tracks, graph plots, code, and logs. */
+ --well:light-dark(#EBEEF2,#101216);
+ /* The top edge of a dark panel or summary: a faint highlight, none in light. */
+ --edge:light-dark(transparent,rgb(255 255 255/.05));
+ --text:light-dark(#1D1F23,#ECEDEF);--text-2:light-dark(#4B5059,#B9BDC4);--text-3:light-dark(#60666F,#8D939C);--text-4:light-dark(#A9AEB6,#5E646D);
  --on-text:light-dark(#FFFFFF,#141518);
  --line:light-dark(rgb(17 24 39/.08),rgb(255 255 255/.08));--line-strong:light-dark(rgb(17 24 39/.14),rgb(255 255 255/.14));
  --accent:#1F63E6;--accent-hover:#1A55C8;--on-accent:#FFFFFF;
  --accent-soft:light-dark(rgb(47 116 245/.10),rgb(47 116 245/.18));--accent-text:light-dark(#1F63E6,#7AA7F5);
  /* Opaque selected fill: the soft accent already mixed onto the panel color, for selected and active surfaces. */
- --accent-fill:light-dark(color-mix(in srgb,#2F74F5 10%,#FFFFFF),color-mix(in srgb,#2F74F5 18%,#1C1E22));
+ --accent-fill:light-dark(color-mix(in srgb,#2F74F5 10%,#FFFFFF),color-mix(in srgb,#2F74F5 18%,#16191E));
  /* Off switch thumb: white in light, gray in dark so it does not look like a hole in the track. */
  --thumb:light-dark(#FFFFFF,#8D939C);
  --ok:#2FA35A;--warn:#E59A0B;--bad:#E0453A;
- --ok-text:light-dark(#1E7F43,#5CC487);--warn-text:light-dark(#8A5A00,#E59A0B);--bad-text:light-dark(#C4362C,#FF7B70);
+ --ok-text:light-dark(#1B7A41,#5CC487);--warn-text:light-dark(#8A5A00,#E59A0B);--bad-text:light-dark(#C4362C,#FF7B70);
+ /* Signal colors for non-text graphics only: telemetry lines and fills (data), and active heating (heat). */
+ --data:light-dark(#1B9BC0,#4CC3E0);--heat:light-dark(#E8662A,#FF8A4C);
  --ok-soft:light-dark(rgb(47 163 90/.10),rgb(47 163 90/.16));--warn-soft:light-dark(rgb(229 154 11/.10),rgb(229 154 11/.16));--bad-soft:light-dark(rgb(224 69 58/.10),rgb(224 69 58/.16));
  --shadow-1:0 1px 2px light-dark(rgb(17 24 39/.05),transparent);--shadow-pop:0 12px 32px light-dark(rgb(17 24 39/.16),rgb(0 0 0/.5));
- --r-sm:6px;--r-md:8px;--r-lg:12px;--r-xl:16px;
+ --r-sm:4px;--r-md:6px;--r-lg:8px;--r-xl:12px;
  --glow:transparent;
  --face:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",system-ui,Roboto,"Noto Sans","PingFang SC","Microsoft YaHei",sans-serif;
  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
@@ -31,18 +37,20 @@
 :root:has(>head>meta[name=color-scheme][content=light]){color-scheme:light}
 /* Older captive-portal web views without light-dark() get the plain light palette. */
 @supports not (color:light-dark(#000,#fff)){:root{color-scheme:light;
- --canvas:#F5F6F8;--panel:#FFFFFF;--fill:#F3F5F8;--fill-2:#EBEEF2;
- --text:#1D1F23;--text-2:#4B5059;--text-3:#676D77;--text-4:#A9AEB6;--on-text:#FFFFFF;
+ --canvas:#EFF1F4;--panel:#FFFFFF;--fill:#F3F5F8;--fill-2:#EBEEF2;--well:#EBEEF2;--edge:transparent;
+ --text:#1D1F23;--text-2:#4B5059;--text-3:#60666F;--text-4:#A9AEB6;--on-text:#FFFFFF;
  --line:rgb(17 24 39/.08);--line-strong:rgb(17 24 39/.14);
  --thumb:#FFFFFF;--accent-soft:rgb(47 116 245/.10);--accent-text:#1F63E6;--accent-fill:#EAF1FE;
- --ok-text:#1E7F43;--warn-text:#8A5A00;--bad-text:#C4362C;
+ --ok-text:#1B7A41;--warn-text:#8A5A00;--bad-text:#C4362C;--data:#1B9BC0;--heat:#E8662A;
  --ok-soft:rgb(47 163 90/.10);--warn-soft:rgb(229 154 11/.10);--bad-soft:rgb(224 69 58/.10);
  --shadow-1:0 1px 2px rgb(17 24 39/.05);--shadow-pop:0 12px 32px rgb(17 24 39/.16)}}
 /* Base elements, focus ring and helpers. The focus ring is a solid 2px accent outline, so it stays visible on a phone. */
 *{box-sizing:border-box}
+/* Touch shows the :active fill of a control, so the browser tap highlight would draw a second press mark. */
+html{-webkit-tap-highlight-color:transparent}
 /* The page body. On a phone its bottom padding clears the fixed tab bar plus 40px, so the last content of a page can scroll
-   above an action toast that sits 8px over the tab bar (#toast). The fallback is the 77px tab bar at 375px. */
-body{margin:0;background:var(--canvas);color:var(--text);min-height:100vh;padding-bottom:calc(var(--tabs-h,calc(77px + env(safe-area-inset-bottom))) + 40px)}
+   above an action toast that sits 8px over the tab bar (#toast). The fallback is the 85px tab bar at 375px. */
+body{margin:0;background:var(--canvas);color:var(--text);min-height:100vh;padding-bottom:calc(var(--tabs-h,calc(85px + env(safe-area-inset-bottom))) + 40px)}
 h1,h2,h3,p{margin:0}
 button,input,select{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -57,23 +65,29 @@ main:focus{outline:none}
 [hidden]{display:none!important}
 /* Scroll padding: focus moves and scrollIntoView keep a control clear of the sticky Beacon and, on a phone, the fixed tab bar.
    trackHeight in src/store.ts measures --beacon-h and --tabs-h at run time, because the caption and the tab labels can wrap.
-   The fallbacks are the heights at 375px: the Beacon band 89px, the tab bar 77px with two-line labels. 8px keeps the focus ring clear. */
+   The fallbacks are the heights at 375px: the Beacon band 89px, the tab bar 85px with two-line labels. 8px keeps the focus ring clear. */
 html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
-@media (max-width:899px){html{scroll-padding-bottom:calc(var(--tabs-h,calc(77px + env(safe-area-inset-bottom))) + 8px)}}
+@media (max-width:899px){html{scroll-padding-bottom:calc(var(--tabs-h,calc(85px + env(safe-area-inset-bottom))) + 8px)}}
 
 /* Header: brand, navigation, and the theme button. */
 .top{display:flex;align-items:center;gap:12px;max-width:880px;margin:0 auto;padding:12px 16px 4px}
 .brand{display:flex;align-items:center;gap:8px;font:600 17px/1.2 var(--face);margin-right:auto;white-space:nowrap}
-.brand i{width:10px;height:10px;border-radius:50%;background:var(--glow);box-shadow:0 0 10px var(--glow)}
 /* Brand name with the hostname on a second line in metadata text. A long hostname shortens with an ellipsis. */
-.brand{min-width:0}.brand i{flex:none}
+.brand{min-width:0}
+/* The family icon of the brand in secondary text: --accent stays the color of interactive controls. */
+.brand .ic{color:var(--text-2)}
+/* The device light dot beside the family icon: 10px. Each family sheet colors it; the heater reuses its key LED (.led). */
+.bdot{position:relative;flex:none;width:10px;height:10px;border-radius:50%}
+/* Without a current state document the dot is a hollow ring, so it never reads as an unlit light. */
+.bdot[data-off]{background:transparent;box-shadow:inset 0 0 0 1.5px var(--text-3)}
 .bname{display:flex;flex-direction:column;min-width:0}
 .bname .host{font:400 12px/1.3 var(--mono);color:var(--text-3);overflow:hidden;text-overflow:ellipsis}
 /* The product name shortens with an ellipsis, like the hostname, when the header row has no room left for it. */
 .bname .pname{overflow:hidden;text-overflow:ellipsis}
 /* Header icon button: a secondary button in a 44px square. */
 .iconbtn{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);cursor:pointer;flex:none;transition:background-color .15s ease-out}
-.iconbtn:hover{background:var(--fill)}
+@media (hover:hover){.iconbtn:hover{background:var(--fill)}}
+.iconbtn:active{background:var(--fill-2)}
 /* Below 360px the header items sit 8px apart, so the brand keeps more of its name. */
 @media (max-width:359px){.top{gap:8px}}
 /* Tabs: a bottom bar on a phone. The active label and icon use the accent text color. A two-word label wraps between its words to two centered lines. */
@@ -82,13 +96,16 @@ html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
 .tabs{position:fixed;inset:auto 0 0 0;z-index:20;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);background:var(--panel);border-top:1px solid var(--line);padding:6px 0 calc(6px + env(safe-area-inset-bottom))}
 .tabs a[aria-current=page]{color:var(--accent-text)}
 .tabs a[aria-current=page] .ic{stroke-width:2.25}
+/* The phone tab bar marks the active tab with a pill behind its icon, a shape cue beside the color. The desktop tabs hide the icons. */
+.tabs a .ic{box-sizing:content-box;padding:4px 16px;border-radius:999px;transition:background-color .15s ease-out}
+.tabs a[aria-current=page] .ic{background:var(--accent-fill)}
 /* Tabs on a desktop: text tabs in the header row on one line, without icons, so five tabs fit beside the brand. The active tab gets the soft accent over the panel color, so its label keeps 4.5:1. */
 @media (min-width:900px){
  body{padding-bottom:0}
  .tabs{position:static;display:flex;gap:4px;background:none;border:0;padding:0}
  .tabs a{flex-direction:row;gap:6px;padding:8px 12px;font-size:14px;font-weight:500;color:var(--text-2);white-space:nowrap;transition:background-color .15s ease-out}
  .tabs a .ic{display:none}
- .tabs a:hover{background:var(--fill)}
+ @media (hover:hover){.tabs a:hover{background:var(--fill)}}
  .tabs a[aria-current=page]{background:var(--accent-fill);color:var(--accent-text)}
  .brand{margin-right:16px}.tabs{margin-right:auto}
 }
@@ -103,7 +120,7 @@ main{max-width:880px;margin:0 auto;padding:20px 16px 32px}
 .screen>h1{font:600 22px/1.25 var(--face);margin:4px 0 16px}
 .group{margin:0 0 24px}
 .group>h2{font-size:13px;font-weight:600;color:var(--text-3);margin:0 4px 8px}
-.panel{background:var(--panel);border-radius:var(--r-lg);box-shadow:var(--shadow-1),0 0 0 1px var(--line)}
+.panel{background:var(--panel);border-radius:var(--r-lg);box-shadow:var(--shadow-1),0 0 0 1px var(--line),inset 0 1px 0 var(--edge)}
 /* Rows: icon, text and a control, split by hairlines. */
 .row{display:flex;align-items:center;gap:12px;padding:14px 16px;min-height:56px}
 .row+.row,.panel>*+.row{border-top:1px solid var(--line)}
@@ -128,7 +145,7 @@ main{max-width:880px;margin:0 auto;padding:20px 16px 32px}
 /* Text inputs and selects: panel color, strong hairline, 16px text so iOS does not zoom. */
 input[type=text],input[type=password],input[type=number],select{width:100%;min-height:44px;padding:10px 12px;font-size:16px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);transition:border-color .15s ease-out}
 select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%237A808A' stroke-width='2'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;padding-right:34px}
-input:hover,select:hover{border-color:var(--text-4)}
+@media (hover:hover){input:hover,select:hover{border-color:var(--text-4)}}
 input::placeholder{color:var(--text-3);opacity:1}
 input[aria-invalid=true]{border-color:var(--bad)}
 .pw,.field>.pw{display:flex;gap:8px;margin:0}.pw input{flex:1;min-width:0}
@@ -137,17 +154,20 @@ input[role=switch]{appearance:none;flex:none;width:48px;height:28px;border-radiu
 input[role=switch]::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:var(--thumb);box-shadow:0 1px 3px rgb(17 24 39/.25),0 0 0 .5px rgb(17 24 39/.12);transition:transform .18s ease-out,background-color .18s ease-out}
 input[role=switch]:checked{background:var(--accent);border-color:var(--accent)}
 input[role=switch]:checked::after{transform:translateX(20px);background:#FFFFFF}
-input[role=switch]:hover{border-color:var(--text-4)}
-input[role=switch]:checked:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+@media (hover:hover){input[role=switch]:hover{border-color:var(--text-4)}}
+@media (hover:hover){input[role=switch]:checked:hover{background:var(--accent-hover);border-color:var(--accent-hover)}}
 /* A disabled switch: dimmed like a disabled button, with no hover change. Its row hint says why. */
 input[role=switch]:disabled{opacity:.45;cursor:not-allowed}
-input[role=switch]:disabled:hover{border-color:var(--line-strong)}
-input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:var(--accent)}
+@media (hover:hover){input[role=switch]:disabled:hover{border-color:var(--line-strong)}}
+@media (hover:hover){input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:var(--accent)}}
 /* Buttons: secondary by default, 44px high. Primary uses the accent, danger uses the bad text color. */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 16px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);font-weight:600;cursor:pointer;text-decoration:none;color:var(--text);transition:background-color .15s ease-out,border-color .15s ease-out}
-.btn:hover:not(:disabled){background:var(--fill)}
+@media (hover:hover){.btn:hover:not(:disabled){background:var(--fill)}}
+/* Press feedback: the pressed fill, also on touch, where hover does not apply. */
+.btn:active:not(:disabled):not([aria-disabled=true]){background:var(--fill-2)}
 .btn.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
-.btn.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
+@media (hover:hover){.btn.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}}
+.btn.primary:active:not(:disabled):not([aria-disabled=true]){background:var(--accent-hover);border-color:var(--accent-hover)}
 .btn.danger{color:var(--bad-text);border-color:color-mix(in srgb,var(--bad) 35%,transparent)}
 .btn[disabled],.btn[aria-disabled=true]{opacity:.45;cursor:not-allowed}
 .btn:has(>input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
@@ -156,7 +176,8 @@ input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:
 /* Segmented control: a gray track; the pressed segment is a raised panel. */
 .seg{display:inline-flex;gap:2px;padding:3px;border-radius:var(--r-md);background:var(--fill-2)}
 .seg button{border:0;background:none;padding:7px 14px;border-radius:var(--r-sm);font-weight:600;color:var(--text-2);cursor:pointer;min-height:38px;transition:background-color .15s ease-out}
-.seg button:hover{color:var(--text)}
+@media (hover:hover){.seg button:hover{color:var(--text)}}
+.seg button:active:not([aria-pressed=true]){background:var(--fill)}
 .seg button[aria-pressed=true]{background:var(--panel);color:var(--text);box-shadow:var(--shadow-1),0 0 0 1px var(--line)}
 /* Status dots. */
 .dot{width:9px;height:9px;border-radius:50%;background:var(--text-4);flex:none}
@@ -174,11 +195,11 @@ input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:
 /* Status hero: the state word, the progress number and the facts. */
 .hero{padding:20px;margin-bottom:24px}
 .hero .file{font-size:13px;color:var(--text-3)}
-.hero-row{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:4px 0 14px}
+.hero-row{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin:4px 0 14px}
 .hero h2{font:600 26px/1.15 var(--face)}
-.pct{font:600 48px/.9 var(--face);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-.pct small{font-size:20px;font-weight:500;color:var(--text-3);margin-left:2px;letter-spacing:0}
-.track{height:8px;border-radius:var(--r-sm);background:var(--fill);overflow:hidden;box-shadow:inset 0 0 0 1px var(--line)}
+.pct{font:600 48px/.9 var(--face);font-variant-numeric:tabular-nums}
+.pct small{font-size:20px;font-weight:500;color:var(--text-3);margin-left:2px}
+.track{height:8px;border-radius:var(--r-sm);background:var(--well);overflow:hidden;box-shadow:inset 0 0 0 1px var(--line)}
 .track span{display:block;height:100%;width:var(--p);background:var(--text);border-radius:var(--r-sm)}
 .facts{display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;margin:20px 0 0}
 .facts dt{font-size:13px;color:var(--text-3);display:flex;gap:6px;align-items:center}
@@ -186,6 +207,15 @@ input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:
 .facts dd{margin:2px 0 0;font:600 20px/1.3 var(--face);font-variant-numeric:tabular-nums}
 .facts dd span{display:block;font:400 13px var(--face);color:var(--text-3)}
 @media (min-width:640px){.facts{grid-template-columns:repeat(4,1fr)}}
+/* Instrument console of the power and heater pages: the dark device drawing docked flush on the hero, as one object with shared outer
+   corners. */
+.console{margin-bottom:24px}
+.console>:first-child{border-radius:var(--r-lg) var(--r-lg) 0 0}
+.console>.hero{margin-bottom:0;border-radius:0 0 var(--r-lg) var(--r-lg)}
+/* A hero footer row: a full-width row under a hairline at the bottom of the hero, such as the light switch or a running countdown. */
+.herofoot{margin:20px -20px -20px;border-top:1px solid var(--line)}
+/* Two columns of groups from 900px on the power and heater pages. */
+@media (min-width:900px){.hcols{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start}}
 /* Empty state. */
 .empty{text-align:center;padding:40px 20px}
 .empty .ic{width:36px;height:36px;color:var(--text-3);margin-bottom:12px}
@@ -195,13 +225,15 @@ input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:
 /* Stepper: minus, value and plus in one 44px input frame. */
 .stepper{display:inline-flex;align-items:center;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1)}
 .stepper button{width:42px;height:42px;border:0;background:none;cursor:pointer;border-radius:7px;font-size:20px;transition:background-color .15s ease-out}
-.stepper button:hover{background:var(--fill)}
+@media (hover:hover){.stepper button:hover{background:var(--fill)}}
+.stepper button:active:not(:disabled){background:var(--fill-2)}
 .stepper output{min-width:40px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
 
 /* Choice rows: printer-data source, Wi-Fi networks and found printers. Selected: an accent bar and the soft accent fill. */
 .choice{display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px;border:0;background:none;text-align:left;cursor:pointer;min-height:56px;color:inherit;transition:background-color .15s ease-out}
 .choice+.choice{border-top:1px solid var(--line)}
-.choice:hover{background:var(--fill)}
+@media (hover:hover){.choice:hover{background:var(--fill)}}
+.choice:active{background:var(--fill-2)}
 .choice[aria-pressed=true],.choice:has(input:checked){background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
 .choice[aria-pressed=true] small,.choice:has(input:checked) small{color:var(--text-2)}
 .panel>.choice:first-child,.panel>.srcs:first-child>.choice:first-of-type,.panel>:first-child>.srcs>.choice:first-of-type{border-top-left-radius:var(--r-lg);border-top-right-radius:var(--r-lg)}
@@ -213,7 +245,7 @@ input[role=switch]:checked:disabled:hover{background:var(--accent);border-color:
 /* Wi-Fi network rows put the signal bars in the 20px icon column, centered, so they align with the row icons under them. */
 .choice>.sig{flex:none;width:20px;justify-content:center}
 /* Code block and the automation help. */
-.code{margin:0;padding:12px 14px;overflow:auto;max-height:280px;font:12px/1.55 var(--mono);background:var(--fill);border-radius:var(--r-md);white-space:pre;color:var(--text-2)}
+.code{margin:0;padding:12px 14px;overflow:auto;max-height:280px;font:12px/1.55 var(--mono);background:var(--well);border-radius:var(--r-md);white-space:pre;color:var(--text-2)}
 details.how{padding:0 16px 12px}
 /* The summary keeps the native marker and is 44px high for touch: 22.5px of text plus 11px above and below. */
 details.how summary{cursor:pointer;font-weight:600;padding:11px 0;color:var(--text-2)}
@@ -229,9 +261,10 @@ details.how li+li{margin-top:4px}
 .helptext{padding:12px 16px 4px;color:var(--text-2)}
 /* Printer address: read-only while the light bar follows the printer's announcements, editable when fixed. */
 input[readonly]{background:transparent;border-style:dashed;color:var(--text-2);cursor:default}
-input[readonly]:hover{border-color:var(--line-strong)}
+@media (hover:hover){input[readonly]:hover{border-color:var(--line-strong)}}
 .note .dismiss{margin:-8px -8px -8px auto;background:none;border-color:transparent;box-shadow:none}
-.note .dismiss:hover{background:var(--fill)}
+@media (hover:hover){.note .dismiss:hover{background:var(--fill)}}
+.note .dismiss:active{background:var(--fill-2)}
 
 /* Home Assistant entity list: a kind chip, the name, the value and the entity id. */
 .ents{list-style:none;margin:0;padding:0}
@@ -243,11 +276,11 @@ input[readonly]:hover{border-color:var(--line-strong)}
 .ents.one .kind,.ents.one .v{grid-row:auto}
 
 /* Device: log, firmware upload box and upload meter. */
-.log{margin:0;padding:12px 16px;max-height:260px;overflow:auto;font:12px/1.6 var(--mono);background:var(--fill);border-top:1px solid var(--line);border-radius:0 0 var(--r-lg) var(--r-lg);white-space:pre-wrap}
+.log{margin:0;padding:12px 16px;max-height:260px;overflow:auto;font:12px/1.6 var(--mono);background:var(--well);border-top:1px solid var(--line);border-radius:0 0 var(--r-lg) var(--r-lg);white-space:pre-wrap}
 .log .w{color:var(--warn-text)}
 .upload{border:1.5px dashed var(--line-strong);border-radius:var(--r-lg);padding:16px;text-align:center;margin:12px 16px;color:var(--text-3)}
 .upload input{display:block;margin:8px auto 0;max-width:100%;font-size:14px}
-.meter{height:6px;border-radius:var(--r-sm);background:var(--fill);overflow:hidden;margin:0 16px 12px}
+.meter{height:6px;border-radius:var(--r-sm);background:var(--well);overflow:hidden;margin:0 16px 12px}
 .meter span{display:block;height:100%;width:0;background:var(--accent);transition:width .2s ease-out}
 /* Dialog: a 16px sheet with the pop shadow over a neutral scrim. */
 dialog{border:0;border-radius:var(--r-xl);padding:24px;max-width:min(420px,calc(100vw - 32px));background:var(--panel);color:var(--text);box-shadow:var(--shadow-pop),0 0 0 1px var(--line)}
@@ -276,7 +309,8 @@ dialog .btns{padding:20px 0 0;justify-content:flex-end}
 .navend>.btn{flex:1 1 auto}
 .big2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .big2 button{padding:24px 12px;font:600 20px/1.25 var(--face);border-radius:var(--r-lg);border:0;background:var(--panel);box-shadow:var(--shadow-1),0 0 0 1px var(--line);cursor:pointer;transition:box-shadow .15s ease-out}
-.big2 button:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}
+@media (hover:hover){.big2 button:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}}
+.big2 button:active{background:var(--fill-2)}
 .big2 button[aria-pressed=true]{background:var(--accent-fill);box-shadow:var(--shadow-1),0 0 0 1.5px var(--accent)}
 /* Inline status messages. */
 .msg{display:block;font-size:14px;color:var(--text-2)}
@@ -288,22 +322,23 @@ dialog .btns{padding:20px 0 0;justify-content:flex-end}
 
 /* File picker button: a small secondary button. */
 input[type=file]::file-selector-button{font:inherit;font-weight:600;margin-right:10px;padding:6px 12px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);color:var(--text);cursor:pointer}
-/* Toast: a dark pill with the pop shadow, 8px above the phone tab bar (its measured height --tabs-h, 77px at 375px as the
+/* Toast: a dark pill with the pop shadow, 8px above the phone tab bar (its measured height --tabs-h, 85px at 375px as the
    fallback). The message and an optional action share one line. */
-#toast{position:fixed;left:50%;bottom:calc(var(--tabs-h,calc(77px + env(safe-area-inset-bottom))) + 8px);transform:translateX(-50%);display:flex;align-items:center;gap:12px;background:var(--text);color:var(--on-text);padding:10px 16px;border-radius:999px;box-shadow:var(--shadow-pop);font-weight:600;z-index:30;width:max-content;max-width:calc(100vw - 32px);text-align:center}
+#toast{position:fixed;left:50%;bottom:calc(var(--tabs-h,calc(85px + env(safe-area-inset-bottom))) + 8px);transform:translateX(-50%);display:flex;align-items:center;gap:12px;background:var(--text);color:var(--on-text);padding:10px 16px;border-radius:999px;box-shadow:var(--shadow-pop);font-weight:600;z-index:30;width:max-content;max-width:calc(100vw - 32px);text-align:center}
 /* A toast with an action has less vertical padding, so the 44px action button fits the pill height. */
 #toast[data-act]{padding:0 4px 0 16px}
 /* The message of a toast with an action keeps 6px above and below, so a message that wraps to two lines at 320px stays clear of the pill edge. */
 #toast[data-act]>span{padding:6px 0}
 /* The toast action, such as Undo: an underlined text button, 44px high for touch, with a light tint on hover. */
 .toastact{flex:none;min-height:44px;padding:0 14px;border:0;border-radius:999px;background:transparent;color:inherit;font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
-.toastact:hover{background:color-mix(in srgb,var(--on-text) 14%,transparent)}
+@media (hover:hover){.toastact:hover{background:color-mix(in srgb,var(--on-text) 14%,transparent)}}
+.toastact:active{background:color-mix(in srgb,var(--on-text) 22%,transparent)}
 /* The focus ring sits inside the action in the toast text color, so it stays visible on the dark pill in both themes. */
 .toastact:focus-visible{outline:2px solid var(--on-text);outline-offset:-4px}
 @media (min-width:900px){#toast{bottom:24px}}
 /* While an action toast shows on a phone, focus moves and scrollIntoView also clear the toast: the tab bar, the 8px toast
    offset, the measured toast height --toast-h (Toast.tsx), and 8px for the focus ring. */
-@media (max-width:899px){html:has(#toast[data-act]:not([hidden])){scroll-padding-bottom:calc(var(--tabs-h,calc(77px + env(safe-area-inset-bottom))) + var(--toast-h,44px) + 16px)}}
+@media (max-width:899px){html:has(#toast[data-act]:not([hidden])){scroll-padding-bottom:calc(var(--tabs-h,calc(85px + env(safe-area-inset-bottom))) + var(--toast-h,44px) + 16px)}}
 
 /* Device UI additions: the loading state. The live frame easing and the connection pill are in src/light.css. */
 /* Loading state until the first state message arrives. */
@@ -344,11 +379,12 @@ html[data-ready] .loading{display:none}
 .sect[open]{margin-bottom:24px}
 /* The summary row: the panel look, 56px high, with the group name over its current value and the chevron at the right. The grid
    keeps the name and the value in the first column and the chevron centered beside both. */
-.sect>summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;column-gap:12px;min-height:56px;padding:8px 16px;border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--shadow-1),0 0 0 1px var(--line);list-style:none;cursor:pointer;transition:background-color .15s ease-out}
+.sect>summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;column-gap:12px;min-height:56px;padding:8px 16px;border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--shadow-1),0 0 0 1px var(--line),inset 0 1px 0 var(--edge);list-style:none;cursor:pointer;transition:background-color .15s ease-out}
 /* Safari draws its own marker; the chevron replaces it. */
 .sect>summary::-webkit-details-marker{display:none}
 /* A pointer hover fills the row; a touch tap leaves no fill behind. */
 @media (hover:hover){.sect>summary:hover{background:var(--fill)}}
+.sect>summary:active{background:var(--fill-2)}
 /* The group name: the row title size and weight in the primary text color. */
 .sect>summary>h2{grid-column:1;font:600 15px/1.35 var(--face);color:var(--text)}
 /* The current value: one line in the secondary text color. A long value, such as a 32-character network name, ends with an
@@ -368,7 +404,7 @@ html[data-ready] .loading{display:none}
 /* A text button that reads as a link, such as "Continue without a connection" in setup: 14px weight 600 --text with an accent
    underline, 44px high for touch. */
 .lnk{display:inline-flex;align-items:center;min-height:44px;padding:0;border:0;border-radius:var(--r-sm);background:none;font:inherit;font-size:14px;font-weight:600;color:var(--text);text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:3px;cursor:pointer;transition:color .15s ease-out}
-.lnk:hover{color:var(--accent-text)}
+@media (hover:hover){.lnk:hover{color:var(--accent-text)}}
 /* A disabled text link dims like a disabled button, while Go to status saves. */
 .lnk[disabled]{opacity:.45;cursor:not-allowed}
 /* The paragraph that holds a link button. Inside a panel it takes the 16px side padding of a panel disclosure. */
@@ -377,8 +413,6 @@ html[data-ready] .loading{display:none}
 
 /* Power and heater shared parts (features.power): the header mark, the graph axis labels, and two-column number fields from 640px.
    The meter reading and the power graph are in src/power.css. */
-/* The power and heater header marks: the family icon in the accent color, sized to the brand text. */
-html[data-family=power] .brand .ic,html[data-family=heater] .brand .ic{color:var(--accent-text)}
 /* The axis labels: metadata text with tabular digits. */
 .gtop,.gbot,.gx{font-size:12px;line-height:16px;color:var(--text-3);font-variant-numeric:tabular-nums}
 .gtop{display:block;margin-bottom:4px}
@@ -392,7 +426,7 @@ html[data-family=power] .brand .ic,html[data-family=heater] .brand .ic{color:var
 .pwmsg{padding:0 16px 12px}
 /* A disabled number field, such as a limit whose switch is off, is dimmed and keeps its border on hover. */
 input:disabled{opacity:.55;cursor:not-allowed}
-input:disabled:hover{border-color:var(--line-strong)}
+@media (hover:hover){input:disabled:hover{border-color:var(--line-strong)}}
 /* The "Changed elsewhere" hint of a save line uses the warning text color, so a change from Home Assistant or the Touch during an
    edit stands out from "Unsaved changes". */
 .btns[data-moved] .hint{color:var(--warn-text);font-weight:600}

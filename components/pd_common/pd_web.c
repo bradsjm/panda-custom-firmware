@@ -403,7 +403,7 @@ static char *build_state_json(bool with_type)
     }
     cJSON_AddNumberToObject(root, "uptime_s", (double)(now_us / 1000000));
 
-    if (!pd_ext_state_json(root, &settings, &capture, now_us)) {
+    if (!pd_ext_state_json(root, &settings, &net, &capture, now_us)) {
         cJSON_Delete(root);
         return NULL;
     }

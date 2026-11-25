@@ -284,7 +284,8 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
         "avg_1m_w": null
       }
     },
-    "relay_persist_ok": true
+    "relay_persist_ok": true,
+    "indicator": "hotspot"
   },
   "wifi": {"configured": false, "connected": false, "ssid": "", "ip": "", "rssi": 0,
            "since_s": null, "error": "", "ap_on": true, "ap_ip": "192.168.254.1",
@@ -307,7 +308,8 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
 | `countdown_ticking` | True only when auto power-off is on, the control is 1, and no firmware upload runs. |
 | `countdown_left_s` | Stored whole seconds left. `null` before the first owner snapshot. |
 | `touch_limits` | Read-only auto power-off temperature limits that the Touch sent by cmd 3, kept in RAM only: `{"bed": {"c": 25, "on": false}, "nozzle": {"c": 50, "on": true}}`. `c` is whole degrees C (0 to 127, bits 1 to 7 of the cmd 3 value) and `on` is the Touch switch for that limit (bit 0). `bed` or `nozzle` is `null` until the Touch has sent cmd 3 for that index since boot; both are `null` again after a restart until the Touch resends. A cmd 3 that changes a value, or the first one for an index, publishes the state; an unchanged repeat does not. The PWR does not use or change them. |
-| `relay_persist_ok` | Last member of the `power` object. `false` while a failed off write of `relay_last` is still being retried. See "Relay persistence". |
+| `relay_persist_ok` | `false` while a failed off write of `relay_last` is still being retried. See "Relay persistence". |
+| `indicator` | Last member of the `power` object, in `GET /api/state` and the WebSocket `state` message only. The status LED state as one word, highest priority first: `trip`, `alert`, `ota`, `bind`, `hotspot`, `link_error`, `relay_on`, `off`. `hotspot` means the hotspot runs and the station is not connected. WebSocket state pushes stop from the start of a firmware upload until the restart, and HTTP requests wait while the upload body arrives, so a client sees `ota` only through `GET /api/state` in the 1.5 s between a successful upload and the restart. The web page that uploads shows the update pulse itself, below `trip` and `alert`, while it uploads and waits for the restart: until the device answers, or until its restart checks end after about 95 s, when the hollow ring shows. The Home Assistant state topic does not carry it. |
 | `protect.persist_ok` | `false` while a lockout write or delete is still being retried. |
 | `protect.lockout` | `true` while a trip is latched. |
 | `protect.trip` | `null`, or `{"check":"P1","value":1234,"unit":"W","uptime_s":5678}`. |
@@ -557,7 +559,7 @@ The state topic publishes one document with three members:
 }
 ```
 
-`power` is the same object as in `GET /api/state`. `config` is HA-only and supplies the number
+`power` is the same object as in `GET /api/state`, without the web-only `indicator` member. `config` is HA-only and supplies the number
 entities with the stored settings. An unset `limit_w` or `sustained_w` is null, and its number entity
 shows the unknown state. `system.rssi` is null while the station is down.
 
@@ -862,24 +864,34 @@ error or a `503` it reads `GET /api/state`, because an output can already have c
 
 ### Power page
 
-The Power tab opens a page titled **Power**, with the same shell as the light product and no Beacon. Its panels
-come in this order: **Outputs**, **Meter**, **Countdown**, **Auto power-off**, **Protection**, then **Panda Touch**
-when the device reports the `touch` feature.
+The Power tab opens a page titled **Power** (the title is for screen readers), with the same shell as the light product and no
+Beacon. The header brand shows the power icon and a status light dot that mirrors `power.indicator`, as one button: its tooltip names the
+light and its meaning, a tap shows the same text in a toast, and a hollow ring shows while the device does not answer, except on the page that runs a
+firmware update, which keeps the update light while it uploads and waits for the restart (see `indicator`). A firmware without
+`indicator` shows the icon alone. The page opens with the protection notes, then the
+instrument block, then **Auto power-off** and **Output behavior**, then **Protection** and **Panda Touch** when the device reports
+the `touch` feature. From 900 px the groups sit in two columns.
 
-- **Outputs.** A **Relay** switch, a **USB1** switch that is disabled while **USB1 follows relay** is on, the
-  **USB1 follows relay** switch, and a **Relay after restart** select with Off, On, and **Last state**. Each row keeps
-  its own status line for a pending or failed command.
-- **Meter.** The live power reading with its freshness and the age of the oldest reading, then **Voltage**,
-  **Current**, **Frequency**, and **Energy** facts and a small **Reset energy** button with a confirm dialog. An
-  unavailable energy total adds a hint that names the reset as the repair.
-- **Countdown.** The state line (Idle, Running, or Paused) with the time left while one runs, a **Duration** field in
+- **Faceplate.** Three tiles in the physical order of the unit: **Relay** (the outlet cable), **USB2**, and **USB1**. Relay and
+  USB1 are switches that show only the reported state; a running command shows a spinner, and the tile does not change before
+  the next state. Switching the relay on during a lockout asks first. USB1 reads **Follows relay** and refuses a click while
+  **USB1 follows relay** is on. USB2 reads **Always on**. The status lines of a pending or failed command sit at the top of the hero.
+- **Hero.** The freshness of the meter and the age of the oldest reading, **Relay on** or **Relay off** (**Protection tripped**
+  during a lockout) beside the live power in W, and a load bar against the lowest configured limit when the overpower or the
+  sustained-load limit is on. Then **Voltage**, **Current**, **Frequency**, and **Energy**, the 60 s power graph with the peak and
+  the 1-minute average of the profile and a dashed limit line when the limit is near the readings, and a small **Reset energy**
+  button with a confirm dialog. An unavailable energy total adds a hint that names the reset as the repair. While a countdown
+  runs, a footer row shows the time left.
+- **Auto power-off.** The switch. It saves at once. With the `touch` feature, read-only **Bed temperature** and
+  **Nozzle temperature** rows show each `power.touch_limits` limit as Below N °C with its Touch switch On or Off, or
+  Unknown while it is null, and a hint states that the limits are set on the Panda Touch.
+- **Countdown** (in the Auto power-off group). The state line (Idle, Running, or Paused) with the time left while one runs, a **Duration** field in
   seconds with its error under it, **Start countdown** or **Restart countdown**, **Pause countdown** while one runs,
   **Cancel countdown** while one runs, and **Save as default**. The hint under the state names what switches the relay off,
   whether the auto power-off gate holds it, or whether an upload freezes it. A frozen countdown keeps its stored time
   on screen; it never counts down visually.
-- **Auto power-off.** The switch. It saves at once. With the `touch` feature, read-only **Bed temperature** and
-  **Nozzle temperature** rows show each `power.touch_limits` limit as Below N °C with its Touch switch On or Off, or
-  Unknown while it is null, and a hint states that the limits are set on the Panda Touch.
+- **Output behavior.** The **USB1 follows relay** switch and the **Relay after restart** select with Off, On, and
+  **Last state**. Each row keeps its own status line for a pending or failed command.
 - **Protection.** **Overpower limit** with the limit in W and the **Overpower time** in s, **Sustained-load limit**
   with the limit in W and the **Sustained-load time** in min, and **Off on meter failure**, which cuts power after
   30 s without valid meter readings. Each row has a hint; the limit hints name the recorded peak and the longest time

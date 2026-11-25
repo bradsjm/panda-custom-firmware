@@ -85,6 +85,9 @@ esp_err_t pd_printer_start(void) { return ESP_OK; }
 void pd_printer_apply(uint32_t mask) { (void)mask; }
 
 /* Fills the known heater snapshot: On, heating, a valid target, one job, filter usage, and a latched fault. */
+/** Network status for the state hook: the heater members do not read it, so a zeroed status serves every case. */
+static const pd_net_status_t k_net;
+
 static void fill_snapshot(void)
 {
     memset(&g_snap, 0, sizeof(g_snap));
@@ -235,7 +238,7 @@ static void test_heater_state_field_set(void)
     settings.heater.dry.preset = BREATH_DRY_PETG;
     settings.heater.dry.custom_h = 12;
     settings.heater.filter_life_h = 500;
-    CHECK(pd_ext_state_json(root, &settings, &capture, 100000000));
+    CHECK(pd_ext_state_json(root, &settings, &k_net, &capture, 100000000));
     heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
     CHECK(has_keys(heater, k_heater, sizeof(k_heater) / sizeof(k_heater[0])));
     CHECK(cJSON_GetObjectItemCaseSensitive(heater, "mode")->valuestring != NULL &&
@@ -289,7 +292,7 @@ static void test_printer_state_field_set(void)
     snprintf(capture.printer.job, sizeof(capture.printer.job), "%s", "capture-job");
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(pd_ext_state_json(root, &settings, &capture, 100000000));
+    CHECK(pd_ext_state_json(root, &settings, &k_net, &capture, 100000000));
     printer = cJSON_GetObjectItemCaseSensitive(root, "printer");
     CHECK(printer != NULL);
     CHECK(cJSON_GetObjectItemCaseSensitive(printer, "job") != NULL);
@@ -587,7 +590,7 @@ static void test_material_meta_words(void)
         root = cJSON_CreateObject();
         CHECK(root != NULL);
         settings.heater.filter_life_h = 500;
-        CHECK(pd_ext_state_json(root, &settings, &capture, 100000000));
+        CHECK(pd_ext_state_json(root, &settings, &k_net, &capture, 100000000));
         meta = cJSON_GetObjectItemCaseSensitive(
             cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "heater"), "material"), "meta");
         CHECK(cJSON_IsString(meta) && strcmp(meta->valuestring, k_cases[i].word) == 0);

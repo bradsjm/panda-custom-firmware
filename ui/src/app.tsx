@@ -13,6 +13,7 @@ import { cfg, devSection, deviceCfg, family, features, isDark, printerSet, produ
 import {
   activity, circleAlert, flame, house, loaderCircle, lightbulb, moon, power, printer, settings, sun, x,
 } from './icons';
+import { BrandMark } from './parts/BrandMark';
 import { allowedScreen } from './lib/capabilities';
 import { Beacon } from './parts/Beacon';
 import { Confirm } from './parts/Confirm';
@@ -148,8 +149,9 @@ export function App(): JSX.Element {
       {/* The skip link moves the focus into <main>. It handles the click itself, because the router reads the address hash. */}
       <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>{t('skip_main')}</a>
       <header class="top">
-        {/* The product name and the hostname each shorten with an ellipsis when the row has no room left (style.css). */}
-        <div class="brand">{fam === 'power' ? <Icon i={power} /> : fam === 'heater' ? <Icon i={flame} /> : <i aria-hidden="true" />}<span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
+        {/* The family icon and the device light dot, then the product name and the hostname. The name and the hostname each shorten
+          * with an ellipsis when the row has no room left (style.css). */}
+        <div class="brand"><BrandMark /><span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         {isWide ? nav : null}
         <a
           class="iconbtn"

@@ -1601,10 +1601,28 @@ class PowerMock:
                 "wifi_channel": wifi_ch, "channel_conflict": t["conflict"], "persist_ok": t["persist_ok"], "error": err,
                 "reachable": reachable, "http_last_s": pwr_num(http_age, 10)}
 
+    def indicator(self, touch: dict) -> str:
+        """Returns power.indicator: the status LED state in the priority of products/pwr/main/pwr_indicator_logic.c. touch is the
+        power.touch object of the same document, so the link rule reads the same reachable value."""
+        if self.lockout:
+            return "trip"
+        if self.alerts:
+            return "alert"
+        if self.ota:
+            return "ota"
+        if touch["state"] == "binding":
+            return "bind"
+        if self.ap_on and not self.wifi["connected"]:
+            return "hotspot"
+        if (touch["state"] == "lost" or touch["channel_conflict"]) and not touch["reachable"]:
+            return "link_error"
+        return "relay_on" if self.relay else "off"
+
     def power_doc(self, now: float) -> dict:
         """Returns the power member of the state document: the one snapshot of HTTP and WebSocket."""
         p = self.cfg["pwr"]
         pr = self.profile
+        touch = self.touch_doc(now)  # The power.touch object, which the indicator also reads.
         trip = None
         if self.trip_info:
             ti = self.trip_info
@@ -1612,13 +1630,13 @@ class PowerMock:
         return {"relay": self.relay, "usb1": self.usb1, "usb1_follow": p["usb1_follow"], "auto_off": p["auto_off"],
                 "countdown": self.countdown_name(), "countdown_ctl": self.cd["control"],
                 "countdown_ticking": self.countdown_ticking(), "countdown_left_s": self.cd["left"],
-                "meter": self.meter(now), "touch": self.touch_doc(now),
+                "meter": self.meter(now), "touch": touch,
                 "touch_limits": {k: dict(v) if self.touch_limits_seen else None for k, v in self.touch_limits.items()},
                 "protect": {"lockout": self.lockout, "trip": trip, "alerts": list(self.alerts), "persist_ok": self.protect_persist_ok,
                             "profile": {"peak_w": pwr_num(pr["peak_w"], 10), "above_limit_s": pwr_num(pr["above_limit_s"], 10),
                                         "above_sustained_min": pwr_num(pr["above_sustained_min"], 100),
                                         "avg_1m_w": pwr_num(pr["avg_1m_w"], 10)}},
-                "relay_persist_ok": self.relay_persist_ok}
+                "relay_persist_ok": self.relay_persist_ok, "indicator": self.indicator(touch)}
 
     def state(self) -> dict:
         """Returns the state document. HTTP and WebSocket both call it, so they agree."""

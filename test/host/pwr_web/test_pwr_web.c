@@ -795,6 +795,61 @@ static void test_golden_projection(void)
     cJSON_Delete(root);
 }
 
+/** Returns the power.indicator word of the web state document of a snapshot and the core network status, or "" when it is missing
+ * or not the last member. */
+static const char *web_indicator(const pwr_snapshot_t *snap, const pd_net_status_t *net, char *buf, size_t len)
+{
+    pd_ext_state_capture_t cap;  /* Capture that the web document reads. */
+    cJSON *root = cJSON_CreateObject(); /* State document. */
+    cJSON *power;                /* power object. */
+    cJSON *last;                 /* Last member of power. */
+
+    buf[0] = '\0';
+    cap.power = *snap;
+    CHECK(pd_ext_state_json(root, NULL, net, &cap, 0));
+    power = cJSON_GetObjectItemCaseSensitive(root, "power");
+    if (cJSON_IsObject(power) && power->child != NULL) {
+        for (last = power->child; last->next != NULL; last = last->next) {
+        }
+        if (strcmp(last->string, "indicator") == 0 && cJSON_IsString(last)) {
+            snprintf(buf, len, "%s", last->valuestring);
+        }
+    }
+    cJSON_Delete(root);
+    return buf;
+}
+
+/* Contract: GET /api/state carries power.indicator as the last member of power: the wire word of pwr_indicator_state() for the
+ * owner snapshot and the hotspot flag (hotspot on and station not connected) of the network status that the core passes for the
+ * same document. The shared projection that the Home Assistant state topic uses carries no indicator.
+ * Defect: a hotspot flag that ignores the station or the passed status, a word from another state, or an indicator that leaks
+ * into the HA document.
+ * Why no stronger test: test/host/pwr_indicator pins the priority and every word; only this test drives the web hook and the
+ * network input. */
+static void test_state_indicator(void)
+{
+    pwr_snapshot_t snap; /* Source snapshot. */
+    pd_net_status_t net; /* Network status that the core captured for the document. */
+    char word[16];       /* Indicator word. */
+    cJSON *root;         /* HA projection document. */
+
+    memset(&snap, 0, sizeof(snap));
+    memset(&net, 0, sizeof(net));
+    CHECK(strcmp(web_indicator(&snap, &net, word, sizeof(word)), "off") == 0);
+    snap.relay = true;
+    net.ap_on = true;
+    CHECK(strcmp(web_indicator(&snap, &net, word, sizeof(word)), "hotspot") == 0);
+    net.sta_connected = true; /* The hotspot shows only without a station connection. */
+    CHECK(strcmp(web_indicator(&snap, &net, word, sizeof(word)), "relay_on") == 0);
+    net.sta_connected = false;
+    snap.lockout = true;
+    CHECK(strcmp(web_indicator(&snap, &net, word, sizeof(word)), "trip") == 0);
+    root = cJSON_CreateObject();
+    CHECK(pwr_state_add_json(root, &snap));
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "power"), "indicator") == NULL);
+    cJSON_Delete(root);
+}
+
 int main(void)
 {
     RUN(test_cmd_success_wire);
@@ -822,5 +877,6 @@ int main(void)
     RUN(test_command_unknown_and_failure);
     RUN(test_state_countdown_projection);
     RUN(test_golden_projection);
+    RUN(test_state_indicator);
     REPORT();
 }

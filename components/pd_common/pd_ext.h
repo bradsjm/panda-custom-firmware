@@ -98,10 +98,12 @@ esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *seria
 /** Copies the extension state for the state document, in the core capture order. The first line of build_state_json. */
 void pd_ext_state_capture(pd_ext_state_capture_t *out);
 /**
- * Appends the printer object first and then the extension members to the state document. settings is the same
- * record that the core captured for this document. Returns false on a fatal allocation failure.
+ * Appends the printer object first and then the extension members to the state document. settings and net are the same
+ * settings record and network status that the core captured for this document and used for its own members, so one
+ * document never mixes two network reads. Returns false on a fatal allocation failure.
  */
-bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture, int64_t now_us);
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, const pd_net_status_t *net,
+                       pd_ext_state_capture_t *capture, int64_t now_us);
 /**
  * Appends the extension members to the /api/info document: the extension members of the features object, after the
  * core diagnostics member, and the extension members of the document root. features may be NULL.

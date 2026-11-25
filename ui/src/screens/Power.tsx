@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The Power page of a power product: protection notes, outputs, meter with its 60 s power graph, Auto power-off (the Touch switch and
- * read-only Touch limits, then the countdown that the Touch or this page starts), Protection, and the Touch link.
- * Outputs show only the reported state: a switch never changes from an HTTP answer alone. */
+/* The Power page of a power product: protection notes, then the instrument block (the port faceplate of the unit docked on the hero
+ * with the live power, the load bar, the meter facts, the 60 s power graph, and a running countdown), then Auto power-off (the Touch
+ * switch and read-only Touch limits, then the countdown that the Touch or this page starts), Output behavior, Protection, and the
+ * Touch link. The faceplate shows only the reported state: a tile never changes from an HTTP answer alone. */
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
-import { cable, circleAlert, power as powerIc, rotateCcw, save, thermometer, timer, triangleAlert, x as xIc, zap } from '../icons';
-import { cdHint, cdLeft, fmtDur, fmtVal, num, rangeErr, useCommands, type Line } from '../lib/power';
+import { cable, circleAlert, loaderCircle, power as powerIc, rotateCcw, save, thermometer, timer, triangleAlert, x as xIc } from '../icons';
+import { alertName, cdHint, cdLeft, fmtDur, fmtVal, loadLevel, num, rangeErr, useCommands, wattsText, type Line } from '../lib/power';
 import { fmtAgo } from '../lib/format';
-import { hasTouch, powerCfg, powerState, screen } from '../store';
+import { hasTouch, powerCfg, powerState, reach, screen } from '../store';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { MeterGraph } from '../parts/MeterGraph';
@@ -98,9 +99,13 @@ export function Power(): JSX.Element | null {
   const tchk = T ? (TRIP_CHK[T.check] ?? []) : [];
   /* lims: the read-only Touch limit rows, bed then nozzle: the name key and the limit, null until the Touch sends it after a restart. */
   const lims = [['ao_bed', p.touch_limits.bed], ['ao_noz', p.touch_limits.nozzle]] as const;
+  /* L: the load bar against the lowest configured limit, or null without a reading or a limit. */
+  const L = loadLevel(M.power_w, [pc.pwr.protect.limit_w, pc.pwr.protect.sustained_w]);
+  /* usbOff: true while USB1 refuses a direct command: it follows the relay, or a command runs. */
+  const usbOff = p.usb1_follow || !!C.busy.usb;
   return (
     <section class="screen" data-screen="power" aria-labelledby="h-pw" hidden={screen.value !== 'power'}>
-      <h1 id="h-pw">{t('nav_power')}</h1>
+      <h1 id="h-pw" class="vh">{t('nav_power')}</h1>
       {P.lockout
         ? (
           <Note tone="bad" icon={circleAlert} title={t('pw_trip_t')} body={(trip + ' ' + t('pw_trip_h')).trim()}>
@@ -108,56 +113,75 @@ export function Power(): JSX.Element | null {
           </Note>
         )
         : null}
-      {P.alerts.map(a => <Note key={a} tone="bad" icon={triangleAlert} title={a === 'welded_relay' || a === 'meter_fail' ? t(`al_${a}`) : t('al_other', a)} body={a === 'welded_relay' || a === 'meter_fail' ? t(`al_${a}_p`) : undefined} />)}
+      {P.alerts.map(a => <Note key={a} tone="bad" icon={triangleAlert} title={alertName(a)} body={a === 'welded_relay' || a === 'meter_fail' ? t(`al_${a}_p`) : undefined} />)}
       {P.persist_ok ? null : <Note tone="warn" icon={triangleAlert} title={t('pw_trip_persist')} />}
       {p.relay_persist_ok ? null : <Note tone="warn" icon={triangleAlert} title={t('pw_relay_persist')} />}
-      <div class="group">
-        <h2>{t('pw_outputs')}</h2>
-        <div class="panel">
-          <div class="row">
-            <Icon i={powerIc} />
-            <div class="grow"><b id="pwRelL">{t('pw_relay')}</b></div>
-            <input type="checkbox" role="switch" id="pwRelay" aria-labelledby="pwRelL" checked={p.relay} disabled={C.busy.relay} onChange={e => { e.currentTarget.checked = p.relay; void relay(!p.relay); }} />
+      {/* The instrument block: the port faceplate of the unit docked on the hero. */}
+      <div class="console">
+        {/* The faceplate tiles follow the physical order of the unit: the outlet cable, then the USB2 and USB1 ports. A tile shows
+          * only the reported state: a click never flips it before the next state document. */}
+        <div class="pface" role="group" aria-label={t('pw_outputs')}>
+          <button
+            type="button"
+            class="ptile"
+            role="switch"
+            id="pwRelay"
+            aria-checked={p.relay}
+            aria-labelledby="pwRelL"
+            aria-busy={C.busy.relay ? 'true' : undefined}
+            aria-disabled={C.busy.relay ? 'true' : undefined}
+            onClick={() => { if (!C.busy.relay) void relay(!p.relay); }}
+          >
+            <span class="ptop"><Icon i={C.busy.relay ? loaderCircle : powerIc} spin={C.busy.relay} /><span id="pwRelL">{t('pw_relay')}</span></span>
+            <small aria-hidden="true">{t(p.relay ? 'on' : 'off')}</small>
+          </button>
+          <div class="ptile">
+            <span class="ptop"><Icon i={cable} /><span>{t('pw_usb2')}</span></span>
+            <small>{t('pw_always_on')}</small>
           </div>
-          <Msg l={C.line.relay} />
-          <div class="row">
-            <Icon i={cable} />
-            <div class="grow"><b id="pwUsbL">{t('pw_usb1')}</b>{p.usb1_follow ? <small>{t('pw_usb1_follow_h', t(p.usb1 ? 'on' : 'off'))}</small> : null}</div>
-            <input type="checkbox" role="switch" id="pwUsb" aria-labelledby="pwUsbL" checked={p.usb1} disabled={p.usb1_follow || C.busy.usb} onChange={e => { e.currentTarget.checked = p.usb1; void C.run('usb', 'usb1_set', { on: !p.usb1 }); }} />
-          </div>
-          <Msg l={C.line.usb} />
-          <div class="row">
-            <div class="grow"><b id="pwFolL">{t('pw_follow')}</b></div>
-            <input type="checkbox" role="switch" id="pwFollow" aria-labelledby="pwFolL" checked={p.usb1_follow} disabled={C.busy.follow} onChange={e => { e.currentTarget.checked = p.usb1_follow; void C.run('follow', 'follow_set', { on: !p.usb1_follow }, true); }} />
-          </div>
-          <Msg l={C.line.follow} />
-          <div class="row">
-            <div class="grow"><b id="pwBootL">{t('pw_boot')}</b><small>{t('pw_boot_h')}</small></div>
-            <select id="pwBoot" aria-labelledby="pwBootL" value={pc.pwr.relay_boot} onChange={e => { const v = e.currentTarget.value; e.currentTarget.value = pc.pwr.relay_boot; void savePwr('boot', { relay_boot: v }); }}>
-              <option value="off">{t('off')}</option>
-              <option value="on">{t('on')}</option>
-              <option value="last">{t('pw_boot_last')}</option>
-            </select>
-          </div>
-          <Msg l={sl.boot} />
+          <button
+            type="button"
+            class="ptile"
+            role="switch"
+            id="pwUsb"
+            aria-checked={p.usb1}
+            aria-labelledby="pwUsbL"
+            aria-describedby={p.usb1_follow ? 'pwUsbS' : undefined}
+            aria-busy={C.busy.usb ? 'true' : undefined}
+            aria-disabled={usbOff ? 'true' : undefined}
+            onClick={() => { if (!usbOff) void C.run('usb', 'usb1_set', { on: !p.usb1 }); }}
+          >
+            <span class="ptop"><Icon i={C.busy.usb ? loaderCircle : cable} spin={C.busy.usb} /><span id="pwUsbL">{t('pw_usb1')}</span></span>
+            {/* The state word repeats aria-checked, so it stays silent; while USB1 follows the relay it also describes the switch, so a
+              * screen reader says why a click does nothing. */}
+            <small id="pwUsbS" aria-hidden="true">{p.usb1_follow ? t('pw_follows') : t(p.usb1 ? 'on' : 'off')}</small>
+          </button>
         </div>
-      </div>
-      <div class="group">
-        <h2>{t('pw_meter')}</h2>
-        <div class="panel">
-          <div class="row">
-            <Icon i={zap} />
-            <div class="grow"><span class="pwbig">{fmtVal(M.power_w, 1, 'W')}</span><small>{t(M.valid ? 'm_valid' : 'm_invalid')} · {t('m_age', fmtAgo(M.age_s))}</small></div>
+        <div class="panel hero pwhero">
+          <Msg l={C.line.relay} />
+          <Msg l={C.line.usb} />
+          <p class="file">{t(M.valid ? 'm_valid' : 'm_invalid')} · {t('m_age', fmtAgo(M.age_s))}</p>
+          <div class="hero-row">
+            <h2>{reach.value ? '' : `${t('last_known')} · `}{t(P.lockout ? 'pw_trip_t' : p.relay ? 'pw_hero_on' : 'pw_hero_off')}</h2>
+            <p class="pct">{M.power_w === null ? t('unavail') : <>{wattsText(M.power_w)}<small>W</small></>}</p>
           </div>
-          <MeterGraph />
-          <dl class="facts pwfacts">
+          {L
+            ? (
+              <>
+                <div class="pload" aria-hidden="true"><span data-tone={L.tone || undefined} style={{ '--p': `${L.fill}%` }} /><i /></div>
+                <p class="hint">{t('pw_load', L.pct, L.ref)}</p>
+              </>
+            )
+            : null}
+          <dl class="facts">
             <div><dt>{t('m_v')}</dt><dd>{fmtVal(M.voltage_v, 1, 'V')}</dd></div>
             <div><dt>{t('m_a')}</dt><dd>{fmtVal(M.current_a, 3, 'A')}</dd></div>
             <div><dt>{t('m_hz')}</dt><dd>{fmtVal(M.frequency_hz, 1, 'Hz')}</dd></div>
             <div><dt>{t('m_kwh')}</dt><dd>{fmtVal(M.energy_kwh, 3, 'kWh')}</dd></div>
           </dl>
-          {M.energy_kwh === null ? <p class="hint pad">{t('en_null')}</p> : null}
-          <div class="btns topline">
+          {M.energy_kwh === null ? <p class="hint">{t('en_null')}</p> : null}
+          <MeterGraph limit={L ? L.ref : null} />
+          <div class="btns pwbtns">
             <button
               class="btn sm"
               type="button"
@@ -170,57 +194,92 @@ export function Power(): JSX.Element | null {
             </button>
           </div>
           <Msg l={C.line.en} />
-        </div>
-      </div>
-      <div class="group">
-        <h2>{t('pw_auto')}</h2>
-        <div class="panel">
-          <div class="row">
-            <Icon i={thermometer} />
-            <div class="grow"><b id="pwAoL">{t('pw_auto')}</b><small>{t('ao_h')}</small></div>
-            <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
-          </div>
-          <Msg l={C.line.ao} />
-          {hasTouch.value
-            ? lims.map(([k, l]) => (
-              <div class="row" key={k}>
-                <div class="grow"><b>{t(k)}</b>{l ? <small>{t('ao_below', l.c)}</small> : null}</div>
-                <span class="val">{t(!l ? 'unknown' : l.on ? 'on' : 'off')}</span>
+          {/* The countdown footer shows only while a countdown runs; its controls stay in the Auto power-off group. */}
+          {p.countdown === 'running'
+            ? (
+              <div class="row herofoot">
+                <Icon i={timer} />
+                <div class="grow"><b>{t('cd_running')}{left === null ? '' : ' · ' + t('cd_left_v', fmtDur(left))}</b></div>
               </div>
-            ))
+            )
             : null}
-          <div class="row">
-            <Icon i={timer} />
-            <div class="grow">
-              <b>{t(`cd_${p.countdown}`)}{left === null ? '' : ' · ' + t('cd_left_v', fmtDur(left))}</b>
-              {cdh === null ? null : <small>{t(cdh)}</small>}
-            </div>
-            <span class="val">{t('pw_auto')} {t(p.auto_off ? 'on' : 'off')}</span>
-          </div>
-          <NumField id="pwDur" label={t('cd_dur_l')} value={dur} on={setDur} err={durErr} hint={t('cd_saved', pc.pwr.countdown_s)} />
-          <div class="btns">
-            {p.countdown_ctl === 1
-              ? <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_pause'); }}><Icon i={timer} /><span>{t('cd_pause')}</span></button>
-              : <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_start'); }}><Icon i={timer} /><span>{t(p.countdown_ctl === 0 ? 'cd_start' : 'cd_resume')}</span></button>}
-            <button class="btn sm" type="button" disabled={C.busy.cdr} onClick={() => { const s = checkDur(); if (s !== null) void C.run('cdr', 'countdown_start', { seconds: s }); }}>
-              <Icon i={timer} /><span>{t('cd_restart')}</span>
-            </button>
-            {p.countdown_ctl === 0 ? null : <button class="btn sm" type="button" disabled={C.busy.cdx} onClick={() => { void C.run('cdx', 'countdown_cancel'); }}><Icon i={xIc} /><span>{t('cd_cancel')}</span></button>}
-          </div>
-          {/* The saved default duration has its own row, apart from the controls of the running countdown. */}
-          <div class="btns topline">
-            <button class="btn sm" type="button" onClick={() => { const s = checkDur(); if (s !== null) void savePwr('cd', { countdown_s: s }).then(ok => ok && toast(t('saved'))); }}>
-              <Icon i={save} /><span>{t('cd_default')}</span>
-            </button>
-          </div>
-          <Msg l={C.line.cd} />
-          <Msg l={C.line.cdr} />
-          <Msg l={C.line.cdx} />
-          <Msg l={sl.cd} />
         </div>
       </div>
-      <Protection />
-      {hasTouch.value ? <TouchLink /> : null}
+      {/* From 900px the groups sit in two columns: the automation and the output behavior, then protection and the Touch link. */}
+      <div class="hcols">
+        <div>
+        <div class="group">
+          <h2>{t('pw_auto')}</h2>
+          <div class="panel">
+            <div class="row">
+              <Icon i={thermometer} />
+              <div class="grow"><b id="pwAoL">{t('pw_auto')}</b><small>{t('ao_h')}</small></div>
+              <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
+            </div>
+            <Msg l={C.line.ao} />
+            {hasTouch.value
+              ? lims.map(([k, l]) => (
+                <div class="row" key={k}>
+                  <div class="grow"><b>{t(k)}</b>{l ? <small>{t('ao_below', l.c)}</small> : null}</div>
+                  <span class="val">{t(!l ? 'unknown' : l.on ? 'on' : 'off')}</span>
+                </div>
+              ))
+              : null}
+            <div class="row">
+              <Icon i={timer} />
+              <div class="grow">
+                <b>{t(`cd_${p.countdown}`)}{left === null ? '' : ' · ' + t('cd_left_v', fmtDur(left))}</b>
+                {cdh === null ? null : <small>{t(cdh)}</small>}
+              </div>
+              <span class="val">{t('pw_auto')} {t(p.auto_off ? 'on' : 'off')}</span>
+            </div>
+            <NumField id="pwDur" label={t('cd_dur_l')} value={dur} on={setDur} err={durErr} hint={t('cd_saved', pc.pwr.countdown_s)} />
+            <div class="btns">
+              {p.countdown_ctl === 1
+                ? <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_pause'); }}><Icon i={timer} /><span>{t('cd_pause')}</span></button>
+                : <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_start'); }}><Icon i={timer} /><span>{t(p.countdown_ctl === 0 ? 'cd_start' : 'cd_resume')}</span></button>}
+              <button class="btn sm" type="button" disabled={C.busy.cdr} onClick={() => { const s = checkDur(); if (s !== null) void C.run('cdr', 'countdown_start', { seconds: s }); }}>
+                <Icon i={timer} /><span>{t('cd_restart')}</span>
+              </button>
+              {p.countdown_ctl === 0 ? null : <button class="btn sm" type="button" disabled={C.busy.cdx} onClick={() => { void C.run('cdx', 'countdown_cancel'); }}><Icon i={xIc} /><span>{t('cd_cancel')}</span></button>}
+            </div>
+            {/* The saved default duration has its own row, apart from the controls of the running countdown. */}
+            <div class="btns topline">
+              <button class="btn sm" type="button" onClick={() => { const s = checkDur(); if (s !== null) void savePwr('cd', { countdown_s: s }).then(ok => ok && toast(t('saved'))); }}>
+                <Icon i={save} /><span>{t('cd_default')}</span>
+              </button>
+            </div>
+            <Msg l={C.line.cd} />
+            <Msg l={C.line.cdr} />
+            <Msg l={C.line.cdx} />
+            <Msg l={sl.cd} />
+          </div>
+        </div>
+          <div class="group">
+            <h2>{t('pw_behavior')}</h2>
+            <div class="panel">
+              <div class="row">
+                <div class="grow"><b id="pwFolL">{t('pw_follow')}</b></div>
+                <input type="checkbox" role="switch" id="pwFollow" aria-labelledby="pwFolL" checked={p.usb1_follow} disabled={C.busy.follow} onChange={e => { e.currentTarget.checked = p.usb1_follow; void C.run('follow', 'follow_set', { on: !p.usb1_follow }, true); }} />
+              </div>
+              <Msg l={C.line.follow} />
+              <div class="row">
+                <div class="grow"><b id="pwBootL">{t('pw_boot')}</b><small>{t('pw_boot_h')}</small></div>
+                <select id="pwBoot" aria-labelledby="pwBootL" value={pc.pwr.relay_boot} onChange={e => { const v = e.currentTarget.value; e.currentTarget.value = pc.pwr.relay_boot; void savePwr('boot', { relay_boot: v }); }}>
+                  <option value="off">{t('off')}</option>
+                  <option value="on">{t('on')}</option>
+                  <option value="last">{t('pw_boot_last')}</option>
+                </select>
+              </div>
+              <Msg l={sl.boot} />
+            </div>
+          </div>
+        </div>
+        <div>
+          <Protection />
+          {hasTouch.value ? <TouchLink /> : null}
+        </div>
+      </div>
     </section>
   );
 }

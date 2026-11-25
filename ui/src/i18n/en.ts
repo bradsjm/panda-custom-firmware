@@ -423,7 +423,7 @@ export const en = {
   chk_ha_addr: 'The broker address and port match the Mosquitto add-on in Home Assistant.',
   chk_ha_run: 'The Mosquitto add-on is running in Home Assistant.',
   chk_ha_user: 'The broker user name and password match a Home Assistant user with broker access.',
-  chk_ha_lan: 'The light bar is on the same network as Home Assistant.',
+  chk_ha_lan: 'The device is on the same network as Home Assistant.',
   /* Light-only copy: only the light build and the unit tests keep it; Vite drops it from the power and heater builds. */
   ...(typeof __PD_FAMILY__ === 'undefined' || __PD_FAMILY__ === 'light'
     ? {
@@ -780,7 +780,6 @@ export const en = {
       ha_wait_status: 'Connected to the broker. Waiting for the first update from the automation…',
       ha_got: 'Update received. The printer is {0}.',
       ha_nostat: 'No update yet. Add the automation in Home Assistant now, or continue and add it later.',
-      chk_ha_lan_ring: 'The device is on the same network as Home Assistant.',
       su_none_t: 'The bar shows the custom color or music',
       su_none_t_ring: 'The ring shows the custom color',
       su_none_p: 'Set it on the Lights page. Connect a printer later in Settings.',
@@ -831,7 +830,6 @@ export const en = {
       pw_outputs: 'Outputs',
       pw_relay: 'Relay',
       pw_usb1: 'USB1',
-      pw_usb1_follow_h: '{0}. Follows the relay.',
       pw_follow: 'USB1 follows relay',
       pw_boot: 'Relay after restart',
       pw_boot_h: 'A protection lockout keeps the relay off.',
@@ -848,7 +846,6 @@ export const en = {
       al_welded_relay_p: 'Current flows with the relay off, and this device cannot cut the load. Disconnect the load.',
       al_meter_fail: 'Meter failure',
       al_other: 'Protection alert {0}',
-      pw_meter: 'Meter',
       m_valid: 'All readings fresh',
       m_invalid: 'Some readings are stale or missing',
       m_age: 'oldest reading {0}',
@@ -958,6 +955,31 @@ export const en = {
       tc_lost_h: 'No message from the Touch for 10 s. If the Touch moved to another channel, pair it again.',
       chk_tc_on: 'The Touch is on.',
       chk_tc_ap: 'An access point of the saved Wi-Fi network uses the Touch channel (a mesh or multi-access-point network can place the Touch and this device on different channels).',
+      /* The tooltip and accessible name of the header status light, one per power.indicator word. {0} of ind_alert is the first alert name. */
+      ind_trip: 'Status light red. Protection tripped.',
+      ind_alert: 'Status light blinking red. {0}.',
+      ind_ota: 'Status light pulsing blue. Firmware update running.',
+      ind_bind: 'Status light blinking blue. Touch pairing window open.',
+      ind_hotspot: 'Status light blinking white. Hotspot on without Wi-Fi.',
+      ind_link_error: 'Status light amber. Touch not reachable.',
+      ind_relay_on: 'Status light green. Relay on.',
+      ind_off: 'Status light off. Relay off.',
+      /* The header status light without a current state document. */
+      ind_unknown: 'Status light unknown. Can\'t reach the device.',
+      /* The port faceplate of the Power page: the always-on port, its state word, and the USB1 state while it follows the relay. */
+      pw_usb2: 'USB2',
+      pw_always_on: 'Always on',
+      pw_follows: 'Follows relay',
+      /* The state word of the Power hero. */
+      pw_hero_on: 'Relay on',
+      pw_hero_off: 'Relay off',
+      /* The group of the USB1 follow switch and the relay state after a restart. */
+      pw_behavior: 'Output behavior',
+      /* The load bar line: {0} is the load in percent of the lowest configured limit {1} in W. */
+      pw_load: 'Load {0}% of the {1} W limit',
+      /* The power graph header: the peak and the 1-minute average of the protection profile. */
+      pw_peak: 'Peak {0}',
+      pw_avg1m: '1 min average {0}',
     }
     : {}),
   /* Heater copy (UI contract 11): only the heater build and the unit tests keep it; Vite drops it from the light and power builds. */

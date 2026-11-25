@@ -13,7 +13,8 @@
  * is inferred, so the test checks the constant, not the hardware. (4) The link error shows only while the Touch is
  * unreachable, the same rule as the web error text and the HA problem sensor; a defect that lights it while the HTTP
  * fallback works would contradict the web UI. The Touch projection test pins reachable itself; only this test pins
- * that the LED reads it. */
+ * that the LED reads it. (5) Each state has one frozen wire word for power.indicator of the web state document
+ * (products/pwr/API.md); the web page draws the header dot from that word, so a swapped word shows the wrong light. */
 #include <string.h>
 
 #include "pwr_indicator_logic.h"
@@ -106,6 +107,23 @@ static void test_colors(void)
     }
 }
 
+/* Contract: pwr_indicator_name() returns the frozen wire word of each state, and "off" for a value outside the enum.
+ * Defect it catches: a swapped or misspelled word, which the web page would draw as another light.
+ * Why no stronger test: test/host/pwr_web checks two words end to end through the state document; only this test pins
+ * every word. */
+static void test_names(void)
+{
+    CHECK(strcmp(pwr_indicator_name(PWR_IND_OFF), "off") == 0);
+    CHECK(strcmp(pwr_indicator_name(PWR_IND_RELAY_ON), "relay_on") == 0);
+    CHECK(strcmp(pwr_indicator_name(PWR_IND_LINK_ERROR), "link_error") == 0);
+    CHECK(strcmp(pwr_indicator_name(PWR_IND_HOTSPOT), "hotspot") == 0);
+    CHECK(strcmp(pwr_indicator_name(PWR_IND_BIND), "bind") == 0);
+    CHECK(strcmp(pwr_indicator_name(PWR_IND_OTA), "ota") == 0);
+    CHECK(strcmp(pwr_indicator_name(PWR_IND_ALERT), "alert") == 0);
+    CHECK(strcmp(pwr_indicator_name(PWR_IND_TRIP), "trip") == 0);
+    CHECK(strcmp(pwr_indicator_name((pwr_ind_state_t)99), "off") == 0);
+}
+
 static void test_encoding(void)
 {
     uint8_t f[PWR_IND_FRAME_BYTES];
@@ -144,6 +162,7 @@ int main(void)
 {
     RUN(test_priority);
     RUN(test_colors);
+    RUN(test_names);
     RUN(test_encoding);
     REPORT();
 }

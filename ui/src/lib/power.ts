@@ -4,9 +4,46 @@
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { cmd, loadState, refreshCfg } from '../api/http';
+import type { PwrIndicator } from '../api/types';
 
 /* Formats a nullable reading with fixed digits and a unit. Null is unavailable, never zero. */
 export const fmtVal = (v: number | null, d: number, u: string): string => (v === null ? t('unavail') : `${v.toFixed(d)} ${u}`);
+
+/* Returns the name of a protection alert word: the known alerts by name, any other word inside the generic alert name. */
+export function alertName(a: string): string {
+  return a === 'welded_relay' || a === 'meter_fail' ? t(`al_${a}`) : t('al_other', a);
+}
+
+/* Returns the tooltip and accessible name of the header status light for an indicator word. An alert names the first alert. */
+export function indLabel(k: PwrIndicator, alerts: string[]): string {
+  return k === 'alert' ? t('ind_alert', alertName(alerts[0] ?? '')) : t(`ind_${k}`);
+}
+
+/* Formats a power reading for the Power hero readout: one decimal below 100 W, whole watts from 100 W. The unit is separate. */
+export function wattsText(w: number): string {
+  /* r: the reading rounded to one decimal, which decides the format, so 99.96 W reads 100 and not 100.0. */
+  const r = Math.round(w * 10) / 10;
+  return r < 100 ? r.toFixed(1) : String(Math.round(w));
+}
+
+/* The load bar of the Power hero against the lowest configured limit: the limit in W, the load in percent of it, the bar fill in
+ * percent of its scale (1.25 times the limit, so the limit tick sits at 80%), and the tone (warn from 80%, bad from 100%). */
+export interface Load {
+  ref: number;
+  pct: number;
+  fill: number;
+  tone: '' | 'warn' | 'bad';
+}
+
+/* Returns the load bar for a power reading and the configured limits, or null without a reading or without a positive limit. */
+export function loadLevel(w: number | null, limits: (number | null)[]): Load | null {
+  /* on: the positive configured limits. */
+  const on = limits.filter((l): l is number => l !== null && l > 0);
+  if (w === null || !on.length) return null;
+  /* ref: the lowest limit, which trips first. */
+  const ref = Math.min(...on);
+  return { ref, pct: Math.round((w * 100) / ref), fill: Math.min(100, (w * 100) / (ref * 1.25)), tone: w >= ref ? 'bad' : w >= ref * 0.8 ? 'warn' : '' };
+}
 
 /* Formats whole seconds as h:mm:ss or m:ss. */
 export function fmtDur(s: number): string {

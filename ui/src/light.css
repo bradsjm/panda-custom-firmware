@@ -65,10 +65,12 @@ input[type=range]:focus-visible{outline-offset:0}
 .node .prog{position:absolute;left:10px;right:10px;bottom:4px;height:3px;border-radius:2px;background:linear-gradient(90deg,var(--text) var(--p),var(--fill-2) var(--p))}
 /* Picker node: hover, selected (accent border and soft fill, no halo) and previewed (dashed accent outline). Branch nodes keep their dashes. */
 button.node{cursor:pointer}
-button.node:hover{border-color:var(--text-3)}
+@media (hover:hover){button.node:hover{border-color:var(--text-3)}}
+button.node:active{background:var(--fill-2)}
 /* A Status lifecycle node that links to its editor on the Customize printer lights page: no underline, and the picker node hover. */
 a.node{text-decoration:none;cursor:pointer}
-a.node:hover{border-color:var(--text-3)}
+@media (hover:hover){a.node:hover{border-color:var(--text-3)}}
+a.node:active{background:var(--fill-2)}
 button.node[aria-pressed=true]{border-width:1.5px;border-color:var(--accent);background:var(--accent-fill)}
 button.node[aria-pressed=true] small{color:var(--text-2)}
 .node.pinned{outline:2px dashed var(--accent);outline-offset:4px}
@@ -87,7 +89,8 @@ button.node[aria-pressed=true] small{color:var(--text-2)}
 .themes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media (min-width:640px){.themes{grid-template-columns:repeat(4,1fr)}}
 .theme{text-align:left;padding:12px;border-radius:var(--r-lg);border:0;background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow-1),0 0 0 1px var(--line);transition:box-shadow .15s ease-out,background-color .15s ease-out}
-.theme:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}
+@media (hover:hover){.theme:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}}
+.theme:active{background:var(--fill-2)}
 /* Current theme card. The cards are action buttons, so aria-current marks the card whose theme matches the printer lights. */
 .theme[aria-current=true]{background:var(--accent-fill);box-shadow:var(--shadow-1),0 0 0 1.5px var(--accent)}
 .theme b{font:600 15px/1.25 var(--face)}.theme small{color:var(--text-3);font-size:12px;line-height:1.35}
@@ -195,7 +198,8 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .srcdetail{border-top:1px solid var(--line)}
 /* The back link above a sub-page title: a chevron and the parent page name in accent text, 44px high for touch. */
 .backlink{display:inline-flex;align-items:center;gap:4px;min-height:44px;margin:-8px 0 0 -6px;padding:0 6px;border-radius:var(--r-md);color:var(--accent-text);font-weight:600;text-decoration:none}
-.backlink:hover{background:var(--fill)}
+@media (hover:hover){.backlink:hover{background:var(--fill)}}
+.backlink:active{background:var(--fill-2)}
 /* The top row of a sub-page: the back link at the left and a page action at the right, such as Undo changes on Customize
    printer lights. Both are 44px high, so the row keeps its height when the action shows or hides. */
 .pagebar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;margin:-8px 0 0}
@@ -222,7 +226,8 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 /* The state name in the chip. */
 .chip b{font-weight:600}
 /* Chip hover, as on a picker node. */
-.chip:hover{border-color:var(--text-3)}
+@media (hover:hover){.chip:hover{border-color:var(--text-3)}}
+.chip:active{background:var(--fill-2)}
 /* Branch states keep the dashed border of their diagram nodes. */
 .chip[data-chip=paused],.chip[data-chip=error]{border-style:dashed;border-color:var(--text-4)}
 /* The picked chip: the picked node look, an accent border and the accent fill, with dashes kept on a branch chip. */
@@ -279,9 +284,12 @@ html[data-screen=plights]:has(.chiprow){scroll-padding-top:calc(var(--beacon-h,8
 .ltabs{display:flex;gap:4px;margin:0 0 16px;border-bottom:1px solid var(--line-strong)}
 /* One tab: a 44px text button in --text-2 with a --fill hover and top corners from --r-md. */
 .ltabs button{position:relative;min-height:44px;padding:0 14px;border:0;border-radius:var(--r-md) var(--r-md) 0 0;background:none;font-weight:600;color:var(--text-2);cursor:pointer;transition:background-color .15s ease-out,color .15s ease-out}
-.ltabs button:hover{background:var(--fill);color:var(--text)}
+@media (hover:hover){.ltabs button:hover{background:var(--fill);color:var(--text)}}
+.ltabs button:active{background:var(--fill-2)}
 /* The open tab: the label in --accent-text, as in the header tabs, over a 2px --accent underline that covers the hairline. */
 .ltabs button[aria-selected=true]{color:var(--accent-text)}
 .ltabs button[aria-selected=true]::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;border-radius:2px 2px 0 0;background:var(--accent)}
 /* The focus ring sits inside the tab, so the hairline and the underline do not cut it. */
 .ltabs button:focus-visible{outline-offset:-2px}
+/* The light dot of the header brand: the Beacon glow, the average LED color at the master brightness. */
+.bdot.glow{background:var(--glow);box-shadow:0 0 10px var(--glow)}

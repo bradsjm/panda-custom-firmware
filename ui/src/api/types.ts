@@ -281,6 +281,10 @@ export interface TouchLimit {
   on: boolean;
 }
 
+/* The status LED state of a power product, highest priority first in the firmware: trip, alert, ota, bind, hotspot, link_error,
+ * relay_on, off (products/pwr/API.md, power.indicator). */
+export type PwrIndicator = 'off' | 'relay_on' | 'link_error' | 'hotspot' | 'bind' | 'ota' | 'alert' | 'trip';
+
 /* The power member of a power state document (products/pwr/API.md). Null values are unavailable, never zero. */
 export interface PowerSnap {
   relay: boolean;
@@ -315,6 +319,9 @@ export interface PowerSnap {
     profile: { peak_w: number | null; above_limit_s: number; above_sustained_min: number; avg_1m_w: number | null };
   };
   relay_persist_ok: boolean;
+  /* The status LED state, which the header dot mirrors. The web state document carries it; the Home Assistant state does not. A
+   * firmware before this member omits it, for example an older image that Boot previous firmware starts under an open page. */
+  indicator?: PwrIndicator;
 }
 
 /* State document of a power product from GET /api/state and the WebSocket state message. */

@@ -25,6 +25,10 @@ import { HeaterGraph } from '../parts/HeaterGraph';
 
 /* The mode keys in physical order (amendment U16), with their LED color. */
 const KEYS = [['auto', 'hm_auto', '#3DDC84'], ['on', 'hm_on', '#FFD43B'], ['dry', 'hm_dry', '#4DABF7']] as const;
+/* The chamber scale of the hero in °C: the lowest shown value, and the highest target (breath_board.h BREATH_TARGET_MAX_C). */
+const SCALE_MIN_C = 15, SCALE_MAX_C = 60;
+/* Returns the position of a temperature on the chamber scale in percent, clamped to the scale. */
+const scalePct = (c: number): number => Math.max(0, Math.min(100, ((c - SCALE_MIN_C) * 100) / (SCALE_MAX_C - SCALE_MIN_C)));
 
 /* Returns the placeholders of a status line key. */
 function lineArgs(k: string, S: HeaterState, C: HeaterSettings): (string | number)[] {
@@ -244,7 +248,12 @@ export function Heater(): JSX.Element | null {
   };
   /* tf: the Time fact; ctx: the context line. */
   const tf = timeFact(h);
-  const ctx = h.mode === 'off' ? t('ht_ctx', modeName(h.selected)) : h.mode === 'auto' && h.material.name ? `${modeName(h.mode)} · ${clsLabel(h.material.cls)}` : modeName(h.mode);
+  /* tray: the active printer tray, or "" without one; ctx: the context line, the mode and the material, then the tray. */
+  const tray = P.tray.kind === 'ams' ? t('hp_tray_ams', (P.tray.ams ?? 0) + 1, (P.tray.slot ?? 0) + 1) : P.tray.kind === 'ext' ? t('hp_tray_ext') : '';
+  const mctx = h.mode === 'off' ? t('ht_ctx', modeName(h.selected)) : h.mode === 'auto' && h.material.name ? `${modeName(h.mode)} · ${clsLabel(h.material.cls)}` : modeName(h.mode);
+  const ctx = tray ? `${mctx} · ${tray}` : mctx;
+  /* chOk: true while the chamber reading is valid, so the scale can place it. */
+  const chOk = h.chamber.valid && h.chamber.c !== null;
   /* dryLeft: the elapsed share of a running drying timer. */
   const dryPct = h.dry.running && h.dry.total_s ? Math.round(((h.dry.total_s - (h.dry.left_s ?? 0)) * 100) / h.dry.total_s) : 0;
   /* Starts or stops drying. */
@@ -294,39 +303,52 @@ export function Heater(): JSX.Element | null {
       <h1 class="vh">{t('nav_heater')}</h1>
       {N.show.map(note)}
       {N.more ? <p class="hint" style={{ 'margin-bottom': '16px' }}>{t('ht_more', N.more)}</p> : null}
-      <div class="hhous">
-        <span class="vh" id="hmL">{t('hm_group')}</span>
-        <div role="group" aria-labelledby="hmL">
-          {KEYS.map(([m, lbl, c]) => (
-            <button key={m} type="button" class="hkey" aria-pressed={h.mode === m} aria-disabled={off || R.busy.mode ? 'true' : undefined} aria-busy={R.busy.mode ? 'true' : undefined} onClick={() => press(m)}>
-              <i class="led" aria-hidden="true" data-l={h.leds[m]} style={{ '--c': c }} /><span>{t(lbl)}</span>
-            </button>
-          ))}
+      {/* The console: the drawn panel keys docked on the hero, as one object. The mode result line sits right under the keys. */}
+      <div class="console">
+        <div class="hhous">
+          <span class="vh" id="hmL">{t('hm_group')}</span>
+          <div role="group" aria-labelledby="hmL">
+            {KEYS.map(([m, lbl, c]) => (
+              <button key={m} type="button" class="hkey" aria-pressed={h.mode === m} aria-disabled={off || R.busy.mode ? 'true' : undefined} aria-busy={R.busy.mode ? 'true' : undefined} onClick={() => press(m)}>
+                <i class="led" aria-hidden="true" data-l={h.leds[m]} style={{ '--c': c }} /><span>{t(lbl)}</span>
+              </button>
+            ))}
+          </div>
+          <button type="button" class="hkey" aria-pressed={h.mode !== 'off'} aria-disabled={off || R.busy.mode ? 'true' : undefined} aria-busy={R.busy.mode ? 'true' : undefined} onClick={power}>
+            <i class="led" aria-hidden="true" data-l={h.leds.power} style={{ '--c': '#FF5A4F' }} /><span>{t('hm_power')}</span>
+          </button>
         </div>
-        <button type="button" class="hkey" aria-pressed={h.mode !== 'off'} aria-disabled={off || R.busy.mode ? 'true' : undefined} aria-busy={R.busy.mode ? 'true' : undefined} onClick={power}>
-          <i class="led" aria-hidden="true" data-l={h.leds.power} style={{ '--c': '#FF5A4F' }} /><span>{t('hm_power')}</span>
-        </button>
-      </div>
-      <div class="hmsg"><Msg l={R.line.mode} /></div>
-      <div class="panel hero">
-        <p class="file">{ctx}</p>
-        <h2>{reach.value ? '' : `${t('last_known')} · `}{t(k.title as Key)}</h2>
-        <div class="hline" id="htLine">
-          {line}
-          {act() ? <div>{act()}</div> : null}
-          <Msg l={R.line.act} />
-        </div>
-        <div class="hrow">
-          <span class="pct" aria-describedby="htLine">{h.chamber.valid && h.chamber.c !== null ? <>{h.chamber.c.toFixed(1)}<small>°C</small></> : t('unavail')}</span>
+        <div class="panel hero">
+          <div class="hmsg"><Msg l={R.line.mode} /></div>
+          <p class="file">{ctx}</p>
+          <div class="hero-row">
+            <h2>{reach.value ? '' : `${t('last_known')} · `}{t(k.title as Key)}</h2>
+            <span class="pct" aria-describedby="htLine">{chOk ? <>{h.chamber.c!.toFixed(1)}<small>°C</small></> : t('unavail')}</span>
+          </div>
+          <div class="hline" id="htLine">
+            {line}
+            {act() ? <div>{act()}</div> : null}
+            <Msg l={R.line.act} />
+          </div>
+          {/* The chamber scale from 15 to 60 °C repeats the readout and the target for the eye only: a --heat fill while the heater
+            * runs, and a tick at the target. */}
+          {chOk
+            ? (
+              <div class="hscale" aria-hidden="true">
+                <span data-on={h.heater_on ? '' : undefined} style={{ '--p': `${scalePct(h.chamber.c!)}%` }} />
+                {h.target.eff_c === null ? null : <i style={{ left: `${scalePct(h.target.eff_c)}%` }} />}
+              </div>
+            )
+            : null}
           <span class="htgt">{h.target.eff_c === null ? t('ht_tg_none') : t('target', h.target.eff_c)}</span>
+          <dl class="facts">
+            <div><dt>{t('ht_f_el')}</dt><dd>{h.element.valid ? fmtC(h.element.c) : t('unavail')}</dd></div>
+            <div><dt>{t('ht_f_heat')}</dt><dd><i class="fdot" data-k="heat" data-on={h.heater_on ? '' : undefined} />{t(h.heater_on ? 'on' : 'off')}</dd></div>
+            <div><dt>{t('ht_f_air')}</dt><dd><i class="fdot" data-k="air" data-on={h.blower_on ? '' : undefined} />{t(h.blower_on ? 'on' : 'off')}</dd></div>
+            {tf ? <div><dt>{t(tf[0])}</dt><dd>{tf[1]}</dd></div> : null}
+          </dl>
+          <PrinterDataRow S={S} cls="connrow" />
         </div>
-        <dl class="facts">
-          <div><dt>{t('ht_f_el')}</dt><dd>{h.element.valid ? fmtC(h.element.c) : t('unavail')}</dd></div>
-          <div><dt>{t('ht_f_heat')}</dt><dd>{t(h.heater_on ? 'on' : 'off')}</dd></div>
-          <div><dt>{t('ht_f_air')}</dt><dd>{t(h.blower_on ? 'on' : 'off')}</dd></div>
-          {tf ? <div><dt>{t(tf[0])}</dt><dd>{tf[1]}</dd></div> : null}
-        </dl>
-        <PrinterDataRow S={S} cls="connrow" />
       </div>
       <div class="vh" aria-live="polite">{ann}</div>
       {h.mode === 'dry' || h.selected === 'dry' && h.mode === 'off'

@@ -46,6 +46,12 @@ typedef struct {
 
 /** Returns the state to show for a snapshot. hotspot is true while the hotspot runs and the station is not connected. */
 pwr_ind_state_t pwr_indicator_state(const pwr_snapshot_t *s, bool hotspot);
+/**
+ * Returns the wire word of a state for power.indicator of the web state document: "off", "relay_on", "link_error",
+ * "hotspot", "bind", "ota", "alert", or "trip". The words are frozen API (products/pwr/API.md). A value outside the enum
+ * returns "off".
+ */
+const char *pwr_indicator_name(pwr_ind_state_t state);
 /** Returns the colour of a state at now_ms: the blink and pulse phases follow the clock. Steady states ignore it. */
 pwr_ind_rgb_t pwr_indicator_color(pwr_ind_state_t state, uint32_t now_ms);
 /**

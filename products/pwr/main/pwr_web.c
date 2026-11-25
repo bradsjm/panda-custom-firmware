@@ -23,6 +23,7 @@
 #include "pd_web_internal.h"
 #include "pwr_control.h"
 #include "pwr_history.h"
+#include "pwr_indicator_logic.h"
 #include "pwr_touch_logic.h"
 
 /** Largest JSON body of GET /api/power/history: 60 entries of "6553.4," plus the fixed members. */
@@ -253,12 +254,28 @@ void pd_ext_state_capture(pd_ext_state_capture_t *out)
     pwr_control_snapshot(&out->power);
 }
 
-/** Appends the power members to the state document. The power family has no printer object. */
-bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture, int64_t now_us)
+/**
+ * Appends the power members to the state document. The power family has no printer object. The web document also gets
+ * power.indicator as the last member of power: the status LED state of the snapshot, from the same priority function and
+ * the same hotspot rule as the LED driver (pwr_indicator.c). net is the network status that the core uses for the wifi member
+ * of the same document, so the indicator and wifi agree. The Home Assistant state topic uses pwr_state_add_json() alone, so it
+ * does not carry the indicator.
+ */
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, const pd_net_status_t *net,
+                       pd_ext_state_capture_t *capture, int64_t now_us)
 {
+    cJSON *power; /* The power object that pwr_state_add_json() added. */
+
     (void)settings;
     (void)now_us;
-    return pwr_state_add_json(root, &capture->power);
+    if (!pwr_state_add_json(root, &capture->power)) {
+        return false;
+    }
+    power = cJSON_GetObjectItemCaseSensitive(root, "power");
+    return power != NULL &&
+           cJSON_AddStringToObject(power, "indicator",
+                                   pwr_indicator_name(pwr_indicator_state(&capture->power,
+                                                                          net->ap_on && !net->sta_connected))) != NULL;
 }
 
 /** Appends the power members of the features object to the /api/info document. */

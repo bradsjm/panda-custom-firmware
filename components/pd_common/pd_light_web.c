@@ -201,9 +201,14 @@ static bool state_light_json(cJSON *root, const pd_settings_t *settings, pd_ext_
     return true;
 }
 
-/** Appends the printer object first and then the light object to the state document. Returns false on a fatal allocation failure. */
-bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture, int64_t now_us)
+/**
+ * Appends the printer object first and then the light object to the state document. The light members do not read the network
+ * status. Returns false on a fatal allocation failure.
+ */
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, const pd_net_status_t *net,
+                       pd_ext_state_capture_t *capture, int64_t now_us)
 {
+    (void)net;
     if (!state_printer_json(root, settings, capture, now_us)) {
         return false;
     }

@@ -179,8 +179,11 @@ void pd_ext_state_capture(pd_ext_state_capture_t *out)
     }
 }
 
-bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture, int64_t now_us)
+/** Appends the printer object and the heater members to the state document. The heater members do not read the network status. */
+bool pd_ext_state_json(cJSON *root, const pd_settings_t *settings, const pd_net_status_t *net,
+                       pd_ext_state_capture_t *capture, int64_t now_us)
 {
+    (void)net;
     if (root == NULL || settings == NULL || capture == NULL) {
         return false;
     }
