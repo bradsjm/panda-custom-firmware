@@ -267,19 +267,33 @@ input[role=switch]:disabled{opacity:.45;cursor:not-allowed}
 .stepper button:active:not(:disabled){background:var(--fill-2)}
 .stepper output{min-width:40px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
 
-/* Choice rows: printer-data source, Wi-Fi networks and found printers. Selected: an accent bar and the soft accent fill. */
-.choice{display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px;border:0;background:none;text-align:left;cursor:pointer;min-height:56px;color:inherit;transition:background-color .15s ease-out}
+/* Choice rows: printer-data source, What the bar shows, Wi-Fi networks, and found printers. A variation of the stacked radio list
+   pattern of codefronts.com (MIT): the rows stack in one panel with hairline dividers; the selected row takes the soft accent fill
+   and a 3px --accent rail that scales in from its middle (.3s, a gliding ease-out), and the dot of its radio springs in. */
+.choice{position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px;border:0;background:none;text-align:left;cursor:pointer;min-height:56px;color:inherit;transition:background-color .15s ease-out}
+.choice::before{content:"";position:absolute;top:0;bottom:0;left:0;width:3px;background:var(--accent);transform:scaleY(0);transition:transform .3s cubic-bezier(.22,1,.36,1)}
+.choice:is([aria-pressed=true],:has(input:checked))::before{transform:none}
+/* The focus ring of a row sits inside it, so the panel edge and the next row do not cut it. A radio row moves the ring from the radio
+   to the row; without :has() the radio keeps its own ring. */
+.choice:focus-visible,.choice:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+.choice:has(input:focus-visible) input{outline:none}
 .choice+.choice{border-top:1px solid var(--line)}
 @media (hover:hover){.choice:hover{background:var(--fill)}}
 .choice:active{background:var(--fill-2)}
-.choice[aria-pressed=true],.choice:has(input:checked){background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+.choice[aria-pressed=true],.choice:has(input:checked){background:var(--accent-soft)}
 .choice[aria-pressed=true] small,.choice:has(input:checked) small{color:var(--text-2)}
 .panel>.choice:first-child,.panel>.srcs:first-child>.choice:first-of-type,.panel>:first-child>.srcs>.choice:first-of-type{border-top-left-radius:var(--r-lg);border-top-right-radius:var(--r-lg)}
 .panel>.choice:last-child,.panel>.srcs:last-child>.choice:last-of-type{border-bottom-left-radius:var(--r-lg);border-bottom-right-radius:var(--r-lg)}
 .choice .grow{flex:1;min-width:0}
 .choice b{font-weight:600}
 .choice small{display:block;color:var(--text-3);font-size:13px}
-.choice input[type=radio]{width:20px;height:20px;margin:0;flex:none}
+/* The radio: a 20px ring in --text-3 (3:1 or more on the row) that turns --accent when checked, with a 10px --accent dot that springs
+   in. Forced colors keep the native radio. */
+.choice input[type=radio]{appearance:none;display:grid;place-items:center;width:20px;height:20px;margin:0;flex:none;border:2px solid var(--text-3);border-radius:50%;background:var(--panel);cursor:pointer;transition:border-color .15s ease-out}
+.choice input[type=radio]::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--accent);transform:scale(0);transition:transform .3s cubic-bezier(.34,1.56,.64,1)}
+.choice input[type=radio]:checked{border-color:var(--accent)}
+.choice input[type=radio]:checked::before{transform:none}
+@media (forced-colors:active){.choice input[type=radio]{appearance:auto}.choice input[type=radio]::before{content:none}}
 /* Wi-Fi network rows put the signal bars in the 20px icon column, centered, so they align with the row icons under them. */
 .choice>.sig{flex:none;width:20px;justify-content:center}
 /* Code block and the automation help. */
