@@ -104,6 +104,9 @@ export function App(): JSX.Element {
   }, [screen.value]);
   useEffect(() => {
     document.documentElement.lang = lang.value === 'zh' ? 'zh-CN' : 'en';
+    /* The state words of every switch track (style.css input[role=switch]::before), from the on and off copy keys. */
+    document.documentElement.style.setProperty('--sw-on', JSON.stringify(t('on')));
+    document.documentElement.style.setProperty('--sw-off', JSON.stringify(t('off')));
   }, [lang.value]);
   useEffect(() => {
     themeMeta.content = scheme.value === 'system' ? 'light dark' : scheme.value;

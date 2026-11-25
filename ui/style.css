@@ -157,11 +157,24 @@ select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='ht
 input::placeholder{color:var(--text-3);opacity:1}
 input[aria-invalid=true]{border-color:var(--bad)}
 .pw,.field>.pw{display:flex;gap:8px;margin:0}.pw input{flex:1;min-width:0}
-/* Switch: off is a gray track with a panel thumb (a mid-gray thumb in dark, so it does not sink into the track), on is the accent track with a white thumb. */
-input[role=switch]{appearance:none;flex:none;width:48px;height:28px;border-radius:999px;background:var(--fill-2);border:1px solid var(--line-strong);position:relative;cursor:pointer;transition:background-color .18s ease-out,border-color .18s ease-out;margin:0}
-input[role=switch]::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:var(--thumb);box-shadow:0 1px 3px rgb(17 24 39/.25),0 0 0 .5px rgb(17 24 39/.12);transition:transform .18s ease-out,background-color .18s ease-out}
+/* Switch: the on/off text switch pattern (codefronts.com, MIT). A 64 by 32px pill track that spells its state: the word sits in the
+   free half of the track, and the 26px thumb covers the other half. Off is --text-2 on --fill-2 with a --thumb thumb (mid gray in dark,
+   so it does not sink into the track); on is --on-accent on --accent with a white thumb. The thumb slides 32px with a slight overshoot,
+   and on each change the new word fades and slides 6px in, because the off and on words use different keyframe names. The words come
+   from the on and off copy keys through --sw-on and --sw-off (app.tsx). */
+input[role=switch]{appearance:none;flex:none;width:64px;height:32px;border-radius:999px;background:var(--fill-2);border:1px solid var(--line-strong);position:relative;cursor:pointer;transition:background-color .3s ease-out,border-color .3s ease-out;margin:0}
+input[role=switch]::after{content:"";position:absolute;top:2px;left:2px;width:26px;height:26px;border-radius:50%;background:var(--thumb);box-shadow:0 2px 6px rgb(17 24 39/.3),0 0 0 .5px rgb(17 24 39/.12);transition:transform .3s cubic-bezier(.25,.9,.3,1.1),background-color .3s ease-out}
+/* The state word in the free half of the track: at the right while off, at the left while on. */
+input[role=switch]::before{content:var(--sw-off,"");position:absolute;top:0;bottom:0;right:0;width:calc(100% - 30px);display:flex;align-items:center;justify-content:center;font:700 12px/1 var(--face);color:var(--text-2);pointer-events:none;animation:swOff .3s ease-out}
+input[role=switch]:checked::before{content:var(--sw-on,"");right:auto;left:0;color:var(--on-accent);animation:swOn .3s ease-out}
+@keyframes swOff{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+@keyframes swOn{from{opacity:0;transform:translateX(6px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){input[role=switch]::before{animation:none}}
+/* The word repeats the checked state that the switch role already speaks, so an empty alternative text hides it from screen readers.
+   A browser without that syntax keeps the plain word, because the rule sits in @supports. */
+@supports (content:"x" / ""){input[role=switch]::before{content:var(--sw-off,"") / ""}input[role=switch]:checked::before{content:var(--sw-on,"") / ""}}
 input[role=switch]:checked{background:var(--accent);border-color:var(--accent)}
-input[role=switch]:checked::after{transform:translateX(20px);background:#FFFFFF}
+input[role=switch]:checked::after{transform:translateX(32px);background:#FFFFFF}
 @media (hover:hover){input[role=switch]:hover{border-color:var(--text-4)}}
 @media (hover:hover){input[role=switch]:checked:hover{background:var(--accent-hover);border-color:var(--accent-hover)}}
 /* A disabled switch: dimmed like a disabled button, with no hover change. Its row hint says why. */
