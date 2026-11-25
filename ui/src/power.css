@@ -1,0 +1,17 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/* Power-only styles: the meter reading, its facts, and the 60 s power graph of the Power page. The app shell injects this sheet
+   in the power build only, so the light and heater builds do not carry it. The tokens and shared parts stay in ui/style.css. */
+/* The main power reading in a meter row: 26px weight 600 tabular numbers. */
+.pwbig{display:block;font:600 26px/1.2 var(--face);font-variant-numeric:tabular-nums}
+/* The meter facts grid inside a panel, under the power reading. */
+.pwfacts{margin:0;padding:4px 16px 16px}
+/* The power graph under the power reading: the y-axis top label, a 72px plot between a dashed top line and a solid 0 W baseline, then
+   the time labels of the 60 s x-axis. The plot stretches to the panel width, so the line keeps a 2px stroke at any width. */
+.pwgraph{padding:0 16px 12px}
+.pwgraph .plot{position:relative}
+.pwgraph svg{display:block;width:100%;height:72px;overflow:visible;border-top:1px dashed var(--line-strong);border-bottom:1px solid var(--line-strong)}
+.pwgraph .gline{fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.pwgraph .garea{fill:var(--accent-soft)}

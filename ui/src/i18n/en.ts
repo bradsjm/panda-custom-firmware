@@ -417,8 +417,15 @@ export const en = {
   dev_off_p_heater: 'Last state {0}. Controls return when the device answers.',
   /* The value of the collapsed Home Assistant entity list. */
   ha_ents_n: '{0} entities',
-  /* Light-only copy (UI contract 13.2): the heater build drops it; the light and power builds and the unit tests keep it. */
-  ...(typeof __PD_FAMILY__ === 'undefined' || __PD_FAMILY__ !== 'heater'
+  /* Home Assistant setup copy of the light and power wizards. */
+  ha_connecting: 'Connecting to the broker…',
+  ha_cant: 'Can\'t reach the broker. Check the address and that the Mosquitto add-on is running.',
+  chk_ha_addr: 'The broker address and port match the Mosquitto add-on in Home Assistant.',
+  chk_ha_run: 'The Mosquitto add-on is running in Home Assistant.',
+  chk_ha_user: 'The broker user name and password match a Home Assistant user with broker access.',
+  chk_ha_lan: 'The light bar is on the same network as Home Assistant.',
+  /* Light-only copy: only the light build and the unit tests keep it; Vite drops it from the power and heater builds. */
+  ...(typeof __PD_FAMILY__ === 'undefined' || __PD_FAMILY__ === 'light'
     ? {
       conn_lost: 'Can\'t reach the light bar',
       conn_lost_ring: 'Can\'t reach the device',
@@ -770,15 +777,9 @@ export const en = {
       su_magenta_h_ring: 'The ring breathes magenta when the printer is offline, sends no updates, or refuses the access code.',
       su_ha_help: 'Home Assistant sends printer updates to the light bar. This requires the MQTT broker in Home Assistant and one automation. The automation sends an update on each print state change and every 30 s.',
       su_ha_help_ring: 'Home Assistant sends printer updates to the device. This requires the MQTT broker in Home Assistant and one automation. The automation sends an update on each print state change and every 30 s.',
-      ha_connecting: 'Connecting to the broker…',
-      ha_cant: 'Can\'t reach the broker. Check the address and that the Mosquitto add-on is running.',
       ha_wait_status: 'Connected to the broker. Waiting for the first update from the automation…',
       ha_got: 'Update received. The printer is {0}.',
       ha_nostat: 'No update yet. Add the automation in Home Assistant now, or continue and add it later.',
-      chk_ha_addr: 'The broker address and port match the Mosquitto add-on in Home Assistant.',
-      chk_ha_run: 'The Mosquitto add-on is running in Home Assistant.',
-      chk_ha_user: 'The broker user name and password match a Home Assistant user with broker access.',
-      chk_ha_lan: 'The light bar is on the same network as Home Assistant.',
       chk_ha_lan_ring: 'The device is on the same network as Home Assistant.',
       su_none_t: 'The bar shows the custom color or music',
       su_none_t_ring: 'The ring shows the custom color',
@@ -821,6 +822,11 @@ export const en = {
       fw_ha_id: 'Device id not ready',
       fw_ha_offline: 'Wi-Fi not connected',
       fw_ha_start: 'Broker client could not start',
+    }
+    : {}),
+  /* Power-only copy: only the power build and the unit tests keep it; Vite drops it from the light and heater builds. */
+  ...(typeof __PD_FAMILY__ === 'undefined' || __PD_FAMILY__ === 'power'
+    ? {
       ha_state_topic: 'State topic',
       pw_outputs: 'Outputs',
       pw_relay: 'Relay',

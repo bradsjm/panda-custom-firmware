@@ -413,8 +413,15 @@ export const zh: Partial<Record<Key, string>> = {
   dev_off_p_power: '最后状态：{0}。设备响应前命令无法执行。',
   dev_off_p_heater: '最后状态：{0}。设备响应后恢复控制。',
   ha_ents_n: '{0} 个实体',
-  /* Light-only copy (UI contract 13.2): the heater build drops it; the light and power builds and the unit tests keep it. */
-  ...(typeof __PD_FAMILY__ === 'undefined' || __PD_FAMILY__ !== 'heater'
+  /* Home Assistant setup copy of the light and power wizards. */
+  ha_connecting: '正在连接代理…',
+  ha_cant: '无法连接代理。请检查地址，并确认 Mosquitto 加载项在运行。',
+  chk_ha_addr: '代理地址和端口与 Home Assistant 中的 Mosquitto 加载项一致。',
+  chk_ha_run: 'Home Assistant 中的 Mosquitto 加载项正在运行。',
+  chk_ha_user: '代理用户名和密码与可访问代理的 Home Assistant 用户一致。',
+  chk_ha_lan: '灯条与 Home Assistant 在同一网络。',
+  /* Light-only copy: only the light build and the unit tests keep it. */
+  ...(typeof __PD_FAMILY__ === 'undefined' || __PD_FAMILY__ === 'light'
     ? {
       conn_lost: '无法连接灯条',
       conn_lost_ring: '无法连接设备',
@@ -765,15 +772,9 @@ export const zh: Partial<Record<Key, string>> = {
       su_magenta_h_ring: '打印机离线、无更新或拒绝访问码时，灯环以洋红色呼吸。',
       su_ha_help: 'Home Assistant 将打印机更新发送给灯条。你需要 Home Assistant 中的 MQTT 代理和一个小的自动化。自动化在打印状态变化时以及每 30 秒发送一次更新。',
       su_ha_help_ring: 'Home Assistant 将打印机更新发送给设备。你需要 Home Assistant 中的 MQTT 代理和一个小的自动化。自动化在打印状态变化时以及每 30 秒发送一次更新。',
-      ha_connecting: '正在连接代理…',
-      ha_cant: '无法连接代理。请检查地址，并确认 Mosquitto 加载项在运行。',
       ha_wait_status: '已连接代理，正在等待自动化发送的第一次更新…',
       ha_got: '已收到更新。打印机：{0}。',
       ha_nostat: '暂无更新。请在 Home Assistant 中添加自动化。你可以继续，灯条稍后会收到更新。',
-      chk_ha_addr: '代理地址和端口与 Home Assistant 中的 Mosquitto 加载项一致。',
-      chk_ha_run: 'Home Assistant 中的 Mosquitto 加载项正在运行。',
-      chk_ha_user: '代理用户名和密码与可访问代理的 Home Assistant 用户一致。',
-      chk_ha_lan: '灯条与 Home Assistant 在同一网络。',
       chk_ha_lan_ring: '设备与 Home Assistant 在同一网络。',
       su_none_t: '灯条显示“自定义颜色”或音乐',
       su_none_t_ring: '灯环显示“自定义颜色”',
@@ -816,6 +817,11 @@ export const zh: Partial<Record<Key, string>> = {
       fw_ha_id: '设备 ID 未就绪',
       fw_ha_offline: 'Wi-Fi 未连接',
       fw_ha_start: '代理客户端无法启动',
+    }
+    : {}),
+  /* Power-only copy: only the power build and the unit tests keep it. */
+  ...(typeof __PD_FAMILY__ === 'undefined' || __PD_FAMILY__ === 'power'
+    ? {
       ha_state_topic: '状态主题',
       pw_outputs: '输出',
       pw_relay: '继电器',

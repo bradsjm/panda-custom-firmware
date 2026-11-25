@@ -6,6 +6,8 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import heaterCss from './heater.css?inline';
+import lightCss from './light.css?inline';
+import powerCss from './power.css?inline';
 import { lang, t, type Key } from './i18n';
 import { cfg, devSection, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
 import {
@@ -163,6 +165,10 @@ export function App(): JSX.Element {
           <Icon i={dark ? sun : moon} />
         </button>
       </header>
+      {/* The light sheet loads once for every light page; the power and heater builds drop it. */}
+      {__PD_FAMILY__ === 'light' && fam === 'light' ? <style>{lightCss}</style> : null}
+      {/* The power sheet loads once for every power page; the light and heater builds drop it. */}
+      {__PD_FAMILY__ === 'power' && fam === 'power' ? <style>{powerCss}</style> : null}
       {__PD_FAMILY__ === 'light' && fam === 'light' ? <Beacon /> : null}
       {/* The heater sheet loads once for every heater page; the light and power builds drop it. */}
       {__PD_FAMILY__ === 'heater' && fam === 'heater' ? <style>{heaterCss}</style> : null}

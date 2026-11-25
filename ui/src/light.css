@@ -1,0 +1,287 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/* Light-only styles: the Beacon, the lifecycle diagram, the theme cards, the light editors, the music block, the chip row of
+   Customize printer lights, the ring and logo drawings, and the light setup rows. The app shell injects this sheet in the light
+   build only, so the power and heater builds do not carry it. The tokens and shared parts stay in ui/style.css. */
+/* Signature: the Beacon, a drawn copy of the physical bar with its glow. The sticky band is the only translucent surface. */
+.beacon{position:sticky;top:0;z-index:10;padding:10px 16px;background:color-mix(in srgb,var(--canvas) 85%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+/* The housing stays dark in both themes, with a cool neutral body and a frosted highlight. */
+.housing{position:relative;max-width:848px;margin:0 auto;height:32px;border-radius:16px;padding:8px 16px;background:linear-gradient(#2B2E33,#121316 60%);
+ box-shadow:0 0 0 1px rgb(0 0 0/.5),0 10px 30px -8px var(--glow);transition:box-shadow .4s}
+.housing::after{content:"";position:absolute;inset:6px 12px;border-radius:10px;background:linear-gradient(rgb(255 255 255/.12),rgb(255 255 255/0) 55%);pointer-events:none}
+.strip{display:flex;gap:3px;height:100%}
+.strip i{flex:1;border-radius:3px;background:var(--c,#050505);box-shadow:0 0 9px 1px var(--c,transparent)}
+/* Caption under the bar, with the preview pill. The live part (.caplive) holds the status pills and the hidden announcements, so
+   the preview countdown beside it is not announced each second. */
+.cap{max-width:848px;margin:8px auto 0;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:13px;color:var(--text-3);min-height:28px}
+/* The caption body: the Now showing text, then the live part with the pills. It takes the free width beside the preview pill. */
+.capmain{flex:1 1 auto;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+/* The live part: the connection pill, the save status, and the hidden announcements. It takes the rest of the caption line, so
+   the save status can sit at its right edge. The shown Now showing text stays outside it (Beacon.tsx). */
+.caplive{flex:1 1 auto;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.cap b{color:var(--text);font-size:14px;font-weight:600}
+.pinpill{margin-left:auto;display:inline-flex;align-items:center;gap:8px;padding:2px 3px 2px 12px;border-radius:999px;background:var(--panel);border:1px dashed var(--accent);color:var(--text);font-weight:600;white-space:nowrap}
+/* Stop is 21.5px high, so the pill fits the 28px caption line and the band keeps its height when the pill shows. The ::after gives the hit area. */
+.pinpill button{position:relative;border:0;background:var(--text);color:var(--on-text);border-radius:999px;padding:1px 10px;cursor:pointer;font-size:13px;font-weight:600}
+/* The Stop hit area: 44px high and at least 44px wide around the small pill. It overflows the caption, so the band keeps its height. */
+.pinpill button::after{content:"";position:absolute;left:50%;top:50%;width:100%;min-width:44px;height:44px;transform:translate(-50%,-50%)}
+/* Range: a 44px hit area that takes 34px of layout space. It rises only 2px into the 6px gap under its label, so the focus ring
+   (outline-offset 0 below) ends 2px under the label text instead of covering it. */
+input[type=range]{width:100%;height:44px;margin:-2px 0 -8px}
+/* The range focus ring hugs the 44px hit area: the 2px default offset would reach into the label row above. */
+input[type=range]:focus-visible{outline-offset:0}
+/* Print lifecycle diagram (from option B). Phone: vertical spine with a side branch. Wide: a row with a fork.
+   Heating joins the main spine between Preparing and Printing; Paused and Error keep their branches. */
+.lifewrap{container-type:inline-size;padding:16px}
+/* The spine: each row takes the height of its own content, so a short node leaves no empty space. Printing and Paused share
+   row 4 and stretch to one height. The DOM order (Lifecycle.tsx) is Idle, Preparing, Heating, Printing, Paused, Error,
+   Finished, which is the reading order of the spine. */
+.life{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr);grid-template-rows:auto;
+ grid-template-areas:"idle . ." "preparing . ." "heating . ." "printing fork paused" ". fork error" "finished . ."}
+.life::before{content:"";position:absolute;left:calc((100% - 24px)/4);top:24px;bottom:24px;border-left:2px solid var(--line-strong)}
+.fork{grid-area:fork;width:100%;height:100%;overflow:visible;fill:none;stroke:var(--line-strong);stroke-width:2;stroke-dasharray:4 3}
+.fork path{vector-effect:non-scaling-stroke}
+.fork.wide{display:none}
+/* Node: an opaque panel card, so the spine does not show through. Branch states have dashed borders. */
+.node{position:relative;z-index:1;display:grid;gap:6px;align-content:start;margin:6px 0;padding:9px 10px 10px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1);text-align:left;min-width:0;font:inherit;color:inherit;transition:border-color .15s ease-out,background-color .15s ease-out}
+.node[data-node=idle]{grid-area:idle}.node[data-node=preparing]{grid-area:preparing}.node[data-node=heating]{grid-area:heating}
+.node[data-node=printing]{grid-area:printing}
+.node[data-node=paused]{grid-area:paused}.node[data-node=error]{grid-area:error}.node[data-node=finished]{grid-area:finished}
+.node[data-node=paused],.node[data-node=error]{border-style:dashed;border-color:var(--text-4)}
+/* The node head: the state name and the Now tag. When both do not fit, as in a 116px spine node at 320px, the tag moves to a second
+   line, so the state name is never cut. */
+.nh{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.nh b{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The node summary (effect and brightness) wraps to two lines, so a long effect name stays readable; a longer text ends with an ellipsis. */
+.node small{font-size:12px;color:var(--text-3);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.node .mini{height:11px;padding:2px 4px}
+/* NOW: an accent tag over the panel color, an accent border and a 3px soft halo around the node. Branch nodes keep their dashes. */
+.nowtag{margin-left:auto;font-size:12px;line-height:18px;font-weight:600;padding:0 8px;border-radius:999px;background:var(--accent-fill);color:var(--accent-text);flex:none}
+.node.now{border-width:1.5px;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+/* Print progress of the Printing node: a 3px track inside the node padding, clear of the border.
+ * The filled part uses --text and the rest uses --fill-2, as the hero progress track does. */
+.node .prog{position:absolute;left:10px;right:10px;bottom:4px;height:3px;border-radius:2px;background:linear-gradient(90deg,var(--text) var(--p),var(--fill-2) var(--p))}
+/* Picker node: hover, selected (accent border and soft fill, no halo) and previewed (dashed accent outline). Branch nodes keep their dashes. */
+button.node{cursor:pointer}
+button.node:hover{border-color:var(--text-3)}
+/* A Status lifecycle node that links to its editor on the Customize printer lights page: no underline, and the picker node hover. */
+a.node{text-decoration:none;cursor:pointer}
+a.node:hover{border-color:var(--text-3)}
+button.node[aria-pressed=true]{border-width:1.5px;border-color:var(--accent);background:var(--accent-fill)}
+button.node[aria-pressed=true] small{color:var(--text-2)}
+.node.pinned{outline:2px dashed var(--accent);outline-offset:4px}
+.lifenote{padding:0 16px 14px;margin-top:-4px}
+@container (min-width:560px){
+ /* Wide: the nodes of one row share one height, the tallest node of that row; the main row and the branch row size apart.
+    The focus order runs along the main row to Printing, down its fork to Paused and Error, then back up to Finished. */
+ .life{grid-template-columns:repeat(10,minmax(0,1fr));grid-template-rows:auto 22px auto;
+  grid-template-areas:"idle idle preparing preparing heating heating printing printing finished finished" ". . . . . fork fork fork fork ." ". . . . . paused paused error error ."}
+ .life::before{left:10%;right:10%;top:21px;bottom:auto;border-left:0;border-top:2px solid var(--line-strong)}
+ .node{margin:0 8px}
+ .fork.wide{display:block}.fork.narrow{display:none}
+}
+/* Lights: theme cards with live previews of three states (Idle, Printing, Error). Selected: a 1.5px accent ring and the soft accent fill. */
+/* Phone: two columns of the four theme cards. From 640px: one row of four cards. */
+.themes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (min-width:640px){.themes{grid-template-columns:repeat(4,1fr)}}
+.theme{text-align:left;padding:12px;border-radius:var(--r-lg);border:0;background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow-1),0 0 0 1px var(--line);transition:box-shadow .15s ease-out,background-color .15s ease-out}
+.theme:hover{box-shadow:var(--shadow-1),0 0 0 1px var(--line-strong)}
+/* Current theme card. The cards are action buttons, so aria-current marks the card whose theme matches the printer lights. */
+.theme[aria-current=true]{background:var(--accent-fill);box-shadow:var(--shadow-1),0 0 0 1.5px var(--accent)}
+.theme b{font:600 15px/1.25 var(--face)}.theme small{color:var(--text-3);font-size:12px;line-height:1.35}
+/* Description on the current theme card. It uses --text-2 on the accent fill. */
+.theme[aria-current=true] small{color:var(--text-2)}
+/* Mini strip: a small dark copy of the bar. */
+.mini{display:flex;gap:2px;height:12px;padding:3px 5px;border-radius:var(--r-sm);background:#121316}
+.mini i{flex:1;border-radius:2px;background:var(--c,#050505)}
+/* Theme card state previews: three rows of a preview and its state name (Idle, Printing, Error). */
+.thst{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 8px}
+/* A theme card mini strip: 10 LEDs with tighter gaps, so it fits a 2-column phone card at 320px. */
+.thst .mini{height:10px;padding:2px 3px;gap:1px}
+/* The state name stays on one line; .theme small gives 12px --text-3, and --text-2 on a selected card. */
+.thst small{line-height:16px;white-space:nowrap}
+/* Ring product: a 28px ring left of each state name. */
+.thst.ringst{grid-template-columns:28px minmax(0,1fr)}
+/* State editor and its form grid. */
+.editor{border-top:1px solid var(--line);padding:16px}
+.edhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:12px}
+.edhead h3{font:600 17px/1.25 var(--face)}
+.form2{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+.form2 .full{grid-column:1/-1}
+@media (max-width:420px){.form2{grid-template-columns:1fr}}
+/* Color input: a 44px swatch in an input frame. */
+.color{display:flex;gap:8px;align-items:center}
+input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);border-radius:var(--r-md);padding:3px;background:var(--panel);cursor:pointer}
+.inrow{display:flex;align-items:center;gap:12px;padding:4px 0}
+.inrow .grow{flex:1;min-width:0}
+.srcs{border:0;margin:0;padding:0;min-width:0}
+/* The Setup step 3 disclosure that holds the other light data sources under the direct printer choice. */
+.setup details.srcmore{margin-top:16px}
+/* The summary keeps the native marker and is 44px high for touch: 22.5px of text plus 11px above and below. */
+.setup details.srcmore>summary{cursor:pointer;padding:11px 4px;font-weight:600;color:var(--text-2)}
+/* The source rows panel sits close under its summary. */
+.setup details.srcmore>.panel{margin-top:4px}
+/* A one-line consequence hint right above the navigation row, such as the Set up Wi-Fi later hint. */
+.navhint{margin:24px 4px 0}
+/* The navigation row under a consequence hint sits close to it. */
+.navhint+.navrow{margin-top:8px}
+/* Live frame easing: the LEDs fade between frames. */
+.strip i{transition:background-color .45s linear,box-shadow .45s linear}
+/* Connection pill: shows a lost live link next to the caption. */
+.connpill{margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;background:var(--warn-soft);color:var(--warn-text);font-weight:600;white-space:nowrap}
+.connpill .ic{width:16px;height:16px}
+.warnchip{display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:600;color:var(--warn-text)}
+.warnchip .ic{width:16px;height:16px}
+/* Setup step 4 rows keep the dot and Change on the label line. The result text wraps in the remaining width instead. */
+.row.sumrow{flex-wrap:nowrap}.row.sumrow .grow{min-width:0}
+.row.sumrow.fail{flex-wrap:wrap}.row.sumrow.fail .grow{min-width:55%}
+/* A failed step 4 row shows its result in the bad text color. */
+.row.sumrow small.sumbad{color:var(--bad-text)}
+/* Now showing: a row with a small label, the source and effect, the reason, and an optional Stop button. */
+.nowrow{align-items:flex-start;flex-wrap:wrap}
+.nowrow>.ic{margin-top:2px}
+.nowrow .btn{margin-left:auto;align-self:center}
+/* The Now showing label: a small group-label style line above the source. */
+.nowlbl{display:block;font-size:13px;font-weight:600;color:var(--text-3)}
+/* The connection title line of the Status page: bold text over secondary text. */
+.nowline{display:block;color:var(--text-2)}
+.nowline b{color:var(--text)}
+/* Save status pill: plain text with an icon next to the caption. Saved is a confirmed good outcome, so it is green. */
+.savepill{display:inline-flex;align-items:center;gap:6px;padding:2px 0;font-weight:600;white-space:nowrap;color:var(--text-3)}
+.savepill .ic{width:16px;height:16px}
+.savepill[data-state=saved]{color:var(--ok-text)}
+.savepill[data-state=failed]{color:var(--bad-text)}
+/* The save status pill moves to the right edge unless the connection pill already took it. */
+.caplive>.savepill{margin-left:auto}
+.connpill:not([hidden])+.savepill{margin-left:8px}
+/* Below 360px the save status shows only its icon, and the live part always keeps a 16px slot for it. The status then never wraps
+   the caption to a second line, so the band and the page under it keep their place during a save. The words stay for screen readers. */
+@media (max-width:359px){.caplive{min-width:16px}.savepill>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
+/* A panel block that holds a wide segmented control and its hint. */
+.segrow{padding:12px 16px}
+/* A hint that carries a state, in secondary text. */
+.hint.strong{color:var(--text-2)}
+/* The mini preview strip at the top of an editor. */
+.mini.edstrip{margin-bottom:12px}
+/* An editor that starts its panel needs no top hairline. */
+.panel>.editor:first-child{border-top:0}
+/* The music block inside a panel after other content starts with a hairline. */
+.panel>*+.musicblock{border-top:1px solid var(--line)}
+/* The level meter block: label, readout, and beat mark over the meter. */
+.lvl{padding:12px 16px 16px;border-top:1px solid var(--line)}
+.lvl .meter{margin:0}
+/* The level meter label row: the label, the percent readout, and the beat mark at the right. */
+.lvlhead{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.lvlhead output{font-variant-numeric:tabular-nums}
+/* The beat mark: a dot that lights in the accent color for one reading after each beat. */
+.beatmark{display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-weight:400;color:var(--text-3)}
+.beatmark[data-on]{color:var(--text)}
+.beatmark[data-on] .dot{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+/* The microphone state word: a dot and the word; a failed microphone uses the bad text color. */
+.micstate{display:inline-flex;align-items:center;gap:8px}
+.micstate[data-tone=bad]{color:var(--bad-text);font-weight:600}
+/* Timers selects have one width, so Finished hold and Standby after idle align; the longest choice ("Return to Idle immediately") fits. */
+.row>select.tsel{width:16.5rem;max-width:100%}
+/* A select and a button side by side at the right of a row. */
+.ctlpair{display:flex;gap:8px;margin-left:auto}
+.row:has(>.ctlpair){flex-wrap:wrap}.row:has(>.ctlpair) .grow{min-width:55%}
+/* A value in an editor row, such as the reason a control is missing. */
+.inrow .val{flex:none;color:var(--text-2);font-size:14px;text-align:right}
+/* An editor row whose items wrap, such as the preview button and its hint. */
+.inrow.wrap{flex-wrap:wrap;gap:4px 12px}
+/* The details of the saved light data source, under the source picker. */
+.srcdetail{border-top:1px solid var(--line)}
+/* The back link above a sub-page title: a chevron and the parent page name in accent text, 44px high for touch. */
+.backlink{display:inline-flex;align-items:center;gap:4px;min-height:44px;margin:-8px 0 0 -6px;padding:0 6px;border-radius:var(--r-md);color:var(--accent-text);font-weight:600;text-decoration:none}
+.backlink:hover{background:var(--fill)}
+/* The top row of a sub-page: the back link at the left and a page action at the right, such as Undo changes on Customize
+   printer lights. Both are 44px high, so the row keeps its height when the action shows or hides. */
+.pagebar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;margin:-8px 0 0}
+/* The row takes the -8px top pull, so the back link in it keeps only its left pull. */
+.pagebar>.backlink{margin:0 0 0 -6px;white-space:nowrap}
+/* The page action keeps its width beside the back link. It has no block padding, so its 44px minimum height is its height and the
+   row stays 44px when it shows. */
+.pagebar>.btn{flex:none;padding-block:0;white-space:nowrap}
+/* The page action shows its full words, such as Undo changes, and keeps its short word, such as Undo, for narrow screens. */
+.pagebar .txt-short{display:none}
+/* Below 380px the full words and the back link need more than one line, so the page action shows its short word. */
+@media (max-width:379px){.pagebar .txt-long{display:none}.pagebar .txt-short{display:inline}}
+/* The page title under the top row has no top margin. */
+.screen>.pagebar+h1{margin-top:0}
+/* The state chip row of Customize printer lights below a 592px panel. It sticks under the Beacon, spans the screen over the 16px
+   side padding of main, and has the opaque canvas fill with a bottom hairline, so the editor scrolls under it. */
+.chiprow{position:sticky;top:var(--beacon-h,89px);z-index:5;display:flex;align-items:center;margin:0 -16px 12px;padding:4px 0;background:var(--canvas);border-bottom:1px solid var(--line)}
+/* The chip scroller: one row of chips that scrolls sideways to the screen edge. The 4px block padding keeps the focus ring inside
+   the clip; a thin scrollbar in the hairline color stays for mouse users. It is the containing block of the hidden chip text
+   (.vh), so that text stays inside the clip and does not widen the page. */
+.chips{position:relative;flex:1 1 auto;min-width:0;display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;padding:4px 16px;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+/* A state chip: a 44px secondary control with the LED swatch and the state name, like a picker node in one line. */
+.chip{flex:none;display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1);font:inherit;font-size:14px;color:var(--text-2);white-space:nowrap;cursor:pointer;transition:border-color .15s ease-out,background-color .15s ease-out}
+/* The state name in the chip. */
+.chip b{font-weight:600}
+/* Chip hover, as on a picker node. */
+.chip:hover{border-color:var(--text-3)}
+/* Branch states keep the dashed border of their diagram nodes. */
+.chip[data-chip=paused],.chip[data-chip=error]{border-style:dashed;border-color:var(--text-4)}
+/* The picked chip: the picked node look, an accent border and the accent fill, with dashes kept on a branch chip. */
+.chip[aria-pressed=true]{border-width:1.5px;border-color:var(--accent);background:var(--accent-fill);color:var(--text)}
+/* The LED swatch: the still state light as one LED in the dark housing ring of the drawn device, in both themes. */
+.chip .sw{flex:none;width:12px;height:12px;border-radius:50%;background:var(--c,#050505);box-shadow:0 0 0 2px #121316}
+/* The Now tag in a chip sits right after the name. */
+.chip .nowtag{margin-left:0}
+/* Undo changes at the trailing end of the chip row. It keeps its place while the chips scroll, and shows the short word Undo. */
+.chiprow>.btn{flex:none;margin:0 16px 0 4px;padding-block:0}
+/* The chip row shows the short word, not Undo changes. */
+.chiprow .txt-long{display:none}
+/* Below 400px Undo changes shows only its icon in a 44px square, so more chips stay in view. Its name and tooltip stay. */
+@media (max-width:399px){.chiprow .txt-short{display:none}.chiprow>.btn{width:44px;padding:0}}
+/* With the chip row, a focus move or scrollIntoView also clears the row, which --chips-h measures (PrinterLights.tsx). */
+html[data-screen=plights]:has(.chiprow){scroll-padding-top:calc(var(--beacon-h,89px) + var(--chips-h,61px) + 8px)}
+/* Ring products (features.ring): the drawn ring and logo sit beside the caption in the Beacon. */
+.ringrow{max-width:848px;margin:0 auto;display:flex;align-items:center;gap:16px}
+/* The ring layout lifts the caption parts into the row: the live caption takes the space beside the ring, and the preview pill
+   wraps to its own line under them when it does not fit, so its Stop button stays inside the band on a phone. */
+.ringrow{flex-wrap:wrap;row-gap:8px}
+.ringrow .cap{display:contents}
+/* The caption body takes the width beside the ring. */
+.ringrow .capmain{flex-basis:0}
+.ringdev{display:flex;align-items:center;gap:10px;flex:none}
+/* The ring housing stays dark in both themes, like the bar housing, with a dark center and a frosted highlight. */
+.ringhouse{position:relative;width:64px;height:64px;border-radius:50%;background:linear-gradient(#2B2E33,#121316 60%);
+ box-shadow:0 0 0 1px rgb(0 0 0/.5),0 8px 24px -6px var(--glow);transition:box-shadow .4s}
+.ringhouse::before{content:"";position:absolute;inset:18px;border-radius:50%;background:#0B0C0E;box-shadow:0 0 0 1px rgb(255 255 255/.06)}
+.ringhouse::after{content:"";position:absolute;inset:3px;border-radius:50%;background:linear-gradient(rgb(255 255 255/.12),rgb(255 255 255/0) 55%);pointer-events:none}
+.ringhouse .ring{position:absolute;inset:0}
+/* A ring of LEDs: each LED turns by --a around the center and sits --r out from it. --circ is the LED circle length. */
+.ring{display:block;--r:24px;--circ:150px}
+.ring i{position:absolute;left:50%;top:50%;width:clamp(2px,calc(var(--circ) / var(--n,12) - 3px),8px);height:10px;
+ transform:translate(-50%,-50%) rotate(var(--a,0deg)) translateY(calc(-1 * var(--r)));border-radius:3px;background:var(--c,#050505);box-shadow:0 0 9px 1px var(--c,transparent)}
+.ringhouse .ring i{transition:background-color .45s linear,box-shadow .45s linear}
+/* A Beacon drawing that animates a profile locally has no color transition, so the 30 fps frames stay sharp. */
+.strip[data-local] i,.ringhouse .ring[data-local] i{transition:none}
+/* The ring preview at the top of an editor. */
+.ring.ringmini{position:relative;width:88px;height:88px;margin:0 0 12px;border-radius:50%;background:#121316;--r:33px;--circ:207px}
+.ring.ringmini i{height:12px;box-shadow:none}
+/* The ring preview in a lifecycle node: a small dark ring centered between the stage name and the summary. */
+.ring.ringnode{position:relative;width:36px;height:36px;margin:0 auto;border-radius:50%;background:#121316;--r:13px;--circ:82px}
+.ring.ringnode i{height:7px;box-shadow:none}
+/* The ring preview in a theme card state row: a small dark ring. */
+.ring.ringst{position:relative;width:28px;height:28px;border-radius:50%;background:#121316;--r:10px;--circ:63px}
+/* The theme card ring LEDs are short and have no glow, so they stay apart at 28px. */
+.ring.ringst i{height:6px;box-shadow:none}
+/* The drawn logo light: a small dark pill with its LEDs in a row, pixel 0 on the left. */
+.logohouse{width:52px;height:20px;padding:5px 7px;border-radius:10px;background:linear-gradient(#2B2E33,#121316 60%);box-shadow:0 0 0 1px rgb(0 0 0/.5)}
+/* The live logo preview in the Logo editor. */
+.mini.logostrip{max-width:128px;height:16px}
+/* Tabs that switch the views of a page (Ring and Logo): text tabs on a hairline, so they differ from a segmented mode toggle. */
+.ltabs{display:flex;gap:4px;margin:0 0 16px;border-bottom:1px solid var(--line-strong)}
+/* One tab: a 44px text button in --text-2 with a --fill hover and top corners from --r-md. */
+.ltabs button{position:relative;min-height:44px;padding:0 14px;border:0;border-radius:var(--r-md) var(--r-md) 0 0;background:none;font-weight:600;color:var(--text-2);cursor:pointer;transition:background-color .15s ease-out,color .15s ease-out}
+.ltabs button:hover{background:var(--fill);color:var(--text)}
+/* The open tab: the label in --accent-text, as in the header tabs, over a 2px --accent underline that covers the hairline. */
+.ltabs button[aria-selected=true]{color:var(--accent-text)}
+.ltabs button[aria-selected=true]::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;border-radius:2px 2px 0 0;background:var(--accent)}
+/* The focus ring sits inside the tab, so the hairline and the underline do not cut it. */
+.ltabs button:focus-visible{outline-offset:-2px}
