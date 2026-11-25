@@ -88,6 +88,17 @@ html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
 .iconbtn{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);box-shadow:var(--shadow-1);cursor:pointer;flex:none;transition:background-color .15s ease-out}
 @media (hover:hover){.iconbtn:hover{background:var(--fill)}}
 .iconbtn:active{background:var(--fill-2)}
+/* The morphing appearance icon (ThemeIcon.tsx): the sun rays retract along their length with a 30ms stagger, the mask bite slides in
+   to cut a crescent, the disc grows 1.5 times, and the icon turns 25 degrees, all with a slight overshoot. Reduced motion turns the
+   transitions off, so the icon changes at once. */
+.thm{overflow:visible;transition:transform .5s cubic-bezier(.3,1,.35,1.05)}
+.thm .tdisc{fill:currentColor;stroke:none;transform-box:fill-box;transform-origin:center;transition:transform .5s cubic-bezier(.3,1,.35,1.05)}
+.thm .tbite{transform:translate(8px,-8px);transition:transform .5s cubic-bezier(.3,1,.35,1.05)}
+.thm .tray{stroke-dasharray:3px;stroke-dashoffset:0;transition:stroke-dashoffset .3s ease-out}
+.thm[data-moon]{transform:rotate(-25deg)}
+.thm[data-moon] .tdisc{transform:scale(1.5)}
+.thm[data-moon] .tbite{transform:none}
+.thm[data-moon] .tray{stroke-dashoffset:3px}
 /* Below 360px the header items sit 8px apart, so the brand keeps more of its name. */
 @media (max-width:359px){.top{gap:8px}}
 /* Tabs: a bottom bar on a phone. The active label and icon use the accent text color. A two-word label wraps between its words to two centered lines. */

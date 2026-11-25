@@ -11,9 +11,10 @@ import powerCss from './power.css?inline';
 import { lang, t, type Key } from './i18n';
 import { cfg, devSection, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
 import {
-  activity, circleAlert, flame, house, loaderCircle, lightbulb, moon, power, printer, settings, sun, x,
+  activity, circleAlert, flame, house, loaderCircle, lightbulb, power, printer, settings, x,
 } from './icons';
 import { BrandMark } from './parts/BrandMark';
+import { ThemeIcon } from './parts/ThemeIcon';
 import { allowedScreen } from './lib/capabilities';
 import { Beacon } from './parts/Beacon';
 import { Confirm } from './parts/Confirm';
@@ -197,7 +198,7 @@ export function App(): JSX.Element {
           <Icon i={x} />
         </a>
         <button class="iconbtn" type="button" onClick={toggleScheme} aria-label={schemeLabel} title={schemeLabel}>
-          <Icon i={dark ? sun : moon} />
+          <ThemeIcon moon={!dark} />
         </button>
       </header>
       {/* The light sheet loads once for every light page; the power and heater builds drop it. */}
