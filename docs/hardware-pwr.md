@@ -325,7 +325,8 @@ Notes:
 - The PWR USB serial adapter appears on the remote USB host as `/dev/cu.wchusbserial11320`. The V1
   Status unit used the same port name. Run `esptool chip-id` before any other command. ESP32-C2 is PWR.
   ESP32-C3 is V1.
-- The PWR prints no serial console output at 74880 or 115200 baud after a reset.
+- The open firmware prints its console on UART0 at 74880 baud. Open the port with DTR and RTS low, or the bridge resets
+  the chip (observed 2026-11-25 with pyserial). An earlier check saw no output at 74880 or 115200 baud after a reset.
 - The development ESP32-S3 sniffer was on `/dev/cu.usbmodem111401`. The sniffer source is not in this
   repository.
 - All PWR checks used read commands only: `chip-id`, `flash-id`, and `read-flash`.
@@ -353,6 +354,11 @@ reply, and that bind did not complete. The cause was not isolated.
 - 2026-11-15: runs of the open firmware on the owner's PWR with no load, including a USB install, boot guard and
   safe-mode checks, and the `ps_ha` stack measurement. Details are in
   [DESIGN.md](../products/pwr/DESIGN.md#17-open-gaps) (G22, G23) and section 10.2.
+- 2026-11-25: OTA with `CONFIG_SPI_FLASH_AUTO_SUSPEND=y` and the Wi-Fi IRAM options off failed on 0.1.16 and 0.1.17
+  with "upload timed out", also at 32 KB/s. Ping loss during the upload was 68% (observed, ping from the LAN).
+  0.1.18 (auto-suspend off, Wi-Fi IRAM options on) passed OTA, but the lifetime heap minimum fell to 6.8 KB and HA
+  discovery failed at boot (observed, UART0 at 74880 baud). 0.1.19 (auto-suspend off, Wi-Fi IRAM options off) passed
+  5 of 5 back-to-back OTAs at about 22 s each, with a 18 KB heap minimum and no discovery failure (observed).
 - 2026-11-16: the firmware runs on the owner's PWR, and the owner considers it complete (owner report). The build
   version and whether a mains load was connected are not recorded.
 
