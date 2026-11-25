@@ -99,14 +99,22 @@ html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
 /* The phone tab bar marks the active tab with a pill behind its icon, a shape cue beside the color. The desktop tabs hide the icons. */
 .tabs a .ic{box-sizing:content-box;padding:4px 16px;border-radius:999px;transition:background-color .15s ease-out}
 .tabs a[aria-current=page] .ic{background:var(--accent-fill)}
-/* Tabs on a desktop: text tabs in the header row on one line, without icons, so five tabs fit beside the brand. The active tab gets the soft accent over the panel color, so its label keeps 4.5:1. */
+/* Tabs on a desktop: sliding pill tabs in the header row on one line, with a 16px icon beside each label. The current label is
+   --on-accent on the --accent pill (5.3:1); the others are --text-2 on the --accent-soft track. */
 @media (min-width:900px){
  body{padding-bottom:0}
- .tabs{position:static;display:flex;gap:4px;background:none;border:0;padding:0}
- .tabs a{flex-direction:row;gap:6px;padding:8px 12px;font-size:14px;font-weight:500;color:var(--text-2);white-space:nowrap;transition:background-color .15s ease-out}
- .tabs a .ic{display:none}
- @media (hover:hover){.tabs a:hover{background:var(--fill)}}
- .tabs a[aria-current=page]{background:var(--accent-fill);color:var(--accent-text)}
+ /* The sliding pill tabs: icon and label tabs on a rounded --accent-soft track. One solid --accent pill (.tabpill) sits under the
+    current tab and slides to the next one when the page changes (app.tsx measures the tab); the current label turns --on-accent. */
+ .tabs{position:relative;display:flex;gap:0;padding:4px;border:0;border-radius:999px;background:var(--accent-soft)}
+ .tabs a{position:relative;z-index:1;flex-direction:row;gap:8px;padding:8px 14px;border-radius:999px;font-size:14px;font-weight:600;color:var(--text-2);white-space:nowrap;transition:color .3s .05s}
+ .tabs a .ic{width:16px;height:16px;padding:0;background:none;stroke-width:1.8}
+ @media (hover:hover){.tabs a:not([aria-current=page]):hover{color:var(--text)}}
+ .tabs a[aria-current=page]{color:var(--on-accent)}
+ .tabs a[aria-current=page] .ic{background:none;stroke-width:1.8}
+ /* The pill: placed in the first frame without motion, then it slides with the easing of the sliding pill pattern. The reduced motion
+    rule turns the slide off. */
+ .tabpill{position:absolute;top:4px;bottom:4px;left:0;width:0;border-radius:999px;background:var(--accent);z-index:0}
+ .tabpill[data-on]{transition:left .5s cubic-bezier(.65,0,.35,1),width .5s cubic-bezier(.65,0,.35,1)}
  .brand{margin-right:16px}.tabs{margin-right:auto}
 }
 /* Setup hides the navigation. */

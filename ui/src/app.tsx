@@ -4,7 +4,7 @@
  * Each family bundle keeps only its own screens: __PD_FAMILY__ drops the others at build time. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import heaterCss from './heater.css?inline';
 import lightCss from './light.css?inline';
 import powerCss from './power.css?inline';
@@ -94,6 +94,8 @@ addEventListener('hashchange', () => go(location.hash.slice(1)));
 export function App(): JSX.Element {
   /* tabsRef: the tab bar, whose height sets the bottom scroll padding on a phone; isWide: the tabs sit in the header row. */
   const tabsRef = useRef<HTMLElement>(null);
+  /* pillRef: the sliding pill under the current header tab, from 900px. */
+  const pillRef = useRef<HTMLSpanElement>(null);
   const isWide = wide.value;
   /* Publishes the tab bar height as --tabs-h. Two-line labels and the safe area change it. The bar remounts when the layout changes. */
   useEffect(() => (tabsRef.current ? trackHeight(tabsRef.current, '--tabs-h') : undefined), [isWide]);
@@ -132,9 +134,37 @@ export function App(): JSX.Element {
   const schemeLabel = t(dark ? 'to_light' : 'to_dark');
   /* tabs: the tabs of the resolved family; an unsupported product keeps Home Assistant and Settings; none while loading. */
   const tabs = fam === 'power' ? PTABS : fam === 'heater' ? HTABS : fam === 'light' ? TABS : fam === 'bad' ? TABS.slice(2) : [];
+  /* Places the header tab pill under the current tab: again when the page, the language, or the family changes, and whenever a tab
+   * changes size. The first placement has no motion; later ones slide (style.css .tabpill[data-on]). Without a current tab, as in
+   * setup, the pill has no width. */
+  useLayoutEffect(() => {
+    /* bar, pill: the header tabs and their pill, absent below 900px. */
+    const bar = tabsRef.current, pill = pillRef.current;
+    if (!isWide || !bar || !pill) return undefined;
+    /* Moves the pill to the current tab. */
+    const place = (): void => {
+      /* a: the current tab link. */
+      const a = bar.querySelector<HTMLElement>('a[aria-current=page]');
+      pill.style.left = a ? `${a.offsetLeft}px` : '0px';
+      pill.style.width = a ? `${a.offsetWidth}px` : '0px';
+    };
+    place();
+    /* id: the frame that turns the slide on after the first placement. */
+    const id = requestAnimationFrame(() => { pill.dataset.on = ''; });
+    if (typeof ResizeObserver === 'undefined') {
+      addEventListener('resize', place);
+      return () => { cancelAnimationFrame(id); removeEventListener('resize', place); };
+    }
+    /* ro: follows the size of every tab, which a language change or a late font changes. */
+    const ro = new ResizeObserver(place);
+    bar.querySelectorAll('a').forEach(a => ro.observe(a));
+    return () => { cancelAnimationFrame(id); ro.disconnect(); };
+  }, [isWide, screen.value, lang.value, fam]);
   /* The tab navigation. From 900px it renders in the header row; below it renders after <main> as the fixed bottom bar. */
   const nav = (
     <nav class="tabs" aria-label={t('nav_main')} ref={tabsRef}>
+      {/* The header tabs draw a sliding pill under the current tab. The phone bar is a grid with one column per tab, so it has none. */}
+      {isWide ? <span class="tabpill" ref={pillRef} aria-hidden="true" /> : null}
       {/* The Lights tab stays marked on its Customize Printer lights sub-page. */}
       {tabs.map(tab => (
         <a key={tab.id} href={`#${tab.id}`} aria-current={screen.value === tab.id || (tab.id === 'lights' && screen.value === 'plights') ? 'page' : undefined}>
