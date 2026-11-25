@@ -471,7 +471,7 @@ export function HomeAssistant(): JSX.Element | null {
         : null}
       {(__PD_FAMILY__ === 'power' && c.ha.discovery && ps && pc) || (__PD_FAMILY__ === 'heater' && c.ha.discovery)
         ? (
-          <Section id="grpEnts" title={t('ha_sees')} value={t('ha_ents_n', __PD_FAMILY__ === 'power' ? PENTS.length : HENTS.length)} open={entsOpen} onToggle={(_, o) => setEntsOpen(o)}>
+          <Section id="grpEnts" icon={house} title={t('ha_sees')} value={t('ha_ents_n', __PD_FAMILY__ === 'power' ? PENTS.length : HENTS.length)} open={entsOpen} onToggle={(_, o) => setEntsOpen(o)}>
             <div class="panel" id="haEnts">
               <ul class="ents one">
                 {__PD_FAMILY__ === 'power' && ps && pc

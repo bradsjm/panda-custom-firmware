@@ -10,8 +10,8 @@ import {
 } from '../store';
 import { cmd, get, loadCfg, loadInfo, saveCfg } from '../api/http';
 import {
-  chevronRight, cpu, download, fileUp, globe, history, lightbulb, pencil, rotateCcw, save, sun, trash2, triangleAlert, upload, wifi,
-  wifiOff,
+  chevronRight, cpu, download, fileUp, globe, history, lightbulb, palette, pencil, rotateCcw, router, save, sun, tag, trash2, triangleAlert, upload,
+  wifi, wifiOff,
 } from '../icons';
 import { bars, fmtClock, fmtUp, IPV4 } from '../lib/format';
 import { PSCHEMA, SCHEMA, checkObj, differs } from '../lib/settingsFile';
@@ -502,7 +502,7 @@ export function Device(): JSX.Element | null {
       <h1 id="h-dev">{t('dev_title')}</h1>
       {/* Each group is a collapsed disclosure whose summary names the group and its current value, so the list of summaries is
         * the page index. */}
-      <Section id="grpWifi" title={t('wifi')} value={sumWifi} open={openIds.has('grpWifi')} onToggle={toggle}>
+      <Section id="grpWifi" icon={wifi} tone={wfTone} title={t('wifi')} value={sumWifi} open={openIds.has('grpWifi')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
             <svg class="ic" id="wfIc" viewBox="0 0 24 24" dangerouslySetInnerHTML={{ __html: W.connected ? wifi : wifiOff }} />
@@ -523,7 +523,7 @@ export function Device(): JSX.Element | null {
         * each group, so the page keeps that group open when it shows again. */}
       {__PD_FAMILY__ === 'light' && light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={(id, on) => setPendIds(o => withOpen(o, id, on))} /> : null}
       {__PD_FAMILY__ === 'heater' && ht ? <HeaterDeviceSettings open={openIds} onToggle={toggle} /> : null}
-      <Section id="grpAp" title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
+      <Section id="grpAp" icon={router} title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
         <form
           class="panel"
           id="apForm"
@@ -592,7 +592,7 @@ export function Device(): JSX.Element | null {
           </SaveLine>
         </form>
       </Section>
-      <Section id="grpHost" title={t('netname')} value={sumHost} open={openIds.has('grpHost')} onToggle={toggle}>
+      <Section id="grpHost" icon={tag} title={t('netname')} value={sumHost} open={openIds.has('grpHost')} onToggle={toggle}>
         <form class="panel" id="hostForm" data-form="" noValidate onInput={() => setHostDirty(true)} onChange={() => setHostDirty(true)} onSubmit={e => { void submitHost(e); }}>
           {/* The label element holds only the field name; the address hint and the error describe the field. */}
           <div class="field">
@@ -623,7 +623,7 @@ export function Device(): JSX.Element | null {
           />
         </form>
       </Section>
-      <Section id="grpLook" title={t('look')} value={sumLook} open={openIds.has('grpLook')} onToggle={toggle}>
+      <Section id="grpLook" icon={palette} title={t('look')} value={sumLook} open={openIds.has('grpLook')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
             <Icon i={globe} />
@@ -644,7 +644,7 @@ export function Device(): JSX.Element | null {
           </div>
         </div>
       </Section>
-      <Section id="grpFw" title={t('firmware')} value={fwVer} open={openIds.has('grpFw')} onToggle={toggle}>
+      <Section id="grpFw" icon={cpu} title={t('firmware')} value={fwVer} open={openIds.has('grpFw')} onToggle={toggle}>
         <div class="panel">
           <div class="row"><Icon i={cpu} /><div class="grow"><b id="fwVer">{fwVer}</b><small id="fwMeta">{fwMeta}</small></div></div>
           <div class="row"><div class="grow"><b>{t('fw_details')}</b><small class="mono" id="fwDet">{fwDet}</small></div></div>
@@ -671,7 +671,7 @@ export function Device(): JSX.Element | null {
       </Section>
       {/* A heater product has no settings file: its settings are Wi-Fi and the device name only. */}
       {ht ? null : (
-        <Section id="grpFile" title={t('sfile')} open={openIds.has('grpFile')} onToggle={toggle}>
+        <Section id="grpFile" icon={fileUp} title={t('sfile')} open={openIds.has('grpFile')} onToggle={toggle}>
           <div class="panel">
             <div class="row"><Icon i={save} /><div class="grow"><b>{t('sfile_title')}</b><small>{t('sfile_hint')}</small></div></div>
             <div class="row">
@@ -689,7 +689,7 @@ export function Device(): JSX.Element | null {
           </div>
         </Section>
       )}
-      <Section id="grpLog" title={t('log')} value={sumLog} open={openIds.has('grpLog')} onToggle={toggle}>
+      <Section id="grpLog" icon={history} title={t('log')} value={sumLog} open={openIds.has('grpLog')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
             <div class="grow"><b>{t('log_title')}</b><small id="logMeta">{logMeta}</small></div>
@@ -720,7 +720,7 @@ export function Device(): JSX.Element | null {
           </pre>
         </div>
       </Section>
-      <Section id="grpReset" title={t('reset_title')} open={openIds.has('grpReset')} onToggle={toggle}>
+      <Section id="grpReset" icon={rotateCcw} title={t('reset_title')} open={openIds.has('grpReset')} onToggle={toggle}>
         <div class="panel">
           <div class="btns">
             <button class="btn" type="button" data-confirm="restart" onClick={() => { void runCmd('restart'); }}><Icon i={rotateCcw} /><span>{t('restart')}</span></button>

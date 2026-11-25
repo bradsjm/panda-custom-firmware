@@ -25,6 +25,8 @@ import { PowerSwitch } from '../parts/PowerSwitch';
 import { ProfileFields, usesSpeed } from '../parts/ProfileFields';
 import { focusThemeCard, ThemeCards } from '../parts/ThemeCards';
 import { keepClearOfToast, toast, toastShows, type ToastAction } from '../parts/Toast';
+import { Range } from '../parts/Range';
+import { ColorPick } from '../parts/ColorPick';
 
 /* The theme picks of one run, from the first pick until its Undo toast closes: the Undo action that shows, and the printer lights
  * before the first pick, which that Undo restores. Null when no theme toast shows. */
@@ -120,7 +122,7 @@ function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: bo
         {/* The slider takes its name from the label word and its spoken value from aria-valuetext, so the visible output stays silent. */}
         <label class="field">
           <span><span id="logoBriL">{t('brightness')}</span> <output aria-hidden="true">{lg.brightness}%</output></span>
-          <input type="range" min="0" max="100" id="logoBri" value={lg.brightness} aria-labelledby="logoBriL" aria-valuetext={`${lg.brightness}%`} onInput={e => set({ logo: { brightness: +e.currentTarget.value } }, true)} />
+          <Range min={0} max={100} id="logoBri" value={lg.brightness} aria-labelledby="logoBriL" aria-valuetext={`${lg.brightness}%`} onInput={e => set({ logo: { brightness: +e.currentTarget.value } }, true)} />
         </label>
         <div class="editor" id="logoEd">
           {/* The preview shows the live logo frame from the device, pixel 0 on the left, with dim values lifted like the drawn light. */}
@@ -132,19 +134,14 @@ function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: bo
                 {logoFxs.value.map(k => <option key={k} value={k}>{fxName(k)}</option>)}
               </select>
             </label>
-            <label>
-              <span class="lbl">{t('color')}</span>
-              <span class="color">
-                <input type="color" data-lk="color" value={lg.color} aria-label={t('color_of', t('logo'))} onInput={e => set({ logo: { color: e.currentTarget.value } }, true)} />
-                <span class="mono" data-hex>{lg.color}</span>
-              </span>
-            </label>
+            {/* The logo color: six quick colors and the native picker. */}
+            <ColorPick value={lg.color} onPick={c => set({ logo: { color: c } }, true)} />
             {/* The logo speed hides for an effect without motion, as in the profile fields. */}
             {usesSpeed(lg.effect)
               ? (
                 <label>
                   <span class="lbl"><span id="logoSpdL">{t('speed')}</span> <output aria-hidden="true">{lg.speed}</output></span>
-                  <input type="range" min="1" max="100" value={lg.speed} data-lk="speed" aria-labelledby="logoSpdL" onInput={e => set({ logo: { speed: +e.currentTarget.value } }, true)} />
+                  <Range min={1} max={100} value={lg.speed} data-lk="speed" aria-labelledby="logoSpdL" onInput={e => set({ logo: { speed: +e.currentTarget.value } }, true)} />
                 </label>
               )
               : null}
@@ -231,7 +228,7 @@ export function Lights(): JSX.Element | null {
           <label class="field" id="briField">
             {/* The slider takes its name from the label word and its spoken value from aria-valuetext, so the visible output stays silent. */}
             <span><span id="briL">{t('brightness')}</span> <output id="briOut" aria-hidden="true">{v.brightness}%</output></span>
-            <input type="range" min="0" max="100" id="bri" value={v.brightness} aria-labelledby="briL" aria-valuetext={`${v.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
+            <Range min={0} max={100} id="bri" value={v.brightness} aria-labelledby="briL" aria-valuetext={`${v.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
           </label>
           <NowRow />
         </div>
@@ -302,7 +299,7 @@ export function Lights(): JSX.Element | null {
                   * brightness floor and the live fan and temperatures (previewFrame). */}
                 <LightPreview class="ringmini edstrip" frame={previewFrame(v.manual, 60)} />
                 <div class="form2">
-                  <ProfileFields p={v.manual} label={manualTitle} onChange={setManual} />
+                  <ProfileFields p={v.manual} onChange={setManual} />
                 </div>
               </div>
             </div>

@@ -89,3 +89,9 @@ export function linkWord(P: PrinterState, link: Link, bambu: boolean): string {
   if (P.relay === 'follow') return P.relay_ip ? t('l_live_via', P.relay_ip) : t('l_live_via_any');
   return t('l_live');
 }
+
+/* Returns the status dot class of a printer link: ok while live, warn while stale or offline, bad after an access refusal, else none.
+ * The Status printer row and the Light data source summary of Settings share it. */
+export function linkTone(link: Link): '' | 'ok' | 'warn' | 'bad' {
+  return ({ live: 'ok', connecting: '', waiting: '', stale: 'warn', offline: 'warn', auth_failed: 'bad', off: '' } as Record<Link, '' | 'ok' | 'warn' | 'bad'>)[link] ?? '';
+}

@@ -27,11 +27,18 @@
 .pinpill button{position:relative;border:0;background:var(--text);color:var(--on-text);border-radius:999px;padding:1px 10px;cursor:pointer;font-size:13px;font-weight:600}
 /* The Stop hit area: 44px high and at least 44px wide around the small pill. It overflows the caption, so the band keeps its height. */
 .pinpill button::after{content:"";position:absolute;left:50%;top:50%;width:100%;min-width:44px;height:44px;transform:translate(-50%,-50%)}
-/* Range: a 44px hit area that takes 34px of layout space. It rises only 2px into the 6px gap under its label, so the focus ring
+/* Range (Range.tsx): a custom track and thumb in a 44px hit area that takes 34px of layout space. It rises only 2px into the 6px gap under its label, so the focus ring
    (outline-offset 0 below) ends 2px under the label text instead of covering it. */
-input[type=range]{width:100%;height:44px;margin:-2px 0 -8px}
+input[type=range]{appearance:none;-webkit-appearance:none;width:100%;height:44px;margin:-2px 0 -8px;background:transparent;cursor:pointer;--tr:linear-gradient(90deg,var(--accent) var(--p,0%),var(--well) var(--p,0%))}
+/* The slider track: a 6px well with the accent fill up to the value (--p from Range.tsx). */
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:999px;background:var(--tr);box-shadow:inset 0 0 0 1px var(--line)}
+input[type=range]::-moz-range-track{height:6px;border-radius:999px;background:var(--tr);box-shadow:inset 0 0 0 1px var(--line)}
+/* The slider thumb: a 24px white disc with a soft shadow in both themes, centered on the track. */
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:-9px;border:0;border-radius:50%;background:#FFFFFF;box-shadow:0 1px 3px rgb(17 24 39/.3),0 0 0 1px rgb(17 24 39/.12)}
+input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radius:50%;background:#FFFFFF;box-shadow:0 1px 3px rgb(17 24 39/.3),0 0 0 1px rgb(17 24 39/.12)}
 /* The range focus ring hugs the 44px hit area: the 2px default offset would reach into the label row above. */
 input[type=range]:focus-visible{outline-offset:0}
+input[type=range]:disabled{opacity:.45;cursor:not-allowed}
 /* Print lifecycle diagram (from option B). Phone: vertical spine with a side branch. Wide: a row with a fork.
    Heating joins the main spine between Preparing and Printing; Paused and Error keep their branches. */
 .lifewrap{container-type:inline-size;padding:16px}
@@ -114,6 +121,23 @@ button.node[aria-pressed=true] small{color:var(--text-2)}
 .form2{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
 .form2 .full{grid-column:1/-1}
 @media (max-width:420px){.form2{grid-template-columns:1fr}}
+/* Quick colors (ColorPick.tsx): six LED preset swatches as native radios, then the native color picker as the seventh swatch, then
+   the hex value. Each swatch is a 28px disc in a 34 by 44px hit area with 2px gaps, so seven fit 250px of the 256px editor row of a
+   320px phone (a compact control in a 44px track, like the segments). The picked swatch
+   gets a 2px panel gap and a 2px accent ring; the custom swatch shows a hue wheel until it holds a color that no preset matches. */
+.swatches{border:0;margin:0;padding:0;min-width:0}
+.swrow{display:flex;flex-wrap:wrap;align-items:center;gap:2px}
+.qsw{position:relative;display:grid;place-items:center;width:34px;height:44px;cursor:pointer}
+/* The drawn disc is a sibling after the native input, so the picked and focused looks need no :has() (Firefox 120 is a target). */
+.qdot{width:28px;height:28px;border-radius:50%;background:var(--c,conic-gradient(#ff1a1a,#ffb000,#00c853,#00e5ff,#0066ff,#ff00aa,#ff1a1a));box-shadow:inset 0 0 0 1px var(--line-strong)}
+.qsw input:checked+.qdot,.qswc[data-on] .qdot{box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--accent)}
+.qsw input:focus-visible+.qdot{outline:2px solid var(--accent);outline-offset:4px}
+/* The native input covers the whole swatch above the disc, so a tap anywhere picks it; it stays invisible. */
+.qsw input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;opacity:0;cursor:pointer}
+/* Forced colors (Windows High Contrast): the swatches keep their colors, a border draws each disc, and the picked one gets an outline
+   in the system highlight color, because the box shadows and fills of the normal look disappear in that mode. */
+@media (forced-colors:active){.qdot{forced-color-adjust:none;border:1px solid CanvasText;box-shadow:none}.qsw input:checked+.qdot,.qswc[data-on] .qdot{outline:3px solid Highlight;outline-offset:2px;box-shadow:none}}
+.swrow .mono{margin-left:4px;color:var(--text-3)}
 /* Color input: a 44px swatch in an input frame. */
 .color{display:flex;gap:8px;align-items:center}
 input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);border-radius:var(--r-md);padding:3px;background:var(--panel);cursor:pointer}
@@ -174,7 +198,6 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .panel>*+.musicblock{border-top:1px solid var(--line)}
 /* The level meter block: label, readout, and beat mark over the meter. */
 .lvl{padding:12px 16px 16px;border-top:1px solid var(--line)}
-.lvl .meter{margin:0}
 /* The level meter label row: the label, the percent readout, and the beat mark at the right. */
 .lvlhead{display:flex;align-items:center;gap:8px;margin-bottom:10px}
 .lvlhead output{font-variant-numeric:tabular-nums}
@@ -293,3 +316,11 @@ html[data-screen=plights]:has(.chiprow){scroll-padding-top:calc(var(--beacon-h,8
 .ltabs button:focus-visible{outline-offset:-2px}
 /* The light dot of the header brand: the Beacon glow, the average LED color at the master brightness. */
 .bdot.glow{background:var(--glow);box-shadow:0 0 10px var(--glow)}
+/* The 12-segment level meter of the music block: --text segments on a --well track, 8px high. */
+.vu{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:2px;height:8px}
+.vu i{border-radius:1px;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
+.vu i[data-on]{background:var(--text);box-shadow:none}
+/* The light switch footer of a Status hero without a printer (.empty): the empty state has 40px bottom padding and centered text. */
+.empty>.herofoot{margin:24px -20px -40px;text-align:left}
+/* The heat-up bar under a hotend or bed reading: the share of the target in --heat on a --well track. It shows only during heat-up. */
+.tbar{display:block;height:4px;margin-top:6px;border-radius:2px;background:linear-gradient(90deg,var(--heat) var(--p),var(--well) var(--p))}

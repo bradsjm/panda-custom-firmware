@@ -213,7 +213,7 @@ export function PrinterLights(): JSX.Element | null {
         {/* A color drag saves 500 ms after its last move. The change event of a color input, which bubbles here, commits the
           * pick when the picker closes, so the pick saves at once. */}
         <div class="form2" onChange={e => { if (e.target instanceof HTMLInputElement && e.target.type === 'color') saveNow(); }}>
-          <ProfileFields p={p} label={t(`st_${id}`)} onChange={putState} minSpeed={fanEd && fanOk && p.speed_fan}>
+          <ProfileFields p={p} onChange={putState} minSpeed={fanEd && fanOk && p.speed_fan}>
             {/* Only the Bambu source reports the fan. Other sources show why instead of a switch that does nothing. The key gives each state its own switch, so changing states does not animate it.
               * An effect without speed (Static) hides the speed field, so it hides this row too. */}
             {fanEd && usesSpeed(p.effect)

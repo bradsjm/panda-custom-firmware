@@ -7,7 +7,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { get, saveCfg } from '../api/http';
 import type { FaultHistory, HeaterCfg, MatCls } from '../api/types';
-import { rotateCcw } from '../icons';
+import { activity, hourglass, layers, rotateCcw, thermometer, triangleAlert } from '../icons';
 import { CLASS_DEFAULTS, CLASSES } from '../lib/heater';
 import { fmtDur, num, useCommands } from '../lib/power';
 import { fmtAgo } from '../lib/format';
@@ -125,10 +125,10 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
   };
   return (
     <>
-      <Section id="grpHTrig" title={t('hs_trig')} value={t('hs_trig_v', H.filter_trig_c, H.heat_trig_c, fmtDur(H.purge_s))} open={open.has('grpHTrig')} onToggle={onToggle}>
+      <Section id="grpHTrig" icon={thermometer} title={t('hs_trig')} value={t('hs_trig_v', H.filter_trig_c, H.heat_trig_c, fmtDur(H.purge_s))} open={open.has('grpHTrig')} onToggle={onToggle}>
         <div class="panel"><NumForm id="htrig" flds={TRIG} C={H} /></div>
       </Section>
-      <Section id="grpHMat" title={t('hs_mat')} value={t('hs_mat_v', CLASSES.filter(c => H.classes[c].heat).length)} open={open.has('grpHMat')} onToggle={onToggle}>
+      <Section id="grpHMat" icon={layers} title={t('hs_mat')} value={t('hs_mat_v', CLASSES.filter(c => H.classes[c].heat).length)} open={open.has('grpHMat')} onToggle={onToggle}>
         <div class="panel hmat">
           {CLASSES.map(c => (
             <div class="row" key={c}>
@@ -152,7 +152,7 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
           </SaveLine>
         </div>
       </Section>
-      <Section id="grpHFil" title={t('hf_title')} value={h.filter.due ? t('hf_due_s') : h.filter.used_h === null ? t('hf_unknown') : t('hf_used_v', h.filter.used_h.toFixed(1))} open={open.has('grpHFil')} onToggle={onToggle}>
+      <Section id="grpHFil" icon={hourglass} title={t('hf_title')} value={h.filter.due ? t('hf_due_s') : h.filter.used_h === null ? t('hf_unknown') : t('hf_used_v', h.filter.used_h.toFixed(1))} open={open.has('grpHFil')} onToggle={onToggle}>
         <div class="panel">
           <NumForm id="hfil" flds={FIL} C={H} />
           <div class="row">
@@ -163,7 +163,7 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
           <Msg l={R.line.filter} />
         </div>
       </Section>
-      <Section id="grpHSen" title={t('hs_sen')} value={t('hs_sen_v', fmtC(h.chamber.c), fmtC(h.element.c))} open={open.has('grpHSen')} onToggle={onToggle}>
+      <Section id="grpHSen" icon={activity} title={t('hs_sen')} value={t('hs_sen_v', fmtC(h.chamber.c), fmtC(h.element.c))} open={open.has('grpHSen')} onToggle={onToggle}>
         <div class="panel">
           {(['chamber', 'element'] as const).map(k => (
             <div class="row" key={k}>
@@ -174,7 +174,7 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
           <NumForm id="hsen" flds={SEN} C={H} />
         </div>
       </Section>
-      <Section id="grpHFlt" title={t('hs_flt')} value={F.code ? faultTitle(F.code) : t('hx_none')} open={fOpen} onToggle={onToggle}>
+      <Section id="grpHFlt" icon={triangleAlert} title={t('hs_flt')} value={F.code ? faultTitle(F.code) : t('hx_none')} open={fOpen} onToggle={onToggle}>
         {F.code
           ? (
             <div class="panel" style={{ 'margin-bottom': '16px' }}>

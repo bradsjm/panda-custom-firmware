@@ -12,7 +12,7 @@ import {
   refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
 import { lastUpdate, fmtLeft, modelName } from '../lib/format';
-import { connText, linkWord, type ConnText } from '../lib/conn';
+import { connText, linkTone, linkWord, type ConnText } from '../lib/conn';
 import { Icon } from '../parts/Icon';
 import { Lifecycle } from '../parts/Lifecycle';
 import { Checks, Note } from '../parts/Note';
@@ -46,10 +46,27 @@ function ConnRow({ c }: { c: Pick<ConnText, 'icon' | 'spin' | 'pre' | 'ip' | 'po
 /* One temperature fact, or nothing when the value is unknown. */
 function Temp({ icon, label, v, tg }: { icon: string; label: string; v: number | null; tg: number | null }): JSX.Element | null {
   if (v === null) return null;
+  /* heat: true during heat-up: the reading is more than 2 °C below a target above 0, so a bar shows the share of the target. */
+  const heat = tg !== null && tg > 0 && v < tg - 2;
   return (
     <div>
       <dt><Icon i={icon} />{label}</dt>
-      <dd>{Math.round(v)} °C{tg !== null ? <span>{t('target', Math.round(tg))}</span> : null}</dd>
+      <dd>
+        {Math.round(v)} °C{tg !== null ? <span>{t('target', Math.round(tg))}</span> : null}
+        {heat ? <i class="tbar" aria-hidden="true" style={{ '--p': `${Math.max(0, Math.min(100, (v * 100) / tg!))}%` }} /> : null}
+      </dd>
+    </div>
+  );
+}
+
+/* The light switch as the footer row of the Status hero: the light named by the product, with the logo hint on a ring with a logo.
+ * The row keeps the id of the former power group, so links to it still land here. */
+function HeroPower(): JSX.Element {
+  return (
+    <div class="row herofoot" id="powerGroup">
+      <Icon i={power} />
+      <div class="grow"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b>{features.value.logo ? <small>{t('ring_power_hint')}</small> : null}</div>
+      <PowerSwitch label={features.value.ring ? t('ring_on') : undefined} />
     </div>
   );
 }
@@ -75,6 +92,7 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
           <a class="btn primary" href="#lights"><Icon i={lightbulb} />{t('h_change_light')}</a>
           <a class="btn" href="#setup" onClick={() => (setupStep.value = 3)}><Icon i={printer} />{t('h_connect')}</a>
         </div>
+        <HeroPower />
       </div>
     );
   }
@@ -85,6 +103,7 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
         <h2>{t('h_none_t')}</h2>
         <p>{t('h_none_p')}</p>
         <a class="btn primary" href="#setup" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('h_none_go')}</a>
+        <HeroPower />
       </div>
     );
   }
@@ -143,6 +162,7 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
         : null}
       {P.warning && !P.error ? <p class="warnchip" style={{ 'margin-top': '12px' }}><Icon i={triangleAlert} />{t('warning')}</p> : null}
       {facts.length ? <dl class="facts">{facts}</dl> : null}
+      <HeroPower />
     </div>
   );
 }
@@ -198,7 +218,7 @@ export function Status(): JSX.Element | null {
   /* relayed: a bound Bambu printer, whose data path depends on the sharing role. */
   const relayed = src === 'bambu' && bound.value;
   /* tone: the printer dot class. */
-  const tone = ({ live: 'ok', connecting: '', waiting: '', stale: 'warn', offline: 'warn', auth_failed: 'bad', off: '' } as Record<Link, string>)[link] ?? '';
+  const tone = linkTone(link);
   /* now: the state the bar follows, when the data is live and the bar follows the printer; pct: the progress of that state. */
   const now = link === 'live' && !manualMode.value && !musicMode.value ? s.light.state : '';
   const pct = now && (P.phase === 'printing' || P.phase === 'paused') && P.progress !== null ? P.progress : -1;
@@ -307,18 +327,8 @@ export function Status(): JSX.Element | null {
                   : null
             : null}
       </div>
+      {/* The hero ends with the light switch as its footer row (HeroPower), so the printer group holds only printer facts. */}
       <Hero src={src} link={link} />
-      {/* The light power switch sits directly under the hero in its own panel, named by the light, so the printer group holds only
-        * printer facts. A ring product names its main light the ring; with a logo, the hint says that the logo has its own switch. */}
-      <div class="group" id="powerGroup">
-        <div class="panel">
-          <div class="row">
-            <Icon i={power} />
-            <div class="grow"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b>{features.value.logo ? <small>{t('ring_power_hint')}</small> : null}</div>
-            <PowerSwitch label={features.value.ring ? t('ring_on') : undefined} />
-          </div>
-        </div>
-      </div>
       {/* The printer group comes before the lifecycle, so a phone shows the printer and the connection without a scroll past the
         * tall vertical spine. One order serves every width. */}
       <div class="group">

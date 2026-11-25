@@ -108,10 +108,18 @@ function StepBox({ mark, n, hidden, children }: { mark: 'step' | 'pstep'; n: num
 
 /* Renders the heading of one step and its body. */
 function StepFrame({ n, total, heading, children }: { n: number; total: number; heading: WizardHeading; children: ComponentChildren }): JSX.Element {
+  /* noId: the id of the step text, which describes the heading: the caller's id, else one per step, so every wizard announces the
+   * step with its heading. */
+  const noId = heading.stepNoId ?? `wzStepNo${n}`;
   return (
     <>
-      <p class="stepno" id={heading.stepNoId}>{t('step_of', n, total)}</p>
-      <h1 id={heading.titleId} tabIndex={-1} aria-describedby={heading.describedBy}>{heading.title}</h1>
+      {/* The step text, then a segmented track with the steps so far filled. The text already names the step, so the track is
+        * hidden from screen readers. */}
+      <div class="stepline">
+        <p class="stepno" id={noId}>{t('step_of', n, total)}</p>
+        <span class="stepbar" aria-hidden="true">{Array.from({ length: total }, (_, i) => <i key={i} data-on={i < n ? '' : undefined} />)}</span>
+      </div>
+      <h1 id={heading.titleId} tabIndex={-1} aria-describedby={heading.describedBy ?? noId}>{heading.title}</h1>
       {heading.lead == null ? null : <p class="lead">{heading.lead}</p>}
       {children}
     </>

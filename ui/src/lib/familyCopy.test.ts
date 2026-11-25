@@ -42,7 +42,7 @@ const LIGHT_FILES = [
   '../parts/Beacon.tsx', '../parts/Lifecycle.tsx', '../parts/ThemeCards.tsx', '../parts/MusicBlock.tsx', '../parts/StripSettings.tsx',
   '../parts/LightDeviceSettings.tsx', '../parts/ProfileFields.tsx', '../parts/LedStrip.tsx', '../parts/SourcePicker.tsx',
   '../parts/PowerSwitch.tsx', '../parts/Automation.tsx', '../parts/PrinterAddress.tsx',
-  './fx.ts', './now.ts', './autoLight.ts', './themes.ts', './fwError.ts',
+  '../parts/Range.tsx', '../parts/ColorPick.tsx', './fx.ts', './now.ts', './autoLight.ts', './themes.ts', './fwError.ts',
 ];
 /* The files that only the power build renders, relative to this file. */
 const POWER_FILES = [

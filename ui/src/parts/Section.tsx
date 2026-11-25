@@ -19,12 +19,16 @@ export function withOpen(o: ReadonlySet<string>, id: string, on: boolean): Reado
 /* One collapsible Device settings group: a native disclosure. Its summary holds the group heading, the one-line current value, and
  * a chevron that turns down while the group is open. The heading keeps its id, so a deep link can open the group and focus the
  * heading, and the summary takes its accessible name from the heading and the value.
- * id: the heading id; title: the group name; value: the current value, or absent for a group without one; open: true while the
- * group shows its content; onToggle: reports each open and close, by the user or by the page; children: the group content. */
-export function Section({ id, title, value, open, onToggle, children }: {
+ * id: the heading id; title: the group name; icon: the leading category icon; value: the current value, or absent for a group
+ * without one; tone: the status dot before the value, only for a live health signal (ok only for a confirmed good state), else
+ * absent; open: true while the group shows its content; onToggle: reports each open and close, by the user or by the page;
+ * children: the group content. The value text names the state, so the dot stays hidden from screen readers. */
+export function Section({ id, title, icon, value, tone, open, onToggle, children }: {
   id: string;
   title: string;
+  icon: string;
   value?: string;
+  tone?: '' | 'ok' | 'warn' | 'bad';
   open: boolean;
   onToggle: (id: string, open: boolean) => void;
   children: ComponentChildren;
@@ -32,8 +36,9 @@ export function Section({ id, title, value, open, onToggle, children }: {
   return (
     <details class="sect" open={open} onToggle={e => onToggle(id, e.currentTarget.open)}>
       <summary>
+        <span class="sumic"><Icon i={icon} /></span>
         <h2 id={id}>{title}</h2>
-        {value ? <span class="sumval">{value}</span> : null}
+        {value ? <span class="sumval">{tone ? <span class={`dot ${tone}`} aria-hidden="true" /> : null}{value}</span> : null}
         <Icon i={chevronRight} />
       </summary>
       <div class="sectbody">{children}</div>

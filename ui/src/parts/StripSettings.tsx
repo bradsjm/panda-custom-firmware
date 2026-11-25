@@ -11,6 +11,7 @@ import { cfg, features } from '../store';
 import { Icon } from './Icon';
 import { SaveLine } from './SaveLine';
 import { toast } from './Toast';
+import { Range } from './Range';
 
 /* The strip fields that this section edits. */
 type Strip = Pick<LightSettings, 'led_count' | 'color_order' | 'reverse' | 'current_ma'>;
@@ -102,7 +103,7 @@ export function StripSettings({ onPending }: { onPending: (pending: boolean) => 
       <label class="field topline">
         {/* The slider takes its name from the label word, its spoken value from aria-valuetext, and its description from the hint. */}
         <span><span id="curL">{t('current')}</span> <output id="curOut" aria-hidden="true">{v.current_ma} mA</output></span>
-        <input type="range" min="100" max="1200" step="50" id="cur" value={v.current_ma} aria-labelledby="curL" aria-valuetext={`${v.current_ma} mA`} aria-describedby="curH" onInput={e => edit({ current_ma: +e.currentTarget.value })} />
+        <Range min={100} max={1200} step="50" id="cur" value={v.current_ma} aria-labelledby="curL" aria-valuetext={`${v.current_ma} mA`} aria-describedby="curH" onInput={e => edit({ current_ma: +e.currentTarget.value })} />
         <small class="hint fieldhint" id="curH">{t('current_hint', v.led_count, v.led_count * MA_PER_LED)}</small>
       </label>
       {/* The hint names waiting strip changes only, because the Test button saves the strip too and carries its own tooltip.

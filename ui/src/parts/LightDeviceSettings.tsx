@@ -9,8 +9,8 @@ import { bound, cfg, musicMode, setupStep, st } from '../store';
 import { saveCfg } from '../api/http';
 import { chevronRight, house, lightbulb, printer, radioReceiver, search } from '../icons';
 import { lastUpdate, modelName } from '../lib/format';
-import { connText } from '../lib/conn';
-import { DDP_PORT, type Source } from '../api/types';
+import { connText, linkTone, linkWord } from '../lib/conn';
+import { DDP_PORT, isPrinterSource, type Source } from '../api/types';
 import { Icon } from './Icon';
 import { PrinterAddress, ipError } from './PrinterAddress';
 import { SaveLine } from './SaveLine';
@@ -92,7 +92,12 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
   /* topic: the MQTT topic that the light bar expects from Home Assistant. */
   const topic = haTopic();
   /* sumSrc, sumStrip: the one-line group values: the saved source, and the saved LED count and color order. */
-  const sumSrc = t(`src_${c.source}`);
+  /* srcLink: the printer link of a printer source in words, as the Status printer row shows it, so the summary names the state that
+   * its dot shows; "" for the other sources. The state comes first, so a narrow summary cuts the source name, not the state. */
+  const srcLink = !isPrinterSource(c.source) ? ''
+    : c.source === 'bambu' && !bound.value ? t('l_none')
+      : c.source === 'ha' && s.printer.link === 'offline' ? t('lh_offline') : linkWord(s.printer, s.printer.link, c.source === 'bambu');
+  const sumSrc = srcLink ? `${srcLink} · ${t(`src_${c.source}`)}` : t(`src_${c.source}`);
   const sumStrip = c.light.led_count === 1 ? t('strip_sum_one', c.light.color_order) : t('strip_sum', c.light.led_count, c.light.color_order);
 
   /* Saves the access code when it has eight characters. */
@@ -164,7 +169,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
   return (
     <>
       {/* The light data source: the source picker with its save line, then the details of the saved source. */}
-      <Section id="grpSrc" title={t('src_title')} value={sumSrc} open={open.has('grpSrc')} onToggle={onToggle}>
+      <Section id="grpSrc" icon={printer} tone={isPrinterSource(c.source) ? linkTone(s.printer.link) : ''} title={t('src_title')} value={sumSrc} open={open.has('grpSrc')} onToggle={onToggle}>
         <div class="panel" id="devPrinter">
           <div id="devSrc"><SourcePicker name="src-dev" value={src} onPick={v => { setDevSrc(v); setDirty(true); }} /></div>
           {/* The save line shows only after a new pick, so the saved source details follow the picker directly. Discard returns
@@ -306,7 +311,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
         </div>
       </Section>
       {/* The LED strip section reports its waiting change, save, or color test, so the page keeps the group open for it. */}
-      <Section id="grpStrip" title={t('strip')} value={sumStrip} open={open.has('grpStrip')} onToggle={onToggle}>
+      <Section id="grpStrip" icon={lightbulb} title={t('strip')} value={sumStrip} open={open.has('grpStrip')} onToggle={onToggle}>
         <StripSettings onPending={p => onPending('grpStrip', p)} />
       </Section>
     </>

@@ -648,7 +648,6 @@ export const zh: Partial<Record<Key, string>> = {
       each_state: '每个打印机状态',
       effect: '灯光效果',
       color: '颜色',
-      color_of: '{0}颜色',
       speed: '效果速度',
       speed_min: '最低效果速度',
       speed_fan: '跟随模型冷却风扇',
@@ -816,6 +815,13 @@ export const zh: Partial<Record<Key, string>> = {
       fw_ha_id: '设备 ID 未就绪',
       fw_ha_offline: 'Wi-Fi 未连接',
       fw_ha_start: '代理客户端无法启动',
+      sw_white: '白色',
+      sw_warm: '暖白色',
+      sw_amber: '琥珀色',
+      sw_red: '红色',
+      sw_green: '绿色',
+      sw_blue: '蓝色',
+      sw_custom: '自定义颜色',
     }
     : {}),
   /* Power-only copy: only the power build and the unit tests keep it. */

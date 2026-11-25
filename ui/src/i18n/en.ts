@@ -653,7 +653,6 @@ export const en = {
       each_state: 'Each printer state',
       effect: 'Lighting effect',
       color: 'Color',
-      color_of: '{0} color',
       speed: 'Effect speed',
       speed_min: 'Minimum effect speed',
       speed_fan: 'Follow the part-cooling fan',
@@ -821,6 +820,14 @@ export const en = {
       fw_ha_id: 'Device id not ready',
       fw_ha_offline: 'Wi-Fi not connected',
       fw_ha_start: 'Broker client could not start',
+      /* The quick colors of a light editor: the names of the six LED presets and of the native picker swatch. */
+      sw_white: 'White',
+      sw_warm: 'Warm white',
+      sw_amber: 'Amber',
+      sw_red: 'Red',
+      sw_green: 'Green',
+      sw_blue: 'Blue',
+      sw_custom: 'Custom color',
     }
     : {}),
   /* Power-only copy: only the power build and the unit tests keep it; Vite drops it from the light and heater builds. */

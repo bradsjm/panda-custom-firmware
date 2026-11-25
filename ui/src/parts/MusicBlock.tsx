@@ -9,6 +9,11 @@ import { get } from '../api/http';
 import { hasText, t, type Key } from '../i18n';
 import { mic } from '../icons';
 import { Icon } from './Icon';
+import { Range } from './Range';
+import { ColorPick } from './ColorPick';
+
+/* The segment indexes of the level meter. */
+const SEGS = Array.from({ length: 12 }, (_, i) => i);
 
 /* The time between two level meter requests in milliseconds, about four per second. */
 const AUDIO_POLL_MS = 250;
@@ -71,6 +76,8 @@ function LevelMeter({ on }: { on: boolean }): JSX.Element {
   }, [on, vis]);
   /* pct: the level in percent for the bar and the readout. */
   const pct = lv === null ? 0 : Math.round((Math.max(0, Math.min(255, lv)) * 100) / 255);
+  /* lit: the lit segments of the level meter. */
+  const lit = Math.round((pct * 12) / 100);
   /* word: the readout text, which the meter also speaks as its value. */
   const word = lv === null ? t('sound_none') : `${pct}%`;
   return (
@@ -82,8 +89,10 @@ function LevelMeter({ on }: { on: boolean }): JSX.Element {
         {/* The beat mark lights in the accent color for one reading after each beat. */}
         <span class="beatmark" id="beatMark" data-on={beat ? '' : undefined}><span class="dot" />{t('beat')}</span>
       </span>
-      <div class="meter" role="meter" aria-labelledby="lvlL" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-valuetext={word}>
-        <span style={{ width: `${pct}%` }} />
+      {/* The level as 12 segments in --text on a --well track, with no colored zones: the level follows the sensitivity, so it has
+        * no clipping range. */}
+      <div class="vu" role="meter" aria-labelledby="lvlL" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-valuetext={word}>
+        {SEGS.map(i => <i key={i} data-on={i < lit ? '' : undefined} />)}
       </div>
     </div>
   );
@@ -145,29 +154,24 @@ export function MusicBlock({ m, set, meter, micState, power }: {
             </div>
             {hasText(palH) ? <small class="hint fieldhint" id="mpalH">{t(palH)}</small> : null}
           </div>
-          <label>
-            <span class="lbl">{t('color')}</span>
-            <span class="color">
-              <input type="color" data-mk="color" value={m.color} aria-label={t('color_of', t('show_music'))} onInput={e => set({ color: e.currentTarget.value }, true)} />
-              <span class="mono" data-hex>{m.color}</span>
-            </span>
-          </label>
+          {/* The music color: six quick colors and the native picker. */}
+          <ColorPick value={m.color} onPick={c => set({ color: c }, true)} />
           {/* Each slider takes its name from the label word and its spoken value from aria-valuetext, so the visible output stays silent. */}
           <label>
             <span class="lbl"><span id="mbriL">{t('brightness')}</span> <output aria-hidden="true">{m.brightness}%</output></span>
-            <input type="range" min="0" max="100" value={m.brightness} data-mk="brightness" aria-labelledby="mbriL" aria-valuetext={`${m.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
+            <Range min={0} max={100} value={m.brightness} data-mk="brightness" aria-labelledby="mbriL" aria-valuetext={`${m.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
           </label>
           <div>
             <label>
               <span class="lbl"><span id="msnL">{t('sensitivity')}</span> <output aria-hidden="true">{m.sensitivity}</output></span>
-              <input type="range" min="1" max="100" value={m.sensitivity} data-mk="sensitivity" aria-labelledby="msnL" aria-describedby="msnH" onInput={e => set({ sensitivity: +e.currentTarget.value }, true)} />
+              <Range min={1} max={100} value={m.sensitivity} data-mk="sensitivity" aria-labelledby="msnL" aria-describedby="msnH" onInput={e => set({ sensitivity: +e.currentTarget.value }, true)} />
             </label>
             <small class="hint fieldhint" id="msnH">{t('sensitivity_h')}</small>
           </div>
           <div>
             <label>
               <span class="lbl"><span id="mspL">{t('music_speed')}</span> <output aria-hidden="true">{m.speed}</output></span>
-              <input type="range" min="1" max="100" value={m.speed} data-mk="speed" aria-labelledby="mspL" aria-describedby="mspH" onInput={e => set({ speed: +e.currentTarget.value }, true)} />
+              <Range min={1} max={100} value={m.speed} data-mk="speed" aria-labelledby="mspL" aria-describedby="mspH" onInput={e => set({ speed: +e.currentTarget.value }, true)} />
             </label>
             <small class="hint fieldhint" id="mspH">{t('music_speed_h')}</small>
           </div>
