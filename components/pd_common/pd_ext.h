@@ -207,9 +207,10 @@ char *pd_ext_legacy_ws_push(void);
 void pd_ext_ha_discovery_before(void);
 /**
  * Runs in the publisher task after the discovery publish attempt. published is the result of the final document. The
- * heater family completes its migration here.
+ * heater family completes its migration here. Returns false while family work of this attempt is incomplete, so the
+ * core keeps the discovery owed and tries the whole attempt again.
  */
-void pd_ext_ha_discovery_after(bool published);
+bool pd_ext_ha_discovery_after(bool published);
 
 #ifdef PD_FAMILY_POWER
 /**

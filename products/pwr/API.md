@@ -563,6 +563,11 @@ The state topic publishes one document with three members:
 entities with the stored settings. An unset `limit_w` or `sustained_w` is null, and its number entity
 shows the unknown state. `system.rssi` is null while the station is down.
 
+After each broker connection, the PWR publishes its availability and discovery and subscribes to its inbound topics.
+When the client refuses one of these items, the PWR tries it again every 5 s while the connection stays up. With
+discovery off, the PWR publishes an empty retained payload on the discovery topic, which removes the device from
+Home Assistant.
+
 The PWR publishes one retained discovery document (QoS 1) with no removal stubs: every power entity exists
 in every mode. Home Assistant removes a component that an updated document omits, so the former
 `auto_off_bed_c` and `auto_off_nozzle_c` numbers disappear after the first publish of this version. The

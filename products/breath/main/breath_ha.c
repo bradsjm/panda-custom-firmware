@@ -337,14 +337,17 @@ void pd_ext_ha_discovery_before(void)
     }
 }
 
-void pd_ext_ha_discovery_after(bool published)
+bool pd_ext_ha_discovery_after(bool published)
 {
     char topic[128]; /* Retired discovery topic. */
 
+    if (breath_store_ha_migrated()) {
+        return true;
+    }
     /* A failed marker leaves the old topics in place: Home Assistant needs every marker before a removal, and the next
-     * connection repeats both phases. */
-    if (!published || !s_migration_ok || breath_store_ha_migrated()) {
-        return;
+     * discovery attempt repeats both phases. */
+    if (!published || !s_migration_ok) {
+        return false;
     }
     for (size_t i = 0; i < sizeof(k_retired_topics) / sizeof(k_retired_topics[0]); i++) {
         retired_topic(topic, sizeof(topic), k_retired_topics[i].component, k_retired_topics[i].key);
@@ -353,8 +356,10 @@ void pd_ext_ha_discovery_after(bool published)
         }
     }
     if (s_migration_ok) {
+        /* A failed record write only repeats the harmless migration after the next restart. */
         (void)breath_store_set_ha_migrated();
     }
+    return s_migration_ok;
 }
 
 bool pd_ext_ha_command(const char *suffix, const char *payload, size_t len)

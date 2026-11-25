@@ -481,7 +481,12 @@ Base topic `<ha_id>/<id>`. `<ha_id>` is `panda_status` for `status` and `panda_j
 | `<base>/logo/speed/set` | in | `1`..`100` logo effect speed, only with a logo |
 | `<base>/logo/state` | out, retained | Logo state JSON below, only with a logo |
 | `<base>/printer/input` | in | HA printer input, below |
-| `homeassistant/status` | in | `online` triggers republish of discovery and state |
+| `homeassistant/status` | in | `online` triggers republish of availability, discovery, and state |
+
+After each broker connection, the bar publishes its availability and discovery and subscribes to its inbound topics.
+When the client refuses one of these items, the bar tries it again every 5 s while the connection stays up. With
+discovery off, the bar publishes an empty retained payload on the discovery topic, which removes the device from
+Home Assistant.
 
 State payload:
 

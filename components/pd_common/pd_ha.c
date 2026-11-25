@@ -30,6 +30,7 @@
 #include "pd.h"
 #include "pd_ext.h"
 #include "pd_ha_internal.h"
+#include "pd_ha_owed.h"
 
 /** Log tag for every message from this module. */
 static const char *TAG = "ps_ha";
@@ -98,16 +99,10 @@ static char s_base[48];
 static bool s_started;
 /** Requests a client stop and start with the current settings. */
 static bool s_restart;
-/** True after a broker connection until the connect work runs. */
-static bool s_on_connect;
-/** Requests one retained discovery publish. */
-static bool s_republish_discovery;
+/** Broker work still owed in the current connection: availability, discovery or its removal, and subscriptions. */
+static pd_ha_owed_t s_owed;
 /** Requests one state publish, ignoring the version check. */
 static bool s_force_state;
-/** True when an empty retained discovery payload is still owed. */
-static bool s_clear_discovery;
-/** Last discovery setting value used for the removal transition. */
-static bool s_discovery_on;
 /** True while a debounced settings flush is scheduled. */
 static bool s_flush_pending;
 /** esp_timer time when the pending flush is due, in microseconds. */
@@ -123,7 +118,7 @@ static uint32_t s_last_settings_version;
 /** Topic of the message being reassembled by the event handler. */
 static char s_rx_topic[64];
 /** Buffer of the message being reassembled by the event handler. */
-static char s_rx_buf[HA_RX_MAX];
+static char s_rx_buf[HA_RX_MAX + 1]; /* One byte more than the largest payload, for the terminator. */
 /** Total length of the message being reassembled, or -1 to drop it. */
 static int s_rx_total;
 /** Retain flag of the message being reassembled. */
@@ -320,27 +315,11 @@ static bool ha_cmd_restart(const ha_msg_t *message)
     return true;
 }
 
-/** Publishes the bar availability as online. */
-static void ha_publish_availability(void);
-
 /** Handles one queued inbound message. */
 static void ha_handle_message(const ha_msg_t *message)
 {
     const char *suffix = NULL; /* Part of the topic after the base topic, or NULL. */
 
-    if (strcmp(message->topic, "homeassistant/status") == 0) {
-        if (pd_ha_text_equals(message->payload, "online")) {
-            if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-                s_republish_discovery = true;
-                s_force_state = true;
-                xSemaphoreGive(s_lock);
-            }
-            ha_publish_availability();
-            ha_set_error("");
-            ESP_LOGI(TAG, "Home Assistant is online");
-        }
-        return;
-    }
     suffix = ha_topic_suffix(message->topic);
     if (suffix != NULL && pd_ext_ha_input(suffix, message->payload, (size_t)message->len, message->retain)) {
         return;
@@ -358,11 +337,34 @@ static void ha_handle_message(const ha_msg_t *message)
     }
 }
 
-/** Copies one complete inbound message into the publisher queue. */
+/**
+ * Records a Home Assistant status message on the esp-mqtt task. An "online" birth message owes availability,
+ * discovery, and a state publish again. It is a signal, not a command, so a full command queue cannot drop it.
+ * payload is terminated by the reassembly in ha_event_data.
+ */
+static void ha_status_message(const char *payload)
+{
+    if (!pd_ha_text_equals(payload, "online")) {
+        return;
+    }
+    if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+        pd_ha_owed_request(&s_owed, PD_HA_OWED_AVAILABILITY | PD_HA_OWED_DISCOVERY);
+        s_force_state = true;
+        xSemaphoreGive(s_lock);
+    }
+    ha_set_error("");
+    ESP_LOGI(TAG, "Home Assistant is online");
+}
+
+/** Copies one complete inbound message into the publisher queue. A status message is recorded at once instead. */
 static void ha_queue_message(const char *topic, const char *payload, int len, bool retain)
 {
     ha_msg_t message = {0}; /* Copy handed to the publisher task. */
     if (len < 0) {
+        return;
+    }
+    if (strcmp(topic, "homeassistant/status") == 0) {
+        ha_status_message(payload);
         return;
     }
     message.payload = malloc((size_t)len + 1);
@@ -424,6 +426,7 @@ static void ha_event_data(esp_mqtt_event_handle_t event)
     if (end < s_rx_total) {
         return;
     }
+    s_rx_buf[s_rx_total] = '\0'; /* A status message is compared in place, so the payload is terminated. */
     ha_queue_message(s_rx_topic, s_rx_buf, s_rx_total, s_rx_retain);
     s_rx_total = 0;
 }
@@ -489,7 +492,8 @@ static void ha_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
             s_status.connected = true;
             s_status.error[0] = '\0';
-            s_on_connect = true;
+            pd_ha_owed_connect(&s_owed);
+            s_force_state = true;
             xSemaphoreGive(s_lock);
         }
         /* The publisher task requests the printer input subscription next, so the link can wait. */
@@ -499,7 +503,7 @@ static void ha_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     case MQTT_EVENT_DISCONNECTED:
         if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
             s_status.connected = false;
-            s_on_connect = false;
+            pd_ha_owed_disconnect(&s_owed);
             xSemaphoreGive(s_lock);
         }
         pd_ext_ha_up(false);
@@ -531,12 +535,12 @@ bool pd_ha_publish(const char *topic, const char *payload, int qos, int retain)
     return true;
 }
 
-/** Publishes the bar availability as online. */
-static void ha_publish_availability(void)
+/** Publishes the device availability as online. Returns true when the client accepted the publish. */
+static bool ha_publish_availability(void)
 {
     char topic[64]; /* Availability topic. */
     pd_ha_topic(topic, sizeof(topic), "/availability");
-    (void)pd_ha_publish(topic, "online", 1, 1);
+    return pd_ha_publish(topic, "online", 1, 1);
 }
 
 /** Builds a complete JSON state document for the HA state topic. */
@@ -637,6 +641,10 @@ static void ha_publish_state_if_due(bool force)
     if (ha_publish_state()) {
         s_last_state_version = state_version;
         s_last_settings_version = settings_version;
+    } else if (force && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+        /* A failed forced publish stays requested, so the next tick after the 500 ms limit tries again. */
+        s_force_state = true;
+        xSemaphoreGive(s_lock);
     }
 }
 
@@ -857,13 +865,13 @@ static bool ha_publish_discovery(void)
     published = false;
 #ifdef PD_FAMILY_LIGHT
     if (!ha_publish_discovery_document(true)) {
-        pd_ext_ha_discovery_after(false);
+        (void)pd_ext_ha_discovery_after(false);
         return false;
     }
 #endif
     published = ha_publish_discovery_document(false);
-    pd_ext_ha_discovery_after(published);
-    return published;
+    /* The hook always runs; incomplete family work keeps the discovery owed like a failed document. */
+    return pd_ext_ha_discovery_after(published) && published;
 }
 
 /** Removes the discovered device with one empty retained payload. */
@@ -876,13 +884,17 @@ static bool ha_clear_discovery(void)
     return pd_ha_publish(topic, "", 1, 1);
 }
 
-/** Subscribes to every inbound topic: the extension topics, /restart, and the Home Assistant status. An empty suffix is an unavailable slot and is skipped. */
-static void ha_subscribe_all(void)
+/**
+ * Subscribes to every inbound topic: the extension topics, /restart, and the Home Assistant status. An empty suffix is
+ * an unavailable slot and is skipped. Every topic is tried; returns true when the client accepted all of them.
+ */
+static bool ha_subscribe_all(void)
 {
     char topic[64]; /* Topic under construction. */
     int message_id = -1; /* Subscribe message id, negative on failure. */
     size_t index = 0; /* Loop index over the extension topic suffixes. */
     const char *suffix = NULL; /* Topic suffix of this slot. */
+    bool ok = true; /* False after the first refused subscription. */
     for (index = 0; (suffix = pd_ext_ha_topic(index)) != NULL; index++) {
         if (suffix[0] == '\0') {
             continue; /* The product does not have this extension topic. */
@@ -891,43 +903,60 @@ static void ha_subscribe_all(void)
         message_id = esp_mqtt_client_subscribe(s_client, topic, 1);
         if (message_id < 0) {
             ESP_LOGW(TAG, "Subscribe to %s failed (%d)", topic, message_id);
+            ok = false;
         }
     }
     pd_ha_topic(topic, sizeof(topic), "/restart");
     message_id = esp_mqtt_client_subscribe(s_client, topic, 1);
     if (message_id < 0) {
         ESP_LOGW(TAG, "Subscribe to %s failed (%d)", topic, message_id);
+        ok = false;
     }
     int status_id = esp_mqtt_client_subscribe(s_client, "homeassistant/status", 1); /* Status subscription. */
     if (status_id < 0) {
         ESP_LOGW(TAG, "Subscribe to homeassistant/status failed (%d)", status_id);
+        ok = false;
     }
+    return ok;
 }
 
-/** Runs the work required after a broker connection. */
-static void ha_on_connected(void)
+/** Returns the current discovery setting. */
+static bool ha_discovery_enabled(void)
 {
     pd_settings_t settings; /* Current settings. */
-    bool clear = false;     /* True when the discovery removal is still owed. */
     pd_settings_get(&settings);
-    ha_publish_availability();
-    if (settings.ha_discovery) {
-        (void)ha_publish_discovery();
-    } else {
-        if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-            clear = s_clear_discovery;
-            xSemaphoreGive(s_lock);
-        }
-        if (clear && ha_clear_discovery()) {
-            if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-                s_clear_discovery = false;
-                xSemaphoreGive(s_lock);
-            }
+    return settings.ha_discovery;
+}
+
+/**
+ * Runs the owed broker items in a fixed order: availability, discovery or its removal, subscriptions. Every item runs
+ * even when an earlier one failed. Returns the items that failed. The discovery item follows the current setting, so
+ * discovery off publishes the empty retained removal; the topic belongs to this device only.
+ */
+static uint32_t ha_run_owed(uint32_t items)
+{
+    uint32_t failed = 0; /* Items that the client refused or that could not be built. */
+
+    if ((items & PD_HA_OWED_AVAILABILITY) != 0) {
+        pd_ext_ha_reset(); /* The extension availability then publishes again on this tick and retries until it works. */
+        if (!ha_publish_availability()) {
+            failed |= PD_HA_OWED_AVAILABILITY;
         }
     }
-    ha_subscribe_all();
-    ha_publish_state_if_due(true);
-    pd_ext_ha_availability(true);
+    if ((items & PD_HA_OWED_DISCOVERY) != 0) {
+        bool ok = ha_discovery_enabled() ? ha_publish_discovery() : ha_clear_discovery(); /* Result of the item. */
+        if (!ok) {
+            failed |= PD_HA_OWED_DISCOVERY;
+        }
+    }
+    if ((items & PD_HA_OWED_SUBSCRIPTIONS) != 0 && !ha_subscribe_all()) {
+        failed |= PD_HA_OWED_SUBSCRIPTIONS;
+    }
+    if (failed != 0) {
+        ESP_LOGW(TAG, "Broker work failed (items 0x%x), retrying in %u s", (unsigned)failed,
+                 (unsigned)(HA_START_RETRY_US / 1000000));
+    }
+    return failed;
 }
 
 /** Creates and starts one esp-mqtt client from the given settings. */
@@ -1013,9 +1042,9 @@ static void ha_client_stop(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "MQTT client stop failed: %s", esp_err_to_name(err));
     }
-    /* The client task has stopped, so no later connect event can set these flags again. */
+    /* The client task has stopped, so no later connect event can owe work again. */
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        s_on_connect = false;
+        pd_ha_owed_disconnect(&s_owed);
         s_status.connected = false;
         xSemaphoreGive(s_lock);
     }
@@ -1040,12 +1069,6 @@ static void ha_sync(void)
     pd_settings_get(&settings);
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_status.enabled = settings.ha_enabled;
-        if (s_discovery_on && !settings.ha_discovery) {
-            s_clear_discovery = true;
-        } else if (!s_discovery_on && settings.ha_discovery) {
-            s_clear_discovery = false;
-        }
-        s_discovery_on = settings.ha_discovery;
         xSemaphoreGive(s_lock);
     }
     if (!settings.ha_enabled) {
@@ -1112,8 +1135,9 @@ static void ha_tick(void)
 {
     bool restart = false; /* A client restart was requested. */
     bool connected = false; /* The broker session is up. */
-    bool on_connect = false; /* The connect work is still owed. */
-    bool republish = false; /* A discovery publish was requested. */
+    uint32_t items = 0; /* Owed broker items that this pass runs. */
+    uint32_t generation = 0; /* Connection generation of this pass. */
+    uint32_t failed = 0; /* Items of this pass that failed. */
     bool force_state = false; /* A state publish was requested. */
 
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
@@ -1129,11 +1153,9 @@ static void ha_tick(void)
     ha_flush_if_due();
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         connected = s_status.connected;
-        if (connected) {
-            on_connect = s_on_connect;
-            s_on_connect = false;
-            republish = s_republish_discovery;
-            s_republish_discovery = false;
+        if (connected && s_client != NULL) {
+            /* Taken items are no longer owed, so a request during the pass owes its item again. */
+            items = pd_ha_owed_take(&s_owed, esp_timer_get_time(), &generation);
             force_state = s_force_state;
             s_force_state = false;
         }
@@ -1142,16 +1164,17 @@ static void ha_tick(void)
     if (s_client == NULL || !connected) {
         return;
     }
-    if (on_connect) {
-        ha_on_connected();
-        republish = false;
-        force_state = false;
-    }
-    if (republish) {
-        pd_settings_t settings; /* Current settings. */
-        pd_settings_get(&settings);
-        if (settings.ha_discovery) {
-            (void)ha_publish_discovery();
+    if (items != 0) {
+        bool current = false; /* True when the connection of this pass is still the current one. */
+
+        failed = ha_run_owed(items);
+        if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+            /* A pass of an older connection changes nothing; a failed item waits for the retry delay. */
+            current = pd_ha_owed_done(&s_owed, generation, failed, esp_timer_get_time(), HA_START_RETRY_US);
+            xSemaphoreGive(s_lock);
+        }
+        if (!current) {
+            return; /* The broker reconnected during the pass: the new connection runs its own work first. */
         }
     }
     pd_ext_ha_availability(false);
@@ -1194,7 +1217,6 @@ esp_err_t pd_ha_start(void)
     pd_settings_get(&settings);
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         s_status.enabled = settings.ha_enabled;
-        s_discovery_on = settings.ha_discovery;
         xSemaphoreGive(s_lock);
     }
     created = xTaskCreate(pd_ha_task, "ps_ha", HA_TASK_STACK, NULL, HA_TASK_PRIORITY, &s_task);
@@ -1228,10 +1250,10 @@ void pd_ha_apply(uint32_t mask)
         s_restart = true;
         xSemaphoreGive(s_lock);
     }
-    /* A source change swaps components, so the device discovery is published again. */
+    /* A device or source change alters the components, so the device discovery is owed again. */
     if ((mask & HA_DISCOVERY_MASK) != 0 && s_lock != NULL &&
         xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        s_republish_discovery = true;
+        pd_ha_owed_request(&s_owed, PD_HA_OWED_DISCOVERY);
         xSemaphoreGive(s_lock);
     }
 }

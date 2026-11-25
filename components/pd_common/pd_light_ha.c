@@ -1285,7 +1285,8 @@ void pd_ext_ha_discovery_before(void)
     /* The light family publishes one device document and needs no migration. */
 }
 
-void pd_ext_ha_discovery_after(bool published)
+bool pd_ext_ha_discovery_after(bool published)
 {
     (void)published; /* The light family publishes one device document and needs no migration. */
+    return true;
 }

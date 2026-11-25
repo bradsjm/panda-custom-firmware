@@ -12,10 +12,10 @@
  * configuration value comes from the settings record while every runtime value comes from the applied snapshot.
  *
  * Defect it detects: a missing, duplicated, or renamed discovery component, a component that keeps a per-entity
- * availability topic or device block, a migration that repeats or is never recorded, a command template that does not
- * parse, a flat printer field that ignores the settings, a heater object that differs from the native state document
- * for the same inputs, or a printer-bind flag that disagrees with breath_printer_bound or reports a binding that the
- * Bambu client cannot connect (a serial without an IP).
+ * availability topic or device block, a migration that repeats, is never recorded, or reports a failed publish as
+ * complete, a command template that does not parse, a flat printer field that ignores the settings, a heater object
+ * that differs from the native state document for the same inputs, or a printer-bind flag that disagrees with
+ * breath_printer_bound or reports a binding that the Bambu client cannot connect (a serial without an IP).
  *
  * Why no stronger test covers it: the entity table and the command templates are static data in breath_ha.c. This
  * suite reads the shipped raw publish payloads and walks the shipped table; a device run cannot show the discovery
@@ -250,7 +250,7 @@ static void test_discovery_migration(void)
         CHECK(found);
     }
 
-    pd_ext_ha_discovery_after(true);
+    CHECK(pd_ext_ha_discovery_after(true));
     CHECK(test_publish_count() == 72u);
     for (size_t i = 36u; i < test_publish_count(); i++) {
         CHECK(strcmp(test_publish_payload(i), "") == 0);
@@ -261,7 +261,7 @@ static void test_discovery_migration(void)
     /* A recorded migration publishes nothing. */
     test_reset();
     pd_ext_ha_discovery_before();
-    pd_ext_ha_discovery_after(true);
+    CHECK(pd_ext_ha_discovery_after(true));
     CHECK(test_publish_count() == 0u);
 
     /* A failed marker keeps the flag clear and leaves every old topic in place for the next connection. */
@@ -270,9 +270,24 @@ static void test_discovery_migration(void)
     test_fail_publish_at(3);
     pd_ext_ha_discovery_before();
     CHECK(test_publish_count() == 36u);
-    pd_ext_ha_discovery_after(true);
+    CHECK(!pd_ext_ha_discovery_after(true));
     CHECK(test_publish_count() == 36u);
     CHECK(!breath_store_ha_migrated());
+
+    /* A failed removal reports the migration incomplete, so the core repeats the attempt, and the repeat completes it. */
+    test_reset();
+    test_reset_migration();
+    test_fail_publish_at(40);
+    pd_ext_ha_discovery_before();
+    CHECK(!pd_ext_ha_discovery_after(true));
+    CHECK(test_publish_count() == 72u);
+    CHECK(!breath_store_ha_migrated());
+    test_reset();
+    test_fail_publish_at(-1);
+    pd_ext_ha_discovery_before();
+    CHECK(pd_ext_ha_discovery_after(true));
+    CHECK(test_publish_count() == 72u);
+    CHECK(breath_store_ha_migrated());
 }
 
 /* Contract: every command template, rendered with a representative value, parses back into the member that its

@@ -339,7 +339,14 @@ payload `PRESS`.
 Earlier firmware published one retained topic per entity on
 `homeassistant/<component>/panda_breath_<MAC12>/<key>/config`. On the first connection after an update, the firmware
 sends `{"migrate_discovery":true}` without retain to those 36 topics and then an empty retained payload to each, and it
-records the completion in NVS key `ha_mig`. The removal runs again after any failed publish.
+records the completion in NVS key `ha_mig`. After any failed publish, the migration runs again with the next discovery
+attempt.
+
+After each broker connection, the firmware publishes its availability and discovery and subscribes to its inbound
+topics. When the client refuses one of these items, the firmware tries it again every 5 s while the connection stays
+up. With discovery off, the firmware publishes an empty retained payload on the device discovery topic, which removes
+the device document. The retired per-entity topics of earlier firmware stay until the migration completes with
+discovery on.
 
 | Key | Component | Name | Value | Command |
 |---|---|---|---|---|

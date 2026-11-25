@@ -154,6 +154,7 @@ bash test/host/relay/run.sh     # relay packets, serial filter, relay choice, ha
 bash test/host/settings/run.sh  # settings validation, secrets, NVS save, size limit
 bash test/host/ota/run.sh       # wrong-product check of the OTA image head
 bash test/host/bootguard/run.sh # crash-loop fallback rules
+bash test/host/ha_owed/run.sh   # HA broker work owed per connection: retry delay, requests during a pass, stale passes
 bash test/host/pwr_settings/run.sh  # power settings defaults, ranges, family rejection, OTA gate
 bash test/host/pwr_control/run.sh   # power owner state machine, ordered Touch ingress, countdown, applied results
 bash test/host/pwr_touch/run.sh     # Touch envelope, AA codec, R/S matrix, bind sweep, status bytes, record v2
