@@ -1,0 +1,70 @@
+<!doctype html>
+<!--
+  SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+  SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<!-- Index of the UI redesign mockups. Design exploration only: the firmware does not embed this page.
+     Owner: the UI redesign review (review.md). Contract: one link per family mockup and per design option, and a link to the review. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Panda UI redesign mockups</title>
+<link rel="stylesheet" href="shared.css">
+<style>
+/* The index: one card per family with its option links. */
+main { max-width: 980px; margin: 0 auto; padding: 32px 16px 48px; display: grid; gap: 20px; }
+main > p { color: var(--ink-2); max-width: 70ch; }
+.fam { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.fam article { display: grid; gap: 10px; align-content: start; padding: 16px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--surface); }
+.fam h2 { font-size: 18px; }
+.fam p { font-size: 14px; color: var(--ink-2); }
+.fam ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.fam a { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; border-radius: 8px; color: var(--ink); text-decoration: none; font-weight: 600; }
+.fam a small { margin-left: auto; color: var(--ink-3); font-weight: 500; }
+@media (hover: hover) { .fam a:hover { background: var(--surface-2); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Panda UI redesign mockups</h1>
+  <p>Each mockup orders the page by task, shows the device as a picture that mirrors its physical state, and offers three hero options over the same
+    state. Read the <a href="review.md">review</a> for the findings, the option comparison, and the recommendation.</p>
+  <div class="fam">
+    <article>
+      <h2>Light · Status and Jetpack</h2>
+      <p>The bar on the bed front, or the ring on the toolhead, with quick light controls under the picture. The Lights tab holds the theme and the per-state editor.</p>
+      <ul>
+        <li><a href="light.html#o=a&amp;s=printing">A · Printer twin<small>1.3 KiB</small></a></li>
+        <li><a href="light.html#o=b&amp;s=printing">B · Light instrument<small>1.2 KiB</small></a></li>
+        <li><a href="light.html#o=c&amp;s=printing">C · Ambient<small>0.5 KiB</small></a></li>
+        <li><a href="light.html#o=b&amp;s=jet">Jetpack ring<small>scenario</small></a></li>
+      </ul>
+    </article>
+    <article>
+      <h2>Power · Panda PWR</h2>
+      <p>Emergency off in the header on every screen, the outputs with the device, and the flip countdown for Auto power-off. Protection and pairing move to Settings.</p>
+      <ul>
+        <li><a href="power.html#o=a&amp;s=print">A · Device twin<small>2.0 KiB</small></a></li>
+        <li><a href="power.html#o=b&amp;s=print">B · Energy flow<small>1.1 KiB</small></a></li>
+        <li><a href="power.html#o=c&amp;s=print">C · Gauge and rocker<small>1.4 KiB</small></a></li>
+        <li><a href="power.html#o=a&amp;s=last">Flip countdown, last minute<small>scenario</small></a></li>
+      </ul>
+    </article>
+    <article>
+      <h2>Heater · Panda Breath</h2>
+      <p>Turn off in the header, the mode control with the picture, the panel of the selected mode, and the Auto rule scale that shows why the unit heats.</p>
+      <ul>
+        <li><a href="heater.html#o=a&amp;s=heat">A · Device twin<small>1.6 KiB</small></a></li>
+        <li><a href="heater.html#o=b&amp;s=heat">B · Thermostat dial<small>1.4 KiB</small></a></li>
+        <li><a href="heater.html#o=c&amp;s=heat">C · Chamber cutaway<small>1.1 KiB</small></a></li>
+        <li><a href="heater.html#o=a&amp;s=fault">Fault prompt<small>scenario</small></a></li>
+      </ul>
+    </article>
+  </div>
+  <p class="hint">Sizes are gzip of the markup and CSS of each option, measured standalone, so they are upper bounds. The render logic is extra.
+    Open these pages through a local server (for example <code>python3 -m http.server</code> in this directory).</p>
+</main>
+</body>
+</html>

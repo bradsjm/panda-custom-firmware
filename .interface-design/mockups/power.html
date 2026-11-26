@@ -1,0 +1,902 @@
+<!doctype html>
+<!--
+  SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+  SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<!-- Power family mockup (Panda PWR). Design exploration only: the firmware does not embed this page.
+     Owner: the UI redesign review. Contract: three hero options over one shared state (shared.js Mock), a flip countdown for
+     Auto power-off, and the Home Assistant and Settings screens. Every value comes from a field of the power state document
+     (products/pwr/API.md); nothing here invents a reading the firmware does not report. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Panda PWR · redesign mockup</title>
+<link rel="stylesheet" href="shared.css">
+<style>
+/* Stage colors of the power twin: current flow, port light, and the physical status light colors. */
+.app { --live: oklch(0.84 0.12 205); --usb-on: oklch(0.9 0.08 205); --led-green: oklch(0.82 0.21 145); --led-red: oklch(0.66 0.24 27);
+  --led-blue: oklch(0.7 0.17 252); --led-white: oklch(0.98 0 0); --led-amber: oklch(0.83 0.16 72); }
+.stage { container: stage / inline-size; }
+
+/* Option A: the device twin. Cables are drawn in the direction of the current, so one flow animation serves both. */
+.twin .cable { fill: none; stroke: oklch(0.33 0.01 255); stroke-width: 7; stroke-linecap: round; }
+.twin .flow { fill: none; stroke: var(--live); stroke-width: 2.6; stroke-linecap: round; stroke-dasharray: 1.5 10.5; opacity: 0; }
+.twin [data-live] .flow { opacity: 1; }
+.twin .hl { fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0; }
+.twin .hit { cursor: pointer; }
+.twin .tongue { fill: oklch(0.3 0.01 255); }
+.twin [data-on] .tongue { fill: var(--usb-on); filter: url(#pwGlow); }
+.twin .win { fill: oklch(0.14 0.01 240); }
+.twin [data-live] .win { fill: oklch(0.24 0.03 230); }
+.twin .wpill { opacity: 0; }
+.twin [data-live] .wpill { opacity: 1; }
+.twin .wpill rect { fill: oklch(0.15 0.01 255); stroke: var(--live); }
+.twin .wpill text { fill: var(--stage-ink); font: 700 11px var(--face); }
+.twin .lbl { fill: oklch(0.66 0.01 255); font: 600 7.5px var(--face); }
+/* The status light: one fill color per firmware indicator word, and a ring that replaces blinking without motion. */
+.led { --c: oklch(0.32 0.01 255); }
+.led .core { fill: var(--c); }
+.led .glow { fill: var(--c); opacity: 0.85; }
+.led .ring { fill: none; stroke: var(--c); stroke-width: 1.5; opacity: 0; }
+.led[data-ind=off] .glow { opacity: 0; }
+.led[data-ind=relay_on] { --c: var(--led-green); }
+.led:is([data-ind=trip], [data-ind=alert]) { --c: var(--led-red); }
+.led:is([data-ind=bind], [data-ind=ota]) { --c: var(--led-blue); }
+.led[data-ind=hotspot] { --c: var(--led-white); }
+.led[data-ind=link_error] { --c: var(--led-amber); }
+/* Pointer and keyboard focus on a control outline its port on the twin. */
+.app:has(.out-ac:hover, .out-ac :focus-visible) .twin .p-ac .hl,
+.app:has(.out-usb1:hover, .out-usb1 :focus-visible) .twin .p-usb1 .hl,
+.app:has(.out-usb2:hover) .twin .p-usb2 .hl { opacity: 1; }
+.twinread { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 0 16px 14px; }
+.twinread .big small { color: var(--stage-ink-2); }
+.twinread p { font-size: 13px; color: var(--stage-ink-2); text-align: right; }
+.twinread p b { display: block; font-size: 15px; color: var(--stage-ink); }
+
+/* Option B: the energy flow map. Nodes are HTML, and the output nodes are the switches. */
+.flowmap { display: grid; justify-items: center; padding: 20px 16px 16px; }
+.fnode { display: grid; justify-items: center; gap: 2px; min-width: 112px; padding: 10px 12px; border-radius: 12px; border: 1px solid oklch(1 0 0 / 0.12);
+  background: oklch(0.23 0.01 255); color: var(--stage-ink); text-align: center; font-size: 13px; }
+.fnode b { font-size: 14px; }
+.fnode small { color: var(--stage-ink-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.fnode svg.ic { width: 22px; height: 22px; color: var(--stage-ink-2); }
+.fnode.hub { min-width: 180px; padding: 14px 18px; background: linear-gradient(oklch(0.29 0.012 255), oklch(0.21 0.01 255)); }
+.fnode.hub .big { font-size: 44px; }
+.fnode.hub .big small { color: var(--stage-ink-2); }
+.hubled { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--stage-ink-2); }
+.hubled i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); box-shadow: 0 0 8px var(--c); }
+button.fnode { cursor: pointer; font: inherit; width: 100%; min-height: 88px; }
+button.fnode[aria-checked=true] { border-color: color-mix(in oklab, var(--live) 70%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--live) 50%, transparent); }
+button.fnode[aria-checked=true] svg.ic { color: var(--live); }
+button.fnode[aria-disabled=true] { cursor: not-allowed; }
+@media (hover: hover) { button.fnode:not([aria-disabled=true]):hover { background: oklch(0.27 0.012 255); } }
+.wire { display: block; width: 3px; height: 26px; border-radius: 2px; background: oklch(0.33 0.01 255); }
+/* An energized wire is lit; a wire that carries the metered load also flows. */
+.wire[data-on] { background: color-mix(in oklab, var(--live) 55%, oklch(0.33 0.01 255)); }
+.wire[data-live] { background: repeating-linear-gradient(180deg, var(--live) 0 5px, transparent 0 12px) 0 0 / 3px 12px, oklch(0.33 0.01 255); }
+.outs { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.outs::before { content: ""; position: absolute; top: 0; left: calc(100% / 6); right: calc(100% / 6); height: 3px; background: oklch(0.33 0.01 255); }
+.orow { display: grid; justify-items: center; min-width: 0; }
+.orow .wire { height: 22px; }
+.flowmap > .note-l { margin-top: 12px; font-size: 12.5px; color: var(--stage-ink-2); text-align: center; }
+
+/* Option C: the power gauge and the rocker switch. --wv is the gauge fraction, registered so it can transition. */
+@property --wv { syntax: "<number>"; inherits: true; initial-value: 0; }
+.gauge { --wv: 0; --fill: var(--data); position: relative; width: min(100%, 300px); aspect-ratio: 1 / 0.84; margin: 18px auto 0; }
+.gauge .arc { position: absolute; inset: 0 0 auto; aspect-ratio: 1; border-radius: 50%;
+  background: conic-gradient(from -120deg, var(--fill) calc(var(--wv) * 240deg), oklch(1 0 0 / 0.1) 0 240deg, transparent 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 16px), #000 calc(100% - 15px)); }
+.gauge .tick { position: absolute; left: calc(50% - 1px); top: -4px; width: 2px; height: 24px; background: var(--c, oklch(1 0 0 / 0.7));
+  transform-origin: 1px calc(min(300px, 100cqi) / 2 + 4px); rotate: calc(-120deg + var(--at) * 240deg); border-radius: 1px; }
+.gauge .gc { position: absolute; inset: 0 0 16%; display: grid; place-content: center; justify-items: center; text-align: center; }
+.gauge .gc .big { font-size: 52px; }
+.gauge .gc .big small { color: var(--stage-ink-2); }
+.gauge .gc > small { font-size: 13px; color: var(--stage-ink-2); }
+.gauge .ends { position: absolute; left: 6%; right: 6%; bottom: 2%; display: flex; justify-content: space-between; font-size: 12px; color: var(--stage-ink-2); }
+.ctlrow { display: grid; grid-template-columns: auto 1fr; gap: 16px; align-items: center; padding: 8px 16px 18px; }
+.rkwrap { display: grid; justify-items: center; gap: 4px; font-size: 13px; }
+.rkwrap small { color: var(--stage-ink-2); font-variant-numeric: tabular-nums; }
+/* The rocker: a physical I/O switch. The pressed side tilts away; the light strip shows the AC output state. */
+.rocker { position: relative; width: 70px; height: 100px; padding: 8px; border: 0; border-radius: 16px; cursor: pointer;
+  background: linear-gradient(oklch(0.13 0.005 255), oklch(0.2 0.008 255)); box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.08), 0 2px 0 oklch(1 0 0 / 0.06); }
+.rocker .rk { display: grid; grid-template-rows: 1fr 1fr; height: 100%; border-radius: 10px; color: oklch(0.85 0.005 255); font: 700 18px var(--face);
+  background: linear-gradient(oklch(0.24 0.01 255), oklch(0.36 0.01 255) 48%, oklch(0.27 0.01 255) 52%, oklch(0.2 0.01 255));
+  transform: perspective(240px) rotateX(-16deg); box-shadow: 0 6px 10px oklch(0 0 0 / 0.5); }
+.rocker .rk i { display: grid; place-items: center; font-style: normal; }
+.rocker[aria-checked=true] .rk { transform: perspective(240px) rotateX(16deg);
+  background: linear-gradient(oklch(0.2 0.01 255), oklch(0.27 0.01 255) 48%, oklch(0.36 0.01 255) 52%, oklch(0.24 0.01 255)); }
+.rocker::after { content: ""; position: absolute; left: 50%; bottom: -10px; width: 26px; height: 4px; margin-left: -13px; border-radius: 2px;
+  background: oklch(0.3 0.01 255); }
+.rocker[aria-checked=true]::after { background: var(--led-green); box-shadow: 0 0 10px var(--led-green); }
+.usbtiles { display: grid; gap: 8px; }
+.usbtile { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 12px; border-radius: 12px; background: oklch(0.23 0.01 255);
+  border: 1px solid oklch(1 0 0 / 0.1); font-size: 14px; }
+.usbtile .grow { flex: 1; min-width: 0; }
+.usbtile small { display: block; font-size: 12.5px; color: var(--stage-ink-2); }
+
+/* Meter: facts and the 60 s graph, shared by all options. */
+.spark { position: relative; height: 84px; margin-top: 12px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
+.spark svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.spark .sl { fill: none; stroke: var(--data); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.spark .sa { fill: color-mix(in oklab, var(--data) 18%, transparent); }
+.spark .lim { stroke: var(--bad); stroke-width: 1; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+.spark .ax { position: absolute; font-size: 11.5px; color: var(--ink-3); }
+.spark .ax.t { top: 4px; left: 6px; }
+.spark .ax.b { bottom: 4px; left: 6px; }
+.spark .ax.r { bottom: 4px; right: 6px; }
+
+/* Outputs list of option A. */
+.porti { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--surface-2); color: var(--ink-2); }
+.out-ac:has(:checked) .porti, .out-usb1:has(:checked) .porti, .out-usb2 .porti { color: var(--data); background: color-mix(in oklab, var(--data) 14%, transparent); }
+
+/* The flip countdown. Each digit is a card with a static top and bottom half and two folding leaves. A changed digit shows the
+ * new value on the static top, folds the old top leaf down, then lands the new bottom leaf. Without motion the digits swap. */
+.cd { display: grid; gap: 14px; justify-items: center; }
+.cdhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.flip { --fw: 40px; --fh: 60px; display: flex; align-items: center; gap: 6px; font: 700 calc(var(--fh) * 0.72) / 1 var(--face);
+  font-variant-numeric: tabular-nums; color: oklch(0.96 0.004 255); }
+.flip .grp { display: flex; gap: 4px; }
+.flip .sep { width: 10px; display: grid; gap: 12px; justify-items: center; }
+.flip .sep::before, .flip .sep::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
+.fd { position: relative; width: var(--fw); height: var(--fh); border-radius: 8px; perspective: 260px; box-shadow: 0 2px 6px oklch(0 0 0 / 0.25); }
+.fd .h { position: absolute; left: 0; right: 0; height: 50%; overflow: hidden; background: oklch(0.25 0.008 255); }
+.fd .t { top: 0; border-radius: 8px 8px 0 0; background: linear-gradient(oklch(0.27 0.008 255), oklch(0.23 0.008 255)); }
+.fd .b { bottom: 0; border-radius: 0 0 8px 8px; background: linear-gradient(oklch(0.22 0.008 255), oklch(0.19 0.008 255)); }
+.fd .h b { display: block; height: var(--fh); line-height: var(--fh); text-align: center; }
+.fd .b b { translate: 0 -50%; }
+.fd .leaf { z-index: 2; visibility: hidden; backface-visibility: hidden; }
+.fd .lt { transform-origin: 50% 100%; }
+.fd .lb { transform-origin: 50% 0; rotate: x 90deg; }
+.fd::after { content: ""; position: absolute; z-index: 3; left: 0; right: 0; top: calc(50% - 0.5px); height: 1px; background: oklch(0 0 0 / 0.55); }
+.cd[data-s=idle] .flip, .cd[data-s=gated] .flip { opacity: 0.55; }
+.cd[data-s=paused] .fd .h b { color: var(--warn); }
+.cd[data-last] .fd .h b { color: var(--warn); }
+.units { display: flex; gap: 6px; font-size: 12px; color: var(--ink-3); }
+.units span { width: calc(var(--fw, 40px) * 2 + 4px); text-align: center; }
+.units i { width: 10px; }
+.cdbtns { justify-content: center; }
+.cdseg { width: 100%; max-width: 420px; }
+@container app (width >= 420px) { .flip { --fw: 48px; --fh: 72px; } .units span { width: 100px; } }
+
+/* Protection scale: the reading, peak, 1 min average, and the limits on one bar. */
+.scale { position: relative; height: 10px; margin: 30px 0 30px; border-radius: 99px; background: var(--surface-3); }
+.scale .now { position: absolute; inset: 0 auto 0 0; width: var(--p); border-radius: 99px; background: var(--data); }
+.scale .mk { position: absolute; top: -6px; bottom: -6px; left: var(--p); width: 2px; margin-left: -1px; background: var(--c, var(--ink)); }
+.scale .mk span { position: absolute; left: 50%; translate: -50% 0; white-space: nowrap; font-size: 11.5px; color: var(--ink-3); }
+/* Labels near an end of the scale align to that end, so they stay inside the panel. */
+.scale .mk.e0 span { translate: -6px 0; }
+.scale .mk.e1 span { translate: calc(-100% + 6px) 0; }
+.scale .mk.up span { bottom: calc(100% + 2px); }
+.scale .mk.dn span { top: calc(100% + 2px); }
+.lims { display: grid; gap: 4px; }
+.limrow { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: center; padding: 8px 0; }
+.limrow .fields { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.limrow:has(input.sw:not(:checked)) .fields { opacity: 0.5; }
+/* The key of each limit row: the color of its marker on the scale. */
+.limrow b[data-k]::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 2px; background: var(--c); }
+
+/* Decorative motion: flow, port light, status light blinking, flip folds, and gauge easing. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion=off]) {
+    .twin [data-live] .flow { animation: pwflow var(--dur, 1.5s) linear infinite; }
+    .wire[data-live] { animation: pwwire var(--dur, 1.5s) linear infinite; }
+    .led[data-ind=bind] :is(.core, .glow) { animation: pwblink 0.5s steps(1, end) infinite; }
+    .led[data-ind=alert] :is(.core, .glow) { animation: pwblink 1s steps(1, end) infinite; }
+    .led[data-ind=hotspot] :is(.core, .glow) { animation: pwblink 2s steps(1, end) infinite; }
+    .led[data-ind=ota] :is(.core, .glow) { animation: pwpulse 1.5s ease-in-out infinite; }
+    .hubled i { transition: background-color 0.3s; }
+    .fd.go .leaf { visibility: visible; }
+    .fd.go .lt { animation: pwfoldT 0.22s ease-in forwards; }
+    .fd.go .lb { animation: pwfoldB 0.22s 0.22s ease-out forwards; }
+    .gauge { transition: --wv 0.6s cubic-bezier(0.3, 0.7, 0.4, 1); }
+    .rocker .rk { transition: transform 0.18s ease-out; }
+    .scale .now { transition: width 0.5s; }
+  }
+}
+/* Without motion the blinking states show a ring around the status light instead. */
+@media (prefers-reduced-motion: reduce) { .led:is([data-ind=bind], [data-ind=alert], [data-ind=hotspot], [data-ind=ota]) .ring { opacity: 1; } }
+:root[data-motion=off] .led:is([data-ind=bind], [data-ind=alert], [data-ind=hotspot], [data-ind=ota]) .ring { opacity: 1; }
+@keyframes pwflow { to { stroke-dashoffset: -24; } }
+@keyframes pwwire { to { background-position: 0 12px; } }
+@keyframes pwblink { 50% { opacity: 0; } }
+@keyframes pwpulse { 50% { opacity: 0.15; } }
+@keyframes pwfoldT { to { rotate: x -90deg; } }
+@keyframes pwfoldB { from { rotate: x 90deg; } to { rotate: x 0deg; } }
+</style>
+</head>
+<body>
+<div class="mk-bar"></div>
+<div class="mk-main">
+<div class="mk-frame">
+<div class="app" data-option="a">
+  <header class="app-head">
+    <div class="brand"><span class="mark" data-ic="power"><i id="hdLed"></i></span><span><b>Panda PWR</b><small>pandapwr</small></span></div>
+    <span class="link" id="linkChip"><b>Live</b></span>
+    <!-- The stop action stays in the header on every screen: first press arms it for 3 s, second press acts. -->
+    <button type="button" class="estop" id="eOff" aria-describedby="eOffD"><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg><span>Emergency off</span></button>
+    <span class="vh" id="eOffD">Switches the AC output off and holds it off until you switch it on. Press twice.</span>
+  </header>
+  <nav class="tabs" aria-label="Main">
+    <button type="button" data-screen="main" aria-current="page" data-ic="power"><span>Power</span></button>
+    <button type="button" data-screen="ha" data-ic="house"><span>Home Assistant</span></button>
+    <button type="button" data-screen="settings" data-ic="gear"><span>Settings</span></button>
+  </nav>
+
+  <section class="screen" data-screen="main" aria-labelledby="hMain">
+    <h1 class="vh" id="hMain">Power</h1>
+    <div class="page">
+      <div class="stage-col">
+        <div class="note bad" id="tripNote" hidden><span data-ic="shield"></span><div><b>Protection tripped</b><p id="tripTxt"></p></div></div>
+        <div class="note warn" id="offNote" hidden><span data-ic="timer"></span><div><b>Countdown ended</b><p id="offTxt"></p></div></div>
+
+        <!-- Option A: the device twin. The SVG is a picture; the Outputs list holds the accessible controls. -->
+        <div class="stage opt-a">
+          <svg class="twin" viewBox="0 0 420 214" role="img" aria-labelledby="twinA">
+            <title id="twinA">Panda PWR between the wall outlet and the printer</title>
+            <defs>
+              <linearGradient id="pwBrick" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#40454d"/><stop offset=".5" stop-color="#25292f"/><stop offset="1" stop-color="#1a1c21"/></linearGradient>
+              <linearGradient id="pwPrn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#363a41"/><stop offset="1" stop-color="#202328"/></linearGradient>
+              <radialGradient id="pwFloor"><stop offset="0" stop-color="#000" stop-opacity=".5"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+              <filter id="pwGlow" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+              <filter id="pwBlur" x="-2" y="-2" width="5" height="5"><feGaussianBlur stdDeviation="4"/></filter>
+            </defs>
+            <ellipse cx="210" cy="182" rx="190" ry="12" fill="url(#pwFloor)"/>
+            <!-- The printer, powered from the AC output. -->
+            <g class="p-ac hit" data-act="ac">
+              <rect x="14" y="44" width="100" height="132" rx="10" fill="url(#pwPrn)" stroke="#fff" stroke-opacity=".1"/>
+              <rect class="win" x="24" y="56" width="80" height="88" rx="5"/>
+              <path d="M28 76h72" stroke="#454a52" stroke-width="2"/>
+              <rect x="56" y="70" width="16" height="13" rx="2" fill="#565b63"/>
+              <rect x="34" y="128" width="60" height="4" rx="1" fill="#454a52"/>
+              <rect x="56" y="114" width="16" height="14" rx="1" fill="#6b7078"/>
+              <rect x="24" y="152" width="80" height="14" rx="3" fill="#1c1f23"/>
+              <path class="cable" d="M175 150 C 148 150, 140 160, 116 160"/>
+              <path class="flow" d="M175 150 C 148 150, 140 160, 116 160"/>
+              <path class="hl" d="M175 150 C 148 150, 140 160, 116 160" stroke-width="12" stroke-opacity=".35"/>
+              <g class="wpill"><rect x="34" y="14" width="60" height="22" rx="11"/><text id="aW" x="64" y="29" text-anchor="middle">0 W</text></g>
+            </g>
+            <!-- Mains: the wall outlet and the inlet cable. -->
+            <g class="p-mains">
+              <rect x="338" y="96" width="70" height="92" rx="10" fill="#d4d7dc" stroke="#b6bac1"/>
+              <circle cx="373" cy="142" r="22" fill="#c3c7cd"/>
+              <rect x="358" y="130" width="30" height="24" rx="6" fill="#2b2f35"/>
+              <path class="cable" d="M358 142 C 310 142, 300 150, 246 150"/>
+              <path class="flow" d="M358 142 C 310 142, 300 150, 246 150"/>
+            </g>
+            <!-- The PWR: front face with the USB ports in their physical order, the Bind key, and the status light. -->
+            <g class="p-brick">
+              <rect x="150" y="84" width="120" height="92" rx="14" fill="url(#pwBrick)" stroke="#fff" stroke-opacity=".14"/>
+              <path d="M164 85.5h92" stroke="#fff" stroke-opacity=".22"/>
+              <text x="164" y="106" class="lbl" font-size="8">PANDA PWR</text>
+              <circle cx="234" cy="103" r="6" fill="#272b31" stroke="#4d525a"/>
+              <g class="led" id="twLed" data-ind="off">
+                <circle class="glow" cx="254" cy="103" r="7" filter="url(#pwBlur)"/>
+                <circle class="ring" cx="254" cy="103" r="7.5"/>
+                <circle class="core" cx="254" cy="103" r="3.6"/>
+              </g>
+              <rect x="164" y="141" width="20" height="8" rx="4" fill="#0b0d10" stroke="#555b63"/>
+              <g class="p-usb2" data-on>
+                <rect class="hl" x="189" y="132" width="38" height="26" rx="6"/>
+                <rect x="194" y="137" width="28" height="15" rx="2" fill="#0b0d10" stroke="#5d636b"/>
+                <rect class="tongue" x="198" y="140" width="20" height="4.5" rx="1"/>
+              </g>
+              <g class="p-usb1 hit" data-act="usb1">
+                <rect class="hl" x="227" y="132" width="38" height="26" rx="6"/>
+                <rect x="232" y="137" width="28" height="15" rx="2" fill="#0b0d10" stroke="#5d636b"/>
+                <rect class="tongue" x="236" y="140" width="20" height="4.5" rx="1"/>
+              </g>
+              <text x="174" y="166" class="lbl" text-anchor="middle">USB-C</text>
+              <text x="208" y="166" class="lbl" text-anchor="middle">USB2</text>
+              <text x="246" y="166" class="lbl" text-anchor="middle">USB1</text>
+            </g>
+          </svg>
+          <div class="twinread">
+            <span class="big"><span id="aBig">0</span><small>W</small></span>
+            <p><b id="aState">AC output off</b><span id="aSub">Printer load</span></p>
+          </div>
+          <div class="legend"><span id="aLegend"></span>
+            <button type="button" class="tipbtn" popovertarget="ledTip" popovertargetaction="show" interestfor="ledTip" aria-label="Status light colors" style="color:var(--stage-ink-2)"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg></button>
+            <div class="tip" id="ledTip" popover="hint" role="tooltip">
+              <b>Status light</b>
+              <ul style="margin:6px 0 0;padding-left:18px"><li>Red: protection tripped</li><li>Blinking red: alert</li><li>Pulsing blue: firmware update</li><li>Blinking blue: Touch pairing</li>
+              <li>Blinking white: hotspot without Wi-Fi</li><li>Amber: Touch not reachable</li><li>Green: AC output on</li><li>Off: AC output off</li></ul></div>
+          </div>
+        </div>
+
+        <!-- Option B: the energy flow map. The output nodes are the switches. -->
+        <div class="stage opt-b">
+          <div class="flowmap">
+            <div class="fnode"><span data-ic="plug"></span><b>Mains</b><small id="bMains">230.2 V · 50.0 Hz</small></div>
+            <i class="wire" id="bIn"></i>
+            <div class="fnode hub">
+              <span class="hubled" id="bLed"><i></i><span>Status light off</span></span>
+              <span class="big"><span id="bW">0</span><small>W</small></span>
+              <small id="bSub">AC output</small>
+            </div>
+            <i class="wire" id="bBus"></i>
+            <div class="outs">
+              <div class="orow"><i class="wire" id="bWac"></i>
+                <button type="button" class="fnode" role="switch" aria-checked="false" data-act="ac" aria-describedby="bAcS"><span data-ic="printer"></span><b>AC output</b><small id="bAcS">Off</small></button></div>
+              <div class="orow"><i class="wire" id="bWu1"></i>
+                <button type="button" class="fnode" role="switch" aria-checked="false" data-act="usb1" aria-describedby="bU1S"><span data-ic="usb"></span><b>USB1</b><small id="bU1S">Off</small></button></div>
+              <div class="orow"><i class="wire" data-on></i>
+                <div class="fnode" style="width:100%;min-height:88px"><span data-ic="usb"></span><b>USB2</b><small>Always on</small></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Option C: the power gauge with the limits, and the rocker switch. -->
+        <div class="stage opt-c">
+          <div class="gauge" id="gauge" role="img" aria-label="">
+            <div class="arc"></div>
+            <div id="gTicks"></div>
+            <div class="gc"><span class="big"><span id="cW">0</span><small>W</small></span><small id="cSub"></small></div>
+            <div class="ends"><span>0</span><span id="cMax">0 W</span></div>
+          </div>
+          <div class="ctlrow">
+            <div class="rkwrap">
+              <button type="button" class="rocker" role="switch" aria-checked="false" data-act="ac" aria-labelledby="cRkL"><span class="rk" aria-hidden="true"><i>I</i><i>O</i></span></button>
+              <b id="cRkL">AC output</b><small id="cRkS">Off</small>
+            </div>
+            <div class="usbtiles">
+              <label class="usbtile"><span data-ic="usb"></span><span class="grow">USB1<small id="cU1S">Off</small></span><input type="checkbox" class="sw" role="switch" data-act="usb1"></label>
+              <div class="usbtile"><span data-ic="usb"></span><span class="grow">USB2<small>Always on</small></span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Option A: the outputs directly under the twin. Hover or focus outlines the port on the twin. -->
+        <section class="sheet opt-a" aria-label="Outputs">
+          <label class="row out-ac"><span class="porti" data-ic="plug"></span><span class="grow"><b>AC output</b><small id="oAcS">Off</small></span><input type="checkbox" class="sw" role="switch" data-act="ac"></label>
+          <label class="row out-usb1"><span class="porti" data-ic="usb"></span><span class="grow"><b>USB1</b><small id="oU1S">Off</small></span><input type="checkbox" class="sw" role="switch" data-act="usb1"></label>
+          <div class="row out-usb2"><span class="porti" data-ic="usb"></span><span class="grow"><b>USB2</b><small>Always on</small></span></div>
+        </section>
+      </div>
+
+      <div class="panels">
+        <!-- After this print: Auto power-off with the flip countdown. -->
+        <section class="sheet" aria-labelledby="apoT">
+          <label class="row"><span data-ic="timer"></span><span class="grow"><b id="apoT">Auto power-off</b><small>Switches the AC output off when the countdown ends.</small></span><input type="checkbox" class="sw" role="switch" id="swApo"></label>
+          <div class="blk cd" id="cd" data-s="idle">
+            <div class="cdhead"><span class="chip" id="cdChip"><i></i><span></span></span><span class="hint" id="cdEnd"></span></div>
+            <div class="flip" id="flip" aria-hidden="true">
+              <span class="grp" data-u="h"></span><span class="sep"></span><span class="grp" data-u="m"></span><span class="sep"></span><span class="grp" data-u="s"></span>
+            </div>
+            <div class="units" aria-hidden="true"><span>hours</span><i></i><span>minutes</span><i></i><span>seconds</span></div>
+            <p class="vh" role="timer" id="cdSr"></p>
+            <div class="btns cdbtns" id="cdBtns"></div>
+            <fieldset class="seg cdseg" id="cdSeg" aria-label="Countdown duration">
+              <label><input type="radio" name="cdDur" value="900">15 min</label>
+              <label><input type="radio" name="cdDur" value="1800">30 min</label>
+              <label><input type="radio" name="cdDur" value="3600">1 h</label>
+              <label><input type="radio" name="cdDur" value="7200">2 h</label>
+            </fieldset>
+          </div>
+          <div class="row"><span data-ic="tablet"></span><span class="grow"><b>Panda Touch trigger</b><small id="tRule"></small></span></div>
+        </section>
+        <!-- Usage: the meter and the 60 s graph, shared by every option. -->
+        <section class="sheet" aria-labelledby="mT">
+          <div class="blk">
+            <h2 class="ttl" id="mT">Usage <span class="hint" id="mAge"></span></h2>
+            <dl class="facts" id="facts">
+              <div><dt>Voltage</dt><dd><span id="fV"></span> <small>V</small></dd></div>
+              <div><dt>Current</dt><dd><span id="fA"></span> <small>A</small></dd></div>
+              <div><dt>Frequency</dt><dd><span id="fHz"></span> <small>Hz</small></dd></div>
+              <div><dt>Energy</dt><dd><span id="fKwh"></span> <small>kWh</small></dd></div>
+            </dl>
+            <div class="spark" aria-hidden="true">
+              <svg viewBox="0 0 59 100" preserveAspectRatio="none"><path class="sa" id="spA"/><path class="sl" id="spL"/><path class="lim" id="spLim"/></svg>
+              <span class="ax t" id="spTop"></span><span class="ax b">60 s ago</span><span class="ax r">Now</span>
+            </div>
+          </div>
+          <div class="row"><span class="grow"><small id="mPeak"></small></span><button type="button" class="btn sm" id="rstE"><span data-ic="reset"></span>Reset energy</button></div>
+        </section>
+        <!-- Status rows: each opens the Settings group that changes it. -->
+        <section class="sheet" aria-label="Protection and Panda Touch">
+          <button type="button" class="row" id="rowProt"><span data-ic="shield"></span><span class="grow"><b>Protection</b><small id="prSum2"></small></span></button>
+          <button type="button" class="row" id="rowTouch"><span data-ic="tablet"></span><span class="grow"><b>Panda Touch</b><small id="tState"></small></span></button>
+        </section>
+
+
+
+      </div>
+    </div>
+  </section>
+
+  <section class="screen" data-screen="ha" hidden aria-labelledby="hHa">
+    <h1 class="vh" id="hHa">Home Assistant</h1>
+    <div class="page">
+      <div class="stage-col">
+        <div class="stage" style="padding:20px 16px">
+          <span class="chip" style="--c:var(--ok)"><i></i>Connected</span>
+          <p class="big" style="font-size:30px;margin-top:10px">192.168.1.10<small>:1883</small></p>
+          <p class="hint" style="color:var(--stage-ink-2);margin-top:4px">12 entities · discovery on · base topic panda_pwr/188b0e</p>
+        </div>
+        <section class="sheet">
+          <details class="sect"><summary><span data-ic="house"></span><span class="grow"><b>Connection</b><small>panda@192.168.1.10:1883</small></span></summary>
+            <div class="blk"><p class="hint">Broker, port, user name, password, and discovery fields, unchanged from the current page.</p></div></details>
+        </section>
+      </div>
+      <div class="panels">
+        <section class="sheet" aria-label="Entities">
+          <div class="row"><span data-ic="plug"></span><span class="grow"><b>AC output</b><small>switch</small></span><span class="chip" id="haAc"></span></div>
+          <div class="row"><span data-ic="usb"></span><span class="grow"><b>USB1</b><small>switch</small></span><span class="chip" id="haU1"></span></div>
+          <div class="row"><span data-ic="zap"></span><span class="grow"><b>Power</b><small>sensor</small></span><span class="num" id="haW"></span></div>
+          <div class="row"><span data-ic="activity"></span><span class="grow"><b>Energy</b><small>sensor</small></span><span class="num" id="haE"></span></div>
+          <div class="row"><span data-ic="timer"></span><span class="grow"><b>Countdown</b><small>number</small></span><span class="num" id="haCd"></span></div>
+          <div class="row"><span data-ic="shield"></span><span class="grow"><b>Protection tripped</b><small>binary sensor</small></span><span class="chip" id="haTrip"></span></div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen" data-screen="settings" hidden aria-labelledby="hSet">
+    <h1 class="vh" id="hSet">Settings</h1>
+    <div class="page single">
+      <div class="panels">
+        <section class="sheet">
+          <details class="sect" id="setProt">
+            <summary><span data-ic="shield"></span><span class="grow"><b>Protection</b><small id="prSum"></small></span></summary>
+            <div class="blk">
+              <div class="scale" id="scale" aria-hidden="true"></div>
+              <div class="lims">
+                <div class="limrow"><label for="swLim"><b data-k style="--c:var(--bad)">Overpower limit</b><br><small class="hint">Switches off when power stays above the limit for the overpower time.</small></label><input type="checkbox" class="sw" role="switch" id="swLim">
+                  <div class="fields"><span class="stepper"><button type="button" aria-label="Decrease overpower limit">−</button><input type="number" id="limW" aria-label="Overpower limit (W)" step="50"><span>W</span><button type="button" aria-label="Increase overpower limit">+</button></span>
+                  <span class="stepper"><button type="button" aria-label="Decrease overpower time">−</button><input type="number" id="limS" aria-label="Overpower time (s)"><span>s</span><button type="button" aria-label="Increase overpower time">+</button></span></div></div>
+                <div class="limrow"><label for="swSus"><b data-k style="--c:var(--warn)">Sustained-load limit</b><br><small class="hint">Switches off when the 1 min average stays above the limit for the sustained time.</small></label><input type="checkbox" class="sw" role="switch" id="swSus">
+                  <div class="fields"><span class="stepper"><button type="button" aria-label="Decrease sustained-load limit">−</button><input type="number" id="susW" aria-label="Sustained-load limit (W)" step="50"><span>W</span><button type="button" aria-label="Increase sustained-load limit">+</button></span>
+                  <span class="stepper"><button type="button" aria-label="Decrease sustained time">−</button><input type="number" id="susM" aria-label="Sustained-load time (min)"><span>min</span><button type="button" aria-label="Increase sustained time">+</button></span></div></div>
+                <div class="limrow"><label for="swMf"><b>Shut off on meter failure</b><br><small class="hint">Switches off after 30 s without a valid reading.</small></label><input type="checkbox" class="sw" role="switch" id="swMf" checked></div>
+              </div>
+            </div>
+          </details>
+          <details class="sect" id="setOut"><summary><span data-ic="plug"></span><span class="grow"><b>Output behavior</b><small>Last state after restart · USB1 independent</small></span></summary>
+            <div class="blk" style="display:grid;gap:14px">
+              <div><p class="ttl">AC output after restart</p><fieldset class="seg" aria-label="AC output after restart"><label><input type="radio" name="rb">Off</label><label><input type="radio" name="rb">On</label><label><input type="radio" name="rb" checked>Last state</label></fieldset><p class="hint" style="margin-top:6px">A protection lockout keeps the AC output off.</p></div>
+              <label class="row" style="padding:0;min-height:44px"><span class="grow"><b>USB1 follows the AC output</b></span><input type="checkbox" class="sw" role="switch" id="swFollow"></label>
+            </div></details>
+          <details class="sect" id="setTouch"><summary><span data-ic="tablet"></span><span class="grow"><b>Panda Touch</b><small id="tState2"></small></span></summary>
+            <div class="blk" style="display:grid;gap:10px"><p class="hint">Pairing lasts 20 s and can interrupt the Wi-Fi connection.</p>
+              <div class="btns"><button type="button" class="btn sm primary" id="tPair">Pair</button><button type="button" class="btn sm danger">Unpair</button></div></div></details>
+          <details class="sect"><summary><span data-ic="wifi"></span><span class="grow"><b>Wi-Fi</b><small>Workshop-2G · −55 dBm</small></span></summary><div class="blk"><button class="btn sm" type="button">Change network</button></div></details>
+          <details class="sect"><summary><span data-ic="router"></span><span class="grow"><b>Hotspot</b><small>Only when Wi-Fi is lost</small></span></summary><div class="blk"></div></details>
+          <details class="sect"><summary><span data-ic="palette"></span><span class="grow"><b>Appearance and language</b><small>System · English</small></span></summary><div class="blk"></div></details>
+          <details class="sect"><summary><span data-ic="cpu"></span><span class="grow"><b>Firmware</b><small>Version 0.1.19</small></span></summary><div class="blk"></div></details>
+          <details class="sect"><summary><span data-ic="history"></span><span class="grow"><b>Log</b><small>3 events</small></span></summary><div class="blk"></div></details>
+          <details class="sect"><summary><span data-ic="reset"></span><span class="grow"><b>Restart or reset</b></span></summary><div class="blk"></div></details>
+        </section>
+      </div>
+    </div>
+  </section>
+</div>
+</div>
+<aside class="mk-notes" aria-live="polite"></aside>
+</div>
+
+<script src="shared.js"></script>
+<script>
+'use strict';
+/* The power family mockup: options, scenarios, the simulation, and the renderer. */
+
+/* Notes for each option: what it shows, the platform features, the cost, and the tradeoffs. */
+const NOTES = {
+  a: `<h2>A · Device twin</h2><p>An SVG of the PWR between the wall outlet and the printer. The status light shows the firmware indicator with its real
+    blink pattern; current flows along the live cables, faster at higher load; the USB ports light when powered. The Outputs list holds the controls, and
+    hovering or focusing a control outlines its port (<code>:has()</code>). A click on the printer or USB1 in the picture toggles the same output.</p>
+    <h3>Platform</h3><ul><li>Inline SVG, one blur filter, stroke-dash flow with <code>--dur</code> from the reading.</li><li><code>:has()</code> links controls to ports.</li>
+    <li>Blink patterns in CSS; a ring replaces blinking without motion.</li></ul>
+    <h3>Tradeoffs</h3><ul><li>Most recognizable; the port order follows the physical unit.</li><li>Port glyphs and key positions are illustrative until checked against the unit.</li></ul>
+    <span class="mk-cost">Measured: 2.0 KiB gzip for the markup and CSS of this option, standalone (an upper bound); the render logic is extra. Shared by every option: flip countdown 2.5 KiB, header stop 0.7 KiB.</span>`,
+  b: `<h2>B · Energy flow</h2><p>A flow map from mains through the PWR to each output, in HTML and CSS. The output nodes are the switches, so the picture is
+    the control. Wires animate only while they carry power. The hub shows the status light and the reading.</p>
+    <h3>Platform</h3><ul><li>Gradient wires with an animated background position; container queries size the map.</li>
+    <li><code>role=switch</code> buttons as nodes; no SVG.</li></ul>
+    <h3>Tradeoffs</h3><ul><li>Cheapest option and fully accessible; explains which outputs are metered.</li><li>Less physical than A; the device shape is not shown.</li></ul>
+    <span class="mk-cost">Measured: 1.1 KiB gzip for the markup and CSS of this option, standalone (an upper bound); the render logic is extra. Shared by every option: flip countdown 2.5 KiB, header stop 0.7 KiB.</span>`,
+  c: `<h2>C · Gauge and rocker</h2><p>A 240° power gauge with tick marks for the configured limits, colored by load, and a physical I/O rocker for the AC output.
+    Best for a quick look from across the room.</p>
+    <h3>Platform</h3><ul><li><code>@property --wv</code> lets the conic gradient ease between readings.</li><li>Radial mask cuts the ring; no SVG.</li>
+    <li>Rocker tilt with a 3D transform; the light strip shows the state.</li></ul>
+    <h3>Tradeoffs</h3><ul><li>Limits become visible where the load is shown.</li><li>Gauge scale needs a configured limit; without one it scales to the peak.</li></ul>
+    <span class="mk-cost">Measured: 1.4 KiB gzip for the markup and CSS of this option, standalone (an upper bound); the render logic is extra. Shared by every option: flip countdown 2.5 KiB, header stop 0.7 KiB.</span>`,
+};
+
+/* The page order that every option shares: tasks first, setup in Settings. */
+const ORDER = `<h3>Page order (all options)</h3><ol>
+  <li><b>Header:</b> Emergency off on every screen. The first press arms it for 3 s, the second press acts; a stray tap does nothing.</li>
+  <li><b>Now:</b> the device, the reading, and the output switches together.</li>
+  <li><b>After this print:</b> Auto power-off and the countdown.</li>
+  <li><b>Usage:</b> meter facts, the 60 s graph, and energy.</li>
+  <li><b>Status rows:</b> Protection and Panda Touch. Each opens its Settings group, because limits and pairing are setup tasks.</li></ol>`;
+for (const k of Object.keys(NOTES)) NOTES[k] = NOTES[k].replace('<span class="mk-cost">', `${ORDER}<span class="mk-cost">`);
+
+/* Returns a 60 s history ending near w. */
+const hist = (w, spread) => Array.from({ length: 60 }, (_, i) => Math.max(0, w + Math.sin(i / 4) * spread + (i % 7 === 0 ? spread : 0)));
+
+/* The first state: a printing load with the AC output on, mirroring the power state document fields. */
+const START = {
+  relay: true, usb1: false, usb1Follow: false, load: 'print',
+  w: 118, v: 230.2, a: 0.51, hz: 50.0, kwh: 0.734, valid: true, age: 0.4,
+  autoOff: true, cd: 'idle', cdLeft: 3600, cdDefault: 3600, offAt: '',
+  limOn: true, limW: 1200, limS: 30, susOn: true, susW: 600, susM: 20, mf: true,
+  peak: 352, avg: 160, lockout: false, trip: null, alerts: [], ota: false, hotspot: false,
+  touch: 'linked', touchCh: 6, bindLeft: 0, tBed: 40, tNoz: 60,
+  hist: hist(150, 90), link: 'live',
+};
+
+/* Development scenarios as state patches, like the devserver --pwr-scenario fixtures. */
+const SCENARIOS = {
+  print: { label: 'Printing, AC output on', patch: {} },
+  count: { label: 'Countdown running', patch: { load: 'idle', w: 11, hist: hist(12, 2), cd: 'running', cdLeft: 272 } },
+  last: { label: 'Countdown, last minute', patch: { load: 'idle', w: 11, hist: hist(12, 2), cd: 'running', cdLeft: 48 } },
+  paused: { label: 'Countdown paused', patch: { load: 'idle', w: 11, hist: hist(12, 2), cd: 'paused', cdLeft: 1800 } },
+  gated: { label: 'Countdown without Auto power-off', patch: { load: 'idle', w: 11, hist: hist(12, 2), autoOff: false, cd: 'running', cdLeft: 900 } },
+  off: { label: 'AC output off', patch: { relay: false, load: 'none', w: 0, a: 0, hist: hist(0, 0), peak: 0, avg: 0 } },
+  tripped: { label: 'Protection tripped', patch: { relay: false, load: 'none', w: 0, a: 0, lockout: true, trip: { check: 'Overpower limit', value: 1520.3 }, peak: 1520.3, hist: hist(0, 0) } },
+  meter: { label: 'Meter unavailable', patch: { valid: false, w: null, a: null, v: null, hz: null, hist: Array(60).fill(null) } },
+  bind: { label: 'Touch pairing', patch: { touch: 'binding', bindLeft: 18 } },
+  lost: { label: 'Touch not reachable', patch: { touch: 'lost' } },
+  hotspot: { label: 'Hotspot without Wi-Fi', patch: { hotspot: true } },
+  ota: { label: 'Firmware update', patch: { ota: true } },
+  nolimit: { label: 'No limits set', patch: { limOn: false, susOn: false } },
+};
+
+/* The status light word, in the firmware priority order of pwr_indicator_logic.c. */
+function indicator(s) {
+  if (s.lockout) return 'trip';
+  if (s.alerts.length) return 'alert';
+  if (s.ota) return 'ota';
+  if (s.touch === 'binding') return 'bind';
+  if (s.hotspot) return 'hotspot';
+  if (s.touch === 'lost') return 'link_error';
+  return s.relay ? 'relay_on' : 'off';
+}
+/* The status light meaning in words, so color is never the only channel. */
+const IND = {
+  trip: ['Red', 'Protection tripped'], alert: ['Blinking red', 'Alert'], ota: ['Pulsing blue', 'Firmware update'],
+  bind: ['Blinking blue', 'Touch pairing'], hotspot: ['Blinking white', 'Hotspot without Wi-Fi'], link_error: ['Amber', 'Touch not reachable'],
+  relay_on: ['Green', 'AC output on'], off: ['Off', 'AC output off'],
+};
+/* The CSS color of each indicator word for the header dot and the flow hub. */
+const IND_C = { trip: 'var(--led-red)', alert: 'var(--led-red)', ota: 'var(--led-blue)', bind: 'var(--led-blue)', hotspot: 'var(--led-white)',
+  link_error: 'var(--led-amber)', relay_on: 'var(--led-green)', off: 'oklch(0.4 0.01 255)' };
+
+/* Returns the next round scale value at or above v. */
+const nice = v => [10, 20, 50, 100, 200, 500, 1000, 1500, 2000, 3000, 4000].find(n => n >= v) ?? 4000;
+/* Returns the smallest enabled limit in watts, or null. */
+const refLimit = s => Math.min(...[s.limOn && s.limW, s.susOn && s.susW].filter(Boolean)) || null;
+/* Returns the gauge and scale maximum: above the largest enabled limit, else a round value above the peak. */
+const scaleMax = s => {
+  /* lims: the enabled limits. */
+  const lims = [s.limOn && s.limW, s.susOn && s.susW].filter(Boolean);
+  return lims.length ? Math.round(Math.max(...lims) * 1.15) : nice(Math.max(100, (s.peak || 0) * 1.2));
+};
+/* Returns the load tone against the smallest enabled limit. */
+const tone = s => {
+  /* ref: the smallest limit. */
+  const ref = refLimit(s);
+  if (!ref || s.w === null) return '';
+  return s.w >= ref ? 'bad' : s.w >= ref * 0.8 ? 'warn' : '';
+};
+/* Returns the flow animation duration in seconds: faster at higher load. */
+const flowDur = w => clamp(2.6 - (w || 0) / 250, 0.35, 2.6).toFixed(1);
+
+/* Switches the AC output, with the confirmations the current page uses: a lockout clear, and a large load. */
+async function setAc(on) {
+  /* s: the state. */
+  const s = Mock.state;
+  if (on && s.lockout) {
+    /* why: the trip cause for the confirmation text. */
+    const why = s.trip.check === 'Emergency off' ? 'Emergency off holds the AC output off.' : `${s.trip.check} tripped at ${s.trip.value} W.`;
+    if (!(await Mock.confirm({ title: 'Clear the lockout?', body: `${why} The AC output switches on.`, ok: 'Switch on' }))) return Mock.render();
+    Mock.set({ lockout: false, trip: null, relay: true, load: 'idle' });
+    return;
+  }
+  if (!on && (s.w ?? 0) > 50) {
+    if (!(await Mock.confirm({ title: 'Switch off the AC output?', body: `The printer draws ${Math.round(s.w)} W. A print in progress stops.`, ok: 'Switch off', danger: true }))) return Mock.render();
+  }
+  Mock.set({ relay: on, load: on ? 'idle' : 'none', w: on ? 11 : 0, a: on ? 0.05 : 0 });
+}
+
+/* Builds or updates one flip group so its digits read text. Changed digits fold unless motion is off. */
+function flipGroup(grp, text, animate) {
+  while (grp.children.length < text.length) {
+    grp.insertAdjacentHTML('beforeend', '<span class="fd"><span class="h t"><b></b></span><span class="h b"><b></b></span><span class="h t leaf lt"><b></b></span><span class="h b leaf lb"><b></b></span></span>');
+  }
+  while (grp.children.length > text.length) grp.firstElementChild.remove();
+  [...grp.children].forEach((fd, i) => {
+    /* nv: the new digit; ov: the digit it shows now; [st, sb, lt, lb]: static top, static bottom, top leaf, bottom leaf. */
+    const nv = text[i], ov = fd.dataset.v;
+    const [st, sb, lt, lb] = [...fd.children].map(c => c.firstElementChild);
+    if (ov === nv) return;
+    fd.dataset.v = nv;
+    if (!animate || ov === undefined) {
+      st.textContent = sb.textContent = lt.textContent = lb.textContent = nv;
+      fd.classList.remove('go');
+      return;
+    }
+    fd.classList.remove('go');
+    st.textContent = nv;
+    sb.textContent = ov;
+    lt.textContent = ov;
+    lb.textContent = nv;
+    void fd.offsetWidth;
+    fd.classList.add('go');
+    lb.parentElement.addEventListener('animationend', () => { sb.textContent = fd.dataset.v; fd.classList.remove('go'); }, { once: true });
+  });
+}
+
+/* Writes the countdown: the flip digits, the state chip, the end time, the screen reader timer, and the buttons. */
+function renderCountdown(s) {
+  /* left: whole seconds left; h, m, sec: the parts; state: idle, running, paused, or gated (running without Auto power-off). */
+  const left = Math.max(0, Math.round(s.cdLeft));
+  const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), sec = left % 60;
+  const state = s.cd === 'running' && !s.autoOff ? 'gated' : s.cd;
+  const cd = document.getElementById('cd');
+  cd.dataset.s = state;
+  cd.toggleAttribute('data-last', state === 'running' && left < 60);
+  /* anim: digits fold only while the display is visible and motion is on. */
+  const anim = !Mock.still();
+  flipGroup(cd.querySelector('[data-u=h]'), String(h).padStart(2, '0'), anim);
+  flipGroup(cd.querySelector('[data-u=m]'), String(m).padStart(2, '0'), anim);
+  flipGroup(cd.querySelector('[data-u=s]'), String(sec).padStart(2, '0'), anim);
+  /* chip: the state label and its dot color. */
+  const chip = {
+    idle: ['Idle', 'var(--ink-3)'], running: ['Counting down', 'var(--ok)'], paused: ['Paused', 'var(--warn)'],
+    gated: ['Requires Auto power-off', 'var(--warn)'],
+  }[state];
+  const c = document.getElementById('cdChip');
+  c.style.setProperty('--c', chip[1]);
+  c.lastElementChild.textContent = chip[0];
+  /* end: the clock time when the AC output switches off, only while the countdown ticks. */
+  const end = new Date(Date.now() + left * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  document.getElementById('cdEnd').textContent = state === 'running' ? `AC output off at ${end}` : state === 'gated' ? 'Switch on Auto power-off to continue.' : '';
+  document.getElementById('cdSr').textContent = `Countdown ${chip[0].toLowerCase()}, ${h} h ${m} min ${sec} s left`;
+  /* btns: the commands for the state, the same set as the current page (start, pause, resume, cancel). */
+  const btns = state === 'running' || state === 'gated'
+    ? `<button type="button" class="btn primary" data-cd="pause"><span data-ic="pause"></span>Pause</button><button type="button" class="btn" data-cd="cancel"><span data-ic="x"></span>Cancel</button>`
+    : state === 'paused'
+      ? `<button type="button" class="btn primary" data-cd="run"><span data-ic="play"></span>Resume</button><button type="button" class="btn" data-cd="cancel"><span data-ic="x"></span>Cancel</button>`
+      : `<button type="button" class="btn primary" data-cd="run"${s.autoOff ? '' : ' aria-disabled="true"'}><span data-ic="play"></span>Start countdown</button>`;
+  /* box: the button row; rebuilt only when the state changes, so focus stays on a button between ticks. */
+  const box = document.getElementById('cdBtns');
+  if (box.dataset.s !== state + s.autoOff) {
+    box.dataset.s = state + s.autoOff;
+    box.innerHTML = btns;
+    box.querySelectorAll('[data-ic]').forEach(el => el.insertAdjacentHTML('afterbegin', ic(el.dataset.ic)));
+  }
+  /* The duration presets apply to an idle countdown; a running one keeps its time. */
+  document.querySelectorAll('#cdSeg input').forEach(r => { r.checked = +r.value === s.cdDefault; r.disabled = state !== 'idle'; });
+  document.getElementById('tRule').textContent = s.touch === 'disabled'
+    ? 'Pair a Panda Touch to start the countdown after a print.'
+    : `Starts the countdown when the bed is below ${s.tBed} °C and the hotend below ${s.tNoz} °C.`;
+}
+
+/* Writes the 60 s graph: line, area, the overpower line when it is on the scale, and the top label. */
+function renderSpark(s) {
+  /* vals: the readings; top: the graph top. */
+  const vals = s.hist;
+  const top = nice(Math.max(10, ...vals.filter(v => v !== null)) * 1.15);
+  /* d: the line path, which starts a new segment after a gap. */
+  let d = '', pen = false;
+  vals.forEach((v, i) => {
+    if (v === null) { pen = false; return; }
+    d += `${pen ? 'L' : 'M'}${i} ${(100 - (v / top) * 100).toFixed(1)}`;
+    pen = true;
+  });
+  document.getElementById('spL').setAttribute('d', d);
+  document.getElementById('spA').setAttribute('d', d && vals.every(v => v !== null) ? `${d}L59 100L0 100Z` : '');
+  /* lim: the overpower line when it fits on the scale. */
+  const lim = s.limOn && s.limW <= top ? `M0 ${100 - (s.limW / top) * 100}H59` : '';
+  document.getElementById('spLim').setAttribute('d', lim);
+  document.getElementById('spTop').textContent = `${top} W`;
+}
+
+/* Writes the protection scale: the reading, the 1 min average, the peak, and the enabled limits. */
+function renderScale(s) {
+  /* max: the scale maximum; pct: a value as a percentage of the scale. */
+  const max = scaleMax(s);
+  const pct = v => `${clamp((v / max) * 100, 0, 100).toFixed(1)}%`;
+  /* end: the end class of a marker near either edge of the scale. */
+  const end = v => (v / max < 0.12 ? ' e0' : v / max > 0.82 ? ' e1' : '');
+  /* marks: the limit and profile markers. */
+  const marks = [];
+  if (s.limOn) marks.push(`<i class="mk up${end(s.limW)}" style="--p:${pct(s.limW)};--c:var(--bad)"><span>${s.limW} W</span></i>`);
+  if (s.susOn) marks.push(`<i class="mk up${end(s.susW)}" style="--p:${pct(s.susW)};--c:var(--warn)"><span>${s.susW} W</span></i>`);
+  if (s.peak) marks.push(`<i class="mk dn${end(s.peak)}" style="--p:${pct(s.peak)}"><span>Peak ${Math.round(s.peak)} W</span></i>`);
+  document.getElementById('scale').innerHTML = `<span class="now" style="--p:${pct(s.w ?? 0)}"></span>${marks.join('')}`;
+  /* sum: the limit summary on the Settings group and on the main-screen status row. */
+  const sum = [s.limOn ? `Overpower ${s.limW} W` : 'Overpower off', s.susOn ? `sustained ${s.susW} W` : 'sustained off'].join(' · ');
+  document.getElementById('prSum').textContent = sum;
+  document.getElementById('prSum2').textContent = s.lockout ? 'Tripped · the AC output is held off' : sum;
+}
+
+/* Renders the whole state into every option and panel. */
+function render(s) {
+  /* ind: the status light word; live: the AC output carries current; w: the reading text. */
+  const ind = indicator(s);
+  const live = s.relay && s.valid && (s.w ?? 0) > 0;
+  const w = s.w === null ? '--' : s.w < 100 ? s.w.toFixed(1) : String(Math.round(s.w));
+  const app = Mock.app;
+  app.style.setProperty('--dur', `${flowDur(s.w)}s`);
+  document.getElementById('hdLed').style.setProperty('--led', IND_C[ind]);
+  document.getElementById('hdLed').title = `Status light ${IND[ind][0].toLowerCase()}: ${IND[ind][1]}`;
+  /* Notes: a trip and a countdown switch-off each show once, above the stage. */
+  document.getElementById('tripNote').hidden = !s.lockout;
+  if (s.lockout) {
+    document.getElementById('tripTxt').textContent = `${s.trip.check === 'Emergency off' ? 'Emergency off.' : `${s.trip.check}, ${s.trip.value} W.`} The AC output stays off until you switch it on.`;
+  }
+  document.getElementById('offNote').hidden = !s.offAt;
+  document.getElementById('offTxt').textContent = s.offAt ? `The AC output switched off at ${s.offAt}.` : '';
+  /* Every AC and USB1 control, in every option. */
+  app.querySelectorAll('[data-act=ac]').forEach(el => {
+    if (el.type === 'checkbox') el.checked = s.relay; else if (el.getAttribute('role') === 'switch') el.setAttribute('aria-checked', s.relay);
+  });
+  app.querySelectorAll('[data-act=usb1]').forEach(el => {
+    if (el.type === 'checkbox') { el.checked = s.usb1; el.disabled = s.usb1Follow; }
+    else if (el.getAttribute('role') === 'switch') { el.setAttribute('aria-checked', s.usb1); el.toggleAttribute('aria-disabled', s.usb1Follow); }
+  });
+  /* acTxt, u1Txt: the output state words. */
+  const acTxt = s.lockout ? 'Off · lockout' : s.relay ? (s.valid ? `On · ${w} W` : 'On') : 'Off';
+  const u1Txt = s.usb1Follow ? 'Follows the AC output' : s.usb1 ? 'On' : 'Off';
+  ['oAcS', 'bAcS', 'cRkS'].forEach(id => { document.getElementById(id).textContent = acTxt; });
+  ['oU1S', 'bU1S', 'cU1S'].forEach(id => { document.getElementById(id).textContent = u1Txt; });
+
+  /* Option A: cables, ports, status light, readout, and legend. */
+  app.querySelector('.twin .p-ac').toggleAttribute('data-live', live);
+  app.querySelector('.twin .p-mains').toggleAttribute('data-live', live);
+  app.querySelector('.twin .p-usb1').toggleAttribute('data-on', s.usb1);
+  document.getElementById('twLed').dataset.ind = ind;
+  document.getElementById('aW').textContent = `${w} W`;
+  document.getElementById('aBig').textContent = w;
+  document.getElementById('aState').textContent = s.lockout ? 'Protection tripped' : s.relay ? 'AC output on' : 'AC output off';
+  document.getElementById('aSub').textContent = s.valid ? (s.relay ? 'Printer load' : 'No load') : 'Meter unavailable';
+  document.getElementById('aLegend').innerHTML = `<i style="--c:${IND_C[ind]}"></i>Status light ${IND[ind][0].toLowerCase()} · ${IND[ind][1]}`;
+
+  /* Option B: hub, wires, and nodes. */
+  document.getElementById('bW').textContent = w;
+  document.getElementById('bMains').textContent = s.valid ? `${s.v.toFixed(1)} V · ${s.hz.toFixed(1)} Hz` : 'Meter unavailable';
+  document.getElementById('bSub').textContent = s.relay ? 'AC output load' : 'AC output off';
+  const bl = document.getElementById('bLed');
+  bl.style.setProperty('--c', IND_C[ind]);
+  bl.lastElementChild.textContent = `${IND[ind][0]} · ${IND[ind][1]}`;
+  /* The mains and bus wires flow with the metered AC load and stay lit for the USB outputs; USB2 is always energized. */
+  ['bIn', 'bBus'].forEach(id => { const el = document.getElementById(id); el.toggleAttribute('data-live', live); el.toggleAttribute('data-on', !live); });
+  document.getElementById('bWac').toggleAttribute('data-live', live);
+  document.getElementById('bWac').toggleAttribute('data-on', s.relay && !live);
+  document.getElementById('bWu1').toggleAttribute('data-on', s.usb1);
+
+  /* Option C: gauge fraction, fill tone, limit ticks, and labels. */
+  const max = scaleMax(s);
+  const g = document.getElementById('gauge');
+  const t = tone(s);
+  g.style.setProperty('--wv', clamp((s.w ?? 0) / max, 0, 1).toFixed(3));
+  g.style.setProperty('--fill', t === 'bad' ? 'var(--bad)' : t === 'warn' ? 'var(--warn)' : 'var(--data)');
+  document.getElementById('gTicks').innerHTML = [s.limOn && [s.limW, 'var(--bad)'], s.susOn && [s.susW, 'var(--warn)']].filter(Boolean)
+    .map(([v, c]) => `<i class="tick" style="--at:${(v / max).toFixed(3)};--c:${c}"></i>`).join('');
+  document.getElementById('cW').textContent = w;
+  document.getElementById('cMax').textContent = `${max} W`;
+  /* ref: the smallest enabled limit, which the gauge text names. */
+  const ref = refLimit(s);
+  document.getElementById('cSub').textContent = !s.valid ? 'Meter unavailable' : ref ? `${Math.round(((s.w ?? 0) / ref) * 100)}% of the ${ref} W limit` : 'No limit set';
+  g.setAttribute('aria-label', s.valid ? `Power ${w} W${ref ? ` of a ${ref} W limit` : ''}` : 'Power unavailable');
+
+  /* Meter facts and graph. */
+  document.getElementById('facts').toggleAttribute('data-stale', !s.valid);
+  document.getElementById('fV').textContent = fmt(s.v, 1);
+  document.getElementById('fA').textContent = fmt(s.a, 3);
+  document.getElementById('fHz').textContent = fmt(s.hz, 1);
+  document.getElementById('fKwh').textContent = s.kwh.toFixed(3);
+  document.getElementById('mAge').textContent = s.valid ? `· ${s.age.toFixed(1)} s ago` : '· no valid reading';
+  document.getElementById('mPeak').textContent = s.peak ? `Peak ${Math.round(s.peak)} W · 1 min average ${Math.round(s.avg)} W` : 'No load since restart';
+  renderSpark(s);
+  renderScale(s);
+  renderCountdown(s);
+  document.getElementById('swApo').checked = s.autoOff;
+  document.getElementById('swLim').checked = s.limOn;
+  document.getElementById('swSus').checked = s.susOn;
+  document.getElementById('swMf').checked = s.mf;
+  document.getElementById('limW').value = s.limW;
+  document.getElementById('limS').value = s.limS;
+  document.getElementById('susW').value = s.susW;
+  document.getElementById('susM').value = s.susM;
+  document.getElementById('swFollow').checked = s.usb1Follow;
+
+  /* Touch link and header link chip. */
+  document.getElementById('tState').textContent = {
+    linked: `Linked · channel ${s.touchCh} · last message 2 s ago`, binding: `Pairing · ${s.bindLeft} s left. Place the Touch on the PWR.`,
+    lost: 'Not reachable · last message 4 min ago', disabled: 'Not paired',
+  }[s.touch];
+  document.getElementById('tState2').textContent = document.getElementById('tState').textContent;
+  document.getElementById('tPair').textContent = s.touch === 'binding' ? 'Stop pairing' : 'Pair';
+  /* The stop is unavailable while the lockout already holds the AC output off. */
+  const eo = document.getElementById('eOff');
+  eo.setAttribute('aria-disabled', s.lockout);
+  eo.title = s.lockout ? 'The AC output is held off.' : '';
+
+  /* Home Assistant entities with live values. */
+  document.getElementById('haAc').textContent = s.relay ? 'On' : 'Off';
+  document.getElementById('haU1').textContent = s.usb1 ? 'On' : 'Off';
+  document.getElementById('haW').textContent = s.valid ? `${w} W` : 'Unavailable';
+  document.getElementById('haE').textContent = `${s.kwh.toFixed(3)} kWh`;
+  document.getElementById('haCd').textContent = dur(s.cdLeft);
+  document.getElementById('haTrip').textContent = s.lockout ? 'Tripped' : 'Clear';
+}
+
+/* Advances the simulation by one second: the load, the meter, the countdown, and the pairing window. */
+function tick(s) {
+  /* t: the simulation second, which cycles the bed heater of the print load. */
+  const t = Math.floor(Date.now() / 1000);
+  if (s.valid) {
+    /* base: the load model in watts. */
+    const base = !s.relay ? 0 : s.load === 'print' ? 95 + (t % 9 < 4 ? 262 : 0) + Math.random() * 12 : s.load === 'idle' ? 10.5 + Math.random() : 0;
+    s.w = base;
+    s.a = base / s.v;
+    s.kwh += base / 3.6e6;
+    s.age = 0.2 + Math.random() * 0.7;
+    s.hist = [...s.hist.slice(1), base];
+    s.peak = Math.max(s.peak, base);
+    s.avg = s.hist.reduce((a, b) => a + (b ?? 0), 0) / 60;
+  }
+  if (s.cd === 'running' && s.autoOff) {
+    s.cdLeft -= 1;
+    if (s.cdLeft <= 0) {
+      Object.assign(s, { cd: 'idle', cdLeft: s.cdDefault, relay: false, load: 'none', w: 0, a: 0,
+        offAt: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) });
+    }
+  }
+  if (s.touch === 'binding' && --s.bindLeft <= 0) s.touch = 'linked';
+  Mock.render();
+}
+
+Mock.init({ title: 'Power · Panda PWR', options: Object.fromEntries(Object.entries(NOTES).map(([k, n]) => [k, { title: { a: 'Device twin', b: 'Energy flow', c: 'Gauge and rocker' }[k], notes: n }])),
+  scenarios: SCENARIOS, state: START, render, tick });
+
+/* Control wiring: every AC and USB1 control, the twin hit areas, the countdown commands, the presets, the limits, and the Touch. */
+Mock.app.addEventListener('click', e => {
+  /* el: the clicked control with an action, if any. */
+  const el = e.target.closest('[data-act], [data-cd], #tPair, #rstE, #rowProt, #rowTouch');
+  if (!el) return;
+  /* s: the state. */
+  const s = Mock.state;
+  if (el.dataset.act === 'ac' && el.type !== 'checkbox') return setAc(!s.relay);
+  if (el.dataset.act === 'usb1' && el.type !== 'checkbox') return s.usb1Follow ? null : Mock.set({ usb1: !s.usb1 });
+  if (el.dataset.cd === 'run' && el.getAttribute('aria-disabled') !== 'true') return Mock.set({ cd: 'running', offAt: '' });
+  if (el.dataset.cd === 'pause') return Mock.set({ cd: 'paused' });
+  if (el.dataset.cd === 'cancel') return Mock.set({ cd: 'idle', cdLeft: s.cdDefault });
+  if (el.id === 'tPair') return Mock.set(s.touch === 'binding' ? { touch: 'linked' } : { touch: 'binding', bindLeft: 20 });
+  if (el.id === 'rstE') return Mock.set({ kwh: 0 });
+  if (el.id === 'rowProt') return Mock.goto('settings', 'setProt');
+  if (el.id === 'rowTouch') return Mock.goto('settings', 'setTouch');
+});
+/* The header stop: the first press arms it, the second within 3 s switches the AC output off and latches the lockout. */
+Mock.armable(document.getElementById('eOff'), 'Press again', 'Press Emergency off again within 3 seconds to switch the AC output off.', () => {
+  Mock.set({ relay: false, lockout: true, trip: { check: 'Emergency off', value: Math.round(Mock.state.w ?? 0) }, load: 'none', w: 0, a: 0, cd: 'idle' });
+});
+Mock.app.addEventListener('change', e => {
+  /* el: the changed input; s: the state. */
+  const el = e.target, s = Mock.state;
+  if (el.dataset.act === 'ac') { el.checked = s.relay; return setAc(!s.relay); }
+  if (el.dataset.act === 'usb1') return Mock.set({ usb1: el.checked });
+  if (el.id === 'swApo') return Mock.set({ autoOff: el.checked });
+  if (el.name === 'cdDur') return Mock.set({ cdDefault: +el.value, cdLeft: +el.value });
+  if (el.id === 'swLim') return Mock.set({ limOn: el.checked });
+  if (el.id === 'swSus') return Mock.set({ susOn: el.checked });
+  if (el.id === 'swMf') return Mock.set({ mf: el.checked });
+  if (el.id === 'swFollow') return Mock.set({ usb1Follow: el.checked, usb1: el.checked ? s.relay : s.usb1 });
+  if (['limW', 'limS', 'susW', 'susM'].includes(el.id)) return Mock.set({ [el.id]: Math.max(0, +el.value) });
+});
+/* The stepper buttons change their field by its step and fire change. */
+document.querySelectorAll('.stepper').forEach(st => {
+  /* f: the number field of the stepper. */
+  const f = st.querySelector('input');
+  st.querySelectorAll('button').forEach((b, i) => b.addEventListener('click', () => {
+    f.value = Math.max(0, +f.value + (i ? 1 : -1) * (+f.step || 1));
+    f.dispatchEvent(new Event('change', { bubbles: true }));
+  }));
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,341 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/* Shared styles of the UI redesign mockups (.interface-design/mockups). Design exploration only: the firmware does not embed
+ * this file. Owner: the mockup pages light.html, power.html, and heater.html.
+ * Contract: two layers. The mk-* rules style the review harness around the device page (option tabs, scenarios, frame width).
+ * Every other rule styles the proposed device UI. The device UI responds to its own width through the "app" container, so the
+ * harness frame can show phone and desktop layouts in one browser window. Decorative motion runs only under
+ * prefers-reduced-motion: no-preference and without html[data-motion=off]. */
+
+/* Tokens. Each color is light-dark(<light>, <dark>). The stage tokens are fixed, because the device stage is always dark. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(oklch(0.965 0.005 250), oklch(0.155 0.006 255));
+  --surface: light-dark(oklch(1 0 0), oklch(0.2 0.007 255));
+  --surface-2: light-dark(oklch(0.948 0.006 250), oklch(0.245 0.008 255));
+  --surface-3: light-dark(oklch(0.915 0.008 250), oklch(0.29 0.009 255));
+  --line: light-dark(oklch(0.25 0.02 255 / 0.1), oklch(1 0 0 / 0.09));
+  --line-2: light-dark(oklch(0.25 0.02 255 / 0.2), oklch(1 0 0 / 0.18));
+  --ink: light-dark(oklch(0.21 0.012 255), oklch(0.955 0.004 255));
+  --ink-2: light-dark(oklch(0.4 0.014 255), oklch(0.8 0.008 255));
+  --ink-3: light-dark(oklch(0.5 0.014 255), oklch(0.68 0.01 255));
+  --accent: light-dark(oklch(0.54 0.2 259), oklch(0.72 0.14 259));
+  --on-accent: light-dark(oklch(1 0 0), oklch(0.17 0.03 259));
+  --accent-soft: light-dark(oklch(0.54 0.2 259 / 0.12), oklch(0.72 0.14 259 / 0.18));
+  --ok: oklch(0.7 0.17 150);
+  --ok-ink: light-dark(oklch(0.47 0.13 150), oklch(0.8 0.14 150));
+  --warn: oklch(0.8 0.16 75);
+  --warn-ink: light-dark(oklch(0.49 0.12 65), oklch(0.85 0.13 80));
+  --bad: oklch(0.63 0.21 27);
+  --bad-ink: light-dark(oklch(0.51 0.19 27), oklch(0.76 0.14 25));
+  /* Telemetry strokes and fills, never text. */
+  --data: light-dark(oklch(0.62 0.12 222), oklch(0.79 0.12 212));
+  /* Active heat, never text. */
+  --heat: light-dark(oklch(0.67 0.19 44), oklch(0.75 0.17 52));
+  /* The device stage: a dark viewport into the physical world in both page themes. */
+  --stage-bg: oklch(0.17 0.008 255);
+  --stage-ink: oklch(0.95 0.004 255);
+  --stage-ink-2: oklch(0.74 0.01 255);
+  --r-sm: 6px;
+  --r-md: 8px;
+  --face: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --shadow: 0 1px 2px light-dark(oklch(0.2 0.02 255 / 0.06), transparent), 0 8px 24px light-dark(oklch(0.2 0.02 255 / 0.06), oklch(0 0 0 / 0.3));
+  --target: 44px;
+  accent-color: var(--accent);
+}
+/* Browsers without light-dark(): the light palette, and the dark palette under a dark system preference. */
+@supports not (color: light-dark(#000, #fff)) {
+  :root {
+    --bg: #f2f4f7; --surface: #fff; --surface-2: #eceef2; --surface-3: #e2e5ea; --line: rgb(20 30 50 / 0.1); --line-2: rgb(20 30 50 / 0.2);
+    --ink: #1c1f24; --ink-2: #4a505a; --ink-3: #626873; --accent: #2a5fe0; --on-accent: #fff; --accent-soft: rgb(42 95 224 / 0.12);
+    --ok-ink: #1d7a45; --warn-ink: #7a5300; --bad-ink: #b8322a; --data: #1f97bd; --heat: #e0662c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1013; --surface: #16191d; --surface-2: #1f2328; --surface-3: #282d33; --line: rgb(255 255 255 / 0.09); --line-2: rgb(255 255 255 / 0.18);
+      --ink: #eef0f3; --ink-2: #c3c7cd; --ink-3: #9aa0a8; --accent: #7fa6f4; --on-accent: #11182a; --accent-soft: rgb(127 166 244 / 0.18);
+      --ok-ink: #7fd49b; --warn-ink: #f0c36a; --bad-ink: #ff8f85; --data: #5fcde6; --heat: #ff9a5c;
+    }
+  }
+}
+
+/* Base. */
+* { box-sizing: border-box; }
+/* The hidden attribute wins over every component display value. */
+[hidden] { display: none !important; }
+html { -webkit-tap-highlight-color: transparent; }
+body { margin: 0; font: 15px/1.45 var(--face); color: var(--ink); background: var(--bg); }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.num { font-variant-numeric: tabular-nums; }
+svg.ic { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------------------------------------------------------------------------------------------------------------------------
+ * Review harness (mk-*). Not part of the proposed device UI.
+ * ------------------------------------------------------------------------------------------------------------------------ */
+.mk-bar { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 16px;
+  background: color-mix(in oklab, var(--bg) 88%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+.mk-bar h1 { font-size: 15px; font-weight: 650; margin-right: auto; display: flex; gap: 8px; align-items: center; }
+.mk-bar h1 a { color: var(--ink-3); text-decoration: none; font-weight: 500; }
+.mk-bar label.mk-l { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.mk-bar select { min-height: 36px; padding: 0 8px; border-radius: var(--r-sm); border: 1px solid var(--line-2); background: var(--surface); }
+.mk-main { display: flex; flex-wrap: wrap; gap: 20px; padding: 20px 16px 40px; align-items: flex-start; justify-content: center; }
+/* The frame that holds the device page. Its width is the layout width that the app container queries read. The user can drag
+ * its corner to try any width in between. */
+.mk-frame { flex: none; width: min(var(--mk-w, 390px), 100%); height: min(var(--mk-h, 844px), calc(100dvh - 120px)); min-width: 300px; overflow: auto;
+  resize: horizontal; border-radius: 18px; border: 1px solid var(--line-2); background: var(--bg); box-shadow: var(--shadow);
+  overscroll-behavior: contain; scrollbar-width: thin; scroll-padding: 72px 0 84px; }
+.mk-notes { flex: 1 1 320px; max-width: 520px; font-size: 14px; color: var(--ink-2); }
+.mk-notes h2 { font-size: 18px; color: var(--ink); margin-bottom: 6px; }
+.mk-notes h3 { font-size: 13px; color: var(--ink); margin: 16px 0 4px; }
+.mk-notes :is(ul, ol) { margin: 0; padding-left: 18px; }
+.mk-notes li { margin: 2px 0; }
+.mk-notes code { font: 12.5px var(--mono); background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+.mk-notes .mk-cost { display: block; margin-top: 12px; padding: 6px 10px; border-radius: 8px; background: var(--surface-2); font-size: 12.5px; }
+
+/* ---------------------------------------------------------------------------------------------------------------------------
+ * Proposed device UI: the app shell.
+ * ------------------------------------------------------------------------------------------------------------------------ */
+.app { container: app / inline-size; min-height: 100%; display: flex; flex-direction: column; background: var(--bg); }
+/* The header: family icon with the device light, product name, hostname, and the live link chip. */
+.app-head { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 16px;
+  background: color-mix(in oklab, var(--bg) 85%, transparent); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; margin-right: auto; }
+.brand .mark { position: relative; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--stage-bg);
+  color: var(--stage-ink-2); flex: none; }
+.brand .mark svg.ic { width: 18px; height: 18px; }
+/* The device light on the brand mark: the color of the physical status light. */
+.brand .mark i { position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--bg);
+  background: var(--led, oklch(0.4 0.01 255)); box-shadow: 0 0 8px var(--led, transparent); }
+.brand > span:last-child { min-width: 0; }
+.brand b { display: block; font-size: 15px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand small { display: block; font: 12px/1.3 var(--mono); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border-radius: 99px; font-size: 12.5px;
+  font-weight: 600; color: var(--ok-ink); background: color-mix(in oklab, var(--ok) 14%, transparent); }
+.link::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.link[data-s=lost] { color: var(--warn-ink); background: color-mix(in oklab, var(--warn) 16%, transparent); }
+/* On a narrow layout the link chip keeps its dot; the word stays for screen readers. */
+@container app (width < 480px) { .link { padding: 0 9px; } .link b { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+.link b { font: inherit; }
+/* The persistent stop action in the header: an outlined danger button, solid red while armed. The first press arms it for 3 s and
+ * the second press acts, so a stray tap does nothing and a deliberate double press is fast. */
+.estop { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: var(--target); padding: 0 12px; border-radius: 12px;
+  border: 1.5px solid color-mix(in oklab, var(--bad) 75%, transparent); background: var(--surface); color: var(--bad-ink); font-weight: 700; font-size: 14px;
+  white-space: nowrap; cursor: pointer; overflow: hidden; flex: none; }
+.estop svg.ic { width: 18px; height: 18px; }
+.estop[data-armed] { background: var(--bad); border-color: var(--bad); color: oklch(1 0 0); }
+.estop[aria-disabled=true] { cursor: not-allowed; border-style: dashed; }
+.estop::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: oklch(1 0 0 / 0.75); scale: 0 1; transform-origin: left; }
+@media (hover: hover) { .estop:not([data-armed], [aria-disabled=true]):hover { background: color-mix(in oklab, var(--bad) 10%, var(--surface)); } }
+/* A row that opens another screen or group: the whole row is the target, with a chevron at the end. */
+button.row { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; }
+button.row::after { content: ""; width: 18px; height: 18px; flex: none; background: var(--ink-3);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E") center / contain no-repeat; }
+@media (hover: hover) { button.row:hover { background: var(--surface-2); } }
+.iconbtn { display: grid; place-items: center; width: var(--target); height: var(--target); border-radius: 12px; border: 0; background: transparent;
+  color: var(--ink-2); cursor: pointer; }
+@media (hover: hover) { .iconbtn:hover { background: var(--surface-2); } }
+
+/* Tabs: a bottom bar on a narrow layout, a header row from 760px. The current tab carries aria-current. */
+.tabs { position: sticky; bottom: 0; z-index: 5; order: 9; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  padding: 6px 6px max(6px, env(safe-area-inset-bottom)); background: color-mix(in oklab, var(--surface) 92%, transparent);
+  backdrop-filter: blur(14px); border-top: 1px solid var(--line); }
+.tabs button { display: grid; justify-items: center; gap: 2px; min-width: 0; min-height: 52px; padding: 6px 2px; border: 0; background: none; cursor: pointer;
+  font-size: 12px; font-weight: 600; color: var(--ink-3); border-radius: 12px; }
+.tabs button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tabs button svg.ic { width: 22px; height: 22px; padding: 1px 10px; box-sizing: content-box; border-radius: 99px; }
+.tabs button[aria-current=page] { color: var(--accent); }
+.tabs button[aria-current=page] svg.ic { background: var(--accent-soft); }
+.screen { flex: 1; }
+.screen[hidden] { display: none; }
+/* Design options: the harness sets data-option on the app, and only the matching option blocks render. */
+.app[data-option=a] :is(.opt-b, .opt-c), .app[data-option=b] :is(.opt-a, .opt-c), .app[data-option=c] :is(.opt-a, .opt-b) { display: none !important; }
+.stage-col, .panels { display: grid; gap: 16px; align-content: start; min-width: 0; }
+
+/* The page body: one column; from 760px the stage sticks on the left and the panels scroll on the right. */
+.page { display: grid; gap: 16px; padding: 16px; align-content: start; }
+@container app (width >= 760px) {
+  .tabs { position: static; order: 0; grid-auto-flow: column; grid-auto-columns: auto; justify-content: start; gap: 4px; padding: 6px 16px; border-top: 0;
+    border-bottom: 1px solid var(--line); background: transparent; backdrop-filter: none; }
+  .tabs button { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px; font-size: 14px; }
+  .tabs button svg.ic { width: 18px; height: 18px; padding: 0; background: none !important; }
+  .tabs button[aria-current=page] { background: var(--accent-soft); }
+  .page { grid-template-columns: minmax(340px, 5fr) 6fr; align-items: start; gap: 24px; padding: 24px; max-width: 1240px; margin: 0 auto; width: 100%; }
+  .page > .stage-col { position: sticky; top: 72px; }
+  .page.single { grid-template-columns: minmax(0, 760px); justify-content: center; }
+}
+
+/* The device stage: a dark, always-dark surface that holds the device twin. color-scheme makes light-dark() tokens and native
+ * controls inside resolve dark, so the inherited text color is set again here. */
+.stage { color-scheme: dark; color: var(--stage-ink); position: relative; overflow: clip; border-radius: 14px;
+  background: radial-gradient(120% 90% at 50% 0%, oklch(0.25 0.012 255), var(--stage-bg) 70%); box-shadow: var(--shadow); }
+/* Only the hero stage of the shown option morphs between options; a transition name must be unique among rendered elements. */
+.stage:is(.opt-a, .opt-b, .opt-c) { view-transition-name: stage; }
+.stage svg.twin { display: block; width: 100%; height: auto; }
+.stage .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 0 16px 14px; font-size: 12.5px; color: var(--stage-ink-2); }
+.stage .legend i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--c); box-shadow: 0 0 6px var(--c); vertical-align: 0; }
+
+/* Readouts: a large number with a small unit, and fact rows. */
+.big { display: flex; align-items: baseline; gap: 4px; font-size: 56px; line-height: 1; font-weight: 650; font-variant-numeric: tabular-nums; }
+.big small { font-size: 20px; font-weight: 550; color: var(--ink-3); }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px 16px; margin: 0; }
+.facts div { min-width: 0; }
+.facts dt { font-size: 12.5px; color: var(--ink-3); }
+.facts dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.facts dd small { font-size: 12.5px; font-weight: 500; color: var(--ink-3); }
+/* A value that the device has not refreshed: muted and hatched, so a stale reading never looks live. */
+[data-stale] .facts dd, .stale { color: var(--ink-3); background: repeating-linear-gradient(-45deg, transparent 0 4px, var(--line) 0 5px);
+  border-radius: 4px; }
+
+/* Panels: one flat surface per column, sections divided by hairlines. */
+.sheet { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); }
+.sheet > * + * { border-top: 1px solid var(--line); }
+.row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 16px; }
+.row .grow { flex: 1; min-width: 0; }
+.row .grow b { display: block; font-weight: 600; }
+.row .grow small { display: block; font-size: 13px; color: var(--ink-3); }
+.row > :is(svg.ic, [data-ic]), details.sect > summary > [data-ic] { display: flex; color: var(--ink-3); }
+.blk { padding: 14px 16px 16px; }
+.blk > h2, .ttl { font-size: 13px; font-weight: 650; color: var(--ink-3); margin-bottom: 10px; }
+.hint { font-size: 13px; color: var(--ink-3); }
+
+/* Settings sections: details with an animated disclosure. No headings inside summary (screen readers drop them). */
+details.sect > summary { list-style: none; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 16px; cursor: pointer; }
+details.sect > summary::-webkit-details-marker { display: none; }
+details.sect > summary .grow { flex: 1; min-width: 0; }
+details.sect > summary .grow b { display: block; font-weight: 600; }
+details.sect > summary .grow small { display: block; font-size: 13px; color: var(--ink-3); }
+details.sect > summary::after { content: ""; width: 18px; height: 18px; flex: none; background: var(--ink-3); rotate: -90deg;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat; }
+details.sect[open] > summary::after { rotate: 0deg; }
+details.sect::details-content { interpolate-size: allow-keywords; overflow: clip; contain: layout; }
+details.sect:not([open])::details-content { block-size: 0; }
+@media (hover: hover) { details.sect > summary:hover { background: var(--surface-2); } }
+
+/* Buttons. */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--target); padding: 0 16px; border-radius: 10px;
+  border: 1px solid var(--line-2); background: var(--surface); font-weight: 600; cursor: pointer; }
+.btn.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.btn.danger { color: var(--bad-ink); border-color: color-mix(in oklab, var(--bad) 45%, transparent); }
+.btn.sm { min-height: 36px; padding: 0 12px; font-size: 14px; }
+.btn:disabled, .btn[aria-disabled=true] { opacity: 0.5; cursor: not-allowed; }
+@media (hover: hover) { .btn:not(:disabled):hover { background: var(--surface-2); } .btn.primary:not(:disabled):hover { background: color-mix(in oklab, var(--accent) 88%, black); } }
+.btn:not(:disabled):active { scale: 0.98; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Switch: a native checkbox with the switch attribute (Safari draws its own) or role=switch, drawn with appearance: none. */
+input.sw { appearance: none; position: relative; flex: none; width: 50px; height: 30px; margin: 0; border-radius: 99px; cursor: pointer;
+  background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--line-2); transition: background-color 0.2s; }
+input.sw::before { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: oklch(1 0 0);
+  box-shadow: 0 1px 3px oklch(0 0 0 / 0.3); }
+input.sw:checked { background: var(--accent); box-shadow: none; }
+input.sw:checked::before { translate: 20px 0; }
+input.sw:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Slider: the native range input. --p is the fill percentage, set from the value by script (attr() lacks Safari support). */
+input[type=range] { --p: 50%; appearance: none; width: 100%; height: var(--target); margin: 0; background: transparent; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 8px; border-radius: 99px;
+  background: linear-gradient(90deg, var(--accent) var(--p), var(--surface-3) var(--p)); box-shadow: inset 0 0 0 1px var(--line); }
+input[type=range]::-moz-range-track { height: 8px; border-radius: 99px; background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--line); }
+input[type=range]::-moz-range-progress { height: 8px; border-radius: 99px; background: var(--accent); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -9px; border-radius: 50%; background: oklch(1 0 0);
+  box-shadow: 0 1px 4px oklch(0 0 0 / 0.3), 0 0 0 1px oklch(0 0 0 / 0.08); }
+input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; border-radius: 50%; background: oklch(1 0 0);
+  box-shadow: 0 1px 4px oklch(0 0 0 / 0.3), 0 0 0 1px oklch(0 0 0 / 0.08); }
+input[type=range]:focus-visible { outline-offset: 0; }
+
+/* Segmented control: a radio group. The selected pill follows the checked label through anchor positioning, scoped to each
+ * control. Without anchor-scope the checked label paints its own background. */
+.seg { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 3px; border-radius: 12px;
+  background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); border: 0; margin: 0; min-width: 0; }
+.seg label { position: relative; z-index: 1; display: grid; place-items: center; min-height: 38px; padding: 0 12px; border-radius: 9px;
+  font-size: 14px; font-weight: 600; color: var(--ink-2); cursor: pointer; text-align: center; line-height: 1.15; }
+.seg label small { display: block; font-size: 11.5px; font-weight: 500; color: var(--ink-3); }
+.seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.seg label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.seg label:has(:checked) { color: var(--ink); }
+@supports (anchor-scope: --a) {
+  .seg { anchor-scope: --seg-on; }
+  .seg label:has(:checked) { anchor-name: --seg-on; }
+  .seg::after { content: ""; position: absolute; z-index: 0; position-anchor: --seg-on; top: anchor(top); bottom: anchor(bottom);
+    left: anchor(left); right: anchor(right); border-radius: 9px; background: var(--surface); box-shadow: 0 1px 3px oklch(0 0 0 / 0.14); }
+}
+@supports not (anchor-scope: --a) {
+  .seg label:has(:checked) { background: var(--surface); box-shadow: 0 1px 3px oklch(0 0 0 / 0.14); }
+}
+
+/* Stepper: a number field between minus and plus buttons. */
+.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface); }
+.stepper button { width: var(--target); height: var(--target); border: 0; background: none; font-size: 20px; cursor: pointer; color: var(--ink-2); }
+.stepper input { width: 5ch; field-sizing: content; min-width: 3ch; border: 0; background: none; text-align: center; font-weight: 650;
+  font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
+.stepper input::-webkit-inner-spin-button { display: none; }
+.stepper span { padding-right: 10px; color: var(--ink-3); font-size: 13px; }
+
+/* Toggletip: an info button that opens a hint popover beside it. Anchor placement only where the browser supports it; other
+ * browsers keep the centered popover. */
+.tipbtn { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: none;
+  color: var(--ink-3); cursor: pointer; vertical-align: middle; }
+.tipbtn svg.ic { width: 17px; height: 17px; }
+.tip { max-width: min(300px, 90vw); padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface);
+  color: var(--ink); font-size: 13.5px; box-shadow: var(--shadow); }
+@supports (position-area: block-end) {
+  .tip { inset: auto; margin: 6px 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline; }
+}
+
+/* Confirm dialog with an entry fade. */
+dialog.confirm { max-width: min(380px, calc(100vw - 32px)); padding: 20px; border: 0; border-radius: 14px; background: var(--surface); color: var(--ink);
+  box-shadow: var(--shadow); }
+dialog.confirm::backdrop { background: oklch(0 0 0 / 0.45); }
+dialog.confirm h2 { font-size: 18px; margin-bottom: 6px; }
+dialog.confirm p { color: var(--ink-2); margin-bottom: 16px; }
+dialog.confirm .btns { justify-content: flex-end; }
+
+/* Notes: one tone per meaning, with an icon, never color alone. */
+.note { display: flex; gap: 12px; padding: 12px 14px; border-radius: var(--r-md); background: var(--surface); border: 1px solid var(--line);
+  border-left: 4px solid var(--c, var(--accent)); }
+.note b { display: block; }
+.note p { font-size: 14px; color: var(--ink-2); }
+.note > [data-ic] { display: flex; color: var(--c, var(--accent)); margin-top: 1px; }
+.note.bad { --c: var(--bad); }
+.note.warn { --c: var(--warn); }
+
+/* Chips: small state labels with a dot. */
+.chip { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 10px; border-radius: 99px; font-size: 12.5px; font-weight: 600;
+  background: var(--surface-2); color: var(--ink-2); }
+.chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--ink-3)); }
+
+/* Motion: opt-in only. Each page adds its own decorative animations inside the same condition. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion=off]) {
+    input.sw, input.sw::before { transition: background-color 0.2s, translate 0.2s cubic-bezier(0.3, 0.7, 0.4, 1); }
+    details.sect > summary::after { transition: rotate 0.2s; }
+    details.sect::details-content { transition: block-size 0.3s ease, content-visibility 0.3s allow-discrete; }
+    .seg::after { transition: top 0.25s, bottom 0.25s, left 0.25s cubic-bezier(0.3, 0.7, 0.4, 1), right 0.25s cubic-bezier(0.3, 0.7, 0.4, 1); }
+    dialog.confirm[open] { animation: pop 0.18s ease-out; }
+    .estop[data-armed]::after { animation: arm 3s linear forwards; }
+  }
+}
+@keyframes pop { from { opacity: 0; scale: 0.96; } }
+@keyframes arm { from { scale: 1 1; } to { scale: 0 1; } }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}
+:root[data-motion=off] ::view-transition-group(*), :root[data-motion=off] ::view-transition-old(*), :root[data-motion=off] ::view-transition-new(*) { animation: none !important; }
+
+/* Forced colors: keep switch and pill state visible as borders, because forced colors drop backgrounds and shadows. */
+@media (forced-colors: active) {
+  input.sw { border: 1px solid CanvasText; }
+  input.sw:checked::before { background: Highlight; }
+  .seg label:has(:checked) { outline: 2px solid Highlight; }
+}
+
+/* A block shared by options A and C only. */
+.app[data-option=b] .opt-ac { display: none !important; }
