@@ -8,8 +8,8 @@
 # multipart upload, a missing OTA-Type header, a hash check after device access, a temporary file that stays behind,
 # a restore during an active heater or blower, a stock page whose credential sentinel reaches stdout or stderr, or
 # any script that contacts the PWR. Each defect writes a device or leaks a credential. A boot wait that does not stop
-# after 60 polls, or a restore that exits 0 without a stock answer, gives the operator a wrong result.
-# A stub sleep makes the poll bound a count, so no case waits on real time.
+# at its deadline, or a restore that exits 0 without a stock answer, gives the operator a wrong result.
+# A stub sleep and a stub date make every boot wait a poll count on a controlled clock, so no case waits on real time.
 # Why no stronger existing test covers it: test/tools/run.sh stubs curl and covers the PWR JSON /get_state and
 # Jetpack /ws protocols only. No fixture serves the Breath plain-HTML identity, gzip refusal, heater state, or
 # POST /ota. No real Breath session is authorized here, and a device check cannot prove the offline request shape.
@@ -95,20 +95,18 @@ case "$url" in
 esac
 hostport="${url#http://}"; hostport="${hostport%%/*}"
 case "$hostport" in 127.0.0.1:* | localhost:*) ;; *) exit 7 ;; esac
-exec python3 - "$url" "$method" "$out" "$writeout" "$fail" "$body" "${hdrs[@]}" <<'PY'
+host="${hostport%%:*}"; port="${hostport##*:}"; path="${url#http://$hostport}"
+exec python3 - "$host" "$port" "$method" "$path" "$out" "$writeout" "$fail" "$body" "${hdrs[@]}" <<'PY'
+import socket
 import sys
-import urllib.error
-import urllib.request
 
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-url, method, out, writeout, fail, body = sys.argv[1:7]
+# One HTTP/1.1 request over a fresh connection, which is what the loopback fixtures serve: every answer carries its
+# length and closes the connection, so the body runs to the end of the stream. A socket client also starts faster
+# than http.client, which matters because a boot poll starts this stub once per poll. The bash part of the stub has
+# already checked and split the host, so no URL parser is needed here.
+host, port, method, path, out, writeout, fail, body = sys.argv[1:9]
 headers = {}
-for item in sys.argv[7:]:
+for item in sys.argv[9:]:
     if ":" in item:
         name, value = item.split(":", 1)
         headers[name.strip()] = value.strip()
@@ -118,14 +116,25 @@ if body.startswith("@"):
         data = handle.read()
 elif body:
     data = body.encode()
-request = urllib.request.Request(url, data=data, method=method, headers=headers)
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+# Request head: the request line, the host, the caller headers, and the exact body length.
+lines = ["%s %s HTTP/1.1" % (method, path), "Host: %s:%s" % (host, port), "Connection: close"]
+lines += ["%s: %s" % (name, value) for name, value in headers.items()]
+if data is not None:
+    lines.append("Content-Length: %d" % len(data))
+request = ("\r\n".join(lines) + "\r\n\r\n").encode("iso-8859-1")
 try:
-    with opener.open(request, timeout=20) as response:
-        status, payload = response.status, response.read()
-except urllib.error.HTTPError as error:
-    status, payload = error.code, error.read()
-except Exception:
+    with socket.create_connection((host, int(port)), timeout=20) as sock:
+        sock.sendall(request + (data or b""))
+        # Whole answer: the head, then the body up to the end of the stream.
+        answer = bytearray()
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            answer += chunk
+    head, _, payload = bytes(answer).partition(b"\r\n\r\n")
+    status = int(head.split(b"\r\n", 1)[0].split(b" ")[1])
+except (OSError, IndexError, ValueError):
     sys.exit(7)
 if fail == "1" and status >= 400:
     sys.exit(22)
@@ -209,6 +218,17 @@ LOCAL_INST="$BREPO/products/breath/tools/install-from-stock.sh"
 RST="$BREPO/products/breath/tools/restore-stock.sh"
 PROBE="$BREPO/products/breath/tools/stock_probe.py"
 IMAGE="$BREPO/dist/breath/panda_breath_open.bin"
+# The quiet-device cases reach the end of the boot wait, so they run a copy of each wait script with a shorter deadline:
+# four 5 s polls for the install and two for the restore. Each of those cases asserts its literal poll count, so a
+# changed poll interval or deadline arithmetic fails it. The shipped 300 s deadline is not rewritten for the cases that
+# end at the first poll.
+QUIET_INST="$BREPO/products/breath/tools/install-from-stock-20s.sh"
+QUIET_RST="$BREPO/products/breath/tools/restore-stock-10s.sh"
+cp "$LOCAL_INST" "$QUIET_INST"; cp "$RST" "$QUIET_RST"
+sed -i 's/^WAIT_SECONDS=300$/WAIT_SECONDS=20/' "$QUIET_INST"
+sed -i 's/^WAIT_SECONDS=300$/WAIT_SECONDS=10/' "$QUIET_RST"
+grep -qx 'WAIT_SECONDS=20' "$QUIET_INST" || { echo "FAIL: the short-wait install copy was not created"; exit 1; }
+grep -qx 'WAIT_SECONDS=10' "$QUIET_RST" || { echo "FAIL: the short-wait restore copy was not created"; exit 1; }
 
 # Writes a synthetic ESP32-C3 image: breathe_image <file> <project> <chip> <min rev> <max rev> <size>
 # [corruption: none|nohash|nodesc|checksum|sha|trailing|signature] [flash mode] [flash parameters]
@@ -409,19 +429,20 @@ stop_fake_checked
 for scenario in upload-wrong-version upload-quiet; do
     breathe_image "$IMAGE" panda_breath_open 5 3 199 8192
     start_fake "$scenario"
-    reset; run / "$LOCAL_INST" "$FHOST"
+    reset; run / "$QUIET_INST" "$FHOST"
     t_rc "$scenario is not confirmed" 1
     t_eq "$scenario sends one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
-    t_eq "$scenario stops after 60 polls (300 s / 5 s)" "$(grep -c '^sleep 5$' "$STUB_LOG")" "60"
+    t_eq "$scenario stops after 4 polls (20 s / 5 s)" "$(grep -c '^sleep 5$' "$STUB_LOG")" "4"
     stop_fake_checked
 done
 
-# Request time counts against the 300 s wait: with each /api/info GET costing 5 s, the wait ends after 30 polls.
+# Request time counts against the wait: with each /api/info GET costing 5 s, the 20 s wait ends after 2 polls. A wait
+# that ignored the request time would poll 4 times.
 breathe_image "$IMAGE" panda_breath_open 5 3 199 8192
 start_fake upload-quiet
-reset; STUB_INFO_SECONDS=5 run / "$LOCAL_INST" "$FHOST"
+reset; STUB_INFO_SECONDS=5 run / "$QUIET_INST" "$FHOST"
 t_rc "a slow quiet device is not confirmed" 1
-t_eq "a slow quiet device stops after 30 polls" "$(grep -c '^sleep 5$' "$STUB_LOG")" "30"
+t_eq "a slow quiet device stops after 2 polls" "$(grep -c '^sleep 5$' "$STUB_LOG")" "2"
 stop_fake_checked
 
 breathe_image "$IMAGE" panda_breath_open 5 3 199 8192
@@ -559,9 +580,10 @@ for sentinel in "${SENTINELS[@]}"; do t_lacks "restore output holds no $sentinel
 stop_fake_checked
 
 start_fake restore-quiet
-reset; run / "$RST" "$FHOST"
+reset; run / "$QUIET_RST" "$FHOST"
 t_rc "restore without a stock answer is not confirmed" 1
 t_eq "restore sends one upload before the wait" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+t_eq "restore stops after 2 polls (10 s / 5 s)" "$(grep -c '^sleep 5$' "$STUB_LOG")" "2"
 t_eq "restore removes its temporary file after the wait" "$(leftovers)" "0"
 stop_fake_checked
 

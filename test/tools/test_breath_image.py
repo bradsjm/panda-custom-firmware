@@ -13,11 +13,16 @@
 
 Run: python3 test/tools/test_breath_image.py
 Exit status 0 means every case passed. The tests assert exit codes and the tab-separated identity fields only.
+The checker runs in this process, one image per case, because a fresh interpreter per case costs more than the
+200 ms per-test budget. The command-line entry is still run as a child process by test/tools/test_breath.sh, which
+installs and restores through the scripts that call the checker.
 """
+import contextlib
 import hashlib
+import io
 import os
+import runpy
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -80,11 +85,23 @@ def build_image(path, project="panda_breath_open", chip=CHIP_C3, min_rev=3, max_
     Path(path).write_bytes(image)
 
 
-def run_check(path, project="panda_breath_open", limit=SLOT_LIMIT):
-    """Runs the checker and returns (exit status, stdout lines)."""
-    result = subprocess.run([sys.executable, str(CHECK), str(path), project, str(limit)],
-                            capture_output=True, text=True, check=False)
-    return result.returncode, result.stdout.splitlines()
+def run_check(path=None, project="panda_breath_open", limit=SLOT_LIMIT):
+    """Runs the checker for one image in this process and returns (exit status, stdout lines)."""
+    # Command line of the checker, and the standard output it writes.
+    argv = [str(CHECK)] + ([str(path), project, str(limit)] if path is not None else [])
+    output = io.StringIO()
+    # Exit status of the checker; 0 when it returns instead of stopping.
+    status = 0
+    saved_argv = sys.argv
+    sys.argv = argv
+    try:
+        with contextlib.redirect_stdout(output):
+            runpy.run_path(str(CHECK), run_name="__main__")
+    except SystemExit as stop:
+        status = stop.code if isinstance(stop.code, int) else 1
+    finally:
+        sys.argv = saved_argv
+    return status, output.getvalue().splitlines()
 
 
 class BreathImageTest(unittest.TestCase):
@@ -215,9 +232,10 @@ class BreathImageTest(unittest.TestCase):
 
     def test_usage(self):
         """A wrong argument count is a usage error, not an image verdict."""
-        result = subprocess.run([sys.executable, str(CHECK)], capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 1)
-        self.assertTrue(result.stdout.startswith("ERROR: "), result.stdout)
+        code, lines = run_check()
+        self.assertEqual(code, 1, lines)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("ERROR: "), lines)
 
 
 if __name__ == "__main__":

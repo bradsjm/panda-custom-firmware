@@ -117,9 +117,10 @@ sys.exit(0 if isinstance(d, dict) and all(isinstance(d.get(k), str) for k in ("f
 echo "Stock keeps its own old settings in NVS, so it may join the old Wi-Fi network or open its own hotspot."
 echo "Waiting up to $WAIT_SECONDS seconds for stock /get_state at $HOST ..."
 # The HTTP 200 does not prove the boot: wait until the stock answer comes.
-# Shell time in seconds at which the wait ends.
-DEADLINE=$((SECONDS + WAIT_SECONDS))
-while [ "$SECONDS" -lt "$DEADLINE" ]; do
+# Wall-clock second at which the wait ends. Request time counts against it, so the wait ends within WAIT_SECONDS plus
+# one bounded request. The tests replace date and sleep to control this clock.
+DEADLINE=$(($(date +%s) + WAIT_SECONDS))
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     sleep 5
     if is_stock "$HOST"; then
         echo "running: stock Panda PWR firmware at $HOST"

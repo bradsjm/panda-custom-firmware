@@ -4,8 +4,10 @@
 # Offline tests for tools/product.sh, the root scripts in tools/, and the stock tools in products/*/tools/.
 # Usage: bash test/tools/run.sh
 # Every case runs in a temporary repository-shaped fixture that holds copies of the real scripts and made-up products.
-# curl, docker, bun, sleep, ssh, scp, and wget are replaced by stubs that log their calls. Nothing touches a device,
-# the network, Docker, or the real dist/ and build/ folders. Rejection cases also assert that the stub log is empty.
+# curl, date, docker, bun, sleep, ssh, scp, and wget are replaced by stubs that log their calls. The date and sleep
+# stubs also form a controlled clock, so a wait is asserted as a poll count and no case waits on real time. Nothing
+# touches a device, the network, Docker, or the real dist/ and build/ folders. Rejection cases also assert that the
+# stub log is empty.
 # gen_corpus.py writes a corpus of product.conf and CMakeLists.txt files. Each case is built as a member of one input
 # class, and that class fixes its expected result, so the corpus is not a second copy of the shell parser.
 # fake_stock_ws.py serves the stock Jetpack v2 /ws and POST /ota flow on 127.0.0.1 for the upload client tests.
@@ -99,7 +101,22 @@ cat >"$STUBS/bun" <<'EOS'
 #!/usr/bin/env bash
 echo "bun $*" >>"$STUB_LOG"
 EOS
-printf '#!/usr/bin/env bash\nexit 0\n' >"$STUBS/sleep"
+# Controlled clock: the PWR restore waits with date +%s and sleep, so the sleep stub advances a fake clock instead of
+# waiting. Every case that checks the wait counts polls on this clock, and no case waits on real time. The stubs use
+# sh rather than bash because a poll spends most of its time starting them.
+echo 1000000 >"$STUB_DIR/clock"
+cat >"$STUBS/sleep" <<'EOS'
+#!/bin/sh
+# Stub sleep: logs the call and advances the fake clock by whole seconds. Other arguments, such as 0.1, add nothing.
+echo "sleep $*" >>"$STUB_LOG"
+read -r now <"$STUB_DIR/clock"
+echo $(( now + ${1%%.*} )) >"$STUB_DIR/clock"
+EOS
+cat >"$STUBS/date" <<'EOS'
+#!/bin/sh
+# Stub date: answers the fake clock for +%s and runs the real tool for every other format.
+if [ "$*" = "+%s" ]; then read -r now <"$STUB_DIR/clock"; echo "$now"; else PATH="$REAL_PATH" exec date "$@"; fi
+EOS
 cat >"$STUBS/sha256sum" <<'EOS'
 #!/usr/bin/env bash
 # Stub sha256sum: reports the pinned stock hash when STUB_SHA is set, and runs the real tool otherwise.
@@ -304,7 +321,8 @@ sh_in "$M" "product_load m; $SHOW"; t_has "last line without a newline is read" 
 # Defect: drift between the shell parser and the documented rules on line order, duplicates, separators, comment
 # adjacency, or accepted characters. A real product would then fail to build or to receive an update.
 # Gap: the classes cover the documented rules only and do not model CMake, so a rule that both the shell and the class
-# set miss stays invisible. The runner has a 120 s cap, which limits the corpus size.
+# set miss stays invisible. The case count is bounded so the whole corpus runs within the 200 ms per-test budget, and
+# the runner has a 120 s cap.
 CORPUS="$TMP/corpus"
 python3 "$HERE/gen_corpus.py" "$CORPUS"
 C=$(new_repo); add_product "$C" fz fz_fw 1.0.0 fz.local
@@ -312,12 +330,16 @@ cp "$C/products/fz/CMakeLists.txt" "$C/CMakeLists.orig"; cp "$C/products/fz/prod
 cat >"$TMP/corpus_runner.sh" <<'EOS'
 # Loads product fz once per corpus file in one shell and compares the result with the .expect file.
 set -euo pipefail
-R="$1"; CORPUS="$2"; n=0; bad=0
+R="$1"; CORPUS="$2"; n=0; bad=0; kind=""
 source "$R/tools/product.sh"
+# Copies the original metadata of both files back into the product folder.
+reset_meta() { cp "$R/CMakeLists.orig" "$R/products/fz/CMakeLists.txt"; cp "$R/product.orig" "$R/products/fz/product.conf"; }
+reset_meta
 for f in "$CORPUS"/*.in; do
-    name=$(basename "$f" .in); n=$((n + 1))
-    cp "$R/CMakeLists.orig" "$R/products/fz/CMakeLists.txt"; cp "$R/product.orig" "$R/products/fz/product.conf"
-    if [ "${name%%-*}" = conf ]; then cp "$f" "$R/products/fz/product.conf"; else cp "$f" "$R/products/fz/CMakeLists.txt"; fi
+    name="${f##*/}"; name="${name%.in}"; n=$((n + 1))
+    # The cases are grouped by kind, so the file the case does not replace is restored only when the kind changes.
+    if [ "${name%%-*}" != "$kind" ]; then kind="${name%%-*}"; reset_meta; fi
+    if [ "$kind" = conf ]; then cp "$f" "$R/products/fz/product.conf"; else cp "$f" "$R/products/fz/CMakeLists.txt"; fi
     if product_load fz 2>/dev/null; then
         got="ok|$PROJECT|$VERSION|$DEFAULT_HOST"
     elif [ -z "$PRODUCT$PDIR$PROJECT$VERSION$DEFAULT_HOST" ]; then
@@ -325,8 +347,8 @@ for f in "$CORPUS"/*.in; do
     else
         got="fail-with-leftovers"
     fi
-    if [ "$got" != "$(cat "${f%.in}.expect")" ]; then
-        bad=$((bad + 1)); echo "MISMATCH $name: expected [$(cat "${f%.in}.expect")] got [$got]"
+    if [ "$got" != "$(<"${f%.in}.expect")" ]; then
+        bad=$((bad + 1)); echo "MISMATCH $name: expected [$(<"${f%.in}.expect")] got [$got]"
     fi
 done
 echo "checked=$n mismatches=$bad"
@@ -753,7 +775,8 @@ wait "$FAKE_PID" 2>/dev/null || true
 t_eq "stock_ws sends the restart after a fragmented ok:1" "$(fake_value "$TMP/ws-fragment" reset)" "yes"
 t_eq "the fake device saw no protocol error on a fragment" "$(fake_value "$TMP/ws-fragment" error)" ""
 reset; start_fake quiet "$TMP/ws-quiet"
-export PANDA_STOCK_WS_TIMEOUT=1
+# The client reads the result deadline as a fractional number of seconds, so the quiet case ends after 50 ms.
+export PANDA_STOCK_WS_TIMEOUT=0.05
 run "$TMP" python3 "$WSC" upload "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
 unset PANDA_STOCK_WS_TIMEOUT
 t_rc "stock_ws exits 5 when no result arrives" 5
@@ -772,7 +795,8 @@ t_eq "the fake device saw no protocol error on a timeout" "$(fake_value "$TMP/ws
 # Defect: an upload before the image check, an install on a device that already runs the open firmware (it would overwrite
 # the only other slot), a stock answer accepted by any 200, a partial or wrong upload reported as success, a claim that the
 # new firmware boots, an automatic restart, a repeated upload, or a restore without the pinned hash. A wrong image or device
-# would be written, or a failed write would look like success.
+# would be written, or a failed write would look like success. The restore wait runs on a controlled clock and is asserted
+# as a poll count, so a wait that reads real time or overruns its deadline fails the count.
 # Gap: curl is a stub, so TLS, real timing, and the stock device are untested. The images are synthetic with a valid
 # checksum and SHA-256, not a build output. No test downloads the real stock file: the pinned hash was taken once from the
 # published file (HTTP 200, 795056 bytes) and image_check.py accepted that file. Nothing here approves a device write.
@@ -1041,21 +1065,27 @@ reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$O
 run / "$RST" pwr 10.9.8.7; t_rc "pwr restore reports a curl timeout" 1
 t_eq "pwr restore sends one upload before the timeout" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
 t_lacks "pwr restore does not wait after a timeout" "$(cat "$STUB_LOG")" "get_state"
-# The 300 s wait is fixed in the script. The timeout cases run a fixture copy whose assignment is rewritten to 1 s.
-RSTSCRIPT="$PW/products/pwr/tools/restore-stock.sh"; cp "$RSTSCRIPT" "$RSTSCRIPT.orig"
-sed -i 's/^WAIT_SECONDS=300$/WAIT_SECONDS=1/' "$RSTSCRIPT"
+# The wait keeps the shipped 300 s deadline and the 5 s poll. The controlled clock makes the wait a poll count, and
+# the count is asserted as a literal, so a changed poll interval, deadline, or clock source fails it.
 reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO"
 run / "$RST" pwr 10.9.8.7; LOG=$(cat "$STUB_LOG")
 t_rc "pwr restore without a stock answer exits 1" 1
 t_eq "pwr restore sent one upload before the wait" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+t_eq "pwr restore polls 60 times in a 300 s wait" "$(grep -c '^sleep 5$' "$STUB_LOG")" "60"
 t_has "pwr restore probed /get_state during the wait" "$LOG" "http://10.9.8.7/get_state"; t_lacks "pwr restore calls no flash tool during the wait" "$LOG" "esptool"
+# A rejected stock answer does not end the wait early, so these cases run a fixture copy whose WAIT_SECONDS is 10 s.
+# That copy gives two 5 s polls. The 300 s deadline above keeps its own poll count, and this count fails here too when
+# the poll interval or the deadline arithmetic changes.
+RSTSHORT="$PW/products/pwr/tools/restore-stock-short.sh"
+cp "$PW/products/pwr/tools/restore-stock.sh" "$RSTSHORT"; sed -i 's/^WAIT_SECONDS=300$/WAIT_SECONDS=10/' "$RSTSHORT"
+grep -qx 'WAIT_SECONDS=10' "$RSTSHORT" || { echo "FAIL: the short-wait restore copy was not created"; exit 1; }
 for body in '{"fw_version":"x"}' 'not json' '<html>captive portal</html>'; do
     reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_STATE_AFTER="$body"
-    run / "$RST" pwr 10.9.8.7; LOG=$(cat "$STUB_LOG")
+    run / "$RSTSHORT" 10.9.8.7; LOG=$(cat "$STUB_LOG")
     t_rc "pwr restore does not accept the stock probe answer [$body]" 1
+    t_eq "pwr restore [$body] stops after 2 polls of a 10 s wait" "$(grep -c '^sleep 5$' "$STUB_LOG")" "2"
     t_has "pwr restore [$body] probes /get_state during the wait" "$LOG" "http://10.9.8.7/get_state"
 done
-mv "$RSTSCRIPT.orig" "$RSTSCRIPT"
 # Interruption of the restore upload removes the temporary file.
 reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_HANG=1
 run_signal / "$RST" pwr 10.9.8.7; LOG=$(cat "$STUB_LOG")

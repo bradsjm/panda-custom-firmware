@@ -6,11 +6,14 @@
 Contract: tools/product.sh accepts a product.conf with exactly one safe DEFAULT_HOST assignment, and a CMakeLists.txt
 with exactly one accepted project(<name>) line and one accepted set(PROJECT_VER "<version>") line. Each case below is
 built as a member of one input class. The class fixes the expected result, so a valid file carries the host, project,
-and version that the builder inserted, and a violation carries ``fail``. The generator never parses its own output.
+and version that the builder inserted, and a violation carries ``fail``. Every rejected class below contributes
+exactly one case, and every accepted host, project, and version contributes one case, so no class is left untested by
+a sampling limit. The generator never parses its own output.
 Defect this catches: a change to the shell rules for line order, duplicate lines, separators, comment adjacency, or
 accepted characters. The real parser must agree with the class that built each file.
 Gap: the classes cover the documented metadata rules only. They do not model CMake evaluation, so a rule that both
-CMake and this corpus treat differently is invisible, and the 120 s runner cap limits the corpus size.
+CMake and this corpus treat differently is invisible. There is one case per class, which bounds the run, and the
+runner keeps a 120 s safety cap.
 
 Usage: gen_corpus.py <output directory>
 Each case is <kind>-NNNN.in (the file bytes) and <kind>-NNNN.expect. The expect file holds either `fail` or
@@ -50,9 +53,8 @@ def noisy(rng, lines):
     return b"\n".join(before + lines + after) + b"\n"
 
 
-def conf_valid(rng):
-    """One accepted product.conf: one chosen host, with comment and blank lines around it."""
-    host = rng.choice(HOSTS)
+def conf_valid(rng, host):
+    """One accepted product.conf: the chosen host, with comment and blank lines around it."""
     lines = [rng.choice(NOISE) for _ in range(rng.randint(0, 3))]
     lines.insert(rng.randint(0, len(lines)), b"DEFAULT_HOST=" + host)
     lines += [rng.choice(NOISE) for _ in range(rng.randint(0, 2))]
@@ -98,22 +100,30 @@ def conf_violations():
     ]
 
 
-def conf_invalid(rng):
-    """One rejected product.conf: a violation wrapped, at random, in comment and blank lines."""
-    builder = rng.choice(conf_violations())
+def conf_valid_cases(rng):
+    """One accepted product.conf per accepted host form, so every accepted value always runs."""
+    return [conf_valid(rng, host) for host in HOSTS]
+
+
+def conf_invalid(rng, builder):
+    """One rejected product.conf: the chosen violation wrapped, at random, in comment and blank lines."""
     return noisy(rng, builder(rng)), b"fail"
 
 
-def cmake_valid(rng):
-    """One accepted CMakeLists.txt: a chosen project and version pair, among harmless lines."""
-    project = rng.choice(PROJECTS)
-    version = rng.choice(VERSIONS)
+def cmake_valid(rng, project, version):
+    """One accepted CMakeLists.txt: the chosen project and version pair, among harmless lines."""
     required = [b"project(" + project + b")", b'set(PROJECT_VER "' + version + b'")']
     lines = [rng.choice(CMAKE_NOISE) for _ in range(rng.randint(0, 3))]
     for line in required:
         lines.insert(rng.randint(0, len(lines)), line)
     lines += [rng.choice(CMAKE_NOISE) for _ in range(rng.randint(0, 2))]
     return join_lf(rng, lines), b"ok|" + project + b"|" + version + b"|fz.local"
+
+
+def cmake_valid_cases(rng):
+    """One accepted CMakeLists.txt per accepted project name and version, paired round-robin."""
+    return [cmake_valid(rng, PROJECTS[i % len(PROJECTS)], VERSIONS[i % len(VERSIONS)])
+            for i in range(max(len(PROJECTS), len(VERSIONS)))]
 
 
 def cmake_violations():
@@ -155,19 +165,16 @@ def cmake_violations():
     ]
 
 
-def cmake_invalid(rng):
-    """One rejected CMakeLists.txt: a violation wrapped, at random, in harmless lines."""
-    builder = rng.choice(cmake_violations())
+def cmake_invalid(rng, builder):
+    """One rejected CMakeLists.txt: the chosen violation among harmless lines."""
     lines = [rng.choice(CMAKE_NOISE) for _ in range(rng.randint(0, 2))] + builder(rng)
     lines += [rng.choice(CMAKE_NOISE) for _ in range(rng.randint(0, 2))]
     return b"\n".join(lines) + b"\n", b"fail"
 
 
-def build(rng, valid, invalid, count):
-    """Returns accepted and rejected cases, in a fixed ratio, from the two builders."""
-    cases = [valid(rng) for _ in range(count)]
-    cases += [invalid(rng) for _ in range(count)]
-    return cases
+def build(rng, valid_cases, classes, invalid):
+    """Returns the accepted cases, then exactly one case for every rejected class."""
+    return valid_cases(rng) + [invalid(rng, builder) for builder in classes()]
 
 
 def main():
@@ -177,8 +184,8 @@ def main():
     rng = random.Random(20261103)
     total = {"ok": 0, "fail": 0}
     corpora = [
-        ("conf", build(rng, conf_valid, conf_invalid, 40)),
-        ("cmake", build(rng, cmake_valid, cmake_invalid, 40)),
+        ("conf", build(rng, conf_valid_cases, conf_violations, conf_invalid)),
+        ("cmake", build(rng, cmake_valid_cases, cmake_violations, cmake_invalid)),
     ]
     for kind, cases in corpora:
         for i, (data, expect) in enumerate(cases):
