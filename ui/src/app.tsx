@@ -98,9 +98,13 @@ export function App(): JSX.Element {
   const tabsRef = useRef<HTMLElement>(null);
   /* pillRef: the sliding pill under the current header tab, from 900px. */
   const pillRef = useRef<HTMLSpanElement>(null);
+  /* topRef: the page header, whose height sets the top scroll padding of the sticky header on the power and heater pages. */
+  const topRef = useRef<HTMLElement>(null);
   const isWide = wide.value;
   /* Publishes the tab bar height as --tabs-h. Two-line labels and the safe area change it. The bar remounts when the layout changes. */
   useEffect(() => (tabsRef.current ? trackHeight(tabsRef.current, '--tabs-h') : undefined), [isWide]);
+  /* Publishes the header height as --top-h. The power and heater pages keep the header sticky, so a focus move clears it (style.css). */
+  useEffect(() => (topRef.current ? trackHeight(topRef.current, '--top-h') : undefined), []);
   useEffect(() => {
     document.documentElement.dataset.screen = screen.value;
   }, [screen.value]);
@@ -160,7 +164,7 @@ export function App(): JSX.Element {
     <>
       {/* The skip link moves the focus into <main>. It handles the click itself, because the router reads the address hash. */}
       <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>{t('skip_main')}</a>
-      <header class="top">
+      <header class="top" ref={topRef}>
         {/* The family icon and the device light dot, then the product name and the hostname. The name and the hostname each shorten
           * with an ellipsis when the row has no room left (style.css). */}
         <div class="brand"><BrandMark /><span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
@@ -175,7 +179,8 @@ export function App(): JSX.Element {
         >
           <Icon i={x} />
         </a>
-        <button class="iconbtn" type="button" onClick={toggleScheme} aria-label={schemeLabel} title={schemeLabel}>
+        {/* The theme button. Below 900px it hides on the power and heater pages, where the header stop takes its place (style.css). */}
+        <button class="iconbtn thmbtn" type="button" onClick={toggleScheme} aria-label={schemeLabel} title={schemeLabel}>
           <ThemeIcon moon={!dark} />
         </button>
       </header>

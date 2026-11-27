@@ -213,6 +213,9 @@ input[role=switch]:disabled{opacity:.45;cursor:not-allowed}
 @media (hover:hover){.seg>button:not([aria-pressed=true]):not([aria-selected=true]):hover{color:var(--text)}}
 .seg>button:active:not([aria-pressed=true]):not([aria-selected=true]){background:var(--accent-soft)}
 .seg>button:is([aria-pressed=true],[aria-selected=true]){color:var(--on-accent)}
+/* A disabled segment, such as a countdown preset while a countdown runs or a Dry preset while drying, dims and refuses the pointer.
+   The pressed segment keeps its pill, so the current choice stays readable. */
+.seg>button:disabled:not([aria-pressed=true]){opacity:.55;cursor:not-allowed}
 /* The pill: placed without motion on the first visible placement, then it slides with the easing of the sliding pill pattern. The
    reduced motion rule turns the slide off. */
 .segpill{position:absolute;top:3px;bottom:3px;left:0;width:0;border-radius:999px;background:var(--accent)}
@@ -249,7 +252,12 @@ input[role=switch]:disabled{opacity:.45;cursor:not-allowed}
    corners. */
 .console{margin-bottom:24px}
 .console>:first-child{border-radius:var(--r-lg) var(--r-lg) 0 0}
-.console>.hero{margin-bottom:0;border-radius:0 0 var(--r-lg) var(--r-lg)}
+.console>.panel{margin-bottom:0;border-radius:0 0 var(--r-lg) var(--r-lg)}
+/* Live and last-known values: a hero whose values are not current dims its readout and facts and hides the heat-up bars, so a
+   frozen reading never looks live. A console stage (the dark drawing above the hero) dims while the device does not answer. */
+.hero[data-stale] :is(.pct,.facts dd){color:var(--text-3)}
+.hero[data-stale] .tbar{display:none}
+.console>[data-stale]:not(.panel){opacity:.55}
 /* A hero footer row: a full-width row under a hairline at the bottom of the hero, such as the light switch or a running countdown. */
 .herofoot{margin:20px -20px -20px;border-top:1px solid var(--line)}
 /* Two columns of groups from 900px on the power and heater pages. */
@@ -492,4 +500,33 @@ input:disabled{opacity:.55;cursor:not-allowed}
    edit stands out from "Unsaved changes". */
 .btns[data-moved] .hint{color:var(--warn-text);font-weight:600}
 /* A power product or an unsupported one draws no Beacon, so the top scroll padding clears only the page edge. */
-html[data-family=power],html[data-family=heater],html[data-family=bad]{--beacon-h:0px}
+html[data-family=bad]{--beacon-h:0px}
+/* The sticky header of the power and heater pages sets the top scroll padding through its measured height --top-h (app.tsx), so a
+   focus move never lands under the header. */
+html:is([data-family=power],[data-family=heater]){--beacon-h:var(--top-h,60px)}
+/* Power and heater: the header holds the stop action, so it stays at the top of the screen. Its opaque canvas fill spans the window
+   through a spread shadow that the clip path keeps to the header height. */
+html:is([data-family=power],[data-family=heater]) .top{position:sticky;top:0;z-index:15;padding-bottom:8px;background:var(--canvas);box-shadow:0 0 0 100vmax var(--canvas);clip-path:inset(0 -100vmax)}
+/* Below 900px the stop takes the place of the theme button on the power and heater pages; Appearance stays in Settings. */
+@media (max-width:899px){html:is([data-family=power],[data-family=heater]) .top>.thmbtn{display:none}}
+/* The header stop (PowerStop.tsx, HeaterStop in HeaterBits.tsx): a 44px outlined danger button with an icon and a label. Armed
+   (Emergency off only), it takes a solid red fill with white text (5.0:1 in both themes) and a bar along its bottom edge that drains
+   in the 3 s arm time. Reduced motion hides the bar. */
+.estop{position:relative;flex:none;display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:var(--r-md);border:1.5px solid color-mix(in srgb,var(--bad) 75%,transparent);background:var(--panel);color:var(--bad-text);font-weight:600;font-size:14px;white-space:nowrap;cursor:pointer;overflow:hidden;transition:background-color .15s ease-out}
+.estop .ic{width:18px;height:18px}
+@media (hover:hover){.estop:not([data-armed],[aria-disabled=true]):hover{background:var(--bad-soft)}}
+.estop:active:not([aria-disabled=true]){background:var(--bad-soft)}
+.estop[data-armed]{background:#C4362C;border-color:#C4362C;color:#FFFFFF}
+.estop[data-armed]::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:rgb(255 255 255/.8);transform-origin:left;animation:estop 3s linear forwards}
+@keyframes estop{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+.estop[aria-disabled=true]{opacity:.45;cursor:not-allowed}
+@media (prefers-reduced-motion:reduce){.estop[data-armed]::after{display:none}}
+/* A status row (StatusRow.tsx): a link row that names a state and opens the page or the Settings group that changes it, with a
+   chevron at the end. The focus ring sits inside the row, so the panel edge does not cut it. */
+a.srow{color:inherit;text-decoration:none;transition:background-color .15s ease-out}
+@media (hover:hover){a.srow:hover{background:var(--fill)}}
+a.srow:active{background:var(--fill-2)}
+a.srow:focus-visible{outline-offset:-2px}
+a.srow>.ic:last-child{color:var(--text-3)}
+.panel>a.srow:first-child{border-top-left-radius:var(--r-lg);border-top-right-radius:var(--r-lg)}
+.panel>a.srow:last-child{border-bottom-left-radius:var(--r-lg);border-bottom-right-radius:var(--r-lg)}
