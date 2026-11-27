@@ -65,12 +65,17 @@ document.addEventListener('visibilitychange', () => {
     });
   }
 });
-/* The time between two settings checks on the Lights, Printer lights, Power, and Heater pages in milliseconds. */
+/* The time between two settings checks on the Lights, Printer lights, Power, and Heater pages, and on the Settings page of a power
+ * product, in milliseconds. */
 const CFG_POLL_MS = 5000;
-/* Checks the settings on the Lights, Printer lights, Power, and Heater pages, so changes from Home Assistant or the Touch show without a reload. */
+/* Checks the settings on the Lights, Printer lights, Power, and Heater pages, and on the Settings page of a power product, whose
+ * Protection and Output behavior groups show values that Home Assistant or the Touch can change, so those changes show without a
+ * reload. */
 setInterval(() => {
   if (document.visibilityState !== 'visible' || !ready.value || !reach.value) return;
-  if (screen.value !== 'lights' && screen.value !== 'plights' && screen.value !== 'power' && screen.value !== 'heater') return;
+  /* s: the shown page; pwDev: the Settings page of a power product. */
+  const s = screen.value, pwDev = s === 'device' && family.value === 'power';
+  if (s !== 'lights' && s !== 'plights' && s !== 'power' && s !== 'heater' && !pwDev) return;
   refreshCfg().catch(() => {
     /* the next check or the reconnect reloads it */
   });

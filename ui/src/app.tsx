@@ -22,6 +22,7 @@ import { Confirm } from './parts/Confirm';
 import { Icon } from './parts/Icon';
 import { Note } from './parts/Note';
 import { OfflineNote } from './parts/OfflineNote';
+import { PowerStop } from './parts/PowerStop';
 import { Toast } from './parts/Toast';
 import { Device } from './screens/Device';
 import { Heater } from './screens/Heater';
@@ -169,6 +170,8 @@ export function App(): JSX.Element {
           * with an ellipsis when the row has no room left (style.css). */}
         <div class="brand"><BrandMark /><span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         {isWide ? nav : null}
+        {/* The stop of a product with a hazard, on every screen: Emergency off on a power product. */}
+        {__PD_FAMILY__ === 'power' && fam === 'power' ? <PowerStop /> : null}
         <a
           class="iconbtn"
           href="#device"

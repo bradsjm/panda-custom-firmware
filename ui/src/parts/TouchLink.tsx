@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The Panda Touch panel of the Power page: link state, channels, pairing, and unpairing. It mounts only with the touch
- * capability, whatever the link state. The link follows the Wi-Fi channel, so no channel-priority choice is offered. */
+/* The Panda Touch panel of the Panda Touch group of Settings (PowerDeviceSettings.tsx): link state, the age of the last message,
+ * pairing, and unpairing, and the link summary of the Power status row and the Settings group. It mounts only with the touch
+ * capability, whatever the link state. The link follows the Wi-Fi channel, so no channel-priority choice is offered, and the
+ * panel shows no channel numbers: the conflict notice names the fix. */
 import type { JSX } from 'preact';
+import type { PowerSnap } from '../api/types';
 import { t } from '../i18n';
 import { tablet, triangleAlert, unplug } from '../icons';
 import { fmtAgo } from '../lib/format';
@@ -14,7 +17,21 @@ import { Checks, Note } from './Note';
 import { Msg } from './Protection';
 
 /* The status dot tone of each link state. */
-const TONE: Record<string, string> = { linked: 'ok', lost: 'bad', binding: 'warn', hello: 'warn' };
+const TONE: Record<string, '' | 'ok' | 'warn' | 'bad'> = { linked: 'ok', lost: 'bad', binding: 'warn', hello: 'warn' };
+
+/* Returns the link state word, the age of the last message (empty while no Touch is paired), and the dot tone. A Touch that only
+ * HTTP reaches (ESP-NOW not linked, an HTTP contact within 180 s) reads as connected over Wi-Fi, with the linked tone. A pairing
+ * window keeps its own word, because the word is the only sign of an open window on another browser. */
+export function touchSummary(T: PowerSnap['touch']): { word: string; meta: string; tone: '' | 'ok' | 'warn' | 'bad' } {
+  /* http: only HTTP reaches the Touch; rx: the age of the last message on the channel that the word names. */
+  const http = T.reachable && T.state !== 'linked' && T.state !== 'binding';
+  const rx = http ? T.http_last_s : T.last_rx_s;
+  return {
+    word: t(http ? 'tc_http' : `tc_${T.state}`),
+    meta: T.state === 'disabled' && !http ? '' : t('tc_rx', fmtAgo(rx === null ? null : Math.round(rx))),
+    tone: http ? 'ok' : TONE[T.state] ?? '',
+  };
+}
 
 /* The Panda Touch panel. */
 export function TouchLink(): JSX.Element | null {
@@ -22,17 +39,11 @@ export function TouchLink(): JSX.Element | null {
   const ps = powerState.value;
   const C = useCommands(JSON.stringify(ps?.power.touch ?? null));
   if (!ps) return null;
-  /* T: the Touch state. */
+  /* T: the Touch state; s: its word, the age of its last message, and its dot tone. */
   const T = ps.power.touch;
-  /* http: true when only HTTP reaches the Touch: ESP-NOW is not linked, but an HTTP contact came within 180 s. A pairing window
-   * keeps its own label, because the label is the only sign of an open window on another browser. */
-  const http = T.reachable && T.state !== 'linked' && T.state !== 'binding';
-  /* rx: the age of the last message on the channel that the label names; meta: the age and channel line. */
-  const rx = http ? T.http_last_s : T.last_rx_s;
-  const meta = [t('tc_rx', fmtAgo(rx === null ? null : Math.round(rx))), t('tc_ch', T.channel ?? '-', T.wifi_channel ?? '-')].join(' · ');
+  const s = touchSummary(T);
   return (
-    <div class="group">
-      <h2>{t('tc_title')}</h2>
+    <>
       {/* A conflict states its cause and its fix: the Touch link works only on the Wi-Fi channel. It shows only while HTTP
         * does not reach the Touch either. */}
       {T.channel_conflict && !T.reachable
@@ -46,9 +57,8 @@ export function TouchLink(): JSX.Element | null {
       <div class="panel">
         <div class="row">
           <Icon i={tablet} />
-          {/* A Touch that only HTTP reaches reads as connected over Wi-Fi, with the linked tone. */}
-          <div class="grow"><b>{t(http ? 'tc_http' : `tc_${T.state}`)}</b><small>{meta}</small>{T.error ? <small class="msg bad">{T.error}</small> : null}</div>
-          <span class={`dot ${http ? 'ok' : TONE[T.state] ?? ''}`} />
+          <div class="grow"><b>{s.word}</b>{s.meta ? <small>{s.meta}</small> : null}{T.error ? <small class="msg bad">{T.error}</small> : null}</div>
+          <span class={`dot ${s.tone}`} />
         </div>
         {/* A lost link names its fix, which is the Pair action that follows: no frame came for 10 s, or the Touch moved. HTTP contact
           * hides it, because the Touch still works. */}
@@ -76,6 +86,6 @@ export function TouchLink(): JSX.Element | null {
         <Msg l={C.line.unbind} />
         <p class="hint pad">{t('tc_bind_h')}</p>
       </div>
-    </div>
+    </>
   );
 }

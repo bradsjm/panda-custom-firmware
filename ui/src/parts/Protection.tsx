@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The Protection panel of the Power page: the limit settings beside their RAM profile, the profile reset, and Emergency off.
- * It also holds the small form parts that the other power panels share: a number field and a result line. */
+/* The Protection panel of the Protection group of Settings (PowerDeviceSettings.tsx): the scale of the live power, the peak, and the
+ * limits as they are typed, the limit settings with their RAM profile, and the profile reset. Emergency off is the header stop
+ * (PowerStop.tsx). It also holds the small form parts that the other power and heater panels share: a number field and a result
+ * line, and the protection summary of the Power status row and the Settings group. */
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { saveCfg } from '../api/http';
-import { octagonX, rotateCcw } from '../icons';
-import { fmtVal, num, rangeErr, useCommands, useDraft, type Line } from '../lib/power';
+import { rotateCcw } from '../icons';
+import { fmtVal, num, rangeErr, scaleTop, useCommands, useDraft, type Line } from '../lib/power';
 import { powerCfg, powerState } from '../store';
 import type { ProtectSettings } from '../api/types';
 import { Icon } from './Icon';
@@ -52,6 +54,13 @@ export function SaveErr({ l }: { l?: Line }): JSX.Element | null {
   return l?.text ? <span class="msg bad" role="alert">{l.text}</span> : null;
 }
 
+/* Returns the one-line protection summary: the lockout while it holds, else both limits in W or Off. */
+export function protSummary(sp: ProtectSettings, lockout: boolean): string {
+  /* on: one limit in W, or Off. */
+  const on = (x: number | null): string => (x === null ? t('off') : `${x} W`);
+  return lockout ? t('pw_trip_t') : t('pr_sum_v', on(sp.limit_w), on(sp.sustained_w));
+}
+
 /* The protection draft: switches and typed fields. */
 type PDraft = { lo: boolean; lw: string; ls: string; so: boolean; sw: string; sm: string; mo: boolean };
 
@@ -62,7 +71,7 @@ const toDraft = (p: ProtectSettings): PDraft => ({
   mo: p.meter_fail_off,
 });
 
-/* The Protection panel. */
+/* The Protection panel: the scale, the limit form with its save line, and Reset profile, or nothing before the documents arrive. */
 export function Protection(): JSX.Element | null {
   /* ps, pc: the power state and settings; C: the command runner; dr: the protection draft. */
   const ps = powerState.value, pc = powerCfg.value;
@@ -113,51 +122,56 @@ export function Protection(): JSX.Element | null {
     }
     setBusy(false);
   };
+  /* lim, sus: the typed limits in W while their switch is on and the text is valid, else null, so the scale follows the edit; w: the
+   * live power; top: the scale top in W; pos: a value in percent of the scale. */
+  const lim = d.lo ? num(d.lw, 10, 3000, true) : null;
+  const sus = d.so ? num(d.sw, 10, 3000, true) : null;
+  const w = ps.power.meter.power_w;
+  const top = scaleTop([lim, sus], P.peak_w);
+  const pos = (v: number): number => Math.min(100, (v * 100) / top);
+  /* Returns the class that keeps a marker label inside the scale near either end. */
+  const edge = (v: number): string => (pos(v) < 12 ? ' e0' : pos(v) > 88 ? ' e1' : '');
   return (
-    <div class="group">
-      <h2>{t('pr_title')}</h2>
-      <div class="panel">
-        <div class="row">
-          <div class="grow"><b id="pLoL">{t('pr_limit')}</b><small>{t('pr_limit_h')}</small></div>
-          <input type="checkbox" role="switch" id="pLo" aria-labelledby="pLoL" checked={d.lo} onChange={x => dr.set({ lo: x.currentTarget.checked })} />
-        </div>
-        <div class="pwgrid">
-          <NumField id="pLw" label={t('pr_limit_l')} value={d.lw} off={!d.lo} frac on={lw => dr.set({ lw })} err={e('pLw')} hint={t('pr_peak', fmtVal(P.peak_w, 1, 'W'))} />
-          <NumField id="pLs" label={t('pr_limit_s_l')} value={d.ls} on={ls => dr.set({ ls })} err={e('pLs')} hint={t('pr_above_s', P.above_limit_s.toFixed(1))} />
-        </div>
-        <div class="row topline">
-          <div class="grow"><b id="pSoL">{t('pr_sus')}</b><small>{t('pr_sus_h')}</small></div>
-          <input type="checkbox" role="switch" id="pSo" aria-labelledby="pSoL" checked={d.so} onChange={x => dr.set({ so: x.currentTarget.checked })} />
-        </div>
-        <div class="pwgrid">
-          <NumField id="pSw" label={t('pr_sus_l')} value={d.sw} off={!d.so} frac on={sw => dr.set({ sw })} err={e('pSw')} hint={t('pr_avg', fmtVal(P.avg_1m_w, 1, 'W'))} />
-          <NumField id="pSm" label={t('pr_sus_min_l')} value={d.sm} on={sm => dr.set({ sm })} err={e('pSm')} hint={t('pr_above_m', P.above_sustained_min.toFixed(2))} />
-        </div>
-        <div class="row topline">
-          <div class="grow"><b id="pMoL">{t('pr_mfail')}</b><small>{t('pr_mfail_h')}</small></div>
-          <input type="checkbox" role="switch" id="pMo" aria-labelledby="pMoL" checked={d.mo} onChange={x => dr.set({ mo: x.currentTarget.checked })} />
-        </div>
-        <SaveLine id="pr" changed={dr.dirty} moved={dr.moved} busy={busy} onSave={() => { void store(); }} onDiscard={discard}>
-          <SaveErr l={sl} />
-        </SaveLine>
-        <div class="btns topline">
-          <button class="btn sm" type="button" disabled={C.busy.reset} onClick={() => { void C.run('reset', 'protect_profile_reset'); }}>
-            <Icon i={rotateCcw} /><span>{t('pr_reset')}</span>
-          </button>
-          <span class="hint">{t('pr_reset_h')}</span>
-        </div>
-        <Msg l={C.line.reset} />
+    <div class="panel">
+      {/* The scale repeats the values for the eye only; the line under it states them: the live power as the fill, each enabled
+        * limit as a tick with its label over the bar (overpower red, sustained load amber), and the peak under the bar. */}
+      <div class="pscale" aria-hidden="true">
+        <span style={{ '--p': `${w === null ? 0 : pos(w)}%` }} />
+        {lim === null ? null : <i class={`up${edge(lim)}`} style={{ '--p': `${pos(lim)}%`, '--c': 'var(--bad)' }}><b>{`${lim} W`}</b></i>}
+        {sus === null ? null : <i class={`up${edge(sus)}`} style={{ '--p': `${pos(sus)}%`, '--c': 'var(--warn)' }}><b>{`${sus} W`}</b></i>}
+        {P.peak_w === null ? null : <i class={`dn${edge(P.peak_w)}`} style={{ '--p': `${pos(P.peak_w)}%`, '--c': 'var(--text-3)' }}><b>{t('pw_peak', fmtVal(P.peak_w, 1, 'W'))}</b></i>}
       </div>
-      {/* Emergency off sits in its own panel, apart from Reset profile, so a tap on the wrong button is less likely. */}
-      <div class="panel" style={{ 'margin-top': '16px' }}>
-        <div class="btns">
-          <button class="btn danger" type="button" id="pwOff" onClick={() => { void C.run('off', 'protect_trip'); }}>
-            <Icon i={octagonX} /><span>{t('pr_off')}</span>
-          </button>
-          <span class="hint">{t('pr_off_h')}</span>
-        </div>
-        <Msg l={C.line.off} />
+      <p class="hint pscalev">{t('pr_scale_v', fmtVal(w, 1, 'W'), fmtVal(P.peak_w, 1, 'W'), fmtVal(P.avg_1m_w, 1, 'W'))}</p>
+      <div class="row topline">
+        <div class="grow"><b id="pLoL">{t('pr_limit')}</b><small>{t('pr_limit_h')}</small></div>
+        <input type="checkbox" role="switch" id="pLo" aria-labelledby="pLoL" checked={d.lo} onChange={x => dr.set({ lo: x.currentTarget.checked })} />
       </div>
+      <div class="pwgrid">
+        <NumField id="pLw" label={t('pr_limit_l')} value={d.lw} off={!d.lo} frac on={lw => dr.set({ lw })} err={e('pLw')} />
+        <NumField id="pLs" label={t('pr_limit_s_l')} value={d.ls} on={ls => dr.set({ ls })} err={e('pLs')} hint={t('pr_above_s', P.above_limit_s.toFixed(1))} />
+      </div>
+      <div class="row topline">
+        <div class="grow"><b id="pSoL">{t('pr_sus')}</b><small>{t('pr_sus_h')}</small></div>
+        <input type="checkbox" role="switch" id="pSo" aria-labelledby="pSoL" checked={d.so} onChange={x => dr.set({ so: x.currentTarget.checked })} />
+      </div>
+      <div class="pwgrid">
+        <NumField id="pSw" label={t('pr_sus_l')} value={d.sw} off={!d.so} frac on={sw => dr.set({ sw })} err={e('pSw')} />
+        <NumField id="pSm" label={t('pr_sus_min_l')} value={d.sm} on={sm => dr.set({ sm })} err={e('pSm')} hint={t('pr_above_m', P.above_sustained_min.toFixed(2))} />
+      </div>
+      <div class="row topline">
+        <div class="grow"><b id="pMoL">{t('pr_mfail')}</b><small>{t('pr_mfail_h')}</small></div>
+        <input type="checkbox" role="switch" id="pMo" aria-labelledby="pMoL" checked={d.mo} onChange={x => dr.set({ mo: x.currentTarget.checked })} />
+      </div>
+      <SaveLine id="pr" changed={dr.dirty} moved={dr.moved} busy={busy} onSave={() => { void store(); }} onDiscard={discard}>
+        <SaveErr l={sl} />
+      </SaveLine>
+      <div class="btns topline">
+        <button class="btn sm" type="button" disabled={C.busy.reset} onClick={() => { void C.run('reset', 'protect_profile_reset'); }}>
+          <Icon i={rotateCcw} /><span>{t('pr_reset')}</span>
+        </button>
+        <span class="hint">{t('pr_reset_h')}</span>
+      </div>
+      <Msg l={C.line.reset} />
     </div>
   );
 }

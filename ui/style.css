@@ -425,6 +425,8 @@ html[data-ready] .loading{display:none}
 .seg.wide>button{flex:1 1 0;min-width:0;padding:7px 4px;line-height:1.2;overflow-wrap:normal}
 /* The second line of a wide segment follows the label color, so it turns --on-accent on the pill. */
 .seg.wide>button small{display:block;margin-top:2px;font-size:12px;font-weight:400;color:inherit}
+/* A panel block that holds a wide segmented control, such as Between prints or the countdown presets. */
+.segrow{padding:12px 16px}
 /* A hint under a field or a control, with a small gap. */
 .fieldhint{margin-top:6px}
 /* A hint paragraph with row padding inside a panel. */

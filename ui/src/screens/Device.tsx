@@ -19,6 +19,7 @@ import { GROUPS, type Group } from '../api/types';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { HeaterDeviceSettings } from '../parts/HeaterDeviceSettings';
+import { PowerDeviceSettings } from '../parts/PowerDeviceSettings';
 import { LightDeviceSettings } from '../parts/LightDeviceSettings';
 import { PasswordInput } from '../parts/PasswordInput';
 import { SaveLine } from '../parts/SaveLine';
@@ -524,6 +525,8 @@ export function Device(): JSX.Element | null {
         * each group, so the page keeps that group open when it shows again. */}
       {__PD_FAMILY__ === 'light' && light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={(id, on) => setPendIds(o => withOpen(o, id, on))} /> : null}
       {__PD_FAMILY__ === 'heater' && ht ? <HeaterDeviceSettings open={openIds} onToggle={toggle} /> : null}
+      {/* The Protection, Output behavior, and Panda Touch groups exist only on a power product. */}
+      {__PD_FAMILY__ === 'power' && pw ? <PowerDeviceSettings open={openIds} onToggle={toggle} /> : null}
       <Section id="grpAp" icon={router} title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
         <form
           class="panel"

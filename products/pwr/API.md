@@ -859,7 +859,7 @@ The page guards its routes by `GET /api/info` `features`, never by the product n
 | Feature | Screens |
 |---|---|
 | `power` true | Power (`#power`), Home Assistant, Settings, and the PWR setup wizard. |
-| `touch` true | The Touch panel inside Power. It does not depend on the link state, so a lost link can still be unbound. |
+| `touch` true | The Panda Touch group of Settings and the Panda Touch status row of Power. It does not depend on the link state, so a lost link can still be unbound. |
 | `light` true | The light Status, Lights, Home Assistant, Settings, and the light setup wizard. A PWR never sends it. |
 
 The page uses only the routes of this document: `GET /api/info`, `/api/state`, `/api/settings`, `/api/log`,
@@ -870,50 +870,64 @@ error or a `503` it reads `GET /api/state`, because an output can already have c
 ### Power page
 
 The Power tab opens a page titled **Power** (the title is for screen readers), with the same shell as the light product and no
-Beacon. The header brand shows the power icon and a status light dot that mirrors `power.indicator`, as one button: its tooltip names the
-light and its meaning, a tap shows the same text in a toast, and a hollow ring shows while the device does not answer, except on the page that runs a
-firmware update, which keeps the update light while it uploads and waits for the restart (see `indicator`). A firmware without
-`indicator` shows the icon alone. The page opens with the protection notes, then the
-instrument block, then **Auto power-off** and **Output behavior**, then **Protection** and **Panda Touch** when the device reports
-the `touch` feature. From 900 px the groups sit in two columns.
+Beacon. The header stays at the top of the screen and holds **Emergency off** on every screen (see below). The header brand shows
+the power icon and a status light dot that mirrors `power.indicator`; a hollow ring shows while the device does not answer, except
+on the page that runs a firmware update, which keeps the update light while it uploads and waits for the restart (see `indicator`).
+A firmware without `indicator` shows the icon alone. The page opens with the protection notes, then the console (the energy flow
+map docked on the hero), then **Auto power-off** and **Usage**, then the status rows. From 900 px Auto power-off and Usage sit in
+two columns.
 
-- **Faceplate.** Three tiles in the physical order of the unit: **Relay** (the outlet cable), **USB2**, and **USB1**. Relay and
-  USB1 are switches that show only the reported state; a running command shows a spinner, and the tile does not change before
-  the next state. Switching the relay on during a lockout asks first. USB1 reads **Follows relay** and refuses a click while
-  **USB1 follows relay** is on. USB2 reads **Always on**. The status lines of a pending or failed command sit at the top of the hero.
-- **Hero.** The freshness of the meter and the age of the oldest reading, **Relay on** or **Relay off** (**Protection tripped**
-  during a lockout) beside the live power in W, and a load bar against the lowest configured limit when the overpower or the
-  sustained-load limit is on. Then **Voltage**, **Current**, **Frequency**, and **Energy**, the 60 s power graph with the peak and
-  the 1-minute average of the profile and a dashed limit line when the limit is near the readings, and a small **Reset energy**
-  button with a confirm dialog. An unavailable energy total adds a hint that names the reset as the repair. While a countdown
-  runs, a footer row shows the time left.
-- **Auto power-off.** The switch. It saves at once. With the `touch` feature, read-only **Bed temperature** and
-  **Nozzle temperature** rows show each `power.touch_limits` limit as Below N °C with its Touch switch On or Off, or
-  Unknown while it is null, and a hint states that the limits are set on the Panda Touch.
-- **Countdown** (in the Auto power-off group). The state line (Idle, Running, or Paused) with the time left while one runs, a **Duration** field in
-  seconds with its error under it, **Start countdown** or **Restart countdown**, **Pause countdown** while one runs,
-  **Cancel countdown** while one runs, and **Save as default**. The hint under the state names what switches the relay off,
-  whether the auto power-off gate holds it, or whether an upload freezes it. A frozen countdown keeps its stored time
-  on screen; it never counts down visually.
-- **Output behavior.** The **USB1 follows relay** switch and the **Relay after restart** select with Off, On, and
-  **Last state**. Each row keeps its own status line for a pending or failed command.
-- **Protection.** **Overpower limit** with the limit in W and the **Overpower time** in s, **Sustained-load limit**
-  with the limit in W and the **Sustained-load time** in min, and **Off on meter failure**, which cuts power after
-  30 s without valid meter readings. Each row has a hint; the limit hints name the recorded peak and the longest time
-  above the limit. One save line covers the group, with the same Changed elsewhere and Reload behavior. Below it sit
-  a small **Reset profile** button and a danger **Emergency off** button, each with its own confirm dialog and
-  status line.
-- **Panda Touch.** Shown while the `touch` feature is on. It reports the link state and the last message, offers
-  **Pair Touch** with its 20 s window hint, and **Unpair** with a confirm dialog. There is no channel-priority
-  choice: the radio follows the network, and the Touch record's channel is applied once when a bind completes.
+- **Emergency off.** A button in the header on every screen, setup included. The first press arms it for 3 s: it reads **Press
+  again**, a bar drains along its edge, and a screen reader hears the prompt. A second press within 3 s sends `protect_trip`. Blur,
+  Escape, or the timeout disarms it. It is disabled while a lockout holds the AC output off. A pending or failed command shows in
+  a toast.
+- **Energy flow.** **Mains** with the voltage and frequency, the hub with the product name and the status light in words, and
+  three outputs: **AC output** and **USB1** are switches that show only the reported state; a running command shows a spinner,
+  and the node does not change before the next state. Switching the AC output on during a lockout asks first. USB1 reads
+  **Follows AC output** and refuses a press while **USB1 follows AC output** is on. **USB2** reads **Always on**. A wire is lit
+  while its output is energized; the wires of the AC output flow while it reports a valid load of 1 W or more, because only the
+  AC output is metered. The status lines of a pending or failed command sit at the top of the hero.
+- **Hero.** The freshness of the meter and the age of the oldest reading, **AC output on** or **AC output off** (**Protection
+  tripped** during a lockout) beside the live power in W, and a load bar against the lowest configured limit when the overpower
+  or the sustained-load limit is on. While the device does not answer, the state word reads Last known and the values dim.
+- **Auto power-off.** The switch, which saves at once. The countdown shows the state word (Idle, Running, or Paused), the time
+  left in tabular digits with a draining bar, the clock time when the AC output switches off while it ticks, and the hint that
+  the countdown requires Auto power-off while the gate holds it. A frozen countdown keeps its stored time on screen; it never
+  counts down visually, and its digits dim. The presets **15 min**, **30 min**, **1 h**, and **2 h** save `countdown_s` and work
+  only while the countdown is idle. **Start countdown** or **Resume countdown** send `countdown_start` without `seconds`;
+  **Pause countdown** and **Cancel countdown** show while one runs or pauses. With the `touch` feature, a row states the
+  `power.touch_limits` that the Panda Touch checks before it starts the countdown: each limit as Below N °C, Off, or Unknown
+  while it is null.
+- **Usage.** **Current**, **Energy**, the 60 s power graph with the peak and the 1-minute average of the profile and a dashed
+  limit line when the limit is near the readings, and a small **Reset energy** button with a confirm dialog. An unavailable
+  energy total adds a hint that names the reset as the repair.
+- **Status rows.** **Protection** (both limits, or Protection tripped during a lockout) and, with the `touch` feature, **Panda
+  Touch** (the link state and the age of the last message). Each opens its group in Settings.
 
 ### Device settings page
 
 The Settings tab opens **Device settings**. Each group is a collapsible section whose summary shows the group name
 and a one-line current value; every group starts collapsed, except a group that holds a waiting change or a visible
-error, and a deep link opens its group and moves the focus to the heading. The power product shows Wi-Fi, Hotspot, Network name, Appearance and language, Firmware, Settings file,
-the event log, and Restart or reset. It has no Light data source, no LED strip group, and no Reset
-lighting button; Factory reset keeps its danger look and its confirm text names the power settings.
+error, and a deep link opens its group and moves the focus to the heading. The page reads the settings again every 5 s
+while it shows, so a change from Home Assistant or the Touch appears without a reload. The power product shows:
+
+- **Wi-Fi.**
+- **Protection.** A scale of the live power with a tick for each enabled limit and the recorded peak, and a line that states
+  the power now, the peak, and the 1-minute average. Then **Overpower limit** with the limit in W and the **Overpower time** in
+  s, **Sustained-load limit** with the limit in W and the **Sustained-load time** in min, and **Shut off on meter failure**,
+  which cuts power after 30 s without valid meter readings. Each row has a hint; the time hints name the longest time above the
+  limit. One save line covers the group, with the Changed elsewhere and Reload behavior. Below it sits a small **Reset profile**
+  button with its status line.
+- **Output behavior.** The **USB1 follows AC output** switch and the **AC output after restart** select with Off, On, and
+  **Last state**. Each row keeps its own status line for a pending or failed command.
+- **Panda Touch.** Shown while the `touch` feature is on. It reports the link state and the last message, offers **Pair Touch**
+  with its 20 s window hint, and **Unpair** with a confirm dialog. There is no channel-priority choice: the radio follows the
+  network, and the Touch record's channel is applied once when a bind completes.
+- **Hotspot**, **Network name**, **Appearance and language**, **Firmware**, **Settings file**, the event log, and **Restart or
+  reset**.
+
+It has no Light data source, no LED strip group, and no Reset lighting button; Factory reset keeps its danger look and its
+confirm text names the power settings.
 
 ### Setup wizard
 

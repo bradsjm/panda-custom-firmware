@@ -2,31 +2,54 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Power-only styles: the port faceplate and the hero of the Power instrument block, the load bar, the 60 s power graph, and the
-   status light dot of the header brand. The app shell injects this sheet in the power build only, so the light and heater builds do
-   not carry it. The tokens and shared parts (.console, .hero, .herofoot, .hcols) stay in ui/style.css. */
-/* The port faceplate: a dark housing in both themes, like the drawn Beacon and the heater keypad, docked on the hero (.console).
-   Three tiles in the physical order of the unit: the outlet cable, then the USB2 and USB1 ports. */
-.pface{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:6px;background:linear-gradient(#2B2E33,#121316 60%);box-shadow:var(--shadow-1)}
-/* A tile: 80px high at every width, the icon and port name at the top, the state word at the bottom on up to two lines. */
-.ptile{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:4px;height:80px;min-width:0;padding:10px;border:0;border-radius:var(--r-md);background:#2B2E33;color:#ECEDEF;font:600 14px/1.2 var(--face);text-align:left}
-/* The icon and the port name of a tile. */
-.ptop{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
-.ptop .ic{width:18px;height:18px;color:#9EA3AA}
-/* The state word of a tile: two lines at most, so Follows relay fits a 320px phone. */
-.ptile small{font:500 13px/16px var(--face);color:#9EA3AA;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
-button.ptile{cursor:pointer}
-/* An output that is on: a 2px ring in the dark accent text color (5.5:1 on the tile), with a bright state word and icon. */
-.ptile[aria-checked=true]{box-shadow:inset 0 0 0 2px #7AA7F5}
-.ptile[aria-checked=true] small{color:#ECEDEF}
-.ptile[aria-checked=true] .ptop .ic{color:#7AA7F5}
-/* A tile that refuses a click, while USB1 follows the relay or a command runs. */
-.ptile[aria-disabled=true]{cursor:not-allowed}
-.ptile:focus-visible{outline:2px solid #7AA7F5;outline-offset:2px}
-@media (hover:hover){button.ptile:not([aria-disabled=true]):hover{background:#34383E}}
-button.ptile:not([aria-disabled=true]):active{background:#3A3E45}
+/* Power-only styles: the energy flow map and the hero of the Power console, the load bar, the countdown of Auto power-off, the Usage
+   group, the 60 s power graph, the protection scale, and the status light dot of the header brand and the flow hub. The app shell
+   injects this sheet in the power build only, so the light and heater builds do not carry it. The tokens and shared parts (.console,
+   .hero, .hcols) stay in ui/style.css. */
+/* The energy flow map (PowerFlow.tsx): a dark stage in both themes, like the drawn Beacon and the heater dial, docked on the hero
+   (.console). Mains, the PWR hub, and the three outputs are nodes joined by wires; the output row hangs on a bus line. */
+.pflow{display:grid;justify-items:center;padding:16px 12px;background:linear-gradient(#2B2E33,#121316 60%);color:#ECEDEF}
+/* A node: a tile with an icon, a bold name, and a state line of two lines at most, so Follows AC output fits a 320px phone. */
+.fnode{display:grid;justify-items:center;align-content:center;gap:2px;min-width:0;padding:8px 10px;border:0;border-radius:var(--r-md);background:#2B2E33;color:#ECEDEF;font:600 14px/1.2 var(--face);text-align:center}
+.fnode small{font:500 13px/16px var(--face);color:#9EA3AA;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.fnode .ic{width:18px;height:18px;color:#9EA3AA}
+/* The Mains node and the hub, which is a step lighter and holds the status light over its meaning. */
+.fin{min-width:140px}
+.fhub{min-width:180px;max-width:100%;padding:10px 14px;background:#34383E}
+.fhub .bdot{margin:0 auto 4px}
+/* The output row: three equal columns on a bus line that spans the outer column centers. USB2 is always on, so the bus stays lit.
+   Each column is its wire over its node, and the nodes stretch to one height when a state word takes two lines. */
+.fouts{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:100%;max-width:520px}
+.fouts::before{content:"";position:absolute;top:0;left:calc(100% / 6);right:calc(100% / 6);height:3px;background:#2F7F95}
+.forow{display:grid;grid-template-rows:auto 1fr;justify-items:center;min-width:0}
+.forow>.fnode{width:100%;min-height:80px}
+/* An output node that is a switch. On: a 2px ring in the dark accent text color (5.5:1 on the node), with a bright state word and
+   icon. A node that refuses a press, while USB1 follows the AC output or a command runs, shows the not-allowed cursor. */
+button.fnode{cursor:pointer}
+button.fnode[aria-checked=true]{box-shadow:inset 0 0 0 2px #7AA7F5}
+button.fnode[aria-checked=true] .ic{color:#7AA7F5}
+button.fnode[aria-checked=true] small{color:#ECEDEF}
+button.fnode[aria-disabled=true]{cursor:not-allowed}
+button.fnode:focus-visible{outline:2px solid #7AA7F5;outline-offset:2px}
+@media (hover:hover){button.fnode:not([aria-disabled=true]):hover{background:#34383E}}
+button.fnode:not([aria-disabled=true]):active{background:#3A3E45}
+/* A wire (flowWires in lib/power.ts): dark while its output is off, lit teal while energized, and with moving dashes while it
+   carries the metered AC load. Reduced motion keeps the dashes still. */
+.wire{display:block;width:3px;height:22px;border-radius:2px;background:#3A3E45}
+.wire[data-w=on]{background:#2F7F95}
+.wire[data-w=flow]{background:repeating-linear-gradient(180deg,#4CC3E0 0 5px,#2F7F95 5px 12px) 0 0/3px 12px;animation:pwire 1.2s linear infinite}
+@keyframes pwire{to{background-position:0 12px}}
+@media (prefers-reduced-motion:reduce){.wire[data-w=flow]{animation:none}}
 /* The command result lines at the top of the hero take no side padding. */
 .pwhero .pwmsg{padding:0 0 8px}
+/* The countdown of Auto power-off (AutoOff.tsx): the state word with the end time or the gate hint, the digits in 40px weight 600
+   tabular numbers, and the draining bar (.track). A held countdown dims its digits; the last minute of a ticking one turns them to
+   the warning text color. */
+.cdbox{padding:12px 16px;border-top:1px solid var(--line)}
+.cdhead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px}
+.cdnum{margin:4px 0 10px;font:600 40px/1.1 var(--face);font-variant-numeric:tabular-nums}
+.cdbox[data-dim] .cdnum{color:var(--text-3)}
+.cdbox[data-warn] .cdnum{color:var(--warn-text)}
 /* The load bar against the lowest configured limit: a well track, a --text fill, --warn from 80%, --bad from 100%, and a tick at
    the limit, which sits at 80% of the bar (loadLevel in lib/power.ts). The hint under it states the values. */
 .pload{position:relative;height:8px;margin:4px 0 6px;border-radius:var(--r-sm);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
@@ -34,7 +57,20 @@ button.ptile:not([aria-disabled=true]):active{background:#3A3E45}
 .pload span[data-tone=warn]{background:var(--warn)}
 .pload span[data-tone=bad]{background:var(--bad)}
 .pload i{position:absolute;top:-3px;bottom:-3px;left:80%;width:2px;background:var(--text)}
-/* The power graph in the hero: the y-axis top label with the peak and the 1-minute average, a 96px plot on a well between a dashed
+/* The protection scale (Protection.tsx), 0 W to scaleTop: the live power as a --data fill on a well, each enabled limit as a tick
+   with its label over the bar (overpower --bad, sustained load --warn), and the peak as a --text-3 tick with its label under the
+   bar. A label near either end aligns to that end (e0, e1), so it stays inside the panel. The line under the scale states the
+   values in text. */
+.pscale{position:relative;height:8px;margin:28px 16px 26px;border-radius:var(--r-sm);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
+.pscale>span{display:block;height:100%;width:var(--p);border-radius:var(--r-sm);background:var(--data)}
+.pscale i{position:absolute;top:-4px;bottom:-4px;left:var(--p);width:2px;margin-left:-1px;background:var(--c);font-style:normal}
+.pscale i b{position:absolute;left:50%;transform:translateX(-50%);font-size:12px;font-weight:400;line-height:16px;color:var(--text-3);white-space:nowrap}
+.pscale i.e0 b{left:0;transform:none}
+.pscale i.e1 b{left:auto;right:0;transform:none}
+.pscale i.up b{bottom:calc(100% + 2px)}
+.pscale i.dn b{top:calc(100% + 2px)}
+.pscalev{padding:0 16px 12px}
+/* The power graph of the Usage group: the y-axis top label with the peak and the 1-minute average, a 96px plot on a well between a dashed
    top line and a solid 0 W baseline, then the time labels of the 60 s x-axis. The line keeps a 2px stroke at any width. */
 .pwgraph{padding:16px 0 0}
 .pwgraph .plot{position:relative}
@@ -46,9 +82,13 @@ button.ptile:not([aria-disabled=true]):active{background:#3A3E45}
 .pwgraph .glim{fill:none;stroke:var(--text);stroke-width:1;stroke-dasharray:6 4;vector-effect:non-scaling-stroke}
 /* The dot on the newest valid point at the right edge. */
 .gdot{position:absolute;right:-4px;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--data)}
-/* The Reset energy row of the hero. */
+/* The Usage group of the Power page: the current and energy facts, the power graph, and Reset energy in one padded panel. */
+.pwuse{padding:16px}
+/* The two Usage facts keep two columns at every width and start at the top of the panel. */
+.pwuse .facts{grid-template-columns:1fr 1fr;margin-top:0}
+/* The Reset energy row of the Usage group. */
 .pwbtns{padding:16px 0 0}
-/* The status light dot of the header brand: it mirrors the PWR LED from power.indicator. An unlit lens, then a lit layer in the LED
+/* The status light dot of the header brand and of the flow hub: it mirrors the PWR LED from power.indicator. An unlit lens, then a lit layer in the LED
    color that blinks or pulses at the firmware periods (pwr_indicator_logic.c), so the 4 Hz state document never samples a blink.
    The colors reuse the heater key LED hues; the 1px ring keeps the white and amber light visible on the light canvas. */
 .bdot[data-ind]{background:#4A4E55;box-shadow:inset 0 0 0 1px var(--line-strong)}
@@ -67,9 +107,3 @@ button.ptile:not([aria-disabled=true]):active{background:#3A3E45}
 @keyframes ppulse{0%{opacity:0}50%{opacity:1}100%{opacity:0}}
 /* Reduced motion: a blinking or pulsing light shows a ring in its color around the unlit lens, as the heater key LEDs do. */
 @media (prefers-reduced-motion:reduce){.bdot:is([data-ind=bind],[data-ind=alert],[data-ind=hotspot],[data-ind=ota])::after{animation:none;opacity:0}.bdot:is([data-ind=bind],[data-ind=alert],[data-ind=hotspot],[data-ind=ota]){box-shadow:inset 0 0 0 2px var(--c)}}
-/* The power brand mark is one button around the icon and the status light dot: a tap or Enter shows the name of the light in a
-   toast, so touch and keyboard users read what the light means without a hover tooltip. It is 44px high and keeps the icon and the
-   dot where the other families draw them. */
-.bmark{display:inline-flex;flex:none;align-items:center;gap:8px;min-height:44px;margin:0 -6px;padding:0 6px;border:0;border-radius:var(--r-md);background:none;color:inherit;font:inherit;cursor:pointer}
-@media (hover:hover){.bmark:hover{background:var(--fill)}}
-.bmark:active{background:var(--fill-2)}

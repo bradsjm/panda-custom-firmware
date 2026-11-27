@@ -186,8 +186,6 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 /* Below 360px the save status shows only its icon, and the live part always keeps a 16px slot for it. The status then never wraps
    the caption to a second line, so the band and the page under it keep their place during a save. The words stay for screen readers. */
 @media (max-width:359px){.caplive{min-width:16px}.savepill>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
-/* A panel block that holds a wide segmented control and its hint. */
-.segrow{padding:12px 16px}
 /* A hint that carries a state, in secondary text. */
 .hint.strong{color:var(--text-2)}
 /* The mini preview strip at the top of an editor. */

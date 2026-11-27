@@ -47,7 +47,8 @@ const LIGHT_FILES = [
 /* The files that only the power build renders, relative to this file. */
 const POWER_FILES = [
   '../screens/Power.tsx', '../screens/PowerSetup.tsx', '../parts/MeterGraph.tsx', '../parts/TouchLink.tsx', '../parts/Protection.tsx',
-  '../parts/BrandMark.tsx',
+  '../parts/BrandMark.tsx', '../parts/PowerStop.tsx', '../parts/PowerFlow.tsx', '../parts/AutoOff.tsx',
+  '../parts/PowerDeviceSettings.tsx',
   './power.ts',
 ];
 /* String literals of the family files that equal a dictionary key but are not passed to t(). Each entry names its call site. */

@@ -7,8 +7,8 @@ contract, the design, and the install procedure.
 Phases 3 and 4 provide the shared core, the AC relay and USB1 outputs, the HLW8110 meter, protection, the
 power settings, the HTTP and WebSocket API, Home Assistant, and the Panda Touch ESP-NOW link (bind, unbind,
 status replies, and the Touch commands for relay, USB1, follow, auto-off, limits, duration, and energy
-reset). Phase 5 serves the shared web UI: a Power page with the protection settings, the shared Wi-Fi, Home
-Assistant, and device settings, and a PWR setup wizard. The firmware drives the status LED
+reset). Phase 5 serves the shared web UI: a Power page, Settings groups for protection, output behavior, and the Panda Touch, the
+shared Wi-Fi, Home Assistant, and device settings, and a PWR setup wizard. The firmware drives the status LED
 (decoded from the stock image, not seen on a device) and counts energy from the free-running meter counter (not
 confirmed on a device), reads a button on GPIO10, and runs the Touch countdown control that is decoded from the stock
 image (gap G22, bench confirmation pending). The Touch link has an ESP32-S3 bench result only and no ESP32-C2 gate 2 result.

@@ -19,6 +19,59 @@ export function indLabel(k: PwrIndicator, alerts: string[]): string {
   return k === 'alert' ? t('ind_alert', alertName(alerts[0] ?? '')) : t(`ind_${k}`);
 }
 
+/* Returns the status light that the page shows: the reported light, or the firmware update pulse while this page runs an update. The
+ * device sends no state document during the upload and restarts after it, so the page shows the update pulse itself, even without a
+ * state. Only a trip and an alert outrank the update in the firmware priority (pwr_indicator_logic.c), so they stay. up: true while
+ * this page runs a firmware update. A firmware without power.indicator gives undefined. */
+export const indShown = (ind: PwrIndicator | undefined, up: boolean): PwrIndicator | undefined => (up && ind !== 'trip' && ind !== 'alert' ? 'ota' : ind);
+
+/* The drawn state of one wire of the Power energy flow map: dark, lit (energized), or lit with moving current (the metered load). */
+export type Wire = 'off' | 'on' | 'flow';
+
+/* Returns the wire states of the energy flow map. mains: the wire from Mains to the hub and the bus from the hub to the outputs;
+ * ac and usb1: the wires to those outputs. USB2 is always energized, so mains is never off. Only the AC output is metered, so only a
+ * valid reading of 1 W or more on a switched-on AC output makes the wires flow. */
+export function flowWires(relay: boolean, usb1: boolean, valid: boolean, w: number | null): { mains: Wire; ac: Wire; usb1: Wire } {
+  /* flow: the AC output carries a measured load. */
+  const flow = relay && valid && w !== null && w >= 1;
+  return { mains: flow ? 'flow' : 'on', ac: relay ? (flow ? 'flow' : 'on') : 'off', usb1: usb1 ? 'on' : 'off' };
+}
+
+/* The countdown display of Auto power-off: the state word key, whether the digits dim (the countdown does not tick), whether they
+ * take the warning color (the last minute of a ticking countdown), and the line beside the state word: the end time ('end'), the
+ * Auto power-off gate hint, or none. */
+export interface CdView {
+  word: 'cd_idle' | 'cd_running' | 'cd_paused';
+  dim: boolean;
+  warn: boolean;
+  line: 'end' | 'cd_gate_h' | null;
+}
+
+/* Returns the countdown display for the raw control (0 stop, 1 run, 2 or 3 pause), the Auto power-off gate, the ticking flag, and the
+ * shown seconds left. A control-1 countdown that does not tick is held by the gate, which gets its hint, or by the firmware-update
+ * freeze, which the update notice explains. Only a ticking countdown with a known time left shows an end time. */
+export function cdView(ctl: number, autoOff: boolean, ticking: boolean, left: number | null): CdView {
+  if (ctl === 1 && ticking) return { word: 'cd_running', dim: false, warn: left !== null && left < 60, line: left === null ? null : 'end' };
+  if (ctl === 1) return { word: 'cd_running', dim: true, warn: false, line: autoOff ? null : 'cd_gate_h' };
+  if (ctl === 2 || ctl === 3) return { word: 'cd_paused', dim: true, warn: false, line: null };
+  return { word: 'cd_idle', dim: true, warn: false, line: null };
+}
+
+/* The round tops of the protection scale without a limit, in W. */
+const SCALE_TOPS = [100, 200, 500, 1000, 2000, 3000];
+
+/* Returns the top of the protection scale in W: 1.15 times the highest enabled limit or the peak, whichever is higher, rounded up to
+ * 10 W, so every limit tick and the peak tick sit inside the scale; without a limit, the first round top at or above 1.2 times the
+ * peak, at most 3000 W. limits: the overpower and sustained-load limits, null or 0 when off; peak: the peak power of the profile, or
+ * null. */
+export function scaleTop(limits: (number | null)[], peak: number | null): number {
+  /* on: the enabled limits; p: the peak with headroom. */
+  const on = limits.filter((l): l is number => l !== null && l > 0);
+  if (on.length) return Math.ceil((Math.max(...on, peak ?? 0) * 1.15) / 10) * 10;
+  const p = (peak ?? 0) * 1.2;
+  return SCALE_TOPS.find(n => n >= p) ?? 3000;
+}
+
 /* Formats a power reading for the Power hero readout: one decimal below 100 W, whole watts from 100 W. The unit is separate. */
 export function wattsText(w: number): string {
   /* r: the reading rounded to one decimal, which decides the format, so 99.96 W reads 100 and not 100.0. */
@@ -52,21 +105,11 @@ export function fmtDur(s: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
 }
 
-/* The copy key of the countdown hint. The paused and update-frozen states have no hint, because the row shows them. */
-export type CdHint = 'cd_h' | 'cd_gate_h' | 'cd_idle_h';
-
 /* Returns the countdown seconds to display. Only a ticking countdown loses the whole seconds since the state was captured;
  * a frozen one keeps its stored value. The result never drops below zero and is never raised to 1. */
 export function cdLeft(stored: number | null, ticking: boolean, elapsedS: number): number | null {
   if (stored === null) return null;
   return ticking ? Math.max(0, stored - Math.max(0, Math.floor(elapsedS))) : stored;
-}
-
-/* Returns the hint key of the countdown row, or null. A control-1 countdown that does not tick is held either by the auto
- * power-off gate or by the firmware-update freeze. Only the gate gets a hint, because the reader can change it. */
-export function cdHint(ctl: number, autoOff: boolean, ticking: boolean): CdHint | null {
-  if (ctl === 1) return ticking ? 'cd_h' : autoOff ? null : 'cd_gate_h';
-  return ctl === 0 ? 'cd_idle_h' : null;
 }
 
 /* Parses a typed field: a number from lo to hi, whole unless frac is set. Returns null when the text is not such a number. */
