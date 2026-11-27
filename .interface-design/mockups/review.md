@@ -3,11 +3,19 @@ SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-# UI review and redesign options
+# UI review and redesign
 
-This review covers the device UI of the three product families outside the setup wizard. It proposes a direction that orders each page by user task and shows physical state with SVG and modern CSS. The direction stays inside the current Preact framework, bundle limits, and hardware. The mockups in this directory show three hero options per family over one shared state model.
+This review covers the device UI of the three product families outside the setup wizard. It orders each page by user task and shows physical state in one hero picture per family. The design stays inside the current Preact framework, bundle limits, and hardware.
 
-Open [`index.html`](index.html) from this directory (for example with `python3 -m http.server`). Each mockup has a harness bar to change the option, the scenario, the frame width, the theme, and motion.
+The chosen design of each family:
+
+| Family | Design | Mockup |
+|---|---|---|
+| Light (Status, Jetpack) | Light instrument | [`light.html#o=b`](light.html#o=b&s=printing) |
+| Power (PWR) | Energy flow | [`power.html#o=b`](power.html#o=b&s=print) |
+| Heater (Breath) | Thermostat dial | [`heater.html#o=b`](heater.html#o=b&s=heat) |
+
+Serve this directory over HTTP (for example with `python3 -m http.server`), then open a link. The harness bar of each mockup changes the scenario, the frame width, the theme, and motion.
 
 This is a design exploration. The firmware does not embed these files, and no product code changed.
 
@@ -15,12 +23,12 @@ This is a design exploration. The firmware does not embed these files, and no pr
 
 - **Current UI.** Built with `bun run build` and served by `ui/devserver.py`. Captured with headless Chromium 155 at 390 × 844 and 1280 px, light and dark. Products: `status`, `jetpack`, `pwr`, `breath`. Scenarios: printing, printer offline, PWR relay on, `tripped`, Breath `auto-heating`, `fault-sensor_open`, `dry-running`.
 - **Bundles at `HEAD` (`ui/pack.cjs` output):** light 86.5 KiB, power 60.5 KiB, heater 71.5 KiB. The limit is 96 KiB per family. Headroom: light 9.5 KiB, power 35.5 KiB, heater 24.5 KiB.
-- **Hardware facts used for the pictures.**
-  - Panda Status bar: 25 LEDs, mounted on the front of the heated bed (BTT docs, `Panda_Status.md`).
-  - Jetpack V2: toolhead front cover with a 12-LED ring and a 4-LED logo (`docs/hardware-jetpack-v2.md`).
-  - PWR: front ports in the order USB-C, USB2, USB1, with the C13 output cable at the back left (owner photo, `.plans/ui-redesign-phase-0-2-plan.md`). One status LED and a Bind key (`docs/hardware-pwr.md`).
-  - Breath: four keys, left to right Auto, On, Dry, Power. Their lights are green, yellow, blue, and red (owner bench test 2026-11-21, `docs/hardware-breath.md`). 300 W PTC heater, HEPA and carbon filters (BTT docs).
-- **Platform guidance.** `modern-web-guidance` guides `switch`, `slider`, `progress`, `progress-ring`, `component-specific-light-dark-theme`, `icons`, `motion`, `size-aware-styling`, `same-document-transitions`, `animate-to-intrinsic-sizes`, `accordion`, `interest-triggered-tooltips`, `anchor-positioning-tab-underline`, `dark-mode`, `color`, `contrast-color`, `visual-effects`, `form-factor-adaptation`, `scoped-component-transitions`, and `css`.
+- **Hardware facts the designs use.**
+  - Panda Status bar: 25 LEDs (`docs/hardware-status.md`).
+  - Jetpack V2: a 12-LED ring and a 4-LED logo (`docs/hardware-jetpack-v2.md`).
+  - PWR: a metered AC output (C13), USB1 switched by firmware, USB2 always on, and one status LED (`docs/hardware-pwr.md`).
+  - Breath: four keys, left to right Auto, On, Dry, Power. Their lights are green, yellow, blue, and red (owner bench test 2026-11-21, `docs/hardware-breath.md`).
+- **Platform guidance.** `modern-web-guidance` guides `switch`, `slider`, `progress`, `progress-ring`, `component-specific-light-dark-theme`, `icons`, `motion`, `size-aware-styling`, `same-document-transitions`, `animate-to-intrinsic-sizes`, `accordion`, `anchor-positioning-tab-underline`, `dark-mode`, `color`, `visual-effects`, `form-factor-adaptation`, and `css`.
 
 ## Findings on the current UI
 
@@ -54,7 +62,7 @@ Severity: **high** blocks or delays a task that has consequences, **medium** slo
 | P1 | **High** | Emergency off sits at the bottom of the Protection group. On a 390 px phone it is 2,535 px down a 3,051 px page, about three screens of scrolling. An action for a hazard must be reachable at once from any position. |
 | P2 | High | Auto power-off exposes the raw model: a gate switch, Touch limits, a state line, a duration field in seconds, and three buttons. The countdown is the most visible part of the task, but it is one line of text. |
 | P3 | Medium | Protection limits are four number fields with no view of the load they limit. Peak and 1 min average are text under the fields. |
-| P4 | Medium | The faceplate tiles read "Relay", an engineering term, for the printer outlet. They do not look like the ports they control. |
+| P4 | Medium | The faceplate tiles read "Relay", an engineering term, for the printer outlet. They do not show which output the meter measures. |
 | P5 | Low | Panda Touch status uses jargon ("Last message no update yet · Channel -, Wi-Fi channel 6"). |
 
 ### Heater family (Breath)
@@ -66,19 +74,19 @@ Severity: **high** blocks or delays a task that has consequences, **medium** slo
 | H3 | Medium | Auto mode is a chain of rules, shown as two sentences. A bed above 30 °C filters, a bed above 70 °C heats, the material sets the target, and the maximum caps it. Users cannot see why the unit heats or waits. |
 | H4 | Low | The key strip mirrors the red Power light of the unit while it runs. On a screen, a red light next to normal state reads as an error. |
 
-## Proposed direction
+## Direction
 
 1. **Order each page by task.** Top to bottom:
    - Prompts that need action (faults, trips, a due filter).
-   - Now: the picture, the reading, and the controls of that picture.
+   - Now: the hero picture, the reading, and the controls of the hero.
    - This session: the countdown, the drying timer, or the print facts.
    - Investigate: graphs and usage.
    - Status rows that open the Settings group that changes them.
 
    Setup tasks (limits, pairing, triggers, the lifecycle editor) move to Settings or Lights.
 2. **Keep the stop action for a hazard in the header on every screen.** PWR gets Emergency off. Breath gets Turn off.
-3. **Show physical state with a device twin.** An SVG or HTML picture mirrors what the unit shows. It shows LEDs with their real blink patterns and energized ports. It also shows current flow, heat, airflow, and the bed position. The picture is a status display first. Where the unit has a control (Breath keys, PWR outputs), the same control works on the picture or beside it.
-4. **Separate live values from last known values.** Values that the device has not refreshed are muted, hatched, or labeled "Last known".
+3. **Show physical state in the hero.** The light instrument mirrors the live LED frame. The energy flow shows which outputs are energized and which output carries the metered load. The thermostat dial shows the chamber temperature against the target.
+4. **Separate live values from last known values.** Values without a recent update are muted, hatched, or labeled "Last known".
 5. **Show each fact once.** A prompt states the problem and its action. The hero shows the state word only.
 6. **Use the platform with fallbacks.** Every feature below degrades to a working static UI. The floor is Safari 17.5, Chrome 123, and Firefox 120, the current `cssTarget`.
 
@@ -90,88 +98,96 @@ The PWR Emergency off moves to the header on every screen. The first press arms 
 - **Alternatives.** One press acts (fastest, accidental stops possible). One press opens the existing confirm dialog (two steps, modal, slowest).
 - **Breath Turn off.** One press acts. Switching a heater off is always the safe direction.
 
-## Options per family
+## Design per family
 
-Costs are measured on the mockup markup and CSS of each option: comments stripped, whitespace collapsed, gzip -9, standalone. A standalone fragment compresses worse than inside the bundle, so these are upper bounds. The render logic is extra.
+Costs are measured on the mockup markup and CSS: comments stripped, whitespace collapsed, gzip -9, standalone. A standalone fragment compresses worse than inside the bundle, so these are upper bounds. The render logic is extra.
 
-### Light (Status and Jetpack)
+### Light: light instrument
 
-| Option | What it shows | Cost | Fit |
-|---|---|---|---|
-| A · Printer twin | Printer front with the bar on the bed front. The bed lowers and the part rises with the layer. The light spills into the chamber, and the nozzle and bed glow. Jetpack: a loupe on the toolhead with the ring and logo. | 1.3 KiB | Explains where the light is and what the print does in one picture. Largest option for the tightest bundle. |
-| B · Light instrument | Full-width bar with a ruler of one tick per LED, so the fill lines up with the percentage. Lifecycle rail with the current state. Jetpack: large ring with an outer progress arc. | 1.2 KiB | Smallest step from the current Beacon. Printer not drawn. |
-| C · Ambient | The page takes the light color. A large percentage, and the live frame as a slim strip. | 0.5 KiB | Wall tablet use. Tinted colors need a contrast check per theme. |
+- **Hero.** The bar at full width, painted from the live frame like the current Beacon. Under it, a ruler has one tick per LED and a marker at the progress ("12 of 25 LEDs"). The fill lines up with the percentage. A rail lists the light of each printer state and marks the current one with `aria-current`. Paused and Error sit apart as branch states.
+- **Jetpack.** A large ring of 12 cells with an outer progress arc, and the 4 logo cells under it.
+- **Under the hero.** The light switch and the brightness slider (Jetpack adds the logo switch). Then the print facts, a Theme row that opens Lights, and a printer row that opens its Settings group.
+- **Lights screen.** A wrapping grid of printer states replaces the sideways chip row. Effect tiles with live previews replace the effect `select`, and color swatches follow.
+- **Answers.**
+  - L1 and L4: the Lights screen.
+  - L2: the ruler. L3: the large ring.
+  - S2: while offline, the hero number is muted and the facts read "Last known".
+  - S6: the header dot takes the light color.
+- **Cost.** Hero 1.2 KiB, Lights effect tiles 0.9 KiB. Both fit the 9.5 KiB headroom of the light bundle.
+- **Tradeoffs.** It is the smallest step from the current Beacon and reuses its frame painter. The printer itself is not drawn.
 
-The Lights screen (one design for all options) replaces the sideways chip row with a wrapping state grid. It replaces the effect `select` with tiles that preview each effect, and adds color swatches (0.9 KiB).
+### Power: energy flow
 
-### Power (PWR)
+- **Hero.** An HTML map from Mains (voltage and frequency) through the PWR hub to three outputs. The hub shows the reading in watts. It also shows the status light color and its meaning ("Green · AC output on"). The AC output and USB1 nodes are the switches (`role=switch`). USB2 is a static node.
+- **Wires.** A wire is lit while its output is energized. The wires of the AC output flow while it carries the metered load. USB loads are not metered, so their wires stay lit without flow.
+- **Page order.** Emergency off in the header. Then the flow map, Auto power-off with the flip countdown, and Usage (meter facts, the 60 s graph, energy). Protection and Panda Touch are status rows that open their Settings groups. Settings holds the limit fields on one scale with the reading, the peak, and both limits.
+- **Flip countdown.** Split-flap digits for hours, minutes, and seconds:
+  - Only a changed digit folds. Without motion, the digits swap.
+  - The digits turn amber in the last minute and dim while idle.
+  - "Requires Auto power-off" shows when the countdown cannot tick.
+  - The end time shows as a clock time ("AC output off at 4:04 PM").
+  - Presets (15 min, 30 min, 1 h, 2 h) replace the seconds field.
+  - A `role=timer` text carries the value for screen readers.
+- **Answers.**
+  - P1: the header stop. P2: the flip countdown. P3: the limit scale in Settings.
+  - P4: outputs named for what they power, and flow marks the metered output.
+  - P5: a plain Touch status row. S6: the status light meaning in words.
+- **Cost.** Flow map 1.1 KiB. Flip countdown 2.5 KiB and header stop 0.7 KiB, each including its script.
+- **Tradeoffs.** It is the cheapest hero and every node is a native control. The device shape and the physical port order are not shown. The hub states the blink pattern in words and does not animate it.
 
-| Option | What it shows | Cost | Fit |
-|---|---|---|---|
-| A · Device twin | The PWR between the wall and the printer. The status light blinks in its real pattern, current flows faster at higher load, and USB ports light. The outputs list sits directly under it, and hover or focus outlines the port. | 2.0 KiB | Most recognizable. Port order follows the unit. Body and key position are illustrative. |
-| B · Energy flow | Mains → PWR → outputs as an HTML map. The output nodes are the switches. Wires flow only while they carry the metered load. | 1.1 KiB | Cheapest. Shows which output is metered. Device shape not shown. |
-| C · Gauge and rocker | 240° gauge with ticks for the configured limits, colored by load. A physical I/O rocker for the AC output. | 1.4 KiB | Best quick glance. Limits are visible where the load is shown. |
+### Heater: thermostat dial
 
-Shared by all options:
-
-- **Flip countdown (2.5 KiB, including its script).** Split-flap digits for hours, minutes, and seconds. Only a changed digit folds. The digits turn amber in the last minute and dim while idle. "Requires Auto power-off" shows when the countdown cannot tick. The end time is a clock time ("AC output off at 4:04 PM"). Presets replace the seconds field. A `role=timer` text carries the value for screen readers, and the digits swap without motion.
-- **Header stop (0.7 KiB).**
-
-### Heater (Breath)
-
-| Option | What it shows | Cost | Fit |
-|---|---|---|---|
-| A · Device twin | The unit with its four keys as real buttons that show the `leds` values, blink patterns included. The blower turns, the element glows with its temperature, and the air rises warm or cool. | 1.6 KiB | Page and unit read the same. Body and grille are illustrative. |
-| B · Thermostat dial | 270° dial from cool to warm, a knob at the target, and a stepper for the target of the mode. In Dry, an inner ring shows the drying time. | 1.4 KiB | Familiar model with one control surface. Keys not drawn. |
-| C · Chamber cutaway | Printer chamber with the unit inside, a warm layer that rises toward the target, and the air loop through the filter. | 1.1 KiB | Best explanation of Auto. |
-
-Shared by all options:
-
-- **Auto rule scale (0.5 KiB).** The bed temperature against the filter and heat triggers, which answers H3.
-- **Heater chip.** It shows "Heater 44% of 2 min" while the unit heats, which answers H1.
-- **Prompts.** A fault prompt shows once at the top (S3). A due filter becomes a prompt with its reset action.
+- **Hero.** A 270° dial from 15 to 60 °C. The ring fills from cool to warm up to the chamber temperature, and a knob marks the target. The center shows the chamber reading, the operation word, and a stepper:
+  - In Auto, the stepper changes the maximum target.
+  - In On, it changes the target.
+  - In Dry, it shows the drying target, which the preset sets. An inner ring shows the drying time.
+- **Mode control.** A segmented control for Auto, On, and Dry, and a Power button beside it.
+- **Page order.** Turn off in the header. Prompts for a fault or a due filter. Then the dial, the panel of the selected mode, the temperature graph, the filter row, and a printer status row. The Printer tab holds the printer details.
+- **Auto rule scale.** The panel of Auto shows the bed temperature against the filter and heat triggers.
+- **Answers.**
+  - H1: the dial shows the operation word. The graph legend shows "Heater on 44% of 2 min".
+  - H2: the dial shows `--` and "Fault". The prompt carries the fault text once (S3).
+  - H3: the rule scale.
+- **Cost.** Dial and mode control 1.4 KiB, Auto rule scale 0.5 KiB, plus the header stop styles.
+- **Tradeoffs.** A familiar thermostat model with one control surface for target and mode. The keys of the unit are not drawn, so the page does not mirror the key lights.
 
 ## Platform features and fallbacks
 
 | Feature | Use | Fallback in the mockups |
 |---|---|---|
 | Container queries (`container: app`) | Phone and desktop layouts follow the app width, not the viewport | Widely available. None needed. |
-| `light-dark()` with `color-scheme` | Tokens. The device stage forces `color-scheme: dark` and sets its text color again. | `@supports not` block with a light palette and a `prefers-color-scheme: dark` palette |
-| `@property` registered numbers | Gauge, dial, ring, and progress values ease between readings | The value jumps without easing |
-| Anchor positioning with `anchor-scope` | Segmented control pill follows the checked option | The checked label paints its own background |
-| `:has()` | A control outlines its port on the twin. Selected cards. | Baseline since 2023 |
+| `light-dark()` with `color-scheme` | Tokens. The hero stage forces `color-scheme: dark` and sets its text color again. | `@supports not` block with a light palette and a `prefers-color-scheme: dark` palette |
+| `@property` registered numbers | The Jetpack progress arc and the dial values (chamber, target, drying time) ease between readings | The value jumps without easing |
+| Anchor positioning with `anchor-scope` | The pill of the mode, countdown preset, and graph window controls follows the checked option | The checked label paints its own background |
+| `:has()` | Selected theme, state, and effect tiles | Baseline since 2023 |
 | `details` with `::details-content` and `interpolate-size` | Settings groups open with an animated height | Groups open at once (Firefox, Safari) |
-| View transitions | Option, scenario, and screen changes cross-fade | Instant update. Off under reduced motion. |
-| `popover` and `dialog closedby` | Toggletips and the confirm dialog | `beforetoggle` switches `hint` to `auto`. `Esc` still closes the dialog. |
-| `animation-timeline: scroll()` | Light option C shrinks the number on scroll | Behind `@supports`. Static number. |
+| View transitions | Screen changes cross-fade | Instant update. Off under reduced motion. |
+| `dialog` with `closedby` | Confirmations: clear the lockout, switch off under load | `Esc` still closes the dialog |
 | `field-sizing: content` | Stepper fields fit their value | Fixed width |
-| `prefers-reduced-motion` and the harness Motion switch | All decorative motion is opt-in | Blinking LEDs show a ring or an outline instead. Flip digits swap. |
+| `prefers-reduced-motion` and the harness Motion switch | Opt-in motion: wire flow, LED animation, effect previews, flip folds, and dial easing | Still LED frame. Lit wires without flow. Flip digits swap. |
 
-All motion stays at or below 2 flashes per second. The fastest are the PWR `bind` and Breath `blink2` patterns at 0.5 s.
+Nothing in the three designs flashes. The fastest light breathing period is 2 s.
 
 ## Risks and open questions
 
-- **Picture accuracy.**
-  - The PWR port order and the Breath key order and colors come from owner evidence.
-  - The PWR body, the Bind key position, and the Breath housing and grille are drawn, not measured. Mark them illustrative until a photo confirms them.
-  - The PWR LED color order is still marked unverified in `pwr_indicator_logic.h`.
-- **Breath key light meaning.** `blink1` and `blink2` come from `h.leds`. The mockup uses `blink1` for a slow blink and `blink2` for a fast blink. Which firmware state uses which pattern was not checked.
-- **Budget.** Each light option fits the 9.5 KiB headroom. The render logic and the Lights tiles are extra. An implementation plan needs a measured build after each step.
+- **Heater state detail.** The dial shows the operation word only. Blower state and element temperature do not show near the hero. The heater share shows only in the graph legend. Add heater and blower chips under the dial.
+- **Heater Power button color (H4).** The Power button keeps the red ring of the Power key. H4 stays open. The accent color is the alternative.
+- **PWR status light.** The LED color order is still marked unverified in `pwr_indicator_logic.h`. The hub text must follow `power.indicator`, not a guess from the color.
+- **Budget.** The light design fits the 9.5 KiB headroom. The render logic is extra. An implementation plan needs a measured build after each step.
 - **Accessibility.**
-  - The mockups use native controls, `aria-pressed`, `role=switch`, `role=timer`, and visible focus.
+  - The mockups use native controls, `role=switch`, `role=timer`, `aria-current`, and visible focus.
   - Screen reader and forced-colors testing were not done.
-  - Light option C tints the page with the light color. It needs a contrast check per theme color.
 - **Copy.** Mockup strings follow the project copy rules. New strings need `zh` entries and a review before they ship.
 
 ## Recommendation
 
-1. **Task order first, in every family.** It answers P1, P2, L1, S1, and S3. It costs little and does not depend on the option choice.
+1. **Task order first, in every family.** It answers P1, L1, S1, and S3. It moves existing controls and needs no new rendering.
    - Move PWR Emergency off to the header.
    - Move protection limits and Touch pairing to Settings.
    - Move the lifecycle editor to Lights.
-2. **Pick one hero per family.**
-   - **Power A** with the flip countdown. The twin makes ports and the status light concrete, and power has the most headroom.
-   - **Heater A** with the Auto rule scale: the keys are the controls of the unit.
-   - **Light B**: the closest step from the current Beacon at the lowest cost in the tightest bundle. Revisit A when the light bundle has room.
+2. **Then the heroes, power first.**
+   - **Power:** the energy flow and the flip countdown. They answer P2, the remaining high finding.
+   - **Heater:** the thermostat dial, the Auto rule scale, and heater and blower chips under the dial.
+   - **Light:** the light instrument and the Lights screen tiles.
 
-The next step is a phased implementation plan, beginning with the task order and the header stop. Ordering the pages first carries the least risk, because it moves existing controls without new rendering.
+The next step is a phased implementation plan for these three designs, beginning with the task order and the header stop.
