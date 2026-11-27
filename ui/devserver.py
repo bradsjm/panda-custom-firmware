@@ -5,7 +5,7 @@
 
 Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack|pwr|breath] [--setup] [--no-ws] [--phase printing] [--source none]
                                [--mode music] [--stream on] [--link offline] [--relay follow]
-                               [--pwr-scenario tripped] [--pwr-safe-mode] [--touch-pair-after 8] [--ap-clients 0]
+                               [--pwr-scenario tripped] [--pwr-safe-mode] [--touch-pair-after 8] [--ap-clients 0] [--manual-clock]
 
 It serves the UI bundle of the product family (run `bun run build` in ui/ first): components/pd_common/www/light/index.html.gz
 for the light products, components/pd_common/www/power/index.html.gz for --product pwr, and
@@ -33,7 +33,8 @@ unbind-persist-failed. touch-http holds the ESP-NOW link lost with a channel con
 safe-mode route table. --touch-pair-after sets when the fake Touch answers a bind window. --ap-clients sets the clients on the hotspot,
 which hold an auto hotspot open after setup. The mock models the status codes and the route table, not the radio, the meter, or
 hardware timing. A valid POST /cmd frame and GET /get_power record an HTTP contact of the Touch, which keeps power.touch.reachable true
-for 180 s.
+for 180 s. --manual-clock runs the power timers on a clock that only POST /__test/advance moves, by a JSON body of the form
+{"seconds": 1}, so a host test can pass a timer without a wait. That route exists only with this flag.
 --product breath serves the Panda Breath native heater firmware of products/breath/API.md: the heater and printer state members, the
 heater settings member and printer section, GET /api/heater/history and /api/heater/faults, the heater commands, setup, and OTA. It
 refuses the power commands and the power routes. --breath-scenario selects a heater fixture (UI contract 14), for
@@ -1301,6 +1302,21 @@ def pwr_num(v, scale: float):
     return None if v is None else pwr_whole(round(v * scale) / scale)
 
 
+class TestClock:
+    """A manual clock of the power mock that only a test request moves, so a host test passes a timer without a wait."""
+
+    def __init__(self):
+        self.t = 0.0  # The current manual time in seconds.
+
+    def __call__(self) -> float:
+        """Returns the current manual time."""
+        return self.t
+
+    def advance(self, seconds: float) -> None:
+        """Moves the manual time forward by seconds."""
+        self.t += seconds
+
+
 class PowerMock:
     """Fake power device: settings, outputs, countdown, meter, protection, Touch link, Wi-Fi and broker state, log, and fixtures.
     It models the route and status semantics of products/pwr/API.md, not hardware timing or the radio."""
@@ -2106,9 +2122,30 @@ class PowerMock:
         if w["ssid"]:
             self.wifi.update(join_at=now + 6.0, background=True)
 
+    # ----- test clock -----
+
+    def advance_test_clock(self, seconds: float) -> None:
+        """Moves the manual test clock forward and runs the owner ticks that come due, one tick per whole second and one for the
+        remaining fraction. Every timer of the mock reads this clock, so the countdown and the restart delay pass without a wait."""
+        clock = self.clock
+        if not isinstance(clock, TestClock):
+            raise ValueError("the mock has no manual test clock")
+        for _ in range(int(seconds)):
+            clock.advance(1.0)
+            self.tick()
+        if seconds - int(seconds):
+            clock.advance(seconds - int(seconds))
+            self.tick()
+
 
 # The fake device.
 MOCK: Mock | PowerMock
+
+
+def mock_now() -> float:
+    """Returns the clock of the running mock. The power mock owns a clock that --manual-clock can hold; the light mock has none
+    and uses the real monotonic clock."""
+    return MOCK.now() if isinstance(MOCK, PowerMock) else time.monotonic()
 
 
 def ws_frame(text: str) -> bytes:
@@ -2563,7 +2600,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def down(self) -> bool:
         """Answers 503 while the fake device restarts. Returns True when it did."""
-        if time.monotonic() < MOCK.down_until:
+        if mock_now() < MOCK.down_until:
             self.send_json(503, {"ok": False, "error": "restarting"})
             return True
         return False
@@ -2694,10 +2731,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_redirect()
         self.send_text(404, "Not found")
 
+    def advance_clock(self, raw: bytes) -> None:
+        """Advances the manual clock of the power mock and runs the owner ticks that come due. Every other mock, and a power mock
+        without --manual-clock, answers the JSON 404 of an absent API path."""
+        m = MOCK  # The power mock.
+        if not isinstance(m, PowerMock) or not isinstance(m.clock, TestClock):
+            return self.send_json(404, {"ok": False, "error": "unknown API path"})
+        try:
+            seconds = float(json.loads(raw, parse_constant=pwr_reject_constant)["seconds"])
+        except (ValueError, TypeError, KeyError):
+            return self.send_json(400, {"ok": False, "error": "seconds is required as a number"})
+        if not math.isfinite(seconds) or seconds < 0:
+            return self.send_json(400, {"ok": False, "error": "seconds must be a number of 0 or more"})
+        with LOCK:
+            m.advance_test_clock(seconds)
+            now = m.now()
+        return self.send_json(200, {"ok": True, "now": now})
+
     def power_post(self, u) -> None:
         """Serves a POST of the power mock: settings and commands, with the firmware status codes. Everything else is a JSON 404."""
         m = MOCK  # The power mock.
         raw = self.body()
+        if u.path == "/__test/advance":
+            # The test clock route answers during a restart, so a test can pass the restart delay.
+            return self.advance_clock(raw)
         if self.down():
             return
         if not m.safe_mode and m.FAMILY == "power" and u.path == "/get_power":
@@ -2808,7 +2865,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 MOCK.version, MOCK.build = "1.0.1", f"20261101-{random.randint(2, 99)}"
                 MOCK.event("info", f"Firmware update written, {len(data)} bytes")
-                MOCK.down_until = time.monotonic() + 5
+                MOCK.down_until = mock_now() + 5
                 if isinstance(MOCK, PowerMock):
                     MOCK.restart()  # The new boot recomputes the outputs from the stored records.
             return self.send_json(200, {"ok": True, "restart_ms": 1500})
@@ -2834,7 +2891,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def websocket(self):
         """Upgrades to a WebSocket and sends state and log messages until the client goes away."""
-        if ARGS.no_ws or time.monotonic() < MOCK.down_until:
+        if ARGS.no_ws or mock_now() < MOCK.down_until:
             return self.send_json(503, {"ok": False, "error": "WebSocket off"})
         key = self.headers.get("Sec-WebSocket-Key", "")
         acc = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
@@ -2867,7 +2924,7 @@ class Handler(BaseHTTPRequestHandler):
                 sent_seq = MOCK.seq
             while alive.is_set():
                 time.sleep(0.5)
-                if time.monotonic() < MOCK.down_until:
+                if mock_now() < MOCK.down_until:
                     break
                 with LOCK:
                     st = MOCK.state()
@@ -2908,7 +2965,11 @@ if __name__ == "__main__":
     ap.add_argument("--pwr-safe-mode", action="store_true", help="serve the safe-mode recovery fixture of --product pwr")
     ap.add_argument("--touch-pair-after", type=float, default=8.0, help="seconds into a Touch bind window after which the fake Touch answers; 0 never")
     ap.add_argument("--ap-clients", type=int, help="clients on the hotspot of --product pwr; the default is 1 with --setup, else 0")
+    ap.add_argument("--manual-clock", action="store_true",
+                    help="move the power timers only when POST /__test/advance moves a manual clock; for host tests")
     ARGS = ap.parse_args()
+    if ARGS.manual_clock and ARGS.product != "pwr":
+        ap.error("--manual-clock applies to --product pwr only")
     PRODUCT = PRODUCTS[ARGS.product]
     if ARGS.product in ("pwr", "breath"):
         light_args = [a for a in ("phase", "source", "mode", "stream", "relay", "link") if getattr(ARGS, a)] + (["follow"] if ARGS.follow else [])
@@ -2921,7 +2982,8 @@ if __name__ == "__main__":
         else:
             if ARGS.breath_scenario != "auto-heating":
                 ap.error("--breath-scenario applies to --product breath only")
-            MOCK = PowerMock(ARGS.setup, ARGS.pwr_scenario, ARGS.pwr_safe_mode, pair_after=ARGS.touch_pair_after)
+            clock = TestClock() if ARGS.manual_clock else time.monotonic  # The clock of every power timer.
+            MOCK = PowerMock(ARGS.setup, ARGS.pwr_scenario, ARGS.pwr_safe_mode, clock=clock, pair_after=ARGS.touch_pair_after)
         if ARGS.ap_clients is not None:
             MOCK.ap_clients = ARGS.ap_clients
     else:
@@ -2934,5 +2996,6 @@ if __name__ == "__main__":
         Mock.link_hold = ARGS.link
         Mock.relay_hold = ARGS.relay
         MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
-    print(f"{PRODUCT['name']} mock on http://127.0.0.1:{ARGS.port}/")
-    ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()
+    server = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)  # The socket listens before the address is printed.
+    print(f"{PRODUCT['name']} mock on http://127.0.0.1:{ARGS.port}/", flush=True)
+    server.serve_forever()

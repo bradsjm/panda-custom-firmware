@@ -6,19 +6,27 @@
 Contract: products/pwr/API.md and parity-plan.md P8. The mock is the executable form of the UI contract: the raw
 countdown control (byte 42) has one presentation for control 2 and 3, control 1 with auto power-off off is frozen,
 an upload freezes the countdown, zero duration expires once, a repeated duration write reloads the time left and keeps
-the tick phase, POST /cmd is the Touch HTTP fallback with pwr_ok only for a stock handler result of 0, and a
-GET /get_power contact counts only from the address that a valid POST /cmd came from.
+the tick phase, POST /cmd is the Touch HTTP fallback with pwr_ok only for a stock handler result of 0, a restart is
+down for its delay and then forgets the learned Touch HTTP address, and a GET /get_power contact counts only from the
+address that a valid POST /cmd came from.
 
 Defect this test catches: a mock that keeps the old "control 2 cancels" rule, that counts down while auto power-off is
 off or an upload runs, that lets a repeated duration write change the control, that reports byte 42 as a remapped or
-boolean value, that returns pwr_ok for cmd 1, or that treats any /get_power client as the Touch.
+boolean value, that returns pwr_ok for cmd 1, that treats any /get_power client as the Touch, that ends its restart
+delay at once, or that reads the real clock for its owner tick and restart gate instead of its own clock, so no timer
+can be driven from a test.
 
 Why no stronger test covers it: this is the only test of ui/devserver.py. The browser UI has no unit seam for the mock
 process, and a real device cannot show the mock's fixed fixtures.
 
+Every test starts its own mock with --manual-clock, so a timer passes only when the test posts /__test/advance. The
+tests therefore do not cover how often a mock on the real clock ticks, and the timings printed by this runner include
+the start of one mock process.
+
 The mock does not model the UART, GPIO6, the radio RSSI, or transport timing. This test checks none of those and its
 success is not evidence about them.
 """
+import json
 import os
 import socket
 import struct
@@ -58,16 +66,6 @@ def touch_duration(seconds):
     return aa_frame(4, struct.pack("<I", seconds))
 
 
-def wait_past_tick():
-    """Waits past one one-second owner tick of the mock.
-
-    The mock runs in another process on its own monotonic clock and offers no event or test clock. The countdown branch
-    is the only observable, and a "frozen" assertion needs real time to pass. The wait is bounded by the mock's one
-    second plus a margin, not an open retry.
-    """
-    time.sleep(1.2)
-
-
 def free_port():
     """Returns a free TCP port on the loopback interface."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -76,28 +74,24 @@ def free_port():
 
 
 class Mock:
-    """A running power mock on a private port."""
+    """A running power mock on a private port, on a clock that only this test moves."""
 
     def __init__(self, *extra):
         self.port = free_port()
         self.base = "http://127.0.0.1:%d" % self.port
         self.proc = subprocess.Popen(
-            [sys.executable, DEV_SERVER, "--product", "pwr", "--port", str(self.port), "--no-ws", *extra],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            try:
-                self.state()
-                return
-            except (urllib.error.URLError, ConnectionError):
-                if self.proc.poll() is not None:
-                    raise RuntimeError("mock exited: %s" % self.proc.stderr.read().decode())
-                time.sleep(0.02)
-        raise RuntimeError("mock did not start")
+            [sys.executable, DEV_SERVER, "--product", "pwr", "--port", str(self.port), "--no-ws", "--manual-clock",
+             *extra],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        line = self.proc.stdout.readline()  # The mock prints its address once its socket listens.
+        if not line:
+            raise RuntimeError("mock exited: %s" % self.proc.stderr.read())
 
     def close(self):
         self.proc.terminate()
         self.proc.wait(timeout=5)
+        self.proc.stdout.close()
+        self.proc.stderr.close()
 
     def __enter__(self):
         return self
@@ -118,12 +112,17 @@ class Mock:
         """Returns the power member of /api/state."""
         status, _, body = self.request("GET", "/api/state")
         assert status == 200, status
-        import json
         return json.loads(body)["power"]
+
+    def advance(self, seconds):
+        """Moves the mock clock forward by seconds and runs the owner ticks that come due."""
+        status, _, body = self.request("POST", "/__test/advance", json.dumps({"seconds": seconds}).encode(),
+                                       {"Content-Type": "application/json"})
+        assert status == 200, (status, body)
+        return json.loads(body)["now"]
 
     def command(self, doc):
         """POSTs one /api/command document and returns (status, body)."""
-        import json
         status, _, body = self.request("POST", "/api/command", json.dumps(doc).encode(),
                                       {"Content-Type": "application/json"})
         return status, json.loads(body)
@@ -149,34 +148,6 @@ def test_http_contact_requires_learned_address(mock):
     assert mock.state()["touch"]["http_last_s"] is not None, "the valid /cmd is itself a contact"
     mock.get_power()
     assert mock.state()["touch"]["http_last_s"] is not None, "the learned address stays a contact"
-
-
-def test_restart_clears_learned_http_address(mock):
-    """The learned Touch HTTP address is boot-local: a restart forgets it until a new valid POST /cmd."""
-    assert mock.cmd(touch_selector(0, 1))[2] == "pwr_ok"
-    assert mock.state()["touch"]["http_last_s"] is not None
-    status, _ = mock.command({"cmd": "restart"})
-    assert status == 200, status
-    power = None
-    deadline = time.time() + 6
-    while time.time() < deadline:
-        try:
-            power = mock.state()
-            break
-        except Exception:  # noqa: BLE001 - the restart answers 503 until the fake device boots.
-            time.sleep(0.05)
-    assert power is not None, "the mock did not finish its restart"
-    assert power["touch"]["http_last_s"] is None, "the restart forgets the learned address"
-    mock.get_power()
-    assert mock.state()["touch"]["http_last_s"] is None, "GET /get_power alone must not restore presence"
-
-
-def test_touch_http_scenario_starts(mock):
-    """The touch-http fixture starts and its fake Touch is the learned HTTP contact."""
-    power = mock.state()["touch"]
-    assert power["state"] == "lost" and power["channel_conflict"], power
-    assert power["http_last_s"] is not None, "the fixture Touch contacts the device over HTTP"
-    assert power["reachable"], "the fixture contact keeps the Touch reachable"
 
 
 def test_fallback_bodies(mock):
@@ -231,7 +202,7 @@ def test_gate_disabled_freezes(mock):
     assert power["countdown"] == "running" and power["countdown_ctl"] == 1
     assert not power["countdown_ticking"]
     left = power["countdown_left_s"]
-    wait_past_tick()  # The mock owns a real monotonic clock in another process and exposes no event or test clock.
+    mock.advance(1.0)  # One owner tick of the mock clock.
     power = mock.state()
     assert power["countdown_left_s"] == left, "a frozen countdown keeps its time left"
     assert power["countdown_ctl"] == 1
@@ -244,7 +215,7 @@ def test_zero_duration_expires_once(mock):
     assert mock.state()["countdown_left_s"] == 0
     assert mock.cmd(touch_selector(2, 1))[2] == "pwr_ok"
     assert mock.state()["countdown_ticking"]
-    wait_past_tick()  # No event or injected clock exists across the process boundary; the wait is one tick.
+    mock.advance(1.0)  # One owner tick of the mock clock.
     power = mock.state()
     assert power["relay"] is False and power["countdown_ctl"] == 0, power
     assert power["auto_off"] is False and power["countdown_left_s"] == 0
@@ -256,12 +227,27 @@ def test_repeated_duration_write_reloads(mock):
     mock.command({"cmd": "auto_off_set", "on": True})
     mock.cmd(touch_duration(100))
     mock.cmd(touch_selector(2, 1))
-    wait_past_tick()  # The mock in another process owns the only clock; one tick must elapse.
-    assert mock.state()["countdown_left_s"] == 99
+    mock.advance(2.0)  # Two owner ticks, so the countdown loses two seconds.
+    assert mock.state()["countdown_left_s"] == 98
     mock.cmd(touch_duration(100))
     power = mock.state()
     assert power["countdown_left_s"] == 100, "an unchanged duration still reloads the time left"
     assert power["countdown_ctl"] == 1 and power["countdown_ticking"]
+
+
+def test_restart_clears_learned_http_address(mock):
+    """The learned Touch HTTP address is boot-local: a restart is down for its delay, then forgets the address."""
+    assert mock.cmd(touch_selector(0, 1))[2] == "pwr_ok"
+    assert mock.state()["touch"]["http_last_s"] is not None
+    status, _ = mock.command({"cmd": "restart"})
+    assert status == 200, status
+    status, _, _ = mock.request("GET", "/api/state")
+    assert status == 503, "the device answers 503 until the clock passes the restart delay"
+    mock.advance(5.0)  # The restart delay of the mock is five seconds.
+    power = mock.state()
+    assert power["touch"]["http_last_s"] is None, "the restart forgets the learned address"
+    mock.get_power()
+    assert mock.state()["touch"]["http_last_s"] is None, "GET /get_power alone must not restore presence"
 
 
 def test_ota_freezes(mock):
@@ -270,42 +256,56 @@ def test_ota_freezes(mock):
     assert power["countdown_ctl"] == 1 and power["auto_off"] is True
     assert power["countdown_left_s"] == 600
     assert not power["countdown_ticking"]
-    wait_past_tick()  # No event or injected clock crosses the process boundary; the wait is one tick.
+    mock.advance(1.0)  # One owner tick of the mock clock.
     power = mock.state()
     assert power["countdown_left_s"] == 600, "OTA time must not expire the countdown"
     assert mock.get_power()[1][3 + 42] == 1
 
 
-def main():
+def test_touch_http_scenario_starts(mock):
+    """The touch-http fixture starts and its fake Touch is the learned HTTP contact."""
+    power = mock.state()["touch"]
+    assert power["state"] == "lost" and power["channel_conflict"], power
+    assert power["http_last_s"] is not None, "the fixture Touch contacts the device over HTTP"
+    assert power["reachable"], "the fixture contact keeps the Touch reachable"
+
+
+# Every test with the mock arguments it needs. Each test gets its own mock process, so no test inherits the state of
+# another and the runner order cannot change a result.
+TESTS = (
+    (test_http_contact_requires_learned_address, ()),
+    (test_fallback_bodies, ()),
+    (test_status_frame_and_shared_pause, ()),
+    (test_gate_disabled_freezes, ()),
+    (test_zero_duration_expires_once, ()),
+    (test_repeated_duration_write_reloads, ()),
+    (test_restart_clears_learned_http_address, ()),
+    (test_ota_freezes, ("--pwr-scenario", "ota")),
+    (test_touch_http_scenario_starts, ("--pwr-scenario", "touch-http")),
+)
+
+
+def main(names):
+    """Runs the named tests in the given order, or all of them in file order, each on its own mock. Returns the exit code."""
+    by_name = {test.__name__: (test, extra) for test, extra in TESTS}
+    unknown = [name for name in names if name not in by_name]
+    if unknown:
+        print("unknown test: %s" % ", ".join(unknown))
+        return 2
+    chosen = [by_name[name] for name in names] if names else list(TESTS)
     failures = 0
-    with Mock() as mock:
-        for test in (test_http_contact_requires_learned_address, test_fallback_bodies,
-                     test_status_frame_and_shared_pause, test_gate_disabled_freezes,
-                     test_zero_duration_expires_once, test_repeated_duration_write_reloads,
-                     test_restart_clears_learned_http_address):
-            try:
+    for test, extra in chosen:
+        start = time.perf_counter()
+        try:
+            with Mock(*extra) as mock:
                 test(mock)
-                print("ok   %s" % test.__name__)
-            except Exception as err:  # noqa: BLE001 - report every assertion as a test failure.
-                failures += 1
-                print("FAIL %s: %s" % (test.__name__, err))
-    with Mock("--pwr-scenario", "ota") as mock:
-        try:
-            test_ota_freezes(mock)
-            print("ok   %s" % test_ota_freezes.__name__)
-        except Exception as err:  # noqa: BLE001
+            print("ok   %s (%.1f ms)" % (test.__name__, (time.perf_counter() - start) * 1000))
+        except Exception as err:  # noqa: BLE001 - report every assertion as a test failure.
             failures += 1
-            print("FAIL %s: %s" % (test_ota_freezes.__name__, err))
-    with Mock("--pwr-scenario", "touch-http") as mock:
-        try:
-            test_touch_http_scenario_starts(mock)
-            print("ok   %s" % test_touch_http_scenario_starts.__name__)
-        except Exception as err:  # noqa: BLE001
-            failures += 1
-            print("FAIL %s: %s" % (test_touch_http_scenario_starts.__name__, err))
+            print("FAIL %s (%.1f ms): %s" % (test.__name__, (time.perf_counter() - start) * 1000, err))
     print("%d failed" % failures)
     return 1 if failures else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
