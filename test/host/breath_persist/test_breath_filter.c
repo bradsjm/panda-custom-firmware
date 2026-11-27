@@ -10,13 +10,15 @@
  * record: namespace "breath", key "filter", 25 bytes. A missing key is zero usage; any other read or decode error
  * is unknown usage with persist_ok false. Usage is counted in owner RAM and checkpointed only while the blower and
  * the heater are off and the postrun finished, at most once per 900 s. A failed save keeps the record dirty and
- * waits another interval. Filter reset is admitted only when the outputs are idle, commits first, and installs
- * the new baseline only after ESP_OK. Filter errors never inhibit heating. The stored bytes are compared with an
- * independently specified 25-byte golden record that includes its CRC-32, so a matching encoder defect fails.
+ * waits another interval. Filter reset is admitted only when the outputs are idle, and a reset whose save fails
+ * keeps the old baseline; the save-then-report sequence itself is the owner's, in breath_control.c. Filter errors
+ * never inhibit heating. The stored bytes are compared with an independently specified 25-byte golden record that
+ * includes its CRC-32, so a matching encoder defect fails.
  *
  * Defect it detects: a store that returns success without a commit; a layout, field order, or checksum defect in
- * the encoder; a decode error that silently becomes zero usage; a checkpoint while the blower runs, while heating,
- * or during the postrun; a retry that ignores the 900 s gate; and a reset that installs the baseline before the save.
+ * the encoder; an encoder that writes into a destination shorter than the record; a decode error that silently becomes
+ * zero usage; a checkpoint while the blower runs, while heating, or during the postrun; a retry that ignores the 900 s
+ * gate; and a reset that installs the baseline after a failed save.
  *
  * The NVS stub counts commits and can fail one, so a save that skips or ignores the commit fails.
  *
@@ -90,6 +92,12 @@ static void test_filter_sync_roundtrip_25_bytes(void)
     size_t n;                                                        /**< Stored length. */
     int i;                                                           /**< Namespace index. */
 
+    /* A destination one byte shorter than the record is refused before any write. */
+    memset(raw, 0x5A, sizeof(raw));
+    CHECK(breath_filter_encode(&record, raw, 24) == 0);
+    for (i = 0; i < 24; i++) {
+        CHECK(raw[i] == 0x5A);
+    }
     fake_nvs_reset();
     CHECK(breath_store_save_filter(&record) == ESP_OK);
     CHECK(fake_nvs_attempt_count == 1 && fake_nvs_write_count == 1 && fake_nvs_commit_count == 1);
@@ -197,15 +205,19 @@ static void test_filter_failure_keeps_dirty(void)
 }
 
 /**
- * Contract: filter reset is admitted only when the blower and the heater are off and the postrun finished;
- * the save commits before the new baseline is installed. Defect: a reset while running, or a failed save that still
- * moves the baseline and hides the old usage. Why no stronger test: this is the production reset rule and the real
- * save; the command wrapper that returns 503 lives in breath_control.c and is not reachable on the host.
+ * Contract: filter reset is admitted only when the blower and the heater are off and the postrun finished; building
+ * the record leaves the tracker unchanged, a reset whose save fails keeps the old baseline, generation, and usage
+ * installed and writes no byte, and only a save that reports success installs the new baseline. Defect: a reset while
+ * running, a record builder that installs the baseline before the save, or a failed write or commit that still moves
+ * the baseline and hides the old usage. Why no stronger test: the save-then-report sequence lives in
+ * execute_filter_reset (breath_control.c), which needs the ESP owner task and is not host-linkable; this case drives
+ * the rule functions and the real store that sequence calls, and derives the reported outcome from the real save.
  */
-static void test_filter_reset_commits_before_baseline(void)
+static void test_filter_reset_keeps_baseline_until_saved(void)
 {
     breath_filter_record_t stored = filter_record(5000u, 1000u, 4u); /**< Pre-reset record. */
     breath_filter_record_t reset_record;                            /**< Reset record under construction. */
+    breath_filter_record_t check;                                   /**< Decoded stored record. */
     breath_filter_tracker_t tracker;                                /**< Owner filter state. */
     uint8_t raw[64];                                                /**< Stored bytes. */
 
@@ -222,32 +234,34 @@ static void test_filter_reset_commits_before_baseline(void)
     CHECK(breath_filter_reset_record(&tracker, false, false, false, &reset_record));
     CHECK(reset_record.lifetime_s == 5000u && reset_record.baseline_s == 5000u && reset_record.used_s == 0u);
     CHECK(reset_record.generation == 5u);
-    /* The save fails: the old baseline stays, the record keeps its state, and the stored bytes are unchanged. */
+    /* Building the record writes nothing and never installs it: the live tracker still holds the old baseline. */
+    CHECK(tracker.record.baseline_s == 1000u && tracker.record.used_s == 4000u && tracker.record.generation == 4u);
+    CHECK(fake_nvs_attempt_count == 1 && fake_nvs_write_count == 1);
+
+    /* A failed write refuses the reset and leaves the stored byte record at the old baseline. */
     fake_nvs_fail_writes = 1;
-    CHECK(breath_store_save_filter(&reset_record) != ESP_OK);
-    breath_filter_reset_done(&tracker, &reset_record, false, 2100u);
+    breath_filter_reset_done(&tracker, &reset_record, breath_store_save_filter(&reset_record) == ESP_OK, 2100u);
     CHECK(!tracker.persist_ok);
     CHECK(tracker.record.baseline_s == 1000u && tracker.record.lifetime_s == 5000u && tracker.record.used_s == 4000u);
     CHECK(tracker.record.generation == 4u);
     CHECK(fake_nvs_read("filter", raw, sizeof(raw)) == 25);
-    {
-        breath_filter_record_t check; /* Stored record after the failed reset. */
+    CHECK(breath_filter_decode(raw, 25, &check) == BREATH_DECODE_OK);
+    CHECK(check.baseline_s == 1000u && check.lifetime_s == 5000u && check.generation == 4u);
 
-        CHECK(breath_filter_decode(raw, 25, &check) == BREATH_DECODE_OK);
-        CHECK(check.baseline_s == 1000u && check.generation == 4u);
-    }
-    /* Only a successful save installs the baseline. */
-    CHECK(breath_store_save_filter(&reset_record) == ESP_OK);
-    breath_filter_reset_done(&tracker, &reset_record, true, 2101u);
+    /* A failed commit refuses the reset too: the stub stores the blob before the commit, so only the live state is
+     * observable here, and it must keep the old baseline. */
+    fake_nvs_fail_commits = 1;
+    breath_filter_reset_done(&tracker, &reset_record, breath_store_save_filter(&reset_record) == ESP_OK, 2101u);
+    CHECK(!tracker.persist_ok);
+    CHECK(tracker.record.baseline_s == 1000u && tracker.record.used_s == 4000u && tracker.record.generation == 4u);
+
+    /* Only a save that reports success installs the baseline, and the stored record then holds it. */
+    breath_filter_reset_done(&tracker, &reset_record, breath_store_save_filter(&reset_record) == ESP_OK, 2102u);
     CHECK(tracker.persist_ok);
     CHECK(tracker.record.baseline_s == 5000u && tracker.record.used_s == 0u && tracker.record.generation == 5u);
     CHECK(fake_nvs_read("filter", raw, sizeof(raw)) == 25);
-    {
-        breath_filter_record_t check; /* Stored record after the committed reset. */
-
-        CHECK(breath_filter_decode(raw, 25, &check) == BREATH_DECODE_OK);
-        CHECK(check.baseline_s == 5000u && check.lifetime_s == 5000u && check.generation == 5u);
-    }
+    CHECK(breath_filter_decode(raw, 25, &check) == BREATH_DECODE_OK);
+    CHECK(check.baseline_s == 5000u && check.lifetime_s == 5000u && check.generation == 5u);
 }
 
 /**
@@ -320,7 +334,7 @@ int main(void)
     RUN(test_filter_sync_roundtrip_25_bytes);
     RUN(test_filter_missing_zero_corrupt_unknown);
     RUN(test_filter_failure_keeps_dirty);
-    RUN(test_filter_reset_commits_before_baseline);
+    RUN(test_filter_reset_keeps_baseline_until_saved);
     RUN(test_filter_checkpoint_only_outputs_idle);
     RUN(test_filter_account_seconds);
     REPORT();

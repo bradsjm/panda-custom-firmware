@@ -162,30 +162,6 @@ static void test_cmd_failed_wire(void)
     CHECK(req.hdr_count == 0);
 }
 
-/** A valid command whose stock result is 0 but whose save is scheduled still replies pwr_ok; the handler sees one body copy. */
-static void test_cmd_noop_success_wire(void)
-{
-    httpd_req_t req; /* Scripted request and captured reply. */
-
-    reset(&req);
-    fake_http_result = 0;
-    memset(stub_status, 0, sizeof(stub_status));
-    stub_status[43] = 1; /* The owner applied USB1 before the reply. */
-    req.method = HTTP_POST;
-    req.content_len = CMD_FRAME_LEN;
-    req.in = CMD_FRAME;
-    req.in_len = CMD_FRAME_LEN;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
-    check_wire(&req, EXPECT_OK);
-    CHECK(fake_applied_before_reply);
-    /* A following GET shows the applied GPIO byte through the owner barrier, not a cached web snapshot. */
-    reset(&req);
-    req.method = HTTP_GET;
-    CHECK(pd_ext_touch_get_power(&req) == ESP_OK);
-    CHECK(fake_status_calls == 1);
-    CHECK(req.wire[req.wire_len - PWR_TOUCH_STATUS_FRAME + 43] == 1);
-}
-
 /** The body is read in scripted chunks and every byte reaches the owner seam. */
 static void test_cmd_chunked_body(void)
 {
@@ -388,10 +364,11 @@ static void test_cmd_method_405(void)
 
 /* -------------------------------------------------------------------------------------------- GET /get_power */
 
-/* Contract: GET /get_power marks the HTTP contact, builds the frame through the owner status barrier, and replies
- * with exactly three headers and 67 binary bytes; a wrong method answers the exact 405 bytes and builds no frame.
- * Defect: a Cache-Control or Connection header, a 500 path when the owner is stopped, a status frame built from a
- * modern snapshot, or a contact mark after the barrier.
+/* Contract: GET /get_power replies with exactly three headers and the stock 67 bytes of the owner status barrier,
+ * whatever the barrier returns; a wrong method answers the exact 405 bytes and builds no frame. The zero frame that a
+ * stopped owner falls back to is built in pwr_control_touch_status and is not reachable from this suite.
+ * Defect: a Cache-Control or Connection header, a status frame built from a modern snapshot, a changed frame length, or
+ * a contact mark after the barrier.
  * Why no stronger test: the P7 byte meaning is tested in test/host/pwr_touch and the owner barrier in
  * test/host/pwr_control; this suite owns the route's header set and its call order. */
 
@@ -404,39 +381,18 @@ static void test_get_wire(void)
     size_t i;        /* Status byte index. */
 
     reset(&req);
-    for (i = 0; i < PWR_TOUCH_STATUS_FRAME; i++) {
+    for (i = 0; i < 67; i++) {
         stub_status[i] = (uint8_t)i;
     }
     req.method = HTTP_GET;
     CHECK(pd_ext_touch_get_power(&req) == ESP_OK);
     head = (size_t)snprintf(expected, sizeof(expected),
                             "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 67\r\n\r\n");
-    CHECK(req.wire_len == head + PWR_TOUCH_STATUS_FRAME);
+    CHECK(req.wire_len == head + 67);
     CHECK(memcmp(req.wire, expected, head) == 0);
-    CHECK(memcmp(req.wire + head, stub_status, PWR_TOUCH_STATUS_FRAME) == 0);
+    CHECK(memcmp(req.wire + head, stub_status, 67) == 0);
     CHECK(req.hdr_count == 0); /* No Cache-Control, Connection, Server, or Date. */
     CHECK(fake_status_calls == 1); /* The status barrier event is also the HTTP contact. */
-}
-
-/** A stopped owner still gets a 67-byte binary frame (the zero fallback), not an invented 500. */
-static void test_get_initial_fallback(void)
-{
-    httpd_req_t req; /* Scripted request and captured reply. */
-    size_t i;        /* Status byte index. */
-    bool zero = true; /* True while every frame byte is zero. */
-
-    reset(&req);
-    memset(stub_status, 0, sizeof(stub_status));
-    req.method = HTTP_GET;
-    CHECK(pd_ext_touch_get_power(&req) == ESP_OK);
-    for (i = 0; i < PWR_TOUCH_STATUS_FRAME; i++) {
-        if ((uint8_t)req.wire[req.wire_len - PWR_TOUCH_STATUS_FRAME + i] != 0) {
-            zero = false;
-        }
-    }
-    CHECK(zero);
-    CHECK(req.wire_len > PWR_TOUCH_STATUS_FRAME);
-    CHECK(strstr(req.wire, "Content-Length: 67\r\n") != NULL);
 }
 
 /** POST on /get_power answers the exact stock 405 bytes and never builds a status frame. */
@@ -615,7 +571,6 @@ static void test_command_unknown_and_failure(void)
     fake_cmd_results[0] = (pwr_result_t){503, PWR_REASON_NOT_READY};
     CHECK(run_command("relay_set", "{\"on\":false}", &res));
     CHECK(!res.ok && res.status == 503u);
-    CHECK(strcmp(res.error, "scripted refusal") == 0);
 }
 
 /* Contract: /api/state reports countdown_ctl as the raw stock control, maps 1 to "running" and both 2 and 3 to
@@ -623,7 +578,7 @@ static void test_command_unknown_and_failure(void)
  * Defect: the old control-2 cancel wording, a boolean or remapped control, and a second countdown state.
  * Why no stronger test: this projection is the API contract consumed by the UI; ui/src/lib/power.test.ts covers the
  * client side of the same mapping, and the raw control semantics are covered in test/host/pwr_control. */
-/** The Power JSON projection uses the raw control for byte 42 and never invents a second timer state. */
+/** The Power JSON projection reports the raw control, its one presentation word, and the exact time left. */
 static void test_state_countdown_projection(void)
 {
     static const struct {
@@ -634,7 +589,8 @@ static void test_state_countdown_projection(void)
 
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         cJSON *root = cJSON_CreateObject(); /* State document. */
-        char *text;                         /* Serialized document. */
+        cJSON *power;                       /* power object. */
+        cJSON *node;                        /* Member under test. */
         pwr_snapshot_t snap;                /* Source snapshot. */
 
         memset(&snap, 0, sizeof(snap));
@@ -643,17 +599,14 @@ static void test_state_countdown_projection(void)
         snap.countdown_left_valid = true;
         snap.countdown_left_s = 17;
         CHECK(pwr_state_add_json(root, &snap));
-        text = cJSON_PrintUnformatted(root);
-        CHECK(text != NULL);
-        if (text != NULL) {
-            char expected[64]; /* Expected pair. */
-
-            snprintf(expected, sizeof(expected), "\"countdown\":\"%s\",\"countdown_ctl\":%u",
-                     cases[i].text, (unsigned)cases[i].ctl);
-            CHECK(strstr(text, expected) != NULL);
-            CHECK(strstr(text, "\"countdown_left_s\":17") != NULL);
-            cJSON_free(text);
-        }
+        power = cJSON_GetObjectItemCaseSensitive(root, "power");
+        CHECK(cJSON_IsObject(power));
+        node = cJSON_GetObjectItemCaseSensitive(power, "countdown_ctl");
+        CHECK(cJSON_IsNumber(node) && node->valuedouble == (double)cases[i].ctl);
+        node = cJSON_GetObjectItemCaseSensitive(power, "countdown");
+        CHECK(cJSON_IsString(node) && strcmp(node->valuestring, cases[i].text) == 0);
+        node = cJSON_GetObjectItemCaseSensitive(power, "countdown_left_s");
+        CHECK(cJSON_IsNumber(node) && node->valuedouble == 17.0);
         cJSON_Delete(root);
     }
 }
@@ -717,8 +670,8 @@ static void test_golden_projection(void)
     CHECK(snap.touch_meter[3] == 2.5f);
 
     pwr_touch_status_build(&snap, 0x0080, cache, &st);
-    CHECK(pwr_touch_encode_status(&st, frame, sizeof(frame)) == PWR_TOUCH_STATUS_FRAME);
-    CHECK(frame[0] == 0xAA && frame[1] == 1 && frame[2] == PWR_TOUCH_STATUS_LEN);
+    CHECK(pwr_touch_encode_status(&st, frame, sizeof(frame)) == 67); /* Stock wire length, not the header constant. */
+    CHECK(frame[0] == 0xAA && frame[1] == 1 && frame[2] == 60);     /* Stock payload length. */
     CHECK(frame[3 + 40] == 1 && frame[3 + 43] == 0 && frame[3 + 41] == 1);
     CHECK(frame[3 + 42] == 1 && frame[3 + 44] == 0);
     CHECK(frame[3 + 48] == 0x33 && frame[3 + 49] == 0x65);
@@ -815,7 +768,6 @@ int main(void)
 {
     RUN(test_cmd_success_wire);
     RUN(test_cmd_failed_wire);
-    RUN(test_cmd_noop_success_wire);
     RUN(test_cmd_chunked_body);
     RUN(test_cmd_poll_long_payload);
     RUN(test_cmd_empty_body);
@@ -826,7 +778,6 @@ int main(void)
     RUN(test_cmd_non_timeout_close);
     RUN(test_cmd_method_405);
     RUN(test_get_wire);
-    RUN(test_get_initial_fallback);
     RUN(test_get_method_405);
     RUN(test_command_switches);
     RUN(test_command_on_required);

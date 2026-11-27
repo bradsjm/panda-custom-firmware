@@ -72,6 +72,7 @@ void fake_nvs_clear(void);
 static const uint8_t OWN[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};   /* Placeholder station address. */
 static const uint8_t TOUCH[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x02};  /* Placeholder Touch address. */
 static const uint8_t TOUCH2[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x03}; /* Second placeholder Touch address. */
+static const uint8_t TOUCH3[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x04}; /* Third placeholder Touch address. */
 static const uint8_t BCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 /** Test harness: one logic state, a clock, and the effects of the latest call. */
@@ -371,7 +372,6 @@ static void test_aa_codec_golden(void)
     static const uint8_t start_frame[9] = {0xAA, 0x02, 0x02, 0x02, 0x01, 0x60, 0xFC, 0x5A, 0xA5};
     static const uint8_t relay_on[9] = {0xAA, 0x02, 0x02, 0x00, 0x01, 0x61, 0x9C, 0x5A, 0xA5};
     uint8_t f[300];
-    uint8_t pl[4];
     uint8_t padded[16];
     pwr_touch_command_t c;
     size_t n;
@@ -400,7 +400,8 @@ static void test_aa_codec_golden(void)
     CHECK(c.n == 2 && c.frame_len == 12 && c.selector == 2);
     CHECK(pwr_touch_decode_frame(padded, 12, &c));
 
-    /* Rejections: head, tail, CRC, command above 8, a frame of six bytes, and CRC bytes past the backing storage. */
+    /* Rejections: head, tail, CRC, command above 8, a logical length below the seven-byte minimum, a logical length
+     * beyond the supplied storage, and a declared CRC position beyond the supplied storage. */
     memcpy(f, start_frame, 9);
     f[0] = 0x00;
     CHECK(pwr_touch_decode_dispatch(f, 9, 9, false, &c) == -1);
@@ -413,11 +414,14 @@ static void test_aa_codec_golden(void)
     memcpy(f, start_frame, 9);
     f[1] = 9;
     CHECK(pwr_touch_decode_dispatch(f, 9, 9, false, &c) == -1);
-    CHECK(pwr_touch_decode_dispatch(start_frame, 9, 6, false, &c) == -1);
-    pl[0] = 0xAA;
-    pl[1] = 1;
-    pl[2] = 200; /* Declared payload far beyond the two supplied bytes. */
-    CHECK(pwr_touch_decode_dispatch(pl, sizeof(pl), 4, false, &c) == -1);
+    CHECK(pwr_touch_decode_dispatch(start_frame, 9, 6, false, &c) == -1); /* Six bytes is below the minimum. */
+    CHECK(pwr_touch_decode_dispatch(start_frame, 7, 9, false, &c) == -1); /* Logical length beyond the storage. */
+    {   /* A valid minimum-size envelope and tail whose declared 200-byte body puts the CRC outside the seven supplied
+         * bytes: only the declared-position guard can reject this row. */
+        static const uint8_t short_storage[7] = {0xAA, 0x01, 0xC8, 0x00, 0x00, 0x5A, 0xA5};
+
+        CHECK(pwr_touch_decode_dispatch(short_storage, sizeof(short_storage), sizeof(short_storage), false, &c) == -1);
+    }
 }
 
 /* Contract: the ESP-NOW table is 1,2,3,4,5,8; the HTTP table is 2,3,4,5,8. Cmd 1 accepts any declared payload
@@ -609,6 +613,7 @@ static void test_connect_and_list(void)
     h_rx(&h, &rx);
     CHECK(h.s.advert[0] == 1); /* Deduplicated. */
     for (i = 0; i < 12; i++) {
+        memset(macs[i], 0, sizeof(macs[i])); /* The comparisons below cover all six bytes. */
         macs[i][0] = 0x02;
         macs[i][5] = (uint8_t)(0x10 + i);
         body[0] = 1;
@@ -668,11 +673,14 @@ static void test_list_reply(void)
     CHECK(h.fx.diag.reason == PWR_TOUCH_REASON_LENGTH);
 }
 
-/* Contract: R3 in state 5 applies a 103-byte refresh record at most once per 500 ms with the source as its record
- * MAC and the body as its record. R4 in state 4 needs 103 bytes and RSSI >= -50 dBm, applies at most once per 2 s,
- * sends no link reply by itself, and completes through record_applied. The shared timestamp gates both.
- * Defect it catches: a reply before the driver accepts the record, a weak-record acceptance, a per-sender rate gate,
- * a duplicated record effect, or the receive channel replacing record byte 108.
+/* Contract: R3 in state 5 applies a 103-byte refresh record at most once per 500 ms, with the source as its record MAC
+ * and the body as its record.
+ * R4 in state 4 needs 103 bytes and RSSI >= -50 dBm, applies at most once per 2 s across admitted senders, sends no
+ * link reply by itself, and completes through record_applied. One timestamp gates R3 and R4.
+ * Acceptance sends S3 to the record sender, stores the record channel byte 102, replaces the connect candidate,
+ * restores the broadcast destination, and arms the first keepalive, which the next tick sends.
+ * Defect it catches: a reply before the driver accepts the record, a weak-record acceptance, a per-sender 2 s gate,
+ * a duplicated record effect, the receive channel replacing byte 102, or a keepalive lost after a fresh link.
  * Why no stronger test: the stock gates and the record handler are decoded; the host drives both edges exactly. */
 static void test_record_matrix(void)
 {
@@ -683,29 +691,31 @@ static void test_record_matrix(void)
     h_linked(&h, 1000);
     CHECK(h.s.wire_state == 5);
     record_body(body, "lab", "pw", 11);
-    h.now += 500000; /* The bind record and the refresh share one timestamp. */
+    /* Exactly 500 ms after the bind record: the shared gate is inclusive, so this row applies. */
+    h.now += 500000;
     rx_record(&rx, TOUCH, 3, 5, -40, body);
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RECORD && h.fx.action.record[102] == 11);
     CHECK(memcmp(h.fx.action.source, TOUCH, 6) == 0 && !fx_tx(&h.fx, PWR_TOUCH_TX_LINKUP));
-    /* The shared 500 ms gate. */
+    /* An immediate repeat is inside the 500 ms window and does nothing. */
     rx_record(&rx, TOUCH, 3, 5, -40, body);
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE);
-    h.now += 500000;
-    h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RECORD);
-    /* R4 at the -50 dBm boundary and one decibel below it. */
+    /* R4 at the -50 dBm boundary and one decibel below it. The connect candidate and the record sender differ, so
+     * the link reply proves that the record sender, not the candidate, receives it. */
     h_bind(&h, 5000, 1, 11);
     h_ack_hop(&h, 5000);
     h_connect(&h, TOUCH, 5000 + US(0.2));
-    rx_record(&rx, TOUCH, 4, 4, -51, body);
+    rx_record(&rx, TOUCH2, 4, 4, -51, body);
     h_rx(&h, &rx);
     CHECK(h.fx.diag.reason == PWR_TOUCH_REASON_SHAPE && h.fx.action.kind == PWR_TOUCH_ACT_NONE);
-    rx_record(&rx, TOUCH, 4, 4, -50, body);
+    rx_record(&rx, TOUCH2, 4, 4, -50, body);
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RECORD && h.fx.action.record[102] == 11);
-    /* A second record inside 2 s does nothing, even after its own 500 ms window. */
+    CHECK(memcmp(h.fx.action.source, TOUCH2, 6) == 0);
+    /* The 2 s gate is shared: a record from a third admitted sender inside the window does nothing even after its
+     * own 500 ms window. A per-sender gate would accept it here. */
+    rx_record(&rx, TOUCH3, 4, 4, -50, body);
     h.now += 2000000 - 1;
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE);
@@ -721,16 +731,22 @@ static void test_record_matrix(void)
     /* Acceptance sends S3 to the record sender and enters state 5 with a fresh receive time. */
     pwr_touch_logic_record_applied(&h.s, true, h.now, &h.fx);
     CHECK(h.s.wire_state == 5 && fx_tx(&h.fx, PWR_TOUCH_TX_LINKUP));
-    CHECK(h.fx.tx[0].kind == PWR_TOUCH_TX_LINKUP && memcmp(h.fx.tx[0].dest, TOUCH, 6) == 0);
+    CHECK(h.fx.tx[0].kind == PWR_TOUCH_TX_LINKUP && memcmp(h.fx.tx[0].dest, TOUCH3, 6) == 0);
+    CHECK(memcmp(h.s.peer.addr, TOUCH3, 6) == 0); /* The accepted record replaces the connect candidate. */
     CHECK(h.s.peer.channel == 11 && h.s.alive && h.s.have_rx && h.s.last_rx_us == h.now);
     CHECK(memcmp(h.s.discovery, BCAST, 6) == 0);
+    CHECK(!h.s.keepalive_sent); /* The fresh link arms its first keepalive for the next tick. */
+    h_tick(&h, h.now);
+    CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_KEEPALIVE));
 }
 
 /* Contract: R5 accepts only 04/05 with body 5A A5 in state 5, removes the peer, restores the broadcast peer,
  * clears the list, enters state 0, and erases the saved association without echoing. R7 refreshes the receive time,
- * sets alive, and sends nothing. R6 admits 1 to 229 body bytes and only then dispatches the AA frame. A shape the
- * stock classifier drops, such as an addressed 08/04, changes no supervision field, while the stock 08/05 empty
- * keepalive restores receive age, alive, and the miss counter.
+ * sets alive, and sends nothing. R6 admits 1 to 229 body bytes and only then dispatches the AA frame: a valid poll
+ * frame padded to 229 body bytes still polls, while 230 bytes and an empty body are refused as outer shapes. A shape
+ * the stock classifier drops, such as an addressed 08/04, changes no supervision field, while the stock 08/05 empty
+ * keepalive restores receive age, alive, and the miss counter. A 05/05 frame in state 4 is admitted by the envelope
+ * but never dispatched.
  * Defect it catches: an unbind echo, a state that survives an unbind, an accepted unbind body of another length, a
  * keepalive that produces a reply, an AA dispatch outside state 5, or a classifier-dropped shape that refreshes
  * supervision.
@@ -743,6 +759,17 @@ static void test_unbind_refresh_and_shapes(void)
     int64_t stale;
 
     h_boot_linked(&h, 1000);
+    /* Only the two-byte 5A A5 body unbinds: a longer body and wrong bytes leave the link untouched. */
+    rx_base(&rx, TOUCH, OWN, 6, -40, 4, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, body, 3, 0);
+    h_rx(&h, &rx);
+    CHECK(h.s.wire_state == 5 && h.fx.tx_count == 0 && !h.fx.erase_record && !h.fx.peer.remove_count);
+    {
+        static const uint8_t wrong[2] = {0x5A, 0x00};
+
+        rx_base(&rx, TOUCH, OWN, 6, -40, 4, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, wrong, 2, 0);
+        h_rx(&h, &rx);
+        CHECK(h.s.wire_state == 5 && !h.fx.erase_record && !h.fx.peer.remove_count);
+    }
     rx_base(&rx, TOUCH, OWN, 6, -40, 4, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, body, 2, 0);
     h_rx(&h, &rx);
     CHECK(h.fx.tx_count == 0 && h.fx.erase_record);
@@ -752,6 +779,11 @@ static void test_unbind_refresh_and_shapes(void)
     CHECK(h.s.wire_state == 1);
     h_ack_hop(&h, 1100);
     h_connect(&h, TOUCH, 1200);
+    /* A 05/05 frame in state 4 passes the envelope but is never dispatched to the AA handler. */
+    rx_frame_rx(&rx, 1, NULL, 0, 0);
+    h.now = 1250;
+    h_rx(&h, &rx);
+    CHECK(h.s.wire_state == 4 && !h.fx.poll_status && h.fx.action.kind == PWR_TOUCH_ACT_NONE);
     h_record(&h, TOUCH, 6, -40, 1300, true);
     CHECK(h.s.wire_state == 5);
     h_tick(&h, 1300); /* The first keepalive of the fresh link is due at once. */
@@ -760,15 +792,17 @@ static void test_unbind_refresh_and_shapes(void)
     rx_base(&rx, TOUCH, OWN, 6, -40, 8, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, NULL, 0, 0);
     h_rx(&h, &rx);
     CHECK(h.s.alive && h.fx.tx_count == 0);
-    /* R6 rejects an empty and an oversized AA body as outer shapes. */
+    /* R6 rejects an empty body and a body of 230 bytes as outer shapes, while 229 admitted bytes reach the AA
+     * decoder: a poll frame padded to the upper edge of the window still polls. */
     rx_base(&rx, TOUCH, OWN, 6, -40, 5, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, NULL, 0, 0);
     h_rx(&h, &rx);
     CHECK(h.fx.diag.reason == PWR_TOUCH_REASON_NONE && h.fx.poll_status == false);
-    rx_base(&rx, TOUCH, OWN, 6, -40, 5, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, body, 3, 0);
-    rx.data[11] = 230;
-    rx.length = (uint16_t)(12 + 230);
+    rx_frame_rx(&rx, 1, NULL, 0, 222); /* A valid poll frame with 222 pad bytes: 229 body bytes. */
     h_rx(&h, &rx);
-    CHECK(h.fx.poll_status == false && h.fx.action.kind == PWR_TOUCH_ACT_NONE);
+    CHECK(h.fx.poll_status && h.fx.action.kind == PWR_TOUCH_ACT_NONE);
+    rx_frame_rx(&rx, 1, NULL, 0, 223); /* 230 body bytes: over the stock read limit. */
+    h_rx(&h, &rx);
+    CHECK(!h.fx.poll_status && h.fx.action.kind == PWR_TOUCH_ACT_NONE);
     /* Any admitted frame, even one with a bad AA body, refreshes supervision. */
     h.s.alive = false;
     h.s.have_rx = true;
@@ -1231,33 +1265,6 @@ static void test_hello_round(void)
     CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE);
 }
 
-/* Contract: a successful record application sends S3 to the record sender (not an arbitrary peer), stores the
- * sender and channel byte 108, sets the discovery destination to FF, enters state 5, and arms the first keepalive.
- * Defect it catches: an S3 to the old peer, the receive channel replacing byte 108, or a missing keepalive after a
- * fresh link.
- * Why no stronger test: the stock step 6 is decoded; the effect destination and stored channel are checked directly. */
-static void test_record_accept_and_channel(void)
-{
-    H h;
-    pwr_touch_rx_t rx;
-    uint8_t body[103];
-
-    h_bind(&h, 1000, 1, 11);
-    h_ack_hop(&h, 1000);
-    h_connect(&h, TOUCH, 1100);
-    record_body(body, "home", "secret", 11);
-    rx_record(&rx, TOUCH, 4, 4, -40, body);
-    h_rx(&h, &rx);
-    pwr_touch_logic_record_applied(&h.s, true, 1200, &h.fx);
-    CHECK(h.s.wire_state == 5);
-    CHECK(h.fx.tx[0].kind == PWR_TOUCH_TX_LINKUP && memcmp(h.fx.tx[0].dest, TOUCH, 6) == 0);
-    CHECK(h.s.peer.channel == 11);
-    CHECK(memcmp(h.s.discovery, BCAST, 6) == 0);
-    CHECK(h.s.alive && h.s.keepalive_sent == false);
-    h_tick(&h, 1200);
-    CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_KEEPALIVE));
-}
-
 /* Contract: a command that the other transport applied within 500 ms is answered with success and no action, while
  * the same command twice on one transport applies twice and a repeat outside the window applies again.
  * Defect it catches: a missing or same-transport dedup that applies a Touch command twice, or a permanent match that
@@ -1271,19 +1278,20 @@ static void test_cross_transport_duplicate(void)
     uint8_t f[16];
     size_t fn;
 
-    h_linked(&h, 1000000);
+    h_linked(&h, 1000000); /* The accepted record leaves h.now at 1400000: the ESP-NOW command arrives there. */
     fn = aa_build(f, 4, secs, 4, 0);
     rx_frame_rx(&rx, 4, secs, 4, 0);
-    h_rx(&h, &rx); /* ESP-NOW first. */
+    h_rx(&h, &rx); /* ESP-NOW at 1400000. */
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_DURATION && h.fx.action.seconds == 0x12345678);
     memset(&h.fx, 0, sizeof(h.fx));
     pwr_touch_logic_action_commit(&h.s, true, &h.fx); /* The owner applied it: the key is stored. */
-    /* The same frame over HTTP 100 ms later is a duplicate: success, no action. */
-    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1500000, &h.fx);
+    /* The same frame over HTTP exactly 500 ms later is a duplicate: success, no action, and the cutoff itself is
+     * inclusive. */
+    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1900000, &h.fx);
     CHECK(h.fx.handler_result_valid && h.fx.handler_result == 0 && h.fx.action.kind == PWR_TOUCH_ACT_NONE);
     CHECK(h.fx.diag.reason == PWR_TOUCH_REASON_DUPLICATE);
-    /* Outside the 500 ms window it applies again. */
-    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1950001, &h.fx);
+    /* One microsecond outside the window it applies again. */
+    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1900001, &h.fx);
     CHECK(h.fx.handler_result == 0 && h.fx.action.kind == PWR_TOUCH_ACT_DURATION &&
           h.fx.action.seconds == 0x12345678);
     pwr_touch_logic_action_commit(&h.s, true, &h.fx); /* Stored with the HTTP transport. */
@@ -1317,16 +1325,12 @@ static void test_http_mapping_failure_learns_nothing(void)
     CHECK(!s.have_http && !s.http_ip_known);
 }
 
-/* Contract: while an accepted record waits for the network to apply it (for example while a firmware upload holds the
- * radio), the hello round does not time out; the completion then links the Touch. After a failed completion the 20 s
- * timeout runs.
- * Defect it catches: a hello timeout during the wait that drops the candidate, so the later completion finds nothing
- * pending and pairing never completes.
- * Why no stronger test: test_hello_round covers a refusal that completes at once; only this test lets the deadline pass
- * while the completion is still outstanding. */
-/* Contract: a refused action stores no duplicate key and learns no HTTP address, so the copy on the other transport
- * still applies; an accepted action stores the key and learns the address. Defect it catches: bookkeeping before the
- * owner result, which drops a command that neither copy applied. */
+/* Contract: an action whose owner result is a refusal stores no duplicate key and learns no HTTP address, so the
+ * copy on the other transport still applies; an accepted action stores the key and learns the address, so a copy on
+ * the other transport within 500 ms is suppressed.
+ * Defect it catches: bookkeeping before the owner result, which drops a command that no copy applied, or a refusal
+ * that still teaches the HTTP address.
+ * Why no stronger test: both entry points are the real logic calls that the adapter and the HTTP route use. */
 static void test_action_commit_requires_acceptance(void)
 {
     H h;
@@ -1334,21 +1338,36 @@ static void test_action_commit_requires_acceptance(void)
     uint8_t f[16];
     size_t fn;
 
-    h_linked(&h, 1000000);
+    h_linked(&h, 1000000); /* The accepted record leaves h.now at 1400000. */
     fn = aa_build(f, 2, (const uint8_t[]){0, 1}, 2, 0); /* Relay on. */
-    rx_frame_rx(&rx, 2, (const uint8_t[]){0, 1}, 2, 0);
-    h_rx(&h, &rx);
-    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RELAY && h.fx.action.on);
-    pwr_touch_logic_action_commit(&h.s, false, &h.fx); /* The owner refused it, for example during an upload. */
-    CHECK(!h.s.http_ip_known);
-    /* The other transport copy still applies within the window. */
-    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1500000, &h.fx);
+    /* A valid HTTP action that the owner refuses teaches no address and stores no key. */
+    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1400000, &h.fx);
     CHECK(h.fx.handler_result == 0 && h.fx.action.kind == PWR_TOUCH_ACT_RELAY && h.fx.action.on);
+    pwr_touch_logic_action_commit(&h.s, false, &h.fx);
     CHECK(!h.s.http_ip_known);
+    /* The ESP-NOW copy at the inclusive window edge still applies: the refusal stored no key. */
+    rx_frame_rx(&rx, 2, (const uint8_t[]){0, 1}, 2, 0);
+    h.now = 1900000;
+    h_rx(&h, &rx);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RELAY && h.fx.diag.reason != PWR_TOUCH_REASON_DUPLICATE);
+    pwr_touch_logic_action_commit(&h.s, true, &h.fx);
+    /* The accepted action stored the key: the HTTP copy one microsecond later is a duplicate. */
+    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 1900001, &h.fx);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE && h.fx.diag.reason == PWR_TOUCH_REASON_DUPLICATE);
+    /* An accepted HTTP action does learn its address. */
+    pwr_touch_logic_http_frame(&h.s, f, fn, (uint8_t)fn, 0x0100000A, 2900000, &h.fx);
+    CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RELAY);
     pwr_touch_logic_action_commit(&h.s, true, &h.fx);
     CHECK(h.s.http_ip_known && h.s.http_ip == 0x0100000A);
 }
 
+/* Contract: while an accepted record waits for the network to apply it (for example while a firmware upload holds the
+ * radio), the hello round does not time out; the completion then links the Touch. After a failed completion the 20 s
+ * timeout runs.
+ * Defect it catches: a hello timeout during the wait that drops the candidate, so the later completion finds nothing
+ * pending and pairing never completes.
+ * Why no stronger test: test_hello_round covers a refusal that completes at once; only this test lets the deadline pass
+ * while the completion is still outstanding. */
 static void test_record_wait_holds_hello_timeout(void)
 {
     H h;
@@ -1437,9 +1456,10 @@ static void test_status_encoder(void)
     CHECK(out[51] == 0x33 && out[52] == 0x65 && out[53] == 0 && out[54] == 0);
     CHECK(out[55] == 60 && out[56] == 0 && out[57] == 0 && out[58] == 0);
     CHECK(out[59] == 42 && out[60] == 0 && out[61] == 0 && out[62] == 0);
-    /* The CRC covers cmd, n, and all 60 bytes; the tail follows the CRC. */
-    CHECK(out[63] == (uint8_t)(pwr_touch_crc16(out + 1, 62) & 0xFFu));
-    CHECK(out[64] == (uint8_t)(pwr_touch_crc16(out + 1, 62) >> 8));
+    /* The CRC covers cmd, n, and all 60 bytes. The literal CRC is a reflected CRC-16 (polynomial 0xA001, initial value
+     * 0xFFFF) over frame bytes 1 to 62, computed outside this suite; the tail follows the CRC. */
+    CHECK(out[63] == 0xBF);
+    CHECK(out[64] == 0x2C);
     CHECK(out[65] == 0x5A && out[66] == 0xA5);
     /* Every meter word maps through the stock bit formula; unrelated low bits do not leak. */
     for (i = 0; i < 5; i++) {
@@ -1448,20 +1468,25 @@ static void test_status_encoder(void)
     }
     st.meter_word = 0x1234; /* ((m >> 8) & 6) = 2, ((m >> 7) & 1) = 0. */
     CHECK(pwr_touch_encode_status(&st, out, sizeof(out)) == 67 && out[3] == 2);
+    /* A nonfinite meter value keeps its exact bit pattern: the encoder never normalizes a float to a finite value. */
+    st.meter[0] = INFINITY;
+    CHECK(pwr_touch_encode_status(&st, out, sizeof(out)) == 67);
+    CHECK(out[23] == 0x00 && out[24] == 0x00 && out[25] == 0x80 && out[26] == 0x7F);
     CHECK(pwr_touch_encode_status(&st, out, 66) == 0);
     CHECK(pwr_touch_encode_status(NULL, out, sizeof(out)) == 0);
 }
 
 /* ---------------------------------------------------------------- record codec */
 
-/* Contract: each stock builder (ESP-NOW and HTTP) keeps its own stale IP: a connected build (current IP set) updates
- * that builder's field, a disconnected build (current IP all zero) keeps that builder's previous text, and a builder
- * that never ran while connected reports zero bytes.
- * Defect it catches: one builder taking the other's IP after a disconnect, or a disconnected build that clears or
- * overwrites the field. The owner side (the record holds all zero while disconnected) is device code in
- * refresh_station_ip and is not reached here.
- * Why no stronger test: test_status_encoder pins the encoder bytes for a given field; only this test runs two
- * builders through connect and disconnect. */
+/* Contract: the status builder writes only the cache it is given. A connected build (current IP set) stores the IP
+ * in that cache, a disconnected build (current IP all zero) reproduces that cache's previous text, and a cache that
+ * never held an address reports zero bytes.
+ * Defect it catches: a builder that reports a zero IP after a disconnect, that overwrites the cache with anything but
+ * the current or the cached text, or that drops the current IP while connected.
+ * Why the owner-side cache selection is not covered here: keeping one cache per transport and passing the right one is
+ * in pwr_control.c, which this suite does not link, and two caller arrays cannot show that selection. That selection is
+ * covered by test/host/pwr_control/test_pwr_owner.c (test_owner_status_builders_keep_one_station_ip_cache_each); this
+ * case proves the builder's use of its own argument. */
 static void test_status_builder_ip_history(void)
 {
     pwr_snapshot_t s;
@@ -1497,7 +1522,16 @@ static void test_status_builder_ip_history(void)
  * Why no stronger test: the stored layout is a pure byte contract; the host can present every version and field. */
 static void test_record_codec(void)
 {
+    /* Literal version 2 blob: version byte 0, the MAC at 1, the SSID at 7, the password at 40, the opaque u32 at 105,
+     * and the channel at 109. Every other byte is zero. */
+    static const uint8_t v2[110] = {
+        [0] = 2,   [1] = 0x02, [2] = 0x00, [3] = 0x00, [4] = 0x00, [5] = 0x00, [6] = 0x02,
+        [7] = 'h', [8] = 'o',  [9] = 'm',  [10] = 'e',
+        [40] = 's', [41] = 'e', [42] = 'c', [43] = 'r', [44] = 'e', [45] = 't',
+        [105] = 0x11, [106] = 0x22, [107] = 0x33, [108] = 0x44, [109] = 6,
+    };
     uint8_t blob[110];
+    uint8_t bad[110];
     uint8_t v1[8] = {1, 6, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
     uint8_t body[103];
     pwr_touch_record_t rec;
@@ -1514,22 +1548,24 @@ static void test_record_codec(void)
     rec.opaque[3] = 0x44;
     rec.channel = 6;
     pwr_touch_record_encode(&rec, blob);
-    CHECK(blob[0] == 2 && blob[1] == 0x02 && blob[6] == 0x02 && blob[7] == 'h' && blob[40] == 's' && blob[105] == 0x11 &&
-          blob[109] == 6);
-    CHECK(pwr_touch_record_decode(blob, sizeof(blob), &out, &legacy) && !legacy);
-    CHECK(memcmp(out.addr, TOUCH, 6) == 0 && memcmp(out.ssid, "home", 5) == 0 && out.channel == 6);
+    CHECK(memcmp(blob, v2, sizeof(v2)) == 0); /* The whole encoded blob against the literal, byte for byte. */
+    CHECK(pwr_touch_record_decode(v2, sizeof(v2), &out, &legacy) && !legacy);
+    CHECK(memcmp(&out, &rec, sizeof(out)) == 0); /* Every decoded field equals the encoded input. */
+    CHECK(memcmp(out.addr, TOUCH, 6) == 0 && memcmp(out.ssid, "home", 5) == 0 && memcmp(out.password, "secret", 7) == 0 &&
+          out.opaque[3] == 0x44 && out.channel == 6);
     CHECK(pwr_touch_record_decode(v1, sizeof(v1), &out, &legacy) && legacy && out.channel == 6 &&
           memcmp(out.addr, TOUCH, 6) == 0 && out.ssid[0] == 0 && out.opaque[0] == 0);
-    /* Malformed forms. */
+    /* Malformed forms, each one mutation of the literal blob. */
     CHECK(!pwr_touch_record_decode(v1, sizeof(v1) - 1, &out, &legacy));
-    blob[109] = 0;
-    CHECK(!pwr_touch_record_decode(blob, sizeof(blob), &out, &legacy));
-    blob[109] = 6;
-    blob[1] = 0x03; /* Multicast bit set. */
-    CHECK(!pwr_touch_record_decode(blob, sizeof(blob), &out, &legacy));
-    blob[1] = 0x02;
-    memset(blob + 7, 'a', 33); /* Unterminated SSID. */
-    CHECK(!pwr_touch_record_decode(blob, sizeof(blob), &out, &legacy));
+    memcpy(bad, v2, sizeof(bad));
+    bad[109] = 0; /* Channel 0: the boot decoder would never restore it. */
+    CHECK(!pwr_touch_record_decode(bad, sizeof(bad), &out, &legacy));
+    memcpy(bad, v2, sizeof(bad));
+    bad[1] = 0x03; /* Multicast bit set. */
+    CHECK(!pwr_touch_record_decode(bad, sizeof(bad), &out, &legacy));
+    memcpy(bad, v2, sizeof(bad));
+    memset(bad + 7, 'a', 33); /* Unterminated SSID. */
+    CHECK(!pwr_touch_record_decode(bad, sizeof(bad), &out, &legacy));
     /* Body form: byte 102 is the record channel. */
     record_body(body, "ssid", "pass", 11);
     pwr_touch_record_from_body(&rec, TOUCH, body);
@@ -1646,8 +1682,8 @@ static void stub_legal_channels(uint8_t first, uint8_t count)
 
 /* Contract: the adapter installs the broadcast peer also without a stored peer, restores state 5 from a legacy
  * record without a hello, sends the first keepalive at once, captures immutable status frames, drains one per
- * 200 ms, holds ten frames, retries a failed status four times 5 s apart, then clears alive without blocking, and
- * recovers on admitted traffic.
+ * 200 ms, holds ten frames, makes one status attempt plus three retries 5 s apart, then clears alive without
+ * blocking, and recovers on admitted traffic.
  * Defect it catches: a boot hello, a status frame that changes after dispatch, a burst drain, an 11th queued reply,
  * a retry that loses order or blocks, or a lost flag that no message can clear.
  * Why no stronger test: the real adapter runs against driver stubs; the owner loop timing is exactly controlled. */
@@ -1716,63 +1752,120 @@ static void test_adapter_queue_and_retry(void)
 
             step_at(t, &fx);
             CHECK(fake_espnow_sent == before + 1);
+            /* The k-th captured reply leaves here, so a reordered drain or a changed frame body fails. */
+            CHECK(fake_espnow_last[15 + 56] == (uint8_t)(100 + k));
             fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
             t += 200000;
         }
     }
     st.left_s = 77;
     CHECK(pwr_touch_queue_status(&st, 2400000) == 0);
-    /* A synchronous send failure starts the 5 s retry chain. One attempt plus three retries, then alive clears. */
+    /* A synchronous send failure starts the 5 s retry chain: one attempt plus three retries, each exactly 5 s after
+     * the failure that scheduled it, then alive clears. Admitted keepalives keep receive supervision fresh, so only
+     * the exhausted retry chain can clear alive here. */
     fake_espnow_send_err = ESP_ERR_INVALID_STATE;
     fake_espnow_status_calls = 0;
     memset(&fx, 0, sizeof(fx));
-    step_at(2401000, &fx);
-    {
-        int64_t t; /* One-second owner step during the retry chain. */
-
-        for (t = 2401001; t < 30000000; t += 1000000) {
-            step_at(t, &fx);
-        }
-    }
-    CHECK(fake_espnow_status_calls == 4); /* One attempt plus three retries. */
-    s = (pwr_touch_snapshot_t){0};
-    pwr_touch_snapshot(&s, 30000000);
-    CHECK(s.state == PWR_TOUCH_LOST && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
-    CHECK(pwr_touch_queue_status(&st, 30000000) == -1); /* The gate is closed without station Wi-Fi. */
-    /* Any admitted traffic restores alive and a new status reply drains again. */
+    step_at(2401000, &fx); /* Attempt 1 fails at once. */
+    CHECK(fake_espnow_status_calls == 1);
+    step_at(2401001, &fx); /* Consume the failure: retry 1 is due at 7401001. */
     rx_base(&rx, TOUCH, OWN, 6, -40, 8, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, NULL, 0, 0);
-    rx.arrival_us = 30000001;
+    fake_now_us = 2401001;
+    pwr_touch_handle_rx(&rx, 2401001, &fx); /* A keepalive keeps the receive age short during the chain. */
+    step_at(7401000, &fx);
+    CHECK(fake_espnow_status_calls == 1); /* One microsecond before the boundary: no retry yet. */
+    step_at(7401001, &fx);
+    CHECK(fake_espnow_status_calls == 2); /* Retry 1 at exactly 5 s. */
+    step_at(7401002, &fx); /* Consume it: retry 2 is due at 12401002. */
+    fake_now_us = 7401002;
+    pwr_touch_handle_rx(&rx, 7401002, &fx);
+    step_at(12401001, &fx);
+    CHECK(fake_espnow_status_calls == 2);
+    step_at(12401002, &fx);
+    CHECK(fake_espnow_status_calls == 3); /* Retry 2 at exactly 5 s. */
+    step_at(12401003, &fx); /* Consume it: retry 3 is due at 17401003. */
+    fake_now_us = 12401003;
+    pwr_touch_handle_rx(&rx, 12401003, &fx);
+    step_at(17401002, &fx);
+    CHECK(fake_espnow_status_calls == 3);
+    step_at(17401003, &fx);
+    CHECK(fake_espnow_status_calls == 4); /* The last retry. */
+    step_at(17401004, &fx); /* Its failure exhausts the chain and clears alive. */
+    CHECK(fx.publish);
+    s = (pwr_touch_snapshot_t){0};
+    pwr_touch_snapshot(&s, 17401004);
+    CHECK(s.state == PWR_TOUCH_LOST && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
+    CHECK(pwr_touch_queue_status(&st, 17401004) == -1); /* The gate is closed while alive is false. */
+    /* Any admitted traffic restores alive and a new status reply drains again. */
+    rx.arrival_us = 17401005;
     memset(&fx, 0, sizeof(fx));
     fake_espnow_send_err = ESP_OK;
-    fake_now_us = 30000001;
-    pwr_touch_handle_rx(&rx, 30000001, &fx);
+    fake_now_us = 17401005;
+    pwr_touch_handle_rx(&rx, 17401005, &fx);
     CHECK(fx.publish);
     fake_espnow_complete(ESP_NOW_SEND_SUCCESS); /* The recovery keepalive, if one was due. */
     st.left_s = 88;
-    CHECK(pwr_touch_queue_status(&st, 30000001) == 0);
+    CHECK(pwr_touch_queue_status(&st, 17401005) == 0);
     sent = fake_espnow_sent;
-    step_at(30000001 + 200000, &fx);
+    step_at(17401005 + 200000, &fx);
     CHECK(fake_espnow_sent == sent + 1);
     fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
     s = (pwr_touch_snapshot_t){0};
-    pwr_touch_snapshot(&s, 30000001 + 200000);
+    pwr_touch_snapshot(&s, 17401005 + 200000);
     CHECK(s.reachable);
 }
 
-/* Contract: binding clears the status queue, the bind sweep requests country channels through the network owner,
- * an empty 00/01 from the Touch enters state 4, the 04/04 record produces an owner action, and only
+/* Contract: a bind drops the retry chain of the old link, so a status reply whose send failed before the bind is not
+ * retried through the new link when its retry falls due.
+ * Defect it catches: a bind that clears the status queue but keeps the pending retry, which sends a reply of the old
+ * link to the new peer.
+ * Why no stronger test: test_adapter_bind_record_and_http seeds only an unsent reply; no other case binds with a retry
+ * pending. */
+static void test_adapter_bind_drops_retry(void)
+{
+    pwr_touch_owner_fx_t fx;  /* Owner effects of one step. */
+    pwr_touch_status_t st;    /* Status reply of the old link. */
+    int64_t base = 1000000;   /* Start of the scenario. */
+
+    adapter_reset();
+    stub_legal_channels(1, 11);
+    seed_v1();
+    fake_now_us = base;
+    CHECK(pwr_touch_start(false) == ESP_OK);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS); /* The boot keepalive of the restored peer. */
+    memset(&st, 0, sizeof(st));
+    st.left_s = 55;
+    CHECK(pwr_touch_queue_status(&st, base) == 0);
+    fake_espnow_send_err = ESP_ERR_INVALID_STATE;
+    fake_espnow_status_calls = 0;
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 1, &fx);                       /* The status send fails at once. */
+    CHECK(fake_espnow_status_calls == 1);
+    step_at(base + 2, &fx);                       /* Consume the failure: the retry is due at base + 5000002. */
+    fake_espnow_send_err = ESP_OK;
+    memset(&fx, 0, sizeof(fx));
+    CHECK(pwr_touch_bind_start(base + 3, &fx) == PWR_TOUCH_CMD_OK);
+    step_at(base + 5000002, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    step_at(base + 5200002, &fx);
+    CHECK(fake_espnow_status_calls == 1);         /* The old retry never left. */
+}
+
+/* Contract: binding clears the status queue (test_adapter_bind_drops_retry covers the retry chain), the bind sweep requests country channels through the
+ * network owner, an empty 00/01 from the Touch enters state 4, the 04/04 record produces an owner action, and only
  * pwr_touch_record_applied(true) sends S3. The changed record is written as version 2 before the driver result, so
  * a failed application still persists it, and an identical record is not written again. The HTTP path applies the
- * shared mapping, uses the modulo-256 logical
- * length, and reports cmd 1 and cmd 5 with an actual length other than 7 as failures.
+ * shared mapping with a caller-supplied modulo-256 logical length (the JSON conversion is in pwr_control.c and is not
+ * reached here), and reports cmd 1 and cmd 5 with an actual length other than 7 as failures.
  * Defect it catches: a bind that keeps stale replies, a record reply before acceptance, a version 1 write, a
- * driver failure that discards the changed record, a flash write for every unchanged refresh, a full-length HTTP
- * dispatch, or an HTTP cmd 1 success.
+ * driver failure that discards the changed record, a flash write for every unchanged refresh, a wrong HTTP logical
+ * length, or an HTTP cmd 1 success.
  * Why no stronger test: the adapter is the real product file; the driver stubs expose every send and NVS write. */
 static void test_adapter_bind_record_and_http(void)
 {
     pwr_touch_owner_fx_t fx;
     pwr_touch_snapshot_t s;
+    pwr_touch_status_t st;
     pwr_touch_rx_t rx;
     uint8_t rec[103];
     uint8_t http[512];
@@ -1783,8 +1876,13 @@ static void test_adapter_bind_record_and_http(void)
 
     adapter_reset();
     stub_legal_channels(1, 11);
+    seed_v1(); /* A restored link can capture one status reply before the new bind. */
     fake_now_us = base;
     CHECK(pwr_touch_start(false) == ESP_OK);
+    memset(&st, 0, sizeof(st));
+    st.left_s = 55;
+    CHECK(pwr_touch_queue_status(&st, base) == 0); /* One unsent reply of the old link. */
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);    /* The boot keepalive of the restored peer. */
     memset(&fx, 0, sizeof(fx));
     CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
     s = (pwr_touch_snapshot_t){0};
@@ -1840,6 +1938,15 @@ static void test_adapter_bind_record_and_http(void)
     memset(&fx, 0, sizeof(fx));
     pwr_touch_record_persisted(true, base + 402, &fx); /* The owner write succeeded. */
     CHECK(pwr_touch_record_blob() == NULL && fx.publish);
+    /* The bind dropped the captured reply: it must not drain through the new link, even when its tick is due. The
+     * fresh link's first keepalive takes the send slot at the first tick, and the drain cadence moves on, so the reply
+     * would leave on the second tick. */
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 250000, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    step_at(base + 450000, &fx);
+    CHECK(fake_espnow_status_calls == 0);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS); /* The keepalive of the new link. */
     /* A changed 03/05 record is requested even when the driver application fails: stock copies and marks it dirty
      * first, and only link completion and S3 wait for the result. */
     record_body(rec, "lab", "pw", 11);
@@ -1904,12 +2011,12 @@ static void test_adapter_bind_record_and_http(void)
     CHECK(fx.handler_result == 0 && fx.action.kind == PWR_TOUCH_ACT_CD_CONTROL && fx.action.value == 1);
     /* Local unbind clears the association and requests the record erase from the owner scheduler. */
     memset(&fx, 0, sizeof(fx));
-    CHECK(pwr_touch_unbind(base + 100000, &fx) == PWR_TOUCH_CMD_ERASE_PENDING);
+    CHECK(pwr_touch_unbind(base + 500000, &fx) == PWR_TOUCH_CMD_ERASE_PENDING);
     CHECK(fx.persist_erase); /* The owner must erase the stored record. */
     memset(&fx, 0, sizeof(fx));
-    step_at(base + 100001, &fx);
+    step_at(base + 500001, &fx);
     s = (pwr_touch_snapshot_t){0};
-    pwr_touch_snapshot(&s, base + 100002);
+    pwr_touch_snapshot(&s, base + 500002);
     CHECK(s.state == PWR_TOUCH_DISABLED && !s.have_peer);
 }
 
@@ -1928,16 +2035,19 @@ static void expected_record_blob(uint8_t out[110], const char *ssid, const char 
     out[109] = channel;
 }
 
-/* Contract: a record whose channel or address fails the boot decoder never reaches NVS, while a valid record is
- * still saved before its driver result (stock order) and a failed driver result keeps it. Defect it catches: a record
- * with channel 0 written as a version 2 blob that the boot path can never restore, or a decode check placed after the
- * write. Why no stronger test: the adapter is the real product file; the NVS stub records every blob and its length. */
+/* Contract: the adapter requests no record write for a record that the boot decoder would reject. A channel-zero
+ * record passes the link logic and the record handler, but the write request stays unset and no blob is exposed to
+ * the owner, so the next boot can never find a record that it drops.
+ * Defect it catches: the decode check placed after the write request, or no check at all, so the owner persists a
+ * version 2 blob whose channel 0 the boot path can never restore.
+ * Why no stronger test: test_record_codec covers the decoder alone, and test_adapter_bind_record_and_http covers the
+ * stock write-before-result order for an accepted record; only this case places an admitted record that the decoder
+ * rejects at the adapter's write-request boundary. */
 static void test_record_save_requires_decodable_blob(void)
 {
     pwr_touch_owner_fx_t fx;
     pwr_touch_rx_t rx;
     uint8_t rec[103];
-    uint8_t expected[110];
     int64_t base = 1000000;
 
     adapter_reset();
@@ -1973,21 +2083,6 @@ static void test_record_save_requires_decodable_blob(void)
     memset(&fx, 0, sizeof(fx));
     pwr_touch_record_applied(true, base + 401, &fx);
     CHECK(!fx.persist_record && !fx.persist_erase && pwr_touch_record_blob() == NULL);
-
-    /* A valid record with a refused driver result is still requested first, as the stock does. */
-    record_body(rec, "home", "secret", 6);
-    rx_record(&rx, TOUCH, 3, 5, -40, rec);
-    memset(&fx, 0, sizeof(fx));
-    fake_now_us = base + 600000;
-    pwr_touch_handle_rx(&rx, base + 600000, &fx);
-    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
-    CHECK(pwr_touch_record_blob() == NULL);
-    memset(&fx, 0, sizeof(fx));
-    pwr_touch_record_applied(false, base + 600001, &fx);
-    CHECK(fx.persist_record);
-    expected_record_blob(expected, "home", "secret", 6);
-    CHECK(pwr_touch_record_blob() != NULL &&
-          memcmp(pwr_touch_record_blob(), expected, 110) == 0);
 }
 
 /* Contract: an HTTP contact from the learned address keeps the Touch reachable with no peer and no ESP-NOW link, and
@@ -2023,10 +2118,13 @@ static void test_http_presence_expires_without_peer(void)
     pwr_touch_snapshot(&s, base + 180000000 - 1);
     CHECK(s.reachable);
     memset(&fx, 0, sizeof(fx));
-    step_at(base + 180000000 + 1, &fx);
+    step_at(base + 180000000, &fx); /* Exactly at the 180 s deadline the presence ends. */
     CHECK(fx.publish);
-    pwr_touch_snapshot(&s, base + 180000000 + 1);
+    pwr_touch_snapshot(&s, base + 180000000);
     CHECK(!s.reachable && s.have_http);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 180000001, &fx); /* One more step must not publish again. */
+    CHECK(!fx.publish);
 }
 
 /* Contract: an accepted record that equals the durable record cancels the pending write of a superseded record, so
@@ -2184,11 +2282,11 @@ int main(void)
     RUN(test_action_commit_requires_acceptance);
     RUN(test_http_mapping_failure_learns_nothing);
     RUN(test_record_wait_holds_hello_timeout);
-    RUN(test_record_accept_and_channel);
     RUN(test_status_encoder);
     RUN(test_status_builder_ip_history);
     RUN(test_record_codec);
     RUN(test_adapter_queue_and_retry);
+    RUN(test_adapter_bind_drops_retry);
     RUN(test_adapter_bind_record_and_http);
     RUN(test_record_save_requires_decodable_blob);
     RUN(test_record_cancel_superseded_write);

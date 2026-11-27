@@ -33,6 +33,14 @@ static size_t s_last_len[256];
 static bool s_hold;
 /** Reply bytes that the driver sees as buffered. */
 static size_t s_buffered;
+/** Number of frames that the write log holds. */
+#define UART_STUB_WRITE_LOG 64
+/** Recorded write frames, truncated to eight bytes. */
+static uint8_t s_write_log[UART_STUB_WRITE_LOG][8];
+/** Length of each recorded write frame. */
+static size_t s_write_log_len[UART_STUB_WRITE_LOG];
+/** Number of recorded write frames. */
+static unsigned s_write_log_count;
 uint32_t fake_uart_max_timeout; /* Largest timeout passed to uart_read_bytes. */
 
 /** Returns the inverted byte sum over the header, register, and data. */
@@ -45,6 +53,24 @@ static uint8_t uart_checksum(uint8_t reg, const uint8_t *data, size_t len)
         sum += data[i];
     }
     return (uint8_t)(~sum);
+}
+
+void fake_uart_reset(void)
+{
+    s_read_reg = 0;
+    s_read_valid = false;
+    memset(s_data, 0, sizeof(s_data));
+    memset(s_data_len, 0, sizeof(s_data_len));
+    memset(s_fail, 0, sizeof(s_fail));
+    memset(s_reads, 0, sizeof(s_reads));
+    s_transactions = 0;
+    memset(s_last, 0, sizeof(s_last));
+    memset(s_last_len, 0, sizeof(s_last_len));
+    s_hold = false;
+    s_buffered = 0;
+    s_write_log_count = 0;
+    fake_uart_max_timeout = 0;
+    fake_meter_now_us = 0;
 }
 
 void fake_uart_reply(uint8_t reg, const uint8_t *data, size_t len, int fail)
@@ -76,6 +102,23 @@ size_t fake_uart_last_data(uint8_t reg, uint8_t out[4])
 {
     memcpy(out, s_last[reg], s_last_len[reg]);
     return s_last_len[reg];
+}
+
+unsigned fake_uart_write_frames(void)
+{
+    return s_write_log_count;
+}
+
+size_t fake_uart_write_frame(unsigned i, uint8_t out[8])
+{
+    size_t n; /* Length of the recorded frame. */
+
+    if (i >= s_write_log_count) {
+        return 0;
+    }
+    n = s_write_log_len[i];
+    memcpy(out, s_write_log[i], n);
+    return n;
 }
 
 int64_t esp_timer_get_time(void)
@@ -120,8 +163,14 @@ esp_err_t uart_flush_input(uart_port_t port)
 int uart_write_bytes(uart_port_t port, const void *data, size_t len)
 {
     const uint8_t *p = data; /* Request bytes. */
+    size_t keep = len <= sizeof(s_write_log[0]) ? len : sizeof(s_write_log[0]); /* Bytes the log keeps. */
 
     (void)port;
+    if (s_write_log_count < UART_STUB_WRITE_LOG) {
+        memcpy(s_write_log[s_write_log_count], data, keep);
+        s_write_log_len[s_write_log_count] = keep;
+        s_write_log_count++;
+    }
     s_transactions++;
     if (len == 2 && (p[1] & 0x80u) == 0) {
         s_read_reg = p[1];

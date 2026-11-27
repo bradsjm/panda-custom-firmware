@@ -62,7 +62,6 @@ static void test_gesture_lengths(void)
         {990, PWR_BUTTON_TOGGLE, PWR_BUTTON_NONE},
         {1000, PWR_BUTTON_NONE, PWR_BUTTON_NONE},
         {1990, PWR_BUTTON_NONE, PWR_BUTTON_NONE},
-        {2000, PWR_BUTTON_BIND_HOLD, PWR_BUTTON_NONE},   /* Exactly at the threshold, still held. */
         {2990, PWR_BUTTON_BIND_HOLD, PWR_BUTTON_NONE},
         {10000, PWR_BUTTON_BIND_HOLD, PWR_BUTTON_NONE},  /* The hotspot needs a length over 10 s. */
         {10010, PWR_BUTTON_BIND_HOLD, PWR_BUTTON_HOTSPOT},
@@ -74,6 +73,27 @@ static void test_gesture_lengths(void)
         pwr_button_init(&b, false, 0);
         r = press(&b, 1000, cases[i].ms, 10);
         CHECK(r.first == cases[i].first && r.second == cases[i].second);
+    }
+    {   /* The stock trigger fires while the level is still held, at 2 s and not one millisecond later. A length that
+         * reaches the threshold only on the release sample would fail here. */
+        pwr_button_t b;
+
+        pwr_button_init(&b, false, 0);
+        CHECK(pwr_button_step(&b, true, 1000) == PWR_BUTTON_NONE);
+        CHECK(pwr_button_step(&b, true, 1050) == PWR_BUTTON_NONE); /* Debounced: the press starts at 1000. */
+        CHECK(pwr_button_step(&b, true, 2999) == PWR_BUTTON_NONE); /* One millisecond before the threshold. */
+        CHECK(pwr_button_step(&b, true, 3000) == PWR_BUTTON_BIND_HOLD);
+        CHECK(pwr_button_step(&b, true, 3010) == PWR_BUTTON_NONE); /* Once per press. */
+        CHECK(pwr_button_step(&b, false, 3020) == PWR_BUTTON_NONE); /* Release: the debounce comes first. */
+        CHECK(pwr_button_step(&b, false, 3070) == PWR_BUTTON_NONE); /* No second bind on the release. */
+    }
+    {   /* A release that reaches the threshold before any sample fires it sends its one bind on the release. */
+        pwr_button_t b;
+        press_result_t r;
+
+        pwr_button_init(&b, false, 0);
+        r = press(&b, 1000, 2000, 100);
+        CHECK(r.first == PWR_BUTTON_BIND_HOLD && r.count == 1);
     }
     {   /* The length excludes the debounce delay and does not depend on the sample step. */
         pwr_button_t b;
@@ -88,15 +108,18 @@ static void test_gesture_lengths(void)
     {   /* While held the trigger fires once at 2 s and only the release of a >10 s press acts again. */
         pwr_button_t b;
         int64_t now;
+        int64_t bind_at = -1;
         int bind_count = 0;
 
         pwr_button_init(&b, false, 0);
         for (now = 100; now < 20000; now += 10) {
             if (pwr_button_step(&b, true, now) == PWR_BUTTON_BIND_HOLD) {
                 bind_count++;
+                bind_at = now;
             }
         }
         CHECK(bind_count == 1);
+        CHECK(bind_at == 2100); /* The press starts at 100, so a trigger delayed past the 2 s threshold fails here. */
         CHECK(pwr_button_step(&b, false, 20000) == PWR_BUTTON_NONE);          /* Release starts: debounce first. */
         CHECK(pwr_button_step(&b, false, 20060) == PWR_BUTTON_HOTSPOT);
     }

@@ -219,30 +219,30 @@ static void test_codec_rejects(void)
     CHECK(!pd_relay_decode_snapshot(pkt, len, now, &s, &gen));
     pkt[prog_at + 1] = 1;
 
-    /* A job name above 63 bytes. */
-    size_t job_at = find_tlv(pkt, len, 16);
-    CHECK(job_at != 0);
-    pkt[job_at + 1] = 64;
-    CHECK(!pd_relay_decode_snapshot(pkt, len, now, &s, &gen));
-    pkt[job_at + 1] = (uint8_t)strlen("x.3mf");
+    /*
+     * A job name of 63 bytes fits and one of 64 does not. Both fields are complete and framed, so the job length guard
+     * decides, not the packet bounds check that a longer field on the same packet would trip first.
+     */
+    uint8_t long_job[PD_RELAY_MAX_PKT];
+    memcpy(long_job, pkt, PD_RELAY_HDR_LEN);
+    long_job[PD_RELAY_HDR_LEN] = 1;
+    long_job[PD_RELAY_HDR_LEN + 1] = 1;
+    long_job[PD_RELAY_HDR_LEN + 2] = PD_LINK_LIVE;
+    size_t job_at = PD_RELAY_HDR_LEN + 3;
+    long_job[job_at] = 16;
+    long_job[job_at + 1] = 63;
+    memset(long_job + job_at + 2, 'j', 63);
+    CHECK(pd_relay_decode_snapshot(long_job, job_at + 2 + 63, now, &s, &gen));
+    CHECK(strlen(s.job) == 63);
+    long_job[job_at + 1] = 64;
+    long_job[job_at + 2 + 63] = 'j';
+    CHECK(!pd_relay_decode_snapshot(long_job, job_at + 2 + 64, now, &s, &gen));
 
     /* A packet without LINK. */
     uint8_t no_link[PD_RELAY_MAX_PKT];
     memcpy(no_link, pkt, link_at);
     memcpy(no_link + link_at, pkt + link_at + 3, len - link_at - 3);
     CHECK(!pd_relay_decode_snapshot(no_link, len - 3, now, &s, &gen));
-}
-
-static void test_rank(void)
-{
-    pd_relay_rank_t a = {.rev = 1, .mac = {0, 0, 0, 0, 0, 1}};
-    pd_relay_rank_t b = {.rev = 1, .mac = {0, 0, 0, 0, 0, 2}};
-    pd_relay_rank_t newer = {.rev = 2, .mac = {9, 9, 9, 9, 9, 9}};
-    CHECK(pd_relay_rank_cmp(&a, &b) > 0);
-    CHECK(pd_relay_rank_cmp(&b, &a) < 0);
-    CHECK(pd_relay_rank_cmp(&a, &a) == 0);
-    CHECK(pd_relay_rank_cmp(&newer, &b) > 0);
-    CHECK(pd_relay_rank_cmp(&b, &newer) < 0);
 }
 
 /* Runs the role logic of one device with no peers until it reports DIRECT, or returns false. */
@@ -754,10 +754,12 @@ static void test_codec_rssi(void)
 }
 
 /* Contract: candidate order C is revision, then frozen election RSSI (unknown lowest), then lower
- * MAC; incumbent order I is revision, then lower MAC, and RSSI never takes part. The inputs of C are
- * frozen election scores. Defect caught: RSSI ignored in C, unknown treated as 0 dBm (the best value),
- * or RSSI leaking into I. Covered only here, because the election tests reach the orders through
- * timers and would hide a wrong tie-break. */
+ * MAC; incumbent order I is revision, then lower MAC, and RSSI never takes part. Both comparators are
+ * antisymmetric and equal only for equal keys. The inputs of C are frozen election scores. Defect
+ * caught: RSSI ignored in C, unknown treated as 0 dBm (the best value), a tie that compares unequal,
+ * or RSSI leaking into I. This case is the only test of the revision, unknown-RSSI, and equal-key
+ * branches; test_three_device_order checks only transitivity across distinct RSSI and MAC values, and
+ * the election tests reach the orders through timers and would hide a wrong tie-break. */
 static void test_rank_rssi(void)
 {
     pd_relay_rank_t a = {.rev = 2, .rssi = -60, .mac = {0, 0, 0, 0, 0, 9}};
@@ -768,8 +770,9 @@ static void test_rank_rssi(void)
     a2.mac[5] = 3;
     CHECK(pd_relay_rank_cmp(&a, &b) > 0 && pd_relay_rank_cmp(&b, &a) < 0);
     CHECK(pd_relay_rank_cmp(&b, &unk) > 0 && pd_relay_rank_cmp(&unk, &b) < 0);
-    CHECK(pd_relay_rank_cmp(&a, &old) > 0);
-    CHECK(pd_relay_rank_cmp(&a2, &a) > 0);
+    CHECK(pd_relay_rank_cmp(&a, &old) > 0 && pd_relay_rank_cmp(&old, &a) < 0);
+    CHECK(pd_relay_rank_cmp(&a2, &a) > 0 && pd_relay_rank_cmp(&a, &a2) < 0);
+    CHECK(pd_relay_rank_cmp(&a, &a) == 0);
     /* Order I ignores the RSSI: the lower MAC wins although its RSSI is worse; a revision still dominates. */
     CHECK(pd_relay_incumbent_cmp(&b, &a) > 0 && pd_relay_incumbent_cmp(&a, &b) < 0);
     CHECK(pd_relay_incumbent_cmp(&b, &unk) == 0);
@@ -1607,7 +1610,6 @@ int main(void)
     test_field_age_range();
     test_codec_rejects();
     test_codec_rssi();
-    test_rank();
     test_rank_rssi();
     test_hysteresis_follower();
     test_relay_yield();

@@ -14,6 +14,9 @@
 /** Host clock that esp_timer_get_time returns. Written by the driver-cycle test. */
 extern int64_t fake_meter_now_us;
 
+/** Clears every scripted reply, read counter, hold, transaction count, recorded frame, and the host clock, so each
+ * driver case starts from the same device state and in any run order. */
+void fake_uart_reset(void);
 /** Sets the data bytes that a read of reg returns. fail makes every read of reg time out. */
 void fake_uart_reply(uint8_t reg, const uint8_t *data, size_t len, int fail);
 /** Returns the number of read requests for reg. */
@@ -26,3 +29,7 @@ void fake_uart_hold(bool hold);
 extern uint32_t fake_uart_max_timeout;
 /** Copies the raw data bytes of the latest reply for reg. Returns the byte count. */
 size_t fake_uart_last_data(uint8_t reg, uint8_t out[4]);
+/** Returns the number of frames that uart_write_bytes received since the last fake_uart_reset. */
+unsigned fake_uart_write_frames(void);
+/** Copies recorded frame i, 0-based, up to eight bytes. Returns its length, or 0 when i is out of range. */
+size_t fake_uart_write_frame(unsigned i, uint8_t out[8]);

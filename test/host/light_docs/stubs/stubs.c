@@ -69,6 +69,10 @@ const pd_product_t *pd_product(void)
 
 /** Settings that pd_settings_get returns. */
 static pd_settings_t s_settings;
+/** True when the last pd_settings_update() call ran its mutator. */
+static bool s_update_ran;
+/** Result of the last pd_settings_update() mutator. */
+static bool s_update_accepted;
 /** Number of state touches. */
 static unsigned s_touches;
 /** Number of activity records. */
@@ -78,6 +82,8 @@ static unsigned s_activity;
 void test_settings_set(const pd_settings_t *s)
 {
     s_settings = *s;
+    s_update_ran = false;      /* Each case starts with no recorded mutator decision. */
+    s_update_accepted = false;
 }
 
 void pd_settings_get(pd_settings_t *out)
@@ -115,11 +121,25 @@ esp_err_t pd_settings_update(pd_settings_mutate_fn mutate, void *ctx, bool persi
     }
     err[0] = '\0';
     cand = s_settings;
-    if (!mutate(&cand, ctx, err, err_len)) {
+    s_update_ran = true;
+    s_update_accepted = mutate(&cand, ctx, err, err_len);
+    if (!s_update_accepted) {
         return ESP_ERR_INVALID_ARG;
     }
     s_settings = cand;
     return ESP_OK;
+}
+
+/** Returns true when the last pd_settings_update() call ran the mutator, so a caller can assert its decision. */
+bool test_update_ran(void)
+{
+    return s_update_ran;
+}
+
+/** Returns true when the mutator of the last pd_settings_update() call accepted its candidate. */
+bool test_update_accepted(void)
+{
+    return s_update_accepted;
 }
 
 esp_err_t pd_settings_reset_lighting(void)

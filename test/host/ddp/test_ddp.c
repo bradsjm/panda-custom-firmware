@@ -12,8 +12,9 @@
  *   the parser rejects a valid frame, shifts the pixels, or reports STORED. Without this case, a
  *   broken happy path still passes the reject cases.
  * - test_split_commit: push rule. Without the push flag, after the first packet of a stream,
- *   packets only store their pixels. Defect caught: a per-packet commit that makes a split frame
- *   flicker.
+ *   packets only store their pixels, and the push that ends the frame still holds every earlier
+ *   fragment. Defect caught: a per-packet commit that makes a split frame flicker, or a commit
+ *   that publishes only the newest fragment.
  * - test_pre_push_commit: push rule. Without the push flag, the first packet of a stream
  *   publishes its pixels. Defect caught: a stream whose first packets are never shown until a
  *   push arrives.
@@ -41,14 +42,17 @@
  *   rule that a new stream clears the stored pixels. Defect caught: stale pixels or push_seen
  *   that survive a new stream.
  * - test_generated_input: accepted packets and the buffer bound. An invalid payload is ignored
- *   with no change, the parser must read only the datagram, and it must write only the back
- *   buffer. Random payloads of 0..1500 bytes must never write outside back, and an invalid header
- *   must always return PD_DDP_IGNORED. Defect caught: an out-of-bounds write that the fixed cases
- *   miss, or a missing early reject. The guard areas and the two invariants are stronger than any
- *   fixed packet list.
+ *   with no change, the parser must read only the declared datagram, and it must write only the
+ *   back buffer. Random payloads of 1..1500 bytes are cut to their exact size, so a read past the
+ *   datagram is a sanitizer fault; a generated valid packet must assemble exactly the frame the
+ *   documented rules give, over the whole back buffer and the push flag; and a generated datagram
+ *   shorter than its length field must be ignored without a read past its end. Defect caught: an
+ *   out-of-bounds read or write that the fixed cases miss, a shifted pixel, or a missing early
+ *   reject. The whole-frame model and the per-size buffers are stronger than any fixed packet list.
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "pd_ddp_parse.h"
@@ -62,7 +66,11 @@ static int g_checks, g_fail;
 /* Fill bytes before and after the parser state in the generated-input loop. */
 #define GUARD 32
 /* Iterations of the generated-input loop; sized to keep the test under its 50 ms target with the sanitizers. */
-#define FUZZ_ITERS 30000
+#define FUZZ_ITERS 20000
+/* Iterations of the generated valid-frame loop, each of which compares the whole pixel buffer. */
+#define FRAME_ITERS 4000
+/* Iterations of the generated truncated-datagram loop, each of which must be ignored. */
+#define TRUNC_ITERS 4000
 /* Largest generated payload, in bytes. */
 #define FUZZ_MAX 1500
 /* Fill value of the guard areas. */
@@ -135,26 +143,46 @@ static void test_valid_push(void)
     CHECK(px_is(&rx, 2, 0, 0, 0));
 }
 
-/* Only the packet with the push flag commits once a push was seen. */
+/* Only the packet with the push flag commits once a push was seen, and the commit keeps every fragment. */
 static void test_split_commit(void)
 {
     /* Packet buffer and stream state of this test. */
     uint8_t pkt[PKT_MAX];
     pd_ddp_rx_t rx;
+    /* Payload bytes of the four fragments, distinct so a dropped fragment cannot pass. */
+    static const uint8_t frag0[9] = {0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19};
+    static const uint8_t frag1[9] = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29};
+    static const uint8_t frag2[3] = {0x31, 0x32, 0x33};
+    static const uint8_t frag3[3] = {0x41, 0x42, 0x43};
+    /* Header length of one packet of this test. */
+    size_t h;
+
     pd_ddp_rx_reset(&rx);
     /* First packet: push, pixels 0..2. */
-    CHECK(send_payload(&rx, pkt, 0x41, 0x0B, 1, 0, 9) == PD_DDP_COMMIT);
+    h = put_hdr(pkt, 0x41, 0x0B, 1, 0, (uint16_t)sizeof(frag0));
+    memcpy(pkt + h, frag0, sizeof(frag0));
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag0)) == PD_DDP_COMMIT);
     /* Second packet: no push, pixels 3..5. */
-    CHECK(send_payload(&rx, pkt, 0x40, 0x0B, 1, 9, 9) == PD_DDP_STORED);
-    CHECK(px_is(&rx, 3, 1, 2, 3));
-    CHECK(px_is(&rx, 4, 4, 5, 6));
-    CHECK(px_is(&rx, 5, 7, 8, 9));
+    h = put_hdr(pkt, 0x40, 0x0B, 1, 9, (uint16_t)sizeof(frag1));
+    memcpy(pkt + h, frag1, sizeof(frag1));
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag1)) == PD_DDP_STORED);
     /* Third packet: no push, pixel 6. */
-    CHECK(send_payload(&rx, pkt, 0x40, 0x0B, 1, 18, 3) == PD_DDP_STORED);
-    CHECK(px_is(&rx, 6, 1, 2, 3));
-    /* Fourth packet: push, pixel 7. */
-    CHECK(send_payload(&rx, pkt, 0x41, 0x0B, 1, 21, 3) == PD_DDP_COMMIT);
-    CHECK(px_is(&rx, 7, 1, 2, 3));
+    h = put_hdr(pkt, 0x40, 0x0B, 1, 18, (uint16_t)sizeof(frag2));
+    memcpy(pkt + h, frag2, sizeof(frag2));
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag2)) == PD_DDP_STORED);
+    /* Fourth packet: push, pixel 7. Its commit must publish the whole frame, not only its own pixel. */
+    h = put_hdr(pkt, 0x41, 0x0B, 1, 21, (uint16_t)sizeof(frag3));
+    memcpy(pkt + h, frag3, sizeof(frag3));
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag3)) == PD_DDP_COMMIT);
+    CHECK(px_is(&rx, 0, 0x11, 0x12, 0x13));
+    CHECK(px_is(&rx, 1, 0x14, 0x15, 0x16));
+    CHECK(px_is(&rx, 2, 0x17, 0x18, 0x19));
+    CHECK(px_is(&rx, 3, 0x21, 0x22, 0x23));
+    CHECK(px_is(&rx, 4, 0x24, 0x25, 0x26));
+    CHECK(px_is(&rx, 5, 0x27, 0x28, 0x29));
+    CHECK(px_is(&rx, 6, 0x31, 0x32, 0x33));
+    CHECK(px_is(&rx, 7, 0x41, 0x42, 0x43));
+    CHECK(px_is(&rx, 8, 0, 0, 0));
 }
 
 /* Before the first push, every non-push packet commits. */
@@ -357,31 +385,73 @@ typedef struct {
     uint8_t after[GUARD];  /**< Fill bytes after the parser state. */
 } guarded_rx_t;
 
-/* Generator state of the generated-input loop. */
-static uint32_t g_seed = 0x9E3779B9u;
-
-/* Returns the next pseudo-random 32-bit value. */
-static uint32_t next_rand(void)
+/* Returns true while both guard areas around the parser state keep their fill value. */
+static bool guards_intact(const guarded_rx_t *g)
 {
-    g_seed ^= g_seed << 13;
-    g_seed ^= g_seed >> 17;
-    g_seed ^= g_seed << 5;
-    return g_seed;
+    for (size_t i = 0; i < GUARD; i++) {
+        if (g->before[i] != GUARD_FILL || g->after[i] != GUARD_FILL) {
+            return false;
+        }
+    }
+    return true;
 }
 
-/* Random payloads never write outside the back buffer. Invalid headers are ignored. */
+/* Returns the next pseudo-random 32-bit value and advances the caller's seed. */
+static uint32_t next_rand(uint32_t *seed)
+{
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    return *seed;
+}
+
+/* True when the whole back buffer and the push flag match the documented rules for one accepted
+ * RGB24 packet: pixels [first, end) hold the payload bytes and every other pixel is black. The
+ * model is independent of the parser, so a stray write inside the pixel buffer or a write past its
+ * end that lands on the push flag cannot pass. */
+static bool frame_is(const pd_ddp_rx_t *rx, const uint8_t *data, size_t first, size_t end, bool push)
+{
+    for (size_t i = 0; i < PD_LED_MAX; i++) {
+        /* Expected color of this pixel, black outside the written range. */
+        uint8_t r = 0, g = 0, b = 0;
+
+        if (i >= first && i < end) {
+            /* Data bytes of this pixel inside the payload. */
+            const uint8_t *p = data + (i - first) * 3u;
+
+            r = p[0];
+            g = p[1];
+            b = p[2];
+        }
+        if (!px_is(rx, i, r, g, b)) {
+            return false;
+        }
+    }
+    return rx->push_seen == push;
+}
+
+/* Random payloads never read past their datagram, never write outside the back buffer, a generated
+ * valid frame assembles exactly the documented pixels, and a datagram shorter than its length field
+ * is rejected. */
 static void test_generated_input(void)
 {
     /* Guarded parser state, reused for each iteration. */
     static guarded_rx_t g;
-    /* Payload of the current iteration. */
-    uint8_t buf[FUZZ_MAX];
+    /* Generator seed, local so the loop does not depend on another test's state. */
+    uint32_t seed = 0x9E3779B9u;
 
     for (int it = 0; it < FUZZ_ITERS; it++) {
-        /* Length of this payload. */
-        size_t len = next_rand() % (FUZZ_MAX + 1u);
+        /* Length of this payload: any datagram that clears the fixed header. */
+        size_t len = 1u + next_rand(&seed) % FUZZ_MAX;
+        /* Payload allocated at its declared length, so a read past the datagram is a sanitizer fault. */
+        uint8_t *buf = malloc(len);
+
+        CHECK(buf != NULL);
+        if (buf == NULL) {
+            return;
+        }
         for (size_t i = 0; i < len; i++) {
-            buf[i] = (uint8_t)next_rand();
+            buf[i] = (uint8_t)next_rand(&seed);
         }
         memset(&g, GUARD_FILL, sizeof(g));
         pd_ddp_rx_reset(&g.rx);
@@ -389,14 +459,7 @@ static void test_generated_input(void)
         /* Result of this payload. */
         pd_ddp_result_t r = pd_ddp_rx_packet(&g.rx, buf, len);
 
-        /* True while both guard areas keep their fill value. */
-        bool intact = true;
-        for (size_t i = 0; i < GUARD; i++) {
-            if (g.before[i] != GUARD_FILL || g.after[i] != GUARD_FILL) {
-                intact = false;
-            }
-        }
-        CHECK(intact);
+        CHECK(guards_intact(&g));
 
         /* True when the payload has the fixed header and version 1. */
         bool hdr_ok = len >= 10u && (buf[0] & 0xC0u) == 0x40u;
@@ -407,6 +470,71 @@ static void test_generated_input(void)
             CHECK(!g.rx.push_seen);
             CHECK(all_black(&g.rx));
         }
+        free(buf);
+    }
+
+    for (int it = 0; it < FRAME_ITERS; it++) {
+        /* First pixel of this packet and its pixel count before the clip, so the end often goes past the bar. */
+        size_t first = next_rand(&seed) % PD_LED_MAX;
+        size_t count = 1u + next_rand(&seed) % (PD_LED_MAX + 2u - first);
+        /* True when this packet carries the push flag. */
+        bool push = (next_rand(&seed) & 1u) != 0;
+        /* Data length of this packet in bytes. */
+        size_t len = count * 3u;
+        /* Last pixel that the documented clip writes, exclusive. */
+        size_t end = first + count > PD_LED_MAX ? PD_LED_MAX : first + count;
+        /* Packet buffer with the fixed header and its exact payload. */
+        uint8_t *pkt = malloc(10u + len);
+
+        CHECK(pkt != NULL);
+        if (pkt == NULL) {
+            return;
+        }
+        /* Header length of this packet, always 10 without the timecode flag. */
+        size_t h = put_hdr(pkt, push ? 0x41u : 0x40u, 0x0B, 1, (uint32_t)first * 3u, (uint16_t)len);
+
+        for (size_t i = 0; i < len; i++) {
+            pkt[h + i] = (uint8_t)next_rand(&seed);
+        }
+        memset(&g, GUARD_FILL, sizeof(g));
+        pd_ddp_rx_reset(&g.rx);
+        CHECK(pd_ddp_rx_packet(&g.rx, pkt, h + len) == PD_DDP_COMMIT);
+        CHECK(frame_is(&g.rx, pkt + h, first, end, push));
+        CHECK(guards_intact(&g));
+        free(pkt);
+    }
+
+    for (int it = 0; it < TRUNC_ITERS; it++) {
+        /* First pixel of this packet and its claimed pixel count before the clip. */
+        size_t first = next_rand(&seed) % PD_LED_MAX;
+        size_t count = 1u + next_rand(&seed) % 8u;
+        /* Bytes that the length field claims beyond the datagram, 1..12. */
+        size_t extra = 1u + next_rand(&seed) % 12u;
+        /* Data length of this packet as the header claims it, in bytes. */
+        size_t claimed = count * 3u;
+        /* Payload bytes that the datagram really holds. */
+        size_t held = claimed > extra ? claimed - extra : 0u;
+        /* Datagram buffer of exactly the bytes the parser is told about. */
+        uint8_t *pkt = malloc(10u + held);
+
+        CHECK(pkt != NULL);
+        if (pkt == NULL) {
+            return;
+        }
+        /* Header length of this packet, always 10 without the timecode flag. */
+        size_t h = put_hdr(pkt, 0x41, 0x0B, 1, (uint32_t)first * 3u, (uint16_t)claimed);
+
+        for (size_t i = 0; i < held; i++) {
+            pkt[h + i] = (uint8_t)next_rand(&seed);
+        }
+        memset(&g, GUARD_FILL, sizeof(g));
+        pd_ddp_rx_reset(&g.rx);
+        /* The datagram is shorter than its length field, so the packet is ignored and nothing is read past it. */
+        CHECK(pd_ddp_rx_packet(&g.rx, pkt, h + held) == PD_DDP_IGNORED);
+        CHECK(!g.rx.push_seen);
+        CHECK(all_black(&g.rx));
+        CHECK(guards_intact(&g));
+        free(pkt);
     }
 }
 

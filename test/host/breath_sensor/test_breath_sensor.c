@@ -169,11 +169,6 @@ static void test_ntc_convert_success(void)
     CHECK_NEAR(sample.temperature_33000_c, 54.1666667, 1e-5);
     CHECK_NEAR(sample.temperature_82000_c, 31.6, 1e-5);
     CHECK(sample.conservative_ok);
-    /* Contract: with no known strap the estimate is the hotter reference. 1650 mV of a 3300 mV supply makes
-     * R = Rref, so the 33 kOhm reference gives exactly 54.1666667 C. Defect: an unknown strap takes the colder
-     * 82 kOhm estimate, 31.6 C. Why no stronger test: test_ntc_strap_reference checks only known straps, and this
-     * literal is independent of the second output of the same call. */
-    CHECK_NEAR(sample.conservative_temperature_c, 54.1666667, 1e-5);
     CHECK(sample.table_range == BREATH_TABLE_WITHIN);
 }
 
@@ -181,8 +176,9 @@ static void test_ntc_convert_success(void)
  * Contract: a known strap selects its own reference for the conservative estimate (82 kOhm strap: the 82 kOhm
  * estimate; 33 kOhm strap: the 33 kOhm one), and an unknown strap (0) takes the hotter one. Observed 2026-11-21: on the
  * 82 kOhm board the hotter rule read 49 C in 22.7 C room air, so the 40 C cooldown could never end. Defect: the strap is
- * ignored, or an unknown strap takes the colder estimate. Why no stronger test: test_ntc_convert_success covers only
- * the unknown strap. Expected values: 1650 mV of 3300 mV gives R = Rref, so 31.6 C (82 kOhm) and 54.1666667 C (33 kOhm).
+ * ignored, or an unknown strap takes the colder estimate. Why no stronger test: this is the only case that sets
+ * reference_ohm; test_ntc_convert_success leaves it at 0 and checks the conversion metadata and faults instead.
+ * Expected values: 1650 mV of 3300 mV gives R = Rref, so 31.6 C (82 kOhm) and 54.1666667 C (33 kOhm).
  */
 static void test_ntc_strap_reference(void)
 {

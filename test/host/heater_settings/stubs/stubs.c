@@ -52,6 +52,13 @@ int xSemaphoreGive(SemaphoreHandle_t h)
     return pdTRUE;
 }
 
+// Releases every handle that the previous settings init created, so a restart reuses the pool instead of draining it.
+void stub_mutex_reset(void)
+{
+    memset(s_mutex_held, 0, sizeof(s_mutex_held));
+    s_mutex_n = 0;
+}
+
 static char *s_store[8];      // One value per namespace slot, key "cfg" only.
 static char s_ns[8][16];
 static int s_ns_n;
@@ -101,6 +108,23 @@ const char *fake_nvs_text(const char *ns) {
     for (i = 0; i < s_ns_n; i++) if (!strcmp(s_ns[i], ns)) return s_store[i];
     return NULL;
 }
+
+// Empties the fake flash and its counters, as a blank or erased unit, so a case cannot see a record of another case.
+void fake_nvs_reset(void)
+{
+    int i; // Namespace slot.
+
+    for (i = 0; i < 8; i++) {
+        free(s_store[i]);
+        s_store[i] = NULL;
+        s_ns[i][0] = '\0';
+    }
+    s_ns_n = 0;
+    fake_nvs_fail_write = 0;
+    fake_nvs_writes = 0;
+    fake_nvs_opened_n = 0;
+}
+
 void nvs_close(nvs_handle_t h) { (void)h; }
 
 static int64_t s_now_us;

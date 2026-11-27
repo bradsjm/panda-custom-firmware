@@ -13,10 +13,12 @@ The ready file <state file>.ready holds the TCP port once the server listens. Wi
 to the FIFO, so the test blocks on a notification instead of polling the ready file.
 
 Scenarios:
-  ok        one unrelated credential message, one ping, then ota_fw ok:1; reads the pong and the restart command
+  ok        one unrelated credential message, one ping, then ota_fw ok:1; reads the pong before the result and the
+            restart command after it
   fail      ota_fw ok:0; reads for a restart command, which must not arrive
-  fragment  ota_fw ok:1 split across a text frame and a continuation frame; reads the restart command
-  quiet     one unrelated message and no result; reads for a restart command, which must not arrive
+  fragment  ota_fw ok:1 split across a text frame and a continuation frame, released after the pong; reads the
+            restart command
+  quiet     no message and no result; reads for a restart command, which must not arrive
 """
 import argparse
 import base64
@@ -31,6 +33,9 @@ from pathlib import Path
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # Message with the credentials the stock device sends to a browser. The client must never print it.
 CREDENTIAL = b'{"wifi":{"password":"secret-wifi-pw"},"printer":{"access_code":"secret-access-code"}}'
+# Ping payload the client must answer. The result is withheld until that pong arrives, so a client that sends its
+# restart before it has the result sends that frame first and the fixture records it.
+PING_PAYLOAD = b"stock-ping"
 # Successful upload result of the stock updater.
 RESULT_OK = b'{"response":{"type":"ota_fw","ok":1}}'
 # Failed upload result of the stock updater.
@@ -108,6 +113,7 @@ def read_upload(conn):
         "upload_content_type": headers.get("content-type", ""),
         "content_length": length,
         "upload_bytes": len(body),
+        "upload_hex": body.hex(),
     }
 
 
@@ -135,6 +141,21 @@ def read_frame(conn):
     mask = recv_exact(conn, 4)
     payload = recv_exact(conn, length) if length else b""
     return opcode, bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+
+
+def await_pong(conn, state):
+    """Reads the one frame that answers the ping, and records a restart that arrives before the result."""
+    try:
+        opcode, payload = read_frame(conn)
+    except Exception as exc:  # A closed or stalled connection is a fixture fact, not a crash.
+        state["premature"] = type(exc).__name__
+        return
+    if opcode == OP_PONG and payload == PING_PAYLOAD:
+        state["pong"] = "yes"
+    elif opcode == OP_TEXT and payload == RESTART:
+        state["premature"] = "yes"
+    else:
+        state["premature"] = "other"
 
 
 def collect_client_frames(conn, seconds, state):
@@ -186,19 +207,29 @@ def serve(scenario, state_path, notify=None):
         post.close()
         post = None
         state["unrelated"] = "no"
-        if scenario in ("ok", "quiet"):
+        # The quiet scenario sends nothing: its client may close at its deadline before any send, which would make a
+        # broken pipe look like a protocol error. The ok scenario already proves an unrelated message is ignored.
+        if scenario == "ok":
             send_frame(ws, OP_TEXT, CREDENTIAL)
             state["unrelated"] = "yes"
         if scenario == "ok":
-            send_frame(ws, OP_PING, b"stock-ping")
+            send_frame(ws, OP_PING, PING_PAYLOAD)
+            # The result is released only after the pong, so the restart of a broken client arrives as the first frame.
+            await_pong(ws, state)
             send_frame(ws, OP_TEXT, RESULT_OK)
             collect_client_frames(ws, 3.0, state)
         elif scenario == "fail":
             send_frame(ws, OP_TEXT, RESULT_FAIL)
             collect_client_frames(ws, 2.0, state)
         elif scenario == "fragment":
+            send_frame(ws, OP_PING, PING_PAYLOAD)
+            await_pong(ws, state)
             half = len(RESULT_OK) // 2
             send_frame(ws, OP_TEXT, RESULT_OK[:half], final=False)
+            # A ping between the fragments gates the final fragment: a client that restarts after only the first fragment
+            # sends the restart before the pong, which records premature=yes.
+            send_frame(ws, OP_PING, PING_PAYLOAD)
+            await_pong(ws, state)
             send_frame(ws, OP_CONT, RESULT_OK[half:], final=True)
             collect_client_frames(ws, 2.0, state)
         elif scenario == "quiet":
@@ -214,6 +245,7 @@ def serve(scenario, state_path, notify=None):
         listener.close()
         state.setdefault("reset", "no")
         state.setdefault("pong", "no")
+        state.setdefault("premature", "no")
         lines = [f"{key}={value}" for key, value in sorted(state.items())]
         Path(state_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 

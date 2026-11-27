@@ -5,21 +5,26 @@
 // Host tests for pd_settings.c, pd_settings_codec.c, and pd_printer_settings.c built as a heater product
 // (PD_FAMILY_HEATER).
 //
-// Contract: pd.h "Settings", system contract 7.1, and system contract 10.3. The heater settings document holds the
-// members version, device, wifi, ha, source, printer, and heater, in that order. The source accepts Bambu or none
-// only; a Home Assistant or DDP source is refused. A printer binding applies and reports PD_CHG_PRINTER, a source
-// change reports PD_CHG_SOURCE, a heater patch reports PD_CHG_HEATER, and a plain device, wifi, or ha patch reports
-// only its own core group. The factory defaults take the product descriptor and the shared printer defaults. The
-// stored record of a worst-case record fits the heater bound of 3072 bytes.
+// Contract: pd.h "Settings", system contract 7.1 and 10.3, and "Native settings member" in products/breath/API.md.
+// The heater settings document holds the members version, device, wifi, ha, source, printer, and heater, in that order.
+// The source accepts Bambu or none only; a Home Assistant or DDP source is refused. A printer binding applies and
+// reports PD_CHG_PRINTER, a source change reports PD_CHG_SOURCE, a heater patch reports PD_CHG_HEATER, and a plain
+// device, wifi, or ha patch reports only its own core group. A refused member on either side of the heater boundary
+// keeps the whole record. A stored record with a removed session_h still loads. The complete change-group table names
+// the six groups in one order. A contended writer-lock take runs no mutator. The worst-case record fits the 3072-byte
+// heater bound.
 // Defect: the heater hook refused source and printer as foreign members and ran the heater codec on every root, so a
 // plain device, wifi, or ha patch failed. The heater document emitted no source or printer member, so a binding
 // patch had no effect and its change bits were missing. The shared printer patch ignored a "source" nested inside
-// the printer section, so the heater disconnect payload of amendment U10 changed nothing (U-5). Nothing proved the
-// 3072-byte stored-record bound.
-// Why no stronger test exists: test/host/settings builds only the light and power families. This suite links the real
-// product hooks of products/breath/main/breath_ext.c, so it covers the core dispatch, the atomic validation, the
-// heater document shape, the shared printer settings, and the refusal list together. No device or real flash is
-// available here, so the record bound is proven by serializing a worst-case record, not by an NVS write on hardware.
+// the printer section, so the heater disconnect payload of amendment U10 changed nothing (U-5). A refused member of one
+// section could still commit a valid member of the other, the family change table could lose or reorder a group, and a
+// stored record with a removed session_h could be refused as a whole. Nothing proved the 3072-byte stored-record bound.
+// Why no stronger test exists: test/host/settings builds only the light and power families, and the pure codec suite
+// cannot see the core dispatch, the stored record, or the family change table. This suite links the real product hooks
+// of products/breath/main/breath_ext.c, so it covers the core dispatch, atomic validation across the heater boundary,
+// the document shape, the shared printer settings, the writer lock, and the record bound together. No device or real
+// flash is available here, so the record bound is proven through the fake NVS, not by an NVS write on hardware. Every
+// case starts from a blank fake flash and the factory defaults, so no case depends on the order of the others.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,12 +84,22 @@ void breath_control_capture(breath_snapshot_t *snapshot, pd_printer_snapshot_t *
     memset(relay, 0, sizeof(*relay));
 }
 
-// Simulates a restart: forgets the in-memory record and loads from the fake flash again.
+// Simulates a restart: forgets the in-memory record, releases the mutexes of the previous init, and loads from the
+// fake flash again. The flash keeps its content, so a case that checks persistence reboots in the middle.
 static void reboot(void)
 {
     s_lock = NULL;
     s_dirty = false;
+    stub_mutex_reset();
     CHECK(pd_settings_init() == ESP_OK);
+}
+
+// Starts a case from a blank flash and the factory defaults, whatever the previous case left. Every case that checks a
+// default or an absolute value starts here, so no case depends on the order of the others.
+static void fresh_flash(void)
+{
+    fake_nvs_reset();
+    reboot();
 }
 
 // Applies a patch without a flash write, the way the HA debounce path does.
@@ -114,21 +129,68 @@ static bool root_keys_are(const char *json, const char *const *keys, size_t n)
     return ok;
 }
 
-// Fills a text buffer with the longest value it can hold.
-static void fill_text(char *dst, size_t cap)
+// Fills a text buffer with the longest value it can hold, repeating ch.
+static void fill_from(char *dst, size_t cap, char ch)
 {
     size_t i; // Character index.
 
     for (i = 0; i + 1 < cap; i++) {
-        dst[i] = (char)('a' + (int)(i % 26));
+        dst[i] = ch;
     }
     dst[cap - 1] = '\0';
 }
 
+// Writes n copies of one character into buf and terminates it.
+static void repeat_char(char *buf, size_t n, char ch)
+{
+    size_t i; // Character index.
+
+    for (i = 0; i < n; i++) {
+        buf[i] = ch;
+    }
+    buf[n] = '\0';
+}
+
+// Builds a heater settings document with every text member at its maximum stored length. hostname repeats "h"
+// because a host name accepts letters, digits, and hyphens only; every other text member repeats piece, so a caller
+// passes "x" for plain text and a JSON-escaped quote for a quote that the stored record writes as two bytes.
+static void max_heater_doc(char *doc, size_t cap, const char *piece)
+{
+    static const int lens[11] = {32, 64, 32, 63, 47, 23, 15, 23, 63, 63, 64}; // Longest accepted text per member.
+    char f[12][200]; // Text values of the document: hostname first, then one per entry of lens.
+    int i, k;        // Member index and character index.
+
+    memset(f, 0, sizeof(f));
+    for (k = 0; k < 31; k++) {
+        strcat(f[0], "h");
+    }
+    for (i = 1; i < 12; i++) {
+        for (k = 0; k < lens[i - 1]; k++) {
+            strcat(f[i], piece);
+        }
+    }
+    snprintf(doc, cap,
+             "{\"device\":{\"hostname\":\"%s\"},"
+             "\"wifi\":{\"ssid\":\"%s\",\"password\":\"%s\",\"ap_mode\":\"always\","
+             "\"ap_ssid\":\"%s\",\"ap_password\":\"%s\",\"ap_ip\":\"223.255.255.254\"},"
+             "\"printer\":{\"name\":\"%s\",\"serial\":\"%s\",\"ip\":\"255.255.255.255\","
+             "\"access_code\":\"%s\",\"model\":\"%s\"},"
+             "\"ha\":{\"enabled\":true,\"host\":\"%s\",\"port\":65535,\"user\":\"%s\","
+             "\"password\":\"%s\"},"
+             "\"heater\":{\"target_c\":60,\"filter_trig_c\":120,\"heat_trig_c\":120,"
+             "\"dry\":{\"preset\":\"custom\",\"custom_c\":60,\"custom_h\":99},"
+             "\"classes\":{\"pla\":{\"heat\":true,\"target_c\":60},\"petg\":{\"heat\":true,\"target_c\":60},"
+             "\"tpu\":{\"heat\":true,\"target_c\":60},\"abs\":{\"heat\":true,\"target_c\":60},"
+             "\"asa\":{\"heat\":true,\"target_c\":60},\"pc\":{\"heat\":true,\"target_c\":60},"
+             "\"pa\":{\"heat\":true,\"target_c\":60},\"other\":{\"heat\":true,\"target_c\":60}},"
+             "\"purge_s\":1800,\"filter_life_h\":5000,\"off_chamber_c\":5,\"off_element_c\":-5}}",
+             f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
+}
+
 // Checks the factory defaults and the exact root member set of a heater settings document.
 // Test justification. Contract: products/breath/API.md "Native settings member" and breath_settings.h. Defect that
-// fails the test: a default that differs from the contract (target 55 C, purge 300 s, stored session 8 h, filter life
-// 300 h, schema version 1) or a root member set that differs. No stronger test: this is the only case that checks the
+// fails the test: a default that differs from the contract (target 55 C, purge 300 s, filter life 300 h, schema
+// version 1) or a root member set that differs. No stronger test: this is the only case that checks the
 // factory defaults before any patch. The expected numbers are literals, so a changed production default fails here.
 static void test_defaults(void)
 {
@@ -136,7 +198,7 @@ static void test_defaults(void)
     pd_settings_t s; // Loaded record.
     char *json;      // Serialized document.
 
-    reboot();
+    fresh_flash();
     pd_settings_get(&s);
     CHECK(s.version == 1);
     CHECK(strcmp(s.hostname, "pandabreath") == 0);
@@ -170,15 +232,21 @@ static void test_refused_roots(void)
 {
     static const char *const keys[] = {"light", "pwr", "power", "touch"};
     static const char *const values[] = {"null", "{}", "\"\"", "0", "{\"x\":1}"};
+    uint32_t version;  // Version before the loop.
+    unsigned callbacks; // Change callbacks before the loop.
+    int writes;        // Flash writes before the loop.
     size_t i, j;
 
-    reboot();
+    fresh_flash();
+    version = pd_settings_version();
+    callbacks = g_cb_count;
+    writes = fake_nvs_writes;
     for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         for (j = 0; j < sizeof(values) / sizeof(values[0]); j++) {
             char patch[96];    // Patch with a refused member and a valid change.
             char *before;      // Record before the patch.
             char *after;       // Record after the refused patch.
-            char err[96] = ""; // Refusal text, only checked for presence.
+            char err[96] = ""; // Refusal text: the API promises a text, so only its presence is checked.
             uint32_t mask = 7; // Changed groups, cleared by the call.
             esp_err_t res;     // Result of the patch.
 
@@ -189,12 +257,37 @@ static void test_refused_roots(void)
             CHECK(res == ESP_ERR_INVALID_ARG);
             CHECK(mask == 0);
             CHECK(err[0] != '\0');
+            CHECK(pd_settings_version() == version && g_cb_count == callbacks && fake_nvs_writes == writes);
             after = pd_settings_to_json(true);
             CHECK(before != NULL && after != NULL && strcmp(before, after) == 0);
             free(before);
             free(after);
         }
     }
+}
+
+// Applies a patch that must be refused. The reason buffer is fresh, so an earlier reason cannot satisfy the check, and
+// the exact result, the cleared mask, the version, the callbacks, the flash writes, and the whole record are checked.
+// The API promises an error text, so its presence (not its wording) is asserted.
+static void refused(const char *patch)
+{
+    char err[96] = "";       // Reason of this refusal.
+    char *before;             // Record before the refused patch.
+    char *after;              // Record after the refused patch.
+    uint32_t mask = 7;        // Changed groups, cleared by the call.
+    uint32_t version = pd_settings_version(); // Version before the call.
+    unsigned callbacks = g_cb_count;          // Change callbacks before the call.
+    int writes = fake_nvs_writes;             // Flash writes before the call.
+
+    before = pd_settings_to_json(true);
+    CHECK(before != NULL);
+    CHECK(apply(patch, &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
+    CHECK(mask == 0 && err[0] != '\0');
+    CHECK(pd_settings_version() == version && g_cb_count == callbacks && fake_nvs_writes == writes);
+    after = pd_settings_to_json(true);
+    CHECK(before != NULL && after != NULL && strcmp(before, after) == 0);
+    free(before);
+    free(after);
 }
 
 // Checks that the core device, Wi-Fi, and broker patches still apply and report their change groups.
@@ -204,7 +297,7 @@ static void test_core_patches(void)
     char err[96] = "";   // Validation message.
     pd_settings_t s;     // Record after the patches.
 
-    reboot();
+    fresh_flash();
     CHECK(apply("{\"device\":{\"lang\":\"zh\",\"setup_done\":true}}", &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_DEVICE);
     CHECK(apply("{\"wifi\":{\"ssid\":\"Workshop-2G\",\"password\":\"secret123\"}}", &mask, err, sizeof(err)) == ESP_OK);
@@ -228,24 +321,13 @@ static void test_source_rules(void)
 {
     uint32_t mask = 0;   // Changed groups of the last patch.
     char err[96] = "";   // Validation message.
-    char *before;        // Record before a refused patch.
-    char *after;         // Record after a refused patch.
     pd_settings_t s;     // Record after the patches.
 
-    reboot();
-    before = pd_settings_to_json(true);
-    CHECK(before != NULL);
-    // A patch that names only a refused source must fail and keep the whole record.
-    CHECK(apply("{\"source\":\"ddp\",\"device\":{\"lang\":\"zh\"}}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(mask == 0 && err[0] != '\0');
-    CHECK(apply("{\"source\":\"ha\"}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(mask == 0 && err[0] != '\0');
-    CHECK(apply("{\"source\":\"cloud\"}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(mask == 0 && err[0] != '\0');
-    after = pd_settings_to_json(true);
-    CHECK(before != NULL && after != NULL && strcmp(before, after) == 0);
-    free(before);
-    free(after);
+    fresh_flash();
+    // A patch that names a refused source together with a valid change must fail and keep the whole record.
+    refused("{\"source\":\"ddp\",\"device\":{\"lang\":\"zh\"}}");
+    refused("{\"source\":\"ha\",\"wifi\":{\"ssid\":\"Kept\"}}");
+    refused("{\"source\":\"cloud\",\"heater\":{\"target_c\":41}}");
 
     // Bambu and none both apply and report the source group only.
     CHECK(apply("{\"source\":\"none\"}", &mask, err, sizeof(err)) == ESP_OK);
@@ -258,7 +340,13 @@ static void test_source_rules(void)
     CHECK(s.printer.source == PD_SRC_BAMBU);
 }
 
-// Checks that a printer binding applies, reports PD_CHG_PRINTER, hides the access code, and survives a restart.
+// Checks that a printer binding applies, reports PD_CHG_PRINTER, hides the access code, stores the serial in upper
+// case, and survives a restart.
+// Test justification. Contract: products/breath/API.md shared printer section and pd.h "Settings". Defect that fails
+// the test: a binding that is not stored or not reported, a public export that leaks the access code, an SSDP address
+// update that changes another printer, or a serial that is stored as sent (the MQTT topic is case sensitive). No
+// stronger test: test/host/settings sends only an upper-case serial, so this is the only case that posts a lower-case
+// serial through the shared printer parser and reads the upper-case value back after a reboot.
 static void test_printer_binding(void)
 {
     uint32_t mask = 0;   // Changed groups of the last patch.
@@ -267,7 +355,7 @@ static void test_printer_binding(void)
     pd_settings_t s;     // Record after the patches.
     uint32_t calls;      // Settings change callbacks before the address update.
 
-    reboot();
+    fresh_flash();
     CHECK(apply("{\"printer\":{\"name\":\"X1\",\"serial\":\"01p00a\",\"ip\":\"192.168.1.9\","
                 "\"access_code\":\"12345678\",\"model\":\"X1C\"}}", &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_PRINTER);
@@ -313,7 +401,7 @@ static void test_nested_printer_source(void)
     char err[96] = "";   // Validation message.
     pd_settings_t s;     // Record after the patches.
 
-    reboot();
+    fresh_flash();
     CHECK(apply("{\"printer\":{\"name\":\"X1\",\"serial\":\"01P00A\",\"ip\":\"192.168.1.9\"}}", &mask, err,
                 sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_PRINTER);
@@ -336,16 +424,21 @@ static void test_nested_printer_source(void)
     CHECK(strcmp(s.printer.pr_name, "X2") == 0);
 }
 
-// Checks that a heater patch applies and reports PD_CHG_HEATER, and that a malformed one changes nothing.
+// Checks that a heater patch applies and reports PD_CHG_HEATER, and that a refused member on either side of the
+// heater boundary keeps the whole record.
+// Test justification. Contract: products/breath/API.md "Native settings member" and the shared settings document.
+// Defect that fails the test: the hook commits a valid member of one section before it validates a member of the other,
+// a heater range or section type is accepted, or a refusal changes the mask, version, callbacks, or flash. No stronger
+// test: the pure codec suite checks heater values alone, and test/host/settings builds only the light and power
+// families, so only this suite sends a mixed core and heater patch through the real heater hook. The expected
+// masks and values are literals.
 static void test_heater_patch(void)
 {
     uint32_t mask = 0;   // Changed groups of the last patch.
     char err[96] = "";   // Validation message.
-    char *before;        // Record before a refused patch.
-    char *after;         // Record after a refused patch.
     pd_settings_t s;     // Record after the patches.
 
-    reboot();
+    fresh_flash();
     CHECK(apply("{\"heater\":{\"target_c\":50,\"filter_trig_c\":45,\"heat_trig_c\":80,\"purge_s\":120,"
                 "\"filter_life_h\":400,\"off_chamber_c\":-2.5,\"off_element_c\":1.5,"
                 "\"dry\":{\"preset\":\"petg\",\"custom_c\":58,\"custom_h\":20},"
@@ -364,106 +457,98 @@ static void test_heater_patch(void)
     CHECK(!s.heater.classes[BREATH_CLASS_ABS].heat);
     CHECK(s.heater.classes[BREATH_CLASS_ABS].target_c == 50);
 
-    // A malformed heater member or value is refused and leaves the whole record.
-    before = pd_settings_to_json(true);
-    CHECK(before != NULL);
-    CHECK(apply("{\"heater\":{\"target_c\":61}}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(mask == 0 && err[0] != '\0');
-    CHECK(apply("{\"heater\":{\"unknown\":1}}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(mask == 0 && err[0] != '\0');
-    CHECK(apply("{\"heater\":\"x\"}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(mask == 0 && err[0] != '\0');
-    after = pd_settings_to_json(true);
-    CHECK(before != NULL && after != NULL && strcmp(before, after) == 0);
-    free(before);
-    free(after);
+    // A refused member of either section keeps the whole record: the heater range and section type, the core version
+    // and device value, the shared printer value, and the HA host rule, each beside a valid member of the other
+    // section. An unknown heater member is refused by the pure codec suite and is not repeated here.
+    refused("{\"heater\":{\"target_c\":61},\"device\":{\"lang\":\"zh\"}}");
+    refused("{\"heater\":\"x\",\"source\":\"none\"}");
+    refused("{\"version\":2,\"heater\":{\"target_c\":45}}");
+    refused("{\"device\":{\"hostname\":\"bad name\"},\"heater\":{\"target_c\":45}}");
+    refused("{\"printer\":{\"ip\":\"nope\"},\"heater\":{\"target_c\":45}}");
+    refused("{\"ha\":{\"enabled\":true},\"heater\":{\"target_c\":45}}");
 }
 
-// Checks a bad version and bad core values: each is refused and nothing changes.
-static void test_bad_core_values(void)
-{
-    uint32_t mask = 0; // Changed groups, cleared by the call.
-    char err[96] = ""; // Validation message.
-    char *before;      // Record before the rejected patch.
-    char *after;       // Record after the rejected patch.
-
-    reboot();
-    CHECK(apply("{\"version\":2}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(apply("{\"version\":1,\"device\":{\"lang\":\"en\"}}", &mask, err, sizeof(err)) == ESP_OK);
-    before = pd_settings_to_json(true);
-    CHECK(before != NULL);
-    CHECK(apply("{\"device\":{\"hostname\":\"bad name\"}}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(apply("{\"ha\":{\"enabled\":true}}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    // The shared printer section keeps its light-family strictness.
-    CHECK(apply("{\"printer\":{\"ip\":\"nope\"}}", &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    after = pd_settings_to_json(true);
-    CHECK(before != NULL && after != NULL && strcmp(before, after) == 0);
-    free(before);
-    free(after);
-}
-
-// Checks that the whole stored record of a worst-case heater settings object fits the 3072-byte heater bound.
+// Checks the record that production code writes and loads for a worst-case heater settings object.
+// Test justification. Contract: products/breath/API.md "Native settings member": the heater record limit is 3072
+// bytes. Defect that fails the test: a record that grows past the documented bound, a text member that is lost or
+// truncated through the store, or an escape that the writer does not account for. No stronger test: no device flash is
+// available here, so the production save and load through the fake NVS is the strongest check. The bound is the literal
+// 3072 of the API document. Every text member repeats one character, so a member that is dropped or swapped fails the
+// exact comparison.
 static void test_record_bound(void)
 {
-    pd_settings_t s; // Worst-case record.
-    char *text;      // Serialized stored record.
-    int i;           // Class index.
+    char doc[9000];   // Worst-case settings document.
+    char want[65];    // One expected text value.
+    pd_settings_t s;  // Loaded record.
+    const char *rec;  // Stored record text.
+    size_t plain_len; // Stored record length of the plain document.
 
-    CHECK(PD_RECORD_MAX == 3072);
-    pd_settings_defaults(&s);
-    fill_text(s.hostname, sizeof(s.hostname));
-    strcpy(s.lang, "zh");
-    s.setup_done = true;
-    fill_text(s.sta_ssid, sizeof(s.sta_ssid));
-    fill_text(s.sta_pass, sizeof(s.sta_pass));
-    s.ap_mode = PD_AP_ALWAYS;
-    fill_text(s.ap_ssid, sizeof(s.ap_ssid));
-    fill_text(s.ap_pass, sizeof(s.ap_pass));
-    strcpy(s.ap_ip, "255.255.255.255");
-    s.printer.source = PD_SRC_NONE;
-    fill_text(s.printer.pr_name, sizeof(s.printer.pr_name));
-    fill_text(s.printer.pr_serial, sizeof(s.printer.pr_serial));
-    strcpy(s.printer.pr_ip, "255.255.255.255");
-    fill_text(s.printer.pr_code, sizeof(s.printer.pr_code));
-    fill_text(s.printer.pr_model, sizeof(s.printer.pr_model));
-    s.printer.auto_address = false;
-    s.ha_enabled = true;
-    fill_text(s.ha_host, sizeof(s.ha_host));
-    s.ha_port = 65535;
-    fill_text(s.ha_user, sizeof(s.ha_user));
-    fill_text(s.ha_pass, sizeof(s.ha_pass));
-    s.ha_discovery = false;
-    s.heater.target_c = BREATH_TARGET_MAX_C;
-    s.heater.filter_trig_c = BREATH_TRIGGER_MAX_C;
-    s.heater.heat_trig_c = BREATH_TRIGGER_MAX_C;
-    s.heater.dry.preset = BREATH_DRY_CUSTOM;
-    s.heater.dry.custom_c = BREATH_DRY_CUSTOM_MAX_C;
-    s.heater.dry.custom_h = BREATH_DRY_CUSTOM_MAX_H;
-    for (i = 0; i < BREATH_MATERIAL_CLASS_COUNT; i++) {
-        s.heater.classes[i].heat = true;
-        s.heater.classes[i].target_c = BREATH_CLASS_TARGET_MAX_C;
-    }
-    s.heater.purge_s = BREATH_PURGE_MAX_S;
-    s.heater.filter_life_h = BREATH_FILTER_LIFE_MAX_H;
-    s.heater.off_chamber_c = (float)BREATH_SENSOR_OFFSET_MAX_C;
-    s.heater.off_element_c = (float)BREATH_SENSOR_OFFSET_MIN_C;
-    text = serialize_record(&s);
-    CHECK(text != NULL);
-    CHECK(text != NULL && strlen(text) < 3072u);
-    if (text != NULL) {
-        printf("worst-case stored record: %zu bytes (limit %d)\n", strlen(text), PD_RECORD_MAX);
-    }
-    free(text);
+    fresh_flash();
+    // Plain text first: every text member at its maximum length, saved and loaded by production code.
+    max_heater_doc(doc, sizeof(doc), "x");
+    CHECK(pd_settings_apply_json(doc, strlen(doc), true, NULL, NULL, 0) == ESP_OK);
+    rec = fake_nvs_text("psfw");
+    CHECK(rec != NULL);
+    plain_len = rec != NULL ? strlen(rec) : 0;
+    printf("worst-case stored record: %zu bytes (limit 3072)\n", plain_len);
+    CHECK(plain_len < 3072u);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(strcmp(s.hostname, "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh") == 0);
+    repeat_char(want, 32, 'x'); CHECK(strcmp(s.sta_ssid, want) == 0);
+    repeat_char(want, 64, 'x'); CHECK(strcmp(s.sta_pass, want) == 0);
+    repeat_char(want, 32, 'x'); CHECK(strcmp(s.ap_ssid, want) == 0);
+    repeat_char(want, 63, 'x'); CHECK(strcmp(s.ap_pass, want) == 0);
+    CHECK(strcmp(s.ap_ip, "223.255.255.254") == 0 && s.ap_mode == PD_AP_ALWAYS);
+    repeat_char(want, 47, 'x'); CHECK(strcmp(s.printer.pr_name, want) == 0);
+    repeat_char(want, 23, 'X'); CHECK(strcmp(s.printer.pr_serial, want) == 0); /* The stored serial is upper case. */
+    CHECK(strcmp(s.printer.pr_ip, "255.255.255.255") == 0);
+    repeat_char(want, 15, 'x'); CHECK(strcmp(s.printer.pr_code, want) == 0);
+    repeat_char(want, 23, 'x'); CHECK(strcmp(s.printer.pr_model, want) == 0);
+    CHECK(s.ha_enabled && s.ha_port == 65535);
+    repeat_char(want, 63, 'x'); CHECK(strcmp(s.ha_host, want) == 0);
+    repeat_char(want, 63, 'x'); CHECK(strcmp(s.ha_user, want) == 0);
+    repeat_char(want, 64, 'x'); CHECK(strcmp(s.ha_pass, want) == 0);
+    CHECK(s.heater.target_c == 60 && s.heater.purge_s == 1800 && s.heater.filter_life_h == 5000);
+
+    // The worst case escapes every text character as two stored bytes. The record must stay under the same bound and
+    // must be longer than the plain record, so the escapes really reach the stored text.
+    max_heater_doc(doc, sizeof(doc), "\\\"");
+    CHECK(pd_settings_apply_json(doc, strlen(doc), true, NULL, NULL, 0) == ESP_OK);
+    rec = fake_nvs_text("psfw");
+    CHECK(rec != NULL);
+    printf("escaped stored record: %zu bytes\n", rec != NULL ? strlen(rec) : 0);
+    CHECK(rec != NULL && strlen(rec) < 3072u);
+    CHECK(rec != NULL && strlen(rec) > plain_len);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(strcmp(s.hostname, "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh") == 0);
+    repeat_char(want, 32, '"'); CHECK(strcmp(s.sta_ssid, want) == 0);
+    repeat_char(want, 64, '"'); CHECK(strcmp(s.sta_pass, want) == 0);
+    repeat_char(want, 32, '"'); CHECK(strcmp(s.ap_ssid, want) == 0);
+    repeat_char(want, 63, '"'); CHECK(strcmp(s.ap_pass, want) == 0);
+    repeat_char(want, 47, '"'); CHECK(strcmp(s.printer.pr_name, want) == 0);
+    repeat_char(want, 23, '"'); CHECK(strcmp(s.printer.pr_serial, want) == 0);
+    repeat_char(want, 15, '"'); CHECK(strcmp(s.printer.pr_code, want) == 0);
+    repeat_char(want, 23, '"'); CHECK(strcmp(s.printer.pr_model, want) == 0);
+    repeat_char(want, 63, '"'); CHECK(strcmp(s.ha_host, want) == 0);
+    repeat_char(want, 63, '"'); CHECK(strcmp(s.ha_user, want) == 0);
+    repeat_char(want, 64, '"'); CHECK(strcmp(s.ha_pass, want) == 0);
+    CHECK(s.heater.target_c == 60 && s.heater.off_chamber_c == 5.0f && s.heater.off_element_c == -5.0f);
 }
 
 // A stored record with a removed session_h member still loads, and the other stored settings apply. A whole-record
 // refusal here would drop the stored settings and fall back to defaults.
+// Test justification. Contract: products/breath/API.md "Native settings member": the removed session limit is skipped
+// on load. Defect that fails the test: the boot load path refuses the whole record, so Wi-Fi, printer, and heater
+// settings fall back to defaults. No stronger test: the pure codec rows vary the value but do not run the real
+// extension hook and boot load path, which only this suite links.
 static void test_stored_session_h_load(void)
 {
     nvs_handle_t h;  // Fake flash handle.
     pd_settings_t s; // Loaded record.
 
-    reboot();
+    fresh_flash();
     CHECK(nvs_open("psfw", NVS_READWRITE, &h) == ESP_OK);
     CHECK(nvs_set_str(h, "cfg", "{\"version\":1,\"heater\":{\"session_h\":10,\"target_c\":41}}") == ESP_OK);
     nvs_close(h);
@@ -477,11 +562,15 @@ static void test_stored_session_h_load(void)
 // commits a typed change without reporting its group. No stronger test: the real contention is between the HTTP task
 // and a flash write on hardware; here the test holds the writer lock directly and the counting mutex stub fails the
 // zero-wait take.
+// Number of mutate_target calls, so a refused update can prove that the mutator never ran.
+static unsigned g_mutate_calls;
+
 static bool mutate_target(pd_settings_t *cand, void *ctx, char *err, size_t err_len)
 {
     (void)ctx;
     (void)err;
     (void)err_len;
+    g_mutate_calls++;
     cand->heater.target_c = 41;
     return true;
 }
@@ -493,70 +582,51 @@ static void test_try_update_while_writer_lock_held(void)
     char *after;        // Record after the contended update.
     pd_settings_t s;    // Loaded record.
 
-    reboot();
+    fresh_flash();
     CHECK(apply("{\"heater\":{\"target_c\":45}}", &mask, NULL, 0) == ESP_OK);
     before = pd_settings_to_json(true);
     CHECK(before != NULL);
     CHECK(xSemaphoreTake(s_wr, 0) == pdTRUE);
     mask = 7;
+    g_mutate_calls = 0;
     CHECK(pd_settings_try_update(mutate_target, NULL, &mask) == ESP_ERR_TIMEOUT);
     CHECK(mask == 0);
+    CHECK(g_mutate_calls == 0); // A contended update must not run the mutator at all.
     after = pd_settings_to_json(true);
     CHECK(after != NULL && strcmp(before, after) == 0);
     free(after);
     CHECK(xSemaphoreGive(s_wr) == pdTRUE);
     mask = 0;
     CHECK(pd_settings_try_update(mutate_target, NULL, &mask) == ESP_OK);
+    CHECK(g_mutate_calls == 1);
     CHECK(mask == (1u << 8));
     pd_settings_get(&s);
     CHECK(s.heater.target_c == 41);
     free(before);
 }
 
-// Test justification. Contract: pd_ext.h "pd_ext_change_groups()". Defect that fails the test: a family table that
-// omits a bit the settings codec reports, names a group the API does not, or reports a changed group for an unchanged
-// section. No stronger test: the table is the single mapping from a change bit to a response name, and no other suite
-// reads it.
-static size_t names_of(uint32_t mask, const char **out, size_t max)
-{
-    const pd_ext_change_group_t *groups; // Family change-group table.
-    size_t count = 0;                    // Table rows.
-    size_t n = 0;                        // Names written.
-
-    groups = pd_ext_change_groups(&count);
-    if (groups == NULL) {
-        return 0;
-    }
-    for (size_t i = 0; i < count && n < max; i++) {
-        if ((mask & groups[i].mask) != 0) {
-            out[n++] = groups[i].name;
-        }
-    }
-    return n;
-}
-
+// Checks the complete change-group table of the heater family.
+// Test justification. Contract: pd_ext.h "pd_ext_change_groups()": the heater family names the six changed settings
+// groups. Defect that fails the test: a table that omits a bit the settings codec reports, names a group the API does
+// not, or lists the groups in another order. No stronger test: the table is the single mapping from a change bit to a
+// response name, and no other suite reads it. The expected masks and names are literals; the HTTP response assembly
+// that loops over this table lives in pd_web.c and is not covered here.
 static void test_change_group_table(void)
 {
-    const char *names[8]; // Changed group names.
-    size_t n;             // Number of names.
-    uint32_t mask = 0;    // Changed groups.
+    static const uint32_t masks[] = {1u, 2u, 4u, 8u, 16u, 256u}; // PD_CHG_DEVICE .. PD_CHG_HEATER.
+    static const char *const names[] = {"device", "wifi", "source", "printer", "ha", "heater"};
+    const pd_ext_change_group_t *groups; // Family change-group table.
+    size_t count = 0;                    // Number of table rows.
+    size_t i;                            // Row index.
 
     reboot();
-    /* A loaded record may already hold 41, so the test first moves the target away from it. */
-    CHECK(apply("{\"heater\":{\"target_c\":42}}", &mask, NULL, 0) == ESP_OK);
-    CHECK(mask == PD_CHG_HEATER);
-    mask = 0;
-    CHECK(apply("{\"heater\":{\"target_c\":41}}", &mask, NULL, 0) == ESP_OK);
-    n = names_of(mask, names, 8);
-    CHECK(n == 1u);
-    CHECK(n == 1u && strcmp(names[0], "heater") == 0);
-
-    mask = 0;
-    CHECK(apply("{\"printer\":{\"name\":\"P2S\",\"serial\":\"01P00A0000000ZZ\",\"ip\":\"192.168.1.77\","
-                "\"access_code\":\"12345678\",\"model\":\"P1S\"}}", &mask, NULL, 0) == ESP_OK);
-    n = names_of(mask, names, 8);
-    CHECK(n == 1u);
-    CHECK(n == 1u && strcmp(names[0], "printer") == 0);
+    groups = pd_ext_change_groups(&count);
+    CHECK(groups != NULL);
+    CHECK(count == sizeof(masks) / sizeof(masks[0]));
+    for (i = 0; groups != NULL && i < count && i < sizeof(masks) / sizeof(masks[0]); i++) {
+        CHECK(groups[i].mask == masks[i]);
+        CHECK(strcmp(groups[i].name, names[i]) == 0);
+    }
 }
 
 int main(void)
@@ -568,7 +638,6 @@ int main(void)
     test_printer_binding();
     test_nested_printer_source();
     test_heater_patch();
-    test_bad_core_values();
     test_record_bound();
     test_stored_session_h_load();
     test_try_update_while_writer_lock_held();

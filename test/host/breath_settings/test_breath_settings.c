@@ -5,22 +5,22 @@
 /*
  * Host tests for products/breath/main/breath_settings.c.
  *
- * Contract under test: system contract 7.1 and API.md "Native settings member". The suite covers every documented
- * member and range boundary, refusal of foreign members and wrong scalar types, the refusal of a native session_h
- * member, the skip of a stored session_h on the load path, all-or-nothing patching, migration clamps, JSON
- * round-trip to one canonical model, per-field change bits that ignore struct padding, and the 3072-byte record
- * bound.
+ * Contract under test: system contract 7.1 and "Native settings member" in products/breath/API.md. The codec parses
+ * every documented heater member and its range, refuses a foreign member and a wrong scalar type, refuses a removed
+ * session_h member in the plain, wrapped, and mixed forms, skips a stored session_h on the tolerant load path whatever
+ * its value, patches all-or-nothing, clamps a migration, serializes one canonical document whose heater object fits
+ * inside the 3072-byte record limit, and reports per-field change bits that ignore struct padding.
  *
- * Defect it detects: a member that accepts an out-of-range or fractional value, a foreign member that is silently
- * ignored, a native session_h member that is accepted, a stored record with a session_h that is refused as a whole
- * and loses every other setting, a patch that changes part of the candidate before it fails, a field missing from
- * the document, a migration that leaves a refused value, a change report that depends on struct padding, or a
- * worst-case document larger than the NVS record limit.
+ * Defect it detects: a member that accepts an out-of-range or fractional value; a foreign member that is silently
+ * ignored; a native session_h member that is accepted; a stored record with a session_h that is refused as a whole so
+ * every other setting is lost; a patch that changes part of the candidate before it fails; a field missing from the
+ * document; a migration that leaves a refused value; a change report that depends on struct padding; or a heater
+ * object larger than the record can hold.
  *
- * Why no stronger test covers it: the codec is pure, so this suite is the strongest check of its behavior. The
- * core settings record writer and the HTTP body limit are adapter behavior owned by the core suites; the record
- * bound is covered by the core heater settings suite; the load path is the only consumer of the tolerant variant,
- * so this unit test is its direct check.
+ * Why no stronger test covers it: the codec is pure and breath_settings_patch() is the only heater validation path, so
+ * the refusal and load rows here are the direct check of its decisions. test/host/heater_settings adds the integration
+ * evidence that the real extension hook selects the tolerant load variant at boot and that the complete settings record
+ * stays under 3072 bytes; it cannot vary the codec member values or see the candidate after a refusal.
  */
 #include <math.h>
 #include <stdbool.h>
@@ -196,6 +196,52 @@ static void test_patch_all_fields(void)
     (void)cls;
 }
 
+/** Fills a refusal baseline with distinct valid values, so a refused patch that writes any member shows up. */
+static void refusal_baseline(breath_settings_t *s)
+{
+    int i;
+
+    breath_settings_defaults(s);
+    s->target_c = 47;
+    s->filter_trig_c = 25;
+    s->heat_trig_c = 65;
+    s->dry.preset = BREATH_DRY_CUSTOM;
+    s->dry.custom_c = 48;
+    s->dry.custom_h = 7;
+    for (i = 0; i < BREATH_MATERIAL_CLASS_COUNT; i++) {
+        s->classes[i].heat = (i % 2) == 0;
+        s->classes[i].target_c = (int8_t)(31 + i);
+    }
+    s->purge_s = 61;
+    s->filter_life_h = 719;
+    s->off_chamber_c = 1.25f;
+    s->off_element_c = -2.5f;
+}
+
+/** Returns true when every semantic member of a and b holds the same value. Padding is not compared. */
+static bool same_record(const breath_settings_t *a, const breath_settings_t *b)
+{
+    int i;
+
+    if (a->version != b->version || a->target_c != b->target_c || a->filter_trig_c != b->filter_trig_c ||
+        a->heat_trig_c != b->heat_trig_c || a->dry.preset != b->dry.preset || a->dry.custom_c != b->dry.custom_c ||
+        a->dry.custom_h != b->dry.custom_h || a->purge_s != b->purge_s || a->filter_life_h != b->filter_life_h ||
+        a->off_chamber_c != b->off_chamber_c || a->off_element_c != b->off_element_c) {
+        return false;
+    }
+    for (i = 0; i < BREATH_MATERIAL_CLASS_COUNT; i++) {
+        if (a->classes[i].heat != b->classes[i].heat || a->classes[i].target_c != b->classes[i].target_c) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Contract: every member range, name, and type of the native heater member is refused as a whole, and a removed
+ * session_h member is refused in the plain, wrapped, and mixed forms. Defect: a refused patch writes a member before it
+ * fails, or accepts a value outside the documented range or a removed member. Why no stronger test: the codec is pure,
+ * so this suite is the only place where the candidate after a refusal is visible. Every row starts from a baseline that
+ * differs from every patch value, so a partial write to any member fails the comparison. */
 static void test_patch_refuses_ranges(void)
 {
     static const char *const bad[] = {
@@ -207,24 +253,32 @@ static void test_patch_refuses_ranges(void)
         "{\"dry\":{\"preset\":\"abs\"}}", "{\"dry\":{\"preset\":1}}",
         "{\"classes\":{\"pla\":{\"target_c\":29}}}", "{\"classes\":{\"pla\":{\"target_c\":61}}}",
         "{\"classes\":{\"nope\":{\"heat\":true}}}", "{\"classes\":{\"pla\":{\"heat\":1}}}",
-        "{\"purge_s\":-1}", "{\"purge_s\":1801}", "{\"session_h\":0}", "{\"session_h\":25}",
+        "{\"purge_s\":-1}", "{\"purge_s\":1801}", "{\"session_h\":12}",
+        "{\"heater\":{\"session_h\":8}}", "{\"target_c\":50,\"session_h\":12}",
         "{\"filter_life_h\":0}", "{\"filter_life_h\":5001}",
         "{\"off_chamber_c\":-5.01}", "{\"off_chamber_c\":5.01}",
         "{\"off_element_c\":-5.01}", "{\"off_element_c\":5.01}",
         "{\"target_c\":\"45\"}", "{\"target_c\":true}", "{\"target_c\":null}",
         "{\"work_on\":true}", "{\"unknown\":1}", "{\"dry\":{\"extra\":1}}",
-        "{\"classes\":{\"pla\":{\"extra\":1}}}", "[]", "{\"target_c\":45,\"session_h\":0}",
+        "{\"classes\":{\"pla\":{\"extra\":1}}}", "[]",
+        "{\"target_c\":50,\"purge_s\":-1}",
     };
-    size_t i; /* Case index. */
+    breath_settings_t base; /* Baseline that every row must leave untouched. */
+    size_t i;               /* Case index. */
 
+    refusal_baseline(&base);
     for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         breath_settings_t s; /* Candidate, reset for each case. */
-        breath_settings_defaults(&s);
+
+        s = base;
         if (patch_json(&s, bad[i])) {
             printf("accepted bad case: %s\n", bad[i]);
+            CHECK(0);
         }
-        CHECK(!patch_json(&s, bad[i]));
-        CHECK(s.target_c == 55); /* A refused patch changes nothing. */
+        if (!same_record(&s, &base)) {
+            printf("refused case changed the record: %s\n", bad[i]);
+        }
+        CHECK(same_record(&s, &base));
     }
 }
 
@@ -241,83 +295,37 @@ static void test_patch_wrapper_and_read_only(void)
     CHECK(!patch_json(&s, "{\"heater\":{\"printer\":{}}}"));
 }
 
-/* Contract: session_h is not a settings member. A native patch that carries it is refused as an unknown member and
- * changes nothing. Defect: a removed session limit that a client can still write. Why no stronger test: the codec is
- * pure; the native route returns the same refusal through the core settings apply path. */
-static void test_patch_session_h_refused(void)
-{
-    breath_settings_t s;      /* Candidate. */
-    cJSON *root;              /* Patch document. */
-    char err[128] = {0};      /* Refusal message. */
-
-    breath_settings_defaults(&s);
-    s.target_c = 42;
-    root = parse("{\"session_h\":12}");
-    CHECK(root != NULL);
-    CHECK(!breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 42); /* A refused patch changes nothing. */
-    cJSON_Delete(root);
-
-    err[0] = '\0';
-    root = parse("{\"target_c\":50,\"session_h\":9}");
-    CHECK(root != NULL);
-    CHECK(!breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 42);
-    cJSON_Delete(root);
-
-    root = parse("{\"heater\":{\"session_h\":8}}");
-    CHECK(root != NULL);
-    CHECK(!breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 42);
-    cJSON_Delete(root);
-
-    root = parse("{\"target_c\":50}");
-    CHECK(root != NULL);
-    CHECK(breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 50);
-    cJSON_Delete(root);
-}
-
-/* Contract: a stored record that contains a session_h still loads, and every other member applies. Defect: the whole
- * record is refused, so the load falls back to factory defaults and loses Wi-Fi, printer, and heater settings. Why no
- * stronger test: the load path is the only consumer of breath_settings_patch_load, so this unit test is its direct
- * check. */
+/* Contract: a stored record that contains a removed session_h loads through the tolerant variant whatever its value,
+ * and a record without it loads in the same way. Defect: the whole record is refused, so the load falls back to factory
+ * defaults and loses Wi-Fi, printer, and heater settings. Why no stronger test: the boot path in
+ * test/host/heater_settings runs one legacy record through the real extension hook; this pure case varies the member
+ * value and the ordinary record beside it, and only this case calls the tolerant variant directly. Every row expects
+ * literal values that differ from the factory defaults, so a refusal cannot satisfy them. */
 static void test_patch_session_h_load(void)
 {
-    breath_settings_t s; /* Candidate record. */
-    cJSON *root;         /* Stored record member. */
-    char err[128] = {0}; /* Refusal message. */
+    static const struct {
+        const char *stored; /* Stored heater object. */
+        int target_c;       /* Expected target after the load. */
+        int purge_s;        /* Expected purge time after the load. */
+    } rows[] = {
+        {"{\"session_h\":12,\"target_c\":50,\"purge_s\":90}", 50, 90},
+        {"{\"session_h\":25,\"target_c\":45,\"purge_s\":120}", 45, 120},
+        {"{\"target_c\":45,\"purge_s\":150}", 45, 150},
+    };
+    size_t i; /* Row index. */
 
-    breath_settings_defaults(&s);
-    root = parse("{\"session_h\":12,\"target_c\":50}");
-    CHECK(root != NULL);
-    CHECK(breath_settings_patch_load(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 50);
-    cJSON_Delete(root);
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        breath_settings_t s;  /* Candidate record. */
+        cJSON *root;          /* Stored record object. */
+        char err[128] = {0};  /* Refusal message. */
 
-    /* The strict native path refuses the same document and changes nothing. */
-    breath_settings_defaults(&s);
-    root = parse("{\"session_h\":12,\"target_c\":50}");
-    CHECK(root != NULL);
-    CHECK(!breath_settings_patch(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 55);
-    cJSON_Delete(root);
-
-    /* A stored session_h of any value is skipped, because the member no longer exists. */
-    breath_settings_defaults(&s);
-    root = parse("{\"session_h\":25,\"target_c\":45}");
-    CHECK(root != NULL);
-    CHECK(breath_settings_patch_load(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 45);
-    cJSON_Delete(root);
-
-    /* A stored record without session_h loads like a native patch. */
-    breath_settings_defaults(&s);
-    root = parse("{\"target_c\":45}");
-    CHECK(root != NULL);
-    CHECK(breath_settings_patch_load(&s, root, err, sizeof(err)));
-    CHECK(s.target_c == 45);
-    cJSON_Delete(root);
+        breath_settings_defaults(&s);
+        root = parse(rows[i].stored);
+        CHECK(root != NULL);
+        CHECK(breath_settings_patch_load(&s, root, err, sizeof(err)));
+        CHECK(s.target_c == rows[i].target_c && s.purge_s == rows[i].purge_s);
+        cJSON_Delete(root);
+    }
 }
 
 static void test_json_round_trip(void)
@@ -414,7 +422,6 @@ int main(void)
     RUN(test_patch_all_fields);
     RUN(test_patch_refuses_ranges);
     RUN(test_patch_wrapper_and_read_only);
-    RUN(test_patch_session_h_refused);
     RUN(test_patch_session_h_load);
     RUN(test_json_round_trip);
     RUN(test_diff);

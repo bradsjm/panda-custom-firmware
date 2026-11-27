@@ -11,9 +11,10 @@ import { afterAll, afterEach, beforeEach, expect, jest, test } from 'bun:test';
 const realMatchMedia = globalThis.matchMedia;
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
 /* A static import would load the store, which reads matchMedia at load, before the stub above exists. */
-const { deviceCfg, deviceState, info, log, logAdd, reach } = await import('../store');
+const { deviceCfg, deviceState, info, log, logAdd, reach, seenAt } = await import('../store');
 
-/* saved: the shared signals before any test. The live callbacks and the reconnect loads change all of them. */
+/* saved: the shared signals before any test. The live callbacks and the reconnect loads change all of them, and every state
+ * commit writes seenAt too. */
 const saved = {
   cfg: deviceCfg.value,
   state: deviceState.value,
@@ -21,12 +22,12 @@ const saved = {
   log: log.value,
   logAdd: logAdd.value,
   reach: reach.value,
+  seenAt: seenAt.value,
 };
 
 const realFetch = globalThis.fetch;
 const realWebSocket = globalThis.WebSocket;
 const realLocation = globalThis.location;
-const realImmediate = globalThis.setImmediate;
 
 /* socks: every fake socket that startLive opened, in order. */
 let socks = [];
@@ -36,11 +37,6 @@ class FakeSocket {
     socks.push(this);
   }
   close() {}
-}
-
-/* Lets pending promises and native body reads settle without the fake clock. */
-async function settle() {
-  for (let i = 0; i < 20; i++) await new Promise(r => realImmediate(r));
 }
 
 beforeEach(() => {
@@ -60,6 +56,7 @@ afterEach(() => {
   log.value = saved.log;
   logAdd.value = saved.logAdd;
   reach.value = saved.reach;
+  seenAt.value = saved.seenAt;
 });
 afterAll(() => {
   if (realMatchMedia === undefined) delete globalThis.matchMedia;
@@ -67,6 +64,7 @@ afterAll(() => {
 });
 
 test('a silent socket starts polling without onclose', async () => {
+  /* stateGets: the number of /api/state requests, so a test that never starts the poll cannot pass. */
   let stateGets = 0;
   globalThis.fetch = async path => {
     if (path === '/api/state') stateGets++;
@@ -76,36 +74,69 @@ test('a silent socket starts polling without onclose', async () => {
   startLive();
   socks[0].onopen();
   socks[0].onmessage({ data: JSON.stringify({ type: 'state', marker: 'ws', log_seq: 0 }) });
-  await settle();
+  /* A live socket does not poll: the request starts only when the watchdog sees 12 s of silence, at its 16 s tick. */
   expect(stateGets).toBe(0);
   jest.advanceTimersByTime(16000);
-  await settle();
-  expect(stateGets).toBeGreaterThanOrEqual(1);
+  expect(stateGets).toBe(1);
+  /* The reply, not the request, is the state the page shows; the store write is the event that ends the wait. */
+  await until(deviceState, v => v !== null && v.marker === 'poll');
+  expect(deviceState.value.marker).toBe('poll');
 });
 
-test('a slow poll reply does not replace WebSocket state', async () => {
-  let release;
-  const held = new Promise(r => {
-    release = r;
+/* Resolves when one store signal holds a value that passes the check, so the tests wait for the store write itself. */
+function until(sig, ok) {
+  return new Promise(r => {
+    /* stop: the subscription, released once the value arrives. */
+    const stop = sig.subscribe(v => {
+      if (ok(v)) {
+        queueMicrotask(() => stop());
+        r();
+      }
+    });
   });
+}
+
+test('a slow poll reply does not replace WebSocket state', async () => {
+  /* pollHeld: the body of the poll reply, released by releasePoll; armed: set once the poll reply is released, so only the
+   * reloads that the finished poll issues return the reload markers; stateGets: the number of /api/state requests, so a test
+   * that never starts the poll cannot pass. */
+  let releasePoll;
+  const pollHeld = new Promise(r => {
+    releasePoll = r;
+  });
+  let armed = false;
+  let stateGets = 0;
   globalThis.fetch = async path => {
     if (path === '/api/state') {
-      await held;
+      stateGets++;
+      await pollHeld;
       return new Response(JSON.stringify({ marker: 'poll-late', log_seq: 0 }), { status: 200 });
     }
+    /* The document reloads that the poll issues after its state guard, which only a finished poll reaches. */
+    if (armed && path === '/api/info') return new Response(JSON.stringify({ reload: 'info' }), { status: 200 });
+    if (armed && path === '/api/settings') return new Response(JSON.stringify({ reload: 'cfg' }), { status: 200 });
     return new Response('{}', { status: 200 });
   };
-  const { startLive } = await import('../api/live?l20');
+  const { setReach, startLive } = await import('../api/live?l20');
   startLive();
-  /* A close starts polling; the held reply stays pending. */
+  /* A close starts polling; the poll reply stays held. */
   socks[0].onclose();
+  expect(stateGets).toBe(1);
   jest.advanceTimersByTime(1300);
   expect(socks.length).toBe(2);
   socks[1].onopen();
   socks[1].onmessage({ data: JSON.stringify({ type: 'state', marker: 'ws-new', log_seq: 0 }) });
   expect(deviceState.value.marker).toBe('ws-new');
-  release();
-  await settle();
+  /* An unreachable report makes the end of the poll reload both device documents; the test waits until the store holds both
+   * reloads, which the poll writes only after its state guard. */
+  setReach(false);
+  const reloaded = Promise.all([
+    until(info, v => v && v.reload === 'info'),
+    until(deviceCfg, v => v && v.reload === 'cfg'),
+  ]);
+  armed = true;
+  releasePoll();
+  await reloaded;
   expect(deviceState.value.marker).toBe('ws-new');
 });
 

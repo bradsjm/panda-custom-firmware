@@ -5,14 +5,16 @@
 // Host tests for the light output pipeline in pd_light.c: the pixel mapping, the gamma and
 // brightness pass, and the shared current budget of the ring and the logo.
 //
-// Contract: source_pixel() maps the bar and the ring as its comment states, and the mapping
-// reaches the strip. main_output() scales one frame with gamma, brightness, gain, and reverse.
-// One current budget covers the ring and the logo, and a logo strip that failed at boot draws
-// none: the ring keeps the whole budget.
+// Contract: source_pixel() maps the bar and the ring as its comment states, and main_output()
+// applies that map with the configured reverse flag before the strip write. main_output() scales one
+// frame with gamma, brightness, gain, and reverse, and a dim music glow stays lit through that pass.
+// One current budget covers the ring and the logo, and a logo strip that failed at boot draws none:
+// the ring keeps the whole budget.
 //
-// Defect that makes it fail: a changed ring or bar mapping, a gamma or brightness pass that
-// misses the master or profile scale, or a current limit that counts the rendered logo frame even
-// with no logo strip, so the ring dims for a logo that is off.
+// Defect that makes it fail: a changed ring or bar mapping, a mapping the output pass drops or
+// applies twice, a gamma or brightness pass that misses the master or profile scale, or a current
+// limit that counts the rendered logo frame even with no logo strip, so the ring dims for a logo
+// that is off.
 //
 // Why no other suite covers it: no other host suite builds pd_light.c. Its output functions are
 // static, so this file includes pd_light.c directly. The policy (pd_light_logic.c) is tested in
@@ -133,52 +135,161 @@ static int run(const char *name, void (*fn)(void)) {
 static const int64_t k_now = 100000000; // 100 s.
 
 // ---------------------------------------------------------------------------------------------
-// Pixel mapping of source_pixel().
+// Pixel mapping of source_pixel(), and its use in the output pass.
 // ---------------------------------------------------------------------------------------------
 
-static void test_source_pixel_bar(void) {
-    // A bar maps i to i, or to n-1-i when reversed.
-    static const size_t fwd[25] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 };
-    static const size_t rev[25] = { 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 };
+// One mapping row: the product, its pixel count, the reverse flag, and the physical-to-logical map.
+typedef struct {
+    const pd_product_t *product;
+    size_t count;
+    bool reverse;
+    const size_t *want;
+} map_row_t;
 
-    pd_product_set(&k_bar);
-    for (size_t i = 0; i < 25; i++) {
-        CHECK(source_pixel(i, 25, false) == fwd[i]);
-        CHECK(source_pixel(i, 25, true) == rev[i]);
+// A bar maps i to i, or to n-1-i when reversed.
+static const size_t k_bar_fwd[25] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 };
+static const size_t k_bar_rev[25] = { 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 };
+
+// A ring keeps physical 0 at the top and runs logical pixels clockwise: physical i shows logical
+// (n-i) % n. A reversed ring shows logical i on physical i.
+static const size_t k_ring_fwd[12] = { 0, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 };
+static const size_t k_ring_rev[12] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
+
+// Every product and direction of the map. Contract: source_pixel() returns the logical pixel of a
+// physical position, for both geometry kinds and both directions of the reverse setting. Defect: a
+// ring run anti-clockwise, a reversed bar or ring that keeps the default order, or a count that shifts
+// the wrap of the ring. The output case below proves that the map reaches the strip; this case pins
+// all four rows, which that one cannot.
+static const map_row_t k_maps[] = {
+    { &k_bar, 25, false, k_bar_fwd },
+    { &k_bar, 25, true, k_bar_rev },
+    { &k_ring, 12, false, k_ring_fwd },
+    { &k_ring, 12, true, k_ring_rev },
+};
+
+static void test_source_pixel_map(void) {
+    for (size_t r = 0; r < sizeof(k_maps) / sizeof(k_maps[0]); r++) {
+        pd_product_set(k_maps[r].product);
+        for (size_t i = 0; i < k_maps[r].count; i++) {
+            CHECK(source_pixel(i, k_maps[r].count, k_maps[r].reverse) == k_maps[r].want[i]);
+        }
     }
 }
 
-static void test_source_pixel_ring(void) {
-    // A ring keeps physical 0 at the top and runs logical pixels clockwise: physical i shows logical (n-i) % n.
-    // A reversed ring shows logical i on physical i.
-    static const size_t fwd[12] = { 0, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 };
-    static const size_t rev[12] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
-
-    pd_product_set(&k_ring);
-    for (size_t i = 0; i < 12; i++) {
-        CHECK(source_pixel(i, 12, false) == fwd[i]);
-        CHECK(source_pixel(i, 12, true) == rev[i]);
-    }
-}
-
-// The mapping reaches the strip: logical pixel 1 of a ring lands on physical pixel 11.
-static void test_ring_write_order(void) {
-    static struct led_strip_t ring;
+// The mapping reaches the strip in both directions. Contract: main_output() looks each output pixel up
+// through source_pixel() with the reverse flag of the settings, so the physical strip shows the logical
+// frame. It does that in the stream branch and in the profile branch, so both are driven here. Defect: a
+// mapping this pass drops (the frame keeps its logical order) or applies twice (it rotates back). Two lit
+// pixels of different colors pin the direction of the rotation, which one pixel cannot. test_source_pixel_map
+// checks the table only, so a map that never reaches the output passes it.
+static void test_output_mapping(void) {
     pd_light_plan_t plan = { .kind = PD_PLAN_PROFILE, .brightness = 100, .gain = 255 };
+    // A received DDP frame: display values scaled by the master brightness alone, so 100 percent is exact.
+    pd_light_plan_t stream = { .kind = PD_PLAN_STREAM, .brightness = 100, .gain = 255 };
     pd_fx_frame_t f;
+    static struct led_strip_t strip;
 
+    // A ring at 12 pixels: logical 1 and 2 land on physical 11 and 10.
     pd_product_set(&k_ring);
     base_settings(&s_cfg, 12);
-    s_strip = &ring;
+    s_strip = &strip;
     s_tx_count = 0;
     s_clear_tail = false;
     memset(&f, 0, sizeof(f));
     f.count = 12;
     f.px[1].r = 255;
+    f.px[2].g = 255;
     main_output(&plan, &f, 255, &s_main_lit);
     strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, false, &s_clear_tail);
     for (int i = 0; i < 12; i++) {
-        CHECK(ring.px[i][0] == (i == 11 ? 255 : 0));
+        CHECK(strip.px[i][0] == (i == 11 ? 255 : 0));
+        CHECK(strip.px[i][1] == (i == 10 ? 255 : 0));
+    }
+
+    // A reversed bar at 25 pixels: logical 2 and 22 land on physical 22 and 2.
+    pd_product_set(&k_bar);
+    base_settings(&s_cfg, 25);
+    s_cfg.light.reverse = true;
+    s_strip = &strip;
+    s_tx_count = 0;
+    memset(&f, 0, sizeof(f));
+    f.count = 25;
+    f.px[2].r = 255;
+    f.px[22].b = 255;
+    main_output(&plan, &f, 255, &s_main_lit);
+    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, false, &s_clear_tail);
+    for (int i = 0; i < 25; i++) {
+        CHECK(strip.px[i][0] == (i == 22 ? 255 : 0));
+        CHECK(strip.px[i][2] == (i == 2 ? 255 : 0));
+    }
+
+    // The same reversed bar on a stream plan: logical 2 and 22 land on physical 22 and 2 there too.
+    s_strip = &strip;
+    s_tx_count = 0;
+    memset(&f, 0, sizeof(f));
+    f.count = 25;
+    f.px[2].r = 255;
+    f.px[22].g = 255;
+    main_output(&stream, &f, 255, &s_main_lit);
+    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, false, &s_clear_tail);
+    for (int i = 0; i < 25; i++) {
+        CHECK(strip.px[i][0] == (i == 22 ? 255 : 0));
+        CHECK(strip.px[i][1] == (i == 2 ? 255 : 0));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gamma, brightness, and gain of main_output().
+// ---------------------------------------------------------------------------------------------
+
+// Contract: main_output() scales one frame with gamma, master brightness, profile brightness, and gain,
+// per channel, and a dim glow keeps a nonzero value after that pass. Defect: a dropped gamma, master, or
+// profile scale, a dropped gain, or integer rounding that blacks out the smallest lit channel. No other test
+// reads the scaled output: test_output_mapping uses full-scale channels, which every one of those stages
+// leaves at 255, so a missing stage still passes it.
+static void test_main_scale(void) {
+    static pd_fx_frame_t f;
+    pd_fx_frame_t lit;
+
+    pd_product_set(&k_bar);
+    base_settings(&s_cfg, 25);
+
+    // 50 percent master and 50 percent profile brightness, then a 128/255 gain: mul = 31/255.
+    // The gamma table gives 128 -> 56, 64 -> 12, and 255 -> 255, so the literal output is 7, 1, and 31.
+    {
+        pd_light_plan_t plan = { .kind = PD_PLAN_PROFILE, .brightness = 50, .gain = 128 };
+
+        s_cfg.light.brightness = 50;
+        memset(&f, 0, sizeof(f));
+        f.count = 2;
+        f.px[0].r = 128;
+        f.px[0].g = 64;
+        f.px[0].b = 255;
+        f.px[1].g = 255;
+        f.px[1].b = 128;
+        main_output(&plan, &f, 255, &lit);
+        CHECK(lit.px[0].r == 7 && lit.px[0].g == 1 && lit.px[0].b == 31);
+        CHECK(lit.px[1].r == 0 && lit.px[1].g == 31 && lit.px[1].b == 7);
+    }
+
+    // The music glow of pd_fx_music() at 50 percent master brightness: gamma(35) = 3 and gamma(51) = 7,
+    // so mul = 127/255 rounds them to 1 and 3 instead of black. Defect: a pipeline that blacks out the glow.
+    // The master brightness is set here so this case does not depend on the case above.
+    {
+        pd_light_plan_t plan = { .kind = PD_PLAN_MUSIC, .brightness = 100, .gain = 255 };
+
+        s_cfg.light.brightness = 50;
+        memset(&f, 0, sizeof(f));
+        f.count = 25;
+        for (size_t i = 0; i < 25; i++) {
+            f.px[i].r = 0;
+            f.px[i].g = 35;
+            f.px[i].b = 51;
+        }
+        main_output(&plan, &f, 255, &lit);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(lit.px[i].r == 0 && lit.px[i].g == 1 && lit.px[i].b == 3);
+        }
     }
 }
 
@@ -234,9 +345,9 @@ static void test_logo_budget(void) {
 int main(void) {
     int failed = 0;
 
-    failed += run("source_pixel bar", test_source_pixel_bar);
-    failed += run("source_pixel ring", test_source_pixel_ring);
-    failed += run("ring write order", test_ring_write_order);
+    failed += run("source pixel map", test_source_pixel_map);
+    failed += run("output mapping", test_output_mapping);
+    failed += run("main scale", test_main_scale);
     failed += run("logo budget", test_logo_budget);
     if (failed) {
         printf("%d light test(s) failed\n", failed);

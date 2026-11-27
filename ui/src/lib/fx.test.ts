@@ -56,6 +56,11 @@ test('strobe uses the firmware flash period and 60 ms lit time', () => {
   expect(fxFrame(prof('strobe', { speed: 100 }), 0, 1, -1, 0.2)).toEqual([[0, 0, 0]]);
   /* 60 ms into the flash is dark: the comparison is strict. */
   expect(fxFrame(prof('strobe', { speed: 100 }), 0, 1, -1, 0.12)).toEqual([[0, 0, 0]]);
+  /* 333 ms is the last dark millisecond before the flash repeats, 375 ms is 41 ms into the second flash and lit, 400 ms is
+   * 66 ms into it and dark again. The flash repeats instead of staying dark after the first one. */
+  expect(fxFrame(prof('strobe', { speed: 100 }), 0, 1, -1, 0.666)).toEqual([[0, 0, 0]]);
+  expect(fxFrame(prof('strobe', { speed: 100 }), 0, 1, -1, 0.75)).toEqual([[255, 255, 255]]);
+  expect(fxFrame(prof('strobe', { speed: 100 }), 0, 1, -1, 0.8)).toEqual([[0, 0, 0]]);
 });
 
 test('fill blends the Q8 boundary pixel with the rest color', () => {

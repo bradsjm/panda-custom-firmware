@@ -9,8 +9,8 @@
  * suite loads minimal V1.0.4 fixtures and checks the generated stock settings and status documents, the unsupported
  * reply envelope, and the frozen member types against the canonical settings model.
  *
- * Defect it detects: a generated snapshot with the wrong key, type, or polarity, a member value that does not match
- * the canonical settings record, or an unsupported reply that claims success.
+ * Defect it detects: a generated snapshot with a missing required stock member, the wrong key, type, or polarity, a
+ * member value that does not match the canonical settings record, or an unsupported reply that claims success.
  *
  * Why no stronger test covers it: the renderer is pure; the WebSocket framing, legacy socket table, and live push
  * rate are adapter behavior of the shared web server. Fixtures are minimal extracts, never the stock image. The
@@ -114,12 +114,27 @@ static void base_snapshot(breath_snapshot_t *s)
     s->filter.persist_ok = true;
 }
 
+/*
+ * Contract: the live stock settings document, from the extended renderer that the stock route uses, carries every
+ * member of the pinned writable fixture with its type and value, the canonical settings values, the stock sensor
+ * status of both channels, the rounded chamber temperature, and the latched-fault member only while a fault is
+ * latched. Only the latched-fault member may be absent while no fault is latched. Defect: a required stock member that
+ * the document drops, a member that renders another settings field, a member of the wrong type or value, a sensor
+ * status with the wrong polarity, a chamber temperature that is truncated instead of rounded, or a latched-fault
+ * member that appears while healthy or is dropped while latched. Why no stronger test: the renderer is pure and the
+ * fixture is the pinned stock UI evidence; the route that returns the document is the shared web server.
+ */
 static void test_settings_snapshot(void)
 {
     breath_settings_t settings;  /* Canonical settings. */
     breath_snapshot_t snapshot;  /* Runtime state. */
-    cJSON *root = cJSON_CreateObject(); /* Document. */
+    cJSON *root = cJSON_CreateObject(); /* Document with the canonical settings. */
+    cJSON *fixture;              /* Pinned stock member list. */
+    cJSON *out;                  /* Document compared with the fixture. */
     const cJSON *obj;            /* Settings section. */
+    const cJSON *in_obj;         /* Fixture settings. */
+    const cJSON *out_obj;        /* Generated settings. */
+    const cJSON *item = NULL;    /* Iterated fixture member. */
 
     breath_settings_defaults(&settings);
     settings.target_c = 45;
@@ -129,6 +144,7 @@ static void test_settings_snapshot(void)
     settings.dry.custom_c = 50;
     settings.dry.custom_h = 8;
     base_snapshot(&snapshot);
+    snapshot.chamber.c = 38.6; /* Rounds to 39; a truncation renders 38. */
     snapshot.mode = BREATH_MODE_ON;
     snapshot.dry.running = true;
     snapshot.dry.have_left = true;
@@ -136,7 +152,7 @@ static void test_settings_snapshot(void)
     snapshot.element.fault = BREATH_NTC_FAULT_SHORT;
     snapshot.chamber.fault = BREATH_NTC_FAULT_OPEN;
     CHECK(root != NULL);
-    CHECK(breath_legacy_settings_json(root, &settings, &snapshot));
+    CHECK(breath_legacy_settings_json_ex(root, &settings, &snapshot, "en", "1.0.0"));
     obj = member(root, "settings");
     CHECK(cJSON_IsObject(obj));
     CHECK(int_is(obj, "set_temp", 45));
@@ -156,23 +172,62 @@ static void test_settings_snapshot(void)
     CHECK(int_is(obj, "printer_type", 1));
     CHECK(int_is(obj, "ptc_sensor_status", 1));
     CHECK(int_is(obj, "warehouse_sensor_status", 2));
-    CHECK(int_is(obj, "warehouse_temper", 38));
-    CHECK(member(obj, "language") == NULL);      /* Core language is not in this frozen struct. */
-    CHECK(member(obj, "fw_version") == NULL);    /* App version is not a pure constant. */
-    CHECK(member(obj, "ptc_heater_status") == NULL);
+    CHECK(int_is(obj, "warehouse_temper", 39)); /* 38.6 C rounds; a truncation renders 38. */
+    CHECK(member(obj, "ptc_heater_status") == NULL); /* No fault latched: stock raises an alarm on this member. */
     snapshot.fault.latched = true;
     snapshot.fault.code = BREATH_FAULT_SENSOR_OPEN;
     {
         cJSON *latched = cJSON_CreateObject(); /* Fresh document for the latched snapshot. */
         CHECK(latched != NULL);
-        CHECK(breath_legacy_settings_json(latched, &settings, &snapshot));
+        CHECK(breath_legacy_settings_json_ex(latched, &settings, &snapshot, "en", "1.0.0"));
         CHECK(int_is(member(latched, "settings"), "ptc_heater_status", 1));
         cJSON_Delete(latched);
     }
-    CHECK(breath_legacy_settings_json(NULL, &settings, &snapshot) == false);
-    CHECK(breath_legacy_settings_json(root, NULL, &snapshot) == false);
-    CHECK(breath_legacy_settings_json(root, &settings, NULL) == false);
+    CHECK(breath_legacy_settings_json_ex(NULL, &settings, &snapshot, "en", "1.0.0") == false);
+    CHECK(breath_legacy_settings_json_ex(root, NULL, &snapshot, "en", "1.0.0") == false);
+    CHECK(breath_legacy_settings_json_ex(root, &settings, NULL, "en", "1.0.0") == false);
     cJSON_Delete(root);
+
+    /* Every member of the pinned stock fixture must come back with its type and value. */
+    fixture = load("stock_settings_writable.json");
+    out = cJSON_CreateObject();
+    CHECK(fixture != NULL);
+    CHECK(out != NULL);
+    base_snapshot(&snapshot);
+    snapshot.mode = BREATH_MODE_ON;
+    snapshot.dry.running = true;
+    snapshot.dry.have_left = true;
+    snapshot.dry.left_s = 28800;
+    snapshot.chamber.c = 38.0; /* Matches the fixture warehouse_temper of 38. */
+    CHECK(breath_legacy_settings_json_ex(out, &settings, &snapshot, "zh", "V1.0.4"));
+    in_obj = member(fixture, "settings");
+    out_obj = member(out, "settings");
+    CHECK(cJSON_IsObject(in_obj));
+    CHECK(cJSON_IsObject(out_obj));
+    cJSON_ArrayForEach(item, in_obj) {
+        const cJSON *mine = member(out_obj, item->string); /* Generated member. */
+        bool optional_gap;                                 /* True only for the member this document may omit. */
+
+        /* The fixture carries ptc_heater_status 0, but the renderer omits that member while no fault is latched and
+         * nothing else may be missing. */
+        optional_gap = strcmp(item->string, "ptc_heater_status") == 0;
+        if (mine == NULL && !optional_gap) {
+            printf("missing required member: %s\n", item->string);
+        }
+        CHECK(mine != NULL || optional_gap);
+        if (mine == NULL) {
+            continue;
+        }
+        CHECK((int)mine->type == (int)item->type);
+        if (cJSON_IsNumber(item) && cJSON_IsNumber(mine)) {
+            CHECK(mine->valuedouble == item->valuedouble);
+        }
+        if (cJSON_IsBool(item)) {
+            CHECK(cJSON_IsTrue(mine) == cJSON_IsTrue(item));
+        }
+    }
+    cJSON_Delete(out);
+    cJSON_Delete(fixture);
 }
 
 static void test_status_snapshot(void)
@@ -215,86 +270,32 @@ static void test_status_snapshot(void)
     cJSON_Delete(root);
 }
 
-static void test_fixture_type_round_trip(void)
-{
-    cJSON *fixture = load("stock_settings_writable.json"); /* Extracted stock types. */
-    cJSON *out = cJSON_CreateObject();                    /* Generated snapshot. */
-    breath_settings_t settings;                           /* Canonical model. */
-    breath_snapshot_t snapshot;                           /* Runtime state. */
-    const cJSON *in_obj;                                  /* Fixture settings. */
-    const cJSON *out_obj;                                 /* Generated settings. */
-    const cJSON *item = NULL;                             /* Iterated fixture member. */
-
-    CHECK(fixture != NULL);
-    CHECK(out != NULL);
-    breath_settings_defaults(&settings);
-    settings.target_c = 45;
-    settings.filter_trig_c = 35;
-    settings.heat_trig_c = 75;
-    settings.dry.preset = BREATH_DRY_CUSTOM;
-    settings.dry.custom_c = 50;
-    settings.dry.custom_h = 8;
-    base_snapshot(&snapshot);
-    snapshot.mode = BREATH_MODE_ON;
-    snapshot.dry.running = true;
-    snapshot.dry.have_left = true;
-    snapshot.dry.left_s = 28800;
-    snapshot.chamber.c = 38.0;
-    CHECK(breath_legacy_settings_json(out, &settings, &snapshot));
-    in_obj = member(fixture, "settings");
-    out_obj = member(out, "settings");
-    CHECK(cJSON_IsObject(in_obj));
-    CHECK(cJSON_IsObject(out_obj));
-    cJSON_ArrayForEach(item, in_obj) {
-        const cJSON *mine = member(out_obj, item->string); /* Generated member. */
-
-        if (mine == NULL) {
-            continue; /* Documented gaps: language, fw_version, and an absent status key. */
-        }
-        CHECK((int)mine->type == (int)item->type);
-        if (cJSON_IsNumber(item) && cJSON_IsNumber(mine)) {
-            CHECK(mine->valuedouble == item->valuedouble);
-        }
-        if (cJSON_IsBool(item)) {
-            CHECK(cJSON_IsTrue(mine) == cJSON_IsTrue(item));
-        }
-    }
-    cJSON_Delete(out);
-    cJSON_Delete(fixture);
-}
-
-/* Contract: the stock writes that this firmware does not serve are refused as a whole frame with no side effect.
- * Defect: an unsupported write was range-checked and partially applied, or an unsupported frame answered the hello
- * document as if it succeeded. Why no stronger test: the reply envelope is pure; the route that returns it is
- * covered by the devserver mock and the build, and the stock UI is not available here. */
+/*
+ * Contract: the reply for an unsupported root is {"response":{"type":"<root>","ok":false}} and its type echoes the
+ * root that was refused, so the stock client never reads a success for a write this firmware does not serve. Defect: a
+ * reply that reports ok true, or one that names a different root than the frame it refuses. Why no stronger test: the
+ * renderer is pure and takes the root name as an argument, so no call to it can observe a dispatch side effect; the
+ * route that refuses the whole frame is breath_web.c, which needs the ESP web server and is not host-linkable, and the
+ * stock UI is not available here.
+ */
 static void test_unsupported_envelope(void)
 {
-    cJSON *reply = cJSON_CreateObject(); /* Reply root. */
-    const cJSON *response;               /* Envelope. */
+    static const char *const refused[2] = {"settings", "wifi"}; /* Roots this firmware does not serve. */
+    unsigned i;                                                 /* Refused-root index. */
 
-    CHECK(reply != NULL);
-    CHECK(breath_legacy_unsupported_json(reply, "settings"));
-    response = member(reply, "response");
-    CHECK(cJSON_IsObject(response));
-    CHECK(cJSON_IsString(member(response, "type")));
-    CHECK(strcmp(member(response, "type")->valuestring, "settings") == 0);
-    CHECK(cJSON_IsFalse(member(response, "ok")));
-    cJSON_Delete(reply);
-}
+    for (i = 0; i < 2u; i++) {
+        cJSON *reply = cJSON_CreateObject(); /* Reply root. */
+        const cJSON *response;               /* Envelope. */
 
-static void test_unsupported_root(void)
-{
-    cJSON *root = cJSON_CreateObject(); /* Reply root. */
-    const cJSON *response;              /* Envelope. */
-
-    CHECK(root != NULL);
-    CHECK(breath_legacy_unsupported_json(root, "wifi"));
-    response = member(root, "response");
-    CHECK(cJSON_IsObject(response));
-    CHECK(cJSON_IsString(member(response, "type")));
-    CHECK(strcmp(member(response, "type")->valuestring, "wifi") == 0);
-    CHECK(cJSON_IsFalse(member(response, "ok")));
-    cJSON_Delete(root);
+        CHECK(reply != NULL);
+        CHECK(breath_legacy_unsupported_json(reply, refused[i]));
+        response = member(reply, "response");
+        CHECK(cJSON_IsObject(response));
+        CHECK(cJSON_IsString(member(response, "type")));
+        CHECK(strcmp(member(response, "type")->valuestring, refused[i]) == 0);
+        CHECK(cJSON_IsFalse(member(response, "ok")));
+        cJSON_Delete(reply);
+    }
 }
 
 static void test_language_and_version(void)
@@ -321,9 +322,7 @@ int main(int argc, char **argv)
     g_fixtures = argv[1];
     RUN(test_settings_snapshot);
     RUN(test_status_snapshot);
-    RUN(test_fixture_type_round_trip);
     RUN(test_unsupported_envelope);
-    RUN(test_unsupported_root);
     RUN(test_language_and_version);
     REPORT();
 }

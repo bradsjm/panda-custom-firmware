@@ -68,6 +68,18 @@ int fake_gpio_first(int pin, int level)
     return -1;
 }
 
+int fake_gpio_first_from(int mark, int pin, int level)
+{
+    int i; /* Log index. */
+
+    for (i = mark < 0 ? 0 : mark; i < fake_gpio_log_n; i++) {
+        if (fake_gpio_log_pin[i] == pin && fake_gpio_log_level[i] == level) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 int fake_gpio_last(int pin, int level)
 {
     int i; /* Log index. */

@@ -9,13 +9,15 @@
  * and the device discovery document of the core adds the restart button and the device block. Every command template
  * parses back through breath_change_stock_ha into the member it names. The retired per-entity topics migrate once. The
  * state document carries the stock flat keys plus the nested heater object and the printer object, and every
- * configuration value comes from the settings record while every runtime value comes from the applied snapshot.
+ * configuration value comes from the settings record while every runtime value comes from the applied snapshot. The
+ * command adapter applies one write path with persist false and defers a flush only for an accepted settings member.
  *
- * Defect it detects: a missing, duplicated, or renamed discovery component, a component that keeps a per-entity
+ * Defect it detects: a missing, duplicated, or re-keyed discovery component, a component that keeps a per-entity
  * availability topic or device block, a migration that repeats, is never recorded, or reports a failed publish as
  * complete, a command template that does not parse, a flat printer field that ignores the settings, a heater object
- * that reads the live owner snapshot instead of the captured one, or a printer-bind flag that disagrees with
- * breath_printer_bound or reports a binding that the Bambu client cannot connect (a serial without an IP).
+ * that reads the live owner snapshot instead of the captured one, a flush for a refused command, or a printer-bind
+ * flag that disagrees with breath_printer_bound or reports a binding that the Bambu client cannot connect (a serial
+ * without an IP).
  *
  * Why no stronger test covers it: the entity table and the command templates are static data in breath_ha.c. This
  * suite reads the shipped raw publish payloads and walks the shipped table; a device run cannot show the discovery
@@ -52,52 +54,51 @@ static int g_checks, g_fail;
 /** Unique-id prefix that the stub MAC produces. */
 #define PREFIX "panda_breath_" MAC
 
-/** One expected discovery entity. */
+/** One expected discovery entity. The display name is product copy, so it is not a contract here. */
 typedef struct {
     const char *key;       /**< Discovery key. */
     const char *component; /**< HA component. */
-    const char *name;      /**< Entity name. */
     bool state;            /**< Has a state topic. */
     bool command;          /**< Has a command topic. */
 } expected_entity_t;
 
 /** The 35 discovery components of the heater family, in table order. */
 static const expected_entity_t k_expected[] = {
-    {"chamber_temp", "sensor", "Chamber Temperature", true, false},
-    {"work_on", "switch", "Work On", true, true},
-    {"mode", "select", "Working Mode", true, true},
-    {"filament_drying_mode", "select", "Filament Drying Mode", true, true},
-    {"target_temp", "number", "Target Temperature", true, true},
-    {"filter_temp", "number", "Filter Trigger Temperature", true, true},
-    {"heater_temp", "number", "Heater Trigger Temperature", true, true},
-    {"custom_temp", "number", "Custom Temperature", true, true},
-    {"custom_timer", "number", "Custom Timer", true, true},
-    {"drying_remaining_min", "sensor", "Drying Remaining Time", true, false},
-    {"drying_running", "switch", "Drying Timer Running", true, true},
-    {"printer_sn", "sensor", "Printer SN", true, false},
-    {"printer_bind", "sensor", "Printer Bind Status", true, false},
-    {"printer_ip", "sensor", "Printer IP", true, false},
-    {"printer_name", "sensor", "Printer Name", true, false},
-    {"element_temp", "sensor", "Element temperature", true, false},
-    {"effective_target", "sensor", "Effective chamber target", true, false},
-    {"operating_state", "sensor", "Operating state", true, false},
-    {"inhibit_reason", "sensor", "Inhibit reason", true, false},
-    {"active_material", "sensor", "Active material", true, false},
-    {"material_class", "sensor", "Material class", true, false},
-    {"filter_used", "sensor", "Filter used hours", true, false},
-    {"filter_left", "sensor", "Filter remaining hours", true, false},
-    {"purge_left", "sensor", "Purge time remaining", true, false},
-    {"latest_fault", "sensor", "Latest fault", true, false},
-    {"heater_active", "binary_sensor", "Heater active", true, false},
-    {"blower_active", "binary_sensor", "Blower active", true, false},
-    {"filter_due", "binary_sensor", "Filter replacement due", true, false},
-    {"heater_fault", "binary_sensor", "Heater fault", true, false},
-    {"printer_link_problem", "binary_sensor", "Printer link problem", true, false},
-    {"sensor_problem", "binary_sensor", "Sensor problem", true, false},
-    {"persist_problem", "binary_sensor", "Persistence problem", true, false},
-    {"filter_life", "number", "Filter life", true, true},
-    {"purge_duration", "number", "Purge duration", true, true},
-    {"filter_reset", "button", "Reset filter", false, true},
+    {"chamber_temp", "sensor", true, false},
+    {"work_on", "switch", true, true},
+    {"mode", "select", true, true},
+    {"filament_drying_mode", "select", true, true},
+    {"target_temp", "number", true, true},
+    {"filter_temp", "number", true, true},
+    {"heater_temp", "number", true, true},
+    {"custom_temp", "number", true, true},
+    {"custom_timer", "number", true, true},
+    {"drying_remaining_min", "sensor", true, false},
+    {"drying_running", "switch", true, true},
+    {"printer_sn", "sensor", true, false},
+    {"printer_bind", "sensor", true, false},
+    {"printer_ip", "sensor", true, false},
+    {"printer_name", "sensor", true, false},
+    {"element_temp", "sensor", true, false},
+    {"effective_target", "sensor", true, false},
+    {"operating_state", "sensor", true, false},
+    {"inhibit_reason", "sensor", true, false},
+    {"active_material", "sensor", true, false},
+    {"material_class", "sensor", true, false},
+    {"filter_used", "sensor", true, false},
+    {"filter_left", "sensor", true, false},
+    {"purge_left", "sensor", true, false},
+    {"latest_fault", "sensor", true, false},
+    {"heater_active", "binary_sensor", true, false},
+    {"blower_active", "binary_sensor", true, false},
+    {"filter_due", "binary_sensor", true, false},
+    {"heater_fault", "binary_sensor", true, false},
+    {"printer_link_problem", "binary_sensor", true, false},
+    {"sensor_problem", "binary_sensor", true, false},
+    {"persist_problem", "binary_sensor", true, false},
+    {"filter_life", "number", true, true},
+    {"purge_duration", "number", true, true},
+    {"filter_reset", "button", false, true},
 };
 
 /** Number of expected entities. */
@@ -173,10 +174,10 @@ static bool parse_command(const char *text, breath_change_t *out)
 
 /*
  * Contract: the heater family contributes exactly the 35 table rows as components, each under its key with its
- * platform, name, and the core unique id, and carrying no per-entity availability topic and no device block. Defect:
- * a missing, duplicated, renamed, or wrongly addressed component, or a component that keeps the per-entity discovery
- * members that the device document now supplies. Why no stronger test: the table is static data in the production
- * file, and this test reads the shipped component object.
+ * platform and the core unique id, and carrying no per-entity availability topic and no device block. The display
+ * name is product copy, so this test does not pin it. Defect: a missing, duplicated, re-keyed, or wrongly addressed
+ * component, or a component that keeps the per-entity discovery members that the device document now supplies. Why no
+ * stronger test: the table is static data in the production file, and this test reads the shipped component object.
  */
 static void test_discovery_set(void)
 {
@@ -195,18 +196,21 @@ static void test_discovery_set(void)
             continue;
         }
         CHECK(strcmp(str_member(node, "platform"), k_expected[i].component) == 0);
-        CHECK(strcmp(str_member(node, "name"), k_expected[i].name) == 0);
         CHECK(strcmp(str_member(node, "unique_id"), uid) == 0);
         CHECK(cJSON_GetObjectItemCaseSensitive(node, "device") == NULL);
         CHECK(cJSON_GetObjectItemCaseSensitive(node, "availability_topic") == NULL);
         CHECK((str_member(node, "state_topic") != NULL) == k_expected[i].state);
         CHECK((str_member(node, "command_topic") != NULL) == k_expected[i].command);
+        if (k_expected[i].state) {
+            const char *state = str_member(node, "state_topic"); /* State topic. */
+
+            CHECK(state != NULL && strcmp(state, "panda_breath/a1b2c3d4e5f6/state") == 0);
+        }
         if (k_expected[i].command) {
             const char *command = str_member(node, "command_topic"); /* Command topic. */
 
-            CHECK(command != NULL &&
-                  (strcmp(command, "panda_breath/a1b2c3d4e5f6/command") == 0 ||
-                   strcmp(command, "panda_breath/a1b2c3d4e5f6/restart") == 0));
+            /* Every table row writes the heater state: none of them may point at the core restart topic. */
+            CHECK(command != NULL && strcmp(command, "panda_breath/a1b2c3d4e5f6/command") == 0);
         }
     }
     /* The single call adds every entity; the core adds the restart button itself. */
@@ -215,46 +219,97 @@ static void test_discovery_set(void)
     cJSON_Delete(components);
 }
 
+/** One retired per-entity discovery topic of the earlier firmware. */
+typedef struct {
+    const char *component; /**< HA component. */
+    const char *key;       /**< Entity key. */
+} retired_topic_t;
+
+/** The 36 retired topics: the 35 table rows plus the core restart button, as the earlier firmware published them. */
+static const retired_topic_t k_retired[] = {
+    {"sensor", "chamber_temp"},          {"switch", "work_on"},           {"select", "mode"},
+    {"select", "filament_drying_mode"},  {"number", "target_temp"},       {"number", "filter_temp"},
+    {"number", "heater_temp"},           {"number", "custom_temp"},       {"number", "custom_timer"},
+    {"sensor", "drying_remaining_min"},  {"switch", "drying_running"},    {"sensor", "printer_sn"},
+    {"sensor", "printer_bind"},          {"sensor", "printer_ip"},        {"sensor", "printer_name"},
+    {"sensor", "element_temp"},          {"sensor", "effective_target"},  {"sensor", "operating_state"},
+    {"sensor", "inhibit_reason"},        {"sensor", "active_material"},   {"sensor", "material_class"},
+    {"sensor", "filter_used"},           {"sensor", "filter_left"},       {"sensor", "purge_left"},
+    {"sensor", "latest_fault"},          {"binary_sensor", "heater_active"}, {"binary_sensor", "blower_active"},
+    {"binary_sensor", "filter_due"},     {"binary_sensor", "heater_fault"}, {"binary_sensor", "printer_link_problem"},
+    {"binary_sensor", "sensor_problem"}, {"binary_sensor", "persist_problem"}, {"number", "filter_life"},
+    {"number", "purge_duration"},        {"button", "filter_reset"},      {"button", "restart"},
+};
+
+/** Number of retired topics. */
+#define RETIRED_COUNT (sizeof(k_retired) / sizeof(k_retired[0]))
+
+/** Writes one retired discovery topic. */
+static void retired_topic(char *out, size_t len, const retired_topic_t *entry)
+{
+    snprintf(out, len, "homeassistant/%s/%s/%s/config", entry->component, PREFIX, entry->key);
+}
+
+/**
+ * Returns the index of the only captured publish of topic in [from, to), or -1 when there is none or more than one.
+ */
+static int single_topic(const char *topic, size_t from, size_t to)
+{
+    int found = -1; /* Index of the only match. */
+
+    for (size_t i = from; i < to; i++) {
+        if (strcmp(test_publish_topic(i), topic) == 0) {
+            if (found >= 0) {
+                return -1; /* A duplicated topic leaves an old entity ambiguous. */
+            }
+            found = (int)i;
+        }
+    }
+    return found;
+}
+
 /*
  * Contract: the migration runs once. The first phase publishes a non-retained marker to each of the 36 retired
  * topics, the second phase publishes an empty retained payload to all of them and records the flag. A recorded flag
- * publishes nothing, and a failed publish leaves the flag clear so the next connection repeats the migration. Defect:
- * a migration that runs on every connection, one that leaves an entity in Home Assistant after the device document,
- * or one that records success after a failed publish. Why no stronger test: the real broker and Home Assistant are not
- * available on the host.
+ * publishes nothing, and a failed publish leaves the flag clear so the next connection repeats the migration.
+ * Defect: a migration that runs on every connection, one that skips, duplicates, or mis-addresses a retired topic so
+ * Home Assistant keeps an old entity after the device document, or one that records success after a failed publish.
+ * Why no stronger test: the real broker and Home Assistant are not available on the host.
  */
 static void test_discovery_migration(void)
 {
-    static const char *const markers[] = {
-        "homeassistant/sensor/panda_breath_A1B2C3D4E5F6/chamber_temp/config",
-        "homeassistant/button/panda_breath_A1B2C3D4E5F6/restart/config",
-    };
-
     test_reset();
     test_reset_migration();
     pd_ext_ha_discovery_before();
-    CHECK(test_publish_count() == 36u);
-    for (size_t i = 0; i < test_publish_count(); i++) {
-        CHECK(strcmp(test_publish_payload(i), "{\"migrate_discovery\":true}") == 0);
-        CHECK(test_publish_qos(i) == 1 && test_publish_retain(i) == 0);
-    }
-    for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
-        bool found = false; /* The retired topic was published. */
+    CHECK(test_publish_count() == RETIRED_COUNT);
+    /* Each retired topic appears exactly once, so the published set is exactly the retired contract. */
+    for (size_t i = 0; i < RETIRED_COUNT; i++) {
+        char topic[128]; /* Retired topic. */
+        int index;       /* Only publish of that topic. */
 
-        for (size_t p = 0; p < test_publish_count(); p++) {
-            if (strcmp(test_publish_topic(p), markers[i]) == 0) {
-                found = true;
-                break;
-            }
+        retired_topic(topic, sizeof(topic), &k_retired[i]);
+        index = single_topic(topic, 0u, test_publish_count());
+        CHECK(index >= 0);
+        if (index >= 0) {
+            CHECK(strcmp(test_publish_payload((size_t)index), "{\"migrate_discovery\":true}") == 0);
+            CHECK(test_publish_qos((size_t)index) == 1 && test_publish_retain((size_t)index) == 0);
         }
-        CHECK(found);
     }
 
     CHECK(pd_ext_ha_discovery_after(true));
-    CHECK(test_publish_count() == 72u);
-    for (size_t i = 36u; i < test_publish_count(); i++) {
-        CHECK(strcmp(test_publish_payload(i), "") == 0);
-        CHECK(test_publish_qos(i) == 1 && test_publish_retain(i) == 1);
+    CHECK(test_publish_count() == 2u * RETIRED_COUNT);
+    /* The removal phase clears the same 36 topics exactly once, each as an empty retained payload. */
+    for (size_t i = 0; i < RETIRED_COUNT; i++) {
+        char topic[128]; /* Retired topic. */
+        int index;       /* Only removal of that topic. */
+
+        retired_topic(topic, sizeof(topic), &k_retired[i]);
+        index = single_topic(topic, RETIRED_COUNT, test_publish_count());
+        CHECK(index >= 0);
+        if (index >= 0) {
+            CHECK(strcmp(test_publish_payload((size_t)index), "") == 0);
+            CHECK(test_publish_qos((size_t)index) == 1 && test_publish_retain((size_t)index) == 1);
+        }
     }
     CHECK(breath_store_ha_migrated());
 
@@ -269,9 +324,9 @@ static void test_discovery_migration(void)
     test_reset_migration();
     test_fail_publish_at(3);
     pd_ext_ha_discovery_before();
-    CHECK(test_publish_count() == 36u);
+    CHECK(test_publish_count() == RETIRED_COUNT);
     CHECK(!pd_ext_ha_discovery_after(true));
-    CHECK(test_publish_count() == 36u);
+    CHECK(test_publish_count() == RETIRED_COUNT);
     CHECK(!breath_store_ha_migrated());
 
     /* A failed removal reports the migration incomplete, so the core repeats the attempt, and the repeat completes it. */
@@ -280,13 +335,13 @@ static void test_discovery_migration(void)
     test_fail_publish_at(40);
     pd_ext_ha_discovery_before();
     CHECK(!pd_ext_ha_discovery_after(true));
-    CHECK(test_publish_count() == 72u);
+    CHECK(test_publish_count() == 2u * RETIRED_COUNT);
     CHECK(!breath_store_ha_migrated());
     test_reset();
     test_fail_publish_at(-1);
     pd_ext_ha_discovery_before();
     CHECK(pd_ext_ha_discovery_after(true));
-    CHECK(test_publish_count() == 72u);
+    CHECK(test_publish_count() == 2u * RETIRED_COUNT);
     CHECK(breath_store_ha_migrated());
 }
 
@@ -509,31 +564,37 @@ static void test_state_document(void)
     cJSON_Delete(root);
 }
 
-/* Contract: the printer object of the HA state document is the native printer object. Defect: an empty placeholder
- * instead of the shared printer snapshot. Why no stronger test: the native printer renderer is the production
- * function and the test reads its members. */
+/* Contract: the printer object of the HA state document is the printer snapshot of the captured owner pass, and not
+ * a second live read. Defect: an empty placeholder instead of the shared printer snapshot, or a live printer read
+ * that describes a different moment than the snapshot beside it. The live printer differs from the capture in every
+ * asserted field. Why no stronger test: no other suite builds the HA state document. */
 static void test_printer_object(void)
 {
     pd_settings_t settings;       /* Settings. */
     breath_snapshot_t snapshot;   /* Applied state. */
     pd_ext_ha_capture_t capture;  /* Capture. */
-    pd_printer_snapshot_t printer; /* Shared printer snapshot. */
+    pd_printer_snapshot_t printer; /* Printer snapshot of the captured pass. */
+    pd_printer_snapshot_t live;   /* Printer snapshot of a later pass. */
     pd_relay_status_t relay;      /* Sharing status. */
     cJSON *root;                  /* State document. */
     cJSON *node;                  /* Printer object. */
 
     base_state(&settings, &snapshot);
     memset(&printer, 0, sizeof(printer));
-    printer.link = PD_LINK_LIVE;
-    printer.phase = PD_PHASE_PRINTING;
-    printer.progress = 42;
-    printer.remaining_min = 63;
+    printer.link = PD_LINK_STALE;
+    printer.phase = PD_PHASE_IDLE;
+    printer.progress = 5;
+    printer.remaining_min = 1;
+    memset(&live, 0, sizeof(live));
+    live.link = PD_LINK_LIVE;
+    live.phase = PD_PHASE_PRINTING;
+    live.progress = 42;
+    live.remaining_min = 63;
     memset(&relay, 0, sizeof(relay));
     test_set_snapshot(&snapshot);
-    test_set_printer(&printer);
+    test_set_printer(&live);
     test_set_relay(&relay);
     memset(&capture, 0, sizeof(capture));
-    /* The document reads the printer and relay values of the capture, not a second printer read. */
     capture.snapshot = snapshot;
     capture.printer = printer;
     capture.relay = relay;
@@ -542,56 +603,90 @@ static void test_printer_object(void)
     CHECK(pd_ext_ha_state_json(root, &settings, &capture, ""));
     node = cJSON_GetObjectItemCaseSensitive(root, "printer");
     CHECK(cJSON_IsObject(node));
-    CHECK(strcmp(str_member(node, "link"), "live") == 0);
-    CHECK(strcmp(str_member(node, "phase"), "printing") == 0);
-    CHECK(cJSON_GetObjectItemCaseSensitive(node, "progress")->valuedouble == 42);
+    CHECK(strcmp(str_member(node, "link"), "stale") == 0);
+    CHECK(strcmp(str_member(node, "phase"), "idle") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "progress")->valuedouble == 5);
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "remaining_min")->valuedouble == 1);
     cJSON_Delete(root);
 }
 
-/* Contract: /command parses through one write path with persist false, defers a settings flush only for a settings
- * member, and a refused frame changes nothing. Defect: a command applied with a flash write on every MQTT frame, or
- * an invalid mode applied as Auto. Why no stronger test: the adapter is the only HA command entry. */
+/* Contract: /command parses through one write path with persist false, defers a flash flush only for an accepted
+ * settings member, and changes nothing for a frame that production refuses. Defect: a command applied with a flash
+ * write on every MQTT frame, a flush scheduled for a combination that the production request builder rejects, or an
+ * invalid mode applied as Auto. Why no stronger test: the adapter is the only HA command entry, and this test grounds
+ * the refused combination in the production request builder; the owner fake returns the controller result that each
+ * case sets. */
 static void test_command_adapter(void)
 {
     breath_change_t change; /* Recorded change. */
     bool persist = true;    /* Persist flag. */
-    const char *frame = "{\"target_temp\":45,\"filter_reset\":true}"; /* Frame. */
+    const char *frame;      /* Frame. */
 
+    /* A settings member is applied with persist false and schedules exactly one flash write. */
     test_reset();
+    frame = "{\"target_temp\":45}";
     CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
     CHECK(test_last_change(&change, &persist));
     CHECK(change.have_target && change.target_c == 45);
-    CHECK(change.filter_reset);
+    CHECK(!change.filter_reset);
     CHECK(!persist);
-    CHECK(test_defer_flush_count() == 1);
+    CHECK(test_defer_flush_count() == 1u);
 
-    test_reset();
-    frame = "{\"mode\":\"turbo\"}";
-    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
-    CHECK(!test_last_change(&change, &persist));
-    CHECK(test_defer_flush_count() == 0);
-
+    /* A runtime member changes no setting, so it schedules no flash write. */
     test_reset();
     frame = "{\"work_on\":\"OFF\"}";
     CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
     CHECK(test_last_change(&change, &persist));
     CHECK(change.have_enable && !change.enable);
-    CHECK(test_defer_flush_count() == 0);
+    CHECK(test_defer_flush_count() == 0u);
 
-    /* A refused settings command changed nothing, so it must not schedule a flash write. */
+    /* A controller refusal of a settings change changed nothing, so it must not schedule a flash write. The frame
+     * combines a filter reset with a settings member, which the production request builder refuses before the owner
+     * sees it. */
     test_reset();
-    test_set_change_result(breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_SETTINGS_BUSY));
+    frame = "{\"target_temp\":45,\"filter_reset\":true}";
+    {
+        breath_change_t rejected;         /* Production parse of the refused frame. */
+        breath_snapshot_t snapshot = {0}; /* No applied state. */
+        breath_request_t requests[3];     /* Request list of the refused frame. */
+        size_t count = 99;                /* Requests built. */
+        char reason[96] = "";             /* Refusal text. */
+
+        CHECK(parse_command(frame, &rejected));
+        CHECK(rejected.have_target && rejected.filter_reset);
+        CHECK(!breath_change_requests(&rejected, &snapshot, requests, &count, reason, sizeof(reason)));
+        CHECK(count == 0);
+    }
+    test_set_change_result(breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT));
+    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
+    CHECK(test_last_change(&change, &persist));
+    CHECK(change.have_target && change.filter_reset);
+    CHECK(!persist);
+    CHECK(test_defer_flush_count() == 0u);
+
+    /* An unknown mode never reaches the owner. */
+    test_reset();
+    frame = "{\"mode\":\"turbo\"}";
+    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
+    CHECK(!test_last_change(&change, &persist));
+    CHECK(test_defer_flush_count() == 0u);
+
+    /* An owner refusal of an accepted settings change changed nothing, so it must not schedule a flash write. */
+    test_reset();
     frame = "{\"target_temp\":45}";
+    test_set_change_result(breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_SETTINGS_BUSY));
     CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
     CHECK(test_last_change(&change, &persist));
     CHECK(change.have_target);
-    CHECK(test_defer_flush_count() == 0);
+    CHECK(test_defer_flush_count() == 0u);
 
     /* An accepted settings command schedules exactly one flush. */
     test_reset();
-    test_set_change_result(breath_result_make(BREATH_STATUS_OK, BREATH_REASON_COMPLETED));
+    frame = "{\"filter_temp\":31}";
     CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
-    CHECK(test_defer_flush_count() == 1);
+    CHECK(test_last_change(&change, &persist));
+    CHECK(change.have_filter_trig && change.filter_trig_c == 31);
+    CHECK(test_defer_flush_count() == 1u);
 
     CHECK(!pd_ext_ha_command("/state", frame, strlen(frame)));
 }

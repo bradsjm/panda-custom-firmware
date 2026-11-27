@@ -115,45 +115,52 @@ static void test_queue_depth_and_slots(void)
 }
 
 /*
- * Contract: a queued request that the owner has not started waits 150000 us, then returns a 503 timeout and leaves
- * the slot to the owner, which refuses the request as too old and frees it. A reused slot has a new generation, so an
- * old ticket reads 503. Defect: a timeout that frees the slot early, a late completion that writes another
- * request's result, a queued request that still executes after its waiter left, or a generation that does not
- * advance on release. Why no stronger test: the waiter and owner halves are both pure hub operations; the task that
- * calls them cannot run on the host.
+ * Contract: a reused slot carries the next generation, so an old ticket reads 503 and a late completion of the old
+ * request cannot write the result of the request that now owns the slot; a queued request that times out waits
+ * 150000 us, returns 503, and keeps its slot until the owner drains it, which refuses the request as too old.
+ * Defect: a late completion that writes another request's result, a timeout that frees the slot early, a queued
+ * request that still executes after its waiter left, or a generation that does not advance on release. Why no
+ * stronger test: the waiter and owner halves are both pure hub operations; the task that calls them cannot run on
+ * the host.
  */
 static void test_slot_generations_and_late_completion(void)
 {
     breath_hub_t hub;
     breath_request_t request = drying_stop_request();
     uint16_t slot;
+    uint16_t first_slot;
     uint32_t generation;
     uint32_t first_generation;
     breath_result_t rejected;
     breath_result_t result;
     breath_queue_item_t item;
+    breath_queue_item_t first_item; /* Queue item of the first request, replayed as its late completion. */
 
     breath_hub_init(&hub);
     CHECK(breath_hub_reserve(&hub, &slot, &generation));
+    first_slot = slot;
     first_generation = generation;
     CHECK(breath_hub_submit(&hub, &request, 0u, slot, generation, &rejected));
-    CHECK(breath_hub_next(&hub, 10u, &item));
-    breath_hub_finish(&hub, &item, breath_result_make(BREATH_STATUS_OK, BREATH_REASON_COMPLETED));
+    CHECK(breath_hub_next(&hub, 10u, &first_item));
+    breath_hub_finish(&hub, &first_item, breath_result_make(BREATH_STATUS_OK, BREATH_REASON_COMPLETED));
     CHECK(breath_hub_wait(&hub, slot, generation, 0u, 10u, &result) == BREATH_WAIT_DONE);
     CHECK(result.status == BREATH_STATUS_OK);
     CHECK(breath_hub_slots_used(&hub) == 0u);
     CHECK(breath_hub_wait(&hub, slot, first_generation, 0u, 10u, &result) == BREATH_WAIT_STALE);
     CHECK(result.reason == BREATH_REASON_EXPIRED);
 
-    /* A reused slot has a new generation, so an old ticket cannot read its result. */
+    /* The same slot is reused with the next generation: an old ticket reads 503, not the new result. */
     CHECK(breath_hub_reserve(&hub, &slot, &generation));
-    CHECK(generation != first_generation);
+    CHECK(slot == first_slot && generation == first_generation + 1u);
     CHECK(breath_hub_submit(&hub, &request, 0u, slot, generation, &rejected));
     CHECK(breath_hub_next(&hub, 10u, &item));
-    breath_hub_finish(&hub, &item, breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_LOCKED));
     CHECK(breath_hub_wait(&hub, slot, first_generation, 0u, 10u, &result) == BREATH_WAIT_STALE);
+    /* A late completion of the old request must not complete the request that now owns the slot. */
+    breath_hub_finish(&hub, &first_item, breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_EXPIRED));
+    CHECK(breath_hub_wait(&hub, slot, generation, 0u, 10u, &result) == BREATH_WAIT_PENDING);
+    breath_hub_finish(&hub, &item, breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_LOCKED));
     CHECK(breath_hub_wait(&hub, slot, generation, 0u, 10u, &result) == BREATH_WAIT_DONE);
-    CHECK(result.status == BREATH_STATUS_CONFLICT);
+    CHECK(result.status == BREATH_STATUS_CONFLICT && result.reason == BREATH_REASON_LOCKED);
 
     /* A queued request that times out is refused by the owner as too old, so it never starts. */
     breath_hub_init(&hub);
@@ -162,6 +169,8 @@ static void test_slot_generations_and_late_completion(void)
     CHECK(breath_hub_wait(&hub, slot, generation, 0u, 149999u, &result) == BREATH_WAIT_PENDING);
     CHECK(breath_hub_wait(&hub, slot, generation, 0u, 150000u, &result) == BREATH_WAIT_TIMEOUT);
     CHECK(result.reason == BREATH_REASON_EXPIRED);
+    /* The timed-out request still holds its slot for the owner; only the waiter reference is gone. */
+    CHECK(breath_hub_slots_used(&hub) == 1u);
     CHECK(!breath_hub_next(&hub, 150001u, &item));
     CHECK(breath_hub_slots_used(&hub) == 0u);
 }
@@ -196,6 +205,12 @@ static void test_executing_slot_stays_pending(void)
     CHECK(breath_hub_slots_used(&hub) == 0u);
 }
 
+/*
+ * Contract: an OTA start invalidates every queued request; the owner then refuses it with 409 and the OTA reason, so a
+ * change submitted before the update never executes. Defect: a queued request admitted under the old kill generation
+ * that still executes after the update began. Why no stronger test: the owner task that applies the new kill
+ * generation cannot run on the host; the hub decision is the pure half it drives.
+ */
 static void test_kill_generation_invalidates_queued(void)
 {
     breath_hub_t hub;

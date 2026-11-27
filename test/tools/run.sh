@@ -3,6 +3,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline tests for tools/product.sh, the root scripts in tools/, and the stock tools in products/*/tools/.
 # Usage: bash test/tools/run.sh
+# Contract this file protects: the tool scripts at their external boundaries. A script loads the documented product
+# metadata, dispatches the product-local child, builds and packages the image of its family, and reaches a device only
+# after it validates the image and the identity of the device. The product variables a script sets, the child it runs,
+# the requests it records, and the files it leaves are the contract. Message text is not compared.
+# Defect that makes it fail: a resolver that runs or accepts metadata the documented rules refuse (or refuses one they
+# accept), a build that names the package from a version or a slot size other than the product's, or an upload that
+# runs before the image and device checks. Each defect ships a package the device cannot boot, writes a wrong image, or
+# sends a request that reaches another product. A metadata rule that drifts breaks every build and every update.
+# Why no stronger existing test covers it: test/host/ota/test_ota.c checks the image head, chip ID, and revision range
+# of the C parser, so it covers the image-head rules alone and never runs a shell script. For shell code, these cases
+# are the only coverage for product resolution, target dispatch, package output, and the Jetpack v2 and PWR stock
+# install and restore paths. No device write is authorized here, and a live device could not show the request shape or
+# the files a failure leaves behind.
 # Every case runs in a temporary repository-shaped fixture that holds copies of the real scripts and made-up products.
 # curl, date, docker, bun, sleep, ssh, scp, and wget are replaced by stubs that log their calls. The date and sleep
 # stubs also form a controlled clock, so a wait is asserted as a poll count and no case waits on real time. Nothing
@@ -11,14 +24,12 @@
 # gen_corpus.py writes a corpus of product.conf and CMakeLists.txt files. Each case is built as a member of one input
 # class, and that class fixes its expected result, so the corpus is not a second copy of the shell parser.
 # fake_stock_ws.py serves the stock Jetpack v2 /ws and POST /ota flow on 127.0.0.1 for the upload client tests.
-# Sections 9b and 13 cover the family-aware packaging and the PWR product files, install, and restore scripts. They send
-# SIGTERM to a script whose curl stub hangs, and they use synthetic ESP32-C2 images with valid checksums. Section 14
-# runs test/tools/test_breath.sh, which has its own loopback fixture, stub curl, and synthetic ESP32-C3 images.
+# Sections 9b and 13 cover the family-aware packaging and the real PWR product files, install, and restore scripts.
+# Section 13 sends SIGTERM to a script whose curl stub hangs, and uses synthetic ESP32-C2 images with valid checksums.
+# Section 14 runs test/tools/test_breath.sh, which has its own loopback fixture, stub curl, and synthetic ESP32-C3 images.
 # Justification rule: each numbered group names the contract it protects, a plausible defect it detects, and the stronger
-# coverage that is absent. test/host/ota/test_ota.c builds a synthetic image head and checks the project field only.
-# It therefore validates image-head handling only. For shell code, these tests are the only coverage for product
-# resolution, target dispatch, package output, and the Jetpack v2 stock install and restore paths.
-# A rejection is asserted by its exit status, its recorded requests, or the files it leaves, not by its message text.
+# coverage that is absent. A rejection is asserted by its exit status, its recorded requests, or the files it leaves,
+# not by its message text.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -264,12 +275,15 @@ add_product "$R" a a_fw 1.0.0 a.local; add_product "$R" a1_b_2 ab_fw 1.0.0 ab.lo
 sh_in "$R" "product_load a; echo \$PRODUCT; product_load a1_b_2; echo \$PRODUCT"
 t_eq "safe names load" "$OUT" "$(printf 'a\na1_b_2')"
 
-# ---- 4. helper: invalid, missing, and duplicate metadata ---------------------------------------------------------------
-# Contract: accepted metadata holds exactly one project(...) line, one set(PROJECT_VER ...) line, and one
-# DEFAULT_HOST= line. It holds no unknown key, NUL byte, or CRLF.
-# Defect: a first-match read such as grep -m1 that accepts a duplicate or a commented line. The builder and the OTA
-# script could then disagree on the project or the version.
-# Gap: each named case tests one rule. Section 5 covers rule combinations, and no host test runs CMake itself.
+# ---- 4. helper: metadata the generated corpus cannot express -------------------------------------------------------------
+# Contract: product_load refuses a product whose metadata file is missing, and it never runs the content that it reads.
+# A CMakeLists.txt whose last line has no final newline still loads its project and version.
+# Defect: a parser that sources or evaluates a value or a line, that reports success while a metadata file is absent, or
+# that drops a last line without a final newline. An evaluated metadata line would run a command on every build and
+# every update.
+# Gap: every other rule of the metadata format, accepted and refused, is covered once by the generated corpus of
+# section 5. The corpus holds file content only, so file absence, the command canaries, and the missing final newline
+# stay here. No host test runs CMake itself.
 # Expects product_load of <slug> to fail and leave every product variable empty: expect_reject <name> <repo> <slug>.
 # The exit status and the empty variables are the stable result. The diagnostic text is human output and is not asserted.
 expect_reject() {
@@ -278,39 +292,15 @@ expect_reject() {
 }
 M=$(new_repo)
 fresh() { rm -rf "$M/products/m"; add_product "$M" m m_fw 1.0.0 m.local; }
-fresh; printf 'project(a_fw)\nproject(b_fw)\nset(PROJECT_VER "1.0.0")\n' >"$M/products/m/CMakeLists.txt"
-expect_reject "two project lines" "$M" m
-fresh; printf 'project(a_fw)\nset(PROJECT_VER "1.0.0")\nset(PROJECT_VER "1.0.0")\n' >"$M/products/m/CMakeLists.txt"
-expect_reject "two version lines" "$M" m
-fresh; printf 'set(PROJECT_VER "1.0.0")\n' >"$M/products/m/CMakeLists.txt"
-expect_reject "no project line" "$M" m
-fresh; printf 'project(a_fw)\n# set(PROJECT_VER "1.0.0")\n' >"$M/products/m/CMakeLists.txt"
-expect_reject "commented version only" "$M" m
-fresh; printf 'project(a-b)\nset(PROJECT_VER "1.0.0")\n' >"$M/products/m/CMakeLists.txt"
-expect_reject "unsafe project name" "$M" m
-fresh; printf 'project(a_fw)\nset(PROJECT_VER "1.0;touch x")\n' >"$M/products/m/CMakeLists.txt"
-expect_reject "unsafe version" "$M" m
-fresh; printf 'DEFAULT_HOST=a.local\nDEFAULT_HOST=a.local\n' >"$M/products/m/product.conf"
-expect_reject "two DEFAULT_HOST lines" "$M" m
-fresh; printf '# nothing\n' >"$M/products/m/product.conf"
-expect_reject "no DEFAULT_HOST line" "$M" m
-fresh; printf 'DEFAULT_HOST=a.local\nOTHER=1\n' >"$M/products/m/product.conf"
-expect_reject "unknown key" "$M" m
 fresh; printf 'DEFAULT_HOST=$(touch %s/CANARY2)\n' "$M" >"$M/products/m/product.conf"
 expect_reject "command substitution as value" "$M" m
 fresh; printf 'touch %s/CANARY2\nDEFAULT_HOST=a.local\n' "$M" >"$M/products/m/product.conf"
 expect_reject "shell command as a line" "$M" m
-fresh; printf 'DEFAULT_HOST=a.local\r\n' >"$M/products/m/product.conf"
-expect_reject "CRLF value" "$M" m
-fresh; printf 'DEFAULT_HOST=a\0b\n' >"$M/products/m/product.conf"
-expect_reject "NUL byte" "$M" m
 t_eq "rejected config never runs a command" "$([ -e "$M/CANARY2" ] && echo ran || echo clean)" "clean"
 fresh; rm "$M/products/m/product.conf"
 expect_reject "missing product.conf" "$M" m
 fresh; rm "$M/products/m/CMakeLists.txt"
 expect_reject "missing CMakeLists.txt" "$M" m
-fresh; printf '\n# header\n\nDEFAULT_HOST=10.0.0.5:8080\n' >"$M/products/m/product.conf"
-sh_in "$M" "product_load m; $SHOW"; t_has "comments, blank lines, and host:port are accepted" "$OUT" "|m_fw|1.0.0|10.0.0.5:8080"
 fresh; printf 'project(a_fw)\nset(PROJECT_VER "1.0.0")' >"$M/products/m/CMakeLists.txt"
 sh_in "$M" "product_load m; $SHOW"; t_has "last line without a newline is read" "$OUT" "|a_fw|1.0.0|m.local"
 
@@ -373,8 +363,6 @@ for tgt in jetpack_v2 nope Bad '' '../alpha'; do
     run "$S" "$S/tools/ota.sh" "$tgt"
     t_rc "ota rejects target '$tgt'" 1; t_nocalls "ota target '$tgt' makes no external call"
 done
-run "$S" "$S/tools/ota.sh" jetpack_v2
-t_rc "docs-only target is unsupported" 1; t_nocalls "docs-only target makes no external call"
 run "$S" "$S/tools/ota.sh"; t_rc "ota without a product" 1; t_nocalls "ota without a product makes no external call"
 run "$S" "$S/tools/ota.sh" alpha h extra; t_rc "ota with too many arguments" 1; t_nocalls "ota usage makes no call"
 run "$S" "$S/tools/ota.sh" alpha; t_rc "ota without an image" 1; t_nocalls "missing image makes no call"
@@ -442,7 +430,6 @@ for tgt in jetpack_v2 nope ''; do
     run / "$S/tools/install-from-stock.sh" "$tgt" 1.2.3.4; t_rc "install refuses target '$tgt'" 1
     run / "$S/tools/restore-stock.sh" "$tgt"; t_rc "restore refuses target '$tgt'" 1
 done
-run / "$S/tools/install-from-stock.sh" jetpack_v2 1.2.3.4; t_rc "install of docs-only target is unsupported" 1; t_lacks "install of docs-only target runs nothing" "$OUT" "stub-"
 run / "$S/tools/install-from-stock.sh" alpha; t_rc "install needs a host" 1; t_lacks "install without host runs nothing" "$OUT" "stub-"
 run / "$S/tools/install-from-stock.sh" alpha ''; t_rc "install refuses an empty host" 1; t_lacks "install with an empty host runs nothing" "$OUT" "stub-"
 run / "$S/tools/install-from-stock.sh" alpha h extra; t_rc "install refuses extra arguments" 1
@@ -499,11 +486,13 @@ t_lacks "V1 restore does not upload to that device" "$LOG" "-X POST"
 reset; run / "$V/tools/restore-stock.sh" status h extra; t_rc "V1 restore refuses extra arguments" 1; t_nocalls "extra argument makes no call"
 
 # ---- 9. build script ------------------------------------------------------------------------------------------------------
-# Contract: tools/build.sh rejects a bad target before bun or docker, enforces the app0 slot size, and writes
-# dist/<product> with the image, the install files, and the checksums.
-# Defect: a size check against the wrong partition or unit, or a package built before the size check. A too-large
-# image would ship.
-# Gap: docker is a stub, so no idf.py or CMake build runs. One partition layout and one size pair are asserted.
+# Contract: tools/build.sh rejects a target without a usable product before bun or docker, removes the generated
+# sdkconfig so sdkconfig.defaults is the only configuration source, and writes the image under dist/<product>.
+# Defect: external work before the target and its partition table are checked, a stale sdkconfig that hides a changed
+# sdkconfig.defaults, or an image written outside dist/<product>. A build would then embed an old configuration, or the
+# operator would not have the file that the OTA and install scripts read.
+# Gap: docker is a stub, so no idf.py or CMake build runs. Section 9b covers the slot size, the package name, and the
+# package membership of a build.
 B=$(new_repo); add_product "$B" alpha alpha_fw 1.2.3 alpha.local
 mkdir -p "$B/products/jetpack_v2"; echo "docs only" >"$B/products/jetpack_v2/README.md"
 add_product "$B" noparts np_fw 1.0.0 np.local; rm "$B/products/noparts/partitions.csv"
@@ -519,13 +508,6 @@ run / "$B/tools/build.sh" alpha fullclean; LOG=$(cat "$STUB_LOG")
 t_rc "build of a made-up product succeeds" 0
 t_has "build passes fullclean to idf.py" "$LOG" "-B build/alpha fullclean build"; t_has "build installs UI packages" "$LOG" "bun install --frozen-lockfile"
 t_eq "build writes the image under dist/<product>" "$([ -f "$B/dist/alpha/alpha_fw.bin" ] && echo yes)" "yes"
-# Contract: the package name uses the CMake version. Section 9b pins the exact membership, order, and real hashes; this
-# rewritten check only proves that the package exists under that name. Defect: a package named from the image version or
-# not written at all. No stronger test covers this product name because 9b builds other products.
-t_eq "build writes the package under dist/<product>" "$([ -f "$B/dist/alpha/alpha_fw-1.2.3.zip" ] && echo yes)" "yes"
-reset; export STUB_BUILD_OUT="$B/build/alpha/alpha_fw.bin" STUB_BUILD_SIZE=5000
-run / "$B/tools/build.sh" alpha; t_rc "build refuses an image larger than app0" 1
-t_eq "build refuses an oversized image before it writes a package" "$([ -e "$B/dist/alpha/alpha_fw-1.2.3.zip" ] && echo found || echo none)" "none"
 # Contract: sdkconfig.defaults is the only configuration source, so a generated sdkconfig from an earlier build is gone
 # before the build container starts. Defect: a stale sdkconfig hides a changed sdkconfig.defaults (review F-02). No other
 # case puts an sdkconfig in a product.
@@ -602,16 +584,26 @@ for n in os.listdir(d): bad += z.read(n) != open(os.path.join(d, n), "rb").read(
 print(bad)
 PY
 )" "0"
-# Slot boundary: the power app0 size 0x140000 is 1310720 bytes.
+# Slot boundary: an image of exactly the app0 size of the product's partition table packages, and one byte more fails
+# with no package. The rows use two app0 sizes, the power 0x140000 (1310720 bytes) and the light 0x1000 (4096 bytes), so
+# a hardcoded slot size, a read of another partition row, or size 0 passes one row and fails another. The expected status
+# and the expected package are literals per row, not a value that the build printed.
 add_family_product "$G" slot slot_fw "set(PD_FAMILY power)" 0x140000; rm -f "$G/products/slot/install/"*; echo x >"$G/products/slot/install/INSTALL.md"
-reset; export STUB_BUILD_OUT="$G/build/slot/slot_fw.bin" STUB_BUILD_SIZE=1310720
-run / "$G/tools/build.sh" slot
-t_rc "image of exactly the app0 size packages" 0
-t_eq "exactly the app0 size writes a package" "$([ -f "$G/dist/slot/slot_fw-1.0.0.zip" ] && echo yes)" "yes"
-reset; export STUB_BUILD_OUT="$G/build/slot/slot_fw.bin" STUB_BUILD_SIZE=1310721
-run / "$G/tools/build.sh" slot
-t_rc "image one byte over the app0 size fails" 1
-t_eq "oversized image leaves no package" "$([ -e "$G/dist/slot/SHA256SUMS.txt" ] && echo found || echo none)" "none"
+add_family_product "$G" small small_fw "set(PD_FAMILY light)" 0x1000; rm -f "$G/products/small/install/"*
+while IFS='|' read -r prod size want; do
+    reset; export STUB_BUILD_OUT="$G/build/$prod/${prod}_fw.bin" STUB_BUILD_SIZE="$size"
+    run / "$G/tools/build.sh" "$prod"
+    t_rc "$prod: an image of $size bytes exits $want" "$want"
+    t_eq "$prod: an image of $size bytes writes a package" \
+        "$([ -e "$G/dist/$prod/${prod}_fw-1.0.0.zip" ] && echo yes || echo no)" "$([ "$want" -eq 0 ] && echo yes || echo no)"
+    t_eq "$prod: an image of $size bytes writes checksums" \
+        "$([ -e "$G/dist/$prod/SHA256SUMS.txt" ] && echo yes || echo no)" "$([ "$want" -eq 0 ] && echo yes || echo no)"
+done <<'EOT'
+slot|1310720|0
+slot|1310721|1
+small|4096|0
+small|4097|1
+EOT
 # A malformed or repeated family line stops the build before bun or docker.
 for variant in 'set(PD_FAMILY "power")' 'set(PD_FAMILY gas)' 'set(PD_FAMILY)' 'set(PD_FAMILY power extra)' 'set(PD_FAMILY power) # note'; do
     rm -rf "$G/products/famx"; add_family_product "$G" famx famx_fw "$variant" 0x140000
@@ -661,7 +653,6 @@ JSTOCK_SHA="05d3fe408dc59e1279ae1bc4fb3b97cb88714f8068fd3cb5eb5a426f3231588e"
 reset
 run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
 t_rc "Jetpack install without an image" 1
-t_lacks "Jetpack install failure text does not mention USB" "$OUT" "USB"
 t_nocalls "Jetpack install without an image makes no call"
 jetimage "$JIMAGE" other_fw 0.1.0 5 3 4096
 run / "$JET/tools/install-from-stock.sh" jetpack_v2 10.0.0.9
@@ -717,7 +708,8 @@ reset; export STUB_SHA="$JSTOCK_SHA" STUB_INFO_BEFORE="$(info_json "$JPROJECT" 0
 run / "$JET/tools/restore-stock.sh" jetpack_v2 10.20.30.40
 LOG=$(cat "$STUB_LOG")
 t_rc "Jetpack restore of a device that runs the open firmware succeeds" 0
-t_has "Jetpack restore checks the running project first" "$LOG" "http://10.20.30.40/api/info"
+# The identity check must come before the only upload. Defect: an upload to a device whose project was never read.
+BEFORE=${LOG%%-X POST*}; t_has "Jetpack restore checks the running project before the upload" "$BEFORE" "http://10.20.30.40/api/info"
 t_has "Jetpack restore uploads the stock image" "$LOG" "http://10.20.30.40/ota"
 t_has "Jetpack restore sends the stock upload header" "$LOG" "OTA-Type: ota_fw"
 t_eq "Jetpack restore sends one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
@@ -733,6 +725,8 @@ t_eq "Jetpack restore sends one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1
 WSC="$ROOT/products/jetpack_v2/tools/stock_ws.py"
 WSIMAGE="$TMP/ws-image.bin"; printf 'fake app image bytes' >"$WSIMAGE"
 WSSIZE=$(wc -c <"$WSIMAGE")
+# Exact bytes of that image, as 40 hex digits. A same-length body of other bytes must fail the upload assertions.
+WSHEX="66616b652061707020696d616765206279746573"
 # Starts the fake stock device for one scenario and blocks on a FIFO until it publishes its port. Sets FAKE_PID and
 # FAKE_PORT. The FIFO read has a bounded wait; there is no polling sleep.
 start_fake() {
@@ -749,16 +743,47 @@ start_fake() {
 }
 # Prints one observed value of a fake device state file, or nothing.
 fake_value() { sed -n "s/^$2=//p" "$1" 2>/dev/null; }
+# Runs stock_ws.py in this process with a controlled clock, so the result deadline is crossed without waiting on real
+# time. Each clock read advances virtual time by the first argument, the module path follows, then its own arguments.
+WS_CLOCK="$TMP/ws-clock.py"
+cat >"$WS_CLOCK" <<'PY'
+import runpy
+import sys
+import time
+
+# Virtual seconds added by one clock read, the module to run, and its upload arguments.
+STEP, path, target, image = float(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+# Real clock, restored before the process ends.
+real_monotonic = time.monotonic
+# Virtual time in seconds, advanced by each read of the patched clock.
+now = [0.0]
+
+
+def monotonic():
+    """Returns the virtual time after one step."""
+    now[0] += STEP
+    return now[0]
+
+
+sys.argv = [path, "upload", target, image]
+time.monotonic = monotonic
+try:
+    runpy.run_path(path, run_name="__main__")
+finally:
+    time.monotonic = real_monotonic
+PY
 reset; start_fake ok "$TMP/ws-ok"
 run "$TMP" python3 "$WSC" upload "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
 t_rc "stock_ws upload exits 0 on ok:1" 0
 wait "$FAKE_PID" 2>/dev/null || true
 t_eq "stock_ws uploads the whole image" "$(fake_value "$TMP/ws-ok" upload_bytes)" "$WSSIZE"
+t_eq "stock_ws uploads the exact image bytes" "$(fake_value "$TMP/ws-ok" upload_hex)" "$WSHEX"
 t_eq "stock_ws declares the exact image length" "$(fake_value "$TMP/ws-ok" content_length)" "$WSSIZE"
 t_eq "stock_ws sends the stock upload type" "$(fake_value "$TMP/ws-ok" upload_type)" "ota_fw"
 t_eq "stock_ws sends the octet-stream type" "$(fake_value "$TMP/ws-ok" upload_content_type)" "application/octet-stream"
 t_eq "stock_ws sends the restart after ok:1" "$(fake_value "$TMP/ws-ok" reset)" "yes"
 t_eq "stock_ws answers the stock ping" "$(fake_value "$TMP/ws-ok" pong)" "yes"
+t_eq "stock_ws sends no restart before the ok:1 result" "$(fake_value "$TMP/ws-ok" premature)" "no"
 t_lacks "stock_ws does not print the Wi-Fi password" "$OUT" "secret-wifi-pw"
 t_lacks "stock_ws does not print the printer access code" "$OUT" "secret-access-code"
 t_eq "the fake device saw no protocol error" "$(fake_value "$TMP/ws-ok" error)" ""
@@ -773,11 +798,15 @@ run "$TMP" python3 "$WSC" upload "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
 t_rc "stock_ws joins a result split across continuation frames" 0
 wait "$FAKE_PID" 2>/dev/null || true
 t_eq "stock_ws sends the restart after a fragmented ok:1" "$(fake_value "$TMP/ws-fragment" reset)" "yes"
+t_eq "stock_ws sends no restart before a fragmented ok:1" "$(fake_value "$TMP/ws-fragment" premature)" "no"
 t_eq "the fake device saw no protocol error on a fragment" "$(fake_value "$TMP/ws-fragment" error)" ""
 reset; start_fake quiet "$TMP/ws-quiet"
-# The client reads the result deadline as a fractional number of seconds, so the quiet case ends after 50 ms.
-export PANDA_STOCK_WS_TIMEOUT=0.05
-run "$TMP" python3 "$WSC" upload "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
+# The fixture holds the result. The controlled clock moves 1 ms per read against a 5 ms result deadline, so the client
+# reaches its socket wait with time left and the deadline passes after a few reads. Each socket wait is bounded by the
+# virtual time left (at most a few real milliseconds). A client whose socket wait ignores the deadline blocks until the
+# fixture closes after 3 s and exits 6, not 5.
+export PANDA_STOCK_WS_TIMEOUT=0.005
+run "$TMP" python3 "$WS_CLOCK" 0.001 "$WSC" "127.0.0.1:$FAKE_PORT" "$WSIMAGE"
 unset PANDA_STOCK_WS_TIMEOUT
 t_rc "stock_ws exits 5 when no result arrives" 5
 wait "$FAKE_PID" 2>/dev/null || true
@@ -793,13 +822,15 @@ t_eq "the fake device saw no protocol error on a timeout" "$(fake_value "$TMP/ws
 # esp32c2, sends POST /ota with OTA-Type: ota_fw, and exits 1 when no stock answer follows. No script restarts the
 # device, calls a flash tool, or repeats an upload.
 # Defect: an upload before the image check, an install on a device that already runs the open firmware (it would overwrite
-# the only other slot), a stock answer accepted by any 200, a partial or wrong upload reported as success, a claim that the
-# new firmware boots, an automatic restart, a repeated upload, or a restore without the pinned hash. A wrong image or device
-# would be written, or a failed write would look like success. The restore wait runs on a controlled clock and is asserted
-# as a poll count, so a wait that reads real time or overruns its deadline fails the count.
+# the only other slot), a stock answer accepted by any 200, a partial or wrong upload reported as success, an automatic
+# restart, a repeated upload, or a restore without the pinned hash. A wrong image or device would be written, or a failed
+# write would look like success. The restore wait runs on a controlled clock and is asserted as a poll count, so a wait
+# that reads real time or overruns its deadline fails the count.
 # Gap: curl is a stub, so TLS, real timing, and the stock device are untested. The images are synthetic with a valid
 # checksum and SHA-256, not a build output. No test downloads the real stock file: the pinned hash was taken once from the
 # published file (HTTP 200, 795056 bytes) and image_check.py accepted that file. Nothing here approves a device write.
+# The scripts report their result as operator prose with no structured success record, so a boot or run claim in that
+# output cannot be asserted; the exit status and the recorded requests are the evidence here.
 PW=$(new_repo); mkdir -p "$PW/products/pwr"
 cp -r "$ROOT/products/pwr/CMakeLists.txt" "$ROOT/products/pwr/product.conf" "$ROOT/products/pwr/partitions.csv" \
     "$ROOT/products/pwr/install" "$ROOT/products/pwr/tools" "$PW/products/pwr/"
@@ -856,9 +887,6 @@ t_rc "real pwr metadata builds through the script" 0; t_has "real pwr build runs
 t_eq "real pwr zip holds the image, the install document, and the checksums" "$(zip_names "$PW/dist/pwr/$PWPROJECT-$PWVER.zip" | paste -sd, -)" "$PWPROJECT.bin,INSTALL.md,SHA256SUMS.txt"
 t_eq "real pwr checksums list the image only" "$(awk '{print $2}' "$PW/dist/pwr/SHA256SUMS.txt")" "$PWPROJECT.bin"
 t_has "real pwr build passes the container build the product folder" "$LOG" "idf.py -C products/pwr -B build/pwr"
-reset; export STUB_BUILD_OUT="$PW/build/pwr/$PWPROJECT.bin" STUB_BUILD_SIZE=1310721
-run / "$PW/tools/build.sh" pwr; t_rc "real pwr build refuses one byte over app0" 1
-t_eq "real pwr oversize leaves no package" "$([ -e "$PW/dist/pwr/$PWPROJECT-$PWVER.zip" ] && echo found || echo none)" "none"
 
 # -- first install ----------------------------------------------------------------------------------------------------------
 INST="$PW/tools/install-from-stock.sh"
@@ -930,7 +958,6 @@ t_lacks "pwr install sends no OTA-Type header" "$LOG" "OTA-Type"; t_lacks "pwr i
 t_eq "pwr install sends exactly one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
 BEFORE=${LOG%%-X POST*}; t_has "pwr install probes /get_state before the upload" "$BEFORE" "http://10.0.0.8/get_state"
 t_has "pwr install checks /api/info before the upload" "$BEFORE" "http://10.0.0.8/api/info"
-t_lacks "pwr install does not claim a running firmware" "$OUT" "running:"; t_lacks "pwr install does not claim a successful boot" "$OUT" "booted"
 t_lacks "pwr install does not restart the device" "$LOG" "restart"; t_lacks "pwr install calls no reset route" "$LOG" "/cmd"
 t_lacks "pwr install never uses the stock form route" "$LOG" "/set "; t_lacks "pwr install never uses the stock OTA route of the open firmware" "$LOG" "/ota"
 t_lacks "pwr install calls no flash tool" "$LOG" "esptool"; t_lacks "pwr install calls no remote shell" "$LOG" "ssh"
@@ -1047,12 +1074,13 @@ run / "$RST" pwr 10.0.0.8; t_rc "pwr restore refuses a device with no chip field
 OPENINFO='{"project":"panda_pwr_open","version":"0.1.0","chip":"esp32c2","running":"app0","build":"Nov 3 2026 19:00:00"}'
 reset; export STUB_DL_FILE="$STOCKIMG" STUB_SHA="$PWPINNED" STUB_INFO_BEFORE="$OPENINFO" STUB_STATE_AFTER="$STOCK_STATE"
 run "$DECOY" "$RST" pwr 10.9.8.7; LOG=$(cat "$STUB_LOG")
-t_rc "pwr restore with an explicit host succeeds" 0; t_has "pwr restore checks the running project first" "$LOG" "http://10.9.8.7/api/info"
+t_rc "pwr restore with an explicit host succeeds" 0
 t_has "pwr restore uploads to /ota" "$LOG" "-X POST -H OTA-Type: ota_fw -H Content-Type: application/octet-stream --data-binary @"; t_has "pwr restore uses the explicit host" "$LOG" "http://10.9.8.7/ota"
 t_lacks "pwr restore does not use the default host" "$LOG" "pandapwr.local"
 t_has "pwr restore bounds the upload at 300 seconds" "$LOG" "-m 300 -w"
 t_lacks "pwr restore does not print the SoftAP password" "$OUT$LOG" "SECRET-AP-PW"
 BEFORE=${LOG%%-X POST*}; t_lacks "pwr restore probes the stock page only after the upload" "$BEFORE" "get_state"
+t_has "pwr restore checks the running project before the upload" "$BEFORE" "http://10.9.8.7/api/info"
 t_eq "pwr restore sends exactly one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"; t_lacks "pwr restore never uses /setotadata" "$LOG" "setotadata"
 t_eq "pwr restore removes its temporary file" "$(leftovers)" "0"
 t_lacks "pwr restore calls no flash tool" "$LOG" "esptool"; t_lacks "pwr restore calls no remote shell" "$LOG" "ssh"
@@ -1097,9 +1125,9 @@ unset TMPDIR; reset
 # ---- 14. Breath probe tools ------------------------------------------------------------------------------------------------
 # Contract: contract.md sections 9.1 to 9.6, with amendment A3 replacing stock recognition. The Breath suite covers the
 # C3 image rules, HTTP-only stock recognition (plain and gzip), one raw POST /ota with both headers, the pinned-hash
-# restore before device access, the GET-only report, and the credential rule.
+# restore before device access, and the credential rule.
 # Defect: an unvalidated or repeated upload, a redirect or multipart upload, a hash check after device access, a
-# leftover download, a report that writes, a credential sentinel in output, or a PWR request.
+# leftover download, a credential sentinel in output, or a PWR request.
 # Gap: the suite runs its own loopback fixture and its own stub curl. It does not download the pinned stock file, contact
 # a device, or exercise the real 300 s boot time. The Breath host suites and the firmware build are separate.
 OUT=$(cd / && PATH="$REAL_PATH" timeout 120 bash "$ROOT/test/tools/test_breath.sh" 2>&1); RC=$?

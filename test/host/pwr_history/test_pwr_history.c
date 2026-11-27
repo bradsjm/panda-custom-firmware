@@ -88,8 +88,13 @@ static void test_wrap_keeps_newest_60(void)
     CHECK(out[59] == 600);
 }
 
-/* Invariant: a gap longer than 60 s fills the ring with null and the newest value, and leaves no backlog. Defect it
- * catches: uncapped appends that keep filling for many calls, or a next-slot time that makes the ring burst. */
+/* Invariant: a gap longer than 60 s fills the ring with null and keeps the newest value last, and the following
+ * second adds exactly one entry, so the ring never catches up in bursts. Defect it catches: a ring that keeps an old
+ * reading over the gap, that puts the newest value anywhere but last, or a next-due time that makes the next call
+ * append more than one entry.
+ * Why the number of appends inside the gap call is not pinned: an implementation without the cap keeps the same 60
+ * entries, so the copied ring is identical; counting the appends needs a seam in pwr_history.c that does not exist.
+ * The bounded catch-up work therefore stays unverified on the host. */
 static void test_gap_longer_than_ring(void)
 {
     pwr_history_t h;

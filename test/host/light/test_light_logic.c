@@ -114,9 +114,8 @@ static void run_step(int64_t now_us) {
     pd_light_step(&g_model, &in, now_us, &g_out);
 }
 
-// Resets the fixture: printer-mode settings, live idle printer, boot check started by a first frame at 0.
-// The steps of a test move the clock forward only; k_now is long after the 1.5 s boot check.
-static void prec_reset(void) {
+// Resets the fixture and runs the first frame at first_us. The steps of a test move the clock forward only.
+static void prec_reset_at(int64_t first_us) {
     pd_product_set(&k_bar);
     base_settings(&g_cfg, 25);
     base_snapshot(&g_snap);
@@ -125,7 +124,12 @@ static void prec_reset(void) {
     g_activity_us = 0;
     g_stream_count = 0;
     pd_light_model_init(&g_model);
-    run_step(0); // Starts the 1.5 s boot check, discarded.
+    run_step(first_us); // Starts the 1.5 s boot check, discarded.
+}
+
+// Resets the fixture with the first frame at 0. k_now is long after the 1.5 s boot check of that frame.
+static void prec_reset(void) {
+    prec_reset_at(0);
 }
 
 // Starts a finished hold the documented way: an active job at 10 s, finished at 20 s.
@@ -216,7 +220,18 @@ static void test_precedence_pairs(void) {
     check_pair(2, 3);
     check_pair(3, 4);
     check_pair(4, 5);
-    check_pair(5, 6);
+    // (5, 6): a live error ends a running preview in pd_light_cmd_expire(), so the preview must be
+    // established after the error is already seen. A preview set in the same step as the error is
+    // cancelled before the plan choice, which would let the preview branch move ahead of the error
+    // branch without a failure.
+    prec_reset(); g_test_now = k_now; enable(5);
+    CHECK(decided_rule() == 5);
+    prec_reset(); g_test_now = k_now; enable(6);
+    CHECK(decided_rule() == 6);
+    prec_reset(); g_test_now = k_now; enable(5);
+    CHECK(decided_rule() == 5); // The error is seen now, so it no longer cancels the preview below.
+    enable(6);
+    CHECK(decided_rule() == 5); // A live preview loses to the live error.
     check_pair(6, 7);
     // (7, 8): no pair. The hold needs printer mode and music mode excludes it.
     // (8, 9) and (9, 10): no pair. A DDP source forces manual mode, and both rules need printer mode.
@@ -226,11 +241,14 @@ static void test_precedence_pairs(void) {
 }
 
 // Contract: the boot check runs for 1.5 s from the first rendered frame, then the steady plan shows. Defect: a
-// boot check that ends early or late. No stronger test: the precedence cases step only 1 ms into the check.
+// boot check that starts at zero instead of on the first frame, or one that ends early or late. No stronger test:
+// the precedence cases start the first frame at zero, where a check anchored at zero is invisible.
 static void test_boot_check_duration(void) {
-    prec_reset(); g_test_now = 1499999;
+    // The first frame is at 40 s, so a check anchored at 0 aborts 40 s before its own deadline.
+    prec_reset_at(40000000);
+    g_test_now = 41499999; // 1.499999 s after the first frame: still the boot check.
     CHECK(decided_rule() == 2);
-    g_test_now = 1500000;
+    g_test_now = 41500000; // 1.5 s after the first frame: the steady plan.
     CHECK(decided_rule() == 13);
 }
 

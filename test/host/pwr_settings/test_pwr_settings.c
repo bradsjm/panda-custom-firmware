@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /* Host tests for the PWR settings codec: defaults, ranges, null, enums, type limits, sparse roundtrip, diff bits,
- * family rejection, atomic failure, the OTA output-setting gate, the Touch preference (stored, no radio), and a
+ * family rejection, atomic failure, the OTA output-setting gate, the Touch preference through its nested object, and a
  * removed protect key that an old stored record or POST may still carry.
  *
  * Contract: pwr.countdown_s is the stock full-u32 duration (P8): 0 and UINT32_MAX are valid, a value outside the
@@ -81,63 +81,86 @@ static void test_defaults(void)
     CHECK(s.protect.meter_fail_off);
 }
 
+/** Applies a patch text to s and reports whether the codec accepted it. */
+static bool apply(pwr_settings_t *s, const char *text)
+{
+    char err[96]; /* Refusal text. */
+
+    return patch_text(s, text, err, sizeof(err));
+}
+
 static void test_defaults_json_shape(void)
 {
     pwr_settings_t s;
-    cJSON *root = cJSON_CreateObject(), *pwr, *prot;
-    char *text;
+    cJSON *root = cJSON_CreateObject(), *pwr, *prot, *touch, *node;
     pwr_settings_defaults(&s);
     CHECK(pwr_settings_json(root, &s));
     pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");
     CHECK(cJSON_IsObject(pwr));
-    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(pwr, "relay_boot")->valuestring, "last") == 0);
+    CHECK(cJSON_GetArraySize(pwr) == 6);
+    node = cJSON_GetObjectItemCaseSensitive(pwr, "relay_boot");
+    CHECK(cJSON_IsString(node) && strcmp(node->valuestring, "last") == 0);
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(pwr, "usb1_follow")));
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(pwr, "auto_off")));
+    node = cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s");
+    CHECK(cJSON_IsNumber(node) && node->valuedouble == 60.0);
+    touch = cJSON_GetObjectItemCaseSensitive(pwr, "touch");
+    CHECK(cJSON_IsObject(touch) && cJSON_GetArraySize(touch) == 1);
+    node = cJSON_GetObjectItemCaseSensitive(touch, "link_priority");
+    CHECK(cJSON_IsString(node) && strcmp(node->valuestring, "wifi") == 0);
     prot = cJSON_GetObjectItemCaseSensitive(pwr, "protect");
+    CHECK(cJSON_IsObject(prot) && cJSON_GetArraySize(prot) == 5);
     CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(prot, "limit_w")));
     CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(prot, "sustained_w")));
-    CHECK(cJSON_GetObjectItemCaseSensitive(prot, "limit_s")->valueint == 30);
-    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(pwr, "touch"), "link_priority")->valuestring, "wifi") == 0);
-    text = cJSON_PrintUnformatted(root);
-    CHECK(strcmp(text,
-                 "{\"pwr\":{\"relay_boot\":\"last\",\"usb1_follow\":false,\"auto_off\":false,\"countdown_s\":60,"
-                 "\"touch\":{\"link_priority\":\"wifi\"},"
-                 "\"protect\":{\"limit_w\":null,\"limit_s\":30,\"sustained_w\":null,\"sustained_min\":20,"
-                 "\"meter_fail_off\":true}}}") == 0);
-    free(text);
+    node = cJSON_GetObjectItemCaseSensitive(prot, "limit_s");
+    CHECK(cJSON_IsNumber(node) && node->valuedouble == 30.0);
+    node = cJSON_GetObjectItemCaseSensitive(prot, "sustained_min");
+    CHECK(cJSON_IsNumber(node) && node->valuedouble == 20.0);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(prot, "meter_fail_off")));
     cJSON_Delete(root);
 }
 
 static void test_ranges(void)
 {
-    CHECK(accepts("{\"pwr\":{\"countdown_s\":0}}"));           /* The stock loads zero and shows zero. */
-    CHECK(accepts("{\"pwr\":{\"countdown_s\":1}}"));
-    CHECK(accepts("{\"pwr\":{\"countdown_s\":86400}}"));
-    CHECK(accepts("{\"pwr\":{\"countdown_s\":4294967295}}"));  /* The whole stock u32 field. */
+    pwr_settings_t s;      /* Record under test. */
+    pwr_settings_t before; /* Record before a patch that must change nothing. */
+
+    pwr_settings_defaults(&s);
+    CHECK(apply(&s, "{\"pwr\":{\"countdown_s\":0}}") && s.countdown_s == 0u); /* The stock loads zero. */
+    CHECK(apply(&s, "{\"pwr\":{\"countdown_s\":1}}") && s.countdown_s == 1u);
+    CHECK(apply(&s, "{\"pwr\":{\"countdown_s\":86400}}") && s.countdown_s == 86400u);
+    CHECK(apply(&s, "{\"pwr\":{\"countdown_s\":4294967295}}") && s.countdown_s == 4294967295u); /* Whole u32 field. */
     CHECK(rejects("{\"pwr\":{\"countdown_s\":4294967296}}"));
     CHECK(rejects("{\"pwr\":{\"countdown_s\":-1}}"));
     /* Contract: a record or POST from before the limits were removed still loads; the keys are dropped, whatever
      * their value. Defect it catches: a pwr section that rejects its two old members. No other test sends them. */
-    CHECK(accepts("{\"pwr\":{\"auto_off_bed_c\":0,\"auto_off_nozzle_c\":127}}"));
-    CHECK(accepts("{\"pwr\":{\"auto_off_bed_c\":128,\"auto_off_nozzle_c\":-1}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"limit_s\":5}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"limit_s\":600}}}"));
+    before = s;
+    CHECK(apply(&s, "{\"pwr\":{\"auto_off_bed_c\":0,\"auto_off_nozzle_c\":127}}"));
+    CHECK(apply(&s, "{\"pwr\":{\"auto_off_bed_c\":128,\"auto_off_nozzle_c\":-1}}"));
+    CHECK(memcmp(&s, &before, sizeof(s)) == 0);
+    CHECK(apply(&s, "{\"pwr\":{\"protect\":{\"limit_s\":5}}}") && s.protect.limit_s == 5);
+    CHECK(apply(&s, "{\"pwr\":{\"protect\":{\"limit_s\":600}}}") && s.protect.limit_s == 600);
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_s\":4}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_s\":601}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"sustained_min\":1}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"sustained_min\":240}}}"));
+    CHECK(apply(&s, "{\"pwr\":{\"protect\":{\"sustained_min\":1}}}") && s.protect.sustained_min == 1);
+    CHECK(apply(&s, "{\"pwr\":{\"protect\":{\"sustained_min\":240}}}") && s.protect.sustained_min == 240);
     CHECK(rejects("{\"pwr\":{\"protect\":{\"sustained_min\":0}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"sustained_min\":241}}}"));
 }
 
 /* Contract: a stored record or POST from before the fixed P8 delay may still carry meter_fail_min. The key is
- * ignored whatever its value or type, and the output never writes it back. Defect it catches: a decoder that
- * rejects the old key, so a device refuses to load its own record, or a writer that emits the removed key.
- * No other test sends the key on both the patch and the load path. */
+ * ignored whatever its value or type, on the patch path and on the load path, and the protect members next to it
+ * (limit_s, sustained_min) still apply and survive a reserialization and a reload.
+ * Defect it catches: a decoder that rejects the old key, so a device refuses to load its own record, or a load that
+ * stops at that member. No other test sends the key. The written member set and the full-record round trip are covered
+ * by test_defaults_json_shape and test_sparse_patch_and_roundtrip, so this test only adds the legacy-key path. */
 static void test_removed_meter_fail_min_ignored(void)
 {
-    pwr_settings_t s, def;
-    char err[96];
-    cJSON *root, *parsed, *stored;
-    char *text;
+    pwr_settings_t s, def, back; /* Record under test, defaults, reloaded record. */
+    char err[96];                /* Refusal text. */
+    cJSON *root;                 /* Legacy document or encoded record. */
+    cJSON *parsed;               /* Reparsed document. */
+    char *text;                  /* Encoded text. */
 
     pwr_settings_defaults(&def);
     /* A number and a string are both accepted and change nothing. */
@@ -148,35 +171,42 @@ static void test_removed_meter_fail_min_ignored(void)
     CHECK(memcmp(&s, &def, sizeof(s)) == 0);
     /* The load path applies the same rule, and the other members of the object still apply. */
     s = def;
-    stored = J("{\"pwr\":{\"protect\":{\"meter_fail_min\":\"x\",\"limit_s\":45}}}");
-    CHECK(pwr_settings_patch(&s, stored, true, err, sizeof(err)));
-    CHECK(s.protect.limit_s == 45);
-    cJSON_Delete(stored);
-    /* The serialized record has no meter_fail_min key. */
+    root = J("{\"pwr\":{\"protect\":{\"meter_fail_min\":\"x\",\"limit_s\":45,\"sustained_min\":90}}}");
+    CHECK(pwr_settings_patch(&s, root, true, err, sizeof(err)));
+    CHECK(s.protect.limit_s == 45 && s.protect.sustained_min == 90);
+    cJSON_Delete(root);
+    /* The supported values beside the ignored key survive a reserialization and a reload. */
     root = cJSON_CreateObject();
     CHECK(pwr_settings_json(root, &s));
     text = cJSON_PrintUnformatted(root);
-    CHECK(strstr(text, "meter_fail_min") == NULL);
     parsed = J(text);
-    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(parsed, "pwr"), "protect"), "meter_fail_min") == NULL);
+    back = def;
+    CHECK(pwr_settings_patch(&back, parsed, true, err, sizeof(err)));
+    CHECK(back.protect.limit_s == 45 && back.protect.sustained_min == 90);
     free(text);
     cJSON_Delete(parsed);
     cJSON_Delete(root);
 }
 
+/* Contract: a protection power limit accepts 10 to 3000 W as a whole number or a fraction, and null turns it off
+ * again. Defect it catches: a clamp or a round of an accepted value, a bound that is off by one, or a null that keeps
+ * the old limit. Why no stronger test covers it: the power limits are the only fractional settings and the only ones
+ * where null is a value. */
 static void test_limit_w_null_and_bounds(void)
 {
     pwr_settings_t s;
     char err[96];
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"limit_w\":10}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"limit_w\":3000}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"limit_w\":550.5}}}"));
+    pwr_settings_defaults(&s);
+    CHECK(patch_text(&s, "{\"pwr\":{\"protect\":{\"limit_w\":10}}}", err, sizeof(err)) && s.protect.limit_w == 10.0);
+    CHECK(patch_text(&s, "{\"pwr\":{\"protect\":{\"limit_w\":3000}}}", err, sizeof(err)) && s.protect.limit_w == 3000.0);
+    CHECK(patch_text(&s, "{\"pwr\":{\"protect\":{\"limit_w\":550.5}}}", err, sizeof(err)) && s.protect.limit_w == 550.5);
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_w\":9.99}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_w\":3000.01}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_w\":0}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"limit_w\":-100}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"sustained_w\":10}}}"));
-    CHECK(accepts("{\"pwr\":{\"protect\":{\"sustained_w\":3000}}}"));
+    pwr_settings_defaults(&s);
+    CHECK(patch_text(&s, "{\"pwr\":{\"protect\":{\"sustained_w\":10}}}", err, sizeof(err)) && s.protect.sustained_w == 10.0);
+    CHECK(patch_text(&s, "{\"pwr\":{\"protect\":{\"sustained_w\":3000}}}", err, sizeof(err)) && s.protect.sustained_w == 3000.0);
     CHECK(rejects("{\"pwr\":{\"protect\":{\"sustained_w\":9}}}"));
     CHECK(rejects("{\"pwr\":{\"protect\":{\"sustained_w\":3001}}}"));
     /* null turns a check off again. */
@@ -273,6 +303,11 @@ static void test_no_partial_update(void)
     CHECK(err[0] != '\0');
 }
 
+/* Contract: a sparse patch changes only its named members, the Touch preference arrives through its nested object, and
+ * a record with every field set survives a serialize, parse, and re-patch byte-identical. Defect it catches: a patch
+ * that resets an unnamed field, a nested object member that is ignored, or a codec that loses a value on the way out and
+ * back. Why no stronger test covers it: this is the only test of the whole-record round trip; test_diff_bits owns the
+ * change mask per field. */
 static void test_sparse_patch_and_roundtrip(void)
 {
     pwr_settings_t s, back, def;
@@ -285,6 +320,10 @@ static void test_sparse_patch_and_roundtrip(void)
     CHECK(patch_text(&s, "{\"pwr\":{\"countdown_s\":120,\"protect\":{\"limit_w\":900}}}", err, sizeof(err)));
     CHECK(s.countdown_s == 120 && s.protect.limit_w == 900);
     CHECK(s.relay_boot == PWR_BOOT_LAST && s.protect.limit_s == 30 && s.protect.sustained_min == 20);
+    /* The Touch preference is its own nested object, and the only Touch change bit. */
+    CHECK(patch_text(&s, "{\"pwr\":{\"touch\":{\"link_priority\":\"touch\"}}}", err, sizeof(err)));
+    CHECK(s.link_priority == PWR_LINK_TOUCH && s.countdown_s == 120 && s.protect.limit_w == 900);
+    CHECK(pwr_settings_diff(&def, &s) == (PWR_CHG_POWER | PWR_CHG_TOUCH));
     /* Set every field, serialize, parse, patch onto defaults: identical. */
     s.relay_boot = PWR_BOOT_OFF;
     s.usb1_follow = true;
@@ -372,29 +411,6 @@ static void test_ota_gate(void)
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
 }
 
-static void test_touch_preference_no_radio(void)
-{
-    pwr_settings_t s, def;
-    char err[96];
-    cJSON *root, *parsed;
-    char *text;
-    pwr_settings_defaults(&def);
-    s = def;
-    CHECK(patch_text(&s, "{\"pwr\":{\"touch\":{\"link_priority\":\"touch\"}}}", err, sizeof(err)));
-    CHECK(s.link_priority == PWR_LINK_TOUCH);
-    CHECK(pwr_settings_diff(&def, &s) == PWR_CHG_TOUCH);
-    root = cJSON_CreateObject();
-    CHECK(pwr_settings_json(root, &s));
-    text = cJSON_PrintUnformatted(root);
-    CHECK(strstr(text, "\"link_priority\":\"touch\"") != NULL);
-    parsed = J(text);
-    def.link_priority = PWR_LINK_WIFI;
-    CHECK(pwr_settings_patch(&def, parsed, true, err, sizeof(err)) && def.link_priority == PWR_LINK_TOUCH);
-    free(text);
-    cJSON_Delete(parsed);
-    cJSON_Delete(root);
-}
-
 static void test_migrate_reset(void)
 {
     pwr_settings_t s, def, before;
@@ -436,7 +452,6 @@ int main(void)
     RUN(test_sparse_patch_and_roundtrip);
     RUN(test_diff_bits);
     RUN(test_ota_gate);
-    RUN(test_touch_preference_no_radio);
     RUN(test_migrate_reset);
     RUN(test_load_path_same_rules);
     REPORT();

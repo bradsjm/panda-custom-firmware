@@ -101,10 +101,11 @@ test('an unknown join code keeps its number', () => {
 
 /* Contract: in English a known text loses one end period and keeps its words; a text the map does not know keeps its words
  * and loses one end period.
- * Defect: a helper that appends a period to a known text, strips more than one character, or rewrites an unknown text.
+ * Defect: a helper that appends a period to a known text, strips every end period instead of one, or rewrites an unknown text.
  * Why no stronger test: the helpers have no other test; the firmware texts are the only inputs they see. */
 test('the helpers strip one end period and keep an unknown text', () => {
   lang.value = 'en';
   expect(haErrText('Broker is unavailable.')).toBe('Broker is unavailable');
-  expect(wifiErrText('A router text this map does not know.')).toBe('A router text this map does not know');
+  /* Two end periods on a text the map does not know: one is stripped and the other stays. */
+  expect(wifiErrText('A router text this map does not know..')).toBe('A router text this map does not know.');
 });

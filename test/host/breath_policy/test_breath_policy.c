@@ -239,24 +239,36 @@ static void test_auto_idle_before_material(void)
 }
 
 /*
- * Contract: breath_dry_target_c is the only mapping from a preset to its drying target, so the Dry mode and the
- * projected drying view agree. Defect: two mappings that disagree, for example a custom target that a preset ignores.
- * Why no stronger test: the Dry mode test reads the target through breath_policy_step, which this function now drives,
- * so only the direct call pins the preset table and the NULL result.
+ * Contract: the Dry-mode decision takes its target from breath_dry_target_c, the only preset mapping: a custom
+ * preset heats to its own custom temperature, and a NULL preset has no target. The PLA and PETG preset values are
+ * covered through the Dry decision in test_dry and through the owner's projected drying view. Defect: a Dry-mode path
+ * with its own preset mapping that ignores the custom temperature, or a custom preset that returns a fixed value. Why
+ * no stronger test: this suite links only breath_policy.c and test_dry uses the default PLA preset, so only a
+ * non-default custom value separates the helper from the decision.
  */
 static void test_dry_target(void)
 {
-    breath_dry_settings_t dry; /* Preset under test. */
+    breath_dry_settings_t dry;                /* Preset under test. */
+    breath_policy_state_t st;                 /* Dry-mode policy state. */
+    breath_policy_out_t out;                  /* Dry-mode decision. */
+    breath_settings_t s = default_settings(); /* Settings with a custom drying target. */
 
     memset(&dry, 0, sizeof(dry));
     dry.custom_c = 47;
-    dry.preset = BREATH_DRY_PLA;
-    CHECK(breath_dry_target_c(&dry) == 55);
-    dry.preset = BREATH_DRY_PETG;
-    CHECK(breath_dry_target_c(&dry) == 60);
     dry.preset = BREATH_DRY_CUSTOM;
     CHECK(breath_dry_target_c(&dry) == 47);
+    dry.custom_c = 41; /* A second custom value: a mapping that returns a constant fails one of the two. */
+    CHECK(breath_dry_target_c(&dry) == 41);
     CHECK(breath_dry_target_c(NULL) == 0);
+
+    /* The Dry-mode decision, not only the helper, takes the custom target. */
+    s.dry.preset = BREATH_DRY_CUSTOM;
+    s.dry.custom_c = 47;
+    breath_policy_init(&st, &out);
+    st.dry_running = true; /* A running timer admits heat. */
+    st.dry_end_us = 10000000u;
+    CHECK(breath_policy_step(&s, NULL, NULL, BREATH_MODE_DRY, true, 1000000u, &st, &out) == BREATH_OP_HEATING);
+    CHECK(out.target_c == 47 && out.src == BREATH_TARGET_DRY && out.demand == BREATH_DEMAND_HEAT);
 }
 
 /** A printer hold drops the held output target and the demand; no session target survives. */

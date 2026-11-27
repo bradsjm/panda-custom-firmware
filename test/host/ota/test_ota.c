@@ -46,7 +46,8 @@ static void set_chip(uint8_t *h, unsigned chip, unsigned min_rev, unsigned max_r
 // Test justification. Contract: pd_ota_check.h chip and revision rules. Defect that fails the test: a wrong chip id,
 // a revision below the image minimum or above the maximum, or a project outside the accepted names is accepted, or a
 // valid one is refused. No stronger test: the real-image argument is optional, so this synthetic C2 head is the only
-// coverage. The assertions are accept and refuse results.
+// coverage of the chip rule. The assertions are accept and refuse results. The bad-magic refusal is checked once in
+// main, through the plain wrapper that adds no chip rule, so it is not repeated here.
 static void test_power(void) {
     uint8_t h[PD_OTA_HEAD_LEN];
     char err[160];
@@ -104,12 +105,6 @@ static void test_power(void) {
     CHECK(pd_ota_check_head_ex(h, sizeof(h), own, stock, alt, &c2, err, sizeof(err)));
     set_chip(h, 0x000C, 0, 0);
     CHECK(pd_ota_check_head_ex(h, sizeof(h), own, stock, alt, &c2, err, sizeof(err)));
-
-    // A bad image magic is refused even with an accepted project and a valid chip.
-    make_head(h, own, strlen(own));
-    set_chip(h, 0x0005, 100, 299);
-    h[0] = 0;
-    CHECK(!pd_ota_check_head_ex(h, sizeof(h), own, stock, alt, &c2, err, sizeof(err)));
 }
 
 // Checks the stock name matcher and that a call with no chip keeps its old acceptance.
@@ -137,8 +132,11 @@ static void test_light_and_matcher(void) {
     CHECK(!pd_ota_check_head(h, sizeof(h), "panda_status_open", "panda_status", old_err, sizeof(old_err)));
     CHECK(!pd_ota_check_head_ex(h, sizeof(h), "panda_status_open", "panda_status", NULL, NULL, err, sizeof(err)));
     CHECK(!pd_ota_check_head_ex(h, sizeof(h), "panda_status_open", "panda_status", NULL, &any, err, sizeof(err)));
+    // An accepted project with an incompatible chip id and revision range is accepted by the plain wrapper and by
+    // the extended call without a chip, so a chip rule that the wrapper never had fails here.
     make_head(h, "panda_status", 12);
     set_chip(h, 0x0001, 300, 1);
+    CHECK(pd_ota_check_head(h, sizeof(h), "panda_status_open", "panda_status", old_err, sizeof(old_err)));
     CHECK(pd_ota_check_head_ex(h, sizeof(h), "panda_status_open", "panda_status", NULL, NULL, err, sizeof(err)));
     CHECK(pd_ota_check_head_ex(h, sizeof(h), "panda_status_open", "panda_status", NULL, &any, err, sizeof(err)));
     // Without an alias a second stock name is not taken.

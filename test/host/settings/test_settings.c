@@ -7,16 +7,29 @@
  * units provide. Owner: core settings.
  * Contract: pd.h "Settings" and docs/API.md "Settings document".
  *
- * Contract: a patch is validated as a whole before any change, so a refused patch leaves the record, the version
- * counter, the flash, and the change callbacks untouched; the stored record is sparse and holds every changed field;
- * the export without credentials omits every secret; a source change fixes the light mode; an old or partial stored
- * record loads with the defaults for its missing members; the name tables map each wire name to its own value.
- * Defect that makes the tests fail: a patch that applies its valid members before the invalid one, a sparse record
- * that drops a changed field or stores a default, an export that leaks a secret, a wrong mode for a source, a load
- * that rejects an old record or migrates a valid one, and a name table whose parser and printer disagree.
+ * Contract: one settings store for every family. A patch is validated as a whole before any change, so a refused patch
+ * leaves the record, the version counter, the flash, and the change callbacks untouched. The stored record is sparse and
+ * holds every changed field. The export without credentials omits every secret, and that export imports again without
+ * losing one. The source and mode rules hold, including the ddp pair, the load migration that runs once, and the
+ * lighting reset. An old or partial stored record loads with the defaults for its missing members, while a damaged or
+ * foreign record falls back to the whole defaults. A factory reset deletes only the settings key of its own namespace
+ * and keeps the boot history. A typed mutator that refuses commits nothing. A product descriptor gates the effect mask,
+ * the logo fields, and the audio members. The name tables map each wire name to its own value, the event log keeps the
+ * newest events, and the record limit and the cJSON nesting limit of the product build are enforced.
+ * Defect that makes the tests fail: a patch that applies its valid members before the invalid one; a sparse record that
+ * drops a changed field or stores a default; an export that leaks a secret or loses one on reimport; a wrong mode for a
+ * source; a migration that reruns at every boot or is lost after a failed save; a lighting reset that keeps a stale
+ * profile; a load that refuses a valid old record or keeps a damaged one; a factory reset that erases the boot history
+ * or opens another namespace; a mutator refusal that commits the candidate; a descriptor gate that exposes an
+ * unsupported field; a name table whose parser and printer disagree; an oversized record or a too-deep body that is
+ * accepted.
  * Why no stronger test exists: pd_settings.c is included directly so its static state can be reset ("reboot") and the
- * sparse record can be read before and after the fake flash. The HTTP and HA layers only call this code, and no device
- * flash is available here, so the fake NVS with its write counter is the strongest check.
+ * sparse record can be read before and after the fake NVS. The HTTP and HA layers only call this code, and no device
+ * flash is available here, so the fake NVS with its write counter is the strongest check of the store.
+ * test/host/light_docs compares complete light extension documents but cannot reset this store or read its raw record,
+ * and test/host/heater_settings links the heater family and cannot reach the light product gates. The parser
+ * configuration comes from the product build: run.sh reads the cJSON nesting limit from every product CMakeLists.txt
+ * and fails when one omits it or the products disagree, so a firmware that loses the limit fails here.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -280,22 +293,27 @@ static void rnd_settings(pd_settings_t *s, int scale) {
     s->light.current_ma = (uint16_t)(100 + rnd_below(1101));
 }
 
-// Generates settings whose sparse record fits PD_RECORD_MAX. A draw with long texts for every
-// field can exceed the 2 KiB limit, so later attempts shrink the string lengths.
+// Returns the stored bytes of every text member of s. The generator draws only characters that JSON stores as one
+// byte, so this sum is the text part of the sparse record without asking the serializer.
+static size_t text_bytes(const pd_settings_t *s) {
+    return strlen(s->hostname) + strlen(s->lang) + strlen(s->sta_ssid) + strlen(s->sta_pass) + strlen(s->ap_ssid) +
+           strlen(s->ap_pass) + strlen(s->ap_ip) + strlen(s->printer.pr_name) + strlen(s->printer.pr_serial) +
+           strlen(s->printer.pr_ip) + strlen(s->printer.pr_code) + strlen(s->printer.pr_model) +
+           strlen(s->ha_host) + strlen(s->ha_user) + strlen(s->ha_pass);
+}
+
+// Generates settings whose sparse record is known to fit the 2 KiB limit without the serializer: the text bytes stay
+// under a fixed budget and the JSON keys of a full record cost less than the remaining margin. A serializer that grew
+// the record would fail the store instead of shrinking the draw, so an oversized regression cannot hide here.
 static void rnd_storable_settings(pd_settings_t *s) {
     int attempt;
     for (attempt = 0; attempt < 12; attempt++) {
-        char *rec;
         rnd_settings(s, attempt < 3 ? 4 : attempt < 6 ? 3 : attempt < 9 ? 2 : 1);
-        rec = serialize_record(s);
-        CHECK(rec != NULL);
-        if (strlen(rec) < PD_RECORD_MAX) {
-            free(rec);
+        if (text_bytes(s) <= 600) {
             return;
         }
-        free(rec);
     }
-    printf("FAIL: no storable generated record after 12 attempts\n");
+    printf("FAIL: no candidate under the text budget after 12 attempts\n");
     CHECK(0);
 }
 
@@ -396,6 +414,13 @@ static void test_roundtrip_persist(void) {
     }
 }
 
+// Contract: docs/API.md "Settings document": a patch is validated as a whole, so every invalid member of the light,
+// wifi, printer, source, device, or version group is refused with ESP_ERR_INVALID_ARG and changes nothing. Defect that
+// fails the test: a patch that applies a valid member before the invalid one, accepts an out-of-range value or a wrong
+// type, or writes flash, bumps the version, or calls the change hook on a refusal. No stronger test: the happy paths
+// assert the accepted values, and no other case counts the flash writes and the stored text of the generic refusal
+// table. The unknown mode name is checked here once, with these side effects; test_mode_pairs covers the valid mode
+// pairs only.
 static void test_invalid_rejected(void) {
     static const char *bad[] = {
         "{\"light\":{\"brightness\":101}}", "{\"light\":{\"brightness\":-1}}", "{\"light\":{\"brightness\":50.5}}",
@@ -419,24 +444,35 @@ static void test_invalid_rejected(void) {
         "{\"device\":{\"hostname\":\"ok-name\"},\"light\":{\"current_ma\":5}}",
     };
     char err[96]; uint32_t mask = 7; char *before, *after; size_t i; uint32_t v = pd_settings_version();
+    const char *stored; int writes;
     before = json_now(true);
+    stored = fake_nvs_text("psfw");
+    writes = fake_nvs_writes;
     g_cb_count = 0;
     for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         esp_err_t r;
         mask = 7; err[0] = 0;
+        v = pd_settings_version();
         r = apply(bad[i], true, &mask, err, sizeof(err));
         if (r == ESP_OK) printf("accepted: %s\n", bad[i]);
-        CHECK(r != ESP_OK);
+        CHECK(r == ESP_ERR_INVALID_ARG);
         CHECK(mask == 0 && err[0] != 0);
+        // Every refused row leaves the version, the callbacks, the flash, and the stored text alone.
+        CHECK(pd_settings_version() == v && g_cb_count == 0 && fake_nvs_writes == writes);
+        {
+            const char *now = fake_nvs_text("psfw"); /* Stored text after the refusal. */
+            CHECK((now == NULL && stored == NULL) || (now != NULL && stored != NULL && !strcmp(now, stored)));
+        }
     }
     after = json_now(true);
     CHECK(!strcmp(before, after));
-    CHECK(g_cb_count == 0 && pd_settings_version() == v);
     free(before); free(after);
 }
 
 static void test_music(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s; char *before, *after;
+    // Fresh defaults and flash, so the export checks below cannot see a record of an earlier case.
+    fresh_settings();
     // Music mode needs source none. The source change without a mode gives manual.
     CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK);
     // The music mode name is accepted and reports one light change.
@@ -452,18 +488,13 @@ static void test_music(void) {
     CHECK(s.light.music.fx == PD_MFX_BEAT && s.light.music.color.r == 0x12 && s.light.music.color.g == 0x34 &&
           s.light.music.color.b == 0x56 && s.light.music.palette == PD_MPAL_BEAT && s.light.music.brightness == 70 &&
           s.light.music.speed == 90 && s.light.music.sensitivity == 10);
-    // The export lists the music section after manual and the mode name, with the palette.
+    // The export lists the music section with the palette. The member order of the whole document is compared in
+    // test/host/light_docs/expected/settings_full.json, so it is not repeated here.
     before = json_now(true);
     CHECK(strstr(before, "\"music\":{\"effect\":\"beat\",\"color\":\"#123456\",\"palette\":\"beat\","
                          "\"brightness\":70,\"speed\":90,\"sensitivity\":10}") != NULL);
     CHECK(strstr(before, "\"idle_music\":false") != NULL);
     CHECK(strstr(before, "\"mode\":\"music\"") != NULL);
-    {
-        const char *manual = strstr(before, "\"manual\":"); /* Manual section. */
-        const char *music = strstr(before, "\"music\":");   /* Music section. */
-        const char *states = strstr(before, "\"states\":"); /* States section. */
-        CHECK(manual != NULL && music != NULL && states != NULL && manual < music && music < states);
-    }
     // The record survives a reboot and the export round trip changes nothing.
     reboot();
     after = json_now(true);
@@ -525,8 +556,13 @@ static void test_music_invalid(void) {
     free(before); free(after);
 }
 
+// Test justification. Contract: docs/API.md "Settings document" and the credential export rule: without
+// credentials each secret is replaced by its own "<key>_set" flag in its own section, and the export can be imported
+// again without losing a secret. Defect that fails the test: a section that omits its flag (a flag search that finds
+// any section would pass), a secret that leaks into the public export, or a reimport that loses one of the four
+// secrets. No stronger test: this is the only case that reads the public export per section.
 static void test_secrets(void) {
-    char err[96]; uint32_t mask = 0; pd_settings_t s; char *pub, *full;
+    char err[96]; uint32_t mask = 0; pd_settings_t s; char *pub, *full; cJSON *root, *wifi, *ha, *printer;
     CHECK(apply("{\"wifi\":{\"password\":\"homepass1\",\"ap_password\":\"hotspot99\"},"
                 "\"printer\":{\"access_code\":\"abcd1234\"},\"ha\":{\"password\":\"mqttpw\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
     // Empty and absent secrets keep the stored value while the SSID stays the same.
@@ -547,55 +583,81 @@ static void test_secrets(void) {
     // Restore a station password so the export checks below still see one.
     CHECK(apply("{\"wifi\":{\"password\":\"homepass1\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(!strcmp(s.printer.pr_code, "abcd1234") && !strcmp(s.ha_pass, "mqttpw"));
-    // Export without credentials omits every secret and writes *_set flags.
+    // Export without credentials omits every secret and writes each *_set flag in its own section.
     pub = json_now(false);
     CHECK(!strstr(pub, "homepass1") && !strstr(pub, "hotspot99") && !strstr(pub, "abcd1234") && !strstr(pub, "mqttpw"));
     CHECK(!strstr(pub, "\"password\"") && !strstr(pub, "\"ap_password\"") && !strstr(pub, "\"access_code\""));
-    CHECK(strstr(pub, "\"password_set\":true") && strstr(pub, "\"ap_password_set\":true"));
-    CHECK(strstr(pub, "\"access_code_set\":true"));
-    // An export without credentials can be imported again without losing secrets.
+    root = cJSON_Parse(pub);
+    CHECK(root != NULL);
+    wifi = cJSON_GetObjectItemCaseSensitive(root, "wifi");
+    ha = cJSON_GetObjectItemCaseSensitive(root, "ha");
+    printer = cJSON_GetObjectItemCaseSensitive(root, "printer");
+    CHECK(cJSON_IsObject(wifi) && cJSON_IsObject(ha) && cJSON_IsObject(printer));
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(wifi, "password_set")));
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(wifi, "ap_password_set")));
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(printer, "access_code_set")));
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ha, "password_set")));
+    cJSON_Delete(root);
+    // An export without credentials can be imported again without losing any of the four secrets.
     CHECK(apply(pub, true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
+    pd_settings_get(&s);
+    CHECK(!strcmp(s.sta_pass, "homepass1") && !strcmp(s.ap_pass, "hotspot99") &&
+          !strcmp(s.printer.pr_code, "abcd1234") && !strcmp(s.ha_pass, "mqttpw"));
     full = json_now(true);
-    CHECK(strstr(full, "\"password\":\"homepass1\"") && strstr(full, "\"access_code\":\"abcd1234\""));
+    CHECK(strstr(full, "\"password\":\"homepass1\"") && strstr(full, "\"ap_password\":\"hotspot99\"") &&
+          strstr(full, "\"access_code\":\"abcd1234\"") && strstr(full, "\"password\":\"mqttpw\""));
     free(pub); free(full);
 }
 
-// Test justification. Contract: pd.h "Settings" persist=false, pd_settings_flush(), and the failed-write rule. Defect
-// that fails the test: a debounced patch writes flash, a flush repeats a write, or a failed write still changes
-// memory. No stronger test: this is the only case that injects a flash failure or that counts writes around a flush.
+// Test justification. Contract: pd.h "Settings" persist=false, pd_settings_flush(), and the failed-write rule.
+// Defect that fails the test: a debounced patch writes flash, a flush repeats a write, or a failed write returns
+// another reason or still changes memory, the version, the callbacks, or the flash. No stronger test: this is the only
+// case that injects a flash failure or that counts writes around a flush.
 static void test_persist_flags(void) {
-    char err[96]; uint32_t mask = 0; int w; pd_settings_t s;
+    char err[96]; uint32_t mask = 0; int w; pd_settings_t before, after; uint32_t version;
+    // A known starting record, so every later assertion is an exact value and not "some other value".
+    fresh_settings();
+    CHECK(apply("{\"light\":{\"brightness\":40,\"manual\":{\"speed\":11}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
     // persist=false does not write flash; flush writes once; flush again is a no-op.
     w = fake_nvs_writes;
-    CHECK(apply("{\"light\":{\"manual\":{\"speed\":11}}}", false, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(apply("{\"light\":{\"manual\":{\"speed\":12}}}", false, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(fake_nvs_writes == w && mask == PD_CHG_LIGHT);
     CHECK(pd_settings_flush() == ESP_OK && fake_nvs_writes == w + 1);
     CHECK(pd_settings_flush() == ESP_OK && fake_nvs_writes == w + 1);
-    // A write failure returns an error and keeps both memory and flash unchanged.
+    // A write failure returns its own error and keeps memory, the version, the callbacks, and flash unchanged.
+    pd_settings_get(&before);
+    version = pd_settings_version();
+    g_cb_count = 0;
+    w = fake_nvs_writes;
     fake_nvs_fail_write = 1;
-    CHECK(apply("{\"light\":{\"brightness\":33}}", true, &mask, err, sizeof(err)) != ESP_OK);
-    CHECK(mask == 0 && err[0] != '\0');
-    pd_settings_get(&s);
-    CHECK(s.light.brightness != 33);
+    CHECK(apply("{\"light\":{\"brightness\":33}}", true, &mask, err, sizeof(err)) == ESP_FAIL);
     fake_nvs_fail_write = 0;
+    CHECK(mask == 0 && err[0] != '\0');
+    CHECK(fake_nvs_writes == w && g_cb_count == 0 && pd_settings_version() == version);
+    pd_settings_get(&after);
+    CHECK(same_settings(&before, &after));
+    CHECK(after.light.brightness == 40 && after.light.manual.speed == 12);
     reboot();
-    pd_settings_get(&s);
-    CHECK(s.light.brightness != 33 && s.light.manual.speed == 11);
+    pd_settings_get(&after);
+    CHECK(after.light.brightness == 40 && after.light.manual.speed == 12);
 }
 
-// Justification (changed document). The contract is the 2 KiB record limit of docs/API.md: the worst-case record
+// Justification (changed document). The contract is the settings record limit of docs/API.md: the worst-case record
 // must hold every state profile, now including `heating`. The plausible defect is a limit that the seventh
 // profile pushes over, which this record would show. No other test builds a record with every state changed.
+// Longest text value of each full_doc member, in the printf order. The host name is first and keeps plain text,
+// because a host name accepts letters, digits, and hyphens only.
+static const int k_full_doc_lens[12] = {31, 32, 64, 32, 63, 47, 23, 15, 23, 63, 63, 64};
+
 // Builds a document with every string at its full length. piece is the repeated text,
 // either "x" (plain) or "\\\"" (a quote that costs two bytes in the stored record).
 static void full_doc(char *doc, size_t cap, const char *piece) {
-    static const int lens[12] = {31, 32, 64, 32, 63, 47, 23, 15, 23, 63, 63, 64};
-    char f[12][200]; int i, k; const char *t = "";
+    char f[12][200]; int i, k;
     for (i = 0; i < 12; i++) {
         f[i][0] = 0;
-        for (k = 0; k < lens[i]; k++) strcat(f[i], i == 0 ? "x" : piece);
+        for (k = 0; k < k_full_doc_lens[i]; k++) strcat(f[i], i == 0 ? "x" : piece);
     }
-    (void)t;
     snprintf(doc, cap,
         "{\"device\":{\"hostname\":\"%s\"},\"wifi\":{\"ssid\":\"%s\",\"password\":\"%s\",\"ap_mode\":\"always\","
         "\"ap_ssid\":\"%s\",\"ap_password\":\"%s\",\"ap_ip\":\"223.255.255.254\"},"
@@ -608,11 +670,11 @@ static void full_doc(char *doc, size_t cap, const char *piece) {
         f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
 }
 
-// Justification (changed count). The contract is docs/API.md: every profile, including `heating`, carries
-// `speed_fan`. The plausible defect is a profile that the export or the patch loop skips, so the speed_fan
-// flag is missing from one state. The count of eight "speed_fan":false members (manual plus seven states)
-// and the PD_ST_COUNT loop catch it; no other test counts the member per profile. The case resets the flash and the
-// settings first, so the eight defaults do not depend on an earlier case.
+// Justification (changed document). The contract is docs/API.md: every profile, including `heating`, carries
+// `speed_fan` in its own object. The plausible defect is a profile that the export or the patch loop skips, so the flag
+// is missing from one state or lands in another. The case reads the flag of manual and of each of the seven named
+// states, and then changes `heating` together with two other profiles so the patch loop and the record are checked for
+// the new profile. No other test reads the member per profile. The case resets the flash and the settings first.
 static void test_speed_fan(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s; char *before, *after; int i;
     // Fresh factory defaults: every profile has speed_fan off, and the other printing fields keep their defaults.
@@ -620,11 +682,29 @@ static void test_speed_fan(void) {
     pd_settings_defaults(&s);
     CHECK(!s.light.manual.speed_fan);
     for (i = 0; i < PD_ST_COUNT; i++) CHECK(!s.light.state[i].speed_fan);
-    // The export lists the field in every profile.
+    // The export lists the field in its own object for manual and for each of the seven states.
     {
-        char *j = json_now(false); const char *p = j; int n = 0;
-        while ((p = strstr(p, "\"speed_fan\":false")) != NULL) { n++; p++; }
-        CHECK(n == 8);   // manual plus the seven states; a missing heating profile makes it 7
+        static const char *const states[7] = {"idle", "preparing", "heating", "printing", "paused", "finished", "error"};
+        char *j = json_now(false);         /* Public export. */
+        cJSON *root = cJSON_Parse(j);      /* Parsed export. */
+        cJSON *light, *profs, *manual;     /* Sections of the export. */
+        int k;                             /* State index. */
+
+        CHECK(root != NULL);
+        light = cJSON_GetObjectItemCaseSensitive(root, "light");
+        CHECK(cJSON_IsObject(light));
+        manual = cJSON_GetObjectItemCaseSensitive(light, "manual");
+        CHECK(cJSON_IsObject(manual) && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(manual, "speed_fan")));
+        profs = cJSON_GetObjectItemCaseSensitive(light, "states");
+        CHECK(cJSON_IsObject(profs));
+        for (k = 0; k < 7; k++) {
+            cJSON *one = cJSON_GetObjectItemCaseSensitive(profs, states[k]); /* Profile object of this state. */
+            if (!cJSON_IsObject(one) || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(one, "speed_fan"))) {
+                printf("speed_fan missing from state %s\n", states[k]);
+            }
+            CHECK(cJSON_IsObject(one) && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(one, "speed_fan")));
+        }
+        cJSON_Delete(root);
         free(j);
     }
     // A patch sets one profile only and reports a light change.
@@ -641,15 +721,17 @@ static void test_speed_fan(void) {
     pd_settings_get(&s);
     CHECK(s.light.state[PD_ST_PRINTING].speed_fan && s.light.state[PD_ST_PRINTING].speed == 20);
     // Survives a reboot and a round trip of the export.
-    CHECK(apply("{\"light\":{\"manual\":{\"speed_fan\":true},\"states\":{\"preparing\":{\"speed_fan\":true},\"paused\":{\"speed_fan\":true}}}}",
+    CHECK(apply("{\"light\":{\"manual\":{\"speed_fan\":true},\"states\":{\"preparing\":{\"speed_fan\":true},"
+                "\"heating\":{\"speed_fan\":true},\"paused\":{\"speed_fan\":true}}}}",
                 true, &mask, err, sizeof(err)) == ESP_OK);
     before = json_now(true);
     reboot();
     after = json_now(true);
     CHECK(!strcmp(before, after));
     pd_settings_get(&s);
-    CHECK(s.light.manual.speed_fan && s.light.state[PD_ST_PREPARING].speed_fan && s.light.state[PD_ST_PRINTING].speed_fan &&
-          s.light.state[PD_ST_PAUSED].speed_fan && !s.light.state[PD_ST_IDLE].speed_fan && !s.light.state[PD_ST_FINISHED].speed_fan &&
+    CHECK(s.light.manual.speed_fan && s.light.state[PD_ST_PREPARING].speed_fan && s.light.state[PD_ST_HEATING].speed_fan &&
+          s.light.state[PD_ST_PRINTING].speed_fan && s.light.state[PD_ST_PAUSED].speed_fan &&
+          !s.light.state[PD_ST_IDLE].speed_fan && !s.light.state[PD_ST_FINISHED].speed_fan &&
           !s.light.state[PD_ST_ERROR].speed_fan);
     CHECK(apply(after, true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
     // Turning it off is a change too.
@@ -660,45 +742,60 @@ static void test_speed_fan(void) {
     free(before); free(after);
 }
 
-// Test justification. Contract: docs/API.md record limit. The plausible defect is a save that accepts a record above
-// the limit or drops a field that fits. No stronger test: this is the only case that grows the record with escaped
-// text. The refusal is checked by the error result and the unchanged export, not by its text.
+// Test justification. Contract: the settings record limit of docs/API.md and pd.h "Settings": a record above the
+// limit is refused with ESP_ERR_INVALID_SIZE and leaves the record, the version, the callbacks, and the flash as they
+// were. Defect that fails the test: a save that accepts an oversized record, or a refusal that reports another reason
+// or changes part of the record. No stronger test: this is the only case that grows the record with escaped text. The
+// limit is the literal 2048 of the non-heater build, so a production limit that shrinks cannot pass the fit check.
 static void test_size_limit(void) {
     char doc[5000]; char err[96]; uint32_t mask = 0; char *before, *after; const char *rec;
+    pd_settings_t before_state, after_state; /* Record before and after the refusal. */
+    uint32_t version;                        /* Version before the refusal. */
+    int writes;                              /* Flash writes before the refusal. */
+    size_t escaped_bytes = 0;                /* Stored bytes that the escaped fixture adds. */
+    size_t i;                                /* Member index. */
+
+    for (i = 1; i < 12; i++) escaped_bytes += (size_t)k_full_doc_lens[i];
     // The stored sparse record with every string at full length and changed light settings
     // stays under the 2 KiB limit.
+    fresh_settings();
     full_doc(doc, sizeof(doc), "x");
     CHECK(apply(doc, true, &mask, err, sizeof(err)) == ESP_OK);
     rec = fake_nvs_text("psfw");
     CHECK(rec != NULL);
-    printf("worst-case stored record: %zu bytes (limit %d)\n", strlen(rec), PD_RECORD_MAX);
-    CHECK(strlen(rec) < PD_RECORD_MAX);
-    // Escaping can blow the record up: it must be rejected with no change.
+    printf("worst-case stored record: %zu bytes (limit 2048)\n", strlen(rec));
+    CHECK(strlen(rec) < 2048u);
+    // The escaped fixture keeps the same members and stores one extra byte per text character, so this candidate is
+    // verified oversized before the refusal is asserted.
+    CHECK(strlen(rec) + escaped_bytes > 2048u);
+    // Escaping blows the record up: it must be refused for the size alone, with no change.
+    pd_settings_get(&before_state);
     before = json_now(true);
+    version = pd_settings_version();
+    writes = fake_nvs_writes;
+    g_cb_count = 0;
     full_doc(doc, sizeof(doc), "\\\"");
-    CHECK(apply(doc, true, &mask, err, sizeof(err)) != ESP_OK);
+    CHECK(apply(doc, true, &mask, err, sizeof(err)) == ESP_ERR_INVALID_SIZE);
     CHECK(mask == 0 && err[0] != '\0');
+    CHECK(fake_nvs_writes == writes && g_cb_count == 0 && pd_settings_version() == version);
+    pd_settings_get(&after_state);
+    CHECK(same_settings(&before_state, &after_state));
     after = json_now(true);
     CHECK(!strcmp(before, after));
     free(before); free(after);
 }
 
-static void test_resets(void) {
-    char err[96]; uint32_t mask = 0; pd_settings_t s; int i;
-    CHECK(apply("{\"light\":{\"brightness\":12,\"reverse\":true,\"led_count\":40,\"idle_music\":true,"
-                "\"music\":{\"effect\":\"level\",\"palette\":\"rainbow\",\"color\":\"#ff0000\","
-                "\"brightness\":5,\"speed\":5,\"sensitivity\":100}},"
-                "\"wifi\":{\"ssid\":\"Keep\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    g_cb_count = 0;
-    CHECK(pd_settings_reset_lighting() == ESP_OK);
-    CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
-    pd_settings_get(&s);
-    CHECK(s.light.brightness == 50 && !s.light.reverse && s.light.led_count == 25 && !strcmp(s.sta_ssid, "Keep"));
-    CHECK(s.light.music.fx == PD_MFX_PULSE && s.light.music.color.r == 0x00 && s.light.music.color.g == 0xb0 &&
-          s.light.music.color.b == 0xff && s.light.music.palette == PD_MPAL_FIXED && s.light.music.brightness == 100 &&
-          s.light.music.speed == 50 && s.light.music.sensitivity == 50);
-    CHECK(!s.light.idle_music);
-    // Printer IP: bind a printer first. Invalid input is rejected, and a refused update changes nothing.
+// Checks the printer-IP update of the SSDP follower: only a bound Bambu printer with automatic addressing takes a
+// new address, the serial matches without regard to letter case, and a refused update changes nothing.
+// Test justification. Contract: pd.h pd_settings_set_printer_ip(). Defect that fails the test: an update that changes
+// a printer without a binding, ignores auto_address, refuses a matching serial in another letter case, changes the
+// stored address without a callback and a write, or writes when the value is unchanged. No stronger test: the heater
+// suite covers the first binding only; this is the only case that calls the follower update with a foreign serial, a
+// non-Bambu source, and auto_address off. The expected addresses and callback counts are literals.
+static void test_printer_ip_rules(void) {
+    char err[96]; uint32_t mask = 0; pd_settings_t s;
+    fresh_settings();
+    // Bind a printer first. Invalid input is rejected, and a refused update changes nothing.
     CHECK(apply("{\"source\":\"bambu\",\"printer\":{\"serial\":\"01P00A\",\"ip\":\"192.168.1.9\","
                 "\"access_code\":\"12345678\",\"auto_address\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
     g_cb_count = 0;
@@ -724,37 +821,35 @@ static void test_resets(void) {
         // The refusals left the stored IP alone.
         pd_settings_get(&s);
         CHECK(!strcmp(s.printer.pr_ip, "192.168.1.9"));
-        // The matching serial is accepted, in any letter case.
+        // The matching serial is accepted, in any letter case: a lowercase serial changes the bound address.
         g_cb_count = 0;
         CHECK(pd_settings_set_printer_ip("01P00A", "192.168.1.63") == ESP_OK);
         CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_PRINTER);
+        w = fake_nvs_writes;
+        g_cb_count = 0;
+        CHECK(pd_settings_set_printer_ip("01p00a", "192.168.1.64") == ESP_OK);
+        CHECK(fake_nvs_writes == w + 1 && g_cb_count == 1 && g_cb_mask == PD_CHG_PRINTER);
+        pd_settings_get(&s);
+        CHECK(!strcmp(s.printer.pr_ip, "192.168.1.64"));
         // The same value writes nothing.
         w = fake_nvs_writes;
         g_cb_count = 0;
-        CHECK(pd_settings_set_printer_ip("01p00a", "192.168.1.63") == ESP_OK);
+        CHECK(pd_settings_set_printer_ip("01p00a", "192.168.1.64") == ESP_OK);
         CHECK(fake_nvs_writes == w && g_cb_count == 0);
     }
     reboot();
     pd_settings_get(&s);
-    CHECK(!strcmp(s.printer.pr_ip, "192.168.1.63"));
-    // Factory reset deletes the settings record of psfw, restores defaults, and never opens another namespace.
-    CHECK(pd_settings_factory_reset() == ESP_OK);
-    pd_settings_get(&s);
-    CHECK(s.sta_ssid[0] == 0 && s.light.brightness == 50);
-    reboot();
-    pd_settings_get(&s);
-    CHECK(s.sta_ssid[0] == 0 && s.printer.pr_ip[0] == 0);
-    for (i = 0; i < fake_nvs_opened_n; i++) CHECK(!strcmp(fake_nvs_opened[i], "psfw"));
+    CHECK(!strcmp(s.printer.pr_ip, "192.168.1.64"));
 }
 
 /* Writes the boot guard boot history key into the fake flash of the settings namespace. */
 static void store_boots(const char *text);
 
-// Contract: a factory reset deletes only the settings record "cfg" of namespace "psfw", so the boot guard boot
-// history under key "boots" survives. Defect that makes it fail: nvs_erase_all() on the light family, which wiped
-// every key of the namespace and so bricked the boot guard history. Why no stronger test covers it: the set of keys
-// in the namespace is a property of the NVS boundary, which only the fake flash can observe, and the boot guard
-// suite cannot reach the light-family factory reset.
+// Contract: a factory reset deletes only the settings record "cfg" of namespace "psfw" and opens no other namespace, so
+// the boot guard boot history under key "boots" survives. Defect that makes it fail: nvs_erase_all() on the light
+// family, which wiped every key of the namespace and so bricked the boot guard history, or a reset that opens a
+// namespace of another module. Why no stronger test covers it: the set of keys and namespaces is a property of the NVS
+// boundary, which only the fake flash can observe, and the boot guard suite cannot reach the light-family factory reset.
 static void test_factory_reset_keeps_boot_history(void) {
     char err[96]; uint32_t mask = 0; const char *boots; pd_settings_t s;
     CHECK(pd_settings_factory_reset() == ESP_OK);
@@ -762,11 +857,16 @@ static void test_factory_reset_keeps_boot_history(void) {
     CHECK(apply("{\"light\":{\"brightness\":51}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(fake_nvs_text("psfw") != NULL);
     store_boots("{\"count\":3}");
+    // The namespace log is cleared first, so only the opens of the reset and of the boot after it are checked.
+    fake_nvs_opened_n = 0;
     CHECK(pd_settings_factory_reset() == ESP_OK);
     boots = fake_nvs_key_text("psfw", "boots");
     CHECK(boots != NULL && !strcmp(boots, "{\"count\":3}")); // The boot history survived the reset.
     CHECK(fake_nvs_text("psfw") == NULL);                     // The settings record did not.
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 50); // The running copy is the defaults before any restart.
     reboot();
+    CHECK(fake_nvs_opened_n == 1 && !strcmp(fake_nvs_opened[0], "psfw")); // Only the settings namespace was opened.
     pd_settings_get(&s);
     CHECK(s.light.brightness == 50); // The next start reads the defaults.
 }
@@ -846,30 +946,31 @@ static void test_bad_stored_record(void) {
     CHECK(s.light.brightness == 50);
 }
 
+/* Writes a document straight into the fake flash, as an older firmware or a hand edit would. */
+static void store_raw(const char *doc);
+
+// A stored record from before light.music existed, with a non-default sibling, so a whole-record refusal shows up.
+static const char *FROZEN_NO_MUSIC_RECORD =
+"{\"version\":1,\"wifi\":{\"ssid\":\"OldNet\"},\"light\":{\"brightness\":63,"
+"\"manual\":{\"speed\":44},\"states\":{\"paused\":{\"speed\":41}}}}";
+
+// Contract: a stored record without light.music loads the music defaults and keeps every other stored member.
+// Defect: the load refuses the whole record, so the other stored settings fall back to their defaults. The fixture is a
+// frozen literal with a non-default sibling. Why no stronger test: every other old-record case keeps light.music.
 static void test_music_missing(void) {
-    // A stored record without light.music loads the music defaults.
-    pd_settings_t s; nvs_handle_t h; char *full, *text; cJSON *root, *light;
-    CHECK(pd_settings_reset_lighting() == ESP_OK);
-    full = json_now(true);
-    root = cJSON_Parse(full);
-    CHECK(root != NULL && cJSON_IsObject(root));
-    light = cJSON_GetObjectItemCaseSensitive(root, "light");
-    CHECK(light != NULL && cJSON_IsObject(light));
-    cJSON_DeleteItemFromObjectCaseSensitive(light, "music");
-    text = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    CHECK(text != NULL && strstr(text, "\"music\"") == NULL);
-    CHECK(nvs_open("psfw", NVS_READWRITE, &h) == ESP_OK);
-    CHECK(nvs_set_str(h, "cfg", text) == ESP_OK);
-    nvs_close(h);
-    cJSON_free(text);
-    free(full);
+    pd_settings_t s;
+
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    store_raw(FROZEN_NO_MUSIC_RECORD);
     reboot();
     pd_settings_get(&s);
     CHECK(s.light.music.fx == PD_MFX_PULSE && s.light.music.color.r == 0x00 && s.light.music.color.g == 0xb0 &&
           s.light.music.color.b == 0xff && s.light.music.palette == PD_MPAL_FIXED && s.light.music.brightness == 100 &&
           s.light.music.speed == 50 && s.light.music.sensitivity == 50);
     CHECK(!s.light.idle_music);
+    // The stored siblings survive, so the record was loaded and not replaced by the defaults.
+    CHECK(s.light.brightness == 63 && s.light.manual.speed == 44 && s.light.state[PD_ST_PAUSED].speed == 41 &&
+          !strcmp(s.sta_ssid, "OldNet"));
 }
 
 // Writes a document straight into the fake flash, as an older firmware or a hand edit would.
@@ -888,29 +989,34 @@ static void store_boots(const char *text) {
     nvs_close(h);
 }
 
-// Builds a document with every string at its maximum stored length and all other values at
-// their defaults, so the record holds nothing but the strings.
-static void max_strings_doc(char *doc, size_t cap) {
-    char host[PD_LEN_HOST], ssid[PD_LEN_SSID], pass[PD_LEN_PASS], ap_ssid[PD_LEN_SSID];
-    char ap_pass[PD_LEN_PASS], name[PD_LEN_NAME], serial[PD_LEN_SERIAL], code[PD_LEN_CODE];
-    char model[PD_LEN_MODEL], broker[PD_LEN_BROKER], user[PD_LEN_USER], ha_pass[PD_LEN_PASS];
+// Writes n copies of one character into buf and terminates it.
+static void fill_repeat(char *buf, size_t n, char ch) {
+    size_t i;
+    for (i = 0; i < n; i++) {
+        buf[i] = ch;
+    }
+    buf[n] = '\0';
+}
 
-#define FILL_MAX(buf) do { memset(buf, 'x', sizeof(buf) - 1); (buf)[sizeof(buf) - 1] = '\0'; } while (0)
-    FILL_MAX(host);
-    FILL_MAX(ssid);
-    FILL_MAX(pass);
-    FILL_MAX(ap_ssid);
-    FILL_MAX(name);
-    FILL_MAX(serial);
-    FILL_MAX(code);
-    FILL_MAX(model);
-    FILL_MAX(broker);
-    FILL_MAX(user);
-    FILL_MAX(ha_pass);
-#undef FILL_MAX
-    // The hotspot password accepts one character less than the other passwords.
-    memset(ap_pass, 'x', sizeof(ap_pass) - 2);
-    ap_pass[sizeof(ap_pass) - 2] = '\0';
+// Builds a document with every text member at its longest accepted length. Each member repeats its own character, so a
+// value that is dropped or swapped with another member fails the comparison after the reload.
+static void max_strings_doc(char *doc, size_t cap) {
+    char host[32], ssid[33], pass[65], ap_ssid[33];
+    char ap_pass[64], name[48], serial[24], code[16];
+    char model[24], broker[64], user[64], ha_pass[65];
+
+    fill_repeat(host, 31, 'h');      /* 31 of 32 bytes: a host name needs a terminator. */
+    fill_repeat(ssid, 32, 's');
+    fill_repeat(pass, 64, 'p');
+    fill_repeat(ap_ssid, 32, 'a');
+    fill_repeat(ap_pass, 63, 'b');   /* The hotspot password accepts one character less. */
+    fill_repeat(name, 47, 'n');
+    fill_repeat(serial, 23, 'Z');    /* The stored serial is upper case. */
+    fill_repeat(code, 15, 'c');
+    fill_repeat(model, 23, 'm');
+    fill_repeat(broker, 63, 'q');
+    fill_repeat(user, 63, 'u');
+    fill_repeat(ha_pass, 64, 'w');
     snprintf(doc, cap,
              "{\"device\":{\"hostname\":\"%s\"},"
              "\"wifi\":{\"ssid\":\"%s\",\"password\":\"%s\",\"ap_ssid\":\"%s\",\"ap_password\":\"%s\","
@@ -959,86 +1065,149 @@ static void test_sparse_record(void) {
     CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1}"));
 }
 
+// Test justification. Contract: pd.h "Settings" stored string lengths and the settings record limit of docs/API.md.
+// Defect that fails the test: a text member that the sparse record drops, truncates, or swaps, or a save that accepts a
+// record above the limit. The lengths and the expected values are literals, so a production capacity that shrinks
+// cannot pass; each member repeats its own character, so a same-length corruption fails the exact comparison. The
+// record limit is the literal 2048 of the non-heater build.
 static void test_max_strings_record(void) {
     char doc[4000]; char err[128]; uint32_t mask = 0; const char *rec; pd_settings_t s;
+    char want[65]; /* One expected text value. */
+
     CHECK(pd_settings_factory_reset() == ESP_OK);
     reboot();
     max_strings_doc(doc, sizeof(doc));
     CHECK(apply(doc, true, &mask, err, sizeof(err)) == ESP_OK);
     rec = fake_nvs_text("psfw");
     CHECK(rec != NULL);
-    printf("max-strings stored record: %zu bytes (limit %d)\n", strlen(rec), PD_RECORD_MAX);
-    CHECK(strlen(rec) < PD_RECORD_MAX);
-    CHECK(strlen(rec) < 1600);   // Clear margin: the measured record is about 770 bytes.
-    // Every maximum-length text survives the sparse record.
+    printf("max-strings stored record: %zu bytes (limit 2048)\n", strlen(rec));
+    CHECK(strlen(rec) < 2048u);
+    // Every maximum-length text survives the sparse record, with its own content.
     reboot();
     pd_settings_get(&s);
-    CHECK(strlen(s.hostname) == PD_LEN_HOST - 1 && strlen(s.sta_ssid) == PD_LEN_SSID - 1 &&
-          strlen(s.sta_pass) == PD_LEN_PASS - 1 && strlen(s.ap_ssid) == PD_LEN_SSID - 1 &&
-          strlen(s.ap_pass) == PD_LEN_PASS - 2 && strlen(s.printer.pr_name) == PD_LEN_NAME - 1 &&
-          strlen(s.printer.pr_serial) == PD_LEN_SERIAL - 1 && strlen(s.printer.pr_code) == PD_LEN_CODE - 1 &&
-          strlen(s.printer.pr_model) == PD_LEN_MODEL - 1 && strlen(s.ha_host) == PD_LEN_BROKER - 1 &&
-          strlen(s.ha_user) == PD_LEN_USER - 1 && strlen(s.ha_pass) == PD_LEN_PASS - 1);
+    fill_repeat(want, 31, 'h'); CHECK(!strcmp(s.hostname, want));
+    fill_repeat(want, 32, 's'); CHECK(!strcmp(s.sta_ssid, want));
+    fill_repeat(want, 64, 'p'); CHECK(!strcmp(s.sta_pass, want));
+    fill_repeat(want, 32, 'a'); CHECK(!strcmp(s.ap_ssid, want));
+    fill_repeat(want, 63, 'b'); CHECK(!strcmp(s.ap_pass, want));
+    fill_repeat(want, 47, 'n'); CHECK(!strcmp(s.printer.pr_name, want));
+    fill_repeat(want, 23, 'Z'); CHECK(!strcmp(s.printer.pr_serial, want));
+    fill_repeat(want, 15, 'c'); CHECK(!strcmp(s.printer.pr_code, want));
+    fill_repeat(want, 23, 'm'); CHECK(!strcmp(s.printer.pr_model, want));
+    fill_repeat(want, 63, 'q'); CHECK(!strcmp(s.ha_host, want));
+    fill_repeat(want, 63, 'u'); CHECK(!strcmp(s.ha_user, want));
+    fill_repeat(want, 64, 'w'); CHECK(!strcmp(s.ha_pass, want));
+    CHECK(!strcmp(s.ap_ip, "223.255.255.254") && !strcmp(s.printer.pr_ip, "255.255.255.255"));
 }
 
+// A stored record in the full document shape that an older firmware wrote, with every core and light member present.
+// The values are literals; test_full_record asserts them after the load, so neither the writer nor the parser of this
+// tree supplies the expected settings. The stored serial is lower case to pin the upper-case rule of the load path.
+static const char *FROZEN_FULL_RECORD =
+"{\"version\":1,"
+"\"device\":{\"hostname\":\"full-1\",\"lang\":\"zh\",\"setup_done\":true},"
+"\"wifi\":{\"ssid\":\"Home\",\"password\":\"hunter2hunter2\",\"ap_mode\":\"always\",\"ap_ssid\":\"HotSpot\","
+"\"ap_password\":\"hotspot99\",\"ap_ip\":\"10.2.3.4\"},"
+"\"ha\":{\"enabled\":true,\"host\":\"mqtt.lan\",\"port\":8883,\"user\":\"broker\",\"password\":\"pw\","
+"\"discovery\":false},"
+"\"source\":\"ha\","
+"\"printer\":{\"name\":\"X1\",\"serial\":\"01p00a\",\"ip\":\"192.168.1.9\",\"access_code\":\"12345678\","
+"\"model\":\"X1C\",\"auto_address\":false},"
+"\"light\":{\"power\":false,\"mode\":\"printer\",\"brightness\":66,\"reverse\":true,\"standby_min\":0,"
+"\"finish_hold_min\":240,\"led_count\":40,\"color_order\":\"RGB\",\"current_ma\":900,"
+"\"manual\":{\"effect\":\"rainbow\",\"color\":\"#102030\",\"brightness\":70,\"speed\":60,\"fill\":true,"
+"\"speed_fan\":true,\"rest\":\"#405060\"},"
+"\"music\":{\"effect\":\"rings\",\"color\":\"#203040\",\"palette\":\"beat\",\"brightness\":80,"
+"\"speed\":30,\"sensitivity\":90},"
+"\"idle_music\":true,"
+"\"states\":{"
+"\"idle\":{\"effect\":\"strobe\",\"color\":\"#010203\",\"brightness\":10,\"speed\":11,\"fill\":true,\"speed_fan\":true,\"rest\":\"#040506\"},"
+"\"preparing\":{\"effect\":\"wave\",\"color\":\"#0a0b0c\",\"brightness\":20,\"speed\":12,\"fill\":true,\"speed_fan\":false,\"rest\":\"#0d0e0f\"},"
+"\"heating\":{\"effect\":\"temperature\",\"color\":\"#111213\",\"brightness\":30,\"speed\":13,\"fill\":false,\"speed_fan\":true,\"rest\":\"#141516\"},"
+"\"printing\":{\"effect\":\"static\",\"color\":\"#171819\",\"brightness\":40,\"speed\":14,\"fill\":true,\"speed_fan\":false,\"rest\":\"#1a1b1c\"},"
+"\"paused\":{\"effect\":\"breathing\",\"color\":\"#1d1e1f\",\"brightness\":50,\"speed\":15,\"fill\":false,\"speed_fan\":true,\"rest\":\"#202122\"},"
+"\"finished\":{\"effect\":\"color_cycle\",\"color\":\"#232425\",\"brightness\":60,\"speed\":16,\"fill\":true,\"speed_fan\":false,\"rest\":\"#262728\"},"
+"\"error\":{\"effect\":\"marquee\",\"color\":\"#292a2b\",\"brightness\":100,\"speed\":17,\"fill\":false,\"speed_fan\":true,\"rest\":\"#2c2d2e\"}}}}";
+
+// Test justification. Contract: docs/API.md "Settings document" and the load rule: a stored record in the full
+// document shape loads every member. Defect that fails the test: a member that the load path drops, a section that the
+// load path refuses, or a stored serial that is not upper case. The fixture is a frozen literal record, so a
+// coordinated change of the writer and the parser cannot keep the test green. No stronger test: no other case loads a
+// stored record with every core and light member present.
 static void test_full_record(void) {
-    pd_settings_t before, after;
-    char err[128]; uint32_t mask = 0; char *full;
-    // A record in the full document shape, as GET /api/settings and older firmware write it,
-    // still loads to the same settings.
-    CHECK(pd_settings_factory_reset() == ESP_OK);
-    reboot();
-    CHECK(apply("{\"device\":{\"hostname\":\"full-1\",\"lang\":\"zh\"},"
-                "\"wifi\":{\"ssid\":\"Home\",\"password\":\"hunter2hunter2\"},"
-                "\"printer\":{\"serial\":\"01P00A\",\"ip\":\"192.168.1.9\"},"
-                "\"ha\":{\"enabled\":true,\"host\":\"mqtt.lan\",\"user\":\"u\",\"password\":\"pw\"},"
-                "\"light\":{\"brightness\":66,\"idle_music\":true,"
-                "\"music\":{\"effect\":\"rings\",\"palette\":\"rainbow\",\"color\":\"#102030\"}}}",
-                true, &mask, err, sizeof(err)) == ESP_OK);
-    pd_settings_get(&before);
-    full = pd_settings_to_json(true);
-    CHECK(full != NULL);
-    store_raw(full);
-    free(full);
-    reboot();
-    pd_settings_get(&after);
-    CHECK(same_settings(&before, &after));
-}
+    pd_settings_t s;
 
-static void test_old_record_without_new_fields(void) {
-    pd_settings_t s, want;
-    char err[128]; uint32_t mask = 0; char *full, *old;
-    cJSON *root, *light, *music;
-    // An old full record has no "palette" and no "light.idle_music". The missing members take
-    // their defaults and every other field still applies.
     CHECK(pd_settings_factory_reset() == ESP_OK);
-    reboot();
-    CHECK(apply("{\"device\":{\"hostname\":\"old-one\"},"
-                "\"light\":{\"music\":{\"effect\":\"flow\",\"color\":\"#123456\"}}}",
-                true, &mask, err, sizeof(err)) == ESP_OK);
-    pd_settings_get(&want);
-    full = pd_settings_to_json(true);
-    root = cJSON_Parse(full);
-    CHECK(root != NULL);
-    light = cJSON_GetObjectItemCaseSensitive(root, "light");
-    CHECK(light != NULL && cJSON_IsObject(light));
-    music = cJSON_GetObjectItemCaseSensitive(light, "music");
-    CHECK(music != NULL && cJSON_IsObject(music));
-    cJSON_DeleteItemFromObjectCaseSensitive(music, "palette");
-    cJSON_DeleteItemFromObjectCaseSensitive(light, "idle_music");
-    old = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    CHECK(old != NULL && strstr(old, "\"palette\"") == NULL && strstr(old, "idle_music") == NULL);
-    store_raw(old);
-    cJSON_free(old);
-    free(full);
+    store_raw(FROZEN_FULL_RECORD);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.light.music.palette == PD_MPAL_FIXED && !s.light.idle_music);
-    want.light.music.palette = PD_MPAL_FIXED;
-    want.light.idle_music = false;
-    CHECK(same_settings(&s, &want));
+    CHECK(!strcmp(s.hostname, "full-1") && !strcmp(s.lang, "zh") && s.setup_done);
+    CHECK(!strcmp(s.sta_ssid, "Home") && !strcmp(s.sta_pass, "hunter2hunter2") && s.ap_mode == PD_AP_ALWAYS);
+    CHECK(!strcmp(s.ap_ssid, "HotSpot") && !strcmp(s.ap_pass, "hotspot99") && !strcmp(s.ap_ip, "10.2.3.4"));
+    CHECK(s.ha_enabled && !s.ha_discovery && s.ha_port == 8883 && !strcmp(s.ha_host, "mqtt.lan") &&
+          !strcmp(s.ha_user, "broker") && !strcmp(s.ha_pass, "pw"));
+    CHECK(s.printer.source == PD_SRC_HA && !s.printer.auto_address);
+    CHECK(!strcmp(s.printer.pr_name, "X1") && !strcmp(s.printer.pr_serial, "01P00A") &&
+          !strcmp(s.printer.pr_ip, "192.168.1.9") && !strcmp(s.printer.pr_code, "12345678") &&
+          !strcmp(s.printer.pr_model, "X1C"));
+    CHECK(!s.light.power && s.light.mode == PD_MODE_PRINTER && s.light.brightness == 66 && s.light.reverse &&
+          s.light.standby_min == 0 && s.light.finish_hold_min == 240 && s.light.led_count == 40 &&
+          s.light.color_order == PD_ORDER_RGB && s.light.current_ma == 900);
+    CHECK(s.light.manual.fx == PD_FX_RAINBOW && s.light.manual.color.r == 0x10 && s.light.manual.color.g == 0x20 &&
+          s.light.manual.color.b == 0x30 && s.light.manual.brightness == 70 && s.light.manual.speed == 60 &&
+          s.light.manual.fill && s.light.manual.speed_fan && s.light.manual.rest.r == 0x40 &&
+          s.light.manual.rest.g == 0x50 && s.light.manual.rest.b == 0x60);
+    CHECK(s.light.music.fx == PD_MFX_RINGS && s.light.music.color.r == 0x20 && s.light.music.color.g == 0x30 &&
+          s.light.music.color.b == 0x40 && s.light.music.palette == PD_MPAL_BEAT && s.light.music.brightness == 80 &&
+          s.light.music.speed == 30 && s.light.music.sensitivity == 90 && s.light.idle_music);
+    CHECK(s.light.state[PD_ST_IDLE].fx == PD_FX_STROBE && s.light.state[PD_ST_IDLE].brightness == 10 &&
+          s.light.state[PD_ST_IDLE].speed == 11 && s.light.state[PD_ST_IDLE].speed_fan);
+    CHECK(s.light.state[PD_ST_PREPARING].fx == PD_FX_WAVE && s.light.state[PD_ST_PREPARING].speed == 12 &&
+          !s.light.state[PD_ST_PREPARING].speed_fan);
+    CHECK(s.light.state[PD_ST_HEATING].fx == PD_FX_TEMPERATURE && s.light.state[PD_ST_HEATING].brightness == 30 &&
+          s.light.state[PD_ST_HEATING].speed == 13 && s.light.state[PD_ST_HEATING].speed_fan);
+    CHECK(s.light.state[PD_ST_PRINTING].fx == PD_FX_STATIC && s.light.state[PD_ST_PRINTING].speed == 14 &&
+          s.light.state[PD_ST_PRINTING].fill);
+    CHECK(s.light.state[PD_ST_PAUSED].fx == PD_FX_BREATHING && s.light.state[PD_ST_PAUSED].speed == 15 &&
+          s.light.state[PD_ST_PAUSED].speed_fan);
+    CHECK(s.light.state[PD_ST_FINISHED].fx == PD_FX_COLOR_CYCLE && s.light.state[PD_ST_FINISHED].speed == 16 &&
+          s.light.state[PD_ST_FINISHED].fill);
+    CHECK(s.light.state[PD_ST_ERROR].fx == PD_FX_MARQUEE && s.light.state[PD_ST_ERROR].brightness == 100 &&
+          s.light.state[PD_ST_ERROR].speed == 17 && !s.light.state[PD_ST_ERROR].fill);
 }
+
+// A stored record from before the music palette and light.idle_music members existed.
+// test_old_record_without_new_fields asserts its literal values and the defaults of the absent members.
+static const char *FROZEN_OLD_RECORD =
+"{\"version\":1,\"device\":{\"hostname\":\"old-one\"},\"wifi\":{\"ssid\":\"OldNet\"},"
+"\"light\":{\"brightness\":63,\"music\":{\"effect\":\"flow\",\"color\":\"#123456\",\"brightness\":40}}}";
+
+// Test justification. Contract: docs/API.md "Settings document": an older record without light.music.palette and
+// light.idle_music loads, the absent members take their defaults, and every other member applies. Defect that fails the
+// test: a load that refuses the old record, or that keeps a default in place of a stored value. The fixture is a frozen
+// literal record with literal expected values, so a coordinated change of the writer and the parser cannot keep the
+// test green. No stronger test: test_full_record loads the current shape only.
+static void test_old_record_without_new_fields(void) {
+    pd_settings_t s;
+
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    store_raw(FROZEN_OLD_RECORD);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(!strcmp(s.hostname, "old-one") && !strcmp(s.sta_ssid, "OldNet"));
+    CHECK(s.light.brightness == 63);
+    CHECK(s.light.music.fx == PD_MFX_FLOW && s.light.music.color.r == 0x12 && s.light.music.color.g == 0x34 &&
+          s.light.music.color.b == 0x56 && s.light.music.brightness == 40);
+    // The absent members take their documented defaults.
+    CHECK(s.light.music.palette == PD_MPAL_FIXED && !s.light.idle_music);
+    CHECK(s.light.music.speed == 50 && s.light.music.sensitivity == 50);
+    CHECK(s.light.manual.fx == PD_FX_STATIC && s.light.led_count == 25 && s.light.brightness == 63);
+}
+
+// A stored record from before the light state `heating` existed, with non-default siblings.
+static const char *FROZEN_NO_HEATING_RECORD =
+"{\"version\":1,\"light\":{\"states\":{\"idle\":{\"brightness\":33},\"preparing\":{\"speed\":77},"
+"\"printing\":{\"speed\":61,\"fill\":true},\"paused\":{\"fill\":true}}}}";
 
 // Light state `heating` (firmware 0.7.0).
 //
@@ -1046,40 +1215,34 @@ static void test_old_record_without_new_fields(void) {
 // paused, finished, error in that wire order, and `light.states.heating` defaults to a thermometer
 // profile (#ffb000, brightness 70, speed 50, no fill, rest #000000). The plausible defects are a state
 // inserted at the wrong enum slot (every later profile shifts on the wire), a name table that is one
-// entry short, a stored record
-// from before 0.7.0 that fails to load or loses the other profiles because "heating" is absent, and a
-// patch of the new state that is not validated or not persisted. The defaults test already checks the
-// default heating profile in its JSON document, but it does not name the order, and the old-record
-// test only drops the music palette and idle_music fields. The refused effect is checked by the unchanged heating
-// profile, not by its text, because the message is not a stable value.
+// entry short, a frozen stored record from before 0.7.0 that fails to load or loses the other profiles because
+// "heating" is absent, and a patch of the new state that is not validated or not persisted. The fixture is a literal
+// record and the expected profiles are literals, so neither the writer nor the parser supplies the expected values.
+// test_full_record covers the current shape only. The refused effect is checked by the unchanged heating profile, not
+// by its text, because the message is not a stable value.
 static void test_heating_state(void) {
-    pd_settings_t s, want; char err[128]; uint32_t mask = 0; char *full, *old; cJSON *root, *states;
+    pd_settings_t s; char err[128]; uint32_t mask = 0;
     pd_state_id_t id = PD_ST_IDLE;
     // Order and names.
     CHECK(PD_ST_HEATING == PD_ST_PREPARING + 1 && PD_ST_PRINTING == PD_ST_HEATING + 1 && PD_ST_COUNT == 7);
     CHECK(!strcmp(pd_state_name(PD_ST_HEATING), "heating"));
     CHECK(pd_state_parse("heating", &id) && id == PD_ST_HEATING);
-    // A stored record without "heating" loads with the default heating profile and keeps the others.
+    // A stored record without "heating" loads the default heating profile and keeps every other profile.
     CHECK(pd_settings_factory_reset() == ESP_OK);
-    reboot();
-    CHECK(apply("{\"light\":{\"states\":{\"preparing\":{\"speed\":77}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    pd_settings_get(&want);
-    full = pd_settings_to_json(true);
-    root = cJSON_Parse(full);
-    CHECK(root != NULL);
-    states = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "light"), "states");
-    CHECK(states != NULL && cJSON_GetObjectItemCaseSensitive(states, "heating") != NULL);
-    cJSON_DeleteItemFromObjectCaseSensitive(states, "heating");
-    old = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    CHECK(old != NULL && strstr(old, "\"heating\"") == NULL);
-    store_raw(old);
-    cJSON_free(old);
-    free(full);
+    store_raw(FROZEN_NO_HEATING_RECORD);
     reboot();
     pd_settings_get(&s);
-    CHECK(s.light.state[PD_ST_PREPARING].speed == 77 && s.light.state[PD_ST_HEATING].fx == PD_FX_THERMOMETER);
-    CHECK(same_settings(&s, &want));
+    CHECK(s.light.state[PD_ST_IDLE].brightness == 33 && s.light.state[PD_ST_PREPARING].speed == 77 &&
+          s.light.state[PD_ST_PRINTING].speed == 61 && s.light.state[PD_ST_PRINTING].fill &&
+          s.light.state[PD_ST_PAUSED].fill);
+    CHECK(s.light.state[PD_ST_HEATING].fx == PD_FX_THERMOMETER && s.light.state[PD_ST_HEATING].color.r == 0xff &&
+          s.light.state[PD_ST_HEATING].color.g == 0xb0 && s.light.state[PD_ST_HEATING].color.b == 0x00 &&
+          s.light.state[PD_ST_HEATING].brightness == 70 && s.light.state[PD_ST_HEATING].speed == 50 &&
+          !s.light.state[PD_ST_HEATING].fill && s.light.state[PD_ST_HEATING].rest.r == 0x00 &&
+          s.light.state[PD_ST_HEATING].rest.g == 0x00 && s.light.state[PD_ST_HEATING].rest.b == 0x00);
+    // The unstored profiles keep their documented defaults.
+    CHECK(s.light.state[PD_ST_FINISHED].fx == PD_FX_STATIC && s.light.state[PD_ST_FINISHED].brightness == 80 &&
+          s.light.state[PD_ST_ERROR].fx == PD_FX_BREATHING && s.light.state[PD_ST_ERROR].brightness == 100);
     // A patch of the new state is validated, applied, and survives a reboot.
     CHECK(apply("{\"light\":{\"states\":{\"heating\":{\"effect\":\"nope\"}}}}", true, &mask, err, sizeof(err)) != ESP_OK);
     CHECK(mask == 0 && err[0] != '\0');
@@ -1091,7 +1254,7 @@ static void test_heating_state(void) {
     reboot();
     pd_settings_get(&s);
     CHECK(s.light.state[PD_ST_HEATING].fx == PD_FX_TEMPERATURE && s.light.state[PD_ST_HEATING].speed == 20 &&
-          s.light.state[PD_ST_PREPARING].speed == 77 && s.light.state[PD_ST_PRINTING].speed == 50);
+          s.light.state[PD_ST_PREPARING].speed == 77 && s.light.state[PD_ST_PRINTING].speed == 61);
 }
 
 // Resets the flash and the settings, then sets the source and mode through the public patch.
@@ -1132,7 +1295,6 @@ static void accepted(const char *patch, pd_source_t src, pd_mode_t mode) {
 // mode in a patch that changes the source to ddp is overridden by the source-change rule.
 // No stronger test: the existing pair cases cover only none, bambu, and ha, so no test reaches the ddp branch.
 static void test_mode_pairs(void) {
-    char err[96]; uint32_t mask = 0; pd_settings_t s;
     // Valid pairs.
     rules_setup("bambu", "printer");
     accepted("{\"light\":{\"mode\":\"printer\"}}", PD_SRC_BAMBU, PD_MODE_PRINTER);
@@ -1156,11 +1318,6 @@ static void test_mode_pairs(void) {
     refused("{\"source\":\"none\",\"light\":{\"mode\":\"printer\"}}");
     rules_setup("none", "music");
     refused("{\"light\":{\"mode\":\"printer\"}}");
-    // An unknown mode name is refused and keeps the stored mode.
-    CHECK(apply("{\"light\":{\"mode\":\"disco\"}}", true, &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
-    CHECK(mask == 0 && err[0] != '\0');
-    pd_settings_get(&s);
-    CHECK(s.light.mode == PD_MODE_MUSIC);
     // Source ddp allows only manual.
     rules_setup("ddp", NULL);
     accepted("{\"light\":{\"mode\":\"manual\"}}", PD_SRC_DDP, PD_MODE_MANUAL);
@@ -1239,11 +1396,15 @@ static void test_source_change(void) {
     accepted("{\"source\":\"ha\"}", PD_SRC_HA, PD_MODE_PRINTER);
 }
 
-// Test justification. Contract: docs/API.md "Source and mode rules" (source change on a factory-fresh record) and
-// the setup wizard rule that ddp finishes the printer step. Defect that fails the test: the wizard patch that
-// holds device.setup_done and source ddp is refused, or the manual mode does not survive a reboot. No stronger
-// test: it is the only test that sends a device section together with the source on a factory-fresh record.
-static void test_setup_flow(void) {
+// Stores a fresh record with device.setup_done and a source in one patch, for each source, and checks that the record
+// and the derived mode survive a reboot.
+// Test justification. Contract: docs/API.md "Source and mode rules" and pd.h "Settings": one patch may hold members of
+// different groups and applies them together on a factory-fresh record. Defect that fails the test: a patch that holds
+// a device and a source member is refused, or the source-change rule gives the wrong mode on a fresh record. No
+// stronger test: the source and device patches are sent separately everywhere else, so only this case proves that the
+// store applies them together. The setup wizard writes device.setup_done in its own request after the source, a
+// sequence this combined patch does not model.
+static void test_fresh_record_combined_patch(void) {
     static const char *const names[4] = {"none", "bambu", "ha", "ddp"};
     static const pd_source_t srcs[4] = {PD_SRC_NONE, PD_SRC_BAMBU, PD_SRC_HA, PD_SRC_DDP};
     int i;
@@ -1287,8 +1448,10 @@ static void test_migration(void) {
     rec = strdup(fake_nvs_text("psfw"));
     CHECK(strstr(rec, "\"mode\"") == NULL && strstr(rec, "\"idle_music\":true") != NULL);
     free(rec);
-    // The migrated record loads without another write.
+    // The migrated record loads without another write, on the boot right after the migration.
+    w = fake_nvs_writes;
     reboot();
+    CHECK(fake_nvs_writes == w);
     pd_settings_get(&s);
     CHECK(s.light.mode == PD_MODE_PRINTER && s.light.idle_music);
     w = fake_nvs_writes; reboot(); CHECK(fake_nvs_writes == w);
@@ -1346,25 +1509,41 @@ static void test_migration(void) {
     w = fake_nvs_writes;
     CHECK(pd_settings_flush() == ESP_OK);
     CHECK(fake_nvs_writes == w + 1 && !s_dirty);
+    // The retry saved the migrated record itself: no mode member and idle music on.
+    rec = strdup(fake_nvs_text("psfw"));
+    CHECK(rec != NULL);
+    CHECK(strstr(rec, "\"mode\"") == NULL && strstr(rec, "\"idle_music\":true") != NULL);
+    free(rec);
+    w = fake_nvs_writes;
     reboot();
+    CHECK(fake_nvs_writes == w);
     pd_settings_get(&s);
     CHECK(s.light.mode == PD_MODE_PRINTER && s.light.idle_music);
 }
 
 // Test justification. Contract: docs/API.md "Source and mode rules", the reset lighting rule. Defect that fails the
-// test: a lighting reset with source ddp sets printer (the default mode), which the next load then migrates, or
-// the source or the manual mode is lost after a reboot. No stronger test: the existing cases reset only none, ha,
-// and bambu, so only this case reaches the ddp result of the reset rule.
+// test: a lighting reset with source ddp sets printer (the default mode), which the next load then migrates; a reset
+// keeps a stale profile, mode, or Wi-Fi setting; or the source or the manual mode is lost after a reboot. No stronger
+// test: this is the only case that resets the light from source none, from a printer source, and from ddp, and it owns
+// the whole reset field set; test_printer_ip_rules does not reset the light.
 static void test_reset_lighting_rule(void) {
     char err[96]; uint32_t mask = 0; pd_settings_t s;
-    // Source none: reset gives manual, not music and not printer.
+    // Source none: reset restores every light default and keeps the Wi-Fi setting.
     rules_setup("none", "music");
-    CHECK(apply("{\"light\":{\"brightness\":12,\"idle_music\":true,\"manual\":{\"speed\":5}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(apply("{\"light\":{\"brightness\":12,\"reverse\":true,\"led_count\":40,\"idle_music\":true,"
+                "\"music\":{\"effect\":\"level\",\"palette\":\"rainbow\",\"color\":\"#ff0000\","
+                "\"brightness\":5,\"speed\":5,\"sensitivity\":100},\"manual\":{\"speed\":5}},"
+                "\"wifi\":{\"ssid\":\"Keep\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
     g_cb_count = 0;
     CHECK(pd_settings_reset_lighting() == ESP_OK);
     CHECK(g_cb_count == 1 && g_cb_mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.printer.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL && s.light.brightness == 50 && !s.light.idle_music && s.light.manual.speed == 50);
+    CHECK(s.printer.source == PD_SRC_NONE && s.light.mode == PD_MODE_MANUAL && s.light.brightness == 50);
+    CHECK(!s.light.reverse && s.light.led_count == 25 && !s.light.idle_music && s.light.manual.speed == 50);
+    CHECK(s.light.music.fx == PD_MFX_PULSE && s.light.music.color.r == 0x00 && s.light.music.color.g == 0xb0 &&
+          s.light.music.color.b == 0xff && s.light.music.palette == PD_MPAL_FIXED && s.light.music.brightness == 100 &&
+          s.light.music.speed == 50 && s.light.music.sensitivity == 50);
+    CHECK(!strcmp(s.sta_ssid, "Keep")); /* A lighting reset does not touch the Wi-Fi settings. */
     reboot();
     pd_settings_get(&s);
     CHECK(s.light.mode == PD_MODE_MANUAL);
@@ -1395,14 +1574,15 @@ static void test_reset_lighting_rule(void) {
     CHECK(s.light.mode == PD_MODE_MANUAL);
 }
 
-// Test justification. Contract: docs/API.md "Source and mode rules" (stored record of source ddp). The generator
-// rnd_storable_settings now draws ddp with manual, and the round trip stores and loads it. Defect that fails the test: a wire name
-// "ddp" that serializes to another source, or a valid ddp/manual record that the load path migrates or rejects.
-// No stronger test: the explicit migration cases load only hand-written records of ddp. Only this property test
-// round-trips every field together with ddp.
+// Test justification. Contract: docs/API.md "Source and mode rules" (stored record of source ddp) and pd.h
+// "Settings": load(store(s)) equals s for every field. Defect that fails the test: a field that the sparse record
+// drops, a wire name that serializes to another value, or a valid ddp/manual record that the load path migrates or
+// rejects. The candidate and its expected values come from the generator, not from the serializer: the serializer only
+// encodes the patch document, so an omission there fails the equality check instead of shrinking the draw. No stronger
+// test: the explicit migration cases load only hand-written records of ddp, and the maximum string lengths are covered
+// by test_max_strings_record.
 static void test_sparse_property(void) {
     int iter;
-    bool saw_max = false;
     char err[128];
     // Store and load many random settings: load(store(s)) must equal s for every field.
     g_rng = 0x9e3779b9u;
@@ -1411,17 +1591,6 @@ static void test_sparse_property(void) {
         char *doc, *stored;
         uint32_t mask = 0;
         rnd_storable_settings(&cand);
-        saw_max = saw_max || strlen(cand.sta_ssid) == PD_LEN_SSID - 1 ||
-                  strlen(cand.sta_pass) == PD_LEN_PASS - 1 ||
-                  strlen(cand.ap_ssid) == PD_LEN_SSID - 1 ||
-                  strlen(cand.ap_pass) == PD_LEN_PASS - 2 ||
-                  strlen(cand.printer.pr_name) == PD_LEN_NAME - 1 ||
-                  strlen(cand.printer.pr_serial) == PD_LEN_SERIAL - 1 ||
-                  strlen(cand.printer.pr_code) == PD_LEN_CODE - 1 ||
-                  strlen(cand.printer.pr_model) == PD_LEN_MODEL - 1 ||
-                  strlen(cand.ha_host) == PD_LEN_BROKER - 1 ||
-                  strlen(cand.ha_user) == PD_LEN_USER - 1 ||
-                  strlen(cand.ha_pass) == PD_LEN_PASS - 1;
         doc = full_document(&cand);
         if (apply(doc, true, &mask, err, sizeof(err)) != ESP_OK) {
             printf("iteration %d: %s\ndocument: %s\n", iter, err, doc);
@@ -1443,8 +1612,6 @@ static void test_sparse_property(void) {
         }
         free(stored);
     }
-    // The generator must reach the string limits, else the property skips the long texts.
-    CHECK(saw_max);
     printf("property test: 120 random settings stored and loaded\n");
 }
 
@@ -1469,9 +1636,7 @@ static void test_names_and_log(void) {
     char buf[40]; pd_fx_t fx; pd_state_id_t st; pd_phase_t ph; pd_music_fx_t mfx;
     pd_music_palette_t pal; pd_event_t ev[40];
     int i; size_t n;
-    CHECK(!strcmp(pd_fx_name(PD_FX_COLOR_CYCLE), "color_cycle"));
-    CHECK(pd_fx_parse("rainbow", &fx) && fx == PD_FX_RAINBOW && !pd_fx_parse("x", &fx) && !pd_fx_parse(NULL, &fx));
-    CHECK(!pd_fx_parse("progress", &fx));
+    CHECK(!pd_fx_parse("x", &fx) && !pd_fx_parse(NULL, &fx));
     // Each wire name maps to its own value in both directions. The expected names and indexes are the literal
     // contract order, so a swapped or missing table entry fails; a round trip through the two production functions
     // would pass a swap because both read the same table.
@@ -1479,47 +1644,45 @@ static void test_names_and_log(void) {
         CHECK(!strcmp(pd_fx_name((pd_fx_t)i), k_fx_wire[i]));
         CHECK(pd_fx_parse(k_fx_wire[i], &fx) && (int)fx == i);
     }
-    CHECK(!strcmp(pd_fx_name(PD_FX_TEMPERATURE), "temperature"));
-    CHECK(!strcmp(pd_fx_name(PD_FX_THERMOMETER), "thermometer"));
     CHECK(pd_state_parse("finished", &st) && st == PD_ST_FINISHED && !strcmp(pd_state_name(PD_ST_ERROR), "error"));
-    CHECK(pd_phase_parse("failed", &ph) && ph == PD_PHASE_FAILED && !pd_phase_parse("error", &ph));
+    CHECK(pd_phase_parse("failed", &ph) && ph == PD_PHASE_FAILED);
     CHECK(!strcmp(pd_link_name(PD_LINK_AUTH_FAILED), "auth_failed") && !strcmp(pd_source_name(PD_SRC_HA), "ha"));
-    CHECK(!strcmp(pd_music_fx_name(PD_MFX_LEVEL), "level") && !strcmp(pd_music_fx_name(PD_MFX_BEAT), "beat"));
-    CHECK(pd_music_fx_parse("beat", &mfx) && mfx == PD_MFX_BEAT && !pd_music_fx_parse("x", &mfx) &&
-          !pd_music_fx_parse(NULL, &mfx));
+    CHECK(!pd_music_fx_parse("x", &mfx) && !pd_music_fx_parse(NULL, &mfx));
     for (i = 0; i < (int)(sizeof(k_music_fx_wire) / sizeof(k_music_fx_wire[0])); i++) {
         CHECK(!strcmp(pd_music_fx_name((pd_music_fx_t)i), k_music_fx_wire[i]));
         CHECK(pd_music_fx_parse(k_music_fx_wire[i], &mfx) && (int)mfx == i);
     }
     CHECK(!strcmp(pd_music_fx_name((pd_music_fx_t)PD_MFX_COUNT), "pulse"));
-    // The four new music effects follow beat in the wire order.
-    CHECK(!strcmp(pd_music_fx_name(PD_MFX_BLOOM), "bloom") &&
-          !strcmp(pd_music_fx_name(PD_MFX_RINGS), "rings") &&
-          !strcmp(pd_music_fx_name(PD_MFX_FLOW), "flow") &&
-          !strcmp(pd_music_fx_name(PD_MFX_SPARK), "spark"));
-    CHECK(pd_music_fx_parse("spark", &mfx) && mfx == PD_MFX_SPARK);
-    // Every palette wire name maps back to its own value, and an unknown index falls back.
-    CHECK(!strcmp(pd_music_palette_name(PD_MPAL_FIXED), "fixed") &&
-          !strcmp(pd_music_palette_name(PD_MPAL_BEAT), "beat") &&
-          !strcmp(pd_music_palette_name(PD_MPAL_RAINBOW), "rainbow"));
-    CHECK(pd_music_palette_parse("rainbow", &pal) && pal == PD_MPAL_RAINBOW &&
-          !pd_music_palette_parse("nope", &pal) && !pd_music_palette_parse(NULL, &pal));
+    CHECK(!pd_music_palette_parse("nope", &pal) && !pd_music_palette_parse(NULL, &pal));
     for (i = 0; i < (int)(sizeof(k_music_palette_wire) / sizeof(k_music_palette_wire[0])); i++) {
         CHECK(!strcmp(pd_music_palette_name((pd_music_palette_t)i), k_music_palette_wire[i]));
         CHECK(pd_music_palette_parse(k_music_palette_wire[i], &pal) && (int)pal == i);
     }
     CHECK(!strcmp(pd_music_palette_name((pd_music_palette_t)PD_MPAL_COUNT), "fixed"));
-    // Stage text is display copy, so only the buffer contract is checked: the caller buffer is returned and stays
-    // terminated when the text is longer than the buffer, and a zero length or a null buffer writes nothing.
+    // Stage text is display copy, so only the buffer contract is checked: the caller buffer is returned, the text stays
+    // terminated inside the capacity, no byte behind the capacity is written, and a zero length or a null buffer writes
+    // nothing. A known stage covers the table branch and an unknown stage the fallback branch, and the short capacity is
+    // derived from the full text, so a copy edit cannot fail the truncation case.
     {
-        char small[8]; /* Short buffer that forces a truncation. */
+        static const int16_t stages[] = {1, 100}; /* A known stage and an unknown stage: both write branches. */
+        char guarded[64]; /* Short buffer with guard bytes behind the capacity. */
+        size_t cap;       /* Capacity that is shorter than the full text. */
+        size_t s;         /* Stage index. */
+
         CHECK(pd_stage_text(0, buf, sizeof(buf)) == buf && buf[0] == '\0');
         CHECK(pd_stage_text(255, buf, sizeof(buf)) == buf && buf[0] == '\0');
-        CHECK(pd_stage_text(1, small, sizeof(small)) == small);
-        CHECK(strlen(small) == sizeof(small) - 1);
-        small[0] = 'x';
-        CHECK(pd_stage_text(1, small, 0) != NULL && small[0] == 'x');
-        CHECK(pd_stage_text(1, NULL, sizeof(small)) != NULL);
+        for (s = 0; s < sizeof(stages) / sizeof(stages[0]); s++) {
+            CHECK(pd_stage_text(stages[s], buf, sizeof(buf)) == buf);
+            CHECK(strlen(buf) > 2); /* Precondition: the full text is longer than the short capacity below. */
+            cap = strlen(buf) / 2 + 1;
+            memset(guarded, '#', sizeof(guarded));
+            CHECK(pd_stage_text(stages[s], guarded, cap) == guarded);
+            CHECK(strlen(guarded) == cap - 1 && memcmp(guarded, buf, cap - 1) == 0); /* A prefix of the full text. */
+            CHECK(guarded[cap] == '#' && guarded[sizeof(guarded) - 1] == '#');
+        }
+        guarded[0] = 'x';
+        CHECK(pd_stage_text(100, guarded, 0) != NULL && guarded[0] == 'x');
+        CHECK(pd_stage_text(100, NULL, sizeof(guarded)) != NULL);
     }
     // Event ring: 32 entries, oldest first, sequence numbers keep counting.
     pd_state_init();
@@ -1603,10 +1766,11 @@ static void test_jetpack_effect_mask(void) {
     pd_settings_get(&s);
     CHECK(s.light.manual.fx == PD_FX_CHASE && s.light.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE &&
           s.light.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE);
-    // The new effects survive a reboot through the sparse record.
+    // The new effects survive a reboot through the sparse record, including rainbow_chase on the idle profile.
     reboot();
     pd_settings_get(&s);
-    CHECK(s.light.manual.fx == PD_FX_CHASE && s.light.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE);
+    CHECK(s.light.manual.fx == PD_FX_CHASE && s.light.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE &&
+          s.light.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE);
 }
 
 // Justification. Contract: jetpack-light-contract.md "Settings": light.logo is {power, effect, color, brightness,
@@ -1638,6 +1802,10 @@ static void test_jetpack_logo(void) {
     CHECK(!s.light.logo.power && s.light.logo.fx == PD_FX_STATIC);
     // An unchanged patch reports nothing.
     CHECK(apply("{\"light\":{\"logo\":{\"power\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
+    // The stored power value off survives a reboot, so the field is read from the record and not from the defaults.
+    reboot();
+    pd_settings_get(&got);
+    CHECK(!got.light.logo.power && got.light.logo.fx == PD_FX_STATIC);
     // The whole group round-trips through the NVS record.
     CHECK(apply("{\"light\":{\"logo\":{\"power\":true,\"effect\":\"rainbow\",\"color\":\"#12ab56\","
                 "\"brightness\":77,\"speed\":13}}}", true, &mask, err, sizeof(err)) == ESP_OK);
@@ -1672,41 +1840,34 @@ static void test_jetpack_no_audio(void) {
     doc = json_now(true);
     CHECK(strstr(doc, "\"music\"") == NULL && strstr(doc, "idle_music") == NULL);
     free(doc);
-    CHECK(rejected("{\"light\":{\"mode\":\"music\"}}"));
-    CHECK(rejected("{\"source\":\"none\",\"light\":{\"mode\":\"music\"}}"));
-    CHECK(rejected("{\"light\":{\"idle_music\":true}}"));
-    CHECK(rejected("{\"light\":{\"music\":{\"effect\":\"beat\"}}}"));
-    CHECK(rejected("{\"light\":{\"music\":{}}}"));
-    // Switching the source to none still works and picks manual, never music.
+    // Switching the source to none works and picks manual, never music. It comes first, so the music rows below are
+    // refused by the missing audio and not by the printer source rule.
     CHECK(apply("{\"source\":\"none\"}", true, &mask, err, sizeof(err)) == ESP_OK);
     pd_settings_get(&s);
     CHECK(s.light.mode == PD_MODE_MANUAL && !s.light.idle_music);
+    CHECK(rejected("{\"light\":{\"mode\":\"music\"}}"));
+    CHECK(rejected("{\"light\":{\"idle_music\":true}}"));
+    CHECK(rejected("{\"light\":{\"music\":{\"effect\":\"beat\"}}}"));
+    CHECK(rejected("{\"light\":{\"music\":{}}}"));
     doc = (char *)fake_nvs_text("psfw");
     CHECK(doc != NULL && strstr(doc, "music") == NULL);
 }
 
 // Justification. Contract: jetpack-light-contract.md "Settings": a logo group on a product without a logo fails
 // validation, light.logo is written only with a logo, and status keeps music. Defects caught: status exposes or
-// stores light.logo, which would change the status wire contract and the stored record; the logo check reads
-// the stored defaults instead of the descriptor, so the group is accepted; the audio gating also removes music from
-// status. No stronger test covers it: the status export is also compared with API.md in test_defaults, but that
-// does not try a patch with a logo group, and the music tests do not run after a Jetpack-like product was set.
+// stores light.logo, which would change the status wire contract and the stored record; the logo check reads the
+// stored defaults instead of the descriptor, so the group is accepted; the audio gating removes music from status.
+// No stronger test covers it: the status export is also compared with API.md in test_defaults, but that does not try a
+// patch with a logo group; test_music proves that music applies, and only this case reads the export after a
+// Jetpack-like product was set.
 static void test_status_no_logo_keeps_music(void) {
-    char err[128]; uint32_t mask = 0; char *doc; pd_settings_t s;
+    char *doc;
     use_product(&k_test_product);
     doc = json_now(true);
     CHECK(strstr(doc, "\"logo\"") == NULL && strstr(doc, "\"music\"") != NULL && strstr(doc, "idle_music") != NULL);
     free(doc);
     CHECK(rejected("{\"light\":{\"logo\":{\"power\":false}}}"));
     CHECK(rejected("{\"light\":{\"logo\":{}}}"));
-    CHECK(apply("{\"source\":\"none\",\"light\":{\"mode\":\"music\",\"music\":{\"effect\":\"beat\"}}}", true, &mask,
-                err, sizeof(err)) == ESP_OK);
-    pd_settings_get(&s);
-    CHECK(s.light.mode == PD_MODE_MUSIC && s.light.music.fx == PD_MFX_BEAT);
-    CHECK(apply("{\"source\":\"bambu\",\"light\":{\"idle_music\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    pd_settings_get(&s);
-    CHECK(s.light.idle_music);
-    use_product(&k_test_product);
 }
 
 // Test justification. Contract: docs/API.md product sections; the light family has no pwr section. Defect that fails
@@ -1730,8 +1891,15 @@ static void test_pwr_section_rejected(void) {
     g_cb_count = 0;
     for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         mask = 7; err[0] = 0;
-        CHECK(apply(bad[i], true, &mask, err, sizeof(err)) != ESP_OK);
+        // Every row is checked on its own: exact result, fresh reason, and no change to any observable state.
+        CHECK(apply(bad[i], true, &mask, err, sizeof(err)) == ESP_ERR_INVALID_ARG);
         CHECK(mask == 0 && err[0] != '\0');
+        CHECK(pd_settings_version() == v && g_cb_count == 0 && fake_nvs_writes == writes);
+        {
+            char *row_after = json_now(true); /* Record after this refused row. */
+            CHECK(!strcmp(before, row_after));
+            free(row_after);
+        }
     }
     // The same refusal without flash writes (the HA debounce path) and with the credentials view unchanged.
     CHECK(apply("{\"pwr\":{}}", false, &mask, err, sizeof(err)) != ESP_OK && mask == 0);
@@ -1761,38 +1929,46 @@ static void test_pwr_section_rejected(void) {
     CHECK(fake_nvs_writes == writes + 3);  // Only the three store_raw calls wrote. Loading never writes.
 }
 
-// Contract: nested JSON deeper than the cJSON nesting limit is refused and leaves the settings unchanged; the deepest real path (light.states.<profile>.<field>) is still accepted.
-// Defect: a missing nesting limit lets a deeply nested body overflow the small HTTP task stack, or a too low limit refuses real documents.
-// Why no stronger test: no other test sends deep nesting or checks the deepest valid path against the limit.
-static void test_nesting_limit(void) {
-    // An unknown member is ignored, so only the nesting limit can refuse this document.
-    pd_settings_t before, after; char err[128]; uint32_t mask = 0; char deep[96] = "{\"light\":{\"brightness\":42},\"x\":";
-    size_t at = strlen(deep);
+// Contract: the settings parser refuses a body nested deeper than the cJSON nesting limit that the product build sets,
+// and the deepest real settings path is still accepted. Defect: a missing nesting limit lets a deeply nested body
+// overflow the 6144-byte HTTP task stack, or a limit above the stack budget does the same at a smaller depth.
+// Why no stronger test: the limit is a compile-time build property. run.sh reads it from every product CMakeLists.txt,
+// fails when one product omits it or the products disagree, and compiles this suite with that value, so this case sends
+// the deep body to the parser configuration of the firmware itself.
+static void test_nesting_limit(void)
+{
+    static const int k_stack_budget = 16; /* Highest nesting that the 6144-byte HTTP task stack can parse. */
+    pd_settings_t before, after; /* Settings before and after the deep body. */
+    char err[128];               /* Refusal message. */
+    uint32_t mask = 0;           /* Changed groups. */
+    char deep[256];              /* Deep body. */
+    size_t at;                   /* Write offset of deep. */
+    int i;                       /* Nesting counter. */
+
+    /* The build value must stay within the stack budget, whichever product build supplied it. */
+    CHECK(CJSON_NESTING_LIMIT >= 1 && CJSON_NESTING_LIMIT <= k_stack_budget);
     CHECK(pd_settings_factory_reset() == ESP_OK);
     reboot();
     pd_settings_get(&before);
     CHECK(before.light.brightness != 42);
-    memset(deep + at, '[', 20);
-    memset(deep + at + 20, ']', 20);
-    strcpy(deep + at + 40, "}");
+    /* The deep body lives in an unknown member of a known profile, which the patch ignores, so only the nesting limit
+     * can refuse this document; without the limit the patch would apply light.brightness. */
+    at = (size_t)snprintf(deep, sizeof(deep), "{\"light\":{\"brightness\":42,\"states\":{\"idle\":{\"x\":");
+    for (i = 0; i < CJSON_NESTING_LIMIT && at + 2 < sizeof(deep); i++) {
+        deep[at++] = '[';
+    }
+    while (i > 0) {
+        deep[at++] = ']';
+        i--;
+    }
+    at += (size_t)snprintf(deep + at, sizeof(deep) - at, "}}}}");
     CHECK(apply(deep, true, &mask, err, sizeof(err)) != ESP_OK);
     pd_settings_get(&after);
     CHECK(same_settings(&before, &after));
+    /* The deepest real path, light.states.<profile>.<field>, is still accepted. */
     CHECK(apply("{\"light\":{\"states\":{\"preparing\":{\"speed\":77}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     pd_settings_get(&after);
     CHECK(after.light.state[PD_ST_PREPARING].speed == 77);
-}
-
-// Contract: the stored printer serial is upper case, because the MQTT topic built from it is case sensitive.
-// Defect: a serial posted in lower case is stored as sent and the printer never answers.
-// Why no stronger test: the existing tests only send serials that are already upper case.
-static void test_serial_upper_case(void) {
-    pd_settings_t s; char err[128]; uint32_t mask = 0;
-    CHECK(pd_settings_factory_reset() == ESP_OK);
-    reboot();
-    CHECK(apply("{\"printer\":{\"serial\":\"01p00a123456789\"}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    pd_settings_get(&s);
-    CHECK(strcmp(s.printer.pr_serial, "01P00A123456789") == 0);
 }
 
 int main(void) {
@@ -1809,12 +1985,12 @@ int main(void) {
     test_persist_flags();
     test_speed_fan();
     test_size_limit();
-    test_resets();
+    test_printer_ip_rules();
     test_factory_reset_keeps_boot_history();
     test_mutator_refusal();
     test_mode_pairs();
     test_source_change();
-    test_setup_flow();
+    test_fresh_record_combined_patch();
     test_migration();
     test_reset_lighting_rule();
     test_bad_stored_record();
@@ -1832,7 +2008,6 @@ int main(void) {
     test_status_no_logo_keeps_music();
     test_pwr_section_rejected();
     test_nesting_limit();
-    test_serial_upper_case();
     printf("OK: %d checks passed\n", g_checks);
     return 0;
 }

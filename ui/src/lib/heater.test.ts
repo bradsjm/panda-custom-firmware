@@ -6,12 +6,14 @@
  * action for a latched fault, because the fault notice carries the text and the header carries Turn off; a state or hold reason whose title and facts carry the message has a null line, so a line never repeats the
  * visible title, target, or action; notices orders the stack of table 7.1, shows at most 3, always shows a fault, and folds the rest,
  * with no fault-persistence notice for RAM-only faults; addPoint and mergeHist keep a contiguous, gap-marked history of at most 600
- * points per boot (section 4.5); yAxis keeps the 20 to 60 °C floor (4.4); CLASS_DEFAULTS equals system contract 2.2.
+ * points per boot (section 4.5); yAxis keeps the 20 to 60 °C floor (4.4); duty reports each output's share of the
+ * sampled seconds, with heater flag bit 0 and blower flag bit 1; CLASS_DEFAULTS equals system contract 2.2.
  * Defect: a hold reason that shows the waiting line or no Re-arm action; a fault status line or action that repeats the fault
  * notice or the header Turn off; a rising or ready-to-dry line that repeats the visible
  * title or target; a removed session-cap line still shown; a driver fault
  * folded below lower notices; a RAM-only fault shown as a persistence failure; a missed second drawn as a joined line, a backfill
- * that drops older points, or a boot change that mixes two boots; a y-axis that jumps in normal use; a class default that heats PLA.
+ * that drops older points, or a boot change that mixes two boots; a y-axis that jumps in normal use; a duty that reads the
+ * heater and blower flag bits swapped, or divides by the wrong number of seconds; a class default that heats PLA.
  * Why no stronger test: the UI has no component test runner, and these rules are new with the heater screens. */
 import { expect, test } from 'bun:test';
 import { addPoint, CLASS_DEFAULTS, duty, mergeHist, notices, statusKeys, yAxis } from './heater';
@@ -72,7 +74,11 @@ test('y axis keeps the 20 to 60 floor and grows in 10 degree steps', () => {
   expect(yAxis([30, 58.5])).toEqual([20, 70]);
 });
 
-test('duty counts heater and blower seconds', () => {
+/* Contract: each output's duty is its share of the sampled points, in whole percent: heater flag bit 0 and blower flag
+ * bit 1, with zero for no samples.
+ * Defect: swapped flag bits, which report the blower share as the heater share (and the reverse), or a divisor other
+ * than the sampled point count, which reports a share that is not a percentage. */
+test('duty reports the heater and blower share of the sampled seconds', () => {
   expect(duty([{ f: 3 }, { f: 2 }, { f: 0 }, { f: 2 }])).toEqual([25, 75]);
   expect(duty([])).toEqual([0, 0]);
 });

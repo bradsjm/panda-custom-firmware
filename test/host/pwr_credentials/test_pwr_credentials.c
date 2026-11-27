@@ -7,21 +7,25 @@
  * set, and no credential reaches the event log.
  *
  * Contract: products/pwr/API.md and the shared settings store define the Touch credential routes. apply_wifi_if_unset
- * saves only when no station network exists; the owner calls it for both the raw link record and cmd 8. A successful
- * explicit pwr.countdown_s write notifies the owner, also when the value did not change; the notification carries no
- * value, and the owner reads the committed duration from the store.
+ * saves only when no station SSID exists, and an empty SSID is accepted as a no-op; the owner calls it for both the raw
+ * link record and cmd 8. A successful explicit pwr.countdown_s write notifies the owner, also when the value did not
+ * change; the notification carries no value, and the owner reads the committed duration from the store.
  * Defect that makes these tests fail: a check-then-save race that overwrites a network saved between the two steps,
  * a failed or refused save that still sets the new network in RAM, setup_done set by this route, a password written
- * to the event log, or a second credential route that replaces a saved network.
+ * to the event log, a second credential route that replaces a saved network, or a duration notification that runs
+ * before the commit, only on a changed mask, or with a value of its own.
  * Why no stronger test covers it: the HTTP and ESP-NOW callers, the settings lock, and NVS need ESP-IDF, so the host
  * runs the real settings-store function with the NVS boundary stubbed. No other suite calls this function, and a
- * device test could not inject the concurrent API save or the NVS write failure. */
+ * device test could not inject the concurrent API save or the NVS write failure. The power extension's intent
+ * classifier in pwr_ext.c is not linked here: the suite proves that the store classifies the parsed document and
+ * notifies only after the commit, and takes the intent value as an input. */
 #include <string.h>
 
 #include "pd.h"
 #include "nvs.h"
 #include "pd_ext.h"
 #include "pwr_settings.h"
+#include "freertos/semphr.h"
 #include "pwr_test.h"
 
 #ifndef ESP_ERR_NOT_ALLOWED
@@ -57,16 +61,27 @@ esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *c
     return ESP_OK;
 }
 void pd_ext_settings_release(void) { g_tokens--; }
-static int g_dur_count; /* Number of duration-write notifications. */
+static int g_dur_count;             /* Number of duration-write notifications. */
+static uint32_t g_intent;           /* Intent that the extension classifier reports for the next patch. */
+static bool g_intent_saw_duration;  /* Whether the document that the store classified held pwr.countdown_s. */
+static uint32_t g_seen_intent;      /* Intent that the notification carried. */
+static uint32_t g_seen_duration;    /* Stored duration that is readable when the notification runs. */
 uint32_t pd_ext_settings_intent(const cJSON *root)
 {
-    const cJSON *pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");                            /* Power section. */
+    const cJSON *pwr = root != NULL ? cJSON_GetObjectItemCaseSensitive(root, "pwr") : NULL; /* Power section. */
     const cJSON *cd = pwr != NULL ? cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s") : NULL; /* Duration member. */
 
-    return cJSON_IsNumber(cd) ? 1u : 0u; /* Bit 0: an explicit duration write, as the power extension reports. */
+    /* The store must hand the classifier the parsed document itself, before it frees the tree. */
+    g_intent_saw_duration = cJSON_IsNumber(cd);
+    return g_intent; /* A test input: the classifier's own rule is pd_ext_settings_intent() in pwr_ext.c. */
 }
 void pd_ext_settings_applied(uint32_t intent)
 {
+    pd_settings_t s; /* Store snapshot at notification time. */
+
+    g_seen_intent = intent;
+    pd_settings_get(&s);
+    g_seen_duration = s.pwr.countdown_s;
     if ((intent & 1u) != 0) {
         g_dur_count++;
     }
@@ -160,11 +175,40 @@ static void boot(void)
     CHECK(pd_settings_factory_reset() == ESP_OK);                 /* Defaults and a blank record for every test. */
     g_changed = 0;
     g_dur_count = 0;
+    g_intent = 0;
+    g_intent_saw_duration = false;
+    g_seen_intent = 0;
+    g_seen_duration = 0;
+    semphr_test_before_hook = NULL;
+    semphr_test_before_handle = NULL;
 }
 
-/* Justification. Invariant: offered credentials are saved only when no station SSID exists, in one store transaction,
- * and leave setup_done and every other field alone. Defect it catches: a check-then-patch in the owner that a concurrent
- * API save slips between, or a save that marks setup as done. Why no existing test covers it: the helper is new. */
+/* Handle of the settings writer lock, or NULL before the discovery call that records it. */
+static SemaphoreHandle_t g_writer_lock;
+/* Runs inside the next take of the writer lock: another writer saves a network first. */
+static void inject_api_saved_network(void)
+{
+    semphr_test_before_hook = NULL; /* One injection only: the nested write must not re-enter this hook. */
+    semphr_test_before_handle = NULL;
+    CHECK(api("{\"wifi\":{\"ssid\":\"ApiNet\",\"password\":\"apipassword\"}}") == ESP_OK);
+}
+
+/** Records the writer lock: the first lock that one settings write takes, because every writer holds it before it
+ * reads the store. */
+static void learn_writer_lock(void)
+{
+    semphr_test_take_count = 0;
+    CHECK(api("{}") == ESP_OK);
+    CHECK(semphr_test_take_count >= 1);
+    g_writer_lock = semphr_test_takes[0];
+}
+
+/* Justification. Invariant: offered credentials are saved only when no station SSID exists, in one store
+ * transaction, and leave setup_done and every other field alone.
+ * Defect it catches: a check-then-save that writes over a network another writer stored, either before the call starts
+ * or between its first read and its writer lock; or a save that marks setup as done.
+ * Why no existing test covers it: the helper is new, and the writer-lock interleaving is the only way to tell an atomic
+ * check-then-save from a read outside the lock. */
 static void test_saves_only_into_empty_network(void)
 {
     bool applied = true;
@@ -182,20 +226,25 @@ static void test_saves_only_into_empty_network(void)
     CHECK(pd_settings_apply_wifi_if_unset("OtherNet", "password2", &applied) == ESP_OK && !applied);
     pd_settings_get(&s);
     CHECK(strcmp(s.sta_ssid, "HomeNet") == 0 && strcmp(s.sta_pass, "password1") == 0 && g_changed == 0);
-}
-
-static void test_does_not_overwrite_api_saved_network(void)
-{
-    bool applied = true;
-    pd_settings_t s;
-    boot();
-    CHECK(pd_settings_apply_wifi_if_unset("", "", &applied) == ESP_ERR_INVALID_ARG || !applied); /* Empty SSID saves nothing. */
+    /* A network that the API saved before the offer starts is kept, with no write and no change event. */
     boot();
     CHECK(api("{\"wifi\":{\"ssid\":\"ApiNet\",\"password\":\"apipassword\"}}") == ESP_OK);
     g_changed = 0;
     CHECK(pd_settings_apply_wifi_if_unset("TouchNet", "touchpass1", &applied) == ESP_OK && !applied);
     pd_settings_get(&s);
     CHECK(strcmp(s.sta_ssid, "ApiNet") == 0 && strcmp(s.sta_pass, "apipassword") == 0 && g_changed == 0);
+    /* A network that another writer saves after this call starts but before it takes the writer lock is kept too:
+     * the offer reads the store under the lock instead of trusting an earlier read. */
+    boot();
+    learn_writer_lock();
+    semphr_test_before_handle = g_writer_lock;
+    semphr_test_before_hook = inject_api_saved_network;
+    applied = true;
+    CHECK(pd_settings_apply_wifi_if_unset("TouchNet", "touchpass1", &applied) == ESP_OK && !applied);
+    semphr_test_before_handle = NULL;
+    semphr_test_before_hook = NULL;
+    pd_settings_get(&s);
+    CHECK(strcmp(s.sta_ssid, "ApiNet") == 0 && strcmp(s.sta_pass, "apipassword") == 0);
 }
 
 static void test_failures_change_nothing(void)
@@ -203,6 +252,10 @@ static void test_failures_change_nothing(void)
     bool applied = true;
     pd_settings_t s;
     boot();
+    /* An empty SSID is not a network: the offer succeeds as a no-op and stores nothing. */
+    CHECK(pd_settings_apply_wifi_if_unset("", "", &applied) == ESP_OK && !applied);
+    pd_settings_get(&s);
+    CHECK(s.sta_ssid[0] == '\0' && s.sta_pass[0] == '\0' && g_changed == 0);
     /* Validation: a password of 1 to 7 characters is not accepted by the codec. */
     CHECK(pd_settings_apply_wifi_if_unset("HomeNet", "short", &applied) == ESP_ERR_INVALID_ARG && !applied);
     pd_settings_get(&s);
@@ -243,36 +296,43 @@ static void test_no_credentials_in_event_log(void)
     }
 }
 
-/* Contract: one explicit countdown duration write notifies the owner, and the committed duration is readable from the
- * store after the apply, including a write of the stored value; a patch without the field or a refused patch reports
- * nothing. Defect it catches: a boolean dirty flag that loses repeated writes, a notification driven by the change mask
- * so an unchanged value never reloads the shown time left, or a notification that carries a value of its own instead of
- * the committed one. Why no stronger test covers it: the owner ring and flash need ESP-IDF; this is the store seam. */
+/* Contract: the store classifies the parsed patch itself and one explicit countdown duration write notifies the owner
+ * after the commit, and the committed duration is readable from the store when the notification runs, also for a write
+ * of the stored value; a patch whose intent is zero or a refused patch notifies nothing. Defect it catches: a
+ * classification of a freed or empty document, a notification before the commit, so the owner reloads the previous
+ * duration, a notification driven by the change mask so an unchanged value never reloads the shown time left, and a
+ * notification that carries a value of its own instead of leaving the owner to read the record. The classifier rule and
+ * the owner ring live in pwr_ext.c and pwr_control.c, which this suite does not link, so the intent value is an input
+ * and the assertion covers the store's order and commit visibility. Why no stronger test covers it: the owner ring and
+ * flash need ESP-IDF; this is the store seam. */
 static void test_duration_write_notification(void)
 {
     pd_settings_t s;
 
     boot();
+    g_intent = 1u;
     CHECK(api("{\"pwr\":{\"countdown_s\":60}}") == ESP_OK);
     pd_settings_get(&s);
     CHECK(g_dur_count == 1 && s.pwr.countdown_s == 60);
-    CHECK(api("{\"pwr\":{\"countdown_s\":60}}") == ESP_OK);      /* Unchanged value: the intent still arrives. */
-    pd_settings_get(&s);
-    CHECK(g_dur_count == 2 && s.pwr.countdown_s == 60);
+    CHECK(g_intent_saw_duration); /* The store classified the patch document, not an empty or freed one. */
+    CHECK(g_seen_intent == 1u && g_seen_duration == 60); /* The notification sees the committed value. */
+    CHECK(api("{\"pwr\":{\"countdown_s\":60}}") == ESP_OK); /* Unchanged value: the intent still arrives. */
+    CHECK(g_dur_count == 2 && g_seen_duration == 60);
     CHECK(api("{\"pwr\":{\"countdown_s\":0}}") == ESP_OK);
+    CHECK(g_dur_count == 3 && g_seen_duration == 0); /* The committed value, not the previous 60. */
+    g_intent = 0u; /* A patch without a duration field: the extension reports no duration intent. */
+    CHECK(api("{\"pwr\":{\"auto_off\":true}}") == ESP_OK);
+    CHECK(g_dur_count == 3 && g_seen_intent == 0u && g_seen_duration == 0);
+    CHECK(!g_intent_saw_duration);
+    g_intent = 1u;
+    CHECK(api("{\"pwr\":{\"countdown_s\":4294967296}}") != ESP_OK); /* Refused: nothing is committed or reported. */
     pd_settings_get(&s);
-    CHECK(g_dur_count == 3 && s.pwr.countdown_s == 0);
-    CHECK(api("{\"pwr\":{\"auto_off\":true}}") == ESP_OK);       /* No duration field: no notification. */
-    CHECK(g_dur_count == 3);
-    CHECK(api("{\"pwr\":{\"countdown_s\":4294967296}}") != ESP_OK); /* Refused: nothing is admitted or reported. */
-    pd_settings_get(&s);
-    CHECK(g_dur_count == 3 && s.pwr.countdown_s == 0);
+    CHECK(g_dur_count == 3 && s.pwr.countdown_s == 0 && g_seen_duration == 0);
 }
 
 int main(void)
 {
     RUN(test_saves_only_into_empty_network);
-    RUN(test_does_not_overwrite_api_saved_network);
     RUN(test_failures_change_nothing);
     RUN(test_no_credentials_in_event_log);
     RUN(test_duration_write_notification);

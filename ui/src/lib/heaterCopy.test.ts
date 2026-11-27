@@ -18,12 +18,24 @@ import { en } from '../i18n/en';
 const realMatchMedia = globalThis.matchMedia;
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
 
+/* viteConfig: the shipped Vite setup, loaded by URL so tsc does not add the config outside src to its program. */
+const viteConfig = (await import(new URL('../../vite.config.ts', import.meta.url).href)).default;
+
+/* Returns the __PD_FAMILY__ define that the shipped Vite setup passes to the heater build. */
+function heaterDefine(): string {
+  /* c: the resolved config of the heater build; v: its family define. */
+  const c = viteConfig({ command: 'build', mode: 'heater' });
+  const v = c.define && c.define.__PD_FAMILY__;
+  if (typeof v !== 'string') throw new Error('vite.config.ts passes no __PD_FAMILY__ define for --mode heater.');
+  return v;
+}
+
 /* Returns the module of one source file compiled as the heater build does. */
 async function heaterBuild(file: string) {
   /* r: the build result. The built text becomes a data URL module, so its specifier is runtime-selected and not a static import. */
   const r = await Bun.build({
     entrypoints: [fileURLToPath(new URL(file, import.meta.url))],
-    define: { __PD_FAMILY__: '"heater"' },
+    define: { __PD_FAMILY__: heaterDefine() },
     format: 'esm',
     target: 'bun',
   });
@@ -125,10 +137,14 @@ test('the non-prefixed heater keys survive the heater build', () => {
   expect(SHARED_KEYS.filter(k => i18n.t(k) === k)).toEqual([]);
 });
 
-/* Contract: the compiled heater dictionary is the gated one, so the checks above cannot pass vacuously.
- * Defect: a build define that does not reach the dictionary, which would make the gate checks meaningless.
+/* Contract: the compiled heater dictionary is the gated one of the shipped Vite setup, so the checks above cannot pass
+ * vacuously, and a shared key keeps the source text in the heater build.
+ * Defect: a build define that does not reach the dictionary, which would make the gate checks meaningless; or a shared key
+ * placed inside the light-only block, which drops it from the heater page.
  * Why no stronger test: only the compiled page shows which block the build keeps. */
 test('the heater build drops the light-only block', () => {
   expect(heaterEn.cap_test).toBeUndefined();
-  expect(heaterEn.save).toBe('Save');
+  /* The shared key keeps the source text, so the check names the dictionary data, not the product wording. */
+  expect(typeof en.save).toBe('string');
+  expect(heaterEn.save).toBe(en.save);
 });

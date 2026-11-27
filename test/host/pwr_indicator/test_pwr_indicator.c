@@ -79,25 +79,30 @@ static void test_colors(void)
     CHECK(same(pwr_indicator_color(PWR_IND_RELAY_ON, 0), 0, 40, 0));
     CHECK(same(pwr_indicator_color(PWR_IND_RELAY_ON, 123456), 0, 40, 0));                 /* Steady. */
     CHECK(same(pwr_indicator_color(PWR_IND_TRIP, 777), 40, 0, 0));
-    c = pwr_indicator_color(PWR_IND_LINK_ERROR, 500);
-    CHECK(c.r == 40 && c.g > 0 && c.g < c.r && c.b == 0);                                 /* Amber. */
+    CHECK(same(pwr_indicator_color(PWR_IND_LINK_ERROR, 500), 40, 18, 0));                 /* Amber, steady. */
+    CHECK(same(pwr_indicator_color(PWR_IND_LINK_ERROR, 123456), 40, 18, 0));
     /* Bind: 2 Hz blue blink. */
     CHECK(same(pwr_indicator_color(PWR_IND_BIND, 0), 0, 0, 40));
     CHECK(same(pwr_indicator_color(PWR_IND_BIND, 249), 0, 0, 40));
     CHECK(same(pwr_indicator_color(PWR_IND_BIND, 250), 0, 0, 0));
     CHECK(same(pwr_indicator_color(PWR_IND_BIND, 500), 0, 0, 40));
-    /* Hotspot: white, 1 s on and 1 s off. */
-    c = pwr_indicator_color(PWR_IND_HOTSPOT, 0);
-    CHECK(c.r > 0 && c.r == c.g && c.g == c.b);
+    /* Hotspot: white 24 on every channel, 1 s on and 1 s off. */
+    CHECK(same(pwr_indicator_color(PWR_IND_HOTSPOT, 0), 24, 24, 24));
+    CHECK(same(pwr_indicator_color(PWR_IND_HOTSPOT, 999), 24, 24, 24));
     CHECK(same(pwr_indicator_color(PWR_IND_HOTSPOT, 1000), 0, 0, 0));
-    CHECK(pwr_indicator_color(PWR_IND_HOTSPOT, 1999).r == 0 && pwr_indicator_color(PWR_IND_HOTSPOT, 2000).r > 0);
-    /* Alert: red 1 Hz, distinct from the steady trip. */
-    CHECK(pwr_indicator_color(PWR_IND_ALERT, 0).r == 40 && pwr_indicator_color(PWR_IND_ALERT, 500).r == 0);
-    /* OTA: a blue triangle from dark up to the full level at 750 ms and back. */
+    CHECK(same(pwr_indicator_color(PWR_IND_HOTSPOT, 1999), 0, 0, 0));
+    CHECK(same(pwr_indicator_color(PWR_IND_HOTSPOT, 2000), 24, 24, 24));
+    /* Alert: red 1 Hz, distinct from the steady trip, with no green or blue at any phase. */
+    CHECK(same(pwr_indicator_color(PWR_IND_ALERT, 0), 40, 0, 0));
+    CHECK(same(pwr_indicator_color(PWR_IND_ALERT, 499), 40, 0, 0));
+    CHECK(same(pwr_indicator_color(PWR_IND_ALERT, 500), 0, 0, 0));
+    CHECK(same(pwr_indicator_color(PWR_IND_ALERT, 999), 0, 0, 0));
+    /* OTA: a blue triangle from dark up to the full level at 750 ms and back, with no red or green. */
     CHECK(same(pwr_indicator_color(PWR_IND_OTA, 0), 0, 0, 0));
+    CHECK(same(pwr_indicator_color(PWR_IND_OTA, 375), 0, 0, 20));
     CHECK(same(pwr_indicator_color(PWR_IND_OTA, 750), 0, 0, 40));
-    CHECK(pwr_indicator_color(PWR_IND_OTA, 375).b > 0 && pwr_indicator_color(PWR_IND_OTA, 375).b < 40);
-    CHECK(pwr_indicator_color(PWR_IND_OTA, 1125).b == pwr_indicator_color(PWR_IND_OTA, 375).b);
+    CHECK(same(pwr_indicator_color(PWR_IND_OTA, 1125), 0, 0, 20));
+    CHECK(same(pwr_indicator_color(PWR_IND_OTA, 1500), 0, 0, 0));
     /* Dim: no pattern exceeds the level at any time. */
     for (int st = PWR_IND_OFF; st <= PWR_IND_TRIP; st++) {
         for (uint32_t t = 0; t < 4000; t += 7) {

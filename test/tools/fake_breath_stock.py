@@ -28,15 +28,19 @@ Scenarios:
   redirect-root      / is 302 to /login; /login is recorded if a client follows it
   open               /api/info is the open project document
   state-idle         open /api/info and an idle heater before POST /ota; stock after it
-  state-busy         open /api/info and a busy heater
+  state-busy         open /api/info and a busy heater, as the --busy option selects
   upload-ok          stock before POST /ota; open /api/info with the configured version after it
   upload-wrong-version  as upload-ok, but /api/info reports version 9.9.9
   upload-500         POST /ota answers 500 and does not change the device
+  upload-redirect    stock before POST /ota, which answers 302 to /ota-target; /ota-target is recorded
   upload-quiet       POST /ota answers 200 and /api/info stays 302
   upload-hang        POST /ota sleeps before it answers
   restore-quiet      like state-idle, but /api/info stays open after POST /ota
   restore-500        like state-idle, but POST /ota answers 500
-The --chip option sets the chip of the open /api/info document.
+  restore-redirect   like state-idle, but POST /ota answers 302 to /ota-target
+
+The --chip option sets the chip of the open /api/info document. The --busy option selects which output of the
+state-busy scenario reports a run: heater, blower, or both.
 """
 import argparse
 import gzip
@@ -64,8 +68,9 @@ STATE = {}
 LOCK = threading.Lock()
 # Path of the state file, set by serve().
 STATE_PATH = ""
-# Scenario, project, version, and build, set by serve().
+# Scenario, project, version, build, and busy output, set by serve().
 SCENARIO = ""
+BUSY = "both"
 PROJECT = DEFAULT_PROJECT
 VERSION = DEFAULT_VERSION
 BUILD = DEFAULT_BUILD
@@ -78,13 +83,14 @@ def page_text(markers=True):
     return (
         "<!DOCTYPE html>\n<html><head><title>Panda Breath</title></head><body>\n"
         "Panda Breath\nota_fw\nwarehouse_temper\n%s\nfw_version V1.0.4\n"
-        "wifi_password=%s\nap_password=%s\n</body></html>\n" % (marker_line, SENTINEL_WIFI, SENTINEL_AP)
+        "wifi_password=%s\nap_password=%s\naccess_code=%s\n</body></html>\n"
+        % (marker_line, SENTINEL_WIFI, SENTINEL_AP, SENTINEL_CODE)
     )
 
 
-def state_document(busy=False):
+def state_document(heater_on=False, blower_on=False):
     """Returns the heater members that the restore gate reads."""
-    return {"heater": {"heater_on": busy, "blower_on": busy}}
+    return {"heater": {"heater_on": heater_on, "blower_on": blower_on}}
 
 
 def bump(key, amount=1):
@@ -132,7 +138,10 @@ class Handler(BaseHTTPRequestHandler):
         """Silences the default per-request log line."""
 
     def send_body(self, code, body, content_type="text/html; charset=utf-8", extra=None):
-        """Sends one complete response with Content-Length and closes the connection."""
+        """Publishes the request facts, then sends one complete response with Content-Length and closes the connection."""
+        # The facts of this request are on disk before the answer, so a client that has its answer has also been recorded
+        # and the test needs no wait to read them.
+        write_state()
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.send_response(code)
@@ -164,15 +173,17 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/login":
             bump("login_gets")
             self.send_body(200, "login page")
+        elif path == "/ota-target":
+            bump("redirect_gets")
+            self.send_body(200, "upload target", "text/plain")
         else:
             bump("other_gets")
             self.send_body(404, "not found", "text/plain")
-        write_state()
 
     def serve_info(self):
         """Serves /api/info for the scenario and the upload state."""
         open_now = SCENARIO == "open"
-        if SCENARIO in ("state-idle", "state-busy", "restore-quiet", "restore-500"):
+        if SCENARIO in ("state-idle", "state-busy", "restore-quiet", "restore-500", "restore-redirect"):
             open_now = SCENARIO == "restore-quiet" or not is_uploaded()
         if SCENARIO in ("upload-ok", "upload-wrong-version"):
             open_now = is_uploaded()
@@ -198,10 +209,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve_state(self):
         """Serves /api/state for the scenario."""
-        if SCENARIO in ("state-idle", "restore-quiet", "restore-500"):
-            self.send_body(200, json.dumps(state_document(False)), "application/json")
+        if SCENARIO in ("state-idle", "restore-quiet", "restore-500", "restore-redirect"):
+            self.send_body(200, json.dumps(state_document()), "application/json")
         elif SCENARIO == "state-busy":
-            self.send_body(200, json.dumps(state_document(True)), "application/json")
+            self.send_body(200, json.dumps(state_document(BUSY in ("heater", "both"), BUSY in ("blower", "both"))),
+                           "application/json")
         else:
             self.send_body(404, "not found", "text/plain")
 
@@ -218,7 +230,6 @@ class Handler(BaseHTTPRequestHandler):
         record("upload_bytes", str(len(body)))
         if path != "/ota":
             self.send_body(404, "not found", "text/plain")
-            write_state()
             return
         bump("ota_posts")
         if SCENARIO == "upload-hang":
@@ -226,20 +237,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body(500, "upload rejected", "text/plain")
         elif SCENARIO in ("upload-500", "restore-500"):
             self.send_body(500, "upload rejected", "text/plain")
+        elif SCENARIO in ("upload-redirect", "restore-redirect"):
+            record("uploaded", "yes")
+            self.send_body(302, "", "text/plain", extra=[("Location", "/ota-target")])
         else:
             record("uploaded", "yes")
             self.send_body(200, "ota accepted", "text/plain")
-        write_state()
 
 
 def serve(args):
     """Starts the loopback server and runs until the process is stopped."""
-    global STATE_PATH, SCENARIO, PROJECT, VERSION, BUILD, CHIP
+    global STATE_PATH, SCENARIO, PROJECT, VERSION, BUILD, CHIP, BUSY
     SCENARIO = args.scenario
     PROJECT = args.project
     VERSION = args.version
     BUILD = args.build
     CHIP = args.chip
+    BUSY = args.busy
     STATE_PATH = args.state
     STATE.update({"scenario": SCENARIO, "uploaded": "no", "post_path": "", "ota_type": "",
                   "content_type": "", "upload_bytes": "0", "host_header": ""})
@@ -264,14 +278,15 @@ def main(argv):
     parser = argparse.ArgumentParser(description="Fake stock and open Panda Breath device for offline tests.")
     parser.add_argument("--scenario", required=True, choices=(
         "stock-plain", "stock-gzip", "oversized", "missing-marker", "redirect-root", "open", "state-idle",
-        "state-busy", "upload-ok", "upload-wrong-version", "upload-500", "upload-quiet", "upload-hang",
-        "restore-quiet", "restore-500"))
+        "state-busy", "upload-ok", "upload-wrong-version", "upload-500", "upload-redirect", "upload-quiet",
+        "upload-hang", "restore-quiet", "restore-500", "restore-redirect"))
     parser.add_argument("--state", required=True)
     parser.add_argument("--notify")
     parser.add_argument("--project", default=DEFAULT_PROJECT)
     parser.add_argument("--version", default=DEFAULT_VERSION)
     parser.add_argument("--build", default=DEFAULT_BUILD)
     parser.add_argument("--chip", default="esp32c3")
+    parser.add_argument("--busy", default="both", choices=("both", "heater", "blower"))
     args = parser.parse_args(argv)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     return serve(args)

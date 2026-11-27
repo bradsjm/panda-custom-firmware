@@ -5,19 +5,31 @@
 /*
  * Host tests of pd_bambu_parse.c and the pd_printer.c link transitions: the report merge, the HA validator, the
  * SSDP parser, the AMS material cache, the fan level, and the Bambu and HA link states. Owner: printer.
- * Contract: pd_bambu_parse.h (system contract 5.2) and pd_printer.h.
+ * Contract: pd_bambu_parse.h (system contract 5.2) and pd_printer.h. The parser paths in detail:
+ * - The gcode_state table maps IDLE, SLICING, DOWNLOAD, DOWNLOADING, PREPARE, RUNNING, PAUSE, FINISH, and FAILED to
+ *   those phases, and any other token or an empty token to unknown.
+ * - The HA input needs version 1, boolean online, error, and warning, one of the seven phase wire names, and optional
+ *   progress, remaining_min, and stage inside their ranges. A null or absent optional number is -1. The whole document
+ *   is refused when a member is missing, mistyped, or out of range.
+ * - The SSDP announcement needs a NOTIFY or HTTP/1.1 first line, an IPv4 Location, and a serial USN. Model and name are
+ *   optional, and a byebye, an M-SEARCH, a bad address, or a missing USN is ignored.
  *
- * Contract: a report merges only into a status `print` object and keeps absent fields; a document above 32768 bytes or
- * 2048 tokens is refused as a whole; RUNNING at layer 0 is the start G-code; a live link becomes stale after 60 s
+ * Contract for the report and the link: a report merges only into a status `print` object and keeps absent fields; a
+ * document above 32768 bytes or 2048 tokens is refused as a whole; RUNNING at layer 0 is the start G-code; a live link
+ * becomes stale after 60 s
  * without a report; a new session trusts a known phase only when its report is younger than 60 s; an AMS tray takes
  * its material from the report cache and is unknown, never the previous material, after a malformed id or a binding
  * change; a delta that blanks the active tray clears the material; the source selects one adapter, and ddp has no
  * printer link.
  * Defect that makes the tests fail: a merge that clears absent fields, a delta that drops the phase or a live error,
- * a fan level or an AMS tray resolved from the wrong slot, a link that goes live without a phase or never goes stale,
+ * a phase token mapped to the wrong phase or an unknown token accepted as a phase, a HA document with a wrong version,
+ * missing member, or out-of-range number accepted with partial data, an SSDP byebye or M-SEARCH that adds a printer,
+ * or an announcement with a bad address or no USN that is accepted, a fan level or an AMS tray resolved from the wrong
+ * slot, a link that goes live without a phase or never goes stale,
  * a takeover that restores a stale error or counts a job, and an adapter that runs while another source is selected.
- * Why no stronger test exists: the parser and the merge are pure and consume the recorded report fixtures; the real
- * link tasks need MQTT and a printer on a network. This suite drives the real pd_printer.c through stubs of the clock,
+ * Why no stronger test exists: the parser and the merge are pure and consume the recorded report fixtures, HA
+ * documents, and SSDP datagrams; the real link tasks need MQTT and a printer on a network. This suite drives the real
+ * pd_printer.c through stubs of the clock,
  * the task, and the printer clients, so it reaches every link transition without hardware. The clock stub is a fake
  * clock that the stale test moves, so both stale paths (the snapshot read and the housekeeping task) are reached.
  */

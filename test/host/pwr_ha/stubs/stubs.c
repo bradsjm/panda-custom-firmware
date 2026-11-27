@@ -3,22 +3,50 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Host fakes of the boundaries that pwr_ha.c calls: the private Home Assistant helpers, the settings store, the owner
- * seams, and the shared state JSON helper. Every call is recorded so a test can assert the exact topic route, the
- * payload of a number, and that a press topic never reads the stored duration.
+ * Host fakes of the boundaries that pwr_ha.c and the compiled pd_ha.c call: the settings store, the owner seams, the
+ * shared state JSON helper, the broker client, and FreeRTOS. Every call is recorded so a test can assert the exact
+ * topic route, the payload of a number, and that a press topic never reads the stored duration. The Home Assistant
+ * topics, unique ids, payload matcher, and JSON helpers are the shipped pd_ha.c code, compiled into the test.
  */
-#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "cJSON.h"
+#include "esp_app_desc.h"
 #include "esp_err.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "mqtt_client.h"
 
 #include "pd.h"
 #include "pd_ext.h"
-#include "pd_ha_internal.h"
 #include "pwr_control.h"
+
+/* ---------------------------------------------------------------------------------------- network and product fakes */
+
+/** Station MAC that pd_ha.c must use in every topic and unique id. */
+#define FAKE_MAC "a0b1c2d3e4f5"
+
+/** Descriptor of the power product, enough for the Home Assistant names and origin fields. */
+static const pd_product_t k_product = {
+    .family = PD_FAMILY_ID_POWER, .name = "Panda PWR", .model = "Panda PWR", .stock_project = "panda_pwr",
+    .hostname_default = "pandapwr", .ap_ssid_prefix = "PandaPWR-", .ha_id = "panda_pwr",
+    .ha_origin_name = "test", .ha_origin_url = "test", .button_gpio = -1, .diagnostics = false,
+};
+
+const pd_product_t *pd_product(void)
+{
+    return &k_product;
+}
+
+const char *pd_net_mac_id(void)
+{
+    return FAKE_MAC;
+}
 
 /* ------------------------------------------------------------------------------------------ Home Assistant core fakes */
 
@@ -26,106 +54,6 @@ void host_log(const char *tag, const char *fmt, ...)
 {
     (void)tag;
     (void)fmt;
-}
-
-void pd_ha_topic(char *out, size_t len, const char *suffix)
-{
-    snprintf(out, len, "panda_pwr/ps_pwr%s", suffix != NULL ? suffix : "");
-}
-
-void pd_ha_unique_id(char *out, size_t len, const char *capability)
-{
-    snprintf(out, len, "ps_pwr_%s", capability != NULL ? capability : "");
-}
-
-bool pd_ha_text_equals(const char *text, const char *word)
-{
-    size_t n; /* Word length. */
-
-    if (text == NULL || word == NULL) {
-        return false;
-    }
-    while (*text == ' ' || *text == '\t') {
-        text++;
-    }
-    n = strlen(word);
-    for (size_t i = 0; i < n; i++) {
-        if (tolower((unsigned char)text[i]) != tolower((unsigned char)word[i])) {
-            return false;
-        }
-    }
-    text += n;
-    while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n') {
-        text++;
-    }
-    return *text == '\0';
-}
-
-bool pd_ha_add_str(cJSON *object, const char *key, const char *value)
-{
-    return cJSON_AddStringToObject(object, key, value) != NULL;
-}
-
-bool pd_ha_add_num(cJSON *object, const char *key, double value)
-{
-    return cJSON_AddNumberToObject(object, key, value) != NULL;
-}
-
-bool pd_ha_add_bool(cJSON *object, const char *key, bool value)
-{
-    return cJSON_AddBoolToObject(object, key, value) != NULL;
-}
-
-bool pd_ha_add_null(cJSON *object, const char *key)
-{
-    return cJSON_AddNullToObject(object, key) != NULL;
-}
-
-bool pd_ha_add_array(cJSON *object, const char *key, const char *const *values, size_t count)
-{
-    cJSON *array = cJSON_AddArrayToObject(object, key); /* New array. */
-
-    if (array == NULL) {
-        return false;
-    }
-    for (size_t i = 0; i < count; i++) {
-        cJSON *item = cJSON_CreateString(values[i]); /* New entry. */
-
-        if (item == NULL || !cJSON_AddItemToArray(array, item)) {
-            cJSON_Delete(item);
-            return false;
-        }
-    }
-    return true;
-}
-
-bool pd_ha_add_availability_entry(cJSON *list, const char *topic)
-{
-    cJSON *entry = cJSON_CreateObject(); /* New availability entry. */
-
-    if (entry == NULL) {
-        return false;
-    }
-    if (!pd_ha_add_str(entry, "topic", topic) || !cJSON_AddItemToArray(list, entry)) {
-        cJSON_Delete(entry);
-        return false;
-    }
-    return true;
-}
-
-unsigned fake_defer_flush_calls;
-void pd_ha_defer_flush(void)
-{
-    fake_defer_flush_calls++;
-}
-
-bool pd_ha_publish(const char *topic, const char *payload, int qos, int retain)
-{
-    (void)topic;
-    (void)payload;
-    (void)qos;
-    (void)retain;
-    return true;
 }
 
 /* --------------------------------------------------------------------------------------------- settings store fakes */
@@ -149,8 +77,9 @@ esp_err_t pd_settings_apply_json(const char *json, size_t len, bool persist, uin
                                  char *error, size_t error_len)
 {
     fake_settings_calls++;
-    snprintf(fake_settings_json, sizeof(fake_settings_json), "%.*s", (int)(len < sizeof(fake_settings_json) ? len : sizeof(fake_settings_json) - 1), json);
-    fake_settings_json_len = strlen(fake_settings_json);
+    snprintf(fake_settings_json, sizeof(fake_settings_json), "%.*s",
+             (int)(len < sizeof(fake_settings_json) ? len : sizeof(fake_settings_json) - 1), json);
+    fake_settings_json_len = len; /* The supplied length itself, so a wrong length is visible to the test. */
     fake_settings_persist = persist;
     if (changed_mask != NULL) {
         *changed_mask = fake_settings_changed;
@@ -224,4 +153,205 @@ bool pwr_state_add_json(cJSON *root, const pwr_snapshot_t *snapshot)
 {
     (void)snapshot;
     return cJSON_AddObjectToObject(root, "power") != NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- core module fakes */
+
+/** Fixed monotonic time of the host clock, in microseconds. */
+#define FAKE_NOW_US 1000000
+
+int64_t esp_timer_get_time(void)
+{
+    return FAKE_NOW_US;
+}
+
+bool pd_web_ota_active(void)
+{
+    return false; /* No upload runs in a host test. */
+}
+
+esp_err_t pd_settings_flush(void)
+{
+    return ESP_OK;
+}
+
+uint32_t fake_restart_ms;
+unsigned fake_restart_calls;
+
+void pd_restart_later(uint32_t delay_ms)
+{
+    fake_restart_calls++;
+    fake_restart_ms = delay_ms;
+}
+
+unsigned fake_log_calls;
+
+void pd_log_event(pd_log_level_t level, const char *fmt, ...)
+{
+    (void)level;
+    (void)fmt;
+    (void)fake_log_calls;
+}
+
+const esp_app_desc_t *esp_app_get_description(void)
+{
+    static const esp_app_desc_t desc = {.version = "1.0.0", .project_name = "panda_pwr", .idf_ver = "v5.5.5"};
+
+    return &desc;
+}
+
+/* ---------------------------------------------------------------------------------------------- FreeRTOS fakes */
+
+SemaphoreHandle_t xSemaphoreCreateMutex(void)
+{
+    return (SemaphoreHandle_t)1;
+}
+
+BaseType_t xSemaphoreTake(SemaphoreHandle_t handle, TickType_t wait)
+{
+    (void)handle;
+    (void)wait;
+    return pdTRUE;
+}
+
+BaseType_t xSemaphoreGive(SemaphoreHandle_t handle)
+{
+    (void)handle;
+    return pdTRUE;
+}
+
+void vSemaphoreDelete(SemaphoreHandle_t handle)
+{
+    (void)handle;
+}
+
+QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t item_size)
+{
+    (void)length;
+    (void)item_size;
+    return (QueueHandle_t)1;
+}
+
+BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t wait)
+{
+    (void)queue;
+    (void)item;
+    (void)wait;
+    return pdTRUE;
+}
+
+BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t wait)
+{
+    (void)queue;
+    (void)item;
+    (void)wait;
+    return pdFALSE;
+}
+
+BaseType_t xQueueReset(QueueHandle_t queue)
+{
+    (void)queue;
+    return pdTRUE;
+}
+
+UBaseType_t uxQueueMessagesWaiting(QueueHandle_t queue)
+{
+    (void)queue;
+    return 0;
+}
+
+void vQueueDelete(QueueHandle_t queue)
+{
+    (void)queue;
+}
+
+BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t priority,
+                       TaskHandle_t *out)
+{
+    (void)fn;
+    (void)name;
+    (void)stack;
+    (void)arg;
+    (void)priority;
+    if (out != NULL) {
+        *out = (TaskHandle_t)1;
+    }
+    return pdPASS;
+}
+
+void vTaskDelay(TickType_t ticks)
+{
+    (void)ticks;
+}
+
+void vTaskDelete(TaskHandle_t task)
+{
+    (void)task;
+}
+
+TickType_t xTaskGetTickCount(void)
+{
+    return 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ MQTT fakes */
+
+esp_mqtt_client_handle_t esp_mqtt_client_init(const esp_mqtt_client_config_t *config)
+{
+    (void)config;
+    return (esp_mqtt_client_handle_t)1;
+}
+
+esp_err_t esp_mqtt_client_register_event(esp_mqtt_client_handle_t client, esp_mqtt_event_id_t event,
+                                         void (*handler)(void *, esp_event_base_t, int32_t, void *), void *arg)
+{
+    (void)client;
+    (void)event;
+    (void)handler;
+    (void)arg;
+    return ESP_OK;
+}
+
+esp_err_t esp_mqtt_client_start(esp_mqtt_client_handle_t client)
+{
+    (void)client;
+    return ESP_OK;
+}
+
+esp_err_t esp_mqtt_client_stop(esp_mqtt_client_handle_t client)
+{
+    (void)client;
+    return ESP_OK;
+}
+
+esp_err_t esp_mqtt_client_destroy(esp_mqtt_client_handle_t client)
+{
+    (void)client;
+    return ESP_OK;
+}
+
+int esp_mqtt_client_publish(esp_mqtt_client_handle_t client, const char *topic, const char *payload, int len, int qos,
+                            int retain)
+{
+    (void)client;
+    (void)topic;
+    (void)payload;
+    (void)len;
+    (void)qos;
+    (void)retain;
+    return 0;
+}
+
+int esp_mqtt_client_subscribe(esp_mqtt_client_handle_t client, const char *topic, int qos)
+{
+    (void)client;
+    (void)topic;
+    (void)qos;
+    return 0;
+}
+
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task)
+{
+    (void)task;
+    return 0;
 }

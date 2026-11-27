@@ -9,12 +9,12 @@
  * Contract: three crash or hang resets in a row enter safe mode; three more in safe mode switch the app slot once;
  * a healthy run or a power-on reset re-arms the switch; a software restart leaves safe mode; brownout and normal
  * resets never count; an invalid magic starts clean; the record output asks for a history entry on every abnormal
- * reset except one hidden by a valid fallback mark; the history keeps the newest entries; the reason names the last
- * kinds and writes a terminated string into a short buffer.
+ * reset except one hidden by a valid fallback mark; the history keeps the newest entries; the guard keeps the newest
+ * reset kinds, oldest first, and the reason formatter returns the text length and terminates a short buffer.
  * Defect that makes the tests fail: an inverted counter, safe mode that never switches, a second switch, a software
  * restart that keeps safe mode, a reset that keeps the fallback mark, an overwritten guard magic, a record flag that
- * trusts a fallback mark in garbage, or a reason that overruns or leaves out the newest kind. A test that steps the
- * guard only once cannot see any of them.
+ * trusts a fallback mark in garbage, a crash kind that does not count, a recent list that drops the newest kind, or a
+ * formatter that overruns its buffer. A test that steps the guard only once cannot see any of them.
  * Why no stronger test exists: pd_guard_step is the whole decision, and it runs on the host without RTC memory or a
  * partition table. The firmware boot path cannot run here, so the literal reset sequences are the strongest check;
  * test/host/ota covers image selection only.
@@ -63,30 +63,6 @@ static pd_guard_action_t crashes(pd_guard_t *g, pd_reset_t kind, int n)
     return a;
 }
 
-// Checks the plain-language reset names and the crash classification.
-static void test_names(void)
-{
-    CHECK(strcmp(pd_reset_name(PD_RST_NORMAL), "restart") == 0);
-    CHECK(strcmp(pd_reset_name(PD_RST_POWER_ON), "power on") == 0);
-    CHECK(strcmp(pd_reset_name(PD_RST_PANIC), "panic") == 0);
-    CHECK(strcmp(pd_reset_name(PD_RST_INT_WDT), "interrupt watchdog") == 0);
-    CHECK(strcmp(pd_reset_name(PD_RST_TASK_WDT), "task watchdog") == 0);
-    CHECK(strcmp(pd_reset_name(PD_RST_OTHER_WDT), "watchdog") == 0);
-    CHECK(strcmp(pd_reset_name(PD_RST_BROWNOUT), "brownout") == 0);
-    CHECK(strcmp(pd_reset_name(PD_RST_SWITCHED), "switched") == 0);
-    CHECK(strcmp(pd_reset_name(PD_RST_HANG), "hang") == 0);
-
-    CHECK(pd_reset_is_crash(PD_RST_PANIC));
-    CHECK(pd_reset_is_crash(PD_RST_INT_WDT));
-    CHECK(pd_reset_is_crash(PD_RST_TASK_WDT));
-    CHECK(pd_reset_is_crash(PD_RST_OTHER_WDT));
-    CHECK(pd_reset_is_crash(PD_RST_HANG));
-    CHECK(!pd_reset_is_crash(PD_RST_NORMAL));
-    CHECK(!pd_reset_is_crash(PD_RST_POWER_ON));
-    CHECK(!pd_reset_is_crash(PD_RST_BROWNOUT));
-    CHECK(!pd_reset_is_crash(PD_RST_SWITCHED));
-}
-
 // (a) Three crash resets in a row on a normal boot give RUN, RUN, SAFE and clear the count.
 static void test_normal_to_safe(void)
 {
@@ -105,7 +81,9 @@ static void test_normal_to_safe(void)
     CHECK(g.magic == PD_GUARD_MAGIC);
 }
 
-// (b) Hang and crash resets count together; every mix of three reaches safe mode.
+// (b) Hang and crash resets count together, including the catch-all watchdog kind; every mix of three reaches safe
+// mode. Defect that this reaches and no other case does: an "other watchdog" reset that does not count, which leaves a
+// unit that resets on it in normal mode forever.
 static void test_mixed_crash_and_hang(void)
 {
     pd_guard_t g = mk_guard(0, 0);
@@ -118,6 +96,13 @@ static void test_mixed_crash_and_hang(void)
 
     g = mk_guard(0, 0);
     CHECK(crashes(&g, PD_RST_HANG, 3) == PD_GUARD_SAFE);
+
+    // The catch-all watchdog reset is a crash kind: three of them reach safe mode.
+    g = mk_guard(0, 0);
+    CHECK(pd_guard_step(&g, PD_RST_OTHER_WDT, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_OTHER_WDT, NULL) == PD_GUARD_RUN);
+    CHECK(pd_guard_step(&g, PD_RST_OTHER_WDT, NULL) == PD_GUARD_SAFE);
+    CHECK(g.safe == 1 && g.fails == 0);
 
     // A non-crash reset between a hang and a crash restarts the count.
     g = mk_guard(0, 0);
@@ -334,40 +319,57 @@ static void test_record_flag(void)
     CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
 }
 
-// (j) The safe-mode reason names the last crash and hang kinds, oldest first, and fits any buffer.
+// (j) The guard keeps the last crash and hang kinds, oldest first, and the reason formatter returns the text length,
+// terminates its buffer, and never writes past the capacity. The text itself is display copy, so it is not asserted:
+// the truncation case derives its capacity from the returned full text, so a copy edit cannot fail it.
 static void test_reason(void)
 {
     pd_guard_t g = mk_guard(0, 0);
-    char buf[96];
-    char small[8];
-    size_t n;
+    pd_guard_t fresh = mk_guard(0, 0); /* Guard that never saw a crash. */
+    char buf[96];                      /* Reason after the third crash. */
+    char fresh_buf[96];                /* Reason of a guard with no crash. */
+    char later[96];                    /* Reason after the fourth reset. */
+    char guarded[128];                 /* Short buffer with guard bytes behind the capacity. */
+    size_t n;                          /* Text length returned by the formatter. */
+    size_t cap;                        /* Capacity of guarded that the truncation case uses. */
 
+    n = pd_guard_reason(&fresh, fresh_buf, sizeof(fresh_buf));
+    CHECK(n == strlen(fresh_buf) && n < sizeof(fresh_buf));
     CHECK(pd_guard_step(&g, PD_RST_PANIC, NULL) == PD_GUARD_RUN);
     CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_RUN);
     CHECK(pd_guard_step(&g, PD_RST_TASK_WDT, NULL) == PD_GUARD_SAFE);
+    // The recent kinds are the last three resets, oldest first. The numbers are the pd_boot_entry_t kinds that the saved
+    // boot history stores: panic 2, task watchdog 4, hang 8.
+    CHECK(g.recent_n == 3 && g.recent[0] == 2 && g.recent[1] == 8 && g.recent[2] == 4);
     n = pd_guard_reason(&g, buf, sizeof(buf));
-    CHECK(strcmp(buf, "repeated crashes: panic, hang, task watchdog") == 0);
-    CHECK(n == strlen(buf));
+    CHECK(n == strlen(buf) && n < sizeof(buf));
+    CHECK(strcmp(buf, fresh_buf) != 0); /* A formatter that ignores the guard writes the fresh text again. */
 
-    // A fourth reset in safe mode drops the oldest kind.
+    // A fourth reset in safe mode drops the oldest kind, so the reason changes with the saved kinds.
     CHECK(pd_guard_step(&g, PD_RST_HANG, NULL) == PD_GUARD_SAFE);
-    pd_guard_reason(&g, buf, sizeof(buf));
-    CHECK(strcmp(buf, "repeated crashes: hang, task watchdog, hang") == 0);
+    CHECK(g.recent_n == 3 && g.recent[0] == 8 && g.recent[1] == 4 && g.recent[2] == 8);
+    n = pd_guard_reason(&g, later, sizeof(later));
+    CHECK(n == strlen(later) && n < sizeof(later));
+    CHECK(strcmp(buf, later) != 0); /* A formatter that ignores recent[] gives the same text twice. */
 
-    // A short buffer truncates and stays terminated; a zero cap writes nothing.
-    n = pd_guard_reason(&g, small, sizeof(small));
-    CHECK(n == strlen(small));
-    CHECK(n == sizeof(small) - 1);
-    CHECK(strncmp(small, "repeate", 7) == 0);
-    small[0] = 'x';
-    CHECK(pd_guard_reason(&g, small, 0) == 0);
-    CHECK(small[0] == 'x');
+    // A buffer shorter than the full text keeps its prefix, stays terminated, and leaves the bytes behind it intact.
+    CHECK(strlen(later) > 3); /* Precondition of the truncation: the full text is longer than the short capacity. */
+    cap = strlen(later) / 2 + 1;
+    memset(guarded, '#', sizeof(guarded));
+    n = pd_guard_reason(&g, guarded, cap);
+    CHECK(strlen(guarded) == cap - 1 && memcmp(guarded, later, cap - 1) == 0);
+    CHECK(n == strlen(guarded));
+    CHECK(guarded[cap] == '#' && guarded[sizeof(guarded) - 1] == '#');
+    // A zero cap writes nothing.
+    guarded[0] = 'x';
+    CHECK(pd_guard_reason(&g, guarded, 0) == 0);
+    CHECK(guarded[0] == 'x');
 
-    // A non-crash reset clears the list.
+    // A non-crash reset clears the list, so the crash text goes away and the fresh text comes back.
     CHECK(pd_guard_step(&g, PD_RST_NORMAL, NULL) == PD_GUARD_RUN);
     CHECK(g.recent_n == 0);
-    pd_guard_reason(&g, buf, sizeof(buf));
-    CHECK(strcmp(buf, "repeated crashes") == 0);
+    n = pd_guard_reason(&g, buf, sizeof(buf));
+    CHECK(n == strlen(buf) && !strcmp(buf, fresh_buf));
 }
 
 // (l) pd_boot_push appends, drops the oldest entry when full, and clamps a count above max.
@@ -424,7 +426,6 @@ static void test_push(void)
 
 int main(void)
 {
-    test_names();
     test_normal_to_safe();
     test_mixed_crash_and_hang();
     test_safe_to_switch();

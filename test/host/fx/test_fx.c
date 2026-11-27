@@ -27,10 +27,11 @@
  * tail of the wrong length, a per-pixel rainbow spread, a music beat that does not fire or fires twice,
  * a spark generator seeded from the clock, or a clock that jumps on a speed change.
  *
- * Why no stronger test covers it: test/host/light builds pd_fx.c inside pd_light.c, but it checks only
- * plan selection, pixel mapping, and current budgets, never a rendered effect frame. No other host suite
- * links pd_fx.c. The expected frames below are literal vectors derived from the documented rules, so a
- * matching change in the engine and in a copied formula cannot hide.
+ * Why no stronger test covers it: test/host/light builds pd_fx.c inside pd_light.c, but it checks only the
+ * plan choice, the pixel mapping, the gamma and brightness scaling, and the current budget, never a
+ * rendered effect frame. No other host suite links pd_fx.c. The expected frames below are literal
+ * vectors derived from the documented rules, so a matching change in the engine and in a copied formula
+ * cannot hide.
  *
  * The tests use the C standard library only and print one line per case. The exit status is non-zero when
  * a case fails, so run.sh stops on the first failing run.
@@ -708,24 +709,32 @@ static void test_strobe(void)
     printf("strobe ok\n");
 }
 
+/* Renders the strobe frame at time t and returns true when the bar is lit. The new speed starts on the
+ * frame at change_ms, like a fan value that arrives with a frame. */
+static bool strobe_lit_frame(pd_fx_clock_t *clock, uint8_t before, uint8_t after, uint32_t change_ms,
+                             uint32_t t)
+{
+    /* Speed of this frame. */
+    uint8_t speed = t < change_ms ? before : after;
+    pd_profile_t profile = solid_profile(PD_FX_STROBE, (pd_rgb_t){255, 255, 255}, speed);
+    pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1};
+    pd_fx_frame_t frame;
+
+    in.time_ms = pd_fx_clock_tick(clock, t, PD_FX_STROBE, speed);
+    pd_fx_render(&frame, &profile, &in);
+    return frame.px[0].r != 0;
+}
+
 /* Collects the times of the lit frames of a strobe that changes speed at change_ms. */
 static int strobe_lit_times(uint8_t before, uint8_t after, uint32_t change_ms, uint32_t span_ms,
                             uint32_t *times, int max)
 {
     pd_fx_clock_t clock;
-    pd_profile_t profile = solid_profile(PD_FX_STROBE, (pd_rgb_t){255, 255, 255}, before);
-    pd_fx_params_t in = {.count = 25, .time_ms = 0, .progress = -1};
-    pd_fx_frame_t frame;
     int count = 0;
 
     memset(&clock, 0, sizeof(clock));
     for (uint32_t t = 0; t <= span_ms; t += 33) {
-        /* The new speed starts on the frame at change_ms, like a fan value that arrives with a frame. */
-        uint8_t speed = t < change_ms ? before : after;
-        profile.speed = speed;
-        in.time_ms = pd_fx_clock_tick(&clock, t, PD_FX_STROBE, speed);
-        pd_fx_render(&frame, &profile, &in);
-        if (frame.px[0].r != 0 && count < max) {
+        if (strobe_lit_frame(&clock, before, after, change_ms, t) && count < max) {
             times[count++] = t;
         }
     }
@@ -744,7 +753,8 @@ static int strobe_lit_times(uint8_t before, uint8_t after, uint32_t change_ms, u
  * 4. A lit position keeps the running flash lit for its remaining 60 ms window, and no longer. Defect:
  *    a rule that clamps every position to the start of the lit window ends the flash at the change,
  *    and the proportional rescale stretches it past 60 ms. No existing test changes speed in the
- *    middle of a flash.
+ *    middle of a flash. The 59 ms and 60 ms checks pin the window to the millisecond, because the
+ *    33 ms sampling of the coarse cases cannot see a flash stretched by a few milliseconds.
  */
 static void test_strobe_speed_change(void)
 {
@@ -776,6 +786,18 @@ static void test_strobe_speed_change(void)
     CHECK(lit[0] == 0);
     CHECK(lit[1] == 33);
     CHECK(lit[2] >= 334);
+
+    /* The flash keeps exactly its remaining 60 ms window: lit at 59 ms, dark at 60 ms. A rescale that
+     * moves the change position by even 1 ms fails one of the two checks. */
+    {
+        pd_fx_clock_t clock;
+
+        memset(&clock, 0, sizeof(clock));
+        CHECK(strobe_lit_frame(&clock, 1, 100, 33, 0));
+        CHECK(strobe_lit_frame(&clock, 1, 100, 33, 33));
+        CHECK(strobe_lit_frame(&clock, 1, 100, 33, 59));
+        CHECK(!strobe_lit_frame(&clock, 1, 100, 33, 60));
+    }
     printf("strobe speed change ok\n");
 }
 
@@ -1375,7 +1397,8 @@ static void test_chase_tail(void)
  * and takes the larger level of the two. The defect it catches is a second head at the wrong offset (a full ring,
  * one pixel, or a mirrored position), a second head that adds instead of taking the maximum, or a twin that drops
  * one head. No other test renders a second head: the single-chase tests above cannot see one, and test_effects
- * only checks frame sizes.
+ * only checks frame sizes. On 12 pixels the tails never overlap, so the two-pixel fractional case is the one that
+ * separates the maximum from a sum.
  */
 static void test_twin_chase(void)
 {
@@ -1400,6 +1423,18 @@ static void test_twin_chase(void)
 
         pd_fx_render(&frame, &twin, &in);
         CHECK_RED(&frame, k_twin[k], 12);
+    }
+
+    /* On 12 pixels the tails cannot overlap: each head covers four pixels and the heads are six apart. The
+     * two-pixel strip at a fractional head puts every pixel inside both tails, where the larger level (191
+     * linear, 224 after inv_gamma) must beat the sum, which would command 255. */
+    {
+        pd_fx_frame_t frame;
+        pd_fx_params_t in = {.count = 2, .time_ms = 507, .progress = -1};
+        static const uint8_t k_twin_two[2] = {224, 224};
+
+        pd_fx_render(&frame, &twin, &in);
+        CHECK_RED(&frame, k_twin_two, 2);
     }
     printf("twin chase ok\n");
 }
@@ -1932,9 +1967,10 @@ static int frame_symmetric(const pd_fx_frame_t *frame)
  * Invariants: silence on a live input and a dead microphone both show the base glow of the palette color
  * at 20 percent before gamma, for every music effect and every palette, and the bar never goes dark.
  * Plausible defects: a renderer branch returns black, a new effect forgets the glow floor, a palette
- * shifts the bar but not the glow, or the glow becomes too low for gamma at 50 percent master brightness.
+ * shifts the bar but not the glow, or the glow ignores the profile colour.
  * The old test covered only pulse, level, and beat with the fixed palette, so it cannot detect a missing
- * floor in bloom, rings, flow, or spark, or a palette that leaves the glow unchanged.
+ * floor in bloom, rings, flow, or spark, or a palette that leaves the glow unchanged. The scaled output of
+ * the strip pipeline for this glow is checked in test/host/light/test_light.c, which runs main_output().
  */
 static void test_music_glow(void)
 {
@@ -1969,7 +2005,7 @@ static void test_music_glow(void)
         }
     }
 
-    /* The glow follows the profile colour and stays lit after gamma at 50 percent master brightness. */
+    /* The glow follows the profile colour: 20 percent of it, before gamma. */
     {
         pd_music_t m = make_music(PD_MFX_PULSE, color, 50, 50);
         pd_fx_music_state_t st;
@@ -1977,10 +2013,7 @@ static void test_music_glow(void)
 
         memset(&st, 0, sizeof(st));
         pd_fx_music(&frame, 25, &m, &in, 0, &st);
-        CHECK(frame.px[0].r == 0 && frame.px[0].g > 0 && frame.px[0].b == 51);
-        /* pd_light.c write_strip scales gamma output by (v * 127 + 127) / 255 at 50 percent. */
-        CHECK((pd_fx_gamma(frame.px[0].g) * 127u + 127u) / 255u >= 1u);
-        CHECK((pd_fx_gamma(frame.px[0].b) * 127u + 127u) / 255u >= 1u);
+        CHECK(same_color(frame.px[0], glow));
     }
 
     /* The rainbow palette moves the glow hue with time even without sound. */
@@ -2037,8 +2070,8 @@ static void test_music_pulse(void)
  * x0.25, and the result clamped to 255. The attack is immediate. Plausible defects: a gain curve with
  * wrong endpoints, a missing clamp, or an envelope that ramps up instead of attacking at once. No
  * existing test reads pd_fx_music_state_t, and the period and speed tests cover animation timing
- * only. The three documented points and the clamp are all checked, so the mapping cannot shift by
- * a segment without a failure.
+ * only. The documented points, a gain below the clamp, and the clamp are all checked, so the mapping
+ * cannot shift by a segment without a failure.
  */
 static void test_music_sensitivity(void)
 {
@@ -2057,6 +2090,17 @@ static void test_music_sensitivity(void)
         CHECK(frame.px[0].r == want[k]);
         /* The attack is immediate: the first frame already holds the scaled level. */
         CHECK((st.env_q8 >> 8) == want[k]);
+    }
+    /* At sensitivity 100 the gain is x4 below the clamp: 48 becomes 192, where a x2 gain would give 96. */
+    {
+        pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 255, 255}, 50, 100);
+        pd_fx_music_state_t st;
+        pd_audio_level_t in = sound(48, 0);
+
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        CHECK(frame.px[0].r == 192);
+        CHECK((st.env_q8 >> 8) == 192);
     }
     /* A full level at the lowest sensitivity is a quarter of full scale. */
     {
@@ -2177,19 +2221,26 @@ static void test_music_beat(void)
 }
 
 /*
- * Invariants: the release takes about 1.5 s at speed 1 and about 80 ms at speed 100, measured from
- * full to zero, and the attack is immediate. Plausible defects: a release driven by frames instead of
- * milliseconds, an inverted or flat speed map, or an envelope that does not reach zero. No
- * existing test covers the music envelope; test_speed_curve() checks the animation period table,
- * which is a different quantity. The test measures both endpoints within the required 20 percent
- * and checks that the fast release is shorter than the slow one.
+ * Invariants: the release follows elapsed milliseconds, not frames. It takes about 1.5 s at speed 1
+ * and about 80 ms at speed 100, measured from full to zero, and the attack is immediate. Plausible
+ * defects: a release driven by frames instead of milliseconds, an inverted or flat speed map, or an
+ * envelope that does not reach zero. No existing test covers the music envelope; test_speed_curve()
+ * checks the animation period table, which is a different quantity. The endpoint measurement uses
+ * irregular gaps, and the literal checkpoints at speed 100 pin 816 units of fall per millisecond
+ * whatever the frame rate.
  */
+
+/* Gaps of the endpoint measurement in milliseconds; irregular, so a fixed fall per frame cannot match. */
+static const uint32_t k_release_gaps[] = {7u, 13u, 25u, 4u, 41u};
+
 static uint32_t music_release_time(uint8_t speed)
 {
     pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 255, 255}, speed, 50);
     pd_fx_music_state_t st;
     pd_audio_level_t in = sound(255, 0);
     pd_fx_frame_t frame;
+    /* Elapsed time of the release. */
+    uint32_t t = 0;
 
     memset(&st, 0, sizeof(st));
     pd_fx_music(&frame, 25, &m, &in, 0, &st);
@@ -2197,13 +2248,14 @@ static uint32_t music_release_time(uint8_t speed)
         return 0;
     }
     in.level = 0;
-    for (uint32_t t = 10; t <= 3000; t += 10) {
+    for (int i = 0; i < 400; i++) {
+        t += k_release_gaps[i % (int)(sizeof(k_release_gaps) / sizeof(k_release_gaps[0]))];
         pd_fx_music(&frame, 25, &m, &in, t, &st);
         if (st.env_q8 == 0) {
             return t;
         }
     }
-    return 3000;
+    return t;
 }
 
 static void test_music_release(void)
@@ -2215,6 +2267,29 @@ static void test_music_release(void)
     CHECK(slow >= 1200 && slow <= 1800);
     CHECK(fast >= 64 && fast <= 96);
     CHECK(fast < slow);
+
+    /* Uneven frames at speed 100: the 80 ms fall removes 816 units per millisecond of elapsed time, so
+     * the envelope is 57120 after 10 ms, 44880 after 25 ms, 44064 after 26 ms, and 40800 after 30 ms.
+     * A step per frame that ignores the frame duration gives other values after the second frame. */
+    {
+        pd_music_t m = make_music(PD_MFX_PULSE, (pd_rgb_t){255, 255, 255}, 100, 50);
+        pd_fx_music_state_t st;
+        pd_audio_level_t in = sound(255, 0);
+        pd_fx_frame_t frame;
+
+        memset(&st, 0, sizeof(st));
+        pd_fx_music(&frame, 25, &m, &in, 0, &st);
+        CHECK(st.env_q8 == 65280);
+        in.level = 0;
+        pd_fx_music(&frame, 25, &m, &in, 10, &st);
+        CHECK(st.env_q8 == 57120);
+        pd_fx_music(&frame, 25, &m, &in, 25, &st);
+        CHECK(st.env_q8 == 44880);
+        pd_fx_music(&frame, 25, &m, &in, 26, &st);
+        CHECK(st.env_q8 == 44064);
+        pd_fx_music(&frame, 25, &m, &in, 30, &st);
+        CHECK(st.env_q8 == 40800);
+    }
     printf("music release ok: speed 1 %u ms, speed 100 %u ms\n", (unsigned)slow, (unsigned)fast);
 }
 

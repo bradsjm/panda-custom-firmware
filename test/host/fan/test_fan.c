@@ -9,17 +9,20 @@
  * with 40 percent high at the 50 percent fan setting). This file protects:
  * - the duty of a 200 Hz train, rounded to whole percent, and the duty window's median of three;
  * - the steady-phase rule: a gap of 50 ms or more makes the level the duty;
- * - the missed-edge rules: a repeated level, a second falling edge, and an out-of-band period produce no
- *   new duty.
+ * - the period window of 200 Hz +/-25 percent, with both boundaries accepted and one microsecond
+ *   outside either boundary rejected;
+ * - the missed-edge rules: a repeated level and a second falling edge produce no new duty.
  *
  * Defect that makes it fail: an ISR that accepts a second falling edge without a rising edge in between,
- * a stuck level read as a cycle, a period outside 200 Hz +/-25 percent treated as a cycle, or a duty
- * window that reports an outlier instead of the median.
+ * a stuck level read as a cycle, a period window that accepts a cycle one microsecond outside the
+ * documented band, or a duty window that reports an outlier instead of the median.
  *
  * Why no stronger test covers it: pd_fan.c needs the GPIO driver, esp_timer, and a FreeRTOS critical
  * section, so the pure unit is the whole reachable decision layer on the host. Only a device run can show
  * interrupt timing. No other host suite links pd_fan_logic.c. The expected duties below are literal
- * values derived from the documented rule, with a 200 Hz period of 5000 us.
+ * values derived from the documented rule, with a 200 Hz period of 5000 us, a steady edge of 50,000 us,
+ * and the period window boundaries of 3750 and 6250 us written as literals, so a changed production
+ * threshold cannot move them.
  *
  * The tests use the C standard library only and print one line per case. The exit status is non-zero when
  * a case fails, so run.sh stops on the first failing run.
@@ -113,31 +116,44 @@ static void test_repeated_rising(void)
     CHECK(s.pct == DUTY_40);
 }
 
-/* A period of 2000 us is outside the 200 Hz band and is ignored. */
-static void test_short_period_ignored(void)
+/* The period window accepts 200 Hz +/-25 percent: 3750..6250 us. A period one microsecond outside
+ * either side contributes no duty, and a period at either boundary reads 25 percent. Contract:
+ * pd_fan_logic.h documents the band, so a guard that rejects or accepts the wrong side of a boundary
+ * fails here. Defect: a band built on a different centre or width, a period guard that drops a
+ * boundary cycle, or one that accepts an out-of-band cycle. Both sides share one guard, so one
+ * table drives them; the high time is a quarter of the period, so every accepted row reads 25. */
+static void test_period_window(void)
 {
-    pd_fan_state_t s;
+    /* Period under test and whether the documented band accepts it. */
+    static const struct {
+        int64_t period_us;
+        bool accepted;
+    } rows[] = {
+        {3749, false},
+        {3750, true},
+        {6250, true},
+        {6251, false},
+    };
 
-    pd_fan_reset(&s, 0, 1000);
-    pd_fan_edge(&s, 1, 1000);
-    pd_fan_edge(&s, 0, 1800);
-    pd_fan_edge(&s, 1, 3000);
-    CHECK(s.pct == -1);
-    CHECK(s.duty_n == 0);
-}
+    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
+        /* Edge state of this row. */
+        pd_fan_state_t s;
+        /* High time of the cycle in this row. */
+        int64_t high_us = rows[r].period_us / 4;
 
-/* A period above 6250 us is outside the band and is ignored. */
-static void test_long_period_ignored(void)
-{
-    pd_fan_state_t s;
-
-    pd_fan_reset(&s, 0, 1000);
-    pd_fan_edge(&s, 1, 1000);
-    pd_fan_edge(&s, 0, 3000);
-    /* 7000 us period: slower than 160 Hz. */
-    pd_fan_edge(&s, 1, 8000);
-    CHECK(s.pct == -1);
-    CHECK(s.duty_n == 0);
+        pd_fan_reset(&s, 0, 0);
+        pd_fan_edge(&s, 1, 1000);
+        pd_fan_edge(&s, 0, 1000 + high_us);
+        /* The next rising edge completes the cycle whose period is under test. */
+        pd_fan_edge(&s, 1, 1000 + rows[r].period_us);
+        if (rows[r].accepted) {
+            CHECK(s.duty_n == 1);
+            CHECK(s.pct == 25);
+        } else {
+            CHECK(s.duty_n == 0);
+            CHECK(s.pct == -1);
+        }
+    }
 }
 
 /* One outlier duty among three keeps the median. */
@@ -167,31 +183,40 @@ static void test_median_of_three(void)
     CHECK(s.pct == DUTY_80);
 }
 
-/* A 50 ms gap while high makes the level the duty. */
+/* A 50 ms gap while high makes the level the duty; 49,999 us is still a measured cycle edge. */
 static void test_steady_gap(void)
 {
     pd_fan_state_t s;
 
+    /* 49,999 us after the rising edge is not steady, so the falling edge only ends the high time. */
     pd_fan_reset(&s, 0, 0);
     pd_fan_edge(&s, 1, 1000);
-    CHECK(pd_fan_read(&s, 30000) == -1);
-    /* 50 ms after the rising edge the line was steady high; the falling edge records that. */
-    pd_fan_edge(&s, 0, 1000 + PD_FAN_STEADY_US);
+    pd_fan_edge(&s, 0, 1000 + 49999);
+    CHECK(s.pct == -1);
+    CHECK(s.duty_n == 0);
+    CHECK(pd_fan_read(&s, 1000 + 49999) == -1);
+
+    /* 50,000 us after the rising edge is steady high, so the falling edge records 100 percent. */
+    pd_fan_reset(&s, 0, 0);
+    pd_fan_edge(&s, 1, 1000);
+    CHECK(pd_fan_read(&s, 1000 + 49999) == -1);
+    pd_fan_edge(&s, 0, 1000 + 50000);
     CHECK(s.pct == 100);
     CHECK(s.duty_n == 0);
-    CHECK(pd_fan_read(&s, 1000 + PD_FAN_STEADY_US) == 100);
+    CHECK(pd_fan_read(&s, 1000 + 50000) == 100);
 }
 
-/* A line without an edge for 50 ms reads its level. */
+/* A line without an edge for 50 ms reads its level; 49,999 us still reads the last duty. */
 static void test_read_steady(void)
 {
     pd_fan_state_t s;
 
     pd_fan_reset(&s, 1, 0);
-    CHECK(pd_fan_read(&s, PD_FAN_STEADY_US - 1) == -1);
-    CHECK(pd_fan_read(&s, PD_FAN_STEADY_US) == 100);
+    CHECK(pd_fan_read(&s, 49999) == -1);
+    CHECK(pd_fan_read(&s, 50000) == 100);
     pd_fan_reset(&s, 0, 0);
-    CHECK(pd_fan_read(&s, PD_FAN_STEADY_US) == 0);
+    CHECK(pd_fan_read(&s, 49999) == -1);
+    CHECK(pd_fan_read(&s, 50000) == 0);
 }
 
 int main(void)
@@ -199,8 +224,7 @@ int main(void)
     test_train_40();
     test_second_falling();
     test_repeated_rising();
-    test_short_period_ignored();
-    test_long_period_ignored();
+    test_period_window();
     test_median_of_three();
     test_steady_gap();
     test_read_steady();

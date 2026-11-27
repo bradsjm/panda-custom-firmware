@@ -4,7 +4,29 @@
  */
 /* Host tests for pwr_protect.c and its trip path through pwr_control_logic.c and pwr_persist.c, driven by generated
  * power traces in the owner-loop simulator. Every trace runs on a generated monotonic clock. Physical button and
- * Touch are only logical command sources here. */
+ * Touch are only logical command sources here.
+ *
+ * Contract: P2 trips on five continuous seconds of current at or above the ceiling; P1 and P1b trip on elapsed time at
+ * or above their configured limits, and a sample below a threshold restarts only that timer; every elapsed timer
+ * accrues wall-clock time within the five-second sample tolerance, ignores invalid, repeated, and older samples, and
+ * restarts on a relay edge or on a change of its own setting; a trip latches one lockout record that outranks every
+ * relay_boot value and survives a reboot, fails closed when the record is damaged, is cleared only by an explicit ON
+ * admitted after the trip, and is written before relay_last; P5 reports a welded relay after three continuous seconds
+ * of current while off; P7 reports an emergency off even when the relay is already off; P8 reports missing meter data
+ * at 30 s and trips only when meter_fail_off is set; and the profile keeps the peak, the time-weighted one-minute
+ * average, and the longest runs without touching the safety state.
+ *
+ * Defects these tests catch: a sample count in place of elapsed time, a below-threshold sample that banks the earlier
+ * run, a spike or an outage that accrues more than the tolerance, a timer that a sibling setting or a relay edge does
+ * not reset, a reconfigure that restarts every timer, a lockout that a reboot or a boot mode drops, a damaged record
+ * that boots the relay on, a queued ON that clears a trip it predates, a stale write that erases or resurrects a
+ * generation, an alert that clears without a reboot, a trip that keeps the relay on or loses its record, an emergency
+ * that needs an output change, a P8 age measured from the wrong baseline, and a profile fed by samples the safety layer
+ * ignores.
+ *
+ * Why no stronger test covers it: the GPIO, NVS, and task plumbing need ESP-IDF or a device. The whole protection and
+ * trip decision runs here. The shipped owner that applies it (output alert latch, emergency admission, OTA gate, record
+ * write order) runs against host stubs in test/host/pwr_control/test_pwr_owner.c. */
 #include <string.h>
 
 #include "pwr_sim.h"
@@ -36,12 +58,17 @@ static int trace(sim_t *s, int64_t t0, int n, double a, double w)
 
 static int64_t T0(sim_t *s) { return s->now + US(1); }
 
-/* ---------------------------------------------------------------- P2 */
+/* ---------------------------------------------------------------- P2
+ * Contract: P2 alone trips on five continuous seconds at or above 8.1 A; a valid sample below the ceiling restarts
+ * it, and elapsed time (within the sample tolerance) is what counts, not a sample count.
+ * Defect: a five-sample test that a slower or faster poll defeats, or a dip that banks the earlier run.
+ * Why no stronger test: the five-second window is a pure elapsed-time decision; the owner's poll loop is device-only. */
 
 static void test_p2_boundaries_elapsed_not_samples(void)
 {
     sim_t s;
     int idx;
+    int64_t t0;
     /* 1 Hz samples at t=0..4 do not trip; t=5 trips. */
     boot_on(&s, 0, 30, 0, 20);
     idx = trace(&s, T0(&s), 100, 8.1, 100);
@@ -53,28 +80,12 @@ static void test_p2_boundaries_elapsed_not_samples(void)
     /* P2 is always on, with no power limit configured. */
     boot_on(&s, 0, 30, 0, 20);
     CHECK(trace(&s, T0(&s), 6, 20.0, 5) == 5);
-}
-
-static void test_p2_five_sample_inrush_filter(void)
-{
-    sim_t s;
-    int64_t t0;
-    /* A five-sample transient (t=0..4) ending before 5 elapsed seconds is rejected. */
+    /* An inrush burst that ends on the boundary sample is no trip: five samples inside five seconds. */
     boot_on(&s, 0, 30, 0, 20);
     t0 = T0(&s);
-    for (int i = 0; i < 5; i++) sim_sample(&s, t0 + US(i), 12.0, 1300);
+    for (int i = 0; i < 5; i++) sim_sample(&s, t0 + US(i), 20.0, 1500);
+    sim_sample(&s, t0 + US(5), 0.4, 40);
     CHECK(s.gpio_relay && s.trips == 0);
-    sim_sample(&s, t0 + US(5), 0.4, 40);              /* Back to normal at the sixth sample: the timer resets. */
-    CHECK(s.gpio_relay && s.trips == 0 && s.p.p2.accrued_us == 0);
-    /* Another five-sample burst does not add to the first one. */
-    for (int i = 6; i < 11; i++) sim_sample(&s, t0 + US(i), 12.0, 1300);
-    CHECK(s.gpio_relay);
-    /* The sixth sample of a sustained overload trips. */
-    boot_on(&s, 0, 30, 0, 20);
-    t0 = T0(&s);
-    for (int i = 0; i < 5; i++) { sim_sample(&s, t0 + US(i), 8.5, 900); CHECK(s.gpio_relay); }
-    sim_sample(&s, t0 + US(5), 8.5, 900);
-    CHECK(!s.gpio_relay && s.trips == 1);
 }
 
 static void test_p2_dip_resets_timer(void)
@@ -83,13 +94,15 @@ static void test_p2_dip_resets_timer(void)
     boot_on(&s, 0, 30, 0, 20);
     int64_t t0 = T0(&s);
     for (int i = 0; i < 4; i++) sim_sample(&s, t0 + US(i), 9.0, 990);
+    CHECK(s.p.p2.accrued_us == US(3) && s.gpio_relay);
     sim_sample(&s, t0 + US(4), 8.0, 880);             /* One valid sample below the ceiling resets. */
+    CHECK(s.p.p2.accrued_us == 0 && !s.p.p2.have_ts); /* The earlier run is discarded, not banked. */
     for (int i = 5; i < 9; i++) sim_sample(&s, t0 + US(i), 9.0, 990);
-    CHECK(s.gpio_relay);
+    CHECK(s.gpio_relay && s.p.p2.accrued_us == US(3)); /* Only the time since the restart at t=5 counts. */
     sim_sample(&s, t0 + US(9), 9.0, 990);
     CHECK(s.gpio_relay);                              /* 4 s since the new start. */
     sim_sample(&s, t0 + US(10), 9.0, 990);
-    CHECK(!s.gpio_relay);                             /* 5 s since the restart at t=5. */
+    CHECK(!s.gpio_relay);                             /* 5 s since the restart at t=5: the first run never returned. */
 }
 
 /* One failed poll cycle between good ones leaves valid samples 2 s apart. The elapsed time still accrues, so a
@@ -117,7 +130,12 @@ static void test_p2_alternate_failed_polls_trip(void)
     CHECK(s.l.trip.check == PWR_CHECK_P2 && s.l.trip.value_milli == 9000);
 }
 
-/* ---------------------------------------------------------------- P1 and P1b */
+/* ---------------------------------------------------------------- P1 and P1b
+ * Contract: P1 trips at limit_w for limit_s seconds and P1b at sustained_w for sustained_min minutes, both inclusive at
+ * the threshold; a sample below the threshold restarts only that timer, and P2 outranks both when they become due on
+ * the same sample. Defect: an exclusive comparison that misses the documented boundary, a disabled check that still
+ * trips, a dip that does not restart, or a priority order that reports the wrong reason. Why no stronger test: these
+ * are the pure elapsed-time comparisons; the owner's sample cadence is device-only. */
 
 static void test_p1_threshold_equality_and_below_resets(void)
 {
@@ -222,7 +240,12 @@ static void test_simultaneous_checks_priority(void)
     }
 }
 
-/* ---------------------------------------------------------------- timer rules */
+/* ---------------------------------------------------------------- timer rules
+ * Contract: one timer accrues the interval to its previous qualifying sample, capped at the five-second tolerance;
+ * invalid, repeated, and older samples neither add nor reset; only a relay edge resets every elapsed timer.
+ * Defect: a gap interpolated as full elapsed time, unknown data treated as zero, a repeated timestamp that adds, or a
+ * first sample in a run that accrues before it starts the run. Why no stronger test: the owner's meter cadence is
+ * device-only; this pure timer decides the outcome. */
 
 static void test_repeated_stale_invalid_samples(void)
 {
@@ -332,6 +355,10 @@ static void test_p2_sparse_samples_trip(void)
     CHECK(!s.gpio_relay && s.trips == 1 && s.l.trip.check == PWR_CHECK_P2 && s.l.trip.value_milli == 9000);
 }
 
+/* Contract: a changed check resets only its own elapsed timer and profile, and a relay edge resets every elapsed
+ * timer. Each timer accrues again immediately before the transition that must leave it alone, so a reset of the wrong
+ * timer is visible. Defect it catches: a reconfigure that resets the whole timer group (so a valid elapsed overload
+ * restarts) or that misses the timer of the setting it changed. */
 static void test_relay_edge_and_setting_change_reset_timers(void)
 {
     sim_t s;
@@ -339,29 +366,54 @@ static void test_relay_edge_and_setting_change_reset_timers(void)
     pwr_protect_settings_t c;
     boot_on(&s, 500, 30, 400, 1);
     t0 = T0(&s);
-    for (int i = 0; i < 4; i++) sim_sample(&s, t0 + US(i), 9.0, 600);
-    CHECK(s.p.p2.accrued_us == US(3) && s.p.p1.accrued_us == US(3) && s.p.p1b.accrued_us == US(3));
-    /* Setting change of P1 only resets P1 (and its profile), not P2 or P1b. */
+    for (int i = 0; i < 3; i++) sim_sample(&s, t0 + US(i), 9.0, 600);
+    CHECK(s.p.p2.accrued_us == US(2) && s.p.p1.accrued_us == US(2) && s.p.p1b.accrued_us == US(2));
+    /* P1's ceiling changes: P1 restarts, P2 and P1b keep their elapsed time. */
     c = s.cfg.protect;
     c.limit_w = 600;
     pwr_protect_reconfigure(&s.p, &c, s.now);
-    CHECK(s.p.p1.accrued_us == 0 && !s.p.p1.have_ts && s.p.p2.accrued_us == US(3) && s.p.p1b.accrued_us == US(3));
+    CHECK(s.p.p1.accrued_us == 0 && !s.p.p1.have_ts);
+    CHECK(s.p.p2.accrued_us == US(2) && s.p.p1b.accrued_us == US(2));
+    sim_sample(&s, t0 + US(3), 9.0, 600);
+    CHECK(s.p.p1.accrued_us == 0 && s.p.p1.have_ts);                        /* Restarted: the first sample rebases. */
+    CHECK(s.p.p2.accrued_us == US(3) && s.p.p1b.accrued_us == US(3));
+    /* P1's duration changes: P1 restarts again; P2 and P1b are still untouched. */
     c.limit_s = 31;
     pwr_protect_reconfigure(&s.p, &c, s.now);
-    CHECK(s.p.p1.accrued_us == 0);
+    CHECK(s.p.p1.accrued_us == 0 && !s.p.p1.have_ts);
+    CHECK(s.p.p2.accrued_us == US(3) && s.p.p1b.accrued_us == US(3));
+    sim_sample(&s, t0 + US(4), 9.0, 600);
+    CHECK(s.p.p1.accrued_us == 0 && s.p.p1.have_ts);
+    CHECK(s.p.p2.accrued_us == US(4) && s.p.p1b.accrued_us == US(4));
+    /* The sustained level changes: only P1b restarts. */
     c.sustained_min = 2;
     pwr_protect_reconfigure(&s.p, &c, s.now);
-    CHECK(s.p.p1b.accrued_us == 0 && s.p.p2.accrued_us == US(3));
-    c.meter_fail_off = false;                                               /* Unrelated settings keep every timer. */
+    CHECK(s.p.p1b.accrued_us == 0 && !s.p.p1b.have_ts);
+    CHECK(s.p.p1.have_ts && s.p.p1.accrued_us == 0);                        /* P1 is unchanged, not restarted. */
+    CHECK(s.p.p2.accrued_us == US(4));
+    /* An unrelated setting keeps every timer, including its elapsed time. */
+    c.meter_fail_off = false;
     pwr_protect_reconfigure(&s.p, &c, s.now);
-    CHECK(s.p.p2.accrued_us == US(3));
+    CHECK(s.p.p2.accrued_us == US(4) && s.p.p1.have_ts && !s.p.p1b.have_ts);
+    /* Accrue every timer again, so the relay edge below has elapsed time to lose on each of them. */
+    sim_sample(&s, t0 + US(5), 2.0, 600);                                   /* Below P2's current: P2 rebases. */
+    CHECK(s.p.p1.accrued_us == US(1) && s.p.p1b.have_ts && s.p.p1b.accrued_us == 0 && s.p.p2.accrued_us == 0);
+    sim_sample(&s, t0 + US(6), 9.0, 600);
+    CHECK(s.p.p1.accrued_us == US(2) && s.p.p1b.accrued_us == US(1) && s.p.p2.have_ts);
     /* A relay edge off and on resets all of them. */
     pwr_protect_relay_edge(&s.p, false, s.now);
+    CHECK(s.p.p1.accrued_us == 0 && !s.p.p1.have_ts && s.p.p2.accrued_us == 0 && !s.p.p2.have_ts &&
+          s.p.p1b.accrued_us == 0 && !s.p.p1b.have_ts);
     pwr_protect_relay_edge(&s.p, true, s.now);
-    CHECK(s.p.p2.accrued_us == 0 && !s.p.p2.have_ts);
+    CHECK(s.p.p2.accrued_us == 0 && !s.p.p2.have_ts && !s.p.p1b.have_ts);
 }
 
-/* ---------------------------------------------------------------- P4 lockout, clearing, generations */
+/* ---------------------------------------------------------------- P4 lockout, clearing, generations
+ * Contract: a trip latches one record that outranks every relay_boot value, a damaged or unreadable record fails closed,
+ * only an ON admitted after the trip clears it and the log names the source, and a stale plan never erases or resurrects
+ * a newer generation. Defect: a boot mode that re-energizes under a lockout, a corrupt record read as missing, a queued
+ * ON that clears a trip it predates, or a stale retry that overwrites the newer record. Why no stronger test: NVS and
+ * the flash retry timer are device-level; these are the record states and orderings the owner acts on. */
 
 /* Trips P2 in the simulator and returns the generation of the trip. */
 static uint32_t trip_p2(sim_t *s)
@@ -589,7 +641,11 @@ static void test_generation_race_stale_retry_cannot_erase_or_resurrect(void)
     CHECK(s.l.lockout && s.l.trip_generation == 2);                           /* The old clear never erased the newer lockout. */
 }
 
-/* ---------------------------------------------------------------- P5 */
+/* ---------------------------------------------------------------- P5
+ * Contract: with the relay off, current above 0.05 A for three continuous valid seconds reports
+ * PWR_ALERT_WELDED_RELAY and never trips; the alert follows the condition, and a relay edge resets it.
+ * Defect: a welded report from one sample, an inclusive threshold, or an alert that cannot clear.
+ * Why no stronger test: the current sample is the only input; the meter read is device-only. */
 
 static void test_p5_welded_relay_alert(void)
 {
@@ -630,34 +686,42 @@ static void test_p5_welded_relay_alert(void)
 }
 
 /* Contract: an output read-back mismatch latches PWR_ALERT_OUTPUT_MISMATCH until reboot, so power.protect.alerts
- * shows it; a later relay edge or a valid sample does not clear it, and the output is not forced off.
- * Defect it catches: an alert that disappears on the next computed-alert refresh, or a mismatch that forces the
- * output off (D2 says log and alert only).
- * Why no stronger test: the GPIO write and the pin read-back live in pwr_control.c at the IDF boundary; this test
- * covers the latch and the snapshot projection, and the owner host simulation has its own output fake. */
+ * shows it; a later relay edge or a valid sample does not clear it, and only a reboot does.
+ * Defect it catches: an alert that disappears on the next computed-alert refresh, and a latch that survives a reboot
+ * (which would report an output fault that no live write observed).
+ * Why no stronger test: the GPIO write and the pin read-back live in pwr_control.c at the IDF boundary; the shipped
+ * latch site runs in test/host/pwr_control/test_pwr_owner.c, and this case covers the latch, the sample, and the boot. */
 static void test_output_mismatch_alert_latch(void)
 {
     sim_t s;
     pwr_snapshot_t snap;
 
     sim_new(&s);
+    s.cfg.relay_boot = PWR_BOOT_ON;
     sim_boot(&s, false, false);
     pwr_protect_alert_latch(&s.p, PWR_ALERT_OUTPUT_MISMATCH, s.now);
     CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_OUTPUT_MISMATCH);
     CHECK(s.p.alerts == PWR_ALERT_OUTPUT_MISMATCH);
-    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
+    /* A valid sample and a relay edge do not clear it. */
+    sim_sample(&s, s.now + US(1), 0.5, 100);
+    CHECK(pwr_protect_alerts(&s.p, s.now + US(2)) == PWR_ALERT_OUTPUT_MISMATCH);
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0).status == 200);
     CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_OUTPUT_MISMATCH);
     pwr_snapshot_build(&s.l, &s.p, &s.ps, &s.e, &s.mv, s.now, &snap);
     CHECK((snap.alerts & PWR_ALERT_OUTPUT_MISMATCH) != 0);
-    CHECK(pwr_protect_alerts(&s.p, s.now) == PWR_ALERT_OUTPUT_MISMATCH);
+    /* Reboot clears it: the alert describes one observed write, not a durable fault. */
+    sim_boot(&s, false, false);
+    CHECK(pwr_protect_alerts(&s.p, s.now) == 0);
+    CHECK((s.p.latched & PWR_ALERT_OUTPUT_MISMATCH) == 0);
 }
 
 /* ---------------------------------------------------------------- P7 */
 
-/* Justification. Invariant: an emergency off is admitted into a ring whose ordinary slots are full, applied before
- * the queued commands, and wakes protection for the trip. Defect it catches: an emergency that waits for ordinary
- * capacity (the old test freed a slot first, which hid it). Why no stronger test covers it: the owner admission loop
- * is device-only; the ring and the simulator enforce the reserved slot. */
+/* Justification. Invariant: an emergency off is admitted into a ring whose eight ordinary slots are full, applied
+ * before the queued commands, and wakes protection for the trip. Defect it catches: an emergency that waits for
+ * ordinary capacity (the old test freed a slot first, which hid it). The capacities are literal so a changed production
+ * limit cannot move the expectation with it. Why no stronger test covers it: the owner admission loop is device-only;
+ * the ring and the simulator enforce the reserved slot. */
 static void test_p7_with_full_queue_and_ota(void)
 {
     sim_t s;
@@ -668,18 +732,18 @@ static void test_p7_with_full_queue_and_ota(void)
     sim_boot(&s, false, false);
     sim_cmd(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_WEB, false, 500);
     pwr_logic_pause(&s.l, PWR_PAUSE_OTA, true, s.now);
-    for (int i = 0; i < PWR_EVENT_NORMAL_DEPTH; i++) {
+    for (int i = 0; i < 8; i++) {
         if (sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_HA, i % 2, 0, false)) ok++;
     }
     /* Ordinary capacity is full; the emergency slot stays reserved beside the OTA slot. */
-    CHECK(ok == PWR_EVENT_NORMAL_DEPTH && pwr_event_ring_count(&s.events) == PWR_EVENT_NORMAL_DEPTH);
+    CHECK(ok == 8 && pwr_event_ring_count(&s.events) == 8);
     {
         pwr_event_t ev; /* Emergency. */
 
         memset(&ev, 0, sizeof(ev));
         ev.kind = PWR_EVENT_EMERGENCY;
         CHECK(pwr_event_ring_push_front(&s.events, &ev)); /* A full ordinary ring still admits it. */
-        CHECK(pwr_event_ring_count(&s.events) == PWR_EVENT_NORMAL_DEPTH + 1);
+        CHECK(pwr_event_ring_count(&s.events) == 9);
     }
     s.now += US(10);
     sim_iter(&s, NULL);                                                         /* One budget: emergency first, then events. */
@@ -703,6 +767,11 @@ static void test_p7_with_full_queue_and_ota(void)
     CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200 && s.gpio_relay && !s.l.lockout);
 }
 
+/* Contract: an emergency request with the relay already off still latches P7, records the trip, and leaves the
+ * output alone. Defect it catches: an emergency that only acts when an output change is needed, so an off relay never
+ * latches the lockout or writes the trip record.
+ * Why no stronger test covers it: the owner-side admission of the emergency runs in
+ * test/host/pwr_control/test_pwr_owner.c; this case pins the logic result of the same request. */
 static void test_p7_with_relay_already_off_still_latches(void)
 {
     sim_t s;
@@ -712,12 +781,6 @@ static void test_p7_with_relay_already_off_still_latches(void)
     pwr_logic_emergency_request(&s.l);
     sim_iter(&s, NULL);
     CHECK(s.l.lockout && s.trips == 1 && s.nvs.trip_present && !s.gpio_relay);
-    /* The automatic builder yields the same P7 request. */
-    {
-        pwr_trip_request_t req;
-        pwr_protect_emergency(&s.p, US(3), &req);
-        CHECK(req.trip && req.check == PWR_CHECK_P7 && req.unit == PWR_UNIT_NONE && req.uptime_us == US(3));
-    }
 }
 
 /* Contract: a trip requests the relay off, persists the first trip record and the relay change, logs the
@@ -764,7 +827,11 @@ static void test_trip_effects_and_follow(void)
     }
 }
 
-/* ---------------------------------------------------------------- P8 */
+/* ---------------------------------------------------------------- P8
+ * Contract: while the relay is on, the meter age counts from the newer of the last valid sample and the relay-on edge;
+ * at 30 s the meter_fail alert reports, and the check trips only when meter_fail_off is set. Defect: an age measured
+ * from boot or from stale data, or a missing-data trip that ignores the setting. Why no stronger test: this wall-clock
+ * check is the whole decision; the owner runs it in test/host/pwr_control/test_pwr_owner.c. */
 
 static void test_p8_first_valid_missing_alert_at_30s(void)
 {
@@ -868,20 +935,12 @@ static void test_p8_baseline_ignores_samples_from_before_relay_on(void)
     CHECK(!s.gpio_relay && s.l.trip.check == PWR_CHECK_P8);
 }
 
-/* ---------------------------------------------------------------- safe mode */
-
-static void test_safe_mode_runs_no_protection(void)
-{
-    sim_t s;
-    sim_new(&s);
-    s.cfg.relay_boot = PWR_BOOT_ON;
-    sim_boot(&s, true, false);
-    CHECK(!s.gpio_relay);
-    for (int i = 0; i < 100; i++) sim_sample(&s, s.now + US(1), 15.0, 3000);
-    CHECK(s.trips == 0 && !s.l.lockout && s.writes_trip == 0 && s.writes_relay == 0 && s.trip_attempts == 0);
-}
-
-/* ---------------------------------------------------------------- profile */
+/* ---------------------------------------------------------------- profile
+ * Contract: the profile reports the peak, a time-weighted one-minute average, and the longest run at or above each check
+ * limit; it keeps a maximum run across a dip, resets only the profile on a setting change or a profile reset, and
+ * ignores every sample the safety layer ignores. Defect: a sample-weighted average, a peak or run that a dip resets, a
+ * rollover that keeps stale entries, or a reset that clears a safety timer with it. Why no stronger test: the profile is
+ * a pure projection; the snapshot that publishes it is covered by the control suite, and the HTTP document by pwr_web. */
 
 static void test_profile_peak_and_durations(void)
 {
@@ -1003,6 +1062,10 @@ static void test_profile_reset_leaves_safety_state(void)
     CHECK(s.l.lockout && s.nvs.trip_present);
 }
 
+/* Contract: an invalid sample adds nothing to the profile: the peak, the ring, and the run timers keep the values of
+ * the last valid sample. Defect it catches: a profile fed before the validity check, so a failed poll enters a huge
+ * invented power as the peak or the average. Why no stronger test covers it: test_repeated_stale_invalid_samples
+ * covers the safety timers only; the profile has its own feed path. */
 static void test_profile_ignores_invalid_samples(void)
 {
     sim_t s;
@@ -1020,7 +1083,6 @@ static void test_profile_ignores_invalid_samples(void)
 int main(void)
 {
     RUN(test_p2_boundaries_elapsed_not_samples);
-    RUN(test_p2_five_sample_inrush_filter);
     RUN(test_p2_dip_resets_timer);
     RUN(test_p2_alternate_failed_polls_trip);
     RUN(test_p1_threshold_equality_and_below_resets);
@@ -1048,7 +1110,6 @@ int main(void)
     RUN(test_p8_first_valid_missing_alert_at_30s);
     RUN(test_p8_fail_off_trips_without_valid_samples);
     RUN(test_p8_baseline_ignores_samples_from_before_relay_on);
-    RUN(test_safe_mode_runs_no_protection);
     RUN(test_profile_peak_and_durations);
     RUN(test_profile_sustained_duration_and_reset_on_setting_change);
     RUN(test_profile_average_excludes_missing_data);

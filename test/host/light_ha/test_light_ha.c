@@ -5,14 +5,21 @@
 /**
  * Contract: a Home Assistant light brightness command writes the master light.brightness in every mode and leaves
  * the music profile untouched; a mode command whose source and mode pair the settings codec refuses, and a color
- * command for a printer source, leave the settings record unchanged. The HA state reports the master brightness.
+ * command for a printer source, make the light mutator refuse its candidate. The HA state reports the master
+ * brightness.
  *
  * Defect that makes this suite fail: music-mode brightness writes music.brightness, so Home Assistant and the web UI
- * disagree about the master brightness; or a refused HA command still commits part of the record.
+ * disagree about the master brightness; or the handler accepts a command that the source rule refuses, or writes the
+ * record around the settings store.
+ *
+ * The settings store is stubbed here: pd_settings_update() copies the record, runs the light mutator, and keeps the
+ * candidate only when the mutator accepts it. This suite therefore proves the light mutator decisions, not the
+ * store's commit and rollback. That contract is covered by test/host/settings test_mutator_refusal, which injects a
+ * mutator that edits its candidate and refuses it.
  *
  * Why no stronger test covers it: test/host/light_docs compares complete documents for one fixture and never runs
  * the HA command path or its refusals. This suite drives pd_ext_ha_command() against the real light HA handlers and
- * the real settings codec, with only the settings store, the light status, and the product descriptor stubbed.
+ * the real settings codec.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,6 +112,7 @@ static void test_music_brightness_writes_master(void)
 
     test_settings_set(&before);
     after = send_command("/light/set", "{\"brightness\":0}");
+    CHECK(test_update_ran() && test_update_accepted());
     CHECK(after.light.brightness == 0);
     CHECK(after.light.music.brightness == 80);
     CHECK(after.light.mode == PD_MODE_MUSIC);
@@ -113,13 +121,16 @@ static void test_music_brightness_writes_master(void)
     /* A half-scale wire brightness rounds to the master percent. */
     test_settings_set(&before);
     after = send_command("/light/set", "{\"brightness\":128}");
+    CHECK(test_update_ran() && test_update_accepted());
     CHECK(after.light.brightness == 50);
     CHECK(after.light.music.brightness == 80);
     CHECK(ha_brightness(&after) == 128);
 }
 
-// Contract: with a Bambu source, the mode command music is refused because the source requires printer mode, and the
-// record stays byte-identical. Defect: a refused HA command still commits part of the record.
+// Contract: with a Bambu source, the mode command music is refused by the light mutator: the store seam runs the
+// mutator and the mutator returns false, so the record keeps its printer mode. The same command on a source that
+// allows music is accepted, so the refusal comes from the source rule. Defect: the handler accepts a pair that the
+// source refuses, or writes the mode around the store.
 static void test_mode_refused_keeps_record(void)
 {
     pd_settings_t before = printer_record();
@@ -127,12 +138,22 @@ static void test_mode_refused_keeps_record(void)
 
     test_settings_set(&before);
     after = send_command("/mode/set", "music");
-    CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+    CHECK(test_update_ran() && !test_update_accepted());
     CHECK(after.light.mode == PD_MODE_PRINTER);
+
+    // Source none with the manual mode allows music, so the mode command is not always refused.
+    before = music_record(50, 80);
+    before.light.mode = PD_MODE_MANUAL;
+    test_settings_set(&before);
+    after = send_command("/mode/set", "music");
+    CHECK(test_update_ran() && test_update_accepted());
+    CHECK(after.light.mode == PD_MODE_MUSIC);
 }
 
-// Contract: with a Bambu source, a color command is refused because the source allows only on/off and brightness,
-// and the record stays byte-identical. Defect: a refused HA command still commits part of the record.
+// Contract: a color command is refused by the light mutator for a printer source and for a DDP source, and accepted
+// for source none: the store seam runs the mutator and the mutator returns false (or true) with the stored record as
+// the result. The DDP case holds a valid manual pair, so only the source rule can refuse it. Defect: the handler
+// applies a color that a source with no effects refuses.
 static void test_color_refused_keeps_record(void)
 {
     pd_settings_t before = printer_record();
@@ -140,9 +161,26 @@ static void test_color_refused_keeps_record(void)
 
     test_settings_set(&before);
     after = send_command("/light/set", "{\"color\":{\"r\":1,\"g\":2,\"b\":3}}");
-    CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+    CHECK(test_update_ran() && !test_update_accepted());
     CHECK(after.light.manual.color.r == 0x44 && after.light.manual.color.g == 0x55 &&
           after.light.manual.color.b == 0x66);
+
+    // A DDP source with the manual mode is a valid pair, so the mode rule cannot refuse this color.
+    before = music_record(50, 80);
+    before.printer.source = PD_SRC_DDP;
+    before.light.mode = PD_MODE_MANUAL;
+    test_settings_set(&before);
+    after = send_command("/light/set", "{\"color\":{\"r\":1,\"g\":2,\"b\":3}}");
+    CHECK(test_update_ran() && !test_update_accepted());
+    CHECK(after.light.manual.color.r == 0x44 && after.light.manual.color.b == 0x66);
+
+    // Source none with the manual mode accepts a color, so the refusals above come from the source rule.
+    before = music_record(50, 80);
+    before.light.mode = PD_MODE_MANUAL;
+    test_settings_set(&before);
+    after = send_command("/light/set", "{\"color\":{\"r\":1,\"g\":2,\"b\":3}}");
+    CHECK(test_update_ran() && test_update_accepted());
+    CHECK(after.light.manual.color.r == 1 && after.light.manual.color.g == 2 && after.light.manual.color.b == 3);
 }
 
 int main(void)

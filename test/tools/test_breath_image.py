@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Contract this file protects: contract.md section 9.1 and the section 9.6 cases for wrong project, chip, flash
-# parameters, revision range, checksum, hash, slot boundary, malformed trailing data, and signature layout.
+# parameters, revision range, checksum, hash, slot boundary, segment count, malformed trailing data, and signature layout.
 # Defect that makes it fail: an image checker that accepts a non-C3 image, a fixed device revision, a wrong project,
 # a bad or missing checksum/hash, a slot overflow, trailing bytes, or a signature block. Such an image would be
 # written to the only inactive slot of a stock device.
@@ -12,7 +12,8 @@
 """Synthetic ESP32-C3 image tests for products/breath/tools/image_check.py.
 
 Run: python3 test/tools/test_breath_image.py
-Exit status 0 means every case passed. The tests assert exit codes and the tab-separated identity fields only.
+Exit status 0 means every case passed. The tests assert exit codes, the tab-separated identity fields, and the absence
+of an identity record on a refusal. Error wording is not asserted.
 The checker runs in this process, one image per case, because a fresh interpreter per case costs more than the
 200 ms per-test budget. The command-line entry is still run as a child process by test/tools/test_breath.sh, which
 installs and restores through the scripts that call the checker.
@@ -44,7 +45,11 @@ PARAMS_4MB_80M = 0x2F
 
 def build_image(path, project="panda_breath_open", chip=CHIP_C3, min_rev=3, max_rev=199, size=4096,
                 corrupt="none", mode=MODE_DIO, params=PARAMS_4MB_80M, segments=1):
-    """Writes one synthetic image. `corrupt` selects one defect; the default image is valid."""
+    """Writes one synthetic image. `corrupt` selects one defect; the default image is valid.
+
+    Every segment above the first carries 16 bytes, so an image that declares 17 segments is still valid in every
+    other rule and the segment limit is the only check that can refuse it.
+    """
     total = (size - 32) // 16 * 16
     data_len = total - 33
     data = bytearray(data_len)
@@ -63,13 +68,17 @@ def build_image(path, project="panda_breath_open", chip=CHIP_C3, min_rev=3, max_
     struct.pack_into("<H", header, 15, min_rev)
     struct.pack_into("<H", header, 17, max_rev)
     header[23] = 0 if corrupt == "nohash" else 1
-    segment = struct.pack("<II", 0x3C000020, len(data)) + bytes(data)
+    payloads = [bytes(data)] + [bytes(16)] * max(0, segments - 1)
+    body = bytes(header)
     checksum = 0xEF
-    for byte in data:
-        checksum ^= byte
+    for payload in payloads:
+        for byte in payload:
+            checksum ^= byte
+        body += struct.pack("<II", 0x3C000020, len(payload)) + payload
     if corrupt == "badchecksum":
         checksum ^= 0xFF
-    body = bytes(header) + segment
+    # The checksum byte pads the image to a 16-byte boundary, and the appended SHA-256 follows it.
+    total = (len(body) + 1 + 15) // 16 * 16
     body += bytes(total - 1 - len(body)) + bytes([checksum])
     if corrupt == "truncated":
         Path(path).write_bytes(body[:max(0, total // 2)])
@@ -132,25 +141,30 @@ class BreathImageTest(unittest.TestCase):
         fields = lines[0].split("\t")
         self.assertEqual(fields, [str(size), project, version, build])
 
+    def assert_no_identity(self, lines):
+        """Asserts stdout holds no identity record, which is the only success output."""
+        # Identity record: a byte count and three description fields, separated by tabs.
+        self.assertEqual([line for line in lines if len(line.split("\t")) == 4], [], lines)
+
     def assert_rejected(self, path, project="panda_breath_open", limit=SLOT_LIMIT):
-        """Asserts a rejected image: status 1 and one error line, never an identity line."""
+        """Asserts a refused image: status 1 and no identity record on stdout."""
         code, lines = run_check(path, project=project, limit=limit)
         self.assertEqual(code, 1, lines)
-        self.assertEqual(len(lines), 1, lines)
-        self.assertTrue(lines[0].startswith("ERROR: "), lines)
-        self.assertNotIn("\t", lines[0])
+        self.assert_no_identity(lines)
 
     def test_valid_image(self):
         """A valid C3 image prints its exact identity fields."""
         self.assert_identity(self.image("valid"), 4096)
 
-    def test_slot_boundary_exact(self):
-        """An image of exactly the app slot size passes."""
-        self.assert_identity(self.image("exact", size=SLOT_LIMIT), SLOT_LIMIT)
-
-    def test_slot_boundary_one_above(self):
-        """One byte above the app slot is refused."""
-        self.assert_rejected(self.image("over", size=SLOT_LIMIT + 16))
+    def test_slot_boundary(self):
+        """An image of exactly the app slot size passes; one 16 bytes above it is refused."""
+        for name, size, over in (("exact", SLOT_LIMIT, False), ("over", SLOT_LIMIT + 16, True)):
+            with self.subTest(size=size):
+                path = self.image(name, size=size)
+                if over:
+                    self.assert_rejected(path)
+                else:
+                    self.assert_identity(path, size)
 
     def test_wrong_project(self):
         """An image of another project is refused."""
@@ -205,12 +219,10 @@ class BreathImageTest(unittest.TestCase):
         self.assert_rejected(self.image("badsha", corrupt="badsha"))
 
     def test_trailing_data(self):
-        """Bytes after the appended SHA-256 are refused."""
-        self.assert_rejected(self.image("trailing", corrupt="trailing"))
-
-    def test_signature_block(self):
-        """A 4096-byte block after the hash is refused, because signatures are not supported."""
-        self.assert_rejected(self.image("signature", corrupt="signature"))
+        """Bytes after the appended SHA-256 are refused: 16 extra bytes, and a 4096-byte signature block."""
+        for corrupt, added in (("trailing", 16), ("signature", 4096)):
+            with self.subTest(added=added):
+                self.assert_rejected(self.image("after-%d" % added, corrupt=corrupt))
 
     def test_truncated_image(self):
         """An image that ends inside a segment is refused."""
@@ -223,19 +235,18 @@ class BreathImageTest(unittest.TestCase):
         self.assert_rejected(path)
 
     def test_zero_segments(self):
-        """An image header without a segment is refused."""
+        """An image whose header declares no segment is refused, as a general rejection."""
         self.assert_rejected(self.image("zeroseg", segments=0))
 
     def test_too_many_segments(self):
-        """An image header above the 16-segment limit is refused."""
+        """An otherwise-valid image that declares 17 segments is refused by the 16-segment limit."""
         self.assert_rejected(self.image("manyseg", segments=17))
 
     def test_usage(self):
         """A wrong argument count is a usage error, not an image verdict."""
         code, lines = run_check()
         self.assertEqual(code, 1, lines)
-        self.assertEqual(len(lines), 1, lines)
-        self.assertTrue(lines[0].startswith("ERROR: "), lines)
+        self.assert_no_identity(lines)
 
 
 if __name__ == "__main__":

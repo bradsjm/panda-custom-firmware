@@ -15,3 +15,7 @@ void test_printer_ticks(int n);
 const char *test_last_publish(void);
 /** Returns the number of pd_ha_publish calls. */
 unsigned test_publish_count(void);
+/** Returns true when the last pd_settings_update() call ran its mutator. */
+bool test_update_ran(void);
+/** Returns true when the mutator of the last pd_settings_update() call accepted its candidate. */
+bool test_update_accepted(void);

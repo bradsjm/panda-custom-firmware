@@ -10,9 +10,10 @@
 # any script that contacts the PWR. Each defect writes a device or leaks a credential. A boot wait that does not stop
 # at its deadline, or a restore that exits 0 without a stock answer, gives the operator a wrong result.
 # A stub sleep and a stub date make every boot wait a poll count on a controlled clock, so no case waits on real time.
-# Why no stronger existing test covers it: test/tools/run.sh stubs curl and covers the PWR JSON /get_state and
-# Jetpack /ws protocols only. No fixture serves the Breath plain-HTML identity, gzip refusal, heater state, or
-# POST /ota. No real Breath session is authorized here, and a device check cannot prove the offline request shape.
+# Why no stronger existing test covers it: test/tools/run.sh stubs curl, and its only device fixtures speak the PWR
+# JSON /get_state and the Jetpack /ws protocols. No fixture there serves the Breath plain-HTML identity, gzip refusal,
+# heater state, or POST /ota. No real Breath session is authorized here, and a device check cannot prove the offline
+# request shape.
 # Assertions use exit status, request counts, and fixture records. Message text is not compared.
 # Usage: bash test/tools/test_breath.sh        (it prints "passed: N, failed: M" and exits 1 on a failure)
 set -uo pipefail
@@ -23,7 +24,7 @@ TMP="$(cd "$TMP" && pwd -P)"
 # Path without the stubs. The sha256sum stub falls back to it.
 REAL_PATH="$PATH"; export REAL_PATH
 STUBS="$TMP/stubs"; mkdir -p "$STUBS" "$TMP/state"
-export STUB_LOG="$TMP/stub.log" STUB_DIR="$TMP/state"
+export STUB_LOG="$TMP/stub.log" STUB_DIR="$TMP/state" STUB_REQLOG="$TMP/requests.log"
 # Credential sentinels that the fixture serves and no output may hold.
 SENTINELS=(SENTINEL-WIFI-PW SENTINEL-AP-PW SENTINEL-ACCESS-CODE)
 # Pinned stock V1.0.4 image hash from contract section 9.4.
@@ -61,7 +62,7 @@ cat >"$STUBS/curl" <<'EOS'
 # with the real headers and body. An https URL is a download from STUB_DL_FILE or STUB_DL_TEXT. Any other host fails
 # with status 7, which keeps the test offline.
 echo "curl $*" >>"$STUB_LOG"
-out=""; url=""; method="GET"; writeout=""; body=""; fail=0; hdrs=(); args=("$@")
+out=""; url=""; method="GET"; writeout=""; body=""; fail=0; follow=0; retries=0; hdrs=(); args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in
         -o) i=$((i + 1)); out="${args[i]}" ;;
@@ -69,8 +70,12 @@ for ((i = 0; i < ${#args[@]}; i++)); do
         -H) i=$((i + 1)); hdrs+=("${args[i]}") ;;
         -w) i=$((i + 1)); writeout="${args[i]}" ;;
         --data-binary) i=$((i + 1)); body="${args[i]}" ;;
-        -f) fail=1 ;;
-        -*f*) fail=1 ;;
+        --location) follow=1 ;;
+        --retry=*) retries="${args[i]#--retry=}" ;;
+        --retry) i=$((i + 1)); retries="${args[i]}" ;;
+        -*) # Short option cluster, such as -fsSL: every flag in it takes effect.
+            case "${args[i]}" in *f*) fail=1 ;; esac
+            case "${args[i]}" in *L*) follow=1 ;; esac ;;
         http://* | https://*) url="${args[i]}" ;;
     esac
 done
@@ -96,17 +101,19 @@ esac
 hostport="${url#http://}"; hostport="${hostport%%/*}"
 case "$hostport" in 127.0.0.1:* | localhost:*) ;; *) exit 7 ;; esac
 host="${hostport%%:*}"; port="${hostport##*:}"; path="${url#http://$hostport}"
-exec python3 - "$host" "$port" "$method" "$path" "$out" "$writeout" "$fail" "$body" "${hdrs[@]}" <<'PY'
+exec python3 - "$host" "$port" "$method" "$path" "$out" "$writeout" "$fail" "$body" "$follow" "$retries" "${hdrs[@]}" <<'PY'
+import os
 import socket
 import sys
 
 # One HTTP/1.1 request over a fresh connection, which is what the loopback fixtures serve: every answer carries its
 # length and closes the connection, so the body runs to the end of the stream. A socket client also starts faster
 # than http.client, which matters because a boot poll starts this stub once per poll. The bash part of the stub has
-# already checked and split the host, so no URL parser is needed here.
-host, port, method, path, out, writeout, fail, body = sys.argv[1:9]
+# already checked and split the host, so no URL parser is needed here. The stub honours -L/--location and --retry, so
+# a script that adds either option makes the fixture serve, and record, the extra request.
+host, port, method, path, out, writeout, fail, body, follow, retries = sys.argv[1:11]
 headers = {}
-for item in sys.argv[9:]:
+for item in sys.argv[11:]:
     if ":" in item:
         name, value = item.split(":", 1)
         headers[name.strip()] = value.strip()
@@ -116,26 +123,61 @@ if body.startswith("@"):
         data = handle.read()
 elif body:
     data = body.encode()
-# Request head: the request line, the host, the caller headers, and the exact body length.
-lines = ["%s %s HTTP/1.1" % (method, path), "Host: %s:%s" % (host, port), "Connection: close"]
-lines += ["%s: %s" % (name, value) for name, value in headers.items()]
-if data is not None:
-    lines.append("Content-Length: %d" % len(data))
-request = ("\r\n".join(lines) + "\r\n\r\n").encode("iso-8859-1")
-try:
-    with socket.create_connection((host, int(port)), timeout=20) as sock:
-        sock.sendall(request + (data or b""))
-        # Whole answer: the head, then the body up to the end of the stream.
-        answer = bytearray()
-        while True:
-            chunk = sock.recv(65536)
-            if not chunk:
-                break
-            answer += chunk
-    head, _, payload = bytes(answer).partition(b"\r\n\r\n")
-    status = int(head.split(b"\r\n", 1)[0].split(b" ")[1])
-except (OSError, IndexError, ValueError):
-    sys.exit(7)
+
+
+def request(req_method, req_path, req_data):
+    """Sends one request and returns its status, lowercase header map, and body."""
+    # Request head: the request line, the host, the caller headers, and the exact body length.
+    lines = ["%s %s HTTP/1.1" % (req_method, req_path), "Host: %s:%s" % (host, port), "Connection: close"]
+    lines += ["%s: %s" % (name, value) for name, value in headers.items()]
+    if req_data is not None:
+        lines.append("Content-Length: %d" % len(req_data))
+    head = ("\r\n".join(lines) + "\r\n\r\n").encode("iso-8859-1")
+    try:
+        with socket.create_connection((host, int(port)), timeout=20) as sock:
+            sock.sendall(head + (req_data or b""))
+            # Whole answer: the head, then the body up to the end of the stream.
+            answer = bytearray()
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                answer += chunk
+        answer_head, _, payload = bytes(answer).partition(b"\r\n\r\n")
+        status = int(answer_head.split(b"\r\n", 1)[0].split(b" ")[1])
+    except (OSError, IndexError, ValueError):
+        sys.exit(7)
+    answer_headers = {}
+    for line in answer_head.decode("iso-8859-1").split("\r\n")[1:]:
+        name, sep, value = line.partition(":")
+        if sep:
+            answer_headers[name.strip().lower()] = value.strip()
+    return status, answer_headers, payload
+
+
+# Every request this stub sends, one line each. The test asserts the request boundary here, because this file is
+# complete when the stub exits.
+request_log = os.environ.get("STUB_REQLOG", os.devnull)
+redirects = 0
+attempt = 0
+while True:
+    with open(request_log, "a", encoding="ascii") as log:
+        log.write("%s %s\n" % (method, path))
+    status, answer_headers, payload = request(method, path, data)
+    location = answer_headers.get("location", "")
+    if follow == "1" and location and status in (301, 302, 303, 307, 308) and redirects < 10:
+        # curl -L repeats the request at the Location target. A 301, 302, or 303 drops the method and the body; a 307
+        # or 308 keeps both. The fixture sends an absolute path target only.
+        if status in (301, 302, 303):
+            method, data = "GET", None
+        path = location
+        redirects += 1
+        continue
+    if status >= 500 and attempt < int(retries or 0):
+        # curl --retry repeats a request that failed with a server error. Each attempt is recorded above.
+        attempt += 1
+        continue
+    break
 if fail == "1" and status >= 400:
     sys.exit(22)
 if out:
@@ -160,10 +202,10 @@ for tool in ssh scp wget esptool esptool.py idf.py docker bun; do
 done
 chmod +x "$STUBS"/*
 
-# Clears the stub log, the fixture marker, and the one-shot STUB_* answers. The download file and hash stay set
-# until a test changes them, because the restore cases share one stock image.
+# Clears the stub log, the recorded request lines, the fixture marker, and the one-shot STUB_* answers. The download
+# file and hash stay set until a test changes them, because the restore cases share one stock image.
 reset() {
-    : >"$STUB_LOG"
+    : >"$STUB_LOG"; : >"$STUB_REQLOG"
     unset STUB_DL_TEXT STUB_POST_RC STUB_POST_HANG
 }
 # Runs a command with the stubs first on PATH. Sets OUT (stdout and stderr) and RC.
@@ -413,7 +455,6 @@ t_has "install uses one raw upload" "$LOG" "-X POST -H OTA-Type: ota_fw -H Conte
 t_eq "install sends exactly one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
 t_lacks "install sends no multipart body" "$LOG" " -F "
 t_lacks "install sends no form flag" "$LOG" "--form"
-t_lacks "install follows no redirect" "$LOG" " -L"
 t_has "install bounds the connection" "$LOG" "--connect-timeout 10"
 t_has "install bounds the upload" "$LOG" "-m 300"
 t_has "install asks for the HTTP status" "$LOG" "-w"
@@ -421,7 +462,6 @@ t_eq "install sends both required headers to the fixture" "$(fake_value "$FAKE_S
 t_eq "install sends the octet-stream content type" "$(fake_value "$FAKE_STATE" content_type)" "application/octet-stream"
 t_eq "install sends the image body" "$(fake_value "$FAKE_STATE" upload_bytes)" "8192"
 t_eq "install posts to /ota" "$(fake_value "$FAKE_STATE" post_path)" "/ota"
-t_has "install names the external cut-off" "$OUT" "panda-pwr-red.iot"
 t_lacks "install does not contact the PWR" "$LOG" "panda-pwr-red.iot"
 for sentinel in "${SENTINELS[@]}"; do t_lacks "install output holds no $sentinel" "$OUT" "$sentinel"; done
 stop_fake_checked
@@ -450,6 +490,18 @@ start_fake upload-500
 reset; run / "$LOCAL_INST" "$FHOST"
 t_rc "an HTTP 500 upload is rejected" 1
 t_eq "a rejected upload is sent once" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+t_eq "a rejected upload is posted once at the request boundary" "$(grep -c '^POST /ota$' "$STUB_REQLOG")" "1"
+stop_fake_checked
+
+# Contract: one POST /ota and no request to the Location target of a 302. Defect: a client that follows the redirect of
+# a captive portal and writes the image to another path, or that repeats the upload. The stub honours -L and
+# --location, and the fixture records a request to /ota-target, so following the redirect adds a request line here.
+breathe_image "$IMAGE" panda_breath_open 5 3 199 8192
+start_fake upload-redirect
+reset; run / "$LOCAL_INST" "$FHOST"
+t_rc "an upload 302 is not accepted" 1
+t_eq "a redirected upload is posted once" "$(grep -c '^POST /ota$' "$STUB_REQLOG")" "1"
+t_eq "a redirected upload never requests the Location target" "$(grep -c '^GET /ota-target$' "$STUB_REQLOG")" "0"
 stop_fake_checked
 
 breathe_image "$IMAGE" panda_breath_open 5 3 199 8192
@@ -560,10 +612,20 @@ reset; run / "$RST" "$FHOST"
 t_rc "restore refuses another chip" 1
 t_eq "restore sends nothing to another chip" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
 stop_fake_checked
-start_fake state-busy
+start_fake state-busy --busy heater
 reset; run / "$RST" "$FHOST"
-t_rc "restore refuses a busy heater" 1
-t_eq "restore sends nothing while the heater or blower runs" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
+t_rc "restore refuses a running heater" 1
+t_eq "restore sends nothing while the heater runs" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
+stop_fake_checked
+start_fake state-busy --busy blower
+reset; run / "$RST" "$FHOST"
+t_rc "restore refuses a running blower" 1
+t_eq "restore sends nothing while the blower runs" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
+stop_fake_checked
+start_fake state-busy --busy both
+reset; run / "$RST" "$FHOST"
+t_rc "restore refuses a running heater and blower" 1
+t_eq "restore sends nothing while both outputs run" "$(grep -c -- '-X POST' "$STUB_LOG")" "0"
 stop_fake_checked
 
 start_fake state-idle
@@ -574,7 +636,6 @@ t_has "restore uploads once with both headers" "$LOG" "-X POST -H OTA-Type: ota_
 t_eq "restore sends exactly one upload" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
 t_eq "restore sends the stock image body" "$(fake_value "$FAKE_STATE" upload_bytes)" "1347680"
 t_eq "restore removes its temporary file" "$(leftovers)" "0"
-t_lacks "restore follows no redirect" "$LOG" " -L"
 t_lacks "restore does not contact the PWR" "$LOG" "panda-pwr-red.iot"
 for sentinel in "${SENTINELS[@]}"; do t_lacks "restore output holds no $sentinel" "$OUT" "$sentinel"; done
 stop_fake_checked
@@ -591,7 +652,18 @@ start_fake restore-500
 reset; run / "$RST" "$FHOST"
 t_rc "restore reports an HTTP 500 upload" 1
 t_eq "restore sends one upload on HTTP 500" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+t_eq "restore posts once at the request boundary on HTTP 500" "$(grep -c '^POST /ota$' "$STUB_REQLOG")" "1"
 t_eq "restore removes its temporary file after HTTP 500" "$(leftovers)" "0"
+stop_fake_checked
+
+# Contract: the restore POSTs once and never requests the Location target of a 302. Defect: a restore that follows the
+# redirect of a captive portal and writes the stock image to another path, or that repeats the upload.
+start_fake restore-redirect
+reset; run / "$RST" "$FHOST"
+t_rc "a restore upload 302 is not accepted" 1
+t_eq "a redirected restore posts once" "$(grep -c '^POST /ota$' "$STUB_REQLOG")" "1"
+t_eq "a redirected restore never requests the Location target" "$(grep -c '^GET /ota-target$' "$STUB_REQLOG")" "0"
+t_eq "a redirected restore removes its temporary file" "$(leftovers)" "0"
 stop_fake_checked
 
 start_fake state-idle

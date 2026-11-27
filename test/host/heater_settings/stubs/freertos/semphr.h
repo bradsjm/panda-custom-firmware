@@ -11,3 +11,4 @@ typedef void *SemaphoreHandle_t;
 SemaphoreHandle_t xSemaphoreCreateMutex(void);
 int xSemaphoreTake(SemaphoreHandle_t h, unsigned t);
 int xSemaphoreGive(SemaphoreHandle_t h);
+void stub_mutex_reset(void); // Releases every handle of the previous init, as a restart does.

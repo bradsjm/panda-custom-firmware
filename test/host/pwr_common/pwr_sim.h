@@ -36,9 +36,6 @@ typedef struct {
     bool gpio_relay, gpio_usb;           /* Simulated outputs. */
     bool fail_relay, fail_trip, fail_energy; /* Fault injection for the writes. */
     int writes_relay, writes_trip, writes_energy, relay_attempts, trip_attempts, energy_attempts;
-    int writes_relay_at_result;          /* relay_last writes visible when the command result was formed. */
-    bool relay_present_at_result;        /* Stored relay_last presence when the result was formed. */
-    bool relay_val_at_result;            /* Stored relay_last value when the result was formed. */
     int trips;                           /* Trip log events. */
     int trip_clears;                     /* Trip clear log events. */
     pwr_cmd_source_t last_clear_source;  /* Source of the latest trip clear. */
@@ -238,9 +235,6 @@ static pwr_result_t sim_exec(sim_t *s, const pwr_command_t *cp)
         sim_flush(s, s->l.ota);
     }
     res = pwr_command_final_result(res, &fx, pwr_persist_relay_ok(&s->ps), s->last_energy_reset_ok, true);
-    s->writes_relay_at_result = s->writes_relay;
-    s->relay_present_at_result = s->nvs.relay_present;
-    s->relay_val_at_result = s->nvs.relay_val;
     sim_flush(s, s->l.ota);
     return res;
 }
@@ -261,41 +255,6 @@ static bool sim_push_cmd(sim_t *s, pwr_cmd_kind_t kind, pwr_cmd_source_t src, bo
     ev.payload.command.seconds = seconds;
     ev.payload.command.have_seconds = have_seconds;
     ev.payload.command.observed_trip_generation = s->l.admission_epoch;
-    return pwr_event_ring_push(&s->events, &ev);
-}
-
-/* Commits one settings record the way an external writer does. The store is the only copy and no event is admitted: the
- * owner reads it at the next refresh. */
-static bool sim_settings_write(sim_t *s, const pwr_settings_t *next)
-{
-    s->cfg = *next;
-    return true;
-}
-
-/* Admits one payload-free explicit duration event, as the settings store hook does. */
-static bool sim_push_duration(sim_t *s)
-{
-    pwr_event_t ev;
-
-    memset(&ev, 0, sizeof(ev));
-    ev.kind = PWR_EVENT_DURATION_SET;
-    ev.epoch = s->l.admission_epoch;
-    ev.arrival_us = s->now;
-    ev.ticket = PWR_TICKET_NONE;
-    return pwr_event_ring_push(&s->events, &ev);
-}
-
-/* Admits one OTA gate request (active) or release at the ring tail, as the OTA caller does. */
-static bool sim_push_ota(sim_t *s, bool active)
-{
-    pwr_event_t ev;
-
-    memset(&ev, 0, sizeof(ev));
-    ev.kind = PWR_EVENT_OTA;
-    ev.ota_active = active;
-    ev.epoch = s->l.admission_epoch;
-    ev.arrival_us = s->now;
-    ev.ticket = PWR_TICKET_NONE;
     return pwr_event_ring_push(&s->events, &ev);
 }
 

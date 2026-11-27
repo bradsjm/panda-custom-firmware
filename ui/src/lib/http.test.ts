@@ -17,12 +17,8 @@ const { deviceCfg } = await import('../store');
 /* The shared settings document before any test, restored after the file's tests. */
 const initialCfg = deviceCfg.value;
 const realFetch = globalThis.fetch;
-const realImmediate = globalThis.setImmediate;
-
-/* Lets pending promises and native body reads settle without the fake clock. */
-async function settle() {
-  for (let i = 0; i < 20; i++) await new Promise(r => realImmediate(r));
-}
+/* The unsubscribe of the settings watcher that a test leaves open, so it cannot fire in a later test. */
+let stopWatch;
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -31,6 +27,10 @@ afterEach(() => {
   jest.useRealTimers();
   globalThis.fetch = realFetch;
   deviceCfg.value = initialCfg;
+  if (stopWatch) {
+    stopWatch();
+    stopWatch = undefined;
+  }
 });
 afterAll(() => {
   if (realMatchMedia === undefined) delete globalThis.matchMedia;
@@ -47,22 +47,38 @@ test('a 2xx reply that is not JSON rejects', async () => {
 });
 
 test('a failed reload after a save retries once after 3 s', async () => {
+  /* fresh: the settings document that the retry loads; calls: the method and path of every request, in order. */
   const fresh = { marker: 'saved-values' };
-  let settingsGets = 0;
+  const calls = [];
   globalThis.fetch = async (path, opt) => {
-    if (opt && opt.method === 'POST') return new Response('{"ok":true}', { status: 200 });
-    settingsGets++;
-    if (settingsGets === 1) throw new Error('down');
+    /* method: the HTTP method of this request. */
+    const method = (opt && opt.method) || 'GET';
+    calls.push(`${method} ${path}`);
+    if (method === 'POST') return new Response('{"ok":true}', { status: 200 });
+    /* The first settings reload fails, so the scheduled retry is what answers with the saved document. */
+    if (calls.filter(c => c === 'GET /api/settings').length === 1) throw new Error('down');
     return new Response(JSON.stringify(fresh), { status: 200 });
   };
   deviceCfg.value = { marker: 'old-values' };
+  /* committed: resolves when the settings store takes the retried document, so the test waits for the commit, not for time. */
+  const committed = new Promise(res => {
+    stopWatch = deviceCfg.subscribe(v => {
+      if (!v || v.marker !== 'saved-values') return;
+      stopWatch();
+      stopWatch = undefined;
+      res();
+    });
+  });
   await saveCfg({ x: 1 });
-  await settle();
-  expect(deviceCfg.value).not.toEqual(fresh);
+  /* The save worked but its reload failed, so the old document stays and no retry has run. */
+  expect(calls).toEqual(['POST /api/settings', 'GET /api/settings']);
+  expect(deviceCfg.value).toEqual({ marker: 'old-values' });
   jest.advanceTimersByTime(2900);
-  await settle();
-  expect(deviceCfg.value).not.toEqual(fresh);
+  expect(calls).toEqual(['POST /api/settings', 'GET /api/settings']);
   jest.advanceTimersByTime(100);
-  await settle();
+  await committed;
   expect(deviceCfg.value).toEqual(fresh);
+  /* One retry, and the success of that retry schedules no further one. */
+  jest.advanceTimersByTime(3000);
+  expect(calls).toEqual(['POST /api/settings', 'GET /api/settings', 'GET /api/settings']);
 });

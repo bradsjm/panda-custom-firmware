@@ -47,6 +47,8 @@ extern int fake_gpio_log_level[FAKE_GPIO_LOG_MAX];
 extern int fake_gpio_log_n;
 /** Returns the index of the first write of pin at level, or -1. */
 int fake_gpio_first(int pin, int level);
+/** Returns the index of the first write of pin at level at or after mark, or -1. */
+int fake_gpio_first_from(int mark, int pin, int level);
 /** Returns the index of the last write of pin at level, or -1. */
 int fake_gpio_last(int pin, int level);
 /** Clears the levels, the log, and the failure injection. */

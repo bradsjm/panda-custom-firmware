@@ -8,15 +8,17 @@
  * unit includes products/breath/main/breath_outputs.c, so the static deadline_alarm() and its deadline record are
  * the real ones; only the ESP-IDF register, GPIO, GPTimer, and clock calls are stubs in stubs/.
  *
- * Contract under test: the owner arms the heater only after 500 ms of applied blower; the driver refuses a heater
- * arm when the sample is stale, the deadline is missing, the kill generation changed, or an ISR-off record is
- * unreconciled; the deadline ISR drops the heater at the 100 ms sample bound; an expired lease keeps the heater off
- * and a later arm of the stale effect set is refused; loss of deadline, watchdog, or driver readiness drops the
- * heater in the same pass; a heater or LED write failure keeps the blower postrun while a blower failure takes the
- * all-output fail-off; a failed blower-on write never reaches the heater-on write; and no failure path leaves the
- * heater high.
+ * Contract under test: the owner arms the heater only after 500 ms of applied blower, and the arm effect carries the
+ * 100 ms lease and its absolute deadline; a thermostat stop in the same pass writes the heater low and anchors the
+ * fixed postrun at the actual heater-off time; the driver refuses a heater arm when the sample is stale, the
+ * deadline is missing, the kill generation changed, or an ISR-off record is unreconciled; the deadline ISR drops the
+ * heater at the 100 ms sample bound; an expired lease keeps the heater off and a later arm of the stale effect set
+ * is refused; loss of deadline, watchdog, or driver readiness drops the heater in the same pass; a heater or LED
+ * write failure keeps the blower postrun while a blower failure takes the all-output fail-off; a failed blower-on
+ * write never reaches the heater-on write; and no failure path leaves the heater high.
  *
- * Defect it detects: an effect set that reaches the heater GPIO without the pre-run, a final arm check that accepts
+ * Defect it detects: an effect set that reaches the heater GPIO without the pre-run, a missing lease or deadline on
+ * the arm, a thermostat stop that leaves the element high or loses the postrun, a final arm check that accepts
  * an expired sample or an outdated kill generation, a staleness callback that leaves the heater high at the bound,
  * a readiness loss that only stops heat on the next pass, and a driver-failure classification that keeps the blower
  * high after a blower write failure or drops the postrun after a heater failure.
@@ -141,10 +143,12 @@ static uint64_t prime_blower(breath_owner_state_t *st, breath_owner_inputs_t *in
 }
 
 /**
- * Contract: the blower GPIO write precedes the first heater-on write, and the heater does not arm before 500 ms of
- * applied blower. Defect: an arm in the first pass or at 499999 us, or a heater write before the blower. Why no
- * stronger test: this runs the real owner decision into the real driver over a recording GPIO stub; only the
- * physical relay and airflow are beyond the host.
+ * Contract: the blower GPIO write precedes the first heater-on write, the heater does not arm before 500 ms of
+ * applied blower, the arm effect carries the 100 ms lease and its absolute deadline, and a thermostat stop writes the
+ * heater low while the blower keeps the fixed postrun from that same pass. Defect: an arm in the first pass or at
+ * 499999 us, a heater write before the blower, a missing lease or deadline, or a thermostat stop that leaves the
+ * element high or loses the postrun. Why no stronger test: this runs the real owner decision into the real driver over
+ * a recording GPIO stub; only the physical relay and airflow are beyond the host.
  */
 static void test_prerun_500ms_real_apply(void)
 {
@@ -179,6 +183,20 @@ static void test_prerun_500ms_real_apply(void)
     CHECK(blower_on >= 0 && blower_on < heater_on);
     CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
     CHECK(st.lease.valid);
+    /* The arm effect carries the 100 ms lease and its absolute deadline, so the driver records both. */
+    CHECK(fx.heater_lease && fx.heater_lease_us == 100000u);
+    CHECK(fx.heater_deadline_us == now + 100000u);
+
+    /* A thermostat stop must not delay the heater-off effect, and it anchors the fixed postrun at this pass. */
+    st.thermostat.heat_on = false;
+    st.thermostat.last_off_us = now;
+    breath_owner_step(&st, &in, now + 1000u, &fx);
+    CHECK(fx.heater_set && !fx.heater_on);
+    CHECK(fx.blower_set && fx.blower_on);
+    CHECK(breath_outputs_apply(&fx, now + 1000u, NULL) == ESP_OK);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
+    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 1);
+    CHECK(st.postrun_active && st.postrun_start_us == now + 1000u);
 }
 
 /**
@@ -400,15 +418,20 @@ static void test_apply_failure_keeps_postrun(void)
 
 /*
  * Contract: the applied write order protects the element. A pass that starts the blower and the heater writes the
- * blower high first, and a pass that stops both writes the heater low first. Defect: a heater-on write before the
- * blower write, or a blower-off write that lands before the heater-off write. Why no stronger test: the prerun test
- * checks the order of one first pass through the owner, and only this test drives the two effect combinations that
- * the owner rarely produces.
+ * blower high first, and a pass that stops both writes the heater low before the blower and writes both. Defect: a
+ * heater-on write before the blower write, or a shutdown pass that skips the heater-off write and leaves the element
+ * high while the blower stops. Why no stronger test: the prerun test checks the order of one first pass through the
+ * owner, and only this test drives the two effect combinations that the owner rarely produces.
  */
 static void test_write_order(void)
 {
     breath_effects_t fx;
     uint64_t now = 2000000u;
+    int blower_on;  /* First blower-on write. */
+    int heater_on;  /* First heater-on write. */
+    int mark;       /* Log position where the shutdown pass starts. */
+    int blower_off; /* First blower-off write of the shutdown pass. */
+    int heater_off; /* First heater-off write of the shutdown pass. */
 
     /* Both on: the blower precedes the heater. */
     outputs_reset();
@@ -426,22 +449,30 @@ static void test_write_order(void)
     CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
     CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 1);
     CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 1);
-    CHECK(fake_gpio_first(BREATH_PIN_BLOWER, 1) < fake_gpio_first(BREATH_PIN_HEATER, 1));
+    blower_on = fake_gpio_first(BREATH_PIN_BLOWER, 1);
+    heater_on = fake_gpio_first(BREATH_PIN_HEATER, 1);
+    CHECK(blower_on >= 0 && heater_on >= 0);
+    CHECK(blower_on < heater_on);
 
-    /* Both off: the heater goes low before the blower. */
-    outputs_reset();
+    /* Both off from that running state: the heater goes low before the blower, and both writes happen. */
+    mark = fake_gpio_log_n;
     memset(&fx, 0, sizeof(fx));
     fx.blower_set = true;
     fx.blower_on = false;
     fx.heater_set = true;
     fx.heater_on = false;
-    CHECK(breath_outputs_apply(&fx, now, NULL) == ESP_OK);
-    CHECK(fake_gpio_first(BREATH_PIN_HEATER, 0) < fake_gpio_first(BREATH_PIN_BLOWER, 0));
+    CHECK(breath_outputs_apply(&fx, now + 1000u, NULL) == ESP_OK);
+    heater_off = fake_gpio_first_from(mark, BREATH_PIN_HEATER, 0);
+    blower_off = fake_gpio_first_from(mark, BREATH_PIN_BLOWER, 0);
+    CHECK(heater_off >= 0);
+    CHECK(blower_off >= 0);
+    CHECK(heater_off < blower_off);
+    CHECK(fake_gpio_levels[BREATH_PIN_HEATER] == 0);
+    CHECK(fake_gpio_levels[BREATH_PIN_BLOWER] == 0);
 }
 
 int main(void)
 {
-    RUN(test_prerun_500ms_real_apply);
     RUN(test_prerun_500ms_real_apply);
     RUN(test_interrupt_stale_at_100ms);
     RUN(test_lease_expiry_late_arm_refused);

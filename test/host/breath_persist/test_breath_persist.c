@@ -5,18 +5,18 @@
 /*
  * Host tests for the filter codec of products/breath/main/breath_persist.c.
  *
- * Contract under test: system contract 7.2 and section 11 Slice D. The filter record is the only persisted heater
- * record: an explicit 25-byte little-endian layout with schema version, generation, lifetime seconds, replacement
- * baseline, and CRC-32. The suite covers the byte layout, the record cap, version/length/checksum rejection,
- * usage accounting (used = lifetime - baseline, clamped), 64-bit counters, and the 900 s checkpoint gate.
+ * Contract under test: system contract 7.2 and section 11 Slice D. The filter record is an explicit 25-byte
+ * little-endian layout with schema version, generation, lifetime seconds, replacement baseline, and CRC-32. The suite
+ * covers version, length, and checksum rejection, usage accounting (used = lifetime - baseline, clamped), 64-bit
+ * counters, and the 900 s commit gate. The stored bytes and the NVS adapter run in test_breath_filter.c.
  *
- * Defect it detects: a decoder that accepts a stale schema, a truncated record, or a damaged byte; a used-hours
- * figure that silently becomes zero or wraps after a large lifetime; a gate that writes on every blower
- * transition, more often than once per 900 s, or never after a 64-bit wrap.
+ * Defect it detects: a decoder that accepts a stale schema, a truncated record, or a damaged byte; a used-seconds
+ * figure that silently becomes zero or wraps after a large lifetime; a gate that writes on every blower transition,
+ * more often than once per 900 s, or never after a 64-bit wrap.
  *
- * Why no stronger test covers it: NVS, flash endurance, and power-loss timing cannot be exercised from the host.
- * This suite proves the bytes the synchronous store writes and reads; the save/load and owner rules run in
- * test_breath_filter.c, and real NVS wear remains a device check.
+ * Why no stronger test covers it: NVS, flash endurance, and power-loss timing cannot be exercised from the host. The
+ * save/load rules and the byte-exact golden record run in test_breath_filter.c over the NVS stub; real NVS wear
+ * remains a device check.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -41,38 +41,6 @@ static breath_filter_record_t filter_record(uint64_t lifetime_s, uint64_t baseli
         .baseline_s = baseline_s,
     };
     return r;
-}
-
-/**
- * Contract: the encoder writes schema version 1 at byte 0, generation little endian at bytes 1 to 4, lifetime at
- * bytes 5 to 12, and baseline at bytes 13 to 20; the decoder returns those same fields. Defect: a persisted-format
- * version change, a field order change, or a decoder that rejects what the encoder writes. Why no stronger test:
- * the codec is pure and this suite drives it directly; the stored bytes and the NVS adapter are covered in
- * test_breath_filter.c, and flash behavior cannot be exercised on the host.
- */
-static void test_filter_golden_and_roundtrip(void)
-{
-    breath_filter_record_t r = filter_record(7200u, 3600u); /**< Record: one hour used. */
-    breath_filter_record_t d;                               /**< Decoded record. */
-    uint8_t b[64];                                          /**< Encoded bytes. */
-    size_t n;                                               /**< Encoded length. */
-
-    n = breath_filter_encode(&r, b, sizeof(b));
-    CHECK(n == 25);
-    CHECK(n <= BREATH_RECORD_FILTER_MAX);
-    /* Explicit little-endian layout, independent of struct padding. */
-    CHECK(b[0] == 1);                                /* Persisted schema version 1. */
-    CHECK(b[1] == 7 && b[2] == 0 && b[3] == 0 && b[4] == 0);
-    CHECK(b[5] == 0x20 && b[6] == 0x1C);             /* 7200 s. */
-    CHECK(b[13] == 0x10 && b[14] == 0x0E);           /* 3600 s. */
-    memset(&d, 0, sizeof(d));
-    CHECK(breath_filter_decode(b, n, &d) == BREATH_DECODE_OK);
-    CHECK(d.version == 1 && d.generation == 7);
-    CHECK(d.lifetime_s == 7200u && d.baseline_s == 3600u);
-    CHECK(d.used_s == 3600u);
-    /* 0.1 h display resolution: one hour used is ten display units. */
-    CHECK(d.used_s / 360u == 10u);
-    CHECK(breath_filter_encode(&r, b, 24) == 0); /* No short buffer. */
 }
 
 static void test_filter_rejects(void)
@@ -151,7 +119,6 @@ static void test_commit_rate(void)
 
 int main(void)
 {
-    RUN(test_filter_golden_and_roundtrip);
     RUN(test_filter_rejects);
     RUN(test_filter_accounting_and_wrap);
     RUN(test_commit_rate);

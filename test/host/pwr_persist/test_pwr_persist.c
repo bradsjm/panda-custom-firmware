@@ -2,12 +2,27 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Host tests for pwr_persist.c and the pure post-command decisions of pwr_control_logic.c: record codecs,
- * relay_last scheduling (off first, on after 5 s, retries every 5 s, stale generations), the G18 failure and
- * reboot expectation, safe-mode and init-failure silence, the lockout write order and generation races, the
- * energy checkpoint rules (60 s, 10 Wh, 30 min, throttling, OTA, reset, unreadable record, monotonic reboot),
- * and the result of a command whose off write, energy reset, or settings save fails. Time is generated, never
- * slept. The simulator calls the two pure result decisions so these checks fail when the product rule changes. */
+/* Host tests for pwr_persist.c and the pure post-command decisions of pwr_control_logic.c.
+ *
+ * Contract: the trip record is the documented 18-byte little-endian blob with its CRC and a fixed version; relay_last
+ * is written off at once and on after five seconds, retries every five seconds, and a stale generation never lands;
+ * safe mode and a failed start write nothing; the lockout record is written before relay_last and its generation
+ * outranks a stale retry; the energy checkpoint writes at 60 s with a 10 Wh delta or at 30 min with any delta, attempts
+ * at most once per minute even after a failure, writes both records once per OTA gate, keeps an unreadable record
+ * unreadable, resets atomically through the scheduler, and never decreases across a reboot; one deferred-write
+ * scheduler serializes the named keys; and a command whose off write, energy reset, or settings save fails reports 503
+ * PERSIST_FAILED. Time is generated, never slept.
+ *
+ * Defects these tests catch: a coupled codec change that makes stored lockouts unreadable, an off write delayed by the
+ * on interval or answered before flash, a retry storm or a dropped retry, a lockout written after relay_last, a stale
+ * completion that erases or resurrects a newer generation, a checkpoint that skips its threshold, reports unwritten
+ * energy as committed, or resets without a successful write, a second energy writer outside the scheduler, a reset that
+ * loses the energy counted while its write waited, a reboot that lowers the reported total, and a failed command
+ * reported as success.
+ *
+ * Why no stronger test covers it: the NVS adapter, the owner task, and the meter UART need ESP-IDF; these pure
+ * schedulers and decisions are the whole layer they share. The shipped owner path (settings store, command result,
+ * relay write order, OTA gate, Touch reset) runs against host stubs in test/host/pwr_control/test_pwr_owner.c. */
 #include <string.h>
 
 #include "pwr_persist.h"
@@ -24,8 +39,8 @@ static pwr_trip_record_t sample_rec(void)
 /* Contract: the owner flushes a successful relay change before it reports, and a failed off write, energy
  * reset, or settings save turns a successful command into 503 PERSIST_FAILED. A failed on write is not an
  * error. Defect it catches: dropping the post-apply result rule, or flushing after the result (the off write
- * then reports 200 while the record still says on). Why no stronger test covers it: the owner task in
- * pwr_control.c needs FreeRTOS and NVS, so the host suites exercise these two pure decisions directly. */
+ * then reports 200 while the record still says on). Why no stronger test covers it: the two decisions are the whole
+ * rule, and the shipped owner that acts on them runs against host stubs in test/host/pwr_control/test_pwr_owner.c. */
 static void test_command_result_rules(void)
 {
     pwr_result_t ok = {200, PWR_REASON_OK};      /* Literal inputs, not built by the code under test. */
@@ -55,26 +70,41 @@ static void test_command_result_rules(void)
     CHECK(pwr_command_final_result(ok, &fx, true, true, true).status == 200);
 }
 
+/* Contract: the lockout record is exactly the documented 18-byte little-endian layout with its CRC, so a record
+ * written by an older build still decodes. The expected bytes are literal, including the CRC, so a changed layout,
+ * magic, version, field order, or CRC polynomial fails even when the encoder and decoder change together.
+ * Defect it catches: a coupled codec change, which would pass a round trip while every stored lockout became unreadable
+ * (fail closed: the relay would stay off until an explicit on). Why no stronger test covers it: the blob is the whole
+ * durable format. */
 static void test_trip_blob_roundtrip_and_golden(void)
 {
+    /* generation 7, P2, A, 8123 milli, 5678 s; CRC-16/CCITT-FALSE over the first 16 bytes = 0x581F. */
+    static const uint8_t golden[PWR_TRIP_BLOB_LEN] = {
+        0x54, 0x01, 0x07, 0x00, 0x00, 0x00, 0x03, 0x02, 0xBB, 0x1F, 0x00, 0x00, 0x2E, 0x16, 0x00, 0x00,
+        0x1F, 0x58,
+    };
+    /* generation 0xFFFFFFFF, P2, A, -1500 milli, 0xFFFFFFFF s; CRC over the same fields = 0x8E31. */
+    static const uint8_t golden_wide[PWR_TRIP_BLOB_LEN] = {
+        0x54, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x02, 0x24, 0xFA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0x31, 0x8E,
+    };
     pwr_trip_record_t r = sample_rec(), d;
     uint8_t b[PWR_TRIP_BLOB_LEN];
+
     pwr_trip_encode(&r, b);
-    /* Explicit little-endian layout, independent of struct padding. */
-    CHECK(b[0] == 0x54 && b[1] == 0x01);
-    CHECK(b[2] == 7 && b[3] == 0 && b[4] == 0 && b[5] == 0);
-    CHECK(b[6] == PWR_CHECK_P2 && b[7] == PWR_UNIT_A);
-    CHECK(b[8] == (8123 & 0xFF) && b[9] == (8123 >> 8) && b[10] == 0 && b[11] == 0);
-    CHECK(b[12] == (5678 & 0xFF) && b[13] == (5678 >> 8) && b[14] == 0 && b[15] == 0);
-    CHECK(sizeof(b) == 18);
+    CHECK(memcmp(b, golden, sizeof(golden)) == 0);
     memset(&d, 0, sizeof(d));
-    CHECK(pwr_trip_decode(b, sizeof(b), &d) == PWR_REC_OK);
-    CHECK(memcmp(&d, &r, sizeof(d)) == 0);
+    CHECK(pwr_trip_decode(golden, sizeof(golden), &d) == PWR_REC_OK);
+    CHECK(d.generation == 7 && d.check == PWR_CHECK_P2 && d.unit == PWR_UNIT_A && d.value_milli == 8123 &&
+          d.uptime_s == 5678);
     r.value_milli = -1500;
     r.generation = 0xFFFFFFFFu;
     r.uptime_s = 0xFFFFFFFFu;
     pwr_trip_encode(&r, b);
-    CHECK(pwr_trip_decode(b, sizeof(b), &d) == PWR_REC_OK && d.value_milli == -1500 && d.generation == 0xFFFFFFFFu);
+    CHECK(memcmp(b, golden_wide, sizeof(golden_wide)) == 0);
+    memset(&d, 0, sizeof(d));
+    CHECK(pwr_trip_decode(golden_wide, sizeof(golden_wide), &d) == PWR_REC_OK);
+    CHECK(d.value_milli == -1500 && d.generation == 0xFFFFFFFFu && d.uptime_s == 0xFFFFFFFFu);
 }
 
 static void test_trip_blob_rejects(void)
@@ -123,6 +153,11 @@ static void test_trip_blob_rejects(void)
     CHECK(pwr_trip_decode(m, sizeof(m), &d) == PWR_REC_ERROR);
 }
 
+/* Contract: the one-byte relay_last record decodes only 0 and 1; a missing key, a blank value, or any other byte is
+ * reported as such. Defect it catches: a decoder that treats an unknown byte as on (which would restore the relay on
+ * after a corrupt record) or as missing (which would hide a readable but damaged key). Why no stronger test covers it:
+ * the boot policy over every record state is the control suite's matrix, which supplies these decoded states; this case
+ * pins the decoder's own mapping. */
 static void test_relay_last_decode(void)
 {
     uint8_t v;
@@ -146,35 +181,37 @@ static void boot_plain(sim_t *s, pwr_relay_boot_t mode)
     sim_boot(s, false, false);
 }
 
-static void test_relay_missing_and_unreadable_are_off(void)
-{
-    sim_t s;
-    sim_new(&s);
-    boot_plain(&s, PWR_BOOT_LAST);
-    CHECK(!s.gpio_relay && !s.l.relay);          /* Missing relay_last: off. */
-    sim_new(&s);
-    s.nvs.relay_error = true;
-    boot_plain(&s, PWR_BOOT_LAST);
-    CHECK(!s.gpio_relay);                        /* Unreadable relay_last: off. */
-}
-
-/* Contract: an off command commits relay_last before it reports, so a 200 never leaves the record saying on.
- * Defect it catches: flushing the due writes after the result, or dropping the flush decision. The simulator
- * snapshots the record at the result boundary, so the later owner flush cannot hide the defect.
- * Why no stronger test covers it: the owner task in pwr_control.c needs FreeRTOS and NVS. */
-static void test_off_written_before_result_and_gpio_first(void)
+/* Contract: an off relay change is due at once and the commit-first decision reports true for it, so the owner can
+ * write relay_last before it answers 200. Defect it catches: an off write scheduled with the five-second on delay, or
+ * a commit-first rule that does not fire, which would let a 200 leave the record saying on.
+ * Why no stronger test covers it: the owner task needs FreeRTOS and NVS, so the shipped ordering runs in
+ * test/host/pwr_control/test_pwr_owner.c; this case covers the schedule and the decision the owner acts on. */
+static void test_off_write_is_due_before_the_result(void)
 {
     sim_t s;
     pwr_result_t r;
+    pwr_write_plan_t plan;
+    pwr_command_t c;
+    pwr_effects_t fx;
     sim_new(&s);
     s.nvs.relay_present = true; s.nvs.relay_val = true;
     s.cfg.protect.meter_fail_off = false;   /* The 30 s tick loop is below the P8 delay only when P8 is off. */
     boot_plain(&s, PWR_BOOT_LAST);
     CHECK(s.gpio_relay);
-    r = sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0);
-    CHECK(r.status == 200);
+    /* One logic call and its schedule, before any flush: this is the state the owner's result decision reads. */
+    memset(&c, 0, sizeof(c));
+    memset(&fx, 0, sizeof(fx));
+    c.kind = PWR_CMD_RELAY_SET;
+    c.source = PWR_SRC_WEB;
+    c.observed_trip_generation = s.l.admission_epoch;
+    r = pwr_logic_command(&s.l, &c, s.now, &fx);
+    CHECK(r.status == 200 && fx.persist_relay && !fx.relay_on);
+    sim_apply(&s, &fx);
     CHECK(!s.gpio_relay && s.relay_off_events == 1);
-    CHECK(s.relay_present_at_result && !s.relay_val_at_result && s.writes_relay_at_result == 1); /* Committed first. */
+    CHECK(pwr_command_commit_first(r, &fx));                            /* The owner flushes before it reports. */
+    plan = pwr_persist_due(&s.ps, s.now, false);                        /* Due at the command instant, not after 5 s. */
+    CHECK(plan.kind == PWR_WRITE_RELAY_LAST && !plan.relay_on);
+    sim_flush(&s, s.l.ota);
     CHECK(s.nvs.relay_present && !s.nvs.relay_val && s.writes_relay == 1);
     CHECK(pwr_persist_relay_ok(&s.ps));
     CHECK(pwr_persist_due(&s.ps, s.now + US(100), false).kind == PWR_WRITE_NONE);
@@ -467,6 +504,11 @@ static void test_energy_checkpoint_boundaries(void)
     CHECK(pwr_persist_due(&s.ps, t0 + US(30), false).kind == PWR_WRITE_NONE);
 }
 
+/* Contract: a successful checkpoint advances the reported total and restarts the 60 s clock, so the next write needs
+ * another full minute even when the delta is large. Defect it catches: a success that updates the record but not the
+ * reported value (the next delta is computed from a stale base) or one that leaves the clock alone (a write every
+ * check). Why no stronger test covers it: test_energy_checkpoint_boundaries covers the due rule alone; this case runs
+ * the scheduler's success path through the simulator's flush. */
 static void test_energy_success_updates_reported_and_clock(void)
 {
     sim_t s;
@@ -486,7 +528,15 @@ static void test_energy_success_updates_reported_and_clock(void)
     CHECK(s.writes_energy == 2 && s.nvs.energy_mwh == 40000);
 }
 
-static void test_energy_failed_write_throttled_to_once_per_minute(void)
+/* Contract: a failed energy checkpoint retries at the 60 s minimum interval. The first attempt is at the literal 60 s,
+ * no intervening 1 s check attempts again, the next attempt is at exactly 120 s, and an hour of failing checks attempts
+ * once per minute (3660 / 60 = 61) while the reported total stays at the last committed value; the first attempt after
+ * the flash recovers commits the pending total. Every interval and count is a literal.
+ * Defect it catches: a retry storm that attempts on every check, a skipped or longer retry that loses an hour of
+ * attempts, a failed write reported as committed, and a recovery that does not commit. Why no stronger test covers it:
+ * this is the whole retry rule of the scheduler; the owner that polls it runs in
+ * test/host/pwr_control/test_pwr_owner.c. */
+static void test_energy_failed_write_throttle_and_recovery(void)
 {
     sim_t s;
     int64_t t0;
@@ -494,47 +544,37 @@ static void test_energy_failed_write_throttled_to_once_per_minute(void)
     t0 = s.now;
     pwr_persist_energy_update(&s.ps, 1000 + 50000);
     s.fail_energy = true;
-    /* One hour of 1 s checks with a failing flash: the reported value never moves and attempts stay <= 1 per minute. */
-    for (int t = 60; t <= 3660; t++) {
+    s.now = t0 + US(60);
+    sim_flush(&s, false);
+    CHECK(s.energy_attempts == 1);                      /* The first attempt at the 60 s minimum. */
+    for (int i = 1; i < 60; i++) { s.now = t0 + US(60 + i); sim_flush(&s, false); }
+    CHECK(s.energy_attempts == 1);                      /* Next 1 s checks: no flash attempt. */
+    s.now = t0 + US(120);
+    sim_flush(&s, false);
+    CHECK(s.energy_attempts == 2);                      /* Exactly one minute after the failed attempt. */
+    for (int t = 121; t <= 3660; t++) {
         s.now = t0 + US(t);
         sim_flush(&s, false);
     }
+    CHECK(s.energy_attempts == 61);                     /* One attempt per minute over the hour. */
     CHECK(s.ps.energy_reported_mwh == 1000);            /* Failed writes keep the old reported total. */
-    /* Contract: a failing checkpoint retries at the 60 s minimum interval, so an hour of 1 s checks gives
-     * exactly one attempt per minute. Defect it catches: a skipped retry or a longer interval, which the old
-     * 55..61 range accepted. Why no stronger test covers it: test_energy_attempt_throttle_between_checks
-     * checks only the first interval, not the accumulated hour. 3660 / 60 = 61. */
-    CHECK(s.energy_attempts == 61);
-    {
-        int before = s.energy_attempts;
-        s.fail_energy = false;
-        s.now = t0 + US(3660) + US(60);
-        sim_flush(&s, false);
-        CHECK(s.energy_attempts == before + 1 && s.ps.energy_reported_mwh == 51000 && s.nvs.energy_mwh == 51000);
-    }
+    s.fail_energy = false;
+    s.now = t0 + US(3660) + US(60);
+    sim_flush(&s, false);
+    CHECK(s.energy_attempts == 62 && s.ps.energy_reported_mwh == 51000 && s.nvs.energy_mwh == 51000);
 }
 
-static void test_energy_attempt_throttle_between_checks(void)
-{
-    sim_t s;
-    int64_t t0;
-    energy_boot(&s, 0);
-    t0 = s.now;
-    pwr_persist_energy_update(&s.ps, 20000);
-    s.fail_energy = true;
-    s.now = t0 + US(60);
-    sim_flush(&s, false);
-    CHECK(s.energy_attempts == 1);
-    for (int i = 1; i < 60; i++) { s.now = t0 + US(60 + i); sim_flush(&s, false); }
-    CHECK(s.energy_attempts == 1);                     /* Next 1 s checks: no flash attempt. */
-    s.now = t0 + US(120);
-    sim_flush(&s, false);
-    CHECK(s.energy_attempts == 2);
-}
-
+/* Contract: one OTA gate writes each checkpoint at most once: the relay and energy records are attempted at the gate,
+ * a later due check while the gate is held writes nothing more, a new gate arms the extra write again, and when those
+ * attempts fail each is made once per gate without advancing the reported energy.
+ * Defect it catches: a checkpoint repeated on every due check during an upload (which holds the upload up), a new gate
+ * that never writes, and a failed checkpoint reported as committed.
+ * Why no stronger test covers it: the owner's gate is device-only; this case covers the persistence plans it starts,
+ * and test_pwr_owner.c (test_owner_ota_gate_survives_checkpoint_failure) covers the gate decision on those failures. */
 static void test_energy_ota_checkpoint_once(void)
 {
     sim_t s;
+    sim_t f;
     pwr_write_plan_t p;
     energy_boot(&s, 100);
     s.cfg.relay_boot = PWR_BOOT_OFF;
@@ -549,21 +589,18 @@ static void test_energy_ota_checkpoint_once(void)
     pwr_persist_ota_begin(&s.ps, false, s.now + US(100));   /* A new gate (after a failed upload) arms it again. */
     p = pwr_persist_due(&s.ps, s.now + US(100), true);
     CHECK(p.kind == PWR_WRITE_RELAY_LAST);
-}
-
-static void test_ota_checkpoint_failure_does_not_block(void)
-{
-    sim_t s;
-    energy_boot(&s, 0);
-    pwr_persist_energy_update(&s.ps, 50);
-    s.fail_energy = true;
-    s.fail_relay = true;
-    pwr_persist_ota_begin(&s.ps, true, s.now);
-    sim_flush(&s, true);
-    CHECK(s.energy_attempts == 1 && s.relay_attempts == 1);     /* One attempt each; the gate goes on. */
-    sim_flush(&s, true);
-    CHECK(s.energy_attempts == 1);                              /* No immediate repeat. */
-    CHECK(s.ps.energy_reported_mwh == 0);
+    /* A failing gate that records relay on: the on record is written at once (not after the 5 s on delay), one
+     * attempt per record, no immediate repeat, and no reported energy. */
+    energy_boot(&f, 0);
+    pwr_persist_energy_update(&f.ps, 50);
+    f.fail_energy = true;
+    f.fail_relay = true;
+    pwr_persist_ota_begin(&f.ps, true, f.now);
+    sim_flush(&f, true);
+    CHECK(f.energy_attempts == 1 && f.relay_attempts == 1);
+    sim_flush(&f, true);
+    CHECK(f.energy_attempts == 1 && f.relay_attempts == 1);      /* No immediate repeat. */
+    CHECK(f.ps.energy_reported_mwh == 0 && f.nvs.energy_mwh == 0); /* A failed write is not reported as committed. */
 }
 
 static void test_energy_unreadable_record(void)
@@ -645,7 +682,8 @@ static void test_energy_reset_atomic_and_failure(void)
  * Defect it catches: a reset written by a second direct writer instead of the scheduler, a failed reset that is
  * dropped instead of retried, or an arm that queues behind a relay write and misses the command result. Why no
  * stronger test covers it: the atomic reset test proves one-shot success and failure, but only the scheduler
- * order and the retry timing prove the single-writer path; the owner task itself stays device-only. */
+ * order and the retry timing prove the single-writer path; the shipped owner that runs this scheduler is covered by
+ * test/host/pwr_control/test_pwr_owner.c. */
 static void test_energy_reset_scheduler_single_writer(void)
 {
     sim_t s;
@@ -672,13 +710,15 @@ static void test_energy_reset_scheduler_single_writer(void)
     }
     CHECK(pwr_persist_energy_reset_pending(&s.ps));
     CHECK(pwr_persist_due(&s.ps, s.now, false).kind == PWR_WRITE_NONE);
-    plan = pwr_persist_due(&s.ps, s.now + PWR_PERSIST_RETRY_US, false);
+    CHECK(pwr_persist_due(&s.ps, s.now + 4999999, false).kind == PWR_WRITE_NONE); /* One microsecond early. */
+    plan = pwr_persist_due(&s.ps, s.now + 5000000, false);                         /* Literal five-second retry. */
     CHECK(plan.kind == PWR_WRITE_ENERGY_RESET);
-    /* A second arm while pending replaces the backoff: the write is due at once. */
-    pwr_persist_energy_reset(&s.ps, s.now + PWR_PERSIST_RETRY_US);
-    CHECK(pwr_persist_due(&s.ps, s.now + PWR_PERSIST_RETRY_US, false).kind == PWR_WRITE_ENERGY_RESET);
+    /* A re-arm while the original retry deadline is still ahead replaces it with that new deadline. */
+    pwr_persist_energy_reset(&s.ps, s.now + 1000000);
+    CHECK(pwr_persist_due(&s.ps, s.now + 999999, false).kind == PWR_WRITE_NONE);
+    CHECK(pwr_persist_due(&s.ps, s.now + 1000000, false).kind == PWR_WRITE_ENERGY_RESET);
     s.fail_energy = false;
-    s.now += PWR_PERSIST_RETRY_US;
+    s.now += 1000000;
     sim_flush(&s, false);
     CHECK(!pwr_persist_energy_reset_pending(&s.ps) && s.ps.energy_reported_mwh == 0 && s.nvs.energy_mwh == 0);
 }
@@ -800,8 +840,7 @@ int main(void)
     RUN(test_trip_blob_roundtrip_and_golden);
     RUN(test_trip_blob_rejects);
     RUN(test_relay_last_decode);
-    RUN(test_relay_missing_and_unreadable_are_off);
-    RUN(test_off_written_before_result_and_gpio_first);
+    RUN(test_off_write_is_due_before_the_result);
     RUN(test_off_write_failure_retries_every_5s);
     RUN(test_g18_failed_off_write_then_reboot_restores_on);
     RUN(test_on_written_after_5s);
@@ -815,10 +854,8 @@ int main(void)
     RUN(test_trip_generation_races);
     RUN(test_energy_checkpoint_boundaries);
     RUN(test_energy_success_updates_reported_and_clock);
-    RUN(test_energy_failed_write_throttled_to_once_per_minute);
-    RUN(test_energy_attempt_throttle_between_checks);
+    RUN(test_energy_failed_write_throttle_and_recovery);
     RUN(test_energy_ota_checkpoint_once);
-    RUN(test_ota_checkpoint_failure_does_not_block);
     RUN(test_energy_unreadable_record);
     RUN(test_energy_reset_atomic_and_failure);
     RUN(test_touch_energy_reset_keeps_later_count);

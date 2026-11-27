@@ -164,23 +164,6 @@ static void test_sensor_validity_admission(void)
     pass(&st, &out, &chamber, &element, false);
     CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR);
     CHECK(!out.heat_allowed);
-
-    /* An invalid strap inhibits without a latch and refuses heat. */
-    breath_safety_init(&st, &out);
-    {
-        breath_safety_inputs_t in; /* Strap case inputs. */
-
-        memset(&in, 0, sizeof(in));
-        in.chamber = &element;
-        in.element = &element;
-        in.enabled = true;
-        in.strap_ok = false;
-        in.driver_ok = true;
-        in.owner_ok = true;
-        breath_safety_step_ex(&st, &in, 0u, &out);
-    }
-    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_STRAP);
-    CHECK(!out.heat_allowed);
 }
 
 /** Staleness latches stale while enabled and inhibits only while disabled. */
@@ -203,27 +186,6 @@ static void test_stale_boundary(void)
     pass(&st, &out, &chamber, &element, false);
     CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR);
     CHECK(!out.heat_allowed);
-}
-
-/** A cold table bound inhibits without a latch; the hot bound latches sensor_adc. */
-static void test_table_bounds(void)
-{
-    breath_safety_state_t st;
-    breath_safety_out_t out;
-    breath_sensor_view_t chamber = view(30.0, 20u);
-    breath_sensor_view_t element = view(30.0, 20u);
-
-    breath_safety_init(&st, &out);
-    chamber.table_range = BREATH_TABLE_COLD_BOUND;
-    pass(&st, &out, &chamber, &element, true);
-    CHECK(!st.latched && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR);
-    CHECK(!out.heat_allowed);
-
-    breath_safety_init(&st, &out);
-    chamber = view(30.0, 20u);
-    element.table_range = BREATH_TABLE_HOT_BOUND;
-    pass(&st, &out, &chamber, &element, true);
-    CHECK(st.latched && st.fault == BREATH_FAULT_SENSOR_ADC);
 }
 
 /*
@@ -256,7 +218,7 @@ static void test_heat_admission_causes(void)
     in.strap_ok = false;
     breath_safety_init(&st, &out);
     breath_safety_step_ex(&st, &in, 0u, &out);
-    CHECK(!out.heat_allowed && out.inhibit_code == BREATH_INHIBIT_CODE_STRAP && !st.latched);
+    CHECK(!out.heat_allowed && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_STRAP && !st.latched);
     in.strap_ok = true;
 
     in.ota_active = true;
@@ -268,7 +230,7 @@ static void test_heat_admission_causes(void)
     chamber.table_range = BREATH_TABLE_COLD_BOUND;
     breath_safety_init(&st, &out);
     breath_safety_step_ex(&st, &in, 0u, &out);
-    CHECK(!out.heat_allowed && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR && !st.latched);
+    CHECK(!out.heat_allowed && out.inhibit && out.inhibit_code == BREATH_INHIBIT_CODE_SENSOR && !st.latched);
     chamber.table_range = BREATH_TABLE_WITHIN;
 
     element.table_range = BREATH_TABLE_HOT_BOUND;
@@ -358,7 +320,6 @@ int main(void)
 {
     RUN(test_sensor_validity_admission);
     RUN(test_stale_boundary);
-    RUN(test_table_bounds);
     RUN(test_heat_admission_causes);
     RUN(test_readiness_and_ota);
     RUN(test_first_cause_and_clear);

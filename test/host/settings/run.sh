@@ -7,10 +7,33 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MAIN="$HERE/../../../components/pd_common"
+PRODUCTS="$HERE/../../../products"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
+# The firmware sets the cJSON nesting limit as a build property of each product. Read that value from the product build
+# files, so this suite compiles the parser with the same limit as the firmware instead of a copy of the number. The
+# suite fails when a product omits the property, when a product sets two different values, or when the products
+# disagree. A commented-out line does not count, because CMake ignores it too.
+LIMITS=""
+for product_cmake in "$PRODUCTS"/*/CMakeLists.txt; do
+    values="$(grep -vE '^[[:space:]]*#' "$product_cmake" 2>/dev/null | grep -oE -- '-DCJSON_NESTING_LIMIT=[0-9]+' | sed 's/.*=//' | sort -u || true)"
+    if [ -z "$values" ]; then
+        echo "settings suite: $product_cmake does not set CJSON_NESTING_LIMIT" >&2
+        exit 1
+    fi
+    if [ "$(printf '%s\n' "$values" | wc -l)" -ne 1 ]; then
+        echo "settings suite: $product_cmake sets CJSON_NESTING_LIMIT more than once: $(echo $values)" >&2
+        exit 1
+    fi
+    LIMITS="$LIMITS$values"$'\n'
+done
+LIMITS="$(printf '%s' "$LIMITS" | sort -u)"
+if [ "$(printf '%s\n' "$LIMITS" | wc -l)" -ne 1 ]; then
+    echo "settings suite: the products disagree on CJSON_NESTING_LIMIT: $(echo $LIMITS)" >&2
+    exit 1
+fi
 gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -DPD_FAMILY_LIGHT=1 -DCJSON_NESTING_LIMIT=16 -I"$HERE/stubs" -I"$HERE/vendor" -I"$MAIN" \
+    -DPD_FAMILY_LIGHT=1 "-DCJSON_NESTING_LIMIT=$LIMITS" -I"$HERE/stubs" -I"$HERE/vendor" -I"$MAIN" \
     "$HERE/test_settings.c" "$MAIN/pd_state.c" "$MAIN/pd_settings_codec.c" "$MAIN/pd_light_settings.c" "$MAIN/pd_light_names.c" "$MAIN/pd_printer_names.c" "$MAIN/pd_printer_settings.c" "$HERE/stubs/stubs.c" "$HERE/vendor/cJSON.c" \
     -lm -o "$OUT/test_settings"
 "$OUT/test_settings"

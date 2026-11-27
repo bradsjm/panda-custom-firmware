@@ -8,12 +8,13 @@
  *
  * Contract under test: the simplified owner of system contract 2 and 3. The owner starts in Auto and enabled. Auto
  * heats only with a live active print and five healthy seconds of fresh data. A mode request honors its enable
- * value. The heater arms only after 500 ms of applied blower and a valid lease. The blower runs for heat, for
+ * value. The heater arms only with a valid lease after the blower pre-run (the 500 ms boundary is asserted in
+ * test_breath_apply.c, test_prerun_500ms_real_apply). The blower runs for heat, for
  * filter demand, and for a fixed 60 s after the actual heater-off time. Faults are RAM only, hold their first
  * cause, and need Off before the next operation; Off clears them and keeps the selected mode and the running
  * postrun. There is no software thermal limit, no session cap, and no fault persistence.
  *
- * Defect it detects: an arm without the blower pre-run, a postrun that changes with temperature or does not
+ * Defect it detects: a postrun that changes with temperature or does not
  * anchor at the real heater-off time, an Off that loses the selected mode or fails to clear the latch, a mode
  * request that forces enabled, a printer hold that still heats, and a probe output command that still reaches the
  * owner.
@@ -133,47 +134,6 @@ static void apply(const breath_effects_t *fx, bool *heater, bool *blower)
     if (fx->blower_set) {
         *blower = fx->blower_on;
     }
-}
-
-/** Runs one pass up to the heater arm and checks the blower pre-run rule. */
-static void test_prerun(void)
-{
-    breath_owner_state_t st;
-    breath_owner_inputs_t in = inputs(25.0, 30.0);
-    breath_effects_t fx;
-    bool heater = false;
-    bool blower = false;
-    uint64_t now = 1000000u; /* Start at 1 s: zero is the blower-start sentinel. */
-
-    breath_owner_init(&st, now);
-    CHECK(st.selected == BREATH_MODE_AUTO && st.enabled);
-    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
-    breath_owner_step(&st, &in, now, &fx);
-    apply(&fx, &heater, &blower);
-    CHECK(blower);
-    CHECK(!heater);
-
-    now += 499999u;
-    breath_owner_step(&st, &in, now, &fx);
-    apply(&fx, &heater, &blower);
-    CHECK(!heater);
-    now += 1u;
-    breath_owner_step(&st, &in, now, &fx);
-    apply(&fx, &heater, &blower);
-    CHECK(heater);
-    CHECK(fx.heater_set && fx.heater_lease);
-    CHECK(fx.heater_deadline_us <= now + 100000u);
-    CHECK(fx.leds_set);
-    CHECK(st.lease.valid);
-
-    /* A thermostat stop must not delay the heater-off effect, and it anchors the fixed postrun at this pass. */
-    st.thermostat.heat_on = false;
-    st.thermostat.last_off_us = now;
-    breath_owner_step(&st, &in, now + 1000u, &fx);
-    apply(&fx, &heater, &blower);
-    CHECK(!heater);
-    CHECK(blower);
-    CHECK(st.postrun_active && st.postrun_start_us == now + 1000u);
 }
 
 /** A stalled owner loses the lease at 100 ms and the owner pass latches the lease fault. */
@@ -798,9 +758,12 @@ static void test_off_clears_ram_fault(void)
     CHECK(!heater);
 }
 
-/* Contract: a new enable is a new operation: the heater waits for a new 500 ms blower pre-run and the 2 s off
- * dwell. Defect: Off left the thermostat heat request set, so a re-enable reheated after only the pre-run. Why no
- * stronger test: this drives the owner Off path and the thermostat together; the real timer cannot run on the host. */
+/*
+ * Contract: a new enable is a new operation: the heater waits for the thermostat 2 s off dwell measured from the
+ * actual heater-off time and for a fresh 500 ms blower pre-run. Defect: a re-enable that reheats from the previous
+ * operation's dwell or from the previous blower start instead of restarting both. Why no stronger test: this drives
+ * the owner Off path, the thermostat, and the pre-run together; the real timer cannot run on the host.
+ */
 static void test_new_enable_requires_new_prerun(void)
 {
     breath_owner_state_t st;
@@ -808,6 +771,8 @@ static void test_new_enable_requires_new_prerun(void)
     breath_effects_t fx;
     bool heater = false;
     bool blower = false;
+    uint64_t off_us = 1600000u; /* Actual heater-off time of the first operation. */
+    uint64_t enable_us;         /* Re-enable time after the blower stopped. */
     uint64_t now = 1000000u;
 
     breath_owner_init(&st, now);
@@ -818,22 +783,42 @@ static void test_new_enable_requires_new_prerun(void)
     apply(&fx, &heater, &blower);
     CHECK(heater);
 
-    breath_owner_set_mode(&st, BREATH_MODE_OFF, false, false, 1600000u);
-    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, 1600000u);
+    /* A re-enable keeps the 2 s dwell that runs from the actual heater-off time. */
+    breath_owner_set_mode(&st, BREATH_MODE_OFF, false, false, off_us);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, off_us);
     CHECK(st.enabled && st.selected == BREATH_MODE_ON);
-    breath_owner_step(&st, &in, 1600000u, &fx);
+    breath_owner_step(&st, &in, off_us, &fx);
     apply(&fx, &heater, &blower);
     CHECK(blower && !heater);
-    breath_owner_step(&st, &in, 2099999u, &fx);
+    breath_owner_step(&st, &in, off_us + 499999u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater); /* The pre-run is not complete yet. */
+    breath_owner_step(&st, &in, off_us + 500000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater); /* The pre-run is done, but the thermostat still needs 2 s off. */
+    breath_owner_step(&st, &in, off_us + 1999999u, &fx);
     apply(&fx, &heater, &blower);
     CHECK(!heater);
-    breath_owner_step(&st, &in, 2100000u, &fx);
+    breath_owner_step(&st, &in, off_us + 2000000u, &fx);
     apply(&fx, &heater, &blower);
-    CHECK(!heater); /* The 500 ms pre-run is done, but the thermostat still needs 2 s off. */
-    breath_owner_step(&st, &in, 3599999u, &fx);
+    CHECK(heater);
+
+    /* Off at 3.7 s: the blower runs the fixed 60 s postrun from the heater-off time and then stops. */
+    breath_owner_set_mode(&st, BREATH_MODE_OFF, false, false, 3700000u);
+    breath_owner_step(&st, &in, 3700000u + 60000000u, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(!heater && !blower);
+
+    /* With the dwell long past and the blower stopped, only a fresh pre-run can hold the heater off. */
+    enable_us = 70000000u;
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, enable_us);
+    breath_owner_step(&st, &in, enable_us, &fx);
+    apply(&fx, &heater, &blower);
+    CHECK(blower && !heater);
+    breath_owner_step(&st, &in, enable_us + 499999u, &fx);
     apply(&fx, &heater, &blower);
     CHECK(!heater);
-    breath_owner_step(&st, &in, 3600000u, &fx);
+    breath_owner_step(&st, &in, enable_us + 500000u, &fx);
     apply(&fx, &heater, &blower);
     CHECK(heater);
 }
@@ -1307,9 +1292,6 @@ static void test_batch_check_accepts_dry_start(void)
     CHECK(st.policy.dry_running);
 }
 
-/* Contract: the first refused request stops the batch, so neither an earlier nor a later member is applied. Defect:
- * a refusal after a partial apply left the other requests applied to the live state. Why no stronger test: the
- * drying refusal itself is covered by the outside-Dry test; this covers its position in a batch. */
 /*
  * Contract: a drying start outside Dry mode is a conflict that changes neither the live state nor the scratch copy.
  * Defect: a start accepted in Auto or On that runs a drying timer the operator never selected, or a refusal that
@@ -1350,6 +1332,13 @@ static void test_batch_check_refuses_dry_start_outside_dry(void)
     CHECK(memcmp(&st, &before, sizeof(st)) == 0);
 }
 
+/*
+ * Contract: the first refused request stops the batch, so the requests after it never reach the candidate state and
+ * the live state stays unchanged. Defect: a refusal that lets the remaining requests run on the candidate, so the
+ * caller commits a partially applied change. Why no stronger test: the drying refusal itself is covered by the
+ * outside-Dry test; this covers its position in a batch, and only the candidate can show a request after the
+ * refusal.
+ */
 static void test_batch_check_stops_at_first_refusal(void)
 {
     breath_owner_state_t st;              /* Owner state under test. */
@@ -1359,6 +1348,7 @@ static void test_batch_check_stops_at_first_refusal(void)
     breath_settings_t settings = in.settings;      /* Candidate settings. */
     breath_request_t requests[3];         /* Enable, a refused drying start, and a drying stop. */
     breath_result_t result;               /* Check result. */
+    uint64_t dry_end = 4600000000ull;     /* Candidate drying deadline that the stop would clear. */
     uint64_t now = 1000000u;              /* Fixed time. */
 
     memset(requests, 0, sizeof(requests));
@@ -1369,6 +1359,7 @@ static void test_batch_check_stops_at_first_refusal(void)
     breath_owner_init(&st, now);
     st.enabled = false;
     st.policy.dry_running = true;
+    st.policy.dry_end_us = dry_end;
     before = st;
 
     result = breath_owner_batch_check(&st, &scratch, requests, 3u, &settings, now);
@@ -1377,6 +1368,11 @@ static void test_batch_check_stops_at_first_refusal(void)
     CHECK(memcmp(&st, &before, sizeof(st)) == 0);
     CHECK(!st.enabled);           /* The enable before the refusal did not reach the live state. */
     CHECK(st.policy.dry_running); /* The drying stop after the refusal did not run. */
+    /* The candidate holds the enable that ran before the refusal, and it still holds the drying deadline, so the
+     * stop after the refusal did not run on it. */
+    CHECK(scratch.enabled);
+    CHECK(scratch.policy.dry_running);
+    CHECK(scratch.policy.dry_end_us == dry_end);
 }
 
 /*
@@ -1556,7 +1552,6 @@ static void test_admission_refusal_is_visible_hold(void)
 
 int main(void)
 {
-    RUN(test_prerun);
     RUN(test_heat_envelope_causes);
     RUN(test_stalled_lease);
     RUN(test_isr_record);

@@ -6,13 +6,14 @@
  * Host tests of the Breath native state, fault, and history serializers (findings U-1, U-2, U-3, U-4).
  *
  * Contract: UI contract 2.0 (the heater and printer state members), 4.2 (one history page: degrees, null for an
- * invalid second, next is the last included sequence), system contract 5 (the printer view copies the shared
- * snapshot, and Auto needs a live print with confirmed material), 7 and 8, and ui/src/api/types.ts (HeaterSnap,
- * HeaterPrinter, HeaterHistory).
+ * invalid second, next is the last included sequence), 7.4 (boot_id plus the faults list, with one FaultEntry per
+ * recorded fault), system contract 5 (the printer view copies the shared snapshot, and Auto needs a live print with
+ * confirmed material), 7 and 8, and ui/src/api/types.ts (HeaterSnap, HeaterPrinter, HeaterHistory, FaultEntry).
  * Defect: before this fix the extension state hook added nothing, so GET /api/state had no
- * heater or printer member and the UI resolved the device as unsupported (U-1). The history route sent deci-degrees
- * with the -32768 sentinel (U-3) and next one past the last included point (U-4). The printer adapter dropped the
- * shared tray, material, chamber, and field records, so Auto could not see a confirmed material and never heated.
+ * heater or printer member and the UI resolved the device as unsupported (U-1). The fault route reported a
+ * fault-free boot as a load failure instead of a valid empty list (U-2). The history route sent deci-degrees with the
+ * -32768 sentinel (U-3) and next one past the last included point (U-4). The printer adapter dropped the shared tray,
+ * material, chamber, and field records, so Auto could not see a confirmed material and never heated.
  * Why no stronger test exists: this suite compiles the real products/breath/main/breath_ext.c, the real printer
  * adapter, the real policy, and the real pure serializers with the ESP-IDF stubs of test/host/heater_settings, so
  * it drives the production functions from the shared snapshot type through the policy decision. No device runs
@@ -310,117 +311,129 @@ static void test_printer_state_field_set(void)
     cJSON_Delete(root);
 }
 
-/* U-2: the fault list uses the UI schema faults, boot_id, and the FaultEntry fields. */
-static void test_faults_field_set(void)
+/* U-2: the fault document is boot_id plus the faults list. One recorded fault keeps the UI schema and the FaultEntry
+ * members, and a fault-free boot is a valid document with an empty list. Defect: a dropped or renamed entry field, a
+ * channel sent as the raw deci sentinel, or an empty record reported as a load failure. Why no stronger test: the
+ * serializer is the production function; the web handler calls it with the owner copy. */
+static void test_faults_list(void)
 {
     static const char *const k_root[] = {"boot_id", "faults"};
     static const char *const k_entry[] = {
         "seq", "code", "boot", "up_s", "mode", "target_c", "ch_c", "el_c", "ch_ok", "el_ok", "heat", "air",
     };
+    breath_faults_record_t record; /* RAM history. */
     pd_ext_state_capture_t capture; /* Snapshot capture. */
     cJSON *root;                    /* Document. */
     cJSON *faults;                  /* Fault array. */
     cJSON *entry;                   /* First fault. */
+    bool serialized;                /* Serializer result. */
 
     fill_snapshot();
-    memset(&g_faults, 0, sizeof(g_faults));
-    g_faults.sequence = 42;
-    g_faults.count = 1;
-    g_faults.entries[0].seq = 42;
-    g_faults.entries[0].code = BREATH_FAULT_SENSOR_OPEN;
-    g_faults.entries[0].boot_id = 16;
-    g_faults.entries[0].uptime_s = 5421;
-    g_faults.entries[0].mode = BREATH_MODE_AUTO;
-    g_faults.entries[0].target_c = 45;
-    g_faults.entries[0].chamber_dc = 381;
-    g_faults.entries[0].chamber_ok = true;
-    g_faults.entries[0].element_dc = BREATH_DECI_INVALID;
-    g_faults.entries[0].element_ok = false;
-    g_faults.entries[0].heater_on = false;
-    g_faults.entries[0].blower_on = true;
-    g_have_faults = true;
     memset(&capture, 0, sizeof(capture));
     pd_ext_state_capture(&capture);
-    root = cJSON_CreateObject();
-    CHECK(root != NULL);
-    CHECK(breath_native_faults_json(root, &g_faults, &capture.snapshot));
-    CHECK(has_keys(root, k_root, 2));
-    CHECK(cJSON_GetObjectItemCaseSensitive(root, "boot_id")->valuedouble == 17);
-    faults = cJSON_GetObjectItemCaseSensitive(root, "faults");
-    CHECK(cJSON_GetArraySize(faults) == 1);
-    entry = cJSON_GetArrayItem(faults, 0);
-    CHECK(has_keys(entry, k_entry, sizeof(k_entry) / sizeof(k_entry[0])));
-    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(entry, "code")->valuestring, "sensor_open") == 0);
-    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(entry, "mode")->valuestring, "auto") == 0);
-    CHECK(cJSON_GetObjectItemCaseSensitive(entry, "ch_c")->valuedouble == 38.1);
-    CHECK(cJSON_GetObjectItemCaseSensitive(entry, "el_c")->type == cJSON_NULL);
-    cJSON_Delete(root);
-}
-
-/* Contract: a fault-free boot returns a valid empty history. Defect: the empty list was reported as a load
- * failure. Why no stronger test: the serializer is the production function; the web handler calls it with the
- * owner copy. */
-static void test_faults_empty_list(void)
-{
-    breath_faults_record_t record; /* Empty RAM history. */
-    pd_ext_state_capture_t capture; /* Snapshot capture. */
-    cJSON *root;                    /* Document. */
-    cJSON *faults;                  /* Fault array. */
 
     memset(&record, 0, sizeof(record));
-    fill_snapshot();
-    memset(&capture, 0, sizeof(capture));
-    pd_ext_state_capture(&capture);
+    record.count = 1;
+    record.entries[0].seq = 42;
+    record.entries[0].code = BREATH_FAULT_SENSOR_OPEN;
+    record.entries[0].boot_id = 16;
+    record.entries[0].uptime_s = 5421;
+    record.entries[0].mode = BREATH_MODE_AUTO;
+    record.entries[0].target_c = 45;
+    record.entries[0].chamber_dc = 381;
+    record.entries[0].chamber_ok = true;
+    record.entries[0].element_dc = BREATH_DECI_INVALID;
+    record.entries[0].element_ok = false;
+    record.entries[0].heater_on = false;
+    record.entries[0].blower_on = true;
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(breath_native_faults_json(root, &record, &capture.snapshot));
-    faults = cJSON_GetObjectItemCaseSensitive(root, "faults");
-    CHECK(cJSON_IsArray(faults));
-    CHECK(cJSON_GetArraySize(faults) == 0);
+    serialized = breath_native_faults_json(root, &record, &capture.snapshot);
+    CHECK(serialized);
+    if (serialized) {
+        CHECK(has_keys(root, k_root, 2));
+        CHECK(cJSON_GetObjectItemCaseSensitive(root, "boot_id")->valuedouble == 17);
+        faults = cJSON_GetObjectItemCaseSensitive(root, "faults");
+        CHECK(cJSON_GetArraySize(faults) == 1);
+        entry = cJSON_GetArrayItem(faults, 0);
+        CHECK(has_keys(entry, k_entry, sizeof(k_entry) / sizeof(k_entry[0])));
+        CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(entry, "code")->valuestring, "sensor_open") == 0);
+        CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(entry, "mode")->valuestring, "auto") == 0);
+        CHECK(cJSON_GetObjectItemCaseSensitive(entry, "ch_c")->valuedouble == 38.1);
+        CHECK(cJSON_GetObjectItemCaseSensitive(entry, "el_c")->type == cJSON_NULL);
+    }
+    cJSON_Delete(root);
+
+    /* A fault-free boot is a valid document with an empty list. */
+    memset(&record, 0, sizeof(record));
+    root = cJSON_CreateObject();
+    CHECK(root != NULL);
+    serialized = breath_native_faults_json(root, &record, &capture.snapshot);
+    CHECK(serialized);
+    if (serialized) {
+        CHECK(has_keys(root, k_root, 2));
+        CHECK(cJSON_GetObjectItemCaseSensitive(root, "boot_id")->valuedouble == 17);
+        faults = cJSON_GetObjectItemCaseSensitive(root, "faults");
+        CHECK(cJSON_IsArray(faults));
+        CHECK(cJSON_GetArraySize(faults) == 0);
+    }
     cJSON_Delete(root);
 }
 
-/* U-3 and U-4: history points are degrees or null, and next is the last included sequence. */
-static void test_history_degrees_and_cursor(void)
+/* U-3 and U-4: the serializer writes each point in degrees or null, and next is the page cursor it was given. Defect:
+ * a point sent as deci-degrees, the -32768 sentinel sent as a number, or a next cursor that is not the last included
+ * sequence. Why no stronger test: breath_history owns the ring traversal and page faces (test_gaps_and_cursor and
+ * test_capacity_and_lost), and this test gives the serializer a fixed page. */
+static void test_history_wire_values(void)
 {
-    breath_history_t history; /* Ring under test. */
-    breath_history_page_t page; /* First page. */
-    breath_history_page_t second; /* Page after next. */
-    cJSON *root;              /* Document. */
-    cJSON *points;            /* Point array. */
-    cJSON *p0;                /* First point. */
-    breath_point_t point;     /* Pushed point. */
+    breath_history_page_t page; /* Fixed page. */
+    cJSON *root;                /* Document. */
+    cJSON *points;              /* Point array. */
+    cJSON *p0;                  /* First point. */
+    cJSON *p1;                  /* Second point. */
+    bool serialized;            /* Serializer result. */
 
-    breath_history_init(&history);
-    breath_history_set_boot_id(&history, 17);
-    memset(&point, 0, sizeof(point));
-    point.s = 100;
-    point.c = 415;
-    point.e = BREATH_DECI_INVALID;
-    point.t = 450;
-    point.f = 1;
-    breath_history_push(&history, &point);
-    point.s = 101;
-    point.c = 416;
-    point.e = 720;
-    point.f = 3;
-    breath_history_push(&history, &point);
     memset(&page, 0, sizeof(page));
-    CHECK(breath_history_get(&history, 0, 120, &page) == 2);
-    CHECK(page.next == 101);
+    page.boot_id = 17u;
+    page.next = 101u;
+    page.lost = true;
+    page.count = 2u;
+    page.points[0].s = 100u;
+    page.points[0].c = 415;
+    page.points[0].e = BREATH_DECI_INVALID;
+    page.points[0].t = 450;
+    page.points[0].f = 1u;
+    page.points[1].s = 101u;
+    page.points[1].c = 0;
+    page.points[1].e = 720;
+    page.points[1].t = 550;
+    page.points[1].f = 3u;
+
     root = cJSON_CreateObject();
     CHECK(root != NULL);
-    CHECK(breath_native_history_json(root, &page));
-    CHECK(cJSON_GetObjectItemCaseSensitive(root, "next")->valuedouble == 101);
-    CHECK(cJSON_GetObjectItemCaseSensitive(root, "interval_s")->valuedouble == 1);
-    points = cJSON_GetObjectItemCaseSensitive(root, "points");
-    p0 = cJSON_GetArrayItem(points, 0);
-    CHECK(cJSON_GetObjectItemCaseSensitive(p0, "c")->valuedouble == 41.5);
-    CHECK(cJSON_GetObjectItemCaseSensitive(p0, "e")->type == cJSON_NULL);
+    serialized = breath_native_history_json(root, &page);
+    CHECK(serialized);
+    if (serialized) {
+        CHECK(cJSON_GetObjectItemCaseSensitive(root, "boot_id")->valuedouble == 17);
+        CHECK(cJSON_GetObjectItemCaseSensitive(root, "interval_s")->valuedouble == 1);
+        CHECK(cJSON_GetObjectItemCaseSensitive(root, "next")->valuedouble == 101);
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "lost")));
+        points = cJSON_GetObjectItemCaseSensitive(root, "points");
+        CHECK(cJSON_IsArray(points) && cJSON_GetArraySize(points) == 2);
+        p0 = cJSON_GetArrayItem(points, 0);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "s")->valuedouble == 100);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "c")->valuedouble == 41.5);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "e")->type == cJSON_NULL);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "t")->valuedouble == 45);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "f")->valuedouble == 1);
+        p1 = cJSON_GetArrayItem(points, 1);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "s")->valuedouble == 101);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "c")->valuedouble == 0);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "e")->valuedouble == 72);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "t")->valuedouble == 55);
+        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "f")->valuedouble == 3);
+    }
     cJSON_Delete(root);
-    memset(&second, 0, sizeof(second));
-    CHECK(breath_history_get(&history, page.next, 120, &second) == 0);
-    CHECK(second.next == 101);
 }
 
 /* Fills the shared printer snapshot of a live ABS print with bed 80 °C and the chosen material field state. */
@@ -603,9 +616,8 @@ int main(void)
     test_heater_state_field_set();
     test_material_meta_words();
     test_printer_state_field_set();
-    test_faults_field_set();
-    test_faults_empty_list();
-    test_history_degrees_and_cursor();
+    test_faults_list();
+    test_history_wire_values();
     test_auto_adapter_direct_rev4_rev3();
     printf("breath_native: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

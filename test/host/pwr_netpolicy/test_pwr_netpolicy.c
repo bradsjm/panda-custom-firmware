@@ -9,10 +9,10 @@
  * Contract: products/pwr/API.md and pd_net_policy.h define the bind lease and the background-join gate. A bound Touch
  * never changes the station, so the policy has no selection, pin, scan, or reconciliation path. The manager quiesces
  * the station and scans, sets the bind channel, acknowledges only a successful set, and reports one failure per
- * generation and channel.
+ * generation and channel. A release makes no driver call at all, whatever the station and the radio do.
  * Defect that makes these tests fail: a release that disconnects or sets the channel, a bind that sets the channel
- * while the station is joined or a scan runs, an early acknowledgement, a retry storm, or a gate that holds a saved
- * network off forever after a Touch credential save.
+ * while the station is joined or a scan runs, an early acknowledgement, a retry storm, or a background-join gate that
+ * stays closed while the hotspot is idle.
  * Why no stronger test covers it: pd_net.c needs the ESP-IDF driver, so the pure policy is the whole reachable
  * decision layer on the host. A device check is the only way to see the radio. */
 #include <stdint.h>
@@ -202,12 +202,17 @@ static void test_bind_waits_for_hotspot_off(void)
     CHECK(o.set_channel && o.channel == 3 && s.m.ready);
 }
 
-/* Invariant: release removes only the Touch constraint, makes no driver call, and is idempotent.
- * Defect caught: a release that disconnects or re-sets the channel, or that leaves joins blocked. */
+/* Invariant: release removes only the Touch constraint. It makes no driver call and is idempotent, and it leaves a
+ * station that is up, joining, or scanning where it is, whatever channel the radio moved to and however often the
+ * request repeats: a release request is what the keep window and the explicit release both send.
+ * Defect caught: a release that disconnects, re-sets the channel, or quiesces the station like the stepping bind;
+ * or one that leaves joins blocked. */
 static void test_release(void)
 {
     sim_t s;
     pd_netpol_out_t o;
+    int i;
+
     sim_init(&s);
     s.req.generation = 1;
     s.req.mode = PD_NETPOL_MODE_BIND;
@@ -222,45 +227,33 @@ static void test_release(void)
     CHECK(s.m.phase == PD_NETPOL_PHASE_NONE && s.m.ready && s.m.ack_generation == 2);
     o = sim_step(&s);
     CHECK(s.m.phase == PD_NETPOL_PHASE_NONE && s.set_calls == 1);
-}
-
-/* Invariant: the window that keeps the station on its channel is a release request: with the station up, joining, or
- * scanning, the manager makes no disconnect, no scan cancel, and no channel set, and the station facts stay as they
- * were, however often the request is repeated or the station changes.
- * Defect caught: a keep window that quiesces the station like the stepping bind, or one that re-sets the channel
- * after the station moved. Why no stronger test exists: the keep window reuses the release request. */
-static void test_keep_window_is_a_release_that_touches_nothing(void)
-{
-    sim_t s;
-    pd_netpol_out_t o;
-    int i;
-    sim_init(&s);
+    /* The keep window and the explicit release send the same request: a joined, joining, or scanning station stays
+     * where it is, also when the radio sits on another channel. */
     s.in.sta_up = true;
-    s.in.sta_channel = 6;
     s.in.radio_channel = 6;
     for (i = 0; i < 3; i++) {
         s.req.generation = (uint32_t)(10 + i);
-        s.req.mode = PD_NETPOL_MODE_RELEASE;
-        s.req.channel = 0;
         s.in.sta_up = i != 1;                       /* The station drops in the middle of the window. */
         s.in.sta_connecting = i == 1;
         s.in.scan_running = i == 2;
-        s.in.radio_channel = i == 2 ? 11 : 6;       /* The station moved: the radio is not touched. */
+        s.in.radio_channel = i == 2 ? 11 : 6;       /* The radio moved: a release does not touch it. */
         o = sim_step(&s);
         CHECK(!o.set_channel && !o.disconnect && !o.cancel_scan);
         CHECK(s.m.phase == PD_NETPOL_PHASE_NONE && s.m.ready && s.m.ack_generation == s.req.generation);
-        CHECK(s.set_calls == 0 && s.disc_calls == 0 && s.cancel_calls == 0);
+        CHECK(s.set_calls == 1 && s.disc_calls == 0 && s.cancel_calls == 0);
         CHECK(s.in.sta_up == (i != 1) && s.in.sta_connecting == (i == 1) && s.in.scan_running == (i == 2));
     }
 }
 
-/* Invariant: after a restart with a saved network and an always-on hotspot that never had a client, the background
- * join gate opens (setup_done plays no part in the power family). It stays closed while a client is on the hotspot or
- * the hotspot was busy within the quiet delay.
- * Defect caught: the bench failure, where setup_done stayed false after a Touch credential save, the always-on
- * hotspot held the background join off for good, and the station never rejoined after a restart.
- * Why no stronger test exists: the gate was inline in pd_net.c and no test covered a restart. */
-static void test_restart_with_saved_network_joins(void)
+/* Invariant: the background-join gate of the power family opens for an always-on hotspot that never had a client,
+ * whether a saved network exists and whether setup finished, because the predicate receives neither: it stays closed
+ * while a client is on the hotspot or the hotspot was busy within the quiet delay.
+ * Defect caught: a gate that holds the station off while the hotspot is idle, or one that joins through a client or a
+ * recent hotspot visit.
+ * Why no stronger test exists: this is the whole gate decision. The caller in pd_net.c also decides that a saved
+ * network exists and that setup_done plays no part, and that file needs the ESP-IDF Wi-Fi driver; a host test cannot
+ * reach it, so a reintroduced setup gate in the caller would not fail this test. */
+static void test_background_join_gate(void)
 {
     const int64_t quiet_delay = 30LL * 1000000LL; /* AP_OFF_DELAY_US of pd_net.c. */
     /* Gate: hotspot on, no clients, never busy (quiet time 0), 40 s after boot. */
@@ -313,8 +306,7 @@ int main(void)
     RUN(test_bind_set_failure_and_illegal_channel);
     RUN(test_bind_waits_for_hotspot_off);
     RUN(test_release);
-    RUN(test_keep_window_is_a_release_that_touches_nothing);
-    RUN(test_restart_with_saved_network_joins);
+    RUN(test_background_join_gate);
     RUN(test_status_generation_publishes_failure);
     REPORT();
 }
