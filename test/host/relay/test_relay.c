@@ -151,8 +151,12 @@ static void test_codec(void)
     CHECK(s.phase == PD_PHASE_PRINTING && s.progress == 47 && s.layer == 112);
     CHECK(s.last_report_us == now - 5000000);
 
-    /* A packet without AGE_S decodes with no report time. */
-    CHECK(pd_relay_decode_snapshot(no_fan, fan_at - 1, now, &s, &gen) == false);
+    /* A packet without AGE_S (docs/API.md: field 17, always the last one) decodes with no report time. */
+    uint8_t no_age[PD_RELAY_MAX_PKT];
+    memcpy(no_age, pkt, age_at);
+    CHECK(pd_relay_decode_snapshot(no_age, age_at, now, &s, &gen));
+    CHECK(s.last_report_us == 0);
+    CHECK(s.phase == PD_PHASE_PRINTING && s.progress == 47 && s.layer == 112);
 
     /* A short buffer is refused by the encoder. */
     CHECK(pd_relay_encode(pkt, PD_RELAY_HDR_LEN, PD_RELAY_T_SNAPSHOT, SERIAL_A, &(pd_relay_rank_t){.rev = 1},

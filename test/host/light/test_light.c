@@ -195,15 +195,14 @@ static void red_frame(pd_fx_frame_t *f, size_t count, size_t lit) {
 
 // Logo availability budget. Contract: one current budget covers the ring and the logo, and only a logo strip
 // that runs consumes a part of it. A logo that failed at boot (s_logo_strip NULL) draws nothing, so the ring
-// keeps the whole budget. Defect: the old write_strip() counted the rendered logo frame in limit_strings()
-// even with no logo strip, so the ring dimmed for a logo that is off. No other test renders the ring and
-// the logo together, and the cases differ only in logo availability.
+// keeps the whole budget. Defect: output_frames() counts the rendered logo frame in the limit even with no logo
+// strip, so the ring dims for a logo that is off. The test calls the output step of the render task itself.
+// No other test renders the ring and the logo together, and the cases differ only in logo availability.
 static void ring_with_logo(bool logo_alive, uint8_t expect_r) {
     static struct led_strip_t ring, logo_dummy;
     pd_light_cmd_t cmd;
     pd_light_plan_t plan = { .kind = PD_PLAN_PROFILE, .brightness = 100, .gain = 255 };
     pd_fx_frame_t f;
-    pd_fx_frame_t *frames[2] = { &s_main_lit, &s_logo_lit };
 
     pd_product_set(&k_ring);
     base_settings(&s_cfg, 12);
@@ -219,13 +218,7 @@ static void ring_with_logo(bool logo_alive, uint8_t expect_r) {
     memset(&cmd, 0, sizeof(cmd));
     red_frame(&f, 12, 12);
 
-    logo_output(&cmd, k_now, &s_logo_lit);
-    main_output(&plan, &f, 255, &s_main_lit);
-    pd_fx_limit_many(frames, s_logo_strip != NULL ? 2 : 1, s_cfg.light.current_ma);
-    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, false, &s_clear_tail);
-    if (s_logo_strip != NULL) {
-        strip_write(s_logo_strip, &s_logo_lit, s_logo_tx, &s_logo_tx_count, false, NULL);
-    }
+    output_frames(&plan, &f, 255, &cmd, k_now);
     for (int i = 0; i < 12; i++) {
         CHECK(ring.px[i][0] == expect_r && ring.px[i][1] == 0 && ring.px[i][2] == 0);
     }

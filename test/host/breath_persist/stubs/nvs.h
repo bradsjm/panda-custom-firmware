@@ -28,6 +28,8 @@ extern char fake_nvs_read_log[32][16];  /* Every key passed to nvs_get_blob, in 
 extern int fake_nvs_read_log_n;         /* Number of read-log entries. */
 extern char fake_nvs_write_log[32][16]; /* Every key attempted by nvs_set_blob, in order. */
 extern int fake_nvs_write_log_n;        /* Number of write-log entries. */
+extern int fake_nvs_commit_count;       /* Number of successful commits. */
+extern int fake_nvs_fail_commits;       /* Commit failures still to inject; counts down. */
 /** Seeds a record without counting it as a write of the module under test. */
 void fake_nvs_seed(const char *key, const void *data, size_t len);
 /** Copies a stored record back. Returns 0 when the key is absent or too large for cap. */

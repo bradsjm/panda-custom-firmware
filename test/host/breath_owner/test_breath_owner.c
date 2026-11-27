@@ -281,9 +281,10 @@ static void test_isr_record(void)
     CHECK(heater);
     CHECK(fx.heater_reconciled_seq == 0u);
 
-    /* The ISR drove the heater low at this point. The next pass must consume the record and refuse heat. */
+    /* The ISR drove the heater low 5 ms after this point. The next pass, 20 ms after it, must consume the record and
+     * refuse heat. The off time differs from the pass time, so the anchor shows which one the owner used. */
     in.isr_off_seq = 1u;
-    in.isr_off_us = now + 20000u;
+    in.isr_off_us = now + 5000u;
     now += 20000u;
     breath_owner_step(&st, &in, now, &fx);
     apply(&fx, &heater, &blower);
@@ -292,7 +293,7 @@ static void test_isr_record(void)
     CHECK(st.safety.latched);
     CHECK(st.safety.fault == BREATH_FAULT_STALE);
     CHECK(st.op == BREATH_OP_FAULT);
-    CHECK(st.postrun_active && st.postrun_start_us == in.isr_off_us); /* Anchored at the physical off time. */
+    CHECK(st.postrun_active && st.postrun_start_us == 1505000u); /* Anchored at the physical off time. */
     /* A later pass without a new record must not re-arm and must not clear the latch. */
     in.isr_off_seq = 0u;
     in.isr_off_us = 0u;

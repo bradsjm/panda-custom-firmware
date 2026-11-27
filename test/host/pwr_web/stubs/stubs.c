@@ -27,7 +27,6 @@ unsigned httpd_test_sends;
 
 /** Snapshot of the owner fake: the scripted HTTP result and the call record. */
 int fake_http_result = -1;
-bool fake_http_modulo;
 unsigned fake_frame_calls;
 size_t fake_frame_len;
 bool fake_applied_before_reply;
@@ -169,11 +168,6 @@ int pwr_control_touch_http_frame(const uint8_t *frame, size_t content_len, uint3
         if (frame[i] != 0) {
             fake_tail_zero = false;
         }
-    }
-    if (fake_http_modulo) {
-        /* Test double of the frozen seam's handler length: it is content_len modulo 256. */
-        uint8_t n = (uint8_t)content_len;
-        return n == 9 && content_len >= 9 && frame[0] == 0xAA && frame[7] == 0x5A && frame[8] == 0xA5 ? 0 : -1;
     }
     return fake_http_result;
 }

@@ -18,6 +18,8 @@
  * the encoder; a decode error that silently becomes zero usage; a checkpoint while the blower runs, while heating,
  * or during the postrun; a retry that ignores the 900 s gate; and a reset that installs the baseline before the save.
  *
+ * The NVS stub counts commits and can fail one, so a save that skips or ignores the commit fails.
+ *
  * Why no stronger test covers it: the stub records keys and bytes, not flash behavior. Real NVS power loss, wear,
  * and the blocking time of the flash write in the owner task remain device checks. The owner call sites are in
  * breath_control.c; this suite proves the production store and the production rule functions that it calls.
@@ -90,7 +92,7 @@ static void test_filter_sync_roundtrip_25_bytes(void)
 
     fake_nvs_reset();
     CHECK(breath_store_save_filter(&record) == ESP_OK);
-    CHECK(fake_nvs_attempt_count == 1 && fake_nvs_write_count == 1);
+    CHECK(fake_nvs_attempt_count == 1 && fake_nvs_write_count == 1 && fake_nvs_commit_count == 1);
     n = fake_nvs_read("filter", raw, sizeof(raw));
     CHECK(n == 25);
     CHECK(memcmp(raw, golden, 25) == 0);
@@ -178,11 +180,18 @@ static void test_filter_failure_keeps_dirty(void)
     CHECK(breath_store_save_filter(&tracker.record) != ESP_OK);
     breath_filter_checkpoint_done(&tracker, false);
     CHECK(tracker.dirty && !tracker.persist_ok);
-    CHECK(fake_nvs_write_count == 0 && fake_nvs_read("filter", (uint8_t[32]){0}, 32) == 0);
+    CHECK(fake_nvs_write_count == 0 && fake_nvs_commit_count == 0 && fake_nvs_read("filter", (uint8_t[32]){0}, 32) == 0);
+    /* A written record whose commit fails is a failed save; the record stays dirty. */
+    fake_nvs_fail_commits = 1;
+    CHECK(breath_store_save_filter(&tracker.record) != ESP_OK);
+    CHECK(fake_nvs_commit_count == 0);
+    breath_filter_checkpoint_done(&tracker, false);
+    CHECK(tracker.dirty && !tracker.persist_ok);
     /* The next attempt waits another interval. */
     CHECK(!breath_filter_checkpoint_due(&tracker, false, false, false, 1799u));
     CHECK(breath_filter_checkpoint_due(&tracker, false, false, false, 1800u));
     CHECK(breath_store_save_filter(&tracker.record) == ESP_OK);
+    CHECK(fake_nvs_commit_count == 1);
     breath_filter_checkpoint_done(&tracker, true);
     CHECK(!tracker.dirty && tracker.persist_ok);
 }

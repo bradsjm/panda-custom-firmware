@@ -1036,6 +1036,17 @@ static void test_touch_action_has_no_deadline_and_keeps_epoch(void)
     /* The native explicit ON still clears the lockout. */
     CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0).status == 200);
     CHECK(s.l.relay && !s.l.lockout);
+    /* Without a lockout, only the epoch refuses the ON that arrived before the trip. */
+    CHECK(sim_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, false, 0).status == 200);
+    CHECK(!s.l.relay && !s.l.lockout);
+    CHECK(pwr_logic_touch_action(&s.l, &act, old_epoch, s.now, &fx) == -1);
+    CHECK(!fx.relay_apply);
+    sim_apply(&s, &fx);
+    CHECK(!s.l.relay && !s.gpio_relay);
+    /* The same ON with the current epoch runs. */
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
+    sim_apply(&s, &fx);
+    CHECK(s.l.relay && s.gpio_relay);
 }
 
 /* ---------------------------------------------------------------- snapshot

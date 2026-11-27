@@ -13,7 +13,8 @@
 // live and -1 otherwise. Audio demand follows the music plan, and the status follows the same
 // command snapshot as the plan.
 //
-// Defect that makes it fail: a swapped branch order in the plan choice, a hold or standby timer
+// Defect that makes it fail: a swapped branch order in the plan choice, a boot check that ends
+// early or late, a hold or standby timer
 // that runs on the wrong duration or ignores a new job, a crossfade started by a logo, hostname,
 // or inactive-profile edit, a stale progress shown on a dead link, audio demand that misses idle
 // music or stays on during a print, or a status that disagrees with the plan (for example standby
@@ -113,7 +114,8 @@ static void run_step(int64_t now_us) {
     pd_light_step(&g_model, &in, now_us, &g_out);
 }
 
-// Resets the fixture: printer-mode settings, live idle printer, boot check over by the test time.
+// Resets the fixture: printer-mode settings, live idle printer, boot check started by a first frame at 0.
+// The steps of a test move the clock forward only; k_now is long after the 1.5 s boot check.
 static void prec_reset(void) {
     pd_product_set(&k_bar);
     base_settings(&g_cfg, 25);
@@ -124,7 +126,6 @@ static void prec_reset(void) {
     g_stream_count = 0;
     pd_light_model_init(&g_model);
     run_step(0); // Starts the 1.5 s boot check, discarded.
-    run_step(2000000); // Boot check over, discarded. Test steps start from the steady plan.
 }
 
 // Starts a finished hold the documented way: an active job at 10 s, finished at 20 s.
@@ -222,6 +223,15 @@ static void test_precedence_pairs(void) {
     check_pair(10, 11);
     check_pair(11, 12);
     check_pair(12, 13);
+}
+
+// Contract: the boot check runs for 1.5 s from the first rendered frame, then the steady plan shows. Defect: a
+// boot check that ends early or late. No stronger test: the precedence cases step only 1 ms into the check.
+static void test_boot_check_duration(void) {
+    prec_reset(); g_test_now = 1499999;
+    CHECK(decided_rule() == 2);
+    g_test_now = 1500000;
+    CHECK(decided_rule() == 13);
 }
 
 static void test_precedence_extra(void) {
@@ -326,6 +336,7 @@ static void test_crossfade_source(void) {
         CHECK(o.fade == PD_FADE_CUT);
     }
     prec_reset();
+    run_step(2000000); // The steady plan after the boot check, the previous frame of the next step.
     // Live idle printer: the profile plan. An identical frame keeps the plan without a fade.
     run_step(k_now);
     CHECK(g_out.fade == PD_FADE_KEEP);
@@ -457,6 +468,8 @@ int main(void) {
     printf("ok   precedence pairs (%d checks)\n", g_checks);
     test_precedence_extra();
     printf("ok   precedence extra (%d checks)\n", g_checks);
+    test_boot_check_duration();
+    printf("ok   boot check duration (%d checks)\n", g_checks);
     test_finished_hold();
     printf("ok   finished hold (%d checks)\n", g_checks);
     test_finished_hold_new_job();

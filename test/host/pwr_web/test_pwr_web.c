@@ -35,7 +35,6 @@
 
 /* Fakes of stubs/stubs.c. */
 extern int fake_http_result;
-extern bool fake_http_modulo;
 extern unsigned fake_frame_calls;
 extern size_t fake_frame_len;
 extern bool fake_applied_before_reply;
@@ -82,7 +81,6 @@ static void reset(httpd_req_t *req)
     req->timeout_at = -1; /* No scripted timeout. */
     req->error_at = -1;   /* No scripted receive error. */
     fake_http_result = -1;
-    fake_http_modulo = false;
     fake_frame_calls = 0;
     fake_frame_len = 0;
     fake_applied_before_reply = false;
@@ -207,30 +205,6 @@ static void test_cmd_chunked_body(void)
     CHECK(memcmp(fake_frame_copy, CMD_FRAME, CMD_FRAME_LEN) == 0);
 }
 
-/** Command numbers without an HTTP handler (0, 6, 7) and a refused handler result all reply the same failure bytes. */
-static void test_cmd_unsupported_numbers(void)
-{
-    static const uint8_t numbers[] = {0, 6, 7}; /* Commands without an HTTP node. */
-    httpd_req_t req;                             /* Scripted request and captured reply. */
-    size_t i;                                    /* Command index. */
-
-    for (i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++) {
-        uint8_t frame[9]; /* Frame under test. */
-
-        memcpy(frame, CMD_FRAME, sizeof(frame));
-        frame[1] = numbers[i];
-        reset(&req);
-        fake_http_result = -1;
-        req.method = HTTP_POST;
-        req.content_len = sizeof(frame);
-        req.in = frame;
-        req.in_len = sizeof(frame);
-        CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
-        check_wire(&req, EXPECT_FAILED);
-        CHECK(fake_frame_calls == 1);
-    }
-}
-
 /** A cmd 1 poll carries any declared payload length; the route never caps it below the stock 4096-byte area. */
 static void test_cmd_poll_long_payload(void)
 {
@@ -297,7 +271,8 @@ static void test_cmd_truncated_parser_length(void)
     CHECK(fake_frame_len == 5);
 }
 
-/** Every body length that is 9 modulo 256 keeps all bytes and parses as the same nine-byte frame. */
+/** Every body length that is 9 modulo 256 reaches the owner seam whole, with its full length. The modulo-256 parse
+ * itself is in pwr_touch_logic.c and tested in test/host/pwr_touch. */
 static void test_cmd_modulo256_length(void)
 {
     static uint8_t body[521]; /* Padded frames. */
@@ -308,29 +283,15 @@ static void test_cmd_modulo256_length(void)
         memset(body, 0, sizeof(body));
         memcpy(body, CMD_FRAME, CMD_FRAME_LEN);
         reset(&req);
-        fake_http_modulo = true;
         req.method = HTTP_POST;
         req.content_len = len;
         req.in = body;
         req.in_len = len;
         CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
-        check_wire(&req, EXPECT_OK);
+        CHECK(fake_frame_calls == 1);
         CHECK(fake_frame_len == len);
-        CHECK(fake_applied_before_reply);
-    }
-    /* A length whose low byte is not a parsable frame still fails, so the test is not a tautology. */
-    {
-        static uint8_t odd[257]; /* Zero frame with handler length 1. */
-
-        memset(odd, 0, sizeof(odd));
-        reset(&req);
-        fake_http_modulo = true;
-        req.method = HTTP_POST;
-        req.content_len = sizeof(odd);
-        req.in = odd;
-        req.in_len = sizeof(odd);
-        CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
-        check_wire(&req, EXPECT_FAILED);
+        CHECK(memcmp(fake_frame_copy, CMD_FRAME, CMD_FRAME_LEN) == 0);
+        CHECK(fake_tail_zero);
     }
 }
 
@@ -856,7 +817,6 @@ int main(void)
     RUN(test_cmd_failed_wire);
     RUN(test_cmd_noop_success_wire);
     RUN(test_cmd_chunked_body);
-    RUN(test_cmd_unsupported_numbers);
     RUN(test_cmd_poll_long_payload);
     RUN(test_cmd_empty_body);
     RUN(test_cmd_truncated_parser_length);

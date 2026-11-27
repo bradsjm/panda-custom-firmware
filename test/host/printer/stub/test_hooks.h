@@ -11,6 +11,8 @@
 void test_settings_set(const pd_settings_t *s);
 /** Runs n iterations of the printer housekeeping task, then returns. */
 void test_printer_ticks(int n);
+/** Sets the fake clock that esp_timer_get_time returns, in microseconds. It starts at 0. */
+void test_clock_set(int64_t now_us);
 /** Returns the number of event log lines written so far. */
 int test_log_count(void);
 /** Returns the enabled flag that the last pd_bambu_apply() call passed. */

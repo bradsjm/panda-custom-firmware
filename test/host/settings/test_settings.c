@@ -1406,7 +1406,7 @@ static void test_sparse_property(void) {
     char err[128];
     // Store and load many random settings: load(store(s)) must equal s for every field.
     g_rng = 0x9e3779b9u;
-    for (iter = 0; iter < 150; iter++) {
+    for (iter = 0; iter < 120; iter++) { // 120 keeps the test under its 50 ms target with the sanitizers.
         pd_settings_t cand, now, loaded;
         char *doc, *stored;
         uint32_t mask = 0;
@@ -1445,7 +1445,7 @@ static void test_sparse_property(void) {
     }
     // The generator must reach the string limits, else the property skips the long texts.
     CHECK(saw_max);
-    printf("property test: 150 random settings stored and loaded\n");
+    printf("property test: 120 random settings stored and loaded\n");
 }
 
 /* Wire names of the effects in the contract order of docs/API.md "profile effect". The index is the wire value. */

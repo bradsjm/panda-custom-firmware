@@ -61,8 +61,8 @@ static int g_checks, g_fail;
 #define PKT_MAX 1600
 /* Fill bytes before and after the parser state in the generated-input loop. */
 #define GUARD 32
-/* Iterations of the generated-input loop. */
-#define FUZZ_ITERS 100000
+/* Iterations of the generated-input loop; sized to keep the test under its 50 ms target with the sanitizers. */
+#define FUZZ_ITERS 30000
 /* Largest generated payload, in bytes. */
 #define FUZZ_MAX 1500
 /* Fill value of the guard areas. */

@@ -48,9 +48,17 @@ void pd_ddp_apply(bool on)
     s_ddp_on = on;
 }
 
+/** Fake monotonic clock in microseconds; only test_clock_set moves it. */
+static int64_t s_now_us;
+
+void test_clock_set(int64_t now_us)
+{
+    s_now_us = now_us;
+}
+
 int64_t esp_timer_get_time(void)
 {
-    return 0;
+    return s_now_us;
 }
 
 int test_log_count(void)

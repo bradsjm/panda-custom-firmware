@@ -735,7 +735,8 @@ static void test_touch_values_gate(void)
  * Defect it catches: a reported total that drops the remainder, or one that reads a persisted checkpoint instead of
  * the live accumulator.
  * Why no stronger test: the accumulator formula is decoded; the test computes the same documented per-pulse value
- * with a double, independently of the integer code under test. */
+ * with a double, independently of the integer code under test. The tolerance (1e-9 kWh) is far below one mWh, so a
+ * dropped remainder fails. */
 static void test_live_energy_kwh(void)
 {
     pwr_energy_t e;
@@ -743,7 +744,7 @@ static void test_live_energy_kwh(void)
 
     pwr_energy_init(&e, PWR_ENERGY_RUNNING24);
     CHECK(pwr_energy_add(&e, 1000, 24113) && pwr_energy_kwh(&e) > 0.0);
-    CHECK_NEAR(pwr_energy_kwh(&e), 1000.0 * per_pulse_kwh, per_pulse_kwh);
+    CHECK_NEAR(pwr_energy_kwh(&e), 1000.0 * per_pulse_kwh, 1e-9);
     pwr_energy_reset(&e);
     CHECK(pwr_energy_kwh(&e) == 0.0);
 }
@@ -912,7 +913,7 @@ static void test_meter_driver_cycle(void)
     CHECK(word == 0x0200);
     {
         const double per_pulse_kwh = 24113.0 * 100000000.0 / ((double)(1u << 29) * 51.0) / 1000000.0;
-        CHECK_NEAR(vals[3], 0x1000 * per_pulse_kwh, per_pulse_kwh);
+        CHECK_NEAR(vals[3], 0x1000 * per_pulse_kwh, 1e-7); /* Float resolution; a dropped remainder moves it by up to 1e-6. */
     }
     CHECK(fake_uart_reads(0x42) == 2);
     /* A failed status read leaves the last word and the sample valid. */

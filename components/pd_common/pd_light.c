@@ -507,6 +507,26 @@ static void publish_status(const pd_light_status_t *next)
 }
 
 /** Renders, fades, and outputs one frame, then publishes the light status. */
+/**
+ * Scales the main frame and the logo frame for output, applies the one current budget of both strips, and writes them.
+ * Both frames render before the limit, because the budget covers the ring and the logo together. A logo strip that
+ * failed at boot (s_logo_strip NULL) draws none of the budget, so the ring keeps all of it. Render task only.
+ */
+static void output_frames(const pd_light_plan_t *plan, const pd_fx_frame_t *frame, uint8_t fade_t, const pd_light_cmd_t *cmd,
+                          int64_t now_us)
+{
+    /* Frames for the shared current limit: the ring, then the logo when its strip runs. */
+    pd_fx_frame_t *frames[2] = {&s_main_lit, &s_logo_lit};
+
+    main_output(plan, frame, fade_t, &s_main_lit);
+    logo_output(cmd, now_us, &s_logo_lit);
+    pd_fx_limit_many(frames, s_logo_strip != NULL ? 2 : 1, s_cfg.light.current_ma);
+    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, plan->kind == PD_PLAN_MUSIC, &s_clear_tail);
+    if (s_logo_strip != NULL) {
+        strip_write(s_logo_strip, &s_logo_lit, s_logo_tx, &s_logo_tx_count, false, NULL);
+    }
+}
+
 static void render_once(int64_t now_us)
 {
     /* Commands copied for the frame decision. */
@@ -524,8 +544,6 @@ static void render_once(int64_t now_us)
     int fan;
     /* Blend weight of the new frame for this frame, 0..254 during a crossfade, 255 without one. */
     uint8_t fade_t = 255;
-    /* Frames for the shared current limit: the ring, then the logo when its strip runs. */
-    pd_fx_frame_t *frames[2] = {&s_main_lit, &s_logo_lit};
 
     reload_settings();
     pd_printer_get(&s_snap);
@@ -623,14 +641,7 @@ static void render_once(int64_t now_us)
     s_pub_frame = s_frame;
     xSemaphoreGive(s_lock);
 
-    /* The logo renders first, because the current limit covers the ring and the logo together. */
-    main_output(&out.plan, &target, fade_t, &s_main_lit);
-    logo_output(&cmd, now_us, &s_logo_lit);
-    pd_fx_limit_many(frames, s_logo_strip != NULL ? 2 : 1, s_cfg.light.current_ma);
-    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, out.plan.kind == PD_PLAN_MUSIC, &s_clear_tail);
-    if (s_logo_strip != NULL) {
-        strip_write(s_logo_strip, &s_logo_lit, s_logo_tx, &s_logo_tx_count, false, NULL);
-    }
+    output_frames(&out.plan, &target, fade_t, &cmd, now_us);
 
     /* The hold log moved here from the policy: the shell owns the log, the model owns the clock. */
     if (out.status.finish_hold && !s_hold_logged) {

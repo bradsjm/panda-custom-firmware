@@ -9,6 +9,7 @@
 
 int fake_nvs_fail_writes, fake_nvs_fail_reads, fake_nvs_write_count, fake_nvs_attempt_count, fake_nvs_opened_n;
 int fake_nvs_read_log_n, fake_nvs_write_log_n;
+int fake_nvs_commit_count, fake_nvs_fail_commits;
 char fake_nvs_fail_read_key[16];
 char fake_nvs_opened[8][16];
 char fake_nvs_read_log[32][16];
@@ -64,6 +65,8 @@ void fake_nvs_reset(void)
     fake_nvs_opened_n = 0;
     fake_nvs_read_log_n = 0;
     fake_nvs_write_log_n = 0;
+    fake_nvs_commit_count = 0;
+    fake_nvs_fail_commits = 0;
 }
 
 esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h)
@@ -140,6 +143,11 @@ esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value)
 esp_err_t nvs_commit(nvs_handle_t h)
 {
     (void)h;
+    if (fake_nvs_fail_commits > 0) {
+        fake_nvs_fail_commits--;
+        return ESP_FAIL;
+    }
+    fake_nvs_commit_count++;
     return ESP_OK;
 }
 

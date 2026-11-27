@@ -14,7 +14,7 @@
  * Defect it detects: a missing, duplicated, or renamed discovery component, a component that keeps a per-entity
  * availability topic or device block, a migration that repeats, is never recorded, or reports a failed publish as
  * complete, a command template that does not parse, a flat printer field that ignores the settings, a heater object
- * that differs from the native state document for the same inputs, or a printer-bind flag that disagrees with
+ * that reads the live owner snapshot instead of the captured one, or a printer-bind flag that disagrees with
  * breath_printer_bound or reports a binding that the Bambu client cannot connect (a serial without an IP).
  *
  * Why no stronger test covers it: the entity table and the command templates are static data in breath_ha.c. This
@@ -436,24 +436,29 @@ static void base_state(pd_settings_t *settings, breath_snapshot_t *snapshot)
     snapshot->fault.code = BREATH_FAULT_CODE_NONE;
 }
 
-/* Contract: the state document carries the stock flat keys from settings and snapshot, and its heater object is
- * byte-identical to the native heater object for the same inputs. Defect: a flat value from the wrong source, a
- * printer field that ignores the binding, or a second heater renderer that drifts from the native one. Why no
- * stronger test: the two renderers are the production functions, and the test compares their serialized output. */
+/* Contract: the state document carries the stock flat keys from settings and snapshot, and its heater object
+ * (products/breath/API.md) holds the values of the snapshot that the core captured for this document. Defect: a flat
+ * value from the wrong source, a printer field that ignores the binding, or a heater object built from the live
+ * owner snapshot (breath_control_snapshot) instead of the capture. The live snapshot differs from the capture in
+ * every asserted heater field. Why no stronger test: no other suite builds the HA state document. */
 static void test_state_document(void)
 {
     pd_settings_t settings;       /* Settings. */
     breath_snapshot_t snapshot;   /* Applied state. */
     pd_ext_ha_capture_t capture;  /* Capture. */
+    breath_snapshot_t live;       /* Live owner state, newer than the capture. */
     cJSON *root;                  /* State document. */
-    cJSON *expected;              /* Native heater document. */
     cJSON *heater;                /* State heater object. */
-    cJSON *native;                /* Native heater object. */
-    char *a;                      /* Serialized state heater. */
-    char *b;                      /* Serialized native heater. */
+    cJSON *node;                  /* Nested heater member. */
 
     base_state(&settings, &snapshot);
-    test_set_snapshot(&snapshot);
+    live = snapshot;
+    live.mode = BREATH_MODE_OFF;
+    live.op = BREATH_OP_OFF;
+    live.target.eff_c = 30;
+    live.dry.left_s = 100;
+    live.heater_on = true;
+    test_set_snapshot(&live);
     memset(&capture, 0, sizeof(capture));
     capture.snapshot = snapshot;
     root = cJSON_CreateObject();
@@ -471,18 +476,19 @@ static void test_state_document(void)
     CHECK(cJSON_GetObjectItemCaseSensitive(root, "purge_s")->valuedouble == 300);
     CHECK(cJSON_GetObjectItemCaseSensitive(root, "chamber_temp")->valuedouble == 38.4);
 
-    expected = cJSON_CreateObject();
-    CHECK(expected != NULL);
-    CHECK(breath_native_heater_json(expected, &settings.heater, &snapshot));
-    native = cJSON_GetObjectItemCaseSensitive(expected, "heater");
     heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
-    CHECK(heater != NULL && native != NULL);
-    a = heater != NULL ? cJSON_PrintUnformatted(heater) : NULL;
-    b = native != NULL ? cJSON_PrintUnformatted(native) : NULL;
-    CHECK(a != NULL && b != NULL && strcmp(a, b) == 0);
-    cJSON_free(a);
-    cJSON_free(b);
-    cJSON_Delete(expected);
+    CHECK(cJSON_IsObject(heater));
+    if (cJSON_IsObject(heater)) {
+        CHECK(strcmp(str_member(heater, "mode"), "auto") == 0);
+        CHECK(strcmp(str_member(heater, "op"), "heating") == 0);
+        CHECK(strcmp(str_member(heater, "reason"), "rising") == 0);
+        CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(heater, "heater_on")));
+        node = cJSON_GetObjectItemCaseSensitive(heater, "target");
+        CHECK(cJSON_GetObjectItemCaseSensitive(node, "eff_c")->valuedouble == 45);
+        CHECK(cJSON_GetObjectItemCaseSensitive(node, "shared_c")->valuedouble == 55);
+        node = cJSON_GetObjectItemCaseSensitive(heater, "dry");
+        CHECK(cJSON_GetObjectItemCaseSensitive(node, "left_s")->valuedouble == 600);
+    }
     cJSON_Delete(root);
 
     /* A serial without an IP does not connect the Bambu client, so it is not a binding. */

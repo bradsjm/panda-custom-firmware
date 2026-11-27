@@ -18,7 +18,8 @@
  * a takeover that restores a stale error or counts a job, and an adapter that runs while another source is selected.
  * Why no stronger test exists: the parser and the merge are pure and consume the recorded report fixtures; the real
  * link tasks need MQTT and a printer on a network. This suite drives the real pd_printer.c through stubs of the clock,
- * the task, and the printer clients, so it reaches every link transition without hardware.
+ * the task, and the printer clients, so it reaches every link transition without hardware. The clock stub is a fake
+ * clock that the stale test moves, so both stale paths (the snapshot read and the housekeeping task) are reached.
  */
 #include <math.h>
 #include <stdio.h>
@@ -535,9 +536,9 @@ static void test_ha(void)
     CHECK(!pd_bp_parse_ha_input("{}", 2, &in));
     CHECK(!pd_bp_parse_ha_input("[]", 2, &in));
     CHECK(!pd_bp_parse_ha_input("", 0, &in));
-    CHECK(!pd_bp_parse_ha_input("{\"version\":1,\"online\":true,\"phase\":\"idle\",\"error\":0,\"warning\":false}", 70, &in));
+    CHECK(!pd_bp_parse_ha_input("{\"version\":1,\"online\":true,\"phase\":\"idle\",\"error\":0,\"warning\":false}", 68, &in));
     CHECK(!pd_bp_parse_ha_input("{\"version\":1,\"online\":true,\"phase\":\"idle\",\"error\":false,\"warning\":false,\"stage\":\"x\"}",
-                                93, &in));
+                                84, &in));
     /* Missing warning. */
     const char *nw = "{\"version\":1,\"online\":true,\"phase\":\"idle\",\"error\":false}";
     CHECK(!pd_bp_parse_ha_input(nw, strlen(nw), &in));
@@ -658,6 +659,48 @@ static void test_link_transitions(void)
     pd_printer_bambu_link(epoch, PD_LINK_AUTH_FAILED);
     pd_printer_get(&snap);
     CHECK(snap.link == PD_LINK_AUTH_FAILED);
+}
+
+/* Contract: pd_printer.h, a live link becomes stale after 60 s without a report, both when a reader takes the snapshot
+ * and when the housekeeping task runs. Defect: a missing or shifted 60 s check on either path, so a dead printer link
+ * keeps showing live status. No stronger test: only this suite runs pd_printer.c, and the clock is a stub here. */
+static void test_link_goes_stale(void)
+{
+    pd_settings_t cfg;            /* Bambu settings. */
+    pd_printer_snapshot_t snap;   /* Read snapshot. */
+    uint32_t epoch;               /* Session epoch. */
+    size_t n;                     /* Report length. */
+    char *doc;                    /* Report document. */
+
+    link_reset();
+    link_settings(&cfg, PD_SRC_BAMBU);
+    test_settings_set(&cfg);
+    pd_printer_apply(PD_CHG_SOURCE | PD_CHG_PRINTER);
+    test_printer_ticks(1);
+    epoch = pd_printer_bambu_epoch();
+    pd_printer_bambu_session_start(epoch);
+    pd_printer_bambu_link(epoch, PD_LINK_WAITING);
+    test_clock_set(1000000);
+    doc = slurp("state_running.json", &n);
+    CHECK(pd_printer_bambu_feed(epoch, doc, n));
+    free(doc);
+
+    /* Exactly 60 s after the report the link is still live on both paths. */
+    test_clock_set(1000000 + 60000000);
+    test_printer_ticks(1);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_LIVE);
+    /* 1 us later a reader sees it stale. */
+    test_clock_set(1000000 + 60000001);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_STALE);
+    /* The task stores the stale state: it stays when the clock returns to the report time. */
+    test_printer_ticks(1);
+    test_clock_set(1000000);
+    pd_printer_get(&snap);
+    CHECK(snap.link == PD_LINK_STALE);
+    test_clock_set(0);
+    link_reset();
 }
 
 /* Contract: pd_printer.h HA source and pd_printer_ha_up(). Defect: the HA client flag moves the link while another
@@ -1130,6 +1173,7 @@ int main(void)
     test_peer_takeover_state();
     test_ha();
     test_link_transitions();
+    test_link_goes_stale();
     test_ha_link();
     test_ddp_source();
     test_relay_gate();
