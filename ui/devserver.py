@@ -2732,11 +2732,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_text(404, "Not found")
 
     def advance_clock(self, raw: bytes) -> None:
-        """Advances the manual clock of the power mock and runs the owner ticks that come due. Every other mock, and a power mock
-        without --manual-clock, answers the JSON 404 of an absent API path."""
+        """Advances the manual clock of the power mock and runs the owner ticks that come due. power_post calls it only for a
+        power mock started with --manual-clock."""
         m = MOCK  # The power mock.
-        if not isinstance(m, PowerMock) or not isinstance(m.clock, TestClock):
-            return self.send_json(404, {"ok": False, "error": "unknown API path"})
         try:
             seconds = float(json.loads(raw, parse_constant=pwr_reject_constant)["seconds"])
         except (ValueError, TypeError, KeyError):
@@ -2752,8 +2750,9 @@ class Handler(BaseHTTPRequestHandler):
         """Serves a POST of the power mock: settings and commands, with the firmware status codes. Everything else is a JSON 404."""
         m = MOCK  # The power mock.
         raw = self.body()
-        if u.path == "/__test/advance":
-            # The test clock route answers during a restart, so a test can pass the restart delay.
+        if u.path == "/__test/advance" and isinstance(m.clock, TestClock):
+            # The test clock route answers during a restart, so a test can pass the restart delay. Without --manual-clock
+            # the path is an ordinary unknown path.
             return self.advance_clock(raw)
         if self.down():
             return
