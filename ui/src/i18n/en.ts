@@ -53,8 +53,8 @@ export const en = {
   pw_keep_h: 'Leave empty to keep the saved password.',
   err_net: 'No answer from the light bar. Check that your phone or computer is on the same network.',
   err_net_ring: 'No answer from the device. Check that your phone or computer is on the same network.',
-  err_http: 'The light bar returned error {0}.',
-  err_http_ring: 'The device returned error {0}.',
+  err_http: 'The light bar returned error {0}. Try again.',
+  err_http_ring: 'The device returned error {0}. Try again.',
   printer: 'Printer',
   ph_unknown: 'Unknown',
   ph_idle: 'Idle',
@@ -219,7 +219,7 @@ export const en = {
   ap_save_hint: 'A changed name, password, or address disconnects devices on the hotspot until they reconnect.',
   netname: 'Network',
   hostname: 'Hostname',
-  host_open: 'Open this page at',
+  host_open: 'Device address:',
   host_bad: 'Use 1 to 31 letters, digits or dashes. No dash at the start or end.',
   host_saved: 'Saved. The new address is http://{0}.local/',
   look: 'Appearance and language',
@@ -260,8 +260,8 @@ export const en = {
   fw_ask_p: 'The light bar writes {0} to its other app slot and restarts. Keep this page open until it reconnects.',
   fw_ask_p_ring: 'The device writes {0} to its other app slot and restarts. Keep this page open until it reconnects.',
   fw_up: 'Uploading… {0}%',
-  fw_lost: 'The upload stopped. The light bar keeps its current firmware.',
-  fw_lost_ring: 'The upload stopped. The device keeps its current firmware.',
+  fw_lost: 'The upload stopped. The light bar keeps its current firmware. Upload the file again.',
+  fw_lost_ring: 'The upload stopped. The device keeps its current firmware. Upload the file again.',
   fw_restart: 'Installed. The light bar is restarting. This page reconnects automatically…',
   fw_restart_ring: 'Installed. The device is restarting. This page reconnects automatically…',
   fw_ok: 'Now running version {0}, build {1}.',
@@ -338,7 +338,7 @@ export const en = {
   ha_line_bad: 'Can\'t reach the MQTT broker: {0}.',
   /* The checks under a broker failure in setup step 3. */
   su4_title: 'Setup complete',
-  su4_open: 'Open this page any time at',
+  su4_open: 'Device address:',
   /* The step 4 primary button after a complete setup with a printer source. It opens the theme cards on the Lights page. */
   /* The step 4 primary button after a complete setup with no data source. It opens the Lights page. */
   /* The primary action of a failed row in the step 4 summary. */
@@ -373,7 +373,7 @@ export const en = {
   /* Power trip names, failure checks, and profile hints. */
   /* Power product variants of shared strings: t() reads the _power variant first on a power product, so the text names the device, not the light bar. */
   err_net_power: 'No answer from the device. Check that your phone or computer is on the same network.',
-  err_http_power: 'The device returned error {0}.',
+  err_http_power: 'The device returned error {0}. Try again.',
   wifi_none_p_power: 'The device runs its own hotspot',
   wifi_none_found_power: 'No networks found. Move the device closer to the router, or enter the network name.',
   joining_power: 'Joining {0}…',
@@ -387,7 +387,7 @@ export const en = {
   prev_p_power: 'The device restarts into {0}. Your settings stay.',
   fw_not_app_power: 'This file is not an app image for this device. Choose a firmware .bin file.',
   fw_ask_p_power: 'The device writes {0} to its other app slot and restarts. Keep this page open until it reconnects.',
-  fw_lost_power: 'The upload stopped. The device keeps its current firmware.',
+  fw_lost_power: 'The upload stopped. The device keeps its current firmware. Upload the file again.',
   fw_restart_power: 'Installed. The device is restarting. This page reconnects automatically…',
   fw_same_power: 'The device still runs version {0}. The new firmware did not start.',
   fw_noanswer_power: 'No answer from the device yet. Reload this page in a minute.',
@@ -630,7 +630,7 @@ export const en = {
       theme: 'Theme',
       theme_custom: 'Current printer lights match no theme (selecting a theme replaces them).',
       theme_ask_t: 'Replace your printer lights?',
-      theme_ask_p: 'The {0} theme replaces the light of each printer state. Your current lights are not kept.',
+      theme_ask_p: 'The {0} theme replaces the light for every printer state.',
       theme_ask_yes: 'Replace lights',
       th_classic: 'Classic',
       th_classic_n: 'White while printing, amber pauses, red errors',
@@ -916,8 +916,8 @@ export const en = {
       pr_off: 'Emergency off',
       pr_off_h: 'Switches the AC output off and holds it off until it is switched on (press twice).',
       /* The armed header stop: its label, and the announcement for screen readers. */
-      pr_off_again: 'Press again',
-      pr_off_say: 'Press Emergency off again within 3 s to switch the AC output off.',
+      pr_off_again: 'Switch off AC output',
+      pr_off_say: 'Press "Switch off AC output" within 3 s.',
       /* The protection summary ({0} the overpower limit, {1} the sustained-load limit, each in W or Off) and the scale line ({0} the
        * power now, {1} the peak, {2} the 1-minute average). */
       pr_sum_v: 'Overpower {0} · sustained load {1}',

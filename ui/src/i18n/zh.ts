@@ -54,8 +54,8 @@ export const zh: Partial<Record<Key, string>> = {
   pw_keep_h: '留空则保留已保存的密码。',
   err_net: '灯条没有响应。请确认手机或电脑在同一网络。',
   err_net_ring: '设备没有响应。请确认手机或电脑在同一网络。',
-  err_http: '灯条返回错误 {0}。',
-  err_http_ring: '设备返回错误 {0}。',
+  err_http: '灯条返回错误 {0}。请重试。',
+  err_http_ring: '设备返回错误 {0}。请重试。',
   printer: '打印机',
   ph_unknown: '未知',
   ph_idle: '空闲',
@@ -213,7 +213,7 @@ export const zh: Partial<Record<Key, string>> = {
   ap_save_hint: '更改名称、密码或地址后，连接热点的设备会断开，直到重新连接。',
   netname: '网络中的名称',
   hostname: '主机名',
-  host_open: '在此地址打开本页：',
+  host_open: '设备地址：',
   host_bad: '使用 1 到 31 个字母、数字或连字符，首尾不能是连字符。',
   host_saved: '已保存。新地址为 http://{0}.local/',
   look: '外观和语言',
@@ -254,8 +254,8 @@ export const zh: Partial<Record<Key, string>> = {
   fw_ask_p: '灯条会将 {0} 写入另一个应用分区并重启。请保持此页面打开直到重新连接。',
   fw_ask_p_ring: '设备会将 {0} 写入另一个应用分区并重启。请保持此页面打开直到重新连接。',
   fw_up: '正在上传… {0}%',
-  fw_lost: '上传中断。灯条保留当前固件。',
-  fw_lost_ring: '上传中断。设备保留当前固件。',
+  fw_lost: '上传中断。灯条保留当前固件。请重新上传文件。',
+  fw_lost_ring: '上传中断。设备保留当前固件。请重新上传文件。',
   fw_restart: '已安装。灯条正在重启，此页面会自动重新连接…',
   fw_restart_ring: '已安装。设备正在重启，此页面会自动重新连接…',
   fw_ok: '当前运行版本 {0}，构建 {1}。',
@@ -331,7 +331,7 @@ export const zh: Partial<Record<Key, string>> = {
   ha_line_bad: '无法连接 MQTT 代理：{0}。',
   /* The checks under a broker failure in setup step 3. */
   su4_title: '设置完成',
-  su4_open: '随时在此地址打开本页：',
+  su4_open: '设备地址：',
   /* The step 4 primary button after a complete setup with a printer source. */
   /* The step 4 primary button after a complete setup with no data source. */
   /* The primary action of a failed row in the step 4 summary. */
@@ -371,7 +371,7 @@ export const zh: Partial<Record<Key, string>> = {
   /* 电源跳闸名称、故障检查和统计提示。 */
   /* 共享文本的电源产品变体：在电源产品上 t() 先读取 _power 变体，使文本指设备而不是灯条。 */
   err_net_power: '设备没有响应。请确认手机或电脑在同一网络。',
-  err_http_power: '设备返回错误 {0}。',
+  err_http_power: '设备返回错误 {0}。请重试。',
   wifi_none_p_power: '设备正在运行自己的热点',
   wifi_none_found_power: '未找到网络。请靠近一些，或手动输入名称。',
   /* The power variant of the join title names the device, not the light bar. */
@@ -386,7 +386,7 @@ export const zh: Partial<Record<Key, string>> = {
   prev_p_power: '设备将重启进入 {0}。你的设置会保留。',
   fw_not_app_power: '此文件不是此设备的应用镜像。请选择固件 .bin 文件。',
   fw_ask_p_power: '设备会将 {0} 写入另一个应用分区并重启。请保持此页面打开直到重新连接。',
-  fw_lost_power: '上传中断。设备保留当前固件。',
+  fw_lost_power: '上传中断。设备保留当前固件。请重新上传文件。',
   fw_restart_power: '已安装。设备正在重启，此页面会自动重新连接…',
   fw_same_power: '设备仍运行版本 {0}，新固件没有启动。',
   fw_noanswer_power: '设备暂未响应，请稍后刷新此页面。',
@@ -624,7 +624,7 @@ export const zh: Partial<Record<Key, string>> = {
       theme: '主题',
       theme_custom: '你的打印机灯光不匹配任何主题。选择主题会替换它们。',
       theme_ask_t: '替换你的打印机灯光？',
-      theme_ask_p: '“{0}”主题会替换每个打印机状态的灯光。当前灯光不会保留。',
+      theme_ask_p: '“{0}”主题会替换每个打印机状态的灯光。',
       theme_ask_yes: '替换灯光',
       th_classic: '经典',
       th_classic_n: '打印时白色，暂停琥珀色，错误红色',
@@ -899,8 +899,8 @@ export const zh: Partial<Record<Key, string>> = {
       pr_reset: '重置统计',
       pr_off: '紧急断电',
       pr_off_h: '关闭交流输出并保持关闭，直到再次打开（按两次）。',
-      pr_off_again: '再按一次',
-      pr_off_say: '3 秒内再按一次“紧急断电”以关闭交流输出。',
+      pr_off_again: '关闭交流输出',
+      pr_off_say: '在 3 秒内按“关闭交流输出”。',
       pr_sum_v: '过功率 {0} · 持续负载 {1}',
       pr_scale_v: '当前 {0} · 峰值 {1} · 1 分钟平均 {2}',
       pr_tripped: '保护已跳闸',
