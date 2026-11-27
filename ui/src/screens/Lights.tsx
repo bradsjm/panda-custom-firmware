@@ -7,13 +7,12 @@
  * Every change saves at once with a partial POST /api/settings, so the page has no Save bar. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import type { Fx, LightMode, LightSettings, LogoSettings, Profile } from '../api/types';
+import type { LightMode, LightSettings, LogoSettings, Profile } from '../api/types';
 import { cmd } from '../api/http';
 import { t } from '../i18n';
 import { audioLines, chevronRight, eye, lightbulb, power, square } from '../icons';
 import { useAutoLight, type LightPatch } from '../lib/autoLight';
 import { lift, parseFrame } from '../lib/fx';
-import { fxName } from '../lib/format';
 import { nowShowing } from '../lib/now';
 import { THEMES, themeOf, type ThemeId } from '../lib/themes';
 import { cfg, connected, features, info, logoFxs, printerSet, receiver, screen, st } from '../store';
@@ -22,7 +21,7 @@ import { LedStrip, LightPreview } from '../parts/LedStrip';
 import { previewFrame } from '../parts/Lifecycle';
 import { MusicBlock } from '../parts/MusicBlock';
 import { PowerSwitch } from '../parts/PowerSwitch';
-import { ProfileFields, usesSpeed } from '../parts/ProfileFields';
+import { FxTiles, ProfileFields, usesSpeed } from '../parts/ProfileFields';
 import { focusThemeCard, ThemeCards } from '../parts/ThemeCards';
 import { keepClearOfToast, toast, toastShows, type ToastAction } from '../parts/Toast';
 import { Range } from '../parts/Range';
@@ -129,12 +128,8 @@ function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: bo
           {/* The preview shows the live logo frame from the device, pixel 0 on the left, with dim values lifted like the drawn light. */}
           <LedStrip n={n} class="mini edstrip logostrip" frame={() => lift(parseFrame(st.value?.light.logo_frame))} />
           <div class="form2">
-            <label>
-              <span class="lbl">{t('effect')}</span>
-              <select data-lk="effect" value={lg.effect} onChange={e => set({ logo: { effect: e.currentTarget.value as Fx } })}>
-                {logoFxs.value.map(k => <option key={k} value={k}>{fxName(k)}</option>)}
-              </select>
-            </label>
+            {/* The logo effect tiles preview each effect in the logo color at the logo speed. */}
+            <FxTiles value={lg.effect} fxs={logoFxs.value} base={{ effect: lg.effect, color: lg.color, brightness: 100, speed: lg.speed, speed_fan: false, fill: false, rest: '#000000' }} onPick={k => set({ logo: { effect: k } })} />
             {/* The logo color: six quick colors and the native picker. */}
             <ColorPick value={lg.color} onPick={c => set({ logo: { color: c } }, true)} />
             {/* The logo speed hides for an effect without motion, as in the profile fields. */}

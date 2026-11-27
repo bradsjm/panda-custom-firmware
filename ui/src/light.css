@@ -2,10 +2,11 @@
  * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-/* Light-only styles: the Beacon, the lifecycle diagram, the theme cards, the light editors, the music block, the chip row of
-   Customize printer lights, the ring and logo drawings, and the light setup rows. The app shell injects this sheet in the light
-   build only, so the power and heater builds do not carry it. The tokens and shared parts stay in ui/style.css. */
-/* Signature: the Beacon, a drawn copy of the physical bar with its glow. The sticky band is the only translucent surface. */
+/* Light-only styles: the Beacon, the Status console stage, the theme cards, the light editors with the effect tiles, the music block,
+   the state grid of Customize printer lights, the ring and logo drawings, and the light setup rows. The app shell injects this sheet
+   in the light build only, so the power and heater builds do not carry it. The tokens and shared parts stay in ui/style.css. */
+/* Signature: the Beacon, a drawn copy of the physical bar with its glow. The sticky band shows on Lights, Customize printer lights,
+   and Setup (BAND in Beacon.tsx), and it is the only translucent surface. */
 .beacon{position:sticky;top:0;z-index:10;padding:10px 16px;background:color-mix(in srgb,var(--canvas) 85%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
 /* The housing stays dark in both themes, with a cool neutral body and a frosted highlight. */
 .housing{position:relative;max-width:848px;margin:0 auto;height:32px;border-radius:16px;padding:8px 16px;background:linear-gradient(#2B2E33,#121316 60%);
@@ -27,6 +28,24 @@
 .pinpill button{position:relative;border:0;background:var(--text);color:var(--on-text);border-radius:999px;padding:1px 10px;cursor:pointer;font-size:13px;font-weight:600}
 /* The Stop hit area: 44px high and at least 44px wide around the small pill. It overflows the caption, so the band keeps its height. */
 .pinpill button::after{content:"";position:absolute;left:50%;top:50%;width:100%;min-width:44px;height:44px;transform:translate(-50%,-50%)}
+/* The Status console stage (LightStage in Status.tsx): the drawn device on a dark stage in both themes, docked on the state panel
+   (.console), like the power flow map and the heater dial. */
+.lstage{display:grid;justify-items:center;gap:10px;padding:16px;background:#0B0C0E}
+.lstage>.housing{width:100%}
+/* The progress ruler under the drawn bar: one tick per LED from --n, a marker at the print progress --p, and the lit LED count under
+   the marker while Printing fills with progress. The label keeps 48px from either end, so it stays on the stage. */
+.ruler{position:relative;justify-self:stretch;height:22px;margin:0 16px;background:repeating-linear-gradient(90deg,rgb(255 255 255/.25) 0 1px,transparent 1px calc(100% / var(--n))) 0 0/100% 6px no-repeat}
+.ruler i{position:absolute;top:-2px;left:var(--p);width:2px;height:12px;margin-left:-1px;border-radius:1px;background:#ECEDEF}
+.ruler span{position:absolute;top:10px;left:clamp(48px,var(--p),calc(100% - 48px));transform:translateX(-50%);font-size:12px;color:#B9BDC4;white-space:nowrap}
+/* The large ring of the Status console with the print progress as an outer arc that starts at the top. */
+.ringbig{position:relative;display:grid;place-items:center;width:184px;height:184px}
+.parc{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke-width:2.5;stroke-linecap:round}
+.parc .pt{stroke:rgb(255 255 255/.12)}
+.parc .pf{stroke:#ECEDEF}
+.ringhouse.big{width:164px;height:164px}
+.ringhouse.big::before{inset:44px}
+.ringhouse.big .ring{--r:60px;--circ:377px}
+.ringhouse.big .ring i{width:clamp(2px,calc(var(--circ) / var(--n,12) - 8px),18px);height:20px}
 /* Range (Range.tsx): a custom track and thumb in a 44px hit area that takes 34px of layout space. It rises only 2px into the 6px gap under its label, so the focus ring
    (outline-offset 0 below) ends 2px under the label text instead of covering it. */
 input[type=range]{appearance:none;-webkit-appearance:none;width:100%;height:44px;margin:-2px 0 -8px;background:transparent;cursor:pointer;--tr:linear-gradient(90deg,var(--accent) var(--p,0%),var(--well) var(--p,0%))}
@@ -39,58 +58,8 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 /* The range focus ring hugs the 44px hit area: the 2px default offset would reach into the label row above. */
 input[type=range]:focus-visible{outline-offset:0}
 input[type=range]:disabled{opacity:.45;cursor:not-allowed}
-/* Print lifecycle diagram (from option B). Phone: vertical spine with a side branch. Wide: a row with a fork.
-   Heating joins the main spine between Preparing and Printing; Paused and Error keep their branches. */
-.lifewrap{container-type:inline-size;padding:16px}
-/* The spine: each row takes the height of its own content, so a short node leaves no empty space. Printing and Paused share
-   row 4 and stretch to one height. The DOM order (Lifecycle.tsx) is Idle, Preparing, Heating, Printing, Paused, Error,
-   Finished, which is the reading order of the spine. */
-.life{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr);grid-template-rows:auto;
- grid-template-areas:"idle . ." "preparing . ." "heating . ." "printing fork paused" ". fork error" "finished . ."}
-.life::before{content:"";position:absolute;left:calc((100% - 24px)/4);top:24px;bottom:24px;border-left:2px solid var(--line-strong)}
-.fork{grid-area:fork;width:100%;height:100%;overflow:visible;fill:none;stroke:var(--line-strong);stroke-width:2;stroke-dasharray:4 3}
-.fork path{vector-effect:non-scaling-stroke}
-.fork.wide{display:none}
-/* Node: an opaque panel card, so the spine does not show through. Branch states have dashed borders. */
-.node{position:relative;z-index:1;display:grid;gap:6px;align-content:start;margin:6px 0;padding:9px 10px 10px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1);text-align:left;min-width:0;font:inherit;color:inherit;transition:border-color .15s ease-out,background-color .15s ease-out}
-.node[data-node=idle]{grid-area:idle}.node[data-node=preparing]{grid-area:preparing}.node[data-node=heating]{grid-area:heating}
-.node[data-node=printing]{grid-area:printing}
-.node[data-node=paused]{grid-area:paused}.node[data-node=error]{grid-area:error}.node[data-node=finished]{grid-area:finished}
-.node[data-node=paused],.node[data-node=error]{border-style:dashed;border-color:var(--text-4)}
-/* The node head: the state name and the Now tag. When both do not fit, as in a 116px spine node at 320px, the tag moves to a second
-   line, so the state name is never cut. */
-.nh{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
-.nh b{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* The node summary (effect and brightness) wraps to two lines, so a long effect name stays readable; a longer text ends with an ellipsis. */
-.node small{font-size:12px;color:var(--text-3);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
-.node .mini{height:11px;padding:2px 4px}
-/* NOW: an accent tag over the panel color, an accent border and a 3px soft halo around the node. Branch nodes keep their dashes. */
+/* The Now tag of the current state in the state grid: an accent tag over the panel color. */
 .nowtag{margin-left:auto;font-size:12px;line-height:18px;font-weight:600;padding:0 8px;border-radius:999px;background:var(--accent-fill);color:var(--accent-text);flex:none}
-.node.now{border-width:1.5px;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-/* Print progress of the Printing node: a 3px track inside the node padding, clear of the border.
- * The filled part uses --text and the rest uses --fill-2, as the hero progress track does. */
-.node .prog{position:absolute;left:10px;right:10px;bottom:4px;height:3px;border-radius:2px;background:linear-gradient(90deg,var(--text) var(--p),var(--fill-2) var(--p))}
-/* Picker node: hover, selected (accent border and soft fill, no halo) and previewed (dashed accent outline). Branch nodes keep their dashes. */
-button.node{cursor:pointer}
-@media (hover:hover){button.node:hover{border-color:var(--text-3)}}
-button.node:active{background:var(--fill-2)}
-/* A Status lifecycle node that links to its editor on the Customize printer lights page: no underline, and the picker node hover. */
-a.node{text-decoration:none;cursor:pointer}
-@media (hover:hover){a.node:hover{border-color:var(--text-3)}}
-a.node:active{background:var(--fill-2)}
-button.node[aria-pressed=true]{border-width:1.5px;border-color:var(--accent);background:var(--accent-fill)}
-button.node[aria-pressed=true] small{color:var(--text-2)}
-.node.pinned{outline:2px dashed var(--accent);outline-offset:4px}
-.lifenote{padding:0 16px 14px;margin-top:-4px}
-@container (min-width:560px){
- /* Wide: the nodes of one row share one height, the tallest node of that row; the main row and the branch row size apart.
-    The focus order runs along the main row to Printing, down its fork to Paused and Error, then back up to Finished. */
- .life{grid-template-columns:repeat(10,minmax(0,1fr));grid-template-rows:auto 22px auto;
-  grid-template-areas:"idle idle preparing preparing heating heating printing printing finished finished" ". . . . . fork fork fork fork ." ". . . . . paused paused error error ."}
- .life::before{left:10%;right:10%;top:21px;bottom:auto;border-left:0;border-top:2px solid var(--line-strong)}
- .node{margin:0 8px}
- .fork.wide{display:block}.fork.narrow{display:none}
-}
 /* Lights: theme cards with live previews of three states (Idle, Printing, Error). Selected: a 1.5px accent ring and the soft accent fill. */
 /* Phone: two columns of the four theme cards. From 640px: one row of four cards. */
 .themes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -121,6 +90,20 @@ button.node[aria-pressed=true] small{color:var(--text-2)}
 .form2{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
 .form2 .full{grid-column:1/-1}
 @media (max-width:420px){.form2{grid-template-columns:1fr}}
+/* Effect tiles (FxTiles in ProfileFields.tsx): a grid of tiles, two per row at 320px, each a native radio over a drawn tile with a
+   10-LED preview and the effect name. The radio covers the tile and stays invisible; the tile after it draws the picked look (an
+   accent border and the accent fill) and the focus ring, so no :has() is needed (Firefox 120 is a target). */
+.fxt{border:0;margin:0;padding:0;min-width:0}
+.fxgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:6px}
+.fxtile{position:relative;display:block}
+.fxtile input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.fxbox{display:grid;gap:6px;min-height:44px;padding:8px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);font-size:13px;color:var(--text-2);transition:border-color .15s ease-out,background-color .15s ease-out}
+.fxbox .mini{height:10px;padding:2px 3px;gap:1px}
+@media (hover:hover){.fxtile:hover .fxbox{border-color:var(--text-3)}}
+.fxtile input:checked+.fxbox{border-color:var(--accent);background:var(--accent-fill);color:var(--text);box-shadow:inset 0 0 0 .5px var(--accent)}
+.fxtile input:focus-visible+.fxbox{outline:2px solid var(--accent);outline-offset:2px}
+/* Forced colors: the picked tile gets an outline in the system highlight color, because the fill and the shadow disappear. */
+@media (forced-colors:active){.fxtile input:checked+.fxbox{outline:3px solid Highlight}}
 /* Quick colors (ColorPick.tsx): six LED preset swatches as native radios, then the native color picker as the seventh swatch, then
    the hex value. Each swatch is a 28px disc in a 34 by 44px hit area with 2px gaps, so seven fit 250px of the 256px editor row of a
    320px phone (a compact control in a 44px track, like the segments). The picked swatch
@@ -172,9 +155,6 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .nowrow .btn{margin-left:auto;align-self:center}
 /* The Now showing label: a small group-label style line above the source. */
 .nowlbl{display:block;font-size:13px;font-weight:600;color:var(--text-3)}
-/* The connection title line of the Status page: bold text over secondary text. */
-.nowline{display:block;color:var(--text-2)}
-.nowline b{color:var(--text)}
 /* Save status pill: plain text with an icon next to the caption. Saved is a confirmed good outcome, so it is green. */
 .savepill{display:inline-flex;align-items:center;gap:6px;padding:2px 0;font-weight:600;white-space:nowrap;color:var(--text-3)}
 .savepill .ic{width:16px;height:16px}
@@ -235,36 +215,25 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 @media (max-width:379px){.pagebar .txt-long{display:none}.pagebar .txt-short{display:inline}}
 /* The page title under the top row has no top margin. */
 .screen>.pagebar+h1{margin-top:0}
-/* The state chip row of Customize printer lights below a 592px panel. It sticks under the Beacon, spans the screen over the 16px
-   side padding of main, and has the opaque canvas fill with a bottom hairline, so the editor scrolls under it. */
-.chiprow{position:sticky;top:var(--beacon-h,89px);z-index:5;display:flex;align-items:center;margin:0 -16px 12px;padding:4px 0;background:var(--canvas);border-bottom:1px solid var(--line)}
-/* The chip scroller: one row of chips that scrolls sideways to the screen edge. The 4px block padding keeps the focus ring inside
-   the clip; a thin scrollbar in the hairline color stays for mouse users. It is the containing block of the hidden chip text
-   (.vh), so that text stays inside the clip and does not widen the page. */
-.chips{position:relative;flex:1 1 auto;min-width:0;display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;padding:4px 16px;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
-/* A state chip: a 44px secondary control with the LED swatch and the state name, like a picker node in one line. */
-.chip{flex:none;display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1);font:inherit;font-size:14px;color:var(--text-2);white-space:nowrap;cursor:pointer;transition:border-color .15s ease-out,background-color .15s ease-out}
-/* The state name in the chip. */
-.chip b{font-weight:600}
-/* Chip hover, as on a picker node. */
+/* The state grid of Customize printer lights (StateChips in Lifecycle.tsx): seven tiles in the lifecycle order that wrap to the
+   panel width, four over three at 390px and three per row at 320px, with no sideways scroll. */
+.chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px;padding:16px 16px 4px}
+/* A state tile: a 44px or taller secondary control with the LED swatch over the state name, like a picker button. */
+.chip{position:relative;display:grid;gap:6px;justify-items:start;align-content:start;min-height:44px;padding:8px 6px 8px 8px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1);font:inherit;font-size:13px;color:var(--text-2);text-align:left;cursor:pointer;transition:border-color .15s ease-out,background-color .15s ease-out}
+/* The state name in the tile, at 12px so the longest English name (Preparing) fits the 76px tile of a 390px phone; a name with a
+   space wraps between its words, and only a word wider than the tile breaks. */
+.chip b{font-size:12px;font-weight:600;overflow-wrap:break-word}
+/* Tile hover, as on a picker button. */
 @media (hover:hover){.chip:hover{border-color:var(--text-3)}}
 .chip:active{background:var(--fill-2)}
-/* Branch states keep the dashed border of their diagram nodes. */
+/* Branch states (Paused, Error) have a dashed border. */
 .chip[data-chip=paused],.chip[data-chip=error]{border-style:dashed;border-color:var(--text-4)}
-/* The picked chip: the picked node look, an accent border and the accent fill, with dashes kept on a branch chip. */
+/* The picked tile: an accent border and the accent fill, with dashes kept on a branch tile. */
 .chip[aria-pressed=true]{border-width:1.5px;border-color:var(--accent);background:var(--accent-fill);color:var(--text)}
-/* The LED swatch: the still state light as one LED in the dark housing ring of the drawn device, in both themes. */
-.chip .sw{flex:none;width:12px;height:12px;border-radius:50%;background:var(--c,#050505);box-shadow:0 0 0 2px #121316}
-/* The Now tag in a chip sits right after the name. */
+/* The LED swatch: the still state light as a bar in the dark housing ring of the drawn device, in both themes. */
+.chip .sw{width:100%;height:6px;border-radius:3px;background:var(--c,#050505);box-shadow:0 0 0 2px #121316}
+/* The Now tag in a tile sits under the name. */
 .chip .nowtag{margin-left:0}
-/* Undo changes at the trailing end of the chip row. It keeps its place while the chips scroll, and shows the short word Undo. */
-.chiprow>.btn{flex:none;margin:0 16px 0 4px;padding-block:0}
-/* The chip row shows the short word, not Undo changes. */
-.chiprow .txt-long{display:none}
-/* Below 400px Undo changes shows only its icon in a 44px square, so more chips stay in view. Its name and tooltip stay. */
-@media (max-width:399px){.chiprow .txt-short{display:none}.chiprow>.btn{width:44px;padding:0}}
-/* With the chip row, a focus move or scrollIntoView also clears the row, which --chips-h measures (PrinterLights.tsx). */
-html[data-screen=plights]:has(.chiprow){scroll-padding-top:calc(var(--beacon-h,89px) + var(--chips-h,61px) + 8px)}
 /* Ring products (features.ring): the drawn ring and logo sit beside the caption in the Beacon. */
 .ringrow{max-width:848px;margin:0 auto;display:flex;align-items:center;gap:16px}
 /* The ring layout lifts the caption parts into the row: the live caption takes the space beside the ring, and the preview pill
@@ -290,9 +259,6 @@ html[data-screen=plights]:has(.chiprow){scroll-padding-top:calc(var(--beacon-h,8
 /* The ring preview at the top of an editor. */
 .ring.ringmini{position:relative;width:88px;height:88px;margin:0 0 12px;border-radius:50%;background:#121316;--r:33px;--circ:207px}
 .ring.ringmini i{height:12px;box-shadow:none}
-/* The ring preview in a lifecycle node: a small dark ring centered between the stage name and the summary. */
-.ring.ringnode{position:relative;width:36px;height:36px;margin:0 auto;border-radius:50%;background:#121316;--r:13px;--circ:82px}
-.ring.ringnode i{height:7px;box-shadow:none}
 /* The ring preview in a theme card state row: a small dark ring. */
 .ring.ringst{position:relative;width:28px;height:28px;border-radius:50%;background:#121316;--r:10px;--circ:63px}
 /* The theme card ring LEDs are short and have no glow, so they stay apart at 28px. */

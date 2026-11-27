@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The Beacon: the drawn light bar from state.light.frame, its glow, the caption, and the pills under it.
- * When the device shows a settings profile, the Beacon animates that profile locally at 30 fps with the preview engine.
+/* The Beacon: the sticky band of the drawn light bar with its caption and the pills under it, on the Lights, Customize printer
+ * lights, and Setup pages (BAND), and the device drawing that the band and the Status console share (useLightDrawing).
+ * When the device shows a settings profile, the drawing animates that profile locally at 30 fps with the preview engine.
  * It draws the device frame for streams, music, the color test, power off, standby, OTA, and the other non-profile lights.
- * A ring product draws the ring and its logo light beside the caption instead of the bar. */
-import type { JSX } from 'preact';
+ * A ring product draws the ring and its logo light beside the caption instead of the bar. The band also sets the page glow, also
+ * while it hides, so the light dot of the header brand stays current on every page. */
+import type { JSX, RefObject } from 'preact';
 import { computed } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { LightState, Profile, Settings, State } from '../api/types';
 import { t } from '../i18n';
-import { cfg, features, info, pv, pvLeft, reach, screen, st, trackHeight } from '../store';
+import { cfg, features, info, pv, pvLeft, reach, screen, st, trackHeight, type Screen } from '../store';
 import { cmd } from '../api/http';
 import { check, circleAlert, loaderCircle } from '../icons';
 import { autoState } from '../lib/autoLight';
@@ -17,6 +19,10 @@ import { addPainter, effSpeed, fxFrame, lift, liveTemp, mkClock, paint, paintRin
 import { nowShowing, type NowShowing } from '../lib/now';
 import { Icon } from './Icon';
 import { toast } from './Toast';
+
+/* The pages that show the sticky band: the light is the subject of their edits. Status draws the device in its console instead, and
+ * the other pages show no drawing. */
+export const BAND: readonly Screen[] = ['lights', 'plights', 'setup'];
 
 /* Caption under the bar: the bold and the plain text from Now showing, or "Setup wizard" in setup, or null before the first
  * documents arrive. The setup caption has no step number, because the step number shows above the setup title. */
@@ -68,24 +74,80 @@ function drawLogo(logoEl: HTMLElement | null, s: State | null): void {
   paint(logoEl, lift(lf));
 }
 
-/* Draws one frame of the device bar or ring and sets the page glow from the average main color. */
-function drawDevice(el: HTMLElement, s: State | null, c: Settings | null, ring: boolean): void {
+/* Draws one frame of the device bar or ring and, with glow, sets the page glow from the average main color. */
+function drawDevice(el: HTMLElement, s: State | null, c: Settings | null, ring: boolean, glow: boolean): void {
   /* f: the frame colors, or black LEDs before the first frame arrives. */
   let f = parseFrame(s?.light.frame);
   if (!f.length) f = Array.from({ length: (c && c.light.led_count) || (ring ? 12 : 25) }, () => [0, 0, 0] as RGB);
   if (ring) paintRing(el, lift(f), !!c?.light.reverse);
   else paint(el, lift(f));
-  setGlow(f, glowK(s, c));
+  if (glow) setGlow(f, glowK(s, c));
 }
 
-/* The drawn bar with its caption, the connection pill, the save status pill, and the preview pill. */
-export function Beacon(): JSX.Element {
-  /* ref: the drawn strip or ring element; logoRef: the drawn logo element; clock: the local animation speed clock, kept across renders;
-   * glowT: the wall time in milliseconds of the last local glow update; rootRef: the sticky band, whose height sets the top scroll padding. */
-  const ref = useRef<HTMLDivElement>(null);
-  const logoRef = useRef<HTMLDivElement>(null);
+/* Draws the device bar or ring into ref and the logo light into logoRef: the device frame, or the local animation of the shown
+ * settings profile. With glow it also sets the page glow, at most four times per second during the local animation, also while
+ * the drawing hides, so the header dot stays current. Returns true while the drawing animates a profile locally. */
+export function useLightDrawing(ref: RefObject<HTMLDivElement | null>, logoRef: RefObject<HTMLDivElement | null>, glow: boolean): boolean {
+  /* clock: the local animation speed clock, kept across renders; glowT: the wall time in milliseconds of the last local glow update. */
   const [clock] = useState(mkClock);
   const glowT = useRef(0);
+  /* ring, logo: the product draws a ring and a logo light; on: the drawing animates a profile locally. */
+  const ring = features.value.ring;
+  const logo = features.value.logo;
+  const on = !!localProfile(nowShowing.value, st.value, cfg.value);
+  useEffect(() => {
+    /* el: the drawn main element; s, c: the state and settings documents of this update. */
+    const el = ref.current;
+    const s = st.value, c = cfg.value;
+    if (el && !on) drawDevice(el, s, c, ring, glow);
+    drawLogo(logoRef.current, s);
+  }, [st.value, cfg.value, ring, logo, on, glow]);
+  useEffect(() => {
+    if (!on) return;
+    /* off: unregisters the painter when the kind leaves the profile set or the component unmounts. */
+    const off = addPainter(tm => {
+      /* el: the drawn element; s, c: the documents read without subscribing; prof: the profile to animate; wall: the wall time in
+       * milliseconds; vis: the drawing shows; due: a glow update is due, at most four times per second to avoid style churn. */
+      const el = ref.current;
+      const s = st.peek(), c = cfg.peek();
+      const prof = localProfile(nowShowing.peek(), s, c);
+      const wall = Date.now();
+      if (!el || !s || !c || !prof) return;
+      const vis = visible(el);
+      const due = glow && wall - glowT.current >= 250;
+      if (!vis && !due) return;
+      /* n: the LED count from the settings. */
+      const n = c.light.led_count;
+      /* pr: the printer snapshot; fan: the printer part-cooling percent with a live link, an approximation on a product
+       * whose firmware uses its local fan input; pct: the print progress, or -1. */
+      const pr = s.printer;
+      const fan = pr.link === 'live' ? pr.fan : null;
+      const pct = s.light.state === 'printing' && pr.progress !== null ? pr.progress : -1;
+      /* raw: the frame at full profile brightness, like the device frame that this replaces. */
+      const raw = fxFrame({ ...prof, brightness: 100 }, tm, n, pct, clock(tm, effSpeed(prof, fan), prof.effect), liveTemp(pr));
+      if (vis) {
+        /* f: the drawn colors with dim values lifted. */
+        const f = lift(raw);
+        if (ring) paintRing(el, f, !!c.light.reverse);
+        else paint(el, f);
+      }
+      if (due) {
+        glowT.current = wall;
+        setGlow(raw, glowK(s, c));
+      }
+    });
+    return off;
+  }, [on, ring, glow]);
+  return on;
+}
+
+/* The sticky band: the drawn bar with its caption, the connection pill, the save status pill, and the preview pill, shown on the
+ * BAND pages, and the hidden announcements of the light, which speak on every page that announces them. */
+export function Beacon(): JSX.Element {
+  /* ref: the drawn strip or ring element; logoRef: the drawn logo element; rootRef: the sticky band, whose height sets the top scroll
+   * padding. */
+  const ref = useRef<HTMLDivElement>(null);
+  const logoRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   /* pvSay: the one-shot preview announcement in the live caption; pvWas: the preview state of the last announcement, or "". */
   const [pvSay, setPvSay] = useState('');
@@ -95,13 +157,14 @@ export function Beacon(): JSX.Element {
   const [stSay, setStSay] = useState('');
   const stWas = useRef<{ title: string; kind: string }>({ title: '', kind: '' });
   /* cap: the caption texts; p: the running preview; sv: the state of the last at-once save; ring: true when the product draws a ring;
-   * logo: true when it also draws a logo light; on: true when the Beacon animates a profile locally. */
+   * logo: true when it also draws a logo light; on: true when the band animates a profile locally; band: the band shows. */
   const cap = caption.value;
   const p = pv.value;
   const sv = autoState.value;
   const ring = features.value.ring;
   const logo = features.value.logo;
-  const on = !!localProfile(nowShowing.value, st.value, cfg.value);
+  const on = useLightDrawing(ref, logoRef, true);
+  const band = BAND.includes(screen.value);
   /* pvKey: the previewed state while the preview pill shows, or "". It changes only when a preview starts, stops, or switches state. */
   const pvKey: LightState | '' = p && screen.value !== 'setup' ? p.state : '';
   /* Publishes the band height as --beacon-h. The bar and the ring layouts remount the band, so the ring flag restarts it. */
@@ -129,47 +192,14 @@ export function Beacon(): JSX.Element {
     }
     stWas.current = { title: nTitle, kind: nKind };
   }, [nTitle, nKind]);
+  /* Follows the running preview of the state document: the shown state and the time it ends, or null. */
   useEffect(() => {
-    /* el: the drawn main element; s, c: the state and settings documents of this update. */
-    const el = ref.current;
-    const s = st.value, c = cfg.value;
-    if (el && !on) drawDevice(el, s, c, ring);
-    drawLogo(logoRef.current, s);
+    /* s: the state document; n: its preview, or null. */
+    const s = st.value;
     if (!s) return;
-    /* n: the preview from the state, or null. */
     const n = s.light.preview;
     pv.value = n ? { state: n.state, until: Date.now() + n.left_s * 1000 } : null;
-  }, [st.value, cfg.value, ring, logo, on]);
-  useEffect(() => {
-    if (!on) return;
-    /* off: unregisters the painter when the kind leaves the profile set or the component unmounts. */
-    const off = addPainter(tm => {
-      /* el: the drawn element; s, c: the documents read without subscribing; prof: the profile to animate. */
-      const el = ref.current;
-      const s = st.peek(), c = cfg.peek();
-      const prof = localProfile(nowShowing.peek(), s, c);
-      if (!el || !s || !c || !prof || !visible(el)) return;
-      /* n: the LED count from the settings. */
-      const n = c.light.led_count;
-      /* pr: the printer snapshot; fan: the printer part-cooling percent with a live link, an approximation on a product
-       * whose firmware uses its local fan input; pct: the print progress, or -1. */
-      const pr = s.printer;
-      const fan = pr.link === 'live' ? pr.fan : null;
-      const pct = s.light.state === 'printing' && pr.progress !== null ? pr.progress : -1;
-      /* raw: the frame at full profile brightness, like the device frame that this replaces; f: the drawn colors with dim values lifted. */
-      const raw = fxFrame({ ...prof, brightness: 100 }, tm, n, pct, clock(tm, effSpeed(prof, fan), prof.effect), liveTemp(pr));
-      const f = lift(raw);
-      if (ring) paintRing(el, f, !!c.light.reverse);
-      else paint(el, f);
-      /* wall: the wall time in milliseconds. The glow averages the color at most four times per second to avoid style churn. */
-      const wall = Date.now();
-      if (wall - glowT.current >= 250) {
-        glowT.current = wall;
-        setGlow(raw, glowK(s, c));
-      }
-    });
-    return off;
-  }, [on, ring]);
+  }, [st.value]);
   useEffect(() => {
     if (!p) {
       pvLeft.value = 0;
@@ -185,8 +215,7 @@ export function Beacon(): JSX.Element {
   }, [p]);
   /* capEl: the caption with its pills, shared by the bar and the ring layouts. The shown Now showing text sits outside the live part,
    * so a state change on another page is not announced; the hidden state announcement (stSay) speaks it on Status and Lights. The
-   * live part holds the connection pill, the save status, and the one-shot preview and state announcements. The preview pill with
-   * its countdown and Stop sits outside it. */
+   * live part holds the connection pill and the save status. The preview pill with its countdown and Stop sits outside it. */
   const capEl = (
     <div class="cap">
       <div class="capmain">
@@ -203,8 +232,6 @@ export function Beacon(): JSX.Element {
             <Icon i={sv === 'saving' ? loaderCircle : sv === 'failed' ? circleAlert : check} spin={sv === 'saving'} />
             <span>{t(sv === 'saving' ? 'saving' : sv === 'failed' ? 'auto_not_saved' : 'saved')}</span>
           </span>
-          <span class="vh" id="pinSay">{pvSay}</span>
-          <span class="vh" id="stateSay">{stSay}</span>
         </div>
       </div>
       <span class="pinpill" id="pinPill" hidden={!p || screen.value === 'setup'}>
@@ -215,25 +242,34 @@ export function Beacon(): JSX.Element {
       </span>
     </div>
   );
+  /* say: the one-shot preview and state announcements, outside the band, so they speak also while the band hides (on Status). */
+  const say = <div class="vh" aria-live="polite"><span id="pinSay">{pvSay}</span><span id="stateSay">{stSay}</span></div>;
   /* The two layouts use their own keys, so a switch remounts the drawing instead of reusing LEDs that paint() added outside Preact.
-   * data-local turns off the LED color transition while the local animation runs. */
+   * data-local turns off the LED color transition while the local animation runs. The band hides outside the BAND pages; its drawing
+   * keeps the page glow current there. */
   if (ring) {
     return (
-      <div class="beacon" key="ring" ref={rootRef}>
-        <div class="ringrow">
-          <div class="ringdev" aria-hidden="true">
-            <div class="ringhouse"><div class="ring" id="live" ref={ref} data-local={on ? 'true' : undefined} /></div>
-            {logo ? <div class="logohouse"><div class="strip" id="liveLogo" ref={logoRef} /></div> : null}
+      <>
+        <div class="beacon" key="ring" ref={rootRef} hidden={!band}>
+          <div class="ringrow">
+            <div class="ringdev" aria-hidden="true">
+              <div class="ringhouse"><div class="ring" id="live" ref={ref} data-local={on ? 'true' : undefined} /></div>
+              {logo ? <div class="logohouse"><div class="strip" id="liveLogo" ref={logoRef} /></div> : null}
+            </div>
+            {capEl}
           </div>
-          {capEl}
         </div>
-      </div>
+        {say}
+      </>
     );
   }
   return (
-    <div class="beacon" key="bar" ref={rootRef}>
-      <div class="housing" aria-hidden="true"><div class="strip" id="live" ref={ref} data-local={on ? 'true' : undefined} /></div>
-      {capEl}
-    </div>
+    <>
+      <div class="beacon" key="bar" ref={rootRef} hidden={!band}>
+        <div class="housing" aria-hidden="true"><div class="strip" id="live" ref={ref} data-local={on ? 'true' : undefined} /></div>
+        {capEl}
+      </div>
+      {say}
+    </>
   );
 }

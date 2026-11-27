@@ -1,18 +1,47 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The effect, color, brightness, and speed fields of one light profile. */
+/* The effect, color, brightness, and speed fields of one light profile, and the effect tiles that pick an effect with a preview. */
 import type { ComponentChildren, JSX } from 'preact';
 import { useId } from 'preact/hooks';
 import { TEMP_FXS, type Fx, type Profile } from '../api/types';
 import { t, type Key } from '../i18n';
 import { fxName } from '../lib/format';
 import { cfg, mainFxs } from '../store';
+import { LedStrip } from './LedStrip';
+import { previewFrame } from './Lifecycle';
 import { Range } from './Range';
 import { ColorPick } from './ColorPick';
 
 /* Returns true when an effect moves at the effect speed, so its speed controls apply.
  * In pd_fx_render only PD_FX_STATIC draws without the animation period. */
 export const usesSpeed = (fx: Fx): boolean => fx !== 'static';
+
+/* The effect picker of a light editor: one native radio per effect over a drawn tile with a 10-LED preview of the effect in the
+ * profile color and its name. The previews animate like the other small previews (previewFrame), and reduced motion stills them at a
+ * lit position. The radios keep the keyboard of a radio group; the tile after each radio draws the picked and focused looks, so no
+ * :has() is needed (Firefox 120). value: the picked effect; fxs: the effects in wire order; base: the profile whose color, brightness,
+ * and speed the previews use; onPick: saves a new effect. */
+export function FxTiles({ value, fxs, base, onPick }: { value: Fx; fxs: readonly Fx[]; base: Profile; onPick: (k: Fx) => void }): JSX.Element {
+  /* name: the radio group name, unique when two editors are mounted at once. */
+  const name = useId();
+  return (
+    <fieldset class="fxt full">
+      <legend class="lbl">{t('effect')}</legend>
+      <div class="fxgrid">
+        {fxs.map(k => {
+          /* f: the preview of this effect without the progress fill, so the tile shows the effect itself. */
+          const f = previewFrame({ ...base, effect: k, fill: false }, -1);
+          return (
+            <label key={k} class="fxtile">
+              <input type="radio" name={name} value={k} checked={value === k} onChange={() => onPick(k)} />
+              <span class="fxbox"><LedStrip n={10} class="mini" frame={(tm, pos) => f(tm, pos, 10)} /><span>{fxName(k)}</span></span>
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
 
 /* The four profile fields, plus the caller's extra fields. With minSpeed, the speed field is labelled as the slowest speed. */
 export function ProfileFields({ p, onChange, minSpeed, children }: {
@@ -33,12 +62,7 @@ export function ProfileFields({ p, onChange, minSpeed, children }: {
   const uid = useId();
   return (
     <>
-      <label>
-        <span class="lbl">{t('effect')}</span>
-        <select data-k="effect" value={p.effect} onChange={e => set({ effect: e.currentTarget.value as Fx })}>
-          {mainFxs.value.map(k => <option key={k} value={k}>{fxName(k)}</option>)}
-        </select>
-      </label>
+      <FxTiles value={p.effect} fxs={mainFxs.value} base={p} onPick={k => set({ effect: k })} />
       {/* A temperature effect needs the direct printer connection for a live reading; until then it shows the profile color with the wave. */}
       {tempFx
         ? <p class="hint full">{t(hint)}</p>

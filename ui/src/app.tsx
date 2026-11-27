@@ -18,7 +18,7 @@ import { HeaterStop } from './parts/HeaterBits';
 import { ThemeIcon } from './parts/ThemeIcon';
 import { usePill } from './parts/Seg';
 import { allowedScreen } from './lib/capabilities';
-import { Beacon } from './parts/Beacon';
+import { BAND, Beacon } from './parts/Beacon';
 import { Confirm } from './parts/Confirm';
 import { Icon } from './parts/Icon';
 import { Note } from './parts/Note';
@@ -199,8 +199,12 @@ export function App(): JSX.Element {
       <main id="main" tabIndex={-1}>
         <div class="loading" id="boot"><Icon i={loaderCircle} spin /><span>{t('loading')}</span></div>
         {fam === 'bad' ? <Note tone="bad" icon={circleAlert} title={t('fam_bad_t')} body={t('fam_bad_p')} /> : null}
-        {/* A product without a Beacon shows the offline notice on every page. The Heater page places it in its own notice order. */}
-        {(__PD_FAMILY__ === 'power' && fam === 'power') || (__PD_FAMILY__ === 'heater' && fam === 'heater' && screen.value !== 'heater') ? <OfflineNote /> : null}
+        {/* A page without the Beacon band shows the offline notice, because the band holds the connection pill: every power page, the
+          * heater pages (the Heater page places it in its own notice order), and the light pages outside BAND. */}
+        {(__PD_FAMILY__ === 'power' && fam === 'power') || (__PD_FAMILY__ === 'heater' && fam === 'heater' && screen.value !== 'heater')
+          || (__PD_FAMILY__ === 'light' && fam === 'light' && !BAND.includes(screen.value))
+          ? <OfflineNote />
+          : null}
         {__PD_FAMILY__ === 'light' && fam === 'light'
           ? (
             <>

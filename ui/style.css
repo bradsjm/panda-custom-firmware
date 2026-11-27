@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /* Panda Status V1 device UI in the soft precision style of .interface-design/system.md.
-   Base: option A (Beacon), the drawn light bar is the hero. From B: the print lifecycle diagram.
+   The drawn device is the hero of every product: the light bar or ring, the power flow map, or the heater dial, each a dark console
+   stage docked on its state panel.
    Look: cool neutrals, one blue accent, the system sans face, hairlines with soft shadows. The LEDs stay the main color. */
 
 /* Tokens. Each color is light-dark(<light>, <dark>); shadows put light-dark() on the color only. */

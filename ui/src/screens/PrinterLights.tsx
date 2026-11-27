@@ -1,22 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The Customize Printer lights page, reached from the Lights page: the light of each printer state with previews, and the printer
- * timers. Every edit saves at once like the Lights page, and Undo changes saves back the lights and timers that the page showed when
- * it opened. With Between prints Music, the Idle item reads Music mode and has no editor.
- * A panel under 592px picks the state with a sticky row of state chips that holds Undo changes; a wider panel shows the lifecycle
- * diagram as the picker, and Undo changes sits in the page bar. */
+ * timers. Every edit saves at once like the Lights page, and Undo changes, in the page bar, saves back the lights and timers that the
+ * page showed when it opened. With Between prints Music, the Idle item reads Music mode and has no editor.
+ * A wrapping grid of the seven states picks the editor at every width, so every state stays in view without a sideways scroll. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { STATES, TEMP_FXS, type LightSettings, type LightState, type Profile } from '../api/types';
 import { cmd } from '../api/http';
 import { t, type Key } from '../i18n';
 import { chevronLeft, hourglass, info, loaderCircle, play, timer, undo2 } from '../icons';
 import { autoState, useAutoLight } from '../lib/autoLight';
-import { cfg, prefs, screen, st, trackHeight } from '../store';
+import { cfg, prefs, screen, st } from '../store';
 import { Icon } from '../parts/Icon';
 import { LightPreview } from '../parts/LedStrip';
-import { Lifecycle, nodeFrame, nodeProfile, StateChips } from '../parts/Lifecycle';
+import { nodeFrame, nodeProfile, StateChips } from '../parts/Lifecycle';
 import { ProfileFields, usesSpeed } from '../parts/ProfileFields';
 import { toast } from '../parts/Toast';
 
@@ -32,35 +31,16 @@ const FAN_STATES: readonly LightState[] = ['preparing', 'heating', 'printing', '
 const ST_DESC: Partial<Record<LightState, Key>> = { idle: 'sth_idle', preparing: 'sth_preparing', heating: 'sth_heating', finished: 'sth_finished' };
 /* Profile fields that a slider or a color picker changes, which save after the debounce, as on the Lights page. */
 const SLOW_KEYS: readonly (keyof Profile)[] = ['color', 'brightness', 'speed', 'rest'];
-/* The narrowest state panel that shows the lifecycle diagram as the picker. Its .life block is 32px narrower, so the diagram then
- * shows its 560px row layout (style.css) and never the tall vertical spine. */
-const WIDE_PANEL = 592;
 
 /* The state that the editor shows, as stored in the browser. */
 const storedSel = prefs.get<LightState>('sel', 'printing');
 /* The state that the editor shows: the stored one, or Printing when it is not a state. */
 const sel = signal<LightState>(STATES.includes(storedSel) ? storedSel : 'printing');
 
-/* Picks the state whose editor shows, for a link from another page to this one. The page opens at its top, where the picked chip
- * or node and the start of its editor show. */
+/* Picks the state whose editor shows, from the state grid or from a link on another page. It saves nothing. */
 export function pickState(k: LightState): void {
   sel.value = k;
   prefs.set('sel', k);
-}
-
-/* Scrolls the chip row sideways just enough that the picked chip shows whole, clear of the 16px row padding. It sets scrollLeft
- * itself, so the page does not scroll vertically. */
-function showPickedChip(): void {
-  /* row: the chip scroller; chip: the picked chip. */
-  const row = document.getElementById('lifeChips');
-  const chip = row?.querySelector<HTMLElement>('[aria-pressed="true"]');
-  if (!row || !chip) return;
-  /* r, c: the scroller and chip boxes. */
-  const r = row.getBoundingClientRect(), c = chip.getBoundingClientRect();
-  /* A hidden page has an empty scroller box, which gives no position to fix. */
-  if (!r.width) return;
-  if (c.left < r.left + 16) row.scrollLeft -= r.left + 16 - c.left;
-  else if (c.right > r.right - 16) row.scrollLeft += c.right - (r.right - 16);
 }
 
 /* Returns the edited part of light settings as a new object, copied through JSON. Its top-level keys have a fixed order, and the
@@ -89,11 +69,6 @@ export function PrinterLights(): JSX.Element | null {
   const [pvBusy, setPvBusy] = useState(false);
   /* snap: the edited settings that the page showed when it opened, which Undo changes saves back; null while the page is hidden. */
   const [snap, setSnap] = useState<Edited | null>(null);
-  /* narrow: the state panel is under WIDE_PANEL, so the chip row replaces the diagram. The panel fills the content box of <main>,
-   * which stays shown while this page hides, so the first guess is the window width less the 16px side padding of <main>. */
-  const [narrow, setNarrow] = useState(innerWidth - 32 < WIDE_PANEL);
-  /* chipRow: the sticky chip row, whose height style.css adds to the top scroll padding. */
-  const chipRow = useRef<HTMLDivElement>(null);
   /* shown: true while the page shows; saving: true while an at-once save runs, from this page or from the Lights page. */
   const shown = screen.value === 'plights';
   const saving = autoState.value === 'saving';
@@ -103,64 +78,20 @@ export function PrinterLights(): JSX.Element | null {
     if (!shown) setSnap(null);
     else if (!snap && v && !saving) setSnap(pick(v));
   }, [shown, !!v, saving]);
-  /* Follows the content width of <main>. Without ResizeObserver the first guess stays. */
-  useEffect(() => {
-    /* main: the page column, which the state panel fills. */
-    const main = document.getElementById('main');
-    if (!main || typeof ResizeObserver === 'undefined') return undefined;
-    /* ro: reports each width change of the content box. */
-    const ro = new ResizeObserver(([e]) => setNarrow(e.contentRect.width < WIDE_PANEL));
-    ro.observe(main);
-    return () => ro.disconnect();
-  }, []);
-  /* Publishes the chip row height as --chips-h while the row shows, so a focus move into the editor clears the row (style.css). */
-  useEffect(() => (narrow && chipRow.current ? trackHeight(chipRow.current, '--chips-h') : undefined), [narrow, !!v]);
-  /* Keeps the picked chip in view in its row: when the page shows, when the pick changes, and when the row appears. */
-  useEffect(() => {
-    if (shown && narrow) showPickedChip();
-  }, [shown, narrow, sel.value, !!v]);
-  /* Keeps the picked chip in view when the scroller changes width: Undo changes takes 48px of the row when it shows, and a phone
-   * can turn. Without ResizeObserver the chip can stay cut at the row end until the next pick. */
-  useEffect(() => {
-    /* scroller: the chip scroller. */
-    const scroller = narrow ? document.getElementById('lifeChips') : null;
-    if (!scroller || typeof ResizeObserver === 'undefined') return undefined;
-    /* ro: reports each width change of the scroller. */
-    const ro = new ResizeObserver(showPickedChip);
-    ro.observe(scroller);
-    return () => ro.disconnect();
-  }, [narrow, !!v]);
   /* c, s: the settings and state documents. */
   const c = cfg.value, s = st.value;
   if (!c || !v) return null;
   /* changed: the shown lights or timers differ from the opening ones, so Undo changes shows. Both sides come from pick. */
   const changed = !!snap && JSON.stringify(snap) !== JSON.stringify(pick(v));
-  /* undoAll: saves the opening lights and timers back at once. The button then hides, so the focus moves first: in the chip row to
-   * the picked chip beside it, in the page bar to the page heading under it. */
+  /* undoAll: saves the opening lights and timers back at once. The button then hides, so the focus moves first to the page heading
+   * under the page bar. */
   const undoAll = (): void => {
     if (!snap) return;
     set(pick(snap));
-    /* to: the picked chip in the chip row, or the page heading. */
-    const to = narrow ? document.querySelector<HTMLElement>('#lifeChips [aria-pressed="true"]') : document.getElementById('h-plights');
-    to?.focus({ preventScroll: true });
+    document.getElementById('h-plights')?.focus({ preventScroll: true });
   };
-  /* choose: shows the editor of a state; it saves nothing. With the chip row stuck under the Beacon, the top of the new editor can
-   * sit above the row, so after the next paint the page moves up at once just enough that the editor starts under the row. */
-  const choose = (k: LightState): void => {
-    sel.value = k;
-    prefs.set('sel', k);
-    if (!narrow) return;
-    requestAnimationFrame(() => {
-      /* row, panel: the chip row and the editor panel under it; gap: the space between them less the 12px row margin, below 0 while
-       * the top of the editor sits under the row. */
-      const row = chipRow.current, panel = document.getElementById('statesPanel');
-      if (!row || !panel) return;
-      const gap = panel.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 12;
-      if (gap < 0) scrollBy({ top: gap, behavior: 'instant' });
-    });
-  };
-  /* undoBtn: Undo changes, while the lights or timers differ from the opening ones. It renders in one place only: the chip row on a
-   * narrow panel, the page bar otherwise. Its name stays Undo changes when it shows a short word or only its icon. */
+  /* undoBtn: Undo changes in the page bar, while the lights or timers differ from the opening ones. Its name stays Undo changes when
+   * it shows the short word. */
   const undoBtn = changed
     ? (
       <button type="button" class="btn" id="plUndo" aria-label={t('undo_changes')} title={t('undo_changes')} onClick={undoAll}>
@@ -191,8 +122,8 @@ export function PrinterLights(): JSX.Element | null {
    * speed, the live temperatures, and the progress fill of Printing. For the Idle item in Music mode it draws the music color pulse of
    * that node. It follows every edit at once, also during a slider debounce, because each edit renders a new frame function. */
   const edPreview = <LightPreview class="ringmini edstrip" frame={nodeFrame(id, nodeProfile(id, v.states, im ? v.music : undefined))} />;
-  /* editor: the editor of the picked state, under the chip row or under the diagram. With Between prints Music the Idle item is
-   * Music mode: one line and a link to Lights replace the Idle editor. */
+  /* editor: the editor of the picked state, under the state grid. With Between prints Music the Idle item is Music mode: one line
+   * and a link to Lights replace the Idle editor. */
   /* desc: the description key of the picked state, or undefined when its name is enough. */
   const desc = ST_DESC[id];
   const editor = im && id === 'idle'
@@ -286,11 +217,10 @@ export function PrinterLights(): JSX.Element | null {
   return (
     <section class="screen" data-screen="plights" aria-labelledby="h-plights" hidden={!shown} onPointerDown={hold}>
       {/* The page bar keeps its 44px height when Undo changes shows or hides, so the page does not move under an edit (style.css).
-        * Below 380px the button shows the short word Undo, so it and the back link keep one line. On a narrow panel Undo changes sits
-        * in the chip row instead, next to the editor. */}
+        * Below 380px the button shows the short word Undo, so it and the back link keep one line. */}
       <div class="pagebar">
         <a class="backlink" href="#lights" id="plBack"><Icon i={chevronLeft} /><span>{t('back_lights')}</span></a>
-        {narrow ? null : undoBtn}
+        {undoBtn}
       </div>
       <h1 id="h-plights" tabIndex={-1}>{t('pl_customize')}</h1>
       {/* The note shows only while Between prints is Music. */}
@@ -304,29 +234,11 @@ export function PrinterLights(): JSX.Element | null {
         : null}
       <div class="group" id="statesGroup">
         <h2>{t('each_state')}</h2>
-        {/* A narrow panel: the chip row sticks under the Beacon while the editor under it scrolls, and its trailing end holds Undo
-          * changes. A wide panel: the lifecycle diagram picks the state, and the editor follows it in the same panel. */}
-        {narrow
-          ? (
-            <>
-              <div class="chiprow" ref={chipRow}>
-                <StateChips prof={v.states} music={im ? v.music : undefined} now={now} sel={id} onPick={choose} />
-                {undoBtn}
-              </div>
-              <div class="panel" id="statesPanel">{editor}</div>
-            </>
-          )
-          : (
-            <div class="panel" id="statesPanel">
-              <div class="lifewrap">
-                <div class="life" id="lifeL" role="group" aria-label={t('life_pick')}>
-                  <Lifecycle prof={v.states} music={im ? v.music : undefined} now={now} pick sel={id} onPick={choose} pct={-1} />
-                </div>
-              </div>
-              <p class="hint lifenote">{t('life_note_l')}</p>
-              {editor}
-            </div>
-          )}
+        {/* The state grid picks the state, and the editor follows it in the same panel. */}
+        <div class="panel" id="statesPanel">
+          <StateChips prof={v.states} music={im ? v.music : undefined} now={now} sel={id} onPick={pickState} />
+          {editor}
+        </div>
       </div>
       <div class="group" id="timersGroup">
         <h2>{t('timers')}</h2>

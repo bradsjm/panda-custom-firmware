@@ -1,47 +1,34 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The Status page: the notes, the big state panel, the printer rows, and the lifecycle diagram. */
+/* The Status page, in task order: the notes, then the console (the drawn light bar or ring with its progress ruler or arc, docked on
+ * the state panel with the print facts and the light switch), then the Theme and printer status rows that open Lights and the
+ * Light data source settings. Editing the light of each printer state is a Lights task (Customize printer lights). */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
-import { bound, cfg, linkDevSection, features, idleMusic, logAdd, manualMode, musicMode, printerSet, screen, setupStep, st } from '../store';
+import { bound, cfg, linkDevSection, features, logAdd, manualMode, musicMode, reach, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
-  cable, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, power, printer, radioReceiver,
+  circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, palette, power, printer, radioReceiver,
   refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
 import { lastUpdate, fmtLeft, modelName } from '../lib/format';
-import { connText, linkTone, linkWord, type ConnText } from '../lib/conn';
+import { linkTone, linkWord } from '../lib/conn';
+import { themeOf } from '../lib/themes';
+import { useLightDrawing } from '../parts/Beacon';
 import { Icon } from '../parts/Icon';
-import { Lifecycle } from '../parts/Lifecycle';
 import { Checks, Note } from '../parts/Note';
 import { PowerSwitch } from '../parts/PowerSwitch';
+import { StatusRow } from '../parts/StatusRow';
 import { toast } from '../parts/Toast';
-import { pickState } from './PrinterLights';
-import { isPrinterSource, type Link, type Phase, type PrinterState, type Source } from '../api/types';
+import { isPrinterSource, TEMP_FXS, type Link, type Phase, type PrinterState, type Source } from '../api/types';
 
 /* Text of the last "Printer moved" event that arrived while the page was open. */
 const moved = signal('');
 
 /* Opens the Light data source group of Device settings: a link calls it on click before it navigates to #device. */
 const toSrc = (e: MouseEvent): void => linkDevSection(e, 'grpSrc');
-
-/* The Connection row: how this device gets printer data, with a link to the followed device and a link to the Light data source
- * settings. The link name says what changes. An empty detail shows no detail line. */
-function ConnRow({ c }: { c: Pick<ConnText, 'icon' | 'spin' | 'pre' | 'ip' | 'post' | 'detail'> }): JSX.Element {
-  return (
-    <div class="row nowrow connrow" id="connRow">
-      <Icon i={c.icon} spin={c.spin} />
-      <div class="grow">
-        <span class="nowlbl">{t('connection')}</span>
-        <span class="nowline"><b id="connTitle">{c.pre}{c.ip ? <a href={`http://${c.ip}/`}>{c.ip}</a> : null}{c.post}</b></span>
-        {c.detail ? <small id="connDetail">{c.detail}</small> : null}
-      </div>
-      <a class="btn sm" href="#device" aria-label={t('chg_conn')} title={t('chg_conn')} onClick={toSrc}>{t('change')}</a>
-    </div>
-  );
-}
 
 /* One temperature fact, or nothing when the value is unknown. */
 function Temp({ icon, label, v, tg }: { icon: string; label: string; v: number | null; tg: number | null }): JSX.Element | null {
@@ -71,6 +58,51 @@ function HeroPower(): JSX.Element {
   );
 }
 
+/* The dark stage of the Status console: the drawn device from the live frame, like the Beacon band. A bar product adds a ruler under
+ * the bar with one tick per LED and a marker at the print progress, labelled with the lit LED count while Printing fills with
+ * progress, so the fill lines up with the percentage. A ring product draws a large ring with the print progress as an outer arc, and
+ * the logo light under it. pct: the print progress of the state the light follows, or -1. The stage repeats the state panel for the
+ * eye only, so it is hidden from screen readers. */
+function LightStage({ pct }: { pct: number }): JSX.Element {
+  /* ref: the drawn strip or ring element; logoRef: the drawn logo element; local: the drawing animates a profile locally. */
+  const ref = useRef<HTMLDivElement>(null);
+  const logoRef = useRef<HTMLDivElement>(null);
+  const local = useLightDrawing(ref, logoRef, false);
+  /* f: the product features; c: the settings; n: the LED count; pp: the Printing profile; fill: Printing fills with progress. */
+  const f = features.value, c = cfg.value;
+  const n = c?.light.led_count || 25;
+  const pp = c?.light.states.printing;
+  const fill = !!pp && pp.fill && !TEMP_FXS.includes(pp.effect);
+  /* stale: the device does not answer, so the drawing shows the last frame. */
+  const stale = reach.value ? undefined : '';
+  if (f.ring) {
+    return (
+      <div class="lstage" key="ring" aria-hidden="true" data-stale={stale}>
+        <div class="ringbig">
+          {pct >= 0
+            ? (
+              <svg class="parc" viewBox="0 0 100 100">
+                <circle class="pt" cx="50" cy="50" r="48" />
+                <circle class="pf" cx="50" cy="50" r="48" stroke-dasharray={`${(pct * 3.016).toFixed(1)} 301.6`} />
+              </svg>
+            )
+            : null}
+          <div class="ringhouse big"><div class="ring" ref={ref} data-local={local ? 'true' : undefined} /></div>
+        </div>
+        {f.logo ? <div class="logohouse"><div class="strip" ref={logoRef} /></div> : null}
+      </div>
+    );
+  }
+  return (
+    <div class="lstage" key="bar" aria-hidden="true" data-stale={stale}>
+      <div class="housing"><div class="strip" ref={ref} data-local={local ? 'true' : undefined} /></div>
+      {pct >= 0
+        ? <div class="ruler" style={{ '--n': String(n), '--p': `${pct}%` }}><i />{fill ? <span>{t('st_leds', Math.round((n * pct) / 100), n)}</span> : null}</div>
+        : null}
+    </div>
+  );
+}
+
 /* The big state panel. */
 function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   /* s: the state document; P: its printer part; ph: the phase; pct: the progress. */
@@ -84,7 +116,7 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
     const file = rx ? 'h_ddp_file' : musicMode.value ? 'h_music_file' : 'h_manual_file';
     const why = rx ? (s.light.stream ? 'now_stream_w' : 'now_between_streams_w') : null;
     return (
-      <div id="hero" class="panel hero">
+      <div id="hero" class="panel hero" data-stale={reach.value ? undefined : ''}>
         <p class="file">{t(file)}</p>
         <div class="hero-row"><h2>{t(s.light.power ? 'h_manual_on' : 'h_manual_off')}</h2></div>
         {why === null ? null : <p style={{ color: 'var(--text-2)' }}>{t(why)}</p>}
@@ -119,8 +151,9 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
     finished: t('sub_finished'),
     idle: t('sub_idle'),
     failed: t('sub_failed'),
-    /* A live link waits for its first report; a problem link shows the magenta problem light (pd_light.c); other links show the Idle light. */
-    unknown: link === 'live' ? t('sub_unknown') : link === 'offline' || link === 'auth_failed' || link === 'stale' ? t('sub_unknown_problem') : t('sub_unknown_off'),
+    /* A live link waits for its first report; a problem link has its printer note, which names the magenta problem light (pd_light.c),
+     * so the line stays empty; other links show the Idle light. */
+    unknown: link === 'live' ? t('sub_unknown') : link === 'offline' || link === 'auth_failed' || link === 'stale' ? '' : t('sub_unknown_off'),
   };
   /* line: the plain text under the state word. */
   const line = P.error
@@ -148,8 +181,11 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   }
   if (P.nozzle !== null) facts.push(<Temp key="nozzle" icon={flame} label={t('nozzle')} v={P.nozzle} tg={P.nozzle_target} />);
   if (P.bed !== null) facts.push(<Temp key="bed" icon={thermometer} label={t('bed')} v={P.bed} tg={P.bed_target} />);
+  /* stale: the values are last known, because the printer link is not live (the readings can stay without a known phase) or the
+   * device does not answer. */
+  const stale = link !== 'live' || !reach.value;
   return (
-    <div id="hero" class="panel hero">
+    <div id="hero" class="panel hero" data-stale={stale ? '' : undefined}>
       <p class="file">{line}</p>
       <div class="hero-row">
         <h2>{P.error ? t('ph_attention') : t(`ph_${ph}`)}</h2>
@@ -157,9 +193,6 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
           ? <p class="pct">{pct}<small>%</small></p>
           : ph === 'finished' ? <p class="pct">100<small>%</small></p> : null}
       </div>
-      {showJob && pct !== null
-        ? <div class="track" role="progressbar" aria-label={t('progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><span style={{ '--p': `${pct}%` }} /></div>
-        : null}
       {P.warning && !P.error ? <p class="warnchip" style={{ 'margin-top': '12px' }}><Icon i={triangleAlert} />{t('warning')}</p> : null}
       {facts.length ? <dl class="facts">{facts}</dl> : null}
       <HeroPower />
@@ -222,16 +255,16 @@ export function Status(): JSX.Element | null {
   /* now: the state the bar follows, when the data is live and the bar follows the printer; pct: the progress of that state. */
   const now = link === 'live' && !manualMode.value && !musicMode.value ? s.light.state : '';
   const pct = now && (P.phase === 'printing' || P.phase === 'paused') && P.progress !== null ? P.progress : -1;
-  /* cn: the Connection row of a bound Bambu printer with the sharing role, the addresses, and the signal, or null. */
-  const cn = relayed ? connText(P, true, P.ip || c.printer.ip, 'status') : null;
-  /* dupLink: the Connection row already names the live path, so the Printer row drops its link value and keeps only the dot. A
-   * failed link keeps the value, because the row then names the role. */
-  const dupLink = !!cn && link === 'live';
   /* model: the printer model by its product name, left out when the printer name already contains it, so the model shows once. */
   const model0 = modelName(P.model || c.printer.model);
   const model = model0 && !name.toLowerCase().includes(model0.toLowerCase()) ? model0 : '';
-  /* edit: the lifecycle nodes link to their editor only when the Customize printer lights page exists, as on the Lights page. */
-  const edit = printerSet.value;
+  /* th: the theme that the printer lights match, or "" for custom lights. */
+  const th = themeOf(c.light.states);
+  /* pVal: the printer row value: what the light shows without a printer source, the setup prompt without a bound printer, or the
+   * link with the model. The Light data source settings hold the data path, the addresses, and the signal. */
+  const pVal = src === 'ddp' ? t('pm_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual')
+    : viaHA ? `${t('pm_ha')} · ${link === 'offline' ? t('lh_offline') : linkWord(P, link, false)}`
+      : !bound.value ? t('pm_setup') : [model, linkWord(P, link, true)].filter(Boolean).join(' · ');
   return (
     <section class="screen" data-screen="status" aria-labelledby="h-status" hidden={screen.value !== 'status'}>
       <h1 id="h-status" class="vh">{t('nav_status')}</h1>
@@ -327,62 +360,23 @@ export function Status(): JSX.Element | null {
                   : null
             : null}
       </div>
-      {/* The hero ends with the light switch as its footer row (HeroPower), so the printer group holds only printer facts. */}
-      <Hero src={src} link={link} />
-      {/* The printer group comes before the lifecycle, so a phone shows the printer and the connection without a scroll past the
-        * tall vertical spine. One order serves every width. */}
-      <div class="group">
-        <h2>{t('printer')}</h2>
-        <div class="panel">
-          <div class="row">
-            <Icon i={viaHA ? house : src === 'ddp' ? radioReceiver : src === 'none' ? lightbulb : printer} />
-            <div class="grow">
-              <b>{!ps || (src === 'bambu' && !bound.value) ? t('no_printer') : name}</b>
-              <small>{src === 'ddp' ? t('pm_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual') : viaHA ? t('pm_ha') : !bound.value ? t('pm_setup') : [model, P.ip || c.printer.ip].filter(Boolean).join(' · ')}</small>
-            </div>
-            <span class={`dot ${ps ? tone : ''}`} />
-            {/* A link value that the Connection row repeats is left out. */}
-            {dupLink
-              ? null
-              : <span class="val">{!ps ? t('l_unused') : src === 'bambu' && !bound.value ? t('l_none') : viaHA && link === 'offline' ? t('lh_offline') : linkWord(P, link, src === 'bambu')}</span>}
-          </div>
-          {/* A bound Bambu printer and Home Assistant show the data path; the other sources show the source row. */}
-          {cn
-            ? (
-              <>
-                <ConnRow c={cn} />
-                {/* The leader rule is one click away and stays collapsed, so the row stays short. */}
-                <details class="how" id="connRule">
-                  <summary>{t('cn_lead_more')}</summary>
-                  <p class="hint">{t('cn_lead_hint')}</p>
-                </details>
-              </>
-            )
-            : viaHA
-              ? <ConnRow c={{ icon: house, spin: false, pre: t('cn_ha_t'), ip: '', post: '', detail: lastUpdate(P.age_s, true) }} />
-              : (
-                <div class="row">
-                  <Icon i={cable} />
-                  <div class="grow">
-                    <b>{t('src_title')}</b>
-                    <small>{!ps ? t(`src_${src}`) : `${t(`src_${src}`)} · ${lastUpdate(P.age_s)}`}</small>
-                  </div>
-                  {/* The link opens the Light data source group, and its name says what changes. */}
-                  <a class="btn sm" href="#device" aria-label={t('chg_src')} title={t('chg_src')} onClick={toSrc}>{t('change')}</a>
-                </div>
-              )}
-        </div>
+      {/* The console: the drawn light docked on the state panel, which ends with the light switch as its footer row (HeroPower). */}
+      <div class="console">
+        <LightStage pct={pct} />
+        <Hero src={src} link={link} />
       </div>
-      <div class="group" data-needs-printer hidden={!ps}>
-        <h2>{t('life_title')}</h2>
+      {/* The status rows: the theme of the printer lights opens Lights, and the printer opens the Light data source settings. */}
+      <div class="group">
         <div class="panel">
-          {/* Linked nodes are links, not list items, so the diagram is a group then. */}
-          <div class="lifewrap">
-            <div class="life" role={edit ? 'group' : 'list'} aria-label={t('life_title')}>
-              <Lifecycle prof={c.light.states} music={idleMusic.value ? c.light.music : undefined} now={now} pct={pct} edit={edit ? pickState : undefined} />
-            </div>
-          </div>
-          <p class="hint lifenote">{t(edit ? 'life_note_l' : 'life_note_s')}</p>
+          {ps ? <StatusRow icon={palette} title={t('theme')} value={th ? t(`th_${th}`) : t('th_custom_s')} href="#lights" /> : null}
+          <StatusRow
+            icon={viaHA ? house : src === 'ddp' ? radioReceiver : src === 'none' ? lightbulb : printer}
+            title={!ps || (src === 'bambu' && !bound.value) ? t('no_printer') : name}
+            value={pVal}
+            tone={ps ? tone : undefined}
+            href="#device"
+            group="grpSrc"
+          />
         </div>
       </div>
     </section>

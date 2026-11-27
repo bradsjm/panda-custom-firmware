@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The offline notice of a product without a Beacon: shown while the device does not answer, with the age of the last state
- * document. The app shell shows it on the power and heater pages; the Heater page places it in its own notice order. */
+/* The offline notice of a page without the Beacon band: shown while the device does not answer, with the age of the last state
+ * document. The app shell shows it on the power and heater pages and on the light pages outside the band; the Heater page places it
+ * in its own notice order. */
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
