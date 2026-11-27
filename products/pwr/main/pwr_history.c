@@ -49,14 +49,14 @@ void pwr_history_init(pwr_history_t *h, int64_t now_us)
     h->next_us = now_us;
 }
 
-void pwr_history_record(pwr_history_t *h, int64_t now_us, bool fresh, double power_w)
+size_t pwr_history_record(pwr_history_t *h, int64_t now_us, bool fresh, double power_w)
 {
     int64_t elapsed; /* Time since the next due second. */
     size_t due;      /* Entries this call appends. */
     size_t i;        /* Entry index of the null fill. */
 
     if (now_us < h->next_us) {
-        return;
+        return 0;
     }
     elapsed = now_us - h->next_us;
     if (elapsed >= (int64_t)PWR_HISTORY_LEN * 1000000) {
@@ -70,6 +70,7 @@ void pwr_history_record(pwr_history_t *h, int64_t now_us, bool fresh, double pow
     push(h, encode(fresh, power_w));
     /* The next due second is the first one after now, so a capped gap leaves no backlog for the next call. */
     h->next_us = now_us + (1000000 - elapsed % 1000000);
+    return due;
 }
 
 size_t pwr_history_copy(const pwr_history_t *h, uint16_t *out, size_t max)

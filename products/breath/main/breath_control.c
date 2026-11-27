@@ -363,21 +363,20 @@ static void sample_and_step(uint64_t now_us)
     publish_view(now_us);
 }
 
+/** Saves one filter record through the synchronous NVS adapter for breath_filter_reset(). ctx is unused. */
+static bool save_filter_record(const breath_filter_record_t *record, void *ctx)
+{
+    (void)ctx;
+    return breath_store_save_filter(record) == ESP_OK;
+}
+
 /** Commits a new filter baseline. Owner task only; a change carries it alone. */
 static breath_result_t execute_filter_reset(uint64_t now_us)
 {
-    breath_filter_record_t record; /* New baseline record. */
-
-    if (!breath_filter_reset_record(&s_filter, s_owner.blower_cmd, s_owner.heater_cmd, s_owner.postrun_active,
-                                    &record)) {
+    if (breath_filter_reset(&s_filter, s_owner.blower_cmd, s_owner.heater_cmd, s_owner.postrun_active,
+                            now_us / 1000000u, save_filter_record, NULL) != BREATH_FILTER_RESET_OK) {
         return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
     }
-    if (breath_store_save_filter(&record) != ESP_OK) {
-        /* A failed save keeps the old baseline and the unknown or dirty state. */
-        breath_filter_reset_done(&s_filter, &record, false, now_us / 1000000u);
-        return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_OWNER_UNAVAILABLE);
-    }
-    breath_filter_reset_done(&s_filter, &record, true, now_us / 1000000u);
     return breath_result_make(BREATH_STATUS_OK, BREATH_REASON_COMPLETED);
 }
 

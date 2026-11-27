@@ -232,3 +232,18 @@ void breath_filter_reset_done(breath_filter_tracker_t *tracker, const breath_fil
     tracker->persist_ok = true;
     tracker->dirty = false;
 }
+
+breath_filter_reset_result_t breath_filter_reset(breath_filter_tracker_t *tracker, bool blower_on, bool heater_on,
+                                                 bool postrun_active, uint64_t now_s, breath_filter_save_fn save,
+                                                 void *ctx)
+{
+    breath_filter_record_t record; /* New baseline record. */
+    bool saved;                    /* True when the record is committed. */
+
+    if (save == NULL || !breath_filter_reset_record(tracker, blower_on, heater_on, postrun_active, &record)) {
+        return BREATH_FILTER_RESET_BUSY;
+    }
+    saved = save(&record, ctx);
+    breath_filter_reset_done(tracker, &record, saved, now_s); /* The baseline moves only after a committed save. */
+    return saved ? BREATH_FILTER_RESET_OK : BREATH_FILTER_RESET_SAVE_FAILED;
+}

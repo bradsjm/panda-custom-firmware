@@ -7,8 +7,8 @@
  *
  * This unit includes only standard C headers. It performs no driver call, allocation, logging, or locking.
  * It decides what the network manager must do for a bind request, and when a saved network may join in the background.
- * Every family builds this file and calls pd_netpol_background_join_ok(); only the power family calls the Touch
- * functions.
+ * Every family builds this file and calls pd_netpol_background_join_ok() and pd_netpol_join_due(); only the power
+ * family calls the Touch functions.
  */
 #pragma once
 
@@ -93,6 +93,24 @@ uint32_t pd_netpol_mgr_status_generation(const pd_netpol_mgr_t *m);
  * joins. A completed auto setup starts with the hotspot off, so it joins with no wait.
  */
 bool pd_netpol_background_join_ok(bool ap_on, int clients, int64_t now_us, int64_t ap_quiet_us, int64_t quiet_delay_us);
+
+/** Inputs of the station join decision of one network-manager pass. */
+typedef struct {
+    bool has_ssid;   /**< A station network is saved. */
+    bool sta_up;     /**< The station has an address. */
+    bool connecting; /**< A join attempt runs. */
+    bool retry_due;  /**< The backoff after the last failure has passed. */
+    bool join_now;   /**< An explicit join request waits (a save, a scan pick, or a reconnect). */
+    bool background; /**< pd_netpol_background_join_ok() allows a background join. */
+    bool bind_lease; /**< A Touch bind lease owns the radio (power family only). */
+} pd_netpol_join_in_t;
+
+/**
+ * Decides whether a station join starts in this pass: a saved network, an idle station, a passed backoff, and either an
+ * explicit request or an open background gate, unless a Touch bind lease owns the radio. setup_done is not an input, so
+ * a saved network rejoins after a restart before the setup is done.
+ */
+bool pd_netpol_join_due(const pd_netpol_join_in_t *in);
 /** Resets the manager to the released state. */
 void pd_netpol_mgr_init(pd_netpol_mgr_t *m);
 /** Runs one manager pass. The caller applies the actions in out and reports a channel change with pd_netpol_mgr_channel_result(). */

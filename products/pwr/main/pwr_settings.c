@@ -220,6 +220,20 @@ uint32_t pwr_settings_diff(const pwr_settings_t *a, const pwr_settings_t *b)
     return m;
 }
 
+/** Returns PWR_INTENT_DURATION for a patch with a numeric pwr.countdown_s member, else 0. */
+uint32_t pwr_settings_intent(const cJSON *root)
+{
+    const cJSON *pwr; /* Power section of the document. */
+    const cJSON *cd;  /* Countdown duration member. */
+
+    if (root == NULL) {
+        return 0;
+    }
+    pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");
+    cd = pwr != NULL ? cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s") : NULL;
+    return cJSON_IsNumber(cd) ? PWR_INTENT_DURATION : 0u;
+}
+
 /** Fixes stored settings that the rules refuse. There is no migration, so it changes nothing. */
 bool pwr_settings_migrate(pwr_settings_t *s)
 {

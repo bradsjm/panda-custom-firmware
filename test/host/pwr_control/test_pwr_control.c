@@ -171,6 +171,7 @@ static void test_countdown_setters(void)
     CHECK(s.l.countdown.control == 3 && s.l.countdown.left_s == 12);
     CHECK(sim_cmd(&s, PWR_CMD_COUNTDOWN_CANCEL, PWR_SRC_WEB, false, 0).status == 200);
     CHECK(s.l.countdown.control == 0 && s.l.countdown.left_s == 90);
+    CHECK(s.l.settings.auto_off); /* API.md countdown_cancel: it does not change auto power-off. */
 }
 
 static void test_countdown_tick_boundaries(void)

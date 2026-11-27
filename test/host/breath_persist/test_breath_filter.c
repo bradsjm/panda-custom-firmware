@@ -11,7 +11,7 @@
  * is unknown usage with persist_ok false. Usage is counted in owner RAM and checkpointed only while the blower and
  * the heater are off and the postrun finished, at most once per 900 s. A failed save keeps the record dirty and
  * waits another interval. Filter reset is admitted only when the outputs are idle, and a reset whose save fails
- * keeps the old baseline; the save-then-report sequence itself is the owner's, in breath_control.c. Filter errors
+ * keeps the old baseline; breath_filter_reset saves before it installs the new baseline. Filter errors
  * never inhibit heating. The stored bytes are compared with an independently specified 25-byte golden record that
  * includes its CRC-32, so a matching encoder defect fails.
  *
@@ -204,44 +204,60 @@ static void test_filter_failure_keeps_dirty(void)
     CHECK(!tracker.dirty && tracker.persist_ok);
 }
 
+/** State that the reset save callback observes: the live tracker and what it held while the save ran. */
+typedef struct {
+    const breath_filter_tracker_t *tracker; /**< Live owner filter state. */
+    int calls;                              /**< Save calls. */
+    uint64_t baseline_at_save;              /**< Live baseline while the save ran. */
+    uint32_t generation_at_save;            /**< Live generation while the save ran. */
+} reset_probe_t;
+
+/** Saves through the real store and records the live tracker state at the moment of the save. */
+static bool probe_save(const breath_filter_record_t *record, void *ctx)
+{
+    reset_probe_t *probe = ctx; /* Observation record. */
+
+    probe->calls++;
+    probe->baseline_at_save = probe->tracker->record.baseline_s;
+    probe->generation_at_save = probe->tracker->record.generation;
+    return breath_store_save_filter(record) == ESP_OK;
+}
+
 /**
- * Contract: filter reset is admitted only when the blower and the heater are off and the postrun finished; building
- * the record leaves the tracker unchanged, a reset whose save fails keeps the old baseline, generation, and usage
- * installed and writes no byte, and only a save that reports success installs the new baseline. Defect: a reset while
- * running, a record builder that installs the baseline before the save, or a failed write or commit that still moves
- * the baseline and hides the old usage. Why no stronger test: the save-then-report sequence lives in
- * execute_filter_reset (breath_control.c), which needs the ESP owner task and is not host-linkable; this case drives
- * the rule functions and the real store that sequence calls, and derives the reported outcome from the real save.
+ * Contract: breath_filter_reset, the sequence the owner runs for a filter reset, is admitted only when the blower and
+ * the heater are off and the postrun finished; it saves the new record while the live tracker still holds the old
+ * baseline, and installs the new baseline only after a committed save. A failed write or commit keeps the old
+ * baseline, generation, and usage installed. Defect: a reset while running, a baseline installed before or without a
+ * committed save, or a failed save reported as success. Why no stronger test: execute_filter_reset in breath_control.c
+ * only forwards to this function and the real store; the owner task itself is not host-linkable.
  */
 static void test_filter_reset_keeps_baseline_until_saved(void)
 {
     breath_filter_record_t stored = filter_record(5000u, 1000u, 4u); /**< Pre-reset record. */
-    breath_filter_record_t reset_record;                            /**< Reset record under construction. */
     breath_filter_record_t check;                                   /**< Decoded stored record. */
     breath_filter_tracker_t tracker;                                /**< Owner filter state. */
+    reset_probe_t probe;                                            /**< Save observations. */
     uint8_t raw[64];                                                /**< Stored bytes. */
 
     fake_nvs_reset();
     CHECK(breath_store_save_filter(&stored) == ESP_OK);
     breath_filter_tracker_init(&tracker, BREATH_FILTER_LOAD_OK, &stored);
     CHECK(tracker.record.used_s == 4000u);
+    memset(&probe, 0, sizeof(probe));
+    probe.tracker = &tracker;
 
-    /* A running blower, heater, or postrun refuses the reset before any write; an enabled idle owner may reset. */
-    CHECK(!breath_filter_reset_record(&tracker, true, false, false, &reset_record)); /* blower on */
-    CHECK(!breath_filter_reset_record(&tracker, false, true, false, &reset_record));
-    CHECK(!breath_filter_reset_record(&tracker, false, false, true, &reset_record));
-
-    CHECK(breath_filter_reset_record(&tracker, false, false, false, &reset_record));
-    CHECK(reset_record.lifetime_s == 5000u && reset_record.baseline_s == 5000u && reset_record.used_s == 0u);
-    CHECK(reset_record.generation == 5u);
-    /* Building the record writes nothing and never installs it: the live tracker still holds the old baseline. */
-    CHECK(tracker.record.baseline_s == 1000u && tracker.record.used_s == 4000u && tracker.record.generation == 4u);
-    CHECK(fake_nvs_attempt_count == 1 && fake_nvs_write_count == 1);
+    /* A running blower, heater, or postrun refuses the reset before any save, and moves no clock. */
+    CHECK(breath_filter_reset(&tracker, true, false, false, 2000u, probe_save, &probe) == BREATH_FILTER_RESET_BUSY);
+    CHECK(breath_filter_reset(&tracker, false, true, false, 2000u, probe_save, &probe) == BREATH_FILTER_RESET_BUSY);
+    CHECK(breath_filter_reset(&tracker, false, false, true, 2000u, probe_save, &probe) == BREATH_FILTER_RESET_BUSY);
+    CHECK(probe.calls == 0 && tracker.last_attempt_s != 2000u);
+    CHECK(tracker.record.baseline_s == 1000u && tracker.record.generation == 4u);
 
     /* A failed write refuses the reset and leaves the stored byte record at the old baseline. */
     fake_nvs_fail_writes = 1;
-    breath_filter_reset_done(&tracker, &reset_record, breath_store_save_filter(&reset_record) == ESP_OK, 2100u);
-    CHECK(!tracker.persist_ok);
+    CHECK(breath_filter_reset(&tracker, false, false, false, 2100u, probe_save, &probe) ==
+          BREATH_FILTER_RESET_SAVE_FAILED);
+    CHECK(probe.calls == 1 && !tracker.persist_ok && tracker.last_attempt_s == 2100u);
     CHECK(tracker.record.baseline_s == 1000u && tracker.record.lifetime_s == 5000u && tracker.record.used_s == 4000u);
     CHECK(tracker.record.generation == 4u);
     CHECK(fake_nvs_read("filter", raw, sizeof(raw)) == 25);
@@ -251,13 +267,15 @@ static void test_filter_reset_keeps_baseline_until_saved(void)
     /* A failed commit refuses the reset too: the stub stores the blob before the commit, so only the live state is
      * observable here, and it must keep the old baseline. */
     fake_nvs_fail_commits = 1;
-    breath_filter_reset_done(&tracker, &reset_record, breath_store_save_filter(&reset_record) == ESP_OK, 2101u);
+    CHECK(breath_filter_reset(&tracker, false, false, false, 2101u, probe_save, &probe) ==
+          BREATH_FILTER_RESET_SAVE_FAILED);
     CHECK(!tracker.persist_ok);
     CHECK(tracker.record.baseline_s == 1000u && tracker.record.used_s == 4000u && tracker.record.generation == 4u);
 
-    /* Only a save that reports success installs the baseline, and the stored record then holds it. */
-    breath_filter_reset_done(&tracker, &reset_record, breath_store_save_filter(&reset_record) == ESP_OK, 2102u);
-    CHECK(tracker.persist_ok);
+    /* A committed save: while it ran the old baseline was still installed, and only afterwards the new one. */
+    CHECK(breath_filter_reset(&tracker, false, false, false, 2102u, probe_save, &probe) == BREATH_FILTER_RESET_OK);
+    CHECK(probe.calls == 3 && probe.baseline_at_save == 1000u && probe.generation_at_save == 4u);
+    CHECK(tracker.persist_ok && tracker.last_attempt_s == 2102u);
     CHECK(tracker.record.baseline_s == 5000u && tracker.record.used_s == 0u && tracker.record.generation == 5u);
     CHECK(fake_nvs_read("filter", raw, sizeof(raw)) == 25);
     CHECK(breath_filter_decode(raw, 25, &check) == BREATH_DECODE_OK);

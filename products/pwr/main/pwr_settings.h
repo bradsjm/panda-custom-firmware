@@ -35,6 +35,14 @@ bool pwr_settings_patch(pwr_settings_t *s, const cJSON *root, bool load, char *e
 bool pwr_settings_json(cJSON *root, const pwr_settings_t *s);
 /** Returns PWR_CHG_POWER for differing non-Touch fields and PWR_CHG_TOUCH for a differing Touch preference. */
 uint32_t pwr_settings_diff(const pwr_settings_t *a, const pwr_settings_t *b);
+/** Intent bit of an explicit countdown duration write, also of an unchanged value. */
+#define PWR_INTENT_DURATION 1u
+/**
+ * Classifies one settings patch document before it is applied. Returns PWR_INTENT_DURATION when the document carries
+ * a numeric pwr.countdown_s, so the owner reloads the shown time left even when the stored value does not change;
+ * else 0. A NULL document returns 0.
+ */
+uint32_t pwr_settings_intent(const cJSON *root);
 /** Fixes stored settings that the rules refuse. No documented migration exists, so it never changes s and returns false. */
 bool pwr_settings_migrate(pwr_settings_t *s);
 /** Resets the "pwr" section of s to defaults. */

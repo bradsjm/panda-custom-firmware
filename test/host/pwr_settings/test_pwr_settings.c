@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /* Host tests for the PWR settings codec: defaults, ranges, null, enums, type limits, sparse roundtrip, diff bits,
- * family rejection, atomic failure, the OTA output-setting gate, the Touch preference through its nested object, and a
- * removed protect key that an old stored record or POST may still carry.
+ * family rejection, atomic failure, the OTA output-setting gate, the Touch preference through its nested object, a
+ * removed protect key that an old stored record or POST may still carry, and the duration-write intent classifier.
  *
  * Contract: pwr.countdown_s is the stock full-u32 duration (P8): 0 and UINT32_MAX are valid, a value outside the
  * field and a negative number are refused, and a rejected patch keeps the previous record byte-identical.
@@ -438,6 +438,38 @@ static void test_load_path_same_rules(void)
     cJSON_Delete(good);
 }
 
+/* Contract: a patch that carries a numeric pwr.countdown_s is an explicit duration write, also for an unchanged value,
+ * and returns intent bit 1 so the owner reloads the shown time left; any other patch returns 0. Defect it catches: a
+ * classifier that reads the member at the wrong path, accepts a non-numeric value, or returns 0 for a write of the
+ * stored value, so the Touch and the web keep showing a stale time left. Why no stronger test covers it: the owner reload
+ * runs in pwr_control.c; pwr_credentials proves the store hands this classifier the parsed patch. */
+static void test_intent(void)
+{
+    static const struct {
+        const char *doc;   /**< Patch document. */
+        uint32_t intent;   /**< Expected intent. */
+    } rows[] = {
+        {"{\"pwr\":{\"countdown_s\":60}}", 1u},
+        {"{\"pwr\":{\"countdown_s\":0}}", 1u},
+        {"{\"pwr\":{\"countdown_s\":60,\"auto_off\":true}}", 1u},
+        {"{\"pwr\":{\"auto_off\":true}}", 0u},
+        {"{\"pwr\":{\"countdown_s\":\"60\"}}", 0u},
+        {"{\"pwr\":{\"countdown_s\":null}}", 0u},
+        {"{\"countdown_s\":60}", 0u},
+        {"{\"pwr\":null}", 0u},
+        {"{}", 0u},
+    };
+    size_t i; /* Row index. */
+
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        cJSON *root = J(rows[i].doc); /* Parsed patch. */
+
+        CHECK(pwr_settings_intent(root) == rows[i].intent);
+        cJSON_Delete(root);
+    }
+    CHECK(pwr_settings_intent(NULL) == 0u);
+}
+
 int main(void)
 {
     RUN(test_defaults);
@@ -454,5 +486,6 @@ int main(void)
     RUN(test_ota_gate);
     RUN(test_migrate_reset);
     RUN(test_load_path_same_rules);
+    RUN(test_intent);
     REPORT();
 }

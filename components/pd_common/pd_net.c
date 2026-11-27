@@ -1138,13 +1138,21 @@ static void net_tick(void)
     } else if (background) {
         s_gate_logged = false;
     }
-    do_connect = c.sta_ssid[0] != '\0' && !s_sta_up && !s_connecting && now >= s_retry_at_us &&
-                 (s_join_now || background);
+    {
+        pd_netpol_join_in_t join = {
+            .has_ssid = c.sta_ssid[0] != '\0',
+            .sta_up = s_sta_up,
+            .connecting = s_connecting,
+            .retry_due = now >= s_retry_at_us,
+            .join_now = s_join_now,
+            .background = background,
 #ifdef PD_FAMILY_POWER
-    if (do_connect && s_treq.mode == PD_NET_TOUCH_BIND) {
-        do_connect = false; /* The bind lease owns the radio: no station join during the window. */
-    }
+            .bind_lease = s_treq.mode == PD_NET_TOUCH_BIND,
 #endif
+        }; /* Inputs of the join decision of this pass. */
+
+        do_connect = pd_netpol_join_due(&join);
+    }
     timed_out = s_connecting && !s_sta_up && (now - s_conn_start_us) > JOIN_TIMEOUT_US;
     if (do_connect) {
         cause = s_join_now ? s_join_cause : "background";

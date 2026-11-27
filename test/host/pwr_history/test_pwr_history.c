@@ -91,10 +91,9 @@ static void test_wrap_keeps_newest_60(void)
 /* Invariant: a gap longer than 60 s fills the ring with null and keeps the newest value last, and the following
  * second adds exactly one entry, so the ring never catches up in bursts. Defect it catches: a ring that keeps an old
  * reading over the gap, that puts the newest value anywhere but last, or a next-due time that makes the next call
- * append more than one entry.
- * Why the number of appends inside the gap call is not pinned: an implementation without the cap keeps the same 60
- * entries, so the copied ring is identical; counting the appends needs a seam in pwr_history.c that does not exist.
- * The bounded catch-up work therefore stays unverified on the host. */
+ * append more than one entry, or an uncapped catch-up that appends one entry per missed second (the ring looks the
+ * same afterwards, so only the returned append count shows the extra work).
+ * Why no stronger test covers it: the owner calls this once per meter pass; the count is its only observable cost. */
 static void test_gap_longer_than_ring(void)
 {
     pwr_history_t h;
@@ -102,15 +101,15 @@ static void test_gap_longer_than_ring(void)
     size_t i;
 
     pwr_history_init(&h, 0);
-    pwr_history_record(&h, 0, true, 1.0);
-    pwr_history_record(&h, 100000000, true, 2.0);
+    CHECK(pwr_history_record(&h, 0, true, 1.0) == 1);
+    CHECK(pwr_history_record(&h, 100000000, true, 2.0) == 60); /* A 100 s gap costs 60 appends, not 100. */
     CHECK(pwr_history_copy(&h, out, PWR_HISTORY_LEN) == 60);
     for (i = 0; i + 1u < PWR_HISTORY_LEN; i++) {
         CHECK(out[i] == 65535);                              /* Literal null marker of the wire ring. */
     }
     CHECK(out[59] == 20);
     /* The capped call leaves no backlog: the next second adds exactly one entry. */
-    pwr_history_record(&h, 101000000, true, 3.0);
+    CHECK(pwr_history_record(&h, 101000000, true, 3.0) == 1);
     CHECK(pwr_history_copy(&h, out, PWR_HISTORY_LEN) == 60);
     CHECK(out[58] == 20);
     CHECK(out[59] == 30);

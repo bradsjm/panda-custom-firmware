@@ -107,3 +107,22 @@ bool breath_filter_reset_record(const breath_filter_tracker_t *tracker, bool blo
  */
 void breath_filter_reset_done(breath_filter_tracker_t *tracker, const breath_filter_record_t *record, bool ok,
                               uint64_t now_s);
+
+/** Result of one explicit filter reset. */
+typedef enum {
+    BREATH_FILTER_RESET_OK = 0,      /**< The record was saved, then the new baseline was installed. */
+    BREATH_FILTER_RESET_BUSY,        /**< An output runs: nothing was saved and the tracker is unchanged. */
+    BREATH_FILTER_RESET_SAVE_FAILED, /**< The save failed: the old baseline stays and persist_ok is false. */
+} breath_filter_reset_result_t;
+
+/** Saves one filter record durably. Returns true only when the record is committed. */
+typedef bool (*breath_filter_save_fn)(const breath_filter_record_t *record, void *ctx);
+
+/**
+ * Runs one explicit filter reset at now_s: builds the reset record while the outputs are idle, saves it through save,
+ * and only then reports the outcome to the tracker. A failed save keeps the old baseline, so the reported usage never
+ * runs ahead of the stored record. Owner task only.
+ */
+breath_filter_reset_result_t breath_filter_reset(breath_filter_tracker_t *tracker, bool blower_on, bool heater_on,
+                                                 bool postrun_active, uint64_t now_s, breath_filter_save_fn save,
+                                                 void *ctx);

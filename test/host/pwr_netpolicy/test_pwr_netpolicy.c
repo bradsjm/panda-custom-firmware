@@ -250,9 +250,8 @@ static void test_release(void)
  * while a client is on the hotspot or the hotspot was busy within the quiet delay.
  * Defect caught: a gate that holds the station off while the hotspot is idle, or one that joins through a client or a
  * recent hotspot visit.
- * Why no stronger test exists: this is the whole gate decision. The caller in pd_net.c also decides that a saved
- * network exists and that setup_done plays no part, and that file needs the ESP-IDF Wi-Fi driver; a host test cannot
- * reach it, so a reintroduced setup gate in the caller would not fail this test. */
+ * Why no stronger test exists: this is the whole gate decision; test_join_due covers how pd_net.c combines it with
+ * the saved network, the station state, the backoff, and the bind lease. */
 static void test_background_join_gate(void)
 {
     const int64_t quiet_delay = 30LL * 1000000LL; /* AP_OFF_DELAY_US of pd_net.c. */
@@ -298,6 +297,36 @@ static void test_status_generation_publishes_failure(void)
     CHECK(!out.set_channel && m.error == PD_NETPOL_ERR_CHANNEL && pd_netpol_mgr_status_generation(&m) == 7);
 }
 
+/* Contract: a pass starts a station join only with a saved network, an idle station, and a passed backoff, and then
+ * either for an explicit request or through the open background gate; an explicit request bypasses a closed gate; a
+ * Touch bind lease blocks every join. The decision has no setup input, so a saved network joins before setup is done.
+ * Defect caught: a join that ignores the backoff, starts while a join runs or the station is up, waits for the gate on
+ * an explicit request, joins with no saved network, joins during a bind lease, or never joins in the background.
+ * Why no stronger test exists: pd_net.c passes its state to this function and acts on the result; the Wi-Fi driver
+ * around it needs ESP-IDF. Each row flips one input of a joining base row, with a literal expected result. */
+static void test_join_due(void)
+{
+    static const struct {
+        pd_netpol_join_in_t in; /**< Decision inputs. */
+        bool join;              /**< Expected decision. */
+    } rows[] = {
+        /* has_ssid sta_up connecting retry_due join_now background bind_lease */
+        {{true, false, false, true, false, true, false}, true},   /* Background join of a saved network. */
+        {{true, false, false, true, true, false, false}, true},   /* An explicit request bypasses a closed gate. */
+        {{true, false, false, true, false, false, false}, false}, /* Gate closed and no request. */
+        {{false, false, false, true, true, true, false}, false},  /* No saved network. */
+        {{true, true, false, true, true, true, false}, false},    /* Station already up. */
+        {{true, false, true, true, true, true, false}, false},    /* A join already runs. */
+        {{true, false, false, false, true, true, false}, false},  /* Backoff not passed, even for a request. */
+        {{true, false, false, true, true, true, true}, false},    /* The bind lease owns the radio. */
+    };
+    size_t i; /* Row index. */
+
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        CHECK(pd_netpol_join_due(&rows[i].in) == rows[i].join);
+    }
+}
+
 int main(void)
 {
     RUN(test_legal_channels);
@@ -307,6 +336,7 @@ int main(void)
     RUN(test_bind_waits_for_hotspot_off);
     RUN(test_release);
     RUN(test_background_join_gate);
+    RUN(test_join_due);
     RUN(test_status_generation_publishes_failure);
     REPORT();
 }

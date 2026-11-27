@@ -58,6 +58,12 @@ bool pd_netpol_background_join_ok(bool ap_on, int clients, int64_t now_us, int64
     return !(ap_on && (clients > 0 || (now_us - ap_quiet_us) < quiet_delay_us));
 }
 
+bool pd_netpol_join_due(const pd_netpol_join_in_t *in)
+{
+    return in->has_ssid && !in->sta_up && !in->connecting && in->retry_due && (in->join_now || in->background) &&
+           !in->bind_lease; /* The bind lease owns the radio: no station join during the window. */
+}
+
 void pd_netpol_mgr_init(pd_netpol_mgr_t *m)
 {
     memset(m, 0, sizeof(*m));

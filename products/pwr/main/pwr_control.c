@@ -1561,7 +1561,7 @@ static void record_history(int64_t now_us, bool power_ok, double power_w)
     xSemaphoreTake(s_snap_lock, portMAX_DELAY);
     s_hist_next = s_hist;
     xSemaphoreGive(s_snap_lock);
-    pwr_history_record(&s_hist_next, now_us, power_ok, power_w);
+    (void)pwr_history_record(&s_hist_next, now_us, power_ok, power_w); /* The appended count is for tests. */
     xSemaphoreTake(s_snap_lock, portMAX_DELAY);
     s_hist = s_hist_next;
     xSemaphoreGive(s_snap_lock);

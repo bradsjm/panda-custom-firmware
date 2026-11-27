@@ -36,7 +36,8 @@ void pwr_history_init(pwr_history_t *h, int64_t now_us);
  * Appends one entry for each whole second that passed since the last entry, at most PWR_HISTORY_LEN entries. The last
  * entry holds power_w when fresh is true, else null; the skipped seconds hold null. A negative or non-finite power_w is
  * null, and a value above PWR_HISTORY_MAX_DW is clamped to it. A call before the next due second appends nothing.
+ * Returns the number of entries appended, so a long gap is proven to cost at most PWR_HISTORY_LEN appends.
  */
-void pwr_history_record(pwr_history_t *h, int64_t now_us, bool fresh, double power_w);
+size_t pwr_history_record(pwr_history_t *h, int64_t now_us, bool fresh, double power_w);
 /** Copies up to max entries oldest first and returns the number written, at most the stored count. */
 size_t pwr_history_copy(const pwr_history_t *h, uint16_t *out, size_t max);

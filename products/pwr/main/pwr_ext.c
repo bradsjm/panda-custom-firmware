@@ -111,20 +111,12 @@ bool pd_ext_settings_migrate(pd_settings_t *s)
 
 uint32_t pd_ext_settings_intent(const cJSON *root)
 {
-    const cJSON *pwr; /* Power section of the document. */
-    const cJSON *cd;  /* Countdown duration member. */
-
-    if (root == NULL) {
-        return 0;
-    }
-    pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");
-    cd = pwr != NULL ? cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s") : NULL;
-    return cJSON_IsNumber(cd) ? 1u : 0u; /* Bit 0: an explicit duration write, even of an unchanged value. */
+    return pwr_settings_intent(root); /* PWR_INTENT_DURATION: an explicit duration write, even of an unchanged value. */
 }
 
 void pd_ext_settings_applied(uint32_t intent)
 {
-    if ((intent & 1u) != 0) {
+    if ((intent & PWR_INTENT_DURATION) != 0) {
         pwr_control_countdown_duration_written(); /* Reload the stored time left in the owner. */
     }
 }

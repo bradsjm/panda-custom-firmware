@@ -16,9 +16,9 @@
  * before the commit, only on a changed mask, or with a value of its own.
  * Why no stronger test covers it: the HTTP and ESP-NOW callers, the settings lock, and NVS need ESP-IDF, so the host
  * runs the real settings-store function with the NVS boundary stubbed. No other suite calls this function, and a
- * device test could not inject the concurrent API save or the NVS write failure. The power extension's intent
- * classifier in pwr_ext.c is not linked here: the suite proves that the store classifies the parsed document and
- * notifies only after the commit, and takes the intent value as an input. */
+ * device test could not inject the concurrent API save or the NVS write failure. The extension intent hook forwards to
+ * the shipped pwr_settings_intent() (linked from pwr_settings.c), as pwr_ext.c does: the suite proves that the store
+ * classifies the parsed document and notifies only after the commit. */
 #include <string.h>
 
 #include "pd.h"
@@ -62,18 +62,17 @@ esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *c
 }
 void pd_ext_settings_release(void) { g_tokens--; }
 static int g_dur_count;             /* Number of duration-write notifications. */
-static uint32_t g_intent;           /* Intent that the extension classifier reports for the next patch. */
 static bool g_intent_saw_duration;  /* Whether the document that the store classified held pwr.countdown_s. */
 static uint32_t g_seen_intent;      /* Intent that the notification carried. */
 static uint32_t g_seen_duration;    /* Stored duration that is readable when the notification runs. */
+/* The power extension hook forwards to the shipped classifier, as pwr_ext.c does; pwr_ext.c itself needs ESP-IDF. */
 uint32_t pd_ext_settings_intent(const cJSON *root)
 {
-    const cJSON *pwr = root != NULL ? cJSON_GetObjectItemCaseSensitive(root, "pwr") : NULL; /* Power section. */
-    const cJSON *cd = pwr != NULL ? cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s") : NULL; /* Duration member. */
+    uint32_t intent = pwr_settings_intent(root); /* Classification of the shipped rule. */
 
     /* The store must hand the classifier the parsed document itself, before it frees the tree. */
-    g_intent_saw_duration = cJSON_IsNumber(cd);
-    return g_intent; /* A test input: the classifier's own rule is pd_ext_settings_intent() in pwr_ext.c. */
+    g_intent_saw_duration = intent != 0;
+    return intent;
 }
 void pd_ext_settings_applied(uint32_t intent)
 {
@@ -175,7 +174,6 @@ static void boot(void)
     CHECK(pd_settings_factory_reset() == ESP_OK);                 /* Defaults and a blank record for every test. */
     g_changed = 0;
     g_dur_count = 0;
-    g_intent = 0;
     g_intent_saw_duration = false;
     g_seen_intent = 0;
     g_seen_duration = 0;
@@ -301,16 +299,15 @@ static void test_no_credentials_in_event_log(void)
  * of the stored value; a patch whose intent is zero or a refused patch notifies nothing. Defect it catches: a
  * classification of a freed or empty document, a notification before the commit, so the owner reloads the previous
  * duration, a notification driven by the change mask so an unchanged value never reloads the shown time left, and a
- * notification that carries a value of its own instead of leaving the owner to read the record. The classifier rule and
- * the owner ring live in pwr_ext.c and pwr_control.c, which this suite does not link, so the intent value is an input
- * and the assertion covers the store's order and commit visibility. Why no stronger test covers it: the owner ring and
+ * notification that carries a value of its own instead of leaving the owner to read the record. The classifier is the
+ * shipped pwr_settings_intent(); the owner ring lives in pwr_control.c, which this suite does not link, so the
+ * notification is recorded at the extension hook. Why no stronger test covers it: the owner ring and
  * flash need ESP-IDF; this is the store seam. */
 static void test_duration_write_notification(void)
 {
     pd_settings_t s;
 
     boot();
-    g_intent = 1u;
     CHECK(api("{\"pwr\":{\"countdown_s\":60}}") == ESP_OK);
     pd_settings_get(&s);
     CHECK(g_dur_count == 1 && s.pwr.countdown_s == 60);
@@ -320,11 +317,10 @@ static void test_duration_write_notification(void)
     CHECK(g_dur_count == 2 && g_seen_duration == 60);
     CHECK(api("{\"pwr\":{\"countdown_s\":0}}") == ESP_OK);
     CHECK(g_dur_count == 3 && g_seen_duration == 0); /* The committed value, not the previous 60. */
-    g_intent = 0u; /* A patch without a duration field: the extension reports no duration intent. */
+    /* A patch without a duration field: the shipped classifier reports no duration intent. */
     CHECK(api("{\"pwr\":{\"auto_off\":true}}") == ESP_OK);
     CHECK(g_dur_count == 3 && g_seen_intent == 0u && g_seen_duration == 0);
     CHECK(!g_intent_saw_duration);
-    g_intent = 1u;
     CHECK(api("{\"pwr\":{\"countdown_s\":4294967296}}") != ESP_OK); /* Refused: nothing is committed or reported. */
     pd_settings_get(&s);
     CHECK(g_dur_count == 3 && s.pwr.countdown_s == 0 && g_seen_duration == 0);
