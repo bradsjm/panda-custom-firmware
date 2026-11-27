@@ -33,8 +33,9 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/panda-tools-test.XXXXXX")"
-TMP="$(cd "$TMP" && pwd -P)"
+# A failed mktemp must stop the run: an empty TMP would resolve to the working directory, which the exit trap deletes.
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/panda-tools-test.XXXXXX")" || { echo "FAIL: mktemp under ${TMPDIR:-/tmp}" >&2; exit 2; }
+TMP="$(cd "$TMP" && pwd -P)" || exit 2
 trap 'rm -rf "$TMP"' EXIT
 # Path without the stubs. The sha256sum stub falls back to it.
 REAL_PATH="$PATH"; export REAL_PATH
