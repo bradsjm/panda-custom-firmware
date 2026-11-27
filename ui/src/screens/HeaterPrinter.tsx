@@ -14,7 +14,7 @@ import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { Note } from '../parts/Note';
 import { toast } from '../parts/Toast';
-import { clsLabel, fmtC, PrinterDataRow } from '../parts/HeaterBits';
+import { clsLabel, PrinterDataRow } from '../parts/HeaterBits';
 import { HeaterBind } from '../parts/HeaterBind';
 
 /* The validity rows: field member and name key. */
