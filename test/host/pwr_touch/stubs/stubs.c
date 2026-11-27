@@ -222,6 +222,12 @@ void fake_nvs_seed(const void *blob, size_t len)
     fake_nvs_written = 0;
 }
 
+void fake_nvs_clear(void)
+{
+    memset(s_blob, 0, sizeof(s_blob));
+    s_blob_len = 0;
+}
+
 /* ---------------------------------------------------------------------------------------- owner and core seams */
 
 esp_err_t pwr_control_touch_rx_open(void)

@@ -10,8 +10,11 @@
  * for the CRC and payload. The receive matrix R1 to R7, the send matrix S1 to S7 plus the local unbind, the shared
  * record rate gates, the ten-MAC advertisement list, the ascending cyclic 200 ms bind sweep with a 20 s window, the
  * ten-second loss with 200 ms probes, the 5 s fresh-only keepalive, the 200 ms hello, the deferred immutable status
- * queue, the 3 x 5 s status retry, the 60-byte status payload, and the version 2 record with legacy version 1 read
- * are all covered by golden bytes or literal timelines.
+ * queue of ten frames, the one attempt plus three 5 s status retries, the 60-byte status payload, the 180 s HTTP
+ * presence, and the version 2 record with legacy version 1 read are all covered by golden bytes or literal timelines.
+ * Every expected value and every timing offset is a number written here from products/pwr/API.md and the
+ * pwr_touch_logic.h comments, so a changed production constant fails a test. Each adapter test resets the adapter's
+ * file-scope state and the driver stubs first, so it passes alone and in any run order.
  *
  * Defect that makes these tests fail: any wire byte at the wrong position, a class or flags filter on receive, an
  * exact transport-length check, a state-5 frame admitted from a MAC other than the peer, a CRC read outside the backing storage, a table that
@@ -36,10 +39,16 @@
 #include "pwr_touch.h"
 #include "pwr_touch_logic.h"
 
+/* The adapter is part of this translation unit so that each adapter test can reset its file-scope state: the product
+ * file has no reset entry point and one process starts it once. The link logic stays a separate compiled unit. */
+#include "pwr_touch.c"
+
 /* Driver boundary of the real pwr_touch.c, defined in stubs/stubs.c. */
 extern int fake_espnow_send_err;
 extern int fake_espnow_sent;
+extern int fake_espnow_deleted;
 extern int fake_espnow_added;
+extern int fake_espnow_calls;
 extern int fake_espnow_status_calls;
 extern int64_t fake_now_us;
 extern int fake_nvs_erased;
@@ -47,6 +56,7 @@ extern int fake_nvs_fail;
 extern int fake_nvs_written;
 extern uint8_t fake_nvs_blob[128];
 extern size_t fake_nvs_len;
+extern int fake_net_requests;
 extern int fake_net_bind_requests;
 extern uint8_t fake_espnow_last[260];
 extern size_t fake_espnow_last_len;
@@ -55,6 +65,7 @@ extern char fake_settings_ssid[PD_LEN_SSID];
 extern char fake_settings_pass[PD_LEN_PASS];
 void fake_espnow_complete(esp_now_send_status_t status);
 void fake_nvs_seed(const void *blob, size_t len);
+void fake_nvs_clear(void);
 
 /* ---------------------------------------------------------------- fixtures */
 
@@ -82,7 +93,8 @@ static pwr_touch_peer_t mkpeer(const uint8_t *a, uint8_t ch)
     return p;
 }
 
-/** Builds one AA frame with the tail at the actual end and the CRC at the declared positions. */
+/** Builds one AA frame with the tail at the actual end and the CRC at the declared positions. The fixed frame overhead
+ * is 7 bytes: head, command, length, two CRC bytes, and the 5A A5 tail. */
 static size_t aa_build(uint8_t *out, uint8_t cmd, const uint8_t *payload, uint8_t n, size_t extra)
 {
     uint16_t crc;
@@ -99,7 +111,7 @@ static size_t aa_build(uint8_t *out, uint8_t cmd, const uint8_t *payload, uint8_
     memset(out + 5 + n, 0, extra);
     out[5 + n + extra] = 0x5A;
     out[6 + n + extra] = 0xA5;
-    return (size_t)n + PWR_TOUCH_FRAME_OVERHEAD + extra;
+    return (size_t)n + 7 + extra;
 }
 
 /** Builds one received envelope. extra bytes behind the declared body prove that they are ignored. */
@@ -114,7 +126,7 @@ static void rx_base(pwr_touch_rx_t *rx, const uint8_t *src, const uint8_t *dst, 
     rx->rssi = rssi;
     rx->data[0] = type;
     rx->data[1] = state;
-    rx->data[2] = PWR_TOUCH_MAGIC_TO_PWR;
+    rx->data[2] = 0xE0; /* The PWR's own magic: the only byte that identifies an inbound message. */
     rx->data[3] = cls;
     rx->data[4] = flags;
     memcpy(rx->data + 5, OWN, 6);
@@ -122,7 +134,7 @@ static void rx_base(pwr_touch_rx_t *rx, const uint8_t *src, const uint8_t *dst, 
     if (n != 0) {
         memcpy(rx->data + 12, body, n);
     }
-    rx->length = (uint16_t)(PWR_TOUCH_ENV_LEN + n + extra);
+    rx->length = (uint16_t)(12 + n + extra);
 }
 
 /** Builds a Touch connect request, 00/01, empty body. */
@@ -146,24 +158,24 @@ static void rx_frame_rx(pwr_touch_rx_t *rx, uint8_t cmd, const uint8_t *payload,
     rx_base(rx, TOUCH, OWN, 6, -40, 5, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, f, fl, 0);
 }
 
-/** Builds a 77-byte peer list body. */
-static void list_body(uint8_t body[PWR_TOUCH_ADVERT_BODY], const uint8_t macs[][6], uint8_t count)
+/** Builds a 77-byte peer list body. The stock list holds at most ten MACs. */
+static void list_body(uint8_t body[77], const uint8_t macs[][6], uint8_t count)
 {
     uint8_t i;
 
-    memset(body, 0, PWR_TOUCH_ADVERT_BODY);
+    memset(body, 0, 77);
     body[0] = count;
-    for (i = 0; i < count && i < PWR_TOUCH_ADVERT_MAX; i++) {
+    for (i = 0; i < count && i < 10; i++) {
         memcpy(body + 1 + i * 6, macs[i], 6);
     }
 }
 
-/** Builds a 103-byte record body. */
-static void record_body(uint8_t body[PWR_TOUCH_CRED_LEN], const char *ssid, const char *pass, uint8_t channel)
+/** Builds a 103-byte record body: SSID[33], password[65], opaque u32, channel. */
+static void record_body(uint8_t body[103], const char *ssid, const char *pass, uint8_t channel)
 {
-    memset(body, 0, PWR_TOUCH_CRED_LEN);
+    memset(body, 0, 103);
     memcpy(body, ssid, strlen(ssid));
-    memcpy(body + PWR_TOUCH_SSID_FIELD, pass, strlen(pass));
+    memcpy(body + 33, pass, strlen(pass));
     body[98] = 0x11;
     body[99] = 0x22;
     body[100] = 0x33;
@@ -173,10 +185,9 @@ static void record_body(uint8_t body[PWR_TOUCH_CRED_LEN], const char *ssid, cons
 
 /** Builds a 03/05 or 04/04 record message. */
 static void rx_record(pwr_touch_rx_t *rx, const uint8_t *src, uint8_t type, uint8_t state, int8_t rssi,
-                      const uint8_t body[PWR_TOUCH_CRED_LEN])
+                      const uint8_t body[103])
 {
-    rx_base(rx, src, OWN, 6, rssi, type, state, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, body,
-            PWR_TOUCH_CRED_LEN, 0);
+    rx_base(rx, src, OWN, 6, rssi, type, state, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, body, 103, 0);
 }
 
 static void h_event(H *h, const pwr_touch_input_t *ev)
@@ -307,7 +318,7 @@ static void h_connect(H *h, const uint8_t *src, int64_t t)
 /** Sends a 04/04 record and completes its application. */
 static void h_record(H *h, const uint8_t *src, uint8_t ch108, int8_t rssi, int64_t t, bool accepted)
 {
-    uint8_t body[PWR_TOUCH_CRED_LEN];
+    uint8_t body[103];
     pwr_touch_rx_t rx;
 
     record_body(body, "home", "secret", ch108);
@@ -453,9 +464,9 @@ static void test_dispatch_tables(void)
 static void test_message_goldens(void)
 {
     uint8_t out[300];
-    uint8_t body[PWR_TOUCH_ADVERT_BODY];
-    uint8_t frame[PWR_TOUCH_STATUS_FRAME];
-    uint8_t status_pl[PWR_TOUCH_STATUS_LEN];
+    uint8_t body[77];
+    uint8_t frame[67];
+    uint8_t status_pl[60];
     uint8_t exp[16];
     size_t n;
 
@@ -604,7 +615,11 @@ static void test_connect_and_list(void)
         rx_connect_body(&rx, macs[i], body, 1);
         h_rx(&h, &rx);
     }
-    CHECK(h.s.advert[0] == PWR_TOUCH_ADVERT_MAX);
+    CHECK(h.s.advert[0] == 10);
+    /* The tenth slot holds the ninth appended MAC and the eleventh is dropped: a shorter or a longer list limit fails
+     * here. The bytes are read directly, not through the list query of the code under test. */
+    CHECK(memcmp(h.s.advert + 1, TOUCH, 6) == 0 && memcmp(h.s.advert + 1 + 9 * 6, macs[8], 6) == 0);
+    CHECK(memcmp(h.s.advert + 1 + 10 * 6, macs[9], 6) != 0);
     /* An empty connect installs the sender and enters hello. */
     rx_connect(&rx, TOUCH);
     h_rx(&h, &rx);
@@ -628,7 +643,7 @@ static void test_list_reply(void)
 {
     H h;
     pwr_touch_rx_t rx;
-    uint8_t body[PWR_TOUCH_ADVERT_BODY];
+    uint8_t body[77];
     uint8_t macs[2][6];
 
     h_boot_linked(&h, 1000);
@@ -663,12 +678,12 @@ static void test_record_matrix(void)
 {
     H h;
     pwr_touch_rx_t rx;
-    uint8_t body[PWR_TOUCH_CRED_LEN];
+    uint8_t body[103];
 
     h_linked(&h, 1000);
     CHECK(h.s.wire_state == 5);
     record_body(body, "lab", "pw", 11);
-    h.now += PWR_TOUCH_RECORD_FAST_US; /* The bind record and the refresh share one timestamp. */
+    h.now += 500000; /* The bind record and the refresh share one timestamp. */
     rx_record(&rx, TOUCH, 3, 5, -40, body);
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RECORD && h.fx.action.record[102] == 11);
@@ -677,7 +692,7 @@ static void test_record_matrix(void)
     rx_record(&rx, TOUCH, 3, 5, -40, body);
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE);
-    h.now += PWR_TOUCH_RECORD_FAST_US;
+    h.now += 500000;
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RECORD);
     /* R4 at the -50 dBm boundary and one decibel below it. */
@@ -691,7 +706,7 @@ static void test_record_matrix(void)
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RECORD && h.fx.action.record[102] == 11);
     /* A second record inside 2 s does nothing, even after its own 500 ms window. */
-    h.now += PWR_TOUCH_RECORD_BIND_US - 1;
+    h.now += 2000000 - 1;
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_NONE);
     h.now += 1;
@@ -700,7 +715,7 @@ static void test_record_matrix(void)
     /* Refusal keeps state 4 and sends nothing. A later record can still be accepted. */
     pwr_touch_logic_record_applied(&h.s, false, h.now, &h.fx);
     CHECK(h.s.wire_state == 4 && h.fx.tx_count == 0);
-    h.now += PWR_TOUCH_RECORD_BIND_US;
+    h.now += 2000000;
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RECORD);
     /* Acceptance sends S3 to the record sender and enters state 5 with a fresh receive time. */
@@ -757,7 +772,7 @@ static void test_unbind_refresh_and_shapes(void)
     /* Any admitted frame, even one with a bad AA body, refreshes supervision. */
     h.s.alive = false;
     h.s.have_rx = true;
-    h.s.last_rx_us = h.now - PWR_TOUCH_LOST_AFTER_US;
+    h.s.last_rx_us = h.now - 10000000;
     rx_frame_rx(&rx, 1, NULL, 0, 0);
     rx.data[12] = 0; /* Break the AA head only: the outer message stays admitted. */
     h_rx(&h, &rx);
@@ -765,10 +780,10 @@ static void test_unbind_refresh_and_shapes(void)
     /* An unsupported type/state shape is not admitted, so a repeated 08/04 cannot keep the link alive. */
     h.s.alive = false;
     h.s.have_rx = true;
-    h.s.last_rx_us = h.now - PWR_TOUCH_LOST_AFTER_US;
+    h.s.last_rx_us = h.now - 10000000;
     h.s.probe_strikes = 2;
     h.s.lost_reported = true;
-    h.s.probe_due_us = h.now + PWR_TOUCH_PROBE_US; /* Keep the probe timer out of this assertion. */
+    h.s.probe_due_us = h.now + 200000; /* Keep the probe timer out of this assertion. */
     stale = h.s.last_rx_us;
     h.now += 1000;
     rx_base(&rx, TOUCH, OWN, 6, -40, 8, 4, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, NULL, 0, 0);
@@ -790,7 +805,7 @@ static void test_command_mapping(void)
 {
     H h;
     pwr_touch_rx_t rx;
-    uint8_t cred[PWR_TOUCH_CRED_LEN];
+    uint8_t cred[103];
     uint8_t cmd;
 
     h_boot_linked(&h, 1000);
@@ -853,7 +868,7 @@ static void test_command_mapping(void)
     /* Cmd 8: 103 bytes of terminated strings. */
     memset(cred, 0, sizeof(cred));
     memcpy(cred, "ssid", 4);
-    memcpy(cred + PWR_TOUCH_SSID_FIELD, "pass", 4);
+    memcpy(cred + 33, "pass", 4);
     rx_frame_rx(&rx, 8, cred, sizeof(cred), 0);
     h_rx(&h, &rx);
     CHECK(h.fx.action.kind == PWR_TOUCH_ACT_CREDENTIALS && memcmp(h.fx.action.record, cred, sizeof(cred)) == 0);
@@ -890,26 +905,28 @@ static void test_supervision(void)
     s = snap(&h);
     CHECK(s.state == PWR_TOUCH_LINKED && s.reachable);
     /* A keepalive every five seconds, then no loss before ten seconds. */
-    h_tick(&h, t0 + PWR_TOUCH_KEEPALIVE_US);
+    h_tick(&h, t0 + 5000000 - 1); /* Just under the five-second period: nothing is due. */
+    CHECK(h.fx.tx_count == 0);
+    h_tick(&h, t0 + 5000000);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_KEEPALIVE) && h.fx.tx[0].kind == PWR_TOUCH_TX_KEEPALIVE);
     CHECK(memcmp(h.fx.tx[0].dest, TOUCH, 6) == 0);
-    h_tick(&h, t0 + PWR_TOUCH_LOST_AFTER_US - 1);
+    h_tick(&h, t0 + 10000000 - 1);
     CHECK(h.s.alive && h.fx.tx_count == 0);
     /* Exactly ten seconds after the admitted boot baseline the link clears alive but stays state 5. */
-    h_tick(&h, t0 + PWR_TOUCH_LOST_AFTER_US);
+    h_tick(&h, t0 + 10000000);
     CHECK(!h.s.alive && h.s.wire_state == 5 && h.s.have_peer);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_PROBE));
     s = snap(&h);
     CHECK(s.state == PWR_TOUCH_LOST && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
     /* Probes every 200 ms, three strikes set the lost report. */
-    h_tick(&h, h.now + PWR_TOUCH_PROBE_US - 1);
+    h_tick(&h, h.now + 200000 - 1);
     CHECK(h.fx.tx_count == 0);
     h_tick(&h, h.now + 1);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_PROBE) && h.s.probe_strikes == 2);
-    h_tick(&h, h.now + PWR_TOUCH_PROBE_US);
-    CHECK(h.s.probe_strikes == PWR_TOUCH_PROBE_STRIKES && h.s.lost_reported);
+    h_tick(&h, h.now + 200000);
+    CHECK(h.s.probe_strikes == 3 && h.s.lost_reported);
     /* No keepalive while not alive. */
-    h_tick(&h, h.now + PWR_TOUCH_KEEPALIVE_US);
+    h_tick(&h, h.now + 5000000);
     CHECK(!fx_tx(&h.fx, PWR_TOUCH_TX_KEEPALIVE) && fx_tx(&h.fx, PWR_TOUCH_TX_PROBE));
     /* Any admitted message from the peer restores alive and the three-strike flags. */
     rx_base(&rx, TOUCH, OWN, 6, -40, 8, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, NULL, 0, 0);
@@ -1107,45 +1124,47 @@ static void test_bind_sweep(void)
     h_bind(&h, 1000, 3, 3);
     start = h.now;
     CHECK(h.s.wire_state == 1 && h.s.hop_channel == 3 && h.s.advert[0] == 0);
-    CHECK(h.s.bind_deadline_us == start + PWR_TOUCH_BIND_WINDOW_US);
+    CHECK(h.s.bind_deadline_us == start + 20000000);
     /* No advertisement before the hop is acknowledged. */
     h_tick(&h, start + 100);
     CHECK(!fx_tx(&h.fx, PWR_TOUCH_TX_ADVERT));
     h_ack_hop(&h, start);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_ADVERT));
     /* One advertisement per 200 ms on the acknowledged channel, then the next ascending hop. */
-    h_tick(&h, start + PWR_TOUCH_BIND_HOP_US - 1);
+    h_tick(&h, start + 200000 - 1);
     CHECK(!fx_tx(&h.fx, PWR_TOUCH_TX_ADVERT) && h.s.hop_channel == 3);
-    h_tick(&h, start + PWR_TOUCH_BIND_HOP_US);
+    h_tick(&h, start + 200000);
     CHECK(h.s.hop_channel == 4 && h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_BIND);
     CHECK(!fx_tx(&h.fx, PWR_TOUCH_TX_ADVERT)); /* No frame on an unacknowledged channel. */
-    h_ack_hop(&h, start + PWR_TOUCH_BIND_HOP_US);
+    h_ack_hop(&h, start + 200000);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_ADVERT));
-    h_tick(&h, start + 2 * PWR_TOUCH_BIND_HOP_US);
+    h_tick(&h, start + 400000);
     CHECK(h.s.hop_channel == 5);
-    h_ack_hop(&h, start + 2 * PWR_TOUCH_BIND_HOP_US);
-    h_tick(&h, start + 3 * PWR_TOUCH_BIND_HOP_US);
+    h_ack_hop(&h, start + 400000);
+    h_tick(&h, start + 600000);
     CHECK(h.s.hop_channel == 3); /* Ascending cyclic wrap. */
-    h_ack_hop(&h, start + 3 * PWR_TOUCH_BIND_HOP_US);
+    h_ack_hop(&h, start + 600000);
     /* A failed hop sends nothing and waits for the next 200 ms tick before the following channel. */
-    h_tick(&h, start + 4 * PWR_TOUCH_BIND_HOP_US);
+    h_tick(&h, start + 800000);
     h_net(&h, net_legal(&h, h.s.net_gen, false, false, 4));
     CHECK(!fx_tx(&h.fx, PWR_TOUCH_TX_ADVERT) && h.s.hop_channel == 4);
-    h_tick(&h, start + 5 * PWR_TOUCH_BIND_HOP_US);
+    h_tick(&h, start + 1000000);
     CHECK(h.s.hop_channel == 5);
     /* A list entry travels in the next advertisement body. */
     rx_base(&rx, TOUCH2, OWN, 6, -40, 0, 1, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH, body, 2, 0);
     h_rx(&h, &rx);
     CHECK(pwr_touch_logic_list_has(&h.s, TOUCH2));
-    h_ack_hop(&h, start + 5 * PWR_TOUCH_BIND_HOP_US);
+    h_ack_hop(&h, start + 1000000);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_ADVERT) && h.s.advert[0] == 1 && memcmp(h.s.advert + 1, TOUCH2, 6) == 0);
     /* A repeated start restarts the timer and clears the list. */
     memset(&p, 0, sizeof(p));
     h_simple(&h, PWR_TOUCH_EV_BIND_START);
-    CHECK(h.s.advert[0] == 0 && h.s.bind_deadline_us > start + PWR_TOUCH_BIND_WINDOW_US);
+    CHECK(h.s.advert[0] == 0 && h.s.bind_deadline_us == start + 1000000 + 20000000);
     CHECK(h.s.hop_channel == 3);
-    /* The 20 s window ends in state 6 with a release and no old peer restore. */
-    h_tick(&h, h.s.bind_deadline_us);
+    /* The 20 s window ends in state 6 with a release and no old peer restore. One microsecond earlier it stays open. */
+    h_tick(&h, start + 1000000 + 20000000 - 1);
+    CHECK(h.s.wire_state == 1);
+    h_tick(&h, start + 1000000 + 20000000);
     CHECK(h.s.wire_state == 6 && h.s.have_peer == false && h.fx.peer.add_broadcast);
     CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE);
     CHECK(snap(&h).state == PWR_TOUCH_DISABLED);
@@ -1182,7 +1201,7 @@ static void test_hello_round(void)
 {
     H h;
     pwr_touch_rx_t rx;
-    uint8_t body[PWR_TOUCH_CRED_LEN];
+    uint8_t body[103];
     int64_t t0 = 1000;
 
     h_bind(&h, t0, 1, 11);
@@ -1193,10 +1212,10 @@ static void test_hello_round(void)
     h_connect(&h, TOUCH, t0 + US(0.1));
     CHECK(h.s.wire_state == 4 && memcmp(h.s.discovery, TOUCH, 6) == 0);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_HELLO));
-    CHECK(h.s.bind_deadline_us == t0 + US(0.1) + PWR_TOUCH_HELLO_WINDOW_US);
-    h_tick(&h, t0 + US(0.1) + PWR_TOUCH_HELLO_US - 1);
+    CHECK(h.s.bind_deadline_us == t0 + 100000 + 20000000);
+    h_tick(&h, t0 + 100000 + 200000 - 1);
     CHECK(!fx_tx(&h.fx, PWR_TOUCH_TX_HELLO));
-    h_tick(&h, t0 + US(0.1) + PWR_TOUCH_HELLO_US);
+    h_tick(&h, t0 + 100000 + 200000);
     CHECK(fx_tx(&h.fx, PWR_TOUCH_TX_HELLO));
     /* A refused record keeps the hello round and sends no link reply. */
     record_body(body, "home", "secret", 6);
@@ -1204,8 +1223,10 @@ static void test_hello_round(void)
     h_rx(&h, &rx);
     pwr_touch_logic_record_applied(&h.s, false, h.now, &h.fx);
     CHECK(h.s.wire_state == 4 && h.fx.tx_count == 0);
-    /* The timeout removes the candidate and restores the broadcast peer. */
-    h_tick(&h, h.s.bind_deadline_us);
+    /* The timeout removes the candidate and restores the broadcast peer. One microsecond earlier the round stays. */
+    h_tick(&h, t0 + 100000 + 20000000 - 1);
+    CHECK(h.s.wire_state == 4);
+    h_tick(&h, t0 + 100000 + 20000000);
     CHECK(h.s.wire_state == 6 && !h.s.have_peer && h.fx.peer.remove_count == 1 && h.fx.peer.add_broadcast);
     CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE);
 }
@@ -1219,7 +1240,7 @@ static void test_record_accept_and_channel(void)
 {
     H h;
     pwr_touch_rx_t rx;
-    uint8_t body[PWR_TOUCH_CRED_LEN];
+    uint8_t body[103];
 
     h_bind(&h, 1000, 1, 11);
     h_ack_hop(&h, 1000);
@@ -1332,7 +1353,7 @@ static void test_record_wait_holds_hello_timeout(void)
 {
     H h;
     pwr_touch_rx_t rx;
-    uint8_t body[PWR_TOUCH_CRED_LEN];
+    uint8_t body[103];
     int64_t late;
 
     h_bind(&h, 1000, 1, 11);
@@ -1380,7 +1401,7 @@ static void expect_f32(uint8_t *p, float v)
 static void test_status_encoder(void)
 {
     pwr_touch_status_t st;
-    uint8_t out[PWR_TOUCH_STATUS_FRAME];
+    uint8_t out[67];
     uint8_t ip[16] = {'1', '9', '2', '.', '1', '6', '8', '.', '3', '.', '7', '1', 0, 0, 0, 0};
     float f[5] = {230.5f, 1.25f, 345.75f, 0.0012f, 50.0f};
     /* Swapped words, as pwr_meter_stock_word supplies them: raw 8000/0002/0004/8006/0000. */
@@ -1476,9 +1497,9 @@ static void test_status_builder_ip_history(void)
  * Why no stronger test: the stored layout is a pure byte contract; the host can present every version and field. */
 static void test_record_codec(void)
 {
-    uint8_t blob[PWR_TOUCH_RECORD_LEN];
-    uint8_t v1[PWR_TOUCH_RECORD_V1_LEN] = {1, 6, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
-    uint8_t body[PWR_TOUCH_CRED_LEN];
+    uint8_t blob[110];
+    uint8_t v1[8] = {1, 6, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
+    uint8_t body[103];
     pwr_touch_record_t rec;
     pwr_touch_record_t out;
     bool legacy = false;
@@ -1520,7 +1541,7 @@ static void test_record_codec(void)
 /** Seeds a legacy version 1 record so the adapter boot path restores state 5. */
 static void seed_v1(void)
 {
-    static const uint8_t v1[PWR_TOUCH_RECORD_V1_LEN] = {1, 6, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
+    static const uint8_t v1[8] = {1, 6, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
 
     fake_nvs_seed(v1, sizeof(v1));
     memcpy(fake_settings_ssid, "home", 5);
@@ -1531,6 +1552,96 @@ static void step_at(int64_t t, pwr_touch_owner_fx_t *fx)
 {
     fake_now_us = t;
     pwr_touch_step(t, fx);
+}
+
+/**
+ * Returns the adapter and every driver stub to their state at boot, so each adapter test starts cold and no test
+ * depends on an earlier one. pwr_touch.c keeps all of its state in file-scope statics and pwr_touch_start() runs once
+ * per process, so the test includes the product file and clears those statics here. The stub globals are cleared too:
+ * the NVS store, the network status, the settings copy, the sent and added counters, and the last frame.
+ */
+static void adapter_reset(void)
+{
+    memset(&s_logic, 0, sizeof(s_logic));
+    memset(&s_in, 0, sizeof(s_in));
+    memset(&s_fx, 0, sizeof(s_fx));
+    s_started = false;
+    s_logic_ready = false;
+    s_commands_ready = false;
+    s_tx_hold = false;
+    s_start_failed = false;
+    s_now_ready = false;
+    memset(&s_net, 0, sizeof(s_net));
+    s_have_net = false;
+    atomic_store(&s_cb_gen, 0u);
+    s_tx_fail = 0;
+    s_tx_dropped = 0;
+    s_tx_retries = 0;
+    memset(s_diag_serial_us, 0, sizeof(s_diag_serial_us));
+    memset(s_diag_event_us, 0, sizeof(s_diag_event_us));
+    atomic_store(&s_cb_total, 0u);
+    s_bind_cb_base = 0;
+    s_bind_counting = false;
+    s_bind_count_log_us = 0;
+    memset(s_txq, 0, sizeof(s_txq));
+    s_txq_head = 0;
+    s_txq_count = 0;
+    memset(s_inflight, 0, sizeof(s_inflight));
+    s_inflight_len = 0;
+    s_inflight_retryable = false;
+    s_inflight_is_retry = false;
+    atomic_store(&s_tx_busy, false);
+    atomic_store(&s_send_status, -1);
+    s_retry_pending = false;
+    memset(s_retry_frame, 0, sizeof(s_retry_frame));
+    s_retry_len = 0;
+    s_retry_attempts = 0;
+    s_retry_due_us = 0;
+    memset(s_statusq, 0, sizeof(s_statusq));
+    s_status_head = 0;
+    s_status_count = 0;
+    s_drain_next_us = 0;
+    memset(s_nvs_blob, 0, sizeof(s_nvs_blob));
+    s_nvs_have_blob = false;
+    s_persist_record = false;
+    s_persist_erase = false;
+    s_persist_cancel = false;
+    memset(&s_rec, 0, sizeof(s_rec));
+    s_rec_valid = false;
+    memset(s_nvs_saved, 0, sizeof(s_nvs_saved));
+    s_nvs_saved_known = false;
+
+    fake_espnow_send_err = ESP_OK;
+    fake_espnow_sent = 0;
+    fake_espnow_deleted = 0;
+    fake_espnow_added = 0;
+    fake_espnow_calls = 0;
+    fake_espnow_status_calls = 0;
+    fake_now_us = 0;
+    fake_nvs_erased = 0;
+    fake_nvs_fail = 0;
+    fake_nvs_written = 0;
+    fake_nvs_len = 0;
+    memset(fake_nvs_blob, 0, sizeof(fake_nvs_blob));
+    fake_net_requests = 0;
+    fake_net_bind_requests = 0;
+    memset(fake_espnow_last, 0, sizeof(fake_espnow_last));
+    fake_espnow_last_len = 0;
+    memset(&fake_net_status, 0, sizeof(fake_net_status));
+    memset(fake_settings_ssid, 0, sizeof(fake_settings_ssid));
+    memset(fake_settings_pass, 0, sizeof(fake_settings_pass));
+    fake_nvs_clear();
+}
+
+/** Fills the network stub with an ascending legal channel list, so the link can bind. */
+static void stub_legal_channels(uint8_t first, uint8_t count)
+{
+    uint8_t i;
+
+    fake_net_status.legal_count = count;
+    for (i = 0; i < count; i++) {
+        fake_net_status.legal[i] = (uint8_t)(first + i);
+    }
 }
 
 /* Contract: the adapter installs the broadcast peer also without a stored peer, restores state 5 from a legacy
@@ -1549,12 +1660,13 @@ static void test_adapter_queue_and_retry(void)
     int sent;
     int i;
 
+    adapter_reset();
     CHECK(!pwr_touch_commands_ready());
     seed_v1();
     fake_now_us = 1000;
     CHECK(pwr_touch_start(false) == ESP_OK);
     CHECK(pwr_touch_commands_ready() && pwr_touch_running());
-    CHECK(fake_espnow_added >= 2); /* Broadcast and the restored encrypted peer. */
+    CHECK(fake_espnow_added == 2); /* Broadcast and the restored encrypted peer, and nothing else. */
     CHECK(fake_espnow_sent == 1);  /* The first keepalive with a restored peer. */
     CHECK(fake_espnow_last_len == 12 && fake_espnow_last[0] == 8 && fake_espnow_last[1] == 5 &&
           fake_espnow_last[4] == 6 && memcmp(fake_espnow_last + 5, TOUCH, 6) == 0);
@@ -1582,30 +1694,30 @@ static void test_adapter_queue_and_retry(void)
     CHECK(pwr_touch_queue_status(&st, 1000) == 0);
     st.left_s = 44;
     memset(&fx, 0, sizeof(fx));
-    step_at(1000 + PWR_TOUCH_TICK_US / 2, &fx);
+    step_at(1000 + 100000, &fx);
     CHECK(fake_espnow_sent == sent + 1); /* Not due before the 200 ms service tick. */
-    step_at(1000 + PWR_TOUCH_TICK_US, &fx);
+    step_at(1000 + 200000, &fx);
     CHECK(fake_espnow_sent == sent + 2 && fake_espnow_last[15 + 56] == 33);
     fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
     /* Ten slots, then a refusal. */
-    for (i = 0; i < PWR_TOUCH_STATUS_QUEUE; i++) {
+    for (i = 0; i < 10; i++) {
         st.left_s = (uint32_t)(100 + i);
-        CHECK(pwr_touch_queue_status(&st, 1000 + PWR_TOUCH_TICK_US) == 0);
+        CHECK(pwr_touch_queue_status(&st, 1000 + 200000) == 0);
     }
     st.left_s = 999;
-    CHECK(pwr_touch_queue_status(&st, 1000 + PWR_TOUCH_TICK_US) == -1);
-    /* Drain the ten captured frames, then leave exactly one for the retry test. */
+    CHECK(pwr_touch_queue_status(&st, 1000 + 200000) == -1);
+    /* Drain the ten captured frames, then leave exactly one for the retry chain below. */
     {
-        int64_t t = 1000 + 2 * PWR_TOUCH_TICK_US;
+        int64_t t = 1000 + 2 * 200000;
         int k;
 
-        for (k = 0; k < PWR_TOUCH_STATUS_QUEUE; k++) {
+        for (k = 0; k < 10; k++) {
             int before = fake_espnow_sent;
 
             step_at(t, &fx);
             CHECK(fake_espnow_sent == before + 1);
             fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
-            t += PWR_TOUCH_TICK_US;
+            t += 200000;
         }
     }
     st.left_s = 77;
@@ -1622,7 +1734,7 @@ static void test_adapter_queue_and_retry(void)
             step_at(t, &fx);
         }
     }
-    CHECK(fake_espnow_status_calls == 1 + PWR_TOUCH_TX_RETRIES);
+    CHECK(fake_espnow_status_calls == 4); /* One attempt plus three retries. */
     s = (pwr_touch_snapshot_t){0};
     pwr_touch_snapshot(&s, 30000000);
     CHECK(s.state == PWR_TOUCH_LOST && !s.reachable && s.error == PWR_TOUCH_ERR_LOST);
@@ -1639,11 +1751,11 @@ static void test_adapter_queue_and_retry(void)
     st.left_s = 88;
     CHECK(pwr_touch_queue_status(&st, 30000001) == 0);
     sent = fake_espnow_sent;
-    step_at(30000001 + PWR_TOUCH_TICK_US, &fx);
+    step_at(30000001 + 200000, &fx);
     CHECK(fake_espnow_sent == sent + 1);
     fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
     s = (pwr_touch_snapshot_t){0};
-    pwr_touch_snapshot(&s, 30000001 + PWR_TOUCH_TICK_US);
+    pwr_touch_snapshot(&s, 30000001 + 200000);
     CHECK(s.reachable);
 }
 
@@ -1662,43 +1774,23 @@ static void test_adapter_bind_record_and_http(void)
     pwr_touch_owner_fx_t fx;
     pwr_touch_snapshot_t s;
     pwr_touch_rx_t rx;
-    uint8_t rec[PWR_TOUCH_CRED_LEN];
+    uint8_t rec[103];
     uint8_t http[512];
     uint8_t f[280];
     size_t fn;
     int sent;
-    int64_t base;
-    int i;
+    int64_t base = 1000000;
 
-    /* Drain the adapter send slot and queue left by the previous test, then start after its last timestamp. */
-    fake_espnow_send_err = ESP_OK;
-    base = 31000000;
-    for (i = 0; i < 8; i++) {
-        memset(&fx, 0, sizeof(fx));
-        step_at(base, &fx);
-        fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
-        base += 1000;
-    }
+    adapter_reset();
+    stub_legal_channels(1, 11);
+    fake_now_us = base;
+    CHECK(pwr_touch_start(false) == ESP_OK);
     memset(&fx, 0, sizeof(fx));
-    step_at(base, &fx);
-    base += 1000;
-
-    fake_net_status.legal_count = 11;
-    {
-        int i;
-
-        for (i = 0; i < 11; i++) {
-            fake_net_status.legal[i] = (uint8_t)(i + 1);
-        }
-    }
-    memset(&fx, 0, sizeof(fx));
-    step_at(base, &fx);
-    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
     CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
     s = (pwr_touch_snapshot_t){0};
     pwr_touch_snapshot(&s, base);
     CHECK(s.state == PWR_TOUCH_BINDING);
-    CHECK(fake_net_bind_requests > 0);
+    CHECK(fake_net_bind_requests == 1); /* One bind hop request for channel 1. */
     /* The network owner acknowledges channel 1, so the advertisement goes out. */
     fake_net_status.generation = 1;
     fake_net_status.ready = true;
@@ -1822,10 +1914,9 @@ static void test_adapter_bind_record_and_http(void)
 }
 
 /** Fills the version 2 blob that one record body must produce: version, TOUCH, ssid, password, opaque, channel. */
-static void expected_record_blob(uint8_t out[PWR_TOUCH_RECORD_LEN], const char *ssid, const char *password,
-                                 uint8_t channel)
+static void expected_record_blob(uint8_t out[110], const char *ssid, const char *password, uint8_t channel)
 {
-    memset(out, 0, PWR_TOUCH_RECORD_LEN);
+    memset(out, 0, 110);
     out[0] = 2; /* Version 2. */
     memcpy(out + 1, TOUCH, 6);
     memcpy(out + 7, ssid, strlen(ssid));
@@ -1845,28 +1936,17 @@ static void test_record_save_requires_decodable_blob(void)
 {
     pwr_touch_owner_fx_t fx;
     pwr_touch_rx_t rx;
-    uint8_t rec[PWR_TOUCH_CRED_LEN];
-    uint8_t expected[PWR_TOUCH_RECORD_LEN];
-    int64_t base = 40000000;
-    int i;
+    uint8_t rec[103];
+    uint8_t expected[110];
+    int64_t base = 1000000;
 
-    /* Drain the send slot and queue left by the previous test, then open a fresh bind window. */
-    fake_espnow_send_err = ESP_OK;
-    for (i = 0; i < 8; i++) {
-        memset(&fx, 0, sizeof(fx));
-        step_at(base, &fx);
-        fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
-        base += 1000;
-    }
-    fake_net_status.legal_count = 11;
-    for (i = 0; i < 11; i++) {
-        fake_net_status.legal[i] = (uint8_t)(i + 1);
-    }
+    adapter_reset();
+    stub_legal_channels(1, 11);
+    fake_now_us = base;
+    CHECK(pwr_touch_start(false) == ESP_OK);
     memset(&fx, 0, sizeof(fx));
-    step_at(base, &fx);
-    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
     CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
-    fake_net_status.generation++;
+    fake_net_status.generation = 1;
     fake_net_status.ready = true;
     fake_net_status.error = PD_NETPOL_ERR_NONE;
     fake_net_status.channel = 1;
@@ -1907,7 +1987,7 @@ static void test_record_save_requires_decodable_blob(void)
     CHECK(fx.persist_record);
     expected_record_blob(expected, "home", "secret", 6);
     CHECK(pwr_touch_record_blob() != NULL &&
-          memcmp(pwr_touch_record_blob(), expected, PWR_TOUCH_RECORD_LEN) == 0);
+          memcmp(pwr_touch_record_blob(), expected, 110) == 0);
 }
 
 /* Contract: an HTTP contact from the learned address keeps the Touch reachable with no peer and no ESP-NOW link, and
@@ -1920,15 +2000,13 @@ static void test_http_presence_expires_without_peer(void)
     pwr_touch_snapshot_t s;
     uint8_t f[16];
     size_t fn;
-    int64_t base = 60000000;
+    int64_t base = 1000000;
 
-    /* Drop the link that the record test left: this test needs no peer and no ESP-NOW presence. */
-    memset(&fx, 0, sizeof(fx));
-    (void)pwr_touch_unbind(base, &fx);
-    memset(&fx, 0, sizeof(fx));
-    step_at(base + 1, &fx);
-    pwr_touch_snapshot(&s, base + 2);
-    CHECK(s.state == PWR_TOUCH_DISABLED);
+    adapter_reset();
+    fake_now_us = base;
+    CHECK(pwr_touch_start(false) == ESP_OK); /* No stored record: state 0 and no peer. */
+    pwr_touch_snapshot(&s, base);
+    CHECK(s.state == PWR_TOUCH_DISABLED && !s.have_peer);
     CHECK(!s.reachable && !s.have_http);
     fn = aa_build(f, 2, (const uint8_t[]){0, 0}, 2, 0);
     memset(&fx, 0, sizeof(fx));
@@ -1940,14 +2018,14 @@ static void test_http_presence_expires_without_peer(void)
     pwr_touch_snapshot(&s, base);
     CHECK(s.reachable && s.have_http);
     memset(&fx, 0, sizeof(fx));
-    step_at(base + PWR_TOUCH_HTTP_PRESENT_US - 1, &fx);
+    step_at(base + 180000000 - 1, &fx);
     CHECK(!fx.publish);
-    pwr_touch_snapshot(&s, base + PWR_TOUCH_HTTP_PRESENT_US - 1);
+    pwr_touch_snapshot(&s, base + 180000000 - 1);
     CHECK(s.reachable);
     memset(&fx, 0, sizeof(fx));
-    step_at(base + PWR_TOUCH_HTTP_PRESENT_US + 1, &fx);
+    step_at(base + 180000000 + 1, &fx);
     CHECK(fx.publish);
-    pwr_touch_snapshot(&s, base + PWR_TOUCH_HTTP_PRESENT_US + 1);
+    pwr_touch_snapshot(&s, base + 180000000 + 1);
     CHECK(!s.reachable && s.have_http);
 }
 
@@ -1961,29 +2039,18 @@ static void test_record_cancel_superseded_write(void)
 {
     pwr_touch_owner_fx_t fx;
     pwr_touch_rx_t rx;
-    uint8_t a_rec[PWR_TOUCH_CRED_LEN];
-    uint8_t b_rec[PWR_TOUCH_CRED_LEN];
-    uint8_t a_blob[PWR_TOUCH_RECORD_LEN];
-    int64_t base = 250000000;
-    int i;
+    uint8_t a_rec[103];
+    uint8_t b_rec[103];
+    uint8_t a_blob[110];
+    int64_t base = 1000000;
 
-    /* Drain the send slot and queue, then open a fresh link. */
-    fake_espnow_send_err = ESP_OK;
-    for (i = 0; i < 8; i++) {
-        memset(&fx, 0, sizeof(fx));
-        step_at(base, &fx);
-        fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
-        base += 1000;
-    }
-    fake_net_status.legal_count = 11;
-    for (i = 0; i < 11; i++) {
-        fake_net_status.legal[i] = (uint8_t)(i + 1);
-    }
+    adapter_reset();
+    stub_legal_channels(1, 11);
+    fake_now_us = base;
+    CHECK(pwr_touch_start(false) == ESP_OK);
     memset(&fx, 0, sizeof(fx));
-    step_at(base, &fx);
-    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
     CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
-    fake_net_status.generation++;
+    fake_net_status.generation = 1;
     fake_net_status.ready = true;
     fake_net_status.error = PD_NETPOL_ERR_NONE;
     fake_net_status.channel = 1;
@@ -2011,10 +2078,18 @@ static void test_record_cancel_superseded_write(void)
     pwr_touch_record_applied(true, base + 401, &fx);
     CHECK(fx.persist_record && pwr_touch_record_blob() != NULL);
     expected_record_blob(a_blob, "alpha", "pw1", 3);
-    CHECK(memcmp(pwr_touch_record_blob(), a_blob, PWR_TOUCH_RECORD_LEN) == 0);
+    CHECK(memcmp(pwr_touch_record_blob(), a_blob, 110) == 0);
     memset(&fx, 0, sizeof(fx));
     pwr_touch_record_persisted(true, base + 402, &fx); /* The owner wrote A: it is durable. */
     CHECK(pwr_touch_record_blob() == NULL);
+    /* The fresh link's reply and its first keepalive are in the send slot: complete and consume both, so the re-bind
+     * below opens with an idle transport. */
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 403, &fx);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    memset(&fx, 0, sizeof(fx));
+    step_at(base + 404, &fx);
 
     /* B is accepted, then its write fails: the scheduler keeps it for the 5 s retry. */
     record_body(b_rec, "lab", "pw", 11);
@@ -2054,12 +2129,6 @@ static void test_record_cancel_superseded_write(void)
 
     /* A clean re-bind with the same Touch and the durable A record: nothing is written and nothing stays pending. */
     base += 5000000; /* Past the 2 s record gate after the last A at base + 1.4 s. */
-    for (i = 0; i < 8; i++) {
-        memset(&fx, 0, sizeof(fx));
-        step_at(base, &fx);
-        fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
-        base += 1000;
-    }
     memset(&fx, 0, sizeof(fx));
     CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
     fake_net_status.generation++;
