@@ -25,17 +25,20 @@ export function PowerStop(): JSX.Element | null {
   /* timer: the disarm timeout of the armed state, or 0. */
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
-  /* p: the power snapshot. */
+  /* p: the power snapshot; locked: the lockout already holds the AC output off, so the stop has nothing to do. */
   const p = powerState.value?.power;
-  if (!p) return null;
-  /* locked: the lockout already holds the AC output off, so the stop has nothing to do. */
-  const locked = p.protect.lockout;
+  const locked = !!p?.protect.lockout;
   /* Leaves the armed state. */
   const disarm = (): void => {
     clearTimeout(timer.current);
     timer.current = 0;
     setArmed(false);
   };
+  /* A lockout that arrives while the stop is armed, such as an automatic trip, disarms it, so it never asks for a second press. */
+  useEffect(() => {
+    if (locked) disarm();
+  }, [locked]);
+  if (!p) return null;
   /* Arms on the first press and sends protect_trip on the second. The state is read again after the answer or a failure. */
   const press = async (): Promise<void> => {
     if (locked || busy) return;

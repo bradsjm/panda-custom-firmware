@@ -5,7 +5,7 @@
  * (PowerStop.tsx). It also holds the small form parts that the other power and heater panels share: a number field and a result
  * line, and the protection summary of the Power status row and the Settings group. */
 import type { JSX } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { saveCfg } from '../api/http';
 import { rotateCcw } from '../icons';
@@ -71,8 +71,9 @@ const toDraft = (p: ProtectSettings): PDraft => ({
   mo: p.meter_fail_off,
 });
 
-/* The Protection panel: the scale, the limit form with its save line, and Reset profile, or nothing before the documents arrive. */
-export function Protection(): JSX.Element | null {
+/* The Protection panel: the scale, the limit form with its save line, and Reset profile, or nothing before the documents arrive.
+ * onPending: reports true while the form holds a changed field, a running save, or an error, so Settings keeps the group open. */
+export function Protection({ onPending }: { onPending: (on: boolean) => void }): JSX.Element | null {
   /* ps, pc: the power state and settings; C: the command runner; dr: the protection draft. */
   const ps = powerState.value, pc = powerCfg.value;
   const C = useCommands(JSON.stringify(ps?.power ?? null));
@@ -82,6 +83,11 @@ export function Protection(): JSX.Element | null {
   const [err, setErr] = useState<{ f: string; m: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sl, setSl] = useState<Line>();
+  /* pend: the form holds a changed field, a running save, a field error, or a save error, or Reset profile runs or failed. */
+  const pend = dr.dirty || busy || !!err || !!sl?.text || !!C.busy.reset || !!C.line.reset?.tone;
+  useEffect(() => {
+    onPending(pend);
+  }, [pend]);
   if (!ps || !sp) return null;
   /* d: the edited values; P: the RAM profile; e: the error of one field. */
   const d = dr.d, P = ps.power.protect.profile;

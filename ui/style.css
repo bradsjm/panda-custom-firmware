@@ -518,7 +518,7 @@ html:is([data-family=power],[data-family=heater]) .top{position:sticky;top:0;z-i
 .estop{position:relative;flex:none;display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:var(--r-md);border:1.5px solid color-mix(in srgb,var(--bad) 75%,transparent);background:var(--panel);color:var(--bad-text);font-weight:600;font-size:14px;white-space:nowrap;cursor:pointer;overflow:hidden;transition:background-color .15s ease-out}
 .estop .ic{width:18px;height:18px}
 @media (hover:hover){.estop:not([data-armed],[aria-disabled=true]):hover{background:var(--bad-soft)}}
-.estop:active:not([aria-disabled=true]){background:var(--bad-soft)}
+.estop:active:not([data-armed],[aria-disabled=true]){background:var(--bad-soft)}
 .estop[data-armed]{background:#C4362C;border-color:#C4362C;color:#FFFFFF}
 .estop[data-armed]::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:rgb(255 255 255/.8);transform-origin:left;animation:estop 3s linear forwards}
 @keyframes estop{from{transform:scaleX(1)}to{transform:scaleX(0)}}

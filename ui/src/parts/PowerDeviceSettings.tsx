@@ -6,7 +6,7 @@
  * Contract: each control saves or commands at once with its own result line, as on the former Power page; a switch shows only the
  * reported state, and the select reverts until the saved settings return. */
 import type { JSX } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { saveCfg } from '../api/http';
 import { cable, tablet, zap } from '../icons';
@@ -16,14 +16,24 @@ import { Msg, protSummary, Protection } from './Protection';
 import { Section } from './Section';
 import { touchSummary, TouchLink } from './TouchLink';
 
-/* The power groups. open, onToggle: the open groups of the page and the toggle report. */
-export function PowerDeviceSettings({ open, onToggle }: { open: ReadonlySet<string>; onToggle: (id: string, open: boolean) => void }): JSX.Element | null {
+/* The power groups. open, onToggle: the open groups of the page and the toggle report; onPending: reports true while a group holds a
+ * waiting change, a running action, or a visible error, so the page keeps that group open when it shows again. */
+export function PowerDeviceSettings({ open, onToggle, onPending }: {
+  open: ReadonlySet<string>;
+  onToggle: (id: string, open: boolean) => void;
+  onPending: (id: 'grpPProt' | 'grpPOut' | 'grpPTouch', pending: boolean) => void;
+}): JSX.Element | null {
   /* ps, pc: the power state and settings; p: the power snapshot; C: the command runner of the Output behavior group. */
   const ps = powerState.value, pc = powerCfg.value;
   const p = ps?.power;
   const C = useCommands(JSON.stringify(p ?? null));
   /* sl: the save result line of the restart select. */
   const [sl, setSl] = useState<Line>();
+  /* outPend: the Output behavior group runs a command or shows a failed command or save. */
+  const outPend = !!C.busy.follow || !!C.line.follow?.tone || !!sl?.text;
+  useEffect(() => {
+    onPending('grpPOut', outPend);
+  }, [outPend]);
   if (!p || !pc) return null;
   /* boot: the AC output state after a restart in words; out: the Output behavior summary; s, ts: the Touch summary and its line. */
   const boot = pc.pwr.relay_boot === 'last' ? t('pw_boot_last') : t(pc.pwr.relay_boot);
@@ -42,7 +52,7 @@ export function PowerDeviceSettings({ open, onToggle }: { open: ReadonlySet<stri
   return (
     <>
       <Section id="grpPProt" icon={zap} title={t('pr_title')} value={protSummary(pc.pwr.protect, p.protect.lockout)} open={open.has('grpPProt')} onToggle={onToggle}>
-        <Protection />
+        <Protection onPending={on => onPending('grpPProt', on)} />
       </Section>
       <Section id="grpPOut" icon={cable} title={t('pw_behavior')} value={out} open={open.has('grpPOut')} onToggle={onToggle}>
         <div class="panel">
@@ -65,7 +75,7 @@ export function PowerDeviceSettings({ open, onToggle }: { open: ReadonlySet<stri
       {hasTouch.value
         ? (
           <Section id="grpPTouch" icon={tablet} title={t('tc_title')} value={ts} tone={s.tone} open={open.has('grpPTouch')} onToggle={onToggle}>
-            <TouchLink />
+            <TouchLink onPending={on => onPending('grpPTouch', on)} />
           </Section>
         )
         : null}

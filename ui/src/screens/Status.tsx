@@ -15,6 +15,7 @@ import {
 } from '../icons';
 import { lastUpdate, fmtLeft, modelName } from '../lib/format';
 import { linkTone, linkWord } from '../lib/conn';
+import { nowShowing } from '../lib/now';
 import { themeOf } from '../lib/themes';
 import { useLightDrawing } from '../parts/Beacon';
 import { Icon } from '../parts/Icon';
@@ -68,11 +69,12 @@ function LightStage({ pct }: { pct: number }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   const logoRef = useRef<HTMLDivElement>(null);
   const local = useLightDrawing(ref, logoRef, false);
-  /* f: the product features; c: the settings; n: the LED count; pp: the Printing profile; fill: Printing fills with progress. */
+  /* f: the product features; c: the settings; n: the LED count; pp: the Printing profile; fill: the bar fills with print progress
+   * now: it shows the Printing light of a fill profile, not Paused, a preview, the color test, or an off bar. */
   const f = features.value, c = cfg.value;
   const n = c?.light.led_count || 25;
   const pp = c?.light.states.printing;
-  const fill = !!pp && pp.fill && !TEMP_FXS.includes(pp.effect);
+  const fill = !!pp && pp.fill && !TEMP_FXS.includes(pp.effect) && nowShowing.value?.kind === 'state' && st.value?.light.state === 'printing';
   /* stale: the device does not answer, so the drawing shows the last frame. */
   const stale = reach.value ? undefined : '';
   if (f.ring) {

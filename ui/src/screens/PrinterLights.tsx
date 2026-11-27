@@ -37,8 +37,8 @@ const storedSel = prefs.get<LightState>('sel', 'printing');
 /* The state that the editor shows: the stored one, or Printing when it is not a state. */
 const sel = signal<LightState>(STATES.includes(storedSel) ? storedSel : 'printing');
 
-/* Picks the state whose editor shows, from the state grid or from a link on another page. It saves nothing. */
-export function pickState(k: LightState): void {
+/* Picks the state whose editor shows, from the state grid, and stores it for the next visit. It saves nothing. */
+function pickState(k: LightState): void {
   sel.value = k;
   prefs.set('sel', k);
 }

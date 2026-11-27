@@ -5,6 +5,7 @@
  * capability, whatever the link state. The link follows the Wi-Fi channel, so no channel-priority choice is offered, and the
  * panel shows no channel numbers: the conflict notice names the fix. */
 import type { JSX } from 'preact';
+import { useEffect } from 'preact/hooks';
 import type { PowerSnap } from '../api/types';
 import { t } from '../i18n';
 import { tablet, triangleAlert, unplug } from '../icons';
@@ -33,11 +34,17 @@ export function touchSummary(T: PowerSnap['touch']): { word: string; meta: strin
   };
 }
 
-/* The Panda Touch panel. */
-export function TouchLink(): JSX.Element | null {
+/* The Panda Touch panel. onPending: reports true while a pairing window is open, a Touch command runs, or one failed, so Settings
+ * keeps the group open. */
+export function TouchLink({ onPending }: { onPending: (on: boolean) => void }): JSX.Element | null {
   /* ps: the power state; C: the command runner. */
   const ps = powerState.value;
   const C = useCommands(JSON.stringify(ps?.power.touch ?? null));
+  /* pend: a pairing window is open, or a Touch command runs or failed. */
+  const pend = ps?.power.touch.state === 'binding' || !!C.busy.bind || !!C.busy.unbind || !!C.line.bind?.tone || !!C.line.unbind?.tone;
+  useEffect(() => {
+    onPending(pend);
+  }, [pend]);
   if (!ps) return null;
   /* T: the Touch state; s: its word, the age of its last message, and its dot tone. */
   const T = ps.power.touch;

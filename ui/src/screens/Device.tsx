@@ -104,8 +104,9 @@ export function Device(): JSX.Element | null {
   const logEnd = useRef(true);
   /* The open groups by heading id. Every group starts collapsed. */
   const [openIds, setOpenIds] = useState<ReadonlySet<string>>(() => new Set());
-  /* The light groups with pending work by heading id, as the light part reports them: a source group with a waiting change, a
-   * running save, or a visible error, and an LED strip group with a waiting change, a save, or a color test. */
+  /* The light and power groups with pending work by heading id, as the family part reports them: a light source group with a
+   * waiting change, a running save, or a visible error, an LED strip group with a waiting change, a save, or a color test, and a
+   * power Protection, Output behavior, or Panda Touch group with a waiting change, a running action, or a visible error. */
   const [pendIds, setPendIds] = useState<ReadonlySet<string>>(() => new Set());
   /* The groups that stay open when the page shows: each has a waiting change, a running action, or a visible error. Each render
    * that has the settings and state sets it. */
@@ -197,13 +198,14 @@ export function Device(): JSX.Element | null {
       : t('slot_empty')
     : '';
   /* The groups that stay open when the page shows. A group stays open with a waiting change, a running action, or a visible
-   * error: the open Wi-Fi picker, which holds the join, or a Wi-Fi error; the light groups that report pending work; a changed or
+   * error: the open Wi-Fi picker, which holds the join, or a Wi-Fi error; the light and power groups that report pending work; a changed or
    * saving hotspot or hostname form, or its errors; a chosen firmware file, the upload, or a firmware error; a settings import
    * error; and a restart or reset result. A form counts as changed only after an edit: on the first render with the settings, as
    * on a page load at #device, its fields still hold their start values until the reset effect fills them. */
   keepOpen.current = new Set(Object.entries({
     grpWifi: wifiOpen || (!W.connected && !!W.error),
     ...(__PD_FAMILY__ === 'light' ? { grpSrc: light && pendIds.has('grpSrc'), grpStrip: light && pendIds.has('grpStrip') } : {}),
+    ...(__PD_FAMILY__ === 'power' ? { grpPProt: pw && pendIds.has('grpPProt'), grpPOut: pw && pendIds.has('grpPOut'), grpPTouch: pw && pendIds.has('grpPTouch') } : {}),
     ...(__PD_FAMILY__ === 'heater' ? { grpHFlt: ht && !!(s as { heater?: { fault: { code: string | null } } }).heater?.fault.code } : {}),
     grpAp: (apDirty && apChanged) || busy === 'ap' || !!apSsidErr || !!apPassErr || !!apIpErr,
     grpHost: (hostDirty && hostChanged) || busy === 'host' || !!hostErr,
@@ -526,7 +528,7 @@ export function Device(): JSX.Element | null {
       {__PD_FAMILY__ === 'light' && light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={(id, on) => setPendIds(o => withOpen(o, id, on))} /> : null}
       {__PD_FAMILY__ === 'heater' && ht ? <HeaterDeviceSettings open={openIds} onToggle={toggle} /> : null}
       {/* The Protection, Output behavior, and Panda Touch groups exist only on a power product. */}
-      {__PD_FAMILY__ === 'power' && pw ? <PowerDeviceSettings open={openIds} onToggle={toggle} /> : null}
+      {__PD_FAMILY__ === 'power' && pw ? <PowerDeviceSettings open={openIds} onToggle={toggle} onPending={(id, on) => setPendIds(o => withOpen(o, id, on))} /> : null}
       <Section id="grpAp" icon={router} title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
         <form
           class="panel"

@@ -80,13 +80,14 @@
 .hdmid .msg{font-size:12px;color:#B9BDC4}
 /* The stepper on the dark stage: a faint frame and light text in both themes. */
 .hdmid .stepper{background:rgb(255 255 255/.06);border-color:rgb(255 255 255/.14);box-shadow:none;color:#ECEDEF}
-@media (hover:hover){.hdmid .stepper button:hover{background:rgb(255 255 255/.08)}}
+@media (hover:hover){.hdmid .stepper button:hover:not(:disabled){background:rgb(255 255 255/.08)}}
 .hdmid .stepper button:active:not(:disabled){background:rgb(255 255 255/.14)}
 .hdends{position:absolute;left:14%;right:14%;bottom:6%;display:flex;justify-content:space-between;font-size:12px;color:#9EA3AA}
 .hdhint{max-width:320px;margin:0;font-size:12px;line-height:1.4;color:#9EA3AA;text-align:center}
 /* The mode control on the dark stage: a faint track and light labels; the pressed segment keeps the --accent pill. */
 .hstage .seg{background:rgb(255 255 255/.08)}
-.hstage .seg>button{color:#B9BDC4}
+/* Only the segments that are not pressed take the light label color, so the pressed one keeps --on-accent on the pill. */
+.hstage .seg>button:not([aria-pressed=true]){color:#B9BDC4}
 @media (hover:hover){.hstage .seg>button:not([aria-pressed=true]):hover{color:#ECEDEF}}
 .hstage .seg>button[aria-disabled=true]{cursor:not-allowed}
 /* The Auto rule scale (Heater.tsx): the printer bed temperature, 0 to 120 °C, against the filter and heat triggers. Below the filter
