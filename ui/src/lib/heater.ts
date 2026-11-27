@@ -10,7 +10,7 @@ export interface StatusKeys {
   line: string | null;
   /* The second line after the first one, for a cooldown that names why it cools. */
   line2: string | null;
-  act: 'connect' | 'material' | 'relay' | 'rearm' | 'dry' | 'off' | null;
+  act: 'connect' | 'material' | 'relay' | 'rearm' | 'dry' | null;
 }
 
 /* The line key and the action of each auto_wait, filter, heating, and hold reason. */
@@ -52,7 +52,8 @@ export function statusKeys(op: string, reason: string): StatusKeys {
       if (reason === 'dry_done') return { ...k, line: 'ht_r_dry_done', line2: 'ht_r_cool' };
       return reason === 'cooldown' ? { ...k, line: 'ht_r_cool' } : k;
     case 'fault':
-      return { ...k, line: 'ht_r_fault', act: 'off' };
+      /* The fault notice carries the fault text and the header carries Turn off, so the status shows the title only. */
+      return k;
     case 'update':
       return { ...k, line: 'ht_r_update' };
     case 'auto_wait': case 'filter': case 'heating':

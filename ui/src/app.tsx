@@ -14,6 +14,7 @@ import {
   activity, circleAlert, flame, house, loaderCircle, lightbulb, power, printer, settings, x,
 } from './icons';
 import { BrandMark } from './parts/BrandMark';
+import { HeaterStop } from './parts/HeaterBits';
 import { ThemeIcon } from './parts/ThemeIcon';
 import { usePill } from './parts/Seg';
 import { allowedScreen } from './lib/capabilities';
@@ -170,8 +171,9 @@ export function App(): JSX.Element {
           * with an ellipsis when the row has no room left (style.css). */}
         <div class="brand"><BrandMark /><span class="bname"><span class="pname" title={name}>{name}</span>{host ? <small class="host" title={host}>{host}</small> : null}</span></div>
         {isWide ? nav : null}
-        {/* The stop of a product with a hazard, on every screen: Emergency off on a power product. */}
+        {/* The stop of a product with a hazard, on every screen: Emergency off on a power product, Turn off on a heater product. */}
         {__PD_FAMILY__ === 'power' && fam === 'power' ? <PowerStop /> : null}
+        {__PD_FAMILY__ === 'heater' && fam === 'heater' ? <HeaterStop /> : null}
         <a
           class="iconbtn"
           href="#device"

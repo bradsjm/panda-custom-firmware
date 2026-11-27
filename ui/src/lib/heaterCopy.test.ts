@@ -50,6 +50,7 @@ const HEATER_KEY = /^(?:ht|hm|hx|hi|hd|hg|hf|hp|hs|hsu|he)_/;
 const SHARED_KEYS = [
   'bed',
   'change',
+  'cmd_pending',
   'code',
   'code_help',
   'code_refused',

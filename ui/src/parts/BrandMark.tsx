@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The family mark of the header brand: the family icon, then the device light dot. The light dot takes the Beacon glow, the power
- * dot mirrors the PWR status LED from power.indicator, and the heater dot mirrors the Power key LED. Without a state document the
- * dot is a hollow ring. The mark is decoration: the hub of the Power energy flow map states the status light in words.
+ * dot mirrors the PWR status LED from power.indicator, and the heater dot mirrors the light of the active mode key (not the red
+ * Power key light, which would read as an error). Without a state document the dot is a hollow ring. The mark is decoration: the hub of the Power energy flow map states the status light in words.
  * Each family bundle keeps only its own branch: __PD_FAMILY__ drops the others at build time. */
 import type { JSX } from 'preact';
 import { flame, lightbulb, power } from '../icons';
 import { indShown } from '../lib/power';
 import { family, heaterState, otaRun, powerState, reach } from '../store';
 import { Icon } from './Icon';
+
+/* The key LED colors of the heater modes, as on the panel of the unit (owner bench test 2026-11-21): Auto green, On yellow, Dry blue. */
+const MODE_LED = { auto: '#3DDC84', on: '#FFD43B', dry: '#4DABF7' } as const;
 
 /* The hollow dot of a page without a current state document. */
 const OffDot = (): JSX.Element => <i class="bdot" data-off="" aria-hidden="true" />;
@@ -37,7 +40,8 @@ export function BrandMark(): JSX.Element | null {
     /* h: the heater snapshot, absent before the first state document. */
     const h = heaterState.value?.heater;
     if (!h) return <Icon i={flame} />;
-    return <><Icon i={flame} />{on ? <i class="led" aria-hidden="true" data-l={h.leds.power} style={{ '--c': '#FF5A4F' }} /> : <OffDot />}</>;
+    /* The dot is unlit while the unit is off; otherwise it shows the active mode key light, steady or blinking as the key does. */
+    return <><Icon i={flame} />{on ? <i class="led" aria-hidden="true" data-l={h.mode === 'off' ? 'off' : h.leds[h.mode]} style={{ '--c': h.mode === 'off' ? undefined : MODE_LED[h.mode] }} /> : <OffDot />}</>;
   }
   return null;
 }

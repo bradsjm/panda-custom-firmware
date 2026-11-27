@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The Printer page of a heater product (UI contract 2.2): the link notice, the Printer data row, the print facts, the active
- * material, the per-field data validity, and the printer binding with Change and Disconnect. Heater build only. */
+ * material with the job material classes, the per-field data validity, and the printer binding with Change and Disconnect. Heater
+ * build only. */
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
@@ -79,6 +80,10 @@ export function HeaterPrinter(): JSX.Element | null {
               <div class="row"><div class="grow">{t('hp_v_tray')}</div><span class="val">{P.tray.kind === 'ams' ? t('hp_tray_ams', (P.tray.ams ?? 0) + 1, (P.tray.slot ?? 0) + 1) : P.tray.kind === 'ext' ? t('hp_tray_ext') : t('hp_tray_none')}</span></div>
               <div class="row"><div class="grow">{t('hm_mat_l')}</div><span class="val">{P.material || t('unknown')}</span></div>
               <div class="row"><div class="grow">{t('hm_cls_l')}</div><span class="val">{h.material.heat ? t('hm_cls_heat', clsLabel(h.material.cls), h.material.cls_target_c) : t('hm_cls_filter', clsLabel(h.material.cls))}</span></div>
+              {/* A job with two or more material classes uses the lowest target; the Heater page shows the material policy result only. */}
+              {h.material.job.length >= 2
+                ? <div class="row"><div class="grow">{t('hm_job_l')}<small>{t('hm_job_h')}</small></div><span class="val">{h.material.job.map(clsLabel).join(', ')}</span></div>
+                : null}
             </div>
             <h2 class="hsec">{t('hp_g_valid')}</h2>
             <div class="panel">

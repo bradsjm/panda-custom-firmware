@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The Heater page of a heater product (UI contract 2.1): the notice stack, the panel housing with the Auto, On, Dry, and Power keys,
- * the status panel, the mode group, the temperature graph, the filter, and the active material. Keys change only from the next state
- * document, never from an HTTP answer. Heater build only. */
+/* The Heater page of a heater product, in task order: the notice stack, then the console (the thermostat dial with the mode control
+ * docked on the hero with the mode result, the context line, the status line with its action, and the Element, Blower, and Time
+ * facts), then the panel of the selected mode (the Auto rule scale with the material, or Filament drying), the temperature graph,
+ * the filter, and the printer status row that opens the Printer page. Turn off is the header stop (HeaterStop in HeaterBits.tsx).
+ * The mode control changes only from the next state document, never from an HTTP answer. Heater build only. */
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { get, saveCfg } from '../api/http';
 import type { FaultHistory, HeaterSettings, HeaterSnap, HeaterState } from '../api/types';
-import { circleAlert, info as infoIc, loaderCircle, play, rotateCcw, square, triangleAlert } from '../icons';
+import { circleAlert, info as infoIc, loaderCircle, play, printer as printerIc, rotateCcw, square, triangleAlert } from '../icons';
+import { linkTone, linkWord } from '../lib/conn';
 import { notices, statusKeys, type NoticeId } from '../lib/heater';
 import { fmtDur, num, useCommands } from '../lib/power';
 import { fmtAgo } from '../lib/format';
@@ -19,17 +22,19 @@ import { Checks, Note } from '../parts/Note';
 import { Msg, NumField } from '../parts/Protection';
 import { OfflineNote } from '../parts/OfflineNote';
 import { SaveLine } from '../parts/SaveLine';
+import { StatusRow } from '../parts/StatusRow';
 import { toast } from '../parts/Toast';
-import { clsLabel, faultBody, faultSeen, faultTitle, fmtC, modeName, PrinterDataRow } from '../parts/HeaterBits';
+import { clsLabel, faultBody, faultSeen, faultTitle, fmtC, modeName } from '../parts/HeaterBits';
+import { HeaterDial } from '../parts/HeaterDial';
 import { HeaterGraph } from '../parts/HeaterGraph';
 import { Seg } from '../parts/Seg';
 
-/* The mode keys in physical order (amendment U16), with their LED color. */
-const KEYS = [['auto', 'hm_auto', '#3DDC84'], ['on', 'hm_on', '#FFD43B'], ['dry', 'hm_dry', '#4DABF7']] as const;
-/* The chamber scale of the hero in °C: the lowest shown value, and the highest target (breath_board.h BREATH_TARGET_MAX_C). */
-const SCALE_MIN_C = 15, SCALE_MAX_C = 60;
-/* Returns the position of a temperature on the chamber scale in percent, clamped to the scale. */
-const scalePct = (c: number): number => Math.max(0, Math.min(100, ((c - SCALE_MIN_C) * 100) / (SCALE_MAX_C - SCALE_MIN_C)));
+/* The highest bed temperature of the Auto rule scale in °C, the top of the trigger range (filter_trig_c and heat_trig_c, 0 to 120). */
+const BED_MAX_C = 120;
+/* Returns the position of a bed temperature on the Auto rule scale in percent, clamped to the scale. */
+const bedPct = (c: number): number => Math.max(0, Math.min(100, (c * 100) / BED_MAX_C));
+/* Returns the class that keeps a marker label of the Auto rule scale inside the scale near either end. */
+const edge = (c: number): string => (bedPct(c) < 12 ? ' e0' : bedPct(c) > 88 ? ' e1' : '');
 
 /* Returns the placeholders of a status line key. */
 function lineArgs(k: string, S: HeaterState, C: HeaterSettings): (string | number)[] {
@@ -38,7 +43,6 @@ function lineArgs(k: string, S: HeaterState, C: HeaterSettings): (string | numbe
   /* bed: the bed reading. */
   const bed = P.bed === null ? '?' : P.bed.toFixed(0);
   switch (k) {
-    case 'ht_r_off': return [modeName(h.selected)];
     case 'ht_r_idle': return [C.heater.filter_trig_c];
     case 'ht_r_bed_low': return [bed, C.heater.filter_trig_c];
     case 'ht_r_below_heat': return [bed, C.heater.heat_trig_c];
@@ -46,7 +50,6 @@ function lineArgs(k: string, S: HeaterState, C: HeaterSettings): (string | numbe
     case 'ht_r_old_relay': return [P.relay_ip];
     case 'ht_r_hold_stale': return [fmtAgo(P.age_s)];
     case 'ht_r_purge': return [fmtDur(h.purge_left_s ?? 0)];
-    case 'ht_r_fault': return [faultTitle(h.fault.code ?? '')];
     default: return [];
   }
 }
@@ -61,13 +64,10 @@ function timeFact(h: HeaterSnap): [Key, string] | null {
 
 /* The Heater page. */
 export function Heater(): JSX.Element | null {
-  /* S, C: the heater state and settings; C2: the command runner. */
+  /* S, C: the heater state and settings; R: the command runner. */
   const S = heaterState.value, C = heaterCfg.value;
   const R = useCommands(JSON.stringify(S?.heater.mode ?? null) + (S?.heater.op ?? ''));
-  /* tgt: the typed target; tgtSt: the target save status; dis: the dismissed notices; ann: the announced status. */
-  const [tgt, setTgt] = useState('');
-  const [tgtSt, setTgtSt] = useState<'' | 'saving' | 'saved' | 'bad'>('');
-  const [tgtErr, setTgtErr] = useState('');
+  /* dis: the dismissed notices; ann: the announced status. */
   const [dis, setDis] = useState<ReadonlySet<NoticeId>>(() => {
     /* d: the dismissal times. */
     const d = prefs.get<Record<string, number | string>>('hnote', {});
@@ -82,12 +82,8 @@ export function Heater(): JSX.Element | null {
   const [dTried, setDTried] = useState(false);
   const [dBusy, setDBusy] = useState(false);
   const [dErr, setDErr] = useState('');
-  /* timer: the target save delay; boot: the last seen boot id and mode. */
-  const timer = useRef(0);
+  /* boot: the last seen boot id and mode. */
   const boot = useRef<{ id: number; mode: string } | null>(null);
-  useEffect(() => {
-    if (C && tgtSt !== 'saving' && !timer.current) setTgt(String(C.heater.target_c));
-  }, [C?.heater.target_c]);
   /* Announces an operating state and reason that holds for 2 s. */
   useEffect(() => {
     if (!S || !C) return;
@@ -120,45 +116,8 @@ export function Heater(): JSX.Element | null {
   const noPrinter = C.source === 'none';
   /* line: the status line text. */
   const line = [k.line, k.line2].filter(Boolean).map(x => t(x as Key, ...lineArgs(x as string, S, C))).join(' ');
-  /* Presses a mode key. A pressed key sends nothing. */
-  const press = (m: 'auto' | 'on' | 'dry'): void => {
-    if (off || R.busy.mode || h.mode === m) return;
-    void R.run('mode', 'heater_mode', { mode: m });
-  };
-  /* Presses Power. */
-  const power = (): void => {
-    if (off || R.busy.mode) return;
-    void R.run('mode', 'heater_enable', { on: h.mode === 'off' });
-  };
   /* Re-arms a job-specific Auto block. */
   const rearm = (): void => void R.run('act', 'heater_mode', { mode: h.selected, rearm: true });
-  /* Saves the target 800 ms after the last change. */
-  const setTarget = (v: string): void => {
-    setTgt(v);
-    clearTimeout(timer.current);
-    timer.current = 0;
-    /* n: the parsed target. */
-    const n = num(v, 0, 60);
-    if (n === null) {
-      setTgtErr(t('err_int', 0, 60));
-      return;
-    }
-    setTgtErr('');
-    timer.current = window.setTimeout(async () => {
-      timer.current = 0;
-      setTgtSt('saving');
-      try {
-        await saveCfg({ heater: { target_c: n } });
-        setTgtSt('saved');
-        setTimeout(() => setTgtSt(s => (s === 'saved' ? '' : s)), 2000);
-      } catch (e) {
-        setTgtSt('bad');
-        toast((e as Error).message);
-      }
-    }, 800);
-  };
-  /* step: the current typed target as a number. */
-  const step = num(tgt, 0, 60) ?? C.heater.target_c;
   /* Dismisses a notice and stores the time. */
   const dismiss = (id: NoticeId): void => {
     setDis(d => new Set([...d, id]));
@@ -243,7 +202,6 @@ export function Heater(): JSX.Element | null {
       case 'material': return <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHMat')}>{t('hm_edit')}</a>;
       case 'relay': return <a class="btn sm" href={`http://${P.relay_ip}/`} target="_blank" rel="noopener">{t('hp_open_relay', P.relay_ip)}</a>;
       case 'rearm': return <button class="btn sm" type="button" aria-disabled={off || R.busy.act ? 'true' : undefined} onClick={() => { if (!off && !R.busy.act) rearm(); }}><Icon i={rotateCcw} /><span>{t('ht_rearm')}</span></button>;
-      case 'off': return <button class="btn sm" type="button" aria-disabled={off || R.busy.off ? 'true' : undefined} onClick={() => { if (!off && !R.busy.off) void R.run('off', 'heater_enable', { on: false }); }}>{t('hx_turn_off')}</button>;
       default: return null;
     }
   };
@@ -253,10 +211,10 @@ export function Heater(): JSX.Element | null {
   const tray = P.tray.kind === 'ams' ? t('hp_tray_ams', (P.tray.ams ?? 0) + 1, (P.tray.slot ?? 0) + 1) : P.tray.kind === 'ext' ? t('hp_tray_ext') : '';
   const mctx = h.mode === 'off' ? t('ht_ctx', modeName(h.selected)) : h.mode === 'auto' && h.material.name ? `${modeName(h.mode)} · ${clsLabel(h.material.cls)}` : modeName(h.mode);
   const ctx = tray ? `${mctx} · ${tray}` : mctx;
-  /* chOk: true while the chamber reading is valid, so the scale can place it. */
-  const chOk = h.chamber.valid && h.chamber.c !== null;
-  /* dryLeft: the elapsed share of a running drying timer. */
-  const dryPct = h.dry.running && h.dry.total_s ? Math.round(((h.dry.total_s - (h.dry.left_s ?? 0)) * 100) / h.dry.total_s) : 0;
+  /* title: the operation word of the dial, with the last-known prefix while the device does not answer. */
+  const title = (reach.value ? '' : `${t('last_known')} · `) + t(k.title as Key);
+  /* f, ht: the filter and heat triggers of the Auto rule scale in °C. */
+  const f = C.heater.filter_trig_c, ht = C.heater.heat_trig_c;
   /* Starts or stops drying. */
   const dryStop = async (): Promise<void> => {
     if (await ask(t('hd_stop_t'), [t('hd_stop_p', fmtDur(h.dry.left_s ?? 0))], t('hd_stop'), true)) void R.run('dry', 'drying_stop');
@@ -304,51 +262,24 @@ export function Heater(): JSX.Element | null {
       <h1 class="vh">{t('nav_heater')}</h1>
       {N.show.map(note)}
       {N.more ? <p class="hint" style={{ 'margin-bottom': '16px' }}>{t('ht_more', N.more)}</p> : null}
-      {/* The console: the drawn panel keys docked on the hero, as one object. The mode result line sits right under the keys. */}
+      {/* The console: the thermostat dial with the mode control docked on the hero, as one object. The mode result line sits at the top
+        * of the hero and takes no space while empty. */}
       <div class="console">
-        <div class="hhous">
-          <span class="vh" id="hmL">{t('hm_group')}</span>
-          <div role="group" aria-labelledby="hmL">
-            {KEYS.map(([m, lbl, c]) => (
-              <button key={m} type="button" class="hkey" aria-pressed={h.mode === m} aria-disabled={off || R.busy.mode ? 'true' : undefined} aria-busy={R.busy.mode ? 'true' : undefined} onClick={() => press(m)}>
-                <i class="led" aria-hidden="true" data-l={h.leds[m]} style={{ '--c': c }} /><span>{t(lbl)}</span>
-              </button>
-            ))}
-          </div>
-          <button type="button" class="hkey" aria-pressed={h.mode !== 'off'} aria-disabled={off || R.busy.mode ? 'true' : undefined} aria-busy={R.busy.mode ? 'true' : undefined} onClick={power}>
-            <i class="led" aria-hidden="true" data-l={h.leds.power} style={{ '--c': '#FF5A4F' }} /><span>{t('hm_power')}</span>
-          </button>
-        </div>
-        <div class="panel hero">
+        <HeaterDial h={h} C={C} title={title} off={off} busy={!!R.busy.mode} onMode={m => void R.run('mode', 'heater_mode', { mode: m })} />
+        <div class="panel hero" data-stale={reach.value ? undefined : ''}>
           <div class="hmsg"><Msg l={R.line.mode} /></div>
           <p class="file">{ctx}</p>
-          <div class="hero-row">
-            <h2>{reach.value ? '' : `${t('last_known')} · `}{t(k.title as Key)}</h2>
-            <span class="pct" aria-describedby="htLine">{chOk ? <>{h.chamber.c!.toFixed(1)}<small>°C</small></> : t('unavail')}</span>
-          </div>
           <div class="hline" id="htLine">
             {line}
             {act() ? <div>{act()}</div> : null}
             <Msg l={R.line.act} />
           </div>
-          {/* The chamber scale from 15 to 60 °C repeats the readout and the target for the eye only: a --heat fill while the heater
-            * runs, and a tick at the target. */}
-          {chOk
-            ? (
-              <div class="hscale" aria-hidden="true">
-                <span data-on={h.heater_on ? '' : undefined} style={{ '--p': `${scalePct(h.chamber.c!)}%` }} />
-                {h.target.eff_c === null ? null : <i style={{ left: `${scalePct(h.target.eff_c)}%` }} />}
-              </div>
-            )
-            : null}
-          <span class="htgt">{h.target.eff_c === null ? t('ht_tg_none') : t('target', h.target.eff_c)}</span>
+          {/* The heater switches on and off to hold the target, so its state of one second is left out; the graph shows its share. */}
           <dl class="facts">
             <div><dt>{t('ht_f_el')}</dt><dd>{h.element.valid ? fmtC(h.element.c) : t('unavail')}</dd></div>
-            <div><dt>{t('ht_f_heat')}</dt><dd><i class="fdot" data-k="heat" data-on={h.heater_on ? '' : undefined} />{t(h.heater_on ? 'on' : 'off')}</dd></div>
             <div><dt>{t('ht_f_air')}</dt><dd><i class="fdot" data-k="air" data-on={h.blower_on ? '' : undefined} />{t(h.blower_on ? 'on' : 'off')}</dd></div>
             {tf ? <div><dt>{t(tf[0])}</dt><dd>{tf[1]}</dd></div> : null}
           </dl>
-          <PrinterDataRow S={S} cls="connrow" />
         </div>
       </div>
       <div class="vh" aria-live="polite">{ann}</div>
@@ -381,16 +312,6 @@ export function Heater(): JSX.Element | null {
                 )
                 : null}
               {h.dry.running ? <p class="hint" style={{ padding: '0 16px' }}>{t('hd_locked_h')}</p> : null}
-              {h.dry.running && h.dry.left_s !== null
-                ? (
-                  <div class="row">
-                    <div class="grow">
-                      <b>{t('hd_left_v', fmtDur(h.dry.left_s))}</b>
-                      <div class="track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={dryPct} aria-label={t('hm_dry_h')} style={{ '--p': `${dryPct}%`, 'margin-top': '8px' }}><span /></div>
-                    </div>
-                  </div>
-                )
-                : null}
               <div class="btns">
                 {h.dry.running
                   ? <button class="btn" type="button" onClick={() => void dryStop()}><Icon i={square} /><span>{t('hd_stop')}</span></button>
@@ -402,97 +323,77 @@ export function Heater(): JSX.Element | null {
             </div>
           </section>
         )
-        : (
-          <section class="hgrp">
-            <h2>{t(h.selected === 'on' ? 'hm_on_h' : 'hm_auto_h')}</h2>
-            <div class="panel">
-              <div class="field">
-                <label class="lbl" for="htTgt">{t(h.selected === 'on' ? 'ht_target_l' : 'ht_cap_l')}</label>
-                <div class="hstep">
-                  <span class="stepper">
-                    <button type="button" aria-label={t('ht_dec')} disabled={off || step <= 0} onClick={() => setTarget(String(step - 1))}>−</button>
-                    <input id="htTgt" type="number" inputMode="numeric" min={0} max={60} step={1} value={tgt} disabled={off}
-                      aria-describedby="htTgtH htTgtE" onInput={e => setTarget(e.currentTarget.value)} />
-                    <button type="button" aria-label={t('ht_inc')} disabled={off || step >= 60} onClick={() => setTarget(String(step + 1))}>+</button>
-                  </span>
-                  <span class="msg" role="status">{tgtSt === 'saving' ? t('saving') : tgtSt === 'saved' ? t('saved') : tgtSt === 'bad' ? t('ht_not_saved') : ''}</span>
-                </div>
-                <span class="msg bad" id="htTgtE">{tgtErr}</span>
-                <span class="hint" id="htTgtH">{t(h.selected === 'on' ? 'ht_target_h' : 'ht_cap_h')}</span>
-              </div>
-              {h.selected === 'auto'
-                ? (
-                  <>
-                    <div class="row"><div class="grow">{h.target.src === 'none' || h.target.eff_c === null ? t('ht_eff_none') : t('ht_eff_v', h.target.eff_c, clsLabel(h.material.cls), h.target.class_c ?? '?', C.heater.target_c)}</div></div>
-                    <div class="row">
-                      <div class="grow">{t('ht_trig_v', C.heater.filter_trig_c, C.heater.heat_trig_c)}</div>
-                      <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHTrig')}>{t('change')}</a>
-                    </div>
-                  </>
-                )
-                : null}
-            </div>
-          </section>
-        )}
-      <HeaterGraph />
-      <div class="hcols">
-        <section class="hgrp">
-          <h2 id="hfT" tabIndex={-1}>{t('hf_title')}</h2>
-          <div class="panel">
-            {F.due ? <div style={{ padding: '12px 16px 0' }}><Note tone="warn" icon={triangleAlert} title={t('hf_due_t')} body={t('hf_due_p', (F.used_h ?? 0).toFixed(1), F.life_h)} /></div> : null}
-            <div class="row">
-              <div class="grow">
-                {F.used_h === null
-                  ? <><b>{t('hf_unknown')}</b><small>{t('hf_unknown_p')}</small></>
-                  : <><span class="hbig">{t('hf_used_v', F.used_h.toFixed(1))}</span><small>{t('hf_left_v', (F.left_h ?? 0).toFixed(1), F.life_h)}</small></>}
-              </div>
-            </div>
-            {F.used_h === null
-              ? null
-              : <div class={`meter${F.used_h >= F.life_h ? ' warn' : ''}`} role="meter" aria-valuemin={0} aria-valuemax={F.life_h} aria-valuenow={F.used_h} aria-label={t('hf_meter')}><span style={{ width: `${used}%` }} /></div>}
-            {F.persist_ok ? null : <p class="msg bad" style={{ padding: '0 16px 8px' }}>{t('hf_persist')}</p>}
-            <div class="row">
-              <div class="grow">{t('hf_life_v', F.life_h)}</div>
-              <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHFil')}>{t('change')}</a>
-            </div>
-            <div class="btns">
-              <button class="btn sm" type="button" aria-disabled={noReset ? 'true' : undefined} onClick={() => void fReset()}><Icon i={rotateCcw} /><span>{t('hf_reset')}</span></button>
-              {reach.value && (h.heater_on || h.blower_on) ? <span class="hint">{t('hf_reset_off_h')}</span> : null}
-            </div>
-            <Msg l={R.line.filter} />
-          </div>
-        </section>
-        {h.selected === 'auto' && !noPrinter
+        : h.selected === 'auto'
           ? (
             <section class="hgrp">
-              <h2>{t('hm_mat_l')}</h2>
+              <h2>{t('hm_auto_h')}</h2>
               <div class="panel">
-                <div class="row">
-                  <div class="grow"><small>{t('hm_mat_l')}</small>
-                    {h.material.meta === 'unconfirmed'
-                      ? <span class="hdim"><Icon i={loaderCircle} spin /> {h.material.name || t('unknown')}</span>
-                      : h.material.meta === 'old_relay' || h.material.meta === 'missing' ? <b>{t('hm_old_relay')}</b>
-                        : <b>{t('hm_mat_v', h.material.name || t('unknown'), P.tray.kind === 'ams' ? t('hp_tray_ams', (P.tray.ams ?? 0) + 1, (P.tray.slot ?? 0) + 1) : P.tray.kind === 'ext' ? t('hp_tray_ext') : t('hp_tray_none'))}</b>}
-                  </div>
+                {/* The rule scale repeats the triggers and the bed reading for the eye only; the row under it states the rule. */}
+                <div class="hrule" aria-hidden="true" style={{ '--f': `${bedPct(f)}%`, '--h': `${bedPct(ht)}%` }}>
+                  <i class={edge(f)} style={{ '--p': `${bedPct(f)}%` }}><b>{`${f} °C`}</b></i>
+                  <i class={edge(ht)} style={{ '--p': `${bedPct(ht)}%` }}><b>{`${ht} °C`}</b></i>
+                  {P.bed === null ? null : <i class={`bed${edge(P.bed)}`} style={{ '--p': `${bedPct(P.bed)}%` }}><b>{t('ht_bed_v', P.bed.toFixed(0))}</b></i>}
                 </div>
                 <div class="row">
-                  <div class="grow"><small>{t('hm_cls_l')}</small>
-                    <b>{h.material.meta === 'unconfirmed' ? t('hm_unconfirmed') : h.material.meta === 'unknown' ? t('hm_cls_unknown')
-                      : h.material.heat ? t('hm_cls_heat', clsLabel(h.material.cls), h.material.cls_target_c) : t('hm_cls_filter', clsLabel(h.material.cls))}</b>
-                  </div>
+                  <div class="grow">{t('ht_trig_v', f, ht)}</div>
+                  <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHTrig')}>{t('change')}</a>
                 </div>
-                {h.material.job.length >= 2
-                  ? <div class="row"><div class="grow"><small>{t('hm_job_l')}</small><b>{h.material.job.map(clsLabel).join(', ')}</b><small>{t('hm_job_h')}</small></div></div>
-                  : null}
-                <div class="row">
-                  <div class="grow"><small>{t('hm_src_l')}</small><b>{P.relay === 'follow' && P.relay_ip ? t('hm_src_relay', P.relay_ip) : t('hm_src_direct')}</b></div>
-                  <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHMat')}>{t('hm_edit')}</a>
-                </div>
+                {noPrinter
+                  ? null
+                  : (
+                    <div class="row">
+                      <div class="grow">
+                        {h.material.meta === 'unconfirmed'
+                          ? <span class="hdim"><Icon i={loaderCircle} spin /> {h.material.name || t('unknown')}</span>
+                          : h.material.meta === 'old_relay' || h.material.meta === 'missing' ? <b>{t('hm_old_relay')}</b>
+                            : <b>{t('hm_mat_v', h.material.name || t('unknown'), P.tray.kind === 'ams' ? t('hp_tray_ams', (P.tray.ams ?? 0) + 1, (P.tray.slot ?? 0) + 1) : P.tray.kind === 'ext' ? t('hp_tray_ext') : t('hp_tray_none'))}</b>}
+                        <small>{h.target.src === 'none' || h.target.eff_c === null ? t('ht_eff_none') : t('ht_eff_v', h.target.eff_c, clsLabel(h.material.cls), h.target.class_c ?? '?', C.heater.target_c)}</small>
+                      </div>
+                      <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHMat')}>{t('hm_edit')}</a>
+                    </div>
+                  )}
               </div>
             </section>
           )
           : null}
-      </div>
+      <HeaterGraph />
+      <section class="hgrp">
+        <h2 id="hfT" tabIndex={-1}>{t('hf_title')}</h2>
+        <div class="panel">
+          <div class="row">
+            <div class="grow">
+              {F.used_h === null
+                ? <><b>{t('hf_unknown')}</b><small>{t('hf_unknown_p')}</small></>
+                : <><span class="hbig">{t('hf_used_v', F.used_h.toFixed(1))}</span><small>{t('hf_left_v', (F.left_h ?? 0).toFixed(1), F.life_h)}</small></>}
+            </div>
+          </div>
+          {F.used_h === null
+            ? null
+            : <div class={`meter${F.used_h >= F.life_h ? ' warn' : ''}`} role="meter" aria-valuemin={0} aria-valuemax={F.life_h} aria-valuenow={F.used_h} aria-label={t('hf_meter')}><span style={{ width: `${used}%` }} /></div>}
+          {F.persist_ok ? null : <p class="msg bad" style={{ padding: '0 16px 8px' }}>{t('hf_persist')}</p>}
+          <div class="row">
+            <div class="grow">{t('hf_life_v', F.life_h)}</div>
+            <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHFil')}>{t('change')}</a>
+          </div>
+          <div class="btns">
+            <button class="btn sm" type="button" aria-disabled={noReset ? 'true' : undefined} onClick={() => void fReset()}><Icon i={rotateCcw} /><span>{t('hf_reset')}</span></button>
+            {reach.value && (h.heater_on || h.blower_on) ? <span class="hint">{t('hf_reset_off_h')}</span> : null}
+          </div>
+          <Msg l={R.line.filter} />
+        </div>
+      </section>
+      {/* The printer status row: the printer and its link; the Printer page holds the binding, the data path, and the field validity. */}
+      <section class="hgrp">
+        <div class="panel">
+          <StatusRow
+            icon={printerIc}
+            title={noPrinter ? t('hp_empty_t') : P.name || C.printer.name}
+            value={noPrinter ? t('hp_connect') : linkWord(P, P.link, true)}
+            tone={noPrinter ? undefined : linkTone(P.link)}
+            href="#printer"
+          />
+        </div>
+      </section>
     </section>
   );
 }
