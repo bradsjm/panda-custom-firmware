@@ -764,12 +764,13 @@ static void test_ha_link(void)
     CHECK(snap.link == PD_LINK_LIVE);
 }
 
-/* Test justification. Contract: the printer link and receiver rule: ddp is not a printer
- * source, its link is off, the adapters and HA input do not run, and the receiver runs only for ddp. Defect that
- * fails the test: the source change leaves a connecting or waiting link, an HA snapshot or an HA client flag
- * moves the link, a full report request goes to a printer, the receiver is not switched on or off at the source
- * change, or the Bambu adapter stays on. No stronger test: the settings tests cover only the stored source, and
- * the other link tests in this file set only bambu and ha. */
+/* Test justification. Contract: the printer link rule and the DDP ownership rule: ddp is not a printer
+ * source, its link is off, the adapters and HA input do not run, and the printer owner never switches the
+ * receiver (the light settings reload owns it). Defect that fails the test: the source change leaves a
+ * connecting or waiting link, an HA snapshot or an HA client flag moves the link, a full report request goes
+ * to a printer, the printer owner switches the receiver at the source change, or the Bambu adapter stays on.
+ * No stronger test: the settings tests cover only the stored source, and the other link tests in this file set
+ * only bambu and ha. */
 static void test_ddp_source(void)
 {
     /* Settings with the ddp source, the snapshot, and a snapshot document. */
@@ -791,14 +792,14 @@ static void test_ddp_source(void)
     CHECK(snap.source == PD_SRC_HA && snap.link == PD_LINK_LIVE);
     CHECK(!test_ddp_on());
 
-    /* A source change to ddp turns the receiver on, ends the printer link, and stops the adapters. */
+    /* A source change to ddp ends the printer link and stops the adapters, and leaves the receiver alone. */
     link_settings(&cfg, PD_SRC_DDP);
     test_settings_set(&cfg);
     pd_printer_apply(PD_CHG_SOURCE);
     test_printer_ticks(1);
     pd_printer_get(&snap);
     CHECK(snap.source == PD_SRC_DDP && snap.link == PD_LINK_OFF);
-    CHECK(test_ddp_on());
+    CHECK(!test_ddp_on());
     CHECK(!test_bambu_enabled());
 
     /* An HA client coming up does not move the link, and an HA snapshot changes nothing. */
@@ -814,7 +815,7 @@ static void test_ddp_source(void)
     /* A full report request is refused, as with none. */
     CHECK(pd_printer_request_full() == ESP_ERR_INVALID_STATE);
 
-    /* A source change back to a printer source turns the receiver off. */
+    /* A source change back to a printer source leaves the receiver alone too. */
     link_settings(&cfg, PD_SRC_HA);
     test_settings_set(&cfg);
     pd_printer_apply(PD_CHG_SOURCE);
@@ -1168,8 +1169,28 @@ static void test_active_tray_blank(void)
     CHECK(st.snap.material_field.state == PD_FIELD_MISSING);
 }
 
+/* Contract: pd_printer_get() before pd_printer_start() reports "nothing known": the source is none, the link
+ * is off, and numeric fields are -1 or NaN, the same unknown sentinel the merge uses. Defect: a zeroed
+ * snapshot reports 0 deg C temperatures and a 0 progress, which a UI would show as real readings. This case runs
+ * first, before any case starts the printer owner. */
+static void test_snapshot_before_init(void)
+{
+    pd_printer_snapshot_t snap;
+
+    memset(&snap, 0xA5, sizeof(snap));
+    pd_printer_get(&snap);
+    CHECK(snap.source == PD_SRC_NONE);
+    CHECK(snap.link == PD_LINK_OFF);
+    CHECK(snap.phase == PD_PHASE_UNKNOWN);
+    CHECK(snap.progress == -1 && snap.fan == -1);
+    CHECK(snap.remaining_min == -1 && snap.layer == -1 && snap.total_layers == -1);
+    CHECK(isnan(snap.nozzle) && isnan(snap.nozzle_target) && isnan(snap.bed) && isnan(snap.bed_target));
+    CHECK(snap.stage == -1);
+}
+
 int main(void)
 {
+    test_snapshot_before_init();
     test_full_and_delta();
     test_ams_metadata();
     test_active_tray_blank();

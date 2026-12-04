@@ -19,10 +19,8 @@
 #include "pd_printer_settings.h"
 #include "pd_settings_codec.h"
 
-/** Wire names of the sources, indexed by pd_source_t. */
-static const char *const s_sources[] = {"none", "bambu", "ha", "ddp"};
-/** Number of entries of s_sources. */
-#define SOURCE_COUNT (sizeof(s_sources) / sizeof((s_sources)[0]))
+/** Number of accepted sources: none, Bambu, HA, and DDP. */
+#define SOURCE_COUNT 4
 
 /** Applies the "printer" section of a patch. */
 static bool patch_printer(pd_settings_t *s, const cJSON *sec, verr_t *e)
@@ -56,7 +54,7 @@ static bool read_source(const cJSON *owner, const char *pre, uint32_t sources, p
 
     for (i = 0; i < SOURCE_COUNT; i++) {
         if ((sources & PD_PRINTER_SRC_BIT((pd_source_t)i)) != 0u) {
-            names[count] = s_sources[i];
+            names[count] = pd_source_names[i];
             values[count] = (int)i;
             count++;
         }
@@ -130,7 +128,7 @@ bool pd_printer_settings_json(cJSON *root, const pd_settings_t *s, bool credenti
     if (root == NULL || s == NULL) {
         return false;
     }
-    ok = ok && cJSON_AddStringToObject(root, "source", s_sources[s->printer.source]) != NULL;
+    ok = ok && cJSON_AddStringToObject(root, "source", pd_source_names[s->printer.source]) != NULL;
 
     pr = cJSON_AddObjectToObject(root, "printer");
     ok = ok && pr != NULL && cJSON_AddStringToObject(pr, "name", s->printer.pr_name) != NULL &&

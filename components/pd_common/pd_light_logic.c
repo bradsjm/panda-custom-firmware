@@ -24,12 +24,6 @@
 #define PD_LOGIC_PROGRESS_EASE_US 300000
 /** Largest progress jump that eases instead of snapping, in percent. */
 #define PD_LOGIC_PROGRESS_JUMP 25
-/** Duration in microseconds of one boot-check wipe, 500 ms. */
-#define PD_LOGIC_BOOT_WIPE_US 500000
-/** Duration in microseconds of the whole boot check: three wipes, 1.5 s. */
-#define PD_LOGIC_BOOT_US (3 * PD_LOGIC_BOOT_WIPE_US)
-/** Duration in microseconds in which one boot-check wipe fills the bar, 80 percent of the wipe. */
-#define PD_LOGIC_BOOT_FILL_US (PD_LOGIC_BOOT_WIPE_US * 4 / 5)
 /** Intensity of the diagnostic patterns, 20 percent of full scale. */
 #define PD_LOGIC_DIAG_GAIN 51
 
@@ -88,11 +82,11 @@ void pd_light_sanitize(pd_settings_t *cfg, bool has_audio)
         cfg->light.brightness = 100;
     }
     /* The current budget range from the wire contract. */
-    if (cfg->light.current_ma < 100) {
-        cfg->light.current_ma = 100;
+    if (cfg->light.current_ma < PD_CURRENT_MIN_MA) {
+        cfg->light.current_ma = PD_CURRENT_MIN_MA;
     }
-    if (cfg->light.current_ma > 1200) {
-        cfg->light.current_ma = 1200;
+    if (cfg->light.current_ma > PD_CURRENT_MAX_MA) {
+        cfg->light.current_ma = PD_CURRENT_MAX_MA;
     }
     /* An unknown channel order falls back to the stock order. */
     if (cfg->light.color_order > PD_ORDER_BGR) {
@@ -426,23 +420,6 @@ static void choose_plan(pd_light_model_t *m, const pd_settings_t *cfg, const pd_
     out->profile = &cfg->light.manual;
     out->brightness = cfg->light.manual.brightness;
     out->state = PD_ST_IDLE;
-}
-
-/** Compares two profiles field by field. Padding bytes never compare. */
-static bool profile_equal(const pd_profile_t *a, const pd_profile_t *b)
-{
-    return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g &&
-           a->color.b == b->color.b && a->brightness == b->brightness && a->speed == b->speed &&
-           a->speed_fan == b->speed_fan && a->fill == b->fill && a->rest.r == b->rest.r &&
-           a->rest.g == b->rest.g && a->rest.b == b->rest.b;
-}
-
-/** Compares two music profiles field by field. Padding bytes never compare. */
-static bool music_equal(const pd_music_t *a, const pd_music_t *b)
-{
-    return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g &&
-           a->color.b == b->color.b && a->palette == b->palette && a->brightness == b->brightness &&
-           a->speed == b->speed && a->sensitivity == b->sensitivity;
 }
 
 void pd_light_cmd_expire(pd_light_model_t *m, const pd_settings_t *cfg, const pd_printer_snapshot_t *snap,

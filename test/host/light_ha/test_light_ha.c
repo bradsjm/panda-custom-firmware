@@ -29,6 +29,12 @@
  * Defect that makes the availability case fail: pd_ext_ha_availability() compares the full link enum, so every
  * reconnect attempt republishes "offline" again. The CONNECTING to WAITING step is offline in both states, so it
  * detects the defect: the old code publishes there, the fixed code does not.
+ *
+ * Empty-object contract: an empty JSON object on the light topic changes nothing. The parser refuses it before
+ * the store, so the mutator never runs and no activity is recorded.
+ *
+ * Defect that makes the empty-object case fail: the light command accepts {} and calls pd_activity(), waking the
+ * light from standby. The logo command already refused empty objects, so no existing case covers the light command.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -248,8 +254,24 @@ static void test_availability_publishes_only_online_transitions(void)
     CHECK(strcmp(test_last_publish(), "offline") == 0);
 }
 
+// Contract: an empty JSON object on the light topic changes nothing: the parser refuses it before the store, so
+// the mutator never runs and the stored record is untouched. Defect: the light command accepts {} and records
+// user activity, waking the light from standby.
+static void test_empty_object_changes_nothing(void)
+{
+    pd_settings_t before = music_record(50, 80);
+    pd_settings_t after;
+
+    test_settings_set(&before);
+    CHECK(pd_ext_ha_command("/light/set", "{}", 2));
+    CHECK(!test_update_ran());
+    pd_settings_get(&after);
+    CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+}
+
 int main(void)
 {
+    test_empty_object_changes_nothing();
     test_music_brightness_writes_master();
     test_mode_refused_keeps_record();
     test_color_refused_keeps_record();

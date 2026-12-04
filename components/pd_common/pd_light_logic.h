@@ -22,6 +22,12 @@
 
 /** Longest accepted preview in seconds. Both units use it: the shell validates preview requests. */
 #define PD_PREVIEW_MAX_S 60
+/** Duration in microseconds of one boot-check wipe, 500 ms. */
+#define PD_LOGIC_BOOT_WIPE_US 500000
+/** Duration in microseconds of the whole boot check: three wipes, 1.5 s. */
+#define PD_LOGIC_BOOT_US (3 * PD_LOGIC_BOOT_WIPE_US)
+/** Duration in microseconds in which one boot-check wipe fills the bar, 80 percent of the wipe. */
+#define PD_LOGIC_BOOT_FILL_US (PD_LOGIC_BOOT_WIPE_US * 4 / 5)
 
 /** What one frame shows. */
 typedef enum {

@@ -13,9 +13,11 @@
  */
 #pragma once
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "esp_err.h"
 
 #if !defined(PD_FAMILY_LIGHT) && !defined(PD_FAMILY_HEATER)
@@ -155,6 +157,37 @@ typedef struct {
  * Name tables (implemented in pd_printer_names.c). Wire names used in JSON and HA.
  * ---------------------------------------------------------------------------------------- */
 
+/** Wire names of the sources, indexed by pd_source_t. Shared with the settings codec. */
+extern const char *const pd_source_names[];
+
+/** Maps a phase wire name to a phase. Returns false for an unknown name. */
+bool pd_phase_from_name(const char *s, pd_phase_t *out);
+
+/** Resets a snapshot to "nothing known": unknown phase, -1 integers, and NaN floats. */
+static inline void pd_printer_snapshot_unknown(pd_printer_snapshot_t *s)
+{
+    /* Every numeric field starts unknown; the caller sets the source and link. */
+    memset(s, 0, sizeof(*s));
+    s->phase = PD_PHASE_UNKNOWN;
+    s->progress = -1;
+    s->fan = -1;
+    s->remaining_min = -1;
+    s->layer = -1;
+    s->total_layers = -1;
+    s->nozzle = NAN;
+    s->nozzle_target = NAN;
+    s->bed = NAN;
+    s->bed_target = NAN;
+    s->stage = -1;
+    s->tray_ams = -1;
+    s->tray_slot = -1;
+    s->chamber_c = NAN;
+    s->phase_field.state = PD_FIELD_MISSING;
+    s->bed_field.state = PD_FIELD_MISSING;
+    s->tray_field.state = PD_FIELD_MISSING;
+    s->material_field.state = PD_FIELD_MISSING;
+}
+
 /** Returns the wire name of a phase, for example "paused". */
 const char *pd_phase_name(pd_phase_t p);
 /** Parses a phase wire name. Returns false for an unknown name. */
@@ -200,3 +233,5 @@ size_t pd_printer_scan_results(pd_found_printer_t *out, size_t max, bool *busy);
 
 /** Copies the sharing status (pd_relay.c). peer_ip is the Panda device whose data this device applies, empty when none. */
 void pd_relay_status(pd_relay_status_t *out);
+
+

@@ -25,6 +25,16 @@ typedef struct {
 
 /** Largest LED count accepted by settings. */
 #define PD_LED_MAX 100
+/** Standby timeout that disables standby. */
+#define PD_STANDBY_OFF_MIN 0
+/** Smallest nonzero standby timeout in minutes: 1..4 min never trigger, so the codec refuses them. */
+#define PD_STANDBY_MIN_ON_MIN 5
+/** Largest standby timeout in minutes. */
+#define PD_STANDBY_MAX_MIN 240
+/** Smallest LED current budget in mA. */
+#define PD_CURRENT_MIN_MA 100
+/** Largest LED current budget in mA. */
+#define PD_CURRENT_MAX_MA 1200
 
 /** Microphone codec pins of a product. The ES8311 answers on the I2C bus; capture uses I2S. */
 typedef struct {
@@ -183,6 +193,27 @@ bool pd_music_fx_parse(const char *name, pd_music_fx_t *out);
 const char *pd_music_palette_name(pd_music_palette_t pal);
 /** Parses a music palette wire name. Returns false for an unknown name. */
 bool pd_music_palette_parse(const char *name, pd_music_palette_t *out);
+/** Returns the wire name of a light mode, for example "manual". */
+const char *pd_mode_name(pd_mode_t mode);
+/** Parses a light mode wire name. Returns false for an unknown name. */
+bool pd_mode_from_name(const char *name, pd_mode_t *out);
+
+/** Returns true when two profiles hold the same values. */
+static inline bool profile_equal(const pd_profile_t *a, const pd_profile_t *b)
+{
+    return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g &&
+           a->color.b == b->color.b && a->brightness == b->brightness && a->speed == b->speed &&
+           a->fill == b->fill && a->speed_fan == b->speed_fan && a->rest.r == b->rest.r &&
+           a->rest.g == b->rest.g && a->rest.b == b->rest.b;
+}
+
+/** Returns true when two music profiles hold the same values. */
+static inline bool music_equal(const pd_music_t *a, const pd_music_t *b)
+{
+    return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g &&
+           a->color.b == b->color.b && a->palette == b->palette && a->brightness == b->brightness &&
+           a->speed == b->speed && a->sensitivity == b->sensitivity;
+}
 
 /* ------------------------------------------------------------------------------------------
  * Light engine (pd_light.c and pd_fx.c, owner: light)

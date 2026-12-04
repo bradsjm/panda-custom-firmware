@@ -238,7 +238,8 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   },
   "ha": { "enabled": false, "connected": false, "error": "", "base": "panda_status/188b0eafdaf0" },
   "setup_done": true,
-  "log_seq": 12
+  "log_seq": 12,
+  "cfg_seq": 3
 }
 ```
 
@@ -251,6 +252,8 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
 - `light.state`: `idle`, `preparing`, `heating`, `printing`, `paused`, `finished`, `error`. A stream, the boot check, and the printer problem light report `idle`. `heating` is a light state only. `printer.phase` stays `preparing`.
 - `light.preview`: `null` or `{"state":"error","left_s":12}`.
 - `light.stream`: `true` while a received DDP frame drives the bar, else `false`. The field is always present.
+- `cfg_seq`: a number that changes on every committed settings change and resets on restart. The UI
+  refreshes settings only when it differs from the last seen value.
 - `light.mic`: `off` (not capturing), `running`, or `failed` (the codec did not start). Present only with
   audio. The field is omitted when `features.audio` is false.
 - `light.frame`: the current main-string frame as lowercase hex `rrggbb` per LED, before gamma and channel order.
@@ -552,7 +555,7 @@ A command that the current source does not allow is ignored with one log line an
 
 - With a printer source: a `color` or an `effect` on the light, `manual` or `music` on `<base>/mode/set`, and `<base>/speed/set`.
 - With `ddp`: the commands above are ignored, and `<base>/idle_music/set` changes nothing.
-- With source `none`: the effect `Printer status`, `printer` on `<base>/mode/set`, and `<base>/idle_music/set`.
+- With source `none`: `printer` on `<base>/mode/set`, and `<base>/idle_music/set`.
 
 ### Discovery document
 
@@ -636,9 +639,9 @@ nearest minute, so the value is stable between state publishes.
 
 ### Commands
 
-Light command rules: an `effect` other than `Printer status`, or a `color`, selects manual mode
-and sets the manual profile. `Printer status` selects printer mode. `state` and `brightness`
-alone do not change the mode. Brightness 0..255 maps to master brightness 0..100.
+Light command rules: with source `none`, an `effect` or a `color` selects manual mode and sets the
+manual profile. `state` and `brightness` alone do not change the mode. Brightness 0..255 maps to
+master brightness 0..100. An empty command is ignored and wakes nothing.
 HA changes apply at once without writing flash, then save after 2 s with no further change.
 
 `<base>/restart` first saves HA changes that still wait for the 2 s save delay. It logs one info

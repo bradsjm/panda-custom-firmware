@@ -33,6 +33,9 @@ static const char *const s_music_fx_names[PD_MFX_COUNT] = {
 /** Wire names of the music palettes, indexed by pd_music_palette_t. */
 static const char *const s_music_palette_names[PD_MPAL_COUNT] = {"fixed", "beat", "rainbow"};
 
+/** Wire names of the light modes, indexed by pd_mode_t. */
+static const char *const s_mode_names[3] = {"printer", "manual", "music"};
+
 /**
  * Finds a name in a table and returns its index, or -1 when the name is absent.
  * Used by every parse function below.
@@ -115,5 +118,21 @@ bool pd_music_palette_parse(const char *name, pd_music_palette_t *out)
         return false;
     }
     *out = (pd_music_palette_t)idx;
+    return true;
+}
+
+const char *pd_mode_name(pd_mode_t mode)
+{
+    return ((unsigned)mode < 3) ? s_mode_names[mode] : "manual";
+}
+
+bool pd_mode_from_name(const char *name, pd_mode_t *out)
+{
+    int idx = name_index(s_mode_names, 3, name); /* Table index or -1. */
+
+    if (idx < 0 || out == NULL) {
+        return false;
+    }
+    *out = (pd_mode_t)idx;
     return true;
 }

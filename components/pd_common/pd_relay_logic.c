@@ -63,6 +63,18 @@ static void put_f32(uint8_t *p, float f)
     put_u32(p, bits);
 }
 
+/** Decodes one wire age into a presence field: 0xFFFF means missing, else fresh with the wire age. */
+static void set_wire_age(pd_printer_field_t *field, uint16_t wire)
+{
+    if (wire == 0xFFFF) {
+        field->state = PD_FIELD_MISSING;
+        field->age_s = 0;
+    } else {
+        field->state = PD_FIELD_FRESH;
+        field->age_s = wire;
+    }
+}
+
 /** Reads a binary32 value. */
 static float get_f32(const uint8_t *p)
 {
@@ -132,7 +144,7 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
     /* Length of the material string without its zero. */
     size_t mat_len = 0;
     if (with_meta) {
-        while (mat_len < PD_RELAY_MATERIAL_LEN - 1 && snap->material[mat_len] != 0) {
+        while (mat_len < PD_MATERIAL_LEN - 1 && snap->material[mat_len] != 0) {
             mat_len++;
         }
     }
@@ -351,28 +363,8 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
 {
     /* Snapshot that starts as "nothing known", the same as pd_bp_reset leaves it. */
     pd_printer_snapshot_t s;
-    memset(&s, 0, sizeof(s));
-    s.source = PD_SRC_NONE;
-    s.link = PD_LINK_OFF;
-    s.phase = PD_PHASE_UNKNOWN;
-    s.progress = -1;
-    s.fan = -1;
-    s.remaining_min = -1;
-    s.layer = -1;
-    s.total_layers = -1;
-    s.nozzle = NAN;
-    s.nozzle_target = NAN;
-    s.bed = NAN;
-    s.bed_target = NAN;
-    s.stage = -1;
-    s.tray_ams = -1;
-    s.tray_slot = -1;
-    s.chamber_c = NAN;
     /* Without field 20 the heater metadata is unknown, never a default material. */
-    s.phase_field.state = PD_FIELD_MISSING;
-    s.bed_field.state = PD_FIELD_MISSING;
-    s.tray_field.state = PD_FIELD_MISSING;
-    s.material_field.state = PD_FIELD_MISSING;
+    pd_printer_snapshot_unknown(&s);
     /* Read cursor, the LINK flag, the AGE_S value, and the sender's job counter. */
     size_t o = PD_RELAY_HDR_LEN;
     bool have_link = false;
@@ -494,7 +486,7 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
             break;
         case PD_RELAY_TLV_MATERIAL:
             /* Heater metadata of a revision-4 sender (contract 5.3). Absent flags keep the field unknown. */
-            if (tl < MATERIAL_FIXED_LEN || tl > MATERIAL_FIXED_LEN + PD_RELAY_MATERIAL_LEN - 1) {
+            if (tl < MATERIAL_FIXED_LEN || tl > MATERIAL_FIXED_LEN + PD_MATERIAL_LEN - 1) {
                 return false;
             }
             {
@@ -520,8 +512,7 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
                     s.tray_kind = (pd_tray_kind_t)kind;
                     s.tray_ams = ams;
                     s.tray_slot = slot;
-                    s.tray_field.state = ages[2] == 0xFFFF ? PD_FIELD_MISSING : PD_FIELD_FRESH;
-                    s.tray_field.age_s = ages[2] == 0xFFFF ? 0 : ages[2];
+                    set_wire_age(&s.tray_field, ages[2]);
                 }
                 if (flags & PD_RELAY_MAT_EXTERNAL) {
                     s.external_spool = true;
@@ -542,14 +533,11 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
                     if (ml > 0 && !blank) {
                         memcpy(s.material, v + MATERIAL_FIXED_LEN, ml);
                         s.material[ml] = 0;
-                        s.material_field.state = ages[3] == 0xFFFF ? PD_FIELD_MISSING : PD_FIELD_FRESH;
-                        s.material_field.age_s = ages[3] == 0xFFFF ? 0 : ages[3];
+                        set_wire_age(&s.material_field, ages[3]);
                     }
                 }
-                s.phase_field.state = ages[0] == 0xFFFF ? PD_FIELD_MISSING : PD_FIELD_FRESH;
-                s.phase_field.age_s = ages[0] == 0xFFFF ? 0 : ages[0];
-                s.bed_field.state = ages[1] == 0xFFFF ? PD_FIELD_MISSING : PD_FIELD_FRESH;
-                s.bed_field.age_s = ages[1] == 0xFFFF ? 0 : ages[1];
+                set_wire_age(&s.phase_field, ages[0]);
+                set_wire_age(&s.bed_field, ages[1]);
             }
             break;
         case PD_RELAY_TLV_RSSI:

@@ -200,7 +200,7 @@ static void test_output_mapping(void) {
     f.px[1].r = 255;
     f.px[2].g = 255;
     main_output(&plan, &f, 255, &s_main_lit);
-    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, false, &s_clear_tail);
+    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, &s_clear_tail);
     for (int i = 0; i < 12; i++) {
         CHECK(strip.px[i][0] == (i == 11 ? 255 : 0));
         CHECK(strip.px[i][1] == (i == 10 ? 255 : 0));
@@ -217,7 +217,7 @@ static void test_output_mapping(void) {
     f.px[2].r = 255;
     f.px[22].b = 255;
     main_output(&plan, &f, 255, &s_main_lit);
-    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, false, &s_clear_tail);
+    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, &s_clear_tail);
     for (int i = 0; i < 25; i++) {
         CHECK(strip.px[i][0] == (i == 22 ? 255 : 0));
         CHECK(strip.px[i][2] == (i == 2 ? 255 : 0));
@@ -231,7 +231,7 @@ static void test_output_mapping(void) {
     f.px[2].r = 255;
     f.px[22].g = 255;
     main_output(&stream, &f, 255, &s_main_lit);
-    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, false, &s_clear_tail);
+    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, &s_clear_tail);
     for (int i = 0; i < 25; i++) {
         CHECK(strip.px[i][0] == (i == 22 ? 255 : 0));
         CHECK(strip.px[i][1] == (i == 2 ? 255 : 0));
