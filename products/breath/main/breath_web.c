@@ -20,6 +20,7 @@
 
 #include "pd.h"
 #include "pd_ext.h"
+#include "pd_web_internal.h"
 
 #include "breath_board.h"
 #include "breath_control.h"
@@ -41,22 +42,13 @@ static void get_snapshot(breath_snapshot_t *out)
     breath_control_snapshot(out);
 }
 
-/** Sends one owned JSON document; a NULL document answers 503. */
+/** Sends one owned JSON document; a NULL document answers 503 with the JSON error document. */
 static esp_err_t send_json(httpd_req_t *req, char *json)
 {
-    esp_err_t err; /* Send result. */
-
     if (json == NULL) {
-        httpd_resp_set_status(req, "503 Service Unavailable");
-        httpd_resp_set_type(req, "text/plain");
-        return httpd_resp_sendstr(req, "heater state is unavailable");
+        return pd_web_send_error(req, "503 Service Unavailable", "heater state is unavailable");
     }
-    httpd_resp_set_status(req, "200 OK");
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    err = httpd_resp_sendstr(req, json);
-    cJSON_free(json);
-    return err;
+    return pd_web_send_json_owned(req, "200 OK", json);
 }
 
 /** Serializes one owned cJSON tree, releases the tree, and sends the string (finding F15). */
@@ -218,8 +210,10 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
 /** Builds the settings-root snapshot with the core language and app version. */
 char *pd_ext_legacy_ws_hello(void)
 {
-    pd_settings_t settings; /* Current settings. */
-    breath_snapshot_t snap; /* Current heater state. */
+    /* Task-private scratch: only the httpd task calls this function, so no lock is needed. */
+    static pd_settings_t settings;
+    /* Task-private scratch: only the httpd task calls this function, so no lock is needed. */
+    static breath_snapshot_t snap;
     cJSON *root;            /* Document root. */
     char *json;             /* Serialized document. */
     const esp_app_desc_t *desc = esp_app_get_description(); /* Running application. */
@@ -243,7 +237,8 @@ char *pd_ext_legacy_ws_hello(void)
 /** Builds the 1 Hz settings-root push. */
 char *pd_ext_legacy_ws_push(void)
 {
-    breath_snapshot_t snap; /* Current heater state. */
+    /* Task-private scratch: only the httpd task calls this function, so no lock is needed. */
+    static breath_snapshot_t snap;
     cJSON *root;            /* Document root. */
     char *json;             /* Serialized document. */
 
@@ -261,6 +256,23 @@ char *pd_ext_legacy_ws_push(void)
     return json;
 }
 
+/** Builds one unsupported-root reply for the parsed frame, frees the frame, and returns the serialized reply. */
+static char *unsupported_reply(cJSON *root, const char *name)
+{
+    cJSON *reply = cJSON_CreateObject(); /* Reply root. */
+    char *json;                          /* Serialized reply. */
+
+    if (reply == NULL) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    breath_legacy_unsupported_json(reply, name);
+    cJSON_Delete(root);
+    json = cJSON_PrintUnformatted(reply);
+    cJSON_Delete(reply);
+    return json;
+}
+
 char *pd_ext_legacy_ws_request(const char *payload, size_t len, bool *legacy)
 {
     cJSON *root;                    /* Parsed frame. */
@@ -270,8 +282,6 @@ char *pd_ext_legacy_ws_request(const char *payload, size_t len, bool *legacy)
     breath_change_t change;         /* Parsed change. */
     bool refused = false;           /* Stock member that this firmware refuses. */
     char err[96] = "";              /* Reason. */
-    cJSON *reply;                   /* Reply root. */
-    char *json;                     /* Serialized reply. */
 
     if (legacy != NULL) {
         *legacy = false;
@@ -289,47 +299,20 @@ char *pd_ext_legacy_ws_request(const char *payload, size_t len, bool *legacy)
             *legacy = true;
         }
         if (!breath_change_stock_ws(root, &change, err, sizeof(err), &refused)) {
-            reply = cJSON_CreateObject();
-            if (reply == NULL) {
-                cJSON_Delete(root);
-                return NULL;
-            }
-            breath_legacy_unsupported_json(reply, "settings");
-            cJSON_Delete(root);
-            json = cJSON_PrintUnformatted(reply);
-            cJSON_Delete(reply);
-            return json;
+            return unsupported_reply(root, "settings");
         }
         if (breath_control_change(&change, true, err, sizeof(err)).status >= BREATH_STATUS_BAD_REQUEST) {
-            reply = cJSON_CreateObject();
-            if (reply == NULL) {
-                cJSON_Delete(root);
-                return NULL;
-            }
-            breath_legacy_unsupported_json(reply, "settings");
-            cJSON_Delete(root);
-            json = cJSON_PrintUnformatted(reply);
-            cJSON_Delete(reply);
-            return json;
+            return unsupported_reply(root, "settings");
         }
         cJSON_Delete(root);
         return pd_ext_legacy_ws_hello();
     }
     for (i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
         if (cJSON_GetObjectItemCaseSensitive(root, unsupported[i]) != NULL) {
-            reply = cJSON_CreateObject();
-            if (reply == NULL) {
-                cJSON_Delete(root);
-                return NULL;
-            }
-            breath_legacy_unsupported_json(reply, unsupported[i]);
             if (legacy != NULL) {
                 *legacy = true;
             }
-            json = cJSON_PrintUnformatted(reply);
-            cJSON_Delete(reply);
-            cJSON_Delete(root);
-            return json;
+            return unsupported_reply(root, unsupported[i]);
         }
     }
     if (cJSON_IsObject(root) && cJSON_GetArraySize(root) == 0) {
