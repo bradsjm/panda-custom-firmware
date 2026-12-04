@@ -1040,10 +1040,9 @@ static void handle_apply(uint32_t mask)
     }
     if (host_changed) {
         apply_hostname(&now_c);
-        sta_restart(); /* A new DHCP host name needs a new lease. */
     }
-    if (sta_changed) {
-        sta_restart();
+    if (host_changed || sta_changed) {
+        sta_restart(); /* A new DHCP host name needs a new lease; one restart covers a new network too. */
     }
     if (ap_changed && s_ap_on) {
         ap_set(false, &now_c); /* Restart the hotspot so it uses the new name, password, and IP. */
@@ -1067,6 +1066,9 @@ static void net_tick(void)
     bool on;                /* Hotspot is on. */
     wifi_sta_list_t list;   /* Hotspot clients. */
     int clients;            /* Number of hotspot clients. */
+    bool gate_log = false;  /* True when the hotspot gate log is written after the release. */
+    int gate_clients = 0;   /* Client count for the gate log. */
+    int gate_quiet_s = 0;   /* Seconds since the hotspot went quiet, for the gate log. */
     esp_err_t err;          /* Result of the driver calls. */
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1133,8 +1135,9 @@ static void net_tick(void)
     background = pd_netpol_background_join_ok(on, clients, now, s_ap_quiet_us, AP_OFF_DELAY_US);
     if (!background && c.sta_ssid[0] != '\0' && !s_sta_up && !s_connecting && !s_join_now && !s_gate_logged) {
         s_gate_logged = true;
-        ESP_LOGI(TAG, "background join waits for the hotspot: %d client(s), quiet for %d s", clients,
-                 (int)((now - s_ap_quiet_us) / 1000000));
+        gate_log = true; /* ESP_LOGI can block: copy the values and log after the release. */
+        gate_clients = clients;
+        gate_quiet_s = (int)((now - s_ap_quiet_us) / 1000000);
     } else if (background) {
         s_gate_logged = false;
     }
@@ -1169,6 +1172,10 @@ static void net_tick(void)
         s_conn_start_us = now;
     }
     xSemaphoreGive(s_lock);
+    if (gate_log) {
+        ESP_LOGI(TAG, "background join waits for the hotspot: %d client(s), quiet for %d s", gate_clients,
+                 gate_quiet_s);
+    }
     if (timed_out) {
         ESP_LOGW(TAG, "join attempt timed out after %d s", (int)(JOIN_TIMEOUT_US / 1000000));
         esp_wifi_disconnect();
