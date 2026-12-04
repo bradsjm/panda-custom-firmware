@@ -83,7 +83,8 @@ image. `inactive.is_stock` is true when the other app slot holds `panda_breath`.
 
 ## State document
 
-`GET /api/state` returns one object. The shared core writes the core members. The Breath extension adds one object
+`GET /api/state` returns one object. The shared core writes the core members, including `cfg_seq`, a number that
+changes on every committed settings change and resets on restart. The Breath extension adds one object
 member `heater` and one object member `printer`. Every configuration value in the document comes from the settings
 record; every runtime value comes from the one applied owner snapshot.
 
@@ -266,7 +267,8 @@ levels, timers, graph samples, and the material cache are never persisted.
 
 `next` is the cursor after the newest returned point. `lost` is true when older points were overwritten before the
 requested cursor. Temperatures are °C and null for an invalid or missed second. The ring stores gaps, not repeated
-readings. `f` bit 0 is the applied heater and bit 1 the applied blower. The response buffer is static and bounded.
+readings. `f` bit 0 is the applied heater and bit 1 the applied blower. The response buffer is static and bounded. When the
+heater state is unavailable, the route answers 503 with the JSON error document.
 
 ## Fault history
 
@@ -281,7 +283,8 @@ readings. `f` bit 0 is the applied heater and bit 1 the applied blower. The resp
 
 The last 10 records and the live latch live in RAM only; they clear at restart and nothing is written to NVS. Members
 per entry: `seq`, `code`, `boot`, `up_s`, `mode`, `target_c`, `ch_c`, `el_c`, `ch_ok`, `el_ok`, `heat`, and `air`.
-The removed `persist_ok` and `m` members are absent. There is no invented wall-clock timestamp.
+The removed `persist_ok` and `m` members are absent. There is no invented wall-clock timestamp. When the heater
+state is unavailable, the route answers 503 with the JSON error document.
 
 ## Stock `/ws` scope
 
