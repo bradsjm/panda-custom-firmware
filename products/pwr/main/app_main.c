@@ -30,7 +30,6 @@ static const pd_product_t k_product = {
     .ha_origin_name = "Panda PWR firmware",
     .ha_origin_url = "https://github.com/bradsjm/panda-custom-firmware",
     .button_gpio = 10, /* Documentation only: the PWR polls it from the owner task, and the core starts no button task. */
-    .diagnostics = false,
 };
 
 /**

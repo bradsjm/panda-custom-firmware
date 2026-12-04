@@ -68,7 +68,7 @@ static void button_task(void *arg)
             if (ignore) {
                 ignore = false;
             } else if (!hold_done && held < SHORT_PRESS_US) {
-                pd_ext_button_short();
+                pd_light_button_short();
             }
             continue;
         }

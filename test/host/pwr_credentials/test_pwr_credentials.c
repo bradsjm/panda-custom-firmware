@@ -12,13 +12,15 @@
  * change; the notification carries no value, and the owner reads the committed duration from the store.
  * Defect that makes these tests fail: a check-then-save race that overwrites a network saved between the two steps,
  * a failed or refused save that still sets the new network in RAM, setup_done set by this route, a password written
- * to the event log, a second credential route that replaces a saved network, or a duration notification that runs
- * before the commit, only on a changed mask, or with a value of its own.
+ * to the event log, a second credential route that replaces a saved network, a duration notification that runs
+ * before the commit, only on a changed mask, or with a value of its own, or an OTA drain that loses a write admitted
+ * before the hold, admits a writer after the hold, or checks admission outside the writer lock.
  * Why no stronger test covers it: the HTTP and ESP-NOW callers, the settings lock, and NVS need ESP-IDF, so the host
  * runs the real settings-store function with the NVS boundary stubbed. No other suite calls this function, and a
  * device test could not inject the concurrent API save or the NVS write failure. The extension intent hook forwards to
  * the shipped pwr_settings_intent() (linked from pwr_settings.c), as pwr_ext.c does: the suite proves that the store
  * classifies the parsed document and notifies only after the commit. */
+#include <pthread.h>
 #include <string.h>
 
 #include "pd.h"
@@ -52,15 +54,26 @@ bool pd_ext_settings_json(cJSON *root, const pd_settings_t *s, bool credentials)
 uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b) { return pwr_settings_diff(&a->pwr, &b->pwr); }
 bool pd_ext_settings_migrate(pd_settings_t *s) { return pwr_settings_migrate(&s->pwr); }
 static int g_admit_refuse;
-static int g_tokens;
+/* Handle of the settings writer lock, recorded from the first write pass of the process. */
+static SemaphoreHandle_t g_writer_lock;
+/* Result of a non-blocking probe of the writer lock inside the last admission call: 0 means the admitting
+ * thread did not hold it. The writer pass must hold s_wr from admission through commit. */
+static int g_admit_try;
 esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *cand, char *err, size_t err_len)
 {
     (void)cur; (void)cand; (void)err; (void)err_len;
-    if (g_admit_refuse) return ESP_ERR_NOT_ALLOWED;
-    g_tokens++;
+    if (g_writer_lock != NULL) {
+        g_admit_try = pthread_mutex_trylock(g_writer_lock);
+        if (g_admit_try == 0) {
+            pthread_mutex_unlock(g_writer_lock); /* Admission ran without the writer lock: the barrier is broken. */
+        }
+    }
+    if (g_admit_refuse) {
+        snprintf(err, err_len, "OTA upload is running");
+        return ESP_ERR_NOT_ALLOWED;
+    }
     return ESP_OK;
 }
-void pd_ext_settings_release(void) { g_tokens--; }
 static int g_dur_count;             /* Number of duration-write notifications. */
 static bool g_intent_saw_duration;  /* Whether the document that the store classified held pwr.countdown_s. */
 static uint32_t g_seen_intent;      /* Intent that the notification carried. */
@@ -115,7 +128,7 @@ static void test_typed_update(void)
     CHECK(api("{\"pwr\":{\"protect\":{\"limit_w\":1234}}}") == ESP_OK);
     g_changed = 0;
     CHECK(pd_settings_update(auto_off_true, NULL, true, &mask, NULL, 0) == ESP_OK);
-    CHECK((mask & PD_CHG_POWER) != 0 && g_changed == 1 && g_tokens == 0);
+    CHECK((mask & PD_CHG_POWER) != 0 && g_changed == 1);
     pd_settings_get(&s);
     CHECK(s.pwr.auto_off && s.pwr.protect.limit_w == 1234.0);
     text = fake_nvs_text("psfw");
@@ -157,7 +170,7 @@ static esp_err_t api(const char *json)
 static const pd_product_t k_product = {
     .family = PD_FAMILY_ID_POWER, .name = "Panda PWR", .model = "Panda PWR", .stock_project = "panda_pwr",
     .hostname_default = "pandapwr", .ap_ssid_prefix = "PandaPWR-", .ha_id = "panda_pwr",
-    .ha_origin_name = "test", .ha_origin_url = "test", .button_gpio = -1, .diagnostics = false,
+    .ha_origin_name = "test", .ha_origin_url = "test", .button_gpio = -1,
 };
 
 static void boot(void)
@@ -181,8 +194,6 @@ static void boot(void)
     semphr_test_before_handle = NULL;
 }
 
-/* Handle of the settings writer lock, or NULL before the discovery call that records it. */
-static SemaphoreHandle_t g_writer_lock;
 /* Runs inside the next take of the writer lock: another writer saves a network first. */
 static void inject_api_saved_network(void)
 {
@@ -218,7 +229,6 @@ static void test_saves_only_into_empty_network(void)
     pd_settings_get(&s);
     CHECK(strcmp(s.sta_ssid, "HomeNet") == 0 && strcmp(s.sta_pass, "password1") == 0);
     CHECK(!s.setup_done && g_changed == 1 && (g_mask & PD_CHG_WIFI) != 0);
-    CHECK(g_tokens == 0);                                              /* The admission token was released. */
     /* A second offer never overwrites the saved network. */
     g_changed = 0;
     CHECK(pd_settings_apply_wifi_if_unset("OtherNet", "password2", &applied) == ESP_OK && !applied);
@@ -257,7 +267,7 @@ static void test_failures_change_nothing(void)
     /* Validation: a password of 1 to 7 characters is not accepted by the codec. */
     CHECK(pd_settings_apply_wifi_if_unset("HomeNet", "short", &applied) == ESP_ERR_INVALID_ARG && !applied);
     pd_settings_get(&s);
-    CHECK(s.sta_ssid[0] == '\0' && g_changed == 0 && g_tokens == 0);
+    CHECK(s.sta_ssid[0] == '\0' && g_changed == 0);
     /* The owner gate refuses. */
     g_admit_refuse = 1;
     CHECK(pd_settings_apply_wifi_if_unset("HomeNet", "password1", &applied) == ESP_ERR_NOT_ALLOWED && !applied);
@@ -269,7 +279,7 @@ static void test_failures_change_nothing(void)
     CHECK(pd_settings_apply_wifi_if_unset("HomeNet", "password1", &applied) != ESP_OK && !applied);
     fake_nvs_fail_write = 0;
     pd_settings_get(&s);
-    CHECK(s.sta_ssid[0] == '\0' && g_changed == 0 && g_tokens == 0);
+    CHECK(s.sta_ssid[0] == '\0' && g_changed == 0);
     CHECK(pd_settings_apply_wifi_if_unset("HomeNet", "password1", &applied) == ESP_OK && applied);
     /* An open network: an empty password is valid. */
     boot();
@@ -326,8 +336,47 @@ static void test_duration_write_notification(void)
     CHECK(g_dur_count == 3 && s.pwr.countdown_s == 0 && g_seen_duration == 0);
 }
 
+/* Contract: the OTA start drain commits every write that passed admission before the hold and refuses every later
+ * writer. A write that passed admission holds s_wr through its commit, so pd_settings_flush after the hold returns
+ * only after that write committed; admission itself runs with s_wr held.
+ * Defect it catches: a drain that skips the flush (a pre-hold write lands after the OTA starts), a hold that does
+ * not refuse later writers, or an admission check outside the writer lock (the probe trylock then succeeds).
+ * Why no stronger test covers it: only this suite links the real writer pass with a scripted admission gate; the
+ * owner ring test cannot inject the store lock and the device cannot stage the interleaving. */
+static void test_ota_barrier(void)
+{
+    pd_settings_t s;    /* Store snapshot. */
+    const char *text;   /* Stored record text. */
+    char err[96] = {0}; /* Refusal text. */
+    uint32_t mask = 0;  /* Changed groups. */
+    const char *on = "{\"pwr\":{\"auto_off\":true}}";   /* Pre-hold RAM-only write. */
+    const char *off = "{\"pwr\":{\"auto_off\":false}}"; /* Post-hold refused write. */
+
+    boot();
+    learn_writer_lock();
+    CHECK(pd_settings_apply_json(on, strlen(on), false, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(g_admit_try != 0); /* The admitting thread held the writer lock: a non-recursive trylock fails. */
+    CHECK((mask & PD_CHG_POWER) != 0);
+    text = fake_nvs_text("psfw");
+    CHECK(text == NULL || strstr(text, "\"auto_off\":true") == NULL); /* Not yet saved. */
+    /* The OTA hold closes admission; the drain flushes the admitted write before it returns. */
+    g_admit_refuse = 1;
+    CHECK(pd_settings_flush() == ESP_OK);
+    text = fake_nvs_text("psfw");
+    CHECK(text != NULL && strstr(text, "\"auto_off\":true") != NULL);
+    /* A writer after the hold is refused and changes nothing. */
+    CHECK(pd_settings_apply_json(off, strlen(off), true, &mask, err, sizeof(err)) == ESP_ERR_NOT_ALLOWED);
+    CHECK(mask == 0);
+    pd_settings_get(&s);
+    CHECK(s.pwr.auto_off);
+    text = fake_nvs_text("psfw");
+    CHECK(text != NULL && strstr(text, "\"auto_off\":true") != NULL);
+    g_admit_refuse = 0;
+}
+
 int main(void)
 {
+    RUN(test_ota_barrier);
     RUN(test_saves_only_into_empty_network);
     RUN(test_failures_change_nothing);
     RUN(test_no_credentials_in_event_log);

@@ -38,7 +38,6 @@ static const pd_product_t k_product = {
     .ha_origin_name = "Panda Breath firmware",
     .ha_origin_url = "https://github.com/bradsjm/panda-custom-firmware",
     .button_gpio = -1, /* The core starts no button task; the panel task reads the four buttons itself. */
-    .diagnostics = false,
 };
 
 void app_main(void)

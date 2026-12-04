@@ -64,8 +64,6 @@ static const char *TAG = "pwr_ctl";
 #define BOOT_WAIT_MS 3000
 /** Bounded transport wait of an HTTP or HA caller in milliseconds. The queued event is not dropped. */
 #define PWR_TRANSPORT_WAIT_MS 5000
-/** Longest wait for settings permission tokens to drain at the OTA start in milliseconds. */
-#define OTA_TOKEN_WAIT_MS 2000
 /** Owner wake period while a meter transaction runs, in milliseconds. */
 #define WAIT_POLL_MS 10
 /** Owner idle wake period in milliseconds. */
@@ -84,13 +82,12 @@ static const char *TAG = "pwr_ctl";
 /** Wait bits 0..15 carry one applied-result ticket each: the owner applied event number n. */
 #define WAIT_BIT_EMERGENCY (1u << 16) /**< An emergency off was applied. */
 #define WAIT_BIT_SPACE (1u << 17)     /**< A ring slot or an applied-result ticket became free. */
-#define WAIT_BIT_TOKENS (1u << 18)    /**< The last settings permission token returned. */
 
 _Static_assert(PWR_TICKET_COUNT <= 16, "one wait bit carries each applied-result ticket");
 
 /** Lock of the published snapshot. */
 static SemaphoreHandle_t s_snap_lock;
-/** Lock of the OTA settings admission and the permission token count. */
+/** Lock of the OTA settings admission. */
 static SemaphoreHandle_t s_gate_lock;
 /** Binary semaphore the owner gives after the startup. */
 static SemaphoreHandle_t s_ack;
@@ -108,8 +105,6 @@ static pwr_history_t s_hist;
 static bool s_duration_deferred;
 /** OTA settings admission: set at the request and kept equal to l->ota by the owner. Guarded by s_gate_lock. */
 static bool s_ota_hold;
-/** Number of settings permission tokens in use. Guarded by s_gate_lock. */
-static int s_tokens;
 /** Command kind and reason of the last logged ignored Touch command, so that a repeated refusal logs once. */
 static int s_touch_ignored_last = -1;
 
@@ -2044,35 +2039,17 @@ void pwr_control_ota(bool active)
     uint16_t ticket = PWR_TICKET_NONE; /* Acknowledgement ticket. */
     uint32_t generation = 0;           /* Ticket generation. */
     int64_t deadline;                  /* Bounded transport wait for the applied result. */
-    int64_t start;                     /* Start of the token wait. */
 
     if (s_task == NULL || !s_ready) {
         return; /* No owner: every command already answers 503, so there is nothing to close. */
     }
     if (active) {
-        ota_hold_set(true); /* Closes the settings pre-commit gate before the request enters the ring. */
+        /* Closes the settings pre-commit gate and drains every admitted write: pd_settings_flush takes the writer
+         * lock, so a write that passed admission before the hold commits before the flush returns, and every later
+         * writer sees the hold. As a side effect, pending HA changes are saved before the restart. */
+        ota_hold_set(true);
+        (void)pd_settings_flush();
         log_heap("ota_gate_enter");
-        start = esp_timer_get_time();
-        for (;;) {
-            int tokens; /* Tokens in use. */
-
-            xSemaphoreTake(s_gate_lock, portMAX_DELAY);
-            tokens = s_tokens;
-            xSemaphoreGive(s_gate_lock);
-            if (tokens == 0) {
-                break;
-            }
-            {
-                int64_t left_us = OTA_TOKEN_WAIT_MS * 1000LL - (esp_timer_get_time() - start); /* Remaining budget. */
-
-                if (left_us <= 0) {
-                    ESP_LOGW(TAG, "a settings write still holds a token; the update continues");
-                    break;
-                }
-                (void)xEventGroupWaitBits(s_wait_bits, WAIT_BIT_TOKENS, pdTRUE, pdFALSE,
-                                          pdMS_TO_TICKS((uint32_t)((left_us + 999) / 1000)));
-            }
-        }
     }
     /* The request is one event in arrival order in its own reserved tail slot: an earlier command applies first and a
      * full ordinary ring still admits it. The owner applies it and clears the settings hold itself; a producer never
@@ -2108,27 +2085,6 @@ esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *c
     owner = xTaskGetCurrentTaskHandle() == s_task; /* The owner is exempt: its OTA handshake orders its own writes. */
     xSemaphoreTake(s_gate_lock, portMAX_DELAY);
     ok = owner || pwr_settings_ota_admit(&cur->pwr, &cand->pwr, s_ota_hold, err, err_len);
-    if (ok && !owner) {
-        s_tokens++;
-    }
     xSemaphoreGive(s_gate_lock);
     return ok ? ESP_OK : ESP_ERR_NOT_ALLOWED;
-}
-
-void pd_ext_settings_release(void)
-{
-    bool drained; /* True when the released token was the last one. */
-
-    if (s_gate_lock == NULL || xTaskGetCurrentTaskHandle() == s_task) {
-        return;
-    }
-    xSemaphoreTake(s_gate_lock, portMAX_DELAY);
-    if (s_tokens > 0) {
-        s_tokens--;
-    }
-    drained = s_tokens == 0;
-    xSemaphoreGive(s_gate_lock);
-    if (drained) {
-        xEventGroupSetBits(s_wait_bits, WAIT_BIT_TOKENS); /* The OTA start may now enter its gate. */
-    }
 }

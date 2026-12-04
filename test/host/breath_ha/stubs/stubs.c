@@ -38,7 +38,6 @@ static const pd_product_t s_product = {
     .ha_origin_name = "Panda Breath firmware",
     .ha_origin_url = "https://github.com/bradsjm/panda-custom-firmware",
     .button_gpio = -1,
-    .diagnostics = false,
 };
 
 const pd_product_t *pd_product(void)
@@ -111,6 +110,17 @@ void pd_ha_unique_id(char *out, size_t len, const char *capability)
 {
     /* The core upper-cases the station MAC on the heater family, so the unique ids carry it upper case. */
     snprintf(out, len, "panda_breath_A1B2C3D4E5F6_%s", capability != NULL ? capability : "");
+}
+
+void pd_ha_device_id(char *out, size_t len)
+{
+    /* Matches the core helper: the device identifier carries the upper-case heater MAC. */
+    snprintf(out, len, "panda_breath_A1B2C3D4E5F6");
+}
+
+uint32_t pd_printer_full_wait_s(void)
+{
+    return 0; /* No full report is due in this suite; the printer member shape is what matters. */
 }
 
 bool pd_ha_text_equals(const char *text, const char *word)

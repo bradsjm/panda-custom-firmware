@@ -38,12 +38,14 @@
 
 // Panda Status V1 descriptor, so the factory defaults can be checked against the stock values.
 static const pd_audio_hw_t k_test_audio = {.i2c_sda = 2, .i2c_scl = 3, .i2s_mclk = 0, .i2s_bclk = 1, .i2s_ws = 4, .i2s_din = 10};
+/** Effects of the Panda Status V1 bar: static through cylon. Test-local copy of the product mask. */
+#define PD_FX_MASK_STATUS ((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u)
 static const pd_product_t k_test_product = {
     .name = "Panda Status", .model = "Panda Status V1", .stock_project = "panda_status",
     .hostname_default = "pandastatus", .ap_ssid_prefix = "PandaStatus-", .ha_id = "panda_status",
     .ha_origin_name = "Panda Status firmware", .ha_origin_url = "https://github.com/bigtreetech/Panda_Status",
     .led_gpio = 5, .button_gpio = 9, .led_count_default = 25,
-    .fx_mask = PD_FX_MASK_STATUS, .ring = false, .audio = &k_test_audio, .logo = NULL, .fan_gpio = -1, .diagnostics = false,
+    .fx_mask = PD_FX_MASK_STATUS, .ring = false, .audio = &k_test_audio, .logo = NULL, .fan_gpio = -1,
 };
 
 // Logo string of the Jetpack-like descriptor: static, breathing, strobe, color_cycle, rainbow.
@@ -63,7 +65,7 @@ static const pd_product_t k_jet_product = {
                PD_FX_BIT(PD_FX_WAVE) | PD_FX_BIT(PD_FX_MARQUEE) | PD_FX_BIT(PD_FX_COLOR_CYCLE) |
                PD_FX_BIT(PD_FX_RAINBOW) | PD_FX_BIT(PD_FX_TEMPERATURE) | PD_FX_BIT(PD_FX_THERMOMETER) |
                PD_FX_BIT(PD_FX_CHASE) | PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE),
-    .ring = true, .audio = NULL, .logo = &k_test_logo, .fan_gpio = 0, .diagnostics = true,
+    .ring = true, .audio = NULL, .logo = &k_test_logo, .fan_gpio = 0,
 };
 
 static int g_checks;

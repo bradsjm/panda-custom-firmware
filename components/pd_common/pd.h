@@ -21,6 +21,11 @@
 #error "Set exactly one of PD_FAMILY_LIGHT, PD_FAMILY_POWER, or PD_FAMILY_HEATER in the product CMakeLists.txt"
 #endif
 
+/** True when this build links the shared printer modules: the light and heater families. */
+#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#define PD_HAS_PRINTER 1
+#endif
+
 #ifdef PD_FAMILY_LIGHT
 #include "pd_light.h"
 #elif defined(PD_FAMILY_POWER)
@@ -82,7 +87,6 @@ typedef struct {
     const pd_logo_hw_t *logo;     /**< Logo string, NULL when the product has none. */
     int fan_gpio;                 /**< Part-cooling fan PWM input for the fan speed, -1 to use the printer report. */
 #endif
-    bool diagnostics;             /**< True to serve the read-only GET /api/diagnostics routes. */
 } pd_product_t;
 
 /** Stores the product descriptor. Call first, before any other pd_ function. The pointer must stay valid. */
@@ -122,7 +126,7 @@ typedef enum {
     PD_AP_OFF = 2,    /**< Hotspot off. The 5 s button hold still opens it until restart. */
 } pd_ap_mode_t;
 
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#if defined(PD_HAS_PRINTER)
 #include "pd_printer.h"
 #endif
 
@@ -149,7 +153,7 @@ typedef struct {
     char ap_pass[PD_LEN_PASS];        /**< Hotspot password. Default PD_AP_PASS_DEFAULT. */
     char ap_ip[PD_LEN_IP];            /**< Hotspot IPv4 address. Default PD_AP_IP_DEFAULT. */
 
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#ifdef PD_HAS_PRINTER
     pd_printer_settings_t printer;    /**< Printer settings section. Owned by the extension that uses a printer. */
 #endif
 
@@ -177,8 +181,7 @@ enum {
     PD_CHG_PRINTER = 1u << 3,  /**< Printer binding, IP, access code, auto_address. */
     PD_CHG_HA = 1u << 4,       /**< Broker connection or discovery settings. */
     PD_CHG_LIGHT = 1u << 5,    /**< Any light setting. */
-    PD_CHG_POWER = 1u << 6,    /**< Any power setting except the Touch preference. */
-    PD_CHG_TOUCH = 1u << 7,    /**< The Touch link preference of a power product. */
+    PD_CHG_POWER = 1u << 6,    /**< Any power setting. */
     PD_CHG_HEATER = 1u << 8,   /**< Any heater setting of a Breath product. */
 };
 
@@ -300,13 +303,23 @@ char *pd_settings_to_json(bool credentials);
 esp_err_t pd_settings_flush(void);
 /** Erases this firmware's settings namespace only. Stock app_nvs stays untouched. */
 esp_err_t pd_settings_factory_reset(void);
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#ifdef PD_HAS_PRINTER
 /**
  * Saves a new printer IP after an SSDP address change. Applies it only when the source is Bambu,
  * auto_address is on, and the bound serial equals `serial`; else returns ESP_ERR_INVALID_STATE
  * and changes nothing. Writes flash only on change. Light and heater families.
  */
 esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip);
+/** Opaque JSON type of the shared printer state serializer below. cJSON.h declares the full type. */
+struct cJSON;
+/**
+ * Appends the shared printer members to node: source, link, phase, progress, fan, remaining_min, layer,
+ * total_layers, nozzle, nozzle_target, bed, bed_target, stage (null when unknown), stage_text, error, warning,
+ * print_error, job, age_s, full_wait_s, name, model, serial, ip, relay, relay_ip, relay_rssi, and rssi_smooth.
+ * Defined in pd_printer_names.c. The light and heater state documents share it, so both report the same shape.
+ */
+bool pd_printer_state_json(struct cJSON *node, const pd_settings_t *s, const pd_printer_snapshot_t *p,
+                           const pd_relay_status_t *r, uint32_t full_wait_s, int64_t now_us);
 #endif
 
 /**
@@ -503,9 +516,10 @@ bool pd_web_ota_active(void);
 bool pd_web_alive(void);
 
 /* ------------------------------------------------------------------------------------------
- * Read-only device diagnostics (pd_diag.c, owner: core)
+ * Read-only device diagnostics (pd_diag.c, owner: core). Linked only when PD_DIAG is set.
  * ---------------------------------------------------------------------------------------- */
 
+#ifdef PD_HAS_DIAG
 /**
  * Builds the diagnostics document: chip, flash size, security state, partition table, boot slots, both otadata
  * entries, and NVS statistics. A field that cannot be read is null with an "<name>_error" string. The document never
@@ -517,6 +531,7 @@ char *pd_diag_json(void);
  * Returns false for any other name or when the region is not present. Never maps NVS or an app slot.
  */
 bool pd_diag_region(const char *name, uint32_t *offset, uint32_t *size);
+#endif
 
 /* ------------------------------------------------------------------------------------------
  * System helpers (pd_state.c, owner: core)

@@ -41,7 +41,6 @@ static const pd_product_t k_product = {
     .audio = NULL,
     .logo = &k_logo,
     .fan_gpio = 0,
-    .diagnostics = true,
 };
 
 /** Starts the shared firmware for this product. */

@@ -35,7 +35,7 @@
 static const pd_product_t k_product = {
     .family = PD_FAMILY_ID_POWER, .name = "Panda PWR", .model = "Panda PWR", .stock_project = "panda_pwr",
     .hostname_default = "pandapwr", .ap_ssid_prefix = "PandaPWR-", .ha_id = "panda_pwr",
-    .ha_origin_name = "test", .ha_origin_url = "test", .button_gpio = -1, .diagnostics = false,
+    .ha_origin_name = "test", .ha_origin_url = "test", .button_gpio = -1,
 };
 
 const pd_product_t *pd_product(void)

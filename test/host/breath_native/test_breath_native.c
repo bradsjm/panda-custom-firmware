@@ -84,6 +84,8 @@ const char *breath_result_text(breath_result_t result) { (void)result; return ""
 esp_err_t pd_printer_start(void) { return ESP_OK; }
 /* Stub of the printer apply. */
 void pd_printer_apply(uint32_t mask) { (void)mask; }
+/* Stub of the full-report throttle: a nonzero wait the document must copy. */
+uint32_t pd_printer_full_wait_s(void) { return 123; }
 
 /* Fills the known heater snapshot: On, heating, a valid target, one job, filter usage, and a latched fault. */
 /** Network status for the state hook: the heater members do not read it, so a zeroed status serves every case. */
@@ -268,8 +270,8 @@ static void test_printer_state_field_set(void)
     static const char *const k_printer[] = {
         "source", "link", "phase", "progress", "remaining_min", "layer", "total_layers", "nozzle",
         "nozzle_target", "bed", "bed_target", "fan", "stage", "stage_text", "error", "warning", "print_error",
-        "job", "age_s", "name", "model", "serial", "ip", "relay", "relay_ip", "relay_rssi", "rssi_smooth", "tray",
-        "material", "chamber", "relay_rev", "fields",
+        "job", "age_s", "full_wait_s", "name", "model", "serial", "ip", "relay", "relay_ip", "relay_rssi",
+        "rssi_smooth", "tray", "material", "chamber", "relay_rev", "fields",
     };
     static const char *const k_tray[] = {"kind", "ams", "slot"};
     static const char *const k_fields[] = {"phase", "bed", "tray", "material"};
@@ -305,9 +307,22 @@ static void test_printer_state_field_set(void)
                    k_field, 2));
     CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(printer, "link")->valuestring, "live") == 0);
     CHECK(cJSON_GetObjectItemCaseSensitive(printer, "age_s")->valuedouble == 2);
+    CHECK(cJSON_GetObjectItemCaseSensitive(printer, "full_wait_s")->valuedouble == 123); /* Throttle of the stub. */
     CHECK(cJSON_GetObjectItemCaseSensitive(printer, "relay_rev")->valuedouble == 4);
     CHECK(cJSON_GetObjectItemCaseSensitive(printer, "relay_rssi")->valuedouble == -54);
     CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(printer, "name")->valuestring, "Workshop P1S") == 0);
+    cJSON_Delete(root);
+    /* An unknown stage is null, never -1: the shared serializer reports the same shape as the light document. */
+    g_printer.stage = -1;
+    memset(&capture, 0, sizeof(capture));
+    pd_ext_state_capture(&capture);
+    root = cJSON_CreateObject();
+    CHECK(root != NULL);
+    CHECK(pd_ext_state_json(root, &settings, &k_net, &capture, 100000000));
+    printer = cJSON_GetObjectItemCaseSensitive(root, "printer");
+    CHECK(printer != NULL);
+    CHECK(has_keys(printer, k_printer, sizeof(k_printer) / sizeof(k_printer[0])));
+    CHECK(cJSON_GetObjectItemCaseSensitive(printer, "stage")->type == cJSON_NULL);
     cJSON_Delete(root);
 }
 

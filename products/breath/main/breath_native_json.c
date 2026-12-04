@@ -255,11 +255,9 @@ bool breath_native_printer_json(cJSON *root, const pd_settings_t *settings, cons
                                 const pd_printer_snapshot_t *printer, const pd_relay_status_t *relay,
                                 int64_t now_us)
 {
-    char stage_text[32]; /* Stage text of the raw stage code. */
     cJSON *node;         /* Printer object. */
     cJSON *tray;         /* Tray object. */
     cJSON *fields;       /* Field object. */
-    int64_t age_s;       /* Age of the last valid report. */
     bool ok = true;      /* Result. */
 
     if (root == NULL || settings == NULL || snap == NULL || printer == NULL || relay == NULL) {
@@ -269,46 +267,11 @@ bool breath_native_printer_json(cJSON *root, const pd_settings_t *settings, cons
     if (node == NULL) {
         return false;
     }
-    ok = cJSON_AddStringToObject(node, "source", pd_source_name(printer->source)) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "link", pd_link_name(printer->link)) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "phase", pd_phase_name(printer->phase)) != NULL;
-    ok = ok && add_int_or_null(node, "progress", printer->progress >= 0, (double)printer->progress);
-    ok = ok && add_int_or_null(node, "remaining_min", printer->remaining_min >= 0,
-                               (double)printer->remaining_min);
-    ok = ok && add_int_or_null(node, "layer", printer->layer >= 0, (double)printer->layer);
-    ok = ok && add_int_or_null(node, "total_layers", printer->total_layers >= 0,
-                               (double)printer->total_layers);
-    ok = ok && add_float_or_null(node, "nozzle", isfinite(printer->nozzle), (double)printer->nozzle);
-    ok = ok && add_float_or_null(node, "nozzle_target", isfinite(printer->nozzle_target),
-                                 (double)printer->nozzle_target);
-    ok = ok && add_float_or_null(node, "bed", isfinite(printer->bed), (double)printer->bed);
-    ok = ok && add_float_or_null(node, "bed_target", isfinite(printer->bed_target),
-                                 (double)printer->bed_target);
-    ok = ok && add_int_or_null(node, "fan", printer->fan >= 0, (double)printer->fan);
-    ok = ok && cJSON_AddNumberToObject(node, "stage", (double)printer->stage) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "stage_text",
-                                       pd_stage_text(printer->stage, stage_text, sizeof(stage_text))) != NULL;
-    ok = ok && cJSON_AddBoolToObject(node, "error", printer->error) != NULL;
-    ok = ok && cJSON_AddBoolToObject(node, "warning", printer->warning) != NULL;
-    ok = ok && cJSON_AddNumberToObject(node, "print_error", (double)printer->print_error) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "job", printer->job) != NULL;
-    age_s = 0;
-    if (printer->last_report_us > 0) {
-        age_s = (now_us - printer->last_report_us) / 1000000;
-        if (age_s < 0) {
-            age_s = 0;
-        }
+    /* The shared members come from the printer module, so the heater document matches the light document: the stage
+     * is null when unknown and full_wait_s reports the full-report throttle. */
+    if (!pd_printer_state_json(node, settings, printer, relay, pd_printer_full_wait_s(), now_us)) {
+        return false;
     }
-    ok = ok && (printer->last_report_us > 0 ? cJSON_AddNumberToObject(node, "age_s", (double)age_s)
-                                            : cJSON_AddNullToObject(node, "age_s")) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "name", settings->printer.pr_name) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "model", settings->printer.pr_model) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "serial", settings->printer.pr_serial) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "ip", settings->printer.pr_ip) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "relay", pd_relay_role_name(relay->role)) != NULL;
-    ok = ok && cJSON_AddStringToObject(node, "relay_ip", relay->peer_ip) != NULL;
-    ok = ok && add_int_or_null(node, "relay_rssi", relay->peer_rssi != -128, (double)relay->peer_rssi);
-    ok = ok && add_int_or_null(node, "rssi_smooth", relay->self_rssi != -128, (double)relay->self_rssi);
 
     tray = ok ? cJSON_AddObjectToObject(node, "tray") : NULL;
     if (tray == NULL) {

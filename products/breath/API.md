@@ -171,8 +171,8 @@ The compatibility members of the removed features are absent: the element limit 
 time, the fault-persistence flag, and the fault-clear object. `heater_enable` with `on:false` is the Off path that
 clears the RAM latch, and the forced-heating session limit no longer exists.
 
-`printer` members are the light printer members (`link`, `phase`, `stage_text`, `bed`, `bed_target`, `nozzle`,
-`nozzle_target`, `error`, `warning`, `print_error`, `job`, `age_s`, `name`, `model`, `serial`, `ip`, `relay`,
+`printer` members are the light printer members (`link`, `phase`, `stage`, `stage_text`, `bed`, `bed_target`, `nozzle`,
+`nozzle_target`, `error`, `warning`, `print_error`, `job`, `age_s`, `full_wait_s`, `name`, `model`, `serial`, `ip`, `relay`,
 `relay_ip`, `relay_rssi`, `rssi_smooth`) plus:
 
 | Member | Type | Rule |
@@ -182,6 +182,9 @@ clears the RAM latch, and the forced-heating session limit no longer exists.
 | `chamber` | number or null | Printer-reported chamber temperature. Comparison only; never a safety input. |
 | `relay_rev` | number or null | Peer protocol revision; null when this device is direct. |
 | `fields` | object | `phase`, `bed`, `tray`, `material`; each `state` (`fresh`, `stale`, `missing`, `unconfirmed`) and `age_s`. |
+
+`stage` is `null` when the stage is unknown (never `-1`). `full_wait_s` is the seconds until another
+full report may be requested, `0` when allowed now.
 
 ## Commands
 

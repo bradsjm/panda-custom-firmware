@@ -41,14 +41,20 @@
 /** Length of PWR_WEB_METHOD_BODY. */
 #define PWR_WEB_METHOD_LEN 45u
 
+/** Touch route handlers, defined below. Static: the core reaches them only through pd_ext_web_routes(). */
+static esp_err_t touch_cmd(httpd_req_t *req);
+static esp_err_t touch_get_power(httpd_req_t *req);
+static esp_err_t update_ele_data(httpd_req_t *req);
+static esp_err_t power_history(httpd_req_t *req);
+
 /** Power extension routes: the Panda Touch fallback and the power monitoring routes. */
 static const httpd_uri_t s_power_routes[] = {
     /* The Panda Touch routes accept every method so that their handlers answer the stock 405 bytes for a wrong
      * method. The wildcard tail routes would otherwise shadow the server's default 405 response. */
-    {.uri = "/cmd", .method = HTTP_ANY, .handler = pd_ext_touch_cmd},
-    {.uri = "/get_power", .method = HTTP_ANY, .handler = pd_ext_touch_get_power},
-    {.uri = "/update_ele_data", .method = HTTP_GET, .handler = pd_ext_update_ele_data},
-    {.uri = "/api/power/history", .method = HTTP_GET, .handler = pd_ext_power_history},
+    {.uri = "/cmd", .method = HTTP_ANY, .handler = touch_cmd},
+    {.uri = "/get_power", .method = HTTP_ANY, .handler = touch_get_power},
+    {.uri = "/update_ele_data", .method = HTTP_GET, .handler = update_ele_data},
+    {.uri = "/api/power/history", .method = HTTP_GET, .handler = power_history},
 };
 
 const httpd_uri_t *pd_ext_web_routes(size_t *count)
@@ -437,7 +443,9 @@ static esp_err_t send_method_invalid(httpd_req_t *req)
 
 static uint32_t client_ip(httpd_req_t *req);
 
-esp_err_t pd_ext_touch_cmd(httpd_req_t *req)
+/** Serves POST /cmd: one raw AA frame from the Panda Touch HTTP fallback. Static: the core reaches it only
+ * through pd_ext_web_routes(). Replies text "pwr_ok" or "pwr_failed" with status 200. */
+static esp_err_t touch_cmd(httpd_req_t *req)
 {
     size_t total = 0;  /* Body bytes received or drained. */
     bool oversize;     /* True when the body does not fit the stock 4096-byte buffer. */
@@ -518,7 +526,9 @@ static uint32_t client_ip(httpd_req_t *req)
     return 0;
 }
 
-esp_err_t pd_ext_touch_get_power(httpd_req_t *req)
+/** Serves GET /get_power: the 67-byte Panda Touch status frame as application/octet-stream. Static: the core
+ * reaches it only through pd_ext_web_routes(). */
+static esp_err_t touch_get_power(httpd_req_t *req)
 {
     uint8_t frame[PWR_TOUCH_STATUS_FRAME]; /* Ordered status frame from the owner barrier: always 67 bytes. */
     uint32_t ip;                           /* Client IPv4 address, 0 when unknown. */
@@ -537,9 +547,10 @@ esp_err_t pd_ext_touch_get_power(httpd_req_t *req)
  * Serves GET /update_ele_data with the stock JSON shape of BIGTREETECH pwr_api.md, for monitoring tools that poll the stock
  * firmware. Field types follow the stock document: auto_poweroff and countdown are strings. An unavailable reading is 0.
  * countdown_state is the raw stock countdown control 0..3; countdown is the stored seconds left; ele is kWh. This legacy
- * route does not reproduce the stock number formatting (H difference 18); it has no timer of its own.
+ * route does not reproduce the stock number formatting (H difference 18); it has no timer of its own. Static: the
+ * core reaches it only through pd_ext_web_routes().
  */
-esp_err_t pd_ext_update_ele_data(httpd_req_t *req)
+static esp_err_t update_ele_data(httpd_req_t *req)
 {
     static pwr_snapshot_t snapshot; /* Snapshot copy (HTTP server task only). The snapshot carries the duration
                                      * and the auto-off flag, so no settings copy is needed. */
@@ -572,9 +583,9 @@ esp_err_t pd_ext_update_ele_data(httpd_req_t *req)
 /**
  * Serves GET /api/power/history: the last 60 one-second active power readings, oldest first, in watts with 0.1 W
  * resolution. An entry is null when that second had no fresh valid reading. The array is empty right after boot and
- * grows by one entry per second up to 60.
+ * grows by one entry per second up to 60. Static: the core reaches it only through pd_ext_web_routes().
  */
-esp_err_t pd_ext_power_history(httpd_req_t *req)
+static esp_err_t power_history(httpd_req_t *req)
 {
     static uint16_t power_dw[PWR_HISTORY_LEN]; /* Ring copy in deciwatts (HTTP server task only). */
     static char body[PWR_HISTORY_JSON_MAX];    /* JSON response (HTTP server task only). */

@@ -28,7 +28,7 @@ typedef struct httpd_uri httpd_uri_t;
 #ifdef PD_FAMILY_LIGHT
 #define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_LIGHT)
 #elif defined(PD_FAMILY_POWER)
-#define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_POWER | PD_CHG_TOUCH)
+#define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_POWER)
 #else
 #define PD_EXT_SETTINGS_CHANGE_MASK (PD_CHG_SOURCE | PD_CHG_PRINTER | PD_CHG_HEATER)
 #endif
@@ -85,8 +85,11 @@ typedef struct {
 const pd_ext_change_group_t *pd_ext_change_groups(size_t *count);
 /** Fixes extension settings that the rules refuse, as the load path needs. Returns true when s changed. */
 bool pd_ext_settings_migrate(pd_settings_t *s);
+#ifdef PD_FAMILY_LIGHT
 /** Resets the extension settings of s to defaults, as the lighting reset needs. */
 void pd_ext_settings_reset(pd_settings_t *s);
+#endif
+#ifdef PD_HAS_PRINTER
 /**
  * Applies a new printer IP to a settings candidate, as the SSDP address follower needs. Returns
  * ESP_ERR_INVALID_ARG for a NULL or invalid argument and ESP_ERR_INVALID_STATE when the binding does not
@@ -94,6 +97,7 @@ void pd_ext_settings_reset(pd_settings_t *s);
  */
 esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *serial, const char *ip,
                                      bool *changed);
+#endif
 
 /** Copies the extension state for the state document, in the core capture order. The first line of build_state_json. */
 void pd_ext_state_capture(pd_ext_state_capture_t *out);
@@ -115,10 +119,6 @@ void pd_ext_info_json(cJSON *root, cJSON *features);
  * ok false, a status, and an error text.
  */
 bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t *result);
-#ifdef PD_FAMILY_LIGHT
-/** Serves the extension audio route. Light family only. */
-esp_err_t pd_ext_audio(httpd_req_t *req);
-#endif
 
 /**
  * Copies the extension state for the Home Assistant state document: the printer capture merged with the extension
@@ -132,8 +132,13 @@ void pd_ext_ha_capture(pd_ext_ha_capture_t *out, const pd_settings_t *settings);
  */
 bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
                           const char *last_event);
-/** Builds the Home Assistant logo state document, or returns NULL when the product has no logo or on failure. The core calls it in the light family only. */
+/**
+ * Builds the Home Assistant logo state document, or returns NULL when the product has no logo or on failure.
+ * The core calls it in the light family only.
+ */
+#ifdef PD_FAMILY_LIGHT
 char *pd_ext_ha_logo_state(void);
+#endif
 /**
  * Adds the extension discovery components: the family components, then the printer components, then the identify
  * button. Returns false on allocation failure.
@@ -158,22 +163,20 @@ void pd_ext_ha_reset(void);
  */
 const char *pd_ext_ha_topic(size_t index);
 /**
- * Tells the extension that an OTA upload starts or ends. On the power family the start call is a handshake: it closes
- * output-setting admission, pauses the owner, checkpoints its records, and returns after the owner acknowledged or a
- * bounded wait ended. A failed checkpoint is logged and does not stop the upload. The light family only notes the mode.
+ * Tells the extension that an OTA upload starts or ends. On the power family the start call closes output-setting
+ * admission and checkpoints the owner records through the ordered owner ring. The light family only notes the mode.
  * The heater family shuts its outputs down for the restart: the start call forces the heater and blower off.
  */
 void pd_ext_ota(bool active);
-/** Runs the extension action of a short button press. */
-void pd_ext_button_short(void);
 /**
  * Returns the extension HTTP routes of this family, or NULL with *count 0 when it has none. The core registers them
  * after its own routes and before the tail routes, so a specific extension route wins over the API fallback.
  */
 const httpd_uri_t *pd_ext_web_routes(size_t *count);
+#ifdef PD_FAMILY_POWER
 /**
  * Returns the extension settings intent of one parsed settings document, before the document is freed. The power
- * family uses bit 0 for a pwr.countdown_s JSON number; the other families return 0.
+ * family uses bit 0 for a pwr.countdown_s JSON number. Power family only.
  */
 uint32_t pd_ext_settings_intent(const cJSON *root);
 /**
@@ -183,12 +186,9 @@ uint32_t pd_ext_settings_intent(const cJSON *root);
  * committed values from pd_settings_get() when it needs them.
  */
 void pd_ext_settings_applied(uint32_t intent);
+#endif
 
 #ifdef PD_FAMILY_HEATER
-/** Serves GET /api/heater/history. Heater family only. */
-esp_err_t pd_ext_heater_history(httpd_req_t *req);
-/** Serves GET /api/heater/faults. Heater family only. */
-esp_err_t pd_ext_heater_faults(httpd_req_t *req);
 /**
  * Answers one legacy `/ws` client frame. Returns a newly allocated reply document, or NULL when the frame is not a
  * stock root. *legacy is set true when the socket must switch to the legacy format (amendment L1).
@@ -214,24 +214,12 @@ bool pd_ext_ha_discovery_after(bool published);
 
 #ifdef PD_FAMILY_POWER
 /**
- * Settings admission of the power family, step one. The settings store calls it with its writer lock held after it
+ * Settings admission of the power family. The settings store calls it with its writer lock held after it
  * validated a candidate and before it writes anything. cur is the current record, which the writer lock keeps stable,
- * and cand is the candidate. It refuses a candidate that changes an output setting while an OTA upload runs: it returns ESP_ERR_NOT_ALLOWED and fills
- * err. On success it holds one permission token that excludes the OTA start until pd_ext_settings_release(). It never
- * waits for the power owner task, so it cannot deadlock with the owner's own settings writes.
+ * and cand is the candidate. It refuses a candidate that changes an output setting while an OTA upload runs: it returns
+ * ESP_ERR_NOT_ALLOWED and fills err. It never waits for the power owner task, so it cannot deadlock with the owner's
+ * own settings writes. The OTA start drain takes the same writer lock, so a write that passed admission before the
+ * hold commits before the drain returns, and every later writer sees the hold.
  */
 esp_err_t pd_ext_settings_admit(const pd_settings_t *cur, const pd_settings_t *cand, char *err, size_t err_len);
-/** Settings admission of the power family, step two: releases the token that pd_ext_settings_admit() took. Call it after the commit, also after a failed commit. */
-void pd_ext_settings_release(void);
-/** Serves POST /cmd: one raw AA frame from the Panda Touch HTTP fallback. Replies text "pwr_ok" or "pwr_failed" with status 200. Power family only. */
-esp_err_t pd_ext_touch_cmd(httpd_req_t *req);
-/** Serves GET /get_power: the 67-byte Panda Touch status frame as application/octet-stream. Power family only. */
-esp_err_t pd_ext_touch_get_power(httpd_req_t *req);
-/** Serves GET /update_ele_data: the stock power JSON that monitoring tools poll. Power family only. */
-esp_err_t pd_ext_update_ele_data(httpd_req_t *req);
-/**
- * Serves GET /api/power/history: the last 60 one-second active power readings as
- * {"interval_s":1,"power_w":[...]}, oldest first, where null is a second without a fresh reading. Power family only.
- */
-esp_err_t pd_ext_power_history(httpd_req_t *req);
 #endif

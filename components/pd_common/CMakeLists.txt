@@ -25,7 +25,6 @@ set(PD_CORE_SRCS
     "pd_net_dns.c"
     "pd_ha.c"
     "pd_ha_owed.c"
-    "pd_diag.c"
     "pd_web.c"
     "pd_web_ws.c"
     "pd_app.c"
@@ -94,6 +93,12 @@ if(CMAKE_BUILD_EARLY_EXPANSION OR (PD_FAMILY STREQUAL "light" AND PD_AUDIO))
     list(APPEND PD_SRCS "pd_audio.c" "pd_audio_dsp.c")
 endif()
 
+# Read-only device diagnostics link into the image only when the product sets PD_DIAG. The early
+# expansion pass takes them unconditionally, so the REQUIRES match the real pass either way.
+if(CMAKE_BUILD_EARLY_EXPANSION OR PD_DIAG)
+    list(APPEND PD_SRCS "pd_diag.c")
+endif()
+
 idf_component_register(
     SRCS ${PD_SRCS}
     INCLUDE_DIRS "."
@@ -120,5 +125,8 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         idf_build_get_property(project_dir PROJECT_DIR)
         target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_FAMILY_POWER=1)
         target_include_directories(${COMPONENT_LIB} PUBLIC "${project_dir}/main")
+    endif()
+    if(PD_DIAG)
+        target_compile_definitions(${COMPONENT_LIB} PUBLIC PD_HAS_DIAG=1)
     endif()
 endif()

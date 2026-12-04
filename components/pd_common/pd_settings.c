@@ -466,6 +466,10 @@ static esp_err_t commit_candidate(const pd_settings_t *cand, bool persist, uint3
  * candidate, lets fn edit it, and commits it. The whole pass holds s_wr, so s_cur is stable without s_lock.
  * A refused or failed write leaves s_cur, s_version, and NVS unchanged. Gives s_wr before it notifies, so
  * pd_settings_changed() runs with both locks released. err is never NULL and err_len is never zero.
+ *
+ * Barrier invariant: every non-owner settings write runs through this pass and holds s_wr from admission through
+ * commit. The power OTA start closes admission and then takes s_wr in pd_settings_flush, so a write that passed
+ * admission before the hold commits before the flush returns, and every later writer sees the hold.
  */
 static esp_err_t write_pass(pd_settings_mutate_fn fn, void *ctx, bool persist, TickType_t wait,
                             uint32_t *mask_out, char *err, size_t err_len)
@@ -493,9 +497,6 @@ static esp_err_t write_pass(pd_settings_mutate_fn fn, void *ctx, bool persist, T
     }
 #endif
     res = commit_candidate(&s_cand, persist, &mask, err, err_len);
-#ifdef PD_FAMILY_POWER
-    pd_ext_settings_release();
-#endif
     xSemaphoreGive(s_wr);
     if (res == ESP_OK) {
         if (mask_out != NULL) {
@@ -551,7 +552,7 @@ static bool lighting_reset_mutate(pd_settings_t *cand, void *ctx, char *err, siz
 }
 #endif
 
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#if defined(PD_HAS_PRINTER)
 /** Update context of the printer-IP writer pass: the match, the result, and whether the candidate changed. */
 typedef struct {
     const char *serial; /**< Printer serial to match. */
@@ -678,7 +679,9 @@ static esp_err_t apply_json(const char *json, size_t len, bool persist, uint32_t
 {
     cJSON *root;     /* Parsed patch. */
     esp_err_t res;   /* Result of the write pass. */
-    uint32_t intent; /* Extension settings intent of this document. */
+#ifdef PD_FAMILY_POWER
+    uint32_t intent; /* Extension settings intent of this document. Power family only. */
+#endif
     char dummy[8];   /* Message sink when the caller passes no buffer. */
 
     if (changed_mask != NULL) {
@@ -702,16 +705,20 @@ static esp_err_t apply_json(const char *json, size_t len, bool persist, uint32_t
         snprintf(err, err_len, "Settings are not valid JSON");
         return ESP_ERR_INVALID_ARG;
     }
-    intent = pd_ext_settings_intent(root); /* Before the parse tree is freed. */
+#ifdef PD_FAMILY_POWER
+    intent = pd_ext_settings_intent(root); /* Before the parse tree is freed. Power family only. */
+#endif
 
     res = write_pass(json_mutate, &root, persist, portMAX_DELAY, changed_mask, err, err_len);
     cJSON_Delete(root);
 
+#ifdef PD_FAMILY_POWER
     if (res == ESP_OK) {
         /* After the release: the power hook can wait for an owner queue slot, and s_cand then belongs to
          * the next writer, so the hook receives the intent only. It reports an unchanged explicit write itself. */
         pd_ext_settings_applied(intent);
     }
+#endif
     return res;
 }
 
@@ -908,9 +915,6 @@ esp_err_t pd_settings_factory_reset(void)
     } else {
         ESP_LOGE(TAG, "factory reset failed: %s", esp_err_to_name(err));
     }
-#ifdef PD_FAMILY_POWER
-    pd_ext_settings_release();
-#endif
     xSemaphoreGive(s_wr);
     if (err == ESP_OK) {
         pd_settings_changed(PD_CHG_DEVICE | PD_CHG_WIFI | PD_CHG_HA | PD_EXT_SETTINGS_CHANGE_MASK);
@@ -918,7 +922,7 @@ esp_err_t pd_settings_factory_reset(void)
     return err;
 }
 
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#if defined(PD_HAS_PRINTER)
 esp_err_t pd_settings_set_printer_ip(const char *serial, const char *ip)
 {
     printer_ip_ctx_t mutate_ctx; /* Update context for the writer pass. */
