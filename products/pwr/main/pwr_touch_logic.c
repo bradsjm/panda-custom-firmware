@@ -1619,9 +1619,6 @@ void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event,
     case PWR_TOUCH_EV_DONE:
         handle_done(s, event, now_us, out);
         break;
-    case PWR_TOUCH_EV_PREFERENCE:
-        s->prefer_touch = event->ok; /* Retained for settings compatibility; stock channel policy ignores it. */
-        break;
     default:
         break;
     }

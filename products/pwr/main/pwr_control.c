@@ -1368,7 +1368,7 @@ static void touch_service(void)
     if (!s_touch_tried && atomic_load(&s_net_ready)) {
         s_touch_tried = true;
         memset(&s_tfx, 0, sizeof(s_tfx));
-        err = pwr_touch_start(false); /* The stored preference is retained for load compatibility only. */
+        err = pwr_touch_start();
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Touch link did not start: %s; relay and protection are unaffected", esp_err_to_name(err));
             pd_log_event(PD_LOG_WARN, "Touch link did not start");

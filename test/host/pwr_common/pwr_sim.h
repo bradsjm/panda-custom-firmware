@@ -102,7 +102,6 @@ static void sim_defaults(pwr_settings_t *c)
     memset(c, 0, sizeof(*c));
     c->relay_boot = PWR_BOOT_LAST;
     c->countdown_s = 60;
-    c->link_priority = PWR_LINK_WIFI;
     c->protect.limit_s = 30;
     c->protect.sustained_min = 20;
     c->protect.meter_fail_off = true;

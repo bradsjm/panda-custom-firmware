@@ -654,7 +654,7 @@ static void status_drain(int64_t now_us)
  * Public API
  * ---------------------------------------------------------------------------------------- */
 
-esp_err_t pwr_touch_start(bool prefer_touch)
+esp_err_t pwr_touch_start(void)
 {
     pwr_touch_record_t rec;         /* Stored record. */
     pwr_touch_peer_t peer;          /* Stored peer. */
@@ -687,7 +687,6 @@ esp_err_t pwr_touch_start(bool prefer_touch)
     }
     pwr_touch_logic_init(&s_logic, loaded == REC_VALID ? &peer : NULL, now_us);
     pwr_touch_logic_set_own(&s_logic, mac);
-    s_logic.prefer_touch = prefer_touch;
     if (loaded == REC_BAD) {
         s_logic.have_saved = true; /* Unknown content: a later local unbind erases it. Boot never erases. */
         pd_log_event(PD_LOG_WARN, "Touch peer record is unreadable, the Touch link stays off");
@@ -898,18 +897,6 @@ pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *ou
     s_in.kind = PWR_TOUCH_EV_UNBIND;
     feed(now_us, out);
     return s_logic.persist_pending ? PWR_TOUCH_CMD_ERASE_PENDING : PWR_TOUCH_CMD_OK;
-}
-
-void pwr_touch_preference(bool prefer_touch, int64_t now_us, pwr_touch_owner_fx_t *out)
-{
-    memset(out, 0, sizeof(*out));
-    if (!s_started) {
-        return;
-    }
-    memset(&s_in, 0, sizeof(s_in));
-    s_in.kind = PWR_TOUCH_EV_PREFERENCE;
-    s_in.ok = prefer_touch;
-    feed(now_us, out);
 }
 
 int64_t pwr_touch_deadline(int64_t now_us)

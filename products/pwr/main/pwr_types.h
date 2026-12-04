@@ -26,12 +26,6 @@ typedef enum {
     PWR_BOOT_LAST     /**< The relay restores the last stored state, unless a lockout exists. */
 } pwr_relay_boot_t;
 
-/** Channel preference when Wi-Fi and the Touch link disagree. The wire names are "wifi" and "touch". */
-typedef enum {
-    PWR_LINK_WIFI = 0, /**< Keep Wi-Fi. */
-    PWR_LINK_TOUCH     /**< Keep the Touch link. */
-} pwr_link_priority_t;
-
 /** Protection settings. A zero limit_w or sustained_w means the check is off (JSON null). */
 typedef struct {
     double limit_w;          /**< P1 power limit in watts, 0 = off, else 10..3000. */
@@ -47,7 +41,6 @@ typedef struct {
     bool usb1_follow;                  /**< USB1 follows the relay. */
     bool auto_off;                     /**< Panda Touch auto power-off switch; a Touch countdown start requires it. */
     uint32_t countdown_s;              /**< Countdown duration, 1..86400, default 60. */
-    pwr_link_priority_t link_priority; /**< Retained for load compatibility only; validated, ignored, and never saved. */
     pwr_protect_settings_t protect;    /**< Protection settings. */
 } pwr_settings_t;
 

@@ -15,7 +15,7 @@
 
 /** Wire names of pwr_relay_boot_t. */
 static const char *const s_boot_names[] = {"off", "on", "last"};
-/** Wire names of pwr_link_priority_t. */
+/** Wire names of the retained Touch preference, validated but ignored. */
 static const char *const s_link_names[] = {"wifi", "touch"};
 /** Number of elements of a static array. */
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
@@ -38,7 +38,6 @@ void pwr_settings_defaults(pwr_settings_t *s)
     s->usb1_follow = false;
     s->auto_off = false;
     s->countdown_s = 60;
-    s->link_priority = PWR_LINK_WIFI;
     s->protect.limit_w = 0;
     s->protect.limit_s = 30;
     s->protect.sustained_w = 0;
@@ -147,7 +146,7 @@ bool pwr_settings_patch(pwr_settings_t *s, const cJSON *root, bool load, char *e
     if (touch != NULL) {
         /* The preference is validated but ignored: it is retained for load compatibility only and no longer
          * drives Touch policy. A stored record with the key still loads, and the next save prunes it. */
-        link = (int)tmp.link_priority;
+        link = 0;
         if (!pd_codec_rd_enum(touch, "pwr.touch.", "link_priority", s_link_names, COUNT_OF(s_link_names), &link, &ve)) {
             return false;
         }

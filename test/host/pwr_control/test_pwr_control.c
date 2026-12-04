@@ -942,8 +942,8 @@ static void test_snapshot_visible_changed(void)
 /* Contract: a full blob pool refuses admission like a full ring; popped bytes match the admitted ones; a freed
  * slot admits again; an emergency still admits with a full pool and a full ring. Defect it catches: a pool that
  * overflows into another slot, a pop that leaks a slot, bytes that change on the way through, or an emergency
- * that waits for pool capacity. Why no stronger test covers it: the differential harness in the slice report
- * proves equivalence with the old inline-bytes ring; this test pins the new contract on the shipped API. */
+ * that waits for pool capacity. Why no stronger test covers it: the shipped owner path in test_pwr_owner.c
+ * exercises admission and dispatch through the pool; this test pins the pool contract on the shipped unit. */
 static void test_event_ring_blob_pool(void)
 {
     pwr_event_ring_t r;
@@ -990,7 +990,8 @@ static void test_event_ring_blob_pool(void)
 /* Contract: the one status barrier is written only for the matching ticket generation; a stale completion writes
  * nothing, and a peek with a mismatched generation reads zeros. Defect it catches: a barrier that leaks one
  * waiter's frame into another, or a stale completion that overwrites the live barrier. Why no stronger test
- * covers it: the harness proves the interleaving; this test pins the generation rule on the shipped API. */
+ * covers it: the shipped owner path applies barriers through the ticket pool; this test pins the generation
+ * rule on the shipped unit. */
 static void test_ticket_barrier_matches_generation(void)
 {
     pwr_ticket_pool_t pool;

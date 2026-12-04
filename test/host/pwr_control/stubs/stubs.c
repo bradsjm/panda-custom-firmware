@@ -144,7 +144,6 @@ void stub_store_defaults(void)
     memset(&stub_store, 0, sizeof(stub_store));
     stub_store.pwr.relay_boot = PWR_BOOT_LAST;
     stub_store.pwr.countdown_s = 60;
-    stub_store.pwr.link_priority = PWR_LINK_WIFI;
     stub_store.pwr.protect.limit_s = 30;
     stub_store.pwr.protect.sustained_min = 20;
     stub_store.pwr.protect.meter_fail_off = true;
@@ -767,9 +766,8 @@ void pwr_indicator_safe_off(void)
 {
 }
 
-esp_err_t pwr_touch_start(bool prefer_touch)
+esp_err_t pwr_touch_start(void)
 {
-    (void)prefer_touch;
     return ESP_OK;
 }
 
@@ -892,15 +890,6 @@ pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *ou
         memset(out, 0, sizeof(*out));
     }
     return PWR_TOUCH_CMD_OK;
-}
-
-void pwr_touch_preference(bool prefer_touch, int64_t now_us, pwr_touch_owner_fx_t *out)
-{
-    (void)prefer_touch;
-    (void)now_us;
-    if (out != NULL) {
-        memset(out, 0, sizeof(*out));
-    }
 }
 
 int64_t pwr_touch_deadline(int64_t now_us)

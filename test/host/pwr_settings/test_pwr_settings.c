@@ -75,7 +75,6 @@ static void test_defaults(void)
     CHECK(s.relay_boot == PWR_BOOT_LAST);
     CHECK(!s.usb1_follow && !s.auto_off);
     CHECK(s.countdown_s == 60);
-    CHECK(s.link_priority == PWR_LINK_WIFI);
     CHECK(s.protect.limit_w == 0 && s.protect.sustained_w == 0);
     CHECK(s.protect.limit_s == 30 && s.protect.sustained_min == 20);
     CHECK(s.protect.meter_fail_off);
@@ -321,7 +320,7 @@ static void test_sparse_patch_and_roundtrip(void)
     CHECK(s.relay_boot == PWR_BOOT_LAST && s.protect.limit_s == 30 && s.protect.sustained_min == 20);
     /* The retained Touch preference validates but changes nothing and reports no change group. */
     CHECK(patch_text(&s, "{\"pwr\":{\"touch\":{\"link_priority\":\"touch\"}}}", err, sizeof(err)));
-    CHECK(s.link_priority == PWR_LINK_WIFI && s.countdown_s == 120 && s.protect.limit_w == 900);
+    CHECK(s.countdown_s == 120 && s.protect.limit_w == 900);
     CHECK(pwr_settings_diff(&def, &s) == PWR_CHG_POWER);
     CHECK(patch_text(&s, "{\"pwr\":{\"touch\":{\"link_priority\":\"wifi\"}}}", err, sizeof(err)));
     CHECK(pwr_settings_diff(&def, &s) == PWR_CHG_POWER);
@@ -373,9 +372,7 @@ static void test_diff_bits(void)
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     b = a; b.protect.meter_fail_off = false; /* Differs from the default. */
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
-    /* The retained Touch preference reports no change group. */
-    b = a; b.link_priority = PWR_LINK_TOUCH;
-    CHECK(pwr_settings_diff(&a, &b) == 0);
+    /* No Touch preference field remains; every other bit still maps to power. */
     b.countdown_s = 70;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     CHECK(PWR_CHG_POWER == (1u << 6) && PWR_CHG_TOUCH == (1u << 7));
@@ -400,11 +397,9 @@ static void test_ota_gate(void)
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     cand = cur; cand.countdown_s = 600;
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
-    /* Protection limits, diagnostics fields, and the Touch preference pass. */
+    /* Protection limits pass during OTA. */
     cand = cur; cand.protect.limit_w = 700; cand.protect.limit_s = 50; cand.protect.sustained_w = 300;
     cand.protect.sustained_min = 10; cand.protect.meter_fail_off = false;
-    CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
-    cand = cur; cand.link_priority = PWR_LINK_TOUCH;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     /* An unchanged output setting at its non-default value passes. */
     cur.usb1_follow = true;

@@ -1693,7 +1693,7 @@ static void test_adapter_queue_and_retry(void)
     CHECK(!pwr_touch_commands_ready());
     seed_v1();
     fake_now_us = 1000;
-    CHECK(pwr_touch_start(false) == ESP_OK);
+    CHECK(pwr_touch_start() == ESP_OK);
     CHECK(pwr_touch_commands_ready() && pwr_touch_running());
     CHECK(fake_espnow_added == 2); /* Broadcast and the restored encrypted peer, and nothing else. */
     CHECK(fake_espnow_sent == 1);  /* The first keepalive with a restored peer. */
@@ -1824,7 +1824,7 @@ static void test_adapter_bind_drops_retry(void)
     stub_legal_channels(1, 11);
     seed_v1();
     fake_now_us = base;
-    CHECK(pwr_touch_start(false) == ESP_OK);
+    CHECK(pwr_touch_start() == ESP_OK);
     fake_espnow_complete(ESP_NOW_SEND_SUCCESS); /* The boot keepalive of the restored peer. */
     memset(&st, 0, sizeof(st));
     st.left_s = 55;
@@ -1871,7 +1871,7 @@ static void test_adapter_bind_record_and_http(void)
     stub_legal_channels(1, 11);
     seed_v1(); /* A restored link can capture one status reply before the new bind. */
     fake_now_us = base;
-    CHECK(pwr_touch_start(false) == ESP_OK);
+    CHECK(pwr_touch_start() == ESP_OK);
     memset(&st, 0, sizeof(st));
     st.left_s = 55;
     CHECK(pwr_touch_queue_status(&st, base) == 0); /* One unsent reply of the old link. */
@@ -2046,7 +2046,7 @@ static void test_record_save_requires_decodable_blob(void)
     adapter_reset();
     stub_legal_channels(1, 11);
     fake_now_us = base;
-    CHECK(pwr_touch_start(false) == ESP_OK);
+    CHECK(pwr_touch_start() == ESP_OK);
     memset(&fx, 0, sizeof(fx));
     CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
     fake_net_status.generation = 1;
@@ -2092,7 +2092,7 @@ static void test_http_presence_expires_without_peer(void)
 
     adapter_reset();
     fake_now_us = base;
-    CHECK(pwr_touch_start(false) == ESP_OK); /* No stored record: state 0 and no peer. */
+    CHECK(pwr_touch_start() == ESP_OK); /* No stored record: state 0 and no peer. */
     pwr_touch_snapshot(&s, base);
     CHECK(s.state == PWR_TOUCH_DISABLED && !s.have_peer);
     CHECK(!s.reachable && !s.have_http);
@@ -2138,7 +2138,7 @@ static void test_record_cancel_superseded_write(void)
     adapter_reset();
     stub_legal_channels(1, 11);
     fake_now_us = base;
-    CHECK(pwr_touch_start(false) == ESP_OK);
+    CHECK(pwr_touch_start() == ESP_OK);
     memset(&fx, 0, sizeof(fx));
     CHECK(pwr_touch_bind_start(base, &fx) == PWR_TOUCH_CMD_OK);
     fake_net_status.generation = 1;
@@ -2257,8 +2257,8 @@ static void test_record_cancel_superseded_write(void)
  * radio; a bind start opens only from the advertisement state; the retry arms one 5 s attempt per failure up to
  * three and exhausts after; the record staging writes a changed record, cancels on a durable match, warns on an
  * undecodable one, and records the NVS outcome. Defect it catches: a gate, retry, or staging decision that the
- * pure-logic move changed. Why no stronger test covers it: the temporary differential harness proves the move
- * against the old shipped code; these pin the new pure API. */
+ * pure-logic move changed. Why no stronger test covers it: the adapter tests in this file drive the same
+ * decisions through the shipped pwr_touch.c; these pin the new pure API directly. */
 static void test_pure_gates_retry_stage(void)
 {
     pwr_touch_logic_t logic;

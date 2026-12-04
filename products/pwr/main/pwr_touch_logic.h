@@ -279,7 +279,6 @@ typedef enum {
     PWR_TOUCH_EV_BIND_START,  /**< Start the bind event 0 window. */
     PWR_TOUCH_EV_UNBIND,      /**< Local unbind. */
     PWR_TOUCH_EV_DONE,        /**< Completion of an effect. */
-    PWR_TOUCH_EV_PREFERENCE,  /**< The link priority setting changed. It no longer drives stock link policy. */
     PWR_TOUCH_EV_HTTP_CONTACT /**< One /get_power request: contact_us holds its arrival and contact_ip the client address; it counts only from the learned Touch address. It is not link presence. */
 } pwr_touch_event_kind_t;
 
@@ -296,7 +295,7 @@ typedef struct {
     pwr_touch_rx_t rx;             /**< PWR_TOUCH_EV_RX. */
     pwr_touch_net_t net;           /**< PWR_TOUCH_EV_NET. */
     pwr_touch_done_kind_t done;    /**< PWR_TOUCH_EV_DONE: effect kind. */
-    bool ok;                       /**< PWR_TOUCH_EV_DONE: success. PWR_TOUCH_EV_PREFERENCE: prefer the Touch channel. */
+    bool ok;                       /**< PWR_TOUCH_EV_DONE: success. */
     uint32_t generation;           /**< PWR_TOUCH_EV_DONE: generation the effect carried. */
     int64_t contact_us;            /**< PWR_TOUCH_EV_HTTP_CONTACT: arrival time of the request. */
     uint32_t contact_ip;           /**< PWR_TOUCH_EV_HTTP_CONTACT: client IPv4 in network order, 0 unknown. */
@@ -477,7 +476,6 @@ typedef struct {
     uint8_t probe_strikes;         /**< Probe sends since alive was cleared, capped at three. */
     bool lost_reported;            /**< The three-strike lost flag is set. */
     int64_t probe_due_us;          /**< Time of the next probe. */
-    bool prefer_touch;             /**< Retained preference, no longer selects the channel. */
     pwr_touch_recent_t recent[PWR_TOUCH_DEDUP_SLOTS]; /**< Recent command keys, oldest overwritten first. */
     uint8_t recent_next;           /**< Next slot to overwrite. */
     pwr_touch_recent_t pending;    /**< Key of the last mapped command, stored when the owner accepts it. */
