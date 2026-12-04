@@ -322,6 +322,8 @@ export const en = {
   su2_title: 'Join your Wi-Fi',
   /* The step 2 button that continues without a joined network. */
   su_skip_wifi: 'Continue without Wi-Fi',
+  /* The printer step button that continues while the saved printer has no live link. */
+  su_nolink: 'Continue without a connection',
   /* The consequence of setup without a joined network. It describes the Continue without Wi-Fi button. */
   su_wifi_later_h: 'Without Wi-Fi the light bar cannot reach the printer or Home Assistant.',
   /* The consequence hint on a ring, power, and heater product. */
@@ -779,7 +781,6 @@ export const en = {
       code_ph: '8 characters',
       code_saved: 'Access code saved. Reconnecting…',
       pr_change: 'Change printer',
-      su_nolink: 'Continue without a connection',
       su_magenta_h: 'The bar breathes magenta when the printer is offline, sends no updates, or refuses the access code.',
       su_magenta_h_ring: 'The ring breathes magenta when the printer is offline, sends no updates, or refuses the access code.',
       su_ha_help: 'Home Assistant sends printer updates to the light bar. This requires the MQTT broker in Home Assistant and one automation. The automation sends an update on each print state change and every 30 s.',

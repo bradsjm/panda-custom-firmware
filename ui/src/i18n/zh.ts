@@ -315,6 +315,7 @@ export const zh: Partial<Record<Key, string>> = {
   su2_title: '加入你的 Wi-Fi',
   /* The step 2 button that continues without a joined network. */
   su_skip_wifi: '不连接 Wi-Fi，继续',
+  su_nolink: '暂不连接，继续',
   /* The consequence of setup without a joined network. */
   su_wifi_later_h: '没有 Wi-Fi，灯条无法连接打印机或 Home Assistant。',
   /* The consequence hint on a ring, power, and heater product. */
@@ -769,7 +770,6 @@ export const zh: Partial<Record<Key, string>> = {
       code_ph: '8 个字符',
       code_saved: '访问码已保存，正在重新连接…',
       pr_change: '更换打印机',
-      su_nolink: '暂不连接，继续',
       su_magenta_h: '打印机离线、无更新或拒绝访问码时，灯条以洋红色呼吸。',
       su_magenta_h_ring: '打印机离线、无更新或拒绝访问码时，灯环以洋红色呼吸。',
       su_ha_help: 'Home Assistant 将打印机更新发送给灯条。你需要 Home Assistant 中的 MQTT 代理和一个小的自动化。自动化在打印状态变化时以及每 30 秒发送一次更新。',

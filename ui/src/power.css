@@ -36,9 +36,8 @@ button.fnode[aria-disabled=true]{cursor:not-allowed}
    while it follows the AC output, as a disabled switch. */
 .fsw{position:relative;display:block;width:36px;height:20px;border-radius:999px;background:#4A4E55;transition:background-color .3s ease-out}
 .fsw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#B9BDC4;transition:transform .3s cubic-bezier(.25,.9,.3,1.1),background-color .3s ease-out}
-button.fnode[aria-checked=true] .fsw{background:#1F63E6}
+button.fnode[aria-checked=true] .fsw{background:var(--accent)}
 button.fnode[aria-checked=true] .fsw::after{transform:translateX(16px);background:#FFFFFF}
-button.fnode>.ic{margin:1px 0}
 button.fnode[aria-disabled=true] .fsw{opacity:.45}
 @media (prefers-reduced-motion:reduce){.fsw,.fsw::after{transition:none}}
 button.fnode:focus-visible{outline:2px solid #7AA7F5;outline-offset:2px}

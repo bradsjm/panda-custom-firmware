@@ -50,11 +50,12 @@ export function HeaterSetup(): JSX.Element | null {
   const prOk = prLive.value || prRow.tone === 'ok';
   const done = [wifiRow, prRow].every(r => r.tone === 'ok' || r.tone === 'off');
   const failed = wifiRow.tone === 'bad' || prRow.tone === 'bad';
-  /* nav: the navigation of one setup step. The heater rules hide Next and offer Continue without Wi-Fi or Continue without a printer
-   * while that step is incomplete; the last step reads Go to Heater, saves setup_done, and opens the Heater page. */
+  /* nav: the navigation of one setup step. The heater rules hide Next and offer Continue without Wi-Fi, or Continue without a printer
+   * (Continue without a connection while a printer is bound), while that step is incomplete; the last step reads Go to Heater, saves
+   * setup_done, and opens the Heater page. */
   const nav = (n: number): WizardNav => ({
     skip: n === 2 && wifiRow.tone !== 'ok' ? { id: 'hsSkipWifi', label: t('su_skip_wifi'), hint: t('su_wifi_later_h'), onClick: () => setupGo(3, STEPS) }
-      : n === 3 && !prOk ? { id: 'hsSkipPr', label: t('hsu_pr_skip'), onClick: () => setupGo(4, STEPS) }
+      : n === 3 && !prOk ? { id: 'hsSkipPr', label: t(bound ? 'su_nolink' : 'hsu_pr_skip'), onClick: () => setupGo(4, STEPS) }
         : undefined,
     next: {
       label: finBusy.value ? t('saving') : n === STEPS ? t('hx_go_heater') : t('next'),
