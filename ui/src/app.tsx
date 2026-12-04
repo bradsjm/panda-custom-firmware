@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The page shell: header, the Beacon of a light product, the screens of the resolved family, the toast, and the confirm dialog.
- * Each family bundle keeps only its own screens: __PD_FAMILY__ drops the others at build time. */
+/* The page shell: header, the Beacon of a light product, the active screen of the resolved family, the toast, and the confirm
+ * dialog. Only the active screen mounts; unsaved form edits wait in lib/draft.ts. Each family bundle keeps only its own screens:
+ * __PD_FAMILY__ drops the others at build time. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
@@ -37,18 +38,17 @@ import { PrinterLights } from './screens/PrinterLights';
 import { Setup } from './screens/Setup';
 import { Status } from './screens/Status';
 
-/* The light tabs in header order. Customize Printer lights (plights) has no tab: the Lights page links to it. */
-const TABS: { id: Screen; icon: string; label: Key }[] = [
-  { id: 'status', icon: activity, label: 'nav_status' },
-  { id: 'lights', icon: lightbulb, label: 'nav_lights' },
-  { id: 'ha', icon: house, label: 'nav_ha' },
-  { id: 'device', icon: settings, label: 'nav_device' },
-];
-/* The power tabs in header order. */
-const PTABS: { id: Screen; icon: string; label: Key }[] = [{ id: 'power', icon: power, label: 'nav_power' }, TABS[2], TABS[3]];
-/* The heater tabs in header order (UI contract 1.1). */
-const HTABS: { id: Screen; icon: string; label: Key }[] = [
-  { id: 'heater', icon: flame, label: 'nav_heater' }, { id: 'printer', icon: printer, label: 'nav_printer' }, TABS[2], TABS[3],
+/* One tab: its screen, icon, and label. */
+type Tab = { id: Screen; icon: string; label: Key };
+/* The Home Assistant and Settings tabs, which end the tabs of every family and alone form the tabs of an unsupported product. */
+const COMMON_TABS: Tab[] = [{ id: 'ha', icon: house, label: 'nav_ha' }, { id: 'device', icon: settings, label: 'nav_device' }];
+/* The tabs of the build family in header order; __PD_FAMILY__ keeps only the icons of that family in the bundle. Light: Customize
+ * Printer lights (plights) has no tab, because the Lights page links to it. Heater: UI contract 1.1. */
+const FAMILY_TABS: Tab[] = [
+  ...(__PD_FAMILY__ === 'light' ? [{ id: 'status', icon: activity, label: 'nav_status' }, { id: 'lights', icon: lightbulb, label: 'nav_lights' }] as Tab[] : []),
+  ...(__PD_FAMILY__ === 'power' ? [{ id: 'power', icon: power, label: 'nav_power' }] as Tab[] : []),
+  ...(__PD_FAMILY__ === 'heater' ? [{ id: 'heater', icon: flame, label: 'nav_heater' }, { id: 'printer', icon: printer, label: 'nav_printer' }] as Tab[] : []),
+  ...COMMON_TABS,
 ];
 /* The heater deep-link suffixes: the Heater page group headings and the Settings group headings (UI contract 1.2). */
 const HLINKS: Record<string, string> = {
@@ -143,8 +143,21 @@ export function App(): JSX.Element {
   /* dark: true when the page shows the dark appearance; schemeLabel: the label of the appearance button. */
   const dark = isDark.value;
   const schemeLabel = t(dark ? 'to_light' : 'to_dark');
-  /* tabs: the tabs of the resolved family; an unsupported product keeps Home Assistant and Settings; none while loading. */
-  const tabs = fam === 'power' ? PTABS : fam === 'heater' ? HTABS : fam === 'light' ? TABS : fam === 'bad' ? TABS.slice(2) : [];
+  /* tabs: the tabs of the build family; an unsupported product keeps Home Assistant and Settings; none while loading. */
+  const tabs = fam === 'loading' ? [] : fam === __PD_FAMILY__ ? FAMILY_TABS : COMMON_TABS;
+  /* sc: the active screen; page: its element, the only screen that mounts, so a hidden screen holds no state and runs no effect.
+   * Home Assistant and Settings mount for every resolved family; a family screen mounts only in its own build. */
+  const sc = screen.value;
+  const page = fam === 'loading' ? null
+    : sc === 'ha' ? <HomeAssistant />
+      : sc === 'device' ? <Device />
+        : __PD_FAMILY__ === 'light' && fam === 'light'
+          ? (sc === 'status' ? <Status /> : sc === 'lights' ? <Lights /> : sc === 'plights' ? <PrinterLights /> : sc === 'setup' ? <Setup /> : null)
+          : __PD_FAMILY__ === 'power' && fam === 'power'
+            ? (sc === 'power' ? <Power /> : sc === 'setup' ? <PowerSetup /> : null)
+            : __PD_FAMILY__ === 'heater' && fam === 'heater'
+              ? (sc === 'heater' ? <Heater /> : sc === 'printer' ? <HeaterPrinter /> : sc === 'setup' ? <HeaterSetup /> : null)
+              : null;
   /* Places the header tab pill under the current tab (Seg.tsx). The nav remounts when it moves between the header and the phone bar,
    * and its tabs change with the family. In setup the tabs are hidden, so the pill jumps on the next visible placement. */
   usePill(tabsRef, pillRef, 'a[aria-current=page]', [isWide, fam]);
@@ -205,29 +218,7 @@ export function App(): JSX.Element {
           || (__PD_FAMILY__ === 'light' && fam === 'light' && !BAND.includes(screen.value))
           ? <OfflineNote />
           : null}
-        {__PD_FAMILY__ === 'light' && fam === 'light'
-          ? (
-            <>
-              <Status />
-              <Lights />
-              <PrinterLights />
-            </>
-          )
-          : null}
-        {__PD_FAMILY__ === 'power' && fam === 'power' ? <Power /> : null}
-        {__PD_FAMILY__ === 'heater' && fam === 'heater'
-          ? (
-            <>
-              <Heater />
-              <HeaterPrinter />
-            </>
-          )
-          : null}
-        {fam === 'loading' ? null : <HomeAssistant />}
-        {fam === 'loading' ? null : <Device />}
-        {__PD_FAMILY__ === 'light' && fam === 'light' ? <Setup /> : null}
-        {__PD_FAMILY__ === 'power' && fam === 'power' ? <PowerSetup /> : null}
-        {__PD_FAMILY__ === 'heater' && fam === 'heater' ? <HeaterSetup /> : null}
+        {page}
       </main>
       {isWide ? null : nav}
       <Toast />

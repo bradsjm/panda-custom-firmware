@@ -7,7 +7,7 @@ import type { JSX } from 'preact';
 import { signal, type Signal } from '@preact/signals';
 import { useEffect } from 'preact/hooks';
 import { t } from '../i18n';
-import { SETUP_STEPS as STEPS, bound, cfg, screen, setupStep, st } from '../store';
+import { SETUP_STEPS as STEPS, bound, cfg, setupStep, st } from '../store';
 import { cmd, get, saveCfg } from '../api/http';
 import {
   lightbulb, loaderCircle, pencil, printer, radioReceiver, refreshCw, search, wifi,
@@ -36,7 +36,6 @@ const suFound = signal<FoundPrinter[] | null>(null);
 const suPicked = signal<FoundPrinter | null>(null);
 const suHaSaved = signal(false);
 const suScanning = signal(false);
-const suBuilt = signal(false);
 /* True once the user picked a printer or asked for the manual fields. */
 const suBindOpen = signal(false);
 /* True while the bind or broker form waits for the device. */
@@ -146,10 +145,8 @@ export function Setup(): JSX.Element | null {
   const step = setupStep.value;
   const c = cfg.value, s = st.value;
   useEffect(() => {
-    if (screen.value !== 'setup' || !c) return;
-    suBuilt.value = true;
-    if (step === 3 && !suSrc.value) suSrc.value = c.source;
-  }, [step, screen.value, cfg.value]);
+    if (c && step === 3 && !suSrc.value) suSrc.value = c.source;
+  }, [step, cfg.value]);
   /* Opens the Other data sources disclosure when the picked source moves into it, as for a saved DDP or none source, and closes
    * it when a top-level source is picked. */
   useEffect(() => {
@@ -157,9 +154,9 @@ export function Setup(): JSX.Element | null {
   }, [suSrc.value]);
   /* Searches for printers as soon as the printed-data step shows the direct source. */
   useEffect(() => {
-    if (screen.value !== 'setup' || step !== 3) return;
+    if (step !== 3) return;
     if (suSrc.value === 'bambu' && !suFound.value && !suScanning.value) findPrinters();
-  }, [suSrc.value, step, screen.value]);
+  }, [suSrc.value, step]);
   useEffect(() => {
     if (!suBindOpen.value) return;
     document.getElementById(suPicked.value ? 'bCode' : 'bName')?.focus();
@@ -776,7 +773,6 @@ export function Setup(): JSX.Element | null {
       wifi={{ stepNoId: 'stepno2', titleId: 'h-su2', describedBy: 'stepno2', title: t('su2_title'), lead: t('su2_lead') }}
       wifiNowId="suWifiNow"
       wifiBoxId="suWifi"
-      wifiMounted={suBuilt.value}
       nextId="suNext"
       backId="suBack"
       nav={nav}

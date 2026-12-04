@@ -6,7 +6,7 @@
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { t } from '../i18n';
-import { deviceCfg, deviceState, heaterCfg, heaterState, screen } from '../store';
+import { deviceCfg, deviceState, heaterCfg, heaterState } from '../store';
 import { saveCfg } from '../api/http';
 import { flame, info as infoIc, printer, wifi } from '../icons';
 import { linkWord } from '../lib/conn';
@@ -86,7 +86,7 @@ export function HeaterSetup(): JSX.Element | null {
       heading: { title: t('su3_title'), lead: t('hsu_pr_lead') },
       body: (
         <>
-          {screen.value === 'setup' ? <HeaterBind onLive={() => (prLive.value = true)} /> : null}
+          <HeaterBind onLive={() => (prLive.value = true)} />
         </>
       ),
     },
@@ -122,7 +122,6 @@ export function HeaterSetup(): JSX.Element | null {
       labelledBy={() => 'h-hsetup'}
       language={{ titleId: 'h-hsetup', title: t('su1_title') }}
       wifi={{ title: t('su2_title'), lead: t('ps_wifi_lead') }}
-      wifiMounted={screen.value === 'setup'}
       nextId="hsNext"
       nav={nav}
       steps={steps}

@@ -15,7 +15,7 @@ import { useAutoLight, type LightPatch } from '../lib/autoLight';
 import { lift, parseFrame } from '../lib/fx';
 import { nowShowing } from '../lib/now';
 import { THEMES, themeOf, type ThemeId } from '../lib/themes';
-import { cfg, connected, features, info, logoFxs, printerSet, receiver, screen, st } from '../store';
+import { cfg, connected, features, info, logoFxs, printerSet, receiver, st } from '../store';
 import { Icon } from '../parts/Icon';
 import { LedStrip, LightPreview } from '../parts/LedStrip';
 import { previewFrame } from '../parts/Lifecycle';
@@ -168,7 +168,7 @@ export function Lights(): JSX.Element | null {
   const manualTitle = rx ? t('between_streams') : t('show_manual');
   /* im: true when Between prints is Music; meter: true when the music block shows on this screen. */
   const im = audio && con && !!v.idle_music;
-  const meter = (choice === 'music' || im) && screen.value === 'lights' && (!f.logo || tab.value === 'ring');
+  const meter = (choice === 'music' || im) && (!f.logo || tab.value === 'ring');
   /* setManual: saves the changed fields of the custom color, after the debounce when only sliders or colors changed. */
   const setManual = (np: Profile): void => {
     /* keys: the changed fields. */
@@ -313,7 +313,7 @@ export function Lights(): JSX.Element | null {
     </>
   );
   return (
-    <section class="screen" data-screen="lights" aria-labelledby="h-lights" hidden={screen.value !== 'lights'} onPointerDown={hold}>
+    <section class="screen" data-screen="lights" aria-labelledby="h-lights" onPointerDown={hold}>
       <h1 id="h-lights">{t('nav_lights')}</h1>
       {f.logo && v.logo
         ? (

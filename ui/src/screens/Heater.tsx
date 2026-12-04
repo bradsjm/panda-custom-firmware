@@ -6,16 +6,18 @@
  * the filter, and the printer status row that opens the Printer page. Turn off is the header stop (HeaterStop in HeaterBits.tsx).
  * The mode control changes only from the next state document, never from an HTTP answer. Heater build only. */
 import type { JSX } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { effect } from '@preact/signals';
+import { useEffect, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { get, saveCfg } from '../api/http';
 import type { FaultHistory, HeaterSettings, HeaterSnap, HeaterState } from '../api/types';
 import { circleAlert, info as infoIc, loaderCircle, play, printer as printerIc, rotateCcw, square, triangleAlert } from '../icons';
 import { linkTone, linkWord } from '../lib/conn';
+import { useDraft } from '../lib/draft';
 import { notices, statusKeys, type NoticeId } from '../lib/heater';
 import { fmtDur, num, useCommands } from '../lib/power';
 import { fmtAgo } from '../lib/format';
-import { heaterCfg, heaterState, linkDevSection, otaRun, prefs, reach, screen } from '../store';
+import { heaterCfg, heaterState, linkDevSection, otaRun, prefs, reach } from '../store';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { Checks, Note } from '../parts/Note';
@@ -62,6 +64,19 @@ function timeFact(h: HeaterSnap): [Key, string] | null {
   return null;
 }
 
+/* The last seen heater boot id and mode, for the restart toast. */
+let lastBoot: { id: number; mode: string } | null = null;
+/* Shows the restart toast on any page when the boot id changes after On or Dry ran. It runs at module scope, because the Heater page
+ * mounts only while it shows. */
+effect(() => {
+  /* S: the heater state; b: the last seen boot. */
+  const S = heaterState.value;
+  if (!S) return;
+  const b = lastBoot;
+  if (b && b.id !== S.heater.boot_id && (b.mode === 'on' || b.mode === 'dry')) toast(t('ht_rebooted'));
+  lastBoot = { id: S.heater.boot_id, mode: S.heater.mode };
+});
+
 /* The Heater page. */
 export function Heater(): JSX.Element | null {
   /* S, C: the heater state and settings; R: the command runner. */
@@ -76,14 +91,10 @@ export function Heater(): JSX.Element | null {
   const [ann, setAnn] = useState('');
   /* fh: the fault history, which holds the uptime of the active fault, or null before it loads or after a load error. */
   const [fh, setFh] = useState<FaultHistory | null>(null);
-  /* dd: the edited custom Dry values, or null while they follow the saved values; dTried: a save was tried, so field errors show;
-   * dBusy: a save runs; dErr: the save error. */
-  const [dd, setDd] = useState<{ c: string; h: string } | null>(null);
+  /* dTried: a custom Dry save was tried, so field errors show; dBusy: a save runs; dErr: the save error. */
   const [dTried, setDTried] = useState(false);
   const [dBusy, setDBusy] = useState(false);
   const [dErr, setDErr] = useState('');
-  /* boot: the last seen boot id and mode. */
-  const boot = useRef<{ id: number; mode: string } | null>(null);
   /* Announces an operating state and reason that holds for 2 s. */
   useEffect(() => {
     if (!S || !C) return;
@@ -92,14 +103,6 @@ export function Heater(): JSX.Element | null {
     const id = setTimeout(() => setAnn(t('ht_announce', t(k.title as Key), k.line ? t(k.line as Key, ...lineArgs(k.line, S, C)) : '')), 2000);
     return () => clearTimeout(id);
   }, [S?.heater.op, S?.heater.reason]);
-  /* Shows the restart toast when the boot id changes after On or Dry ran. */
-  useEffect(() => {
-    if (!S) return;
-    /* b: the last seen boot. */
-    const b = boot.current;
-    if (b && b.id !== S.heater.boot_id && (b.mode === 'on' || b.mode === 'dry')) toast(t('ht_rebooted'));
-    boot.current = { id: S.heater.boot_id, mode: S.heater.mode };
-  }, [S?.heater.boot_id, S?.heater.mode]);
   /* Loads the fault history when a fault starts, for the uptime of the fault. */
   useEffect(() => {
     /* Fault numbers restart with each boot, so a history from an earlier boot must not answer for the new fault. */
@@ -228,14 +231,10 @@ export function Heater(): JSX.Element | null {
   /* F: the filter state; used: the used share in percent, capped. */
   const F = h.filter;
   const used = F.used_h === null ? 0 : Math.min(100, (F.used_h * 100) / Math.max(1, F.life_h));
-  /* dSaved: the saved custom Dry values as text; dv: the shown values; dc, dh: the parsed values, null when out of range;
-   * dChanged: the shown values differ from the saved values. */
-  const dSaved = { c: String(C.heater.dry.custom_c), h: String(C.heater.dry.custom_h) };
-  const dv = dd ?? dSaved;
+  /* dDr: the draft of the custom Dry values as text; dv: the shown values; dc, dh: the parsed values, null when out of range. */
+  const dDr = useDraft('hdry', { c: String(C.heater.dry.custom_c), h: String(C.heater.dry.custom_h) });
+  const dv = dDr.d;
   const dc = num(dv.c, 40, 60), dh = num(dv.h, 1, 99);
-  const dChanged = dv.c !== dSaved.c || dv.h !== dSaved.h;
-  /* Sets the draft. A draft equal to the saved values clears, so the fields follow later saved changes again. */
-  const setDraft = (n: { c: string; h: string }): void => setDd(n.c === dSaved.c && n.h === dSaved.h ? null : n);
   /* Saves the custom Dry values. Field errors show from the first save attempt. */
   const dSave = async (): Promise<void> => {
     setDTried(true);
@@ -247,7 +246,7 @@ export function Heater(): JSX.Element | null {
     setDErr('');
     try {
       await saveCfg({ heater: { dry: { custom_c: dc, custom_h: dh } } });
-      setDd(null);
+      dDr.reset();
       setDTried(false);
     } catch (e) {
       setDErr((e as Error).message);
@@ -257,7 +256,7 @@ export function Heater(): JSX.Element | null {
   /* preset: the Dry preset buttons. */
   const presets = [['pla', 'PLA', 55, 12], ['petg', 'PETG', 60, 12], ['custom', t('hd_custom'), C.heater.dry.custom_c, C.heater.dry.custom_h]] as const;
   return (
-    <section class="screen" data-screen="heater" aria-labelledby="h-heater" hidden={screen.value !== 'heater'}>
+    <section class="screen" data-screen="heater" aria-labelledby="h-heater">
       <h1 id="h-heater" class="vh">{t('nav_heater')}</h1>
       {N.show.map(note)}
       {N.more ? <p class="hint" style={{ 'margin-bottom': '16px' }}>{t('ht_more', N.more)}</p> : null}
@@ -301,10 +300,10 @@ export function Heater(): JSX.Element | null {
                 ? (
                   <>
                     <div class="pwgrid">
-                      <NumField id="hdC" label={t('hd_c_l')} value={dv.c} on={c => setDraft({ ...dv, c })} err={dTried && dc === null ? t('err_int', 40, 60) : ''} />
-                      <NumField id="hdH" label={t('hd_h_l')} value={dv.h} on={v => setDraft({ ...dv, h: v })} err={dTried && dh === null ? t('err_int', 1, 99) : ''} />
+                      <NumField id="hdC" label={t('hd_c_l')} value={dv.c} on={c => dDr.set({ c })} err={dTried && dc === null ? t('err_int', 40, 60) : ''} />
+                      <NumField id="hdH" label={t('hd_h_l')} value={dv.h} on={v => dDr.set({ h: v })} err={dTried && dh === null ? t('err_int', 1, 99) : ''} />
                     </div>
-                    <SaveLine id="hdry" changed={dChanged} busy={dBusy} disabled={!reach.value} onSave={() => void dSave()} onDiscard={() => { setDd(null); setDTried(false); }}>
+                    <SaveLine id="hdry" changed={dDr.dirty} moved={dDr.moved} busy={dBusy} disabled={!reach.value} onSave={() => void dSave()} onDiscard={() => { dDr.reset(); setDTried(false); setDErr(''); }}>
                       {dErr ? <span class="msg bad" role="alert">{dErr}</span> : null}
                     </SaveLine>
                   </>
@@ -314,7 +313,7 @@ export function Heater(): JSX.Element | null {
               <div class="btns">
                 {h.dry.running
                   ? <button class="btn" type="button" onClick={() => void dryStop()}><Icon i={square} /><span>{t('hd_stop')}</span></button>
-                  : <button class="btn primary" type="button" disabled={h.mode !== 'dry' || off || R.busy.dry || (C.heater.dry.preset === 'custom' && dChanged)} onClick={() => void R.run('dry', 'drying_start')}><Icon i={play} /><span>{t('hd_start')}</span></button>}
+                  : <button class="btn primary" type="button" disabled={h.mode !== 'dry' || off || R.busy.dry || (C.heater.dry.preset === 'custom' && dDr.dirty)} onClick={() => void R.run('dry', 'drying_start')}><Icon i={play} /><span>{t('hd_start')}</span></button>}
                 {h.mode !== 'dry' && !h.dry.running ? <span class="hint">{t('hd_start_h')}</span> : null}
               </div>
               <Msg l={R.line.dry} />

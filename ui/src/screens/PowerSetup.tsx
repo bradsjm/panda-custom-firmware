@@ -7,7 +7,7 @@ import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect } from 'preact/hooks';
 import { t } from '../i18n';
-import { SETUP_STEPS as STEPS, deviceCfg, deviceState, screen } from '../store';
+import { SETUP_STEPS as STEPS, deviceCfg, deviceState } from '../store';
 import { saveCfg } from '../api/http';
 import { house, info as infoIc, loaderCircle, wifi } from '../icons';
 import { checkHa } from '../lib/haCheck';
@@ -255,7 +255,6 @@ export function PowerSetup(): JSX.Element | null {
       labelledBy={() => 'h-psetup'}
       language={{ titleId: 'h-psetup', title: t('su1_title') }}
       wifi={{ title: t('su2_title'), lead: t('ps_wifi_lead') }}
-      wifiMounted={screen.value === 'setup'}
       nextId="psNext"
       nav={nav}
       steps={steps}

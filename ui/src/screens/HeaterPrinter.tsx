@@ -9,7 +9,7 @@ import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
 import { circleAlert, info as infoIc, loaderCircle, printer as printerIc, triangleAlert } from '../icons';
 import { fmtAgo, modelName } from '../lib/format';
-import { heaterCfg, heaterState, screen } from '../store';
+import { heaterCfg, heaterState } from '../store';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { Note } from '../parts/Note';
@@ -51,7 +51,7 @@ export function HeaterPrinter(): JSX.Element | null {
   /* Temp: a reading with its target. */
   const temp = (v: number | null, tg: number | null): JSX.Element => <>{v === null ? t('unavail') : `${v.toFixed(0)} °C`}{tg ? <span>{t('target', tg)}</span> : null}</>;
   return (
-    <section class="screen" data-screen="printer" aria-labelledby="h-printer" hidden={screen.value !== 'printer'}>
+    <section class="screen" data-screen="printer" aria-labelledby="h-printer">
       <h1 id="h-printer" class="hph">{t('nav_printer')}</h1>
       {note}
       {none
@@ -125,8 +125,8 @@ export function HeaterPrinter(): JSX.Element | null {
             </div>
           </div>
         )}
-      {/* The form scans on mount, so it mounts only on the shown page, and for a bound printer only after Change printer. */}
-      {screen.value === 'printer' && (none || chg) ? <HeaterBind onLive={() => setChg(false)} /> : null}
+      {/* The form scans on mount, so for a bound printer it mounts only after Change printer. */}
+      {none || chg ? <HeaterBind onLive={() => setChg(false)} /> : null}
     </section>
   );
 }

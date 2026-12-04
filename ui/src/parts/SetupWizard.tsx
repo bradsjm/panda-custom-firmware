@@ -10,16 +10,15 @@ import type { ComponentChildren, JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
-import { SETUP_STEPS, deviceState, screen, setupStep } from '../store';
+import { SETUP_STEPS, deviceState, setupStep } from '../store';
 import type { CoreState, Link } from '../api/types';
 import { chevronLeft, chevronRight, circleCheck } from '../icons';
 import { wifiErrText } from '../lib/fwError';
 import { Icon } from './Icon';
 import { Seg } from './Seg';
 import { WifiPicker, joiningSsid } from './WifiPicker';
+import { RM } from '../lib/fx';
 
-/* Matches the reduced motion preference, so a scroll to the forward button is instant. */
-const RM = matchMedia('(prefers-reduced-motion: reduce)');
 /* True after a join reached the picked network, until the forward button shows and takes the focus. */
 const joinFocus = signal(false);
 
@@ -155,8 +154,6 @@ export interface SetupWizardProps {
   wifiNowId?: string;
   /* The wrapper id of the Wi-Fi picker, when the family markup has one. */
   wifiBoxId?: string;
-  /* True when the Wi-Fi picker mounts now. */
-  wifiMounted: boolean;
   /* Runs after a join reaches the picked network, before the shared focus moves to the forward button. */
   onJoined?: () => void;
   /* The id of the forward button. */
@@ -205,8 +202,9 @@ export function SetupWizard(props: SetupWizardProps): JSX.Element {
   /* shown: the step that the title focus last followed. */
   const shown = useRef(step);
   useEffect(() => {
-    /* moved: true when the step changed while setup was already showing. Opening setup does not take the focus. */
-    const moved = shown.current !== step && screen.value === 'setup';
+    /* moved: true when the step changed while setup was already showing. Opening setup mounts the wizard, which does not take the
+     * focus. */
+    const moved = shown.current !== step;
     shown.current = step;
     if (!moved) return;
     /* h: the title of the shown step. */
@@ -249,8 +247,8 @@ export function SetupWizard(props: SetupWizardProps): JSX.Element {
       </div>
     )
     : null;
-  /* picker: the Wi-Fi picker when it mounts now. */
-  const picker = props.wifiMounted ? <WifiPicker id="su" onJoined={joined} /> : null;
+  /* picker: the Wi-Fi picker. */
+  const picker = <WifiPicker id="su" onJoined={joined} />;
   /* extra: the extra actions of the shown step; skip: its skip button; skipH: the id of the skip consequence hint. */
   const extra = current.extra == null ? null : current.extra;
   const skip = current.skip;
@@ -278,7 +276,7 @@ export function SetupWizard(props: SetupWizardProps): JSX.Element {
       </button>
     );
   return (
-    <section class="screen" data-screen="setup" aria-labelledby={props.labelledBy(step)} hidden={screen.value !== 'setup'}>
+    <section class="screen" data-screen="setup" aria-labelledby={props.labelledBy(step)}>
       <div class="setup">
         <StepBox mark={props.stepMark} n={1} hidden={step !== 1}>
           <StepFrame n={1} total={total} heading={props.language}>

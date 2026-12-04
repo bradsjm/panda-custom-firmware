@@ -122,42 +122,6 @@ export function num(v: string, lo: number, hi: number, frac?: boolean): number |
 /* Returns the range error of a field: whole numbers or any number. */
 export const rangeErr = (lo: number, hi: number, frac?: boolean): string => t(frac ? 'err_num' : 'err_int', lo, hi);
 
-/* A local draft of saved values: the edited values, its flags, and its actions. */
-export interface Draft<T> {
-  /* The edited values. */
-  d: T;
-  /* True when the edited values differ from the saved values that the draft started from. */
-  dirty: boolean;
-  /* True when the saved values changed elsewhere during an edit. */
-  moved: boolean;
-  /* Changes some edited values. */
-  set: (p: Partial<T>) => void;
-  /* Starts again from the current saved values. */
-  reset: () => void;
-  /* Takes the saved values after a successful save, which already reloaded them. */
-  done: () => void;
-}
-
-/* Keeps a local draft of saved values. A settings refresh does not overwrite a dirty draft; it marks it moved instead. */
-export function useDraft<T extends object>(saved: T): Draft<T> {
-  /* k: the saved values as text; v: the draft base and the edited values. */
-  const k = JSON.stringify(saved);
-  const [v, setV] = useState({ b: k, d: saved });
-  /* dirty: the edits differ from the base. */
-  const dirty = JSON.stringify(v.d) !== v.b;
-  useEffect(() => {
-    if (!dirty || !v.b) setV({ b: k, d: saved });
-  }, [k, v.b]);
-  return {
-    d: v.d,
-    dirty,
-    moved: dirty && !!v.b && v.b !== k,
-    set: p => setV({ b: v.b, d: { ...v.d, ...p } }),
-    reset: () => setV({ b: k, d: saved }),
-    done: () => setV({ b: '', d: v.d }),
-  };
-}
-
 /* One inline result line of a command or a save. */
 export interface Line {
   text: string;

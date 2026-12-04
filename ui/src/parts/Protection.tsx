@@ -9,7 +9,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { saveCfg } from '../api/http';
 import { rotateCcw } from '../icons';
-import { fmtVal, num, rangeErr, scaleTop, useCommands, useDraft, type Line } from '../lib/power';
+import { useDraft } from '../lib/draft';
+import { fmtVal, num, rangeErr, scaleTop, useCommands, type Line } from '../lib/power';
 import { powerCfg, powerState } from '../store';
 import type { ProtectSettings } from '../api/types';
 import { Icon } from './Icon';
@@ -78,7 +79,7 @@ export function Protection({ onPending }: { onPending: (on: boolean) => void }):
   const ps = powerState.value, pc = powerCfg.value;
   const C = useCommands(JSON.stringify(ps?.power ?? null));
   const sp = pc?.pwr.protect;
-  const dr = useDraft(sp ? toDraft(sp) : ({} as PDraft));
+  const dr = useDraft('pr', sp ? toDraft(sp) : ({} as PDraft));
   /* err: the first invalid field and its message; busy: true while the save runs; sl: the save result line. */
   const [err, setErr] = useState<{ f: string; m: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -121,7 +122,7 @@ export function Protection({ onPending }: { onPending: (on: boolean) => void }):
     setSl(undefined);
     try {
       await saveCfg({ pwr: { protect: patch } });
-      dr.done();
+      dr.reset();
       toast(t('saved'));
     } catch (x) {
       setSl({ text: (x as Error).message, tone: 'bad' });
