@@ -6,14 +6,9 @@
 # Usage: test/host/fan/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+. "$COMMON/cc.sh"
 MAIN="$(cd "$HERE/../../../components/pd_common" && pwd)"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-CC="${CC:-gcc}"
-SAN=""
-if echo 'int main(void){return 0;}' | "$CC" -fsanitize=address,undefined -x c - -o /dev/null 2>/dev/null; then
-    SAN="-fsanitize=address,undefined"
-fi
-"$CC" -std=c11 -Wall -Wextra -Werror -O2 -g $SAN -I "$MAIN" \
+"$CC" $HOST_CFLAGS -Werror -I "$MAIN" -I"$COMMON/stubs" \
     "$MAIN/pd_fan_logic.c" "$HERE/test_fan.c" -o "$OUT/test_fan"
 "$OUT/test_fan"

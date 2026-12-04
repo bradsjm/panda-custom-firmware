@@ -23,10 +23,7 @@
 
 #include "breath_panel_logic.h"
 
-static int g_checks, g_fail;
-
-#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
-#define RUN(fn) do { int _b = g_fail; fn(); printf("%s %s\n", g_fail == _b ? "ok  " : "FAIL", #fn); } while (0)
+#include "test.h"
 
 /** Returns the LED input of one case: Auto, enabled, and a healthy owner. */
 static breath_panel_led_input_t led_input(breath_mode_t mode, bool enabled)

@@ -8,17 +8,17 @@
 # Usage: test/host/breath_owner/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+. "$COMMON/cc.sh"
 BREATH="$HERE/../../../products/breath/main"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -fno-sanitize-recover=undefined -I"$BREATH" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -I"$BREATH" -I"$COMMON" -I"$COMMON/stubs" \
     "$HERE/test_breath_owner.c" "$BREATH/breath_control_logic.c" "$BREATH/breath_policy.c" \
     "$BREATH/breath_panel_logic.c" "$BREATH/breath_safety.c" "$BREATH/breath_thermostat.c" \
     "$BREATH/breath_sensor_logic.c" -lm \
     -o "$OUT/test_breath_owner"
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -fno-sanitize-recover=undefined -I"$HERE/stubs" -I"$BREATH" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -I"$HERE/stubs" -I"$BREATH" -I"$COMMON" -I"$COMMON/stubs" \
     "$HERE/test_breath_apply.c" "$BREATH/breath_control_logic.c" "$BREATH/breath_policy.c" \
     "$BREATH/breath_panel_logic.c" "$BREATH/breath_safety.c" "$BREATH/breath_thermostat.c" \
     "$BREATH/breath_sensor_logic.c" \

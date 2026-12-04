@@ -41,11 +41,7 @@
 /* The real driver and its static 1 ms callback. The stub headers provide every ESP-IDF symbol it calls. */
 #include "breath_outputs.c"
 
-static int g_checks, g_fail;
-
-#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
-#define RUN(fn) do { int _b = g_fail; fn(); printf("%s %s\n", g_fail == _b ? "ok  " : "FAIL", #fn); } while (0)
-#define REPORT() do { printf("%d checks, %d failed\n", g_checks, g_fail); return g_fail ? 1 : 0; } while (0)
+#include "test.h"
 
 /** The production output-kill paths, as breath_control.c passes them to the dispatcher. */
 static const breath_failoff_ops_t k_failoff_ops = {

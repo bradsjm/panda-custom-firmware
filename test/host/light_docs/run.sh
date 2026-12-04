@@ -7,10 +7,11 @@
 # Usage: test/host/light_docs/run.sh [--write]
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+CJSON="$HERE/../vendor/cjson"
+. "$COMMON/cc.sh"
 CORE="$(cd "$HERE/../../../components/pd_common" && pwd -P)"
 PD_SRC="${PD_SRC:-$CORE}"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
 DEFS=(-DPD_FAMILY_LIGHT=1 -DCJSON_NESTING_LIMIT=16)
 SRCS=(
     "$HERE/test_light_docs.c"
@@ -26,9 +27,8 @@ SRCS=(
 if [ -f "$PD_SRC/pd_printer_settings.c" ]; then
     SRCS+=("$PD_SRC/pd_printer_settings.c")
 fi
-gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-format-truncation \
-    -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -I"$HERE/stubs" -I"$HERE/vendor" -I"$HERE/../printer/vendor" -I"$PD_SRC" "${DEFS[@]}" \
-    "${SRCS[@]}" "$HERE/stubs/stubs.c" "$HERE/vendor/cJSON.c" "$HERE/../printer/vendor/json_parser.c" \
+"$CC" $HOST_CFLAGS -Wno-unused-function -Wno-unused-parameter -Wno-format-truncation \
+    -I"$HERE/stubs" -I"$CJSON" -I"$HERE/../printer/vendor" -I"$PD_SRC" -I"$COMMON/stubs" "${DEFS[@]}" \
+    "${SRCS[@]}" "$HERE/stubs/stubs.c" "$CJSON/cJSON.c" "$HERE/../printer/vendor/json_parser.c" \
     -lm -o "$OUT/test_light_docs"
 "$OUT/test_light_docs" "$HERE" "$@"

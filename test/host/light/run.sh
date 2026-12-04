@@ -7,16 +7,16 @@
 # Usage: test/host/light/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+. "$COMMON/cc.sh"
 MAIN="$HERE/../../../components/pd_common"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -DPD_FAMILY_LIGHT -I"$HERE/stubs" -I"$MAIN" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -DPD_FAMILY_LIGHT -I"$HERE/stubs" -I"$MAIN" -I"$COMMON/stubs" \
     "$HERE/test_light.c" "$MAIN/pd_light_logic.c" "$MAIN/pd_fx.c" "$MAIN/pd_state.c" "$HERE/stubs/stubs.c" \
     -lm -o "$OUT/test_light"
 "$OUT/test_light"
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -DPD_FAMILY_LIGHT -I"$HERE/stubs" -I"$MAIN" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -DPD_FAMILY_LIGHT -I"$HERE/stubs" -I"$MAIN" -I"$COMMON/stubs" \
     "$HERE/test_light_logic.c" "$MAIN/pd_light_logic.c" "$MAIN/pd_fx.c" "$MAIN/pd_state.c" "$HERE/stubs/stubs.c" \
     -lm -o "$OUT/test_light_logic"
 "$OUT/test_light_logic"

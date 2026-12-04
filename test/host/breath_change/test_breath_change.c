@@ -31,11 +31,7 @@
 #include "breath_change.h"
 #include "breath_settings.h"
 
-static int g_checks, g_fail;
-
-#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
-#define RUN(fn) do { int _before = g_fail; fn(); printf("%s %s\n", g_fail == _before ? "ok  " : "FAIL", #fn); } while (0)
-#define REPORT() do { printf("%d checks, %d failed\n", g_checks, g_fail); return g_fail ? 1 : 0; } while (0)
+#include "test.h"
 
 /** Parses one inline JSON document. */
 static cJSON *parse(const char *text)

@@ -11,12 +11,12 @@
 # Usage: test/host/pwr_touch/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+. "$COMMON/cc.sh"
 PWR="$HERE/../../../products/pwr/main"
 CORE="$HERE/../../../components/pd_common"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -DPD_FAMILY_POWER=1 -I"$HERE/stubs" -I"$PWR" -I"$CORE" -I"$HERE/../pwr_common" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -DPD_FAMILY_POWER=1 -I"$HERE/stubs" -I"$PWR" -I"$CORE" -I"$HERE/../pwr_common" -I"$COMMON/stubs" \
     "$HERE/test_pwr_touch.c" "$PWR/pwr_touch_logic.c" "$HERE/stubs/stubs.c" \
     -lm -o "$OUT/test_pwr_touch"
 "$OUT/test_pwr_touch"

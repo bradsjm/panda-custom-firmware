@@ -29,10 +29,7 @@
 #include "breath_sensor_logic.h"
 #include "breath_safety.h"
 
-static int g_checks, g_fail;
-
-#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
-#define RUN(fn) do { int _b = g_fail; fn(); printf("%s %s\n", g_fail == _b ? "ok  " : "FAIL", #fn); } while (0)
+#include "test.h"
 
 /** Builds one fresh usable channel view. */
 static breath_sensor_view_t view(double c, uint32_t age_ms)

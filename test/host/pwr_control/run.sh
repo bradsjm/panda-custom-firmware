@@ -13,17 +13,18 @@
 # Usage: test/host/pwr_control/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+CJSON="$HERE/../vendor/cjson"
+. "$COMMON/cc.sh"
 PWR="$HERE/../../../products/pwr/main"
 CORE="$HERE/../../../components/pd_common"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -I"$PWR" -I"$HERE/../pwr_common" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -I"$PWR" -I"$HERE/../pwr_common" -I"$COMMON/stubs" \
     "$HERE/test_pwr_control.c" "$PWR/pwr_control_logic.c" "$PWR/pwr_persist.c" "$PWR/pwr_protect.c" \
     "$PWR/pwr_meter_logic.c" -lm -o "$OUT/test_pwr_control"
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter -O1 -g \
-    -fsanitize=address,undefined -fno-sanitize-recover=undefined -DPD_FAMILY_POWER=1 \
-    -I"$HERE/stubs" -I"$HERE/../pwr_web/vendor" -I"$PWR" -I"$CORE" -I"$HERE/../pwr_common" \
+"$CC" $HOST_CFLAGS -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter \
+    -DPD_FAMILY_POWER=1 \
+    -I"$HERE/stubs" -I"$CJSON" -I"$PWR" -I"$CORE" -I"$HERE/../pwr_common" -I"$COMMON/stubs" \
     "$HERE/test_pwr_owner.c" "$PWR/pwr_control_logic.c" "$PWR/pwr_persist.c" "$PWR/pwr_protect.c" \
     "$PWR/pwr_meter_logic.c" "$PWR/pwr_touch_logic.c" "$PWR/pwr_history.c" "$HERE/stubs/stubs.c" \
     -lm -o "$OUT/test_pwr_owner"

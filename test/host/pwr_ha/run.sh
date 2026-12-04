@@ -10,12 +10,13 @@
 # Usage: test/host/pwr_ha/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+CJSON="$HERE/../vendor/cjson"
+. "$COMMON/cc.sh"
 PWR="$HERE/../../../products/pwr/main"
 CORE="$HERE/../../../components/pd_common"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -ffunction-sections -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -DPD_FAMILY_POWER=1 -I"$HERE/stubs" -I"$HERE/vendor" -I"$PWR" -I"$CORE" -I"$HERE/../pwr_common" \
-    "$HERE/test_pwr_ha.c" "$PWR/pwr_ha.c" "$HERE/stubs/stubs.c" "$HERE/vendor/cJSON.c" \
+"$CC" $HOST_CFLAGS -Wno-unused-function -ffunction-sections \
+    -DPD_FAMILY_POWER=1 -I"$HERE/stubs" -I"$CJSON" -I"$PWR" -I"$CORE" -I"$HERE/../pwr_common" -I"$COMMON/stubs" \
+    "$HERE/test_pwr_ha.c" "$PWR/pwr_ha.c" "$HERE/stubs/stubs.c" "$CJSON/cJSON.c" \
     -Wl,--gc-sections -lm -o "$OUT/test_pwr_ha"
 "$OUT/test_pwr_ha"

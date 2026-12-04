@@ -57,9 +57,7 @@
 
 #include "pd_ddp_parse.h"
 
-static int g_checks, g_fail;
-
-#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#include "test.h"
 
 /* Largest packet the tests build, header plus payload. */
 #define PKT_MAX 1600

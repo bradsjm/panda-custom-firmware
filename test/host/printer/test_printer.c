@@ -40,9 +40,8 @@
 #include "pd_bambu_parse.h"
 #include "test_hooks.h"
 
-static int g_fail, g_checks;
+#include "test.h"
 
-#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 #define CHECK_STR(a, b) do { g_checks++; if (strcmp((a), (b)) != 0) { g_fail++; printf("FAIL %s:%d: \"%s\" != \"%s\"\n", __FILE__, __LINE__, (a), (b)); } } while (0)
 
 static char *slurp(const char *name, size_t *len)
