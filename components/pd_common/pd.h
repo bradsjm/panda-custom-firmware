@@ -7,7 +7,7 @@
  *
  * Every module includes this header. Each module owns one .c file and implements only the
  * functions listed under its section. Cross-module calls use only these functions.
- * Design reference: docs/DESIGN.md. Wire contract: docs/API.md.
+ * Wire contract: docs/API.md.
  */
 #pragma once
 

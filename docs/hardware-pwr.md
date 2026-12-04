@@ -214,7 +214,7 @@ AA | cmd | len | data[len] | CRC16 lo | CRC16 hi | 5A | A5
 - The CRC is CRC-16/MODBUS (init `FFFF`, reflected polynomial `A001`), sent low byte first. It
   reproduces the `pwr_api.md` example, and all 141 Touch frames in the emulator test used this order.
   The stock code computes a byte-swapped value and writes its high byte first; the wire result is the same.
-- Commands 2 to 5 and 8 are decoded. See [DESIGN.md](../products/pwr/DESIGN.md#81-protocol-summary).
+- Commands 2 to 5 and 8 are decoded. See the [Panda Touch link](#panda-touch-link) section below.
 
 ## Panda Touch link
 
@@ -263,7 +263,7 @@ Plaintext bodies:
 
 Both bodies use a 12-byte header: type, state, recipient magic (`E0` PWR, `E1` Touch), sender class
 (`CE` PWR, `D8` Touch), flags, destination MAC, body length. The full message sequence is in
-[DESIGN.md](../products/pwr/DESIGN.md#81-protocol-summary). A clean-room emulator confirmed it against the owner's
+the [Panda Touch link](#panda-touch-link) section above. A clean-room emulator confirmed it against the owner's
 Touch on 2026-11-05. The 20 s window is decoded from the state-1 timeout (`+0x30` = 20000 ms from the trigger);
 the capture's roughly 5 s is the operator delay before the Touch answered.
 
@@ -353,7 +353,7 @@ reply, and that bind did not complete. The cause was not isolated.
 
 - 2026-11-15: runs of the open firmware on the owner's PWR with no load, including a USB install, boot guard and
   safe-mode checks, and the `ps_ha` stack measurement. Details are in
-  [DESIGN.md](../products/pwr/DESIGN.md#17-open-gaps) (G22, G23) and section 10.2.
+  [Open gaps](#open-gaps) (G22, G23).
 - 2026-11-25: OTA with `CONFIG_SPI_FLASH_AUTO_SUSPEND=y` and the Wi-Fi IRAM options off failed on 0.1.16 and 0.1.17
   with "upload timed out", also at 32 KB/s. Ping loss during the upload was 68% (observed, ping from the LAN).
   0.1.18 (auto-suspend off, Wi-Fi IRAM options on) passed OTA, but the lifetime heap minimum fell to 6.8 KB and HA
@@ -362,10 +362,35 @@ reply, and that bind did not complete. The cause was not isolated.
 - 2026-11-16: the firmware runs on the owner's PWR, and the owner considers it complete (owner report). The build
   version and whether a mains load was connected are not recorded.
 
+## Open gaps
+
+Moved from the deleted PWR design document section 17. Only the rows that are still open are kept;
+rows marked Resolved in that section are dropped. Labels follow [hardware.md](hardware.md#evidence-rules).
+Rows without a label are open and not established.
+
+| ID | Gap | Blocks | Next step |
+|---|---|---|---|
+| G1 | Decoded and implemented, unverified on hardware. Stock drives GPIO4 as a WS2812-style pixel through SPI2: MOSI only, 6 MHz, one SPI byte per LED bit (`0xF0` one, `0xC0` zero), 24 bytes per pixel in the order G, R, B (colour hook at 0x4200b93a). The stock decode report's "three SPI bits per LED bit" is wrong: the loop writes one byte per bit. Open: the real LED part and colour order, and the brightness on the board. | Indicator | Look at the LED while the firmware shows each state, with no mains load |
+| G2 | Relay state during reset and boot ROM. | R1 | Bench check with the relay load disconnected |
+| G3 | Status byte 0 bit meaning. Bit 0 = relay worked in the test. Bits for other states are not known. | Exact stock parity | Compare against the stock PWR with the Touch |
+| G4 | C2 runtime heap. | R7 | Phase 3 feasibility gate, on an ESP32-C2 development board or the PWR with approval |
+| G5 | Meter accuracy. | R5 | Compare with a reference meter |
+| G6 | NVS free space with stock records. | R9 | Read-only NVS page statistics from the existing dump method |
+| G8 | IDF 5.5.5 app boot under the stock bootloader. | R10 | First bench install |
+| G11 | Partly resolved 2026-11-05 (decoded): channel stepping found the Touch on channel 1. S3 bench (observed): sweep mode bound with one accept (first bind, credentials saved), and the station-kept mode bound with one accept. Bind from hotspot mode with no saved network is the first-bind case. Open: repeat on the real PWR. | Pairing UX | Repeat on the real PWR |
+| G12 | Decoded, bench check pending. The user button is GPIO10: an input with the internal pull-up, sampled every 1 ms, active low (stock hold marks 0.8, 2, 5, and 8 s). GPIO6 is probably a mains zero-cross or feedback input (inferred), and the stock relay write waits for a GPIO6 edge; this firmware does not use GPIO6. Implemented on GPIO10 with the button gestures in `pwr_button_logic.h`. Open: the pressed level on the board, the role of GPIO6, and the stock GPIO10 boot flag. | Button | Read GPIO10 with the stock firmware, pressed and released, with no mains load |
+| G14 | Open (formula ambiguous). The checksum is register 0x6F, two bytes, read-only, seed 0xFFFF over the coefficient registers 0x70 to 0x77 (datasheet EN REV 1.00 section 9.6.4, CN REV 2.0 section 8.7.4). The vendor text disagrees with itself: the CN formula masks 8 bits and lists RmsUC twice and no PowerPBC; the EN formula takes the low two bytes. The driver checks the four coefficients for zero only. | Meter self-check | Bench: read 0x70 to 0x77 and 0x6F once and test the candidate formulas offline |
+| G15 | Station behavior while the firmware steps channels for binding, and the access-point selection on a multi-AP network (see the [Panda Touch link](#panda-touch-link) section). S3 bench (observed): with two access points of the same name, the station chose the one on the Touch channel after a restart, and the sweep mode bound with the hotspot on. Conflict, hold, and roam recovery were not exercised. | Pairing, link after roam | Bench test of conflict, hold, and roam on the real PWR |
+| G16 | Decoded from the datasheet; bench confirmation open. `Energy_PA` is 24-bit unsigned, and EMUCON2 bit 10 `EPA_CA` selects clear-on-read. The stock value `0x046D` sets it, so the counter is free-running and production uses the running mode. Re-init rebase, backward-step handling, and an HFConst check guard the total. Still to confirm on a device: read 0x28 twice 5 s apart with and without a small load. Reverse-power behavior (`Pmode` 00) is inferred from the register text, not measured. | Energy correctness | Bench read of 0x28 as described |
+| G17 | Wi-Fi responsiveness during OTA and NVS writes with Wi-Fi code out of IRAM. | R7 configuration | Feasibility gates 1 and 2 |
+| G18 | A failed off write with `relay_boot: last` can restore on after a crash. The firmware writes the immediate off, the off record before the command result, `power.relay_persist_ok`, and the 5 s retry. The restore-on risk remains. | R1 with `last` | Decide whether a second record or a different default is needed after bench tests of NVS write failures |
+| G21 | Trip-to-flash window: a power cut between the relay switching off and the lockout write (milliseconds), or a failed write, leaves no record. With `relay_boot` `on`, or `last` with the saved state still on, the next boot switches the relay on. The firmware implements the latch, the versioned record, generation invalidation, and the retries. The window remains; no session marker was added. | R12 | Decide after bench tests whether to write a "relay on" session marker before switching on, so that a boot without a clean off record needs an explicit on |
+| G22 | Observed 2026-11-15 with the owner's Touch and PWR (no load). With auto power-off on and a 1 minute idle time, the Touch sent `countdown_s` 60 (cmd 4) and cmd 2 selector 2 value 1, and the relay went off 60 s after the start; the Touch then showed auto-off and the relay off. Cancel from the Touch (values 0 and 2 with auto-off off) works. The Touch also sends commands over HTTP `POST /cmd` and reads `GET /get_power`. Open: pause (value 3) from the Touch. | Pause from the Touch | Exercise pause (value 3) from the Touch and record what the relay does |
+| G23 | Firmware safety checks from the 2026-11-13 review. Observed 2026-11-15 on the owner's PWR (USB install, no load): the boot guard state in `.noinit` RAM survives a panic reset under the stock bootloader, and three panics in sequence started safe mode. With Home Assistant on, the `ps_ha` stack overflowed at 4 KB and started safe mode again (fixed in 0.1.3 by growing the task stack). In safe mode, an upload to `/ota` failed with an empty reply after about 44 s, so the recovery was a USB write; a normal-mode `/ota` update took 14 s. Not yet run: P8 trips with no meter sample, and the owner task watchdog restart of a blocked owner. | Crash-loop recovery, R12 | Bench session with no mains load and a test build that can force each fault |
+
 ## Not established
 
 - Header byte 4 (flags). The cmd 3 bit 0 is the Touch switch next to that temperature; the open firmware echoes it unchanged.
 - Meaning of the 32-bit value at `esp_bind` offset 104 and the full `pwr_config` layout. Byte 108 is decoded as the
   station channel.
-- The open hardware gaps of the firmware (G1, G2, G3, G5, G12, G14, G16) are in
-  [DESIGN.md](../products/pwr/DESIGN.md#17-open-gaps).
+- The open hardware gaps of the firmware are in [Open gaps](#open-gaps).

@@ -7,7 +7,7 @@
  * reset, absent-family rejection, and the OTA output-setting gate. Pure: uses cJSON and the shared
  * pd_settings_codec readers, and performs no ESP I/O. The pd_ext_settings_* hooks in pwr_ext.c call
  * these functions at the stages named below.
- * Owner: PWR logic. Contract: phase3-contract.md section 7, DESIGN.md section 9.
+ * Owner: PWR logic. Contract: phase3-contract.md section 7 and products/pwr/API.md (settings document).
  */
 #pragma once
 

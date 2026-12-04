@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Implementation of the pure effect engine. See pd_fx.h and docs/DESIGN.md section 7.
+ * Implementation of the pure effect engine. See pd_fx.h for the behavior.
  */
 #include "pd_fx.h"
 

@@ -16,7 +16,7 @@
 #include <stdint.h>
 
 /* ------------------------------------------------------------------------------------------
- * Settings (DESIGN.md section 9)
+ * Settings (products/pwr/API.md settings document)
  * ---------------------------------------------------------------------------------------- */
 
 /** Boot policy for the relay. The wire names are "off", "on", and "last". */

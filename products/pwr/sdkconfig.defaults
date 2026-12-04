@@ -35,7 +35,8 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 
-# C2 heap budget, from the measured reduced-buffer variant (/tmp/pwr-spikes/c2-build.md section 5.5, DESIGN.md section 7).
+# C2 heap budget, from the measured reduced-buffer variant (/tmp/pwr-spikes/c2-build.md section 5.5):
+# smaller lwIP windows and buffers, and the 7 KB ps_ha task (4 KB overflowed on the first state publish).
 CONFIG_LWIP_IPV6=n
 CONFIG_LWIP_MAX_SOCKETS=8
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=2880

@@ -118,7 +118,7 @@ covers the app-only writes, USB recovery, and the stock return conditions.
 | [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md)     | Jetpack v2 light firmware, its product facts, and its HTTP routes.                                   |
 | [`products/pwr/README.md`](products/pwr/README.md)                   | PWR status, source map, and build and test entry.                                                    |
 | [`products/pwr/API.md`](products/pwr/API.md)                         | Normative power HTTP, WebSocket, settings, command, Touch link, web UI, and Home Assistant contract. |
-| [`products/pwr/DESIGN.md`](products/pwr/DESIGN.md)                   | PWR design, phase status, safety rules, and open gaps.                                               |
+| [`products/pwr/API.md`](products/pwr/API.md)                   | PWR power contract, Touch link, Home Assistant, and open gaps.                                               |
 | [`products/pwr/install/INSTALL.md`](products/pwr/install/INSTALL.md) | PWR first install, update, and stock restore.                                                        |
 | [`docs/API.md`](docs/API.md)                                         | Shared light HTTP, WebSocket, settings JSON, and Home Assistant contract.                            |
 | [`docs/hardware.md`](docs/hardware.md)                               | Hardware device index, evidence rules, required evidence, comparison, and analysis method.           |

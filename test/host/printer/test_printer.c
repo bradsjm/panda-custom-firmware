@@ -765,7 +765,7 @@ static void test_ha_link(void)
     CHECK(snap.link == PD_LINK_LIVE);
 }
 
-/* Test justification. Contract: docs/DESIGN.md section 7, the printer link and receiver rule: ddp is not a printer
+/* Test justification. Contract: the printer link and receiver rule: ddp is not a printer
  * source, its link is off, the adapters and HA input do not run, and the receiver runs only for ddp. Defect that
  * fails the test: the source change leaves a connecting or waiting link, an HA snapshot or an HA client flag
  * moves the link, a full report request goes to a printer, the receiver is not switched on or off at the source

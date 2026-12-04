@@ -12,7 +12,7 @@ Phase 4 adds the Panda Touch ESP-NOW link to the phase 3 API and Home Assistant 
 the shared web UI at `/` in normal mode: a Power page with the protection settings, the shared Wi-Fi, Home
 Assistant, and device settings, and a PWR setup wizard. The API itself is unchanged. The firmware has no
 a button on GPIO10 and the status LED, which have no API. The firmware runs on the owner's PWR (owner report, 2026-11-16). See [`README.md`](README.md)
-for the source map and the phase status, [`../../docs/hardware-pwr.md`](../../docs/hardware-pwr.md) for the hardware and stock evidence, and [`DESIGN.md`](DESIGN.md) for the design and the safety gaps.
+for the source map and the phase status, [`../../docs/hardware-pwr.md`](../../docs/hardware-pwr.md) for the hardware, stock evidence, and open gaps.
 
 This document is the normative contract for the firmware. It uses `panda_pwr` as the HA id and
 `<mac12>` as the station MAC in 12 lowercase hex digits. Topics and ids in a real device use its own

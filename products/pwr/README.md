@@ -23,7 +23,6 @@ power-only network seam in `pd_net.c` and `pd_net_policy.c`, and the atomic cred
 | Document | Content |
 |---|---|
 | [API.md](API.md) | Normative HTTP, WebSocket, settings, command, Touch link, web UI, and Home Assistant contract. |
-| [DESIGN.md](DESIGN.md) | Hardware contract, power control, protection, meter, settings, and phase status. |
 | [install/INSTALL.md](install/INSTALL.md) | First install from stock, update, stock restore, and the G2 no-load rule. |
 | [../../docs/hardware-pwr.md](../../docs/hardware-pwr.md) | Hardware, stock firmware, stock protocol, flash layout, NVS records, device access, and open questions. |
 | This file | Source map, build and test entry, and phase status. |
@@ -106,7 +105,7 @@ Checks that ran in this worktree. No check ran on a device. Gate 2 is deferred: 
 | Offline tool tests | `bash test/tools/run.sh`: 741 passed. |
 | PWR build | No warning. Image 962,448 B of 1,310,720 B (+35,072 B). DIRAM 93,434 B used, 97,910 B free. |
 | Light builds | `status` and `jetpack_v2` pass with no warning and no Touch or ESP-NOW application object. |
-| S3 bench | Observed on an ESP32-S3 with the scratch bench application (not the C2, no load): bind in both modes with one accept, Touch commands, restart reconnect with the access point on the Touch channel chosen out of two, remote and local unbind (the Touch removes the PWR itself after a local unbind), link loss at 10 s with recovery, the OTA gate, and credentials ignored on a Touch resend. The owner task kept at least 896 B of its 4096 B stack free. Details: [DESIGN.md](DESIGN.md) section 14. |
+| S3 bench | Observed on an ESP32-S3 with the scratch bench application (not the C2, no load): bind in both modes with one accept, Touch commands, restart reconnect with the access point on the Touch channel chosen out of two, remote and local unbind (the Touch removes the PWR itself after a local unbind), link loss at 10 s with recovery, the OTA gate, and credentials ignored on a Touch resend. The owner task kept at least 896 B of its 4096 B stack free. See the Phase 4 bench evidence in the table above and gap G11 in [docs/hardware-pwr.md](../../docs/hardware-pwr.md#open-gaps). |
 | Not run | Gate 2 (C2), G22, conflict, hold, and roam on a real network, and any check on a PWR. |
 
 ## Phase 3 status
@@ -124,6 +123,6 @@ The software gate is recorded only for checks that ran in this worktree. No chec
 | Feasibility gate 1 | Not run. It needs an authorized device session with no mains load. |
 | Meter energy (G16) | Phase 3: gated off, energy null. Since the meter follow-up the production mode is the free-running 24-bit counter (datasheet EMUCON2 bit 10); the bench confirmation is open. |
 
-The gate 1 procedure is in [DESIGN.md](DESIGN.md) section 10.2. A build, a host test, or an offline
+The gate 1 procedure needs an authorized device session with no mains load. A build, a host test, or an offline
 script test does not prove that the firmware boots, that the relay or USB1 output behaves, or that
 the meter wiring is correct.

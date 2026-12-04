@@ -5,7 +5,7 @@
 /**
  * Pure protection logic: checks P1, P1b, P2, P5, P7, P8, elapsed-time timers, alerts, and the RAM
  * profile. Trip requests are data; this unit performs no I/O and holds no latch (the control logic does).
- * Owner: PWR logic. Contract: phase3-contract.md section 6, DESIGN.md section 6.7.
+ * Owner: PWR logic. Contract: phase3-contract.md section 6 and products/pwr/API.md (protection).
  */
 #pragma once
 

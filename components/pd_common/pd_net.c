@@ -4,7 +4,7 @@
  */
 /**
  * Network: Wi-Fi station plus setup hotspot, mDNS, captive DNS, and Wi-Fi scan.
- * Owner: core. Contract: pd.h "Network". Behavior: docs/DESIGN.md, hotspot rules below.
+ * Owner: core. Contract: pd.h "Network". Behavior: hotspot rules below.
  *
  * Hotspot rules (ap_mode auto): on at once while the first-use setup is not done, or when no station
  * SSID is stored, or when the station has no IP after 15 s. Off again 30 s after the station gets an

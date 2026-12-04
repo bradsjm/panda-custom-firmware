@@ -4,7 +4,8 @@
  */
 /**
  * Panda PWR board constants: the output pins, their active levels, and the meter UART.
- * Source: docs/hardware-pwr.md#gpio-and-bus-pins (decoded from the stock 1.0.0.1 image). Output safety: products/pwr/DESIGN.md section 4.
+ * Source: docs/hardware-pwr.md#gpio-and-bus-pins (decoded from the stock 1.0.0.1 image). Output safety: both
+ * outputs start off (gap G2 in docs/hardware-pwr.md#open-gaps is still open).
  * Owner: PWR integration.
  */
 #pragma once

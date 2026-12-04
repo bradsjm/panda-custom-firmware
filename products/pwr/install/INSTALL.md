@@ -26,7 +26,7 @@ holds no binary file except the app image, and it has no USB files.
 whether the relay stays open during power-on, an EN reset, a software reset, a watchdog reset, and the boot ROM.
 The relay is an SRD-05VDC-SL-B with a 250 VAC contact. If any reset interval closes it, a connected load can
 switch on without command. G2 is the measurement of these intervals with the load disconnected. See
-`products/pwr/DESIGN.md`. Until G2 passes, run the PWR with no load only.
+gap G2 in [docs/hardware-pwr.md](../../docs/hardware-pwr.md#open-gaps). Until G2 passes, run the PWR with no load only.
 
 ## First install from stock
 
