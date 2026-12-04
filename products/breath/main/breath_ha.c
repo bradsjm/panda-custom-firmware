@@ -82,7 +82,6 @@ typedef struct {
     int max;                     /**< Number maximum when have_range is set. */
     bool have_range;             /**< True for a number entity. */
     bool has_state;              /**< True when the entity reads the state topic. */
-    bool restart;                /**< True when the command topic is /restart. */
     bool payload_press;          /**< True when command holds a button payload instead of a template. */
 } ha_entity_t;
 
@@ -94,87 +93,87 @@ static const char *const s_preset_options[] = {"pla", "petg", "custom"};
 /** Discovery entities: the stock set and the added heater entities of contract 9, in discovery order. */
 static const ha_entity_t k_entities[] = {
     {"chamber_temp", "sensor", "Chamber Temperature", "{{ value_json.chamber_temp }}", NULL, NULL, 0, "°C",
-     "temperature", "measurement", NULL, NULL, 0, 0, false, true, false, false},
+     "temperature", "measurement", NULL, NULL, 0, 0, false, true, false},
     {"work_on", "switch", "Work On", "{{ 'ON' if value_json.work_on else 'OFF' }}",
-     "{\"work_on\":\"{{ value }}\"}", NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, 0, false, true, false, false},
+     "{\"work_on\":\"{{ value }}\"}", NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, 0, false, true, false},
     {"mode", "select", "Working Mode", "{{ value_json.mode }}", "{\"mode\":\"{{ value }}\"}", s_mode_options, 3,
-     NULL, NULL, NULL, NULL, NULL, 0, 0, false, true, false, false},
+     NULL, NULL, NULL, NULL, NULL, 0, 0, false, true, false},
     {"filament_drying_mode", "select", "Filament Drying Mode", "{{ value_json.filament_drying_mode }}",
      "{\"filament_drying_mode\":\"{{ value }}\"}", s_preset_options, 3, NULL, NULL, NULL, NULL, NULL, 0, 0, false,
-     true, false, false},
+     true, false},
     {"target_temp", "number", "Target Temperature", "{{ value_json.target_temp }}",
      "{\"target_temp\":{{ value |int }}}", NULL, 0, "°C", "temperature", NULL, NULL, NULL, BREATH_TARGET_MIN_C,
-     BREATH_TARGET_MAX_C, true, true, false, false},
+     BREATH_TARGET_MAX_C, true, true, false},
     {"filter_temp", "number", "Filter Trigger Temperature", "{{ value_json.filter_temp }}",
      "{\"filter_temp\":{{ value |int }}}", NULL, 0, "°C", "temperature", NULL, NULL, NULL, BREATH_TRIGGER_MIN_C,
-     BREATH_TRIGGER_MAX_C, true, true, false, false},
+     BREATH_TRIGGER_MAX_C, true, true, false},
     {"heater_temp", "number", "Heater Trigger Temperature", "{{ value_json.heater_temp }}",
      "{\"heater_temp\":{{ value |int }}}", NULL, 0, "°C", "temperature", NULL, NULL, NULL, BREATH_TRIGGER_MIN_C,
-     BREATH_TRIGGER_MAX_C, true, true, false, false},
+     BREATH_TRIGGER_MAX_C, true, true, false},
     {"custom_temp", "number", "Custom Temperature", "{{ value_json.custom_temp }}",
      "{\"custom_temp\":{{ value |int }}}", NULL, 0, "°C", "temperature", NULL, NULL, NULL, BREATH_DRY_CUSTOM_MIN_C,
-     BREATH_DRY_CUSTOM_MAX_C, true, true, false, false},
+     BREATH_DRY_CUSTOM_MAX_C, true, true, false},
     {"custom_timer", "number", "Custom Timer", "{{ value_json.custom_timer }}",
      "{\"custom_timer\":{{ value |int }}}", NULL, 0, "h", NULL, NULL, NULL, NULL, BREATH_DRY_CUSTOM_MIN_H,
-     BREATH_DRY_CUSTOM_MAX_H, true, true, false, false},
+     BREATH_DRY_CUSTOM_MAX_H, true, true, false},
     {"drying_remaining_min", "sensor", "Drying Remaining Time", "{{ value_json.drying_remaining_min }}", NULL, NULL, 0,
-     "min", NULL, NULL, NULL, "mdi:timer-outline", 0, 0, false, true, false, false},
+     "min", NULL, NULL, NULL, "mdi:timer-outline", 0, 0, false, true, false},
     {"drying_running", "switch", "Drying Timer Running", "{{ 'ON' if value_json.drying_running else 'OFF' }}",
-     "{\"drying_running\":\"{{ value }}\"}", NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, 0, false, true, false, false},
+     "{\"drying_running\":\"{{ value }}\"}", NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, 0, false, true, false},
     {"printer_sn", "sensor", "Printer SN", "{{ value_json.printer_sn }}", NULL, NULL, 0, NULL, NULL, NULL,
-     "diagnostic", NULL, 0, 0, false, true, false, false},
+     "diagnostic", NULL, 0, 0, false, true, false},
     {"printer_bind", "sensor", "Printer Bind Status", "{{ value_json.printer_bind }}", NULL, NULL, 0, NULL, NULL,
-     NULL, "diagnostic", NULL, 0, 0, false, true, false, false},
+     NULL, "diagnostic", NULL, 0, 0, false, true, false},
     {"printer_ip", "sensor", "Printer IP", "{{ value_json.printer_ip }}", NULL, NULL, 0, NULL, NULL, NULL,
-     "diagnostic", NULL, 0, 0, false, true, false, false},
+     "diagnostic", NULL, 0, 0, false, true, false},
     {"printer_name", "sensor", "Printer Name", "{{ value_json.printer_name }}", NULL, NULL, 0, NULL, NULL, NULL,
-     "diagnostic", NULL, 0, 0, false, true, false, false},
+     "diagnostic", NULL, 0, 0, false, true, false},
     {"element_temp", "sensor", "Element temperature", "{{ value_json.heater.element.c }}", NULL, NULL, 0, "°C",
-     "temperature", "measurement", NULL, NULL, 0, 0, false, true, false, false},
+     "temperature", "measurement", NULL, NULL, 0, 0, false, true, false},
     {"effective_target", "sensor", "Effective chamber target", "{{ value_json.heater.target.eff_c }}", NULL, NULL, 0,
-     "°C", "temperature", NULL, NULL, NULL, 0, 0, false, true, false, false},
+     "°C", "temperature", NULL, NULL, NULL, 0, 0, false, true, false},
     {"operating_state", "sensor", "Operating state", "{{ value_json.heater.op }}", NULL, NULL, 0, NULL, NULL, NULL,
-     NULL, "mdi:state-machine", 0, 0, false, true, false, false},
+     NULL, "mdi:state-machine", 0, 0, false, true, false},
     {"inhibit_reason", "sensor", "Inhibit reason", "{{ value_json.heater.inhibit or 'none' }}", NULL, NULL, 0, NULL,
-     NULL, NULL, NULL, "mdi:alert-circle-outline", 0, 0, false, true, false, false},
+     NULL, NULL, NULL, "mdi:alert-circle-outline", 0, 0, false, true, false},
     {"active_material", "sensor", "Active material", "{{ value_json.heater.material.name }}", NULL, NULL, 0, NULL,
-     NULL, NULL, NULL, "mdi:filament", 0, 0, false, true, false, false},
+     NULL, NULL, NULL, "mdi:filament", 0, 0, false, true, false},
     {"material_class", "sensor", "Material class", "{{ value_json.heater.material.cls }}", NULL, NULL, 0, NULL, NULL,
-     NULL, NULL, NULL, 0, 0, false, true, false, false},
+     NULL, NULL, NULL, 0, 0, false, true, false},
     {"filter_used", "sensor", "Filter used hours", "{{ value_json.heater.filter.used_h }}", NULL, NULL, 0, "h", NULL,
-     "measurement", NULL, NULL, 0, 0, false, true, false, false},
+     "measurement", NULL, NULL, 0, 0, false, true, false},
     {"filter_left", "sensor", "Filter remaining hours", "{{ value_json.heater.filter.left_h }}", NULL, NULL, 0, "h",
-     NULL, "measurement", NULL, NULL, 0, 0, false, true, false, false},
+     NULL, "measurement", NULL, NULL, 0, 0, false, true, false},
     {"purge_left", "sensor", "Purge time remaining", "{{ value_json.heater.purge_left_s }}", NULL, NULL, 0, "s", NULL,
-     NULL, NULL, NULL, 0, 0, false, true, false, false},
+     NULL, NULL, NULL, 0, 0, false, true, false},
     {"latest_fault", "sensor", "Latest fault", "{{ value_json.heater.fault.code or 'none' }}", NULL, NULL, 0, NULL,
-     NULL, NULL, NULL, "mdi:alert", 0, 0, false, true, false, false},
+     NULL, NULL, NULL, "mdi:alert", 0, 0, false, true, false},
     {"heater_active", "binary_sensor", "Heater active", "{{ 'ON' if value_json.heater.heater_on else 'OFF' }}", NULL,
-     NULL, 0, NULL, NULL, NULL, NULL, "mdi:radiator", 0, 0, false, true, false, false},
+     NULL, 0, NULL, NULL, NULL, NULL, "mdi:radiator", 0, 0, false, true, false},
     {"blower_active", "binary_sensor", "Blower active", "{{ 'ON' if value_json.heater.blower_on else 'OFF' }}", NULL,
-     NULL, 0, NULL, NULL, NULL, NULL, "mdi:fan", 0, 0, false, true, false, false},
+     NULL, 0, NULL, NULL, NULL, NULL, "mdi:fan", 0, 0, false, true, false},
     {"filter_due", "binary_sensor", "Filter replacement due",
      "{{ 'ON' if value_json.heater.filter.due else 'OFF' }}", NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, 0, 0, false,
-     true, false, false},
+     true, false},
     {"heater_fault", "binary_sensor", "Heater fault",
      "{{ 'ON' if value_json.heater.fault.code is not none else 'OFF' }}", NULL, NULL, 0, NULL, "problem", NULL, NULL,
-     NULL, 0, 0, false, true, false, false},
+     NULL, 0, 0, false, true, false},
     {"printer_link_problem", "binary_sensor", "Printer link problem",
      "{{ 'ON' if value_json.printer.link != 'live' else 'OFF' }}", NULL, NULL, 0, NULL, "problem", NULL, NULL, NULL, 0,
-     0, false, true, false, false},
+     0, false, true, false},
     {"sensor_problem", "binary_sensor", "Sensor problem",
      "{{ 'ON' if not (value_json.heater.chamber.valid and value_json.heater.element.valid) else 'OFF' }}", NULL, NULL,
-     0, NULL, "problem", NULL, NULL, NULL, 0, 0, false, true, false, false},
+     0, NULL, "problem", NULL, NULL, NULL, 0, 0, false, true, false},
     {"persist_problem", "binary_sensor", "Persistence problem",
      "{{ 'ON' if not value_json.heater.filter.persist_ok else 'OFF' }}", NULL, NULL, 0, NULL, "problem", NULL, NULL,
-     NULL, 0, 0, false, true, false, false},
+     NULL, 0, 0, false, true, false},
     {"filter_life", "number", "Filter life", "{{ value_json.filter_life_h }}",
      "{\"filter_life_h\":{{ value |int }}}", NULL, 0, "h", NULL, NULL, NULL, NULL, BREATH_FILTER_LIFE_MIN_H,
-     BREATH_FILTER_LIFE_MAX_H, true, true, false, false},
+     BREATH_FILTER_LIFE_MAX_H, true, true, false},
     {"purge_duration", "number", "Purge duration", "{{ value_json.purge_s }}", "{\"purge_s\":{{ value |int }}}", NULL,
-     0, "s", NULL, NULL, NULL, NULL, BREATH_PURGE_MIN_S, BREATH_PURGE_MAX_S, true, true, false, false},
+     0, "s", NULL, NULL, NULL, NULL, BREATH_PURGE_MIN_S, BREATH_PURGE_MAX_S, true, true, false},
     {"filter_reset", "button", "Reset filter", NULL, "{\"filter_reset\":true}", NULL, 0, NULL, NULL, NULL, "config",
-     NULL, 0, 0, false, false, false, true},
+     NULL, 0, 0, false, false, true},
 };
 
 /** Adds one select option list and reports success. */
@@ -214,7 +213,7 @@ static bool build_entity_json(cJSON *root, const ha_entity_t *entity, const char
     }
     if (entity->command != NULL) {
         char topic[96]; /* Command topic. */
-        snprintf(topic, sizeof(topic), "%s/%s", base, entity->restart ? "restart" : "command");
+        snprintf(topic, sizeof(topic), "%s/command", base);
         if (!pd_ha_add_str(root, "command_topic", topic)) {
             return false;
         }
@@ -423,9 +422,4 @@ const char *pd_ext_ha_topic(size_t index)
         return "/command";
     }
     return NULL;
-}
-
-esp_err_t breath_ha_start(void)
-{
-    return ESP_OK; /* The shared publisher owns the transport. */
 }
