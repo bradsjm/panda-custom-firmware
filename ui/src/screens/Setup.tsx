@@ -10,23 +10,25 @@ import { t } from '../i18n';
 import { SETUP_STEPS as STEPS, bound, cfg, screen, setupStep, st } from '../store';
 import { cmd, get, saveCfg } from '../api/http';
 import {
-  chevronRight, lightbulb, loaderCircle, pencil, printer, radioReceiver, refreshCw, search, wifi,
+  lightbulb, loaderCircle, pencil, printer, radioReceiver, refreshCw, search, wifi,
 } from '../icons';
 import { Icon } from '../parts/Icon';
 import { Checks } from '../parts/Note';
 import { PasswordInput } from '../parts/PasswordInput';
 import { PrinterAddress, ipError } from '../parts/PrinterAddress';
-import { SetupWizard, setupGo, type WizardNav, type WizardStep } from '../parts/SetupWizard';
+import {
+  SetupWizard, SumRow, linkResultTone, setupGo, wifiResult, type SumResult, type WizardNav, type WizardStep,
+} from '../parts/SetupWizard';
 import { SourcePicker } from '../parts/SourcePicker';
 import { HostLink } from '../parts/HostLink';
 import { joinFormOpen } from '../parts/WifiPicker';
 import { Automation } from '../parts/Automation';
 import { checkHa } from '../lib/haCheck';
 import { connText, linkWord } from '../lib/conn';
-import { haErrText, wifiErrText } from '../lib/fwError';
+import { haErrText } from '../lib/fwError';
 import { modelName } from '../lib/format';
 import { toast } from '../parts/Toast';
-import type { FoundPrinter, Link, PrinterScan, Source } from '../api/types';
+import type { FoundPrinter, PrinterScan, Source } from '../api/types';
 
 /* The setup state that must live while the user is on another tab. */
 const suSrc = signal<Source | ''>('');
@@ -118,21 +120,6 @@ function pickSrc(v: Source): void {
   });
 }
 
-/* A status dot tone from the status semantics: ok is a confirmed good outcome, warn is incomplete, bad is failed. */
-type Tone = 'ok' | 'warn' | 'bad';
-
-/* One summary row of step 4: its dot tone and its plain result. */
-interface SumRow {
-  tone: Tone;
-  text: string;
-}
-
-/* Returns the dot tone of a printer link: live is ok, a lost link or a refused code is bad, and a link on its way is warn. */
-function linkTone(l: Link): Tone {
-  if (l === 'live') return 'ok';
-  return l === 'offline' || l === 'stale' || l === 'auth_failed' ? 'bad' : 'warn';
-}
-
 /* Searches for printers with SSDP and lists them. */
 async function findPrinters(): Promise<void> {
   /* j: the search answer. */
@@ -192,9 +179,11 @@ export function Setup(): JSX.Element | null {
     if (c.source === 'bambu' && bound.value && pr.link === 'live' && (!pr.serial || pr.serial === c.printer.serial)) suCodeNew.value = false;
   }, [st.value, cfg.value, bound.value, suBindBusy.value, suCodeNew.value]);
   if (!c || !s) return null;
-  /* W: the Wi-Fi state; wifiOk: the light bar is on the configured network, the only Wi-Fi result that offers Next. */
+  /* W: the Wi-Fi state; wifiRow: the step 4 Wi-Fi result; wifiOk: the light bar is on the configured network, the only Wi-Fi result
+   * that offers Next. */
   const W = s.wifi;
-  const wifiOk = W.connected && !!c.wifi.ssid && W.ssid === c.wifi.ssid;
+  const wifiRow = wifiResult(W, c.wifi.ssid);
+  const wifiOk = wifiRow.tone === 'ok';
   /* P: the printer state; live: the saved Bambu source has a live link to the bound printer. */
   const P = s.printer;
   const live = c.source === 'bambu' && bound.value && P.link === 'live' && (!P.serial || P.serial === c.printer.serial);
@@ -222,8 +211,8 @@ export function Setup(): JSX.Element | null {
   const name = c.printer.name || t('your_printer');
   /* refused: the printer refused the saved access code, in a bind wait or on the saved Bambu link. */
   const refused = suCodeRefused.value || (c.source === 'bambu' && P.link === 'auth_failed');
-  /* refusedStop: the saved printer has no live link because it refused the access code. Step 3 then offers to continue without a
-   * connection only as a text link under the What to check list; a timeout or an offline link keeps the secondary navigation button. */
+  /* refusedStop: the saved printer has no live link because it refused the access code, so the closed bind form shows the What to
+   * check list. */
   const refusedStop = noLink && refused;
   /* codeKeep: the bind form targets the saved printer, which has a saved access code that was in the settings before this page session
    * or that a live link proved, and that was not refused. An empty code field then keeps that code. During and after the first Connect,
@@ -234,11 +223,6 @@ export function Setup(): JSX.Element | null {
   const inForm = suSrc.value === 'bambu' && suBindOpen.value && !suBindBusy.value;
   /* errHere: the code error line shows the refusal, so the help sits under the access code field; otherwise it sits under the status line. */
   const errHere = inForm && refused && !!suCodeErr.value;
-  /* noLinkLink: the quiet text link that continues without a connection after a refusal. It ends the bind form, or the refusal panel
-   * when the bind form is closed, so the retry with a new access code stays the main path. */
-  const noLinkLink = refusedStop
-    ? <p class="lnkrow"><button type="button" class="lnk" id="suNoLink" onClick={() => setupGo(4)}>{t('su_nolink')}</button></p>
-    : null;
   /* bindHelp: the magenta hint and, after a refusal, the What to check disclosure, or null when neither applies. */
   const bindHelp = inForm && (magenta || refused)
     ? (
@@ -255,15 +239,8 @@ export function Setup(): JSX.Element | null {
     /* A relay phase uses the title of the Status screen Connection row. */
     return t('sum_bambu_phase', name, connText(P, bound.value, P.ip || c.printer.ip, 'status').pre);
   })();
-  /* wifiRow: the step 4 Wi-Fi result. The firmware sends its join error in English, so the row shows the localized text. */
-  const wifiRow = ((): SumRow => {
-    if (wifiOk) return { tone: 'ok', text: W.ssid };
-    if (!c.wifi.ssid) return { tone: 'warn', text: t('wifi_none') };
-    if (!W.error) return { tone: 'warn', text: t('sum_wifi_wait', c.wifi.ssid) };
-    return { tone: 'bad', text: t('sum_wifi_bad', c.wifi.ssid, wifiErrText(W.error)) };
-  })();
   /* srcRow: the step 4 printer data result: the source, the bound printer, and the link state. */
-  const srcRow = ((): SumRow => {
+  const srcRow = ((): SumResult => {
     if (c.source === 'none') return { tone: 'ok', text: t('sum_none') };
     if (c.source === 'ddp') return { tone: 'ok', text: t('sum_ddp') };
     if (c.source === 'ha') {
@@ -271,17 +248,17 @@ export function Setup(): JSX.Element | null {
         return { tone: s.ha.error ? 'bad' : 'warn', text: t('sum_bambu_phase', t('sum_ha'), s.ha.error ? haErrText(s.ha.error) : t('l_connecting')) };
       }
       if (P.link === 'live') return { tone: 'ok', text: t('sum_ha') };
-      return { tone: linkTone(P.link), text: t('sum_bambu_phase', t('sum_ha'), P.link === 'offline' ? t('lh_offline') : linkWord(P, P.link, false)) };
+      return { tone: linkResultTone(P.link), text: t('sum_bambu_phase', t('sum_ha'), P.link === 'offline' ? t('lh_offline') : linkWord(P, P.link, false)) };
     }
     if (!bound.value) return { tone: 'warn', text: t('sum_nobind') };
     if (live) return { tone: 'ok', text: sumBambu };
     if (P.link === 'auth_failed') return { tone: 'bad', text: t('sum_bambu_phase', name, t('sum_code_bad')) };
     /* A live link of another printer is not a result for the bound printer yet. */
-    return { tone: P.link === 'live' ? 'warn' : linkTone(P.link), text: t('sum_bambu_phase', name, linkWord(P, P.link, true)) };
+    return { tone: P.link === 'live' ? 'warn' : linkResultTone(P.link), text: t('sum_bambu_phase', name, linkWord(P, P.link, true)) };
   })();
   /* done: every step 4 row succeeded, so the title says that setup is complete. */
   const done = wifiRow.tone === 'ok' && srcRow.tone === 'ok';
-  /* failed: a step 4 row failed, so its Fix connection leads and Go to status turns into a text link. A row that is only incomplete,
+  /* failed: a step 4 row failed, so its Fix connection leads and the finish turns into a text link. A row that is only incomplete,
    * such as a skipped Wi-Fi, keeps the primary finish button. */
   const failed = wifiRow.tone === 'bad' || srcRow.tone === 'bad';
   /* toLights: the complete setup lead points to the Lights page, as it does for a printer source and for no source, so the step 4
@@ -300,24 +277,6 @@ export function Setup(): JSX.Element | null {
     suNextBusy.value = false;
     suFinishTo.value = '';
   };
-  /* sumRow: one step 4 row with its icon, label, dot, result, and a button back to its step. A failed row gets the primary fix
-   * action and its result in --bad-text; the fail class lets that wider button wrap below the text on a narrow screen. A row that
-   * is not failed keeps the small Change button on the label line, so the result text wraps instead of the button. */
-  const sumRow = (id: string, icon: string, label: string, row: SumRow, back: number): JSX.Element => (
-    <div class={`row sumrow${row.tone === 'bad' ? ' fail' : ''}`}>
-      <Icon i={icon} />
-      {/* The label is bold like every other row title. */}
-      <div class="grow" id={`${id}T`}><b>{label}</b><small class={row.tone === 'bad' ? 'sumbad' : undefined} id={id}>{row.text}</small></div>
-      <span class={`dot ${row.tone}`} aria-hidden="true" />
-      {row.tone === 'ok'
-        ? null
-        : (
-          <button class={row.tone === 'bad' ? 'btn primary' : 'btn sm'} type="button" aria-describedby={`${id}T`} onClick={() => setupGo(back)}>
-            {t(row.tone === 'bad' ? 'su_fix' : 'change')}
-          </button>
-        )}
-    </div>
-  );
   /* pick: selects a search result, or the manual fields for null. */
   const pick = (i: number | null): void => {
     suPicked.value = i === null ? null : suFound.value?.[i] ?? null;
@@ -335,20 +294,13 @@ export function Setup(): JSX.Element | null {
       suIpErr.value = '';
     }
   };
-  /* nav: the navigation of one setup step. The light rules: step 2 offers Set up Wi-Fi later and hides Next without the configured
-   * network, step 3 saves the source of a formless choice, step 4 finishes setup, and a failed summary makes its finish a text
-   * link. */
+  /* nav: the navigation of one setup step. The light rules: step 2 offers Continue without Wi-Fi and hides Next without the
+   * configured network, step 3 offers Continue without a connection while the saved printer has no live link and saves the source
+   * of a formless choice, step 4 finishes setup, and a failed summary makes its finish a text link. */
   const nav = (n: number): WizardNav => {
     if (n === 2) {
       return {
-        hint: wifiOk ? null : <p class="hint navhint" id="suSkipH">{t('su_wifi_later_h')}</p>,
-        extra: wifiOk
-          ? null
-          : (
-            <button class="btn" type="button" id="suSkip" aria-describedby="suSkipH" onClick={() => setupGo(3)}>
-              <span>{t('su_wifi_later')}</span><Icon i={chevronRight} />
-            </button>
-          ),
+        skip: wifiOk ? undefined : { id: 'suSkip', label: t('su_skip_wifi'), hint: t('su_wifi_later_h'), onClick: () => setupGo(3) },
         next: {
           label: t('next'),
           hidden: !wifiOk,
@@ -360,13 +312,7 @@ export function Setup(): JSX.Element | null {
     }
     if (n === 3) {
       return {
-        extra: noLink && !refusedStop
-          ? (
-            <button class="btn" type="button" id="suNoLink" onClick={() => setupGo(4)}>
-              <span>{t('su_nolink')}</span><Icon i={chevronRight} />
-            </button>
-          )
-          : null,
+        skip: noLink ? { id: 'suNoLink', label: t('su_nolink'), onClick: () => setupGo(4) } : undefined,
         next: {
           label: t('next'),
           hidden: !ok3,
@@ -396,20 +342,13 @@ export function Setup(): JSX.Element | null {
               <span>{suFinishTo.value === 'status' ? t('saving') : t('finish')}</span>
             </button>
           )
-          : failed
-            ? (
-              <p class="lnkrow">
-                <button class="lnk" type="button" id="suStatus" disabled={suNextBusy.value} onClick={() => finish('status')}>
-                  {suFinishTo.value === 'status' ? t('saving') : t('finish')}
-                </button>
-              </p>
-            )
-            : null,
+          : null,
         next: {
-          label: suNextBusy.value && suFinishTo.value !== 'status'
+          /* Without Go to Lights the forward button is the status finish, so it shows the saving text of that save too. */
+          label: suNextBusy.value && (!toLights || suFinishTo.value !== 'status')
             ? t('saving')
             : !toLights ? t('finish') : c.source === 'none' ? t('su_go_lights') : t('su_pick_theme'),
-          hidden: failed,
+          link: failed,
           primary: true,
           disabled: suNextBusy.value,
           onClick: () => finish(toLights ? 'lights' : 'status'),
@@ -630,16 +569,14 @@ export function Setup(): JSX.Element | null {
                 {suBindSec.value !== null ? <span class="msg secs" id="bindSecs" aria-hidden="true">{t('wait_secs', suBindSec.value, BIND_S)}</span> : null}
               </div>
               {errHere ? null : bindHelp}
-              {inForm ? noLinkLink : null}
             </form>
-            {/* With the bind form closed, the magenta hint sits under the found printers. After a refusal, a panel with the checks and the
-              * text link that continues without a connection follows it. */}
+            {/* With the bind form closed, the magenta hint sits under the found printers. After a refusal, a panel with the checks
+              * follows it. */}
             {suBindOpen.value ? null : magentaHint}
             {!suBindOpen.value && refusedStop
               ? (
                 <div class="panel" id="suRefused" style={{ 'margin-top': '12px' }}>
                   <Checks items={[t('chk_code_new'), t('chk_lan')]} />
-                  {noLinkLink}
                 </div>
               )
               : null}
@@ -822,8 +759,8 @@ export function Setup(): JSX.Element | null {
       body: (
         <>
           <div class="panel">
-            {sumRow('sumWifi', wifi, t('wifi'), wifiRow, 2)}
-            {sumRow('sumSrc', printer, t('su_sum_src'), srcRow, 3)}
+            <SumRow id="sumWifi" icon={wifi} label={t('wifi')} row={wifiRow} step={2} />
+            <SumRow id="sumSrc" icon={printer} label={t('su_sum_src')} row={srcRow} step={3} />
           </div>
           {magentaHint}
           <p class="msg bad" id="finishMsg" role="alert" style={{ 'margin-top': '12px' }}>{suFinishMsg.value}</p>
@@ -842,7 +779,6 @@ export function Setup(): JSX.Element | null {
       wifiMounted={suBuilt.value}
       nextId="suNext"
       backId="suBack"
-      navEnd
       nav={nav}
       steps={steps}
     />

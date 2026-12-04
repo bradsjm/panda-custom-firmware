@@ -321,8 +321,13 @@ export const en = {
   su1_title: 'Choose a language',
   su2_title: 'Join your Wi-Fi',
   /* The step 2 button that continues without a joined network. */
-  /* The consequence of setup without a joined network. It shows near the Set up Wi-Fi later button. */
-  /* The consequence hint on a ring product. */
+  su_skip_wifi: 'Continue without Wi-Fi',
+  /* The consequence of setup without a joined network. It describes the Continue without Wi-Fi button. */
+  su_wifi_later_h: 'Without Wi-Fi the light bar cannot reach the printer or Home Assistant.',
+  /* The consequence hint on a ring, power, and heater product. */
+  su_wifi_later_h_ring: 'Without Wi-Fi the device cannot reach the printer or Home Assistant.',
+  su_wifi_later_h_power: 'Without Wi-Fi the device cannot reach Home Assistant.',
+  su_wifi_later_h_heater: 'Without Wi-Fi the device cannot reach the printer or Home Assistant.',
   pr_scanning: 'Looking for printers…',
   pr_none_found: 'No printer responded',
   pr_none_found_h: 'Check that the printer is on and on the same Wi-Fi, then search again or enter the details manually.',
@@ -338,10 +343,18 @@ export const en = {
   ha_line_bad: 'Can\'t reach the MQTT broker: {0}.',
   /* The checks under a broker failure in setup step 3. */
   su4_title: 'Setup complete',
+  /* The finish step title and lead while a summary row is not complete. */
+  su4_title_bad: 'Setup not complete',
+  sum_lead_bad: 'Fix a failed item now, or fix it later on the Settings page.',
   su4_open: 'Device address:',
+  /* The finish summary results: a Wi-Fi that did not join, and a name with its state. */
+  sum_wifi_bad: 'Not joined to {0}: {1}',
+  sum_wifi_wait: 'Not joined to {0}',
+  sum_bambu_phase: '{0} · {1}',
   /* The step 4 primary button after a complete setup with a printer source. It opens the theme cards on the Lights page. */
   /* The step 4 primary button after a complete setup with no data source. It opens the Lights page. */
   /* The primary action of a failed row in the step 4 summary. */
+  su_fix: 'Fix connection',
   /* Firmware error texts, which the firmware sends in English only. */
   fw_join_code: 'Could not join (code {0})',
   fw_wifi_no_net: 'Network not found',
@@ -752,9 +765,6 @@ export const en = {
       su1_lead: 'Setup requires the Wi-Fi password and, for a direct printer connection, the printer access code. The access code is on the printer screen, in Settings on the network (WLAN) page.',
       su2_lead: 'Pick the network your printer uses. The light bar works with 2.4 GHz networks only.',
       su2_lead_ring: 'Pick the network your printer uses. The device works with 2.4 GHz networks only.',
-      su_wifi_later: 'Set up Wi-Fi later',
-      su_wifi_later_h: 'Without Wi-Fi the light bar cannot reach the printer or Home Assistant.',
-      su_wifi_later_h_ring: 'Without Wi-Fi the device cannot reach the printer or Home Assistant.',
       su_found: 'Printers on your Wi-Fi',
       pr_scanning_h: 'Takes about 6 s.',
       pr_serial_ph: '15 characters, on the back label',
@@ -783,15 +793,11 @@ export const en = {
       su_ddp_t: 'The bar shows colors from a DDP sender',
       su_ddp_t_ring: 'The ring shows colors from a DDP sender',
       su_ddp_p: 'The Settings page shows what to enter in WLED. Set the light between streams on the Lights page.',
-      su4_title_bad: 'Setup not complete',
       su_pick_theme: 'Pick a theme',
       su_go_lights: 'Go to Lights',
       su_sum_src: 'Light data source',
       sum_bambu_any: '{0}, through another Panda device',
-      sum_bambu_phase: '{0} · {1}',
       sum_nobind: 'No printer yet',
-      sum_wifi_bad: 'Not joined to {0}: {1}',
-      sum_wifi_wait: 'Not joined to {0}',
       sum_ha: 'Through Home Assistant',
       sum_none: 'None, custom color or music',
       sum_none_noaudio: 'None, custom color',
@@ -802,8 +808,6 @@ export const en = {
       sum_lead_none_ring: 'The ring shows the custom color. Set it on the Lights page.',
       sum_lead_ddp: 'The light bar shows colors from a DDP sender, and the custom color between streams.',
       sum_lead_ddp_ring: 'The ring shows colors from a DDP sender, and the custom color between streams.',
-      sum_lead_bad: 'Fix a failed item now, or fix it later on the Settings page.',
-      su_fix: 'Fix connection',
       fw_ha_conn: 'Broker connection failed',
       fw_ha_login: 'Broker refused login',
       fw_ha_client: 'Broker refused the client id',
@@ -949,6 +953,7 @@ export const en = {
       ps_ha_lead: 'Optional. Home Assistant switches the outputs and reads the meter over MQTT.',
       ps_ha_ok: 'Connected to the broker.',
       ps_ha_later: 'Correct the fields, or skip and set up Home Assistant later.',
+      ps_skip_ha: 'Continue without Home Assistant',
       ps_ha_off: 'Off',
       ps_ha_wait: 'On, not connected',
       cd_dur_e: 'Countdown duration',
@@ -1248,7 +1253,6 @@ export const en = {
       cf_factory_reset_p_heater: 'This erases the Wi-Fi, printer, heater, and Home Assistant settings of this firmware. Filter usage, fault history, and the stock firmware settings stay. The device then restarts its hotspot for a new setup.',
       hsu_pr_lead: 'Auto uses the bed temperature, print state, and material from a Bambu Lab printer.',
       hsu_pr_skip: 'Continue without a printer',
-      hsu_sum_title: 'Setup saved',
       hsu_auto_ok: 'Follows the printer',
       hsu_auto_wait: 'Waits for a printer. On and Dry work now.',
       ha_n_off_p_heater: 'Optional. Connect to control the heater and read its state from Home Assistant.',

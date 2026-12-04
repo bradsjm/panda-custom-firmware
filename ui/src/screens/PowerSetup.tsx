@@ -15,10 +15,10 @@ import { HostLink } from '../parts/HostLink';
 import { Icon } from '../parts/Icon';
 import { Checks } from '../parts/Note';
 import { PasswordInput } from '../parts/PasswordInput';
-import { SetupWizard, setupGo, type WizardNav, type WizardStep } from '../parts/SetupWizard';
+import { SetupWizard, SumRow, setupGo, wifiResult, type SumResult, type WizardNav, type WizardStep } from '../parts/SetupWizard';
 
 /* The setup state that must live while the user is on another tab: the typed broker fields, their edited flag, the busy flags,
- * the broker result line, the saved flags, and the finish error. */
+ * the broker result line, and the finish error. */
 const host = signal('');
 const port = signal('');
 const user = signal('');
@@ -31,7 +31,6 @@ const haWait = signal<{ n: number; of: number } | null>(null);
 /* The broker host and port field errors, shown under their fields. */
 const hostErr = signal('');
 const portErr = signal('');
-const wifiSaved = signal(false);
 const finBusy = signal(false);
 const finMsg = signal('');
 
@@ -94,18 +93,30 @@ export function PowerSetup(): JSX.Element | null {
     user.value = c.ha.user;
   }, [c]);
   if (!c || !s) return null;
-  /* W: the Wi-Fi state; haText: the broker summary. */
+  /* W: the Wi-Fi state; wifiRow: the finish Wi-Fi result; broker: the saved broker address. */
   const W = s.wifi;
-  const haText = !c.ha.enabled ? t('ps_ha_off') : s.ha.connected ? t('ha_n_ok_t', `${c.ha.host}:${c.ha.port}`) : t('ps_ha_wait');
-  /* nav: the navigation of one setup step. The power rules label the forward button skip on an unconfigured Wi-Fi step and on a
-   * broker step without a connection, label the finish step ps_finish, and save setup_done on the finish step. */
+  const wifiRow = wifiResult(W, c.wifi.ssid);
+  const broker = `${c.ha.host}:${c.ha.port}`;
+  /* haRow: the finish broker result: off when Home Assistant is off, because the step is optional; ok while connected; bad with the
+   * broker error, which the firmware sends in English, as the Connect result line shows it; warn while it connects. */
+  const haRow: SumResult = !c.ha.enabled ? { tone: 'off', text: t('ps_ha_off') }
+    : s.ha.connected ? { tone: 'ok', text: t('ha_n_ok_t', broker) }
+      : s.ha.error ? { tone: 'bad', text: t('sum_bambu_phase', broker, s.ha.error.replace(/\.$/, '')) }
+        : { tone: 'warn', text: t('ps_ha_wait') };
+  /* done: no finish row is incomplete or failed; failed: a finish row failed, so its Fix connection leads and Finish turns into a
+   * text link. */
+  const done = [wifiRow, haRow].every(r => r.tone === 'ok' || r.tone === 'off');
+  const failed = wifiRow.tone === 'bad' || haRow.tone === 'bad';
+  /* nav: the navigation of one setup step. The power rules hide Next and offer Continue without Wi-Fi or Continue without Home
+   * Assistant while that step is incomplete, label the finish step ps_finish, and save setup_done on the finish step. */
   const nav = (n: number): WizardNav => ({
+    skip: n === 2 && wifiRow.tone !== 'ok' ? { id: 'psSkipWifi', label: t('su_skip_wifi'), hint: t('su_wifi_later_h'), onClick: () => setupGo(3) }
+      : n === 3 && !s.ha.connected ? { id: 'psSkipHa', label: t('ps_skip_ha'), onClick: () => setupGo(4) }
+        : undefined,
     next: {
-      label: finBusy.value
-        ? t('saving')
-        : n === STEPS
-          ? t('ps_finish')
-          : (n === 2 && !W.configured && !wifiSaved.value) || (n === 3 && !s.ha.connected) ? t('skip') : t('next'),
+      label: finBusy.value ? t('saving') : n === STEPS ? t('ps_finish') : t('next'),
+      hidden: (n === 2 && wifiRow.tone !== 'ok') || (n === 3 && !s.ha.connected),
+      link: n === STEPS && failed,
       primary: true,
       disabled: finBusy.value,
       onClick: async () => {
@@ -215,12 +226,15 @@ export function PowerSetup(): JSX.Element | null {
       ),
     },
     {
-      heading: { title: t('su4_title'), lead: <>{t('su4_open')} <HostLink />{W.connected && W.ip ? <> · <a class="mono" href={`http://${W.ip}/`}>{`http://${W.ip}/`}</a></> : null}</> },
+      heading: {
+        title: t(done ? 'su4_title' : 'su4_title_bad'),
+        lead: <>{failed ? <>{t('sum_lead_bad')} </> : null}{t('su4_open')} <HostLink />{W.connected && W.ip ? <> · <a class="mono" href={`http://${W.ip}/`}>{`http://${W.ip}/`}</a></> : null}</>,
+      },
       body: (
         <>
           <div class="panel">
-            <div class="row"><Icon i={wifi} /><div class="grow">{t('wifi')}</div><span class="val">{W.connected ? W.ssid : c.wifi.ssid || t('wifi_none')}</span></div>
-            <div class="row"><Icon i={house} /><div class="grow">{t('nav_ha')}</div><span class="val">{haText}</span></div>
+            <SumRow id="psSumWifi" icon={wifi} label={t('wifi')} row={wifiRow} step={2} />
+            <SumRow id="psSumHa" icon={house} label={t('nav_ha')} row={haRow} step={3} />
           </div>
           {W.ap_on && W.connected
             ? (
@@ -242,7 +256,6 @@ export function PowerSetup(): JSX.Element | null {
       language={{ titleId: 'h-psetup', title: t('su1_title') }}
       wifi={{ title: t('su2_title'), lead: t('ps_wifi_lead') }}
       wifiMounted={screen.value === 'setup'}
-      onJoined={() => (wifiSaved.value = true)}
       nextId="psNext"
       nav={nav}
       steps={steps}

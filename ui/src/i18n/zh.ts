@@ -314,8 +314,13 @@ export const zh: Partial<Record<Key, string>> = {
   su1_title: '选择语言',
   su2_title: '加入你的 Wi-Fi',
   /* The step 2 button that continues without a joined network. */
+  su_skip_wifi: '不连接 Wi-Fi，继续',
   /* The consequence of setup without a joined network. */
-  /* The consequence hint on a ring product. */
+  su_wifi_later_h: '没有 Wi-Fi，灯条无法连接打印机或 Home Assistant。',
+  /* The consequence hint on a ring, power, and heater product. */
+  su_wifi_later_h_ring: '没有 Wi-Fi，设备无法连接打印机或 Home Assistant。',
+  su_wifi_later_h_power: '没有 Wi-Fi，设备无法连接 Home Assistant。',
+  su_wifi_later_h_heater: '没有 Wi-Fi，设备无法连接打印机或 Home Assistant。',
   pr_scanning: '正在查找打印机…',
   pr_none_found: '没有打印机响应',
   pr_none_found_h: '请确认打印机已开机并在同一 Wi-Fi，然后重新搜索或手动输入信息。',
@@ -331,10 +336,16 @@ export const zh: Partial<Record<Key, string>> = {
   ha_line_bad: '无法连接 MQTT 代理：{0}。',
   /* The checks under a broker failure in setup step 3. */
   su4_title: '设置完成',
+  su4_title_bad: '设置未完成',
+  sum_lead_bad: '可立即修复失败的项目，或稍后在设置页面修复。',
   su4_open: '设备地址：',
+  sum_wifi_bad: '未加入 {0}：{1}',
+  sum_wifi_wait: '未加入 {0}',
+  sum_bambu_phase: '{0} · {1}',
   /* The step 4 primary button after a complete setup with a printer source. */
   /* The step 4 primary button after a complete setup with no data source. */
   /* The primary action of a failed row in the step 4 summary. */
+  su_fix: '修复连接',
   /* Firmware error texts, which the firmware sends in English only. */
   fw_join_code: '无法加入（代码 {0}）',
   fw_wifi_no_net: '未找到网络',
@@ -744,9 +755,6 @@ export const zh: Partial<Record<Key, string>> = {
       su1_lead: '设置需要 Wi-Fi 密码；直接连接打印机时还需要打印机访问码。访问码在打印机屏幕上：打开设置，然后进入网络 (WLAN) 页面。',
       su2_lead: '选择打印机使用的网络。灯条只支持 2.4 GHz 网络。',
       su2_lead_ring: '选择打印机使用的网络。设备只支持 2.4 GHz 网络。',
-      su_wifi_later: '稍后设置 Wi-Fi',
-      su_wifi_later_h: '没有 Wi-Fi，灯条无法连接打印机或 Home Assistant。',
-      su_wifi_later_h_ring: '没有 Wi-Fi，设备无法连接打印机或 Home Assistant。',
       su_found: 'Wi-Fi 上的打印机',
       pr_scanning_h: '大约需要 6 秒。',
       pr_serial_ph: '15 个字符，在背面标签上',
@@ -775,15 +783,11 @@ export const zh: Partial<Record<Key, string>> = {
       su_ddp_t: '灯条显示 DDP 发送端的颜色',
       su_ddp_t_ring: '灯环显示 DDP 发送端的颜色',
       su_ddp_p: '设置页面列出在 WLED 中需要填写的内容。在灯光页面设置传输间隙的灯光。',
-      su4_title_bad: '设置未完成',
       su_pick_theme: '选择主题',
       su_go_lights: '打开灯光页面',
       su_sum_src: '灯光数据源',
       sum_bambu_any: '{0}，经由另一台 Panda 设备',
-      sum_bambu_phase: '{0} · {1}',
       sum_nobind: '还没有打印机',
-      sum_wifi_bad: '未加入 {0}：{1}',
-      sum_wifi_wait: '未加入 {0}',
       sum_ha: '通过 Home Assistant',
       sum_none: '无，自定义颜色或音乐',
       sum_none_noaudio: '无，自定义颜色',
@@ -794,8 +798,6 @@ export const zh: Partial<Record<Key, string>> = {
       sum_lead_none_ring: '灯环显示“自定义颜色”，可在灯光页面设置。',
       sum_lead_ddp: '灯条显示 DDP 发送端的颜色，传输间隙显示“自定义颜色”。',
       sum_lead_ddp_ring: '灯环显示 DDP 发送端的颜色，传输间隙显示“自定义颜色”。',
-      sum_lead_bad: '可立即修复失败的项目，或稍后在设置页面修复。',
-      su_fix: '修复连接',
       fw_ha_conn: '代理连接失败',
       fw_ha_login: '代理拒绝了登录',
       fw_ha_client: '代理拒绝了客户端 ID',
@@ -929,6 +931,7 @@ export const zh: Partial<Record<Key, string>> = {
       ps_ha_lead: '可选。Home Assistant 通过 MQTT 控制输出并读取电表。',
       ps_ha_ok: '已连接到代理。',
       ps_ha_later: '请更正字段，或跳过并稍后设置 Home Assistant。',
+      ps_skip_ha: '不连接 Home Assistant，继续',
       ps_ha_off: '关闭',
       ps_ha_wait: '已开启，未连接',
       cd_dur_e: '倒计时时长',
@@ -1214,7 +1217,6 @@ export const zh: Partial<Record<Key, string>> = {
       cf_factory_reset_p_heater: '这会清除本固件的 Wi-Fi、打印机、加热器和 Home Assistant 设置。过滤器用量、故障记录和原厂固件设置会保留。设备随后重新开启热点以便重新设置。',
       hsu_pr_lead: '“自动”使用拓竹打印机的热床温度、打印状态和材料。',
       hsu_pr_skip: '不连接打印机，继续',
-      hsu_sum_title: '设置已保存',
       hsu_auto_ok: '跟随打印机',
       hsu_auto_wait: '等待打印机。“开启”和“烘干”现在即可使用。',
       ha_n_off_p_heater: '可选。连接后可在 Home Assistant 中控制加热器并读取状态。',
