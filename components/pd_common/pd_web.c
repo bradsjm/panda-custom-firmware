@@ -50,16 +50,6 @@ extern const uint8_t index_html_gz_end[] asm("_binary_index_html_gz_end");
 /** Log tag of this module. */
 static const char *TAG = "ps_web";
 
-/** Number of client sockets the HTTP server holds at once. The power and heater products need fewer than a light bar. */
-#if defined(PD_FAMILY_POWER) || defined(PD_FAMILY_HEATER)
-#define PD_WEB_HTTPD_SOCKETS 3
-/** Number of WebSocket clients the server tracks. One socket stays free for HTTP requests. */
-#define PD_WEB_WS_MAX 2
-#else
-#define PD_WEB_HTTPD_SOCKETS 7
-/** Number of WebSocket clients the server tracks. One socket stays free for HTTP requests. */
-#define PD_WEB_WS_MAX 3
-#endif
 /** Largest accepted settings request body in bytes. */
 #define PD_WEB_BODY_MAX 4096
 /** Largest accepted command request body in bytes. */
@@ -90,12 +80,6 @@ static const char *TAG = "ps_web";
 #define PD_WEB_SEND_TIMEOUT_S 2
 /** Delay before a restart requested by the API or OTA, in milliseconds. */
 #define PD_WEB_RESTART_MS 1500
-/** Period of the WebSocket push timer in milliseconds. */
-#define PD_WEB_PUSH_PERIOD_MS 250
-/** Minimum time between two state messages in microseconds. */
-#define PD_WEB_STATE_GAP_US 250000
-/** Interval of the unconditional state refresh in microseconds. */
-#define PD_WEB_STATE_REFRESH_US 5000000
 
 /** Period of the liveness check in milliseconds. */
 #define PD_WEB_LIVE_PERIOD_MS 10000
@@ -106,42 +90,10 @@ static const char *TAG = "ps_web";
 
 /** Running HTTP server handle, NULL before pd_web_start(). */
 static httpd_handle_t s_server;
-/** Lock for the client list. NULL before pd_web_start(). */
+/** Lock for the OTA flag and the module start. NULL before pd_web_start(). */
 static SemaphoreHandle_t s_lock;
-/** Tracked client socket numbers, oldest first. */
-static int s_ws_fds[PD_WEB_WS_MAX];
-/** Number of valid entries in s_ws_fds. */
-static size_t s_ws_count;
-/** Legacy format flag of each tracked client, parallel to s_ws_fds. */
-static bool s_ws_legacy[PD_WEB_WS_MAX];
-#ifdef PD_FAMILY_HEATER
-/** Sockets whose handshake asked for the chat subprotocol, -1 for a free slot. Guarded by s_lock. */
-static int s_ws_chat_pending[PD_WEB_HTTPD_SOCKETS];
-/** Time of the last legacy settings push, in microseconds. */
-static int64_t s_legacy_push_us;
-#endif
 /** True while an OTA upload runs or a successful upload waits for the restart. Atomic: the push timer reads it without a lock. */
 static atomic_bool s_ota_active;
-/** WebSocket sends that failed since boot. Used only in the HTTP server task. */
-static uint32_t s_ws_send_fails;
-/** Longest push pass in milliseconds since boot. Used only in the HTTP server task. */
-static uint32_t s_work_max_ms;
-/** Sequence number of the last log document sent by the push work. Used only in the HTTP server task after start. */
-static uint32_t s_last_log_seq;
-/** esp_timer time of the last regular state send. Used only in the HTTP server task after start. */
-static int64_t s_push_last_state_us;
-/** esp_timer time of the last periodic state send, or of the last idle pass. Used only in the HTTP server task after start. */
-static int64_t s_push_last_periodic_us;
-/** State version at the last state send or idle pass. Used only in the HTTP server task after start. */
-static uint32_t s_push_version;
-/** Periodic push timer, NULL until the push starts. */
-static esp_timer_handle_t s_push_timer;
-/** True while the push timer may queue work. Atomic: the timer callback reads it without a lock. */
-static atomic_bool s_push_enabled;
-/** True from the moment the timer reserves one push work item until that item ends. Guarded by s_push_mux. */
-static bool s_push_pending;
-/** Critical section of s_push_pending. Held for a flag access only. */
-static portMUX_TYPE s_push_mux = portMUX_INITIALIZER_UNLOCKED;
 /** Millisecond time (low 32 bits) when the liveness work item last ran in the HTTP server task. */
 static volatile uint32_t s_live_ran_ms;
 /** True after the first liveness work item ran in the HTTP server task. */
@@ -255,6 +207,14 @@ static void log_changed_groups(uint32_t mask)
  * ---------------------------------------------------------------------------------------- */
 
 /** Sends a JSON error document with the given HTTP status line. */
+/** Sends the shared JSON response headers: the status line, the JSON type, and no caching. */
+static void json_headers(httpd_req_t *req, const char *status)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+}
+
 esp_err_t pd_web_send_error(httpd_req_t *req, const char *status, const char *message)
 {
     /* Error document under construction. */
@@ -270,9 +230,7 @@ esp_err_t pd_web_send_error(httpd_req_t *req, const char *status, const char *me
         json = cJSON_PrintUnformatted(root);
         cJSON_Delete(root);
     }
-    httpd_resp_set_status(req, status);
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    json_headers(req, status);
     if (json == NULL) {
         return httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"out of memory\"}");
     }
@@ -290,9 +248,7 @@ esp_err_t pd_web_send_json_owned(httpd_req_t *req, const char *status, char *jso
     if (json == NULL) {
         return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
     }
-    httpd_resp_set_status(req, status);
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    json_headers(req, status);
     err = httpd_resp_send(req, json, strlen(json));
     free(json);
     return err;
@@ -301,9 +257,7 @@ esp_err_t pd_web_send_json_owned(httpd_req_t *req, const char *status, char *jso
 /** Sends the small success document used by the command endpoint, or the pending document for status 202. */
 static esp_err_t send_ok(httpd_req_t *req, unsigned status)
 {
-    httpd_resp_set_status(req, status == 202u ? "202 Accepted" : "200 OK");
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    json_headers(req, status == 202u ? "202 Accepted" : "200 OK");
     return httpd_resp_sendstr(req, status == 202u ? "{\"ok\":true,\"pending\":true}" : "{\"ok\":true}");
 }
 
@@ -364,12 +318,47 @@ static esp_err_t read_body(httpd_req_t *req, char *buf, size_t cap, size_t *out_
     return ESP_OK;
 }
 
+/**
+ * Reads a request body of at most max bytes into a new buffer. Checks content_len first, then allocates
+ * content_len plus one byte. Sends the existing too-large or unreadable error responses itself, so the
+ * callers keep their own message texts. On success returns true with the terminated body in *body and its
+ * length in *len; the caller frees the body. On failure sends the error response, stores its result in
+ * *sent, and returns false.
+ */
+static bool read_body_alloc(httpd_req_t *req, size_t max, const char *too_large_text,
+                            const char *unreadable_text, char **body, size_t *len, esp_err_t *sent)
+{
+    size_t length = 0; /* Received body length. */
+    esp_err_t err;     /* Result of the read call. */
+
+    if (req->content_len > max) {
+        close_connection(req);
+        *sent = pd_web_send_error(req, "400 Bad Request", too_large_text);
+        return false;
+    }
+    *body = malloc((size_t)req->content_len + 1);
+    if (*body == NULL) {
+        *sent = pd_web_send_error(req, "500 Internal Server Error", "out of memory");
+        return false;
+    }
+    err = read_body(req, *body, (size_t)req->content_len + 1, &length);
+    if (err != ESP_OK) {
+        free(*body);
+        *body = NULL;
+        close_connection(req);
+        *sent = pd_web_send_error(req, "400 Bad Request", unreadable_text);
+        return false;
+    }
+    *len = length;
+    return true;
+}
+
 /* ------------------------------------------------------------------------------------------
  * State and log documents
  * ---------------------------------------------------------------------------------------- */
 
-/** Builds the state document used by GET /api/state and the state WebSocket message. */
-static char *build_state_json(bool with_type)
+/** Builds the state document used by GET /api/state and the state WebSocket message. The caller frees it. */
+char *pd_web_state_json(bool with_type)
 {
     /* Extension state copied from the extension. Static: off the 6144-byte HTTP server task stack, the only caller task. */
     static pd_ext_state_capture_t capture;
@@ -441,6 +430,7 @@ static char *build_state_json(bool with_type)
 
     cJSON_AddBoolToObject(root, "setup_done", settings.setup_done);
     cJSON_AddNumberToObject(root, "log_seq", (double)pd_log_seq());
+    cJSON_AddNumberToObject(root, "cfg_seq", (double)pd_settings_version());
 
     json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -448,12 +438,12 @@ static char *build_state_json(bool with_type)
 }
 
 /**
- * Builds the log document used by GET /api/log and the log WebSocket message.
+ * Builds the log document used by GET /api/log and the log WebSocket message. The caller frees it.
  * A full document holds the newest events.
  * A delta document holds only the events after since_seq. seq is the newest
  * sequence number used for the count, so the caller can keep its own cursor.
  */
-static char *build_log_json(bool with_type, bool full, uint32_t since_seq, uint32_t *seq_out)
+char *pd_web_log_json(bool with_type, bool full, uint32_t since_seq, uint32_t *seq_out)
 {
     /* Newest events copied from the log. */
     pd_event_t *events;
@@ -505,164 +495,8 @@ static char *build_log_json(bool with_type, bool full, uint32_t since_seq, uint3
 }
 
 /* ------------------------------------------------------------------------------------------
- * WebSocket client tracking and work items
+ * WebSocket close
  * ---------------------------------------------------------------------------------------- */
-
-/** Sends one text WebSocket frame. Returns false on a socket error. */
-static bool ws_send_text(httpd_handle_t server, int fd, const char *json)
-{
-    /* Frame description passed to the server. */
-    httpd_ws_frame_t frame = {0};
-
-    frame.type = HTTPD_WS_TYPE_TEXT;
-    frame.payload = (uint8_t *)json;
-    frame.len = strlen(json);
-    frame.final = true;
-    return httpd_ws_send_frame_async(server, fd, &frame) == ESP_OK;
-}
-
-#ifdef PD_FAMILY_HEATER
-/** Removes one socket from the chat-pending set. Guarded by s_lock. Defined after the client list helper. */
-static void ws_chat_pending_remove_locked(int fd);
-#endif
-
-/** Removes one socket number from the tracked client list. */
-static void ws_remove_client(int fd)
-{
-    /* Loop index over the tracked clients. */
-    size_t i;
-
-    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-    for (i = 0; i < s_ws_count; i++) {
-        if (s_ws_fds[i] == fd) {
-            memmove(&s_ws_fds[i], &s_ws_fds[i + 1],
-                    sizeof(s_ws_fds[0]) * (s_ws_count - i - 1));
-            memmove(&s_ws_legacy[i], &s_ws_legacy[i + 1],
-                    sizeof(s_ws_legacy[0]) * (s_ws_count - i - 1));
-            s_ws_count--;
-            break;
-        }
-    }
-#ifdef PD_FAMILY_HEATER
-    ws_chat_pending_remove_locked(fd);
-#endif
-    xSemaphoreGive(s_lock);
-}
-
-#ifdef PD_FAMILY_HEATER
-/** Removes one socket from the chat-pending set. Guarded by s_lock. */
-static void ws_chat_pending_remove_locked(int fd)
-{
-    for (size_t i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
-        if (s_ws_chat_pending[i] == fd) {
-            s_ws_chat_pending[i] = -1;
-        }
-    }
-}
-
-/** Takes one socket out of the chat-pending set. Returns true when the handshake asked for chat. Lock held. */
-static bool ws_chat_pending_take_locked(int fd)
-{
-    for (size_t i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
-        if (s_ws_chat_pending[i] == fd) {
-            s_ws_chat_pending[i] = -1;
-            return true;
-        }
-    }
-    return false;
-}
-
-/** Returns true when the handshake of fd asked for the chat subprotocol. Takes the lock itself. */
-static bool ws_chat_pending_has(int fd)
-{
-    /* True when fd waits in the pending set. */
-    bool found = false;
-    /* Pending slot index. */
-    size_t i;
-
-    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
-        return false;
-    }
-    for (i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
-        if (s_ws_chat_pending[i] == fd) {
-            found = true;
-            break;
-        }
-    }
-    xSemaphoreGive(s_lock);
-    return found;
-}
-
-/** Trims spaces and tabs around one protocol token in place. */
-static void ws_trim_token(char **token)
-{
-    char *end; /* End of the trimmed token. */
-
-    while (**token == ' ' || **token == '\t') {
-        (*token)++;
-    }
-    end = *token + strlen(*token);
-    while (end > *token && (end[-1] == ' ' || end[-1] == '\t')) {
-        end--;
-    }
-    *end = '\0';
-}
-
-/**
- * Classifies a WebSocket handshake. A client that names the chat subprotocol is recorded as pending, so the next
- * client scan marks its socket as a stock legacy client. Runs in the HTTP server task. Returns ESP_OK in every case.
- */
-static esp_err_t ws_post_handshake(httpd_req_t *req)
-{
-    char proto[128];      /* Sec-WebSocket-Protocol value. */
-    size_t proto_len;     /* Header length. */
-    char *token;          /* Current protocol token. */
-    char *comma;          /* Next comma. */
-    int fd;               /* Socket of the handshake. */
-
-    if (req == NULL) {
-        return ESP_OK;
-    }
-    proto_len = httpd_req_get_hdr_value_len(req, "Sec-WebSocket-Protocol");
-    if (proto_len == 0 || proto_len >= sizeof(proto) ||
-        httpd_req_get_hdr_value_str(req, "Sec-WebSocket-Protocol", proto, sizeof(proto)) != ESP_OK) {
-        return ESP_OK;
-    }
-    token = proto;
-    while (token != NULL) {
-        comma = strchr(token, ',');
-        if (comma != NULL) {
-            *comma = '\0';
-        }
-        ws_trim_token(&token);
-        if (strcmp(token, "chat") == 0) {
-            fd = httpd_req_to_sockfd(req);
-            if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-                size_t i = 0;       /* Pending slot index. */
-                int free_slot = -1; /* First free pending slot, -1 when none. */
-
-                for (i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
-                    if (s_ws_chat_pending[i] == fd) {
-                        break; /* Already recorded: one entry tracks each socket. */
-                    }
-                    if (free_slot < 0 && s_ws_chat_pending[i] == -1) {
-                        free_slot = (int)i;
-                    }
-                }
-                if (i == PD_WEB_HTTPD_SOCKETS && free_slot >= 0) {
-                    s_ws_chat_pending[free_slot] = fd;
-                }
-                xSemaphoreGive(s_lock);
-            }
-            break;
-        }
-        token = comma != NULL ? comma + 1 : NULL;
-    }
-    return ESP_OK;
-}
-#endif
 
 /**
  * Closes one server socket and drops it from the tracked WebSocket list.
@@ -671,362 +505,8 @@ static esp_err_t ws_post_handshake(httpd_req_t *req)
 static void web_close_socket(httpd_handle_t hd, int fd)
 {
     (void)hd;
-    ws_remove_client(fd); /* Also drops the socket from the chat-pending set. */
+    pd_web_ws_closed(fd); /* Also drops the socket from the chat-pending set. */
     close(fd); /* The descriptor may be invalid when the network stack closed it first. */
-}
-
-/** Returns true while at least one WebSocket client is tracked. */
-static bool ws_has_clients(void)
-{
-    /* True when the list is not empty. */
-    bool any = false;
-
-    if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        any = s_ws_count > 0;
-        xSemaphoreGive(s_lock);
-    }
-    return any;
-}
-
-/** Returns true while at least one tracked client uses the native format. */
-static bool ws_has_native(void)
-{
-    /* True when a native client is tracked. */
-    bool any = false;
-    /* Client index. */
-    size_t i;
-
-    if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        for (i = 0; i < s_ws_count; i++) {
-            if (!s_ws_legacy[i]) {
-                any = true;
-                break;
-            }
-        }
-        xSemaphoreGive(s_lock);
-    }
-    return any;
-}
-
-static void ws_drop_failed(int fd);
-
-#ifdef PD_FAMILY_HEATER
-/**
- * Marks one client as using the legacy format. Only the heater family serves the stock legacy protocol.
- * A client that the scan does not track yet goes into the chat-pending set, so the next scan marks it as legacy.
- */
-static void ws_set_legacy(int fd)
-{
-    size_t i; /**< Client index. */
-    int free_slot = -1; /**< First free chat-pending slot, -1 when none. */
-
-    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-    for (i = 0; i < s_ws_count; i++) {
-        if (s_ws_fds[i] == fd) {
-            s_ws_legacy[i] = true;
-            xSemaphoreGive(s_lock);
-            return;
-        }
-    }
-    for (i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
-        if (s_ws_chat_pending[i] == fd) {
-            break;
-        }
-        if (free_slot < 0 && s_ws_chat_pending[i] == -1) {
-            free_slot = (int)i;
-        }
-    }
-    if (i == PD_WEB_HTTPD_SOCKETS && free_slot >= 0) {
-        s_ws_chat_pending[free_slot] = fd;
-    }
-    xSemaphoreGive(s_lock);
-}
-#endif
-
-/** Returns true when fd uses the legacy format. */
-static bool ws_is_legacy(int fd)
-{
-    size_t i; /* Client index. */
-    bool legacy = false; /* Result. */
-
-    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
-        return false;
-    }
-    for (i = 0; i < s_ws_count; i++) {
-        if (s_ws_fds[i] == fd) {
-            legacy = s_ws_legacy[i];
-            break;
-        }
-    }
-    xSemaphoreGive(s_lock);
-    return legacy;
-}
-
-#ifdef PD_FAMILY_HEATER
-/** Sends one reply to a legacy socket, if it still is one. */
-static bool ws_send_legacy(httpd_handle_t server, int fd, const char *json)
-{
-    if (json == NULL) {
-        return true;
-    }
-    if (httpd_ws_get_fd_info(server, fd) != HTTPD_WS_CLIENT_WEBSOCKET) {
-        ws_remove_client(fd);
-        return false;
-    }
-    if (!ws_send_text(server, fd, json)) {
-        ws_drop_failed(fd);
-        return false;
-    }
-    return true;
-}
-
-/** Sends the current legacy settings snapshot to every legacy socket. */
-static void ws_push_legacy(httpd_handle_t server)
-{
-    int fds[PD_WEB_WS_MAX]; /* Legacy client copy. */
-    size_t count = 0;       /* Number of legacy clients. */
-    size_t i;               /* Client index. */
-    char *json;             /* Settings snapshot. */
-
-    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-    for (i = 0; i < s_ws_count; i++) {
-        if (s_ws_legacy[i]) {
-            fds[count++] = s_ws_fds[i];
-        }
-    }
-    xSemaphoreGive(s_lock);
-    if (count == 0) {
-        return;
-    }
-    json = pd_ext_legacy_ws_push();
-    for (i = 0; i < count; i++) {
-        (void)ws_send_legacy(server, fds[i], json);
-    }
-    cJSON_free(json);
-}
-#endif
-
-/** Returns true when fd is present in a client list. */
-static bool fd_in_list(const int *list, size_t count, int fd)
-{
-    /* Loop index over the list. */
-    size_t i;
-
-    for (i = 0; i < count; i++) {
-        if (list[i] == fd) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/**
- * Drops a WebSocket client whose send failed and shuts its socket down at once. Without this, the
- * next scan would find the same stalled socket again and block the server on it once more.
- * shutdown() needs no server work-queue slot and keeps the session slot; the server sees the dead
- * socket and runs its normal cleanup through web_close_socket(). A later send on it fails at once.
- */
-static void ws_drop_failed(int fd)
-{
-    s_ws_send_fails++;
-    ws_remove_client(fd);
-    shutdown(fd, SHUT_RDWR);
-}
-
-/** Sends one document to every tracked client and drops clients with send errors. */
-static void ws_broadcast(const char *json)
-{
-    /* Copy of the client list used without the lock. */
-    int fds[PD_WEB_WS_MAX];
-    /* Number of clients in the copy. */
-    size_t count = 0;
-    /* Loop index over the copy. */
-    size_t i;
-
-    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-    count = s_ws_count;
-    memcpy(fds, s_ws_fds, sizeof(fds[0]) * count);
-    xSemaphoreGive(s_lock);
-
-    for (i = 0; i < count; i++) {
-        if (ws_is_legacy(fds[i])) {
-            continue;
-        }
-        /* A tracked fd may have closed and been reused by a plain HTTP client since the scan. */
-        if (httpd_ws_get_fd_info(s_server, fds[i]) != HTTPD_WS_CLIENT_WEBSOCKET) {
-            ws_remove_client(fds[i]);
-            continue;
-        }
-        if (!ws_send_text(s_server, fds[i], json)) {
-            ws_drop_failed(fds[i]);
-        }
-    }
-}
-
-/**
- * Reconciles the tracked clients with the sockets the server reports as WebSocket.
- * Sends the first state and the full log to a newly connected client.
- */
-static void ws_scan_clients(httpd_handle_t server)
-{
-    /* Socket numbers of every client the server holds. */
-    int clients[PD_WEB_HTTPD_SOCKETS];
-    /* Entry count of clients: the array size on input, the filled entries on output. */
-    size_t client_count = PD_WEB_HTTPD_SOCKETS;
-    /* Socket numbers of the clients that use the WebSocket protocol. */
-    int present[PD_WEB_HTTPD_SOCKETS];
-    /* Number of entries in present. */
-    size_t present_count = 0;
-    /* Client list after the scan. */
-    int next[PD_WEB_WS_MAX];
-    /* Number of entries in next. */
-    size_t next_count = 0;
-    /* Legacy flags of the clients in next. */
-    bool next_legacy[PD_WEB_WS_MAX] = {false};
-    /* Clients that appeared in this scan. */
-    int fresh[PD_WEB_WS_MAX];
-    /* Number of entries in fresh. */
-    size_t fresh_count = 0;
-    /* Client sockets closed for overflow in this scan. */
-    int victims[PD_WEB_HTTPD_SOCKETS];
-    /* Number of entries in victims. */
-    size_t victim_count = 0;
-    /* Socket number. */
-    int fd;
-    /* Loop index over the old client list. */
-    size_t i;
-    /* Result of the client list call. */
-    esp_err_t list_err;
-    /* State document for new clients. */
-    char *state_json = NULL;
-    /* Log document for new clients. */
-    char *log_json = NULL;
-    /* True when a new native client waits for the first state and log. */
-    bool need_native = false;
-
-    /* Ask the server for its own client sockets; lwIP descriptors start above any fixed bound. */
-    list_err = httpd_get_client_list(server, &client_count, clients);
-    if (list_err != ESP_OK) {
-        ESP_LOGW(TAG, "short client list: %s", esp_err_to_name(list_err));
-    }
-    for (i = 0; i < client_count; i++) {
-        if (httpd_ws_get_fd_info(server, clients[i]) == HTTPD_WS_CLIENT_WEBSOCKET) {
-            present[present_count++] = clients[i];
-        }
-    }
-
-    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-    /* Keep the old clients that are still connected. */
-    for (i = 0; i < s_ws_count; i++) {
-        /* Socket number of one old client. */
-        int old_fd = s_ws_fds[i];
-
-        if (fd_in_list(present, present_count, old_fd)) {
-            bool was_legacy = s_ws_legacy[i]; /* Format of this old client. */
-
-            next[next_count] = old_fd;
-            next_legacy[next_count] = was_legacy;
-            next_count++;
-        }
-    }
-    /* Add the clients that connected since the previous scan. */
-    for (i = 0; i < present_count; i++) {
-        fd = present[i];
-        if (fd_in_list(next, next_count, fd)) {
-            continue;
-        }
-        if (next_count == PD_WEB_WS_MAX) {
-            /* Close the oldest client to make room for the new one. */
-            int victim = next[0];
-
-            victims[victim_count++] = victim;
-            memmove(&next[0], &next[1], sizeof(next[0]) * (PD_WEB_WS_MAX - 1));
-            memmove(&next_legacy[0], &next_legacy[1], sizeof(next_legacy[0]) * (PD_WEB_WS_MAX - 1));
-            next_count--;
-        }
-        next_legacy[next_count] = false;
-#ifdef PD_FAMILY_HEATER
-        next_legacy[next_count] = ws_chat_pending_take_locked(fd);
-#endif
-        next[next_count++] = fd;
-    }
-    /* Record which clients are new. */
-    for (i = 0; i < present_count && fresh_count < PD_WEB_WS_MAX; i++) {
-        fd = present[i];
-        if (fd_in_list(next, next_count, fd) && !fd_in_list(s_ws_fds, s_ws_count, fd)) {
-            fresh[fresh_count++] = fd;
-        }
-    }
-    memcpy(s_ws_fds, next, sizeof(next[0]) * next_count);
-    memcpy(s_ws_legacy, next_legacy, sizeof(next_legacy[0]) * next_count);
-    s_ws_count = next_count;
-    xSemaphoreGive(s_lock);
-
-    for (i = 0; i < victim_count; i++) {
-        /* Result of the close request. */
-        esp_err_t err = httpd_sess_trigger_close(server, victims[i]);
-
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "cannot close old WebSocket client %d: %s", victims[i],
-                     esp_err_to_name(err));
-        }
-    }
-
-    if (fresh_count == 0) {
-        return;
-    }
-    pd_activity();
-    for (i = 0; i < fresh_count; i++) {
-        if (!ws_is_legacy(fresh[i])) {
-            need_native = true; /* A new native client waits for the state and the log. */
-            break;
-        }
-    }
-    if (need_native) {
-        state_json = build_state_json(true);
-        log_json = build_log_json(true, true, 0, NULL);
-        if (state_json == NULL) {
-            ESP_LOGW(TAG, "cannot build the first state message");
-        }
-        if (log_json == NULL) {
-            ESP_LOGW(TAG, "cannot build the first log message");
-        }
-    }
-    for (i = 0; i < fresh_count; i++) {
-        /* The fd may have closed and been reused by a plain HTTP client since the scan. */
-        if (httpd_ws_get_fd_info(server, fresh[i]) != HTTPD_WS_CLIENT_WEBSOCKET) {
-            ws_remove_client(fresh[i]);
-            continue;
-        }
-#ifdef PD_FAMILY_HEATER
-        if (ws_is_legacy(fresh[i])) {
-            char *hello = pd_ext_legacy_ws_hello(); /* Legacy settings snapshot. */
-
-            if (hello != NULL) {
-                (void)ws_send_legacy(server, fresh[i], hello);
-                cJSON_free(hello);
-            }
-            continue;
-        }
-#endif
-        if (state_json != NULL && !ws_send_text(server, fresh[i], state_json)) {
-            ws_drop_failed(fresh[i]);
-            continue;
-        }
-        if (log_json != NULL && !ws_send_text(server, fresh[i], log_json)) {
-            ws_drop_failed(fresh[i]);
-        }
-    }
-    free(state_json);
-    free(log_json);
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -1180,71 +660,10 @@ static esp_err_t handle_printers(httpd_req_t *req)
 }
 #endif
 
-/**
- * Handles a frame sent by a WebSocket client.
- * The protocol is server to client only. Connection tracking happens in ws_scan_clients().
- */
-static esp_err_t handle_ws_frame(httpd_req_t *req)
-{
-    /* Frame header read from the client. */
-    httpd_ws_frame_t frame = {0};
-    /* Payload buffer for a short client frame. */
-    uint8_t *payload = NULL;
-    /* Result of the receive calls. */
-    esp_err_t err;
-
-    err = httpd_ws_recv_frame(req, &frame, 0);
-    if (err != ESP_OK || frame.len == 0) {
-        return ESP_OK;
-    }
-    if (frame.len > 1024) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    payload = malloc(frame.len);
-    if (payload == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    frame.payload = payload;
-    err = httpd_ws_recv_frame(req, &frame, frame.len);
-    if (err == ESP_OK && frame.len > 0 && frame.type == HTTPD_WS_TYPE_TEXT) {
-        int fd = httpd_req_to_sockfd(req); /* Socket of this frame. */
-        bool selected = false;              /* True when this frame selects the legacy format. */
-        char *reply = NULL;                 /* Legacy reply, when any. */
-#ifdef PD_FAMILY_HEATER
-        if (ws_is_legacy(fd)) {
-            reply = pd_ext_legacy_ws_request((const char *)frame.payload, frame.len, &selected);
-            if (reply == NULL) {
-                reply = pd_ext_legacy_ws_hello();
-            }
-        } else {
-            bool chat = ws_chat_pending_has(fd); /* The handshake asked for chat: a stock client. */
-
-            reply = pd_ext_legacy_ws_request((const char *)frame.payload, frame.len, &selected);
-            if (chat || selected) {
-                ws_set_legacy(fd); /* Before the answer, so the scan tracks the socket as legacy. */
-            }
-            if (chat && reply == NULL) {
-                reply = pd_ext_legacy_ws_hello();
-            }
-        }
-        if (reply != NULL) {
-            (void)ws_send_legacy(s_server, fd, reply);
-            cJSON_free(reply);
-        }
-#else
-        (void)fd;
-        (void)selected;
-        (void)reply;
-#endif
-    }
-    free(payload);
-    return (err == ESP_OK) ? ESP_OK : ESP_FAIL;
-}
-
 /** Serves GET /api/state. */
 static esp_err_t handle_state(httpd_req_t *req)
 {
-    return pd_web_send_json_owned(req, "200 OK", build_state_json(false));
+    return pd_web_send_json_owned(req, "200 OK", pd_web_state_json(false));
 }
 
 /** Serves GET /api/info. */
@@ -1262,8 +681,6 @@ static esp_err_t handle_info(httpd_req_t *req)
     bool inactive_valid;
     /* Running project name, terminated. */
     char project[33] = "";
-    /* Running version, terminated. */
-    char version[33] = "";
     /* Running build date and time, terminated. */
     char build[34] = "";
     /* Running ESP-IDF version, terminated. */
@@ -1283,7 +700,6 @@ static esp_err_t handle_info(httpd_req_t *req)
 
     if (desc != NULL) {
         snprintf(project, sizeof(project), "%.32s", desc->project_name);
-        snprintf(version, sizeof(version), "%.32s", desc->version);
         snprintf(build, sizeof(build), "%.16s %.16s", desc->date, desc->time);
         snprintf(idf, sizeof(idf), "%.32s", desc->idf_ver);
     }
@@ -1328,10 +744,15 @@ static esp_err_t handle_info(httpd_req_t *req)
     /* Web server health: tracked WebSocket clients, failed sends, and the longest queued work item. */
     node = cJSON_AddObjectToObject(root, "web");
     if (node != NULL) {
-        /* This handler runs in the HTTP server task, the only task that changes the client list. */
-        cJSON_AddNumberToObject(node, "ws_clients", (double)s_ws_count);
-        cJSON_AddNumberToObject(node, "ws_send_fails", s_ws_send_fails);
-        cJSON_AddNumberToObject(node, "work_max_ms", s_work_max_ms);
+        /* This handler runs in the HTTP server task, the only task that reads the push counters. */
+        size_t ws_clients = 0;    /* Tracked WebSocket clients. */
+        uint32_t ws_send_fails = 0; /* Failed WebSocket sends since boot. */
+        uint32_t work_max_ms = 0;   /* Longest push pass in milliseconds since boot. */
+
+        pd_web_ws_stats(&ws_clients, &ws_send_fails, &work_max_ms);
+        cJSON_AddNumberToObject(node, "ws_clients", (double)ws_clients);
+        cJSON_AddNumberToObject(node, "ws_send_fails", ws_send_fails);
+        cJSON_AddNumberToObject(node, "work_max_ms", work_max_ms);
     }
     features = cJSON_AddObjectToObject(root, "features");
     if (features != NULL) {
@@ -1391,19 +812,9 @@ static esp_err_t handle_settings_post(httpd_req_t *req)
     /* Serialized success document. */
     char *json;
 
-    if (req->content_len > PD_WEB_BODY_MAX) {
-        close_connection(req);
-        return pd_web_send_error(req, "400 Bad Request", "settings document is larger than 4 KiB");
-    }
-    body = malloc(PD_WEB_BODY_MAX + 1);
-    if (body == NULL) {
-        return pd_web_send_error(req, "500 Internal Server Error", "out of memory");
-    }
-    err = read_body(req, body, PD_WEB_BODY_MAX + 1, &length);
-    if (err != ESP_OK) {
-        free(body);
-        close_connection(req);
-        return pd_web_send_error(req, "400 Bad Request", "cannot read the settings document");
+    if (!read_body_alloc(req, PD_WEB_BODY_MAX, "settings document is larger than 4 KiB",
+                         "cannot read the settings document", &body, &length, &err)) {
+        return err;
     }
     err = pd_settings_apply_json(body, length, true, &changed, message, sizeof(message));
     free(body);
@@ -1447,24 +858,9 @@ static bool command_read(httpd_req_t *req, cJSON **root, const char **name, esp_
     size_t length = 0;
     /* The cmd member of the document. */
     cJSON *cmd;
-    /* Result of the read call. */
-    esp_err_t err;
 
-    if (req->content_len > PD_WEB_CMD_MAX) {
-        close_connection(req);
-        *sent = pd_web_send_error(req, "400 Bad Request", "command is larger than 1 KiB");
-        return false;
-    }
-    body = malloc(PD_WEB_CMD_MAX + 1);
-    if (body == NULL) {
-        *sent = pd_web_send_error(req, "500 Internal Server Error", "out of memory");
-        return false;
-    }
-    err = read_body(req, body, PD_WEB_CMD_MAX + 1, &length);
-    if (err != ESP_OK) {
-        free(body);
-        close_connection(req);
-        *sent = pd_web_send_error(req, "400 Bad Request", "cannot read the command");
+    if (!read_body_alloc(req, PD_WEB_CMD_MAX, "command is larger than 1 KiB", "cannot read the command",
+                         &body, &length, sent)) {
         return false;
     }
     *root = cJSON_ParseWithLength(body, length);
@@ -1629,15 +1025,7 @@ static esp_err_t handle_command(httpd_req_t *req)
         }
     } else if (strcmp(name, "log_clear") == 0) {
         pd_log_clear();
-        /* Sequence number after the clear, taken from the same snapshot as the document. */
-        uint32_t cleared_seq = 0;
-        /* Full log after the clear. Its lower sequence number tells every open client to drop its old events. */
-        char *cleared = build_log_json(true, true, 0, &cleared_seq);
-        if (cleared != NULL) {
-            ws_broadcast(cleared);
-            free(cleared);
-        }
-        s_last_log_seq = cleared_seq;
+        pd_web_ws_log_cleared();
     } else {
         result.ok = false;
         result.status = PD_WEB_UNKNOWN_COMMAND_STATUS;
@@ -1703,7 +1091,7 @@ static esp_err_t handle_wifi_scan(httpd_req_t *req)
 /** Serves GET /api/log. */
 static esp_err_t handle_log(httpd_req_t *req)
 {
-    return pd_web_send_json_owned(req, "200 OK", build_log_json(false, true, 0, NULL));
+    return pd_web_send_json_owned(req, "200 OK", pd_web_log_json(false, true, 0, NULL));
 }
 
 /** Sends a 302 redirect to the given location. */
@@ -2122,13 +1510,22 @@ static esp_err_t handle_ota(httpd_req_t *req)
     pd_log_event(PD_LOG_INFO, "Firmware update written to %s", update->label);
     snprintf(response, sizeof(response), "{\"ok\":true,\"restart_ms\":%u}",
              (unsigned)PD_WEB_RESTART_MS);
-    httpd_resp_set_status(req, "200 OK");
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    json_headers(req, "200 OK");
     err = httpd_resp_sendstr(req, response);
     pd_restart_later(PD_WEB_RESTART_MS);
     return err;
 }
+
+/**
+ * Captive-portal probe paths. Both servers register them, so a phone that joins the hotspot always lands on the page.
+ */
+static const httpd_uri_t s_portal_routes[] = {
+    {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = handle_portal},
+    {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = handle_portal},
+};
 
 /**
  * Every HTTP route of the server. The order matters because the first match wins. The diagnostics routes sit before
@@ -2137,10 +1534,10 @@ static esp_err_t handle_ota(httpd_req_t *req)
 static const httpd_uri_t s_routes[] = {
     {.uri = "/", .method = HTTP_GET, .handler = handle_root},
 #ifdef PD_FAMILY_HEATER
-    {.uri = "/ws", .method = HTTP_GET, .handler = handle_ws_frame, .is_websocket = true,
-     .supported_subprotocol = "chat", .ws_post_handshake_cb = ws_post_handshake},
+    {.uri = "/ws", .method = HTTP_GET, .handler = pd_web_ws_handler, .is_websocket = true,
+     .supported_subprotocol = "chat", .ws_post_handshake_cb = pd_web_ws_post_handshake},
 #else
-    {.uri = "/ws", .method = HTTP_GET, .handler = handle_ws_frame, .is_websocket = true},
+    {.uri = "/ws", .method = HTTP_GET, .handler = pd_web_ws_handler, .is_websocket = true},
 #endif
     {.uri = "/ota", .method = HTTP_POST, .handler = handle_ota},
     {.uri = "/api/state", .method = HTTP_GET, .handler = handle_state},
@@ -2155,11 +1552,6 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
     {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
     {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
-    {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = handle_portal},
 };
 
 /**
@@ -2177,11 +1569,6 @@ static const httpd_uri_t s_safe_routes[] = {
     {.uri = "/ota", .method = HTTP_POST, .handler = handle_ota},
     {.uri = "/api/info", .method = HTTP_GET, .handler = handle_info},
     {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
-    {.uri = "/generate_204", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/gen_204", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/connecttest.txt", .method = HTTP_GET, .handler = handle_portal},
-    {.uri = "/ncsi.txt", .method = HTTP_GET, .handler = handle_portal},
 };
 
 /* ------------------------------------------------------------------------------------------
@@ -2278,166 +1665,8 @@ static void live_start(bool safe)
 }
 
 /* ------------------------------------------------------------------------------------------
- * Push task and start
+ * Route registration and start
  * ---------------------------------------------------------------------------------------- */
-
-/**
- * Push work. Runs in the HTTP server task, at most one item queued or running. Reconciles the clients and greets
- * new ones, sends the state document when the state version changes (at most four times per second) and every five
- * seconds, and sends only new log events. It clears the pending flag on every exit.
- */
-static void web_push_work(void *arg)
-{
-    /* Start of this pass, for the longest-pass diagnostic. */
-    int64_t t0 = esp_timer_get_time();
-    /* Current time. */
-    int64_t now_us;
-    /* Current state version. */
-    uint32_t version;
-    /* True when a client was tracked at entry, before the scan. */
-    bool had_clients;
-    /* True when the periodic refresh is due. */
-    bool periodic;
-    /* True when the state changed since the last send. */
-    bool changed;
-    /* Newest log sequence number. */
-    uint32_t seq;
-    /* Document for the WebSocket clients. */
-    char *json;
-    /* True when a native client is tracked: only then is native JSON built. */
-    bool has_native;
-    /* Duration of this pass in milliseconds. */
-    uint32_t ms;
-
-    (void)arg;
-    if (s_server == NULL || !atomic_load(&s_push_enabled) || atomic_load(&s_ota_active)) {
-        portENTER_CRITICAL(&s_push_mux);
-        s_push_pending = false;
-        portEXIT_CRITICAL(&s_push_mux);
-        return;
-    }
-    now_us = t0;
-    version = pd_state_version();
-    had_clients = ws_has_clients();
-    has_native = ws_has_native();
-    ws_scan_clients(s_server);
-#ifdef PD_FAMILY_HEATER
-    if (now_us - s_legacy_push_us >= 1000000) {
-        ws_push_legacy(s_server);
-        s_legacy_push_us = now_us;
-    }
-#endif
-    if (!had_clients || !has_native) {
-        s_push_version = version;
-        s_push_last_periodic_us = now_us;
-        s_last_log_seq = pd_log_seq();
-    } else {
-        periodic = (now_us - s_push_last_periodic_us) >= PD_WEB_STATE_REFRESH_US;
-        changed = (version != s_push_version);
-        if ((changed || periodic) && (now_us - s_push_last_state_us) >= PD_WEB_STATE_GAP_US) {
-            json = build_state_json(true);
-            if (json != NULL) {
-                ws_broadcast(json);
-                free(json);
-                s_push_last_state_us = now_us;
-                s_push_version = version;
-                if (periodic) {
-                    s_push_last_periodic_us = now_us;
-                }
-            }
-        }
-        seq = pd_log_seq();
-        /* The log_clear command handler sends the cleared log itself and moves the cursor, so only new events remain here. */
-        if (seq > s_last_log_seq) {
-            /* Sequence number of the delta snapshot, so the cursor matches the events that were sent. */
-            uint32_t sent_seq = 0;
-
-            /* Log document with only the new events. */
-            json = build_log_json(true, false, s_last_log_seq, &sent_seq);
-            if (json != NULL) {
-                ws_broadcast(json);
-                free(json);
-                s_last_log_seq = sent_seq;
-            }
-        }
-    }
-    ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
-    if (ms > s_work_max_ms) {
-        s_work_max_ms = ms;
-    }
-    portENTER_CRITICAL(&s_push_mux);
-    s_push_pending = false;
-    portEXIT_CRITICAL(&s_push_mux);
-}
-
-/**
- * Push timer callback. Runs in the esp_timer task and never blocks: it reserves the one pending slot and queues
- * one push work item for the HTTP server task. A failed queue call frees the slot, so the next tick retries.
- */
-static void web_push_tick(void *arg)
-{
-    /* True when this tick reserved the pending slot. */
-    bool reserved = false;
-    /* Result of the queue call. */
-    esp_err_t err;
-
-    (void)arg;
-    if (s_server == NULL || !atomic_load(&s_push_enabled) || atomic_load(&s_ota_active)) {
-        return;
-    }
-    portENTER_CRITICAL(&s_push_mux);
-    if (!s_push_pending) {
-        s_push_pending = true;
-        reserved = true;
-    }
-    portEXIT_CRITICAL(&s_push_mux);
-    if (!reserved) {
-        return;
-    }
-    err = httpd_queue_work(s_server, web_push_work, NULL);
-    if (err != ESP_OK) {
-        portENTER_CRITICAL(&s_push_mux);
-        s_push_pending = false;
-        portEXIT_CRITICAL(&s_push_mux);
-        ESP_LOGD(TAG, "WebSocket scan work was not queued");
-    }
-}
-
-/**
- * Initializes the push clocks and starts the periodic push timer. Call it once, after the routes registered and
- * before the liveness check. On failure it leaves the timer deleted and the push disabled.
- */
-static esp_err_t web_push_start(void)
-{
-    /* Periodic timer description. */
-    esp_timer_create_args_t args = {
-        .callback = web_push_tick,
-        .dispatch_method = ESP_TIMER_TASK,
-        .name = "ps_web_push",
-        .skip_unhandled_events = true,
-    };
-    /* Result of the timer calls. */
-    esp_err_t err;
-
-    s_last_log_seq = pd_log_seq();
-    s_push_last_state_us = esp_timer_get_time();
-    s_push_last_periodic_us = s_push_last_state_us;
-    s_push_version = pd_state_version();
-    s_push_pending = false;
-    atomic_store(&s_push_enabled, true);
-    err = esp_timer_create(&args, &s_push_timer);
-    if (err == ESP_OK) {
-        err = esp_timer_start_periodic(s_push_timer, (uint64_t)PD_WEB_PUSH_PERIOD_MS * 1000ULL);
-    }
-    if (err != ESP_OK) {
-        atomic_store(&s_push_enabled, false);
-        if (s_push_timer != NULL) {
-            esp_timer_delete(s_push_timer);
-            s_push_timer = NULL;
-        }
-    }
-    return err;
-}
 
 /** Returns true when a route is one of the read-only diagnostics routes. */
 static bool route_is_diagnostics(const httpd_uri_t *route)
@@ -2469,12 +1698,14 @@ static esp_err_t register_routes(const httpd_uri_t *routes, size_t count, bool d
 }
 
 /**
- * Starts the HTTP server on port 80. The core routes register first, then the extension routes, then the fallback
- * routes, so a specific route always wins over the API fallback. The diagnostics routes register only when diagnostics is
- * true. Stores the number of registered routes in *registered. Leaves s_server NULL on failure.
+ * Starts the HTTP server on port 80. The core routes register first, then the extension routes, then the portal
+ * routes, and then the fallback routes, so a specific route always wins over the API fallback. The diagnostics
+ * routes register only when diagnostics is true. Stores the number of registered routes in *registered.
+ * Leaves s_server NULL on failure.
  */
 static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const httpd_uri_t *ext, size_t ext_count,
-                              const httpd_uri_t *tail, size_t tail_count, bool diagnostics, size_t *registered)
+                              const httpd_uri_t *portal, size_t portal_count, const httpd_uri_t *tail,
+                              size_t tail_count, bool diagnostics, size_t *registered)
 {
     /* HTTP server configuration. */
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -2487,20 +1718,11 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const htt
             return ESP_ERR_NO_MEM;
         }
     }
-#ifdef PD_FAMILY_HEATER
-    {
-        /* Pending slot index. */
-        size_t pending;
-
-        for (pending = 0; pending < PD_WEB_HTTPD_SOCKETS; pending++) {
-            s_ws_chat_pending[pending] = -1; /* No literal count: the initializer cannot name every slot. */
-        }
-    }
-#endif
     config.server_port = 80;
     config.stack_size = 6144;
     config.max_open_sockets = PD_WEB_HTTPD_SOCKETS;
-    config.max_uri_handlers = (uint16_t)(count + ext_count + tail_count); /* Upper bound: diagnostics may stay out. */
+    config.max_uri_handlers = (uint16_t)(count + ext_count + portal_count +
+                                         tail_count); /* Upper bound: diagnostics may stay out. */
     config.lru_purge_enable = true;
     /* TCP keep-alive closes a socket whose peer vanished (for example a phone that left Wi-Fi) in about 20 s. */
     config.keep_alive_enable = true;
@@ -2521,6 +1743,9 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const htt
     err = register_routes(routes, count, diagnostics, registered);
     if (err == ESP_OK && ext != NULL && ext_count != 0) {
         err = register_routes(ext, ext_count, true, registered);
+    }
+    if (err == ESP_OK && portal != NULL && portal_count != 0) {
+        err = register_routes(portal, portal_count, true, registered);
     }
     if (err == ESP_OK && tail != NULL && tail_count != 0) {
         err = register_routes(tail, tail_count, true, registered);
@@ -2547,13 +1772,15 @@ esp_err_t pd_web_start(void)
     size_t ext_count = 0;   /* Number of extension routes. */
 
     ext = pd_ext_web_routes(&ext_count);
-    err = start_server(s_routes, sizeof(s_routes) / sizeof(s_routes[0]), ext, ext_count, s_tail_routes,
+    err = start_server(s_routes, sizeof(s_routes) / sizeof(s_routes[0]), ext, ext_count, s_portal_routes,
+                       sizeof(s_portal_routes) / sizeof(s_portal_routes[0]), s_tail_routes,
                        sizeof(s_tail_routes) / sizeof(s_tail_routes[0]), pd_product()->diagnostics, &registered);
     if (err != ESP_OK) {
         return err;
     }
-    if (web_push_start() != ESP_OK) {
+    if (pd_web_push_start(s_server) != ESP_OK) {
         ESP_LOGE(TAG, "cannot start the WebSocket push task");
+        pd_web_push_disable();
         httpd_stop(s_server);
         s_server = NULL;
         return ESP_ERR_NO_MEM;
@@ -2574,7 +1801,8 @@ esp_err_t pd_web_start_safe(void)
     if (s_server != NULL) {
         return ESP_OK;
     }
-    err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]), NULL, 0, NULL, 0, false,
+    err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]), NULL, 0,
+                       s_portal_routes, sizeof(s_portal_routes) / sizeof(s_portal_routes[0]), NULL, 0, false,
                        &registered);
     if (err != ESP_OK) {
         return err;
@@ -2582,6 +1810,12 @@ esp_err_t pd_web_start_safe(void)
     live_start(true);
     ESP_LOGW(TAG, "safe-mode web server listening on port 80 with %u routes", (unsigned)registered);
     return ESP_OK;
+}
+
+/** Returns true while an OTA upload runs. Atomic read of the upload flag for the push timer. */
+bool pd_web_ota_flag(void)
+{
+    return atomic_load(&s_ota_active);
 }
 
 /** Reports whether an OTA upload is running. */

@@ -27,6 +27,7 @@ set(PD_CORE_SRCS
     "pd_ha_owed.c"
     "pd_diag.c"
     "pd_web.c"
+    "pd_web_ws.c"
     "pd_app.c"
     "pd_bootguard.c"
     "pd_bootguard_esp.c"
