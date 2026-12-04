@@ -1,0 +1,40 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+/* Styles that the power and heater pages share and the light pages never use: the graph axis labels, the number field grid and
+ * result line, the sticky header, and the header stop. Owner: the power and heater parts. Contract: app.tsx inlines this file only
+ * in the power and heater builds, before the family file, so a family file can override a rule here. The tokens are in
+ * ../style.css. */
+/* The graph axis labels and two-column number fields from 640px. The meter reading and the power graph are in power.css. */
+/* The axis labels: metadata text with tabular digits. */
+.gtop,.gbot,.gx{font-size:12px;line-height:16px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.gtop{display:block;margin-bottom:4px}
+.gbot{display:block;margin-top:4px}
+.gempty{position:absolute;inset:0;display:grid;place-items:center;color:var(--text-3);font-size:14px}
+.gx{display:flex;justify-content:space-between;margin-top:4px}
+/* Number fields: one column on a phone, two from 640px. */
+.pwgrid{display:grid;grid-template-columns:minmax(0,1fr)}
+@media (min-width:640px){.pwgrid{grid-template-columns:1fr 1fr}}
+/* A command result line under its row. */
+.pwmsg{padding:0 16px 12px}
+/* The sticky header of the power and heater pages sets the top scroll padding through its measured height --top-h (app.tsx), so a
+   focus move never lands under the header. */
+html:is([data-family=power],[data-family=heater]){--beacon-h:var(--top-h,60px)}
+/* Power and heater: the header holds the stop action, so it stays at the top of the screen. Its opaque canvas fill spans the window
+   through a spread shadow that the clip path keeps to the header height. */
+html:is([data-family=power],[data-family=heater]) .top{position:sticky;top:0;z-index:15;padding-bottom:8px;background:var(--canvas);box-shadow:0 0 0 100vmax var(--canvas);clip-path:inset(0 -100vmax)}
+/* Below 900px the stop takes the place of the theme button on the power and heater pages; Appearance stays in Settings. */
+@media (max-width:899px){html:is([data-family=power],[data-family=heater]) .top>.thmbtn{display:none}}
+/* The header stop (PowerStop.tsx, HeaterStop in HeaterBits.tsx): a 44px outlined danger button with an icon and a label. Armed
+   (Emergency off only), it takes a solid red fill with white text (5.0:1 in both themes) and a bar along its bottom edge that drains
+   in the 3 s arm time. Reduced motion hides the bar. */
+.estop{position:relative;flex:none;display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:var(--r-md);border:1.5px solid color-mix(in srgb,var(--bad) 75%,transparent);background:var(--panel);color:var(--bad-text);font-weight:600;font-size:14px;white-space:nowrap;cursor:pointer;overflow:hidden;transition:background-color .15s ease-out}
+.estop .ic{width:18px;height:18px}
+@media (hover:hover){.estop:not([data-armed],[aria-disabled=true]):hover{background:var(--bad-soft)}}
+.estop:active:not([data-armed],[aria-disabled=true]){background:var(--bad-soft)}
+.estop[data-armed]{background:#C4362C;border-color:#C4362C;color:#FFFFFF}
+.estop[data-armed]::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:rgb(255 255 255/.8);transform-origin:left;animation:estop 3s linear forwards}
+@keyframes estop{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+.estop[aria-disabled=true]{opacity:.45;cursor:not-allowed}
+@media (prefers-reduced-motion:reduce){.estop[data-armed]::after{display:none}}

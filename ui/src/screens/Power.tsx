@@ -10,7 +10,7 @@ import { t, type Key } from '../i18n';
 import { circleAlert, power as powerIc, rotateCcw, tablet, triangleAlert, zap } from '../icons';
 import { alertName, fmtDur, fmtVal, loadLevel, useCommands, wattsText } from '../lib/power';
 import { fmtAgo } from '../lib/format';
-import { hasTouch, powerCfg, powerState, reach, screen } from '../store';
+import { hasTouch, powerCfg, powerState, reach } from '../store';
 import { AutoOff } from '../parts/AutoOff';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
@@ -55,7 +55,7 @@ export function Power(): JSX.Element | null {
   const L = loadLevel(M.power_w, [pc.pwr.protect.limit_w, pc.pwr.protect.sustained_w]);
   const s = touchSummary(p.touch);
   return (
-    <section class="screen" data-screen="power" aria-labelledby="h-pw" hidden={screen.value !== 'power'}>
+    <section class="screen" data-screen="power" aria-labelledby="h-pw">
       <h1 id="h-pw" class="vh">{t('nav_power')}</h1>
       {P.lockout
         ? (

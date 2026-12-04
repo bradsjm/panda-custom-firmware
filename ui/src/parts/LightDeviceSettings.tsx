@@ -3,14 +3,15 @@
 /* The light-only part of the Device Setup page: the light data source group with its printer, and the LED strip group.
  * It mounts only for a light product, so its hooks never read a power document. */
 import type { JSX } from 'preact';
-import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
-import { lang, t } from '../i18n';
+import { useEffect, useState } from 'preact/hooks';
+import { t } from '../i18n';
 import { bound, cfg, musicMode, setupStep, st } from '../store';
 import { saveCfg } from '../api/http';
 import { chevronRight, house, lightbulb, printer, radioReceiver, search } from '../icons';
+import { useDraft } from '../lib/draft';
 import { lastUpdate, modelName } from '../lib/format';
 import { connText, linkTone, linkWord } from '../lib/conn';
-import { DDP_PORT, isPrinterSource, type Source } from '../api/types';
+import { DDP_PORT, isPrinterSource } from '../api/types';
 import { Icon } from './Icon';
 import { PrinterAddress, ipError } from './PrinterAddress';
 import { SaveLine } from './SaveLine';
@@ -32,63 +33,38 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
   onToggle: (id: string, open: boolean) => void;
   onPending: (id: 'grpSrc' | 'grpStrip', pending: boolean) => void;
 }): JSX.Element | null {
-  /* The access code being typed and its error. */
-  const [devCode, setDevCode] = useState('');
+  /* devCodeErr, devIpErr: the inline errors of the access code and the fixed address. */
   const [devCodeErr, setDevCodeErr] = useState('');
-  /* The printer address mode, the address being edited, and its error. */
-  const [devAuto, setDevAuto] = useState(false);
-  const [devIp, setDevIp] = useState('');
   const [devIpErr, setDevIpErr] = useState('');
-  /* The source picked in the printer-data picker, or null to follow the settings. */
-  const [devSrc, setDevSrc] = useState<Source | null>(null);
+  /* The automatic-address pick while its save runs, or null to follow the settings. */
+  const [autoNow, setAutoNow] = useState<boolean | null>(null);
   /* The source form whose save runs, so its Save shows the saving state and cannot run twice. */
   const [busy, setBusy] = useState<Busy>('');
-  /* dirty: true after a field edit until a save succeeds or the form matches the saved settings again, so a settings reload does
-   * not overwrite the edit. */
-  const [dirty, setDirty] = useState(false);
-  /* Resets the source forms when the settings reload, the language changes, or the form stops being dirty. */
-  useLayoutEffect(() => {
-    /* nc, ns: the new settings and state documents. */
-    const nc = cfg.value;
-    const ns = st.value;
-    if (!nc || dirty) return;
-    setDevAuto(nc.printer.auto_address);
-    /* A fixed address shows the saved address, so a save of a new address does not show the old connected one as a change. */
-    setDevIp(nc.printer.auto_address ? ((ns && ns.printer.ip) || nc.printer.ip) : nc.printer.ip);
-    setDevIpErr('');
-    setDevCode('');
-    setDevCodeErr('');
-    setDevSrc(nc.source);
-  }, [cfg.value, lang.value, dirty]);
-  /* Follows the state's printer address while the address is automatic. */
-  useLayoutEffect(() => {
-    if (!devAuto) return;
-    /* ns, nc: the current state and settings documents. */
-    const ns = st.value, nc = cfg.value;
-    if (!ns || !nc) return;
-    setDevIp(ns.printer.ip || nc.printer.ip);
-  }, [st.value]);
   /* c, s: the light settings and state documents. */
   const c = cfg.value, s = st.value;
-  /* srcChanged: true when the picked source differs from the saved one; codeChanged: true when an access code is typed, because
-   * the saved code never shows and an empty field keeps it; ipChanged: true when the fixed address differs from the saved one. */
-  const srcChanged = !!c && (devSrc ?? c.source) !== c.source;
-  const codeChanged = devCode.trim() !== '';
-  const ipChanged = !!c && !devAuto && devIp.trim() !== c.printer.ip;
+  /* srcDr, ipDr, codeDr: the drafts of the picked source, the fixed address, and the typed access code. The saved code never shows,
+   * so the code draft starts empty and an empty field keeps the saved code. */
+  const srcDr = useDraft('devSrc', { src: c?.source ?? 'none' });
+  const ipDr = useDraft('devIp', { ip: c?.printer.ip ?? '' });
+  const codeDr = useDraft('devCode', { code: '' });
+  /* auto: the shown address mode; srcChanged, codeChanged, ipChanged: a new source is picked, an access code is typed, or a fixed
+   * address is edited. */
+  const auto = autoNow ?? c?.printer.auto_address ?? false;
+  const srcChanged = srcDr.dirty;
+  const codeChanged = codeDr.dirty;
+  const ipChanged = !auto && ipDr.dirty;
   /* srcPend: true while the source group has a changed or saving source, address, or access code, or one of their errors. The
    * page hears each change of it. */
   const srcPend = srcChanged || codeChanged || ipChanged || busy !== '' || !!devCodeErr || !!devIpErr;
   useEffect(() => {
     onPending('grpSrc', srcPend);
   }, [srcPend]);
-  /* Follows the saved settings again when the edits return the form to the saved values. */
-  useEffect(() => {
-    if (dirty && !srcChanged && !codeChanged && !ipChanged) setDirty(false);
-  }, [dirty, srcChanged, codeChanged, ipChanged]);
   if (!c || !s) return null;
-  /* W: the Wi-Fi state; src: the shown source. */
+  /* W: the Wi-Fi state; src: the shown source; devIp: the shown address, which follows the connected printer while the address is
+   * automatic. */
   const W = s.wifi;
-  const src = devSrc ?? c.source;
+  const src = srcDr.d.src;
+  const devIp = auto ? (s.printer.ip || c.printer.ip) : ipDr.d.ip;
   /* topic: the MQTT topic that the light bar expects from Home Assistant. */
   const topic = haTopic();
   /* sumSrc, sumStrip: the one-line group values: the saved source, and the saved LED count and color order. */
@@ -103,7 +79,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
   /* Saves the access code when it has eight characters. */
   const saveCode = async (): Promise<void> => {
     /* v: the new access code. */
-    const v = devCode.trim();
+    const v = codeDr.d.code.trim();
     if (v.length !== 8) {
       setDevCodeErr(t('code_len'));
       document.getElementById('devCode')?.focus();
@@ -113,7 +89,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
     setBusy('code');
     try {
       await saveCfg({ printer: { access_code: v } });
-      setDirty(false);
+      codeDr.reset();
       toast(t('code_saved'));
     } catch (e) {
       toast((e as Error).message);
@@ -121,20 +97,22 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
     setBusy('');
   };
   /* Saves the automatic-address switch. */
-  const toggleAuto = async (auto: boolean): Promise<void> => {
-    setDevAuto(auto);
+  const toggleAuto = async (on: boolean): Promise<void> => {
+    setAutoNow(on);
     setDevIpErr('');
+    ipDr.reset();
     try {
-      await saveCfg({ printer: { auto_address: auto } });
-      toast(auto ? t('auto_on') : t('auto_off', cfg.value?.printer.ip ?? ''));
+      await saveCfg({ printer: { auto_address: on } });
+      toast(on ? t('auto_on') : t('auto_off', cfg.value?.printer.ip ?? ''));
     } catch (e) {
       toast((e as Error).message);
     }
+    setAutoNow(null);
   };
   /* Saves the fixed printer address when it is valid. */
   const saveIp = async (): Promise<void> => {
     /* err: the address error. */
-    const err = ipError(devIp, devAuto);
+    const err = ipError(devIp, auto);
     if (err) {
       setDevIpErr(err);
       document.getElementById('devIp')?.focus();
@@ -146,7 +124,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
     setBusy('ip');
     try {
       await saveCfg({ printer: { ip: v } });
-      setDirty(false);
+      ipDr.reset();
       toast(t('ip_saved', v));
     } catch (e) {
       toast((e as Error).message);
@@ -158,7 +136,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
     setBusy('src');
     try {
       await saveCfg({ source: src });
-      setDirty(false);
+      srcDr.reset();
       toast(t('src_saved', t(`src_${src}`)));
       document.querySelector<HTMLInputElement>('#devSrc input:checked')?.focus();
     } catch (e) {
@@ -171,7 +149,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
       {/* The light data source: the source picker with its save line, then the details of the saved source. */}
       <Section id="grpSrc" icon={printer} tone={isPrinterSource(c.source) ? linkTone(s.printer.link) : ''} title={t('src_title')} value={sumSrc} open={open.has('grpSrc')} onToggle={onToggle}>
         <div class="panel" id="devPrinter">
-          <div id="devSrc"><SourcePicker name="src-dev" value={src} onPick={v => { setDevSrc(v); setDirty(true); }} /></div>
+          <div id="devSrc"><SourcePicker name="src-dev" value={src} onPick={v => srcDr.set({ src: v })} /></div>
           {/* The save line shows only after a new pick, so the saved source details follow the picker directly. Discard returns
             * the picker to the saved source and its focus. */}
           {srcChanged || busy === 'src'
@@ -179,10 +157,11 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
               <SaveLine
                 id="devSrc"
                 changed={srcChanged}
+                moved={srcDr.moved}
                 busy={busy === 'src'}
                 onSave={() => { void saveSrc(); }}
                 onDiscard={() => {
-                  setDevSrc(c.source);
+                  srcDr.reset();
                   document.querySelector<HTMLInputElement>(`#devSrc input[value="${c.source}"]`)?.focus();
                 }}
               />
@@ -201,20 +180,21 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
                   {/* A fixed address has its own save line under the field; Discard returns the saved address and its focus. */}
                   <PrinterAddress
                     id="dev"
-                    auto={devAuto}
+                    auto={auto}
                     onAuto={v => { void toggleAuto(v); }}
                     ip={devIp}
-                    onIp={v => { setDevIp(v); setDirty(true); }}
+                    onIp={v => ipDr.set({ ip: v })}
                     error={devIpErr}
-                    after={devAuto
+                    after={auto
                       ? null
                       : (
                         <SaveLine
                           id="devIp"
                           changed={ipChanged}
+                          moved={ipDr.moved}
                           busy={busy === 'ip'}
                           onSave={() => { void saveIp(); }}
-                          onDiscard={() => { setDevIp(c.printer.ip); setDevIpErr(''); document.getElementById('devIp')?.focus(); }}
+                          onDiscard={() => { ipDr.reset(); setDevIpErr(''); document.getElementById('devIp')?.focus(); }}
                         />
                       )}
                   />
@@ -230,8 +210,8 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
                       placeholder={c.printer.access_code_set ? t('pw_keep') : t('code_ph')}
                       aria-describedby={c.printer.access_code_set ? 'devCodeH devCodeE' : 'devCodeE'}
                       aria-invalid={devCodeErr ? 'true' : undefined}
-                      value={devCode}
-                      onInput={e => { setDevCode(e.currentTarget.value); setDirty(true); }}
+                      value={codeDr.d.code}
+                      onInput={e => codeDr.set({ code: e.currentTarget.value })}
                     />
                     {/* The short Saved placeholder needs this hint, which tells that an empty field keeps the saved code. */}
                     {c.printer.access_code_set ? <small class="hint fieldhint" id="devCodeH">{t('code_keep_h')}</small> : null}
@@ -242,7 +222,7 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
                     changed={codeChanged}
                     busy={busy === 'code'}
                     onSave={() => { void saveCode(); }}
-                    onDiscard={() => { setDevCode(''); setDevCodeErr(''); document.getElementById('devCode')?.focus(); }}
+                    onDiscard={() => { codeDr.reset(); setDevCodeErr(''); document.getElementById('devCode')?.focus(); }}
                   />
                   {(() => {
                     /* cn: the connection text of the sharing role, in the same words as the Status screen. */

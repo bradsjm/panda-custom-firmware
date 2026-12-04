@@ -4,28 +4,36 @@
  * material with the job material classes, the per-field data validity, and the printer binding with Change and Disconnect. Heater
  * build only. */
 import type { JSX } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
+import { useEffect } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
 import { circleAlert, info as infoIc, loaderCircle, printer as printerIc, triangleAlert } from '../icons';
 import { fmtAgo, modelName } from '../lib/format';
-import { heaterCfg, heaterState, screen } from '../store';
+import { heaterCfg, heaterState } from '../store';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { Note } from '../parts/Note';
 import { toast } from '../parts/Toast';
 import { clsLabel, PrinterDataRow } from '../parts/HeaterBits';
-import { HeaterBind } from '../parts/HeaterBind';
+import { PrinterBind, resetBind } from '../parts/PrinterBind';
 
 /* The validity rows: field member and name key. */
 const FIELDS = [['phase', 'hp_v_phase'], ['bed', 'hp_v_bed'], ['tray', 'hp_v_tray'], ['material', 'hp_v_mat']] as const;
 
+/* True while the bind form is open: always while no printer is bound, and after Change printer. A live link closes it. It lives in
+ * the module, so an open form survives a page change. */
+const chgOpen = signal(false);
+
 /* The Printer page. */
 export function HeaterPrinter(): JSX.Element | null {
-  /* S, C: the heater state and settings. */
+  /* S, C: the heater state and settings; chg: the bind form is open. */
   const S = heaterState.value, C = heaterCfg.value;
-  /* chg: the bind form is open: always while no printer is bound, and after Change printer. A live link closes it. */
-  const [chg, setChg] = useState(false);
+  const chg = chgOpen.value;
+  /* Sets the bind form open or closed. */
+  const setChg = (v: boolean): void => {
+    chgOpen.value = v;
+  };
   /* Opens the form while no printer is bound, so the first bind keeps its form, wait, and result after the save binds the printer. */
   useEffect(() => {
     if (C?.source === 'none') setChg(true);
@@ -37,6 +45,8 @@ export function HeaterPrinter(): JSX.Element | null {
   /* Disconnects the printer after the confirm. */
   const disc = async (): Promise<void> => {
     if (!await ask(t('hp_disc_t'), [t('hp_disc_p')], t('hp_disconnect'), true)) return;
+    /* The bind form that opens without a printer starts empty, with a new search. */
+    resetBind();
     saveCfg({ printer: { source: 'none' } }).catch(e => toast((e as Error).message));
   };
   /* note: the link notice of a bound printer. */
@@ -51,7 +61,7 @@ export function HeaterPrinter(): JSX.Element | null {
   /* Temp: a reading with its target. */
   const temp = (v: number | null, tg: number | null): JSX.Element => <>{v === null ? t('unavail') : `${v.toFixed(0)} °C`}{tg ? <span>{t('target', tg)}</span> : null}</>;
   return (
-    <section class="screen" data-screen="printer" aria-labelledby="h-printer" hidden={screen.value !== 'printer'}>
+    <section class="screen" data-screen="printer" aria-labelledby="h-printer">
       <h1 id="h-printer" class="hph">{t('nav_printer')}</h1>
       {note}
       {none
@@ -118,6 +128,8 @@ export function HeaterPrinter(): JSX.Element | null {
             <div class="btns">
               {/* One button opens and closes the form, so the focus stays on it; opening moves the focus to the form heading. */}
               <button class="btn sm" type="button" id="hpChg" aria-expanded={chg} onClick={() => {
+                /* A form that opens starts empty, with a new search. */
+                if (!chg) resetBind();
                 setChg(!chg);
                 if (!chg) requestAnimationFrame(() => document.getElementById('hpBindH')?.focus());
               }}>{t(chg ? 'cancel' : 'hp_change')}</button>
@@ -125,8 +137,9 @@ export function HeaterPrinter(): JSX.Element | null {
             </div>
           </div>
         )}
-      {/* The form scans on mount, so it mounts only on the shown page, and for a bound printer only after Change printer. */}
-      {screen.value === 'printer' && (none || chg) ? <HeaterBind onLive={() => setChg(false)} /> : null}
+      {/* The form searches when it opens, so for a bound printer it mounts only after Change printer. A live link closes it and moves
+        * the focus to Change printer. */}
+      {none || chg ? <PrinterBind nextId="hpChg" onLive={() => setChg(false)} codeHint={t('hp_bind_relay_h')} /> : null}
     </section>
   );
 }

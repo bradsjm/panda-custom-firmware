@@ -6,13 +6,13 @@
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { t } from '../i18n';
-import { deviceCfg, deviceState, heaterCfg, heaterState, screen } from '../store';
+import { deviceCfg, deviceState, heaterCfg, heaterState } from '../store';
 import { saveCfg } from '../api/http';
 import { flame, info as infoIc, printer, wifi } from '../icons';
 import { linkWord } from '../lib/conn';
-import { HeaterBind } from '../parts/HeaterBind';
 import { HostLink } from '../parts/HostLink';
 import { Icon } from '../parts/Icon';
+import { PrinterBind } from '../parts/PrinterBind';
 import {
   SetupWizard, SumRow, linkResultTone, setupGo, wifiResult, type SumResult, type WizardNav, type WizardStep,
 } from '../parts/SetupWizard';
@@ -86,7 +86,8 @@ export function HeaterSetup(): JSX.Element | null {
       heading: { title: t('su3_title'), lead: t('hsu_pr_lead') },
       body: (
         <>
-          {screen.value === 'setup' ? <HeaterBind onLive={() => (prLive.value = true)} /> : null}
+          {/* Connect is the primary action until the printer step is complete. Then Next takes the weight. */}
+          <PrinterBind primary={!prOk} nextId="hsNext" onLive={() => (prLive.value = true)} codeHint={t('hp_bind_relay_h')} />
         </>
       ),
     },
@@ -122,7 +123,6 @@ export function HeaterSetup(): JSX.Element | null {
       labelledBy={() => 'h-hsetup'}
       language={{ titleId: 'h-hsetup', title: t('su1_title') }}
       wifi={{ title: t('su2_title'), lead: t('ps_wifi_lead') }}
-      wifiMounted={screen.value === 'setup'}
       nextId="hsNext"
       nav={nav}
       steps={steps}

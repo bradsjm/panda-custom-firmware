@@ -5,73 +5,62 @@
  * the navigation row; this file supplies the Home Assistant step, the finish step, and the navigation rules. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import { useEffect } from 'preact/hooks';
 import { t } from '../i18n';
-import { SETUP_STEPS as STEPS, deviceCfg, deviceState, screen } from '../store';
+import { SETUP_STEPS as STEPS, deviceCfg, deviceState } from '../store';
 import { saveCfg } from '../api/http';
-import { house, info as infoIc, loaderCircle, wifi } from '../icons';
+import { house, info as infoIc, wifi } from '../icons';
+import { useDraft } from '../lib/draft';
+import { haErrText } from '../lib/fwError';
 import { checkHa } from '../lib/haCheck';
+import { BrokerFields, ConnectRow, brokerFail, brokerVals, waitUntil, type BrokerErr, type BrokerVals, type Line, type Wait } from '../parts/HaBroker';
 import { HostLink } from '../parts/HostLink';
 import { Icon } from '../parts/Icon';
-import { Checks } from '../parts/Note';
-import { PasswordInput } from '../parts/PasswordInput';
 import { SetupWizard, SumRow, setupGo, wifiResult, type SumResult, type WizardNav, type WizardStep } from '../parts/SetupWizard';
 
-/* The setup state that must live while the user is on another tab: the typed broker fields, their edited flag, the busy flags,
- * the broker result line, and the finish error. */
-const host = signal('');
-const port = signal('');
-const user = signal('');
-const pass = signal('');
-const dirty = signal(false);
+/* The setup state that must live while the user is on another tab: the busy flags, the broker field errors, the broker result
+ * line, the broker wait, and the finish error. The typed broker fields are a draft (lib/draft.ts). */
 const haBusy = signal(false);
-const haMsg = signal<{ text: string; tone: '' | 'ok' | 'bad' }>({ text: '', tone: '' });
+const haMsg = signal<Line>({ text: () => '', tone: '' });
 /* The elapsed seconds of the broker wait against its deadline, or null outside the wait. */
-const haWait = signal<{ n: number; of: number } | null>(null);
+const haWait = signal<Wait | null>(null);
 /* The broker host and port field errors, shown under their fields. */
-const hostErr = signal('');
-const portErr = signal('');
+const haErr = signal<BrokerErr>({ host: '', port: '' });
 const finBusy = signal(false);
 const finMsg = signal('');
 
-/* Saves the broker with Home Assistant on, then waits up to 15 s for the broker connection. A timeout shows the broker error. */
-async function connectHa(): Promise<void> {
+/* Saves the broker with Home Assistant on, then waits up to 15 s for the broker connection. A timeout shows the broker error.
+ * v: the typed broker values; done: drops the draft after the save, which also clears the typed password. */
+async function connectHa(v: BrokerVals, done: () => void): Promise<void> {
   /* o: the broker settings, or the field that failed. */
-  const o = checkHa({ host: host.value, port: port.value, user: user.value, pass: pass.value }, true);
+  const o = checkHa(v, true);
   /* A new check replaces the field errors of the last one. */
-  hostErr.value = '';
-  portErr.value = '';
+  haErr.value = { host: '', port: '' };
   if (!('ha' in o)) {
     /* The error shows under the field that failed, which takes the focus. The status line clears, so it does not repeat it. */
-    haMsg.value = { text: '', tone: '' };
-    (o.field === 'host' ? hostErr : portErr).value = o.error;
+    haMsg.value = { text: () => '', tone: '' };
+    haErr.value = { host: o.field === 'host' ? o.error : '', port: o.field === 'port' ? o.error : '' };
     document.getElementById(o.field === 'host' ? 'psHost' : 'psPort')?.focus();
     return;
   }
   haBusy.value = true;
-  haMsg.value = { text: t('ha_connecting'), tone: '' };
+  haMsg.value = { text: () => t('ha_connecting'), tone: '' };
   try {
     await saveCfg({ ha: o.ha });
   } catch (e) {
     haBusy.value = false;
-    haMsg.value = { text: (e as Error).message, tone: 'bad' };
-    refocus('psHaGo');
+    /* msg: the request error of the failed save. */
+    const msg = (e as Error).message;
+    haMsg.value = { text: () => msg, tone: 'bad' };
+    refocus('psGo');
     return;
   }
-  dirty.value = false;
-  pass.value = '';
-  /* ok: the broker connection is up. */
-  let ok = false;
-  haWait.value = { n: 0, of: 15 };
-  for (let i = 0; i < 15 && !ok; i++) {
-    await new Promise(r => setTimeout(r, 1000));
-    haWait.value = { n: i + 1, of: 15 };
-    ok = !!deviceState.value?.ha.connected;
-  }
-  haWait.value = null;
+  done();
+  /* ok: the broker connection is up; herr: the broker error at the end of the wait. */
+  const ok = await waitUntil(15, () => !!deviceState.value?.ha.connected, w => (haWait.value = w));
+  const herr = deviceState.value?.ha.error;
   haBusy.value = false;
-  haMsg.value = ok ? { text: t('ps_ha_ok'), tone: 'ok' } : { text: `${deviceState.value?.ha.error ? t('ha_line_bad', deviceState.value.ha.error.replace(/\.$/, '')) : t('ha_cant')} ${t('ps_ha_later')}`, tone: 'bad' };
-  refocus(ok ? 'psNext' : 'psHaGo');
+  haMsg.value = ok ? { text: () => t('ps_ha_ok'), tone: 'ok' } : { text: () => `${brokerFail(herr)} ${t('ps_ha_later')}`, tone: 'bad' };
+  refocus(ok ? 'psNext' : 'psGo');
 }
 
 /* Gives the focus back after Connect: the busy button was disabled, so the focus fell to the page body. A success moves it to
@@ -86,22 +75,18 @@ function refocus(id: string): void {
 export function PowerSetup(): JSX.Element | null {
   /* c, s: the core settings and state documents. */
   const c = deviceCfg.value, s = deviceState.value;
-  useEffect(() => {
-    if (!c || dirty.value) return;
-    host.value = c.ha.host;
-    port.value = String(c.ha.port);
-    user.value = c.ha.user;
-  }, [c]);
   if (!c || !s) return null;
+  /* dr: the draft of the broker fields. */
+  const dr = useDraft('psHa', brokerVals(c));
   /* W: the Wi-Fi state; wifiRow: the finish Wi-Fi result; broker: the saved broker address. */
   const W = s.wifi;
   const wifiRow = wifiResult(W, c.wifi.ssid);
   const broker = `${c.ha.host}:${c.ha.port}`;
   /* haRow: the finish broker result: off when Home Assistant is off, because the step is optional; ok while connected; bad with the
-   * broker error, which the firmware sends in English, as the Connect result line shows it; warn while it connects. */
+   * broker error in the UI words, as the Connect result line and the light setup show it; warn while it connects. */
   const haRow: SumResult = !c.ha.enabled ? { tone: 'off', text: t('ps_ha_off') }
     : s.ha.connected ? { tone: 'ok', text: t('ha_n_ok_t', broker) }
-      : s.ha.error ? { tone: 'bad', text: t('sum_bambu_phase', broker, s.ha.error.replace(/\.$/, '')) }
+      : s.ha.error ? { tone: 'bad', text: t('sum_bambu_phase', broker, haErrText(s.ha.error)) }
         : { tone: 'warn', text: t('ps_ha_wait') };
   /* done: no finish row is incomplete or failed; failed: a finish row failed, so its Fix connection leads and Finish turns into a
    * text link. */
@@ -146,81 +131,20 @@ export function PowerSetup(): JSX.Element | null {
             class="panel"
             id="psHaForm"
             noValidate
-            onInput={() => (dirty.value = true)}
             onSubmit={e => {
               e.preventDefault();
-              void connectHa();
+              void connectHa(dr.d, dr.reset);
             }}
           >
-            {/* Each label element holds only its field name, as on the other settings forms; the error sits outside it and describes the
-              * field. */}
-            <div class="field">
-              <label class="lbl" for="psHost">{t('ha_host')}</label>
-              <input
-                type="text"
-                id="psHost"
-                inputMode="url"
-                autoComplete="off"
-                placeholder={t('ha_host_ph')}
-                aria-describedby="psHostE"
-                aria-invalid={hostErr.value ? 'true' : undefined}
-                value={host.value}
-                onInput={e => {
-                  host.value = e.currentTarget.value;
-                  hostErr.value = '';
-                }}
-              />
-              <small class="msg bad" id="psHostE" role="alert">{hostErr.value}</small>
-            </div>
-            {/* The port error spans the pair under both fields and describes the port field. */}
-            <div class="pair">
-              <div>
-                <label class="lbl" for="psPort">{t('port')}</label>
-                <input
-                  type="number"
-                  id="psPort"
-                  min={1}
-                  max={65535}
-                  aria-describedby="psPortE"
-                  aria-invalid={portErr.value ? 'true' : undefined}
-                  value={port.value}
-                  onInput={e => {
-                    port.value = e.currentTarget.value;
-                    portErr.value = '';
-                  }}
-                />
-              </div>
-              <div><label class="lbl" for="psUser">{t('user')}</label><input type="text" id="psUser" autoComplete="off" value={user.value} onInput={e => (user.value = e.currentTarget.value)} /></div>
-              <small class="msg bad" id="psPortE" role="alert">{portErr.value}</small>
-            </div>
-            {/* The label holds only the field name, so the eye button and the keep hint sit outside it. */}
-            <div class="field topline">
-              <label class="lbl" for="psPass">{t('password')}</label>
-              <PasswordInput
-                id="psPass"
-                value={pass.value}
-                onInput={v => (pass.value = v)}
-                autocomplete="new-password"
-                placeholder={c.ha.password_set ? t('pw_keep') : ''}
-                describedBy={c.ha.password_set ? 'psPassH' : undefined}
-              />
-              {/* The short Saved placeholder needs this hint, which tells that an empty field keeps the saved broker password. */}
-              {c.ha.password_set ? <small class="hint fieldhint" id="psPassH">{t('pw_keep_h')}</small> : null}
-            </div>
-            <div class="btns topline">
-              <button class="btn primary" type="submit" id="psHaGo" disabled={haBusy.value}>
-                {haBusy.value ? <Icon i={loaderCircle} spin /> : null}
-                <span>{haBusy.value ? t('connecting') : t('connect')}</span>
-              </button>
-              {/* The status region speaks the wait start with its time limit, then the result. The counter sits outside it. */}
-              <span class={`msg${haMsg.value.tone ? ' ' + haMsg.value.tone : ''}`} role="status">
-                {haMsg.value.text}
-                {haWait.value ? <span class="vh"> {t('wait_limit', haWait.value.of)}</span> : null}
-              </span>
-              {haWait.value ? <span class="msg secs" aria-hidden="true">{t('wait_secs', haWait.value.n, haWait.value.of)}</span> : null}
-            </div>
-            {/* A broker failure shows the documented causes under its status line, collapsed so the failure text and Connect stay first. */}
-            {haMsg.value.tone === 'bad' ? <Checks items={[t('chk_ha_addr'), t('chk_ha_run'), t('chk_ha_user'), t('chk_ha_lan')]} /> : null}
+            <BrokerFields
+              idp="ps"
+              v={dr.d}
+              set={dr.set}
+              err={haErr.value}
+              clearErr={f => (haErr.value = { ...haErr.value, [f]: '' })}
+              passSet={c.ha.password_set}
+            />
+            <ConnectRow idp="ps" busy={haBusy.value} primary line={haMsg.value} wait={haWait.value} />
           </form>
         </>
       ),
@@ -255,7 +179,6 @@ export function PowerSetup(): JSX.Element | null {
       labelledBy={() => 'h-psetup'}
       language={{ titleId: 'h-psetup', title: t('su1_title') }}
       wifi={{ title: t('su2_title'), lead: t('ps_wifi_lead') }}
-      wifiMounted={screen.value === 'setup'}
       nextId="psNext"
       nav={nav}
       steps={steps}

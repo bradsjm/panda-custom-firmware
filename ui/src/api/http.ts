@@ -3,7 +3,7 @@
 /* Device API access from docs/API.md. Every failure becomes an Error with plain words. */
 import { t } from '../i18n';
 import { deviceCfg, deviceState, info, log, seenAt } from '../store';
-import type { CommandAnswer, DeviceSettings, DeviceState, Info, LogDocument, SaveAnswer } from './types';
+import type { CommandAnswer, DeviceSettings, DeviceState, Info, LogDocument, SaveAnswer, SettingsPatch } from './types';
 
 /* Calls one device endpoint and returns its JSON.
  * Every call ends within 8 s, body included, so a lost hotspot or a restarting device never leaves a spinner running. */
@@ -49,41 +49,64 @@ let stateGen = 0;
 let stateReq = 0;
 /* The number of settings loads started so far. Only the newest load commits its document. */
 let cfgGen = 0;
+/* The settings sequence (cfg_seq) of the newest state document when the newest settings load started, so the shown settings are at
+ * least that new. undefined before the first load, after a failed load, and on a firmware without cfg_seq. */
+let cfgSeen: number | undefined;
 
-/* Commits a new state document, records its arrival time, and marks every older state read as stale. */
+/* Commits a new state document, records its arrival time, and marks every older state read as stale. A cfg_seq that differs from the
+ * one of the shown settings reloads them, because Home Assistant, the Touch, a panel button, or another page changed them. The
+ * check is "not equal", because the counter starts again at 0 after a restart. Without cfg_seq (older firmware) only the reconnect
+ * reloads the settings (live.ts setReach). Before the first settings load (start-up) the start-up load covers it. */
 export function commitState(s: DeviceState): void {
   stateGen++;
   deviceState.value = s;
   seenAt.value = Date.now();
+  if (s.cfg_seq !== undefined && s.cfg_seq !== cfgSeen && deviceCfg.peek()) {
+    refreshCfg().catch(() => {
+      /* the next state document or the reconnect reloads it */
+    });
+  }
 }
 
-/* Loads the settings document. A load that a newer load overtook does not replace the newer document. */
-export async function loadCfg(): Promise<DeviceSettings> {
+/* Reads the settings document for the newest load. Returns null when a newer load started meanwhile, so the caller commits nothing.
+ * The load records the settings sequence of the shown state at its start; a failure clears it, so the next state document retries. */
+async function readCfg(): Promise<DeviceSettings | null> {
   /* gen: the number of this load; n: the loaded settings document. */
   const gen = ++cfgGen;
-  const n = await get<DeviceSettings>('/api/settings');
-  if (gen === cfgGen) deviceCfg.value = n;
-  return n;
+  cfgSeen = deviceState.peek()?.cfg_seq;
+  try {
+    const n = await get<DeviceSettings>('/api/settings');
+    return gen === cfgGen ? n : null;
+  } catch (e) {
+    if (gen === cfgGen) cfgSeen = undefined;
+    throw e;
+  }
 }
-/* Reloads the settings document and replaces it only when it changed, so open forms and drafts see no new object without a change.
- * The Lights and Power pages call it on a timer, because the state document does not report settings changes from Home Assistant. */
+/* Loads the settings document. A load that a newer load overtook does not replace the newer document. */
+export async function loadCfg(): Promise<void> {
+  /* n: the loaded settings document, or null when a newer load overtook it. */
+  const n = await readCfg();
+  if (n) deviceCfg.value = n;
+}
+/* Reloads the settings document and replaces it only when it changed, so open forms and drafts see no new object without a change. */
 export async function refreshCfg(): Promise<void> {
-  /* gen: the number of this load; n: the new settings document. */
-  const gen = ++cfgGen;
-  const n = await get<DeviceSettings>('/api/settings');
-  if (gen === cfgGen && JSON.stringify(n) !== JSON.stringify(deviceCfg.value)) deviceCfg.value = n;
+  /* n: the new settings document, or null when a newer load overtook it. */
+  const n = await readCfg();
+  if (n && JSON.stringify(n) !== JSON.stringify(deviceCfg.peek())) deviceCfg.value = n;
 }
-/* Reads the state document once, for a command result that the next live message would show later. The read does not replace
- * a state that arrived while it ran. */
-export async function loadState(): Promise<void> {
+/* Reads the state document once and commits it, unless a newer state arrived or a newer read started while it ran. Returns the
+ * committed document, or null when it was stale. Command results and the poll without a WebSocket use it. */
+export async function loadState(): Promise<DeviceState | null> {
   /* gen: the state commit count before the read; req: the number of this read; s: the read state document. */
   const gen = stateGen;
   const req = ++stateReq;
   const s = await get<DeviceState>('/api/state');
-  if (req === stateReq && gen === stateGen) commitState(s);
+  if (req !== stateReq || gen !== stateGen) return null;
+  commitState(s);
+  return s;
 }
 /* Saves a partial settings document, then reloads the settings. Returns the device answer. */
-export async function saveCfg(patch: object): Promise<SaveAnswer> {
+export async function saveCfg(patch: SettingsPatch): Promise<SaveAnswer> {
   /* r: the device answer with the changed groups. */
   const r = await post<SaveAnswer>('/api/settings', patch);
   await loadCfg().catch(() => {

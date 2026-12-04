@@ -11,6 +11,7 @@ import { t } from '../i18n';
 import { saveCfg } from '../api/http';
 import { cable, tablet, zap } from '../icons';
 import { useCommands, type Line } from '../lib/power';
+import type { PwrSettings } from '../api/types';
 import { hasTouch, powerCfg, powerState } from '../store';
 import { Msg, protSummary, Protection } from './Protection';
 import { Section } from './Section';
@@ -41,7 +42,7 @@ export function PowerDeviceSettings({ open, onToggle, onPending }: {
   const s = touchSummary(p.touch);
   const ts = [s.word, s.meta].filter(Boolean).join(' · ');
   /* Saves the AC output state after a restart and shows its result line. The select keeps the saved value until the settings reload. */
-  const saveBoot = async (v: string): Promise<void> => {
+  const saveBoot = async (v: PwrSettings['relay_boot']): Promise<void> => {
     try {
       await saveCfg({ pwr: { relay_boot: v } });
       setSl({ text: '', tone: '' });
@@ -63,7 +64,7 @@ export function PowerDeviceSettings({ open, onToggle, onPending }: {
           <Msg l={C.line.follow} />
           <div class="row">
             <div class="grow"><b id="pwBootL">{t('pw_boot')}</b><small>{t('pw_boot_h')}</small></div>
-            <select id="pwBoot" aria-labelledby="pwBootL" value={pc.pwr.relay_boot} onChange={e => { const v = e.currentTarget.value; e.currentTarget.value = pc.pwr.relay_boot; void saveBoot(v); }}>
+            <select id="pwBoot" aria-labelledby="pwBootL" value={pc.pwr.relay_boot} onChange={e => { const v = e.currentTarget.value as PwrSettings['relay_boot']; e.currentTarget.value = pc.pwr.relay_boot; void saveBoot(v); }}>
               <option value="off">{t('off')}</option>
               <option value="on">{t('on')}</option>
               <option value="last">{t('pw_boot_last')}</option>

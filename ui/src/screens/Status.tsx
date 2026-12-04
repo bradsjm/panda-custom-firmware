@@ -4,8 +4,8 @@
  * the state panel with the print facts and the light switch), then the Theme and printer status rows that open Lights and the
  * Light data source settings. Editing the light of each printer state is a Lights task (Customize printer lights). */
 import type { JSX } from 'preact';
-import { signal } from '@preact/signals';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { effect, signal } from '@preact/signals';
+import { useRef, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
 import { bound, cfg, linkDevSection, features, logAdd, manualMode, musicMode, reach, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
@@ -13,6 +13,7 @@ import {
   circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, palette, power, printer, radioReceiver,
   refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
+import { useDraft } from '../lib/draft';
 import { lastUpdate, fmtLeft, modelName } from '../lib/format';
 import { linkTone, linkWord } from '../lib/conn';
 import { nowShowing } from '../lib/now';
@@ -25,8 +26,19 @@ import { StatusRow } from '../parts/StatusRow';
 import { toast } from '../parts/Toast';
 import { isPrinterSource, TEMP_FXS, type Link, type Phase, type PrinterState, type Source } from '../api/types';
 
-/* Text of the last "Printer moved" event that arrived while the page was open. */
+/* Text of the last "Printer moved" event. */
 const moved = signal('');
+/* Keeps the newest "Printer moved" event for the Status note, and shows it as a toast on any other page. It runs at module scope,
+ * because the Status page mounts only while it shows. */
+effect(() => {
+  /* a: the newest log events; m: the newest "Printer moved" event in them. */
+  const a = logAdd.value;
+  if (!a || a.add === null) return;
+  const m = a.add.filter(x => /^Printer moved to /.test(x.msg)).pop();
+  if (!m) return;
+  moved.value = m.msg;
+  if (screen.peek() !== 'status') toast(m.msg);
+});
 
 /* Opens the Light data source group of Device settings: a link calls it on click before it navigates to #device. */
 const toSrc = (e: MouseEvent): void => linkDevSection(e, 'grpSrc');
@@ -234,23 +246,15 @@ function Retry(): JSX.Element {
 
 /* The Status page. */
 export function Status(): JSX.Element | null {
-  /* code: the new access code in the auth_failed note; saving: true while it is saved. */
-  const [code, setCode] = useState('');
+  /* saving: true while the new access code of the auth_failed note is saved. */
   const [saving, setSaving] = useState(false);
   /* codeErr: the length error of the typed access code, cleared on input. */
   const [codeErr, setCodeErr] = useState('');
-  useEffect(() => {
-    const a = logAdd.value;
-    if (!a || a.add === null) return;
-    /* m: the newest "Printer moved" event in the new events. */
-    const m = a.add.filter(x => /^Printer moved to /.test(x.msg)).pop();
-    if (!m) return;
-    moved.value = m.msg;
-    if (screen.value !== 'status') toast(m.msg);
-  }, [logAdd.value]);
   /* s, c: the state and settings documents. */
   const s = st.value, c = cfg.value;
   if (!s || !c) return null;
+  /* codeDr: the draft of the new access code; the saved code never shows, so the draft starts empty. */
+  const codeDr = useDraft('stCode', { code: '' });
   /* P: the printer state; src: the data source; link: the link word; viaHA: HA source; name: the printer name; ps: a printer source. */
   const P = s.printer, src = c.source, link = P.link, viaHA = src === 'ha';
   const name = P.name || c.printer.name || t('your_printer');
@@ -273,7 +277,7 @@ export function Status(): JSX.Element | null {
     : viaHA ? `${t('pm_ha')} · ${link === 'offline' ? t('lh_offline') : linkWord(P, link, false)}`
       : !bound.value ? t('pm_setup') : [model, linkWord(P, link, true)].filter(Boolean).join(' · ');
   return (
-    <section class="screen" data-screen="status" aria-labelledby="h-status" hidden={screen.value !== 'status'}>
+    <section class="screen" data-screen="status" aria-labelledby="h-status">
       <h1 id="h-status" class="vh">{t('nav_status')}</h1>
       <div id="movedNote">
         {moved.value && src === 'bambu'
@@ -304,7 +308,7 @@ export function Status(): JSX.Element | null {
                     onSubmit={async e => {
                       e.preventDefault();
                       /* v: the trimmed code. */
-                      const v = code.trim();
+                      const v = codeDr.d.code.trim();
                       if (v.length !== 8) {
                         setCodeErr(t('code_len'));
                         document.getElementById('ncCode')?.focus();
@@ -313,6 +317,7 @@ export function Status(): JSX.Element | null {
                       setSaving(true);
                       try {
                         await saveCfg({ printer: { access_code: v } });
+                        codeDr.reset();
                         toast(t('code_saved'));
                       } catch (err) {
                         toast((err as Error).message);
@@ -329,10 +334,10 @@ export function Status(): JSX.Element | null {
                       aria-label={t('code_new')}
                       style={{ 'max-width': '200px' }}
                       id="ncCode"
-                      value={code}
+                      value={codeDr.d.code}
                       aria-invalid={codeErr ? 'true' : undefined}
                       aria-describedby="ncCodeE"
-                      onInput={e => { setCode(e.currentTarget.value); setCodeErr(''); }}
+                      onInput={e => { codeDr.set({ code: e.currentTarget.value }); setCodeErr(''); }}
                     />
                     <button class="btn sm primary" type="submit" disabled={saving}>{t('code_save')}</button>
                   </form>

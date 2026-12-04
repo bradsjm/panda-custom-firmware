@@ -40,26 +40,18 @@ export type Source = typeof SOURCES[number];
 export const isPrinterSource = (s: Source | '' | undefined): boolean => s === 'bambu' || s === 'ha';
 /* UDP port of the DDP receiver, from API.md. */
 export const DDP_PORT = 4048;
-/* Printer phases from API.md. */
-export const PHASES = ['unknown', 'idle', 'preparing', 'printing', 'paused', 'finished', 'failed'] as const;
-/* One printer phase. */
-export type Phase = typeof PHASES[number];
-/* Printer link states from API.md. */
-export const LINKS = ['off', 'connecting', 'live', 'stale', 'offline', 'auth_failed', 'waiting'] as const;
-/* One printer link state. */
-export type Link = typeof LINKS[number];
-/* Printer-data sharing roles from API.md: not sharing, listening, claiming, connected, or following another Panda device. */
-export const RELAYS = ['off', 'listen', 'claim', 'direct', 'follow'] as const;
-/* One sharing role. */
-export type Relay = typeof RELAYS[number];
+/* One printer phase from API.md. */
+export type Phase = 'unknown' | 'idle' | 'preparing' | 'printing' | 'paused' | 'finished' | 'failed';
+/* One printer link state from API.md. */
+export type Link = 'off' | 'connecting' | 'live' | 'stale' | 'offline' | 'auth_failed' | 'waiting';
+/* One printer-data sharing role from API.md: not sharing, listening, claiming, connected, or following another Panda device. */
+export type Relay = 'off' | 'listen' | 'claim' | 'direct' | 'follow';
 /* Settings groups whose changes a light device reports. */
 export const GROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'light'] as const;
-/* Settings groups whose changes a power device reports. power covers pwr except the Touch preference, which is touch. */
-export const PGROUPS = ['device', 'wifi', 'ha', 'power', 'touch'] as const;
 /* Settings groups whose changes a heater device reports, in the order of its change groups (breath_ext.c). */
 export const HGROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'heater'] as const;
-/* One settings change-group name of any family. */
-export type Group = typeof GROUPS[number] | typeof PGROUPS[number] | typeof HGROUPS[number];
+/* One settings change-group name of any family. A power device reports device, wifi, ha, and power (the pwr member). */
+export type Group = typeof GROUPS[number] | 'power' | typeof HGROUPS[number];
 /* Signal bar counts. */
 export type Signal = 1 | 2 | 3 | 4;
 
@@ -164,8 +156,6 @@ export interface PwrSettings {
   auto_off: boolean;
   /* Countdown duration in seconds, 0..4294967295. An explicit write also sets the stored time left. */
   countdown_s: number;
-  /* Kept for settings compatibility. It no longer selects the Touch channel policy. */
-  touch: { link_priority: 'wifi' | 'touch' };
   protect: ProtectSettings;
 }
 
@@ -200,9 +190,21 @@ export interface HeaterSettings extends CoreSettings {
 /* The settings document of any family. */
 export type DeviceSettings = Settings | PowerSettings | HeaterSettings;
 
-/* The printer part of the state document. */
-export interface PrinterState {
-  source: Source;
+/* Makes every member of a settings document optional at every depth, for a settings patch. Arrays and values stay whole. */
+type Patch<T> = { [K in keyof T]?: T[K] extends readonly unknown[] | string | number | boolean | null ? T[K] : Patch<T[K]> };
+/* The write-only secrets of a settings patch. GET /api/settings reports each of them only as a *_set flag. */
+interface Secrets {
+  wifi: { password: string; ap_password: string };
+  ha: { password: string };
+  printer: { access_code: string };
+}
+/* A partial settings document of one family for POST /api/settings, with the write-only secrets. A heater patch may also put the
+ * source inside the printer section, the disconnect form of pd_printer_settings_patch_nested. */
+export type SettingsPatch = Patch<Settings & Secrets> | Patch<PowerSettings & Omit<Secrets, 'printer'>>
+  | Patch<HeaterSettings & Secrets & { printer: { source: HeaterSettings['source'] } }>;
+
+/* The printer members that the light and heater state documents share (docs/API.md, products/breath/API.md). */
+export interface PrinterCore {
   link: Link;
   phase: Phase;
   progress: number | null;
@@ -215,13 +217,16 @@ export interface PrinterState {
   bed_target: number | null;
   /* The part-cooling fan in percent, 0 to 100, or null when unknown. Only the Bambu source reports it. */
   fan: number | null;
-  stage: number;
+  /* The Bambu stage code, or null when it is unknown. */
+  stage: number | null;
   stage_text: string;
   error: boolean;
   warning: boolean;
   print_error: number;
   job: string;
   age_s: number | null;
+  /* The seconds that a requested full report still waits, 0 when none waits. Absent on older firmware. */
+  full_wait_s?: number;
   name: string;
   model: string;
   serial: string;
@@ -236,6 +241,11 @@ export interface PrinterState {
   rssi_smooth?: number | null;
 }
 
+/* The printer part of a light state document: the shared members and the source, which can be any light source. */
+export interface PrinterState extends PrinterCore {
+  source: Source;
+}
+
 /* The state members that every product family shares. */
 export interface CoreState {
   uptime_s: number;
@@ -246,6 +256,9 @@ export interface CoreState {
   ha: { enabled: boolean; connected: boolean; error: string; base: string };
   setup_done: boolean;
   log_seq: number;
+  /* A number that changes with every committed settings change and starts again at 0 after a restart, so the page reloads the
+   * settings when it differs from the last one seen. Absent on older firmware. */
+  cfg_seq?: number;
 }
 
 /* State document of a light product from GET /api/state and the WebSocket state message. */
@@ -349,14 +362,26 @@ export interface HeaterPoint {
 }
 /* One panel LED value. */
 export type LedVal = 'off' | 'on' | 'blink1' | 'blink2';
+/* The operating state of a heater product (products/breath/API.md, "Frozen enum strings"). */
+export type HeaterOp = 'off' | 'auto_wait' | 'filter' | 'heating' | 'hold' | 'purge' | 'cooldown' | 'fault' | 'update';
+/* The reason of the operating state (products/breath/API.md, "Frozen enum strings"). */
+export type HeaterReason = 'none' | 'user' | 'no_printer' | 'link' | 'reconnect' | 'idle' | 'bed_low' | 'rearm' | 'below_heat'
+  | 'material_off' | 'material_unknown' | 'old_relay' | 'unconfirmed' | 'job_lock' | 'target_zero' | 'rising' | 'pause' | 'stale'
+  | 'error' | 'dry_ready' | 'dry_done' | 'purge' | 'cooldown' | 'update';
+/* The condition that blocks heating (products/breath/API.md, "Frozen enum strings"). */
+export type HeaterInhibit = 'not_ready' | 'sensor' | 'strap' | 'timer' | 'link' | 'stale' | 'reconnect' | 'pause' | 'error' | 'rearm'
+  | 'dry_done' | 'update' | 'material_off' | 'material_unknown' | 'old_relay' | 'unconfirmed' | 'job_lock' | 'target_zero'
+  | 'no_printer';
+/* A latched heater fault (products/breath/API.md, "Frozen enum strings"). */
+export type HeaterFault = 'sensor_open' | 'sensor_short' | 'sensor_adc' | 'stale' | 'lease' | 'driver' | 'owner';
 /* The heater member of a heater state document (products/breath/API.md, "Native state document"). */
 export interface HeaterSnap {
   mode: 'auto' | 'on' | 'dry' | 'off';
   selected: 'auto' | 'on' | 'dry';
   enabled: boolean;
-  op: string;
-  reason: string;
-  inhibit: string | null;
+  op: HeaterOp;
+  reason: HeaterReason;
+  inhibit: HeaterInhibit | null;
   target: { eff_c: number | null; src: 'shared' | 'class' | 'dry' | 'none'; shared_c: number | null; class_c: number | null };
   chamber: HeaterTemp;
   element: HeaterTemp;
@@ -367,7 +392,7 @@ export interface HeaterSnap {
   cool_s: number | null;
   material: { name: string; cls: MatCls; heat: boolean; cls_target_c: number; job: MatCls[]; job_lock: boolean; meta: string };
   filter: { used_h: number | null; left_h: number | null; life_h: number; due: boolean; persist_ok: boolean };
-  fault: { code: string | null; seq: number | null };
+  fault: { code: HeaterFault | null; seq: number | null };
   leds: { auto: LedVal; on: LedVal; dry: LedVal; power: LedVal };
   boot_id: number;
   seq: number;
@@ -378,8 +403,9 @@ export interface FieldState {
   state: 'fresh' | 'stale' | 'missing' | 'unconfirmed';
   age_s: number | null;
 }
-/* The printer member of a heater state document: the light printer members and the heater additions. */
-export interface HeaterPrinter extends PrinterState {
+/* The printer member of a heater state document: the shared printer members, the heater source, and the heater additions. */
+export interface HeaterPrinter extends PrinterCore {
+  source: HeaterSettings['source'];
   tray: { kind: 'ams' | 'ext' | 'none'; ams: number | null; slot: number | null };
   material: string;
   chamber: number | null;
@@ -402,10 +428,10 @@ export interface HeaterHistory {
 /* One fault record of GET /api/heater/faults. */
 export interface FaultEntry {
   seq: number;
-  code: string;
+  code: HeaterFault;
   boot: number;
   up_s: number;
-  mode: string;
+  mode: HeaterSnap['mode'];
   target_c: number | null;
   ch_c: number | null;
   el_c: number | null;

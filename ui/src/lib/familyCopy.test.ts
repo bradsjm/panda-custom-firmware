@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
 /* Test of the light and power copy gates of the en and zh dictionaries.
- * Contract: every key that a light-only or power-only file passes to t() or hasText() resolves in the dictionary of its own
- * family build, and every Chinese key of a family build has an English key in that build. The family define of each build comes
+ * Contract: every key that a file of the light or power build passes to t() or hasText() resolves in the dictionary of that
+ * family build, also for a file that several families render, and every Chinese key of a family build has an English key in
+ * that build. The family define of each build comes
  * from the shipped Vite setup, so these checks cover the boundary that builds the pages.
  * Defect: a call site key that the dictionary of its family build does not hold, because the key sits in the block of the other
  * family or was deleted from en.ts, which the page shows as the raw key name; a Chinese entry placed in the wrong block silently
@@ -51,16 +52,18 @@ async function familyBuild(file: string, mode: 'light' | 'power') {
   return await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
 }
 
-/* The files that only the light build renders, relative to this file. */
+/* The files that the light build renders, relative to this file. A file that several families render is in each of their lists. */
 const LIGHT_FILES = [
+  '../parts/PrinterBind.tsx', '../parts/HaBroker.tsx',
   '../screens/Status.tsx', '../screens/Lights.tsx', '../screens/PrinterLights.tsx', '../screens/Setup.tsx',
   '../parts/Beacon.tsx', '../parts/Lifecycle.tsx', '../parts/ThemeCards.tsx', '../parts/MusicBlock.tsx', '../parts/StripSettings.tsx',
   '../parts/LightDeviceSettings.tsx', '../parts/ProfileFields.tsx', '../parts/LedStrip.tsx', '../parts/SourcePicker.tsx',
   '../parts/PowerSwitch.tsx', '../parts/Automation.tsx', '../parts/PrinterAddress.tsx',
   '../parts/Range.tsx', '../parts/ColorPick.tsx', './fx.ts', './now.ts', './autoLight.ts', './themes.ts', './fwError.ts',
 ];
-/* The files that only the power build renders, relative to this file. */
+/* The files that the power build renders, relative to this file. */
 const POWER_FILES = [
+  '../parts/HaBroker.tsx', './fwError.ts', './stopRun.ts',
   '../screens/Power.tsx', '../screens/PowerSetup.tsx', '../parts/MeterGraph.tsx', '../parts/TouchLink.tsx', '../parts/Protection.tsx',
   '../parts/BrandMark.tsx', '../parts/PowerStop.tsx', '../parts/PowerFlow.tsx', '../parts/AutoOff.tsx',
   '../parts/PowerDeviceSettings.tsx',

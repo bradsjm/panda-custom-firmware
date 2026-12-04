@@ -12,7 +12,7 @@ import { cmd } from '../api/http';
 import { t, type Key } from '../i18n';
 import { chevronLeft, hourglass, info, loaderCircle, play, timer, undo2 } from '../icons';
 import { autoState, useAutoLight } from '../lib/autoLight';
-import { cfg, prefs, screen, st } from '../store';
+import { cfg, prefs, st } from '../store';
 import { Icon } from '../parts/Icon';
 import { LightPreview } from '../parts/LedStrip';
 import { nodeFrame, nodeProfile, StateChips } from '../parts/Lifecycle';
@@ -67,17 +67,15 @@ export function PrinterLights(): JSX.Element | null {
   const { v, set, now: saveNow, hold } = useAutoLight();
   /* pvBusy: true while Preview on device runs. */
   const [pvBusy, setPvBusy] = useState(false);
-  /* snap: the edited settings that the page showed when it opened, which Undo changes saves back; null while the page is hidden. */
+  /* snap: the edited settings that the page showed when it opened, which Undo changes saves back; null until it is taken. */
   const [snap, setSnap] = useState<Edited | null>(null);
-  /* shown: true while the page shows; saving: true while an at-once save runs, from this page or from the Lights page. */
-  const shown = screen.value === 'plights';
+  /* saving: true while an at-once save runs, from this page or from the Lights page. */
   const saving = autoState.value === 'saving';
-  /* Takes the snapshot each time the page opens, once the settings are known and no save runs, so a theme pick that still saves
-   * when the page opens counts as part of the opening lights. Hiding the page drops it, so the next opening takes a new one. */
+  /* Takes the snapshot once after the page mounts, when the settings are known and no save runs, so a theme pick that still saves
+   * when the page opens counts as part of the opening lights. The page mounts each time it opens, so each opening takes a new one. */
   useEffect(() => {
-    if (!shown) setSnap(null);
-    else if (!snap && v && !saving) setSnap(pick(v));
-  }, [shown, !!v, saving]);
+    if (!snap && v && !saving) setSnap(pick(v));
+  }, [!!v, saving]);
   /* c, s: the settings and state documents. */
   const c = cfg.value, s = st.value;
   if (!c || !v) return null;
@@ -215,7 +213,7 @@ export function PrinterLights(): JSX.Element | null {
       </div>
     );
   return (
-    <section class="screen" data-screen="plights" aria-labelledby="h-plights" hidden={!shown} onPointerDown={hold}>
+    <section class="screen" data-screen="plights" aria-labelledby="h-plights" onPointerDown={hold}>
       {/* The page bar keeps its 44px height when Undo changes shows or hides, so the page does not move under an edit (style.css).
         * Below 380px the button shows the short word Undo, so it and the back link keep one line. */}
       <div class="pagebar">

@@ -192,27 +192,6 @@ export function Beacon(): JSX.Element {
     }
     stWas.current = { title: nTitle, kind: nKind };
   }, [nTitle, nKind]);
-  /* Follows the running preview of the state document: the shown state and the time it ends, or null. */
-  useEffect(() => {
-    /* s: the state document; n: its preview, or null. */
-    const s = st.value;
-    if (!s) return;
-    const n = s.light.preview;
-    pv.value = n ? { state: n.state, until: Date.now() + n.left_s * 1000 } : null;
-  }, [st.value]);
-  useEffect(() => {
-    if (!p) {
-      pvLeft.value = 0;
-      return;
-    }
-    /* tick: the whole seconds left, recomputed from the absolute deadline. */
-    const tick = (): void => {
-      pvLeft.value = Math.max(0, Math.ceil((p.until - Date.now()) / 1000));
-    };
-    tick();
-    const id = setInterval(tick, 500);
-    return () => clearInterval(id);
-  }, [p]);
   /* capEl: the caption with its pills, shared by the bar and the ring layouts. The shown Now showing text sits outside the live part,
    * so a state change on another page is not announced; the hidden state announcement (stSay) speaks it on Status and Lights. The
    * live part holds the connection pill and the save status. The preview pill with its countdown and Stop sits outside it. */

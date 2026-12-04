@@ -6,17 +6,18 @@ import { signal, type Signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { deviceCfg as cfg, deviceState as st } from '../store';
-import { cmd, get, loadCfg, post } from '../api/http';
+import { cmd, get, saveCfg } from '../api/http';
 import {
   circleAlert, circleCheck, loaderCircle, lock, pencil, refreshCw, wifi, wifiOff,
 } from '../icons';
-import type { SaveAnswer, WifiNet, WifiScan } from '../api/types';
+import type { WifiNet, WifiScan } from '../api/types';
 import { wifiErrText } from '../lib/fwError';
 import { toast } from './Toast';
 import { Icon } from './Icon';
 import { Checks } from './Note';
 import { PasswordInput } from './PasswordInput';
 import { SigBars } from './SigBars';
+import { RM } from '../lib/fx';
 
 /* A picker id: Device or setup. */
 type PickerKey = 'dev' | 'su';
@@ -61,8 +62,6 @@ const fresh = (): Picker => ({
   ssidErr: '', passErr: '', saving: false, pressed: '', at: 0, old: null, lost: false, cleared: false, err0: '', focus: 0, retry: false, chk: '', waitFocus: 0,
 });
 
-/* Matches the reduced motion preference, so the scroll to the wait note is instant. */
-const RM = matchMedia('(prefers-reduced-motion: reduce)');
 /* The join deadline in seconds. The wait note counts up to it, and the timeout note shows when it passes. */
 const JOIN_S = 20;
 
@@ -207,11 +206,8 @@ async function joinNet(id: PickerKey): Promise<void> {
   });
   try {
     /* r: the save answer; changed: true when the device took new Wi-Fi settings and rejoins by itself. */
-    const r = await post<SaveAnswer>('/api/settings', { wifi: w });
+    const r = await saveCfg({ wifi: w });
     const changed = (r.changed || []).includes('wifi');
-    loadCfg().catch(() => {
-      /* the next state update or reconnect reloads it */
-    });
     /* An unchanged save does not rejoin, so a link that exists counts as the join. Without a link, ask for one attempt. */
     change(id, { old: changed ? old : null });
     if (!changed && !(st.value && st.value.wifi.connected)) {
@@ -268,6 +264,9 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
   /* tick: rerenders once a second while a join runs, for the deadline notes; the value itself is unused. */
   const [, setTick] = useState(0);
   useLayoutEffect(() => {
+    /* A picker that mounts again while a join runs or its join form shows, as after a page change, keeps its state: the wait, the
+     * result, and the typed form. Otherwise it starts fresh with a new scan. */
+    if (joiningSsid[id].peek() || pickers[id].peek().open) return;
     reset(id);
     void scanNets(id).then(() => {
       /* The setup picker opens the saved network with a password field when the device reports a join error for it, so the error

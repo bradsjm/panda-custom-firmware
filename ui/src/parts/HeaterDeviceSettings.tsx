@@ -8,6 +8,7 @@ import { t } from '../i18n';
 import { get, saveCfg } from '../api/http';
 import type { FaultHistory, HeaterCfg, MatCls } from '../api/types';
 import { activity, hourglass, layers, rotateCcw, thermometer, triangleAlert } from '../icons';
+import { useDraft } from '../lib/draft';
 import { CLASS_DEFAULTS, CLASSES } from '../lib/heater';
 import { fmtDur, num, useCommands } from '../lib/power';
 import { fmtAgo } from '../lib/format';
@@ -28,20 +29,24 @@ const TRIG: Fld[] = [['filter_trig_c', 0, 120, false, 'hs_ftrig_l', 'hs_ftrig_h'
 const FIL: Fld[] = [['filter_life_h', 1, 5000, false, 'hf_life_l', 'hf_life_h']];
 const SEN: Fld[] = [['off_chamber_c', -5, 5, true, 'hs_offc_l', 'hs_off_h'], ['off_element_c', -5, 5, true, 'hs_offe_l', 'hs_off_h']];
 
-/* One numeric form with its save line. id: the save line id; flds: the fields. */
-function NumForm({ id, flds, C }: { id: string; flds: Fld[]; C: HeaterCfg }): JSX.Element {
-  /* saved: the saved values as text; d: the edited values; busy: a save runs; err: the save error; tried: a save was tried, so field
-   * errors show. */
+/* One numeric form with its save line. id: the save line id, which is also the draft key; flds: the fields; onPending: reports true
+ * while the form holds a change, a running save, or an error. */
+function NumForm({ id, flds, C, onPending }: { id: string; flds: Fld[]; C: HeaterCfg; onPending: (on: boolean) => void }): JSX.Element {
+  /* saved: the saved values as text; dr: the draft; d: the shown values; busy: a save runs; err: the save error; tried: a save was
+   * tried, so field errors show. */
   const saved = Object.fromEntries(flds.map(f => [f[0], String(C[f[0]])]));
-  const [d, setD] = useState<Record<string, string>>(saved);
+  const dr = useDraft<Record<string, string>>(id, saved);
+  const d = dr.d;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [tried, setTried] = useState(false);
   /* changed: a field is empty or holds a number that differs from the saved value; bad: the fields that fail their range. */
-  const changed = flds.some(f => (d[f[0]] ?? '').trim() === '' || Number(d[f[0]]) !== Number(saved[f[0]]));
+  const changed = dr.dirty && flds.some(f => (d[f[0]] ?? '').trim() === '' || Number(d[f[0]]) !== Number(saved[f[0]]));
+  /* pend: the form holds a change, a running save, or a save error. */
+  const pend = changed || busy || !!err;
   useEffect(() => {
-    if (!changed) setD(saved);
-  }, [JSON.stringify(saved)]);
+    onPending(pend);
+  }, [pend]);
   const bad = flds.filter(f => num(d[f[0]] ?? '', f[1], f[2], f[3]) === null).map(f => f[0]);
   /* Saves the changed fields. Field errors show from the first save attempt. */
   const save = async (): Promise<void> => {
@@ -54,6 +59,7 @@ function NumForm({ id, flds, C }: { id: string; flds: Fld[]; C: HeaterCfg }): JS
     setErr('');
     try {
       await saveCfg({ heater: Object.fromEntries(flds.filter(f => d[f[0]] !== saved[f[0]]).map(f => [f[0], Number(d[f[0]])])) });
+      dr.reset();
       setTried(false);
     } catch (e) {
       setErr((e as Error).message);
@@ -65,23 +71,33 @@ function NumForm({ id, flds, C }: { id: string; flds: Fld[]; C: HeaterCfg }): JS
       <div class="pwgrid">
         {flds.map(([k, lo, hi, frac, l, h]) => (
           <NumField key={k} id={`${id}${k}`} label={t(l as never)} hint={t(h as never)} value={d[k] ?? ''} frac={frac}
-            on={v => setD(x => ({ ...x, [k]: v }))} err={tried && bad.includes(k) ? t(frac ? 'err_num' : 'err_int', lo, hi) : ''} />
+            on={v => dr.set({ [k]: v })} err={tried && bad.includes(k) ? t(frac ? 'err_num' : 'err_int', lo, hi) : ''} />
         ))}
       </div>
-      <SaveLine id={id} changed={changed} busy={busy} disabled={!reach.value} onSave={() => void save()} onDiscard={() => { setD(saved); setTried(false); }}>
+      <SaveLine id={id} changed={changed} moved={dr.moved} busy={busy} disabled={!reach.value} onSave={() => void save()}
+        onDiscard={() => { dr.reset(); setTried(false); setErr(''); }}>
         {err ? <span class="msg bad" role="alert">{err}</span> : null}
       </SaveLine>
     </>
   );
 }
 
-/* The heater groups. open, onToggle: the open groups of the page and the toggle report. */
-export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<string>; onToggle: (id: string, open: boolean) => void }): JSX.Element | null {
-  /* S, C: the heater state and settings; R: the command runner; hist: the fault history or its load error. */
+/* The heater groups. open, onToggle: the open groups of the page and the toggle report; onPending: reports true while a group holds a
+ * change, a running action, or an error, so Settings keeps it open when the page shows again. */
+export function HeaterDeviceSettings({ open, onToggle, onPending }: {
+  open: ReadonlySet<string>;
+  onToggle: (id: string, open: boolean) => void;
+  onPending: (id: 'grpHTrig' | 'grpHMat' | 'grpHFil' | 'grpHSen', pending: boolean) => void;
+}): JSX.Element | null {
+  /* S, C: the heater state and settings; R: the command runner; hist: the fault history or its load error; mat: the draft of the
+   * material table. */
   const S = heaterState.value, C = heaterCfg.value;
   const R = useCommands(JSON.stringify(S?.heater.fault ?? null));
   const [hist, setHist] = useState<FaultHistory | 'fail' | null>(null);
-  const [mat, setMat] = useState<Record<MatCls, { heat: boolean; target_c: number }> | null>(null);
+  const mat = useDraft<Record<MatCls, { heat: boolean; target_c: number }>>('hmat', C?.heater.classes ?? ({} as Record<MatCls, { heat: boolean; target_c: number }>));
+  useEffect(() => {
+    onPending('grpHMat', mat.dirty);
+  }, [mat.dirty]);
   const fOpen = open.has('grpHFlt');
   /* Loads the fault history. */
   const loadHist = (): void => {
@@ -95,19 +111,18 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
     if (S?.heater.fault.code && !open.has('grpHFlt')) onToggle('grpHFlt', true);
   }, [S?.heater.fault.code]);
   if (!S || !C) return null;
-  /* h: the heater state; H: the heater settings; F: the fault state; cls: the edited class table. */
+  /* h: the heater state; H: the heater settings; F: the fault state; cls: the shown class table. */
   const h = S.heater, H = C.heater, F = h.fault;
-  const cls = mat ?? H.classes;
-  const matChanged = !!mat && CLASSES.some(c => mat[c].heat !== H.classes[c].heat || mat[c].target_c !== H.classes[c].target_c);
+  const cls = mat.d;
   /* Sets one class field in the draft. */
-  const setCls = (c: MatCls, v: Partial<{ heat: boolean; target_c: number }>): void => setMat({ ...cls, [c]: { ...cls[c], ...v } });
+  const setCls = (c: MatCls, v: Partial<{ heat: boolean; target_c: number }>): void => mat.set({ [c]: { ...cls[c], ...v } });
   /* Saves the changed classes. */
   const saveMat = async (all?: Record<MatCls, { heat: boolean; target_c: number }>): Promise<void> => {
     /* src: the table to send. */
     const src = all ?? cls;
     try {
       await saveCfg({ heater: { classes: Object.fromEntries(CLASSES.filter(c => all || src[c].heat !== H.classes[c].heat || src[c].target_c !== H.classes[c].target_c).map(c => [c, src[c]])) } });
-      setMat(null);
+      mat.reset();
     } catch (e) {
       toast((e as Error).message);
     }
@@ -126,7 +141,7 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
   return (
     <>
       <Section id="grpHTrig" icon={thermometer} title={t('hs_trig')} value={t('hs_trig_v', H.filter_trig_c, H.heat_trig_c, fmtDur(H.purge_s))} open={open.has('grpHTrig')} onToggle={onToggle}>
-        <div class="panel"><NumForm id="htrig" flds={TRIG} C={H} /></div>
+        <div class="panel"><NumForm id="htrig" flds={TRIG} C={H} onPending={p => onPending('grpHTrig', p)} /></div>
       </Section>
       <Section id="grpHMat" icon={layers} title={t('hs_mat')} value={t('hs_mat_v', CLASSES.filter(c => H.classes[c].heat).length)} open={open.has('grpHMat')} onToggle={onToggle}>
         <div class="panel hmat">
@@ -147,14 +162,14 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
             </div>
           ))}
           <p class="hint" style={{ padding: '8px 16px' }}>{t('hm_table_h')}</p>
-          <SaveLine id="hmat" changed={matChanged} disabled={!reach.value} onSave={() => void saveMat()} onDiscard={() => setMat(null)}>
+          <SaveLine id="hmat" changed={mat.dirty} moved={mat.moved} disabled={!reach.value} onSave={() => void saveMat()} onDiscard={mat.reset}>
             <button class="btn sm" type="button" onClick={() => void defaults()}><Icon i={rotateCcw} /><span>{t('hm_defaults')}</span></button>
           </SaveLine>
         </div>
       </Section>
       <Section id="grpHFil" icon={hourglass} title={t('hf_title')} value={h.filter.due ? t('hf_due_s') : h.filter.used_h === null ? t('hf_unknown') : t('hf_used_v', h.filter.used_h.toFixed(1))} open={open.has('grpHFil')} onToggle={onToggle}>
         <div class="panel">
-          <NumForm id="hfil" flds={FIL} C={H} />
+          <NumForm id="hfil" flds={FIL} C={H} onPending={p => onPending('grpHFil', p)} />
           <div class="row">
             <div class="grow">{h.filter.used_h === null ? t('hf_unknown') : t('hf_left_v', (h.filter.left_h ?? 0).toFixed(1), H.filter_life_h)}</div>
             <button class="btn sm" type="button" aria-disabled={noReset ? 'true' : undefined} onClick={() => void fReset()}><Icon i={rotateCcw} /><span>{t('hf_reset')}</span></button>
@@ -171,7 +186,7 @@ export function HeaterDeviceSettings({ open, onToggle }: { open: ReadonlySet<str
               <span class={`val${h[k].valid ? '' : ' bad'}`}>{h[k].valid ? t('hs_read_v', fmtC(h[k].c), fmtC(h[k].raw_c)) : t(`hi_w_${h[k].fault ?? 'adc'}` as never)}</span>
             </div>
           ))}
-          <NumForm id="hsen" flds={SEN} C={H} />
+          <NumForm id="hsen" flds={SEN} C={H} onPending={p => onPending('grpHSen', p)} />
         </div>
       </Section>
       <Section id="grpHFlt" icon={triangleAlert} title={t('hs_flt')} value={F.code ? faultTitle(F.code) : t('hx_none')} open={fOpen} onToggle={onToggle}>

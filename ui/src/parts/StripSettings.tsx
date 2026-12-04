@@ -8,6 +8,7 @@ import { cmd, saveCfg } from '../api/http';
 import { t } from '../i18n';
 import { arrowLeftRight, blend, hash, loaderCircle } from '../icons';
 import { cfg, features } from '../store';
+import { useDraft } from '../lib/draft';
 import { Icon } from './Icon';
 import { SaveLine } from './SaveLine';
 import { toast } from './Toast';
@@ -24,21 +25,17 @@ function stripOf(l: LightSettings): Strip {
   return { led_count: l.led_count, color_order: l.color_order, reverse: l.reverse, current_ma: l.current_ma };
 }
 
-/* The LED strip panel. It follows the live settings until the user edits a field.
+/* The LED strip panel. It follows the saved settings until the user edits a field; the edits outlive a tab switch.
  * onPending: receives true while a strip change waits or a save or color test runs, and false after, so the Device settings page
  * keeps the LED strip group open while the section has work in progress. */
 export function StripSettings({ onPending }: { onPending: (pending: boolean) => void }): JSX.Element | null {
-  /* ed: the edited fields, or null to follow the saved settings; busy: the button that runs. */
-  const [ed, setEd] = useState<Strip | null>(null);
+  /* busy: the button that runs. */
   const [busy, setBusy] = useState<'' | 'save' | 'test'>('');
-  /* c: the settings document; saved: its strip fields; v: the fields that show; dirty: v differs from saved. */
+  /* c: the settings document; dr: the strip draft; v: the fields that show; dirty: v differs from the saved fields. */
   const c = cfg.value;
-  const saved = c ? stripOf(c.light) : null;
-  const v = ed ?? saved;
-  const dirty = !!ed && !!saved && JSON.stringify(ed) !== JSON.stringify(saved);
-  useEffect(() => {
-    if (ed && saved && !dirty) setEd(null);
-  }, [dirty]);
+  const dr = useDraft('strip', c ? stripOf(c.light) : ({} as Strip));
+  const v = c ? dr.d : null;
+  const dirty = dr.dirty;
   /* pending: true while a strip change waits or a save or color test runs. The page hears each change of it. */
   const pending = dirty || busy !== '';
   useEffect(() => {
@@ -49,11 +46,11 @@ export function StripSettings({ onPending }: { onPending: (pending: boolean) => 
   const ring = features.value.ring;
   const leds = ring ? 12 : 25;
   /* edit: changes one field. */
-  const edit = (p: Partial<Strip>): void => setEd({ ...v, ...p });
+  const edit = (p: Partial<Strip>): void => dr.set(p);
   /* store: saves the edited fields and follows the saved settings again. */
   const store = async (): Promise<void> => {
     await saveCfg({ light: v });
-    setEd(null);
+    dr.reset();
   };
   return (
     <div class="panel" id="stripPanel">
@@ -111,6 +108,7 @@ export function StripSettings({ onPending }: { onPending: (pending: boolean) => 
       <SaveLine
         id="strip"
         changed={dirty}
+        moved={dr.moved}
         busy={busy === 'save'}
         disabled={busy === 'test'}
         hint="strip_unsaved"
@@ -125,7 +123,7 @@ export function StripSettings({ onPending }: { onPending: (pending: boolean) => 
           setBusy('');
         }}
         onDiscard={() => {
-          setEd(null);
+          dr.reset();
           document.querySelector<HTMLButtonElement>('#stripPanel .stepper button:not(:disabled)')?.focus();
         }}
       />

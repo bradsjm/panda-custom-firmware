@@ -8,11 +8,10 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../i18n';
-import { cmd, loadState } from '../api/http';
 import { octagonX } from '../icons';
+import { useStopRun } from '../lib/stopRun';
 import { powerState } from '../store';
 import { Icon } from './Icon';
-import { toast } from './Toast';
 
 /* The time in milliseconds that the first press keeps Emergency off armed. */
 const ARM_MS = 3000;
@@ -21,7 +20,7 @@ const ARM_MS = 3000;
 export function PowerStop(): JSX.Element | null {
   /* armed: true from the first press until the second press, a disarm, or the timeout; busy: true while protect_trip runs. */
   const [armed, setArmed] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useStopRun('protect_trip');
   /* timer: the disarm timeout of the armed state, or 0. */
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -48,16 +47,7 @@ export function PowerStop(): JSX.Element | null {
       return;
     }
     disarm();
-    setBusy(true);
-    try {
-      /* r: the command answer; pending means accepted, with the result in the next state. */
-      const r = await cmd('protect_trip');
-      if (r.pending) toast(t('cmd_pending'));
-    } catch (e) {
-      toast((e as Error).message);
-    }
-    await loadState().catch(() => undefined);
-    setBusy(false);
+    await run();
   };
   return (
     <>
