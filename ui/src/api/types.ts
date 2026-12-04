@@ -56,8 +56,10 @@ export type Relay = typeof RELAYS[number];
 export const GROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'light'] as const;
 /* Settings groups whose changes a power device reports. power covers pwr except the Touch preference, which is touch. */
 export const PGROUPS = ['device', 'wifi', 'ha', 'power', 'touch'] as const;
-/* One settings change-group name of either family. */
-export type Group = typeof GROUPS[number] | typeof PGROUPS[number];
+/* Settings groups whose changes a heater device reports, in the order of its change groups (breath_ext.c). */
+export const HGROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'heater'] as const;
+/* One settings change-group name of any family. */
+export type Group = typeof GROUPS[number] | typeof PGROUPS[number] | typeof HGROUPS[number];
 /* Signal bar counts. */
 export type Signal = 1 | 2 | 3 | 4;
 

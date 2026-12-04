@@ -133,10 +133,6 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .setup details.srcmore>summary{cursor:pointer;padding:11px 4px;font-weight:600;color:var(--text-2)}
 /* The source rows panel sits close under its summary. */
 .setup details.srcmore>.panel{margin-top:4px}
-/* A one-line consequence hint right above the navigation row, such as the Set up Wi-Fi later hint. */
-.navhint{margin:24px 4px 0}
-/* The navigation row under a consequence hint sits close to it. */
-.navhint+.navrow{margin-top:8px}
 /* Live frame easing: the LEDs fade between frames. */
 .strip i{transition:background-color .45s linear,box-shadow .45s linear}
 /* Connection pill: shows a lost live link next to the caption. */
@@ -144,11 +140,6 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .connpill .ic{width:16px;height:16px}
 .warnchip{display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:600;color:var(--warn-text)}
 .warnchip .ic{width:16px;height:16px}
-/* Setup step 4 rows keep the dot and Change on the label line. The result text wraps in the remaining width instead. */
-.row.sumrow{flex-wrap:nowrap}.row.sumrow .grow{min-width:0}
-.row.sumrow.fail{flex-wrap:wrap}.row.sumrow.fail .grow{min-width:55%}
-/* A failed step 4 row shows its result in the bad text color. */
-.row.sumrow small.sumbad{color:var(--bad-text)}
 /* Now showing: a row with a small label, the source and effect, the reason, and an optional Stop button. */
 .nowrow{align-items:flex-start;flex-wrap:wrap}
 .nowrow>.ic{margin-top:2px}

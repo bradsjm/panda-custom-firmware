@@ -7,7 +7,7 @@
  * alone. */
 import type { JSX } from 'preact';
 import { t, type Key } from '../i18n';
-import { circleAlert, rotateCcw, tablet, triangleAlert, zap } from '../icons';
+import { circleAlert, power as powerIc, rotateCcw, tablet, triangleAlert, zap } from '../icons';
 import { alertName, fmtDur, fmtVal, loadLevel, useCommands, wattsText } from '../lib/power';
 import { fmtAgo } from '../lib/format';
 import { hasTouch, powerCfg, powerState, reach, screen } from '../store';
@@ -41,12 +41,15 @@ export function Power(): JSX.Element | null {
     if (to && P.lockout && !await ask(t('pw_on_trip_t'), [t('pw_on_trip_p')], t('pw_on_trip_yes'), true)) return;
     await C.run('relay', 'relay_set', { on: to });
   };
-  /* T: the latched trip; tn: the check name; up: the uptime of the trip; trip: the trip line with the value and unit when known;
-   * tchk: the documented causes of the check. */
+  /* T: the latched trip; tn: the check name; up: the device run time at the trip, or null when unknown; val: the value with its
+   * unit, or null; trip: the trip line, which leaves out an unknown value or run time; tchk: the documented causes of the check. */
   const T = P.trip;
   const tn = T ? (TRIP[T.check] ? t(TRIP[T.check]) : T.check) : '';
-  const up = T?.uptime_s == null ? t('unknown') : fmtDur(Math.round(T.uptime_s));
-  const trip = !T ? '' : T.value === null ? t('pw_trip_pn', tn, up) : t('pw_trip_p', tn, `${T.value} ${T.unit === 'none' ? '' : T.unit}`.trim(), up);
+  const up = T?.uptime_s == null ? null : fmtDur(Math.round(T.uptime_s));
+  const val = T?.value == null ? null : `${T.value} ${T.unit === 'none' ? '' : T.unit}`.trim();
+  const trip = !T ? ''
+    : val === null ? (up === null ? t('pw_trip_p0', tn) : t('pw_trip_pn', tn, up))
+      : up === null ? t('pw_trip_pv', tn, val) : t('pw_trip_p', tn, val, up);
   const tchk = T ? (TRIP_CHK[T.check] ?? []) : [];
   /* L: the load bar against the lowest configured limit, or null without a reading or a limit; s: the Touch summary. */
   const L = loadLevel(M.power_w, [pc.pwr.protect.limit_w, pc.pwr.protect.sustained_w]);
@@ -57,6 +60,12 @@ export function Power(): JSX.Element | null {
       {P.lockout
         ? (
           <Note tone="bad" icon={circleAlert} title={t('pw_trip_t')} body={(trip + ' ' + t('pw_trip_h')).trim()}>
+            {/* Switch on takes the AC output path of the flow map, so the confirmation that clears the trip shows first. */}
+            <div class="btns">
+              <button class="btn sm" type="button" disabled={!!C.busy.relay} onClick={() => void relay(true)}>
+                <Icon i={powerIc} /><span>{t('pw_on_trip_yes')}</span>
+              </button>
+            </div>
             {tchk.length ? <Checks items={tchk.map(k => t(k))} /> : null}
           </Note>
         )

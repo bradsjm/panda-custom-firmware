@@ -31,8 +31,12 @@ const FAULTS: Record<string, [Key, Key, Key[]]> = {
   stale: ['hx_stale_t', 'hx_stale_p', []],
   lease: ['hx_lease_t', 'hx_lease_p', []],
   driver: ['hx_driver_t', 'hx_driver_p', []],
-  owner: ['hx_owner_t', 'hi_restart_p', []],
+  owner: ['hx_owner_t', 'hx_lease_p', []],
 };
+/* The fault codes that stay latched until a restart: Turn off does not clear them (owner_off in breath_control_logic.c). */
+const BOOT_FAULTS = ['driver', 'owner'];
+/* Returns the recovery sentence of a fault code: a restart for a fault that lasts for the boot, else Turn off. */
+export const faultFix = (code: string): string => t(BOOT_FAULTS.includes(code) ? 'hx_fix_restart' : 'hx_fix_off');
 /* The fault codes whose recovery starts with a restart. */
 export const RESTART_FAULTS = ['sensor_adc', 'stale', 'lease', 'driver', 'owner'];
 /* Returns the title of a fault code; an unknown code shows the code itself. */

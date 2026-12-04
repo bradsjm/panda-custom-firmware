@@ -321,8 +321,15 @@ export const en = {
   su1_title: 'Choose a language',
   su2_title: 'Join your Wi-Fi',
   /* The step 2 button that continues without a joined network. */
-  /* The consequence of setup without a joined network. It shows near the Set up Wi-Fi later button. */
-  /* The consequence hint on a ring product. */
+  su_skip_wifi: 'Continue without Wi-Fi',
+  /* The printer step button that continues while the saved printer has no live link. */
+  su_nolink: 'Continue without a connection',
+  /* The consequence of setup without a joined network. It describes the Continue without Wi-Fi button. */
+  su_wifi_later_h: 'Without Wi-Fi the light bar cannot reach the printer or Home Assistant.',
+  /* The consequence hint on a ring, power, and heater product. */
+  su_wifi_later_h_ring: 'Without Wi-Fi the device cannot reach the printer or Home Assistant.',
+  su_wifi_later_h_power: 'Without Wi-Fi the device cannot reach Home Assistant.',
+  su_wifi_later_h_heater: 'Without Wi-Fi the device cannot reach the printer or Home Assistant.',
   pr_scanning: 'Looking for printers…',
   pr_none_found: 'No printer responded',
   pr_none_found_h: 'Check that the printer is on and on the same Wi-Fi, then search again or enter the details manually.',
@@ -338,10 +345,18 @@ export const en = {
   ha_line_bad: 'Can\'t reach the MQTT broker: {0}.',
   /* The checks under a broker failure in setup step 3. */
   su4_title: 'Setup complete',
+  /* The finish step title and lead while a summary row is not complete. */
+  su4_title_bad: 'Setup not complete',
+  sum_lead_bad: 'Fix a failed item now, or fix it later on the Settings page.',
   su4_open: 'Device address:',
+  /* The finish summary results: a Wi-Fi that did not join, and a name with its state. */
+  sum_wifi_bad: 'Not joined to {0}: {1}',
+  sum_wifi_wait: 'Not joined to {0}',
+  sum_bambu_phase: '{0} · {1}',
   /* The step 4 primary button after a complete setup with a printer source. It opens the theme cards on the Lights page. */
   /* The step 4 primary button after a complete setup with no data source. It opens the Lights page. */
   /* The primary action of a failed row in the step 4 summary. */
+  su_fix: 'Fix connection',
   /* Firmware error texts, which the firmware sends in English only. */
   fw_join_code: 'Could not join (code {0})',
   fw_wifi_no_net: 'Network not found',
@@ -357,6 +372,9 @@ export const en = {
   imp_family: 'The file is for another product type. Choose a settings file of this product.',
   grp_power: 'Power settings',
   grp_touch: 'Panda Touch',
+  /* The heater settings group of an import, and the heater name of the printer source group. */
+  grp_heater: 'Heater settings',
+  grp_source_heater: 'Printer data',
   cf_freset_pwr: 'This erases the Wi-Fi, Home Assistant, and power settings. The energy total, the last AC output state, and a protection lockout stay. The device then restarts its hotspot for a new setup.',
   k_button: 'button',
   k_binary: 'binary sensor',
@@ -749,9 +767,6 @@ export const en = {
       su1_lead: 'Setup requires the Wi-Fi password and, for a direct printer connection, the printer access code. The access code is on the printer screen, in Settings on the network (WLAN) page.',
       su2_lead: 'Pick the network your printer uses. The light bar works with 2.4 GHz networks only.',
       su2_lead_ring: 'Pick the network your printer uses. The device works with 2.4 GHz networks only.',
-      su_wifi_later: 'Set up Wi-Fi later',
-      su_wifi_later_h: 'Without Wi-Fi the light bar cannot reach the printer or Home Assistant.',
-      su_wifi_later_h_ring: 'Without Wi-Fi the device cannot reach the printer or Home Assistant.',
       su_found: 'Printers on your Wi-Fi',
       pr_scanning_h: 'Takes about 6 s.',
       pr_serial_ph: '15 characters, on the back label',
@@ -766,7 +781,6 @@ export const en = {
       code_ph: '8 characters',
       code_saved: 'Access code saved. Reconnecting…',
       pr_change: 'Change printer',
-      su_nolink: 'Continue without a connection',
       su_magenta_h: 'The bar breathes magenta when the printer is offline, sends no updates, or refuses the access code.',
       su_magenta_h_ring: 'The ring breathes magenta when the printer is offline, sends no updates, or refuses the access code.',
       su_ha_help: 'Home Assistant sends printer updates to the light bar. This requires the MQTT broker in Home Assistant and one automation. The automation sends an update on each print state change and every 30 s.',
@@ -780,15 +794,11 @@ export const en = {
       su_ddp_t: 'The bar shows colors from a DDP sender',
       su_ddp_t_ring: 'The ring shows colors from a DDP sender',
       su_ddp_p: 'The Settings page shows what to enter in WLED. Set the light between streams on the Lights page.',
-      su4_title_bad: 'Setup not complete',
       su_pick_theme: 'Pick a theme',
       su_go_lights: 'Go to Lights',
       su_sum_src: 'Light data source',
       sum_bambu_any: '{0}, through another Panda device',
-      sum_bambu_phase: '{0} · {1}',
       sum_nobind: 'No printer yet',
-      sum_wifi_bad: 'Not joined to {0}: {1}',
-      sum_wifi_wait: 'Not joined to {0}',
       sum_ha: 'Through Home Assistant',
       sum_none: 'None, custom color or music',
       sum_none_noaudio: 'None, custom color',
@@ -799,8 +809,6 @@ export const en = {
       sum_lead_none_ring: 'The ring shows the custom color. Set it on the Lights page.',
       sum_lead_ddp: 'The light bar shows colors from a DDP sender, and the custom color between streams.',
       sum_lead_ddp_ring: 'The ring shows colors from a DDP sender, and the custom color between streams.',
-      sum_lead_bad: 'Fix a failed item now, or fix it later on the Settings page.',
-      su_fix: 'Fix connection',
       fw_ha_conn: 'Broker connection failed',
       fw_ha_login: 'Broker refused login',
       fw_ha_client: 'Broker refused the client id',
@@ -846,7 +854,7 @@ export const en = {
       pw_on_trip_p: 'Switching the AC output on clears the protection lockout. Check the load first.',
       pw_on_trip_yes: 'Switch on',
       pw_trip_t: 'Protection tripped',
-      pw_trip_p: '{0}, value {1}, uptime {2}.',
+      pw_trip_p: '{0}, value {1}, {2} after start.',
       pw_trip_h: 'The AC output stays off. Switch it on to clear the lockout.',
       pw_trip_persist: 'The lockout record is not saved yet (retrying). A restart can lose the lockout.',
       pw_relay_persist: 'The AC output off record is not saved yet (retrying). A restart can switch the AC output on.',
@@ -887,7 +895,7 @@ export const en = {
       pw_auto: 'Auto power-off',
       ao_h: 'The countdown runs only while Auto power-off is on, and switches the AC output off at zero.',
       /* The Panda Touch start row: its title, and one limit as {0} the limit name and {1} its value. */
-      ao_touch: 'Started by Panda Touch',
+      ao_touch: 'Panda Touch countdown start limits',
       ao_lim_v: '{0}: {1}',
       ao_bed: 'Bed temperature',
       ao_noz: 'Hotend temperature',
@@ -946,16 +954,20 @@ export const en = {
       ps_ha_lead: 'Optional. Home Assistant switches the outputs and reads the meter over MQTT.',
       ps_ha_ok: 'Connected to the broker.',
       ps_ha_later: 'Correct the fields, or skip and set up Home Assistant later.',
+      ps_skip_ha: 'Continue without Home Assistant',
       ps_ha_off: 'Off',
       ps_ha_wait: 'On, not connected',
       cd_dur_e: 'Countdown duration',
-      pw_trip_pn: '{0}, uptime {1}.',
-      trip_p1: 'Overpower limit (P1)',
-      trip_p1b: 'Sustained-load limit (P1b)',
-      trip_p2: 'Current ceiling (P2)',
-      trip_p4: 'Unreadable lockout record (P4)',
-      trip_p7: 'Emergency off (P7)',
-      trip_p8: 'Meter failure (P8)',
+      pw_trip_pn: '{0}, {1} after start.',
+      /* The trip line without the device run time at the trip, with and without the value. */
+      pw_trip_pv: '{0}, value {1}.',
+      pw_trip_p0: '{0}.',
+      trip_p1: 'Overpower limit',
+      trip_p1b: 'Sustained-load limit',
+      trip_p2: 'Current ceiling',
+      trip_p4: 'Unreadable lockout record',
+      trip_p7: 'Emergency off',
+      trip_p8: 'Meter failure',
       chk_trip_p1: 'The overpower limit is above the normal peak power, with a margin.',
       chk_trip_p1b: 'The sustained-load limit is above the normal draw while printing, and the sustained-load time is above the longest normal heat-up.',
       chk_trip_heater: 'No heater stays on past a normal heat-up (a heater switch that fails on keeps the draw high).',
@@ -1160,6 +1172,9 @@ export const en = {
       hi_restart_p: 'Heating is unavailable until a restart.',
       hx_c_wiring: 'The sensor connector is seated (with mains power cut).',
       hx_off_rule: 'Turn the device off to clear the fault. The selected mode stays.',
+      /* The recovery sentence of the fault notice: Turn off clears most faults; a driver or owner fault lasts until a restart. */
+      hx_fix_off: '"Turn off" clears the fault.',
+      hx_fix_restart: 'Restart the device to clear the fault.',
       hx_hist_ram: 'Fault history clears when the device restarts.',
       hx_seen: 'Fault {0}, {1} after start.',
       /* The fault line before the fault history gives the uptime of the fault. */
@@ -1239,7 +1254,6 @@ export const en = {
       cf_factory_reset_p_heater: 'This erases the Wi-Fi, printer, heater, and Home Assistant settings of this firmware. Filter usage, fault history, and the stock firmware settings stay. The device then restarts its hotspot for a new setup.',
       hsu_pr_lead: 'Auto uses the bed temperature, print state, and material from a Bambu Lab printer.',
       hsu_pr_skip: 'Continue without a printer',
-      hsu_sum_title: 'Setup saved',
       hsu_auto_ok: 'Follows the printer',
       hsu_auto_wait: 'Waits for a printer. On and Dry work now.',
       ha_n_off_p_heater: 'Optional. Connect to control the heater and read its state from Home Assistant.',

@@ -374,6 +374,16 @@ dialog .btns{padding:20px 0 0;justify-content:flex-end}
 .navend{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;min-width:0}
 /* A button in the right group fills its line when the group wraps. */
 .navend>.btn{flex:1 1 auto}
+/* A one-line consequence hint right above the navigation row, such as the Continue without Wi-Fi hint (SetupWizard.tsx). */
+.navhint{margin:24px 4px 0}
+/* The navigation row under a consequence hint sits close to it. */
+.navhint+.navrow{margin-top:8px}
+/* The finish summary rows of every setup wizard (SumRow) keep the dot and Change on the label line. The result text wraps in the
+   remaining width instead. */
+.row.sumrow{flex-wrap:nowrap}.row.sumrow .grow{min-width:0}
+.row.sumrow.fail{flex-wrap:wrap}.row.sumrow.fail .grow{min-width:55%}
+/* A failed summary row shows its result in the bad text color. */
+.row.sumrow small.sumbad{color:var(--bad-text)}
 /* The setup language choice: a large segmented control with two equal 20px segments. */
 .seg.big2{display:grid;grid-template-columns:1fr 1fr}
 .seg.big2>button{padding:24px 12px;font:600 20px/1.25 var(--face)}

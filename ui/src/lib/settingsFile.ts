@@ -4,6 +4,7 @@
 import { t } from '../i18n';
 import { FXS, MODES, MUSIC_FXS, MUSIC_PALS, ORDERS, SOURCES, STATES } from '../api/types';
 import { IPV4 } from './format';
+import { CLASSES } from './heater';
 
 /* A spec that lists the allowed values or a numeric range. */
 type ListSpec = readonly (string | number)[];
@@ -15,19 +16,22 @@ export type Spec = string | ListSpec | Fields;
 /* Tells a list spec from a fields spec. */
 const isList = (s: Spec): s is ListSpec => typeof s === 'object' && Array.isArray(s);
 
-/* The settings fields that both families share. */
+/* The settings fields that every family shares. */
 const CORE: Fields = {
   device: { hostname: 'host', lang: ['en', 'zh'], setup_done: 'b' },
   wifi: { ssid: 's', password: 's', ap_mode: ['auto', 'always', 'off'], ap_ssid: 's', ap_password: 's', ap_ip: 'ip', password_set: 'x', ap_password_set: 'x' },
   ha: { enabled: 'b', host: 's', port: [1, 65535], user: 's', password: 's', discovery: 'b', password_set: 'x' },
 };
 
+/* The printer section of the light and heater families (pd_printer_settings.c). */
+const PRINTER: Fields = { name: 's', serial: 's', ip: 'ip0', access_code: 's', model: 's', auto_address: 'b', access_code_set: 'x' };
+
 /* Accepted light settings fields. A string is a type, an array of strings is a choice list, an array of two numbers is a range. */
 export const SCHEMA: Fields = {
   ...CORE,
   /* The light data sources, including the DDP receiver. */
   source: SOURCES,
-  printer: { name: 's', serial: 's', ip: 'ip0', access_code: 's', model: 's', auto_address: 'b', access_code_set: 'x' },
+  printer: PRINTER,
   /* The light section, with the music mode, the idle music switch, the music profile with its palette, and the logo light. */
   light: {
     power: 'b', mode: MODES, idle_music: 'b', brightness: [0, 100], reverse: 'b', standby_min: 'standby', finish_hold_min: [0, 240], led_count: [1, 100], color_order: ORDERS, current_ma: [100, 1200], manual: 'prof',
@@ -47,6 +51,24 @@ export const PSCHEMA: Fields = {
     touch: { link_priority: ['wifi', 'touch'] },
     /* The meter failure delay is fixed at 30 s in the firmware: the check drops the old file member so the file still imports. */
     protect: { limit_w: 'w', limit_s: [5, 600], sustained_w: 'w', sustained_min: [1, 240], meter_fail_off: 'b', meter_fail_min: 'x' },
+  },
+};
+
+/* The policy fields of one material class: heating on or off, and the class target from 30 to 60 °C. */
+const CLS: Fields = { heat: 'b', target_c: [30, 60] };
+
+/* Accepted heater settings fields from products/breath/API.md, "Native settings member". 'off' is a sensor offset: a finite number
+ * from -5 to 5 °C. The heater version is reported, never chosen, so the check drops it. */
+export const HSCHEMA: Fields = {
+  ...CORE,
+  /* The heater accepts a printer source or none. */
+  source: ['bambu', 'none'],
+  printer: PRINTER,
+  heater: {
+    version: 'x', target_c: [0, 60], filter_trig_c: [0, 120], heat_trig_c: [0, 120],
+    dry: { preset: ['pla', 'petg', 'custom'], custom_c: [40, 60], custom_h: [0, 99] },
+    classes: Object.fromEntries(CLASSES.map(c => [c, CLS])),
+    purge_s: [0, 1800], filter_life_h: [1, 5000], off_chamber_c: 'off', off_element_c: 'off',
   },
 };
 
@@ -84,6 +106,10 @@ export function checkVal(path: string, spec: Spec, v: unknown): unknown {
   }
   if (spec === 'w') {
     if (v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 10 || v > 3000)) bad();
+    return v;
+  }
+  if (spec === 'off') {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < -5 || v > 5) bad();
     return v;
   }
   if (spec === 's') {

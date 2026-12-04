@@ -29,13 +29,14 @@ const MODES = ['auto', 'on', 'dry'] as const;
 const frac = (c: number): number => Math.max(0, Math.min(1, (c - LO) / (HI - LO)));
 
 /* The thermostat dial. h, C: the heater state and settings; title: the operation word, with the last-known prefix while the device
- * does not answer; off: true while the controls are unavailable (no answer or an update); busy: true while a mode command runs;
- * onMode: sends a mode. */
-export function HeaterDial({ h, C, title, off, busy, onMode }: {
+ * does not answer; off: true while the controls are unavailable (no answer or an update); fault: true while a fault is latched, so
+ * the firmware refuses a mode until the fault clears; busy: true while a mode command runs; onMode: sends a mode. */
+export function HeaterDial({ h, C, title, off, fault, busy, onMode }: {
   h: HeaterSnap;
   C: HeaterSettings;
   title: string;
   off: boolean;
+  fault: boolean;
   busy: boolean;
   onMode: (m: 'auto' | 'on' | 'dry') => void;
 }): JSX.Element {
@@ -76,6 +77,8 @@ export function HeaterDial({ h, C, title, off, busy, onMode }: {
   const fd = h.dry.running && h.dry.total_s ? (h.dry.total_s - (h.dry.left_s ?? 0)) / h.dry.total_s : null;
   /* a: the knob angle in radians, clockwise from the positive x axis. */
   const a = ft === null ? 0 : ((135 + 270 * ft) * Math.PI) / 180;
+  /* noMode: true while a mode press does nothing: the controls are unavailable, a fault is latched, or a mode command runs. */
+  const noMode = off || fault || busy;
   return (
     <div class="hstage" data-stale={reach.value ? undefined : ''}>
       <div class="hdial">
@@ -116,10 +119,10 @@ export function HeaterDial({ h, C, title, off, busy, onMode }: {
       </div>
       {/* The hint of the stepper keeps the facts that 0 °C runs the blower only or turns heating off, and what the maximum caps. */}
       {dry ? null : <p class="hdhint" id="htTgtH">{t(h.selected === 'on' ? 'ht_target_h' : 'ht_cap_h')}</p>}
-      <Seg role="group" aria-label={t('hm_group')}>
+      <Seg role="group" aria-label={t('hm_group')} data-fault={fault ? '' : undefined}>
         {MODES.map(m => (
-          <button key={m} type="button" aria-pressed={h.mode === m} aria-disabled={off || busy ? 'true' : undefined} aria-busy={busy ? 'true' : undefined}
-            onClick={() => { if (!off && !busy && h.mode !== m) onMode(m); }}>
+          <button key={m} type="button" aria-pressed={h.mode === m} aria-disabled={noMode ? 'true' : undefined} aria-busy={busy ? 'true' : undefined}
+            onClick={() => { if (!noMode && h.mode !== m) onMode(m); }}>
             {modeName(m)}
           </button>
         ))}

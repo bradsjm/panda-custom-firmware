@@ -90,11 +90,15 @@
 .hstage .seg>button:not([aria-pressed=true]){color:#B9BDC4}
 @media (hover:hover){.hstage .seg>button:not([aria-pressed=true]):hover{color:#ECEDEF}}
 .hstage .seg>button[aria-disabled=true]{cursor:not-allowed}
+/* While a fault is latched the firmware refuses a mode, so the segments that are not pressed dim as disabled segments do. */
+.hstage .seg[data-fault]>button:not([aria-pressed=true]){opacity:.55}
 /* The Auto rule scale (Heater.tsx): the printer bed temperature, 0 to 120 °C, against the filter and heat triggers. Below the filter
    trigger the track is the well; from it the track mixes in --data (filtering); from the heat trigger it mixes in --heat (heating).
    Each trigger is a tick with its value over the bar; the bed reading is a ring marker with its value under the bar. A label near
-   either end aligns to that end (e0, e1), so it stays inside the panel. */
-.hrule{position:relative;height:10px;margin:28px 16px 30px;border-radius:var(--r-sm);box-shadow:inset 0 0 0 1px var(--line);background:linear-gradient(90deg,var(--well) var(--f),color-mix(in srgb,var(--data) 35%,var(--well)) var(--f) var(--h),color-mix(in srgb,var(--heat) 45%,var(--well)) var(--h))}
+   either end aligns to that end (e0, e1), so it stays inside the panel. The scale sits in a padded box (.hrulebox), because a top
+   margin on the first child of a panel collapses through the panel and moved the labels over its top edge. */
+.hrulebox{padding:28px 16px 30px}
+.hrule{position:relative;height:10px;border-radius:var(--r-sm);box-shadow:inset 0 0 0 1px var(--line);background:linear-gradient(90deg,var(--well) var(--f),color-mix(in srgb,var(--data) 35%,var(--well)) var(--f) var(--h),color-mix(in srgb,var(--heat) 45%,var(--well)) var(--h))}
 .hrule i{position:absolute;top:-5px;bottom:-5px;left:var(--p);width:2px;margin-left:-1px;background:var(--text-3);font-style:normal}
 .hrule i b{position:absolute;bottom:calc(100% + 2px);left:50%;transform:translateX(-50%);font-size:12px;font-weight:400;line-height:16px;color:var(--text-3);white-space:nowrap}
 .hrule i.e0 b{left:0;transform:none}

@@ -51,8 +51,8 @@ export function HeaterPrinter(): JSX.Element | null {
   /* Temp: a reading with its target. */
   const temp = (v: number | null, tg: number | null): JSX.Element => <>{v === null ? t('unavail') : `${v.toFixed(0)} °C`}{tg ? <span>{t('target', tg)}</span> : null}</>;
   return (
-    <section class="screen" data-screen="printer" hidden={screen.value !== 'printer'}>
-      <h1 class="hph">{t('nav_printer')}</h1>
+    <section class="screen" data-screen="printer" aria-labelledby="h-printer" hidden={screen.value !== 'printer'}>
+      <h1 id="h-printer" class="hph">{t('nav_printer')}</h1>
       {note}
       {none
         ? null
