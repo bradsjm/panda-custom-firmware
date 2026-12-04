@@ -22,6 +22,7 @@ set(PD_CORE_SRCS
     "pd_settings.c"
     "pd_settings_codec.c"
     "pd_net.c"
+    "pd_net_dns.c"
     "pd_ha.c"
     "pd_ha_owed.c"
     "pd_diag.c"
