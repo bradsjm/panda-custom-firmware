@@ -416,40 +416,33 @@ static esp_err_t nvs_save(const char *text)
 }
 
 /**
- * Validates, saves, and commits a candidate record. The caller holds s_wr. With sized the record is serialized and
- * checked against PD_RECORD_MAX; a typed change skips both because it changes no string member. With persist the
- * record is written to flash before it becomes current. Sets *mask to the changed groups. Leaves the current record
- * untouched on any failure. s_cur is stable without s_lock because every writer holds s_wr.
+ * Validates, saves, and commits a candidate record. The caller holds s_wr. The record is always serialized and
+ * checked against PD_RECORD_MAX before any flash write or memory commit: an oversized record is refused with
+ * ESP_ERR_INVALID_SIZE and leaves the flash record and the in-memory record as they were. With persist the record
+ * is written to flash before it becomes current. Sets *mask to the changed groups. Leaves the current record
+ * untouched on any failure. s_cur is stable without s_lock because every writer holds s_wr. The sized argument
+ * stays until the later entry-point cleanup and no longer changes the check.
  */
 static esp_err_t commit_candidate(const pd_settings_t *cand, bool persist, bool sized, uint32_t *mask, char *err,
                                   size_t err_len)
 {
-    char *text = NULL;  /* Candidate record as JSON, NULL for a typed change. */
+    char *text;             /* Candidate record as JSON. */
     esp_err_t res = ESP_OK; /* Result of the save. */
 
+    (void)sized;
     *mask = diff_mask(&s_cur, cand);
-    if (sized) {
-        text = serialize_record(cand);
-        if (text == NULL) {
-            snprintf(err, err_len, "Out of memory");
-            return ESP_ERR_NO_MEM;
-        }
-        if (strlen(text) >= PD_RECORD_MAX) {
-            free(text);
-            snprintf(err, err_len, "Settings are too large to store. Shorten the names or passwords");
-            *mask = 0;
-            return ESP_ERR_INVALID_SIZE;
-        }
+    text = serialize_record(cand);
+    if (text == NULL) {
+        snprintf(err, err_len, "Out of memory");
+        return ESP_ERR_NO_MEM;
+    }
+    if (strlen(text) >= PD_RECORD_MAX) {
+        free(text);
+        snprintf(err, err_len, "Settings are too large to store. Shorten the names or passwords");
+        *mask = 0;
+        return ESP_ERR_INVALID_SIZE;
     }
     if (persist && (*mask != 0 || s_dirty)) {
-        if (!sized) {
-            text = serialize_record(cand);
-            if (text == NULL) {
-                snprintf(err, err_len, "Out of memory");
-                *mask = 0;
-                return ESP_ERR_NO_MEM;
-            }
-        }
         res = nvs_save(text);
         if (res != ESP_OK) {
             free(text);
@@ -816,6 +809,10 @@ esp_err_t pd_settings_flush(void)
         text = serialize_record(&s_cand);
         if (text == NULL) {
             res = ESP_ERR_NO_MEM;
+        } else if (strlen(text) >= PD_RECORD_MAX) {
+            ESP_LOGE(TAG, "settings too large to store, keeping the previous record");
+            free(text);
+            res = ESP_ERR_INVALID_SIZE;
         } else {
             res = nvs_save(text);
             free(text);
