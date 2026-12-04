@@ -38,12 +38,6 @@ static const char *TAG = "ps_light";
 #define PD_FADE_US 400000
 /** Duration in microseconds of the channel-order color test, 15 s. */
 #define PD_COLOR_TEST_US (15 * 1000000LL)
-/** Duration in microseconds of one boot-check wipe, 500 ms. */
-#define PD_BOOT_WIPE_US 500000
-/** Duration in microseconds of the whole boot check: three wipes, 1.5 s. */
-#define PD_BOOT_US (3 * PD_BOOT_WIPE_US)
-/** Duration in microseconds in which one boot-check wipe fills the bar, 80 percent of the wipe. */
-#define PD_BOOT_FILL_US (PD_BOOT_WIPE_US * 4 / 5)
 /** RMT symbols of the ring channel when it is the only strip: two memory blocks on the ESP32-C3. */
 #define PD_RMT_SYMBOLS_SOLO 64
 /**
@@ -92,10 +86,12 @@ static pd_fx_frame_t s_out_from;
 static pd_fx_clock_t s_anim_clock;
 /** Profile that the animation clock followed on the previous frame, NULL when none. */
 static const pd_profile_t *s_anim_profile;
+#ifdef PD_HAS_AUDIO
 /** Music renderer state. Reset when the plan enters music mode. */
 static pd_fx_music_state_t s_music_state;
 /** Sound features read once at the start of each frame. */
 static pd_audio_level_t s_audio;
+#endif
 /** Driver arguments last written to the strip. */
 static pd_rgb_t s_tx[PD_LED_MAX];
 /** Pixel count of s_tx, 0 when the next frame must refresh the strip. */
@@ -155,20 +151,22 @@ static void reload_settings(void)
         return;
     }
 
-    /* Copy the settings without the light lock; pd_settings_get takes its own lock. */
-    pd_settings_t cfg;
-    pd_settings_get(&cfg);
-    pd_light_sanitize(&cfg, pd_product()->audio != NULL);
+    /* LED count before the reload; a change invalidates the frame that is on the strip. */
+    uint8_t old_led_count = s_cfg.light.led_count;
 
-    /* A different pixel count invalidates the frame that is on the strip. */
-    if (cfg.light.led_count != s_cfg.light.led_count) {
+    /* Copy the settings without the light lock; pd_settings_get takes its own lock. */
+    pd_settings_get(&s_cfg);
+    pd_light_sanitize(&s_cfg, pd_product()->audio != NULL);
+    if (s_cfg.light.led_count != old_led_count) {
         s_tx_count = 0;
         /* The driver sends its whole buffer, so pixels past a smaller count must be cleared. */
         s_clear_tail = true;
     }
-    s_cfg = cfg;
+    /* The DDP receiver follows the selected source; the first reload at boot covers the start. */
+    pd_ddp_apply(s_cfg.printer.source == PD_SRC_DDP);
     ESP_LOGD(TAG, "settings: %u LEDs, brightness %u, %u mA",
-             (unsigned)cfg.light.led_count, (unsigned)cfg.light.brightness, (unsigned)cfg.light.current_ma);
+             (unsigned)s_cfg.light.led_count, (unsigned)s_cfg.light.brightness,
+             (unsigned)s_cfg.light.current_ma);
 }
 
 /** Renders the fixed patterns of one plan, or the profile or music frame that the plan selects. */
@@ -189,13 +187,13 @@ static void render_plan(pd_fx_frame_t *out, const pd_light_plan_t *plan, const p
         break;
     case PD_PLAN_BOOT: {
         /* Wipe index: 0 red, 1 green, 2 blue. */
-        uint32_t wipe = (uint32_t)(plan->boot_us / PD_BOOT_WIPE_US);
+        uint32_t wipe = (uint32_t)(plan->boot_us / PD_LOGIC_BOOT_WIPE_US);
         /* Time in microseconds into the current wipe. */
-        uint32_t into = (uint32_t)(plan->boot_us % PD_BOOT_WIPE_US);
+        uint32_t into = (uint32_t)(plan->boot_us % PD_LOGIC_BOOT_WIPE_US);
         /* Fill position of the wipe, capped so the whole bar keeps the color at the end. */
-        uint32_t ramp = into < PD_BOOT_FILL_US ? into : PD_BOOT_FILL_US;
+        uint32_t ramp = into < PD_LOGIC_BOOT_FILL_US ? into : PD_LOGIC_BOOT_FILL_US;
         /* Lit pixels of this wipe: at least one, and never past the bar. */
-        size_t filled = (size_t)(((uint64_t)ramp * n + (PD_BOOT_FILL_US - 1)) / PD_BOOT_FILL_US);
+        size_t filled = (size_t)(((uint64_t)ramp * n + (PD_LOGIC_BOOT_FILL_US - 1)) / PD_LOGIC_BOOT_FILL_US);
 
         if (filled == 0) {
             filled = 1;
@@ -244,8 +242,14 @@ static void render_plan(pd_fx_frame_t *out, const pd_light_plan_t *plan, const p
         }
         break;
     case PD_PLAN_MUSIC:
+#ifdef PD_HAS_AUDIO
         /* The music renderer runs every frame, because the sound level and beat sequence change. */
         pd_fx_music(out, n, &s_cfg.light.music, &s_audio, params->time_ms, &s_music_state);
+#else
+        /* Without audio the music plan never runs; keep the bar dark if it ever arrives. */
+        out->count = n;
+        memset(out->px, 0, n * sizeof(out->px[0]));
+#endif
         break;
     case PD_PLAN_STREAM: {
         /* Received pixels that fit on the bar. */
@@ -411,12 +415,11 @@ static void logo_output(const pd_light_cmd_t *cmd, int64_t now_us, pd_fx_frame_t
 
 /**
  * Writes one current-limited frame to a strip in the configured channel order. Skips a frame the
- * strip already shows, unless always is true (music frames change every time). The main strip also
- * clears the driver tail once after the count changes; pass NULL for clear_tail on the logo, which
- * has no tail. Updates the cache on success.
+ * strip already shows. The main strip also clears the driver tail once after the count changes;
+ * pass NULL for clear_tail on the logo, which has no tail. Updates the cache on success.
  */
 static void strip_write(led_strip_handle_t strip, const pd_fx_frame_t *lit, pd_rgb_t *cache, size_t *cache_count,
-                        bool always, bool *clear_tail)
+                        bool *clear_tail)
 {
     /* Driver arguments after the channel-order mapping. */
     pd_rgb_t arg[PD_LED_MAX];
@@ -440,8 +443,8 @@ static void strip_write(led_strip_handle_t strip, const pd_fx_frame_t *lit, pd_r
         arg[i].b = wire[2];
     }
 
-    /* Music output is written on every frame; the other plans skip a frame that is already shown. */
-    if (!always && lit->count == *cache_count && memcmp(arg, cache, lit->count * sizeof(arg[0])) == 0) {
+    /* A frame the strip already shows is skipped; music frames change every time, so they never hit this. */
+    if (lit->count == *cache_count && memcmp(arg, cache, lit->count * sizeof(arg[0])) == 0) {
         return;
     }
     /* Pixels past the configured count go dark once after the count changes. */
@@ -521,9 +524,9 @@ static void output_frames(const pd_light_plan_t *plan, const pd_fx_frame_t *fram
     main_output(plan, frame, fade_t, &s_main_lit);
     logo_output(cmd, now_us, &s_logo_lit);
     pd_fx_limit_many(frames, s_logo_strip != NULL ? 2 : 1, s_cfg.light.current_ma);
-    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, plan->kind == PD_PLAN_MUSIC, &s_clear_tail);
+    strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, &s_clear_tail);
     if (s_logo_strip != NULL) {
-        strip_write(s_logo_strip, &s_logo_lit, s_logo_tx, &s_logo_tx_count, false, NULL);
+        strip_write(s_logo_strip, &s_logo_lit, s_logo_tx, &s_logo_tx_count, NULL);
     }
 }
 
@@ -547,16 +550,14 @@ static void render_once(int64_t now_us)
 
     reload_settings();
     pd_printer_get(&s_snap);
+#ifdef PD_HAS_AUDIO
     /* The sound features are read once per frame, before the plan decision. A product without a microphone has no audio task. */
     if (pd_product()->audio != NULL) {
-#ifdef PD_HAS_AUDIO
         pd_audio_level(&s_audio);
-#else
-        memset(&s_audio, 0, sizeof(s_audio));
-#endif
     } else {
         memset(&s_audio, 0, sizeof(s_audio));
     }
+#endif
     /* The receiver frame is read once per frame into a static buffer, never on the task stack. */
     s_stream_count = pd_ddp_frame(s_stream_px, PD_LED_MAX);
 
@@ -573,10 +574,12 @@ static void render_once(int64_t now_us)
     in.stream_count = s_stream_count;
     pd_light_step(&s_model, &in, now_us, &out);
 
+#ifdef PD_HAS_AUDIO
     /* The music renderer starts a new stream when the plan enters music mode. */
     if (out.music_reset) {
         memset(&s_music_state, 0, sizeof(s_music_state));
     }
+#endif
 
     /* A source change starts a crossfade; a change with a count mismatch, or into or out of an
      * error, cuts instead. Keeping the plan keeps a running fade going. */
@@ -650,12 +653,12 @@ static void render_once(int64_t now_us)
     s_hold_logged = out.status.finish_hold;
     publish_status(&out.status);
 
+#ifdef PD_HAS_AUDIO
     /* The OTA plan is not music, so OTA stops capture. */
     if (pd_product()->audio != NULL) {
-#ifdef PD_HAS_AUDIO
         pd_audio_want(out.want_audio);
-#endif
     }
+#endif
 }
 /** Render task: draws one frame every 33 ms. */
 static void render_task(void *arg)
@@ -671,6 +674,31 @@ static void render_task(void *arg)
 }
 
 /**
+ * Creates one WS2812 strip driver on gpio with room for max_leds pixels. Uses the shared 10 MHz RMT
+ * backend with the channel symbol count. Returns the driver result.
+ */
+static esp_err_t strip_new(int gpio, uint32_t max_leds, led_strip_handle_t *handle)
+{
+    /* LED strip configuration: WS2812 on the gpio, GRB on the wire. */
+    led_strip_config_t strip_cfg = {
+        .strip_gpio_num = gpio,
+        .max_leds = max_leds,
+        .led_model = LED_MODEL_WS2812,
+        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
+        .flags = {.invert_out = 0},
+    };
+    /* RMT backend configuration: 10 MHz, the channel symbol count, no DMA. */
+    led_strip_rmt_config_t rmt_cfg = {
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = 10 * 1000 * 1000,
+        .mem_block_symbols = rmt_symbols(),
+        .flags = {.with_dma = 0},
+    };
+
+    return led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, handle);
+}
+
+/**
  * Creates the logo strip driver on the logo GPIO of the product. Does nothing without a logo. A failed
  * driver is logged and leaves s_logo_strip NULL, so the ring keeps working without the logo.
  */
@@ -678,28 +706,13 @@ static void logo_strip_create(void)
 {
     /* The logo pixel count, 0 without a logo. */
     size_t n = logo_count();
-    /* LED strip configuration: WS2812 on the logo GPIO, GRB on the wire, one pixel per logo LED. */
-    led_strip_config_t strip_cfg = {
-        .strip_gpio_num = n > 0 ? pd_product()->logo->gpio : -1,
-        .max_leds = (uint32_t)n,
-        .led_model = LED_MODEL_WS2812,
-        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
-        .flags = {.invert_out = 0},
-    };
-    /* RMT backend configuration, the same as the ring. */
-    led_strip_rmt_config_t rmt_cfg = {
-        .clk_src = RMT_CLK_SRC_DEFAULT,
-        .resolution_hz = 10 * 1000 * 1000,
-        .mem_block_symbols = rmt_symbols(),
-        .flags = {.with_dma = 0},
-    };
     /* Result of the driver call. */
     esp_err_t err;
 
     if (n == 0 || s_logo_strip != NULL) {
         return;
     }
-    err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_logo_strip);
+    err = strip_new(pd_product()->logo->gpio, (uint32_t)n, &s_logo_strip);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "logo strip init failed: %s", esp_err_to_name(err));
         s_logo_strip = NULL;
@@ -709,23 +722,6 @@ static void logo_strip_create(void)
 /** Initializes the strip driver and starts the render task. */
 esp_err_t pd_light_start(void)
 {
-    /* LED strip configuration: WS2812 on the product LED GPIO, GRB on the wire, PD_LED_MAX pixels. */
-    led_strip_config_t strip_cfg = {
-        .strip_gpio_num = pd_product()->led_gpio,
-        .max_leds = PD_LED_MAX,
-        .led_model = LED_MODEL_WS2812,
-        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
-        .flags = {.invert_out = 0},
-    };
-    /* RMT backend configuration: 10 MHz, 64 symbols, no DMA. */
-    led_strip_rmt_config_t rmt_cfg = {
-        .clk_src = RMT_CLK_SRC_DEFAULT,
-        .resolution_hz = 10 * 1000 * 1000,
-        .mem_block_symbols = rmt_symbols(),
-        .flags = {.with_dma = 0},
-    };
-    /* The settings copy loaded before the task starts. */
-    pd_settings_t cfg;
     /* Result of the driver and task calls. */
     esp_err_t err;
 
@@ -737,7 +733,7 @@ esp_err_t pd_light_start(void)
         ESP_LOGE(TAG, "no memory for the light lock");
         return ESP_ERR_NO_MEM;
     }
-    err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_strip);
+    err = strip_new(pd_product()->led_gpio, PD_LED_MAX, &s_strip);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "LED strip init failed: %s", esp_err_to_name(err));
         vSemaphoreDelete(s_lock);
@@ -748,13 +744,12 @@ esp_err_t pd_light_start(void)
     /* The logo is optional: a failed logo driver does not stop the ring. */
     logo_strip_create();
 
-    pd_settings_get(&cfg);
-    pd_light_sanitize(&cfg, pd_product()->audio != NULL);
-    s_cfg = cfg;
+    pd_settings_get(&s_cfg);
+    pd_light_sanitize(&s_cfg, pd_product()->audio != NULL);
     pd_light_model_init(&s_model);
     s_pub_frame.count = 0;
     /* The first status is valid before the render task draws its first frame. */
-    s_status.power = cfg.light.power;
+    s_status.power = s_cfg.light.power;
     s_status.state = PD_ST_IDLE;
     /* The first frame reloads the settings through the same path as every later change. */
     s_reload = true;
@@ -775,7 +770,7 @@ esp_err_t pd_light_start(void)
         s_lock = NULL;
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "strip on GPIO%d, %u pixels, %u fps", pd_product()->led_gpio, (unsigned)cfg.light.led_count,
+    ESP_LOGI(TAG, "strip on GPIO%d, %u pixels, %u fps", pd_product()->led_gpio, (unsigned)s_cfg.light.led_count,
              (unsigned)PD_LIGHT_FPS);
     if (s_logo_strip != NULL) {
         ESP_LOGI(TAG, "logo strip on GPIO%d, %u pixels", pd_product()->logo->gpio, (unsigned)logo_count());
@@ -793,23 +788,6 @@ esp_err_t pd_light_start(void)
 /** Initializes the strip driver and writes one static safe-mode frame, without the render task. */
 esp_err_t pd_light_start_safe(void)
 {
-    /* LED strip configuration, the same as pd_light_start(). */
-    led_strip_config_t strip_cfg = {
-        .strip_gpio_num = pd_product()->led_gpio,
-        .max_leds = PD_LED_MAX,
-        .led_model = LED_MODEL_WS2812,
-        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
-        .flags = {.invert_out = 0},
-    };
-    /* RMT backend configuration, the same as pd_light_start(). */
-    led_strip_rmt_config_t rmt_cfg = {
-        .clk_src = RMT_CLK_SRC_DEFAULT,
-        .resolution_hz = 10 * 1000 * 1000,
-        .mem_block_symbols = rmt_symbols(),
-        .flags = {.with_dma = 0},
-    };
-    /* The settings copy that holds the LED count and the color order. */
-    pd_settings_t cfg;
     /* Byte position table of the configured color order. */
     const uint8_t *pos;
     /* Wire bytes of one lit pixel, in the configured color order. */
@@ -820,23 +798,23 @@ esp_err_t pd_light_start_safe(void)
     if (s_strip != NULL) {
         return ESP_OK;
     }
-    err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_strip);
+    err = strip_new(pd_product()->led_gpio, PD_LED_MAX, &s_strip);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "LED strip init failed: %s", esp_err_to_name(err));
         s_strip = NULL;
         return err;
     }
-    pd_settings_get(&cfg);
-    pd_light_sanitize(&cfg, pd_product()->audio != NULL);
-    pos = k_order_pos[cfg.light.color_order];
+    pd_settings_get(&s_cfg);
+    pd_light_sanitize(&s_cfg, pd_product()->audio != NULL);
+    pos = k_order_pos[s_cfg.light.color_order];
     wire[pos[0]] = PD_SAFE_RED;
     wire[pos[1]] = PD_SAFE_GREEN;
     wire[pos[2]] = 0;
     /* The index walks the whole driver buffer, so pixels past the LED count stay dark. */
     for (size_t i = 0; i < PD_LED_MAX; i++) {
         /* True for every fifth logical pixel inside the configured count. A bar ignores the reverse flag here, as before. */
-        bool lit = i < cfg.light.led_count &&
-                   (source_pixel(i, cfg.light.led_count, pd_product()->ring && cfg.light.reverse) % PD_SAFE_STEP) == 0;
+        bool lit = i < s_cfg.light.led_count &&
+                   (source_pixel(i, s_cfg.light.led_count, pd_product()->ring && s_cfg.light.reverse) % PD_SAFE_STEP) == 0;
 
         /* The driver is configured for GRB, so byte 0 carries green and byte 1 red. */
         err = led_strip_set_pixel(s_strip, i, lit ? wire[1] : 0, lit ? wire[0] : 0, lit ? wire[2] : 0);
@@ -858,7 +836,7 @@ esp_err_t pd_light_start_safe(void)
             ESP_LOGW(TAG, "logo clear failed: %s", esp_err_to_name(err));
         }
     }
-    ESP_LOGI(TAG, "safe-mode pattern on GPIO%d, %u pixels", pd_product()->led_gpio, (unsigned)cfg.light.led_count);
+    ESP_LOGI(TAG, "safe-mode pattern on GPIO%d, %u pixels", pd_product()->led_gpio, (unsigned)s_cfg.light.led_count);
     return ESP_OK;
 }
 

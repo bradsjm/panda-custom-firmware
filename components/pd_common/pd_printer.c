@@ -334,8 +334,9 @@ void pd_printer_ha_up(bool up)
 void pd_printer_get(pd_printer_snapshot_t *out)
 {
     if (!s_lock) {
-        memset(out, 0, sizeof(*out));
-        out->fan = -1;
+        pd_printer_snapshot_unknown(out);
+        out->source = PD_SRC_NONE;
+        out->link = PD_LINK_OFF;
         return;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -414,10 +415,6 @@ static void reconfigure(bool retry)
     }
     pd_bambu_apply(bound && direct, cfg->printer.pr_ip, cfg->printer.pr_serial, cfg->printer.pr_code, retry);
     pd_relay_apply(bound, cfg->printer.pr_serial, retry);
-#ifdef PD_FAMILY_LIGHT
-    /* DDP is a light-only source. The heater build never links the DDP receiver, and its settings accept Bambu or None. */
-    pd_ddp_apply(cfg->printer.source == PD_SRC_DDP);
-#endif
     free(cfg);
 }
 

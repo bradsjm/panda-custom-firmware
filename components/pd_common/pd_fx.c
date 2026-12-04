@@ -105,17 +105,27 @@ static uint8_t scale_u8(uint8_t value, uint8_t factor)
 
 /**
  * Returns the command value whose gamma table entry reaches lin: the inverse of k_gamma.
- * The last table entry is 255, so the search always ends.
+ * The last table entry is 255, so the search always ends. A binary search finds the first index
+ * whose entry reaches lin.
  */
 static uint8_t inv_gamma(uint8_t lin)
 {
-    /* The command value walks up from black until the gamma stage reaches the wanted light. */
-    uint8_t cmd = 0;
+    /* Lower bound of the command value whose gamma stage reaches the wanted light. */
+    uint8_t lo = 0;
+    /* Upper bound: 255 always reaches it, because the last table entry is 255. */
+    uint8_t hi = 255;
 
-    while (k_gamma[cmd] < lin) {
-        cmd++;
+    while (lo < hi) {
+        /* Middle of the remaining range, rounded down so the range always shrinks. */
+        uint8_t mid = (uint8_t)(lo + (hi - lo) / 2u);
+
+        if (k_gamma[mid] < lin) {
+            lo = (uint8_t)(mid + 1u);
+        } else {
+            hi = mid;
+        }
     }
-    return cmd;
+    return lo;
 }
 
 /** Fills every valid pixel of a frame with one color. */
@@ -732,15 +742,26 @@ static const uint32_t k_music_spark_seed = 0x9E3779B9u;
  */
 static const uint8_t k_music_glow = 51u;
 
-/** Returns the release time in milliseconds from full to zero for a music speed 1..100. */
-static uint32_t music_release_ms(uint8_t speed)
+/**
+ * Interpolates in a straight line between at_1 at speed 1 and at_100 at speed 100. Speeds outside
+ * 1..100 use the nearer end.
+ */
+static uint32_t speed_lerp(uint32_t at_1, uint32_t at_100, uint8_t speed)
 {
     /* The speed clamped to the documented range. */
     uint32_t s = speed < 1u ? 1u : (speed > 100u ? 100u : speed);
 
+    if (at_100 >= at_1) {
+        return at_1 + ((at_100 - at_1) * (s - 1u)) / 99u;
+    }
+    return at_1 - ((at_1 - at_100) * (s - 1u)) / 99u;
+}
+
+/** Returns the release time in milliseconds from full to zero for a music speed 1..100. */
+static uint32_t music_release_ms(uint8_t speed)
+{
     /* The fall time falls in a straight line from 1.5 s at speed 1 to 80 ms at speed 100. */
-    return k_music_release_slow_ms -
-           ((k_music_release_slow_ms - k_music_release_fast_ms) * (s - 1u)) / 99u;
+    return speed_lerp(k_music_release_slow_ms, k_music_release_fast_ms, speed);
 }
 
 /** Returns the sensitivity gain in 1/256 steps: 0.25 at 1, 1 at 50, and 4 at 100. */
@@ -920,6 +941,16 @@ static uint8_t music_palette_offset(const pd_music_t *m, const pd_fx_music_state
     }
 }
 
+/** Writes one color on both sides of the strip center at a distance from it. */
+static void put_sym(pd_fx_frame_t *out, size_t distance, pd_rgb_t color)
+{
+    /* Right-side pixel index at the distance. */
+    size_t right = music_side_index(out->count, distance);
+
+    out->px[right] = color;
+    out->px[music_mirror_index(out->count, right)] = color;
+}
+
 /** Draws the level effect: lit pixels from the start, a boundary pixel, a peak pixel, and the glow. */
 static void music_render_level(pd_fx_frame_t *out, pd_rgb_t base, const pd_fx_music_state_t *st)
 {
@@ -994,28 +1025,17 @@ static void music_render_bloom(pd_fx_frame_t *out, const pd_fx_music_state_t *st
             color = glow;
         }
         /* Write the same color on both sides of the center. */
-        {
-            size_t right = music_side_index(out->count, d);
-
-            out->px[right] = color;
-            out->px[music_mirror_index(out->count, right)] = color;
-        }
+        put_sym(out, d, color);
     }
     if (st->peak_q8 > st->env_q8) {
         /* Peak position in 1/256 distance steps, clamped to the last distance. */
         uint32_t pos_q8 = ((uint32_t)(dmax + 1u) * (uint32_t)st->peak_q8) / 255u;
         size_t idx = pos_q8 >> 8;
         /* The peak pixel shows the gradient color of its distance on both sides. */
-        size_t right;
-        pd_rgb_t color;
-
         if (idx > dmax) {
             idx = dmax;
         }
-        right = music_side_index(out->count, idx);
-        color = music_bloom_color(base, idx, dmax);
-        out->px[right] = color;
-        out->px[music_mirror_index(out->count, right)] = color;
+        put_sym(out, idx, music_bloom_color(base, idx, dmax));
     }
 }
 
@@ -1038,11 +1058,7 @@ static uint8_t music_ring_soft(int32_t distance_q8)
 /** Returns the ring travel time from the center to an end for a music speed 1..100. */
 static uint32_t music_ring_travel_ms(uint8_t speed)
 {
-    /* The speed clamped to the documented range. */
-    uint32_t s = speed < 1u ? 1u : (speed > 100u ? 100u : speed);
-
-    return k_music_ring_slow_ms -
-           ((k_music_ring_slow_ms - k_music_ring_fast_ms) * (s - 1u)) / 99u;
+    return speed_lerp(k_music_ring_slow_ms, k_music_ring_fast_ms, speed);
 }
 
 /** Starts a ring at the strip center, replacing the oldest slot when all four are in use. */
@@ -1113,23 +1129,14 @@ static void music_render_rings(pd_fx_frame_t *out, const pd_music_t *m, const pd
             }
         }
         /* Write the same color on both sides of the center. */
-        {
-            size_t right = music_side_index(out->count, d);
-
-            out->px[right] = color;
-            out->px[music_mirror_index(out->count, right)] = color;
-        }
+        put_sym(out, d, color);
     }
 }
 
 /** Returns the flow push rate in pixels per second for a music speed 1..100. */
 static uint32_t music_flow_rate(uint8_t speed)
 {
-    /* The speed clamped to the documented range. */
-    uint32_t s = speed < 1u ? 1u : (speed > 100u ? 100u : speed);
-
-    return k_music_flow_rate_slow +
-           ((k_music_flow_rate_fast - k_music_flow_rate_slow) * (s - 1u)) / 99u;
+    return speed_lerp(k_music_flow_rate_slow, k_music_flow_rate_fast, speed);
 }
 
 /** Draws the flow effect: loudness history that scrolls outward from the center. */
@@ -1197,12 +1204,7 @@ static void music_render_flow(pd_fx_frame_t *out, const pd_music_t *m, pd_fx_mus
             color.b = music_tint(value, sat, wheel.b);
         }
         /* Write the same color on both sides of the center. */
-        {
-            size_t right = music_side_index(out->count, d);
-
-            out->px[right] = color;
-            out->px[music_mirror_index(out->count, right)] = color;
-        }
+        put_sym(out, d, color);
     }
 }
 
