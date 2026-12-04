@@ -2,14 +2,13 @@
 
 **Scope.** This contract covers the shared light firmware for the `status` and `jetpack_v2` products.
 `status` is the Panda Status V1 light bar. `jetpack_v2` is the Panda Jetpack v2 ring and logo light.
-The `pd_product_t` descriptor in each product selects the differences. This is not a repository-wide
-contract. Panda Breath is a separate heater product with its own contract in
-[`../products/breath/API.md`](../products/breath/API.md). It runs on the owner's unit (owner report,
-2026-11-22). Do not assume that another
-product provides these endpoints, settings, topics, or lighting behavior. In particular, PWR does not
-share this lighting API. PWR has its own contract in
-[`../products/pwr/API.md`](../products/pwr/API.md). That document covers its power routes, settings,
-commands, and Home Assistant entities.
+The `pd_product_t` descriptor in each product selects the differences. One part is shared by every
+product: the core route table in [HTTP endpoints](#http-endpoints) and its [Safe mode](#safe-mode) table
+are normative for all families, with the family differences that each row names. Everything else here
+is light-only. Panda Breath (heater) and PWR (power) have their own contracts in
+[`../products/breath/API.md`](../products/breath/API.md) and [`../products/pwr/API.md`](../products/pwr/API.md),
+which add their product routes, settings, commands, and Home Assistant entities. Do not assume that
+another product provides the light settings, topics, or lighting behavior.
 
 The two products use these values:
 
@@ -361,7 +360,12 @@ and length equal to the configured LED count. WLED sends frames on UDP port 4048
 | `GET /api/diagnostics` | Read-only device report. The normal server registers it only when `features.diagnostics` is true. |
 | `GET /api/diagnostics/flash?region=` | Raw bytes of `bootloader`, `partition_table`, or `otadata`. Any other region answers `400`. The normal server registers it only when `features.diagnostics` is true. |
 | `POST /ota` | Raw app image. Header `OTA-Type: ota_fw`. Same contract as the V1 stock updater. |
-| `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | `302` to `/` while the hotspot is on. |
+| `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | `302` to `http://<hotspot address>/` while the hotspot is on, else `302` to `/`. |
+| Other unknown non-API paths | `302` to `/` while the hotspot is on, else `404`. |
+
+The rows above show light values. On every family, `GET /api/info` carries the same core keys, and
+`features` and the product fields follow the family contract. `POST /ota` accepts the project of the running
+product and its stock projects, which each product contract lists.
 
 `GET /api/info` adds these product fields:
 
@@ -396,7 +400,7 @@ After 3 crash or hang resets in a row the firmware boots into safe mode. Only th
 | `GET /api/info` | The same document as in normal mode, with `"safe_mode":true`. |
 | `POST /ota` | Same contract as in normal mode. |
 | `POST /api/command` | Only `restart` and `boot_inactive` work. Any other command answers `400 {"ok":false,"error":"not available in safe mode"}`. |
-| `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | Same redirects as in normal mode. |
+| `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt`, other unknown non-API paths | Same as in normal mode. |
 
 Every other `/api/...` path, such as `/api/state` and `/api/settings`, answers JSON `404`. `/ws` answers like any unknown non-API path.
 

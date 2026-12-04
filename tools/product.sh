@@ -80,7 +80,7 @@ _product_parse() {
     [ "$n_host" -eq 1 ] || { echo "ERROR: $conf needs exactly one DEFAULT_HOST line" >&2; return 1; }
     [[ "$host" =~ $re_host ]] || { echo "ERROR: $conf has an unsafe DEFAULT_HOST value" >&2; return 1; }
     [ "$n_chip" -le 1 ] || { echo "ERROR: $conf needs at most one CHIP line" >&2; return 1; }
-    { [ -z "$chip" ] || [[ "$chip" =~ $re_chip ]]; } || { echo "ERROR: $conf has an unknown CHIP value" >&2; return 1; }
+    { [ "$n_chip" -eq 0 ] || [[ "$chip" =~ $re_chip ]]; } || { echo "ERROR: $conf has an unknown CHIP value" >&2; return 1; }
 
     PRODUCT="$slug"; PDIR="$dir"; PROJECT="$project"; VERSION="$version"; DEFAULT_HOST="$host"
 }

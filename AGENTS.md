@@ -92,7 +92,7 @@ python3 ui/devserver.py [--product status|jetpack|pwr|breath]  # in-memory mock 
 - `products/<slug>/product.conf`: data, not shell. It has exactly one `DEFAULT_HOST` line.
 - `tools/product.sh`: `product_list`, and `product_load <slug>`, which sets `PRODUCT`, `PDIR`, `PROJECT`, `VERSION`, and `DEFAULT_HOST`. A slug must match `^[a-z][a-z0-9_]*$`.
 - `docs/API.md` (light-family wire contract) and `products/pwr/API.md` (normative power contract): update them when you change routes or payloads, and also update `ui/devserver.py`.
-- `products/pwr/API.md`: power design, gaps (for example G2, mains load), and evidence labels.
+- `docs/hardware-pwr.md` "Open gaps": the open PWR hardware gaps (for example G2, mains load) and their evidence labels.
 
 ## Runtime/Tooling Preferences
 
