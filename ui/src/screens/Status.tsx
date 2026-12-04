@@ -186,11 +186,16 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   /* stale: the values are last known, because the printer link is not live (the readings can stay without a known phase) or the
    * device does not answer. */
   const stale = link !== 'live' || !reach.value;
+  /* word: the state word. Before the first print state of a link that is not live, it names the link state, because a large Unknown
+   * tells nothing; the Home Assistant source names its offline broker link as the printer row does. */
+  const word = P.error ? t('ph_attention')
+    : known || link === 'live' ? t(`ph_${ph}`)
+      : src === 'ha' && link === 'offline' ? t('lh_offline') : linkWord(P, link, src === 'bambu');
   return (
     <div id="hero" class="panel hero" data-stale={stale ? '' : undefined}>
       <p class="file">{line}</p>
       <div class="hero-row">
-        <h2>{P.error ? t('ph_attention') : t(`ph_${ph}`)}</h2>
+        <h2>{word}</h2>
         {showJob && pct !== null
           ? <p class="pct">{pct}<small>%</small></p>
           : ph === 'finished' ? <p class="pct">100<small>%</small></p> : null}
