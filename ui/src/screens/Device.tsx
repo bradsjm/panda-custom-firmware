@@ -3,6 +3,7 @@
 /* The Device Setup page: Wi-Fi, the family groups, hotspot, hostname, look, firmware, settings file, log, and resets. Each group is a
  * collapsible section. The page mounts each time it shows, so every group starts collapsed, and a group with pending work opens. */
 import { Fragment, type JSX, type TargetedSubmitEvent } from 'preact';
+import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
 import { devSection, deviceCfg, deviceState, family, info, log, scheme, setScheme, setupStep, sysDarkMode } from '../store';
@@ -47,10 +48,12 @@ function scrollToGroup(id: string): void {
   h.focus({ preventScroll: true });
 }
 
+/* True while the network picker shows. It lives in the module, so a page change during a join keeps the picker, its wait, and its
+ * result. */
+const wifiOpen = signal(false);
+
 /* The Device Setup page. */
 export function Device(): JSX.Element | null {
-  /* True while the network picker shows. */
-  const [wifiOpen, setWifiOpen] = useState(false);
   /* apSsidErr: the inline hotspot name error; apPassErr, apIpErr: the inline password and address errors. */
   const [apSsidErr, setApSsidErr] = useState('');
   const [apPassErr, setApPassErr] = useState('');
@@ -67,9 +70,9 @@ export function Device(): JSX.Element | null {
   const logEnd = useRef(true);
   /* The open groups by heading id. Every group starts collapsed. */
   const [openIds, setOpenIds] = useState<ReadonlySet<string>>(() => new Set());
-  /* The family and firmware groups with pending work by heading id, as their parts report it: a waiting change, a running action,
-   * or a visible error. The parts report in their mount effects, which run before the open effect of this page. */
-  const pend = useRef(new Set<string>());
+  /* The family and firmware groups that their parts have reported since the page mounted, by heading id. The first report of a group
+   * comes from the mount effect of its part; the order of the part and page effects is not fixed, so that report opens its group. */
+  const seen = useRef(new Set<string>());
   /* c, s: the core settings and state documents; ready: both are known. */
   const c = deviceCfg.value, s = deviceState.value;
   const ready = !!c && !!s;
@@ -83,14 +86,14 @@ export function Device(): JSX.Element | null {
     const el = logEl.current;
     if (el && logEnd.current) el.scrollTop = el.scrollHeight;
   }, [log.value]);
-  /* Opens the groups with pending work once the documents are known: a Wi-Fi error, a changed hotspot or hostname form, and the
-   * groups that the family and firmware parts report. This effect comes before the deep link effect, so a requested group opens
-   * after it. */
+  /* Opens the groups of this page with pending work once the documents are known: a Wi-Fi error or an open network picker, and a
+   * changed hotspot or hostname form. The family and firmware parts open their own groups (report). This effect comes before the
+   * deep link effect, so a requested group opens after it. */
   useEffect(() => {
     if (!c || !s) return;
     /* keep: the groups to open. */
-    const keep = [...pend.current];
-    if (!s.wifi.connected && s.wifi.error) keep.push('grpWifi');
+    const keep: string[] = [];
+    if ((!s.wifi.connected && s.wifi.error) || wifiOpen.peek()) keep.push('grpWifi');
     if (ap.dirty) keep.push('grpAp');
     if (host.dirty) keep.push('grpHost');
     setOpenIds(o => new Set([...o, ...keep]));
@@ -136,10 +139,14 @@ export function Device(): JSX.Element | null {
   const sumLog = nLog === 0 ? t('log_none') : nLog === 1 ? t('log_n_one') : t('log_n', nLog);
   /* Opens or closes one group; each disclosure reports its toggles here. */
   const toggle = (id: string, on: boolean): void => setOpenIds(o => withOpen(o, id, on));
-  /* Records the pending work of one family or firmware group. */
+  /* Records a report of pending work from a family or firmware group: a waiting change, a running action, or a visible error. The
+   * first report of a group since the page mounted opens the group when work is pending; later reports change nothing, so the page
+   * never opens a group that the user closed. */
   const report = (id: string, on: boolean): void => {
-    if (on) pend.current.add(id);
-    else pend.current.delete(id);
+    /* first: this is the mount report of the group. */
+    const first = !seen.current.has(id);
+    seen.current.add(id);
+    if (on && first) setOpenIds(o => withOpen(o, id, true));
   };
 
   /* Saves the hostname when it matches the allowed form. */
@@ -232,13 +239,13 @@ export function Device(): JSX.Element | null {
             <span class={`dot ${wfTone}`} id="wfDot" />
           </div>
           <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-            <button class="btn sm" type="button" id="wfChange" aria-expanded={wifiOpen} onClick={() => setWifiOpen(!wifiOpen)}>
+            <button class="btn sm" type="button" id="wfChange" aria-expanded={wifiOpen.value} onClick={() => (wifiOpen.value = !wifiOpen.value)}>
               <Icon i={pencil} /><span>{t('wifi_change')}</span>
             </button>
           </div>
         </div>
-        <div id="wfPick" style={{ 'margin-top': '12px' }} hidden={!wifiOpen}>
-          {wifiOpen ? <WifiPicker id="dev" /> : null}
+        <div id="wfPick" style={{ 'margin-top': '12px' }} hidden={!wifiOpen.value}>
+          {wifiOpen.value ? <WifiPicker id="dev" /> : null}
         </div>
       </Section>
       {/* The family groups. Each family part reports the pending work of its groups, so the page opens them when it shows again. */}

@@ -264,6 +264,9 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
   /* tick: rerenders once a second while a join runs, for the deadline notes; the value itself is unused. */
   const [, setTick] = useState(0);
   useLayoutEffect(() => {
+    /* A picker that mounts again while a join runs or its join form shows, as after a page change, keeps its state: the wait, the
+     * result, and the typed form. Otherwise it starts fresh with a new scan. */
+    if (joiningSsid[id].peek() || pickers[id].peek().open) return;
     reset(id);
     void scanNets(id).then(() => {
       /* The setup picker opens the saved network with a password field when the device reports a join error for it, so the error
