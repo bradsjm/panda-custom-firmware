@@ -9,6 +9,7 @@ import { saveCfg } from '../api/http';
 import { cable, circleAlert, circleCheck, eyeOff, house, info, loaderCircle, tag } from '../icons';
 import { useDraft } from '../lib/draft';
 import { lastUpdate } from '../lib/format';
+import { haErrText } from '../lib/fwError';
 import { checkHa } from '../lib/haCheck';
 import { Automation, Topic } from '../parts/Automation';
 import { BrokerFields, brokerFail, brokerVals, type BrokerErr } from '../parts/HaBroker';
@@ -143,8 +144,9 @@ export function HomeAssistant(): JSX.Element | null {
             ? <Note tone="ok" icon={circleCheck} title={t('ha_n_ok_t', broker)} body={c.ha.discovery ? t(pc ? 'ha_n_ok_pp' : 'ha_n_ok_p', n) : t('ha_n_ok_nodisc')} />
             : s.ha.error
               ? (
-                /* An unreachable broker or a refused login shows the broker error and a collapsed list of checks. */
-                <Note tone="bad" icon={circleAlert} title={t('ha_n_bad_t')} body={`${s.ha.error.replace(/\.$/, '')}.`}>
+                /* An unreachable broker or a refused login shows the broker error in the UI words and a collapsed list of checks. The error is a
+                 * phrase without an end mark, as in the setup summary, because a fixed period does not suit every language. */
+                <Note tone="bad" icon={circleAlert} title={t('ha_n_bad_t')} body={haErrText(s.ha.error)}>
                   <details class="how" id="haHelp">
                     <summary>{t('chk_t')}</summary>
                     <ul>
