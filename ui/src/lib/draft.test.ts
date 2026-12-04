@@ -5,7 +5,8 @@
  * saved values, a saved document that already holds the edits, and reset all drop the draft; two sets in one event both apply.
  * Defects that fail these tests: the draft lives in component state and is lost on unmount; a reload replaces the edits; moved
  * stays false after a reload; a draft equal to the saved values still counts as dirty; a second set starts again from the saved
- * values and loses the first edit; two forms share one draft.
+ * values and loses the first edit; two forms share one draft; a draft that the saved values caught up with comes back as a moved
+ * change when the saved values change again.
  * Why no stronger test exists: the UI has no component test runner, and useDraft holds no hook state, so a plain call is the same
  * call that a form render makes. */
 // @ts-expect-error -- bun:test types are not installed for tsc.
@@ -45,4 +46,16 @@ test('edits that match the saved values drop the draft, and two sets in one even
   expect(useDraft('t3', saved)).toMatchObject({ dirty: false, moved: false });
   useDraft('t3', saved).set({ b: 8 });
   expect(useDraft('t3', saved)).toMatchObject({ d: { a: 7, b: 8 }, dirty: true, moved: false });
+});
+
+test('a draft that the saved values caught up with stays dropped when they change again', () => {
+  /* saved: the saved values of the form. */
+  let saved = { c: 40 };
+  useDraft('t4', saved).set({ c: 45 });
+  /* A change elsewhere saves the same value as the edit, and the form shows no change. */
+  saved = { c: 45 };
+  expect(useDraft('t4', saved)).toMatchObject({ d: { c: 45 }, dirty: false, moved: false });
+  /* A later change elsewhere shows the new saved value, not the old edit as a moved change. */
+  saved = { c: 50 };
+  expect(useDraft('t4', saved)).toMatchObject({ d: { c: 50 }, dirty: false, moved: false });
 });

@@ -14,14 +14,15 @@ interface Held {
 }
 
 /* The held drafts by form key. Each key has its own signal, so an edit renders only the forms that read that key. A key holds a
- * draft only while its edits differ from the saved values; otherwise it holds null. */
+ * draft only while its edits differ from the saved values that they started from and from the current saved values; otherwise
+ * it holds null. */
 const held = new Map<string, Signal<Held | null>>();
 
 /* The draft of one form: the values to show, its flags, and its actions. */
 export interface Draft<T> {
   /* The values to show: the edits while the draft is dirty, else the saved values. */
   d: T;
-  /* True when the edits differ from the saved values that they started from and from the current saved values. */
+  /* True while a draft is held: its edits differ from the saved values that they started from and from the current saved values. */
   dirty: boolean;
   /* True when the saved values changed elsewhere during an edit. */
   moved: boolean;
@@ -38,16 +39,21 @@ export function useDraft<T extends object>(key: string, saved: T): Draft<T> {
   let slot = held.get(key);
   if (!slot) held.set(key, (slot = signal<Held | null>(null)));
   const s = slot;
-  /* k: the current saved values as text; h: the held draft; dj: its edits as text. */
+  /* k: the current saved values as text; h: the held draft. */
   const k = JSON.stringify(saved);
-  const h = s.value;
-  const dj = h ? JSON.stringify(h.d) : '';
-  /* dirty: there are edits, and the current saved values do not already hold them. */
-  const dirty = !!h && dj !== h.b && dj !== k;
+  let h = s.value;
+  /* Saved values that already hold the edits, as after a save elsewhere of the same values, drop the draft. A later change of the
+   * saved values then shows them, and the old edits do not come back as a change. */
+  if (h && JSON.stringify(h.d) === k) {
+    s.value = null;
+    h = null;
+  }
+  /* dirty: a draft is held; set never holds edits equal to the saved values that they started from. */
+  const dirty = h !== null;
   return {
-    d: dirty ? (h.d as T) : saved,
+    d: h ? (h.d as T) : saved,
     dirty,
-    moved: dirty && h.b !== k,
+    moved: !!h && h.b !== k,
     set: p => {
       /* cur: the held draft now, which an earlier set of the same event can have changed; base: the draft that this edit continues,
        * or a new one from the saved values of the last render when no draft is held or the saved values already hold its edits;
