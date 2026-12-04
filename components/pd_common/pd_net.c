@@ -45,7 +45,8 @@
 #include "mdns.h"
 
 #include "pd.h"
-/* The pure background-join rule: every family calls pd_netpol_background_join_ok(). */
+/* The private DNS server interface and the pure background-join rule: every family calls pd_netpol_background_join_ok(). */
+#include "pd_net_internal.h"
 #include "pd_net_policy.h"
 
 /** Log tag of this module. */
@@ -91,15 +92,23 @@ static TaskHandle_t s_task;
 static bool s_started;
 /** True once the Wi-Fi driver started. The captive DNS needs it. Written by pd_net_start() only. */
 static bool s_driver_started;
-/** Handle of the captive DNS task, NULL while none runs. Written by pd_net_start() and the manager task only. */
-static TaskHandle_t s_dns_task;
-/** Set by the manager to ask the captive DNS task to close its socket and finish. */
-static atomic_bool s_dns_stop;
-/** Given by the captive DNS task once its socket is closed. Created once by pd_net_start(). */
-static SemaphoreHandle_t s_dns_done;
 
-/** Cached copy of the settings that this module uses. */
-static pd_settings_t s_cfg;
+/** Settings fields that the network module reads. Every other member never reaches this module. */
+typedef struct {
+    char hostname[PD_LEN_HOST]; /**< mDNS and DHCP hostname. */
+    bool setup_done;            /**< True after the first-use setup finished. */
+    char sta_ssid[PD_LEN_SSID]; /**< Home Wi-Fi SSID. Empty means not configured. */
+    char sta_pass[PD_LEN_PASS]; /**< Home Wi-Fi password. */
+    pd_ap_mode_t ap_mode;       /**< Hotspot behavior. */
+    char ap_ssid[PD_LEN_SSID];  /**< Hotspot SSID. */
+    char ap_pass[PD_LEN_PASS];  /**< Hotspot password. */
+    char ap_ip[PD_LEN_IP];      /**< Hotspot IPv4 address, empty means the default. */
+} net_cfg_t;
+
+/** Cached copy of the network settings. Only the net_cfg_t fields are read. */
+static net_cfg_t s_cfg;
+/** Scratch settings record of handle_apply and pd_net_start, off the manager task stack. */
+static pd_settings_t s_read;
 /** Station MAC as 12 lowercase hex digits plus the terminating zero. */
 static char s_mac_id[13];
 
@@ -170,7 +179,7 @@ static pd_netpol_mgr_t s_tmgr;
 static uint8_t s_sta_channel;
 /** Primary channel of the radio, 0 when unknown. Under s_lock. */
 static uint8_t s_radio_channel;
-/** Legal channels of the country setting. Under s_lock. */
+/** Legal channels of the country setting, written once at boot. The manager reads the cache under s_lock. */
 static uint8_t s_tlegal[PD_NETPOL_CH_MAX];
 /** Number of entries in s_tlegal. Under s_lock. */
 static uint8_t s_tlegal_n;
@@ -206,6 +215,19 @@ static void touch_notify(void);
  * Small helpers
  * ---------------------------------------------------------------------------------------- */
 
+/** Copies the network fields of src into the narrow manager configuration of dst. */
+static void cfg_from_settings(net_cfg_t *dst, const pd_settings_t *src)
+{
+    snprintf(dst->hostname, sizeof(dst->hostname), "%s", src->hostname);
+    dst->setup_done = src->setup_done;
+    snprintf(dst->sta_ssid, sizeof(dst->sta_ssid), "%s", src->sta_ssid);
+    snprintf(dst->sta_pass, sizeof(dst->sta_pass), "%s", src->sta_pass);
+    dst->ap_mode = src->ap_mode;
+    snprintf(dst->ap_ssid, sizeof(dst->ap_ssid), "%s", src->ap_ssid);
+    snprintf(dst->ap_pass, sizeof(dst->ap_pass), "%s", src->ap_pass);
+    snprintf(dst->ap_ip, sizeof(dst->ap_ip), "%s", src->ap_ip);
+}
+
 /** Wakes the manager task so it runs its checks now. */
 static void wake_task(void)
 {
@@ -214,8 +236,8 @@ static void wake_task(void)
     }
 }
 
-/** Returns the hotspot IP text from settings, falling back to the default when empty. */
-static const char *ap_ip_text(const pd_settings_t *c)
+/** Returns the hotspot IP text from the network settings, falling back to the default when empty. */
+static const char *ap_ip_text(const net_cfg_t *c)
 {
     return c->ap_ip[0] != '\0' ? c->ap_ip : PD_AP_IP_DEFAULT;
 }
@@ -276,6 +298,12 @@ bool pd_net_sta_up(void)
     return s_sta_up;
 }
 
+/** Returns true while the hotspot runs. Read by the captive DNS task without the lock. */
+bool pd_net_ap_on(void)
+{
+    return s_ap_on;
+}
+
 /* ------------------------------------------------------------------------------------------
  * Station and hotspot configuration
  * ---------------------------------------------------------------------------------------- */
@@ -284,7 +312,7 @@ bool pd_net_sta_up(void)
  * Writes the station settings into the Wi-Fi driver and sets the DHCP host name.
  * Returns false when the driver rejects the station configuration.
  */
-static bool sta_configure(const pd_settings_t *c)
+static bool sta_configure(const net_cfg_t *c)
 {
     wifi_config_t wc;  /* Station configuration. */
     esp_err_t err;     /* Result of the driver calls. */
@@ -312,7 +340,7 @@ static bool sta_configure(const pd_settings_t *c)
 }
 
 /** Sets the hotspot IP, gateway, DHCP server, and DNS offer. The hotspot DNS is the bar itself. */
-static void ap_configure_ip(const pd_settings_t *c)
+static void ap_configure_ip(const net_cfg_t *c)
 {
     esp_netif_ip_info_t info;     /* Hotspot address, mask, and gateway. */
     esp_netif_dns_info_t dns;     /* DNS server offered to hotspot clients. */
@@ -342,23 +370,20 @@ static void ap_configure_ip(const pd_settings_t *c)
     }
 }
 
-/** Starts the captive DNS task when the hotspot runs and none exists. Defined with the captive DNS code. */
-static bool dns_start(void);
-/** Stops the captive DNS task and waits until it is gone. Defined with the captive DNS code. */
-static void dns_stop(void);
-
 /** Turns the hotspot on or off by switching between APSTA and STA mode. */
-static void ap_set(bool on, const pd_settings_t *c)
+static void ap_set(bool on, const net_cfg_t *c)
 {
     wifi_config_t wc;  /* Hotspot configuration. */
     esp_err_t err;     /* Result of the driver calls. */
 
     if (!on) {
-        dns_stop(); /* The captive DNS ends before the mode change. */
+        pd_net_dns_stop(); /* The captive DNS ends before the mode change. */
         err = esp_wifi_set_mode(WIFI_MODE_STA);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "hotspot off failed: %s", esp_err_to_name(err));
-            dns_start(); /* The hotspot stays on, so its DNS must run. */
+            if (s_ap_on && s_driver_started) {
+                pd_net_dns_start(s_ap_netif); /* The hotspot stays on, so its DNS must run. */
+            }
             return;
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -402,11 +427,13 @@ static void ap_set(bool on, const pd_settings_t *c)
     s_ap_quiet_us = esp_timer_get_time();
     xSemaphoreGive(s_lock);
     pd_log_event(PD_LOG_INFO, "Hotspot on: %s at %s", c->ap_ssid, ap_ip_text(c));
-    dns_start(); /* Does nothing before the Wi-Fi driver started. pd_net_start() starts the DNS then. */
+    if (s_ap_on && s_driver_started) {
+        pd_net_dns_start(s_ap_netif); /* The manager retries a failed start on its next pass. */
+    }
 }
 
 /** Returns true when the hotspot should run now under the rules in the file header. */
-static bool ap_wanted(const pd_settings_t *c, int64_t now)
+static bool ap_wanted(const net_cfg_t *c, int64_t now)
 {
 #ifdef PD_FAMILY_POWER
     if (touch_bind_active()) {
@@ -740,7 +767,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
  * ---------------------------------------------------------------------------------------- */
 
 /** Updates mDNS host name and the DHCP host name from settings. */
-static void apply_hostname(const pd_settings_t *c)
+static void apply_hostname(const net_cfg_t *c)
 {
     esp_err_t err; /* Result of the mDNS calls. */
 
@@ -840,19 +867,6 @@ static size_t touch_legal(uint8_t out[PD_NETPOL_CH_MAX])
     return pd_netpol_legal_channels(country.schan, country.nchan, out);
 }
 
-/** Refreshes the cached legal channel list. Manager task only. */
-static void touch_legal_cache(void)
-{
-    uint8_t legal[PD_NETPOL_CH_MAX]; /* Legal channels of the country setting. */
-    uint8_t n;                       /* Number of legal channels. */
-
-    n = (uint8_t)touch_legal(legal); /* Driver call outside the lock. */
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_tlegal_n = n;
-    memcpy(s_tlegal, legal, sizeof(s_tlegal));
-    xSemaphoreGive(s_lock);
-}
-
 /** Publishes a network change to the registered extension callback. Called without s_lock. */
 static void touch_notify(void)
 {
@@ -929,9 +943,8 @@ static void touch_record_apply_tick(int64_t now_us)
     (void)now_us;
 }
 
-/** Runs one pass of the Touch channel manager: quiesce, channel change, and reconciliation. */
 /** Runs one pass of the Touch channel manager: quiesce the station and move the radio to the bind channel. */
-static void touch_tick(const pd_settings_t *c, int64_t now)
+static void touch_tick(const net_cfg_t *c, int64_t now)
 {
     pd_netpol_request_t req;      /* Latest request. */
     pd_netpol_in_t in;            /* Facts for the pure manager. */
@@ -961,7 +974,10 @@ static void touch_tick(const pd_settings_t *c, int64_t now)
         xSemaphoreGive(s_lock);
     }
     in.ap_on = ap_on;
-    legal_n = touch_legal(legal);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memcpy(legal, s_tlegal, sizeof(legal)); /* The country setting is written only at boot, so the boot cache stays valid. */
+    legal_n = s_tlegal_n;
+    xSemaphoreGive(s_lock);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     before = s_tmgr;
     pd_netpol_mgr_step(&s_tmgr, &req, &in, legal, req.mode == PD_NETPOL_MODE_RELEASE ? 0 : legal_n, &out);
@@ -1017,36 +1033,35 @@ static void touch_tick(const pd_settings_t *c, int64_t now)
  */
 static void handle_apply(uint32_t mask)
 {
-    static pd_settings_t old;   /**< Cached settings before the change. Static: off the 4096-byte ps_net task stack, the only caller task. */
-    static pd_settings_t now_c; /**< Settings after the change. Static: off the 4096-byte ps_net task stack, the only caller task. */
+    static net_cfg_t old; /**< Cached network settings before the change. Static: off the 4096-byte ps_net task stack, the only caller task. */
     bool host_changed;       /* The DHCP host name changed. */
     bool sta_changed;        /* The station SSID or password changed. */
     bool ap_changed;         /* Hotspot name, password, or address changed. */
 
-    pd_settings_get(&now_c);
+    pd_settings_get(&s_read);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     old = s_cfg;
-    s_cfg = now_c;
+    cfg_from_settings(&s_cfg, &s_read);
     xSemaphoreGive(s_lock);
 
-    host_changed = (mask & PD_CHG_DEVICE) != 0 && strcmp(old.hostname, now_c.hostname) != 0;
+    host_changed = (mask & PD_CHG_DEVICE) != 0 && strcmp(old.hostname, s_cfg.hostname) != 0;
     sta_changed = (mask & PD_CHG_WIFI) != 0 &&
-                  (strcmp(old.sta_ssid, now_c.sta_ssid) != 0 || strcmp(old.sta_pass, now_c.sta_pass) != 0);
+                  (strcmp(old.sta_ssid, s_cfg.sta_ssid) != 0 || strcmp(old.sta_pass, s_cfg.sta_pass) != 0);
     ap_changed = (mask & PD_CHG_WIFI) != 0 &&
-                 (strcmp(old.ap_ssid, now_c.ap_ssid) != 0 || strcmp(old.ap_pass, now_c.ap_pass) != 0 ||
-                  strcmp(old.ap_ip, now_c.ap_ip) != 0);
+                 (strcmp(old.ap_ssid, s_cfg.ap_ssid) != 0 || strcmp(old.ap_pass, s_cfg.ap_pass) != 0 ||
+                  strcmp(old.ap_ip, s_cfg.ap_ip) != 0);
     if (host_changed || sta_changed || ap_changed) {
         vTaskDelay(pdMS_TO_TICKS(500));
     }
     if (host_changed) {
-        apply_hostname(&now_c);
+        apply_hostname(&s_cfg);
     }
     if (host_changed || sta_changed) {
         sta_restart(); /* A new DHCP host name needs a new lease; one restart covers a new network too. */
     }
     if (ap_changed && s_ap_on) {
-        ap_set(false, &now_c); /* Restart the hotspot so it uses the new name, password, and IP. */
-        ap_set(true, &now_c);
+        ap_set(false, &s_cfg); /* Restart the hotspot so it uses the new name, password, and IP. */
+        ap_set(true, &s_cfg);
     }
     pd_state_touch();
 }
@@ -1054,7 +1069,7 @@ static void handle_apply(uint32_t mask)
 /** One pass of the manager: settings, join retry, join timeout, scan, and hotspot rules. */
 static void net_tick(void)
 {
-    static pd_settings_t c; /**< Cached settings copy. Static: off the 4096-byte ps_net task stack, the only caller task. */
+    static net_cfg_t c; /**< Cached network settings copy. Static: off the 4096-byte ps_net task stack, the only caller task. */
     uint32_t mask;          /* Setting groups to apply. */
     int64_t now;            /* Current time. */
     bool reconfig;          /* True when a pending station configuration is written now. */
@@ -1085,7 +1100,6 @@ static void net_tick(void)
     now = esp_timer_get_time();
     station_cache_refresh();
 #ifdef PD_FAMILY_POWER
-    touch_legal_cache();
     touch_record_apply_tick(now);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     c = s_cfg; /* The record application may have replaced the station credentials. */
@@ -1200,7 +1214,9 @@ static void net_tick(void)
         ap_set(want, &c);
         pd_state_touch();
     }
-    dns_start(); /* Creates a missing captive DNS task while the hotspot runs. */
+    if (s_ap_on && s_driver_started) {
+        pd_net_dns_start(s_ap_netif); /* Creates a missing captive DNS task while the hotspot runs. */
+    }
 }
 
 /**
@@ -1253,194 +1269,12 @@ bool pd_net_radio_hold(bool hold)
 }
 
 /* ------------------------------------------------------------------------------------------
- * Captive DNS
- * ---------------------------------------------------------------------------------------- */
-
-/**
- * Builds a DNS reply for one query. Every A query gets the given IPv4 address. Other types get
- * an empty answer. Returns the reply length, or 0 when the packet is not a plain query.
- */
-static size_t dns_reply(const uint8_t *q, size_t qlen, const uint8_t ip[4], uint8_t *out, size_t out_max)
-{
-    size_t i = 12;      /* Read position in the question. */
-    uint16_t flags;     /* Query flags. */
-    uint16_t qtype;     /* Question type. */
-    uint16_t qclass;    /* Question class. */
-    bool answer;        /* True when an A record is added. */
-    size_t n;           /* Reply length. */
-
-    if (qlen < 17 || qlen + 16 > out_max) {
-        return 0;
-    }
-    flags = (uint16_t)((q[2] << 8) | q[3]);
-    if ((flags & 0x8000) != 0 || ((flags >> 11) & 0x0F) != 0 || q[4] != 0 || q[5] != 1) {
-        return 0; /* A response, a non-query opcode, or not exactly one question. */
-    }
-    while (i < qlen && q[i] != 0) {
-        if ((q[i] & 0xC0) != 0) {
-            return 0; /* Compression pointers do not occur in a plain question. */
-        }
-        i += (size_t)q[i] + 1;
-    }
-    if (i + 5 > qlen) {
-        return 0;
-    }
-    i++; /* Terminating zero of the name. */
-    qtype = (uint16_t)((q[i] << 8) | q[i + 1]);
-    qclass = (uint16_t)((q[i + 2] << 8) | q[i + 3]);
-    i += 4;
-
-    memcpy(out, q, i);
-    out[2] = (uint8_t)(0x80 | (q[2] & 0x01)); /* Response, copy the recursion-desired bit. */
-    out[3] = 0x80;                            /* Recursion available, no error. */
-    answer = (qtype == 1 && qclass == 1);
-    out[6] = 0;
-    out[7] = answer ? 1 : 0;
-    out[8] = out[9] = out[10] = out[11] = 0;
-    n = i;
-    if (answer) {
-        static const uint8_t rr[] = {0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1E, 0x00, 0x04};
-        /* Name pointer to the question, type A, class IN, TTL 30 s, length 4. */
-        memcpy(out + n, rr, sizeof(rr));
-        n += sizeof(rr);
-        memcpy(out + n, ip, 4);
-        n += 4;
-    }
-    return n;
-}
-
-/** Longest wait of one captive DNS socket receive or send, in milliseconds. It bounds the time that a stop request needs. */
-#define DNS_SOCK_TIMEOUT_MS 200
-/** Wait between two captive DNS socket attempts, in milliseconds. */
-#define DNS_RETRY_MS 5000
-
-/**
- * Captive DNS task: answers every A query from the hotspot subnet with the hotspot IP. It runs only while the
- * hotspot runs. It owns its socket and closes it before it signals the stop request. After that it waits for the
- * manager to delete it.
- */
-static void dns_task(void *arg)
-{
-    uint8_t buf[512];                 /* Query packet. */
-    uint8_t out[560];                 /* Reply packet. */
-    struct sockaddr_in addr;          /* Local bind address. */
-    struct sockaddr_in from;          /* Sender of the query. */
-    struct timeval timeout;           /* Receive and send timeout of the socket. */
-    socklen_t flen;                   /* Size of the sender address. */
-    int sock = -1;                    /* UDP socket. */
-    int len;                          /* Bytes received. */
-    size_t rlen;                      /* Reply length. */
-    int waited;                       /* Milliseconds waited in one retry pause. */
-    esp_netif_ip_info_t info;         /* Hotspot address and mask. */
-
-    (void)arg;
-    timeout.tv_sec = 0;
-    timeout.tv_usec = DNS_SOCK_TIMEOUT_MS * 1000;
-    for (;;) {
-        if (atomic_load(&s_dns_stop)) {
-            break;
-        }
-        sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
-        if (sock >= 0) {
-            memset(&addr, 0, sizeof(addr));
-            addr.sin_family = AF_INET;
-            addr.sin_port = htons(53);
-            addr.sin_addr.s_addr = htonl(INADDR_ANY);
-            if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
-                setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
-                setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0) {
-                break;
-            }
-            close(sock);
-            sock = -1;
-        }
-        ESP_LOGW(TAG, "captive DNS socket failed, retrying");
-        for (waited = 0; waited < DNS_RETRY_MS && !atomic_load(&s_dns_stop); waited += DNS_SOCK_TIMEOUT_MS) {
-            vTaskDelay(pdMS_TO_TICKS(DNS_SOCK_TIMEOUT_MS));
-        }
-    }
-    if (sock >= 0) {
-        ESP_LOGI(TAG, "captive DNS on UDP 53");
-    }
-    while (sock >= 0 && !atomic_load(&s_dns_stop)) {
-        flen = sizeof(from);
-        len = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &flen);
-        if (atomic_load(&s_dns_stop)) {
-            break;
-        }
-        if (len <= 0 || !s_ap_on) {
-            continue;
-        }
-        if (esp_netif_get_ip_info(s_ap_netif, &info) != ESP_OK || info.ip.addr == 0) {
-            continue;
-        }
-        if ((from.sin_addr.s_addr & info.netmask.addr) != (info.ip.addr & info.netmask.addr)) {
-            continue; /* Not from the hotspot subnet. */
-        }
-        rlen = dns_reply(buf, (size_t)len, (const uint8_t *)&info.ip.addr, out, sizeof(out));
-        if (rlen > 0) {
-            if (atomic_load(&s_dns_stop)) {
-                break;
-            }
-            sendto(sock, out, rlen, 0, (struct sockaddr *)&from, flen);
-        }
-    }
-    if (sock >= 0) {
-        close(sock);
-    }
-    xSemaphoreGive(s_dns_done);
-    for (;;) {
-        vTaskSuspend(NULL); /* The manager deletes this task after it takes the semaphore. */
-    }
-}
-
-/**
- * Starts the captive DNS task when the hotspot runs, the Wi-Fi driver started, and no DNS task exists. Returns false
- * only when the task cannot be created. The caller is pd_net_start() or the manager task.
- */
-static bool dns_start(void)
-{
-    TaskHandle_t task = NULL; /* Handle of the new task. */
-
-    if (s_dns_task != NULL || !s_ap_on || !s_driver_started) {
-        return true;
-    }
-    atomic_store(&s_dns_stop, false);
-    while (xSemaphoreTake(s_dns_done, 0) == pdTRUE) {
-        /* Drain a completion that no stop request took. */
-    }
-    if (xTaskCreate(dns_task, "ps_dns", 4096, NULL, 4, &task) != pdPASS) {
-        return false;
-    }
-    s_dns_task = task;
-    return true;
-}
-
-/**
- * Stops the captive DNS task and waits until its socket is closed and the task is deleted. It holds no lock while it
- * waits. The caller is the manager task.
- */
-static void dns_stop(void)
-{
-    TaskHandle_t task = s_dns_task; /* Task to stop, or NULL. */
-
-    if (task == NULL) {
-        return;
-    }
-    atomic_store(&s_dns_stop, true);
-    xSemaphoreTake(s_dns_done, portMAX_DELAY);
-    vTaskDelete(task);
-    s_dns_task = NULL;
-}
-
-/* ------------------------------------------------------------------------------------------
  * Public API
  * ---------------------------------------------------------------------------------------- */
 
 esp_err_t pd_net_start(void)
 {
     wifi_init_config_t icfg = WIFI_INIT_CONFIG_DEFAULT(); /* Wi-Fi driver defaults. */
-    pd_settings_t c;                                      /* Settings at boot. */
     esp_err_t err;                                        /* Result of the setup calls. */
     bool ap_first;                                        /* Open the hotspot right at start. */
     int64_t now;                                          /* Current time. */
@@ -1452,12 +1286,11 @@ esp_err_t pd_net_start(void)
     pd_net_mac_id();
     s_lock = xSemaphoreCreateMutex();
     s_pass_lock = xSemaphoreCreateMutex();
-    s_dns_done = xSemaphoreCreateBinary();
-    if (s_lock == NULL || s_pass_lock == NULL || s_dns_done == NULL) {
+    if (s_lock == NULL || s_pass_lock == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    pd_settings_get(&c);
-    s_cfg = c;
+    pd_settings_get(&s_read);
+    cfg_from_settings(&s_cfg, &s_read);
 #ifdef PD_FAMILY_POWER
     pd_netpol_mgr_init(&s_tmgr);
 #endif
@@ -1487,17 +1320,17 @@ esp_err_t pd_net_start(void)
     now = esp_timer_get_time();
     s_down_since_us = now;
     s_ip_since_us = now;
-    ap_first = c.ap_mode == PD_AP_ALWAYS ||
-               (c.ap_mode == PD_AP_AUTO && (c.sta_ssid[0] == '\0' || !c.setup_done));
+    ap_first = s_cfg.ap_mode == PD_AP_ALWAYS ||
+               (s_cfg.ap_mode == PD_AP_AUTO && (s_cfg.sta_ssid[0] == '\0' || !s_cfg.setup_done));
     if (ap_first) {
-        ap_set(true, &c);
+        ap_set(true, &s_cfg);
     } else {
         esp_wifi_set_mode(WIFI_MODE_STA);
     }
     /* The driver accepts a station configuration only after a mode with the station interface is set.
      * Without driver NVS there is no restored mode, so the mode must come first. A rejected write is
      * retried by the manager task instead of leaving the station without an SSID. */
-    if (!sta_configure(&c)) {
+    if (!sta_configure(&s_cfg)) {
         s_sta_reconfig = true;
     }
     err = esp_wifi_start();
@@ -1532,7 +1365,7 @@ esp_err_t pd_net_start(void)
 
     err = mdns_init();
     if (err == ESP_OK) {
-        apply_hostname(&c);
+        apply_hostname(&s_cfg);
         err = mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
     }
     if (err != ESP_OK) {
@@ -1546,12 +1379,14 @@ esp_err_t pd_net_start(void)
         return ESP_ERR_NO_MEM;
     }
     s_started = true;
-    dns_ok = dns_start(); /* Starts the captive DNS when the hotspot opened at start. The manager retries a failure. */
+    if (s_ap_on && s_driver_started) {
+        dns_ok = pd_net_dns_start(s_ap_netif); /* Starts the captive DNS when the hotspot opened at start. The manager retries a failure. */
+    }
     if (!dns_ok) {
         ESP_LOGE(TAG, "cannot create the network tasks");
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "network started, host name %s", c.hostname);
+    ESP_LOGI(TAG, "network started, host name %s", s_cfg.hostname);
     return ESP_OK;
 }
 
