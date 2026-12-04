@@ -97,19 +97,6 @@ static bool rd_limit(const cJSON *o, const char *pre, const char *key, double *d
     return true;
 }
 
-/** Reads a uint32_t member into a smaller destination. */
-static bool rd_u16(const cJSON *o, const char *pre, const char *key, uint32_t lo, uint32_t hi, uint16_t *dst,
-                   verr_t *e)
-{
-    uint32_t v = *dst; /* Current value, replaced when the member is present. */
-
-    if (!rd_uint(o, pre, key, lo, hi, &v, e)) {
-        return false;
-    }
-    *dst = (uint16_t)v;
-    return true;
-}
-
 /**
  * Applies the "protect" object of the pwr section to p. Only named keys are read, so an unknown key, including one
  * that an earlier release wrote, is ignored whatever its value or type.
@@ -119,10 +106,11 @@ static bool patch_protect(pwr_protect_settings_t *p, const cJSON *sec, verr_t *e
     if (sec == NULL) {
         return true;
     }
+    /* pd_codec_rd_u16 carries the same whole-number message and acceptance as the local reader it replaces. */
     return rd_limit(sec, "pwr.protect.", "limit_w", &p->limit_w, e) &&
-           rd_u16(sec, "pwr.protect.", "limit_s", 5, 600, &p->limit_s, e) &&
+           pd_codec_rd_u16(sec, "pwr.protect.", "limit_s", 5, 600, &p->limit_s, e) &&
            rd_limit(sec, "pwr.protect.", "sustained_w", &p->sustained_w, e) &&
-           rd_u16(sec, "pwr.protect.", "sustained_min", 1, 240, &p->sustained_min, e) &&
+           pd_codec_rd_u16(sec, "pwr.protect.", "sustained_min", 1, 240, &p->sustained_min, e) &&
            pd_codec_rd_bool(sec, "pwr.protect.", "meter_fail_off", &p->meter_fail_off, e);
 }
 
@@ -157,11 +145,12 @@ bool pwr_settings_patch(pwr_settings_t *s, const cJSON *root, bool load, char *e
         return false;
     }
     if (touch != NULL) {
+        /* The preference is validated but ignored: it is retained for load compatibility only and no longer
+         * drives Touch policy. A stored record with the key still loads, and the next save prunes it. */
         link = (int)tmp.link_priority;
         if (!pd_codec_rd_enum(touch, "pwr.touch.", "link_priority", s_link_names, COUNT_OF(s_link_names), &link, &ve)) {
             return false;
         }
-        tmp.link_priority = (pwr_link_priority_t)link;
     }
     if (!pd_codec_rd_section(sec, "protect", &prot, &ve) || !patch_protect(&tmp.protect, prot, &ve)) {
         return false;
@@ -176,22 +165,17 @@ static bool add_limit(cJSON *o, const char *key, double w)
     return w == 0 ? cJSON_AddNullToObject(o, key) != NULL : cJSON_AddNumberToObject(o, key, w) != NULL;
 }
 
-/** Appends the "pwr" member to the settings document under construction. */
+/** Appends the "pwr" member to the settings document under construction. The retained touch preference is pruned. */
 bool pwr_settings_json(cJSON *root, const pwr_settings_t *s)
 {
-    cJSON *pwr;   /* The pwr object. */
-    cJSON *touch; /* The touch object. */
-    cJSON *prot;  /* The protect object. */
+    cJSON *pwr;  /* The pwr object. */
+    cJSON *prot; /* The protect object. */
 
     pwr = cJSON_AddObjectToObject(root, "pwr");
     if (pwr == NULL || !cJSON_AddStringToObject(pwr, "relay_boot", s_boot_names[s->relay_boot]) ||
         !cJSON_AddBoolToObject(pwr, "usb1_follow", s->usb1_follow) ||
         !cJSON_AddBoolToObject(pwr, "auto_off", s->auto_off) ||
         !cJSON_AddNumberToObject(pwr, "countdown_s", s->countdown_s)) {
-        return false;
-    }
-    touch = cJSON_AddObjectToObject(pwr, "touch");
-    if (touch == NULL || !cJSON_AddStringToObject(touch, "link_priority", s_link_names[s->link_priority])) {
         return false;
     }
     prot = cJSON_AddObjectToObject(pwr, "protect");
@@ -213,9 +197,6 @@ uint32_t pwr_settings_diff(const pwr_settings_t *a, const pwr_settings_t *b)
         a->protect.sustained_min != b->protect.sustained_min ||
         a->protect.meter_fail_off != b->protect.meter_fail_off) {
         m |= PWR_CHG_POWER;
-    }
-    if (a->link_priority != b->link_priority) {
-        m |= PWR_CHG_TOUCH;
     }
     return m;
 }

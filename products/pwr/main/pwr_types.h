@@ -47,7 +47,7 @@ typedef struct {
     bool usb1_follow;                  /**< USB1 follows the relay. */
     bool auto_off;                     /**< Panda Touch auto power-off switch; a Touch countdown start requires it. */
     uint32_t countdown_s;              /**< Countdown duration, 1..86400, default 60. */
-    pwr_link_priority_t link_priority; /**< Touch preference, stored only until the Touch link exists. */
+    pwr_link_priority_t link_priority; /**< Retained for load compatibility only; validated, ignored, and never saved. */
     pwr_protect_settings_t protect;    /**< Protection settings. */
 } pwr_settings_t;
 
@@ -261,6 +261,7 @@ typedef struct {
     bool usb1_apply;            /**< Drive GPIO18 to usb1_on now. */
     bool usb1_on;               /**< Target USB1 level. */
     bool settings_apply;        /**< Save `settings` through the settings store. */
+    bool settings_persist;      /**< Write the saved setting to flash now; false keeps it in RAM for the HA flush. */
     pwr_settings_t settings;    /**< Settings to save. */
     pwr_cmd_kind_t settings_kind; /**< Command whose field group the save patch names. */
     bool runtime_save;          /**< Capture a complete runtime checkpoint after application. */

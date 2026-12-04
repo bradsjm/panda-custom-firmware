@@ -426,6 +426,10 @@ static void run_owner_command(const ha_topic_t *t, const char *payload)
     }
     if (res.status != 200u && res.status != 202u) {
         ESP_LOGW(TAG, "%s refused (%u): %s", t->suffix, (unsigned)res.status, pwr_result_text(res));
+    } else if (res.status == 200u &&
+               (t->cmd == PWR_CMD_FOLLOW_SET || t->cmd == PWR_CMD_AUTO_OFF_SET)) {
+        /* The owner committed the switch to RAM only; the debounced flush writes the record. */
+        pd_ha_defer_flush();
     }
 }
 
