@@ -24,7 +24,7 @@ import { OfflineNote } from '../parts/OfflineNote';
 import { SaveLine } from '../parts/SaveLine';
 import { StatusRow } from '../parts/StatusRow';
 import { toast } from '../parts/Toast';
-import { clsLabel, faultBody, faultSeen, faultTitle, fmtC, modeName } from '../parts/HeaterBits';
+import { clsLabel, faultBody, faultFix, faultSeen, faultTitle, fmtC, modeName } from '../parts/HeaterBits';
 import { HeaterDial } from '../parts/HeaterDial';
 import { HeaterGraph } from '../parts/HeaterGraph';
 import { Seg } from '../parts/Seg';
@@ -138,14 +138,13 @@ export function Heater(): JSX.Element | null {
       case 'fault': case 'owner':
         return (
           <div class="note-wrap" key={id}>
-            <Note tone="bad" icon={circleAlert} title={faultTitle(h.fault.code ?? '')} body={fb.body}>
+            <Note tone="bad" icon={circleAlert} title={faultTitle(h.fault.code ?? '')} body={[fb.body, faultFix(h.fault.code ?? '')].filter(Boolean).join(' ')}>
               <p class="hint">{faultSeen(h.fault, fh)}</p>
-              {fb.checks.length ? <Checks items={fb.checks} /> : null}
+              {/* Turn off is the header stop on every screen, so the notice links only to the fault details. */}
               <div class="btns">
-                <button class="btn sm" type="button" aria-disabled={off || R.busy.off ? 'true' : undefined}
-                  onClick={() => { if (!off && !R.busy.off) void R.run('off', 'heater_enable', { on: false }); }}>{t('hx_turn_off')}</button>
                 <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHFlt')}>{t('hx_go_clear')}</a>
               </div>
+              {fb.checks.length ? <Checks items={fb.checks} /> : null}
             </Note>
           </div>
         );
@@ -258,14 +257,14 @@ export function Heater(): JSX.Element | null {
   /* preset: the Dry preset buttons. */
   const presets = [['pla', 'PLA', 55, 12], ['petg', 'PETG', 60, 12], ['custom', t('hd_custom'), C.heater.dry.custom_c, C.heater.dry.custom_h]] as const;
   return (
-    <section class="screen" data-screen="heater" hidden={screen.value !== 'heater'}>
-      <h1 class="vh">{t('nav_heater')}</h1>
+    <section class="screen" data-screen="heater" aria-labelledby="h-heater" hidden={screen.value !== 'heater'}>
+      <h1 id="h-heater" class="vh">{t('nav_heater')}</h1>
       {N.show.map(note)}
       {N.more ? <p class="hint" style={{ 'margin-bottom': '16px' }}>{t('ht_more', N.more)}</p> : null}
       {/* The console: the thermostat dial with the mode control docked on the hero, as one object. The mode result line sits at the top
         * of the hero and takes no space while empty. */}
       <div class="console">
-        <HeaterDial h={h} C={C} title={title} off={off} busy={!!R.busy.mode} onMode={m => void R.run('mode', 'heater_mode', { mode: m })} />
+        <HeaterDial h={h} C={C} title={title} off={off} fault={!!h.fault.code} busy={!!R.busy.mode} onMode={m => void R.run('mode', 'heater_mode', { mode: m })} />
         <div class="panel hero" data-stale={reach.value ? undefined : ''}>
           <div class="hmsg"><Msg l={R.line.mode} /></div>
           <p class="file">{ctx}</p>
@@ -329,10 +328,13 @@ export function Heater(): JSX.Element | null {
               <h2>{t('hm_auto_h')}</h2>
               <div class="panel">
                 {/* The rule scale repeats the triggers and the bed reading for the eye only; the row under it states the rule. */}
-                <div class="hrule" aria-hidden="true" style={{ '--f': `${bedPct(f)}%`, '--h': `${bedPct(ht)}%` }}>
-                  <i class={edge(f)} style={{ '--p': `${bedPct(f)}%` }}><b>{`${f} °C`}</b></i>
-                  <i class={edge(ht)} style={{ '--p': `${bedPct(ht)}%` }}><b>{`${ht} °C`}</b></i>
-                  {P.bed === null ? null : <i class={`bed${edge(P.bed)}`} style={{ '--p': `${bedPct(P.bed)}%` }}><b>{t('ht_bed_v', P.bed.toFixed(0))}</b></i>}
+                {/* The padded box holds the room of the labels over and under the scale inside the panel. */}
+                <div class="hrulebox" aria-hidden="true">
+                  <div class="hrule" style={{ '--f': `${bedPct(f)}%`, '--h': `${bedPct(ht)}%` }}>
+                    <i class={edge(f)} style={{ '--p': `${bedPct(f)}%` }}><b>{`${f} °C`}</b></i>
+                    <i class={edge(ht)} style={{ '--p': `${bedPct(ht)}%` }}><b>{`${ht} °C`}</b></i>
+                    {P.bed === null ? null : <i class={`bed${edge(P.bed)}`} style={{ '--p': `${bedPct(P.bed)}%` }}><b>{t('ht_bed_v', P.bed.toFixed(0))}</b></i>}
+                  </div>
                 </div>
                 <div class="row">
                   <div class="grow">{t('ht_trig_v', f, ht)}</div>

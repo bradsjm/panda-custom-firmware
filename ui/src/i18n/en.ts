@@ -1163,6 +1163,9 @@ export const en = {
       hi_restart_p: 'Heating is unavailable until a restart.',
       hx_c_wiring: 'The sensor connector is seated (with mains power cut).',
       hx_off_rule: 'Turn the device off to clear the fault. The selected mode stays.',
+      /* The recovery sentence of the fault notice: Turn off clears most faults; a driver or owner fault lasts until a restart. */
+      hx_fix_off: '"Turn off" clears the fault.',
+      hx_fix_restart: 'Restart the device to clear the fault.',
       hx_hist_ram: 'Fault history clears when the device restarts.',
       hx_seen: 'Fault {0}, {1} after start.',
       /* The fault line before the fault history gives the uptime of the fault. */

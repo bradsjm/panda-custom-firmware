@@ -1132,6 +1132,8 @@ export const zh: Partial<Record<Key, string>> = {
       hi_restart_p: '重启前无法加热。',
       hx_c_wiring: '传感器连接器已插好（切断市电后检查）。',
       hx_off_rule: '关闭设备即可清除故障。所选模式保留。',
+      hx_fix_off: '“关闭”可清除故障。',
+      hx_fix_restart: '重启设备以清除故障。',
       hx_hist_ram: '设备重启后清除故障记录。',
       hx_seen: '故障 {0}，启动后 {1}。',
       hx_seen_n: '故障 {0}。',
