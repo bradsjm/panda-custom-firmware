@@ -105,11 +105,11 @@ STATUS_FXS = ["static", "breathing", "strobe", "wave", "marquee", "color_cycle",
 CHASE_FXS = ("chase", "twin_chase", "rainbow_chase")
 # The mock products: the /api/info identity and features, the effect lists, and the device defaults, like the product descriptors.
 PRODUCTS = {
-    "status": {"name": "Panda Status", "project": "panda_status_ng", "hostname": "pandastatus", "ap_ssid": "PandaStatus-DAF0",
+    "status": {"name": "Panda Status", "project": "panda_status_open", "hostname": "pandastatus", "ap_ssid": "PandaStatus-DAF0",
                "ha_id": "panda_status", "led_count": 25,
                "features": {"audio": True, "logo": False, "ring": False, "diagnostics": False, "light": True, "power": False, "touch": False},
                "effects": STATUS_FXS, "logo_effects": [], "logo_count": 0},
-    "jetpack": {"name": "Panda Jetpack", "project": "panda_jetpack_ng", "hostname": "pandajetpack", "ap_ssid": "PandaJetpack-DAF0",
+    "jetpack": {"name": "Panda Jetpack", "project": "panda_jetpack_open", "hostname": "pandajetpack", "ap_ssid": "PandaJetpack-DAF0",
                 "ha_id": "panda_jetpack", "led_count": 12,
                 "features": {"audio": False, "logo": True, "ring": True, "diagnostics": True, "light": True, "power": False, "touch": False},
                 "effects": [fx for fx in STATUS_FXS if fx != "cylon"] + list(CHASE_FXS),
@@ -360,6 +360,36 @@ def grad_rgb(k: float) -> list:
     return [v * 255 for v in colorsys.hsv_to_rgb(172 / 256 * (1 - max(0, min(1, k))), 1, 1)]
 
 
+def reset_cfg_seq(m) -> None:
+    """Starts the settings sequence of a mock at 0 for its current settings, as a firmware boot does."""
+    m.cfg_seq = 0  # The state member cfg_seq.
+    m.cfg_text = json.dumps(m.cfg, sort_keys=True)  # The settings that the sequence last counted.
+
+
+def track_cfg_seq(m) -> int:
+    """Returns the cfg_seq member of a state document. It increases once when the stored settings changed since the last state
+    document, whatever path changed them: a settings save, a command, or a fixture. A restart starts it at 0 again."""
+    text = json.dumps(m.cfg, sort_keys=True)  # The settings now.
+    if text != m.cfg_text:
+        m.cfg_text = text
+        m.cfg_seq += 1
+    return m.cfg_seq
+
+
+def core_defaults(setup: bool, product: str) -> dict:
+    """Returns the core settings members (version, device, wifi, ha) of a power or heater mock with the API.md defaults and the
+    hostname and hotspot name of the product. setup=True gives a fresh device; otherwise it has a saved network and a broker."""
+    p = PRODUCTS[product]  # The product descriptor.
+    return {
+        "version": 1,
+        "device": {"hostname": p["hostname"], "lang": "en", "setup_done": not setup},
+        "wifi": {"ssid": "" if setup else "Workshop-2G", "password": "" if setup else "secret123", "ap_mode": "auto",
+                 "ap_ssid": p["ap_ssid"], "ap_password": "987654321", "ap_ip": "192.168.254.1"},
+        "ha": {"enabled": not setup, "host": "" if setup else "192.168.1.10", "port": 1883, "user": "" if setup else "panda",
+               "password": "" if setup else "mqttpass", "discovery": True},
+    }
+
+
 def defaults(setup: bool) -> dict:
     """Returns a settings document. setup=True gives a fresh device."""
     return {
@@ -393,6 +423,7 @@ class Mock:
         if mode:
             self.cfg["light"]["mode"] = mode
         migrate_light(self.cfg)
+        reset_cfg_seq(self)
         self.fixed_phase = phase  # Phase to hold, or None to cycle.
         self.log = []  # Event log entries.
         self.seq = 0  # Newest log sequence number.
@@ -926,6 +957,7 @@ class Mock:
                    "error": self.ha["error"], "base": f"{PRODUCT['ha_id']}/188b0eafdaf0"},
             "setup_done": self.cfg["device"]["setup_done"],
             "log_seq": self.seq,
+            "cfg_seq": track_cfg_seq(self),
         }
 
     def command(self, c: dict) -> None:
@@ -964,6 +996,7 @@ class Mock:
         elif name in ("restart", "boot_inactive"):
             self.event("info", "Restart")
             self.down_until = now + 5
+            reset_cfg_seq(self)
         elif name == "log_clear":
             self.log.clear()
         else:
@@ -1115,16 +1148,11 @@ def pwr_reject_constant(name: str):
 
 def pwr_defaults(setup: bool) -> dict:
     """Returns the settings document of a power device with the API.md defaults. setup=True gives a fresh device; otherwise the
-    device has a saved network and a broker, as a configured unit, and keeps every pwr default."""
+    device has a saved network and a broker, as a configured unit, and keeps every pwr default. The document has no pwr.touch
+    member: the firmware validates and ignores it in a patch and no longer reports it."""
     return {
-        "version": 1,
-        "device": {"hostname": "pandapwr", "lang": "en", "setup_done": not setup},
-        "wifi": {"ssid": "" if setup else "Workshop-2G", "password": "" if setup else "secret123", "ap_mode": "auto",
-                 "ap_ssid": "PandaPWR-DAF0", "ap_password": "987654321", "ap_ip": "192.168.254.1"},
-        "ha": {"enabled": not setup, "host": "" if setup else "192.168.1.10", "port": 1883, "user": "" if setup else "panda",
-               "password": "" if setup else "mqttpass", "discovery": True},
+        **core_defaults(setup, "pwr"),
         "pwr": {"relay_boot": "last", "usb1_follow": False, "auto_off": False, "countdown_s": 60,
-                "touch": {"link_priority": "wifi"},
                 "protect": {"limit_w": None, "limit_s": 30, "sustained_w": None, "sustained_min": 20, "meter_fail_off": True}},
     }
 
@@ -1218,9 +1246,10 @@ def pwr_ipv4(sec: dict, pre: str, key: str, cur):
     return v
 
 
-def pwr_patch(cfg: dict, doc) -> None:
-    """Applies a settings patch to cfg in place, in the order and with the rules of the firmware. Raises ValueError with the firmware
-    message on the first bad member. The caller passes a copy, because cfg can be partly changed on failure."""
+def core_patch(cfg: dict, doc, roots: tuple) -> None:
+    """Applies the core members of a settings patch (version, device, wifi, ha) to cfg in place, in the order and with the rules of
+    the firmware, and refuses a root member outside roots. Raises ValueError with the firmware message on the first bad member. The
+    caller passes a copy, because cfg can be partly changed on failure."""
     if not isinstance(doc, dict):
         raise ValueError("Settings must be a JSON object")
     if "version" in doc:
@@ -1250,7 +1279,7 @@ def pwr_patch(cfg: dict, doc) -> None:
         w["ap_password"] = pwr_text(sec, "wifi.", "ap_password", 64, 8, w["ap_password"], secret=True)
         w["ap_ip"] = pwr_ipv4(sec, "wifi.", "ap_ip", w["ap_ip"]) or "192.168.254.1"
     for key in doc:
-        if key not in PWR_SETTING_ROOTS:  # Key presence decides, even for null or an empty value.
+        if key not in roots:  # Key presence decides, even for null or an empty value.
             raise ValueError(f"{key} is not a setting of this product")
     sec = pwr_section(doc, "ha")
     if sec is not None:
@@ -1263,6 +1292,13 @@ def pwr_patch(cfg: dict, doc) -> None:
         h["discovery"] = pwr_bool(sec, "ha.", "discovery", h["discovery"])
     if cfg["ha"]["enabled"] and not cfg["ha"]["host"]:
         raise ValueError("ha.host is needed when Home Assistant is enabled")
+    cfg["version"] = 1
+
+
+def pwr_patch(cfg: dict, doc) -> None:
+    """Applies a power settings patch to cfg in place: the core members, then the pwr member. pwr.touch.link_priority is checked
+    and ignored, as the firmware does. Raises ValueError with the firmware message on the first bad member."""
+    core_patch(cfg, doc, PWR_SETTING_ROOTS)
     sec = pwr_section(doc, "pwr")
     if sec is not None:
         p = cfg["pwr"]  # The power group of the candidate.
@@ -1272,7 +1308,7 @@ def pwr_patch(cfg: dict, doc) -> None:
         p["countdown_s"] = pwr_uint(sec, "pwr.", "countdown_s", 0, PWR_DUR_MAX, p["countdown_s"])
         t = pwr_section(sec, "touch")
         if t is not None:
-            p["touch"]["link_priority"] = pwr_enum(t, "pwr.touch.", "link_priority", ("wifi", "touch"), p["touch"]["link_priority"])
+            pwr_enum(t, "pwr.touch.", "link_priority", ("wifi", "touch"), "wifi")  # Checked, then ignored.
         r = pwr_section(sec, "protect")
         if r is not None:
             q = p["protect"]  # The protection group of the candidate.
@@ -1282,19 +1318,16 @@ def pwr_patch(cfg: dict, doc) -> None:
             q["sustained_min"] = pwr_uint(r, "pwr.protect.", "sustained_min", 1, 240, q["sustained_min"])
             q["meter_fail_off"] = pwr_bool(r, "pwr.protect.", "meter_fail_off", q["meter_fail_off"])
             # meter_fail_min is a removed member: the firmware ignores it in a patch with any value, so the mock leaves it alone.
-    cfg["version"] = 1
+
+
+def core_changed_groups(old: dict, new: dict) -> list:
+    """Returns the core change groups between two settings documents, in the firmware order: device, wifi, ha."""
+    return [g for g in ("device", "wifi", "ha") if old[g] != new[g]]
 
 
 def pwr_changed_groups(old: dict, new: dict) -> list:
-    """Returns the change groups between two settings documents, in the firmware order: device, wifi, ha, power, touch.
-    power covers every pwr field except the Touch preference; touch covers only pwr.touch.link_priority."""
-    out = [g for g in ("device", "wifi", "ha") if old[g] != new[g]]
-    strip = lambda p: {k: v for k, v in p.items() if k != "touch"}  # The pwr group without the Touch preference.
-    if strip(old["pwr"]) != strip(new["pwr"]):
-        out.append("power")
-    if old["pwr"]["touch"] != new["pwr"]["touch"]:
-        out.append("touch")
-    return out
+    """Returns the change groups between two power settings documents, in the firmware order: device, wifi, ha, power."""
+    return core_changed_groups(old, new) + (["power"] if old["pwr"] != new["pwr"] else [])
 
 
 def pwr_num(v, scale: float):
@@ -1317,23 +1350,25 @@ class TestClock:
         self.t += seconds
 
 
-class PowerMock:
-    """Fake power device: settings, outputs, countdown, meter, protection, Touch link, Wi-Fi and broker state, log, and fixtures.
-    It models the route and status semantics of products/pwr/API.md, not hardware timing or the radio."""
+class CoreMock:
+    """Shared core of the power and heater mocks: the clock, the log, the Wi-Fi station and hotspot, the broker, the core settings
+    members, the core commands, the restart, the settings sequence, and the manual test clock. A family mock adds its settings
+    member, its state members, its commands, and its restart work through the family hooks."""
 
-    FAMILY = "power"  # The UI bundle family that / serves.
-    APP_MAX = PWR_APP_MAX  # The largest app image that POST /ota accepts.
+    FAMILY = ""  # The UI bundle family that / serves; each family mock sets it.
+    APP_MAX = 0  # The largest app image that POST /ota accepts; each family mock sets it.
+    PRODUCT_KEY = ""  # The PRODUCTS key of the family mock, for the product name and the defaults.
+    HA_BASE = ""  # The Home Assistant topic base of the state document, as the firmware writes it.
+    SECRETS = (("wifi", ("password", "ap_password")), ("ha", ("password",)))  # Secret members per group, *_set without credentials.
 
-    def __init__(self, setup: bool = False, scenario: str = "normal", safe_mode: bool = False, clock=time.monotonic,
-                 pair_after: float = 8.0):
-        """Creates the fake device. scenario selects a fixture of PWR_SCENARIOS, safe_mode starts the recovery fixture, clock is a
-        monotonic clock in seconds that a test can replace, and pair_after is the seconds into a bind window after which a fake
-        Touch answers (0 never answers, so the window ends without a reply)."""
+    def __init__(self, setup: bool, clock, safe_mode: bool = False):
+        """Creates the core of a fake device with the defaults of its family. setup=True gives a fresh device; clock is a monotonic
+        clock in seconds that a test can replace; safe_mode serves the recovery fixture."""
         self.clock = clock  # The monotonic clock of every timer.
         self.t0 = clock()  # Start time for the up time.
-        self.pair_after = pair_after  # Seconds until the fake Touch answers a bind window, or 0.
         self.safe_mode = safe_mode  # True serves the recovery page and the restricted route table.
-        self.cfg = pwr_defaults(setup)  # Settings with credentials.
+        self.cfg = self.defaults(setup)  # Settings with credentials.
+        reset_cfg_seq(self)
         self.log = []  # Event log entries.
         self.seq = 0  # Newest log sequence number.
         self.version = "1.0.0"  # Running firmware version.
@@ -1347,6 +1382,223 @@ class PowerMock:
         self.ap_clients = 1 if setup else 0  # Clients on the hotspot: a phone runs the setup of a fresh device.
         self.quiet_since = self.t0  # Time of the last hotspot change or client.
         self.ota = False  # True while a firmware upload runs, which gates the extension commands.
+        self.event("info", f"Started {PRODUCTS[self.PRODUCT_KEY]['name']} {self.version}")
+        if not setup:
+            self.wifi.update(connected=True, ip_since=self.t0 - 3600)
+            self.ha["connected"] = True
+            self.event("info", "Connected to Workshop-2G, IP 192.168.1.57")
+        self.update_ap(clock())
+
+    @staticmethod
+    def defaults(setup: bool) -> dict:
+        """Returns the settings record of the family with its defaults. Each family mock defines it."""
+        raise NotImplementedError
+
+    def now(self) -> float:
+        """Returns the mock clock time."""
+        return self.clock()
+
+    def uptime(self) -> int:
+        """Returns the whole seconds since the start."""
+        return int(self.now() - self.t0)
+
+    def event(self, level: str, msg: str) -> None:
+        """Adds one event to the log."""
+        self.seq += 1
+        self.log.append({"t": self.uptime(), "level": level, "msg": msg, "seq": self.seq})
+        del self.log[:-32]
+
+    def settings(self, creds: bool) -> dict:
+        """Returns the settings document, with or without credentials. Without them each secret becomes a *_set boolean in its place."""
+        d = copy.deepcopy(self.cfg)
+        if not creds:
+            for g, keys in self.SECRETS:
+                out = {}
+                for k, v in d[g].items():
+                    if k in keys:
+                        out[k + "_set"] = bool(v)
+                    else:
+                        out[k] = v
+                d[g] = out
+        return d
+
+    def state(self) -> dict:
+        """Returns the state document: the core members and the members of the family. HTTP and WebSocket both call it, so they agree."""
+        self.tick()
+        w = self.cfg["wifi"]
+        return {
+            "uptime_s": self.uptime(),
+            **self.family_state(),
+            "wifi": {"configured": bool(w["ssid"]), "connected": self.wifi["connected"], "ssid": w["ssid"] if self.wifi["connected"] else "",
+                     "ip": "192.168.1.57" if self.wifi["connected"] else "", "rssi": -52 if self.wifi["connected"] else 0,
+                     "since_s": int(self.wifi["since"] - self.t0) if self.wifi["connected"] else None,
+                     "error": self.wifi["error"], "ap_on": self.ap_on, "ap_ip": w["ap_ip"], "ap_ssid": w["ap_ssid"]},
+            "ha": {"enabled": self.cfg["ha"]["enabled"], "connected": self.ha["connected"] and self.cfg["ha"]["enabled"],
+                   "error": self.ha["error"], "base": self.HA_BASE},
+            "setup_done": self.cfg["device"]["setup_done"],
+            "log_seq": self.seq,
+            "cfg_seq": track_cfg_seq(self),
+        }
+
+    def family_state(self) -> dict:
+        """Returns the state members of the family. Each family mock defines it."""
+        raise NotImplementedError
+
+    def update_ap(self, now: float) -> None:
+        """Applies the hotspot rules of pd_net.c ap_wanted(): always and off are fixed; an auto hotspot stays on while the setup or the
+        station is missing, and after an address for 30 s or while a client is on it."""
+        w = self.cfg["wifi"]
+        if w["ap_mode"] == "always":
+            want = True
+        elif w["ap_mode"] == "off":
+            want = False
+        elif not w["ssid"] or not self.cfg["device"]["setup_done"]:
+            want = True
+        elif not self.wifi["connected"]:
+            want = self.ap_on or now - self.wifi["down_since"] >= PWR_AP_ON_DELAY
+        else:
+            want = self.ap_on and (self.ap_clients > 0 or now - self.wifi["ip_since"] < PWR_AP_OFF_DELAY)
+        if want and not self.ap_on:
+            self.quiet_since = now
+        if self.ap_clients > 0:
+            self.quiet_since = now
+        self.ap_on = want
+
+    def tick(self) -> None:
+        """Advances the core timers (Wi-Fi join, hotspot, broker connect), then the timers of the family."""
+        now = self.now()
+        wf = self.wifi
+        if wf["drop_at"] and now >= wf["drop_at"]:
+            wf["drop_at"] = 0.0
+            wf.update(connected=False, down_since=now)
+        if wf["join_at"] and now >= wf["join_at"]:
+            # A background join waits for a quiet hotspot, like pd_netpol_background_join_ok().
+            held = wf["background"] and self.ap_on and (self.ap_clients > 0 or now - self.quiet_since < PWR_AP_OFF_DELAY)
+            if not held:
+                wf["join_at"] = 0.0
+                if self.cfg["wifi"]["password"] == "hangpass":
+                    pass  # A hanging network: no address and no error, so only the page deadline ends the wait.
+                elif self.cfg["wifi"]["password"] == "wrongpass":
+                    wf["error"] = "Wrong password"
+                    self.event("warn", f"Could not join {self.cfg['wifi']['ssid']}: wrong password")
+                else:
+                    wf.update(connected=True, since=now, ip_since=now)
+                    self.event("info", f"Connected to {self.cfg['wifi']['ssid']}, IP 192.168.1.57")
+        self.update_ap(now)
+        if self.ha["at"] and now >= self.ha["at"]:
+            self.ha["at"] = 0.0
+            if not self.cfg["ha"]["enabled"]:
+                self.ha["connected"] = False
+            elif self.cfg["ha"]["host"] == "bad":
+                self.ha["error"] = "Broker refused the connection"
+            else:
+                self.ha["connected"] = True
+                self.event("info", f"Connected to MQTT broker {self.cfg['ha']['host']}")
+        self.tick_family(now)
+
+    def tick_family(self, now: float) -> None:
+        """Advances the timers of the family. Each family mock defines it."""
+        raise NotImplementedError
+
+    def commit(self, cand: dict, changed: list) -> None:
+        """Commits a checked settings candidate and starts the Wi-Fi join and the broker reconnect that a changed core group needs."""
+        self.cfg = cand
+        now = self.now()
+        if "wifi" in changed and self.cfg["wifi"]["ssid"]:
+            # Like the device, the old link stays up for about a second after the save, and an explicit join starts at once.
+            self.wifi.update(error="", join_at=now + 4, drop_at=now + 1, background=False)
+            self.event("info", f"Joining {self.cfg['wifi']['ssid']}")
+        if "ha" in changed:
+            self.ha = {"connected": False, "error": "", "at": now + 2}
+        self.update_ap(now)
+
+    def command(self, doc) -> tuple:
+        """Runs one core command of POST /api/command: restart, boot_inactive, wifi_scan, wifi_retry, factory_reset, or log_clear.
+        Returns (status, body) and raises MockHttpError for every error status. Each family mock runs its own commands first."""
+        if not isinstance(doc, dict) or not isinstance(doc.get("cmd"), str):
+            raise MockHttpError(400, "missing cmd field")
+        name = doc["cmd"]
+        now = self.now()
+        if self.safe_mode and name not in ("restart", "boot_inactive"):
+            raise MockHttpError(400, "not available in safe mode")
+        if name in ("restart", "boot_inactive"):
+            self.event("info", "Restart" if name == "restart" else "Boot slot set to app1")
+            self.restart()
+            return 200, {"ok": True}
+        if name == "wifi_scan":
+            self.scan_wifi_until = now + 2.5
+            return 200, {"ok": True}
+        if name == "wifi_retry":
+            if not self.cfg["wifi"]["ssid"]:
+                raise MockHttpError(400, "no Wi-Fi network is saved")
+            if not self.wifi["connected"] and not self.wifi["join_at"]:
+                self.wifi.update(error="", join_at=now + 4, background=False)
+                self.event("info", f"Joining {self.cfg['wifi']['ssid']} (retry)")
+            return 200, {"ok": True}
+        if name == "factory_reset":
+            if self.ota:
+                raise MockHttpError(409, "cannot erase the settings: ESP_ERR_NOT_ALLOWED")
+            self.cfg = self.defaults(True)
+            self.ap_clients = 1
+            self.event("info", "Factory reset requested")
+            self.restart()
+            return 200, {"ok": True}
+        if name == "log_clear":
+            self.log.clear()
+            return 200, {"ok": True}
+        raise MockHttpError(404, "unknown command")
+
+    def restart(self) -> None:
+        """Simulates a restart: the device is down for 5 s, the family restart work runs, and the boot recomputes the hotspot, the
+        join, and the broker from the stored settings. The settings sequence starts at 0 again."""
+        now = self.now()
+        self.down_until = now + 5
+        self.ota = False
+        self.restart_family(now)
+        # Network: a saved network of a completed auto setup skips the hotspot-first start and its quiet wait.
+        w = self.cfg["wifi"]
+        self.ha.update(connected=False, error="", at=now + 8 if self.cfg["ha"]["enabled"] else 0.0)
+        self.wifi.update(connected=False, error="", drop_at=0.0, down_since=now, join_at=0.0, background=False)
+        self.ap_on = w["ap_mode"] == "always" or (w["ap_mode"] == "auto" and (not w["ssid"] or not self.cfg["device"]["setup_done"]))
+        self.quiet_since = now
+        if w["ssid"]:
+            self.wifi.update(join_at=now + 6.0, background=True)
+        reset_cfg_seq(self)
+
+    def restart_family(self, now: float) -> None:
+        """Runs the restart work of the family. Each family mock defines it."""
+        raise NotImplementedError
+
+    def advance_test_clock(self, seconds: float) -> None:
+        """Moves the manual test clock forward and runs the owner ticks that come due, one tick per whole second and one for the
+        remaining fraction. Every timer of the mock reads this clock, so the countdown and the restart delay pass without a wait."""
+        clock = self.clock
+        if not isinstance(clock, TestClock):
+            raise ValueError("the mock has no manual test clock")
+        for _ in range(int(seconds)):
+            clock.advance(1.0)
+            self.tick()
+        if seconds - int(seconds):
+            clock.advance(seconds - int(seconds))
+            self.tick()
+
+
+class PowerMock(CoreMock):
+    """Fake power device: settings, outputs, countdown, meter, protection, Touch link, and fixtures on the shared core.
+    It models the route and status semantics of products/pwr/API.md, not hardware timing or the radio."""
+
+    FAMILY = "power"  # The UI bundle family that / serves.
+    APP_MAX = PWR_APP_MAX  # The largest app image that POST /ota accepts.
+    PRODUCT_KEY = "pwr"  # The power product.
+    HA_BASE = "panda_pwr/188b0eafdaf0"  # The power firmware writes the MAC in lower case.
+
+    def __init__(self, setup: bool = False, scenario: str = "normal", safe_mode: bool = False, clock=time.monotonic,
+                 pair_after: float = 8.0):
+        """Creates the fake device. scenario selects a fixture of PWR_SCENARIOS, safe_mode starts the recovery fixture, clock is a
+        monotonic clock in seconds that a test can replace, and pair_after is the seconds into a bind window after which a fake
+        Touch answers (0 never answers, so the window ends without a reply)."""
+        super().__init__(setup, clock, safe_mode)
+        self.pair_after = pair_after  # Seconds until the fake Touch answers a bind window, or 0.
         self.fault = None  # An owner fault that every owner command meets: pending, busy, expired, owner-unavailable, or trip-first.
         self.persist_fail = False  # True makes every record write fail, so the persistence flags stay false.
         self.unbind_persist_fail = False  # True makes the next Touch unbind leave the stored peer record in place.
@@ -1378,49 +1630,20 @@ class PowerMock:
         self.touch_http_poll = False  # True makes the fake Touch send its HTTP poll every PWR_TOUCH_HTTP_EVERY s (touch-http fixture).
         self.history = []  # The power history ring, oldest first: power_w of a valid meter reading, else None. RAM only, like the firmware.
         self.history_at = self.t0 + 1.0  # The time of the next history entry: one entry per second after the boot.
-        self.event("info", f"Started Panda PWR {self.version}")
-        if not setup:
-            self.wifi.update(connected=True, ip_since=self.t0 - 3600)
-            self.ha["connected"] = True
-            self.event("info", "Connected to Workshop-2G, IP 192.168.1.57")
-        self.update_ap(clock())
         if scenario != "normal":
             self.apply_scenario(scenario)
 
     # ----- helpers -----
 
     @staticmethod
+    def defaults(setup: bool) -> dict:
+        """Returns the power settings record with its defaults."""
+        return pwr_defaults(setup)
+
+    @staticmethod
     def blank_profile() -> dict:
         """Returns an empty RAM profile."""
         return {"peak_w": None, "above_limit_s": 0.0, "above_sustained_min": 0.0, "avg_1m_w": None}
-
-    def now(self) -> float:
-        """Returns the mock clock time."""
-        return self.clock()
-
-    def uptime(self) -> int:
-        """Returns the whole seconds since the start."""
-        return int(self.now() - self.t0)
-
-    def event(self, level: str, msg: str) -> None:
-        """Adds one event to the log."""
-        self.seq += 1
-        self.log.append({"t": self.uptime(), "level": level, "msg": msg, "seq": self.seq})
-        del self.log[:-32]
-
-    def settings(self, creds: bool) -> dict:
-        """Returns the settings document, with or without credentials. Without them each secret becomes a *_set boolean in its place."""
-        d = copy.deepcopy(self.cfg)
-        if not creds:
-            for g, keys in (("wifi", ("password", "ap_password")), ("ha", ("password",))):
-                out = {}
-                for k, v in d[g].items():
-                    if k in keys:
-                        out[k + "_set"] = bool(v)
-                    else:
-                        out[k] = v
-                d[g] = out
-        return d
 
     # ----- fixtures -----
 
@@ -1654,23 +1877,9 @@ class PowerMock:
                                         "avg_1m_w": pwr_num(pr["avg_1m_w"], 10)}},
                 "relay_persist_ok": self.relay_persist_ok, "indicator": self.indicator(touch)}
 
-    def state(self) -> dict:
-        """Returns the state document. HTTP and WebSocket both call it, so they agree."""
-        self.tick()
-        now = self.now()
-        w = self.cfg["wifi"]
-        return {
-            "uptime_s": self.uptime(),
-            "power": self.power_doc(now),
-            "wifi": {"configured": bool(w["ssid"]), "connected": self.wifi["connected"], "ssid": w["ssid"] if self.wifi["connected"] else "",
-                     "ip": "192.168.1.57" if self.wifi["connected"] else "", "rssi": -52 if self.wifi["connected"] else 0,
-                     "since_s": int(self.wifi["since"] - self.t0) if self.wifi["connected"] else None,
-                     "error": self.wifi["error"], "ap_on": self.ap_on, "ap_ip": w["ap_ip"], "ap_ssid": w["ap_ssid"]},
-            "ha": {"enabled": self.cfg["ha"]["enabled"], "connected": self.ha["connected"] and self.cfg["ha"]["enabled"],
-                   "error": self.ha["error"], "base": "panda_pwr/188b0eafdaf0"},
-            "setup_done": self.cfg["device"]["setup_done"],
-            "log_seq": self.seq,
-        }
+    def family_state(self) -> dict:
+        """Returns the power member of the state document."""
+        return {"power": self.power_doc(self.now())}
 
     def info(self) -> dict:
         """Returns the /api/info document: the core members, no light members, and the power features."""
@@ -1681,56 +1890,8 @@ class PowerMock:
 
     # ----- timers -----
 
-    def update_ap(self, now: float) -> None:
-        """Applies the hotspot rules of pd_net.c ap_wanted(): always and off are fixed; an auto hotspot stays on while the setup or the
-        station is missing, and after an address for 30 s or while a client is on it."""
-        w = self.cfg["wifi"]
-        if w["ap_mode"] == "always":
-            want = True
-        elif w["ap_mode"] == "off":
-            want = False
-        elif not w["ssid"] or not self.cfg["device"]["setup_done"]:
-            want = True
-        elif not self.wifi["connected"]:
-            want = self.ap_on or now - self.wifi["down_since"] >= PWR_AP_ON_DELAY
-        else:
-            want = self.ap_on and (self.ap_clients > 0 or now - self.wifi["ip_since"] < PWR_AP_OFF_DELAY)
-        if want and not self.ap_on:
-            self.quiet_since = now
-        if self.ap_clients > 0:
-            self.quiet_since = now
-        self.ap_on = want
-
-    def tick(self) -> None:
-        """Advances every timer: Wi-Fi join, broker connect, countdown, deferred commands, protection, and the Touch link."""
-        now = self.now()
-        wf = self.wifi
-        if wf["drop_at"] and now >= wf["drop_at"]:
-            wf["drop_at"] = 0.0
-            wf.update(connected=False, down_since=now)
-        if wf["join_at"] and now >= wf["join_at"]:
-            # A background join waits for a quiet hotspot, like pd_netpol_background_join_ok().
-            held = wf["background"] and self.ap_on and (self.ap_clients > 0 or now - self.quiet_since < PWR_AP_OFF_DELAY)
-            if not held:
-                wf["join_at"] = 0.0
-                if self.cfg["wifi"]["password"] == "hangpass":
-                    pass  # A hanging network: no address and no error, so only the page deadline ends the wait.
-                elif self.cfg["wifi"]["password"] == "wrongpass":
-                    wf["error"] = "Wrong password"
-                    self.event("warn", f"Could not join {self.cfg['wifi']['ssid']}: wrong password")
-                else:
-                    wf.update(connected=True, since=now, ip_since=now)
-                    self.event("info", f"Connected to {self.cfg['wifi']['ssid']}, IP 192.168.1.57")
-        self.update_ap(now)
-        if self.ha["at"] and now >= self.ha["at"]:
-            self.ha["at"] = 0.0
-            if not self.cfg["ha"]["enabled"]:
-                self.ha["connected"] = False
-            elif self.cfg["ha"]["host"] == "bad":
-                self.ha["error"] = "Broker refused the connection"
-            else:
-                self.ha["connected"] = True
-                self.event("info", f"Connected to MQTT broker {self.cfg['ha']['host']}")
+    def tick_family(self, now: float) -> None:
+        """Advances the power timers: countdown, deferred commands, protection, history, the Touch link, and the record retries."""
         self.tick_outputs(now)
         self.tick_history(now)
         self.tick_touch(now)
@@ -1917,60 +2078,26 @@ class PowerMock:
         if self.ota and any(old[k] != new[k] for k in ("usb1_follow", "auto_off", "relay_boot", "countdown_s")):
             raise MockHttpError(409, "ota: output settings cannot change during an update")
         changed = pwr_changed_groups(self.cfg, cand)
-        self.cfg = cand
-        now = self.now()
+        self.commit(cand, changed)
         sec = doc.get("pwr") if isinstance(doc, dict) else None  # The submitted pwr patch, or None.
         if isinstance(sec, dict) and "countdown_s" in sec:
             # An explicit duration write also sets the stored time left, even when the value did not change.
             self.set_duration(self.cfg["pwr"]["countdown_s"])
-        if "wifi" in changed and self.cfg["wifi"]["ssid"]:
-            # Like the device, the old link stays up for about a second after the save, and an explicit join starts at once.
-            self.wifi.update(error="", join_at=now + 4, drop_at=now + 1, background=False)
-            self.event("info", f"Joining {self.cfg['wifi']['ssid']}")
-        if "ha" in changed:
-            self.ha = {"connected": False, "error": "", "at": now + 2}
         if "power" in changed and new["usb1_follow"]:
             self.usb1 = self.relay
-        self.update_ap(now)
         return changed
 
     # ----- commands -----
 
     def command(self, doc) -> tuple:
-        """Runs one POST /api/command body. Returns (status, body) for 200 and 202 and raises MockHttpError for every error status."""
+        """Runs one POST /api/command body: a power owner command, else a core command. Returns (status, body) for 200 and 202 and
+        raises MockHttpError for every error status."""
         if not isinstance(doc, dict) or not isinstance(doc.get("cmd"), str):
             raise MockHttpError(400, "missing cmd field")
         name = doc["cmd"]
-        now = self.now()
-        if self.safe_mode and name not in ("restart", "boot_inactive"):
-            raise MockHttpError(400, "not available in safe mode")
-        if name in ("restart", "boot_inactive"):
-            self.event("info", "Restart" if name == "restart" else "Boot slot set to app1")
-            self.restart()
-            return 200, {"ok": True}
-        if name == "wifi_scan":
-            self.scan_wifi_until = now + 2.5
-            return 200, {"ok": True}
-        if name == "wifi_retry":
-            if not self.cfg["wifi"]["ssid"]:
-                raise MockHttpError(400, "no Wi-Fi network is saved")
-            if not self.wifi["connected"] and not self.wifi["join_at"]:
-                self.wifi.update(error="", join_at=now + 4, background=False)
-                self.event("info", f"Joining {self.cfg['wifi']['ssid']} (retry)")
-            return 200, {"ok": True}
-        if name in PWR_OWNER_COMMANDS:
+        if name in PWR_OWNER_COMMANDS and not self.safe_mode:
             return self.owner_command(name, doc)
-        if name == "factory_reset":
-            if self.ota:
-                raise MockHttpError(409, "cannot erase the settings: ESP_ERR_NOT_ALLOWED")
-            self.cfg = pwr_defaults(True)
-            self.ap_clients = 1
-            self.event("info", "Factory reset requested")
-            self.restart()
-            return 200, {"ok": True}
-        if name == "log_clear":
-            self.log.clear()
-            return 200, {"ok": True}
+        return super().command(doc)
         raise MockHttpError(404, "unknown command")
 
     def owner_command(self, name: str, doc: dict) -> tuple:
@@ -2080,11 +2207,9 @@ class PowerMock:
 
     # ----- restart -----
 
-    def restart(self) -> None:
-        """Simulates a restart: the device is down for 5 s, and the boot recomputes the outputs, the hotspot, the join, and the Touch
-        link from the stored settings and records. Settings, relay_last, the lockout record, and the Touch peer record survive."""
-        now = self.now()
-        self.down_until = now + 5
+    def restart_family(self, now: float) -> None:
+        """Recomputes the outputs and the Touch link at a restart from the stored settings and records. Settings, relay_last, the
+        lockout record, and the Touch peer record survive."""
         p = self.cfg["pwr"]
         self.lockout = self.trip_record is not None
         self.trip_info = dict(self.trip_record) if self.trip_record else None
@@ -2098,7 +2223,6 @@ class PowerMock:
         self.prof_above.update(limit=None, sustained=None)
         self.energy_ram_mwh = self.energy_mwh  # A restart loses the uncommitted energy and boots from the record.
         self.energy_at = now
-        self.ota = False
         boot = p["relay_boot"]
         self.relay = False if self.lockout else (boot == "on" or (boot == "last" and self.relay_last))
         self.usb1 = self.relay if p["usb1_follow"] else False
@@ -2113,39 +2237,16 @@ class PowerMock:
             t.update(state="hello", link_at=now + 6.0, channel=t["channel"] or 6)
         else:
             t.update(state="disabled", channel=None)
-        # Network: a saved network of a completed auto setup skips the hotspot-first start and its quiet wait.
-        w = self.cfg["wifi"]
-        self.ha.update(connected=False, error="", at=now + 8 if self.cfg["ha"]["enabled"] else 0.0)
-        self.wifi.update(connected=False, error="", drop_at=0.0, down_since=now, join_at=0.0, background=False)
-        self.ap_on = w["ap_mode"] == "always" or (w["ap_mode"] == "auto" and (not w["ssid"] or not self.cfg["device"]["setup_done"]))
-        self.quiet_since = now
-        if w["ssid"]:
-            self.wifi.update(join_at=now + 6.0, background=True)
-
-    # ----- test clock -----
-
-    def advance_test_clock(self, seconds: float) -> None:
-        """Moves the manual test clock forward and runs the owner ticks that come due, one tick per whole second and one for the
-        remaining fraction. Every timer of the mock reads this clock, so the countdown and the restart delay pass without a wait."""
-        clock = self.clock
-        if not isinstance(clock, TestClock):
-            raise ValueError("the mock has no manual test clock")
-        for _ in range(int(seconds)):
-            clock.advance(1.0)
-            self.tick()
-        if seconds - int(seconds):
-            clock.advance(seconds - int(seconds))
-            self.tick()
 
 
 # The fake device.
-MOCK: Mock | PowerMock
+MOCK: Mock | CoreMock
 
 
 def mock_now() -> float:
-    """Returns the clock of the running mock. The power mock owns a clock that --manual-clock can hold; the light mock has none
-    and uses the real monotonic clock."""
-    return MOCK.now() if isinstance(MOCK, PowerMock) else time.monotonic()
+    """Returns the clock of the running mock. The power and heater mocks own a clock that --manual-clock can hold; the light mock
+    has none and uses the real monotonic clock."""
+    return MOCK.now() if isinstance(MOCK, CoreMock) else time.monotonic()
 
 
 def ws_frame(text: str) -> bytes:
@@ -2158,6 +2259,8 @@ def ws_frame(text: str) -> bytes:
 
 # Root settings members that a heater device refuses, checked by key presence. The heater and printer members are its own.
 HEATER_SETTING_ROOTS = ("version", "device", "wifi", "ha", "source", "printer", "heater")
+# The heater change groups in the firmware order (breath_ext.c k_change_groups).
+HEATER_GROUPS = ("device", "wifi", "source", "printer", "ha", "heater")
 # The material class policy defaults (system contract 2.2).
 HEATER_CLASSES = {"pla": (False, 35), "petg": (False, 40), "tpu": (False, 35), "abs": (True, 45), "asa": (True, 45), "pc": (True, 55),
                   "pa": (True, 50), "other": (False, 40)}
@@ -2200,32 +2303,23 @@ HEATER_SCENARIOS = {
 HEATER_RING = 900
 
 
-class HeaterMock(PowerMock):
-    """Fake Panda Breath (--product breath): the power mock's Wi-Fi, broker, hotspot, log, OTA, and restart behavior with the native
-    heater documents of products/breath/API.md: the heater and printer state members, the heater settings member, the history and fault
-    routes, and the heater commands. It models documents and status codes, not thermal physics: temperatures follow simple ramps."""
+class HeaterMock(CoreMock):
+    """Fake Panda Breath (--product breath): the shared core of the mocks with the native heater documents of products/breath/API.md:
+    the heater and printer state members, the heater settings member, the history and fault routes, and the heater commands. It
+    models documents and status codes, not thermal physics: temperatures follow simple ramps."""
 
     FAMILY = "heater"  # The UI bundle family that / serves.
     APP_MAX = 0x1E0000  # The heater app slot, products/breath/partitions.csv.
+    PRODUCT_KEY = "breath"  # The heater product.
+    HA_BASE = "panda_breath/188B0EAFDAF0"  # The heater firmware writes the MAC in upper case (pd_ha.c).
+    SECRETS = CoreMock.SECRETS + (("printer", ("access_code",)),)  # The printer access code is a secret too.
 
     def __init__(self, setup: bool = False, scenario: str = "auto-heating", clock=time.monotonic):
         """Creates the fake heater device. setup=True gives a fresh device without a saved network or printer; scenario selects one
         of HEATER_SCENARIOS."""
         if scenario not in HEATER_SCENARIOS:
             raise ValueError(f"Unknown scenario {scenario}")
-        super().__init__(setup, clock=clock)
-        self.brand(self.cfg)
-        self.cfg["ha"]["enabled"] = False
-        self.cfg["source"] = "none" if setup else "bambu"
-        self.cfg["printer"] = {"name": "" if setup else "Workshop P1S", "serial": "" if setup else "01P00A3B1234567",
-                               "ip": "" if setup else "192.168.1.42", "model": "" if setup else "C12", "auto_address": True,
-                               "access_code": "" if setup else "12345678"}
-        self.cfg["heater"] = {"target_c": 55, "filter_trig_c": 30, "heat_trig_c": 70,
-                              "dry": {"preset": "pla", "custom_c": 55, "custom_h": 12},
-                              "classes": {k: {"heat": v[0], "target_c": v[1]} for k, v in HEATER_CLASSES.items()},
-                              "purge_s": 300, "filter_life_h": 300, "off_chamber_c": 0, "off_element_c": 0}
-        self.log = []
-        self.seq = 0
+        super().__init__(setup, clock)
         self.scenario = scenario
         self.boot_id = 17
         self.pending = False  # True answers each heater command with 202.
@@ -2239,17 +2333,29 @@ class HeaterMock(PowerMock):
         self.faults_fail = False  # True answers the fault route with 500.
         self.reboot_at = None  # The time a reboot fixture changes boot_id.
         self.scan_pr_until = 0.0  # End time of a printer scan.
-        self.event("info", f"Started Panda Breath {self.version}")
+        self.full_at = 0.0  # The time from which the printer takes the next full-report request.
         self.apply_breath(scenario)
         # A heater history of 10 minutes with heater cycles before the start.
         for i in range(600):
             self.push(self.hseq - 600 + i + 1, i)
 
     @staticmethod
-    def brand(cfg: dict) -> None:
-        """Sets the heater hostname and hotspot name of a settings record in place."""
-        cfg["device"]["hostname"] = PRODUCTS["breath"]["hostname"]
-        cfg["wifi"]["ap_ssid"] = PRODUCTS["breath"]["ap_ssid"]
+    def defaults(setup: bool) -> dict:
+        """Returns the heater settings record with its defaults: the core members with Home Assistant off, the source, the printer
+        section, and the heater member."""
+        cfg = core_defaults(setup, "breath")  # The core members.
+        cfg["ha"]["enabled"] = False
+        return {
+            **cfg,
+            "source": "none" if setup else "bambu",
+            "printer": {"name": "" if setup else "Workshop P1S", "serial": "" if setup else "01P00A3B1234567",
+                        "ip": "" if setup else "192.168.1.42", "model": "" if setup else "C12", "auto_address": True,
+                        "access_code": "" if setup else "12345678"},
+            "heater": {"target_c": 55, "filter_trig_c": 30, "heat_trig_c": 70,
+                       "dry": {"preset": "pla", "custom_c": 55, "custom_h": 12},
+                       "classes": {k: {"heat": v[0], "target_c": v[1]} for k, v in HEATER_CLASSES.items()},
+                       "purge_s": 300, "filter_life_h": 300, "off_chamber_c": 0, "off_element_c": 0},
+        }
 
     def apply_breath(self, name: str) -> None:
         """Puts the device into one --breath-scenario fixture."""
@@ -2326,9 +2432,14 @@ class HeaterMock(PowerMock):
         del self.ring[:-HEATER_RING]
 
     def dry_c(self):
-        """Returns the Dry target of the selected preset in degrees C."""
+        """Returns the Dry target of the selected preset in degrees C (breath_dry_target_c)."""
         D = self.cfg["heater"]["dry"]
         return 55 if D["preset"] == "pla" else 60 if D["preset"] == "petg" else D["custom_c"]
+
+    def dry_h(self):
+        """Returns the Dry hours of the selected preset (breath_dry_hours): 12 for PLA and PETG, the custom hours for custom."""
+        D = self.cfg["heater"]["dry"]
+        return 12 if D["preset"] in ("pla", "petg") else D["custom_h"]
 
     def eff_target(self):
         """Returns the effective target of the fixture, or None."""
@@ -2342,10 +2453,8 @@ class HeaterMock(PowerMock):
         cl = H["classes"][self.p["cls"]]
         return min(H["target_c"], cl["target_c"]) if cl["heat"] and self.h["op"] != "filter" else None
 
-    def tick(self) -> None:
-        """Advances the power mock timers, the history ring at one point per second, and the reboot fixture."""
-        super().tick()
-        now = self.now()
+    def tick_family(self, now: float) -> None:
+        """Advances the history ring at one point per second and the reboot fixture."""
         while now - self.h_at >= 1.0:
             self.h_at += 1.0
             self.hseq += 1
@@ -2356,14 +2465,8 @@ class HeaterMock(PowerMock):
             self.h.update(op="auto_wait", reason="idle", mode="auto", selected="auto")
             self.ring = []
 
-    def settings(self, creds: bool) -> dict:
-        """Returns the settings document: the core members, the printer section, and the heater member."""
-        d = super().settings(creds)
-        del d["pwr"]
-        if not creds:
-            d["printer"] = {k: v for k, v in d["printer"].items() if k != "access_code"}
-            d["printer"]["access_code_set"] = bool(self.cfg["printer"]["access_code"])
-        return d
+    def restart_family(self, now: float) -> None:
+        """Keeps the heater fixture over a restart: the mock models no heater boot."""
 
     def heater_doc(self) -> dict:
         """Returns the heater member of the state document."""
@@ -2385,7 +2488,7 @@ class HeaterMock(PowerMock):
             "chamber": {"c": None if sensor else c, "raw_c": None if sensor else c + 0.6, "valid": not sensor, "age_ms": 40, "fault": "open" if sensor else None},
             "element": {"c": e, "raw_c": e + 0.4, "valid": True, "age_ms": 40, "fault": None},
             "heater_on": bool(f & 1), "blower_on": bool(f & 2),
-            "dry": {"preset": H["dry"]["preset"], "target_c": self.dry_c(), "hours": 12, "running": dry_run, "left_s": 27000 if dry_run else None,
+            "dry": {"preset": H["dry"]["preset"], "target_c": self.dry_c(), "hours": self.dry_h(), "running": dry_run, "left_s": 27000 if dry_run else None,
                     "total_s": 43200 if dry_run else None},
             "purge_left_s": 214 if h["op"] == "purge" else None,
             "cool_s": 42 if h["op"] == "cooldown" else None,
@@ -2406,23 +2509,20 @@ class HeaterMock(PowerMock):
         f = stale if P["link"] == "stale" else {"state": "missing", "age_s": None} if P["link"] != "live" else fresh
         return {"source": self.cfg["source"], "link": P["link"], "phase": P["phase"], "progress": 42, "remaining_min": 63, "layer": 120,
                 "total_layers": 300, "nozzle": 230.1, "nozzle_target": 230, "bed": P["bed"], "bed_target": 70 if P["bed"] else None,
-                "fan": 40, "stage": 0, "stage_text": "Printing" if P["phase"] == "printing" else "", "error": P["phase"] == "failed",
+                "fan": 40, "stage": 0 if P["phase"] == "printing" else None,
+                "stage_text": "Printing" if P["phase"] == "printing" else "", "error": P["phase"] == "failed",
                 "warning": False, "print_error": 50348044 if P["phase"] == "failed" else 0, "job": "bracket.3mf" if P["link"] == "live" else "",
-                "age_s": 75 if P["link"] == "stale" else 2, "name": C["name"], "model": C["model"], "serial": C["serial"], "ip": C["ip"],
+                "age_s": 75 if P["link"] == "stale" else 2, "full_wait_s": max(0, math.ceil(self.full_at - self.now())),
+                "name": C["name"], "model": C["model"], "serial": C["serial"], "ip": C["ip"],
                 "relay": P["relay"], "relay_ip": P["relay_ip"], "relay_rssi": -54 if P["relay_ip"] else None, "rssi_smooth": -55,
                 "tray": {"kind": "ams", "ams": 0, "slot": 2} if P["material"] else {"kind": "none", "ams": None, "slot": None},
                 "material": P["material"], "chamber": 38.5 if P["link"] == "live" else None, "relay_rev": P["relay_rev"],
                 "fields": {"phase": f, "bed": f, "tray": dict(f, state="unconfirmed") if P["meta"] == "unconfirmed" else f,
                            "material": dict(f, state="unconfirmed") if P["meta"] == "unconfirmed" else f}}
 
-    def state(self) -> dict:
-        """Returns the state document: the core members, heater, and printer."""
-        d = super().state()
-        del d["power"]
-        d["ha"]["base"] = "panda_breath/188b0eafdaf0"
-        d["heater"] = self.heater_doc()
-        d["printer"] = self.printer_doc()
-        return d
+    def family_state(self) -> dict:
+        """Returns the heater and printer members of the state document."""
+        return {"heater": self.heater_doc(), "printer": self.printer_doc()}
 
     def hist_page(self, after, limit) -> dict:
         """Returns one GET /api/heater/history page: points after the cursor, at most limit (1 to 120)."""
@@ -2452,14 +2552,13 @@ class HeaterMock(PowerMock):
 
     def apply(self, doc) -> list:
         """Refuses a foreign root member (400), checks and applies the heater, printer, and source members, then the core members.
-        Returns the changed groups."""
+        Returns each changed group once, in the firmware order: device, wifi, source, printer, ha, heater."""
         if not isinstance(doc, dict):
             raise ValueError("settings must be an object")
         for key in doc:
             if key not in HEATER_SETTING_ROOTS:
                 raise ValueError(f"{key} is not a setting of this product")
         cand = copy.deepcopy(self.cfg)
-        changed = []
         if "heater" in doc:
             hp = doc["heater"]
             H = cand["heater"]
@@ -2496,12 +2595,10 @@ class HeaterMock(PowerMock):
                             H["classes"][ck]["target_c"] = cv["target_c"]
                 else:
                     raise ValueError(f"heater.{k} is not a setting")
-            changed.append("heater")
         if "source" in doc:
             if doc["source"] not in ("bambu", "none"):
                 raise ValueError("source must be bambu or none")
             cand["source"] = doc["source"]
-            changed.append("printer")
         pr = doc.get("printer")
         if isinstance(pr, dict):
             if pr.get("source") == "none":
@@ -2511,15 +2608,10 @@ class HeaterMock(PowerMock):
                 for k in ("name", "serial", "ip", "model", "auto_address", "access_code"):
                     if k in pr:
                         cand["printer"][k] = pr[k]
-            changed.append("printer")
-        core = {k: v for k, v in doc.items() if k not in ("heater", "printer", "source")}
-        self.cfg, before = cand, self.cfg
-        try:
-            changed += [g for g in super().apply(core) if g in ("device", "wifi", "ha")] if core else []
-        except Exception:
-            self.cfg = before
-            raise
-        if "printer" in changed:
+        core_patch(cand, {k: v for k, v in doc.items() if k not in ("heater", "printer", "source")}, HEATER_SETTING_ROOTS)
+        changed = [g for g in HEATER_GROUPS if self.cfg[g] != cand[g]]
+        self.commit(cand, changed)
+        if "source" in changed or "printer" in changed:
             if self.cfg["source"] == "none":
                 self.apply_breath("auto-no-printer" if self.h["mode"] != "on" else "link-offline")
             else:
@@ -2527,12 +2619,10 @@ class HeaterMock(PowerMock):
         return changed
 
     def command(self, doc) -> tuple:
-        """Runs a heater or core command. A power owner command is unknown here (404)."""
+        """Runs a heater command, the shared printer_scan and refresh, or a core command. A power owner command is unknown here."""
         if not isinstance(doc, dict) or not isinstance(doc.get("cmd"), str):
             raise MockHttpError(400, "missing cmd field")
         name, h = doc["cmd"], self.h
-        if name in PWR_OWNER_COMMANDS:
-            raise MockHttpError(404, "command is not available in this firmware")
         if name in ("heater_mode", "heater_enable", "drying_start", "drying_stop", "filter_reset"):
             if h["x"] == "owner":
                 raise MockHttpError(503, "heater control is not running")
@@ -2543,19 +2633,27 @@ class HeaterMock(PowerMock):
         if name == "printer_scan":
             self.scan_pr_until = self.now() + 3
             return 200, {"ok": True}
-        out = super().command(doc)
-        if name == "factory_reset":
-            self.brand(self.cfg)
-            self.cfg["ha"]["enabled"] = False
-        return out
+        if name == "refresh":
+            # The shared full-report request: one each 5 min per printer (pd_bambu.c PUSH_INTERVAL_US); a failure is a 400.
+            wait = math.ceil(self.full_at - self.now())  # Seconds until the next full report is allowed.
+            if self.cfg["source"] != "bambu":
+                raise MockHttpError(400, "cannot request a full report: ESP_ERR_INVALID_STATE")
+            if wait > 0:
+                raise MockHttpError(400, f"full report not due for {wait} s")
+            self.full_at = self.now() + 300
+            self.event("info", "Asked the printer for a full report")
+            return 200, {"ok": True}
+        return super().command(doc)
 
     def heater_command(self, name: str, doc: dict) -> tuple:
         """Runs one heater command on the fixture state."""
         h = self.h
         if name == "heater_mode":
             m = doc.get("mode")
-            if m not in ("auto", "on", "dry"):
-                raise MockHttpError(400, "mode must be auto, on, or dry")
+            if m not in ("auto", "on", "dry", "off"):
+                raise MockHttpError(400, "mode must be auto, on, dry, or off")
+            if m == "off":
+                return self.heater_command("heater_enable", {"on": False})  # Mode off only disables (breath_change.c).
             if h["fault"]:
                 raise MockHttpError(409, "a fault is latched: turn the heater off first")
             h.update(mode=m, selected=m, inhibit=None, x="")
@@ -2576,6 +2674,9 @@ class HeaterMock(PowerMock):
         elif name == "drying_stop":
             h.update(op="cooldown", reason="dry_done", x="")
         elif name == "filter_reset":
+            # The baseline needs the blower, the heater, and the postrun off (breath_control.c execute_filter_reset).
+            if self.temps(self.hseq)[3] or h["op"] in ("purge", "cooldown"):
+                raise MockHttpError(503, "the output owner is not available")
             self.h["x"] = "" if self.h["x"] in ("fdue", "funk") else self.h["x"]
         return 200, {"ok": True}
 
@@ -2688,7 +2789,7 @@ class Handler(BaseHTTPRequestHandler):
                     if u.path == "/api/printers":
                         busy = m.now() < m.scan_pr_until
                         prs = [] if busy else [{"serial": "01P00A3B1234567", "ip": "192.168.1.42", "model": "C12", "name": "Workshop P1S"},
-                                                {"serial": "03919A3B0400123", "ip": "192.168.1.77", "model": "N2S", "name": "A1 mini"}]
+                                                {"serial": "03919A3B0400123", "ip": "192.168.1.77", "model": "N2S", "name": "A1"}]
                         return self.send_json(200, {"busy": busy, "printers": prs})
                 elif u.path == "/api/power/history":
                     return self.send_json(200, {"interval_s": 1, "power_w": list(m.history)})
@@ -2787,7 +2888,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         """Handles GET requests."""
         u = urlparse(self.path)
-        if isinstance(MOCK, PowerMock):
+        if isinstance(MOCK, CoreMock):
             return self.power_get(u)
         if u.path == "/":
             data = page_path("light").read_bytes()
@@ -2821,7 +2922,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/log":
                 return self.send_json(200, {"seq": MOCK.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in MOCK.log]})
             if u.path == "/api/audio" and not PRODUCT["features"]["audio"]:
-                return self.send_json(404, {"ok": False, "error": "This device has no microphone"})
+                return self.send_json(404, {"ok": False, "error": "this product has no audio"})
             if u.path == "/api/audio":
                 # Bring-up diagnostics in the docs/API.md "Audio diagnostics" shape. gain_db and reset are ignored and the statistics stay static.
                 # level and beat_seq move only while the fake microphone runs (music mode with the power on).
@@ -2846,7 +2947,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/printers":
                 busy = now < MOCK.scan_pr_until
                 prs = [] if busy else [{"serial": "01P00A3B1234567", "ip": "192.168.1.42", "model": "C12", "name": "Workshop P1S"},
-                                        {"serial": "03919A3B0400123", "ip": "192.168.1.77", "model": "N2S", "name": "A1 mini"}]
+                                        {"serial": "03919A3B0400123", "ip": "192.168.1.77", "model": "N2S", "name": "A1"}]
                 return self.send_json(200, {"busy": busy, "printers": prs})
         self.send_json(404, {"ok": False, "error": "Not found"})
 
@@ -2859,16 +2960,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": "Missing OTA-Type ota_fw"})
             if not data or data[0] != 0xE9:
                 return self.send_json(400, {"ok": False, "error": "Not an app image"})
-            if isinstance(MOCK, PowerMock) and len(data) > MOCK.APP_MAX:
+            if isinstance(MOCK, CoreMock) and len(data) > MOCK.APP_MAX:
                 return self.send_json(400, {"ok": False, "error": "The image is larger than the app slot"})
             with LOCK:
                 MOCK.version, MOCK.build = "1.0.1", f"20261101-{random.randint(2, 99)}"
                 MOCK.event("info", f"Firmware update written, {len(data)} bytes")
                 MOCK.down_until = mock_now() + 5
-                if isinstance(MOCK, PowerMock):
+                if isinstance(MOCK, CoreMock):
                     MOCK.restart()  # The new boot recomputes the outputs from the stored records.
+                else:
+                    reset_cfg_seq(MOCK)  # The new boot starts the settings sequence at 0.
             return self.send_json(200, {"ok": True, "restart_ms": 1500})
-        if isinstance(MOCK, PowerMock):
+        if isinstance(MOCK, CoreMock):
             return self.power_post(u)
         if self.down():
             return
