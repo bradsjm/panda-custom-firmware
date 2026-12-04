@@ -4,17 +4,15 @@
  * header Turn off. The Heater, Printer, Settings, and Setup heater screens and the app shell import them; no light or power screen
  * does. */
 import type { JSX } from 'preact';
-import { useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
-import { cmd, loadState } from '../api/http';
 import type { FaultHistory, HeaterSnap, HeaterState } from '../api/types';
 import { power } from '../icons';
 import { connText } from '../lib/conn';
 import { clsName } from '../lib/heater';
 import { fmtDur } from '../lib/power';
+import { useStopRun } from '../lib/stopRun';
 import { heaterCfg, heaterState, otaRun, reach } from '../store';
 import { Icon } from './Icon';
-import { toast } from './Toast';
 
 /* Formats a nullable °C reading with one decimal, or the unavailable word. */
 export const fmtC = (v: number | null | undefined): string => (v === null || v === undefined ? t('unavail') : `${v.toFixed(1)} °C`);
@@ -91,26 +89,16 @@ export function PrinterDataRow({ S, cls }: { S: HeaterState; cls?: string }): JS
  * path also clears a fault, so a fault keeps it enabled), while the device does not answer, during an update, and while the command
  * runs. A 202 answer and a failure show in a toast; the result shows from the next state. */
 export function HeaterStop(): JSX.Element | null {
-  /* busy: true while the command runs. */
-  const [busy, setBusy] = useState(false);
+  /* busy: true while the command runs; run: sends the Off path. */
+  const { busy, run } = useStopRun('heater_enable', { on: false });
   /* h: the heater snapshot, absent before the first state document. */
   const h = heaterState.value?.heater;
   if (!h) return null;
   /* no: true while a press does nothing. */
   const no = (h.mode === 'off' && !h.fault.code) || !reach.value || otaRun.value || h.op === 'update' || busy;
-  /* Sends the Off path and reads the state again after the answer or a failure. */
+  /* Sends the Off path, which reads the state again after the answer or a failure. */
   const press = async (): Promise<void> => {
-    if (no) return;
-    setBusy(true);
-    try {
-      /* r: the command answer; pending means accepted, with the result in the next state. */
-      const r = await cmd('heater_enable', { on: false });
-      if (r.pending) toast(t('cmd_pending'));
-    } catch (e) {
-      toast((e as Error).message);
-    }
-    await loadState().catch(() => undefined);
-    setBusy(false);
+    if (!no) await run();
   };
   return (
     <button type="button" class="estop" aria-disabled={no ? 'true' : undefined} onClick={() => void press()}>
