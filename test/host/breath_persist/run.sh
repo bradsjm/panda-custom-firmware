@@ -9,13 +9,12 @@
 # Usage: test/host/breath_persist/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+. "$COMMON/cc.sh"
 BREATH="$HERE/../../../products/breath/main"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-CFLAGS=(-std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
-gcc "${CFLAGS[@]}" -I"$BREATH" "$HERE/test_breath_persist.c" "$BREATH/breath_persist.c" -lm \
+"$CC" $HOST_CFLAGS -I"$BREATH" -I"$COMMON" -I"$COMMON/stubs" "$HERE/test_breath_persist.c" "$BREATH/breath_persist.c" -lm \
     -o "$OUT/test_breath_persist"
-gcc "${CFLAGS[@]}" -I"$HERE/stubs" -I"$BREATH" "$HERE/test_breath_filter.c" "$BREATH/breath_persist.c" \
+"$CC" $HOST_CFLAGS -I"$HERE/stubs" -I"$BREATH" -I"$COMMON" -I"$COMMON/stubs" "$HERE/test_breath_filter.c" "$BREATH/breath_persist.c" \
     "$BREATH/breath_store.c" "$HERE/stubs/stubs.c" -lm -o "$OUT/test_breath_filter"
 "$OUT/test_breath_persist"
 "$OUT/test_breath_filter"

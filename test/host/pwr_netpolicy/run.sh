@@ -7,10 +7,10 @@
 # Usage: test/host/pwr_netpolicy/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+. "$COMMON/cc.sh"
 CORE="$HERE/../../../components/pd_common"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -I"$CORE" -I"$HERE/../pwr_common" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -I"$CORE" -I"$HERE/../pwr_common" -I"$COMMON/stubs" \
     "$HERE/test_pwr_netpolicy.c" "$CORE/pd_net_policy.c" -o "$OUT/test_pwr_netpolicy"
 "$OUT/test_pwr_netpolicy"

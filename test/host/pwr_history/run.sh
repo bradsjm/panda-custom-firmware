@@ -7,10 +7,10 @@
 # Usage: test/host/pwr_history/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+. "$COMMON/cc.sh"
 PWR="$HERE/../../../products/pwr/main"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -I"$PWR" -I"$HERE/../pwr_common" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -I"$PWR" -I"$HERE/../pwr_common" -I"$COMMON/stubs" \
     "$HERE/test_pwr_history.c" "$PWR/pwr_history.c" -lm -o "$OUT/test_pwr_history"
 "$OUT/test_pwr_history"

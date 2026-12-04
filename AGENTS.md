@@ -102,14 +102,15 @@ python3 ui/devserver.py [--product status|jetpack|pwr|breath]  # in-memory mock 
 ## Testing & QA
 
 ```bash
-bash test/host/<suite>/run.sh     # audio bootguard breath_* ddp fx heater_settings light ota printer relay settings pwr_*
-bash test/tools/run.sh            # offline script tests; prints "passed: N, failed: M"
+bash test/run.sh                     # every host suite plus the tool tests
+bash test/host/<suite>/run.sh        # audio bootguard breath_* ddp fan fx ha_owed heater_settings light light_docs light_ha ota printer relay settings pwr_*
+bash test/tools/run.sh               # offline script tests; prints "passed: N, failed: M"
 cd ui && bun test src/lib && bunx tsc --noEmit
 ```
 
-- Host suites compile with `gcc -Wall -Wextra` and ASan/UBSan. Stub headers in `test/host/<suite>/stubs/` replace ESP-IDF. Some tests `#include` the module `.c` file to reach `static` items.
-- `pwr_*` suites share the `CHECK`, `CHECK_NEAR`, `RUN`, and `REPORT` macros in `test/host/pwr_common/pwr_test.h`.
-- No aggregate runner and no CI exist. The README `## Tests` list is the suite registry. To add a suite, copy a neighbor's `run.sh`, then add the suite to that list.
+- Host suites share the compiler flags in `test/host/common/cc.sh` (`gcc -Wall -Wextra` and ASan/UBSan) and the vendored cJSON in `test/host/vendor/cjson`. Stub headers in `test/host/<suite>/stubs/` replace ESP-IDF, with byte-identical copies shared from `test/host/common/stubs/`. Some tests `#include` the module `.c` file to reach `static` items.
+- Host suites share the `CHECK`, `CHECK_NEAR`, `RUN`, and `REPORT` macros in `test/host/common/test.h` (still included as `pwr_test.h` by the `pwr_*` suites).
+- No CI exists. The README `## Tests` list is the suite registry. To add a suite, copy a neighbor's `run.sh`, source `test/host/common/cc.sh` from it, then add the suite to that list.
 - Every test file header states the contract, the defect that makes it fail, and why no stronger test covers it.
 - No coverage target exists. Run the suites that cover the code you change. For UI or API changes, run the UI unit tests and `bun run build` (size gate).
 - Hardware behavior cannot be checked here. Do not claim device verification from host tests.

@@ -6,12 +6,9 @@
 # Usage: test/host/relay/run.sh
 set -e
 cd "$(dirname "$0")"
-OUT="${TMPDIR:-/tmp}/ps_relay_host_test"
-SAN=""
-if echo 'int main(void){return 0;}' | gcc -fsanitize=address,undefined -x c - -o /dev/null 2>/dev/null; then
-    SAN="-fsanitize=address,undefined"
-fi
-gcc -std=gnu11 -g -O1 -Wall -Wextra $SAN \
-    -DPD_FAMILY_LIGHT=1 -I ../printer/stub -I ../../../components/pd_common \
-    test_relay.c ../../../components/pd_common/pd_relay_logic.c -lm -o "$OUT"
-"$OUT"
+COMMON="../common"
+. "../common/cc.sh"
+"$CC" $HOST_CFLAGS \
+    -DPD_FAMILY_LIGHT=1 -I ../printer/stub -I ../../../components/pd_common -I"$COMMON" -I"$COMMON/stubs" \
+    test_relay.c ../../../components/pd_common/pd_relay_logic.c -lm -o "$OUT/test_relay"
+"$OUT/test_relay"

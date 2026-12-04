@@ -33,9 +33,7 @@
 
 #include "pd_relay.h"
 
-static int g_checks, g_fail;
-
-#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#include "test.h"
 
 #define SERIAL_A "01P00A000000001"
 #define SERIAL_B "01P00A000000002"

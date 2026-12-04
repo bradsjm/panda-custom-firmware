@@ -6,10 +6,11 @@
 # Usage: test/host/light_ha/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+CJSON="$HERE/../vendor/cjson"
+. "$COMMON/cc.sh"
 DOCS="$HERE/../light_docs"
 CORE="$(cd "$HERE/../../../components/pd_common" && pwd -P)"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
 DEFS=(-DPD_FAMILY_LIGHT=1 -DCJSON_NESTING_LIMIT=16)
 SRCS=(
     "$HERE/test_light_ha.c"
@@ -23,9 +24,8 @@ SRCS=(
     "$CORE/pd_settings_codec.c"
     "$CORE/pd_printer_settings.c"
 )
-gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-format-truncation \
-    -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -I"$DOCS/stubs" -I"$DOCS/vendor" -I"$HERE/../printer/vendor" -I"$CORE" "${DEFS[@]}" \
-    "${SRCS[@]}" "$DOCS/stubs/stubs.c" "$DOCS/vendor/cJSON.c" "$HERE/../printer/vendor/json_parser.c" \
+"$CC" $HOST_CFLAGS -Wno-unused-function -Wno-unused-parameter -Wno-format-truncation \
+    -I"$DOCS/stubs" -I"$CJSON" -I"$HERE/../printer/vendor" -I"$CORE" -I"$COMMON/stubs" "${DEFS[@]}" \
+    "${SRCS[@]}" "$DOCS/stubs/stubs.c" "$CJSON/cJSON.c" "$HERE/../printer/vendor/json_parser.c" \
     -lm -o "$OUT/test_light_ha"
 "$OUT/test_light_ha"

@@ -142,6 +142,7 @@ The PWR power contract is [`products/pwr/API.md`](products/pwr/API.md). The Brea
 ## Tests
 
 ```bash
+bash test/run.sh                  # every host suite plus the tool tests
 bash test/host/fx/run.sh        # light effects, music effects, progress fill, gamma, current limit
 bash test/host/light/run.sh     # light state machine, plans and effects
 bash test/host/ddp/run.sh       # DDP packet parse and committed frame rules

@@ -5,18 +5,19 @@
 # command templates, the flat stock state keys, the nested heater object, the printer object, and the command
 # adapter. breath_ha.c is compiled
 # against fakes of the Home Assistant core helpers, the owner, the shared printer status, and the product descriptor.
-# Needs only gcc and cJSON from the pwr_ha vendor directory.
+# Needs only gcc and cJSON from test/host/vendor/cjson.
 # Usage: test/host/breath_ha/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+CJSON="$HERE/../vendor/cjson"
+. "$COMMON/cc.sh"
 BREATH="$HERE/../../../products/breath/main"
 CORE="$HERE/../../../components/pd_common"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -fno-sanitize-recover=undefined -DPD_FAMILY_HEATER=1 \
-    -I"$HERE/stubs" -I"$HERE/vendor" -I"$BREATH" -I"$CORE" \
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -DPD_FAMILY_HEATER=1 \
+    -I"$HERE/stubs" -I"$CJSON" -I"$BREATH" -I"$CORE" -I"$COMMON" -I"$COMMON/stubs" \
     "$HERE/test_breath_ha.c" "$BREATH/breath_ha.c" "$BREATH/breath_change.c" "$BREATH/breath_legacy.c" \
     "$BREATH/breath_native_json.c" "$BREATH/breath_policy.c" "$BREATH/breath_printer.c" \
-    "$CORE/pd_printer_names.c" "$HERE/stubs/stubs.c" "$HERE/vendor/cJSON.c" -lm -o "$OUT/test_breath_ha"
+    "$CORE/pd_printer_names.c" "$HERE/stubs/stubs.c" "$CJSON/cJSON.c" -lm -o "$OUT/test_breath_ha"
 "$OUT/test_breath_ha"

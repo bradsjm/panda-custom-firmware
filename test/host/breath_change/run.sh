@@ -8,12 +8,13 @@
 # Usage: test/host/breath_change/run.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+COMMON="$HERE/../common"
+CJSON="$HERE/../vendor/cjson"
+. "$COMMON/cc.sh"
 PROD="$HERE/../../../products/breath/main"
-VENDOR="$HERE/../heater_settings/vendor"
-OUT="$(mktemp -d)"
-trap 'rm -rf "$OUT"' EXIT
-gcc -std=gnu11 -Wall -Wextra -Wno-unused-function -O1 -g -fsanitize=address,undefined \
-    -fno-sanitize-recover=undefined -I"$VENDOR" -I"$PROD" \
+VENDOR="$CJSON"
+"$CC" $HOST_CFLAGS -Wno-unused-function \
+    -I"$VENDOR" -I"$PROD" -I"$COMMON" -I"$COMMON/stubs" \
     "$HERE/test_breath_change.c" "$PROD/breath_change.c" "$PROD/breath_settings.c" "$PROD/breath_policy.c" \
     "$VENDOR/cJSON.c" -lm -o "$OUT/test_breath_change"
 "$OUT/test_breath_change"

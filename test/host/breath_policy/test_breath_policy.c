@@ -23,10 +23,7 @@
 
 #include "breath_policy.h"
 
-static int g_checks, g_fail;
-
-#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
-#define RUN(fn) do { int _b = g_fail; fn(); printf("%s %s\n", g_fail == _b ? "ok  " : "FAIL", #fn); } while (0)
+#include "test.h"
 
 /** Returns the default settings of contract 2.2. */
 static breath_settings_t default_settings(void)
