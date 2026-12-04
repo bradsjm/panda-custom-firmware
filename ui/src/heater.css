@@ -90,7 +90,7 @@
 .hstage .seg>button:not([aria-pressed=true]){color:#B9BDC4}
 @media (hover:hover){.hstage .seg>button:not([aria-pressed=true]):hover{color:#ECEDEF}}
 .hstage .seg>button[aria-disabled=true]{cursor:not-allowed}
-/* While a fault is latched the firmware refuses a mode, so the segments that are not pressed dim as disabled segments do. */
+/* While a fault is latched the firmware keeps heat off until the fault clears, so the segments that are not pressed dim as disabled segments do. */
 .hstage .seg[data-fault]>button:not([aria-pressed=true]){opacity:.55}
 /* The Auto rule scale (Heater.tsx): the printer bed temperature, 0 to 120 °C, against the filter and heat triggers. Below the filter
    trigger the track is the well; from it the track mixes in --data (filtering); from the heat trigger it mixes in --heat (heating).
