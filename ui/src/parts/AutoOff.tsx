@@ -5,7 +5,9 @@
  * limits. Power build only.
  * Contract: the digits count down locally between two state documents only while the countdown ticks (cdLeft); a held countdown
  * keeps its stored time and dims (cdView). A preset saves countdown_s, which also sets the stored time left, so presets work only
- * while the countdown is idle (control 0). Start and Resume send countdown_start without seconds, so they keep the stored time. */
+ * while the countdown is idle (control 0). Start and Resume send countdown_start without seconds, so they keep the stored time; they
+ * are disabled while Auto power-off is off, because the firmware holds the countdown then. The Touch start limits show only while a
+ * Touch is paired or reaches the device over HTTP. */
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
@@ -58,6 +60,11 @@ export function AutoOff(): JSX.Element | null {
   const end = left === null ? '' : new Date(Date.now() + left * 1000).toLocaleTimeString(lang.value === 'zh' ? 'zh-CN' : [], { hour: 'numeric', minute: '2-digit' });
   /* line: the text beside the state word: the end time while it ticks, or the Auto power-off gate hint. */
   const line = v.line === 'end' ? t('cd_end_at', end) : v.line === 'cd_gate_h' ? t('cd_gate_h') : '';
+  /* gated: Start or Resume shows and Auto power-off is off, so the button is disabled and the gate hint describes it. A running
+   * countdown (control 1) names the gate in its state line instead. */
+  const gated = p.countdown_ctl !== 1 && !p.auto_off;
+  /* touch: a Touch is paired, or it reached the device over HTTP, so its start limits apply. */
+  const touch = hasTouch.value && (p.touch.peer !== null || p.touch.reachable);
   /* Saves one preset as the countdown duration and shows a failure under the commands. */
   const preset = (s: number): void => {
     setSl(undefined);
@@ -91,14 +98,19 @@ export function AutoOff(): JSX.Element | null {
         <div class="btns">
           {p.countdown_ctl === 1
             ? <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_pause'); }}><Icon i={timer} /><span>{t('cd_pause')}</span></button>
-            : <button class="btn sm primary" type="button" disabled={C.busy.cd} onClick={() => { void C.run('cd', 'countdown_start'); }}><Icon i={timer} /><span>{t(p.countdown_ctl === 0 ? 'cd_start' : 'cd_resume')}</span></button>}
+            : (
+              <button class="btn sm primary" type="button" disabled={C.busy.cd || gated} aria-describedby={gated ? 'cdGateH' : undefined} onClick={() => { void C.run('cd', 'countdown_start'); }}>
+                <Icon i={timer} /><span>{t(p.countdown_ctl === 0 ? 'cd_start' : 'cd_resume')}</span>
+              </button>
+            )}
           {p.countdown_ctl === 0 ? null : <button class="btn sm" type="button" disabled={C.busy.cdx} onClick={() => { void C.run('cdx', 'countdown_cancel'); }}><Icon i={xIc} /><span>{t('cd_cancel')}</span></button>}
+          {gated ? <span class="hint" id="cdGateH">{t('cd_gate_h')}</span> : null}
         </div>
         <Msg l={C.line.cd} />
         <Msg l={C.line.cdx} />
         <Msg l={sl} />
         {/* The limits that the Panda Touch checks before it starts the countdown; they are set on the Touch. */}
-        {hasTouch.value
+        {touch
           ? (
             <div class="row topline">
               <Icon i={tablet} />
