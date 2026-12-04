@@ -6,10 +6,12 @@ Community replacement firmware for BIGTREETECH Panda devices, built on ESP-IDF (
 
 | Product slug | Family | Chip | Notes |
 | --- | --- | --- | --- |
-| `status` | `light` | ESP32-C3 | Panda Status V1 light bar. The supported product. |
+| `status` | `light` | ESP32-C3 | Panda Status V1 light bar. |
 | `jetpack_v2` | `light` | ESP32-C3 | 12-pixel ring and a 4-pixel logo light. No audio. |
-| `pwr` | `power` | ESP32-C2 | Complete and running on the owner's PWR (owner report, 2026-11-16). AC relay, USB output, HLW8110 meter. Open hardware gaps are in `docs/hardware-pwr.md` section "Open gaps". |
-| `breath` | `heater` | ESP32-C3 | Chamber heater and filter: Auto, On, and Dry modes, Bambu printer link, Home Assistant, stock `/ws` compatibility. Runs on the owner's unit (owner report, 2026-11-22). |
+| `pwr` | `power` | ESP32-C2 | AC relay, USB output, HLW8110 meter. Open hardware gaps are in `docs/hardware-pwr.md` section "Open gaps". |
+| `breath` | `heater` | ESP32-C3 | Chamber heater and filter: Auto, On, and Dry modes, Bambu printer link, Home Assistant, stock `/ws` compatibility. |
+
+The product status text lives in the `README.md` product table; the rows above state only the family, chip, and hardware facts.
 
 Light products show Bambu Lab printer status or WLED DDP colors. All products serve a web UI. Light, power, and heater use the shared Home Assistant MQTT interface; the heater product publishes its own entity set. A product directory or a mention in docs is **not** a support claim. Keep that wording in docs.
 

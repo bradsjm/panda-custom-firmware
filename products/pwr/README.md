@@ -1,8 +1,7 @@
 # Panda PWR
 
-Panda PWR (`pwr`) is the ESP32-C2 power product. The firmware runs on the owner's PWR, and the owner considers it
-complete (owner report, 2026-11-16). This directory holds the phase 3 to 5 implementation, its wire
-contract, the design, and the install procedure.
+Product status: see the product table in [`../../README.md`](../../README.md). Panda PWR (`pwr`) is the ESP32-C2 power product. This directory holds the phase 3 to 5 implementation, its wire
+contract, and the install procedure.
 
 Phases 3 and 4 provide the shared core, the AC relay and USB1 outputs, the HLW8110 meter, protection, the
 power settings, the HTTP and WebSocket API, Home Assistant, and the Panda Touch ESP-NOW link (bind, unbind,
