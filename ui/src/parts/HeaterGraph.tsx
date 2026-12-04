@@ -9,7 +9,7 @@ import { t } from '../i18n';
 import { get } from '../api/http';
 import type { HeaterHistory } from '../api/types';
 import { segPaths } from '../lib/graph';
-import { addPoint, duty, HIST_MAX, mergeHist, yAxis, type Hist } from '../lib/heater';
+import { addPoint, bandPath, duty, HIST_MAX, mergeHist, yAxis, type Hist } from '../lib/heater';
 import { heaterState, prefs, reach } from '../store';
 import { fmtC } from './HeaterBits';
 import { Seg } from './Seg';
@@ -103,8 +103,6 @@ export function HeaterGraph(): JSX.Element {
   /* gy: the y of each 10 °C grid line. */
   const gy: number[] = [];
   for (let v = bot; v <= top; v += 10) gy.push(100 - ((v - bot) / (top - bot)) * 100);
-  /* band: the rectangles of one output bit. */
-  const band = (bit: number): JSX.Element[] => pts.flatMap((p, i) => (p.f & bit ? [<rect key={i} x={x0 + i} y="0" width="1" height="1" />] : []));
   /* Picks a window and stores it. */
   const pick = (w: number): void => {
     setWin(w);
@@ -135,8 +133,8 @@ export function HeaterGraph(): JSX.Element {
           {ok < 2 ? <span class="gempty">{t('hg_empty')}</span> : null}
         </div>
         <span class="gbot">{bot} °C</span>
-        <div class="hband"><span>{t('hg_heat')}</span><svg class="bh" viewBox={`0 0 ${win} 1`} preserveAspectRatio="none" aria-hidden="true">{band(1)}</svg></div>
-        <div class="hband"><span>{t('hg_air')}</span><svg class="bb" viewBox={`0 0 ${win} 1`} preserveAspectRatio="none" aria-hidden="true">{band(2)}</svg></div>
+        <div class="hband"><span>{t('hg_heat')}</span><svg class="bh" viewBox={`0 0 ${win} 1`} preserveAspectRatio="none" aria-hidden="true"><path d={bandPath(pts, 1, x0)} /></svg></div>
+        <div class="hband"><span>{t('hg_air')}</span><svg class="bb" viewBox={`0 0 ${win} 1`} preserveAspectRatio="none" aria-hidden="true"><path d={bandPath(pts, 2, x0)} /></svg></div>
         <span class="gx"><span>{t('hg_ago', wname)}</span><span>{t('now')}</span></span>
         <table class="hgtab">
           <caption class="vh">{t('hg_cap', wname)}</caption>

@@ -175,6 +175,23 @@ export function duty(pts: HeaterPoint[]): [number, number] {
   return [Math.round((h * 100) / pts.length), Math.round((b * 100) / pts.length)];
 }
 
+/* Returns the SVG path of one output band: one unit-high rectangle per run of seconds with the output bit set, starting at x0. */
+export function bandPath(pts: HeaterPoint[], bit: number, x0: number): string {
+  /* d: the path; run: the index where the current run started, or -1 outside a run. */
+  let d = '';
+  let run = -1;
+  for (let i = 0; i <= pts.length; i++) {
+    /* on: the bit is set at this second; the index after the last point closes an open run. */
+    const on = i < pts.length && (pts[i].f & bit) !== 0;
+    if (on && run < 0) run = i;
+    if (!on && run >= 0) {
+      d += `M${x0 + run} 0h${i - run}v1h${run - i}z`;
+      run = -1;
+    }
+  }
+  return d;
+}
+
 /* The material classes in table order. */
 export const CLASSES: MatCls[] = ['pla', 'petg', 'tpu', 'abs', 'asa', 'pc', 'pa', 'other'];
 /* The default policy of each class (system contract 2.2). */

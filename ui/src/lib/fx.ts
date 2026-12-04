@@ -282,28 +282,35 @@ export function paintRing(el: HTMLElement, frame: RGB[], reverse: boolean): void
   for (let i = 0; i < n; i++) (el.children[i] as HTMLElement).style.setProperty('--a', `${((reverse ? -360 : 360) * i) / n}deg`);
 }
 
-/* Media query for reduced motion. With it, previews show one still frame. Exported so a preview can pick a still position that shows the light on. */
+/* The one media query for reduced motion of the whole UI. With it, previews show one still frame and scrolls jump. A preview also
+ * reads it to pick a still position that shows the light on. */
 export const RM = matchMedia('(prefers-reduced-motion: reduce)');
 /* Functions that paint preview strips on each animation tick. */
 const painters: ((tm: number) => void)[] = [];
 /* Time of the last painted tick. */
 let lastT = 0;
+/* The requested animation frame, or 0 while the loop stops. */
+let frameId = 0;
 
-/* Paints all preview strips at about 30 frames per second. */
+/* Paints all preview strips at about 30 frames per second. The loop runs only while a painter exists; the browser holds animation
+ * frames while the tab is hidden, so a hidden tab paints nothing. */
 function loop(ts: number): void {
+  frameId = 0;
+  if (!painters.length) return;
   if (ts - lastT > 33) {
     lastT = ts;
     /* tm: the time in seconds, or a still time with reduced motion. */
     const tm = RM.matches ? 1.2 : ts / 1000;
     painters.forEach(p => p(tm));
   }
-  requestAnimationFrame(loop);
+  frameId = requestAnimationFrame(loop);
 }
-requestAnimationFrame(loop);
 
-/* Registers a painter and returns a function that removes it again. */
+/* Registers a painter, starts the loop when it stopped, and returns a function that removes the painter again. The loop stops at its
+ * next frame after the last painter goes. */
 export function addPainter(fn: (tm: number) => void): () => void {
   painters.push(fn);
+  if (!frameId) frameId = requestAnimationFrame(loop);
   return () => {
     /* i: the index of the painter. */
     const i = painters.indexOf(fn);

@@ -6,10 +6,8 @@ import type { JSX } from 'preact';
 import { effect, signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
 import { screen, trackHeight } from '../store';
+import { RM } from '../lib/fx';
 
-/* Media query for reduced motion; with it, the scroll that clears a link from the toast is instant. The toast reads it itself,
- * so importing the toast does not start the preview animation loop of lib/fx (main's Bun tests import it without a browser). */
-const RM = matchMedia('(prefers-reduced-motion: reduce)');
 
 /* One action of a toast: the button label and the function that the button runs. */
 export type ToastAction = { label: string; run: () => void };

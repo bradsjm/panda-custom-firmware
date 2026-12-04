@@ -17,6 +17,7 @@ import { Icon } from './Icon';
 import { Checks } from './Note';
 import { PasswordInput } from './PasswordInput';
 import { SigBars } from './SigBars';
+import { RM } from '../lib/fx';
 
 /* A picker id: Device or setup. */
 type PickerKey = 'dev' | 'su';
@@ -61,8 +62,6 @@ const fresh = (): Picker => ({
   ssidErr: '', passErr: '', saving: false, pressed: '', at: 0, old: null, lost: false, cleared: false, err0: '', focus: 0, retry: false, chk: '', waitFocus: 0,
 });
 
-/* Matches the reduced motion preference, so the scroll to the wait note is instant. */
-const RM = matchMedia('(prefers-reduced-motion: reduce)');
 /* The join deadline in seconds. The wait note counts up to it, and the timeout note shows when it passes. */
 const JOIN_S = 20;
 
