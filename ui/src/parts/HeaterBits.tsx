@@ -35,8 +35,6 @@ const FAULTS: Record<string, [Key, Key, Key[]]> = {
 const BOOT_FAULTS = ['driver', 'owner'];
 /* Returns the recovery sentence of a fault code: a restart for a fault that lasts for the boot, else Turn off. */
 export const faultFix = (code: string): string => t(BOOT_FAULTS.includes(code) ? 'hx_fix_restart' : 'hx_fix_off');
-/* The fault codes whose recovery starts with a restart. */
-export const RESTART_FAULTS = ['sensor_adc', 'stale', 'lease', 'driver', 'owner'];
 /* Returns the title of a fault code; an unknown code shows the code itself. */
 export const faultTitle = (code: string): string => (FAULTS[code] ? t(FAULTS[code][0]) : code);
 

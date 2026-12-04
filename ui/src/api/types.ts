@@ -40,18 +40,12 @@ export type Source = typeof SOURCES[number];
 export const isPrinterSource = (s: Source | '' | undefined): boolean => s === 'bambu' || s === 'ha';
 /* UDP port of the DDP receiver, from API.md. */
 export const DDP_PORT = 4048;
-/* Printer phases from API.md. */
-export const PHASES = ['unknown', 'idle', 'preparing', 'printing', 'paused', 'finished', 'failed'] as const;
-/* One printer phase. */
-export type Phase = typeof PHASES[number];
-/* Printer link states from API.md. */
-export const LINKS = ['off', 'connecting', 'live', 'stale', 'offline', 'auth_failed', 'waiting'] as const;
-/* One printer link state. */
-export type Link = typeof LINKS[number];
-/* Printer-data sharing roles from API.md: not sharing, listening, claiming, connected, or following another Panda device. */
-export const RELAYS = ['off', 'listen', 'claim', 'direct', 'follow'] as const;
-/* One sharing role. */
-export type Relay = typeof RELAYS[number];
+/* One printer phase from API.md. */
+export type Phase = 'unknown' | 'idle' | 'preparing' | 'printing' | 'paused' | 'finished' | 'failed';
+/* One printer link state from API.md. */
+export type Link = 'off' | 'connecting' | 'live' | 'stale' | 'offline' | 'auth_failed' | 'waiting';
+/* One printer-data sharing role from API.md: not sharing, listening, claiming, connected, or following another Panda device. */
+export type Relay = 'off' | 'listen' | 'claim' | 'direct' | 'follow';
 /* Settings groups whose changes a light device reports. */
 export const GROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'light'] as const;
 /* Settings groups whose changes a heater device reports, in the order of its change groups (breath_ext.c). */
