@@ -116,6 +116,11 @@ static void ddp_task(void *arg)
     pd_ddp_rx_t rx;
     /* Generation of the apply state last seen by this task. */
     uint32_t seen_gen = 0;
+    /* Pixels the parser may write, from the settings version in led_ver. Version 0 never matches: the
+     * store starts at 1, so the first packet always reads the settings. */
+    size_t led_limit = PD_LED_MAX;
+    /* Settings version led_limit was read from, 0 when never read. */
+    uint32_t led_ver = 0;
     pd_ddp_rx_reset(&rx);
 
     for (;;) {
@@ -166,11 +171,21 @@ static void ddp_task(void *arg)
             /* Commit time before this packet, and its own time. */
             int64_t commit_us = published_commit_us();
             int64_t pkt_us = esp_timer_get_time();
+            /* Configured LED count caps this packet: pixels past it are dropped. The copy refreshes only
+             * when the settings version changes, so no large buffer sits on this 4096-byte task stack. */
+            uint32_t ver = pd_settings_version(); /**< Current settings version. */
+            if (ver != led_ver) {
+                /* Settings copy, read without s_lock: pd_settings_get takes its own lock. */
+                pd_settings_t cfg;
+                pd_settings_get(&cfg);
+                led_limit = cfg.light.led_count;
+                led_ver = ver;
+            }
             if (commit_us != 0 && pkt_us - commit_us > PD_DDP_TIMEOUT_US) {
                 pd_ddp_rx_reset(&rx);
                 clear_published();
             }
-            if (pd_ddp_rx_packet(&rx, s_rx_buf, (size_t)n) == PD_DDP_COMMIT) {
+            if (pd_ddp_rx_packet(&rx, s_rx_buf, (size_t)n, led_limit) == PD_DDP_COMMIT) {
                 publish_frame(&rx, seen_gen, esp_timer_get_time());
             }
         }

@@ -64,8 +64,10 @@ void pd_ddp_rx_reset(pd_ddp_rx_t *rx)
     memset(rx, 0, sizeof(*rx));
 }
 
-pd_ddp_result_t pd_ddp_rx_packet(pd_ddp_rx_t *rx, const uint8_t *buf, size_t len)
+pd_ddp_result_t pd_ddp_rx_packet(pd_ddp_rx_t *rx, const uint8_t *buf, size_t len, size_t led_count)
 {
+    /* Pixels this bar shows: the configured LED count, capped to the back buffer. */
+    size_t limit = (led_count == 0 || led_count > PD_LED_MAX) ? PD_LED_MAX : led_count;
     if (len < DDP_HDR_LEN) {
         return PD_DDP_IGNORED;
     }
@@ -98,13 +100,13 @@ pd_ddp_result_t pd_ddp_rx_packet(pd_ddp_rx_t *rx, const uint8_t *buf, size_t len
     /* First pixel of this packet and its pixel count. The 64-bit math cannot wrap. */
     size_t first = (size_t)((uint64_t)offset / channels);
     size_t count = (size_t)((uint64_t)length / channels);
-    if (first >= PD_LED_MAX) {
+    if (first >= limit) {
         return PD_DDP_IGNORED;
     }
-    /* Last pixel to write, clipped to the bar. A partial last pixel is dropped by the division. */
+    /* Last pixel to write, clipped to the configured count. A partial last pixel is dropped by the division. */
     size_t end = first + count;
-    if (end > PD_LED_MAX) {
-        end = PD_LED_MAX;
+    if (end > limit) {
+        end = limit;
     }
     if (end <= first) {
         return PD_DDP_IGNORED;
