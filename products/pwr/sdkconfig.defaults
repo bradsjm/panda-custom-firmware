@@ -18,9 +18,9 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n
 CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
-# No TLS on the PWR: plain HTTP and plain MQTT only (CONFIG_MQTT_TRANSPORT_SSL=n below), so the TLS server and
-# client, X.509, and enterprise code stay out of the image. OTA image checks use SHA-256 from mbedtls crypto, which stays.
-CONFIG_MBEDTLS_TLS_DISABLED=y
+# No TLS on the PWR: plain HTTP and plain MQTT only (CONFIG_MQTT_TRANSPORT_SSL=n below). The plain TCP transport of
+# esp-mqtt runs through esp-tls, which links the mbedtls client, so only the TLS server and enterprise code stay out.
+CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
 
