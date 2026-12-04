@@ -20,7 +20,15 @@
 
 #include "pd.h"
 #include "pd_ext.h"
+#include "pd_light_logic.h"
 #include "pd_web_internal.h"
+
+/**
+ * Appends the printer object to a state document (implemented in pd_printer_names.c). The seam slice moves this
+ * declaration to pd.h when the heater document adopts the shared serializer.
+ */
+bool pd_printer_state_json(struct cJSON *node, const pd_settings_t *s, const pd_printer_snapshot_t *p,
+                           const pd_relay_status_t *r, uint32_t full_wait_s, int64_t now_us);
 
 /** Adds a string member, substituting an empty string for NULL. */
 static void add_string(cJSON *object, const char *name, const char *value)
@@ -28,34 +36,20 @@ static void add_string(cJSON *object, const char *name, const char *value)
     cJSON_AddStringToObject(object, name, value != NULL ? value : "");
 }
 
-/** Adds an integer member, or null when the value is negative. */
-static void add_int_or_null(cJSON *object, const char *name, int32_t value)
+/** Formats one frame of up to PD_LED_MAX pixels as lowercase hex into out, which holds 6 * PD_LED_MAX + 1 bytes. */
+static void encode_frame_hex(const pd_rgb_t *pixels, size_t count, char *out)
 {
-    if (value < 0) {
-        cJSON_AddNullToObject(object, name);
-    } else {
-        cJSON_AddNumberToObject(object, name, (double)value);
-    }
-}
+    /* Loop index over the frame. */
+    size_t i;
 
-/** Adds an RSSI member in dBm, or null when the value is -128 (unknown). */
-static void add_rssi_or_null(cJSON *object, const char *name, int8_t dbm)
-{
-    if (dbm == INT8_MIN) {
-        cJSON_AddNullToObject(object, name);
-    } else {
-        cJSON_AddNumberToObject(object, name, (double)dbm);
+    if (count > PD_LED_MAX) {
+        count = PD_LED_MAX;
     }
-}
-
-/** Adds a float member, or null when the value is not finite. */
-static void add_float_or_null(cJSON *object, const char *name, float value)
-{
-    if (isfinite(value)) {
-        cJSON_AddNumberToObject(object, name, (double)value);
-    } else {
-        cJSON_AddNullToObject(object, name);
+    for (i = 0; i < count; i++) {
+        snprintf(&out[i * 6], 7, "%02x%02x%02x", (unsigned)pixels[i].r,
+                 (unsigned)pixels[i].g, (unsigned)pixels[i].b);
     }
+    out[count * 6] = '\0';
 }
 
 /** Copies the printer snapshot, the light status, the sharing status, and the main LED frame, in core order. */
@@ -65,79 +59,26 @@ void pd_ext_state_capture(pd_ext_state_capture_t *out)
     pd_rgb_t pixels[PD_LED_MAX];
     /* LED count returned by the light module. */
     size_t led_count;
-    /* Loop index over the LED frame. */
-    size_t i;
 
     pd_printer_get(&out->printer);
     pd_light_status(&out->status);
     pd_relay_status(&out->relay);
     led_count = pd_light_frame(pixels, PD_LED_MAX);
-    if (led_count > PD_LED_MAX) {
-        led_count = PD_LED_MAX;
-    }
-    for (i = 0; i < led_count; i++) {
-        snprintf(&out->frame_hex[i * 6], 7, "%02x%02x%02x", (unsigned)pixels[i].r,
-                 (unsigned)pixels[i].g, (unsigned)pixels[i].b);
-    }
-    out->frame_hex[led_count * 6] = '\0';
+    encode_frame_hex(pixels, led_count, out->frame_hex);
 }
 
 /** Appends the printer object to the state document. Returns false on a fatal allocation failure. */
 static bool state_printer_json(cJSON *root, const pd_settings_t *settings, pd_ext_state_capture_t *capture,
                                int64_t now_us)
 {
-    /* Printer snapshot copied by pd_ext_state_capture(). */
-    const pd_printer_snapshot_t *printer = &capture->printer;
-    /* Sharing status copied by pd_ext_state_capture(). */
-    const pd_relay_status_t *relay = &capture->relay;
-    /* Text of the current printer stage. */
-    char stage_text[32];
     /* The printer object of the state document. */
-    cJSON *node;
+    cJSON *node = cJSON_AddObjectToObject(root, "printer");
 
-    node = cJSON_AddObjectToObject(root, "printer");
     if (node == NULL) {
         return false;
     }
-    add_string(node, "source", pd_source_name(printer->source));
-    add_string(node, "link", pd_link_name(printer->link));
-    add_string(node, "phase", pd_phase_name(printer->phase));
-    add_int_or_null(node, "progress", printer->progress);
-    add_int_or_null(node, "fan", printer->fan);
-    add_int_or_null(node, "remaining_min", printer->remaining_min);
-    add_int_or_null(node, "layer", printer->layer);
-    add_int_or_null(node, "total_layers", printer->total_layers);
-    add_float_or_null(node, "nozzle", printer->nozzle);
-    add_float_or_null(node, "nozzle_target", printer->nozzle_target);
-    add_float_or_null(node, "bed", printer->bed);
-    add_float_or_null(node, "bed_target", printer->bed_target);
-    add_int_or_null(node, "stage", (int32_t)printer->stage);
-    add_string(node, "stage_text", pd_stage_text(printer->stage, stage_text, sizeof(stage_text)));
-    cJSON_AddBoolToObject(node, "error", printer->error);
-    cJSON_AddBoolToObject(node, "warning", printer->warning);
-    cJSON_AddNumberToObject(node, "print_error", (double)printer->print_error);
-    add_string(node, "job", printer->job);
-    if (printer->last_report_us <= 0) {
-        cJSON_AddNullToObject(node, "age_s");
-    } else {
-        /* Age of the last valid report in seconds, never negative. */
-        int64_t age_s = (now_us - printer->last_report_us) / 1000000;
-
-        if (age_s < 0) {
-            age_s = 0;
-        }
-        cJSON_AddNumberToObject(node, "age_s", (double)age_s);
-    }
-    cJSON_AddNumberToObject(node, "full_wait_s", (double)pd_printer_full_wait_s());
-    add_string(node, "name", settings->printer.pr_name);
-    add_string(node, "model", settings->printer.pr_model);
-    add_string(node, "serial", settings->printer.pr_serial);
-    add_string(node, "ip", settings->printer.pr_ip);
-    add_string(node, "relay", pd_relay_role_name(relay->role));
-    add_string(node, "relay_ip", relay->peer_ip);
-    add_rssi_or_null(node, "relay_rssi", relay->peer_rssi);
-    add_rssi_or_null(node, "rssi_smooth", relay->self_rssi);
-    return true;
+    return pd_printer_state_json(node, settings, &capture->printer, &capture->relay, pd_printer_full_wait_s(),
+                                 now_us);
 }
 
 /** Appends the light object to the state document, and the logo frame when the product has a logo. */
@@ -149,11 +90,9 @@ static bool state_light_json(cJSON *root, const pd_settings_t *settings, pd_ext_
     /* Logo frame copied from the light module. */
     pd_rgb_t pixels[PD_LED_MAX];
     /* Hex form of the logo frame. It reuses the main frame buffer, which the document already copied. */
-    char *frame_hex = capture->frame_hex;
+    char *logo_hex = capture->frame_hex;
     /* LED count returned by the light module. */
     size_t led_count;
-    /* Loop index over the LED frame. */
-    size_t i;
     /* The light object of the state document. */
     cJSON *node;
 
@@ -188,15 +127,8 @@ static bool state_light_json(cJSON *root, const pd_settings_t *settings, pd_ext_
     if (pd_product()->logo != NULL) {
         /* Logo frame, converted into the same buffers after the ring frame was copied into the document. */
         led_count = pd_light_logo_frame(pixels, PD_LED_MAX);
-        if (led_count > PD_LED_MAX) {
-            led_count = PD_LED_MAX;
-        }
-        for (i = 0; i < led_count; i++) {
-            snprintf(&frame_hex[i * 6], 7, "%02x%02x%02x", (unsigned)pixels[i].r,
-                     (unsigned)pixels[i].g, (unsigned)pixels[i].b);
-        }
-        frame_hex[led_count * 6] = '\0';
-        add_string(node, "logo_frame", frame_hex);
+        encode_frame_hex(pixels, led_count, logo_hex);
+        add_string(node, "logo_frame", logo_hex);
     }
     return true;
 }
@@ -290,9 +222,9 @@ static bool run_command(const char *name, const cJSON *root, bool *ok, char *mes
             if (cJSON_IsNumber(seconds)) {
                 value = seconds->valueint;
             }
-            if (value < 1 || value > 60) {
+            if (value < 1 || value > PD_PREVIEW_MAX_S) {
                 *ok = false;
-                snprintf(message, message_size, "preview seconds must be 1 to 60");
+                snprintf(message, message_size, "preview seconds must be 1 to %d", PD_PREVIEW_MAX_S);
             } else {
                 err = pd_light_preview(state_id, (uint16_t)value);
                 if (err != ESP_OK) {

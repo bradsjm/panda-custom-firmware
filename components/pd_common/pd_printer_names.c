@@ -6,8 +6,11 @@
  * Printer name tables: wire names of the phases, link states, sharing roles, and sources, and the stage texts.
  * Owner: light extension. Contract: pd.h "Name tables". The code was moved from pd_state.c.
  */
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "cJSON.h"
 
 #include "pd.h"
 
@@ -26,8 +29,8 @@ static const char *const s_relay_role_names[] = {
     "off", "listen", "claim", "direct", "follow",
 };
 
-/** Wire names of the sources, indexed by pd_source_t. */
-static const char *const s_source_names[] = {"none", "bambu", "ha", "ddp"};
+/** Wire names of the sources, indexed by pd_source_t. Shared with the settings codec. */
+const char *const pd_source_names[] = {"none", "bambu", "ha", "ddp"};
 
 /** Number of elements of a static array. */
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
@@ -79,7 +82,7 @@ const char *pd_relay_role_name(pd_relay_role_t r)
 
 const char *pd_source_name(pd_source_t s)
 {
-    return ((unsigned)s < COUNT_OF(s_source_names)) ? s_source_names[s] : "none";
+    return ((unsigned)s < COUNT_OF(pd_source_names)) ? pd_source_names[s] : "none";
 }
 
 /** One known Bambu stg_cur value and its plain-language text. */
@@ -126,6 +129,25 @@ static const stage_entry_t s_stages[] = {
     {34, "Paused: nozzle clog"},
 };
 
+bool pd_phase_from_name(const char *s, pd_phase_t *out)
+{
+    /** Phase wire names in enum order. */
+    static const char *const names[] = {"unknown", "idle", "preparing", "printing", "paused", "finished", "failed"};
+    /* Table index. */
+    size_t i;
+
+    if (s == NULL || out == NULL) {
+        return false;
+    }
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strcmp(s, names[i]) == 0) {
+            *out = (pd_phase_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
 const char *pd_stage_text(int16_t stage, char *buf, size_t len)
 {
     size_t i; /* Table index. */
@@ -145,4 +167,94 @@ const char *pd_stage_text(int16_t stage, char *buf, size_t len)
     }
     snprintf(buf, len, "Stage %d", (int)stage);
     return buf;
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Shared printer state serializer. The light state document uses it; the heater document adopts it later.
+ * ---------------------------------------------------------------------------------------- */
+
+/** Adds a string member, substituting an empty string for NULL. */
+static void state_add_string(cJSON *object, const char *name, const char *value)
+{
+    cJSON_AddStringToObject(object, name, value != NULL ? value : "");
+}
+
+/** Adds an integer member, or null when the value is negative. */
+static void state_add_int_or_null(cJSON *object, const char *name, int32_t value)
+{
+    if (value < 0) {
+        cJSON_AddNullToObject(object, name);
+    } else {
+        cJSON_AddNumberToObject(object, name, (double)value);
+    }
+}
+
+/** Adds an RSSI member in dBm, or null when the value is -128 (unknown). */
+static void state_add_rssi_or_null(cJSON *object, const char *name, int8_t dbm)
+{
+    if (dbm == INT8_MIN) {
+        cJSON_AddNullToObject(object, name);
+    } else {
+        cJSON_AddNumberToObject(object, name, (double)dbm);
+    }
+}
+
+/** Adds a float member, or null when the value is not finite. */
+static void state_add_float_or_null(cJSON *object, const char *name, float value)
+{
+    if (isfinite(value)) {
+        cJSON_AddNumberToObject(object, name, (double)value);
+    } else {
+        cJSON_AddNullToObject(object, name);
+    }
+}
+
+bool pd_printer_state_json(struct cJSON *node, const pd_settings_t *s, const pd_printer_snapshot_t *p,
+                           const pd_relay_status_t *r, uint32_t full_wait_s, int64_t now_us)
+{
+    /* Text of the current printer stage. */
+    char stage_text[32];
+
+    if (node == NULL || s == NULL || p == NULL || r == NULL) {
+        return false;
+    }
+    state_add_string(node, "source", pd_source_name(p->source));
+    state_add_string(node, "link", pd_link_name(p->link));
+    state_add_string(node, "phase", pd_phase_name(p->phase));
+    state_add_int_or_null(node, "progress", p->progress);
+    state_add_int_or_null(node, "fan", p->fan);
+    state_add_int_or_null(node, "remaining_min", p->remaining_min);
+    state_add_int_or_null(node, "layer", p->layer);
+    state_add_int_or_null(node, "total_layers", p->total_layers);
+    state_add_float_or_null(node, "nozzle", p->nozzle);
+    state_add_float_or_null(node, "nozzle_target", p->nozzle_target);
+    state_add_float_or_null(node, "bed", p->bed);
+    state_add_float_or_null(node, "bed_target", p->bed_target);
+    state_add_int_or_null(node, "stage", (int32_t)p->stage);
+    state_add_string(node, "stage_text", pd_stage_text(p->stage, stage_text, sizeof(stage_text)));
+    cJSON_AddBoolToObject(node, "error", p->error);
+    cJSON_AddBoolToObject(node, "warning", p->warning);
+    cJSON_AddNumberToObject(node, "print_error", (double)p->print_error);
+    state_add_string(node, "job", p->job);
+    if (p->last_report_us <= 0) {
+        cJSON_AddNullToObject(node, "age_s");
+    } else {
+        /* Age of the last valid report in seconds, never negative. */
+        int64_t age_s = (now_us - p->last_report_us) / 1000000;
+
+        if (age_s < 0) {
+            age_s = 0;
+        }
+        cJSON_AddNumberToObject(node, "age_s", (double)age_s);
+    }
+    cJSON_AddNumberToObject(node, "full_wait_s", (double)full_wait_s);
+    state_add_string(node, "name", s->printer.pr_name);
+    state_add_string(node, "model", s->printer.pr_model);
+    state_add_string(node, "serial", s->printer.pr_serial);
+    state_add_string(node, "ip", s->printer.pr_ip);
+    state_add_string(node, "relay", pd_relay_role_name(r->role));
+    state_add_string(node, "relay_ip", r->peer_ip);
+    state_add_rssi_or_null(node, "relay_rssi", r->peer_rssi);
+    state_add_rssi_or_null(node, "rssi_smooth", r->self_rssi);
+    return true;
 }

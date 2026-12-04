@@ -19,8 +19,6 @@
 #include "pd_printer_settings.h"
 #include "pd_settings_codec.h"
 
-/** Wire names of the light modes, indexed by pd_mode_t. */
-static const char *const s_modes[] = {"printer", "manual", "music"};
 /** Wire names of the LED channel orders, indexed by pd_color_order_t. */
 static const char *const s_orders[] = {"GRB", "RGB", "BRG", "RBG", "GBR", "BGR"};
 /** Number of elements of a static array. */
@@ -287,6 +285,7 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
     const cJSON *music = NULL;     /* The "music" section or NULL. */
     const cJSON *logo = NULL;      /* The "logo" section or NULL. */
     const cJSON *one = NULL;       /* One per-state section or NULL. */
+    const char *modes[3];                /* Wire names of the light modes, indexed by pd_mode_t. */
     int mode = (int)s->light.mode;       /* Light mode index. */
     int order = (int)s->light.color_order; /* Channel order index. */
     int st;                        /* State index. */
@@ -295,19 +294,24 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
     if (sec == NULL) {
         return true;
     }
+    modes[PD_MODE_PRINTER] = pd_mode_name(PD_MODE_PRINTER);
+    modes[PD_MODE_MANUAL] = pd_mode_name(PD_MODE_MANUAL);
+    modes[PD_MODE_MUSIC] = pd_mode_name(PD_MODE_MUSIC);
     if (!pd_codec_rd_bool(sec, "light.", "power", &s->light.power, e) ||
-        !pd_codec_rd_enum(sec, "light.", "mode", s_modes, COUNT_OF(s_modes), &mode, e) ||
+        !pd_codec_rd_enum(sec, "light.", "mode", modes, COUNT_OF(modes), &mode, e) ||
         !pd_codec_rd_u8(sec, "light.", "brightness", 0, 100, &s->light.brightness, e) ||
         !pd_codec_rd_bool(sec, "light.", "idle_music", &s->light.idle_music, e) ||
         !pd_codec_rd_bool(sec, "light.", "reverse", &s->light.reverse, e) ||
-        !pd_codec_rd_u16(sec, "light.", "standby_min", 0, 240, &s->light.standby_min, e) ||
+        !pd_codec_rd_u16(sec, "light.", "standby_min", PD_STANDBY_OFF_MIN, PD_STANDBY_MAX_MIN,
+                         &s->light.standby_min, e) ||
         !pd_codec_rd_u16(sec, "light.", "finish_hold_min", 0, 240, &s->light.finish_hold_min, e) ||
         !pd_codec_rd_u8(sec, "light.", "led_count", 1, PD_LED_MAX, &s->light.led_count, e) ||
         !pd_codec_rd_enum(sec, "light.", "color_order", s_orders, COUNT_OF(s_orders), &order, e) ||
-        !pd_codec_rd_u16(sec, "light.", "current_ma", 100, 1200, &s->light.current_ma, e)) {
+        !pd_codec_rd_u16(sec, "light.", "current_ma", PD_CURRENT_MIN_MA, PD_CURRENT_MAX_MA,
+                         &s->light.current_ma, e)) {
         return false;
     }
-    if (s->light.standby_min != 0 && s->light.standby_min < 5) {
+    if (s->light.standby_min != PD_STANDBY_OFF_MIN && s->light.standby_min < PD_STANDBY_MIN_ON_MIN) {
         return pd_codec_bad(e, "light.standby_min must be 0 (off) or 5 to 240");
     }
     if (pd_product()->audio == NULL) {
@@ -484,7 +488,7 @@ static bool light_json(cJSON *root, const pd_settings_t *s)
 
     light = cJSON_AddObjectToObject(root, "light");
     ok = ok && light != NULL && cJSON_AddBoolToObject(light, "power", s->light.power) &&
-         cJSON_AddStringToObject(light, "mode", s_modes[s->light.mode]) &&
+         cJSON_AddStringToObject(light, "mode", pd_mode_name(s->light.mode)) &&
          cJSON_AddNumberToObject(light, "brightness", s->light.brightness) &&
          cJSON_AddBoolToObject(light, "reverse", s->light.reverse) &&
          cJSON_AddNumberToObject(light, "standby_min", s->light.standby_min) &&
@@ -539,23 +543,6 @@ bool pd_ext_settings_json(cJSON *root, const pd_settings_t *s, bool credentials)
  * Change detection and reset
  * ---------------------------------------------------------------------------------------- */
 
-/** Returns true when two profiles hold the same values. */
-static bool profile_eq(const pd_profile_t *a, const pd_profile_t *b)
-{
-    return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g && a->color.b == b->color.b &&
-           a->brightness == b->brightness && a->speed == b->speed && a->fill == b->fill &&
-           a->speed_fan == b->speed_fan &&
-           a->rest.r == b->rest.r && a->rest.g == b->rest.g && a->rest.b == b->rest.b;
-}
-
-/** Returns true when two music profiles hold the same values. */
-static bool music_eq(const pd_music_t *a, const pd_music_t *b)
-{
-    return a->fx == b->fx && a->color.r == b->color.r && a->color.g == b->color.g &&
-           a->color.b == b->color.b && a->palette == b->palette && a->brightness == b->brightness &&
-           a->speed == b->speed && a->sensitivity == b->sensitivity;
-}
-
 /** Returns true when two logo lights hold the same values. */
 static bool logo_eq(const pd_settings_t *a, const pd_settings_t *b)
 {
@@ -591,9 +578,9 @@ uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b)
                  a->light.standby_min == b->light.standby_min &&
                  a->light.finish_hold_min == b->light.finish_hold_min && a->light.led_count == b->light.led_count &&
                  a->light.color_order == b->light.color_order && a->light.current_ma == b->light.current_ma &&
-                 profile_eq(&a->light.manual, &b->light.manual) && music_eq(&a->light.music, &b->light.music) && logo_eq(a, b);
+                 profile_equal(&a->light.manual, &b->light.manual) && music_equal(&a->light.music, &b->light.music) && logo_eq(a, b);
     for (st = 0; light_same && st < PD_ST_COUNT; st++) {
-        light_same = profile_eq(&a->light.state[st], &b->light.state[st]);
+        light_same = profile_equal(&a->light.state[st], &b->light.state[st]);
     }
     if (!light_same) {
         m |= PD_CHG_LIGHT;

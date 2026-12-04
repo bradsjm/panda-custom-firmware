@@ -88,11 +88,11 @@ void pd_light_sanitize(pd_settings_t *cfg, bool has_audio)
         cfg->light.brightness = 100;
     }
     /* The current budget range from the wire contract. */
-    if (cfg->light.current_ma < 100) {
-        cfg->light.current_ma = 100;
+    if (cfg->light.current_ma < PD_CURRENT_MIN_MA) {
+        cfg->light.current_ma = PD_CURRENT_MIN_MA;
     }
-    if (cfg->light.current_ma > 1200) {
-        cfg->light.current_ma = 1200;
+    if (cfg->light.current_ma > PD_CURRENT_MAX_MA) {
+        cfg->light.current_ma = PD_CURRENT_MAX_MA;
     }
     /* An unknown channel order falls back to the stock order. */
     if (cfg->light.color_order > PD_ORDER_BGR) {
