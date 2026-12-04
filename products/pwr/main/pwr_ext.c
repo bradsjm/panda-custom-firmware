@@ -57,7 +57,7 @@ void pd_ext_apply_printer(uint32_t mask)
 
 void pd_ext_apply(uint32_t mask)
 {
-    if ((mask & (PD_CHG_POWER | PD_CHG_TOUCH)) != 0) {
+    if ((mask & PD_CHG_POWER) != 0) {
         pwr_control_settings_changed(); /* The owner reads the one store before it applies the next event. */
     }
 }
@@ -88,7 +88,7 @@ bool pd_ext_settings_json(cJSON *root, const pd_settings_t *s, bool credentials)
 /** The change-group table of the power family, in the documented order. */
 static const pd_ext_change_group_t k_change_groups[] = {
     {PD_CHG_DEVICE, "device"}, {PD_CHG_WIFI, "wifi"}, {PD_CHG_HA, "ha"},
-    {PD_CHG_POWER, "power"},   {PD_CHG_TOUCH, "touch"},
+    {PD_CHG_POWER, "power"},
 };
 
 const pd_ext_change_group_t *pd_ext_change_groups(size_t *count)
@@ -124,10 +124,4 @@ void pd_ext_settings_applied(uint32_t intent)
 void pd_ext_ota(bool active)
 {
     pwr_control_ota(active);
-}
-
-void pd_ext_button_short(void)
-{
-    /* Called by pwr_button.c for a short press of the GPIO10 button. The owner picks the target when it executes the toggle. */
-    (void)pwr_control_command_async(PWR_CMD_RELAY_TOGGLE, PWR_SRC_BUTTON, false, 0, false);
 }

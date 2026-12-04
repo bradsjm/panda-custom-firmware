@@ -607,7 +607,7 @@ static esp_err_t handle_root(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#if defined(PD_HAS_PRINTER)
 /** Serves GET /api/printers: the printers found by the last discovery scan. */
 static esp_err_t handle_printers(httpd_req_t *req)
 {
@@ -756,7 +756,11 @@ static esp_err_t handle_info(httpd_req_t *req)
     }
     features = cJSON_AddObjectToObject(root, "features");
     if (features != NULL) {
-        cJSON_AddBoolToObject(features, "diagnostics", pd_product()->diagnostics);
+#ifdef PD_HAS_DIAG
+        cJSON_AddBoolToObject(features, "diagnostics", true);
+#else
+        cJSON_AddBoolToObject(features, "diagnostics", false);
+#endif
     }
     pd_ext_info_json(root, features);
     json = cJSON_PrintUnformatted(root);
@@ -957,7 +961,7 @@ static bool command_shared(const char *name, bool *ok, char *message, size_t mes
             snprintf(message, message_size, "no Wi-Fi network is saved");
         }
     }
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#if defined(PD_HAS_PRINTER)
     else if (strcmp(name, "printer_scan") == 0) {
         err = pd_printer_scan_start();
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
@@ -1239,12 +1243,15 @@ static esp_err_t handle_safe_root(httpd_req_t *req)
     return send_page(req, parts);
 }
 
+#ifdef PD_HAS_DIAG
 /** Serves GET /api/diagnostics: the read-only device report. */
 static esp_err_t handle_diagnostics(httpd_req_t *req)
 {
     return pd_web_send_json_owned(req, "200 OK", pd_diag_json());
 }
+#endif
 
+#ifdef PD_HAS_DIAG
 /** Serves GET /api/diagnostics/flash?region=...: raw bytes of the bootloader, partition table, or otadata region. */
 static esp_err_t handle_diagnostics_flash(httpd_req_t *req)
 {
@@ -1293,6 +1300,7 @@ static esp_err_t handle_diagnostics_flash(httpd_req_t *req)
     }
     return httpd_resp_send_chunk(req, NULL, 0);
 }
+#endif
 
 /**
  * Returns the chip that an uploaded image must target. Every family checks the chip id of its own build target and the
@@ -1529,7 +1537,7 @@ static const httpd_uri_t s_portal_routes[] = {
 
 /**
  * Every HTTP route of the server. The order matters because the first match wins. The diagnostics routes sit before
- * the API catch-all route and register only when the product enables them.
+ * the API catch-all route and exist only in a PD_DIAG build.
  */
 static const httpd_uri_t s_routes[] = {
     {.uri = "/", .method = HTTP_GET, .handler = handle_root},
@@ -1546,12 +1554,14 @@ static const httpd_uri_t s_routes[] = {
     {.uri = "/api/settings", .method = HTTP_POST, .handler = handle_settings_post},
     {.uri = "/api/command", .method = HTTP_POST, .handler = handle_command},
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan},
-#if defined(PD_FAMILY_LIGHT) || defined(PD_FAMILY_HEATER)
+#if defined(PD_HAS_PRINTER)
     {.uri = "/api/printers", .method = HTTP_GET, .handler = handle_printers},
 #endif
     {.uri = "/api/log", .method = HTTP_GET, .handler = handle_log},
+#ifdef PD_HAS_DIAG
     {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = handle_diagnostics},
     {.uri = "/api/diagnostics/flash", .method = HTTP_GET, .handler = handle_diagnostics_flash},
+#endif
 };
 
 /**
@@ -1668,25 +1678,15 @@ static void live_start(bool safe)
  * Route registration and start
  * ---------------------------------------------------------------------------------------- */
 
-/** Returns true when a route is one of the read-only diagnostics routes. */
-static bool route_is_diagnostics(const httpd_uri_t *route)
-{
-    return route->handler == handle_diagnostics || route->handler == handle_diagnostics_flash;
-}
-
 /**
- * Registers one route table on the running server. The diagnostics routes register only when diagnostics is true.
- * Adds the number of registered routes to *registered.
+ * Registers one route table on the running server. Adds the number of registered routes to *registered.
  */
-static esp_err_t register_routes(const httpd_uri_t *routes, size_t count, bool diagnostics, size_t *registered)
+static esp_err_t register_routes(const httpd_uri_t *routes, size_t count, size_t *registered)
 {
     size_t i;      /* Loop index over the route table. */
     esp_err_t err; /* Result of one registration. */
 
     for (i = 0; i < count; i++) {
-        if (!diagnostics && route_is_diagnostics(&routes[i])) {
-            continue;
-        }
         err = httpd_register_uri_handler(s_server, &routes[i]);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "cannot register %s: %s", routes[i].uri, esp_err_to_name(err));
@@ -1699,13 +1699,12 @@ static esp_err_t register_routes(const httpd_uri_t *routes, size_t count, bool d
 
 /**
  * Starts the HTTP server on port 80. The core routes register first, then the extension routes, then the portal
- * routes, and then the fallback routes, so a specific route always wins over the API fallback. The diagnostics
- * routes register only when diagnostics is true. Stores the number of registered routes in *registered.
- * Leaves s_server NULL on failure.
+ * routes, and then the fallback routes, so a specific route always wins over the API fallback. Stores the number
+ * of registered routes in *registered. Leaves s_server NULL on failure.
  */
 static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const httpd_uri_t *ext, size_t ext_count,
                               const httpd_uri_t *portal, size_t portal_count, const httpd_uri_t *tail,
-                              size_t tail_count, bool diagnostics, size_t *registered)
+                              size_t tail_count, size_t *registered)
 {
     /* HTTP server configuration. */
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -1721,8 +1720,7 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const htt
     config.server_port = 80;
     config.stack_size = 6144;
     config.max_open_sockets = PD_WEB_HTTPD_SOCKETS;
-    config.max_uri_handlers = (uint16_t)(count + ext_count + portal_count +
-                                         tail_count); /* Upper bound: diagnostics may stay out. */
+    config.max_uri_handlers = (uint16_t)(count + ext_count + portal_count + tail_count);
     config.lru_purge_enable = true;
     /* TCP keep-alive closes a socket whose peer vanished (for example a phone that left Wi-Fi) in about 20 s. */
     config.keep_alive_enable = true;
@@ -1740,15 +1738,15 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const htt
         return err;
     }
     *registered = 0;
-    err = register_routes(routes, count, diagnostics, registered);
+    err = register_routes(routes, count, registered);
     if (err == ESP_OK && ext != NULL && ext_count != 0) {
-        err = register_routes(ext, ext_count, true, registered);
+        err = register_routes(ext, ext_count, registered);
     }
     if (err == ESP_OK && portal != NULL && portal_count != 0) {
-        err = register_routes(portal, portal_count, true, registered);
+        err = register_routes(portal, portal_count, registered);
     }
     if (err == ESP_OK && tail != NULL && tail_count != 0) {
-        err = register_routes(tail, tail_count, true, registered);
+        err = register_routes(tail, tail_count, registered);
     }
     if (err != ESP_OK) {
         httpd_stop(s_server);
@@ -1774,7 +1772,7 @@ esp_err_t pd_web_start(void)
     ext = pd_ext_web_routes(&ext_count);
     err = start_server(s_routes, sizeof(s_routes) / sizeof(s_routes[0]), ext, ext_count, s_portal_routes,
                        sizeof(s_portal_routes) / sizeof(s_portal_routes[0]), s_tail_routes,
-                       sizeof(s_tail_routes) / sizeof(s_tail_routes[0]), pd_product()->diagnostics, &registered);
+                       sizeof(s_tail_routes) / sizeof(s_tail_routes[0]), &registered);
     if (err != ESP_OK) {
         return err;
     }
@@ -1802,7 +1800,7 @@ esp_err_t pd_web_start_safe(void)
         return ESP_OK;
     }
     err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]), NULL, 0,
-                       s_portal_routes, sizeof(s_portal_routes) / sizeof(s_portal_routes[0]), NULL, 0, false,
+                       s_portal_routes, sizeof(s_portal_routes) / sizeof(s_portal_routes[0]), NULL, 0,
                        &registered);
     if (err != ESP_OK) {
         return err;

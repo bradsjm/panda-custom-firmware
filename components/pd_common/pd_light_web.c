@@ -23,13 +23,6 @@
 #include "pd_light_logic.h"
 #include "pd_web_internal.h"
 
-/**
- * Appends the printer object to a state document (implemented in pd_printer_names.c). The seam slice moves this
- * declaration to pd.h when the heater document adopts the shared serializer.
- */
-bool pd_printer_state_json(struct cJSON *node, const pd_settings_t *s, const pd_printer_snapshot_t *p,
-                           const pd_relay_status_t *r, uint32_t full_wait_s, int64_t now_us);
-
 /** Adds a string member, substituting an empty string for NULL. */
 static void add_string(cJSON *object, const char *name, const char *value)
 {
@@ -269,9 +262,11 @@ bool pd_ext_command(const char *name, const cJSON *root, pd_ext_command_result_t
 }
 
 /** Serves GET /api/audio, or a 404 on a product without audio. ?reset=1 clears the statistics first; ?gain_db=N also queues a gain change. */
+/** Audio route handler, defined below. Static: the core reaches it only through pd_ext_web_routes(). */
+static esp_err_t audio_handler(httpd_req_t *req);
 /** Light extension routes: the audio capture diagnostics. */
 static const httpd_uri_t s_light_routes[] = {
-    {.uri = "/api/audio", .method = HTTP_GET, .handler = pd_ext_audio},
+    {.uri = "/api/audio", .method = HTTP_GET, .handler = audio_handler},
 };
 
 const httpd_uri_t *pd_ext_web_routes(size_t *count)
@@ -282,7 +277,8 @@ const httpd_uri_t *pd_ext_web_routes(size_t *count)
     return s_light_routes;
 }
 
-esp_err_t pd_ext_audio(httpd_req_t *req)
+/** Serves GET /api/audio. Static: the core reaches it only through pd_ext_web_routes(). */
+static esp_err_t audio_handler(httpd_req_t *req)
 {
     /* Query string copy. Both keys fit; a longer query is rejected. */
     char query[64] = "";

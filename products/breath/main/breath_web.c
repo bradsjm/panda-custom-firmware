@@ -99,10 +99,14 @@ static bool query_uint(httpd_req_t *req, const char *name, uint32_t lo, uint32_t
     return ok;
 }
 
+/** Heater route handlers, defined below. Static: the core reaches them only through pd_ext_web_routes(). */
+static esp_err_t heater_history(httpd_req_t *req);
+static esp_err_t heater_faults(httpd_req_t *req);
+
 /** Heater extension routes: the history page and the fault list. */
 static const httpd_uri_t s_heater_routes[] = {
-    {.uri = "/api/heater/history", .method = HTTP_GET, .handler = pd_ext_heater_history},
-    {.uri = "/api/heater/faults", .method = HTTP_GET, .handler = pd_ext_heater_faults},
+    {.uri = "/api/heater/history", .method = HTTP_GET, .handler = heater_history},
+    {.uri = "/api/heater/faults", .method = HTTP_GET, .handler = heater_faults},
 };
 
 const httpd_uri_t *pd_ext_web_routes(size_t *count)
@@ -113,7 +117,8 @@ const httpd_uri_t *pd_ext_web_routes(size_t *count)
     return s_heater_routes;
 }
 
-esp_err_t pd_ext_heater_history(httpd_req_t *req)
+/** Serves GET /api/heater/history. Static: the core reaches it only through pd_ext_web_routes(). */
+static esp_err_t heater_history(httpd_req_t *req)
 {
     static breath_history_page_t page; /* Copied page; the HTTP server runs one handler at a time. */
     cJSON *root;                       /* Document root. */
@@ -137,7 +142,8 @@ esp_err_t pd_ext_heater_history(httpd_req_t *req)
     return send_json_root(req, root);
 }
 
-esp_err_t pd_ext_heater_faults(httpd_req_t *req)
+/** Serves GET /api/heater/faults. Static: the core reaches it only through pd_ext_web_routes(). */
+static esp_err_t heater_faults(httpd_req_t *req)
 {
     static breath_faults_record_t record; /* Copied fault record; the HTTP server runs one handler at a time. */
     breath_snapshot_t snap;               /* Live latch. */

@@ -16,6 +16,8 @@
 
 /** Builds a base topic with the given suffix. */
 void pd_ha_topic(char *out, size_t len, const char *suffix);
+/** Copies the device identifier "<ha_id>_<MAC>" into out. The heater MAC is upper case. */
+void pd_ha_device_id(char *out, size_t len);
 /** Builds one component unique id. */
 void pd_ha_unique_id(char *out, size_t len, const char *capability);
 /** Compares a payload with a word after trimming spaces and ignoring case. */

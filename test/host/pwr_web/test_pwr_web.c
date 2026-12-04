@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /* Host tests for products/pwr/main/pwr_web.c: the two Panda Touch HTTP routes, the /api/command mapping, and the one
- * state projection that /api/state, Home Assistant, and the Touch status frame share.
+ * state projection that /api/state, Home Assistant, and the Touch status frame share. The route handlers are static
+ * in pwr_web.c; every route test reaches them through pd_ext_web_routes() by URI, so a missing table entry fails.
  *
  * Contract. parity-plan.md P9 and section 8 Slice C: POST /cmd reads the whole body into one zeroed 4096-byte static
  * area, passes (uint8_t)content_len as the parser's handler length, and replies with the exact stock bytes only after
@@ -112,6 +113,34 @@ static void check_wire(const httpd_req_t *req, const char *expected)
     CHECK(memcmp(req->wire, expected, len) == 0);
 }
 
+/** Calls the handler that pd_ext_web_routes() registers for uri, as the core dispatches it. */
+static esp_err_t call_route(const char *uri, httpd_req_t *req)
+{
+    size_t count = 0;                                    /* Route count. */
+    const httpd_uri_t *routes = pd_ext_web_routes(&count); /* Family routes. */
+    size_t i;                                            /* Route index. */
+
+    for (i = 0; i < count; i++) {
+        if (strcmp(routes[i].uri, uri) == 0) {
+            return routes[i].handler(req);
+        }
+    }
+    CHECK(false && "unknown test URI");
+    return ESP_FAIL;
+}
+
+/** Calls the POST /cmd handler through the family route table. */
+static esp_err_t call_cmd(httpd_req_t *req)
+{
+    return call_route("/cmd", req);
+}
+
+/** Calls the GET /get_power handler through the family route table. */
+static esp_err_t call_get_power(httpd_req_t *req)
+{
+    return call_route("/get_power", req);
+}
+
 /* ------------------------------------------------------------------------------------------------ POST /cmd */
 
 /* Contract: POST /cmd reads the entire declared body into the one zeroed staging area, forwards the full byte count,
@@ -135,7 +164,7 @@ static void test_cmd_success_wire(void)
     req.content_len = CMD_FRAME_LEN;
     req.in = CMD_FRAME;
     req.in_len = CMD_FRAME_LEN;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
+    CHECK(call_cmd(&req) == ESP_OK);
     check_wire(&req, EXPECT_OK);
     CHECK(req.hdr_count == 0);
     CHECK(req.sends == 1);
@@ -157,7 +186,7 @@ static void test_cmd_failed_wire(void)
     req.content_len = CMD_FRAME_LEN;
     req.in = CMD_FRAME;
     req.in_len = CMD_FRAME_LEN;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
+    CHECK(call_cmd(&req) == ESP_OK);
     check_wire(&req, EXPECT_FAILED);
     CHECK(req.hdr_count == 0);
 }
@@ -174,7 +203,7 @@ static void test_cmd_chunked_body(void)
     req.in = CMD_FRAME;
     req.in_len = CMD_FRAME_LEN;
     req.chunk = 2;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
+    CHECK(call_cmd(&req) == ESP_OK);
     check_wire(&req, EXPECT_OK);
     CHECK(req.in_pos == CMD_FRAME_LEN);
     CHECK(fake_frame_len == CMD_FRAME_LEN);
@@ -210,7 +239,7 @@ static void test_cmd_poll_long_payload(void)
     req.content_len = sizeof(frame);
     req.in = frame;
     req.in_len = sizeof(frame);
-    CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
+    CHECK(call_cmd(&req) == ESP_OK);
     check_wire(&req, EXPECT_OK);
     CHECK(fake_frame_len == sizeof(frame));
     CHECK(fake_tail_zero);
@@ -225,7 +254,7 @@ static void test_cmd_empty_body(void)
     fake_http_result = -1;
     req.method = HTTP_POST;
     req.content_len = 0;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
+    CHECK(call_cmd(&req) == ESP_OK);
     check_wire(&req, EXPECT_FAILED);
     CHECK(fake_frame_calls == 1);
     CHECK(fake_frame_len == 0);
@@ -242,7 +271,7 @@ static void test_cmd_truncated_parser_length(void)
     req.content_len = 5;
     req.in = CMD_FRAME;
     req.in_len = 5;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
+    CHECK(call_cmd(&req) == ESP_OK);
     check_wire(&req, EXPECT_FAILED);
     CHECK(fake_frame_len == 5);
 }
@@ -263,7 +292,7 @@ static void test_cmd_modulo256_length(void)
         req.content_len = len;
         req.in = body;
         req.in_len = len;
-        CHECK(pd_ext_touch_cmd(&req) == ESP_OK);
+        CHECK(call_cmd(&req) == ESP_OK);
         CHECK(fake_frame_calls == 1);
         CHECK(fake_frame_len == len);
         CHECK(memcmp(fake_frame_copy, CMD_FRAME, CMD_FRAME_LEN) == 0);
@@ -284,7 +313,7 @@ static void test_cmd_oversize(void)
     req.in = body;
     req.in_len = sizeof(body);
     req.chunk = 1000;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_FAIL);
+    CHECK(call_cmd(&req) == ESP_FAIL);
     check_wire(&req, EXPECT_FAILED);
     CHECK(req.in_pos == sizeof(body));
     CHECK(fake_frame_calls == 0);
@@ -302,7 +331,7 @@ static void test_cmd_timeout(void)
     req.in_len = CMD_FRAME_LEN;
     req.timeout_at = 4;
     req.chunk = 4;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_FAIL);
+    CHECK(call_cmd(&req) == ESP_FAIL);
     check_wire(&req, EXPECT_TIMEOUT);
     CHECK(req.hdr_count == 0);
     CHECK(fake_frame_calls == 0);
@@ -311,7 +340,7 @@ static void test_cmd_timeout(void)
     req.method = HTTP_POST;
     req.content_len = CMD_FRAME_LEN;
     req.timeout_at = 0;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_FAIL);
+    CHECK(call_cmd(&req) == ESP_FAIL);
     check_wire(&req, EXPECT_TIMEOUT);
 }
 
@@ -326,7 +355,7 @@ static void test_cmd_non_timeout_close(void)
     req.in = CMD_FRAME;
     req.in_len = CMD_FRAME_LEN;
     req.error_at = 0;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_FAIL);
+    CHECK(call_cmd(&req) == ESP_FAIL);
     CHECK(req.wire_len == 0);
     CHECK(req.sends == 0);
     CHECK(fake_frame_calls == 0);
@@ -337,7 +366,7 @@ static void test_cmd_non_timeout_close(void)
     req.in = CMD_FRAME;
     req.in_len = 4;
     req.chunk = 4;
-    CHECK(pd_ext_touch_cmd(&req) == ESP_FAIL);
+    CHECK(call_cmd(&req) == ESP_FAIL);
     CHECK(req.wire_len == 0);
 }
 
@@ -355,7 +384,7 @@ static void test_cmd_method_405(void)
         req.content_len = CMD_FRAME_LEN;
         req.in = CMD_FRAME;
         req.in_len = CMD_FRAME_LEN;
-        CHECK(pd_ext_touch_cmd(&req) == ESP_FAIL);
+        CHECK(call_cmd(&req) == ESP_FAIL);
         check_wire(&req, EXPECT_METHOD);
         CHECK(req.hdr_count == 0);
         CHECK(fake_frame_calls == 0);
@@ -385,7 +414,7 @@ static void test_get_wire(void)
         stub_status[i] = (uint8_t)i;
     }
     req.method = HTTP_GET;
-    CHECK(pd_ext_touch_get_power(&req) == ESP_OK);
+    CHECK(call_get_power(&req) == ESP_OK);
     head = (size_t)snprintf(expected, sizeof(expected),
                             "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 67\r\n\r\n");
     CHECK(req.wire_len == head + 67);
@@ -402,7 +431,7 @@ static void test_get_method_405(void)
 
     reset(&req);
     req.method = HTTP_POST;
-    CHECK(pd_ext_touch_get_power(&req) == ESP_FAIL);
+    CHECK(call_get_power(&req) == ESP_FAIL);
     check_wire(&req, EXPECT_METHOD);
     CHECK(fake_status_calls == 0);
 }

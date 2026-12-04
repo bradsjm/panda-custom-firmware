@@ -89,7 +89,6 @@ static void owner_reboot(void)
     s_task = NULL;          /* A new boot creates the resources again. */
     s_ready = false;
     s_ota_hold = false;
-    s_tokens = 0;
     s_emerg_pending = 0;
     s_publish = false;
     memset(&s_sr, 0, sizeof(s_sr));   /* A fresh boot: no retry, record, or energy-reset attempt is in flight. */

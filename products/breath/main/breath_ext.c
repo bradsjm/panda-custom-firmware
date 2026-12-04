@@ -147,24 +147,6 @@ bool pd_ext_settings_migrate(pd_settings_t *settings)
     return settings != NULL && breath_settings_migrate(&settings->heater);
 }
 
-void pd_ext_settings_reset(pd_settings_t *settings)
-{
-    if (settings != NULL) {
-        breath_settings_defaults(&settings->heater);
-    }
-}
-
-uint32_t pd_ext_settings_intent(const cJSON *root)
-{
-    (void)root;
-    return 0; /* The heater family has no deferred settings intent. */
-}
-
-void pd_ext_settings_applied(uint32_t intent)
-{
-    (void)intent; /* The heater family has no post-write settings work. */
-}
-
 esp_err_t pd_ext_settings_printer_ip(pd_settings_t *candidate, const char *serial, const char *ip, bool *changed)
 {
     return pd_printer_settings_printer_ip(candidate, serial, ip, changed);
@@ -205,17 +187,7 @@ void pd_ext_ha_capture(pd_ext_ha_capture_t *out, const pd_settings_t *settings)
     }
 }
 
-char *pd_ext_ha_logo_state(void)
-{
-    return NULL; /* No logo string. */
-}
-
 void pd_ext_ota(bool active)
 {
     breath_control_ota(active);
-}
-
-void pd_ext_button_short(void)
-{
-    /* No shared button task: descriptor button_gpio is -1 and the panel task reads the four buttons itself. */
 }

@@ -170,7 +170,7 @@ const char *pd_stage_text(int16_t stage, char *buf, size_t len)
 }
 
 /* ------------------------------------------------------------------------------------------
- * Shared printer state serializer. The light state document uses it; the heater document adopts it later.
+ * Shared printer state serializer. The light and heater state documents share it.
  * ---------------------------------------------------------------------------------------- */
 
 /** Adds a string member, substituting an empty string for NULL. */

@@ -244,17 +244,6 @@ const char *pd_light_mode_error(pd_source_t src, pd_mode_t mode)
  * none with printer becomes manual, and source ddp with printer or music becomes manual. Returns true
  * when s changed.
  */
-uint32_t pd_ext_settings_intent(const cJSON *root)
-{
-    (void)root;
-    return 0; /* The light family has no deferred settings intent. */
-}
-
-void pd_ext_settings_applied(uint32_t intent)
-{
-    (void)intent; /* The light family has no post-write settings work. */
-}
-
 bool pd_ext_settings_migrate(pd_settings_t *s)
 {
     if (source_connected(s->printer.source) && s->light.mode == PD_MODE_MUSIC) {

@@ -167,6 +167,18 @@ static void ha_update_base(void)
     }
 }
 
+/**
+ * Copies the device identifier "<ha_id>_<MAC>" into out. The heater MAC is upper case, matching the discovery
+ * topic and the unique ids. s_mac already carries that case.
+ */
+void pd_ha_device_id(char *out, size_t len)
+{
+    if (out == NULL || len == 0) {
+        return;
+    }
+    snprintf(out, len, "%s_%s", pd_product()->ha_id, s_mac);
+}
+
 /** Builds a base topic with the given suffix. */
 void pd_ha_topic(char *out, size_t len, const char *suffix)
 {
@@ -176,13 +188,19 @@ void pd_ha_topic(char *out, size_t len, const char *suffix)
 /** Builds the retained device discovery topic of this product. */
 static void ha_discovery_topic(char *out, size_t len)
 {
-    snprintf(out, len, "%s/%s_%s/config", HA_DISCOVERY_PREFIX, pd_product()->ha_id, s_mac);
+    char device_id[32]; /* Device identifier. */
+
+    pd_ha_device_id(device_id, sizeof(device_id));
+    snprintf(out, len, "%s/%s/config", HA_DISCOVERY_PREFIX, device_id);
 }
 
 /** Builds one component unique id. */
 void pd_ha_unique_id(char *out, size_t len, const char *capability)
 {
-    snprintf(out, len, "%s_%s_%s", pd_product()->ha_id, s_mac, capability);
+    char device_id[32]; /* Device identifier. */
+
+    pd_ha_device_id(device_id, sizeof(device_id));
+    snprintf(out, len, "%s_%s", device_id, capability);
 }
 
 /** Returns true when a topic is the base topic plus one known suffix. */
@@ -286,7 +304,12 @@ bool pd_ha_add_availability_entry(cJSON *list, const char *topic)
     return true;
 }
 
-/** Schedules the debounced settings flush and keeps the time of a pending one. */
+/**
+ * Schedules the debounced settings flush two seconds from now. Every caller is a Home Assistant command handler
+ * that runs in the publisher task, so the queue and the task exist whenever this runs: before the lazy publisher
+ * task exists there is no command source and nothing calls it, which keeps a pre-task call from scheduling a
+ * flush that a later task would write late.
+ */
 void pd_ha_defer_flush(void)
 {
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
@@ -799,7 +822,7 @@ static char *ha_build_discovery(bool removal_stubs)
     }
     pd_net_status(&net);
     pd_settings_get(&settings);
-    snprintf(device_id, sizeof(device_id), "%s_%s", pd_product()->ha_id, s_mac);
+    pd_ha_device_id(device_id, sizeof(device_id));
     pd_ha_topic(availability_topic, sizeof(availability_topic), "/availability");
 
     device = cJSON_AddObjectToObject(root, "device");

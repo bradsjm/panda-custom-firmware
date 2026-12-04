@@ -7,7 +7,6 @@
  * client. Stock state keys stay flat; new values live in the nested "heater" object (system contract 6.4 and 9).
  * Owner: Breath product, Slice G. Contract: system contract 6.4 and 9.
  */
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,18 +34,6 @@
 
 /** Log tag of the Home Assistant extension. */
 static const char *TAG = "breath_ha";
-
-/** Copies the uppercase station MAC. */
-static void mac12(char *out, size_t len)
-{
-    const char *mac = pd_net_mac_id(); /* Lowercase MAC. */
-    size_t i;                          /* Character index. */
-
-    snprintf(out, len, "%s", mac != NULL ? mac : "");
-    for (i = 0; out[i] != '\0'; i++) {
-        out[i] = (char)toupper((unsigned char)out[i]);
-    }
-}
 
 bool pd_ext_ha_state_json(cJSON *root, const pd_settings_t *settings, const pd_ext_ha_capture_t *capture,
                           const char *last_event)
@@ -311,11 +298,9 @@ static bool s_migration_ok;
 /** Builds one retired discovery topic. */
 static void retired_topic(char *out, size_t len, const char *component, const char *key)
 {
-    char mac[16];    /* Uppercase MAC. */
-    char prefix[40]; /* Unique-id prefix. */
+    char prefix[40]; /* Unique-id prefix: the device identifier with the upper-case heater MAC. */
 
-    mac12(mac, sizeof(mac));
-    snprintf(prefix, sizeof(prefix), "%s_%s", pd_product()->ha_id, mac);
+    pd_ha_device_id(prefix, sizeof(prefix));
     snprintf(out, len, "homeassistant/%s/%s/%s/config", component, prefix, key);
 }
 
