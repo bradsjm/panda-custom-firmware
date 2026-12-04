@@ -251,7 +251,7 @@ trap cleanup EXIT
 # not-confirmed path takes 2 s instead of 300 s. The product metadata is copied from the real product.
 BREPO=$(mktemp -d "$TMP/repo.XXXXXX")
 mkdir -p "$BREPO/tools" "$BREPO/products/breath" "$BREPO/dist/breath"
-cp "$ROOT"/tools/*.sh "$BREPO/tools/"
+cp "$ROOT"/tools/*.sh "$ROOT"/tools/*.py "$BREPO/tools/"
 cp -r "$ROOT/products/breath/tools" "$BREPO/products/breath/"
 cp "$ROOT/products/breath/CMakeLists.txt" "$ROOT/products/breath/product.conf" "$ROOT/products/breath/partitions.csv" \
     "$BREPO/products/breath/"

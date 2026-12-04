@@ -164,7 +164,7 @@ EMPTY='echo "[$PRODUCT$PDIR$PROJECT$VERSION$DEFAULT_HOST]"'
 new_repo() {
     local r; r=$(mktemp -d "$TMP/repo.XXXXXX")
     mkdir -p "$r/tools" "$r/products" "$r/ui" "$r/dist"
-    cp "$ROOT"/tools/*.sh "$r/tools/"
+    cp "$ROOT"/tools/*.sh "$ROOT"/tools/*.py "$r/tools/"
     echo "$r"
 }
 # Adds a made-up product: add_product <repo> <name> <project> <version> <host>.
@@ -173,41 +173,69 @@ add_product() {
     mkdir -p "$d/install"
     printf 'cmake_minimum_required(VERSION 3.16)\nset(PROJECT_VER "%s")\ninclude($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(%s)\n' \
         "$4" "$3" >"$d/CMakeLists.txt"
-    printf '# test product\nDEFAULT_HOST=%s\n' "$5" >"$d/product.conf"
+    printf '# test product\nDEFAULT_HOST=%s\nCHIP=esp32c3\n' "$5" >"$d/product.conf"
     printf 'Name,Type,SubType,Offset,Size\napp0, app, ota_0, 0x10000, 0x1000,\n' >"$d/partitions.csv"
     echo notes >"$d/install/README.txt"; printf 'x' >"$d/install/boot.bin"
 }
-# Writes an app image with the esp_app_desc_t fields the scripts read: mkimage <file> <project> <version>.
+# Writes an app image with a valid header, one segment, checksum, and appended SHA-256, plus the
+# esp_app_desc_t fields the scripts read: mkimage <file> <project> <version>. The image is for
+# ESP32-C3, accepts revisions v0.3 to v1.99, and fits every fixture app slot, so the shared checker
+# accepts it and only the wrong-project and missing-description cases refuse it.
 mkimage() {
     mkdir -p "$(dirname "$1")"
     python3 - "$@" <<'PY'
-import struct, sys
+import hashlib, struct, sys
 path, project, version = sys.argv[1:4]
-d = bytearray(0x100)
-struct.pack_into("<I", d, 0x20, 0xABCD5432)
-for off, val in ((0x30, version), (0x50, project), (0x70, "19:00:00"), (0x80, "Nov 3 2026")):
-    d[off:off + len(val)] = val.encode()
-open(path, "wb").write(d)
+payload = bytearray(191)
+struct.pack_into("<I", payload, 0, 0xABCD5432)
+for off, val in ((0x10, version), (0x30, project), (0x50, "19:00:00"), (0x60, "Nov 3 2026")):
+    payload[off:off + len(val)] = val.encode()
+head = bytearray(24)
+head[0], head[1], head[2], head[3] = 0xE9, 1, 0x02, 0x2F
+struct.pack_into("<H", head, 12, 5)
+struct.pack_into("<H", head, 15, 3)
+struct.pack_into("<H", head, 17, 199)
+head[23] = 1
+body = bytes(head) + struct.pack("<II", 0x3C000020, len(payload)) + bytes(payload)
+chk = 0xEF
+for b in payload:
+    chk ^= b
+body += bytes(224 - 1 - len(body)) + bytes([chk])
+open(path, "wb").write(body + hashlib.sha256(body).digest())
 PY
 }
 # Prints an /api/info answer: info_json <project> <version>.
 info_json() { printf '{"project":"%s","version":"%s","build":"%s","running":"app0"}' "$1" "$2" "$BUILD"; }
-# Writes an ESP32 app image with the header and app description the Jetpack install script checks.
+# Writes an ESP32 app image with a valid header, one segment, checksum, and appended SHA-256, plus the
+# esp_app_desc_t fields the Jetpack install script checks.
 # jetimage <file> <project> <version> <chip id> <minimum revision> <size in bytes>
+# Only the named chip, minimum revision, and size vary: every other header field is valid, so the
+# shared checker refuses exactly the wrong chip, the too-high minimum revision, and the oversized image.
 jetimage() {
     mkdir -p "$(dirname "$1")"
     python3 - "$@" <<'PY'
-import struct, sys
+import hashlib, struct, sys
 path, project, version, chip, minrev, size = sys.argv[1:7]
-d = bytearray(int(size))
-d[0] = 0xE9
-struct.pack_into("<H", d, 12, int(chip))
-d[14] = min(int(minrev), 255)
-struct.pack_into("<H", d, 15, int(minrev))
-struct.pack_into("<I", d, 0x20, 0xABCD5432)
-for off, val in ((0x30, version), (0x50, project), (0x70, "19:00:00"), (0x80, "Nov 3 2026")):
-    d[off:off + len(val)] = val.encode()
-open(path, "wb").write(d)
+size = int(size)
+total = (size - 32) // 16 * 16
+data = bytearray(total - 33)
+struct.pack_into("<I", data, 0, 0xABCD5432)
+for off, val in ((0x10, version), (0x30, project), (0x50, "19:00:00"), (0x60, "Nov 3 2026")):
+    data[off:off + len(val)] = val.encode()
+head = bytearray(24)
+head[0], head[1], head[2], head[3] = 0xE9, 1, 0x02, 0x2F
+struct.pack_into("<H", head, 12, int(chip))
+struct.pack_into("<H", head, 15, int(minrev))
+struct.pack_into("<H", head, 17, 199)
+head[23] = 1
+chk = 0xEF
+for b in data:
+    chk ^= b
+body = bytes(head) + struct.pack("<II", 0x3C000020, len(data)) + bytes(data)
+body += bytes(total - 1 - len(body)) + bytes([chk])
+out = body + hashlib.sha256(body).digest()
+out += bytes(size - len(out))
+open(path, "wb").write(out)
 PY
 }
 
@@ -447,7 +475,8 @@ t_nocalls "dispatcher rejections make no external call"
 # dispatcher forwarding of DEFAULT_HOST have their own tests in sections 1, 4, and 7, and a broken fallback exits before
 # any upload.
 V=$(new_repo); mkdir -p "$V/products/status"
-cp "$ROOT/products/status/CMakeLists.txt" "$ROOT/products/status/product.conf" "$V/products/status/"
+cp "$ROOT/products/status/CMakeLists.txt" "$ROOT/products/status/product.conf" "$ROOT/products/status/partitions.csv" \
+    "$V/products/status/"
 cp -r "$ROOT/products/status/tools" "$V/products/status/tools"
 VPROJECT=$(sed -nE 's/^project\(([A-Za-z0-9_]+)\)/\1/p' "$ROOT/products/status/CMakeLists.txt")
 reset
@@ -646,7 +675,8 @@ t_has "real status loads project, version, and default host" "$OUT" "status|$RPR
 # Gap: the WebSocket client is real, but the stock updater is replaced by curl stubs here, and section 12 uses a local
 # fake server. The synthetic image head is not a build output, and no test downloads the real stock release.
 JET=$(new_repo); mkdir -p "$JET/products/jetpack_v2"
-cp "$ROOT/products/jetpack_v2/CMakeLists.txt" "$ROOT/products/jetpack_v2/product.conf" "$JET/products/jetpack_v2/"
+cp "$ROOT/products/jetpack_v2/CMakeLists.txt" "$ROOT/products/jetpack_v2/product.conf" \
+    "$ROOT/products/jetpack_v2/partitions.csv" "$JET/products/jetpack_v2/"
 cp -r "$ROOT/products/jetpack_v2/tools" "$JET/products/jetpack_v2/tools"
 JPROJECT=$(sed -nE 's/^project\(([A-Za-z0-9_]+)\)/\1/p' "$ROOT/products/jetpack_v2/CMakeLists.txt")
 JIMAGE="$JET/dist/jetpack_v2/$JPROJECT.bin"

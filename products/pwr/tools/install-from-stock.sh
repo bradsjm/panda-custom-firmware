@@ -17,38 +17,27 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=tools/product.sh
 source "$HERE/tools/product.sh"
+# shellcheck source=tools/lib.sh
+source "$HERE/tools/lib.sh"
 # Sets PRODUCT, PDIR, PROJECT (the image file stem), VERSION, and DEFAULT_HOST from products/pwr/.
 product_load pwr || exit 1
 # Stock device host name or IPv4 address, with an optional port. It has no default, because this script writes a device.
 HOST="${1:-}"
 # App image written by tools/build.sh pwr.
 IMAGE="$HERE/dist/$PRODUCT/$PROJECT.bin"
-# Largest accepted image: the app slot size of the stock table (0x140000, products/pwr/partitions.csv).
-MAX_IMAGE_BYTES=1310720
 # Upload limit in seconds. The stock handler writes flash while it receives the body.
 UPLOAD_SECONDS=300
-# Script that checks the image header, size, checksums, and project.
-CHECK="$PDIR/tools/image_check.py"
 # Safe host: a host name or IPv4 address with an optional port.
 RE_HOST='^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$'
 [ -n "$HOST" ] && [ "$#" -eq 1 ] || { echo "Usage: tools/install-from-stock.sh $PRODUCT <host of the stock Panda PWR>"; exit 1; }
 [[ "$HOST" =~ $RE_HOST ]] || { echo "ERROR: '$HOST' is not a host name or IPv4 address"; exit 1; }
 [ -f "$IMAGE" ] || { echo "ERROR: $IMAGE not found. Run tools/build.sh $PRODUCT first."; exit 1; }
 
-# Identity from the image: size, project, version, and "date time". The check stops on a wrong chip, revision, flash
-# setting, size, checksum, or project, before any network call. Fields are tab-separated because the date has spaces.
-HEADER=$(python3 "$CHECK" "$IMAGE" "$PROJECT" "$MAX_IMAGE_BYTES") || { echo "$HEADER"; exit 1; }
+# Identity from the image, checked against the product metadata (chip, app slot size, project)
+# before any network call. Fields are tab-separated because the date has spaces.
+HEADER=$(python3 "$HERE/tools/image_check.py" "$IMAGE" pwr) || { echo "$HEADER"; exit 1; }
 IFS=$'\t' read -r IMG_SIZE IMG_PROJECT IMG_VERSION IMG_BUILD <<<"$HEADER"
 echo "image:  $IMG_PROJECT $IMG_VERSION, built $IMG_BUILD ($IMG_SIZE bytes)"
-
-# Reads one string field from a JSON document on stdin. Anything that is not a JSON object gives an empty field.
-json_field() { python3 -c '
-import json, sys
-try:
-    v = json.load(sys.stdin).get(sys.argv[1])
-except (ValueError, AttributeError):
-    v = None
-print(v if isinstance(v, str) else "")' "$1"; }
 
 # Tells whether a document on stdin is a stock /get_state answer: a JSON object with the string fields fw_version,
 # ap_ssid, and sta_ip. It prints only fw_version. The stock answer also holds the SoftAP password, so nothing else is printed.

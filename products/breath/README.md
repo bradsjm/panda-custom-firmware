@@ -65,7 +65,7 @@ across a restart. Faults are RAM only, and the Off path clears the latch.
 | `main/breath_settings.c/.h` | Pure + cJSON | Heater settings defaults, ranges, migration, patch, and document. |
 | `tools/install-from-stock.sh` | Script | Validate the local image, recognize stock over HTTP, upload once, poll for the boot. |
 | `tools/restore-stock.sh` | Script | Verify the pinned V1.0.4 image, require an idle heater, and restore stock once. |
-| `tools/image_check.py` | Script | Read-only C3 application-image validation. |
+| `../../tools/image_check.py` | Script | Shared read-only application-image validation for every product. |
 | `tools/stock_probe.py` | Script | Bounded, HTTP-only stock identity check. No WebSocket. |
 
 Product metadata:

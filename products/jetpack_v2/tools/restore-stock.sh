@@ -13,6 +13,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=tools/product.sh
 source "$HERE/tools/product.sh"
+# shellcheck source=tools/lib.sh
+source "$HERE/tools/lib.sh"
 # Sets PRODUCT, PDIR, PROJECT (the ESP-IDF project of this firmware), VERSION, and DEFAULT_HOST from products/jetpack_v2/.
 product_load jetpack_v2 || exit 1
 [ "$#" -le 1 ] || { echo "Usage: tools/restore-stock.sh $PRODUCT [host]"; exit 1; }
@@ -32,13 +34,6 @@ trap 'rm -f "$TMP"' EXIT
 echo "downloading the stock v1.0.0 image ..."
 curl -fsSL -m 300 -o "$TMP" "$STOCK_URL" || { echo "ERROR: cannot download $STOCK_URL"; exit 1; }
 
-# Prints the SHA-256 of a file, in lowercase. macOS has shasum and no sha256sum.
-sha256_of() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
-    else shasum -a 256 "$1" | cut -d' ' -f1
-    fi
-}
-
 # SHA-256 of the downloaded image, compared with the pinned stock hash.
 ACTUAL_SHA=$(sha256_of "$TMP")
 if [ "$ACTUAL_SHA" != "$STOCK_SHA" ]; then
@@ -46,20 +41,16 @@ if [ "$ACTUAL_SHA" != "$STOCK_SHA" ]; then
 fi
 echo "image:  stock v1.0.0 verified (sha256 ok)"
 
-# Reads one string field from an /api/info document on stdin.
-info_field() { python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
-
 # Device identity before the upload. The stock firmware has no /api/info, so it cannot answer this request.
 INFO=$(curl -fsS -m 10 "http://$HOST/api/info") || { echo "ERROR: http://$HOST/api/info did not answer. This script needs the maintenance firmware."; exit 1; }
-echo "device: $(info_field project <<<"$INFO") $(info_field version <<<"$INFO") on $(info_field running <<<"$INFO")"
-if [ "$(info_field project <<<"$INFO")" != "$PROJECT" ]; then
-    echo "ERROR: the device runs $(info_field project <<<"$INFO"), the script needs $PROJECT. Update the maintenance firmware with tools/ota.sh $PRODUCT $HOST first."; exit 1
+echo "device: $(json_field project <<<"$INFO") $(json_field version <<<"$INFO") on $(json_field running <<<"$INFO")"
+if [ "$(json_field project <<<"$INFO")" != "$PROJECT" ]; then
+    echo "ERROR: the device runs $(json_field project <<<"$INFO"), the script needs $PROJECT. Update the maintenance firmware with tools/ota.sh $PRODUCT $HOST first."; exit 1
 fi
 
 echo "uploading to http://$HOST/ota (writes the inactive app slot) ..."
 # Upload response body, then the HTTP status code on the last line. This firmware reports a real error status.
-RESPONSE=$(curl -sS -m 300 -w '\n%{http_code}' -X POST -H "OTA-Type: ota_fw" -H "Content-Type: application/octet-stream" \
-    --data-binary @"$TMP" "http://$HOST/ota") || { echo "ERROR: upload failed. Check that the device is reachable, then run this script again."; exit 1; }
+ota_post "$HOST" "$TMP" || { echo "ERROR: upload failed. Check that the device is reachable, then run this script again."; exit 1; }
 if [ "$(tail -n1 <<<"$RESPONSE")" != "200" ]; then
     echo "ERROR: upload returned HTTP $(tail -n1 <<<"$RESPONSE"): $(sed '$d' <<<"$RESPONSE")"; exit 1
 fi
