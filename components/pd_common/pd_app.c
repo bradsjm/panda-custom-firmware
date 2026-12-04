@@ -20,13 +20,6 @@
 /** Log tag of this module. */
 static const char *TAG = "ps_main";
 
-/** Settings change bits that reach the Home Assistant module. */
-#ifdef PD_FAMILY_LIGHT
-#define APP_HA_MASK (PD_CHG_DEVICE | PD_CHG_SOURCE | PD_CHG_HA)
-#else
-#define APP_HA_MASK (PD_CHG_DEVICE | PD_CHG_HA)
-#endif
-
 /** Logs a failed start of one module. The firmware keeps running without that module. */
 static void check_start(const char *name, esp_err_t err)
 {
@@ -53,9 +46,7 @@ void pd_settings_changed(uint32_t mask)
         pd_net_apply(mask);
     }
     pd_ext_apply_printer(mask);
-    if ((mask & APP_HA_MASK) != 0) {
-        pd_ha_apply(mask);
-    }
+    pd_ha_apply(mask);
     pd_ext_apply(mask);
     pd_state_touch();
 }

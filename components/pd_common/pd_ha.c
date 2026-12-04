@@ -10,6 +10,7 @@
  * publishing, settings writes, and client restarts run in the publisher task.
  */
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +98,14 @@ static char s_mac[16];
 static char s_base[48];
 /** True after pd_ha_start created the module resources. */
 static bool s_started;
+/** Settings version of the cached broker configuration. UINT32_MAX forces the first read. */
+static uint32_t s_cfg_version = UINT32_MAX;
+/** Cached ha_enabled of the last settings read. */
+static bool s_cfg_enabled;
+/** Cached non-empty ha_host of the last settings read. */
+static bool s_cfg_has_host;
+/** Cached ha_discovery of the last settings read. */
+static bool s_cfg_discovery;
 /** Requests a client stop and start with the current settings. */
 static bool s_restart;
 /** Broker work still owed in the current connection: availability, discovery or its removal, and subscriptions. */
@@ -920,12 +929,10 @@ static bool ha_subscribe_all(void)
     return ok;
 }
 
-/** Returns the current discovery setting. */
+/** Returns the cached discovery setting. The publisher task refreshes the cache in ha_sync. */
 static bool ha_discovery_enabled(void)
 {
-    pd_settings_t settings; /* Current settings. */
-    pd_settings_get(&settings);
-    return settings.ha_discovery;
+    return s_cfg_discovery;
 }
 
 /**
@@ -959,9 +966,10 @@ static uint32_t ha_run_owed(uint32_t items)
     return failed;
 }
 
-/** Creates and starts one esp-mqtt client from the given settings. */
-static esp_err_t ha_client_start(const pd_settings_t *settings)
+/** Creates and starts one esp-mqtt client from the current settings. Reads them itself when a client starts. */
+static esp_err_t ha_client_start(void)
 {
+    pd_settings_t settings;  /* Current settings. */
     char uri[96];          /* Broker URI with scheme, host, and port. */
     char client_id[32];    /* MQTT client id. */
     char will_topic[64];   /* Last-will topic. */
@@ -969,18 +977,19 @@ static esp_err_t ha_client_start(const pd_settings_t *settings)
     esp_err_t err = ESP_OK; /* Result of one client call. */
     esp_mqtt_client_config_t config = {0}; /* esp-mqtt configuration. */
 
-    port = settings->ha_port != 0 ? settings->ha_port : 1883;
-    snprintf(uri, sizeof(uri), "mqtt://%s:%u", settings->ha_host, (unsigned)port);
+    pd_settings_get(&settings);
+    port = settings.ha_port != 0 ? settings.ha_port : 1883;
+    snprintf(uri, sizeof(uri), "mqtt://%s:%u", settings.ha_host, (unsigned)port);
     snprintf(client_id, sizeof(client_id), "ps_ha_%s", s_mac);
     pd_ha_topic(will_topic, sizeof(will_topic), "/availability");
 
     config.broker.address.uri = uri;
     config.credentials.client_id = client_id;
-    if (settings->ha_user[0] != '\0') {
-        config.credentials.username = settings->ha_user;
+    if (settings.ha_user[0] != '\0') {
+        config.credentials.username = settings.ha_user;
     }
-    if (settings->ha_pass[0] != '\0') {
-        config.credentials.authentication.password = settings->ha_pass;
+    if (settings.ha_pass[0] != '\0') {
+        config.credentials.authentication.password = settings.ha_pass;
     }
     config.session.keepalive = 30;
     config.session.protocol_ver = MQTT_PROTOCOL_V_3_1_1;
@@ -1056,27 +1065,39 @@ static void ha_client_stop(void)
     pd_ext_ha_up(false);
 }
 
-/** Starts or stops the client so that it matches the current settings and network. */
+/**
+ * Starts or stops the client so that it matches the current settings and network. Reads the settings only when
+ * their version moved since the last read; the cached broker configuration then drives the client and the
+ * discovery check. Runs in the publisher task only.
+ */
 static void ha_sync(void)
 {
-    pd_settings_t settings; /* Current settings. */
+    pd_settings_t settings; /* Current settings, read only when the version moved. */
+    uint32_t version;       /* Current settings version. */
     esp_err_t err = ESP_OK; /* Result of a client start. */
     int64_t now = 0;        /* Current monotonic time. */
 
     if (s_mac[0] == '\0') {
         ha_update_base();
     }
-    pd_settings_get(&settings);
+    version = pd_settings_version();
+    if (version != s_cfg_version) {
+        pd_settings_get(&settings);
+        s_cfg_version = version;
+        s_cfg_enabled = settings.ha_enabled;
+        s_cfg_has_host = settings.ha_host[0] != '\0';
+        s_cfg_discovery = settings.ha_discovery;
+    }
     if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        s_status.enabled = settings.ha_enabled;
+        s_status.enabled = s_cfg_enabled;
         xSemaphoreGive(s_lock);
     }
-    if (!settings.ha_enabled) {
+    if (!s_cfg_enabled) {
         ha_set_error("");
         ha_client_stop();
         return;
     }
-    if (settings.ha_host[0] == '\0') {
+    if (!s_cfg_has_host) {
         ha_set_error("No broker host set");
         ha_client_stop();
         return;
@@ -1098,7 +1119,7 @@ static void ha_sync(void)
     if (now < s_start_retry_us) {
         return;
     }
-    err = ha_client_start(&settings);
+    err = ha_client_start();
     if (err != ESP_OK) {
         s_start_retry_us = now + HA_START_RETRY_US;
         ha_set_error("Broker client could not start");
@@ -1195,22 +1216,52 @@ static void pd_ha_task(void *arg)
     }
 }
 
-/** Starts the Home Assistant module and its publisher task. */
+/**
+ * Creates the inbound queue and the publisher task once. Runs from pd_ha_start or from pd_ha_apply when HA was
+ * just enabled. The task is never deleted. A failed creation only logs: the next enable applies again.
+ */
+static void ha_task_ensure(void)
+{
+    BaseType_t created; /* Result of the task creation. */
+
+    if (s_lock == NULL) {
+        return;
+    }
+    if (xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    if (s_queue == NULL) {
+        s_queue = xQueueCreate(HA_QUEUE_DEPTH, sizeof(ha_msg_t));
+        if (s_queue != NULL) {
+            created = xTaskCreate(pd_ha_task, "ps_ha", HA_TASK_STACK, NULL, HA_TASK_PRIORITY, &s_task);
+            if (created != pdPASS) {
+                vQueueDelete(s_queue);
+                s_queue = NULL;
+                s_task = NULL;
+            }
+        }
+        if (s_queue == NULL) {
+            ESP_LOGE(TAG, "cannot create the Home Assistant task");
+        } else {
+            ESP_LOGI(TAG, "Home Assistant task started");
+        }
+    }
+    xSemaphoreGive(s_lock);
+}
+
+/**
+ * Starts the Home Assistant module: the status lock and the status block. The publisher queue and task start lazily
+ * at the first time the stored setting has ha_enabled=true, so a device without HA runs no task and owns no queue.
+ */
 esp_err_t pd_ha_start(void)
 {
     pd_settings_t settings; /* Current settings. */
-    BaseType_t created = pdFAIL; /* Result of the task creation. */
+
     if (s_started) {
         return ESP_OK;
     }
     s_lock = xSemaphoreCreateMutex();
     if (s_lock == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    s_queue = xQueueCreate(HA_QUEUE_DEPTH, sizeof(ha_msg_t));
-    if (s_queue == NULL) {
-        vSemaphoreDelete(s_lock);
-        s_lock = NULL;
         return ESP_ERR_NO_MEM;
     }
     ha_update_base();
@@ -1219,13 +1270,8 @@ esp_err_t pd_ha_start(void)
         s_status.enabled = settings.ha_enabled;
         xSemaphoreGive(s_lock);
     }
-    created = xTaskCreate(pd_ha_task, "ps_ha", HA_TASK_STACK, NULL, HA_TASK_PRIORITY, &s_task);
-    if (created != pdPASS) {
-        vQueueDelete(s_queue);
-        s_queue = NULL;
-        vSemaphoreDelete(s_lock);
-        s_lock = NULL;
-        return ESP_ERR_NO_MEM;
+    if (settings.ha_enabled) {
+        ha_task_ensure();
     }
     s_started = true;
     ESP_LOGI(TAG, "Home Assistant module started");
@@ -1239,16 +1285,26 @@ size_t pd_ha_stack_high_water(void)
 }
 #endif
 
-/** Applies HA and device setting changes without blocking the caller. */
+/**
+ * Applies HA and device setting changes without blocking the caller. The publisher task starts lazily when HA was
+ * just enabled. With HA never enabled there is no publisher task and no queue.
+ */
 void pd_ha_apply(uint32_t mask)
 {
     if ((mask & HA_APPLY_MASK) == 0) {
         return;
     }
-    if ((mask & PD_CHG_HA) != 0 && s_lock != NULL &&
-        xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        s_restart = true;
-        xSemaphoreGive(s_lock);
+    if ((mask & PD_CHG_HA) != 0) {
+        pd_settings_t settings; /* Current settings. */
+
+        pd_settings_get(&settings);
+        if (settings.ha_enabled) {
+            ha_task_ensure();
+        }
+        if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+            s_restart = true;
+            xSemaphoreGive(s_lock);
+        }
     }
     /* A device or source change alters the components, so the device discovery is owed again. */
     if ((mask & HA_DISCOVERY_MASK) != 0 && s_lock != NULL &&
