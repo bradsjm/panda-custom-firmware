@@ -581,8 +581,9 @@ static void test_owner_settings_follow_syncs_usb1(void)
 
 /* Contract: an HA follow or auto_off switch commits to RAM and answers 200 while flash writes fail, because the
  * owner saves with persist=false and the debounced HA flush writes the record later; the same switch from the web
- * answers 503 PERSIST_FAILED while flash is down. Defect it catches: an HA switch path that writes flash at once,
- * which would fail while flash is down and wear NVS on every HA toggle. Why no stronger test covers it: only the
+ * answers 503 PERSIST_FAILED while flash is down, and a later RAM-only HA switch keeps that failed write's retry armed.
+ * Defects it catches: an HA switch path that writes flash at once, which would fail while flash is down and wear NVS
+ * on every HA toggle, and a RAM-only commit that cancels the settings retry as if it had reached flash. Why no stronger test covers it: only the
  * shipped owner path observes the persist flag the store receives. */
 static void test_owner_ha_switch_needs_no_flash(void)
 {
@@ -602,6 +603,10 @@ static void test_owner_ha_switch_needs_no_flash(void)
     CHECK(s_l.settings.countdown_s == 120);
     res = pwr_control_command(PWR_CMD_FOLLOW_SET, PWR_SRC_WEB, false, 0, false);
     CHECK(res.status == 503 && res.reason == PWR_REASON_PERSIST_FAILED); /* The synchronous write fails. */
+    CHECK(s_sr.state != PWR_RETRY_IDLE); /* The failed write armed the settings retry. */
+    res = pwr_control_command(PWR_CMD_AUTO_OFF_SET, PWR_SRC_HA, false, 0, false);
+    CHECK(res.status == 200);
+    CHECK(s_sr.state != PWR_RETRY_IDLE); /* The RAM-only commit reached no flash, so the retry stays armed. */
     stub_store_write_fail = false;
 }
 

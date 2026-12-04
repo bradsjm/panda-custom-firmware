@@ -35,19 +35,6 @@ bool test_bambu_enabled(void)
     return s_bambu_enabled;
 }
 
-/* Flag of the last pd_ddp_apply() call. */
-static bool s_ddp_on;
-
-bool test_ddp_on(void)
-{
-    return s_ddp_on;
-}
-
-void pd_ddp_apply(bool on)
-{
-    s_ddp_on = on;
-}
-
 /** Fake monotonic clock in microseconds; only test_clock_set moves it. */
 static int64_t s_now_us;
 

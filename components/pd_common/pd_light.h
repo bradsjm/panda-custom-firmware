@@ -195,8 +195,6 @@ const char *pd_music_palette_name(pd_music_palette_t pal);
 bool pd_music_palette_parse(const char *name, pd_music_palette_t *out);
 /** Returns the wire name of a light mode, for example "manual". */
 const char *pd_mode_name(pd_mode_t mode);
-/** Parses a light mode wire name. Returns false for an unknown name. */
-bool pd_mode_from_name(const char *name, pd_mode_t *out);
 
 /** Returns true when two profiles hold the same values. */
 static inline bool profile_equal(const pd_profile_t *a, const pd_profile_t *b)

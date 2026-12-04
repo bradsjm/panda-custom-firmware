@@ -44,6 +44,11 @@ void pd_settings_get(pd_settings_t *out) { *out = g_cfg; }
 uint32_t pd_settings_version(void) { return 1; }
 void pd_printer_get(pd_printer_snapshot_t *out) { *out = g_snap; }
 size_t pd_ddp_frame(pd_rgb_t *out, size_t max) { (void)out; (void)max; return 0; }
+
+// Calls and last flag of the DDP receiver switch, so a test can see what reload_settings() asked for.
+static int g_ddp_calls;
+static bool g_ddp_on;
+void pd_ddp_apply(bool on) { g_ddp_calls++; g_ddp_on = on; }
 void pd_audio_level(pd_audio_level_t *out) { memset(out, 0, sizeof(*out)); }
 void pd_audio_want(bool on) { (void)on; }
 int pd_fan_percent(void) { return -1; }
@@ -342,6 +347,30 @@ static void test_logo_budget(void) {
     ring_with_logo(false, 106);
 }
 
+// Contract: the light task owns the DDP receiver. A due settings reload (the boot reload and every
+// settings change) switches the receiver on for source ddp and off for any other source, and a frame
+// without a due reload leaves it alone. Defect it catches: a reload that never starts DDP after the
+// owner move out of pd_printer.c, or one that leaves it on after a change away from ddp. Why no
+// stronger test covers it: reload_settings() is static in pd_light.c, which only this suite builds.
+static void test_reload_switches_ddp(void) {
+    pd_product_set(&k_bar);
+    s_lock = xSemaphoreCreateMutex();
+
+    base_settings(&g_cfg, 25);
+    g_cfg.printer.source = PD_SRC_DDP;
+    s_reload = true;
+    reload_settings();
+    CHECK(g_ddp_calls == 1 && g_ddp_on);
+
+    reload_settings(); // No reload due: the receiver is not touched.
+    CHECK(g_ddp_calls == 1);
+
+    g_cfg.printer.source = PD_SRC_BAMBU;
+    s_reload = true;
+    reload_settings();
+    CHECK(g_ddp_calls == 2 && !g_ddp_on);
+}
+
 int main(void) {
     int failed = 0;
 
@@ -349,6 +378,7 @@ int main(void) {
     failed += run("output mapping", test_output_mapping);
     failed += run("main scale", test_main_scale);
     failed += run("logo budget", test_logo_budget);
+    failed += run("reload switches ddp", test_reload_switches_ddp);
     if (failed) {
         printf("%d light test(s) failed\n", failed);
         return 1;

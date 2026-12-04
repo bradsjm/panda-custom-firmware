@@ -144,8 +144,9 @@ static void test_music_brightness_writes_master(void)
 
 // Contract: with a Bambu source, the mode command music is refused by the light mutator: the store seam runs the
 // mutator and the mutator returns false, so the record keeps its printer mode. The same command on a source that
-// allows music is accepted, so the refusal comes from the source rule. Defect: the handler accepts a pair that the
-// source refuses, or writes the mode around the store.
+// allows music is accepted, so the refusal comes from the source rule. The mode payload matches like every other HA
+// payload: case and surrounding whitespace do not matter. Defect: the handler accepts a pair that the source refuses,
+// writes the mode around the store, or matches the mode name exactly while the other HA commands do not.
 static void test_mode_refused_keeps_record(void)
 {
     pd_settings_t before = printer_record();
@@ -160,7 +161,7 @@ static void test_mode_refused_keeps_record(void)
     before = music_record(50, 80);
     before.light.mode = PD_MODE_MANUAL;
     test_settings_set(&before);
-    after = send_command("/mode/set", "music");
+    after = send_command("/mode/set", " Music\n");
     CHECK(test_update_ran() && test_update_accepted());
     CHECK(after.light.mode == PD_MODE_MUSIC);
 }

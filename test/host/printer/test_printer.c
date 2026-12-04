@@ -764,11 +764,10 @@ static void test_ha_link(void)
     CHECK(snap.link == PD_LINK_LIVE);
 }
 
-/* Test justification. Contract: the printer link rule and the DDP ownership rule: ddp is not a printer
- * source, its link is off, the adapters and HA input do not run, and the printer owner never switches the
- * receiver (the light settings reload owns it). Defect that fails the test: the source change leaves a
- * connecting or waiting link, an HA snapshot or an HA client flag moves the link, a full report request goes
- * to a printer, the printer owner switches the receiver at the source change, or the Bambu adapter stays on.
+/* Test justification. Contract: the printer link rule for ddp: ddp is not a printer source, its link is off,
+ * and the adapters and HA input do not run (the light suite covers the receiver switch). Defect that fails the
+ * test: the source change leaves a connecting or waiting link, an HA snapshot or an HA client flag moves the
+ * link, a full report request goes to a printer, or the Bambu adapter stays on.
  * No stronger test: the settings tests cover only the stored source, and the other link tests in this file set
  * only bambu and ha. */
 static void test_ddp_source(void)
@@ -778,7 +777,7 @@ static void test_ddp_source(void)
     pd_printer_snapshot_t snap;
     size_t n;
 
-    /* Start from a live HA link, whatever the previous case left: the receiver is off. */
+    /* Start from a live HA link, whatever the previous case left. */
     link_reset();
     link_settings(&cfg, PD_SRC_HA);
     test_settings_set(&cfg);
@@ -790,16 +789,14 @@ static void test_ddp_source(void)
     free(doc);
     pd_printer_get(&snap);
     CHECK(snap.source == PD_SRC_HA && snap.link == PD_LINK_LIVE);
-    CHECK(!test_ddp_on());
 
-    /* A source change to ddp ends the printer link and stops the adapters, and leaves the receiver alone. */
+    /* A source change to ddp ends the printer link and stops the adapters. */
     link_settings(&cfg, PD_SRC_DDP);
     test_settings_set(&cfg);
     pd_printer_apply(PD_CHG_SOURCE);
     test_printer_ticks(1);
     pd_printer_get(&snap);
     CHECK(snap.source == PD_SRC_DDP && snap.link == PD_LINK_OFF);
-    CHECK(!test_ddp_on());
     CHECK(!test_bambu_enabled());
 
     /* An HA client coming up does not move the link, and an HA snapshot changes nothing. */
@@ -815,12 +812,11 @@ static void test_ddp_source(void)
     /* A full report request is refused, as with none. */
     CHECK(pd_printer_request_full() == ESP_ERR_INVALID_STATE);
 
-    /* A source change back to a printer source leaves the receiver alone too. */
+    /* A source change back to a printer source waits for HA input again. */
     link_settings(&cfg, PD_SRC_HA);
     test_settings_set(&cfg);
     pd_printer_apply(PD_CHG_SOURCE);
     test_printer_ticks(1);
-    CHECK(!test_ddp_on());
     pd_printer_get(&snap);
     CHECK(snap.source == PD_SRC_HA && snap.link == PD_LINK_WAITING);
 }

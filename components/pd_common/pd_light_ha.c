@@ -582,13 +582,21 @@ static bool ha_cmd_logo_speed(const char *payload)
 static bool ha_cmd_mode(const char *payload)
 {
     ha_mode_req_t req; /* Parsed request. */
+    int mode;          /* Candidate mode, matched like every other HA payload (trimmed, any case). */
+    bool found = false; /* True when the payload names a mode. */
 
     if (pd_product()->audio == NULL) {
         /* Without audio there is no music mode and no Mode select. */
         ESP_LOGI(TAG, "Mode command ignored: this product has no music mode");
         return false;
     }
-    if (!pd_mode_from_name(payload, &req.mode)) {
+    for (mode = PD_MODE_PRINTER; mode <= PD_MODE_MUSIC && !found; mode++) {
+        if (pd_ha_text_equals(payload, pd_mode_name((pd_mode_t)mode))) {
+            req.mode = (pd_mode_t)mode;
+            found = true;
+        }
+    }
+    if (!found) {
         ESP_LOGD(TAG, "Mode command ignored: invalid value");
         return false;
     }

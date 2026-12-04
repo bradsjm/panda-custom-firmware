@@ -625,8 +625,11 @@ static void apply_fx(const pwr_effects_t *fx, int64_t now)
         /* HA switches commit to RAM only; the debounced HA flush writes the record later. */
         s_settings_save_ok = save_settings(&fx->settings, fx->settings_kind, fx->settings_persist);
         if (s_settings_save_ok) {
-            /* A successful save wrote the whole record, so an earlier failure is durable too. */
-            (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_CLEAR, true, now);
+            if (fx->settings_persist) {
+                /* A successful flash save wrote the whole record, so an earlier failure is durable too. A RAM-only
+                 * commit reaches no flash, so it keeps an armed retry. */
+                (void)pwr_retry_next(&s_sr, PWR_RETRY_EV_CLEAR, true, now);
+            }
         } else {
             /* A failed save keeps the accepted value in RAM, because the outputs already follow it: the store takes it
              * and marks the record dirty, so a later sparse save builds on it and the retry writes it. */

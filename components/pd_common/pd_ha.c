@@ -1286,6 +1286,27 @@ size_t pd_ha_stack_high_water(void)
 #endif
 
 /**
+ * Returns the stored HA enable flag. The settings copy is a short heap block, so it never sits on the small measured
+ * stack of the writer task that runs pd_ha_apply (button, owner, and httpd tasks), and no lock is held while the
+ * settings module is called. It runs only on an HA settings change. Without memory it reports true, so the task
+ * still starts and checks the flag itself.
+ */
+static bool ha_stored_enabled(void)
+{
+    /* Settings copy for one read. */
+    pd_settings_t *cfg = malloc(sizeof(*cfg));
+    /* Stored enable flag. */
+    bool enabled = true;
+
+    if (cfg != NULL) {
+        pd_settings_get(cfg);
+        enabled = cfg->ha_enabled;
+        free(cfg);
+    }
+    return enabled;
+}
+
+/**
  * Applies HA and device setting changes without blocking the caller. The publisher task starts lazily when HA was
  * just enabled. With HA never enabled there is no publisher task and no queue.
  */
@@ -1295,10 +1316,7 @@ void pd_ha_apply(uint32_t mask)
         return;
     }
     if ((mask & PD_CHG_HA) != 0) {
-        pd_settings_t settings; /* Current settings. */
-
-        pd_settings_get(&settings);
-        if (settings.ha_enabled) {
+        if (ha_stored_enabled()) {
             ha_task_ensure();
         }
         if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {

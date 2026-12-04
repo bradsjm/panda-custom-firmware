@@ -125,14 +125,3 @@ const char *pd_mode_name(pd_mode_t mode)
 {
     return ((unsigned)mode < 3) ? s_mode_names[mode] : "manual";
 }
-
-bool pd_mode_from_name(const char *name, pd_mode_t *out)
-{
-    int idx = name_index(s_mode_names, 3, name); /* Table index or -1. */
-
-    if (idx < 0 || out == NULL) {
-        return false;
-    }
-    *out = (pd_mode_t)idx;
-    return true;
-}
