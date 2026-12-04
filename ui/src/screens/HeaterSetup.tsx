@@ -10,9 +10,9 @@ import { deviceCfg, deviceState, heaterCfg, heaterState } from '../store';
 import { saveCfg } from '../api/http';
 import { flame, info as infoIc, printer, wifi } from '../icons';
 import { linkWord } from '../lib/conn';
-import { HeaterBind } from '../parts/HeaterBind';
 import { HostLink } from '../parts/HostLink';
 import { Icon } from '../parts/Icon';
+import { PrinterBind } from '../parts/PrinterBind';
 import {
   SetupWizard, SumRow, linkResultTone, setupGo, wifiResult, type SumResult, type WizardNav, type WizardStep,
 } from '../parts/SetupWizard';
@@ -86,7 +86,8 @@ export function HeaterSetup(): JSX.Element | null {
       heading: { title: t('su3_title'), lead: t('hsu_pr_lead') },
       body: (
         <>
-          <HeaterBind onLive={() => (prLive.value = true)} />
+          {/* Connect is the primary action until the printer step is complete. Then Next takes the weight. */}
+          <PrinterBind primary={!prOk} nextId="hsNext" onLive={() => (prLive.value = true)} codeHint={t('hp_bind_relay_h')} />
         </>
       ),
     },

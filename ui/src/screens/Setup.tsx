@@ -4,20 +4,18 @@
  * frame, the language and Wi-Fi steps, and the navigation row; this file supplies the printer source step, the done step, and
  * their navigation rules. */
 import type { JSX } from 'preact';
-import { signal, type Signal } from '@preact/signals';
+import { signal } from '@preact/signals';
 import { useEffect } from 'preact/hooks';
 import { t } from '../i18n';
 import { SETUP_STEPS as STEPS, bound, cfg, setupStep, st } from '../store';
-import { cmd, get, saveCfg } from '../api/http';
-import {
-  lightbulb, loaderCircle, pencil, printer, radioReceiver, refreshCw, search, wifi,
-} from '../icons';
+import { saveCfg } from '../api/http';
+import { lightbulb, printer, radioReceiver, wifi } from '../icons';
 import { Icon } from '../parts/Icon';
 import { Checks } from '../parts/Note';
-import { PrinterAddress, ipError } from '../parts/PrinterAddress';
 import {
   SetupWizard, SumRow, linkResultTone, setupGo, wifiResult, type SumResult, type WizardNav, type WizardStep,
 } from '../parts/SetupWizard';
+import { PrinterBind, bindBusy, bindLive, bindOpen, bindRefused } from '../parts/PrinterBind';
 import { SourcePicker } from '../parts/SourcePicker';
 import { HostLink } from '../parts/HostLink';
 import { joinFormOpen } from '../parts/WifiPicker';
@@ -27,50 +25,17 @@ import { checkHa } from '../lib/haCheck';
 import { connText, linkWord } from '../lib/conn';
 import { haErrText } from '../lib/fwError';
 import { BrokerFields, ConnectRow, brokerFail, brokerVals, waitUntil, type BrokerErr, type Line, type Wait } from '../parts/HaBroker';
-import { modelName } from '../lib/format';
 import { toast } from '../parts/Toast';
-import type { FoundPrinter, PrinterScan, Source } from '../api/types';
+import type { Source } from '../api/types';
 
-/* The setup state that must live while the user is on another tab. */
+/* The setup state that must live while the user is on another tab. The bind form keeps its own state (parts/PrinterBind.tsx). */
 const suSrc = signal<Source | ''>('');
-const suFound = signal<FoundPrinter[] | null>(null);
-const suPicked = signal<FoundPrinter | null>(null);
 const suHaSaved = signal(false);
-const suScanning = signal(false);
-/* True once the user picked a printer or asked for the manual fields. */
-const suBindOpen = signal(false);
-/* True while the bind or broker form waits for the device. */
-const suBindBusy = signal(false);
 const suNextBusy = signal(false);
 /* The step 4 finish button that saves: status, lights, or an empty string. Only that button shows the saving text. */
 const suFinishTo = signal<'' | 'status' | 'lights'>('');
-/* The bind wait deadline in seconds: the wait polls the link once a second this many times. */
-const BIND_S = 20;
-/* The whole seconds of the running bind wait, or null outside it. The counter beside the bind status line shows it. */
-const suBindSec = signal<number | null>(null);
-/* The typed bind-form values and their inline errors. */
-const suName = signal('');
-const suSn = signal('');
-const suCode = signal('');
-const suSnErr = signal('');
-const suCodeErr = signal('');
-const suBindMsg = signal<{ text: string; tone: '' | 'ok' | 'bad' }>({ text: '', tone: '' });
-/* True after a bind wait ended without a refused code. The status line then follows the link: live, refused, or the wait result. */
-const suBindDone = signal(false);
-/* True after the printer refused the saved access code in a bind wait. The saved code is then the refused one, so an empty code
- * field cannot keep it. A bind wait with a new code that ends without a refusal clears it, and a refusal of that code keeps it set,
- * so the field shows no keep hint during the wait either. */
-const suCodeRefused = signal(false);
-/* True after a bind saved a new access code that no live link has proven yet, as during and after the first Connect. The saved code
- * then is only the typed one, so an empty code field cannot keep it and the field shows no keep hint. A live link of the bound printer
- * clears it. A code that was in the settings before this page session counts as proven. */
-const suCodeNew = signal(false);
 /* True while the Other data sources disclosure of step 3 is open. It follows the picked source, and the user can toggle it. */
 const suMoreOpen = signal(false);
-/* The bind-form address, which starts automatic. */
-const suAuto = signal(true);
-const suIp = signal('');
-const suIpErr = signal('');
 /* True while the broker form waits for the device. */
 const suHaBusy = signal(false);
 /* The broker status line. */
@@ -84,22 +49,6 @@ const HA_STAT_S = 20;
 const suHaWait = signal<Wait | null>(null);
 /* The finish error line. */
 const suFinishMsg = signal('');
-/* The printer settings that the bind form saves. */
-interface BindPrinter {
-  name: string;
-  serial: string;
-  ip: string;
-  model: string;
-  auto_address: boolean;
-  access_code?: string;
-}
-
-/* Shows a field error and returns true when there is one. The input gets the focus. */
-function fieldErr(msg: string, sig: Signal<string>, id: string): boolean {
-  sig.value = msg;
-  if (msg) document.getElementById(id)?.focus();
-  return !!msg;
-}
 
 /* Sets the picked source and moves the focus to the first field of its pane after the next render. A source that the page
  * restores on its own sets no focus and scrolls nowhere. */
@@ -111,26 +60,6 @@ function pickSrc(v: Source): void {
     const fields = document.querySelector(`[data-src-pane="${v}"]:not([hidden])`)?.querySelectorAll<HTMLElement>('input, button') ?? [];
     Array.from(fields).find(el => el.getClientRects().length > 0)?.focus();
   });
-}
-
-/* Searches for printers with SSDP and lists them. */
-async function findPrinters(): Promise<void> {
-  /* j: the search answer. */
-  let j: PrinterScan | null = null;
-  suScanning.value = true;
-  suFound.value = null;
-  try {
-    await cmd('printer_scan');
-    for (let i = 0; i < 15; i++) {
-      await new Promise(r => setTimeout(r, 1000));
-      j = await get<PrinterScan>('/api/printers');
-      if (!j.busy) break;
-    }
-  } catch (e) {
-    toast((e as Error).message);
-  }
-  suScanning.value = false;
-  suFound.value = (j && j.printers) || [];
 }
 
 /* The setup page. */
@@ -146,23 +75,6 @@ export function Setup(): JSX.Element | null {
   useEffect(() => {
     suMoreOpen.value = suSrc.value === 'ddp' || suSrc.value === 'none';
   }, [suSrc.value]);
-  /* Searches for printers as soon as the printed-data step shows the direct source. */
-  useEffect(() => {
-    if (step !== 3) return;
-    if (suSrc.value === 'bambu' && !suFound.value && !suScanning.value) findPrinters();
-  }, [suSrc.value, step]);
-  useEffect(() => {
-    if (!suBindOpen.value) return;
-    document.getElementById(suPicked.value ? 'bCode' : 'bName')?.focus();
-  }, [suBindOpen.value, suPicked.value]);
-  /* A live link of the bound printer outside a bind wait proves the saved access code. A bind wait sets the result itself, because an
-   * old live link can last into the wait. */
-  useEffect(() => {
-    if (!c || !s || suBindBusy.value || !suCodeNew.value) return;
-    /* pr: the printer state. */
-    const pr = s.printer;
-    if (c.source === 'bambu' && bound.value && pr.link === 'live' && (!pr.serial || pr.serial === c.printer.serial)) suCodeNew.value = false;
-  }, [st.value, cfg.value, bound.value, suBindBusy.value, suCodeNew.value]);
   if (!c || !s) return null;
   /* haDr: the draft of the broker fields. */
   const haDr = useDraft('suHa', brokerVals(c));
@@ -173,13 +85,13 @@ export function Setup(): JSX.Element | null {
   const wifiOk = wifiRow.tone === 'ok';
   /* P: the printer state; live: the saved Bambu source has a live link to the bound printer. */
   const P = s.printer;
-  const live = c.source === 'bambu' && bound.value && P.link === 'live' && (!P.serial || P.serial === c.printer.serial);
+  const live = bindLive.value;
   /* ok3: step 3 is complete. None and the DDP receiver need no printer. The Bambu source needs a live link and no running bind. */
   const ok3 = suSrc.value === 'none' || suSrc.value === 'ddp'
-    || (suSrc.value === 'bambu' && live && !suBindBusy.value)
+    || (suSrc.value === 'bambu' && live && !bindBusy.value)
     || (suSrc.value === 'ha' && (suHaSaved.value || (c.source === 'ha' && c.ha.enabled)));
   /* noLink: the saved Bambu printer has no live link, so step 3 offers to continue without a connection. */
-  const noLink = suSrc.value === 'bambu' && c.source === 'bambu' && bound.value && !live && !suBindBusy.value;
+  const noLink = suSrc.value === 'bambu' && c.source === 'bambu' && bound.value && !live && !bindBusy.value;
   /* magenta: the saved Bambu printer link is offline, refused, or stale, so the bar shows the magenta problem light.
    * A connecting or waiting link shows the dim blue light, as in pd_light.c. */
   const magenta = c.source === 'bambu' && bound.value && (P.link === 'offline' || P.link === 'auth_failed' || P.link === 'stale');
@@ -188,30 +100,16 @@ export function Setup(): JSX.Element | null {
   const magentaHint = magenta
     ? <p class="hint" style={{ 'margin-top': '12px' }}>{t('su_magenta_h')}</p>
     : null;
-  /* bindMsg: the bind status line. After a bind it follows the link, so a wait result turns into the live or refused result later. */
-  const bindMsg = suBindDone.value && !suBindBusy.value && suSrc.value === 'bambu'
-    ? (live ? { text: t('pr_ok', c.printer.name || c.printer.serial), tone: 'ok' as const }
-      : P.link === 'auth_failed' ? { text: t('code_refused'), tone: 'bad' as const }
-        : { text: t('pr_wait'), tone: '' as const })
-    : suBindMsg.value;
   /* name: the printer name for the summary. */
   const name = c.printer.name || t('your_printer');
   /* refused: the printer refused the saved access code, in a bind wait or on the saved Bambu link. */
-  const refused = suCodeRefused.value || (c.source === 'bambu' && P.link === 'auth_failed');
+  const refused = bindRefused.value;
   /* refusedStop: the saved printer has no live link because it refused the access code, so the closed bind form shows the What to
    * check list. */
   const refusedStop = noLink && refused;
-  /* codeKeep: the bind form targets the saved printer, which has a saved access code that was in the settings before this page session
-   * or that a live link proved, and that was not refused. An empty code field then keeps that code. During and after the first Connect,
-   * and after a refusal, the field shows no Saved placeholder and no keep hint. The submit uses the same rule. */
-  const codeKeep = !refused && !suCodeNew.value && c.printer.access_code_set
-    && (suPicked.value ? suPicked.value.serial : suSn.value.trim().toUpperCase()) === c.printer.serial;
-  /* inForm: the bind form shows and no bind runs, so the magenta hint and the refusal checks sit in the form. */
-  const inForm = suSrc.value === 'bambu' && suBindOpen.value && !suBindBusy.value;
-  /* errHere: the code error line shows the refusal, so the help sits under the access code field; otherwise it sits under the status line. */
-  const errHere = inForm && refused && !!suCodeErr.value;
-  /* bindHelp: the magenta hint and, after a refusal, the What to check disclosure, or null when neither applies. */
-  const bindHelp = inForm && (magenta || refused)
+  /* bindHelp: in the open bind form outside a bind wait, the magenta hint and, after a refusal, the What to check disclosure, or null
+   * when neither applies. */
+  const bindHelp = bindOpen.value && !bindBusy.value && (magenta || refused)
     ? (
       <>
         {magenta ? <p class="hint" id="bindMagenta" style={{ padding: '0 16px 8px' }}>{t('su_magenta_h')}</p> : null}
@@ -263,23 +161,6 @@ export function Setup(): JSX.Element | null {
     }
     suNextBusy.value = false;
     suFinishTo.value = '';
-  };
-  /* pick: selects a search result, or the manual fields for null. */
-  const pick = (i: number | null): void => {
-    suPicked.value = i === null ? null : suFound.value?.[i] ?? null;
-    suBindOpen.value = true;
-    suBindMsg.value = { text: '', tone: '' };
-    suBindDone.value = false;
-    suCodeErr.value = '';
-    if (suPicked.value) {
-      suCode.value = '';
-    } else {
-      suName.value = c.printer.name;
-      suSn.value = c.printer.serial;
-      suAuto.value = c.printer.auto_address;
-      suIp.value = c.printer.auto_address ? '' : c.printer.ip;
-      suIpErr.value = '';
-    }
   };
   /* nav: the navigation of one setup step. The light rules: step 2 offers Continue without Wi-Fi and hides Next without the
    * configured network, step 3 offers Continue without a connection while the saved printer has no live link and saves the source
@@ -368,199 +249,12 @@ export function Setup(): JSX.Element | null {
           </fieldset>
           <div data-src-pane="bambu" hidden={suSrc.value !== 'bambu'}>
             <p class="sub">{t('su_found')}</p>
-            <div class="panel" id="found">
-              {suScanning.value
-                ? <div class="row"><Icon i={loaderCircle} spin /><span class="grow">{t('pr_scanning')}<small>{t('pr_scanning_h')}</small></span></div>
-                : (
-                  <>
-                    {(suFound.value ?? []).length === 0
-                      ? <div class="row"><Icon i={search} /><span class="grow">{t('pr_none_found')}<small>{t('pr_none_found_h')}</small></span></div>
-                      : null}
-                    {(suFound.value ?? []).map((p, i) => (
-                      <button key={i} type="button" class="choice" aria-pressed={suPicked.value === p} onClick={() => pick(i)}>
-                        <Icon i={printer} />
-                        {/* The model shows by its product name, such as P1S, not the reported code. */}
-                        <span class="grow"><b>{p.name || p.serial}</b><small class="mono">{[modelName(p.model), p.ip, p.serial].filter(Boolean).join(' · ')}</small></span>
-                      </button>
-                    ))}
-                    <button type="button" class="choice" aria-pressed={suBindOpen.value && !suPicked.value} onClick={() => pick(null)}>
-                      <Icon i={pencil} /><span class="grow">{t('pr_manual')}</span>
-                    </button>
-                    <button type="button" class="choice" onClick={() => findPrinters()}>
-                      <Icon i={refreshCw} /><span class="grow">{t('scan_again')}</span>
-                    </button>
-                  </>
-                )}
-            </div>
-            <form
-              class="panel"
-              id="bindForm"
-              style={{ 'margin-top': '12px' }}
-              noValidate
-              hidden={!suBindOpen.value}
-              onSubmit={async e => {
-                e.preventDefault();
-                /* manual: the details are typed; code: the access code; p: the printer settings to save. */
-                const manual = !suPicked.value;
-                const code = suCode.value.trim();
-                let p: BindPrinter;
-                if (manual) {
-                  /* sn: the serial number. */
-                  const sn = suSn.value.trim().toUpperCase();
-                  if (fieldErr(/^[A-Z0-9]{6,20}$/.test(sn) ? '' : t('sn_bad'), suSnErr, 'bSn')) return;
-                  if (fieldErr(ipError(suIp.value, suAuto.value), suIpErr, 'bIp')) return;
-                  p = { name: suName.value.trim() || sn, serial: sn, ip: suAuto.value ? '' : suIp.value.trim(), model: sn === c.printer.serial ? c.printer.model : '', auto_address: suAuto.value };
-                } else {
-                  p = { name: suPicked.value!.name || suPicked.value!.serial, serial: suPicked.value!.serial, ip: suPicked.value!.ip, model: suPicked.value!.model || '', auto_address: true };
-                }
-                /* keep: the stored code stays for the same printer, unless the printer refused it. Then an empty field asks for the code. */
-                const keep = !code && !refused && !suCodeNew.value && c.printer.access_code_set && p.serial === c.printer.serial;
-                if (!keep && fieldErr(code.length === 8 ? '' : t('code_len'), suCodeErr, 'bCode')) return;
-                suCodeErr.value = '';
-                if (code) p.access_code = code;
-                suBindBusy.value = true;
-                suBindDone.value = false;
-                /* codeNew0: the proof flag before this bind. A typed code sets it before the save, so the settings reload of the save
-                 * shows no keep hint for the unproven code, and a failed save restores it. */
-                const codeNew0 = suCodeNew.value;
-                if (code) suCodeNew.value = true;
-                try {
-                  await saveCfg({ source: 'bambu', printer: p });
-                } catch (err) {
-                  suBindBusy.value = false;
-                  suCodeNew.value = codeNew0;
-                  suBindMsg.value = { text: (err as Error).message, tone: 'bad' };
-                  return;
-                }
-                suBindMsg.value = { text: t('pr_connecting', p.name), tone: '' };
-                /* r: the result of waiting: "live", "auth", or "" after the timeout. */
-                let r = '';
-                suBindSec.value = 0;
-                for (let i = 0; i < BIND_S && !r; i++) {
-                  await new Promise(done => setTimeout(done, 1000));
-                  suBindSec.value = i + 1;
-                  if (st.value?.printer.link === 'auth_failed') r = 'auth';
-                  else if (st.value?.printer.link === 'live' && (!st.value?.printer.serial || st.value.printer.serial === p.serial)) r = 'live';
-                }
-                suBindSec.value = null;
-                suBindBusy.value = false;
-                if (r === 'auth') {
-                  suBindMsg.value = { text: '', tone: '' };
-                  suCodeRefused.value = true;
-                  /* The disabled Connect button lost the focus, so the code field takes it with the error. */
-                  fieldErr(t('code_refused'), suCodeErr, 'bCode');
-                  return;
-                }
-                /* A live link proves the saved code, and a new code that the wait did not refuse is no longer the refused one.
-                 * The flag stays set during the wait, so a retry after a refusal shows no keep hint. */
-                if (r === 'live' || code) suCodeRefused.value = false;
-                /* A live link proves the saved code, so a later Connect may keep it with an empty field. */
-                if (r === 'live') suCodeNew.value = false;
-                /* The status line follows the link from now on. A wait without a live link is no success and offers no Next. */
-                suBindMsg.value = { text: '', tone: '' };
-                suBindDone.value = true;
-                /* The disabled Connect button lost the focus. After the next render it moves to Next on a live link, else back to Connect. */
-                requestAnimationFrame(() => document.getElementById(r === 'live' ? 'suNext' : 'bindGo')?.focus());
-              }}
-            >
-              <div class="row" id="bPicked" hidden={!suPicked.value}>
-                {suPicked.value
-                  ? (
-                    <>
-                      <Icon i={printer} />
-                      {/* The model shows by its product name, as in the found list. */}
-                      <div class="grow"><b>{suPicked.value.name || suPicked.value.serial}</b><small class="mono">{[modelName(suPicked.value.model), suPicked.value.ip].filter(Boolean).join(' · ')}</small></div>
-                    </>
-                  )
-                  : null}
-              </div>
-              <div id="manual" hidden={!!suPicked.value}>
-                <label class="field">
-                  <span>{t('pr_name')}</span>
-                  <input type="text" id="bName" autoComplete="off" maxLength={40} value={suName.value} onInput={e => (suName.value = e.currentTarget.value)} />
-                </label>
-                {/* The label element holds only the field name; the error sits outside it and describes the field. */}
-                <div class="field" style={{ 'border-top': '1px solid var(--line)' }}>
-                  <label class="lbl" for="bSn">{t('pr_serial')}</label>
-                  <input
-                    type="text"
-                    id="bSn"
-                    class="mono"
-                    autoComplete="off"
-                    maxLength={20}
-                    placeholder={t('pr_serial_ph')}
-                    aria-describedby="bSnE"
-                    aria-invalid={suSnErr.value ? 'true' : undefined}
-                    value={suSn.value}
-                    onInput={e => {
-                      suSn.value = e.currentTarget.value;
-                      suSnErr.value = '';
-                    }}
-                  />
-                  <small class="msg bad" id="bSnE" role="alert">{suSnErr.value}</small>
-                </div>
-                <div id="bAddr">
-                  <PrinterAddress
-                    id="b"
-                    auto={suAuto.value}
-                    onAuto={v => {
-                      suAuto.value = v;
-                      suIpErr.value = '';
-                    }}
-                    ip={suIp.value}
-                    onIp={v => {
-                      suIp.value = v;
-                      suIpErr.value = '';
-                    }}
-                    error={suIpErr.value}
-                  />
-                </div>
-              </div>
-              {/* The label element holds only the field name; the hints and the error sit outside it and describe the field. */}
-              <div class="field" style={{ 'border-top': '1px solid var(--line)' }}>
-                <label class="lbl" for="bCode">{t('code')}</label>
-                <input
-                  type="text"
-                  id="bCode"
-                  class="mono"
-                  maxLength={8}
-                  autoComplete="off"
-                  placeholder={codeKeep ? t('pw_keep') : t('code_ph')}
-                  aria-describedby={codeKeep ? 'codeHelp codeKeep codeErr' : 'codeHelp codeErr'}
-                  aria-invalid={suCodeErr.value ? 'true' : undefined}
-                  value={suCode.value}
-                  onInput={e => {
-                    suCode.value = e.currentTarget.value;
-                    /* A typed code clears a length error. A refusal stays until the next Connect, because it states what the printer answered and places the help. */
-                    if (!suCodeRefused.value) suCodeErr.value = '';
-                  }}
-                />
-                <small class="hint" id="codeHelp" style={{ 'margin-top': '6px' }}>{t('code_help')}</small>
-                {/* The short Saved placeholder needs this hint, which tells that an empty field keeps the saved access code. */}
-                {codeKeep ? <small class="hint" id="codeKeep">{t('code_keep_h')}</small> : null}
-                <small id="codeErr" class="msg bad" role="alert">{suCodeErr.value}</small>
-              </div>
-              {errHere ? bindHelp : null}
-              <div class="btns">
-                {/* Connect is the primary action until the link is live. Then Next takes the weight. */}
-                <button class={`btn${ok3 ? '' : ' primary'}`} type="submit" id="bindGo" disabled={suBindBusy.value}>
-                  {suBindBusy.value ? <Icon i={loaderCircle} spin /> : null}
-                  <span>{suBindBusy.value ? t('connecting') : t('connect')}</span>
-                </button>
-                {/* The status region speaks the wait start with its static time limit, then the result. The counter sits outside it. */}
-                <span class={`msg${bindMsg.tone ? ' ' + bindMsg.tone : ''}`} id="bindMsg" role="status">
-                  {bindMsg.text}
-                  {suBindSec.value !== null ? <span class="vh"> {t('wait_limit', BIND_S)}</span> : null}
-                </span>
-                {/* The elapsed seconds of the bind wait against its deadline. It is aria-hidden, so the count is not announced. */}
-                {suBindSec.value !== null ? <span class="msg secs" id="bindSecs" aria-hidden="true">{t('wait_secs', suBindSec.value, BIND_S)}</span> : null}
-              </div>
-              {errHere ? null : bindHelp}
-            </form>
+            {/* The bind form mounts with the direct source, so its first search starts when the user picks that source. */}
+            {suSrc.value === 'bambu' ? <PrinterBind primary={!ok3} nextId="suNext" help={bindHelp} /> : null}
             {/* With the bind form closed, the magenta hint sits under the found printers. After a refusal, a panel with the checks
               * follows it. */}
-            {suBindOpen.value ? null : magentaHint}
-            {!suBindOpen.value && refusedStop
+            {bindOpen.value ? null : magentaHint}
+            {!bindOpen.value && refusedStop
               ? (
                 <div class="panel" id="suRefused" style={{ 'margin-top': '12px' }}>
                   <Checks items={[t('chk_code_new'), t('chk_lan')]} />
