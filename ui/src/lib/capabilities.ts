@@ -22,7 +22,7 @@ export const isLightCfg = (d: DeviceSettings | null): d is Settings =>
   has(d, 'device', 'wifi', 'ha', 'printer', 'light') && !('pwr' in d!) && !('heater' in d!);
 /* Returns true when a document is a power settings document without light members. */
 export const isPowerCfg = (d: DeviceSettings | null): d is PowerSettings =>
-  has(d, 'device', 'wifi', 'ha', 'pwr') && has((d as PowerSettings).pwr, 'protect', 'touch') && !('light' in d!) && !('printer' in d!);
+  has(d, 'device', 'wifi', 'ha', 'pwr') && has((d as PowerSettings).pwr, 'protect') && !('light' in d!) && !('printer' in d!);
 /* Returns true when a document is a light state document without a power or heater member. */
 export const isLightState = (d: DeviceState | null): d is State =>
   has(d, 'wifi', 'ha', 'printer', 'light') && !('power' in d!) && !('heater' in d!);

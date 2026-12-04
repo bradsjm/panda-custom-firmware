@@ -54,12 +54,10 @@ export const RELAYS = ['off', 'listen', 'claim', 'direct', 'follow'] as const;
 export type Relay = typeof RELAYS[number];
 /* Settings groups whose changes a light device reports. */
 export const GROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'light'] as const;
-/* Settings groups whose changes a power device reports. power covers pwr except the Touch preference, which is touch. */
-export const PGROUPS = ['device', 'wifi', 'ha', 'power', 'touch'] as const;
 /* Settings groups whose changes a heater device reports, in the order of its change groups (breath_ext.c). */
 export const HGROUPS = ['device', 'wifi', 'source', 'printer', 'ha', 'heater'] as const;
-/* One settings change-group name of any family. */
-export type Group = typeof GROUPS[number] | typeof PGROUPS[number] | typeof HGROUPS[number];
+/* One settings change-group name of any family. A power device reports device, wifi, ha, and power (the pwr member). */
+export type Group = typeof GROUPS[number] | 'power' | typeof HGROUPS[number];
 /* Signal bar counts. */
 export type Signal = 1 | 2 | 3 | 4;
 
@@ -164,8 +162,6 @@ export interface PwrSettings {
   auto_off: boolean;
   /* Countdown duration in seconds, 0..4294967295. An explicit write also sets the stored time left. */
   countdown_s: number;
-  /* Kept for settings compatibility. It no longer selects the Touch channel policy. */
-  touch: { link_priority: 'wifi' | 'touch' };
   protect: ProtectSettings;
 }
 
@@ -199,6 +195,19 @@ export interface HeaterSettings extends CoreSettings {
 
 /* The settings document of any family. */
 export type DeviceSettings = Settings | PowerSettings | HeaterSettings;
+
+/* Makes every member of a settings document optional at every depth, for a settings patch. Arrays and values stay whole. */
+type Patch<T> = { [K in keyof T]?: T[K] extends readonly unknown[] | string | number | boolean | null ? T[K] : Patch<T[K]> };
+/* The write-only secrets of a settings patch. GET /api/settings reports each of them only as a *_set flag. */
+interface Secrets {
+  wifi: { password: string; ap_password: string };
+  ha: { password: string };
+  printer: { access_code: string };
+}
+/* A partial settings document of one family for POST /api/settings, with the write-only secrets. A heater patch may also put the
+ * source inside the printer section, the disconnect form of pd_printer_settings_patch_nested. */
+export type SettingsPatch = Patch<Settings & Secrets> | Patch<PowerSettings & Omit<Secrets, 'printer'>>
+  | Patch<HeaterSettings & Secrets & { printer: { source: HeaterSettings['source'] } }>;
 
 /* The printer part of the state document. */
 export interface PrinterState {
@@ -246,6 +255,9 @@ export interface CoreState {
   ha: { enabled: boolean; connected: boolean; error: string; base: string };
   setup_done: boolean;
   log_seq: number;
+  /* A number that changes with every committed settings change and starts again at 0 after a restart, so the page reloads the
+   * settings when it differs from the last one seen. Absent on older firmware. */
+  cfg_seq?: number;
 }
 
 /* State document of a light product from GET /api/state and the WebSocket state message. */

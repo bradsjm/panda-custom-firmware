@@ -15,7 +15,7 @@ import {
 } from '../icons';
 import { bars, fmtClock, fmtUp, IPV4 } from '../lib/format';
 import { HSCHEMA, PSCHEMA, SCHEMA, checkObj, differs } from '../lib/settingsFile';
-import { GROUPS, HGROUPS, type Group } from '../api/types';
+import { GROUPS, HGROUPS, type CoreSettings, type Group } from '../api/types';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { HeaterDeviceSettings } from '../parts/HeaterDeviceSettings';
@@ -69,7 +69,7 @@ export function Device(): JSX.Element | null {
   /* True while the network picker shows. */
   const [wifiOpen, setWifiOpen] = useState(false);
   /* The hotspot form: its fields, errors, and edited flag. */
-  const [apMode, setApMode] = useState('auto');
+  const [apMode, setApMode] = useState<CoreSettings['wifi']['ap_mode']>('auto');
   const [apSsid, setApSsid] = useState('');
   const [apPass, setApPass] = useState('');
   const [apIp, setApIp] = useState('');
@@ -253,7 +253,7 @@ export function Device(): JSX.Element | null {
   const submitAp = async (e: TargetedSubmitEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     /* w: the hotspot settings; pw: the new password, or empty to keep. */
-    const w: { ap_mode: string; ap_ssid: string; ap_ip: string; ap_password?: string } = { ap_mode: apMode, ap_ssid: apSsid.trim(), ap_ip: apIp.trim() };
+    const w: { ap_mode: CoreSettings['wifi']['ap_mode']; ap_ssid: string; ap_ip: string; ap_password?: string } = { ap_mode: apMode, ap_ssid: apSsid.trim(), ap_ip: apIp.trim() };
     const pw = apPass;
     /* errs: the error of each field in page order, or an empty string for a right field. */
     const errs: [string, string][] = [
@@ -333,12 +333,8 @@ export function Device(): JSX.Element | null {
     /* lc, pc, hc: the light, power, and heater settings views; groups: the light settings groups by name, for the comparison. */
     const lc = cfg.value, pc = powerCfg.value, hc = heaterCfg.value;
     const groups = lc as unknown as Record<Group, Record<string, unknown>>;
-    /* fp: the pwr section of the file. Its Touch preference is the touch change group, the other fields are the power group. */
-    const fp = (doc.pwr ?? {}) as Record<string, unknown>;
-    const { touch: ft, ...fpw } = fp;
     const changed: Group[] = pc
-      ? [...(['device', 'wifi', 'ha'] as const).filter(g => g in doc && differs(doc[g], pc[g])),
-        ...(differs(fpw, pc.pwr) ? ['power' as const] : []), ...(ft !== undefined && differs(ft, pc.pwr.touch) ? ['touch' as const] : [])]
+      ? [...(['device', 'wifi', 'ha'] as const).filter(g => g in doc && differs(doc[g], pc[g])), ...('pwr' in doc && differs(doc.pwr, pc.pwr) ? ['power' as const] : [])]
       /* A heater file changes each of its groups that differs from the device, in the order of the firmware change groups. */
       : hc ? HGROUPS.filter(g => g in doc && differs(doc[g], hc[g]))
       : !lc ? [] : Object.keys(doc).filter(isGroup).filter(g => {
@@ -550,8 +546,8 @@ export function Device(): JSX.Element | null {
               id="apMode"
               aria-describedby="apModeH"
               value={apMode}
-              onInput={e => setApMode(e.currentTarget.value)}
-              onChange={e => setApMode(e.currentTarget.value)}
+              onInput={e => setApMode(e.currentTarget.value as CoreSettings['wifi']['ap_mode'])}
+              onChange={e => setApMode(e.currentTarget.value as CoreSettings['wifi']['ap_mode'])}
             >
               <option value="auto">{t('ap_auto')}</option>
               <option value="always">{t('ap_always')}</option>

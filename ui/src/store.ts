@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* UI state for the whole page: browser preferences, the device documents, and the current screen. */
-import { computed, signal } from '@preact/signals';
+import { computed, effect, signal } from '@preact/signals';
 import { FXS, STATUS_FXS, isPrinterSource, type DeviceSettings, type DeviceState, type Features, type Fx, type Info, type LightState, type LogEvent } from './api/types';
 import { isHeaterCfg, isHeaterState, isLightCfg, isLightState, isPowerCfg, isPowerState, resolveCaps, resolveFamily } from './lib/capabilities';
 
@@ -146,10 +146,31 @@ export const printerSet = computed(() => {
 });
 /* True while this page uploads a firmware image, so Now showing can name the update. The state document has no OTA field. */
 export const otaRun = signal(false);
-/* Running device preview: the shown state and the time it ends, or null. The Beacon sets it from the state document. */
-export const pv = signal<{ state: LightState; until: number } | null>(null);
-/* Whole seconds until the device preview ends. The Beacon counts it down. */
+/* Running device preview of the light state document: the shown state and the time it ends in wall milliseconds, or null. Each new
+ * state document sets the end again from its seconds left. */
+export const pv = computed((): { state: LightState; until: number } | null => {
+  /* n: the preview of the state document, or null. */
+  const n = st.value?.light.preview;
+  return n ? { state: n.state, until: Date.now() + n.left_s * 1000 } : null;
+});
+/* Whole seconds until the device preview ends, or 0 without a preview. The effect below counts it down. */
 export const pvLeft = signal(0);
+/* Counts pvLeft down twice a second while a preview runs, from its absolute end, and stops with the preview. */
+effect(() => {
+  /* p: the running preview, or null. */
+  const p = pv.value;
+  if (!p) {
+    pvLeft.value = 0;
+    return undefined;
+  }
+  /* tick: sets the whole seconds left from the end time; id: the countdown timer. */
+  const tick = (): void => {
+    pvLeft.value = Math.max(0, Math.ceil((p.until - Date.now()) / 1000));
+  };
+  tick();
+  const id = setInterval(tick, 500);
+  return () => clearInterval(id);
+});
 
 /* Publishes the rendered height of an element as a root CSS custom property in px and keeps it current. Returns the cleanup.
  * style.css reads these properties for the scroll padding, so a focused control does not land under a sticky or fixed bar.

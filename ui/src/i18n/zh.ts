@@ -361,7 +361,6 @@ export const zh: Partial<Record<Key, string>> = {
   fam_bad_p: '设备报告的产品功能不受此页面支持。Wi-Fi、Home Assistant 和设备设置仍可使用。',
   imp_family: '该文件属于其他产品类型。请选择本产品的设置文件。',
   grp_power: '电源设置',
-  grp_touch: 'Panda Touch',
   grp_heater: '加热器设置',
   grp_source_heater: '打印机数据',
   cf_freset_pwr: '这会清除 Wi-Fi、Home Assistant 和电源设置。电量累计、交流输出上次状态和保护锁定会保留。设备随后重新开启热点，以便重新设置。',

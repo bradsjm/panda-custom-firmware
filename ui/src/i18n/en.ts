@@ -371,7 +371,6 @@ export const en = {
   fam_bad_p: 'The device reports product capabilities that this page does not support. Wi-Fi, Home Assistant, and device settings stay available.',
   imp_family: 'The file is for another product type. Choose a settings file of this product.',
   grp_power: 'Power settings',
-  grp_touch: 'Panda Touch',
   /* The heater settings group of an import, and the heater name of the printer source group. */
   grp_heater: 'Heater settings',
   grp_source_heater: 'Printer data',

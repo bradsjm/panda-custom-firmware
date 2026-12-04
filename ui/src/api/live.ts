@@ -3,21 +3,15 @@
 /* Live connection: WebSocket with backoff, polling while it is down. */
 import { log, logAdd, reach } from '../store';
 import type { DeviceState, LogEvent } from './types';
-import { commitState, get, loadCfg, loadInfo, loadLog } from './http';
+import { commitState, loadCfg, loadInfo, loadLog, loadState } from './http';
 
 /* Connection state: socket, open flag, retry count, poll timer, first-log flag, last message time, watchdog started, and the time
  * the last socket opened. */
 const LIVE = { ws: null as WebSocket | null, up: false, tries: 0, poll: 0, fresh: false, seen: 0, watching: false, openAt: 0 };
 
-/* Takes a new state document. */
-function setState(s: DeviceState): void {
-  commitState(s);
-  if (!LIVE.up && s.log_seq !== log.value.seq) {
-    loadLog().catch(() => {
-      /* retried with the next poll */
-    });
-  }
-}
+/* One WebSocket message (docs/API.md): a state document or a log message, told apart by type. The device is trusted, and
+ * resolveFamily checks the members of a state document before a family view reads them. */
+type WsMessage = (DeviceState & { type: 'state' }) | { type: 'log'; seq: number; events?: LogEvent[] };
 
 /* Takes a WebSocket log message. The first one after connect holds the whole log. So does one with a lower sequence number, which the device sends after the log was cleared. */
 function takeLog(m: { seq: number; events?: LogEvent[] }): void {
@@ -35,7 +29,8 @@ function takeLog(m: { seq: number; events?: LogEvent[] }): void {
   logAdd.value = { n: (logAdd.value?.n ?? 0) + 1, add };
 }
 
-/* Records whether the device answers. After an outage, reloads settings and identity, because it may have restarted. */
+/* Records whether the device answers. After an outage, reloads settings and identity, because it may have restarted. This reload
+ * is the only settings refresh of a firmware without cfg_seq. */
 export function setReach(v: boolean): void {
   if (reach.value === v) return;
   reach.value = v;
@@ -66,7 +61,7 @@ function wsOpen(): void {
   };
   ws.onmessage = e => {
     /* m: the parsed message. */
-    let m: { type?: string } & Record<string, unknown>;
+    let m: WsMessage;
     LIVE.seen = Date.now();
     try {
       m = JSON.parse(e.data as string);
@@ -74,9 +69,10 @@ function wsOpen(): void {
       return;
     }
     if (m.type === 'state') {
-      delete m.type;
-      setState(m as unknown as DeviceState);
-    } else if (m.type === 'log') takeLog(m as unknown as { seq: number; events: LogEvent[] });
+      /* s: the state document without the message type. */
+      const { type: _type, ...s } = m;
+      commitState(s);
+    } else if (m.type === 'log') takeLog(m);
   };
   ws.onclose = () => {
     if (LIVE.ws !== ws) return;
@@ -109,13 +105,17 @@ function pollStop(): void {
   LIVE.poll = 0;
 }
 
-/* Reads the state once while the WebSocket is down. */
+/* Reads the state once while the WebSocket is down, through the read-order guard of loadState: a slow reply does not replace newer
+ * state from a WebSocket that opened meanwhile. Without the socket no log message arrives, so a new log sequence reloads the log. */
 async function pollState(): Promise<void> {
   try {
-    /* s: the polled state document. */
-    const s = await get<DeviceState>('/api/state');
-    /* A slow reply must not replace newer state from a WebSocket that opened meanwhile. */
-    if (!LIVE.up) setState(s);
+    /* s: the committed state document, or null when it was stale. */
+    const s = await loadState();
+    if (s && !LIVE.up && s.log_seq !== log.value.seq) {
+      loadLog().catch(() => {
+        /* retried with the next poll */
+      });
+    }
     setReach(true);
   } catch {
     setReach(false);

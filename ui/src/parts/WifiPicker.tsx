@@ -6,11 +6,11 @@ import { signal, type Signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { deviceCfg as cfg, deviceState as st } from '../store';
-import { cmd, get, loadCfg, post } from '../api/http';
+import { cmd, get, saveCfg } from '../api/http';
 import {
   circleAlert, circleCheck, loaderCircle, lock, pencil, refreshCw, wifi, wifiOff,
 } from '../icons';
-import type { SaveAnswer, WifiNet, WifiScan } from '../api/types';
+import type { WifiNet, WifiScan } from '../api/types';
 import { wifiErrText } from '../lib/fwError';
 import { toast } from './Toast';
 import { Icon } from './Icon';
@@ -207,11 +207,8 @@ async function joinNet(id: PickerKey): Promise<void> {
   });
   try {
     /* r: the save answer; changed: true when the device took new Wi-Fi settings and rejoins by itself. */
-    const r = await post<SaveAnswer>('/api/settings', { wifi: w });
+    const r = await saveCfg({ wifi: w });
     const changed = (r.changed || []).includes('wifi');
-    loadCfg().catch(() => {
-      /* the next state update or reconnect reloads it */
-    });
     /* An unchanged save does not rejoin, so a link that exists counts as the join. Without a link, ask for one attempt. */
     change(id, { old: changed ? old : null });
     if (!changed && !(st.value && st.value.wifi.connected)) {

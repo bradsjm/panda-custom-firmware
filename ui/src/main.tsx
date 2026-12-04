@@ -4,24 +4,25 @@
 import { render } from 'preact';
 import '../style.css';
 import { App, go } from './app';
-import { deviceCfg, deviceState, family, info, prefs, ready, reach, screen, setupStep } from './store';
+import { deviceCfg, deviceState, family, info, prefs, ready, reach, setupStep } from './store';
 import { setLang } from './i18n';
-import { get, loadCfg, loadInfo, loadLog, refreshCfg } from './api/http';
+import { commitState, get, loadCfg, loadInfo, loadLog } from './api/http';
 import { setReach, startLive } from './api/live';
-import type { DeviceSettings, DeviceState, Info } from './api/types';
+import type { DeviceState, Info } from './api/types';
 
 setLang(prefs.get('lang', 'en'));
 render(<App />, document.getElementById('app')!);
 
-/* Loads settings, state, and the product identity, picks the first screen, and opens the live connection. Retries until the device answers.
- * The identity loads with the first documents, so the product features are known before the screens show. */
+/* Loads state, settings, and the product identity, picks the first screen, and opens the live connection. Retries until the device
+ * answers. The identity loads with the state, so the product features are known before the screens show. The settings load after
+ * the state commit, so they are at least as new as its settings sequence (cfg_seq), and the first live state reloads nothing. */
 async function boot(): Promise<void> {
   for (;;) {
     try {
-      /* a, b, i: the settings, the state, and the identity, or null when only the identity failed. */
-      const [a, b, i] = await Promise.all([get<DeviceSettings>('/api/settings'), get<DeviceState>('/api/state'), get<Info>('/api/info').catch(() => null)]);
-      deviceCfg.value = a;
-      deviceState.value = b;
+      /* b, i: the state and the identity, or null when only the identity failed. */
+      const [b, i] = await Promise.all([get<DeviceState>('/api/state'), get<Info>('/api/info').catch(() => null)]);
+      commitState(b);
+      await loadCfg();
       if (i) info.value = i;
       break;
     } catch {
@@ -57,29 +58,6 @@ async function boot(): Promise<void> {
   startLive();
 }
 
-/* Reloads settings when the page becomes visible again, because Home Assistant may have changed them. */
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && deviceCfg.value) {
-    loadCfg().catch(() => {
-      /* retried after an outage */
-    });
-  }
-});
-/* The time between two settings checks on the Lights, Printer lights, Power, and Heater pages, and on the Settings page of a power
- * product, in milliseconds. */
-const CFG_POLL_MS = 5000;
-/* Checks the settings on the Lights, Printer lights, Power, and Heater pages, and on the Settings page of a power product, whose
- * Protection and Output behavior groups show values that Home Assistant or the Touch can change, so those changes show without a
- * reload. */
-setInterval(() => {
-  if (document.visibilityState !== 'visible' || !ready.value || !reach.value) return;
-  /* s: the shown page; pwDev: the Settings page of a power product. */
-  const s = screen.value, pwDev = s === 'device' && family.value === 'power';
-  if (s !== 'lights' && s !== 'plights' && s !== 'power' && s !== 'heater' && !pwDev) return;
-  refreshCfg().catch(() => {
-    /* the next check or the reconnect reloads it */
-  });
-}, CFG_POLL_MS);
 /* Normalizes the route again when the family changes, for example when a late identity arrives. */
 family.subscribe(() => {
   if (ready.peek()) go(location.hash.slice(1));

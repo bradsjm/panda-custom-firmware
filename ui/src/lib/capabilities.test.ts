@@ -18,7 +18,8 @@ import { allowedScreen, resolveCaps, resolveFamily } from './capabilities';
 
 const lightCfg = { device: {}, wifi: {}, ha: {}, printer: {}, light: {}, source: 'none' };
 const lightSt = { wifi: {}, ha: {}, printer: {}, light: {} };
-const powerCfg = { device: {}, wifi: {}, ha: {}, pwr: { protect: {}, touch: {} } };
+/* The power settings of the firmware: GET /api/settings has no pwr.touch member (products/pwr/API.md). */
+const powerCfg = { device: {}, wifi: {}, ha: {}, pwr: { protect: {} } };
 const powerSt = { wifi: {}, ha: {}, power: { meter: {}, touch: {}, protect: {} } };
 /* The documents of the heater firmware: the core members plus the heater and printer objects (products/breath/API.md). */
 const heaterCfg = { version: 1, device: {}, wifi: {}, ha: {}, source: 'none', printer: {}, heater: {} };
