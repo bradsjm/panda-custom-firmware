@@ -43,31 +43,26 @@ link state: read `power.touch.state` for that. The light products send `light` t
 
 ## HTTP endpoints
 
-The normal server registers these routes. The method and path are exact.
+The shared core routes behave as in the shared table in
+[`../../docs/API.md`](../../docs/API.md#http-endpoints): `/`, `/ws`, `/ota`, `/api/info`, `/api/state`,
+`/api/settings`, `/api/command`, `/api/wifi/scan`, `/api/log`, and the five captive probes. Safe mode
+keeps the shared restricted route table; the power notes are below.
+
+The power extension adds these routes. The method and path are exact.
 
 | Method and path | Purpose |
 |---|---|
-| `GET /` | The power-family gzip web UI (`Content-Encoding: gzip`), `www/power/index.html.gz`. Each family embeds its own bundle. In safe mode: the small recovery page. |
-| `GET /ws` | WebSocket. Sends `state` and `log` messages. |
-| `POST /ota` | Raw app image with `OTA-Type: ota_fw`. See "OTA gate". |
-| `GET /api/info` | Product, version, project, build, chip, running slot, inactive slot, web counters, and the features object. |
-| `GET /api/state` | State document. |
-| `GET /api/settings` | Settings document without credentials. `?credentials=1` includes the secret fields. |
-| `POST /api/settings` | Sparse settings patch. |
-| `POST /api/command` | One power or shared command. |
-| `GET /api/wifi/scan` | `{"busy":false,"networks":[{"ssid":"...","rssi":-52,"secure":true}]}` |
-| `GET /api/log` | The shared event log. |
 | `POST /cmd` | Panda Touch HTTP fallback: one raw AA command frame. A valid frame is an HTTP contact. Replies `text/html` `pwr_ok` or `pwr_failed`. See "Touch HTTP fallback". |
 | `GET /get_power` | Panda Touch HTTP fallback: the 67-byte status frame, `application/octet-stream`. The request is an HTTP contact. See "Touch HTTP fallback". |
 | `GET /update_ele_data` | Stock monitoring JSON of BIGTREETECH `pwr_api.md`: `{"countdown_state":0,"auto_poweroff":"0","countdown":"60","voltage":118.6,"current":0.004,"power":0.1,"power_state":1,"usb_state":0,"ele":0.012}`. `countdown_state` is the raw control: 1 running, 2 or 3 paused, 0 idle; `countdown` is the seconds left, or the duration while idle; `ele` is kWh; an unavailable reading is 0. |
 | `GET /api/power/history` | The last 60 one-second active power readings in RAM, oldest first: `{"interval_s":1,"power_w":[12.3,null,0.0]}`. A `null` entry marks a second without a fresh valid reading. See "Power history". |
-| `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | `302` to `/` while the hotspot is on. |
-| `GET /api/*`, other unknown paths | JSON `404` for an `/api/` path; the captive redirect or HTML `404` otherwise. |
+
+These product routes are absent in safe mode.
 
 These routes are absent and answer JSON `404 {"ok":false,"error":"unknown API path"}`:
 `/api/printers`, `/api/audio`, `/api/diagnostics`, and `/api/diagnostics/flash`. These stock routes
 are absent too: `/set`, `/get_state`, `/getaplist`, and `/config`. Of the stock routes, only `/cmd`,
-`/get_power`, and `/update_ele_data` exist. Safe mode serves none of them.
+`/get_power`, and `/update_ele_data` exist.
 
 `GET /` serves the power-family gzip UI bundle (`www/power/index.html.gz`); each family embeds its own bundle. The page reads `GET /api/info` and
 shows the screens that `features` allows: with `power` true it shows Power, Home Assistant, and Settings, with
@@ -94,15 +89,10 @@ Safe mode does not serve this route. A firmware without it answers the `/api/*` 
 
 ### Safe mode
 
-Safe mode keeps its existing restricted route table:
+Safe mode keeps the shared restricted route table ([safe mode](../../docs/API.md#safe-mode)): `/`,
+`/api/info`, `/ota`, `POST /api/command` (`restart` and `boot_inactive` only), and the captive probes.
 
-| Method and path | Safe-mode behavior |
-|---|---|
-| `GET /` | The small recovery page, with the safe-mode reason. |
-| `GET /api/info` | The normal document with `"safe_mode":true`. |
-| `POST /ota` | Same contract as in normal mode. |
-| `POST /api/command` | Only `restart` and `boot_inactive` work. Every other name answers `400 {"ok":false,"error":"not available in safe mode"}`. |
-| Captive probes | Same redirects as in normal mode. |
+The power notes:
 
 Every other `/api/` path, including `/api/state` and `/api/settings`, answers JSON `404`. `/ws` and other
 paths answer the captive redirect while the hotspot is on and a plain `404` otherwise. The power

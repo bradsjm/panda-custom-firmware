@@ -41,24 +41,21 @@ mains cut-off described in [`install/INSTALL.md`](install/INSTALL.md) when you w
 
 ## HTTP endpoints
 
+The shared core routes behave as in the shared table in
+[`../../docs/API.md`](../../docs/API.md#http-endpoints): `/`, `/ws`, `/ota`, `/api/info`, `/api/state`,
+`/api/settings`, `/api/command`, `/api/wifi/scan`, `/api/printers`, `/api/log`, and the five captive
+probes. The heater build registers no diagnostics, audio, or light route.
+
+The heater extension adds these routes. The method and path are exact.
+
 | Method and path | Purpose |
 |---|---|
-| `GET /` | The shared gzip web UI with the heater pages. |
-| `GET /ws` | Native WebSocket. A client that requests the `chat` subprotocol receives the stock format. |
-| `POST /ota` | Raw app image with `OTA-Type: ota_fw`. |
-| `GET /api/info` | Core identity plus the heater feature and field additions. |
-| `GET /api/state` | Core state plus the `heater` and `printer` objects. |
-| `GET /api/settings` | Core settings document with the `heater` member. |
-| `POST /api/settings` | Core settings patch with the `heater` member. |
-| `POST /api/command` | One heater command, or a shared command. |
 | `GET /api/heater/history` | Graph history page. |
 | `GET /api/heater/faults` | RAM-only fault list. |
-| `GET /api/printers` | Printers found by the last discovery scan. |
-| `GET /api/log` | Shared event log. |
-| Captive probes | The shared captive redirects while the hotspot is on. |
 
-The heater build registers no diagnostics, audio, or light route. Safe mode keeps the shared restricted route table
-and leaves the outputs off.
+On `/ws`, a client that requests the `chat` subprotocol receives the stock format.
+
+Safe mode keeps the shared restricted route table ([safe mode](../../docs/API.md#safe-mode)) and leaves the outputs off.
 
 ## `GET /api/info`
 

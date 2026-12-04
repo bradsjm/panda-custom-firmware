@@ -3,7 +3,9 @@
 **Scope.** This contract covers the shared light firmware for the `status` and `jetpack_v2` products.
 `status` is the Panda Status V1 light bar. `jetpack_v2` is the Panda Jetpack v2 ring and logo light.
 The `pd_product_t` descriptor in each product selects the differences. This is not a repository-wide
-contract. Panda Breath is a candidate future product with no support here. Do not assume that another
+contract. Panda Breath is a separate heater product with its own contract in
+[`../products/breath/API.md`](../products/breath/API.md). It runs on the owner's unit (owner report,
+2026-11-22). Do not assume that another
 product provides these endpoints, settings, topics, or lighting behavior. In particular, PWR does not
 share this lighting API. PWR has its own contract in
 [`../products/pwr/API.md`](../products/pwr/API.md). That document covers its power routes, settings,
@@ -359,7 +361,7 @@ and length equal to the configured LED count. WLED sends frames on UDP port 4048
 | `GET /api/diagnostics` | Read-only device report. The normal server registers it only when `features.diagnostics` is true. |
 | `GET /api/diagnostics/flash?region=` | Raw bytes of `bootloader`, `partition_table`, or `otadata`. Any other region answers `400`. The normal server registers it only when `features.diagnostics` is true. |
 | `POST /ota` | Raw app image. Header `OTA-Type: ota_fw`. Same contract as the V1 stock updater. |
-| `GET /generate_204`, `/hotspot-detect.html`, other unknown non-API paths | `302` to `/` while the hotspot is on. |
+| `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | `302` to `/` while the hotspot is on. |
 
 `GET /api/info` adds these product fields:
 
@@ -394,7 +396,7 @@ After 3 crash or hang resets in a row the firmware boots into safe mode. Only th
 | `GET /api/info` | The same document as in normal mode, with `"safe_mode":true`. |
 | `POST /ota` | Same contract as in normal mode. |
 | `POST /api/command` | Only `restart` and `boot_inactive` work. Any other command answers `400 {"ok":false,"error":"not available in safe mode"}`. |
-| `GET /generate_204`, `/hotspot-detect.html`, other unknown non-API paths | Same redirects as in normal mode. |
+| `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | Same redirects as in normal mode. |
 
 Every other `/api/...` path, such as `/api/state` and `/api/settings`, answers JSON `404`. `/ws` answers like any unknown non-API path.
 
@@ -673,7 +675,7 @@ All multi-byte values are little-endian.
 |---|---|---|
 | 0 | 4 | Magic ASCII `PDSR`. |
 | 4 | 1 | Protocol major version, `1`. A packet with another major version is dropped. |
-| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. Revision `2` adds the RSSI field. Revision `3` adds field 19 to CLAIM. |
+| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. Revision `2` adds the RSSI field. Revision `3` adds field 19 to CLAIM. Revision `4` adds field 20 to SNAPSHOT. Builds in this repository send revision `4`. |
 | 6 | 1 | Type: `1` CLAIM, `2` SNAPSHOT, `3` REQUEST_FULL. |
 | 7 | 24 | Printer serial, zero-padded. The field must contain a zero byte and must not be empty. |
 | 31 | 6 | Station MAC of the sender. |
@@ -705,6 +707,7 @@ device skips an unknown id by its length.
 | 16 | JOB | 0..63 | Job name bytes, no terminator. |
 | 18 | RSSI | 1 | int8, the smoothed station RSSI of the sender in dBm, `-128` when unknown. Revision 2 and later. Written just before AGE_S. |
 | 17 | AGE_S | 2 | Seconds since the last valid report, `0xFFFF` when none. Always the last field. |
+| 20 | MATERIAL | 14 + string | Heater metadata, revision 4 only, written after JOB and before RSSI: flags byte, tray kind, AMS unit and slot, chamber temperature in deci-degrees, four age fields, and the resolved material string. An older receiver skips it as an unknown id. |
 
 A device rejects the whole packet when a field runs past the end, a known fixed-length field has
 another length (RSSI included), JOB is longer than 63 bytes, LINK or PHASE is above 6, or LINK is absent.
