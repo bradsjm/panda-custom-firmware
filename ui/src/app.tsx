@@ -6,6 +6,7 @@
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
+import consoleCss from './console.css?inline';
 import heaterCss from './heater.css?inline';
 import lightCss from './light.css?inline';
 import powerCss from './power.css?inline';
@@ -105,7 +106,7 @@ export function App(): JSX.Element {
   const isWide = wide.value;
   /* Publishes the tab bar height as --tabs-h. Two-line labels and the safe area change it. The bar remounts when the layout changes. */
   useEffect(() => (tabsRef.current ? trackHeight(tabsRef.current, '--tabs-h') : undefined), [isWide]);
-  /* Publishes the header height as --top-h. The power and heater pages keep the header sticky, so a focus move clears it (style.css). */
+  /* Publishes the header height as --top-h. The power and heater pages keep the header sticky, so a focus move clears it (console.css). */
   useEffect(() => (topRef.current ? trackHeight(topRef.current, '--top-h') : undefined), []);
   useEffect(() => {
     document.documentElement.dataset.screen = screen.value;
@@ -197,13 +198,15 @@ export function App(): JSX.Element {
         >
           <Icon i={x} />
         </a>
-        {/* The theme button. Below 900px it hides on the power and heater pages, where the header stop takes its place (style.css). */}
+        {/* The theme button. Below 900px it hides on the power and heater pages, where the header stop takes its place (console.css). */}
         <button class="iconbtn thmbtn" type="button" onClick={toggleScheme} aria-label={schemeLabel} title={schemeLabel}>
           <ThemeIcon moon={!dark} />
         </button>
       </header>
       {/* The light sheet loads once for every light page; the power and heater builds drop it. */}
       {__PD_FAMILY__ === 'light' && fam === 'light' ? <style>{lightCss}</style> : null}
+      {/* The sheet that the power and heater pages share loads before their family sheet; the light build drops it. */}
+      {(__PD_FAMILY__ === 'power' || __PD_FAMILY__ === 'heater') && fam === __PD_FAMILY__ ? <style>{consoleCss}</style> : null}
       {/* The power sheet loads once for every power page; the light and heater builds drop it. */}
       {__PD_FAMILY__ === 'power' && fam === 'power' ? <style>{powerCss}</style> : null}
       {__PD_FAMILY__ === 'light' && fam === 'light' ? <Beacon /> : null}
