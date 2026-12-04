@@ -18,10 +18,10 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n
 CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
-# Allocate TLS record buffers only while in use, to save RAM on the C2.
-CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+# No TLS on the PWR: plain HTTP and plain MQTT only (CONFIG_MQTT_TRANSPORT_SSL=n below), so the TLS server and
+# client, X.509, and enterprise code stay out of the image. OTA image checks use SHA-256 from mbedtls crypto, which stays.
+CONFIG_MBEDTLS_TLS_DISABLED=y
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
 
 # A task that starves the idle task for 5 s resets the chip, so the boot guard counts a CPU hog as a crash.
