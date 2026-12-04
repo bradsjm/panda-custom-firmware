@@ -25,6 +25,10 @@ CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
 CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
 
+# Nothing uses MQTT over WebSocket (pd_ha.c builds an mqtt:// URI, pd_bambu.c uses mqtts:// on port 8883).
+# The TLS transport stays on for the Bambu client.
+CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
+
 # A task that starves the idle task for 5 s resets the chip, so the boot guard counts a CPU hog as a crash.
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_INIT=y

@@ -50,6 +50,19 @@ CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# Bambu printers use a self-signed certificate. Read-only LAN monitoring connects without a CA.
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y
+# Allocate TLS record buffers only while in use, to save RAM on the C3.
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+
+# Nothing uses MQTT over WebSocket (pd_ha.c builds an mqtt:// URI, pd_bambu.c uses mqtts:// on port 8883).
+# The TLS transport stays on for the Bambu client.
+CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 
