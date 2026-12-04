@@ -477,6 +477,80 @@ static void test_gamma(void)
     printf("gamma ok\n");
 }
 
+/*
+ * Invariant from the chase level rule: the rendered level of a white chase pixel is inv_gamma of the
+ * linear tail level, so it must equal the pre-change linear scan over the public gamma table for the
+ * same linear input. The linear scan below is the old algorithm, kept as the independent reference.
+ * The sweep covers every linear input 0..255 (checked by the coverage count): a binary search with a
+ * wrong bound, a missed +1, or an off-by-one returns another index and changes a rendered pixel.
+ * No other test reads inv_gamma: the chase tests above check only ordering, counts, and literals.
+ */
+static uint8_t ref_inv_gamma(uint8_t lin)
+{
+    /* The first command value whose gamma stage reaches the wanted light. */
+    uint8_t cmd = 0;
+
+    while (pd_fx_gamma(cmd) < lin) {
+        cmd++;
+    }
+    return cmd;
+}
+
+static void test_inv_gamma_matches_linear_scan(void)
+{
+    /* Strip sizes and speeds of the sweep. */
+    static const size_t k_counts[] = {3, 12, 100};
+    /* Animation speeds of the sweep. */
+    static const uint8_t k_speeds[] = {1, 50, 100};
+    /* Linear inputs observed during the sweep. */
+    bool seen[256] = {false};
+    /* Number of distinct linear inputs observed. */
+    unsigned covered = 0;
+
+    for (size_t c = 0; c < sizeof(k_counts) / sizeof(k_counts[0]); c++) {
+        /* Strip size of this pass. */
+        size_t n = k_counts[c];
+        /* Tail length of this strip: max(2, n / 3). */
+        uint32_t tail = n / 3u > 2u ? (uint32_t)(n / 3u) : 2u;
+        /* Ring length in 1/256 pixel units. */
+        uint32_t span = (uint32_t)n * 256u;
+        for (size_t s = 0; s < sizeof(k_speeds) / sizeof(k_speeds[0]); s++) {
+            /* Animation period of this pass. */
+            uint32_t period = pd_fx_period_ms(k_speeds[s]);
+            /* Frame step: every millisecond on short periods, every seventh on long ones. */
+            uint32_t step = period > 1000u ? 7u : 1u;
+            pd_profile_t profile = solid_profile(PD_FX_CHASE, (pd_rgb_t){255, 255, 255}, k_speeds[s]);
+            for (uint32_t t = 0; t < period; t += step) {
+                /* Head position in 1/256 pixel units, one lap per period. */
+                uint32_t head = ((t % period) * span) / period;
+                pd_fx_frame_t frame;
+                pd_fx_params_t in = {.count = n, .time_ms = t, .progress = -1};
+
+                pd_fx_render(&frame, &profile, &in);
+                CHECK(frame.count == n);
+                for (size_t i = 0; i < n; i++) {
+                    /* Distance behind the head in 1/256 pixel units, wrapped into the ring. */
+                    uint32_t dist = (head + span - (uint32_t)i * 256u) % span;
+                    /* Linear tail level of this pixel, 0 when past the tail, rounded like the engine. */
+                    uint8_t lin = 0;
+                    if (dist < tail * 256u) {
+                        lin = (uint8_t)(((256u - dist / tail) * 255u + 128u) / 256u);
+                    }
+                    if (!seen[lin]) {
+                        seen[lin] = true;
+                        covered++;
+                    }
+                    CHECK(frame.px[i].r == ref_inv_gamma(lin));
+                    CHECK(frame.px[i].g == ref_inv_gamma(lin));
+                    CHECK(frame.px[i].b == ref_inv_gamma(lin));
+                }
+            }
+        }
+    }
+    CHECK(covered == 256);
+    printf("inv_gamma ok (%u linear inputs)\n", covered);
+}
+
 static void test_progress_fill(void)
 {
     pd_fx_frame_t frame;
@@ -2691,6 +2765,7 @@ int main(void)
     test_clock_continuity();
     test_speed_curve();
     test_gamma();
+    test_inv_gamma_matches_linear_scan();
     test_progress_fill();
     test_current_limit();
     test_current_limit_many();

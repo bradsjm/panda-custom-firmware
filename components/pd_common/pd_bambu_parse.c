@@ -471,6 +471,21 @@ static void merge_ams_units(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
     json_obj_leave_array(j);
 }
 
+/** Makes the external spool unknown: clears its presence, its material, and the active material. Sets *chg when the record was present. */
+static void ext_unknown(pd_bp_state_t *w, bool *chg)
+{
+    if (w->ext_present) {
+        w->ext_present = false;
+        *chg = true;
+    }
+    w->ext_material[0] = 0;
+    if (w->snap.tray_kind == PD_TRAY_EXT) {
+        w->snap.material[0] = 0;
+        w->snap.material_field.state = PD_FIELD_MISSING;
+        w->snap.material_field.age_s = 0;
+    }
+}
+
 /** Reads print.vt_tray into the external spool record. Null clears it. */
 static void merge_external(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
 {
@@ -481,16 +496,7 @@ static void merge_external(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
     }
     if (tok_is_null(j, t) || t->type != JSMN_OBJECT || json_obj_get_object(j, "vt_tray") != OS_SUCCESS) {
         /* Null or an ambiguous external-tray shape makes the external spool unknown. */
-        if (w->ext_present) {
-            w->ext_present = false;
-            *chg = true;
-        }
-        w->ext_material[0] = 0;
-        if (w->snap.tray_kind == PD_TRAY_EXT) {
-            w->snap.material[0] = 0;
-            w->snap.material_field.state = PD_FIELD_MISSING;
-            w->snap.material_field.age_s = 0;
-        }
+        ext_unknown(w, chg);
         return;
     }
     /* Optional id: when present it must be 254, the documented external id (contract 5.2). */
@@ -498,16 +504,7 @@ static void merge_external(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
     vget_t ir = get_int_like(j, "id", 0, 255, &id);
     if (ir == V_VALUE && id != 254) {
         /* An ambiguous external-tray shape makes the external spool unknown. */
-        if (w->ext_present) {
-            w->ext_present = false;
-            *chg = true;
-        }
-        w->ext_material[0] = 0;
-        if (w->snap.tray_kind == PD_TRAY_EXT) {
-            w->snap.material[0] = 0;
-            w->snap.material_field.state = PD_FIELD_MISSING;
-            w->snap.material_field.age_s = 0;
-        }
+        ext_unknown(w, chg);
         json_obj_leave_object(j);
         return;
     }
@@ -539,14 +536,8 @@ static void merge_external(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
             *chg = true;
         }
     } else if (r == V_NULL) {
-        w->ext_present = false;
-        w->ext_material[0] = 0;
+        ext_unknown(w, chg);
         *chg = true;
-        if (w->snap.tray_kind == PD_TRAY_EXT) {
-            w->snap.material[0] = 0;
-            w->snap.material_field.state = PD_FIELD_MISSING;
-            w->snap.material_field.age_s = 0;
-        }
     }
     json_obj_leave_object(j);
 }
@@ -636,7 +627,7 @@ static void merge_chamber(jparse_ctx_t *j, pd_printer_snapshot_t *s, bool *chg)
     double d = 0;
     /* Read result. */
     vget_t r = get_num(j, "chamber_temper", &d);
-    if (r == V_NULL) {
+    if (r == V_NULL || r == V_BAD) {
         if (s->chamber_valid) {
             s->chamber_valid = false;
             *chg = true;
@@ -648,12 +639,6 @@ static void merge_chamber(jparse_ctx_t *j, pd_printer_snapshot_t *s, bool *chg)
             *chg = true;
         }
         set_f(&s->chamber_c, (float)d, chg);
-    } else if (r == V_BAD) {
-        if (s->chamber_valid) {
-            s->chamber_valid = false;
-            *chg = true;
-        }
-        set_f(&s->chamber_c, NAN, chg);
     }
 }
 
@@ -685,27 +670,7 @@ bool pd_bp_phase_starts_job(pd_phase_t from, pd_phase_t to)
 void pd_bp_reset(pd_bp_state_t *st)
 {
     memset(st, 0, sizeof(*st));
-    st->snap.source = PD_SRC_NONE;
-    st->snap.link = PD_LINK_OFF;
-    st->snap.phase = PD_PHASE_UNKNOWN;
-    st->snap.progress = -1;
-    st->snap.fan = -1;
-    st->snap.remaining_min = -1;
-    st->snap.layer = -1;
-    st->snap.total_layers = -1;
-    st->snap.nozzle = NAN;
-    st->snap.nozzle_target = NAN;
-    st->snap.bed = NAN;
-    st->snap.bed_target = NAN;
-    st->snap.stage = -1;
-    st->snap.tray_ams = -1;
-    st->snap.tray_slot = -1;
-    st->snap.chamber_c = NAN;
-    /* A missed report is not a confirmed value, so every heater-critical field starts missing. */
-    st->snap.phase_field.state = PD_FIELD_MISSING;
-    st->snap.bed_field.state = PD_FIELD_MISSING;
-    st->snap.tray_field.state = PD_FIELD_MISSING;
-    st->snap.material_field.state = PD_FIELD_MISSING;
+    pd_printer_snapshot_unknown(&st->snap);
 }
 
 void pd_bp_session_start(pd_bp_state_t *st, int64_t now_us)
@@ -806,26 +771,28 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
     s->stage = (int16_t)tmp;
     merge_float(j, "nozzle_temper", &s->nozzle, &chg);
     merge_float(j, "nozzle_target_temper", &s->nozzle_target, &chg);
-    merge_float(j, "bed_temper", &s->bed, &chg);
-    merge_float(j, "bed_target_temper", &s->bed_target, &chg);
-    merge_fan(j, &s->fan, &chg);
-    /* Presence of the heater-critical bed field. Traffic without it must not refresh the cached value. */
+    /* The bed value and its freshness come from one parse. Traffic without bed_temper keeps the value but not its freshness. */
     {
         /* Parsed bed value. */
         double bed = 0;
         /* Read result. */
         vget_t br = get_num(j, "bed_temper", &bed);
-        if (br == V_VALUE && bed > -300.0 && bed < 3000.0) {
-            s->bed_field.state = PD_FIELD_FRESH;
-            s->bed_field.age_s = 0;
-        } else if (br == V_NULL) {
+
+        if (br == V_NULL) {
+            set_f(&s->bed, NAN, &chg);
             s->bed_field.state = PD_FIELD_MISSING;
+            s->bed_field.age_s = 0;
+        } else if (br == V_VALUE && bed > -300.0 && bed < 3000.0) {
+            set_f(&s->bed, (float)bed, &chg);
+            s->bed_field.state = PD_FIELD_FRESH;
             s->bed_field.age_s = 0;
         } else if (br == V_ABSENT && s->bed_field.state == PD_FIELD_FRESH) {
             /* A delta without bed_temper keeps the value but not its freshness. */
             s->bed_field.state = PD_FIELD_MISSING;
         }
     }
+    merge_float(j, "bed_target_temper", &s->bed_target, &chg);
+    merge_fan(j, &s->fan, &chg);
     /* AMS, external-spool, and chamber metadata (contract 5.2). */
     merge_material(j, w, &chg);
     merge_chamber(j, s, &chg);
@@ -905,20 +872,6 @@ pd_bp_result_t pd_bp_merge(pd_bp_state_t *st, const char *json, size_t len, bool
     return res;
 }
 
-/** Maps a phase wire name to a phase. Returns false for an unknown name. */
-static bool phase_from_name(const char *s, pd_phase_t *out)
-{
-    /** Phase wire names in enum order. */
-    static const char *const names[] = {"unknown", "idle", "preparing", "printing", "paused", "finished", "failed"};
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-        if (strcmp(s, names[i]) == 0) {
-            *out = (pd_phase_t)i;
-            return true;
-        }
-    }
-    return false;
-}
-
 /** Reads an optional integer member in [lo, hi] for HA input. Null or absent gives -1. */
 static bool ha_opt_int(jparse_ctx_t *j, const char *name, double lo, double hi, int *out)
 {
@@ -954,7 +907,7 @@ bool pd_bp_parse_ha_input(const char *json, size_t len, pd_ha_input_t *out)
     char phase[16];
     bool ok = get_num(&d.ctx, "version", &ver) == V_VALUE && ver == 1 &&
               get_bool(&d.ctx, "online", &in.online) == V_VALUE &&
-              get_str(&d.ctx, "phase", phase, sizeof(phase)) == V_VALUE && phase_from_name(phase, &in.phase) &&
+              get_str(&d.ctx, "phase", phase, sizeof(phase)) == V_VALUE && pd_phase_from_name(phase, &in.phase) &&
               get_bool(&d.ctx, "error", &in.error) == V_VALUE &&
               get_bool(&d.ctx, "warning", &in.warning) == V_VALUE &&
               ha_opt_int(&d.ctx, "progress", 0, 100, &in.progress) &&
@@ -967,50 +920,67 @@ bool pd_bp_parse_ha_input(const char *json, size_t len, pd_ha_input_t *out)
     return ok;
 }
 
+/**
+ * Copies one snapshot's scalar telemetry into the merge state: phase, progress, fan, remaining time, layers,
+ * temperatures, stage, error flags, and print error. The HA input path and the relay peer path share it; both
+ * pass -1 or NAN for values their source does not carry.
+ */
+static void copy_telemetry(pd_printer_snapshot_t *s, pd_phase_t phase, int progress, int fan,
+                           int32_t remaining, int32_t layer, int32_t total, float nozzle, float nozzle_target,
+                           float bed, float bed_target, int stage, bool error, bool warning, uint32_t print_error,
+                           bool *chg)
+{
+    /* Narrow fields go through a wide temporary. */
+    int32_t tmp = s->progress;
+
+    if (s->phase != phase) {
+        s->phase = phase;
+        *chg = true;
+    }
+    set_i32(&tmp, progress, chg);
+    s->progress = (int8_t)tmp;
+    tmp = s->fan;
+    set_i32(&tmp, fan, chg);
+    s->fan = (int8_t)tmp;
+    set_i32(&s->remaining_min, remaining, chg);
+    set_i32(&s->layer, layer, chg);
+    set_i32(&s->total_layers, total, chg);
+    set_f(&s->nozzle, nozzle, chg);
+    set_f(&s->nozzle_target, nozzle_target, chg);
+    set_f(&s->bed, bed, chg);
+    set_f(&s->bed_target, bed_target, chg);
+    tmp = s->stage;
+    set_i32(&tmp, stage, chg);
+    s->stage = (int16_t)tmp;
+    if (s->error != error) {
+        s->error = error;
+        *chg = true;
+    }
+    if (s->warning != warning) {
+        s->warning = warning;
+        *chg = true;
+    }
+    if (s->print_error != print_error) {
+        s->print_error = print_error;
+        *chg = true;
+    }
+}
+
 bool pd_bp_apply_ha(pd_bp_state_t *st, const pd_ha_input_t *in)
 {
     /* Snapshot inside the state. */
     pd_printer_snapshot_t *s = &st->snap;
     /* Change flag. */
     bool chg = false;
+    /* Narrow tray fields go through a wide temporary. */
+    int32_t tmp;
     if (pd_bp_phase_starts_job(s->phase, in->phase)) {
         s->job_gen++;
         chg = true;
     }
-    if (s->phase != in->phase) {
-        s->phase = in->phase;
-        chg = true;
-    }
-    /* Narrow fields go through a wide temporary. */
-    int32_t tmp = s->progress;
-    set_i32(&tmp, in->progress, &chg);
-    s->progress = (int8_t)tmp;
-    set_i32(&s->remaining_min, in->remaining_min, &chg);
-    tmp = s->stage;
-    set_i32(&tmp, in->stage, &chg);
-    s->stage = (int16_t)tmp;
-    set_i32(&s->layer, -1, &chg);
-    /* The HA input has no fan value, so the fan is unknown. */
-    tmp = s->fan;
-    set_i32(&tmp, -1, &chg);
-    s->fan = (int8_t)tmp;
-    set_i32(&s->total_layers, -1, &chg);
-    set_f(&s->nozzle, NAN, &chg);
-    set_f(&s->nozzle_target, NAN, &chg);
-    set_f(&s->bed, NAN, &chg);
-    set_f(&s->bed_target, NAN, &chg);
-    if (s->error != in->error) {
-        s->error = in->error;
-        chg = true;
-    }
-    if (s->warning != in->warning) {
-        s->warning = in->warning;
-        chg = true;
-    }
-    if (s->print_error != 0) {
-        s->print_error = 0;
-        chg = true;
-    }
+    /* The HA input has no fan, layer, total-layer, or temperature values, so those stay unknown. */
+    copy_telemetry(s, in->phase, in->progress, -1, in->remaining_min, -1, -1, NAN, NAN, NAN, NAN, in->stage,
+                   in->error, in->warning, 0, &chg);
     /* HA carries no AMS, external-spool, or chamber data: the metadata becomes unknown. */
     if (s->tray_kind != PD_TRAY_NONE) {
         s->tray_kind = PD_TRAY_NONE;
@@ -1063,39 +1033,11 @@ bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool n
         /* Each device keeps its own job counter, so the sender's value is not copied. */
         s->job_gen++;
     }
-    if (s->phase != in->phase) {
-        s->phase = in->phase;
-        chg = true;
-    }
-    /* Narrow fields go through a wide temporary. */
-    int32_t tmp = s->progress;
-    set_i32(&tmp, in->progress, &chg);
-    s->progress = (int8_t)tmp;
-    tmp = s->fan;
-    set_i32(&tmp, in->fan, &chg);
-    s->fan = (int8_t)tmp;
-    set_i32(&s->remaining_min, in->remaining_min, &chg);
-    set_i32(&s->layer, in->layer, &chg);
-    set_i32(&s->total_layers, in->total_layers, &chg);
-    set_f(&s->nozzle, in->nozzle, &chg);
-    set_f(&s->nozzle_target, in->nozzle_target, &chg);
-    set_f(&s->bed, in->bed, &chg);
-    set_f(&s->bed_target, in->bed_target, &chg);
-    tmp = s->stage;
-    set_i32(&tmp, in->stage, &chg);
-    s->stage = (int16_t)tmp;
-    if (s->error != in->error) {
-        s->error = in->error;
-        chg = true;
-    }
-    if (s->warning != in->warning) {
-        s->warning = in->warning;
-        chg = true;
-    }
-    if (s->print_error != in->print_error) {
-        s->print_error = in->print_error;
-        chg = true;
-    }
+    copy_telemetry(s, in->phase, in->progress, in->fan, in->remaining_min, in->layer, in->total_layers, in->nozzle,
+                   in->nozzle_target, in->bed, in->bed_target, in->stage, in->error, in->warning, in->print_error,
+                   &chg);
+    /* Narrow tray fields go through a wide temporary. */
+    int32_t tmp;
     /* Heater metadata of the relay packet (contract 5.3). Absent fields decode as unknown. */
     if (s->tray_kind != in->tray_kind) {
         s->tray_kind = in->tray_kind;

@@ -36,8 +36,6 @@
 #define PD_RELAY_PROTO_REV PD_RELAY_MATERIAL_MIN_REV
 /** First protocol revision that may carry the heater metadata field. */
 #define PD_RELAY_MATERIAL_MIN_REV 4
-/** Length of the resolved material string in the heater metadata field, including the terminating zero. */
-#define PD_RELAY_MATERIAL_LEN 24
 /** Header length in bytes. The body follows it: the SNAPSHOT fields, the RSSI and ELECT fields for a CLAIM, or only RSSI for REQUEST_FULL. */
 #define PD_RELAY_HDR_LEN 37
 /** Id of the RSSI field: the sender's current smoothed station RSSI as an int8 in dBm. It is in every packet type. */
@@ -115,23 +113,6 @@ typedef struct {
     int8_t rssi;    /**< Smoothed station RSSI in dBm, PD_RELAY_RSSI_UNKNOWN when unknown. In a header it is the current RSSI; the candidate order reads it as the frozen election RSSI. A higher value wins at an equal revision. */
     uint8_t mac[6]; /**< Station MAC. The lower MAC wins at an equal revision and RSSI. */
 } pd_relay_rank_t;
-
-/** Heater metadata of a revision-4 SNAPSHOT (field 20). Every absent member stays zero. */
-typedef struct {
-    bool chamber_valid;   /**< chamber_c holds the printer-reported value. */
-    int16_t chamber_dc;   /**< Chamber temperature in 0.1 C. */
-    bool tray_valid;      /**< tray_kind, tray_ams, and tray_slot hold a value. */
-    pd_tray_kind_t tray_kind; /**< Active spool kind. */
-    int8_t tray_ams;      /**< AMS unit id, -1 for none. */
-    int8_t tray_slot;     /**< Tray id inside the unit, -1 for none. */
-    bool external_spool;  /**< The external spool is active. */
-    bool material_valid;  /**< material holds a resolved string. */
-    char material[PD_RELAY_MATERIAL_LEN]; /**< Resolved active material, empty when unknown. */
-    uint16_t phase_age_s;    /**< Age of the phase field in seconds. */
-    uint16_t bed_age_s;      /**< Age of the bed field in seconds. */
-    uint16_t tray_age_s;     /**< Age of the active tray field in seconds. */
-    uint16_t material_age_s; /**< Age of the material field in seconds. */
-} pd_relay_material_t;
 
 /** Election metadata of a CLAIM (field 19). */
 typedef struct {

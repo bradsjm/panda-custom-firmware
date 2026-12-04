@@ -24,21 +24,12 @@
 /** Log tag for every message from this module. It is the tag that pd_ha.c used before the split. */
 static const char *TAG = "ps_ha";
 
-/** Options of the HA Printer state sensor, in phase order. */
-static const char *const s_phase_options[] = {
-    "idle", "preparing", "printing", "paused", "finished", "failed",
-};
-
-/** Number of entries in the printer state option table. */
-static const size_t s_phase_option_count = sizeof(s_phase_options) / sizeof(s_phase_options[0]);
-
 /** Online state of the last printer-availability publish: 1 online, 0 offline, -1 none. Only LIVE counts as
  * online; every other link means offline, so reconnect attempts within offline do not republish. */
 static int s_last_online = -1;
 
-/** Display names of the HA light effects, in effect order. */
+/** Display names of the HA light effects, in effect order: every manual effect, then every music effect. */
 static const char *const s_effect_names[] = {
-    "Printer status",
     "Static",
     "Breathing",
     "Strobe",
@@ -68,10 +59,10 @@ static const size_t s_effect_count = sizeof(s_effect_names) / sizeof(s_effect_na
 #define HA_EFFECT_NAMES_MAX (sizeof(s_effect_names) / sizeof(s_effect_names[0]))
 
 /** Index in the effect name table of the first music effect, "Music pulse". */
-#define HA_EFFECT_MUSIC_FIRST (1 + (int)PD_FX_COUNT)
+#define HA_EFFECT_MUSIC_FIRST ((int)PD_FX_COUNT)
 
-/** The name table holds Printer status, every manual effect, and every music effect, in that order. */
-_Static_assert(HA_EFFECT_NAMES_MAX == (size_t)(1 + PD_FX_COUNT + PD_MFX_COUNT),
+/** The name table holds every manual effect and every music effect, in that order. */
+_Static_assert(HA_EFFECT_NAMES_MAX == (size_t)(PD_FX_COUNT + PD_MFX_COUNT),
                "HA effect name table does not match the effect enums");
 
 /** Display options of the HA Mode select, which exists only with source none, in wire order of manual and music. */
@@ -116,7 +107,7 @@ static bool ha_parse_long(const char *text, long min, long max, long *out)
     return true;
 }
 
-/** Maps a light effect name to 0 for Printer status, 1..PD_FX_COUNT for an effect, or -1. */
+/** Maps a light effect name to 0..PD_FX_COUNT + PD_MFX_COUNT - 1, or -1 for an unknown name. */
 static int ha_effect_index(const char *name)
 {
     size_t index = 0; /* Loop index over the effect names. */
@@ -134,9 +125,9 @@ static int ha_effect_index(const char *name)
 /** Returns the display name of a manual effect. */
 static const char *ha_effect_display(pd_fx_t fx)
 {
-    int index = (int)fx + 1; /* Index of the effect in the display table. */
-    if (index < 1 || (size_t)index >= s_effect_count) {
-        return s_effect_names[1];
+    int index = (int)fx; /* Index of the effect in the display table. */
+    if (index < 0 || (size_t)index >= s_effect_count) {
+        return s_effect_names[0];
     }
     return s_effect_names[index];
 }
@@ -151,34 +142,34 @@ static const char *ha_music_effect_display(pd_music_fx_t fx)
     return s_effect_names[index];
 }
 
-/** Returns true when the main light offers the effect at a name table index: Printer status always, a manual effect in the product mask, a music effect with audio. */
+/** Returns true when the main light offers the effect at a name table index: a manual effect in the product mask, a music effect with audio. */
 static bool ha_main_effect_offered(int index)
 {
-    if (index == 0) {
-        return true;
+    if (index < 0) {
+        return false;
     }
     if (index < HA_EFFECT_MUSIC_FIRST) {
-        return (pd_product()->fx_mask & PD_FX_BIT((pd_fx_t)(index - 1))) != 0;
+        return (pd_product()->fx_mask & PD_FX_BIT((pd_fx_t)index)) != 0;
     }
-    return pd_product()->audio != NULL;
+    return index < (int)s_effect_count && pd_product()->audio != NULL;
 }
 
 /** Returns true when the logo offers the effect at a name table index, which is a manual effect in the logo mask. */
 static bool ha_logo_effect_offered(int index)
 {
     const pd_logo_hw_t *logo = pd_product()->logo; /* Logo hardware of the product. */
-    if (logo == NULL || index < 1 || index >= HA_EFFECT_MUSIC_FIRST) {
+    if (logo == NULL || index < 0 || index >= HA_EFFECT_MUSIC_FIRST) {
         return false;
     }
-    return (logo->fx_mask & PD_FX_BIT((pd_fx_t)(index - 1))) != 0;
+    return (logo->fx_mask & PD_FX_BIT((pd_fx_t)index)) != 0;
 }
 
-/** Fills the effect list of the main light or the logo and returns the entry count. The main list skips Printer status, and it adds the music effects with audio. */
+/** Fills the effect list of the main light or the logo and returns the entry count. The main list adds the music effects with audio. */
 static size_t ha_effect_list(const char **out, bool logo)
 {
     size_t count = 0; /* Number of entries written. */
     size_t index = 0; /* Loop index over the name table. */
-    for (index = 1; index < s_effect_count; index++) {
+    for (index = 0; index < s_effect_count; index++) {
         bool offered = logo ? ha_logo_effect_offered((int)index)
                             : ha_main_effect_offered((int)index); /* True when the light offers the entry. */
         if (offered) {
@@ -200,16 +191,21 @@ static bool ha_basic_light(const pd_settings_t *settings)
     return settings->printer.source != PD_SRC_NONE;
 }
 
-/** Returns the wire name of a light mode used by the HA Mode select. */
-static const char *ha_mode_name(pd_mode_t mode)
+/** Parses an ON/OFF payload into *out. Returns false for anything else. */
+static bool ha_parse_on_off(const char *payload, bool *out)
 {
-    if (mode == PD_MODE_PRINTER) {
-        return "printer";
+    if (payload == NULL || out == NULL) {
+        return false;
     }
-    if (mode == PD_MODE_MUSIC) {
-        return "music";
+    if (pd_ha_text_equals(payload, "ON")) {
+        *out = true;
+        return true;
     }
-    return "manual";
+    if (pd_ha_text_equals(payload, "OFF")) {
+        *out = false;
+        return true;
+    }
+    return false;
 }
 
 /** Request of one light command: the parsed values that the mutator writes. */
@@ -220,7 +216,7 @@ typedef struct {
     uint8_t brightness;  /**< Requested master brightness 0..100. */
     bool has_color;      /**< True when the command sets an RGB color. */
     pd_rgb_t color;      /**< Requested color. */
-    int effect;          /**< -1 none, 0 Printer status, 1.. a manual or music effect. */
+    int effect;          /**< Name table index of the effect, -1 when none. */
 } ha_light_req_t;
 
 /** Request of one mode command. */
@@ -266,8 +262,7 @@ typedef struct {
 
 /**
  * Writes one light command to the candidate. It refuses a color or effect for a source that has
- * on/off and brightness only, the Printer status effect without a printer source, and any result
- * whose source and mode pair the settings codec refuses.
+ * on/off and brightness only, and any result whose source and mode pair the settings codec refuses.
  */
 static bool ha_light_mutate(pd_settings_t *cand, void *ctx, char *err, size_t err_len)
 {
@@ -280,10 +275,6 @@ static bool ha_light_mutate(pd_settings_t *cand, void *ctx, char *err, size_t er
         snprintf(err, err_len, "this source allows only on/off and brightness");
         return false;
     }
-    if (!basic && r->effect == 0) {
-        snprintf(err, err_len, "the Printer status effect needs a printer source");
-        return false;
-    }
     /* Brightness is the master brightness in every mode, so only a color can target the music profile. */
     music_target = r->effect >= HA_EFFECT_MUSIC_FIRST ||
                    (r->effect < 0 && r->has_color && cand->light.mode == PD_MODE_MUSIC);
@@ -293,9 +284,9 @@ static bool ha_light_mutate(pd_settings_t *cand, void *ctx, char *err, size_t er
     if (r->has_brightness) {
         cand->light.brightness = r->brightness;
     }
-    if (r->effect > 0 && r->effect < HA_EFFECT_MUSIC_FIRST) {
+    if (r->effect >= 0 && r->effect < HA_EFFECT_MUSIC_FIRST) {
         cand->light.mode = PD_MODE_MANUAL;
-        cand->light.manual.fx = (pd_fx_t)(r->effect - 1);
+        cand->light.manual.fx = (pd_fx_t)r->effect;
     }
     if (r->effect >= HA_EFFECT_MUSIC_FIRST) {
         cand->light.mode = PD_MODE_MUSIC;
@@ -323,7 +314,7 @@ static bool ha_mode_mutate(pd_settings_t *cand, void *ctx, char *err, size_t err
     const ha_mode_req_t *r = ctx; /* Parsed command. */
 
     if (cand->printer.source == PD_SRC_DDP || ha_printer_source(cand) != (r->mode == PD_MODE_PRINTER)) {
-        snprintf(err, err_len, "mode %s does not fit the current source", ha_mode_name(r->mode));
+        snprintf(err, err_len, "mode %s does not fit the current source", pd_mode_name(r->mode));
         return false;
     }
     cand->light.mode = r->mode;
@@ -437,30 +428,31 @@ static bool ha_apply(pd_settings_mutate_fn fn, void *req, const char *what)
     return true;
 }
 
-/** Parses one HA JSON light command into a request and applies it. */
-static bool ha_cmd_light(const char *payload)
+/**
+ * Parses one HA JSON light command into a request. With logo true the logo effect rules apply, else the
+ * main light rules. An empty object is refused, so a bare command never wakes the light from standby.
+ * Returns false for an invalid or empty command.
+ */
+static bool ha_parse_light_json(const cJSON *root, bool logo, ha_light_req_t *req)
 {
-    cJSON *root = cJSON_Parse(payload); /* Parsed HA light command. */
-    cJSON *item = NULL;                 /* Current command field. */
-    ha_light_req_t req = {.effect = -1}; /* Parsed request. */
-    bool ok = true;                     /* True while the command is valid. */
+    cJSON *item = NULL; /* Current command field. */
+    bool ok = true;     /* True while the command is valid. */
+    bool any = false;   /* True when at least one field is present. */
 
-    if (root == NULL || !cJSON_IsObject(root)) {
-        cJSON_Delete(root);
-        ESP_LOGD(TAG, "Light command is not a JSON object");
+    if (root == NULL || !cJSON_IsObject(root) || req == NULL) {
         return false;
     }
+    req->effect = -1;
 
     item = cJSON_GetObjectItemCaseSensitive(root, "state");
     if (item != NULL) {
-        if (!cJSON_IsString(item)) {
-            ok = false;
-        } else if (pd_ha_text_equals(item->valuestring, "ON")) {
-            req.has_power = true;
-            req.power = true;
-        } else if (pd_ha_text_equals(item->valuestring, "OFF")) {
-            req.has_power = true;
-            req.power = false;
+        any = true;
+        if (cJSON_IsString(item) && pd_ha_text_equals(item->valuestring, "ON")) {
+            req->has_power = true;
+            req->power = true;
+        } else if (cJSON_IsString(item) && pd_ha_text_equals(item->valuestring, "OFF")) {
+            req->has_power = true;
+            req->power = false;
         } else {
             ok = false;
         }
@@ -468,14 +460,15 @@ static bool ha_cmd_light(const char *payload)
 
     item = cJSON_GetObjectItemCaseSensitive(root, "brightness");
     if (ok && item != NULL) {
+        any = true;
         if (!cJSON_IsNumber(item) || item->valuedouble < 0 || item->valuedouble > 255) {
             ok = false;
         } else {
             /* The wire brightness is 0..255: report it as master brightness 0..100. */
             int brightness = (int)((item->valuedouble * 100.0 + 127.5) / 255.0);
 
-            req.has_brightness = true;
-            req.brightness = (uint8_t)(brightness < 0 ? 0 : brightness > 100 ? 100 : brightness);
+            req->has_brightness = true;
+            req->brightness = (uint8_t)(brightness > 100 ? 100 : brightness);
         }
     }
 
@@ -484,34 +477,51 @@ static bool ha_cmd_light(const char *payload)
         cJSON *red = cJSON_GetObjectItemCaseSensitive(item, "r");   /* Red channel. */
         cJSON *green = cJSON_GetObjectItemCaseSensitive(item, "g"); /* Green channel. */
         cJSON *blue = cJSON_GetObjectItemCaseSensitive(item, "b");  /* Blue channel. */
+
+        any = true;
         if (!cJSON_IsObject(item) || !cJSON_IsNumber(red) || !cJSON_IsNumber(green) ||
             !cJSON_IsNumber(blue) || red->valuedouble < 0 || red->valuedouble > 255 ||
             green->valuedouble < 0 || green->valuedouble > 255 || blue->valuedouble < 0 ||
             blue->valuedouble > 255) {
             ok = false;
         } else {
-            req.has_color = true;
-            req.color.r = (uint8_t)red->valueint;
-            req.color.g = (uint8_t)green->valueint;
-            req.color.b = (uint8_t)blue->valueint;
+            req->has_color = true;
+            req->color.r = (uint8_t)red->valueint;
+            req->color.g = (uint8_t)green->valueint;
+            req->color.b = (uint8_t)blue->valueint;
         }
     }
 
     item = cJSON_GetObjectItemCaseSensitive(root, "effect");
     if (ok && item != NULL) {
-        if (!cJSON_IsString(item)) {
+        int effect = cJSON_IsString(item) ? ha_effect_index(item->valuestring) : -1; /* Name table index. */
+        bool offered = logo ? ha_logo_effect_offered(effect) : ha_main_effect_offered(effect);
+
+        any = true;
+        if (effect < 0 || !offered) {
             ok = false;
         } else {
-            req.effect = ha_effect_index(item->valuestring);
-            if (req.effect < 0 || !ha_main_effect_offered(req.effect)) {
-                ok = false;
-            }
+            req->effect = effect;
         }
     }
+    return ok && any;
+}
 
+/** Parses one HA JSON light command into a request and applies it. */
+static bool ha_cmd_light(const char *payload)
+{
+    cJSON *root = cJSON_Parse(payload);   /* Parsed HA light command. */
+    ha_light_req_t req = {.effect = -1}; /* Parsed request. */
+    bool ok;                             /* True when the command is valid and not empty. */
+
+    if (root == NULL) {
+        ESP_LOGD(TAG, "Light command is not a JSON object");
+        return false;
+    }
+    ok = ha_parse_light_json(root, false, &req);
     cJSON_Delete(root);
     if (!ok) {
-        ESP_LOGD(TAG, "Light command ignored: invalid value");
+        ESP_LOGD(TAG, "Light command ignored: invalid or empty");
         return false;
     }
     return ha_apply(ha_light_mutate, &req, "Light command");
@@ -520,88 +530,34 @@ static bool ha_cmd_light(const char *payload)
 /** Parses one HA JSON logo command into a request and applies it. */
 static bool ha_cmd_logo(const char *payload)
 {
-    cJSON *root = cJSON_Parse(payload); /* Parsed HA logo command. */
-    cJSON *item = NULL;                 /* Current command field. */
-    ha_logo_req_t req = {.fx = -1};     /* Parsed request. */
-    bool ok = true;                     /* True while the command is valid. */
-    bool any = false;                   /* True when at least one field is present. */
+    cJSON *root = cJSON_Parse(payload);   /* Parsed HA logo command. */
+    ha_light_req_t req = {.effect = -1}; /* Parsed request in main-light terms. */
+    ha_logo_req_t logo_req;              /* Converted logo request. */
+    bool ok;                             /* True when the command is valid and not empty. */
 
     if (pd_product()->logo == NULL) {
         cJSON_Delete(root);
         ESP_LOGI(TAG, "Logo command ignored: this product has no logo");
         return false;
     }
-    if (root == NULL || !cJSON_IsObject(root)) {
-        cJSON_Delete(root);
+    if (root == NULL) {
         ESP_LOGD(TAG, "Logo command is not a JSON object");
         return false;
     }
-
-    item = cJSON_GetObjectItemCaseSensitive(root, "state");
-    if (item != NULL) {
-        any = true;
-        if (cJSON_IsString(item) && pd_ha_text_equals(item->valuestring, "ON")) {
-            req.has_power = true;
-            req.power = true;
-        } else if (cJSON_IsString(item) && pd_ha_text_equals(item->valuestring, "OFF")) {
-            req.has_power = true;
-            req.power = false;
-        } else {
-            ok = false;
-        }
-    }
-
-    item = cJSON_GetObjectItemCaseSensitive(root, "brightness");
-    if (ok && item != NULL) {
-        any = true;
-        if (!cJSON_IsNumber(item) || item->valuedouble < 0 || item->valuedouble > 255) {
-            ok = false;
-        } else {
-            int percent = (int)((item->valuedouble * 100.0 + 127.5) / 255.0); /* Brightness in 0..100. */
-
-            req.has_brightness = true;
-            req.brightness = (uint8_t)(percent > 100 ? 100 : percent);
-        }
-    }
-
-    item = cJSON_GetObjectItemCaseSensitive(root, "color");
-    if (ok && item != NULL) {
-        cJSON *red = cJSON_GetObjectItemCaseSensitive(item, "r");   /* Red channel. */
-        cJSON *green = cJSON_GetObjectItemCaseSensitive(item, "g"); /* Green channel. */
-        cJSON *blue = cJSON_GetObjectItemCaseSensitive(item, "b");  /* Blue channel. */
-
-        any = true;
-        if (!cJSON_IsObject(item) || !cJSON_IsNumber(red) || !cJSON_IsNumber(green) ||
-            !cJSON_IsNumber(blue) || red->valuedouble < 0 || red->valuedouble > 255 ||
-            green->valuedouble < 0 || green->valuedouble > 255 || blue->valuedouble < 0 ||
-            blue->valuedouble > 255) {
-            ok = false;
-        } else {
-            req.has_color = true;
-            req.color.r = (uint8_t)red->valueint;
-            req.color.g = (uint8_t)green->valueint;
-            req.color.b = (uint8_t)blue->valueint;
-        }
-    }
-
-    item = cJSON_GetObjectItemCaseSensitive(root, "effect");
-    if (ok && item != NULL) {
-        int effect = cJSON_IsString(item) ? ha_effect_index(item->valuestring) : -1; /* Name table index. */
-
-        any = true;
-        if (!ha_logo_effect_offered(effect)) {
-            ok = false;
-        } else {
-            req.fx = effect - 1;
-        }
-    }
-
+    ok = ha_parse_light_json(root, true, &req);
     cJSON_Delete(root);
-    if (!ok || !any) {
+    if (!ok) {
         ESP_LOGD(TAG, "Logo command ignored: invalid or empty");
         return false;
     }
-    return ha_apply(ha_logo_mutate, &req, "Logo command");
+    logo_req.has_power = req.has_power;
+    logo_req.power = req.power;
+    logo_req.has_brightness = req.has_brightness;
+    logo_req.brightness = req.brightness;
+    logo_req.has_color = req.has_color;
+    logo_req.color = req.color;
+    logo_req.fx = req.effect;
+    return ha_apply(ha_logo_mutate, &logo_req, "Logo command");
 }
 
 /** Parses one HA logo speed command into a request and applies it. */
@@ -632,13 +588,7 @@ static bool ha_cmd_mode(const char *payload)
         ESP_LOGI(TAG, "Mode command ignored: this product has no music mode");
         return false;
     }
-    if (pd_ha_text_equals(payload, "printer")) {
-        req.mode = PD_MODE_PRINTER;
-    } else if (pd_ha_text_equals(payload, "manual")) {
-        req.mode = PD_MODE_MANUAL;
-    } else if (pd_ha_text_equals(payload, "music")) {
-        req.mode = PD_MODE_MUSIC;
-    } else {
+    if (!pd_mode_from_name(payload, &req.mode)) {
         ESP_LOGD(TAG, "Mode command ignored: invalid value");
         return false;
     }
@@ -665,7 +615,8 @@ static bool ha_cmd_standby(const char *payload)
     long minutes = 0;          /* Requested standby timeout. */
     ha_standby_req_t req;      /* Parsed request. */
 
-    if (!ha_parse_long(payload, 0, 240, &minutes) || (minutes > 0 && minutes < 5)) {
+    if (!ha_parse_long(payload, PD_STANDBY_OFF_MIN, PD_STANDBY_MAX_MIN, &minutes) ||
+        (minutes > PD_STANDBY_OFF_MIN && minutes < PD_STANDBY_MIN_ON_MIN)) {
         ESP_LOGD(TAG, "Standby command ignored: invalid value");
         return false;
     }
@@ -678,11 +629,7 @@ static bool ha_cmd_reverse(const char *payload)
 {
     ha_reverse_req_t req; /* Parsed request. */
 
-    if (pd_ha_text_equals(payload, "ON")) {
-        req.reverse = true;
-    } else if (pd_ha_text_equals(payload, "OFF")) {
-        req.reverse = false;
-    } else {
+    if (!ha_parse_on_off(payload, &req.reverse)) {
         ESP_LOGD(TAG, "Reverse command ignored: invalid value");
         return false;
     }
@@ -698,11 +645,7 @@ static bool ha_cmd_idle_music(const char *payload)
         ESP_LOGI(TAG, "Idle music command ignored: this product has no audio");
         return false;
     }
-    if (pd_ha_text_equals(payload, "ON")) {
-        req.idle_music = true;
-    } else if (pd_ha_text_equals(payload, "OFF")) {
-        req.idle_music = false;
-    } else {
+    if (!ha_parse_on_off(payload, &req.idle_music)) {
         ESP_LOGD(TAG, "Idle music command ignored: invalid value");
         return false;
     }
@@ -928,7 +871,7 @@ static bool ha_light_state_json(cJSON *root, const pd_settings_t *settings, cons
         }
         if (pd_product()->audio != NULL) {
             /* Only a product with audio has the Mode select that reads this field. */
-            ok = ok && pd_ha_add_str(root, "mode", ha_mode_name(settings->light.mode));
+            ok = ok && pd_ha_add_str(root, "mode", pd_mode_name(settings->light.mode));
         }
         ok = ok && pd_ha_add_num(root, "speed", music_mode ? settings->light.music.speed : settings->light.manual.speed);
     }
@@ -950,7 +893,12 @@ static bool ha_printer_components(cJSON *components)
     char printer_availability_topic[64];      /* Printer availability topic. */
     char uid[48];                             /* Unique id under construction. */
     bool ok = true;                           /* True while every member was added. */
+    const char *phase_options[6];             /* Phase names without "unknown", from the shared name table. */
+    int phase = 0;                            /* Phase index of the option list. */
 
+    for (phase = PD_PHASE_IDLE; phase <= PD_PHASE_FAILED; phase++) {
+        phase_options[phase - PD_PHASE_IDLE] = pd_phase_name((pd_phase_t)phase);
+    }
     pd_ha_topic(state_topic, sizeof(state_topic), "/state");
     pd_ha_topic(availability_topic, sizeof(availability_topic), "/availability");
     pd_ha_topic(printer_availability_topic, sizeof(printer_availability_topic),
@@ -963,7 +911,7 @@ static bool ha_printer_components(cJSON *components)
          pd_ha_add_str(component, "unique_id", uid) &&
          pd_ha_add_str(component, "state_topic", state_topic) &&
          pd_ha_add_str(component, "device_class", "enum") &&
-         pd_ha_add_array(component, "options", s_phase_options, s_phase_option_count) &&
+         pd_ha_add_array(component, "options", phase_options, 6) &&
          pd_ha_add_str(component, "value_template",
                     "{{ None if value_json.printer.phase == 'unknown' "
                     "else value_json.printer.phase }}") &&
@@ -1141,7 +1089,8 @@ bool pd_ext_ha_components(cJSON *components, const pd_settings_t *settings, bool
          pd_ha_add_str(component, "value_template", "{{ value_json.standby_min }}") &&
          pd_ha_add_str(component, "device_class", "duration") &&
          pd_ha_add_str(component, "unit_of_measurement", "min") &&
-         pd_ha_add_num(component, "min", 0) && pd_ha_add_num(component, "max", 240) &&
+         pd_ha_add_num(component, "min", PD_STANDBY_OFF_MIN) &&
+         pd_ha_add_num(component, "max", PD_STANDBY_MAX_MIN) &&
          pd_ha_add_num(component, "step", 5) && pd_ha_add_str(component, "mode", "box") &&
          pd_ha_add_str(component, "entity_category", "config");
     if (!ok) {
@@ -1232,55 +1181,78 @@ bool pd_ext_ha_components(cJSON *components, const pd_settings_t *settings, bool
     return ha_identify_component(components);
 }
 
-/** Runs one light command by topic suffix. Returns true when the suffix belongs to the light extension. */
-bool pd_ext_ha_command(const char *suffix, const char *payload, size_t len)
+/** One Home Assistant command: its topic suffix and its handler. A NULL handler takes no command. */
+typedef struct {
+    const char *suffix;                    /**< Topic suffix after the base topic. */
+    bool (*handler)(const char *payload); /**< Command handler, NULL when the suffix takes no command. */
+    bool needs_audio;                      /**< True when the command needs a microphone. */
+    bool needs_logo;                       /**< True when the command needs a logo. */
+} ha_command_t;
+
+/**
+ * Light commands in discovery order. "/printer/input" stays an entry with no handler: the printer input path
+ * owns it. The command dispatch and the topic list both read this table, so the order stays in one place.
+ */
+static const ha_command_t k_commands[] = {
+    {"/light/set", ha_cmd_light, false, false},
+    {"/mode/set", ha_cmd_mode, true, false},
+    {"/speed/set", ha_cmd_speed, false, false},
+    {"/standby/set", ha_cmd_standby, false, false},
+    {"/reverse/set", ha_cmd_reverse, false, false},
+    {"/idle_music/set", ha_cmd_idle_music, true, false},
+    {"/identify", ha_cmd_identify, false, false},
+    {"/printer/input", NULL, false, false},
+    {"/logo/set", ha_cmd_logo, false, true},
+    {"/logo/speed/set", ha_cmd_logo_speed, false, true},
+};
+
+/** Number of entries of the command table. */
+#define COMMAND_COUNT (sizeof(k_commands) / sizeof(k_commands[0]))
+
+/** Returns true when the product offers the command: audio commands need a microphone, logo commands a logo. */
+static bool ha_command_offered(const ha_command_t *cmd)
 {
-    (void)len;
-    if (strcmp(suffix, "/light/set") == 0) {
-        (void)ha_cmd_light(payload);
-    } else if (strcmp(suffix, "/mode/set") == 0) {
-        (void)ha_cmd_mode(payload);
-    } else if (strcmp(suffix, "/speed/set") == 0) {
-        (void)ha_cmd_speed(payload);
-    } else if (strcmp(suffix, "/standby/set") == 0) {
-        (void)ha_cmd_standby(payload);
-    } else if (strcmp(suffix, "/reverse/set") == 0) {
-        (void)ha_cmd_reverse(payload);
-    } else if (strcmp(suffix, "/idle_music/set") == 0) {
-        (void)ha_cmd_idle_music(payload);
-    } else if (strcmp(suffix, "/identify") == 0) {
-        (void)ha_cmd_identify(payload);
-    } else if (strcmp(suffix, "/logo/set") == 0) {
-        (void)ha_cmd_logo(payload);
-    } else if (strcmp(suffix, "/logo/speed/set") == 0) {
-        (void)ha_cmd_logo_speed(payload);
-    } else {
+    if (cmd->needs_audio && pd_product()->audio == NULL) {
+        return false;
+    }
+    if (cmd->needs_logo && pd_product()->logo == NULL) {
         return false;
     }
     return true;
 }
 
+/** Runs one light command by topic suffix. Returns true when the suffix belongs to the light extension. */
+bool pd_ext_ha_command(const char *suffix, const char *payload, size_t len)
+{
+    /* Command table index. */
+    size_t i;
+
+    (void)len;
+    if (suffix == NULL) {
+        return false;
+    }
+    for (i = 0; i < COMMAND_COUNT; i++) {
+        if (strcmp(suffix, k_commands[i].suffix) == 0) {
+            if (k_commands[i].handler == NULL) {
+                return false;
+            }
+            (void)k_commands[i].handler(payload);
+            return true;
+        }
+    }
+    return false;
+}
+
 /** Returns the light and printer topic suffix at an index: the pre-restart topics first and then the post-restart topics. An empty string is a slot that this product does not have, NULL is after the last slot. */
 const char *pd_ext_ha_topic(size_t index)
 {
-    /** Inbound topic suffixes, relative to the base topic. */
-    static const char *const topics[] = {
-        "/light/set", "/mode/set", "/speed/set", "/standby/set", "/reverse/set", "/idle_music/set",
-        "/identify", "/printer/input", "/logo/set", "/logo/speed/set",
-    };
-    const char *suffix = NULL; /* Suffix of the slot. */
-
-    if (index >= sizeof(topics) / sizeof(topics[0])) {
+    if (index >= COMMAND_COUNT) {
         return NULL;
     }
-    suffix = topics[index];
-    if (pd_product()->audio == NULL && (strcmp(suffix, "/mode/set") == 0 || strcmp(suffix, "/idle_music/set") == 0)) {
-        return ""; /* A product without audio has no Mode select and no idle music switch. */
+    if (!ha_command_offered(&k_commands[index])) {
+        return ""; /* A product without audio has no Mode select and no idle music switch; without a logo it has no logo light. */
     }
-    if (pd_product()->logo == NULL && strncmp(suffix, "/logo/", 6) == 0) {
-        return ""; /* A product without a logo has no logo light. */
-    }
-    return suffix;
+    return k_commands[index].suffix;
 }
 
 void pd_ext_ha_discovery_before(void)
