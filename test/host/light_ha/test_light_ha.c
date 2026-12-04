@@ -20,6 +20,15 @@
  * Why no stronger test covers it: test/host/light_docs compares complete documents for one fixture and never runs
  * the HA command path or its refusals. This suite drives pd_ext_ha_command() against the real light HA handlers and
  * the real settings codec.
+ *
+ * Availability contract: the retained printer-availability topic republishes only when the two-value online/offline
+ * result changes (and on MQTT connect), not on every printer-link enum change. The suite drives the real printer
+ * owner (pd_printer_start with stub transports, test_printer_ticks) through CONNECTING, WAITING, LIVE, and OFFLINE
+ * and counts pd_ha_publish calls.
+ *
+ * Defect that makes the availability case fail: pd_ext_ha_availability() compares the full link enum, so every
+ * reconnect attempt republishes "offline" again. The CONNECTING to WAITING step is offline in both states, so it
+ * detects the defect: the old code publishes there, the fixed code does not.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -183,11 +192,68 @@ static void test_color_refused_keeps_record(void)
     CHECK(after.light.manual.color.r == 1 && after.light.manual.color.g == 2 && after.light.manual.color.b == 3);
 }
 
+// Contract: the printer-availability topic republishes only when the online/offline result changes, and on force.
+// CONNECTING and WAITING are both offline, so moving between them publishes nothing; LIVE publishes "online" once;
+// OFFLINE publishes "offline" once; force republishes. Defect: comparing the link enum republishes on every
+// reconnect attempt inside offline.
+static void test_availability_publishes_only_online_transitions(void)
+{
+    pd_settings_t ha_source;
+    unsigned base;
+    static const char live[] =
+        "{\"version\":1,\"online\":true,\"phase\":\"printing\",\"error\":false,\"warning\":false}";
+    static const char offline[] =
+        "{\"version\":1,\"online\":false,\"phase\":\"printing\",\"error\":false,\"warning\":false}";
+
+    memset(&ha_source, 0, sizeof(ha_source));
+    ha_source.printer.source = PD_SRC_HA;
+    test_settings_set(&ha_source);
+    CHECK(pd_printer_start() == ESP_OK);
+    pd_printer_apply(PD_CHG_SOURCE);
+    test_printer_ticks(1);
+    pd_ext_ha_reset();
+    base = test_publish_count();
+
+    /* CONNECTING is offline: the first call publishes, the repeat does not. */
+    pd_ext_ha_availability(false);
+    CHECK(test_publish_count() == base + 1);
+    CHECK(strcmp(test_last_publish(), "offline") == 0);
+    pd_ext_ha_availability(false);
+    CHECK(test_publish_count() == base + 1);
+
+    /* WAITING is still offline: no republish on the enum change. */
+    pd_printer_ha_up(true);
+    pd_ext_ha_availability(false);
+    CHECK(test_publish_count() == base + 1);
+
+    /* LIVE is online: one publish, then silence. */
+    CHECK(pd_printer_ha_input(live, sizeof(live) - 1) == ESP_OK);
+    pd_ext_ha_availability(false);
+    CHECK(test_publish_count() == base + 2);
+    CHECK(strcmp(test_last_publish(), "online") == 0);
+    pd_ext_ha_availability(false);
+    CHECK(test_publish_count() == base + 2);
+
+    /* OFFLINE is offline again: one publish. */
+    CHECK(pd_printer_ha_input(offline, sizeof(offline) - 1) == ESP_OK);
+    pd_ext_ha_availability(false);
+    CHECK(test_publish_count() == base + 3);
+    CHECK(strcmp(test_last_publish(), "offline") == 0);
+    pd_ext_ha_availability(false);
+    CHECK(test_publish_count() == base + 3);
+
+    /* Force republishes even without a change, as MQTT connect needs. */
+    pd_ext_ha_availability(true);
+    CHECK(test_publish_count() == base + 4);
+    CHECK(strcmp(test_last_publish(), "offline") == 0);
+}
+
 int main(void)
 {
     test_music_brightness_writes_master();
     test_mode_refused_keeps_record();
     test_color_refused_keeps_record();
+    test_availability_publishes_only_online_transitions();
     printf("all light HA tests passed (%d checks)\n", g_checks);
     return 0;
 }

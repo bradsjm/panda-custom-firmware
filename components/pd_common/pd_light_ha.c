@@ -32,8 +32,9 @@ static const char *const s_phase_options[] = {
 /** Number of entries in the printer state option table. */
 static const size_t s_phase_option_count = sizeof(s_phase_options) / sizeof(s_phase_options[0]);
 
-/** Printer link included in the last printer-availability publish, or -1. */
-static int s_last_link = -1;
+/** Online state of the last printer-availability publish: 1 online, 0 offline, -1 none. Only LIVE counts as
+ * online; every other link means offline, so reconnect attempts within offline do not republish. */
+static int s_last_online = -1;
 
 /** Display names of the HA light effects, in effect order. */
 static const char *const s_effect_names[] = {
@@ -861,27 +862,29 @@ void pd_ext_ha_up(bool up)
     pd_printer_ha_up(up);
 }
 
-/** Publishes the printer-link availability when it changed, or when forced. */
+/** Publishes the printer-link availability when its online state changed, or when forced. */
 void pd_ext_ha_availability(bool force)
 {
     pd_printer_snapshot_t snapshot; /* Current printer snapshot. */
     char topic[64];                 /* Printer availability topic. */
-    const char *payload = NULL;     /* Availability word for the current link. */
+    int online = 0;                 /* 1 when the link is live, else 0. */
+    const char *payload = NULL;     /* Availability word for the online state. */
     pd_printer_get(&snapshot);
-    if (!force && s_last_link == (int)snapshot.link) {
+    online = snapshot.link == PD_LINK_LIVE ? 1 : 0;
+    if (!force && s_last_online == online) {
         return;
     }
-    payload = snapshot.link == PD_LINK_LIVE ? "online" : "offline";
+    payload = online ? "online" : "offline";
     pd_ha_topic(topic, sizeof(topic), "/printer/availability");
     if (pd_ha_publish(topic, payload, 1, 1)) {
-        s_last_link = (int)snapshot.link;
+        s_last_online = online;
     }
 }
 
 /** Forgets the last published printer-link availability. */
 void pd_ext_ha_reset(void)
 {
-    s_last_link = -1;
+    s_last_online = -1;
 }
 
 /** Appends the light fields to the Home Assistant state document: state, brightness, color, effect, mode, speed, standby, reverse, and idle music. */
