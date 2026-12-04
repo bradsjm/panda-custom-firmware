@@ -1100,6 +1100,104 @@ static void test_max_strings_record(void) {
     CHECK(!strcmp(s.ap_ip, "223.255.255.254") && !strcmp(s.printer.pr_ip, "255.255.255.255"));
 }
 
+/* Makes one light profile differ from its default in every member, so the sparse record keeps the whole object. */
+static void bloat_profile(pd_profile_t *p) {
+    p->fx = PD_FX_WAVE;
+    p->color.r = 0x01; p->color.g = 0x02; p->color.b = 0x03;
+    p->brightness = 11;
+    p->speed = 12;
+    p->fill = true;
+    p->speed_fan = true;
+    p->rest.r = 0x04; p->rest.g = 0x05; p->rest.b = 0x06;
+}
+
+/* Fills the candidate with long quoted strings and non-default profiles, so JSON escaping pushes the sparse record
+ * past the limit. Returns true: the size check, not the mutator, must refuse this change. */
+static bool mutate_oversize(pd_settings_t *cand, void *ctx, char *err, size_t err_len) {
+    int st; /* State index. */
+
+    (void)ctx;
+    (void)err;
+    (void)err_len;
+    fill_repeat(cand->hostname, sizeof(cand->hostname) - 1, '"');
+    fill_repeat(cand->sta_ssid, sizeof(cand->sta_ssid) - 1, '"');
+    fill_repeat(cand->sta_pass, sizeof(cand->sta_pass) - 1, '"');
+    fill_repeat(cand->ap_ssid, sizeof(cand->ap_ssid) - 1, '"');
+    fill_repeat(cand->ap_pass, sizeof(cand->ap_pass) - 1, '"');
+    fill_repeat(cand->printer.pr_name, sizeof(cand->printer.pr_name) - 1, '"');
+    fill_repeat(cand->printer.pr_serial, sizeof(cand->printer.pr_serial) - 1, '"');
+    fill_repeat(cand->printer.pr_code, sizeof(cand->printer.pr_code) - 1, '"');
+    fill_repeat(cand->printer.pr_model, sizeof(cand->printer.pr_model) - 1, '"');
+    fill_repeat(cand->ha_host, sizeof(cand->ha_host) - 1, '"');
+    fill_repeat(cand->ha_user, sizeof(cand->ha_user) - 1, '"');
+    fill_repeat(cand->ha_pass, sizeof(cand->ha_pass) - 1, '"');
+    cand->light.power = false;
+    cand->light.mode = PD_MODE_MANUAL;
+    cand->light.brightness = 11;
+    cand->light.reverse = true;
+    cand->light.standby_min = 0;
+    cand->light.finish_hold_min = 16;
+    cand->light.led_count = 40;
+    cand->light.color_order = PD_ORDER_RGB;
+    cand->light.current_ma = 900;
+    cand->light.idle_music = true;
+    bloat_profile(&cand->light.manual);
+    cand->light.music.fx = PD_MFX_BEAT;
+    cand->light.music.color.r = 0x01; cand->light.music.color.g = 0x02; cand->light.music.color.b = 0x03;
+    cand->light.music.palette = PD_MPAL_RAINBOW;
+    cand->light.music.brightness = 11;
+    cand->light.music.speed = 12;
+    cand->light.music.sensitivity = 13;
+    for (st = 0; st < PD_ST_COUNT; st++) {
+        bloat_profile(&cand->light.state[st]);
+    }
+    return true;
+}
+
+// Test justification. Contract: pd.h "Settings": every write path refuses a record larger than PD_RECORD_MAX with
+// ESP_ERR_INVALID_SIZE and changes nothing. Defect that fails the test: a typed update that skips the size check and
+// commits the oversized record to memory, or a flash write of it. The candidate is measured with the serializer
+// first, so the refusal is asserted only for a record that really exceeds the limit; the limit is the literal 2048
+// of this build, so a production limit that shrinks cannot pass the fit check. No stronger test: the JSON-patch
+// path already checks the size, so only the typed path reaches the store without one.
+static void test_typed_update_size_limit(void) {
+    pd_settings_t cand;       /* Candidate measured before the refusal. */
+    char *rec;                /* Serialized candidate. */
+    pd_settings_t before, after; /* Record before and after the refusal. */
+    char *stored_before, *stored_after; /* Flash record before and after the refusal. */
+    uint32_t version;         /* Version before the refusal. */
+    uint32_t mask = 7;        /* Changed groups. */
+    char err[96];             /* Mutator error, unused by this mutator. */
+    int writes;               /* Flash writes before the refusal. */
+    const char *flash;        /* Flash record text. */
+
+    fresh_settings();
+    pd_settings_get(&cand);
+    CHECK(mutate_oversize(&cand, NULL, err, sizeof(err)));
+    rec = serialize_record(&cand);
+    CHECK(rec != NULL);
+    printf("oversized typed record: %zu bytes (limit 2048)\n", strlen(rec));
+    CHECK(strlen(rec) >= 2048u);
+    free(rec);
+    pd_settings_get(&before);
+    version = pd_settings_version();
+    writes = fake_nvs_writes;
+    g_cb_count = 0;
+    flash = fake_nvs_text("psfw");
+    stored_before = flash != NULL ? strdup(flash) : NULL;
+    CHECK(pd_settings_try_update(mutate_oversize, NULL, &mask) == ESP_ERR_INVALID_SIZE);
+    CHECK(mask == 0);
+    CHECK(g_cb_count == 0 && pd_settings_version() == version && fake_nvs_writes == writes);
+    pd_settings_get(&after);
+    CHECK(same_settings(&before, &after));
+    flash = fake_nvs_text("psfw");
+    stored_after = flash != NULL ? strdup(flash) : NULL;
+    CHECK((stored_before == NULL && stored_after == NULL) ||
+          (stored_before != NULL && stored_after != NULL && !strcmp(stored_before, stored_after)));
+    free(stored_before);
+    free(stored_after);
+}
+
 // A stored record in the full document shape that an older firmware wrote, with every core and light member present.
 // The values are literals; test_full_record asserts them after the load, so neither the writer nor the parser of this
 // tree supplies the expected settings. The stored serial is lower case to pin the upper-case rule of the load path.
@@ -1985,6 +2083,7 @@ int main(void) {
     test_persist_flags();
     test_speed_fan();
     test_size_limit();
+    test_typed_update_size_limit();
     test_printer_ip_rules();
     test_factory_reset_keeps_boot_history();
     test_mutator_refusal();

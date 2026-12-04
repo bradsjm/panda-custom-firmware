@@ -116,7 +116,7 @@ static size_t s_ws_count;
 static bool s_ws_legacy[PD_WEB_WS_MAX];
 #ifdef PD_FAMILY_HEATER
 /** Sockets whose handshake asked for the chat subprotocol, -1 for a free slot. Guarded by s_lock. */
-static int s_ws_chat_pending[PD_WEB_HTTPD_SOCKETS] = {-1, -1, -1};
+static int s_ws_chat_pending[PD_WEB_HTTPD_SOCKETS];
 /** Time of the last legacy settings push, in microseconds. */
 static int64_t s_legacy_push_us;
 #endif
@@ -562,16 +562,6 @@ static void ws_chat_pending_remove_locked(int fd)
     }
 }
 
-/** Removes one socket from the chat-pending set. Takes the lock itself. */
-static void ws_chat_pending_remove(int fd)
-{
-    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-    ws_chat_pending_remove_locked(fd);
-    xSemaphoreGive(s_lock);
-}
-
 /** Takes one socket out of the chat-pending set. Returns true when the handshake asked for chat. Lock held. */
 static bool ws_chat_pending_take_locked(int fd)
 {
@@ -582,6 +572,27 @@ static bool ws_chat_pending_take_locked(int fd)
         }
     }
     return false;
+}
+
+/** Returns true when the handshake of fd asked for the chat subprotocol. Takes the lock itself. */
+static bool ws_chat_pending_has(int fd)
+{
+    /* True when fd waits in the pending set. */
+    bool found = false;
+    /* Pending slot index. */
+    size_t i;
+
+    if (s_lock == NULL || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
+        return false;
+    }
+    for (i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
+        if (s_ws_chat_pending[i] == fd) {
+            found = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return found;
 }
 
 /** Trims spaces and tabs around one protocol token in place. */
@@ -629,11 +640,19 @@ static esp_err_t ws_post_handshake(httpd_req_t *req)
         if (strcmp(token, "chat") == 0) {
             fd = httpd_req_to_sockfd(req);
             if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-                for (size_t i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
-                    if (s_ws_chat_pending[i] == -1) {
-                        s_ws_chat_pending[i] = fd;
-                        break;
+                size_t i = 0;       /* Pending slot index. */
+                int free_slot = -1; /* First free pending slot, -1 when none. */
+
+                for (i = 0; i < PD_WEB_HTTPD_SOCKETS; i++) {
+                    if (s_ws_chat_pending[i] == fd) {
+                        break; /* Already recorded: one entry tracks each socket. */
                     }
+                    if (free_slot < 0 && s_ws_chat_pending[i] == -1) {
+                        free_slot = (int)i;
+                    }
+                }
+                if (i == PD_WEB_HTTPD_SOCKETS && free_slot >= 0) {
+                    s_ws_chat_pending[free_slot] = fd;
                 }
                 xSemaphoreGive(s_lock);
             }
@@ -652,10 +671,7 @@ static esp_err_t ws_post_handshake(httpd_req_t *req)
 static void web_close_socket(httpd_handle_t hd, int fd)
 {
     (void)hd;
-    ws_remove_client(fd);
-#ifdef PD_FAMILY_HEATER
-    ws_chat_pending_remove(fd);
-#endif
+    ws_remove_client(fd); /* Also drops the socket from the chat-pending set. */
     close(fd); /* The descriptor may be invalid when the network stack closed it first. */
 }
 
@@ -667,6 +683,26 @@ static bool ws_has_clients(void)
 
     if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
         any = s_ws_count > 0;
+        xSemaphoreGive(s_lock);
+    }
+    return any;
+}
+
+/** Returns true while at least one tracked client uses the native format. */
+static bool ws_has_native(void)
+{
+    /* True when a native client is tracked. */
+    bool any = false;
+    /* Client index. */
+    size_t i;
+
+    if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
+        for (i = 0; i < s_ws_count; i++) {
+            if (!s_ws_legacy[i]) {
+                any = true;
+                break;
+            }
+        }
         xSemaphoreGive(s_lock);
     }
     return any;
@@ -871,6 +907,8 @@ static void ws_scan_clients(httpd_handle_t server)
     char *state_json = NULL;
     /* Log document for new clients. */
     char *log_json = NULL;
+    /* True when a new native client waits for the first state and log. */
+    bool need_native = false;
 
     /* Ask the server for its own client sockets; lwIP descriptors start above any fixed bound. */
     list_err = httpd_get_client_list(server, &client_count, clients);
@@ -946,13 +984,21 @@ static void ws_scan_clients(httpd_handle_t server)
         return;
     }
     pd_activity();
-    state_json = build_state_json(true);
-    log_json = build_log_json(true, true, 0, NULL);
-    if (state_json == NULL) {
-        ESP_LOGW(TAG, "cannot build the first state message");
+    for (i = 0; i < fresh_count; i++) {
+        if (!ws_is_legacy(fresh[i])) {
+            need_native = true; /* A new native client waits for the state and the log. */
+            break;
+        }
     }
-    if (log_json == NULL) {
-        ESP_LOGW(TAG, "cannot build the first log message");
+    if (need_native) {
+        state_json = build_state_json(true);
+        log_json = build_log_json(true, true, 0, NULL);
+        if (state_json == NULL) {
+            ESP_LOGW(TAG, "cannot build the first state message");
+        }
+        if (log_json == NULL) {
+            ESP_LOGW(TAG, "cannot build the first log message");
+        }
     }
     for (i = 0; i < fresh_count; i++) {
         /* The fd may have closed and been reused by a plain HTTP client since the scan. */
@@ -1171,9 +1217,14 @@ static esp_err_t handle_ws_frame(httpd_req_t *req)
                 reply = pd_ext_legacy_ws_hello();
             }
         } else {
+            bool chat = ws_chat_pending_has(fd); /* The handshake asked for chat: a stock client. */
+
             reply = pd_ext_legacy_ws_request((const char *)frame.payload, frame.len, &selected);
-            if (selected) {
-                ws_set_legacy(fd);
+            if (chat || selected) {
+                ws_set_legacy(fd); /* Before the answer, so the scan tracks the socket as legacy. */
+            }
+            if (chat && reply == NULL) {
+                reply = pd_ext_legacy_ws_hello();
             }
         }
         if (reply != NULL) {
@@ -2253,6 +2304,8 @@ static void web_push_work(void *arg)
     uint32_t seq;
     /* Document for the WebSocket clients. */
     char *json;
+    /* True when a native client is tracked: only then is native JSON built. */
+    bool has_native;
     /* Duration of this pass in milliseconds. */
     uint32_t ms;
 
@@ -2266,6 +2319,7 @@ static void web_push_work(void *arg)
     now_us = t0;
     version = pd_state_version();
     had_clients = ws_has_clients();
+    has_native = ws_has_native();
     ws_scan_clients(s_server);
 #ifdef PD_FAMILY_HEATER
     if (now_us - s_legacy_push_us >= 1000000) {
@@ -2273,7 +2327,7 @@ static void web_push_work(void *arg)
         s_legacy_push_us = now_us;
     }
 #endif
-    if (!had_clients) {
+    if (!had_clients || !has_native) {
         s_push_version = version;
         s_push_last_periodic_us = now_us;
         s_last_log_seq = pd_log_seq();
@@ -2433,6 +2487,16 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const htt
             return ESP_ERR_NO_MEM;
         }
     }
+#ifdef PD_FAMILY_HEATER
+    {
+        /* Pending slot index. */
+        size_t pending;
+
+        for (pending = 0; pending < PD_WEB_HTTPD_SOCKETS; pending++) {
+            s_ws_chat_pending[pending] = -1; /* No literal count: the initializer cannot name every slot. */
+        }
+    }
+#endif
     config.server_port = 80;
     config.stack_size = 6144;
     config.max_open_sockets = PD_WEB_HTTPD_SOCKETS;
