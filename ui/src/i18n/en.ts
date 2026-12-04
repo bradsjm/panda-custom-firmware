@@ -357,6 +357,9 @@ export const en = {
   imp_family: 'The file is for another product type. Choose a settings file of this product.',
   grp_power: 'Power settings',
   grp_touch: 'Panda Touch',
+  /* The heater settings group of an import, and the heater name of the printer source group. */
+  grp_heater: 'Heater settings',
+  grp_source_heater: 'Printer data',
   cf_freset_pwr: 'This erases the Wi-Fi, Home Assistant, and power settings. The energy total, the last AC output state, and a protection lockout stay. The device then restarts its hotspot for a new setup.',
   k_button: 'button',
   k_binary: 'binary sensor',

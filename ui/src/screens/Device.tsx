@@ -6,7 +6,7 @@ import { Fragment, type JSX, type TargetedEvent, type TargetedSubmitEvent } from
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
 import {
-  cfg, devSection, deviceCfg, deviceState, family, info, log, otaRun, powerCfg, productName, scheme, screen, setScheme, setupStep, sysDarkMode,
+  cfg, devSection, deviceCfg, deviceState, family, heaterCfg, info, log, otaRun, powerCfg, productName, scheme, screen, setScheme, setupStep, sysDarkMode,
 } from '../store';
 import { cmd, get, loadCfg, loadInfo, saveCfg } from '../api/http';
 import {
@@ -14,8 +14,8 @@ import {
   wifi, wifiOff,
 } from '../icons';
 import { bars, fmtClock, fmtUp, IPV4 } from '../lib/format';
-import { PSCHEMA, SCHEMA, checkObj, differs } from '../lib/settingsFile';
-import { GROUPS, type Group } from '../api/types';
+import { HSCHEMA, PSCHEMA, SCHEMA, checkObj, differs } from '../lib/settingsFile';
+import { GROUPS, HGROUPS, type Group } from '../api/types';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { HeaterDeviceSettings } from '../parts/HeaterDeviceSettings';
@@ -167,7 +167,7 @@ export function Device(): JSX.Element | null {
     setOpenIds(o => withOpen(o, id, true));
     scrollToGroup(id);
   }, [onDev, devSection.value, deviceCfg.value, deviceState.value]);
-  /* c, s: the core settings and state documents; pw: true on a power product; ht: true on a heater product, which has no settings file. */
+  /* c, s: the core settings and state documents; pw: true on a power product; ht: true on a heater product. */
   const c = deviceCfg.value, s = deviceState.value;
   const pw = family.value === 'power';
   const ht = family.value === 'heater';
@@ -323,15 +323,15 @@ export function Device(): JSX.Element | null {
       const rest: Record<string, unknown> = { ...fields };
       if (rest.version !== 1) throw new Error(t('imp_version'));
       delete rest.version;
-      /* A file of the other product family fails before any save. */
-      if (pw ? ['light', 'source', 'printer'].some(k => k in rest) : 'pwr' in rest) throw new Error(t('imp_family'));
-      doc = checkObj('', pw ? PSCHEMA : SCHEMA, rest);
+      /* A file of another product family fails before any save: each family has a top-level section that the others lack. */
+      if ((pw ? ['light', 'source', 'printer', 'heater'] : ht ? ['light', 'pwr'] : ['pwr', 'heater']).some(k => k in rest)) throw new Error(t('imp_family'));
+      doc = checkObj('', pw ? PSCHEMA : ht ? HSCHEMA : SCHEMA, rest);
     } catch (err) {
       setImpNote({ text: err instanceof SyntaxError ? t('imp_json') : (err as Error).message, tone: 'bad' });
       return;
     }
-    /* lc, pc: the light and power settings views; groups: the light settings groups by name, for the comparison. */
-    const lc = cfg.value, pc = powerCfg.value;
+    /* lc, pc, hc: the light, power, and heater settings views; groups: the light settings groups by name, for the comparison. */
+    const lc = cfg.value, pc = powerCfg.value, hc = heaterCfg.value;
     const groups = lc as unknown as Record<Group, Record<string, unknown>>;
     /* fp: the pwr section of the file. Its Touch preference is the touch change group, the other fields are the power group. */
     const fp = (doc.pwr ?? {}) as Record<string, unknown>;
@@ -339,6 +339,8 @@ export function Device(): JSX.Element | null {
     const changed: Group[] = pc
       ? [...(['device', 'wifi', 'ha'] as const).filter(g => g in doc && differs(doc[g], pc[g])),
         ...(differs(fpw, pc.pwr) ? ['power' as const] : []), ...(ft !== undefined && differs(ft, pc.pwr.touch) ? ['touch' as const] : [])]
+      /* A heater file changes each of its groups that differs from the device, in the order of the firmware change groups. */
+      : hc ? HGROUPS.filter(g => g in doc && differs(doc[g], hc[g]))
       : !lc ? [] : Object.keys(doc).filter(isGroup).filter(g => {
       /* next: the group in the file; nextFields: its values; prev: the group on the device. */
       const next = doc[g];
@@ -675,26 +677,24 @@ export function Device(): JSX.Element | null {
           </div>
         </div>
       </Section>
-      {/* A heater product has no settings file: its settings are Wi-Fi and the device name only. */}
-      {ht ? null : (
-        <Section id="grpFile" icon={fileUp} title={t('sfile')} open={openIds.has('grpFile')} onToggle={toggle}>
-          <div class="panel">
-            <div class="row"><Icon i={save} /><div class="grow"><b>{t('sfile_title')}</b><small>{t('sfile_hint')}</small></div></div>
-            <div class="row">
-              <div class="grow"><b id="expCredL">{t('exp_cred')}</b><small>{t('exp_cred_hint')}</small></div>
-              <input type="checkbox" role="switch" id="expCred" aria-labelledby="expCredL" checked={expCred} onChange={e => setExpCred(e.currentTarget.checked)} />
-            </div>
-            <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-              <button class="btn sm" type="button" id="exp" onClick={() => { void exportFile(); }}><Icon i={download} /><span>{t('export')}</span></button>
-              <label class="btn sm">
-                <Icon i={upload} /><span>{t('import')}</span>
-                <input type="file" accept=".json,application/json" class="vh" id="imp" onChange={e => { void importFile(e); }} />
-              </label>
-              <span class={`msg${impNote.tone ? ' ' + impNote.tone : ''}`} id="impMsg" role="status">{impNote.text}</span>
-            </div>
+      {/* Every family exports and imports its settings document (GET and POST /api/settings). */}
+      <Section id="grpFile" icon={fileUp} title={t('sfile')} open={openIds.has('grpFile')} onToggle={toggle}>
+        <div class="panel">
+          <div class="row"><Icon i={save} /><div class="grow"><b>{t('sfile_title')}</b><small>{t('sfile_hint')}</small></div></div>
+          <div class="row">
+            <div class="grow"><b id="expCredL">{t('exp_cred')}</b><small>{t('exp_cred_hint')}</small></div>
+            <input type="checkbox" role="switch" id="expCred" aria-labelledby="expCredL" checked={expCred} onChange={e => setExpCred(e.currentTarget.checked)} />
           </div>
-        </Section>
-      )}
+          <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
+            <button class="btn sm" type="button" id="exp" onClick={() => { void exportFile(); }}><Icon i={download} /><span>{t('export')}</span></button>
+            <label class="btn sm">
+              <Icon i={upload} /><span>{t('import')}</span>
+              <input type="file" accept=".json,application/json" class="vh" id="imp" onChange={e => { void importFile(e); }} />
+            </label>
+            <span class={`msg${impNote.tone ? ' ' + impNote.tone : ''}`} id="impMsg" role="status">{impNote.text}</span>
+          </div>
+        </div>
+      </Section>
       <Section id="grpLog" icon={history} title={t('log')} value={sumLog} open={openIds.has('grpLog')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
