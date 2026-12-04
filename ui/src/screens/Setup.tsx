@@ -14,7 +14,6 @@ import {
 } from '../icons';
 import { Icon } from '../parts/Icon';
 import { Checks } from '../parts/Note';
-import { PasswordInput } from '../parts/PasswordInput';
 import { PrinterAddress, ipError } from '../parts/PrinterAddress';
 import {
   SetupWizard, SumRow, linkResultTone, setupGo, wifiResult, type SumResult, type WizardNav, type WizardStep,
@@ -23,9 +22,11 @@ import { SourcePicker } from '../parts/SourcePicker';
 import { HostLink } from '../parts/HostLink';
 import { joinFormOpen } from '../parts/WifiPicker';
 import { Automation } from '../parts/Automation';
+import { useDraft } from '../lib/draft';
 import { checkHa } from '../lib/haCheck';
 import { connText, linkWord } from '../lib/conn';
 import { haErrText } from '../lib/fwError';
+import { BrokerFields, ConnectRow, brokerFail, brokerVals, waitUntil, type BrokerErr, type Line, type Wait } from '../parts/HaBroker';
 import { modelName } from '../lib/format';
 import { toast } from '../parts/Toast';
 import type { FoundPrinter, PrinterScan, Source } from '../api/types';
@@ -70,24 +71,17 @@ const suMoreOpen = signal(false);
 const suAuto = signal(true);
 const suIp = signal('');
 const suIpErr = signal('');
-/* The typed broker values and their status line. */
-const suHaHost = signal('');
-const suHaPort = signal('');
-const suHaUser = signal('');
-const suHaPass = signal('');
-const suHaDirty = signal(false);
 /* True while the broker form waits for the device. */
 const suHaBusy = signal(false);
-/* The broker status line. text builds the line at render time, so a language change also changes a line that already shows. */
-const suHaMsg = signal<{ text: () => string; tone: '' | 'ok' | 'bad' }>({ text: () => '', tone: '' });
-/* The inline errors of the broker address and port fields. */
-const suHaHostErr = signal('');
-const suHaPortErr = signal('');
-/* The broker connect deadline and the first update deadline in seconds. The broker form polls once a second this many times. */
+/* The broker status line. */
+const suHaMsg = signal<Line>({ text: () => '', tone: '' });
+/* The inline errors of the broker address and port fields. The typed broker values are a draft (lib/draft.ts). */
+const suHaErr = signal<BrokerErr>({ host: '', port: '' });
+/* The broker connect deadline and the first update deadline in seconds. */
 const HA_CONN_S = 15;
 const HA_STAT_S = 20;
 /* The running broker wait: its whole seconds and its deadline, or null outside a wait. The counter beside the broker status shows it. */
-const suHaWait = signal<{ n: number; of: number } | null>(null);
+const suHaWait = signal<Wait | null>(null);
 /* The finish error line. */
 const suFinishMsg = signal('');
 /* The printer settings that the bind form saves. */
@@ -161,12 +155,6 @@ export function Setup(): JSX.Element | null {
     if (!suBindOpen.value) return;
     document.getElementById(suPicked.value ? 'bCode' : 'bName')?.focus();
   }, [suBindOpen.value, suPicked.value]);
-  useEffect(() => {
-    if (!c || suHaDirty.value) return;
-    suHaHost.value = c.ha.host;
-    suHaPort.value = String(c.ha.port);
-    suHaUser.value = c.ha.user;
-  }, [cfg.value]);
   /* A live link of the bound printer outside a bind wait proves the saved access code. A bind wait sets the result itself, because an
    * old live link can last into the wait. */
   useEffect(() => {
@@ -176,6 +164,8 @@ export function Setup(): JSX.Element | null {
     if (c.source === 'bambu' && bound.value && pr.link === 'live' && (!pr.serial || pr.serial === c.printer.serial)) suCodeNew.value = false;
   }, [st.value, cfg.value, bound.value, suBindBusy.value, suCodeNew.value]);
   if (!c || !s) return null;
+  /* haDr: the draft of the broker fields. */
+  const haDr = useDraft('suHa', brokerVals(c));
   /* W: the Wi-Fi state; wifiRow: the step 4 Wi-Fi result; wifiOk: the light bar is on the configured network, the only Wi-Fi result
    * that offers Next. */
   const W = s.wifi;
@@ -584,19 +574,17 @@ export function Setup(): JSX.Element | null {
               class="panel"
               id="suHaForm"
               noValidate
-              onInput={() => (suHaDirty.value = true)}
               onSubmit={async e => {
                 e.preventDefault();
                 /* o: the broker settings, or the field that failed. */
-                const o = checkHa({ host: suHaHost.value, port: suHaPort.value, user: suHaUser.value, pass: suHaPass.value }, true);
+                const o = checkHa(haDr.d, true);
                 /* A new check replaces the field errors of the last one. */
-                suHaHostErr.value = '';
-                suHaPortErr.value = '';
+                suHaErr.value = { host: '', port: '' };
                 if (!('ha' in o)) {
                   /* The error shows under the field that failed, which takes the focus. The status line clears, so it does not repeat it. */
                   suHaMsg.value = { text: () => '', tone: '' };
-                  if (o.field === 'port') fieldErr(o.error, suHaPortErr, 'suHaPort');
-                  else fieldErr(o.error, suHaHostErr, 'suHaHost');
+                  suHaErr.value = { host: o.field === 'host' ? o.error : '', port: o.field === 'port' ? o.error : '' };
+                  document.getElementById(o.field === 'host' ? 'suHaHost' : 'suHaPort')?.focus();
                   return;
                 }
                 suHaBusy.value = true;
@@ -611,114 +599,36 @@ export function Setup(): JSX.Element | null {
                   return;
                 }
                 suHaSaved.value = true;
-                suHaDirty.value = false;
+                haDr.reset();
                 suHaMsg.value = { text: () => t('ha_connecting'), tone: '' };
-                /* ok: the broker connection is up. */
-                let ok = false;
-                suHaWait.value = { n: 0, of: HA_CONN_S };
-                for (let i = 0; i < HA_CONN_S && !ok; i++) {
-                  await new Promise(r => setTimeout(r, 1000));
-                  suHaWait.value = { n: i + 1, of: HA_CONN_S };
-                  ok = !!st.value?.ha.connected;
-                }
-                if (!ok) {
-                  suHaWait.value = null;
+                if (!await waitUntil(HA_CONN_S, () => !!st.value?.ha.connected, w => (suHaWait.value = w))) {
                   suHaBusy.value = false;
                   /* herr: the broker error that the device reports, or an empty string. */
                   const herr = st.value?.ha.error ?? '';
-                  suHaMsg.value = { text: () => (herr ? t('ha_line_bad', haErrText(herr)) : t('ha_cant')), tone: 'bad' };
+                  suHaMsg.value = { text: () => brokerFail(herr), tone: 'bad' };
                   return;
                 }
-                suHaMsg.value = { text: () => t('ha_wait_status'), tone: '' };
                 /* The first update wait counts against its own deadline. */
-                suHaWait.value = { n: 0, of: HA_STAT_S };
-                for (let i = 0; i < HA_STAT_S && st.value?.printer.link !== 'live'; i++) {
-                  await new Promise(r => setTimeout(r, 1000));
-                  suHaWait.value = { n: i + 1, of: HA_STAT_S };
-                }
-                suHaWait.value = null;
+                suHaMsg.value = { text: () => t('ha_wait_status'), tone: '' };
+                /* live: the printer status now arrives through the broker; phase: the printer phase of the first update. */
+                const live = await waitUntil(HA_STAT_S, () => st.value?.printer.link === 'live', w => (suHaWait.value = w));
                 suHaBusy.value = false;
-                /* live: the printer status now arrives through the broker. */
-                const live = st.value?.printer.link === 'live';
-                /* phase: the printer phase of the first update. */
                 const phase = st.value!.printer.phase;
                 suHaMsg.value = { text: () => (live ? t('ha_got', t(`ph_${phase}`).toLowerCase()) : t('ha_nostat')), tone: live ? 'ok' : '' };
               }}
             >
               <p class="helptext">{t('su_ha_help')}</p>
-              {/* The label element holds only the field name; the error sits outside it and describes the field. */}
-              <div class="field">
-                <label class="lbl" for="suHaHost">{t('ha_host')}</label>
-                <input
-                  type="text"
-                  id="suHaHost"
-                  inputMode="url"
-                  autoComplete="off"
-                  placeholder={t('ha_host_ph')}
-                  aria-describedby="suHaHostE"
-                  aria-invalid={suHaHostErr.value ? 'true' : undefined}
-                  value={suHaHost.value}
-                  onInput={e => {
-                    suHaHost.value = e.currentTarget.value;
-                    suHaHostErr.value = '';
-                  }}
-                />
-                <small class="msg bad" id="suHaHostE" role="alert">{suHaHostErr.value}</small>
-              </div>
-              {/* The port error spans the pair under both fields and describes the port field. */}
-              <div class="pair">
-                <label>
-                  <span class="lbl">{t('port')}</span>
-                  <input
-                    type="number"
-                    id="suHaPort"
-                    min={1}
-                    max={65535}
-                    aria-describedby="suHaPortE"
-                    aria-invalid={suHaPortErr.value ? 'true' : undefined}
-                    value={suHaPort.value}
-                    onInput={e => {
-                      suHaPort.value = e.currentTarget.value;
-                      suHaPortErr.value = '';
-                    }}
-                  />
-                </label>
-                <label><span class="lbl">{t('user')}</span><input type="text" id="suHaUser" autoComplete="off" value={suHaUser.value} onInput={e => (suHaUser.value = e.currentTarget.value)} /></label>
-                <small class="msg bad" id="suHaPortE" role="alert">{suHaPortErr.value}</small>
-              </div>
-              {/* The label holds only the field name, so the eye button and the hint sit outside it. */}
-              <div class="field" style={{ 'border-top': '1px solid var(--line)' }}>
-                <label class="lbl" for="suHaPass">{t('password')}</label>
-                <PasswordInput
-                  id="suHaPass"
-                  value={suHaPass.value}
-                  onInput={v => (suHaPass.value = v)}
-                  autocomplete="new-password"
-                  placeholder={c.ha.password_set ? t('pw_keep') : ''}
-                  describedBy={c.ha.password_set ? 'suHaPassH' : undefined}
-                />
-                {/* The short Saved placeholder needs this hint, which tells that an empty field keeps the saved broker password. */}
-                {c.ha.password_set ? <small class="hint fieldhint" id="suHaPassH">{t('pw_keep_h')}</small> : null}
-              </div>
+              <BrokerFields
+                idp="suHa"
+                v={haDr.d}
+                set={haDr.set}
+                err={suHaErr.value}
+                clearErr={f => (suHaErr.value = { ...suHaErr.value, [f]: '' })}
+                passSet={c.ha.password_set}
+              />
               <div><Automation /></div>
-              <div class="btns" style={{ 'border-top': '1px solid var(--line)' }}>
-                {/* Connect is the primary action until the broker settings are saved. Then Next takes the weight. */}
-                <button class={`btn${ok3 ? '' : ' primary'}`} type="submit" id="suHaGo" disabled={suHaBusy.value}>
-                  {suHaBusy.value ? <Icon i={loaderCircle} spin /> : null}
-                  <span>{suHaBusy.value ? t('connecting') : t('connect')}</span>
-                </button>
-                {/* The status region speaks each wait start with its static time limit, then the result. The counter sits outside it. */}
-                <span class={`msg${suHaMsg.value.tone ? ' ' + suHaMsg.value.tone : ''}`} id="suHaMsg" role="status">
-                  {suHaMsg.value.text()}
-                  {suHaWait.value ? <span class="vh"> {t('wait_limit', suHaWait.value.of)}</span> : null}
-                </span>
-                {/* The elapsed seconds of the broker wait against its deadline. It is aria-hidden, so the count is not announced. */}
-                {suHaWait.value ? <span class="msg secs" id="suHaSecs" aria-hidden="true">{t('wait_secs', suHaWait.value.n, suHaWait.value.of)}</span> : null}
-              </div>
-              {/* A broker failure shows the documented causes under its status line, collapsed so the failure text and Connect stay first. */}
-              {suHaMsg.value.tone === 'bad'
-                ? <Checks items={[t('chk_ha_addr'), t('chk_ha_run'), t('chk_ha_user'), t('chk_ha_lan')]} />
-                : null}
+              {/* Connect is the primary action until the broker settings are saved. Then Next takes the weight. */}
+              <ConnectRow idp="suHa" busy={suHaBusy.value} primary={!ok3} line={suHaMsg.value} wait={suHaWait.value} />
             </form>
           </div>
           <div data-src-pane="none" hidden={suSrc.value !== 'none'}>
