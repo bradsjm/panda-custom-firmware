@@ -15,7 +15,7 @@
 #include "esp_err.h"
 #include "esp_http_server.h"
 
-#ifndef HTTPD_DEFAULT_CONFIG
+#ifndef ESP_PLATFORM
 /** Server handle of the IDF shape. The host stubs omit it, so the private web interface declares it here. */
 typedef void *httpd_handle_t;
 #endif
