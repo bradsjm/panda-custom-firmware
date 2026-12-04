@@ -33,7 +33,7 @@ bool pwr_settings_root(const char *name);
 bool pwr_settings_patch(pwr_settings_t *s, const cJSON *root, bool load, char *err, size_t err_len);
 /** Appends the "pwr" member to the settings document under construction. Returns false on allocation failure. */
 bool pwr_settings_json(cJSON *root, const pwr_settings_t *s);
-/** Returns PWR_CHG_POWER for differing non-Touch fields and PWR_CHG_TOUCH for a differing Touch preference. */
+/** Returns the settings change bits in which a and b differ. */
 uint32_t pwr_settings_diff(const pwr_settings_t *a, const pwr_settings_t *b);
 /** Intent bit of an explicit countdown duration write, also of an unchanged value. */
 #define PWR_INTENT_DURATION 1u

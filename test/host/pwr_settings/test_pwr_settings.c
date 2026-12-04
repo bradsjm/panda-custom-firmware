@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /* Host tests for the PWR settings codec: defaults, ranges, null, enums, type limits, sparse roundtrip, diff bits,
- * family rejection, atomic failure, the OTA output-setting gate, the Touch preference through its nested object, a
+ * family rejection, atomic failure, the OTA output-setting gate, the ignored Touch preference, a
  * removed protect key that an old stored record or POST may still carry, and the duration-write intent classifier.
  *
  * Contract: pwr.countdown_s is the stock full-u32 duration (P8): 0 and UINT32_MAX are valid, a value outside the
@@ -75,7 +75,6 @@ static void test_defaults(void)
     CHECK(s.relay_boot == PWR_BOOT_LAST);
     CHECK(!s.usb1_follow && !s.auto_off);
     CHECK(s.countdown_s == 60);
-    CHECK(s.link_priority == PWR_LINK_WIFI);
     CHECK(s.protect.limit_w == 0 && s.protect.sustained_w == 0);
     CHECK(s.protect.limit_s == 30 && s.protect.sustained_min == 20);
     CHECK(s.protect.meter_fail_off);
@@ -92,22 +91,20 @@ static bool apply(pwr_settings_t *s, const char *text)
 static void test_defaults_json_shape(void)
 {
     pwr_settings_t s;
-    cJSON *root = cJSON_CreateObject(), *pwr, *prot, *touch, *node;
+    cJSON *root = cJSON_CreateObject(), *pwr, *prot, *node;
     pwr_settings_defaults(&s);
     CHECK(pwr_settings_json(root, &s));
     pwr = cJSON_GetObjectItemCaseSensitive(root, "pwr");
     CHECK(cJSON_IsObject(pwr));
-    CHECK(cJSON_GetArraySize(pwr) == 6);
+    CHECK(cJSON_GetArraySize(pwr) == 5);
     node = cJSON_GetObjectItemCaseSensitive(pwr, "relay_boot");
     CHECK(cJSON_IsString(node) && strcmp(node->valuestring, "last") == 0);
     CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(pwr, "usb1_follow")));
     CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(pwr, "auto_off")));
     node = cJSON_GetObjectItemCaseSensitive(pwr, "countdown_s");
     CHECK(cJSON_IsNumber(node) && node->valuedouble == 60.0);
-    touch = cJSON_GetObjectItemCaseSensitive(pwr, "touch");
-    CHECK(cJSON_IsObject(touch) && cJSON_GetArraySize(touch) == 1);
-    node = cJSON_GetObjectItemCaseSensitive(touch, "link_priority");
-    CHECK(cJSON_IsString(node) && strcmp(node->valuestring, "wifi") == 0);
+    /* The retained Touch preference is pruned from the wire: GET /api/settings has no pwr.touch. */
+    CHECK(cJSON_GetObjectItemCaseSensitive(pwr, "touch") == NULL);
     prot = cJSON_GetObjectItemCaseSensitive(pwr, "protect");
     CHECK(cJSON_IsObject(prot) && cJSON_GetArraySize(prot) == 5);
     CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(prot, "limit_w")));
@@ -303,10 +300,11 @@ static void test_no_partial_update(void)
     CHECK(err[0] != '\0');
 }
 
-/* Contract: a sparse patch changes only its named members, the Touch preference arrives through its nested object, and
- * a record with every field set survives a serialize, parse, and re-patch byte-identical. Defect it catches: a patch
- * that resets an unnamed field, a nested object member that is ignored, or a codec that loses a value on the way out and
- * back. Why no stronger test covers it: this is the only test of the whole-record round trip; test_diff_bits owns the
+/* Contract: a sparse patch changes only its named members, a stored Touch preference is validated but ignored and
+ * pruned on the next save, and a record with every stored field set survives a serialize, parse, and re-patch
+ * identical. Defect it catches: a patch that resets an unnamed field, a nested object member that changes behavior,
+ * a codec that loses a value on the way out and back, or a preference that survives the save.
+ * Why no stronger test covers it: this is the only test of the whole-record round trip; test_diff_bits owns the
  * change mask per field. */
 static void test_sparse_patch_and_roundtrip(void)
 {
@@ -320,16 +318,17 @@ static void test_sparse_patch_and_roundtrip(void)
     CHECK(patch_text(&s, "{\"pwr\":{\"countdown_s\":120,\"protect\":{\"limit_w\":900}}}", err, sizeof(err)));
     CHECK(s.countdown_s == 120 && s.protect.limit_w == 900);
     CHECK(s.relay_boot == PWR_BOOT_LAST && s.protect.limit_s == 30 && s.protect.sustained_min == 20);
-    /* The Touch preference is its own nested object, and the only Touch change bit. */
+    /* The retained Touch preference validates but changes nothing and reports no change group. */
     CHECK(patch_text(&s, "{\"pwr\":{\"touch\":{\"link_priority\":\"touch\"}}}", err, sizeof(err)));
-    CHECK(s.link_priority == PWR_LINK_TOUCH && s.countdown_s == 120 && s.protect.limit_w == 900);
-    CHECK(pwr_settings_diff(&def, &s) == (PWR_CHG_POWER | PWR_CHG_TOUCH));
-    /* Set every field, serialize, parse, patch onto defaults: identical. */
+    CHECK(s.countdown_s == 120 && s.protect.limit_w == 900);
+    CHECK(pwr_settings_diff(&def, &s) == PWR_CHG_POWER);
+    CHECK(patch_text(&s, "{\"pwr\":{\"touch\":{\"link_priority\":\"wifi\"}}}", err, sizeof(err)));
+    CHECK(pwr_settings_diff(&def, &s) == PWR_CHG_POWER);
+    /* Set every stored field, serialize, parse, patch onto defaults: identical, with the preference pruned. */
     s.relay_boot = PWR_BOOT_OFF;
     s.usb1_follow = true;
     s.auto_off = true;
     s.countdown_s = 86400;
-    s.link_priority = PWR_LINK_TOUCH;
     s.protect.limit_w = 1234.5;
     s.protect.limit_s = 600;
     s.protect.sustained_w = 10;
@@ -337,6 +336,7 @@ static void test_sparse_patch_and_roundtrip(void)
     s.protect.meter_fail_off = false;
     root = cJSON_CreateObject();
     CHECK(pwr_settings_json(root, &s));
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "pwr"), "touch") == NULL);
     text = cJSON_PrintUnformatted(root);
     parsed = J(text);
     back = def;
@@ -372,11 +372,9 @@ static void test_diff_bits(void)
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     b = a; b.protect.meter_fail_off = false; /* Differs from the default. */
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
-    /* Touch preference only. */
-    b = a; b.link_priority = PWR_LINK_TOUCH;
-    CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_TOUCH);
+    /* No Touch preference field remains; every other bit still maps to power. */
     b.countdown_s = 70;
-    CHECK(pwr_settings_diff(&a, &b) == (PWR_CHG_POWER | PWR_CHG_TOUCH));
+    CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     CHECK(PWR_CHG_POWER == (1u << 6) && PWR_CHG_TOUCH == (1u << 7));
 }
 
@@ -399,11 +397,9 @@ static void test_ota_gate(void)
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     cand = cur; cand.countdown_s = 600;
     CHECK(!pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
-    /* Protection limits, diagnostics fields, and the Touch preference pass. */
+    /* Protection limits pass during OTA. */
     cand = cur; cand.protect.limit_w = 700; cand.protect.limit_s = 50; cand.protect.sustained_w = 300;
     cand.protect.sustained_min = 10; cand.protect.meter_fail_off = false;
-    CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
-    cand = cur; cand.link_priority = PWR_LINK_TOUCH;
     CHECK(pwr_settings_ota_admit(&cur, &cand, true, err, sizeof(err)));
     /* An unchanged output setting at its non-default value passes. */
     cur.usb1_follow = true;

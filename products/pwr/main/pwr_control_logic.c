@@ -328,6 +328,7 @@ static void countdown_expire(pwr_logic_t *l, pwr_effects_t *fx)
     pwr_logic_countdown_set(l, 0, fx); /* Control 0 also reloads the stored time left. */
     l->settings.auto_off = false;
     fx->settings_apply = true;
+    fx->settings_persist = true;
     fx->settings = l->settings;
     fx->settings_kind = PWR_CMD_AUTO_OFF_SET; /* The expiry clears the gate only. */
     fx->runtime_save = true;
@@ -363,10 +364,11 @@ static pwr_result_t do_relay_set(pwr_logic_t *l, const pwr_command_t *cmd, pwr_e
     return pwr_result_make(200, PWR_REASON_OK);
 }
 
-/** Saves a settings change as an effect. */
-static void settings_to_fx(const pwr_logic_t *l, pwr_effects_t *fx)
+/** Saves a settings change as an effect. HA callers keep the value in RAM for the debounced flush. */
+static void settings_to_fx(const pwr_logic_t *l, pwr_effects_t *fx, pwr_cmd_source_t source)
 {
     fx->settings_apply = true;
+    fx->settings_persist = source != PWR_SRC_HA;
     fx->settings = l->settings;
     fx->publish = true;
 }
@@ -416,13 +418,13 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
             fx->usb1_apply = true;
             fx->usb1_on = l->relay;
         }
-        settings_to_fx(l, fx);
+        settings_to_fx(l, fx, cmd->source);
         fx->settings_kind = PWR_CMD_FOLLOW_SET;
         break;
     case PWR_CMD_AUTO_OFF_SET:
         if (l->settings.auto_off != cmd->on) {
             l->settings.auto_off = cmd->on; /* The gate only: disabling it freezes the ticks and keeps control and time left. */
-            settings_to_fx(l, fx);
+            settings_to_fx(l, fx, cmd->source);
             fx->settings_kind = PWR_CMD_AUTO_OFF_SET;
             fx->runtime_save = true;
         }
@@ -431,6 +433,7 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         if (cmd->have_seconds) {
             pwr_logic_countdown_duration(l, cmd->seconds, fx); /* An explicit duration write goes first. */
             fx->settings_apply = true;
+            fx->settings_persist = cmd->source != PWR_SRC_HA;
             fx->settings_kind = PWR_CMD_DURATION_SET;
             fx->settings = l->settings;
         }
@@ -455,7 +458,7 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
         break;
     case PWR_CMD_DURATION_SET:
         pwr_logic_countdown_duration(l, cmd->seconds, fx); /* Duration and time left; control and tick phase stay. */
-        settings_to_fx(l, fx);
+        settings_to_fx(l, fx, cmd->source);
         fx->settings_kind = PWR_CMD_DURATION_SET;
         fx->runtime_save = true;
         break;
@@ -502,7 +505,6 @@ bool pwr_logic_settings_refresh(pwr_logic_t *l, const pwr_settings_t *settings)
               l->settings.usb1_follow != settings->usb1_follow ||
               l->settings.auto_off != settings->auto_off ||
               l->settings.countdown_s != settings->countdown_s ||
-              l->settings.link_priority != settings->link_priority ||
               l->settings.protect.limit_w != settings->protect.limit_w ||
               l->settings.protect.limit_s != settings->protect.limit_s ||
               l->settings.protect.sustained_w != settings->protect.sustained_w ||
@@ -555,6 +557,7 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         if (l->settings.auto_off != action->on) {
             l->settings.auto_off = action->on;
             fx->settings_apply = true;
+            fx->settings_persist = true;
             fx->settings_kind = PWR_CMD_AUTO_OFF_SET;
             fx->settings = l->settings;
             fx->runtime_save = true;
@@ -581,6 +584,7 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         if (l->settings.usb1_follow != action->on) {
             l->settings.usb1_follow = action->on; /* Stored and echoed only; no USB1 write now or on a later relay write. */
             fx->settings_apply = true;
+            fx->settings_persist = true;
             fx->settings_kind = PWR_CMD_FOLLOW_SET;
             fx->settings = l->settings;
             fx->runtime_save = true;
@@ -594,6 +598,7 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         }
         pwr_logic_countdown_duration(l, action->seconds, fx); /* Also when the same duration arrives again. */
         fx->settings_apply = true;
+        fx->settings_persist = true;
         fx->settings_kind = PWR_CMD_DURATION_SET;
         fx->settings = l->settings;
         fx->runtime_save = true;
@@ -684,6 +689,57 @@ pwr_rec_state_t pwr_runtime_decode(const uint8_t *data, size_t n, pwr_runtime_t 
     return PWR_REC_OK;
 }
 
+/* Returns the dedup key of one refused Touch command: its kind and its reason. */
+int pwr_refusal_key(pwr_cmd_kind_t kind, pwr_reason_t reason)
+{
+    return (int)kind * 256 + (int)reason;
+}
+
+/* Returns true when the owner must touch the state: force, the pending publish flag, or a visible field change. */
+bool pwr_snapshot_visible_changed(const pwr_snapshot_t *prev, const pwr_snapshot_t *next, bool publish_flag,
+                                  bool force)
+{
+    if (prev == NULL || next == NULL) {
+        return force;
+    }
+    return force || publish_flag || prev->relay != next->relay || prev->usb1 != next->usb1 ||
+           prev->meter_valid != next->meter_valid || prev->alerts != next->alerts ||
+           prev->lockout != next->lockout || prev->touch.reachable != next->touch.reachable ||
+           prev->touch.have_http != next->touch.have_http || prev->persist_ok != next->persist_ok ||
+           prev->relay_persist_ok != next->relay_persist_ok || prev->countdown != next->countdown ||
+           prev->countdown_left_s != next->countdown_left_s || prev->ota != next->ota ||
+           prev->energy_kwh_valid != next->energy_kwh_valid || prev->voltage_ok != next->voltage_ok ||
+           prev->current_ok != next->current_ok || prev->power_ok != next->power_ok ||
+           prev->frequency_ok != next->frequency_ok || prev->touch.state != next->touch.state ||
+           prev->touch.have_peer != next->touch.have_peer ||
+           memcmp(prev->touch.peer, next->touch.peer, sizeof(prev->touch.peer)) != 0 ||
+           prev->touch.have_rx != next->touch.have_rx || prev->touch.channel != next->touch.channel ||
+           prev->touch.wifi_channel != next->touch.wifi_channel ||
+           prev->touch.channel_conflict != next->touch.channel_conflict ||
+           prev->touch.persist_ok != next->touch.persist_ok || prev->touch.error != next->touch.error;
+}
+
+/* Maps the Touch link state at the bind-hold threshold to the owner command. */
+bool pwr_bind_hold_choice(pwr_touch_state_t state, pwr_cmd_kind_t *kind)
+{
+    if (kind == NULL) {
+        return false;
+    }
+    switch (state) {
+    case PWR_TOUCH_LINKED:
+    case PWR_TOUCH_LOST:
+        *kind = PWR_CMD_TOUCH_UNBIND;
+        return true;
+    case PWR_TOUCH_HELLO:
+        return false; /* An active hello round ignores bind event 0. */
+    case PWR_TOUCH_DISABLED:
+    case PWR_TOUCH_BINDING:
+    default:
+        *kind = PWR_CMD_TOUCH_BIND_START;
+        return true;
+    }
+}
+
 /* ------------------------------------------------------------------------------------------
  * One ordered event ring and one applied-result ticket
  * ---------------------------------------------------------------------------------------- */
@@ -694,11 +750,55 @@ void pwr_event_ring_init(pwr_event_ring_t *r)
     memset(r, 0, sizeof(*r));
 }
 
-/** Copies one event into a ring slot and assigns its admission sequence. */
+/** Returns true when the kind carries its payload in a blob slot. */
+static bool event_needs_blob(pwr_event_kind_t kind)
+{
+    return kind == PWR_EVENT_TOUCH_RX || kind == PWR_EVENT_TOUCH_HTTP_FRAME;
+}
+
+/** Claims one free blob slot, or -1 when the pool is full. */
+static int blob_claim(pwr_event_ring_t *r)
+{
+    unsigned i; /* Slot index. */
+
+    for (i = 0; i < PWR_EVENT_BLOB_COUNT; i++) {
+        if ((r->blob_used & (uint8_t)(1u << i)) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/** Appends one event at the tail: the normal admission order. */
 static void ring_store(pwr_event_ring_t *r, uint8_t index, pwr_event_t *ev)
 {
     ev->sequence = ++r->next_sequence;
     r->items[index] = *ev;
+}
+
+/** Admits one event into the slot at index: takes a blob slot for a blob event, else stores directly. */
+static bool ring_store_blob(pwr_event_ring_t *r, uint8_t index, pwr_event_t *ev, const uint8_t *blob,
+                            uint16_t blob_len)
+{
+    int slot; /* Blob slot. */
+
+    if (!event_needs_blob(ev->kind)) {
+        ring_store(r, index, ev);
+        return true;
+    }
+    if (blob == NULL || blob_len > PWR_EVENT_BYTES) {
+        return false;
+    }
+    slot = blob_claim(r);
+    if (slot < 0) {
+        return false; /* A full pool refuses admission like a full ring. */
+    }
+    memset(r->blobs[slot], 0, sizeof(r->blobs[slot])); /* Zero-padded backing, as the old inline bytes were. */
+    memcpy(r->blobs[slot], blob, blob_len);
+    r->blob_used |= (uint8_t)(1u << (unsigned)slot);
+    ev->payload.blob = (uint8_t)slot;
+    ring_store(r, index, ev);
+    return true;
 }
 
 /** Returns the capacity that applies to one event: each reserved kind may also use its own reserved slot. */
@@ -714,7 +814,7 @@ unsigned pwr_event_ring_capacity(const pwr_event_t *ev)
 }
 
 /** Appends one event at the tail: the normal admission order. */
-bool pwr_event_ring_push(pwr_event_ring_t *r, pwr_event_t *ev)
+bool pwr_event_ring_push(pwr_event_ring_t *r, pwr_event_t *ev, const uint8_t *blob, uint16_t blob_len)
 {
     uint8_t index; /* Target slot. */
 
@@ -722,30 +822,49 @@ bool pwr_event_ring_push(pwr_event_ring_t *r, pwr_event_t *ev)
         return false;
     }
     index = (uint8_t)((r->head + r->count) % PWR_EVENT_DEPTH);
-    ring_store(r, index, ev);
+    if (!ring_store_blob(r, index, ev, blob, blob_len)) {
+        return false;
+    }
     r->count++;
     return true;
 }
 
 /** Puts one event at the head, so the emergency off is applied before the next queued event. */
-bool pwr_event_ring_push_front(pwr_event_ring_t *r, pwr_event_t *ev)
+bool pwr_event_ring_push_front(pwr_event_ring_t *r, pwr_event_t *ev, const uint8_t *blob, uint16_t blob_len)
 {
+    uint8_t head; /* New head. */
+
     if (r->count >= pwr_event_ring_capacity(ev)) {
         return false;
     }
-    r->head = (uint8_t)((r->head + PWR_EVENT_DEPTH - 1u) % PWR_EVENT_DEPTH);
-    ring_store(r, r->head, ev);
+    head = (uint8_t)((r->head + PWR_EVENT_DEPTH - 1u) % PWR_EVENT_DEPTH);
+    if (!ring_store_blob(r, head, ev, blob, blob_len)) {
+        return false;
+    }
+    r->head = head;
     r->count++;
     return true;
 }
 
-/** Copies the oldest event out. */
-bool pwr_event_ring_pop(pwr_event_ring_t *r, pwr_event_t *out)
+/** Copies the oldest event out and frees its blob slot. */
+bool pwr_event_ring_pop(pwr_event_ring_t *r, pwr_event_t *out, uint8_t *blob_out)
 {
     if (r->count == 0) {
         return false;
     }
     *out = r->items[r->head];
+    if (event_needs_blob(out->kind)) {
+        /* The slot always names a claimed entry through this API; an out-of-range index still pops the event. */
+        if (out->payload.blob < PWR_EVENT_BLOB_COUNT) {
+            if (blob_out != NULL) {
+                memcpy(blob_out, r->blobs[out->payload.blob], PWR_EVENT_BYTES);
+            }
+            r->blob_used &= (uint8_t) ~(1u << out->payload.blob);
+        } else if (blob_out != NULL) {
+            memset(blob_out, 0, PWR_EVENT_BYTES);
+        }
+        out->payload.blob = PWR_BLOB_NONE; /* The popped copy carries no slot. */
+    }
     r->head = (uint8_t)((r->head + 1u) % PWR_EVENT_DEPTH);
     r->count--;
     return true;
@@ -772,7 +891,6 @@ bool pwr_ticket_reserve(pwr_ticket_pool_t *p, uint16_t *ticket, uint32_t *genera
         if (p->items[i].state == PWR_TICKET_FREE) {
             p->items[i].state = PWR_TICKET_QUEUED;
             p->items[i].result = pwr_result_make(503, PWR_REASON_BUSY);
-            memset(p->items[i].status, 0, sizeof(p->items[i].status));
             *ticket = (uint16_t)i;
             *generation = p->items[i].generation;
             return true;
@@ -805,12 +923,16 @@ void pwr_ticket_complete_status(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t 
     if (!ticket_match(p, ticket, generation)) {
         return;
     }
-    memcpy(p->items[ticket].status, frame, PWR_TOUCH_STATUS_FRAME);
+    /* The one barrier buffer: written only for the matching ticket generation. HTTP /get_power is the only
+     * status waiter, in the single httpd task, so one slot serves every barrier. */
+    memcpy(p->barrier, frame, PWR_TOUCH_STATUS_FRAME);
+    p->barrier_ticket = ticket;
+    p->barrier_generation = generation;
     p->items[ticket].result = pwr_result_make(200, PWR_REASON_OK);
     p->items[ticket].state = PWR_TICKET_APPLIED;
 }
 
-/** Reads a ticket without releasing it. */
+/** Reads a ticket without releasing it. A barrier read copies the frame only for the matching ticket generation. */
 pwr_ticket_state_t pwr_ticket_peek(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation,
                                    pwr_result_t *result, uint8_t *status_out)
 {
@@ -821,7 +943,11 @@ pwr_ticket_state_t pwr_ticket_peek(pwr_ticket_pool_t *p, uint16_t ticket, uint32
         *result = p->items[ticket].result;
     }
     if (status_out != NULL) {
-        memcpy(status_out, p->items[ticket].status, PWR_TOUCH_STATUS_FRAME);
+        if (p->barrier_ticket == ticket && p->barrier_generation == generation) {
+            memcpy(status_out, p->barrier, PWR_TOUCH_STATUS_FRAME);
+        } else {
+            memset(status_out, 0, PWR_TOUCH_STATUS_FRAME);
+        }
     }
     return p->items[ticket].state;
 }

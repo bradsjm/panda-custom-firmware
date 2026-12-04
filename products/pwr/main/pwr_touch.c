@@ -50,12 +50,19 @@ typedef struct {
     uint32_t generation;        /**< Generation the effect carried. */
 } followup_t;
 
-/** One owner transmission waiting for the single send slot. */
+/** One owner transmission waiting for the single send slot. The item fits the largest encoded outgoing frame. */
 typedef struct {
-    uint8_t bytes[PWR_TOUCH_MAX_MSG]; /**< Complete envelope. */
+    uint8_t bytes[PWR_TOUCH_TX_MAX]; /**< Complete envelope. */
     uint16_t len;                     /**< Envelope length. */
 } tx_item_t;
 
+/** The queue item fits the advertisement and a status frame through the message encoder. */
+_Static_assert(PWR_TOUCH_TX_MAX >= PWR_TOUCH_ENV_LEN + PWR_TOUCH_ADVERT_BODY, "tx item fits the advertisement");
+_Static_assert(PWR_TOUCH_TX_MAX >= PWR_TOUCH_ENV_LEN + PWR_TOUCH_STATUS_FRAME, "tx item fits a status frame");
+
+/** Shared encode buffer of the owner transmission and the status reply (owner task only). The two encodes run
+ * one after the other, never nested, so one buffer serves both. */
+static uint8_t s_enc[PWR_TOUCH_TX_MAX];
 /** Link logic state (owner task only). */
 static pwr_touch_logic_t s_logic;
 /** Input event scratch (owner task only). Kept static to spare the owner stack. */
@@ -117,16 +124,12 @@ static bool s_inflight_is_retry;
 static atomic_bool s_tx_busy;
 /** Completion result of the in-flight send: -1 none, 0 success, 1 failure. */
 static atomic_int s_send_status;
-/** True while a status reply waits for its 5 s retry (owner task only). */
-static bool s_retry_pending;
+/** Status-reply retry state (owner task only). Attempts, arming, and backoff live in the pure logic. */
+static pwr_touch_retry_t s_retry;
 /** Retry envelope (owner task only). */
 static uint8_t s_retry_frame[PWR_TOUCH_MAX_MSG];
 /** Length of s_retry_frame (owner task only). */
 static uint16_t s_retry_len;
-/** Number of retries already scheduled for s_retry_frame (owner task only). */
-static uint8_t s_retry_attempts;
-/** Time of the next retry attempt (owner task only). */
-static int64_t s_retry_due_us;
 /** Immutable status frames waiting for their 200 ms service tick (owner task only). */
 static uint8_t s_statusq[PWR_TOUCH_STATUS_QUEUE][PWR_TOUCH_STATUS_FRAME];
 /** Read position of s_statusq (owner task only). */
@@ -135,24 +138,14 @@ static uint8_t s_status_head;
 static uint8_t s_status_count;
 /** Time of the next status-reply service tick (owner task only). */
 static int64_t s_drain_next_us;
-/** Version 2 blob waiting for the owner write (owner task only). */
-static uint8_t s_nvs_blob[PWR_TOUCH_RECORD_LEN];
-/** True when s_nvs_blob holds a record to write (owner task only). */
-static bool s_nvs_have_blob;
-/** True when the owner must request a write of s_nvs_blob (owner task only). */
+/** Record staging of the owner write, the durable comparison, and the captured record (owner task only). */
+static pwr_touch_record_stage_t s_stage;
+/** True when the owner must request a write of the staged blob (owner task only). */
 static bool s_persist_record;
 /** True when the owner must request an erase of the stored record (owner task only). */
 static bool s_persist_erase;
 /** True when the owner must cancel the pending record operation (owner task only). */
 static bool s_persist_cancel;
-/** The record captured from the latest RECORD action (owner task only). */
-static pwr_touch_record_t s_rec;
-/** True when s_rec holds a record captured from the latest RECORD action (owner task only). */
-static bool s_rec_valid;
-/** Version 2 blob that NVS holds after the last successful load or write (owner task only). */
-static uint8_t s_nvs_saved[PWR_TOUCH_RECORD_LEN];
-/** True when s_nvs_saved equals the stored record (owner task only). */
-static bool s_nvs_saved_known;
 
 /* ------------------------------------------------------------------------------------------
  * ESP-NOW callbacks (Wi-Fi task)
@@ -241,8 +234,8 @@ static rec_load_t record_load(pwr_touch_record_t *rec)
     if (legacy) {
         record_fill_legacy(rec); /* Read the old record without erasure; the next accepted record replaces it. */
     } else if (len == PWR_TOUCH_RECORD_LEN) {
-        memcpy(s_nvs_saved, blob, sizeof(s_nvs_saved)); /* A version 2 blob: an identical record is not written again. */
-        s_nvs_saved_known = true;
+        memcpy(s_stage.saved, blob, sizeof(s_stage.saved)); /* A version 2 blob: an identical record is not written again. */
+        s_stage.saved_known = true;
     }
     return REC_VALID;
 }
@@ -323,7 +316,7 @@ static void peer_remove(const uint8_t addr[6])
 static bool transport_ready(void)
 {
     return s_now_ready && !s_tx_hold && !atomic_load(&s_tx_busy) && atomic_load(&s_send_status) < 0 &&
-           !s_retry_pending;
+           !s_retry.pending;
 }
 
 /** Starts one send. Only the owner task calls this. */
@@ -382,8 +375,6 @@ static void txq_pump(void)
 /** Records one exhausted status-reply retry set and clears the link-alive flag. */
 static void status_retries_exhausted(int64_t now_us, pwr_touch_owner_fx_t *out)
 {
-    s_retry_pending = false;
-    s_retry_attempts = 0;
     s_tx_fail++;
     pwr_touch_logic_alive_lost(&s_logic, now_us, &s_fx);
     if (s_fx.publish) {
@@ -410,36 +401,34 @@ static void transport_poll(int64_t now_us, pwr_touch_owner_fx_t *out)
 
     status = atomic_load(&s_send_status);
     if (status >= 0 && !atomic_load(&s_tx_busy)) {
+        bool ok = status == 0;             /* The send succeeded. */
+        bool was_retry = s_inflight_is_retry; /* The completed send was itself a retry. */
+        bool was_retryable = s_inflight_retryable; /* The completed send may be retried. */
+
         atomic_store(&s_send_status, -1);
-        if (status == 0) {
-            if (s_inflight_is_retry) {
-                s_retry_pending = false;
-                s_retry_attempts = 0;
-            }
-        } else if (s_inflight_retryable) {
-            if (s_retry_attempts < PWR_TOUCH_TX_RETRIES) {
-                s_retry_attempts++;
-                memcpy(s_retry_frame, s_inflight, s_inflight_len);
-                s_retry_len = s_inflight_len;
-                s_retry_pending = true;
-                s_retry_due_us = now_us + PWR_TOUCH_TX_RETRY_US;
-                s_tx_retries++;
-            } else {
-                status_retries_exhausted(now_us, out);
-            }
-        } else if (s_inflight_is_retry) {
-            status_retries_exhausted(now_us, out);
-        } else {
-            s_tx_fail++;
-        }
         s_inflight_is_retry = false;
         s_inflight_retryable = false;
+        switch (pwr_touch_retry_done(&s_retry, ok, was_retry, was_retryable, now_us)) {
+        case PWR_TOUCH_RETRY_ARMED:
+            memcpy(s_retry_frame, s_inflight, s_inflight_len);
+            s_retry_len = s_inflight_len;
+            s_tx_retries++;
+            break;
+        case PWR_TOUCH_RETRY_EXHAUSTED:
+            status_retries_exhausted(now_us, out);
+            break;
+        case PWR_TOUCH_RETRY_NONE:
+        default:
+            if (!ok && !was_retryable && !was_retry) {
+                s_tx_fail++;
+            }
+            break;
+        }
     }
-    if (s_retry_pending && !s_tx_hold && now_us >= s_retry_due_us && !atomic_load(&s_tx_busy) &&
+    if (pwr_touch_retry_due(&s_retry, now_us) && !s_tx_hold && !atomic_load(&s_tx_busy) &&
         atomic_load(&s_send_status) < 0) {
         if (!do_send(s_retry_frame, s_retry_len, true, true)) {
-            s_retry_pending = false;
-            s_retry_attempts = 0;
+            pwr_touch_retry_drop(&s_retry);
         }
     }
     txq_pump();
@@ -448,26 +437,25 @@ static void transport_poll(int64_t now_us, pwr_touch_owner_fx_t *out)
 /** Encodes and transmits one logic effect. */
 static void emit_tx(const pwr_touch_tx_t *tx)
 {
-    static uint8_t msg[PWR_TOUCH_MAX_MSG]; /* Encoded message (owner task only). */
-    const uint8_t *body = NULL;            /* Body of the message. */
-    size_t body_n = 0;                     /* Body length. */
-    size_t n;                              /* Encoded length. */
+    const uint8_t *body = NULL; /* Body of the message. */
+    size_t body_n = 0;          /* Body length. */
+    size_t n;                   /* Encoded length. */
 
     if (tx->kind == PWR_TOUCH_TX_ADVERT) {
         body = s_logic.advert;
         body_n = PWR_TOUCH_ADVERT_BODY;
     }
     n = pwr_touch_encode_message(tx->kind, s_logic.channel != 0 ? s_logic.channel : s_logic.peer.channel,
-                                 tx->dest, body, body_n, msg, sizeof(msg));
+                                 tx->dest, body, body_n, s_enc, sizeof(s_enc));
     if (n == 0) {
         s_tx_fail++;
         return;
     }
     if (transport_ready()) {
-        if (!do_send(msg, n, false, false)) {
+        if (!do_send(s_enc, n, false, false)) {
             s_tx_fail++;
         }
-    } else if (!txq_push(msg, n)) {
+    } else if (!txq_push(s_enc, n)) {
         s_tx_dropped++;
     }
 }
@@ -476,7 +464,7 @@ static void emit_tx(const pwr_touch_tx_t *tx)
 static void schedule_erase(void)
 {
     s_persist_erase = true;
-    s_nvs_have_blob = false;
+    s_stage.have_blob = false;
     s_logic.persist_pending = true;
 }
 
@@ -535,8 +523,8 @@ static void collect_owner(pwr_touch_owner_fx_t *out)
         out->has_action = true;
         out->action = s_fx.action;
         if (s_fx.action.kind == PWR_TOUCH_ACT_RECORD) {
-            pwr_touch_record_from_body(&s_rec, s_fx.action.source, s_fx.action.record);
-            s_rec_valid = true;
+            pwr_touch_record_from_body(&s_stage.rec, s_fx.action.source, s_fx.action.record);
+            s_stage.rec_valid = true;
         }
     }
     if (s_fx.poll_status) {
@@ -632,9 +620,8 @@ static void net_poll(int64_t now_us, pwr_touch_owner_fx_t *out)
 /** Takes one queued status reply when its 200 ms service tick is due. */
 static void status_drain(int64_t now_us)
 {
-    static uint8_t msg[PWR_TOUCH_MAX_MSG]; /* Encoded status message (owner task only). */
-    const uint8_t *frame;                  /* Captured status frame. */
-    size_t n;                              /* Encoded length. */
+    const uint8_t *frame; /* Captured status frame. */
+    size_t n;             /* Encoded length. */
 
     if (now_us < s_drain_next_us) {
         return;
@@ -644,20 +631,20 @@ static void status_drain(int64_t now_us)
         return;
     }
     s_drain_next_us = now_us + PWR_TOUCH_TICK_US;
-    if (!transport_ready() || s_logic.wire_state != PWR_LINK_LINKED) {
+    if (!pwr_touch_status_drain_ready(s_status_count, transport_ready(), s_logic.wire_state)) {
         return; /* Keep the immutable frame for a later tick. */
     }
     frame = s_statusq[s_status_head];
     n = pwr_touch_encode_message(PWR_TOUCH_TX_STATUS,
                                  s_logic.channel != 0 ? s_logic.channel : s_logic.peer.channel, s_logic.peer.addr,
-                                 frame, PWR_TOUCH_STATUS_FRAME, msg, sizeof(msg));
+                                 frame, PWR_TOUCH_STATUS_FRAME, s_enc, sizeof(s_enc));
     if (n == 0) {
         s_status_head = (uint8_t)((s_status_head + 1u) % PWR_TOUCH_STATUS_QUEUE);
         s_status_count--;
         s_tx_fail++;
         return;
     }
-    if (do_send(msg, n, true, false)) {
+    if (do_send(s_enc, n, true, false)) {
         s_status_head = (uint8_t)((s_status_head + 1u) % PWR_TOUCH_STATUS_QUEUE);
         s_status_count--;
     }
@@ -667,7 +654,7 @@ static void status_drain(int64_t now_us)
  * Public API
  * ---------------------------------------------------------------------------------------- */
 
-esp_err_t pwr_touch_start(bool prefer_touch)
+esp_err_t pwr_touch_start(void)
 {
     pwr_touch_record_t rec;         /* Stored record. */
     pwr_touch_peer_t peer;          /* Stored peer. */
@@ -700,7 +687,6 @@ esp_err_t pwr_touch_start(bool prefer_touch)
     }
     pwr_touch_logic_init(&s_logic, loaded == REC_VALID ? &peer : NULL, now_us);
     pwr_touch_logic_set_own(&s_logic, mac);
-    s_logic.prefer_touch = prefer_touch;
     if (loaded == REC_BAD) {
         s_logic.have_saved = true; /* Unknown content: a later local unbind erases it. Boot never erases. */
         pd_log_event(PD_LOG_WARN, "Touch peer record is unreadable, the Touch link stays off");
@@ -736,13 +722,9 @@ int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us)
     if (!s_started || !s_logic_ready || status == NULL) {
         return -1;
     }
-    if (s_logic.wire_state != PWR_LINK_LINKED || !s_logic.peer_ready) {
-        return -1;
-    }
-    if (!s_logic.alive && !s_net.station_up) {
-        return -1; /* The stock reply gate: alive or station connected. */
-    }
-    if (s_status_count >= PWR_TOUCH_STATUS_QUEUE) {
+    /* The reply is queued only in state 5 when the link is alive or the station is connected. */
+    if (!pwr_touch_status_queue_ready(s_logic.wire_state, s_logic.peer_ready, s_logic.alive, s_net.station_up,
+                                      s_status_count)) {
         return -1;
     }
     if (pwr_touch_encode_status(status, frame, sizeof(frame)) != PWR_TOUCH_STATUS_FRAME) {
@@ -759,42 +741,24 @@ int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us)
 /** Completes one captured raw record: save it first, then let the driver result drive link completion. */
 void pwr_touch_record_applied(bool accepted, int64_t now_us, pwr_touch_owner_fx_t *out)
 {
-    bool durable_match = false; /* The accepted record equals the durable one: no write is needed. */
+    pwr_touch_stage_out_t staged; /* Staging outcome. */
 
     if (!s_logic_ready) {
         return;
     }
-    if (s_rec_valid) {
-        uint8_t candidate[PWR_TOUCH_RECORD_LEN]; /* Encoded record before it may replace a pending write. */
-
-        /* Stock copies the changed record and marks it dirty before the driver apply, so a later driver failure
-         * cannot discard it. Only the link completion and S3 wait for accepted. An unchanged record is not saved
-         * again, as the stock compares the 109 bytes before it marks the record dirty. */
-        pwr_touch_record_encode(&s_rec, candidate);
-        if (!pwr_touch_record_decode(candidate, sizeof(candidate), NULL, NULL)) {
-            /* A record that the boot decoder would reject must never reach NVS: it could never be read back. */
-            pd_log_event(PD_LOG_WARN, "Touch link record not saved: its channel or address is invalid");
-        } else if (!s_nvs_saved_known || memcmp(candidate, s_nvs_saved, sizeof(s_nvs_saved)) != 0) {
-            memcpy(s_nvs_blob, candidate, sizeof(s_nvs_blob)); /* Keep an outstanding write intact until here. */
-            s_nvs_have_blob = true;
-            s_persist_record = true;
-            s_logic.persist_pending = true;
-        } else {
-            /* The accepted record is already durable: drop a superseded write or erase so flash cannot end older,
-             * and clear the pending state that the link completion sets, so an identical re-bind reports saved. */
-            s_nvs_have_blob = false;
-            s_persist_cancel = true;
-            s_logic.persist_pending = false;
-            durable_match = true;
-        }
-        s_rec_valid = false; /* The record is copied; another RECORD action captures the next one. */
+    memset(&staged, 0, sizeof(staged));
+    pwr_touch_record_stage(&s_logic, &s_stage, accepted, now_us, &s_fx, &staged);
+    if (staged.warn) {
+        /* A record that the boot decoder would reject must never reach NVS: it could never be read back. */
+        pd_log_event(PD_LOG_WARN, "Touch link record not saved: its channel or address is invalid");
     }
-    pwr_touch_logic_record_applied(&s_logic, accepted, now_us, &s_fx);
-    if (durable_match) {
-        /* The accepted record is the durable one: the failed or armed operation left no pending state behind. */
-        s_logic.persist_pending = false;
-        s_logic.persist_error = false;
-        s_logic.have_saved = true;
+    if (staged.write) {
+        s_persist_record = true;
+    }
+    if (staged.cancel) {
+        s_persist_cancel = true;
+    }
+    if (staged.publish) {
         out->publish = true;
     }
     settle(out, now_us);
@@ -802,20 +766,12 @@ void pwr_touch_record_applied(bool accepted, int64_t now_us, pwr_touch_owner_fx_
 
 const uint8_t *pwr_touch_record_blob(void)
 {
-    return s_nvs_have_blob ? s_nvs_blob : NULL;
+    return s_stage.have_blob ? s_stage.blob : NULL;
 }
 
 void pwr_touch_record_persisted(bool ok, int64_t now_us, pwr_touch_owner_fx_t *out)
 {
-    if (ok) {
-        if (s_nvs_have_blob) {
-            memcpy(s_nvs_saved, s_nvs_blob, sizeof(s_nvs_saved)); /* A durable write: an identical record is skipped. */
-            s_nvs_saved_known = true;
-        } else {
-            s_nvs_saved_known = false; /* A durable erase: no stored record remains to compare. */
-        }
-        s_nvs_have_blob = false;
-    }
+    pwr_touch_record_staged_done(&s_stage, ok);
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_DONE;
     s_in.done = PWR_TOUCH_DONE_RECORD;
@@ -920,14 +876,13 @@ pwr_touch_cmd_result_t pwr_touch_bind_start(int64_t now_us, pwr_touch_owner_fx_t
         return PWR_TOUCH_CMD_UNAVAILABLE;
     }
     s_status_count = 0;
-    s_retry_pending = false;
-    s_retry_attempts = 0;         /* A new bind starts without the retry chain of the old link. */
+    pwr_touch_retry_init(&s_retry); /* A new bind starts without the retry chain of the old link. */
     s_inflight_retryable = false; /* A completion of the old in-flight frame schedules no retry. */
     s_inflight_is_retry = false;  /* A completion of an old retry frame reports no exhausted retries. */
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_BIND_START;
     feed(now_us, out);
-    return s_logic.wire_state == PWR_LINK_ADVERTISE ? PWR_TOUCH_CMD_OK : PWR_TOUCH_CMD_UNAVAILABLE;
+    return pwr_touch_bind_accepts(s_logic.wire_state) ? PWR_TOUCH_CMD_OK : PWR_TOUCH_CMD_UNAVAILABLE;
 }
 
 pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *out)
@@ -937,23 +892,11 @@ pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *ou
         return PWR_TOUCH_CMD_UNAVAILABLE;
     }
     s_status_count = 0;
-    s_retry_pending = false;
+    pwr_touch_retry_init(&s_retry);
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_UNBIND;
     feed(now_us, out);
     return s_logic.persist_pending ? PWR_TOUCH_CMD_ERASE_PENDING : PWR_TOUCH_CMD_OK;
-}
-
-void pwr_touch_preference(bool prefer_touch, int64_t now_us, pwr_touch_owner_fx_t *out)
-{
-    memset(out, 0, sizeof(*out));
-    if (!s_started) {
-        return;
-    }
-    memset(&s_in, 0, sizeof(s_in));
-    s_in.kind = PWR_TOUCH_EV_PREFERENCE;
-    s_in.ok = prefer_touch;
-    feed(now_us, out);
 }
 
 int64_t pwr_touch_deadline(int64_t now_us)
@@ -968,8 +911,8 @@ int64_t pwr_touch_deadline(int64_t now_us)
     if (s_status_count > 0 && s_drain_next_us < t) {
         t = s_drain_next_us;
     }
-    if (s_retry_pending && !s_tx_hold && s_retry_due_us < t) {
-        t = s_retry_due_us; /* A held radio sends no retry, so the retry adds no deadline. */
+    if (s_retry.pending && !s_tx_hold && s_retry.due_us < t) {
+        t = s_retry.due_us; /* A held radio sends no retry, so the retry adds no deadline. */
     }
     return t;
 }

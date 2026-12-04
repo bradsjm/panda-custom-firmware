@@ -579,6 +579,32 @@ static void test_owner_settings_follow_syncs_usb1(void)
     CHECK(stub_pin_level[PWR_PIN_USB1] == USB1_ON);
 }
 
+/* Contract: an HA follow or auto_off switch commits to RAM and answers 200 while flash writes fail, because the
+ * owner saves with persist=false and the debounced HA flush writes the record later; the same switch from the web
+ * answers 503 PERSIST_FAILED while flash is down. Defect it catches: an HA switch path that writes flash at once,
+ * which would fail while flash is down and wear NVS on every HA toggle. Why no stronger test covers it: only the
+ * shipped owner path observes the persist flag the store receives. */
+static void test_owner_ha_switch_needs_no_flash(void)
+{
+    pwr_result_t res; /* Applied result. */
+
+    owner_fresh();
+    stub_owner_pump = owner_drain;
+    stub_store_write_fail = true; /* Flash writes fail; RAM writes pass. */
+    res = pwr_control_command(PWR_CMD_FOLLOW_SET, PWR_SRC_HA, true, 0, false);
+    CHECK(res.status == 200); /* Committed to RAM; the HA flush writes it later. */
+    CHECK(s_l.settings.usb1_follow);
+    res = pwr_control_command(PWR_CMD_AUTO_OFF_SET, PWR_SRC_HA, true, 0, false);
+    CHECK(res.status == 200);
+    CHECK(s_l.settings.auto_off);
+    res = pwr_control_command(PWR_CMD_DURATION_SET, PWR_SRC_HA, false, 120, true);
+    CHECK(res.status == 200);
+    CHECK(s_l.settings.countdown_s == 120);
+    res = pwr_control_command(PWR_CMD_FOLLOW_SET, PWR_SRC_WEB, false, 0, false);
+    CHECK(res.status == 503 && res.reason == PWR_REASON_PERSIST_FAILED); /* The synchronous write fails. */
+    stub_store_write_fail = false;
+}
+
 int main(void)
 {
     RUN(test_owner_drain_budget);
@@ -597,5 +623,6 @@ int main(void)
     RUN(test_owner_emergency_persists_before_signal);
     RUN(test_owner_duration_set_respects_ota_gate);
     RUN(test_owner_settings_follow_syncs_usb1);
+    RUN(test_owner_ha_switch_needs_no_flash);
     REPORT();
 }

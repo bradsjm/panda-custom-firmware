@@ -308,6 +308,148 @@ int pwr_touch_decode_dispatch(const uint8_t *frame, size_t available, uint8_t fr
     return 0;
 }
 
+/** Returns true when the link may queue an immutable status reply. */
+bool pwr_touch_status_queue_ready(pwr_link_state_t wire, bool peer_ready, bool alive, bool station_up,
+                                  unsigned queued)
+{
+    if (wire != PWR_LINK_LINKED || !peer_ready) {
+        return false;
+    }
+    if (!alive && !station_up) {
+        return false; /* The stock reply gate: alive or station connected. */
+    }
+    return queued < PWR_TOUCH_STATUS_QUEUE;
+}
+
+/** Returns true when the status drain may send the head reply. */
+bool pwr_touch_status_drain_ready(unsigned queued, bool transport_ready, pwr_link_state_t wire)
+{
+    return queued > 0 && transport_ready && wire == PWR_LINK_LINKED;
+}
+
+/** Returns true when a bind start opens the advertisement window. */
+bool pwr_touch_bind_accepts(pwr_link_state_t wire)
+{
+    return wire == PWR_LINK_ADVERTISE;
+}
+
+/** Clears the retry. */
+void pwr_touch_retry_init(pwr_touch_retry_t *r)
+{
+    if (r == NULL) {
+        return;
+    }
+    r->pending = false;
+    r->attempts = 0;
+    r->due_us = 0;
+}
+
+/** Advances the retry on one send completion. */
+pwr_touch_retry_done_t pwr_touch_retry_done(pwr_touch_retry_t *r, bool ok, bool is_retry, bool retryable,
+                                            int64_t now_us)
+{
+    if (r == NULL) {
+        return PWR_TOUCH_RETRY_NONE;
+    }
+    if (ok) {
+        if (is_retry) {
+            r->pending = false;
+            r->attempts = 0;
+        }
+        return PWR_TOUCH_RETRY_NONE;
+    }
+    if (retryable) {
+        if (r->attempts < PWR_TOUCH_TX_RETRIES) {
+            r->attempts++;
+            r->pending = true;
+            r->due_us = now_us + PWR_TOUCH_TX_RETRY_US;
+            return PWR_TOUCH_RETRY_ARMED;
+        }
+    } else if (!is_retry) {
+        return PWR_TOUCH_RETRY_NONE; /* A failed first attempt counts and moves on. */
+    }
+    r->pending = false;
+    r->attempts = 0;
+    return PWR_TOUCH_RETRY_EXHAUSTED;
+}
+
+/** Returns true when an armed retry is due. */
+bool pwr_touch_retry_due(const pwr_touch_retry_t *r, int64_t now_us)
+{
+    return r != NULL && r->pending && now_us >= r->due_us;
+}
+
+/** Drops an armed retry without an attempt. */
+void pwr_touch_retry_drop(pwr_touch_retry_t *r)
+{
+    if (r == NULL) {
+        return;
+    }
+    r->pending = false;
+    r->attempts = 0;
+}
+
+/** Stages one captured raw record and completes the raw 04/04 record application. */
+void pwr_touch_record_stage(pwr_touch_logic_t *s, pwr_touch_record_stage_t *st, bool accepted, int64_t now_us,
+                            pwr_touch_effects_t *fx, pwr_touch_stage_out_t *out)
+{
+    bool durable_match = false; /* The accepted record equals the durable one: no write is needed. */
+
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (s == NULL || st == NULL || fx == NULL || out == NULL) {
+        return;
+    }
+    if (st->rec_valid) {
+        uint8_t candidate[PWR_TOUCH_RECORD_LEN]; /* Encoded record before it may replace a pending write. */
+
+        pwr_touch_record_encode(&st->rec, candidate);
+        if (!pwr_touch_record_decode(candidate, sizeof(candidate), NULL, NULL)) {
+            /* A record that the boot decoder would reject must never reach NVS. */
+            out->warn = true;
+        } else if (!st->saved_known || memcmp(candidate, st->saved, sizeof(st->saved)) != 0) {
+            memcpy(st->blob, candidate, sizeof(st->blob)); /* Keep an outstanding write intact until here. */
+            st->have_blob = true;
+            out->write = true;
+            s->persist_pending = true;
+        } else {
+            /* The accepted record is already durable: drop a superseded write or erase so flash cannot end older,
+             * and clear the pending state that the link completion sets, so an identical re-bind reports saved. */
+            st->have_blob = false;
+            out->cancel = true;
+            s->persist_pending = false;
+            durable_match = true;
+        }
+        st->rec_valid = false; /* The record is copied; another RECORD action captures the next one. */
+    }
+    pwr_touch_logic_record_applied(s, accepted, now_us, fx);
+    if (durable_match) {
+        /* The accepted record is the durable one: the failed or armed operation left no pending state behind. */
+        s->persist_pending = false;
+        s->persist_error = false;
+        s->have_saved = true;
+        out->publish = true;
+    }
+}
+
+/** Records one NVS write or erase outcome in the staging. */
+void pwr_touch_record_staged_done(pwr_touch_record_stage_t *st, bool ok)
+{
+    if (st == NULL) {
+        return;
+    }
+    if (ok) {
+        if (st->have_blob) {
+            memcpy(st->saved, st->blob, sizeof(st->saved)); /* A durable write: an identical record is skipped. */
+            st->saved_known = true;
+        } else {
+            st->saved_known = false; /* A durable erase: no stored record remains to compare. */
+        }
+        st->have_blob = false;
+    }
+}
+
 /** Writes an AA frame. */
 size_t pwr_touch_encode_frame(uint8_t cmd, const uint8_t *body, size_t n, uint8_t *out, size_t capacity)
 {
@@ -1476,9 +1618,6 @@ void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event,
         break;
     case PWR_TOUCH_EV_DONE:
         handle_done(s, event, now_us, out);
-        break;
-    case PWR_TOUCH_EV_PREFERENCE:
-        s->prefer_touch = event->ok; /* Retained for settings compatibility; stock channel policy ignores it. */
         break;
     default:
         break;

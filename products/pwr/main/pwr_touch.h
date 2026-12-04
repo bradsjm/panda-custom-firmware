@@ -47,10 +47,9 @@ typedef enum {
 /**
  * Starts the adapter: reads the stored peer record, initializes the link logic with the station address, and runs the
  * boot effects. It always initializes ESP-NOW and installs the plaintext broadcast peer, also without a stored peer:
- * the stock connect path needs those receive resources. prefer_touch is retained from the settings but no longer
- * selects the link channel. Returns ESP_OK, or the error that kept the radio from starting.
+ * the stock connect path needs those receive resources. Returns ESP_OK, or the error that kept the radio from starting.
  */
-esp_err_t pwr_touch_start(bool prefer_touch);
+esp_err_t pwr_touch_start(void);
 /** Returns true after a successful pwr_touch_start(): the radio runs and the owner may drain received messages. */
 bool pwr_touch_running(void);
 /**
@@ -111,8 +110,6 @@ void pwr_touch_action_done(bool accepted, pwr_touch_owner_fx_t *out);
 pwr_touch_cmd_result_t pwr_touch_bind_start(int64_t now_us, pwr_touch_owner_fx_t *out);
 /** Unbinds. Returns OK when the record is gone, ERASE_PENDING when only the runtime state is unbound. */
 pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *out);
-/** Reports a changed link priority to the link logic. */
-void pwr_touch_preference(bool prefer_touch, int64_t now_us, pwr_touch_owner_fx_t *out);
 /** Returns the earliest time the adapter needs a step, or INT64_MAX when none. A network change wakes the owner through the notify callback instead of a poll. */
 int64_t pwr_touch_deadline(int64_t now_us);
 /**

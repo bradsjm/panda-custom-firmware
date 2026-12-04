@@ -541,15 +541,14 @@ esp_err_t pd_ext_touch_get_power(httpd_req_t *req)
  */
 esp_err_t pd_ext_update_ele_data(httpd_req_t *req)
 {
-    static pwr_snapshot_t snapshot; /* Snapshot copy (HTTP server task only). */
-    static pd_settings_t settings;  /* Settings copy (HTTP server task only). */
+    static pwr_snapshot_t snapshot; /* Snapshot copy (HTTP server task only). The snapshot carries the duration
+                                     * and the auto-off flag, so no settings copy is needed. */
     char body[256];                 /* JSON response. */
     uint32_t left;                  /* Stored countdown seconds left, or the duration before the owner is ready. */
     int n;                          /* Body length. */
 
     pwr_control_snapshot(&snapshot);
-    pd_settings_get(&settings);
-    left = snapshot.countdown_left_valid ? snapshot.countdown_left_s : settings.pwr.countdown_s;
+    left = snapshot.countdown_left_valid ? snapshot.countdown_left_s : snapshot.countdown_s;
     n = snprintf(body, sizeof(body),
                  "{\"countdown_state\":%d,\"auto_poweroff\":\"%d\",\"countdown\":\"%lu\",\"voltage\":%.1f,"
                  "\"current\":%.3f,\"power\":%.1f,\"power_state\":%d,\"usb_state\":%d,\"ele\":%.3f}",

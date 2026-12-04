@@ -742,7 +742,7 @@ static void test_p7_with_full_queue_and_ota(void)
 
         memset(&ev, 0, sizeof(ev));
         ev.kind = PWR_EVENT_EMERGENCY;
-        CHECK(pwr_event_ring_push_front(&s.events, &ev)); /* A full ordinary ring still admits it. */
+        CHECK(pwr_event_ring_push_front(&s.events, &ev, NULL, 0)); /* A full ordinary ring still admits it. */
         CHECK(pwr_event_ring_count(&s.events) == 9);
     }
     s.now += US(10);

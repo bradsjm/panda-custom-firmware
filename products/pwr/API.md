@@ -123,7 +123,6 @@ A power document has the core members and one `pwr` section. It has no `source`,
     "usb1_follow": false,
     "auto_off": false,
     "countdown_s": 60,
-    "touch": { "link_priority": "wifi" },
     "protect": {
       "limit_w": null,
       "limit_s": 30,
@@ -149,7 +148,7 @@ A power document has the core members and one `pwr` section. It has no `source`,
 | `pwr.usb1_follow` | bool | `false` |
 | `pwr.auto_off` | bool | `false` |
 | `pwr.countdown_s` | integer 0..4294967295 | `60` |
-| `pwr.touch.link_priority` | `"wifi"`, `"touch"` | `"wifi"` |
+| `pwr.touch.link_priority` | `"wifi"`, `"touch"`; validated but ignored | absent from `GET` |
 | `pwr.protect.limit_w`, `pwr.protect.sustained_w` | `null` (off), or a finite number 10..3000 | `null` |
 | `pwr.protect.limit_s` | integer 5..600 | `30` |
 | `pwr.protect.sustained_min` | integer 1..240 | `20` |
@@ -158,7 +157,9 @@ A power document has the core members and one `pwr` section. It has no `source`,
 Reject wrong types, a fraction for an integer field, NaN, infinity, an unknown enum value, and a
 malformed section. The whole patch is atomic: a rejected patch changes no setting and no output.
 
-`pwr.touch.link_priority` is retained for load compatibility only. It no longer drives Touch channel
+`pwr.touch.link_priority` is retained for load compatibility only. A `POST` or a stored record may
+carry it with `"wifi"` or `"touch"`; any other value is rejected. The value changes nothing and is never
+written back, so `GET /api/settings` has no `pwr.touch` member. It no longer drives Touch channel
 policy and has no operative choice in the web UI. The radio channel follows the network manager. A bind
 sweeps the country channels with one advertisement per 200 ms; after a linked Touch sends its credential
 record, the record's last byte selects the station channel once through the network owner. Outside a bind
@@ -175,8 +176,8 @@ POST, an imported file, and a stored record, with any value. They are never writ
 ### Change groups
 
 `POST /api/settings` answers `200 {"ok":true,"changed":[...]}`. The power groups are `device`,
-`wifi`, `ha`, `power`, and `touch`. `power` covers every `pwr` field except the Touch preference.
-`touch` covers only `pwr.touch.link_priority`, which is retained but no longer drives Touch policy. Light group names do not appear.
+`wifi`, `ha`, and `power`. `power` covers every stored `pwr` field. The retained `pwr.touch.link_priority`
+validates but reports no change group. Light group names do not appear.
 
 ### Family rejection
 
@@ -222,8 +223,9 @@ Do not set `relay_boot` to `on` or `last` on a unit with a load connected. Gap G
 ## State document
 
 `GET /api/state` and the WebSocket `state` message use one coherent snapshot. The document has the
-shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. It has no `printer` or
-`light` member.
+shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, `cfg_seq`, and `power` members. It has no `printer` or
+`light` member. `cfg_seq` changes on every committed settings change and resets on restart; a client reloads
+settings when it differs (not equal) from the last seen value.
 
 ```json
 {
@@ -282,7 +284,8 @@ shared `uptime_s`, `wifi`, `ha`, `setup_done`, `log_seq`, and `power` members. I
            "ap_ssid": "PandaPWR-XXXX"},
   "ha": {"enabled": false, "connected": false, "error": "", "base": "panda_pwr/<mac12>"},
   "setup_done": false,
-  "log_seq": 4
+  "log_seq": 4,
+  "cfg_seq": 7
 }
 ```
 
@@ -522,7 +525,9 @@ core. Home Assistant has no reply channel: the next state message shows the resu
 the owner refuses is logged.
 
 Number commands go through the settings admission gate. The settings write is debounced by the
-existing 2 s flush. A change to an output setting or `countdown_s` during an OTA is refused.
+existing 2 s flush. The `usb1_follow` and `auto_off` switch commands also commit to RAM and save
+with that flush instead of writing at once; this is timing only. A change to an output setting or
+`countdown_s` during an OTA is refused.
 
 ### Home Assistant state document
 

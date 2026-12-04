@@ -26,12 +26,6 @@ typedef enum {
     PWR_BOOT_LAST     /**< The relay restores the last stored state, unless a lockout exists. */
 } pwr_relay_boot_t;
 
-/** Channel preference when Wi-Fi and the Touch link disagree. The wire names are "wifi" and "touch". */
-typedef enum {
-    PWR_LINK_WIFI = 0, /**< Keep Wi-Fi. */
-    PWR_LINK_TOUCH     /**< Keep the Touch link. */
-} pwr_link_priority_t;
-
 /** Protection settings. A zero limit_w or sustained_w means the check is off (JSON null). */
 typedef struct {
     double limit_w;          /**< P1 power limit in watts, 0 = off, else 10..3000. */
@@ -47,7 +41,6 @@ typedef struct {
     bool usb1_follow;                  /**< USB1 follows the relay. */
     bool auto_off;                     /**< Panda Touch auto power-off switch; a Touch countdown start requires it. */
     uint32_t countdown_s;              /**< Countdown duration, 1..86400, default 60. */
-    pwr_link_priority_t link_priority; /**< Touch preference, stored only until the Touch link exists. */
     pwr_protect_settings_t protect;    /**< Protection settings. */
 } pwr_settings_t;
 
@@ -261,6 +254,7 @@ typedef struct {
     bool usb1_apply;            /**< Drive GPIO18 to usb1_on now. */
     bool usb1_on;               /**< Target USB1 level. */
     bool settings_apply;        /**< Save `settings` through the settings store. */
+    bool settings_persist;      /**< Write the saved setting to flash now; false keeps it in RAM for the HA flush. */
     pwr_settings_t settings;    /**< Settings to save. */
     pwr_cmd_kind_t settings_kind; /**< Command whose field group the save patch names. */
     bool runtime_save;          /**< Capture a complete runtime checkpoint after application. */
