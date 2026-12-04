@@ -414,6 +414,7 @@ static void read_records(pwr_boot_records_t *r)
         r->relay_last_state = PWR_REC_ERROR;
         r->trip_state = PWR_REC_ERROR;
         r->energy_state = PWR_REC_ERROR;
+        r->runtime_state = PWR_REC_ERROR;
         return;
     }
 
@@ -1314,11 +1315,15 @@ static void apply_event(const pwr_event_t *ev)
         event_complete(ev, exec_command(&ev->payload.command));
         return;
     case PWR_EVENT_DURATION_SET:
-        /* The event carries no value: a write that committed after another duration change still yields one answer. */
-        memset(&fx, 0, sizeof(fx));
-        pwr_logic_countdown_duration(&s_l, s_l.settings.countdown_s, &fx); /* The store value copied above. */
-        fx.runtime_save = true;
-        apply_fx(&fx, esp_timer_get_time());
+        /* The event carries no value and no waiter: a write that committed after another duration change still yields
+         * one answer. An unchanged-value write admitted during an upload still raises this event: while the OTA gate
+         * holds it must neither reset the running countdown nor write the runtime record to flash mid-upload. */
+        if (!s_l.ota) {
+            memset(&fx, 0, sizeof(fx));
+            pwr_logic_countdown_duration(&s_l, s_l.settings.countdown_s, &fx); /* The store value copied above. */
+            fx.runtime_save = true;
+            apply_fx(&fx, esp_timer_get_time());
+        }
         return;
     case PWR_EVENT_OTA:
         event_complete(ev, apply_ota(ev->ota_active));
@@ -1330,6 +1335,7 @@ static void apply_event(const pwr_event_t *ev)
         }
         pwr_logic_emergency_request(&s_l);
         safety_pass(NULL); /* The next logic call latches P7 and drives the relay off. */
+        flush_persist(); /* The lockout and relay-off records land before the waiter is signalled, so a power loss after the answer cannot lose them. */
         emergency_signal(ev->emergency_gen, true);
         return;
     default:
@@ -1489,10 +1495,12 @@ static void settings_refresh(void)
 {
     pd_settings_t stored;          /* Committed settings record. */
     pwr_link_priority_t priority;  /* Link priority before the copy. */
+    bool was_follow;               /* Follow flag before the copy, so a false-to-true write can sync USB1. */
     int64_t now;                   /* Time of the copy. */
 
     pd_settings_get(&stored);
     priority = s_l.settings.link_priority;
+    was_follow = s_l.settings.usb1_follow;
     if (!pwr_logic_settings_refresh(&s_l, &stored.pwr)) {
         return; /* Nothing committed changed: no subsystem call and no publish. */
     }
@@ -1504,6 +1512,18 @@ static void settings_refresh(void)
         pwr_touch_preference(s_l.settings.link_priority == PWR_LINK_TOUCH, now, &s_pref_fx);
         touch_adapter_fx(&s_pref_fx, now);
         touch_apply_action(&s_pref_fx, s_l.admission_epoch, now);
+    }
+    if (!was_follow && s_l.settings.usb1_follow && s_l.usb1 != s_l.relay) {
+        /* A settings write turned follow on: sync USB1 to the relay the way follow_set does. The store already holds
+         * the flag, so only the output and the publish remain, through the same effect path. */
+        pwr_effects_t ffx; /* Sync effect. */
+
+        s_l.usb1 = s_l.relay;
+        memset(&ffx, 0, sizeof(ffx));
+        ffx.usb1_apply = true;
+        ffx.usb1_on = s_l.relay;
+        ffx.publish = true;
+        apply_fx(&ffx, now);
     }
 }
 
@@ -1598,7 +1618,8 @@ static void iteration(void)
     now = esp_timer_get_time();
     publish_snapshot(false);
     record_history(now, s_snap.power_ok, s_snap.power_w);
-    pwr_indicator_update(&s_snap, now); /* The owner is the only writer of s_snap, so it reads it without the lock. */
+    /* The owner already read the net status into s_tnet this pass, so the indicator takes the hotspot from it. */
+    pwr_indicator_update(&s_snap, now, s_tnet.ap_on && !s_tnet.sta_connected);
     if (now >= s_next_heap_log_us) {
         s_next_heap_log_us = now + HEAP_LOG_PERIOD_US;
         log_heap(s_l.ota ? "ota" : "run");
@@ -1641,7 +1662,7 @@ static void owner_boot(void)
     publish_snapshot(true);
     pwr_button_start();
     pwr_indicator_start(); /* After the first snapshot, so that the first frame shows the boot state (a lockout shows red). */
-    pwr_indicator_update(&s_snap, esp_timer_get_time());
+    pwr_indicator_update(&s_snap, esp_timer_get_time(), false); /* No net yet at boot: no hotspot to show. */
     ESP_LOGI(TAG, "owner started: relay %s, lockout %s", s_l.relay ? "on" : "off", s_l.lockout ? "yes" : "no");
     s_ready = true;
     xSemaphoreGive(s_ack);

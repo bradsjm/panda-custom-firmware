@@ -20,8 +20,10 @@
  * gate applied before the commands queued before it, a second settings copy in the owner, an event that expires in the
  * ring, a record write after the reply, a dequeue-time epoch, a mismatch that forces the output off, an OTA gate that
  * fails when the checkpoint writes fail, a Touch reset that publishes the old total, a projection wired to the working
- * meter buffers, one shared station-IP cache, a parsed error page where the stock frame belongs, and two refusal
- * reasons that answer the same text.
+ * meter buffers, one shared station-IP cache, a parsed error page where the stock frame belongs, two refusal
+ * reasons that answer the same text, an emergency signalled before its lockout and relay-off records land, a duration
+ * event during OTA that resets the running countdown and writes the runtime record to flash, and a settings write that
+ * flips usb1_follow on without syncing USB1 to the relay.
  *
  * Why no stronger test covers it: the device-only modules (meter, indicator, button, Touch radio) are the only stubs
  * here; every line under test is shipped owner code. This is the deepest host oracle for the owner path. */
@@ -38,6 +40,7 @@
 #define RELAY_ON 0
 #define RELAY_OFF 1
 #define USB1_OFF 0
+#define USB1_ON 1 /* USB1 is active high: the relay driver is active low, USB1 is not. */
 
 /* Event group bits that are not ticket completions: the shared wake bits of the owner (bits 16 to 18). */
 #define NON_TICKET_BITS ((1 << 16) | (1 << 17) | (1 << 18))
@@ -488,6 +491,90 @@ static void test_owner_result_text_is_distinct_per_refusal_reason(void)
     }
 }
 
+/* Contract: the owner persists the emergency lockout and relay-off records before it signals the waiter, so a power
+ * loss after the answer cannot lose them and relay_boot=last cannot restore the relay. Defect it catches: a flush
+ * that runs only in the loop after the signal, which a drain pump never reaches. Why no stronger test covers it: only
+ * the owner task orders the signal against the record writes; the pure logic has no signal. */
+static void test_owner_emergency_persists_before_signal(void)
+{
+    pwr_result_t res;     /* Applied result. */
+    int trip_i;           /* Position of the lockout record write. */
+    int commit_i;         /* Position of the relay record commit. */
+    int sig_i = -1;       /* Position of the emergency waiter signal. */
+    int i;                /* Event index. */
+
+    owner_fresh();
+    stub_owner_pump = owner_drain;
+    stub_event_count = 0;
+    res = pwr_control_emergency(PWR_SRC_WEB);
+    CHECK(res.status == 200);
+    CHECK(s_l.lockout);
+    CHECK(stub_pin_level[PWR_PIN_RELAY] == RELAY_OFF);
+    trip_i = stub_event_find(STUB_EV_NVS_TRIP, 0);
+    commit_i = stub_event_find(STUB_EV_NVS_COMMIT, 0);
+    for (i = 0; i < stub_event_count; i++) {
+        if (stub_events[i].kind == STUB_EV_SIGNAL && (stub_events[i].level & (int)WAIT_BIT_EMERGENCY) != 0) {
+            sig_i = i;
+            break;
+        }
+    }
+    CHECK(trip_i >= 0 && commit_i >= 0 && sig_i >= 0); /* The records landed and the waiter was signalled. */
+    CHECK(trip_i < sig_i && commit_i < sig_i);        /* Persistence ran before the signal. */
+}
+
+/* Contract: a duration event admitted during an upload leaves the running countdown and the flash alone: the gate
+ * refuses the reload and the runtime checkpoint. Defect it catches: a DURATION_SET case with no OTA guard, which an
+ * unchanged-value settings write still raises through the intent hook. Why no stronger test covers it: the pure
+ * countdown logic has no gate; only the owner dispatch pairs the event with l->ota. */
+static void test_owner_duration_set_respects_ota_gate(void)
+{
+    owner_fresh();
+    stub_owner_pump = owner_drain;
+    pwr_control_ota(true);
+    CHECK(s_l.ota);
+    s_l.countdown.left_s = 12; /* A running countdown with less time left than the stored duration. */
+    pwr_control_countdown_duration_written();
+    owner_iteration(); /* Applies the event and runs the loop flush, which would write a scheduled checkpoint. */
+    CHECK(s_l.settings.countdown_s == 60); /* The store value was still adopted. */
+    CHECK(s_l.countdown.left_s == 12);     /* The running countdown was not reset. */
+    CHECK(!stub_nvs_runtime_present);      /* No runtime checkpoint reached flash during the upload. */
+    pwr_control_ota(false);
+    CHECK(!s_l.ota);
+}
+
+/* Contract: a settings write that flips usb1_follow from false to true syncs USB1 to the relay through the owner,
+ * the same output and publish the follow_set command produces; flipping it back leaves USB1 alone. Defect it
+ * catches: a settings refresh that copies the flag but never drives the output. Why no stronger test covers it: the
+ * pure refresh is a plain read and the command path is covered by test_follow_mode; only the owner pairs the copied
+ * flag with the output. */
+static void test_owner_settings_follow_syncs_usb1(void)
+{
+    int saves; /* Settings saves before the external write; the store already holds the flag, so none may follow. */
+    int base;  /* Event log length before the external write, so only the sync's own events are scanned. */
+    int i;     /* Event index. */
+
+    owner_fresh();
+    stub_owner_pump = owner_drain;
+    CHECK(pwr_control_command(PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, false).status == 200);
+    CHECK(stub_pin_level[PWR_PIN_RELAY] == RELAY_ON && stub_pin_level[PWR_PIN_USB1] == USB1_OFF);
+    saves = stub_store_saves;
+    base = stub_event_count;
+    stub_store.pwr.usb1_follow = true; /* An external settings write flips follow on. */
+    owner_iteration(); /* The safety pass adopts the store. */
+    CHECK(s_l.settings.usb1_follow && s_l.usb1);
+    CHECK(stub_pin_level[PWR_PIN_USB1] == USB1_ON);
+    CHECK(stub_store_saves == saves); /* No second save: the store already holds the flag. */
+    for (i = base; i < stub_event_count; i++) {
+        /* USB1 has no record: like follow_set, the sync drives only the output, never the record keys. */
+        CHECK(stub_events[i].kind != STUB_EV_NVS_RELAY && stub_events[i].kind != STUB_EV_NVS_TRIP &&
+              stub_events[i].kind != STUB_EV_NVS_ENERGY && stub_events[i].kind != STUB_EV_NVS_COMMIT);
+    }
+    stub_store.pwr.usb1_follow = false;
+    owner_iteration();
+    CHECK(!s_l.settings.usb1_follow && s_l.usb1); /* Clearing follow never moves USB1. */
+    CHECK(stub_pin_level[PWR_PIN_USB1] == USB1_ON);
+}
+
 int main(void)
 {
     RUN(test_owner_drain_budget);
@@ -503,5 +590,8 @@ int main(void)
     RUN(test_owner_status_builders_keep_one_station_ip_cache_each);
     RUN(test_owner_touch_status_zero_frame_before_the_owner_runs);
     RUN(test_owner_result_text_is_distinct_per_refusal_reason);
+    RUN(test_owner_emergency_persists_before_signal);
+    RUN(test_owner_duration_set_respects_ota_gate);
+    RUN(test_owner_settings_follow_syncs_usb1);
     REPORT();
 }
