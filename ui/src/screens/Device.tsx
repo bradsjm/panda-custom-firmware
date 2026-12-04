@@ -26,7 +26,7 @@ import { SaveLine } from '../parts/SaveLine';
 import { Section, withOpen } from '../parts/Section';
 import { Seg } from '../parts/Seg';
 import { SettingsFile } from '../parts/SettingsFile';
-import { WifiPicker } from '../parts/WifiPicker';
+import { pickerBusy, WifiPicker } from '../parts/WifiPicker';
 import { toast } from '../parts/Toast';
 
 /* The form whose save runs, or an empty string: the hotspot or the hostname. The family parts hold their own forms. */
@@ -49,7 +49,7 @@ function scrollToGroup(id: string): void {
 }
 
 /* True while the network picker shows. It lives in the module, so a page change during a join keeps the picker, its wait, and its
- * result. */
+ * typed form; the page closes it on mount when the picker holds nothing to keep. */
 const wifiOpen = signal(false);
 
 /* The Device Setup page. */
@@ -68,6 +68,10 @@ export function Device(): JSX.Element | null {
   const logEl = useRef<HTMLPreElement>(null);
   /* True while the log shows its last line. */
   const logEnd = useRef(true);
+  /* Closes a picker that holds nothing to keep before the first render, so it does not mount, reset, and scan again on return. */
+  useState(() => {
+    if (!pickerBusy('dev')) wifiOpen.value = false;
+  });
   /* The open groups by heading id. Every group starts collapsed. */
   const [openIds, setOpenIds] = useState<ReadonlySet<string>>(() => new Set());
   /* The family and firmware groups that their parts have reported since the page mounted, by heading id. The first report of a group

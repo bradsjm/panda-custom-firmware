@@ -81,6 +81,22 @@ function change(id: PickerKey, patch: Partial<Picker>): void {
   pickers[id].value = { ...pickers[id].value, ...patch };
 }
 
+/* True when a join reached the picked network on a new link. joining: the SSID of the join; picker: the picker state. */
+function joinOk(joining: string, picker: Picker): boolean {
+  /* s: the state document. */
+  const s = st.peek();
+  return !!joining && !!s && s.wifi.connected && s.wifi.ssid === joining && !!s.wifi.ip && s.wifi.since_s != null && s.wifi.since_s !== picker.old;
+}
+
+/* True while a picker holds state worth keeping across a remount: a join that has not reached its network yet, or a shown join
+ * form. A finished join or an idle list is not kept, so the next mount starts fresh with a new scan. */
+export function pickerBusy(id: PickerKey): boolean {
+  /* picker: the current state; joining: the SSID that the picker joins. */
+  const picker = pickers[id].peek();
+  const joining = joiningSsid[id].peek();
+  return picker.open || (!!joining && !joinOk(joining, picker));
+}
+
 /* Resets one picker to its first state. */
 function reset(id: PickerKey): void {
   pickers[id].value = fresh();
@@ -264,9 +280,9 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
   /* tick: rerenders once a second while a join runs, for the deadline notes; the value itself is unused. */
   const [, setTick] = useState(0);
   useLayoutEffect(() => {
-    /* A picker that mounts again while a join runs or its join form shows, as after a page change, keeps its state: the wait, the
-     * result, and the typed form. Otherwise it starts fresh with a new scan. */
-    if (joiningSsid[id].peek() || pickers[id].peek().open) return;
+    /* The Device picker that mounts again while a join runs or its join form shows, as after a page change, keeps its state: the
+     * wait and the typed form. Otherwise, and always in setup, where a step change mounts it again, it starts fresh with a new scan. */
+    if (id === 'dev' && pickerBusy(id)) return;
     reset(id);
     void scanNets(id).then(() => {
       /* The setup picker opens the saved network with a password field when the device reports a join error for it, so the error
@@ -311,7 +327,7 @@ export function WifiPicker({ id, onJoined }: { id: PickerKey; onJoined?: () => v
   }, [picker.waitFocus]);
   /* ok: the join reached the picked network on a new link; failed: the device reported a join error that belongs to this join.
    * An error from before the save does not count until it clears or changes. */
-  const ok = !!joining && !!s && s.wifi.connected && s.wifi.ssid === joining && !!s.wifi.ip && s.wifi.since_s != null && s.wifi.since_s !== picker.old;
+  const ok = !!s && joinOk(joining, picker);
   const failed = !!joining && !!s && !ok && !!s.wifi.error && Date.now() - picker.at >= 2000 && (picker.cleared || s.wifi.error !== picker.err0);
   /* retryable: the picked network has a password field, so a failed join reopens the form with the error under that field. */
   const retryable = !!picker.net?.secure;
