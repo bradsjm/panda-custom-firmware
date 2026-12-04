@@ -37,8 +37,10 @@ const ENTS: LightEnt[] = [
   { kind: 'sensor', name: 'e_stage', value: s => s.printer.stage_text || t('unknown') },
 ];
 
-/* The entities whose value is a raw wire value, such as auto_wait or none. The list shows them as Home Assistant does, in monospace. */
-const RAW = new Set<string>(['he_op', 'he_inhibit', 'he_class', 'he_fault', 'pr_alert', 'tc_state']);
+/* The power and heater entities whose value is a raw wire value, such as auto_wait or none. The list shows them as Home Assistant
+ * does, in monospace. One set per family, so each bundle keeps only its own names. */
+const PRAW = new Set<string>(['pr_alert', 'tc_state']);
+const HRAW = new Set<string>(['he_op', 'he_inhibit', 'he_class', 'he_fault']);
 /* Returns the on or off word for a switch value. */
 const onOff = (v: boolean): string => t(v ? 'on' : 'off');
 
@@ -143,13 +145,13 @@ export function lightEnts(): LightEnt[] {
   return lc ? ENTS.filter(e => (!e.only || (e.only === 'standalone' ? lc.source === 'none' : isPrinterSource(lc.source))) && (!e.need || features.value[e.need])) : [];
 }
 
-/* One entity row of the power and heater lists. */
-function Row({ kind, name, v }: { kind: EntKind; name: Key; v: string }): JSX.Element {
+/* One entity row of the power and heater lists. raw: the value is a raw wire value. */
+function Row({ kind, name, v, raw }: { kind: EntKind; name: Key; v: string; raw: boolean }): JSX.Element {
   return (
     <li>
       <span class="kind">{t(`k_${kind}`)}</span>
       <b>{t(name)}</b>
-      <span class={`v${RAW.has(name) ? ' mono' : ''}`}>{v}</span>
+      <span class={`v${raw ? ' mono' : ''}`}>{v}</span>
     </li>
   );
 }
@@ -179,7 +181,7 @@ export function PowerEnts({ live }: { live: boolean }): JSX.Element | null {
   /* ps, pc: the power state and settings. */
   const ps = powerState.value, pc = powerCfg.value;
   if (!ps || !pc) return null;
-  return <ul class="ents one">{PENTS.map(([kind, name, v]) => <Row key={name} kind={kind} name={name} v={live && v ? v(ps.power, pc.pwr) : ''} />)}</ul>;
+  return <ul class="ents one">{PENTS.map(([kind, name, v]) => <Row key={name} kind={kind} name={name} v={live && v ? v(ps.power, pc.pwr) : ''} raw={PRAW.has(name)} />)}</ul>;
 }
 
 /* The heater entity list. live: the broker is connected, so the values show. */
@@ -187,5 +189,5 @@ export function HeaterEnts({ live }: { live: boolean }): JSX.Element | null {
   /* hs, hc: the heater state and settings. */
   const hs = heaterState.value, hc = heaterCfg.value;
   if (!hs || !hc) return null;
-  return <ul class="ents one">{HENTS.map(([kind, name, v]) => <Row key={name} kind={kind} name={name} v={live && v ? v({ ...hs.heater, printer: hs.printer }, hc) : ''} />)}</ul>;
+  return <ul class="ents one">{HENTS.map(([kind, name, v]) => <Row key={name} kind={kind} name={name} v={live && v ? v({ ...hs.heater, printer: hs.printer }, hc) : ''} raw={HRAW.has(name)} />)}</ul>;
 }
