@@ -113,6 +113,8 @@ static pwr_history_t s_hist;
 static pwr_history_t s_hist_next;
 /** Copy of the history ring for one pwr_control_history() call (HTTP server task only). */
 static pwr_history_t s_hist_copy;
+/** True when a duration reload arrived during an OTA upload; the owner applies it when the upload ends (owner task only). */
+static bool s_duration_deferred;
 /** OTA settings admission: set at the request and kept equal to l->ota by the owner. Guarded by s_gate_lock. */
 static bool s_ota_hold;
 /** Number of settings permission tokens in use. Guarded by s_gate_lock. */
@@ -1317,8 +1319,11 @@ static void apply_event(const pwr_event_t *ev)
     case PWR_EVENT_DURATION_SET:
         /* The event carries no value and no waiter: a write that committed after another duration change still yields
          * one answer. An unchanged-value write admitted during an upload still raises this event: while the OTA gate
-         * holds it must neither reset the running countdown nor write the runtime record to flash mid-upload. */
-        if (!s_l.ota) {
+         * holds it must neither reset the running countdown nor write the runtime record to flash mid-upload, so the
+         * owner defers the reload to the end of the upload. */
+        if (s_l.ota) {
+            s_duration_deferred = true; /* apply_ota(false) reloads it if the device does not restart. */
+        } else {
             memset(&fx, 0, sizeof(fx));
             pwr_logic_countdown_duration(&s_l, s_l.settings.countdown_s, &fx); /* The store value copied above. */
             fx.runtime_save = true;
@@ -1479,6 +1484,16 @@ static pwr_result_t apply_ota(bool active)
         log_heap("ota_checkpoint");
     } else if (!active && s_l.ota) {
         pwr_logic_pause(&s_l, PWR_PAUSE_OTA, false, now);
+        if (s_duration_deferred) {
+            pwr_effects_t fx; /* Deferred duration reload. */
+
+            /* A duration write that committed during the upload reloads the time left now, as it would have then. */
+            s_duration_deferred = false;
+            memset(&fx, 0, sizeof(fx));
+            pwr_logic_countdown_duration(&s_l, s_l.settings.countdown_s, &fx);
+            fx.runtime_save = true;
+            apply_fx(&fx, now);
+        }
     }
     pwr_touch_tx_hold(s_l.ota); /* No ESP-NOW frame leaves during the upload; queued frames wait for the release. */
     ota_hold_set(s_l.ota);

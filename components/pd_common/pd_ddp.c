@@ -172,11 +172,12 @@ static void ddp_task(void *arg)
             int64_t commit_us = published_commit_us();
             int64_t pkt_us = esp_timer_get_time();
             /* Configured LED count caps this packet: pixels past it are dropped. The copy refreshes only
-             * when the settings version changes, so no large buffer sits on this 4096-byte task stack. */
+             * when the settings version changes; the copy is static because this task is its only user, so it
+             * stays off the 4096-byte task stack. */
             uint32_t ver = pd_settings_version(); /**< Current settings version. */
             if (ver != led_ver) {
                 /* Settings copy, read without s_lock: pd_settings_get takes its own lock. */
-                pd_settings_t cfg;
+                static pd_settings_t cfg;
                 pd_settings_get(&cfg);
                 led_limit = cfg.light.led_count;
                 led_ver = ver;

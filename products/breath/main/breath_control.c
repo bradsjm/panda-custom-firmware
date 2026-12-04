@@ -431,7 +431,8 @@ static breath_result_t execute_change(const breath_change_t *change, uint64_t no
         /* RAM only, no lock wait: a settings save in progress must not block this task or lapse the heater lease. */
         applied = pd_settings_try_update(change_mutate, (void *)change, &mask);
         if (applied != ESP_OK) {
-            if (applied == ESP_ERR_TIMEOUT) {
+            if (applied == ESP_ERR_TIMEOUT || applied == ESP_ERR_NO_MEM) {
+                /* A busy store or a short heap: the change is valid, so the caller may retry. */
                 return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_SETTINGS_BUSY);
             }
             return applied == ESP_ERR_INVALID_STATE

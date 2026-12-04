@@ -523,8 +523,9 @@ static void test_owner_emergency_persists_before_signal(void)
 }
 
 /* Contract: a duration event admitted during an upload leaves the running countdown and the flash alone: the gate
- * refuses the reload and the runtime checkpoint. Defect it catches: a DURATION_SET case with no OTA guard, which an
- * unchanged-value settings write still raises through the intent hook. Why no stronger test covers it: the pure
+ * refuses the reload and the runtime checkpoint, and the end of the upload applies the deferred reload. Defects it
+ * catches: a DURATION_SET case with no OTA guard, which an unchanged-value settings write still raises through the
+ * intent hook, and a guard that drops the reload for good. Why no stronger test covers it: the pure
  * countdown logic has no gate; only the owner dispatch pairs the event with l->ota. */
 static void test_owner_duration_set_respects_ota_gate(void)
 {
@@ -540,6 +541,9 @@ static void test_owner_duration_set_respects_ota_gate(void)
     CHECK(!stub_nvs_runtime_present);      /* No runtime checkpoint reached flash during the upload. */
     pwr_control_ota(false);
     CHECK(!s_l.ota);
+    CHECK(s_l.countdown.left_s == 60);    /* The aborted upload applied the deferred reload. */
+    owner_iteration();                    /* The loop flush writes the deferred checkpoint. */
+    CHECK(stub_nvs_runtime_present);
 }
 
 /* Contract: a settings write that flips usb1_follow from false to true syncs USB1 to the relay through the owner,
