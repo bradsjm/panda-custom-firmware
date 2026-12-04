@@ -2,8 +2,7 @@
 
 `breath` is the chamber heater and filter firmware for the BIQU (BIGTREETECH) Panda Breath. It controls the heater,
 blower, and filter in Auto, On, and Dry modes, follows a Bambu Lab printer over the LAN, and publishes its state to
-Home Assistant. It also answers the stock `chat` WebSocket clients. It runs on the owner's unit (owner report,
-2026-11-22). **A product directory is not a support claim.**
+Home Assistant. It also answers the stock `chat` WebSocket clients. **A product directory is not a support claim.**
 
 The hardware evidence, with its observed, decoded, and inferred labels, is in
 [`../../docs/hardware-breath.md`](../../docs/hardware-breath.md). The wire contract is [`API.md`](API.md). The install
@@ -66,7 +65,7 @@ across a restart. Faults are RAM only, and the Off path clears the latch.
 | `main/breath_settings.c/.h` | Pure + cJSON | Heater settings defaults, ranges, migration, patch, and document. |
 | `tools/install-from-stock.sh` | Script | Validate the local image, recognize stock over HTTP, upload once, poll for the boot. |
 | `tools/restore-stock.sh` | Script | Verify the pinned V1.0.4 image, require an idle heater, and restore stock once. |
-| `tools/image_check.py` | Script | Read-only C3 application-image validation. |
+| `../../tools/image_check.py` | Script | Shared read-only application-image validation for every product. |
 | `tools/stock_probe.py` | Script | Bounded, HTTP-only stock identity check. No WebSocket. |
 
 Product metadata:
@@ -129,7 +128,8 @@ synthetic images. No test contacts a device or downloads the stock image.
 
 ## Status
 
-Chamber-heater and filter firmware, version 0.4.0. It runs on the owner's unit (owner report, 2026-11-22). No build or
+Product status: see the product table in [`../../README.md`](../../README.md). The firmware version is
+`PROJECT_VER` in `products/breath/CMakeLists.txt`. No build or
 test result from this directory is a device result. The hardware facts that remain open are listed in
 [`../../docs/hardware-breath.md`](../../docs/hardware-breath.md) under "Not established".
 

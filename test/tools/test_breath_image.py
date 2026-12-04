@@ -9,7 +9,7 @@
 # Why no stronger existing test covers it: test/tools/run.sh builds synthetic ESP32-C2 images for the PWR checker,
 # which fixes the device revision at v1.2 and checks chip ID 12. No host or shell test builds a C3 image, exercises
 # the ESP32-C3 revision range, or checks trailing data and signature blocks. No device write is authorized here.
-"""Synthetic ESP32-C3 image tests for products/breath/tools/image_check.py.
+"""Synthetic ESP32-C3 image tests for tools/image_check.py, run against the Breath product.
 
 Run: python3 test/tools/test_breath_image.py
 Exit status 0 means every case passed. The tests assert exit codes, the tab-separated identity fields, and the absence
@@ -31,8 +31,9 @@ from pathlib import Path
 
 # Repository root, two levels above this test file.
 ROOT = Path(__file__).resolve().parents[2]
-# The checker under test.
-CHECK = ROOT / "products" / "breath" / "tools" / "image_check.py"
+# The checker under test, now the shared script. The Breath product directory supplies the chip,
+# the app slot limit, and the expected project, so the matrix covers the shared C3 revision-range policy.
+CHECK = ROOT / "tools" / "image_check.py"
 # App slot limit of the stock Breath partition table (0x1E0000).
 SLOT_LIMIT = 1966080
 # App description magic at file offset 0x20.
@@ -94,10 +95,11 @@ def build_image(path, project="panda_breath_open", chip=CHIP_C3, min_rev=3, max_
     Path(path).write_bytes(image)
 
 
-def run_check(path=None, project="panda_breath_open", limit=SLOT_LIMIT):
+def run_check(path=None, project=None):
     """Runs the checker for one image in this process and returns (exit status, stdout lines)."""
     # Command line of the checker, and the standard output it writes.
-    argv = [str(CHECK)] + ([str(path), project, str(limit)] if path is not None else [])
+    argv = [str(CHECK)] + ([str(path), "breath"] + ([project] if project is not None else [])
+                            if path is not None else [])
     output = io.StringIO()
     # Exit status of the checker; 0 when it returns instead of stopping.
     status = 0
@@ -146,9 +148,9 @@ class BreathImageTest(unittest.TestCase):
         # Identity record: a byte count and three description fields, separated by tabs.
         self.assertEqual([line for line in lines if len(line.split("\t")) == 4], [], lines)
 
-    def assert_rejected(self, path, project="panda_breath_open", limit=SLOT_LIMIT):
+    def assert_rejected(self, path):
         """Asserts a refused image: status 1 and no identity record on stdout."""
-        code, lines = run_check(path, project=project, limit=limit)
+        code, lines = run_check(path)
         self.assertEqual(code, 1, lines)
         self.assert_no_identity(lines)
 

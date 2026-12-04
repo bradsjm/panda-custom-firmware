@@ -36,7 +36,7 @@ typedef enum {
     PD_SRC_DDP = 3,   /**< DDP receiver. A DDP sender streams colors to the bar. No printer link. */
 } pd_source_t;
 
-/** Normalized printer phase. Seven values, see DESIGN.md section 5. */
+/** Normalized printer phase. Seven values, listed below. */
 typedef enum {
     PD_PHASE_UNKNOWN = 0,
     PD_PHASE_IDLE,

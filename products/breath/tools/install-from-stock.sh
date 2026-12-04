@@ -16,22 +16,20 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=tools/product.sh
 source "$HERE/tools/product.sh"
+# shellcheck source=tools/lib.sh
+source "$HERE/tools/lib.sh"
 # Sets PRODUCT, PDIR, PROJECT (the image file stem), VERSION, and DEFAULT_HOST from products/breath/.
 product_load breath || exit 1
 # Stock device host name or IPv4 address, with an optional port. It has no default, because this script writes a device.
 HOST="${1:-}"
 # App image written by tools/build.sh breath.
 IMAGE="$HERE/dist/$PRODUCT/$PROJECT.bin"
-# Largest accepted image: the app slot size of the stock table (0x1E0000, 1966080 bytes).
-MAX_IMAGE_BYTES=1966080
 # Upload limit in seconds. The stock handler writes flash while it receives the body.
 UPLOAD_SECONDS=300
 # Length of the wait for the open firmware after the upload, in seconds.
 WAIT_SECONDS=300
 # Seconds between two GET /api/info polls.
 POLL_SECONDS=5
-# Script that checks the image header, size, checksums, and project.
-CHECK="$PDIR/tools/image_check.py"
 # Script that recognizes stock firmware with bounded GET requests only.
 PROBE="$PDIR/tools/stock_probe.py"
 # Safe host: a host name or IPv4 address with an optional port.
@@ -40,9 +38,9 @@ RE_HOST='^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$'
 [[ "$HOST" =~ $RE_HOST ]] || { echo "ERROR: '$HOST' is not a host name or IPv4 address"; exit 1; }
 [ -f "$IMAGE" ] || { echo "ERROR: $IMAGE not found. Run tools/build.sh $PRODUCT first."; exit 1; }
 
-# Identity from the image: size, project, version, and "date time". The check stops on a wrong chip, revision
-# range, flash setting, size, checksum, trailing data, or project, before any network call.
-HEADER=$(python3 "$CHECK" "$IMAGE" "$PROJECT" "$MAX_IMAGE_BYTES") || { echo "$HEADER"; exit 1; }
+# Identity from the image, checked against the product metadata (chip, app slot size, project)
+# before any network call.
+HEADER=$(python3 "$HERE/tools/image_check.py" "$IMAGE" breath) || { echo "$HEADER"; exit 1; }
 IFS=$'\t' read -r IMG_SIZE IMG_PROJECT IMG_VERSION IMG_BUILD <<<"$HEADER"
 echo "image:  $IMG_PROJECT $IMG_VERSION, built $IMG_BUILD ($IMG_SIZE bytes)"
 

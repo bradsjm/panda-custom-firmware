@@ -10,7 +10,8 @@
  * Threading: nothing here locks. The event-ring and ticket functions are called by producers and the owner under
  * one short caller-held lock. The pwr_logic_* functions run only in the owner task, except
  * pwr_logic_emergency_request, which any task may call.
- * Owner: PWR logic. Contract: phase3-contract.md section 5, DESIGN.md sections 6.1 to 6.7.
+ * Owner: PWR logic. Contract: phase3-contract.md section 5 and products/pwr/API.md (power control,
+ * commands, auto power-off, persistence, and protection).
  */
 #pragma once
 

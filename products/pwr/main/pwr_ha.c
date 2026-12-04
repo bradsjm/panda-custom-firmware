@@ -9,7 +9,7 @@
  *
  * Memory: the discovery components are built as one raw JSON text each (cJSON_AddRawToObject), not as a tree of nodes,
  * because a node tree of 29 components would cost several times the text size on the ESP32-C2.
- * Owner: PWR integration. Contract: phase3-contract.md section 7, DESIGN.md section 12.
+ * Owner: PWR integration. Contract: phase3-contract.md section 7 and products/pwr/API.md (Home Assistant).
  */
 #include <math.h>
 #include <stdarg.h>

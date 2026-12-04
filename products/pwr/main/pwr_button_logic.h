@@ -5,7 +5,7 @@
 /**
  * Pure button logic: debounce and the gesture classifier of the user button (GPIO10, active low). No driver call and no
  * timing source: callers pass the raw level and a monotonic millisecond count. Owner: PWR logic.
- * Gestures (products/pwr/DESIGN.md section 6.6). A press under 1 s toggles the relay on release. The protocol bind
+ * Gestures (listed below). A press under 1 s toggles the relay on release. The protocol bind
  * trigger fires at the 2 s threshold while the button is still held, once per press, and the release of such a press
  * does nothing: the stock PWR injects its bind event at 2 s, without waiting for the release. A press over 10 s opens
  * the hotspot on release. A press from 1 s to 2 s does nothing. A press that is already held at boot is ignored.

@@ -10,6 +10,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=tools/product.sh
 source "$HERE/tools/product.sh"
+# shellcheck source=tools/lib.sh
+source "$HERE/tools/lib.sh"
 [ "$#" -le 2 ] || { echo "Usage: $0 <product> [host]"; exit 1; }
 # Sets PRODUCT, PDIR, PROJECT (the image file stem), VERSION, and DEFAULT_HOST from products/<product>/.
 product_load "${1:-}" || exit 1
@@ -19,40 +21,28 @@ HOST="${2:-$DEFAULT_HOST}"
 IMAGE="$HERE/dist/$PRODUCT/$PROJECT.bin"
 [ -f "$IMAGE" ] || { echo "ERROR: $IMAGE not found. Run tools/build.sh $PRODUCT first."; exit 1; }
 
-# Identity from the image's esp_app_desc_t at offset 0x20: project, version, and "date time" as /api/info reports it.
-# The fields are tab-separated because the build date contains spaces.
-IFS=$'\t' read -r IMG_PROJECT IMG_VERSION IMG_BUILD < <(python3 - "$IMAGE" <<'EOF'
-import struct, sys
-d = open(sys.argv[1], "rb").read(0x100)
-if len(d) < 0xB0 or struct.unpack_from("<I", d, 0x20)[0] != 0xABCD5432:
-    sys.exit("ERROR: no app description in the image")
-s = lambda o, n: d[o:o + n].split(b"\0")[0].decode()
-print(s(0x50, 32), s(0x30, 32), s(0x80, 16) + " " + s(0x70, 16), sep="\t")
-EOF
-)
-[ -n "${IMG_BUILD:-}" ] || { echo "ERROR: cannot read the app description from $IMAGE"; exit 1; }
-echo "image:  $IMG_PROJECT $IMG_VERSION, built $IMG_BUILD ($(stat -c %s "$IMAGE") bytes)"
+# Identity from the image, checked against the product metadata (chip, app slot size, project)
+# before any network request. The fields are tab-separated because the build date contains spaces.
+HEADER=$(python3 "$HERE/tools/image_check.py" "$IMAGE" "$PRODUCT") || { echo "$HEADER"; exit 1; }
+IFS=$'\t' read -r IMG_SIZE IMG_PROJECT IMG_VERSION IMG_BUILD <<<"$HEADER"
+echo "image:  $IMG_PROJECT $IMG_VERSION, built $IMG_BUILD ($IMG_SIZE bytes)"
 # The image must belong to the selected product. The image version need not equal the CMake version.
 if [ "$IMG_PROJECT" != "$PROJECT" ]; then
     echo "ERROR: $IMAGE is for project $IMG_PROJECT, but product $PRODUCT builds $PROJECT. Run tools/build.sh $PRODUCT first."; exit 1
 fi
 
-# Reads one string field from an /api/info document on stdin.
-info_field() { python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
-
 # Device identity before the upload.
 INFO=$(curl -fsS -m 10 "http://$HOST/api/info") || { echo "ERROR: http://$HOST/api/info did not answer. Check the host name and that the device runs this project's firmware."; exit 1; }
-echo "device: $(info_field project <<<"$INFO") $(info_field version <<<"$INFO") on $(info_field running <<<"$INFO")"
-if [ "$(info_field project <<<"$INFO")" != "$IMG_PROJECT" ]; then
-    echo "ERROR: the device runs $(info_field project <<<"$INFO"), the image is $IMG_PROJECT. Use the web page or USB."; exit 1
+echo "device: $(json_field project <<<"$INFO") $(json_field version <<<"$INFO") on $(json_field running <<<"$INFO")"
+if [ "$(json_field project <<<"$INFO")" != "$IMG_PROJECT" ]; then
+    echo "ERROR: the device runs $(json_field project <<<"$INFO"), the image is $IMG_PROJECT. Use the web page or USB."; exit 1
 fi
 
 echo "uploading to http://$HOST/ota ..."
 # A 503 means the device was changing Wi-Fi when the upload arrived and accepted nothing: try again a few times.
 for ATTEMPT in 1 2 3 4 5; do
     # Upload response body, then the HTTP status code on the last line.
-    RESPONSE=$(curl -sS -m 300 -w '\n%{http_code}' -X POST -H "OTA-Type: ota_fw" -H "Content-Type: application/octet-stream" \
-        --data-binary @"$IMAGE" "http://$HOST/ota") || { echo "ERROR: upload failed. Check that the device is reachable, then run this script again."; exit 1; }
+    ota_post "$HOST" "$IMAGE" || { echo "ERROR: upload failed. Check that the device is reachable, then run this script again."; exit 1; }
     [ "$(tail -n1 <<<"$RESPONSE")" = "503" ] && [ "$ATTEMPT" -lt 5 ] || break
     echo "device busy changing Wi-Fi, retrying in 3 s ..."
     sleep 3
@@ -68,8 +58,8 @@ LAST="no answer"
 for _ in $(seq 1 30); do
     sleep 3
     INFO=$(curl -fsS -m 5 "http://$HOST/api/info" 2>/dev/null) || continue
-    LAST="$(info_field version <<<"$INFO") built $(info_field build <<<"$INFO") on $(info_field running <<<"$INFO")"
-    if [ "$(info_field version <<<"$INFO")" = "$IMG_VERSION" ] && [ "$(info_field build <<<"$INFO")" = "$IMG_BUILD" ]; then
+    LAST="$(json_field version <<<"$INFO") built $(json_field build <<<"$INFO") on $(json_field running <<<"$INFO")"
+    if [ "$(json_field version <<<"$INFO")" = "$IMG_VERSION" ] && [ "$(json_field build <<<"$INFO")" = "$IMG_BUILD" ]; then
         echo "running: $IMG_PROJECT $LAST"
         exit 0
     fi

@@ -12,7 +12,7 @@ Phase 4 adds the Panda Touch ESP-NOW link to the phase 3 API and Home Assistant 
 the shared web UI at `/` in normal mode: a Power page with the protection settings, the shared Wi-Fi, Home
 Assistant, and device settings, and a PWR setup wizard. The API itself is unchanged. The firmware has no
 a button on GPIO10 and the status LED, which have no API. The firmware runs on the owner's PWR (owner report, 2026-11-16). See [`README.md`](README.md)
-for the source map and the phase status, [`../../docs/hardware-pwr.md`](../../docs/hardware-pwr.md) for the hardware and stock evidence, and [`DESIGN.md`](DESIGN.md) for the design and the safety gaps.
+for the source map and the phase status, [`../../docs/hardware-pwr.md`](../../docs/hardware-pwr.md) for the hardware, stock evidence, and open gaps.
 
 This document is the normative contract for the firmware. It uses `panda_pwr` as the HA id and
 `<mac12>` as the station MAC in 12 lowercase hex digits. Topics and ids in a real device use its own
@@ -43,33 +43,28 @@ link state: read `power.touch.state` for that. The light products send `light` t
 
 ## HTTP endpoints
 
-The normal server registers these routes. The method and path are exact.
+The shared core routes behave as in the shared table in
+[`../../docs/API.md`](../../docs/API.md#http-endpoints): `/`, `/ws`, `/ota`, `/api/info`, `/api/state`,
+`/api/settings`, `/api/command`, `/api/wifi/scan`, `/api/log`, and the five captive probes. Safe mode
+keeps the shared restricted route table; the power notes are below.
+
+The power extension adds these routes. The method and path are exact.
 
 | Method and path | Purpose |
 |---|---|
-| `GET /` | The shared gzip web UI (`Content-Encoding: gzip`), the same file that the light products serve. In safe mode: the small recovery page. |
-| `GET /ws` | WebSocket. Sends `state` and `log` messages. |
-| `POST /ota` | Raw app image with `OTA-Type: ota_fw`. See "OTA gate". |
-| `GET /api/info` | Product, version, project, build, chip, running slot, inactive slot, web counters, and the features object. |
-| `GET /api/state` | State document. |
-| `GET /api/settings` | Settings document without credentials. `?credentials=1` includes the secret fields. |
-| `POST /api/settings` | Sparse settings patch. |
-| `POST /api/command` | One power or shared command. |
-| `GET /api/wifi/scan` | `{"busy":false,"networks":[{"ssid":"...","rssi":-52,"secure":true}]}` |
-| `GET /api/log` | The shared event log. |
-| `POST /cmd` | Panda Touch HTTP fallback: one raw AA command frame. A valid frame is an HTTP contact. Replies `text/plain` `pwr_ok` or `pwr_failed`. See "Touch HTTP fallback". |
+| `POST /cmd` | Panda Touch HTTP fallback: one raw AA command frame. A valid frame is an HTTP contact. Replies `text/html` `pwr_ok` or `pwr_failed`. See "Touch HTTP fallback". |
 | `GET /get_power` | Panda Touch HTTP fallback: the 67-byte status frame, `application/octet-stream`. The request is an HTTP contact. See "Touch HTTP fallback". |
 | `GET /update_ele_data` | Stock monitoring JSON of BIGTREETECH `pwr_api.md`: `{"countdown_state":0,"auto_poweroff":"0","countdown":"60","voltage":118.6,"current":0.004,"power":0.1,"power_state":1,"usb_state":0,"ele":0.012}`. `countdown_state` is the raw control: 1 running, 2 or 3 paused, 0 idle; `countdown` is the seconds left, or the duration while idle; `ele` is kWh; an unavailable reading is 0. |
 | `GET /api/power/history` | The last 60 one-second active power readings in RAM, oldest first: `{"interval_s":1,"power_w":[12.3,null,0.0]}`. A `null` entry marks a second without a fresh valid reading. See "Power history". |
-| `GET /generate_204`, `/gen_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | `302` to `/` while the hotspot is on. |
-| `GET /api/*`, other unknown paths | JSON `404` for an `/api/` path; the captive redirect or HTML `404` otherwise. |
+
+These product routes are absent in safe mode.
 
 These routes are absent and answer JSON `404 {"ok":false,"error":"unknown API path"}`:
 `/api/printers`, `/api/audio`, `/api/diagnostics`, and `/api/diagnostics/flash`. These stock routes
 are absent too: `/set`, `/get_state`, `/getaplist`, and `/config`. Of the stock routes, only `/cmd`,
-`/get_power`, and `/update_ele_data` exist. Safe mode serves none of them.
+`/get_power`, and `/update_ele_data` exist.
 
-`GET /` serves the one gzip UI bundle that the light products embed too. The page reads `GET /api/info` and
+`GET /` serves the power-family gzip UI bundle (`www/power/index.html.gz`); each family embeds its own bundle. The page reads `GET /api/info` and
 shows the screens that `features` allows: with `power` true it shows Power, Home Assistant, and Settings, with
 no light, printer, music, or strip screen. See "Web UI". The page needs no other asset and no network access.
 
@@ -94,15 +89,10 @@ Safe mode does not serve this route. A firmware without it answers the `/api/*` 
 
 ### Safe mode
 
-Safe mode keeps its existing restricted route table:
+Safe mode keeps the shared restricted route table ([safe mode](../../docs/API.md#safe-mode)): `/`,
+`/api/info`, `/ota`, `POST /api/command` (`restart` and `boot_inactive` only), and the captive probes.
 
-| Method and path | Safe-mode behavior |
-|---|---|
-| `GET /` | The small recovery page, with the safe-mode reason. |
-| `GET /api/info` | The normal document with `"safe_mode":true`. |
-| `POST /ota` | Same contract as in normal mode. |
-| `POST /api/command` | Only `restart` and `boot_inactive` work. Every other name answers `400 {"ok":false,"error":"not available in safe mode"}`. |
-| Captive probes | Same redirects as in normal mode. |
+The power notes:
 
 Every other `/api/` path, including `/api/state` and `/api/settings`, answers JSON `404`. `/ws` and other
 paths answer the captive redirect while the hotspot is on and a plain `404` otherwise. The power
@@ -401,7 +391,7 @@ limits the reply only: when it expires the command is still queued and may apply
 | `energy_reset` | none | Commits zero as the energy total. Answers `409` during an OTA and `503` with `persist_failed` when the zero write fails. |
 | `protect_trip` | none | Emergency off. Latches P7 like an automatic trip. It is an emergency event at the head of the ring, so the owner applies it before the next queued event; it works during an OTA and with a full ring. |
 | `protect_profile_reset` | none | Clears the RAM profile. It works during an OTA. |
-| `touch_bind_start` | none | Opens the Touch bind window (120 s when the station is up and kept on its channel, 15 s per legal channel when it is not, 195 s for 13 channels) and answers `200` when the owner accepts it, not when pairing succeeds. A window that is already open stays as it is and answers `200` without a longer deadline. Answers `409` during an OTA and `503` when the Touch link is not running or a peer install is in flight. |
+| `touch_bind_start` | none | Opens the Touch bind window (20 s; the radio visits the legal channels in ascending cyclic order, one channel and one advertisement every 200 ms) and answers `200` when the owner accepts it, not when pairing succeeds. A window that is already open stays as it is and answers `200` without a longer deadline. Answers `409` during an OTA and `503` when the Touch link is not running or a peer install is in flight. |
 | `touch_unbind` | none | Sends one best-effort unbind message to the peer, removes the peers, erases the stored peer record, and releases the radio channel. Answers `200` when the Touch is unbound and no record remains, including when nothing was bound. Answers `503` when the runtime is unbound but the record removal failed, with the text that a restart can restore the old peer. Answers `409` during an OTA. |
 
 `on` must be a boolean. Otherwise the command answers `400` with `on must be true or false`.
@@ -465,7 +455,7 @@ one device.
 The unique id of a power entity is `panda_pwr_<mac12>_<object id>`. The broker last will publishes
 `offline` on the availability topic. The device publishes `online` after a connect.
 
-The power extension publishes 21 components, in this discovery order:
+The power extension publishes 22 components, in this discovery order:
 
 | Object id | Platform | Name | State value | Command topic or availability |
 |---|---|---|---|---|
@@ -575,7 +565,7 @@ components use the Home Assistant discovery abbreviations (`p`, `uniq_id`, `stat
 `avty`, and the others of its table), and a component with two or more topics uses the `~` base topic
 `panda_pwr/<mac12>`. Home Assistant expands both, so the entities and topics are unchanged.
 
-The 30 components are the 21 above, then the additive `pause_countdown` button, then four appended Touch link components: `touch_state` (a diagnostic
+The 30 components are the 22 above (including the `pause_countdown` button), then four appended Touch link components: `touch_state` (a diagnostic
 enum sensor of `power.touch.state`, with the channels, conflict, ages, persistence flag, error, and
 `reachable` as attributes), `touch_problem` (a diagnostic problem binary sensor), and the config buttons
 `touch_bind_start` and `touch_unbind`. `pause_countdown` sends `PRESS` on
@@ -656,7 +646,7 @@ the next admitted frame. `state` and `channel_conflict` describe the ESP-NOW lin
   when the router moves both devices, the firmware stores the new channel and writes the peer record
   once. It does not move, pin, or drop the station for the Touch link. Moving the Touch to another
   channel needs no new bind window while its frames still arrive.
-- The peer record is the eight-byte versioned blob `psfw/touch_peer`. A missing record means unbound. A
+- The peer record is the 110-byte versioned blob `psfw/touch_peer` (a version byte plus the 109-byte record; a legacy 8-byte version 1 blob still decodes). A missing record means unbound. A
   malformed or unreadable record disables the link with a notice and is never erased at boot. If the write
   fails, the candidate stays live in this boot with `persist_ok` false and the write retries every 5 s. If
   the erase fails, the runtime stays unbound, `persist_ok` is false, and a restart can restore the old

@@ -6,7 +6,7 @@
  * Pure indicator logic of the status LED: the state priority, the colour and blink pattern of each state, and the WS2812
  * bit encoding. No driver call, no timing source: callers pass a monotonic millisecond count.
  * Owner: PWR logic. Hardware: one WS2812-style RGB pixel on GPIO4, decoded from the stock 1.0.0.1 image (gap G1).
- * Unverified on a device: the colour order and the LED part are inferred. See products/pwr/DESIGN.md section 6.6.
+ * Unverified on a device: the colour order and the LED part are inferred. See gap G1 in docs/hardware-pwr.md.
  */
 #pragma once
 

@@ -60,7 +60,7 @@ typedef struct {
 /** Fills a merge state with the "nothing known" snapshot. Keeps source and job_gen as zero. */
 void pd_bp_reset(pd_bp_state_t *st);
 /**
- * Merges one report document into the state using the DESIGN.md section 5 rules.
+ * Merges one report document into the state using the merge rules in pd_printer.h.
  * On PD_BP_MERGED, *changed tells whether any snapshot field changed. The state is not
  * touched on any other result. The caller sets link and last_report_us.
  */

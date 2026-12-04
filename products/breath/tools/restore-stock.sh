@@ -15,6 +15,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=tools/product.sh
 source "$HERE/tools/product.sh"
+# shellcheck source=tools/lib.sh
+source "$HERE/tools/lib.sh"
 # Sets PRODUCT, PDIR, PROJECT (the ESP-IDF project of this firmware), VERSION, and DEFAULT_HOST from products/breath/.
 product_load breath || exit 1
 [ "$#" -le 1 ] || { echo "Usage: tools/restore-stock.sh $PRODUCT [host]"; exit 1; }
@@ -29,16 +31,12 @@ STOCK_URL="https://raw.githubusercontent.com/bigtreetech/Panda_Breath/76642ab/Fi
 STOCK_SHA="8123e670122723dd5b9596526923dcaa22b881553d1212be8f6d018f692fd694"
 # Project name inside the stock image.
 STOCK_PROJECT="panda_breath"
-# Largest accepted image: the app slot size of the stock table (0x1E0000, 1966080 bytes).
-MAX_IMAGE_BYTES=1966080
 # Upload limit in seconds.
 UPLOAD_SECONDS=300
 # Length of the wait for stock firmware after the upload, in seconds.
 WAIT_SECONDS=300
 # Seconds between two stock identity checks.
 POLL_SECONDS=5
-# Script that checks the image header, size, checksums, and project.
-CHECK="$PDIR/tools/image_check.py"
 # Script that recognizes stock firmware with bounded GET requests only.
 PROBE="$PDIR/tools/stock_probe.py"
 
@@ -63,13 +61,6 @@ trap 'interrupted 143' TERM
 echo "downloading the stock V1.0.4 image ..."
 curl -fsS --proto '=https' -m 300 -o "$TMP" "$STOCK_URL" || { echo "ERROR: cannot download $STOCK_URL"; exit 1; }
 
-# Prints the SHA-256 of a file, in lowercase. macOS has shasum and no sha256sum.
-sha256_of() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
-    else shasum -a 256 "$1" | cut -d' ' -f1
-    fi
-}
-
 # SHA-256 of the downloaded image, compared with the pinned stock hash before any device request.
 ACTUAL_SHA=$(sha256_of "$TMP")
 if [ "$ACTUAL_SHA" != "$STOCK_SHA" ]; then
@@ -77,18 +68,9 @@ if [ "$ACTUAL_SHA" != "$STOCK_SHA" ]; then
     exit 1
 fi
 # Chip, revision range, flash setting, size, checksums, trailing data, and project, before any device request.
-HEADER=$(python3 "$CHECK" "$TMP" "$STOCK_PROJECT" "$MAX_IMAGE_BYTES") || { echo "$HEADER"; exit 1; }
+HEADER=$(python3 "$HERE/tools/image_check.py" "$TMP" breath "$STOCK_PROJECT") || { echo "$HEADER"; exit 1; }
 IFS=$'\t' read -r IMG_SIZE IMG_PROJECT IMG_VERSION IMG_BUILD <<<"$HEADER"
 echo "image:  stock $IMG_PROJECT built $IMG_BUILD, $IMG_SIZE bytes, verified (sha256 and image header ok)"
-
-# Reads one string field from a JSON document on stdin. Anything that is not a JSON object gives an empty field.
-json_field() { python3 -c '
-import json, sys
-try:
-    value = json.load(sys.stdin).get(sys.argv[1])
-except (ValueError, AttributeError):
-    value = None
-print(value if isinstance(value, str) else "")' "$1"; }
 
 # Device identity before the upload. Only the open firmware answers /api/info.
 INFO=$(curl -fsS -m 10 "http://$HOST/api/info") || { echo "ERROR: http://$HOST/api/info did not answer. This script needs the open firmware."; exit 1; }

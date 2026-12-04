@@ -5,7 +5,7 @@
 /**
  * LED strip driver, render task, and the light state machine.
  *
- * See pd.h for the contract and docs/DESIGN.md section 7 for the behavior. The frame policy lives
+ * See pd.h for the contract and pd_light_logic.c for the behavior. The frame policy lives
  * in pd_light_logic.c: this shell owns the strip drivers, the render task, the published frames,
  * and the output pipeline, and calls pd_light_step() once per frame. Only the render
  * task talks to the strip driver, so the strip calls never need a lock. The mutex protects the

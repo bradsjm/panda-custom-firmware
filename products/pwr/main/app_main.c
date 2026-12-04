@@ -4,7 +4,8 @@
  */
 /**
  * Panda PWR entry point: forces both outputs off first, then starts the shared firmware with the product descriptor.
- * Owner: PWR integration. Contract: products/pwr/DESIGN.md sections 4 and 5.3, phase3-contract.md section 4.
+ * Owner: PWR integration. Contract: docs/hardware-pwr.md (board pins, output safety) and
+ * products/pwr/API.md (startup order), phase3-contract.md section 4.
  */
 #include "driver/gpio.h"
 #include "esp_log.h"

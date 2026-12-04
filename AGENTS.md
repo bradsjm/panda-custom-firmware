@@ -6,10 +6,12 @@ Community replacement firmware for BIGTREETECH Panda devices, built on ESP-IDF (
 
 | Product slug | Family | Chip | Notes |
 | --- | --- | --- | --- |
-| `status` | `light` | ESP32-C3 | Panda Status V1 light bar. The supported product. |
+| `status` | `light` | ESP32-C3 | Panda Status V1 light bar. |
 | `jetpack_v2` | `light` | ESP32-C3 | 12-pixel ring and a 4-pixel logo light. No audio. |
-| `pwr` | `power` | ESP32-C2 | Complete and running on the owner's PWR (owner report, 2026-11-16). AC relay, USB output, HLW8110 meter. Open hardware gaps are in `products/pwr/DESIGN.md` section 17. |
-| `breath` | `heater` | ESP32-C3 | Chamber heater and filter: Auto, On, and Dry modes, Bambu printer link, Home Assistant, stock `/ws` compatibility. Runs on the owner's unit (owner report, 2026-11-22). |
+| `pwr` | `power` | ESP32-C2 | AC relay, USB output, HLW8110 meter. Open hardware gaps are in `docs/hardware-pwr.md` section "Open gaps". |
+| `breath` | `heater` | ESP32-C3 | Chamber heater and filter: Auto, On, and Dry modes, Bambu printer link, Home Assistant, stock `/ws` compatibility. |
+
+The product status text lives in the `README.md` product table; the rows above state only the family, chip, and hardware facts.
 
 Light products show Bambu Lab printer status or WLED DDP colors. All products serve a web UI. Light, power, and heater use the shared Home Assistant MQTT interface; the heater product publishes its own entity set. A product directory or a mention in docs is **not** a support claim. Keep that wording in docs.
 
@@ -90,7 +92,7 @@ python3 ui/devserver.py [--product status|jetpack|pwr|breath]  # in-memory mock 
 - `products/<slug>/product.conf`: data, not shell. It has exactly one `DEFAULT_HOST` line.
 - `tools/product.sh`: `product_list`, and `product_load <slug>`, which sets `PRODUCT`, `PDIR`, `PROJECT`, `VERSION`, and `DEFAULT_HOST`. A slug must match `^[a-z][a-z0-9_]*$`.
 - `docs/API.md` (light-family wire contract) and `products/pwr/API.md` (normative power contract): update them when you change routes or payloads, and also update `ui/devserver.py`.
-- `products/pwr/DESIGN.md`: power design, gaps (for example G2, mains load), and evidence labels.
+- `products/pwr/API.md`: power design, gaps (for example G2, mains load), and evidence labels.
 
 ## Runtime/Tooling Preferences
 

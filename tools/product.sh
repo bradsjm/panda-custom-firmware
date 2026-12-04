@@ -7,7 +7,8 @@
 # The metadata of a product is products/<name>/CMakeLists.txt and products/<name>/product.conf.
 # CMakeLists.txt is the only source of PROJECT and VERSION: one `project(<name>)` line and one
 # `set(PROJECT_VER "<version>")` line. product.conf is data, not shell: `KEY=value` lines, `#` comment lines, and empty
-# lines. It needs exactly one DEFAULT_HOST line. Any other line, any other key, and any repeated key is an error.
+# lines. It needs exactly one DEFAULT_HOST line and accepts one optional CHIP line (`esp32c2` or `esp32c3`, read by
+# tools/image_check.py). Any other line, any other key, and any repeated key is an error.
 # A folder with neither file (for example a product that only has documents) is not a target.
 # The helper does not change shell options. It finds the repository from its own path, not from the working directory.
 
@@ -22,7 +23,7 @@ _product_parse() {
     # Product name, its folder, the two metadata files, and the loop variables.
     local slug="$1" dir cmake conf f line key
     # Values found in the files, and how many matching lines each file has.
-    local project="" version="" host="" n_project=0 n_version=0 n_host=0
+    local project="" version="" host="" chip="" n_project=0 n_version=0 n_host=0 n_chip=0
     # Safe product name.
     local re_slug='^[a-z][a-z0-9_]*$'
     # Any project( line, and the one accepted form of it.
@@ -31,9 +32,10 @@ _product_parse() {
     # Any set(PROJECT_VER line, and the one accepted form of it.
     local re_version_any='^[[:space:]]*[Ss][Ee][Tt][[:space:]]*\([[:space:]]*PROJECT_VER([[:space:]]|\)|$)'
     local re_version='^set\(PROJECT_VER "([A-Za-z0-9._+-]+)"\)[[:space:]]*$'
-    # One product.conf line, and a safe default host: a host name or IPv4 address with an optional port.
+    # One product.conf line, a safe default host, and the accepted chip names.
     local re_conf='^([A-Z][A-Z0-9_]*)=(.*)$'
     local re_host='^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$'
+    local re_chip='^esp32c[23]$'
 
     [[ "$slug" =~ $re_slug ]] || {
         printf 'ERROR: invalid product name %q (use a-z, 0-9, and _, starting with a letter)\n' "$slug" >&2; return 2
@@ -71,11 +73,14 @@ _product_parse() {
         key="${BASH_REMATCH[1]}"
         case "$key" in
             DEFAULT_HOST) n_host=$((n_host + 1)); host="${BASH_REMATCH[2]}" ;;
+            CHIP) n_chip=$((n_chip + 1)); chip="${BASH_REMATCH[2]}" ;;
             *) echo "ERROR: $conf has the unknown key $key" >&2; return 1 ;;
         esac
     done <"$conf"
     [ "$n_host" -eq 1 ] || { echo "ERROR: $conf needs exactly one DEFAULT_HOST line" >&2; return 1; }
     [[ "$host" =~ $re_host ]] || { echo "ERROR: $conf has an unsafe DEFAULT_HOST value" >&2; return 1; }
+    [ "$n_chip" -le 1 ] || { echo "ERROR: $conf needs at most one CHIP line" >&2; return 1; }
+    { [ -z "$chip" ] || [[ "$chip" =~ $re_chip ]]; } || { echo "ERROR: $conf has an unknown CHIP value" >&2; return 1; }
 
     PRODUCT="$slug"; PDIR="$dir"; PROJECT="$project"; VERSION="$version"; DEFAULT_HOST="$host"
 }
