@@ -87,6 +87,10 @@ extern pd_settings_t stub_store;
 extern bool stub_store_write_fail;
 /** Number of settings saves the store accepted. */
 extern int stub_store_saves;
+/** Number of pd_settings_flush() calls. */
+extern int stub_flush_calls;
+/** Called at each pd_settings_flush(); a test sets it to see the owner state at the flush. NULL: no call. */
+extern void (*stub_flush_probe)(void);
 /** Number of state-document touches. */
 extern int stub_state_touches;
 

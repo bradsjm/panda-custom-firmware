@@ -155,15 +155,30 @@ static void test_owner_drain_budget(void)
     CHECK(strcmp(writes, "01") == 0);                                  /* On, then off: the two that waited. */
 }
 
+/* Hold flag at the last settings flush, recorded by flush_probe(). */
+static bool s_hold_at_flush;
+
+/* Records the settings hold at the moment of a settings flush. */
+static void flush_probe(void)
+{
+    s_hold_at_flush = s_ota_hold;
+}
+
 /* Contract: an OTA request admitted after a relay command is applied after it, so the earlier command is executed
- * (200) rather than refused by a gate applied first. Defect it catches: an OTA hold applied before the ring, which
- * answers 409 to a command that arrived earlier. */
+ * (200) rather than refused by a gate applied first; the OTA start closes the settings hold and then flushes the
+ * settings store once, so writes admitted before the hold commit before the upload. Defects it catches: an OTA hold
+ * applied before the ring, which answers 409 to a command that arrived earlier, and an OTA start that skips the
+ * settings flush or flushes before the hold closes. */
 static void test_owner_applies_ota_after_earlier_command(void)
 {
     owner_fresh();
     stub_owner_pump = owner_drain;                                     /* The owner runs while the OTA caller waits. */
+    stub_flush_probe = flush_probe;
+    s_hold_at_flush = false;
     CHECK(pwr_control_command_async(PWR_CMD_RELAY_SET, PWR_SRC_HA, true, 0, false).status == 202);
     pwr_control_ota(true);                                             /* Its ticket completes on the owner pump. */
+    CHECK(stub_flush_calls == 1);                                      /* One settings flush at the OTA start. */
+    CHECK(s_hold_at_flush);                                            /* The hold closed before that flush. */
     CHECK(s_l.ota);                                                    /* The gate closed. */
     CHECK(stub_pin_level[PWR_PIN_RELAY] == RELAY_ON);           /* The earlier command applied first. */
     CHECK(pwr_event_ring_count(&s_events) == 0);

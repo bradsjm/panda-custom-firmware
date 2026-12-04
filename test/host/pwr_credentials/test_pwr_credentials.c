@@ -336,11 +336,12 @@ static void test_duration_write_notification(void)
     CHECK(g_dur_count == 3 && s.pwr.countdown_s == 0 && g_seen_duration == 0);
 }
 
-/* Contract: the OTA start drain commits every write that passed admission before the hold and refuses every later
- * writer. A write that passed admission holds s_wr through its commit, so pd_settings_flush after the hold returns
- * only after that write committed; admission itself runs with s_wr held.
- * Defect it catches: a drain that skips the flush (a pre-hold write lands after the OTA starts), a hold that does
- * not refuse later writers, or an admission check outside the writer lock (the probe trylock then succeeds).
+/* Contract: the store side of the OTA start barrier. A write that passed admission holds s_wr through its commit,
+ * so a pd_settings_flush after the hold returns only after that write committed; admission itself runs with s_wr
+ * held, and a refused writer changes nothing.
+ * Defect it catches: an admission check outside the writer lock (the probe trylock then succeeds), a flush that
+ * does not wait for an admitted write, or a refused write that still changes the record or flash. The owner suite
+ * (test_owner_applies_ota_after_earlier_command) covers the owner side: the hold closes, then one flush runs.
  * Why no stronger test covers it: only this suite links the real writer pass with a scripted admission gate; the
  * owner ring test cannot inject the store lock and the device cannot stage the interleaving. */
 static void test_ota_barrier(void)

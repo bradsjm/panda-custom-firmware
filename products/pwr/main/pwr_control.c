@@ -8,10 +8,10 @@
  * Threading: the owner task is the only writer of GPIO7 and GPIO18 after app_main and the only user of the pure logic,
  * protection, persistence, and meter state (s_l, s_p, s_ps, s_m). Other tasks use three small locks, none of which is
  * held while waiting for another task or for another module: s_snap_lock (the published snapshot), s_gate_lock (the
- * OTA settings admission and its permission tokens), and s_ingress_lock (the one ordered event ring and its
- * applied-result tickets). s_wait_bits is a plain wake signal: the owner sets a ring-space bit when it frees a slot, a
- * ticket bit when it completes an applied result, and a token bit when the last settings token returns, so a producer
- * waits on an event instead of polling. Every producer reaches the owner through that one ring; the owner applies
+ * OTA settings hold), and s_ingress_lock (the one ordered event ring and its applied-result tickets). At an OTA start
+ * the hold closes and pd_settings_flush takes the settings writer lock, so every write admitted before the hold
+ * commits first. s_wait_bits is a plain wake signal: the owner sets a ring-space bit when it frees a slot and a ticket
+ * bit when it completes an applied result, so a producer waits on an event instead of polling. Every producer reaches the owner through that one ring; the owner applies
  * events in arrival order and an emergency off before the next event.
  * Owner: PWR integration.
  */
@@ -117,7 +117,7 @@ typedef struct {
 
 /** Lock of the one ordered event ring and its applied-result tickets. */
 static SemaphoreHandle_t s_ingress_lock;
-/** Wake signal of producers: one ticket bit, the ring-space bit, the emergency bit, and the token bit. */
+/** Wake signal of producers: one ticket bit, the ring-space bit, and the emergency bit. */
 static EventGroupHandle_t s_wait_bits;
 /** The one ordered event ring. Guarded by s_ingress_lock. */
 static pwr_event_ring_t s_events;
@@ -1468,8 +1468,8 @@ static pwr_result_t apply_ota(bool active)
         return pwr_result_make(503, PWR_REASON_NOT_READY);
     }
     if (active && !s_l.ota) {
-        /* Every settings write that got a token before the request is already in the store, and the event refresh
-         * copied it. The request closed the pre-commit admission already. */
+        /* Every settings write admitted before the hold is already in the store (the request flushed under the writer
+         * lock), and the event refresh copied it. The request closed the pre-commit admission already. */
         pwr_logic_pause(&s_l, PWR_PAUSE_OTA, true, now);
         pwr_persist_ota_begin(&s_ps, s_l.relay, now);
         flush_persist(); /* Relay and energy checkpoints. A failure is logged inside and does not stop the upload. */

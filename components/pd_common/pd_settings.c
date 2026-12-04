@@ -884,7 +884,8 @@ esp_err_t pd_settings_factory_reset(void)
     xSemaphoreTake(s_wr, portMAX_DELAY);
     pd_settings_defaults(&s_defs);
 #ifdef PD_FAMILY_POWER
-    /* The defaults can change an output setting, so the owner gate decides first. The token lasts to the end of the reset. */
+    /* The defaults can change an output setting, so the owner gate decides first. s_wr stays held to the end of the
+     * reset, so an OTA start flush waits for it. */
     err = pd_ext_settings_admit(&s_cur, &s_defs, msg, sizeof(msg)); /* s_cur is stable: every writer holds s_wr. */
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "factory reset refused: %s", msg);

@@ -106,6 +106,8 @@ void stub_enter_owner(bool in_owner)
 
 void stub_reset(void)
 {
+    stub_flush_calls = 0;
+    stub_flush_probe = NULL;
     s_sem_next = 0;
     s_eg_next = 0;
     s_in_owner = false;
@@ -643,8 +645,15 @@ esp_err_t pd_settings_try_update(pd_settings_mutate_fn mutate, void *ctx, uint32
     return pd_settings_update(mutate, ctx, false, changed_mask, NULL, 0);
 }
 
+int stub_flush_calls;
+void (*stub_flush_probe)(void);
+
 esp_err_t pd_settings_flush(void)
 {
+    stub_flush_calls++;
+    if (stub_flush_probe != NULL) {
+        stub_flush_probe();
+    }
     return stub_store_write_fail ? ESP_FAIL : ESP_OK;
 }
 
