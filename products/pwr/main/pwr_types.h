@@ -44,10 +44,8 @@ typedef struct {
     pwr_protect_settings_t protect;    /**< Protection settings. */
 } pwr_settings_t;
 
-/** Settings change bits of the codec. They equal PD_CHG_POWER and PD_CHG_TOUCH of pd.h. */
+/** Settings change bits of the codec. Touch link_priority is validated and ignored, so every change maps to power. */
 #define PWR_CHG_POWER (1u << 6)
-/** Settings change bit of the Touch preference; equals PD_CHG_TOUCH. */
-#define PWR_CHG_TOUCH (1u << 7)
 
 /* ------------------------------------------------------------------------------------------
  * Checks, trips, alerts

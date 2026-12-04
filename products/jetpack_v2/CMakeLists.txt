@@ -8,6 +8,8 @@ set(PROJECT_VER "0.2.6")
 set(PD_FAMILY light)
 # Audio capture: the Jetpack has no microphone, so the audio modules are not linked.
 set(PD_AUDIO OFF)
+# Read-only diagnostics: the Jetpack serves GET /api/diagnostics. Every other product leaves it off.
+set(PD_DIAG ON)
 # Shared components of all Panda products.
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

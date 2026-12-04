@@ -54,6 +54,8 @@ int pd_fan_percent(void) { return -1; }
 
 // Microphone codec pins where a descriptor has audio.
 static const pd_audio_hw_t k_audio = {.i2c_sda = 2, .i2c_scl = 3, .i2s_mclk = 0, .i2s_bclk = 1, .i2s_ws = 4, .i2s_din = 10};
+/** Effects of the Panda Status V1 bar: static through cylon. Test-local copy of the product mask. */
+#define PD_FX_MASK_STATUS ((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u)
 
 // Panda Status V1 like: a 25-pixel bar with a microphone and no logo.
 static const pd_product_t k_bar = {

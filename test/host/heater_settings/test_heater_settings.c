@@ -41,7 +41,7 @@ static const pd_product_t k_product = {
     .stock_project = "panda_breath", .stock_project_alt = NULL,
     .hostname_default = "pandabreath", .ap_ssid_prefix = "PandaBreath-", .ha_id = "panda_breath",
     .ha_origin_name = "Panda Breath firmware", .ha_origin_url = "https://github.com/bradsjm/panda-custom-firmware",
-    .button_gpio = -1, .diagnostics = false,
+    .button_gpio = -1,
 };
 
 // Stub of the printer snapshot copy: this suite checks settings, not the state document.

@@ -372,10 +372,10 @@ static void test_diff_bits(void)
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
     b = a; b.protect.meter_fail_off = false; /* Differs from the default. */
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
-    /* No Touch preference field remains; every other bit still maps to power. */
+    /* No Touch change bit remains; every other bit still maps to power. */
     b.countdown_s = 70;
     CHECK(pwr_settings_diff(&a, &b) == PWR_CHG_POWER);
-    CHECK(PWR_CHG_POWER == (1u << 6) && PWR_CHG_TOUCH == (1u << 7));
+    CHECK(PWR_CHG_POWER == (1u << 6));
 }
 
 /* Contract: an output setting or countdown duration change is refused while OTA runs and passes without OTA; another

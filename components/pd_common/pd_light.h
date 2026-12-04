@@ -96,8 +96,9 @@ typedef enum {
 
 /** Bit of one effect in a product effect mask. */
 #define PD_FX_BIT(fx) (1u << (unsigned)(fx))
-/** Effects of the Panda Status V1 bar: static through cylon. */
-#define PD_FX_MASK_STATUS ((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u)
+
+/** Runs the light action of a short button press: toggles the master power through the settings path. */
+void pd_light_button_short(void);
 
 /** Light states that own an editable profile. Order is the wire order. */
 typedef enum {
