@@ -12,7 +12,6 @@
 #include "driver/spi_master.h"
 #include "esp_log.h"
 
-#include "pd.h"
 #include "pwr_board.h"
 #include "pwr_indicator.h"
 #include "pwr_indicator_logic.h"
@@ -105,9 +104,8 @@ void pwr_indicator_start(void)
     }
 }
 
-void pwr_indicator_update(const pwr_snapshot_t *snap, int64_t now_us)
+void pwr_indicator_update(const pwr_snapshot_t *snap, int64_t now_us, bool hotspot)
 {
-    pd_net_status_t net;      /* Hotspot and station state. */
     pwr_ind_state_t state;    /* State to show. */
     pwr_ind_rgb_t color;      /* Colour of the state now. */
 
@@ -115,8 +113,7 @@ void pwr_indicator_update(const pwr_snapshot_t *snap, int64_t now_us)
         return;
     }
     s_next_us = now_us + IND_STEP_US;
-    pd_net_status(&net);
-    state = pwr_indicator_state(snap, net.ap_on && !net.sta_connected);
+    state = pwr_indicator_state(snap, hotspot);
     color = pwr_indicator_color(state, (uint32_t)(now_us / 1000));
     if (s_sent && memcmp(&color, &s_last, sizeof(color)) == 0) {
         return;

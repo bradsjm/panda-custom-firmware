@@ -15,7 +15,7 @@
 
 /** Starts the SPI bus and the pixel. Logs and leaves the indicator disabled when the bus cannot start. Owner task only. */
 void pwr_indicator_start(void);
-/** Shows the state of a snapshot. Rate limited and sends only when the colour changed. Owner task only. */
-void pwr_indicator_update(const pwr_snapshot_t *snap, int64_t now_us);
+/** Shows the state of a snapshot. hotspot is true while the hotspot runs without a station connection; the owner passes the value it already read, so the driver makes no network call. Rate limited and sends only when the colour changed. Owner task only. */
+void pwr_indicator_update(const pwr_snapshot_t *snap, int64_t now_us, bool hotspot);
 /** Safe mode: sends one dark frame so that no stale colour stays lit, then releases the pin and the bus. Call from the startup hook. */
 void pwr_indicator_safe_off(void);

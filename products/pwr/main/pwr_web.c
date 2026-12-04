@@ -558,7 +558,9 @@ esp_err_t pd_ext_update_ele_data(httpd_req_t *req)
                  snapshot.current_ok && isfinite(snapshot.current_a) ? snapshot.current_a : 0.0,
                  snapshot.power_ok && isfinite(snapshot.power_w) ? snapshot.power_w : 0.0,
                  snapshot.relay ? 1 : 0, snapshot.usb1 ? 1 : 0,
-                 snapshot.energy_kwh_valid && isfinite(snapshot.energy_kwh) ? snapshot.energy_kwh : 0.0);
+                 snapshot.energy_kwh_valid && snapshot.energy_counting && isfinite(snapshot.energy_kwh)
+                     ? snapshot.energy_kwh
+                     : 0.0);
     if (n <= 0 || n >= (int)sizeof(body)) {
         return pd_web_send_error(req, "500 Internal Server Error", "cannot build the power data");
     }

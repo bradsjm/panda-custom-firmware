@@ -756,10 +756,11 @@ void pwr_indicator_start(void)
 {
 }
 
-void pwr_indicator_update(const pwr_snapshot_t *snap, int64_t now_us)
+void pwr_indicator_update(const pwr_snapshot_t *snap, int64_t now_us, bool hotspot)
 {
     (void)snap;
     (void)now_us;
+    (void)hotspot;
 }
 
 void pwr_indicator_safe_off(void)
