@@ -83,6 +83,22 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action,
 void pwr_runtime_encode(const pwr_runtime_t *r, uint8_t out[PWR_RUNTIME_BLOB_LEN]);
 /** Decodes one runtime checkpoint; a short, other-version, or out-of-range blob is PWR_REC_MISSING or PWR_REC_ERROR. */
 pwr_rec_state_t pwr_runtime_decode(const uint8_t *data, size_t n, pwr_runtime_t *out);
+/**
+ * Returns the dedup key of one refused Touch command: its kind and its reason. The owner logs one refused command
+ * once until a command that changes the state lets the next refusal log again.
+ */
+int pwr_refusal_key(pwr_cmd_kind_t kind, pwr_reason_t reason);
+/**
+ * Returns true when the owner must touch the state: a forced publish, a pending publish flag, or a visible snapshot
+ * field that differs. Invisible fields (captured time, station IP, meter values, profile) never publish alone.
+ */
+bool pwr_snapshot_visible_changed(const pwr_snapshot_t *prev, const pwr_snapshot_t *next, bool publish_flag,
+                                  bool force);
+/**
+ * Maps the Touch link state at the bind-hold threshold to the owner command, or false when no command applies.
+ * A linked or lost link unbinds; an active hello round ignores the hold; every other state starts a bind.
+ */
+bool pwr_bind_hold_choice(pwr_touch_state_t state, pwr_cmd_kind_t *kind);
 
 /** Kinds of the one ordered owner event. Every producer uses one of these; the owner applies them in ring order. */
 typedef enum {
@@ -109,6 +125,10 @@ typedef enum {
 #define PWR_TICKET_NONE 0xFFFFu
 /** Number of applied-result tickets; one per ring position, because a ticket is held only while its event waits. */
 #define PWR_TICKET_COUNT PWR_EVENT_DEPTH
+/** Blob slots that carry Touch and HTTP payloads by value: one slot per admission, freed at pop. */
+#define PWR_EVENT_BLOB_COUNT 4
+/** No blob slot. */
+#define PWR_BLOB_NONE 0xFFu
 
 /** One ordered event. Every payload is by value; no pointer to a producer survives the admission call. */
 typedef struct {
@@ -129,17 +149,19 @@ typedef struct {
     bool ota_active;         /**< PWR_EVENT_OTA: true holds the gate, false releases it. */
     uint32_t emergency_gen;  /**< PWR_EVENT_EMERGENCY: request generation that the owner acknowledges. */
     union {
-        pwr_command_t command;  /**< PWR_EVENT_COMMAND payload. */
-        uint8_t bytes[PWR_EVENT_BYTES]; /**< PWR_EVENT_TOUCH_RX or PWR_EVENT_TOUCH_HTTP_FRAME bytes. */
+        pwr_command_t command; /**< PWR_EVENT_COMMAND payload. */
+        uint8_t blob;          /**< PWR_EVENT_TOUCH_RX or PWR_EVENT_TOUCH_HTTP_FRAME slot, or PWR_BLOB_NONE. */
     } payload;
 } pwr_event_t;
 
-/** The one ordered event ring. The caller serializes every access. */
+/** The one ordered event ring. The caller serializes every access. Blob slots ride with it under the same lock. */
 typedef struct {
     pwr_event_t items[PWR_EVENT_DEPTH]; /**< Events, oldest at head while count is positive. */
     uint8_t head;                       /**< Index of the oldest event. */
     uint8_t count;                      /**< Number of pending events. */
     uint64_t next_sequence;             /**< Next admission sequence. */
+    uint8_t blobs[PWR_EVENT_BLOB_COUNT][PWR_EVENT_BYTES]; /**< Payload slots, zero-padded at admission. */
+    uint8_t blob_used;                  /**< Bit per slot. */
 } pwr_event_ring_t;
 
 /** Phase of one applied-result ticket. */
@@ -149,32 +171,43 @@ typedef enum {
     PWR_TICKET_APPLIED   /**< The owner applied the event; the result waits for the waiter. */
 } pwr_ticket_state_t;
 
-/** One applied-result ticket. A producer waits only as long as its own transport allows, then releases it. */
+/** One applied-result ticket. A producer waits only as long as its own transport allows, then releases it. The
+ * status barrier lives once in the pool, not in each ticket: HTTP /get_power is the only status waiter. */
 typedef struct {
     pwr_ticket_state_t state; /**< Phase. */
     uint32_t generation;      /**< Incremented at every release, so a stale waiter cannot read a reused ticket. */
     pwr_result_t result;      /**< Result when state is PWR_TICKET_APPLIED. */
-    uint8_t status[PWR_TOUCH_STATUS_FRAME]; /**< Status barrier output when the ticket carries one. */
 } pwr_ticket_t;
 
-/** The applied-result tickets. The caller serializes every access. */
+/** The applied-result tickets and the one status barrier. The caller serializes every access. */
 typedef struct {
-    pwr_ticket_t items[PWR_TICKET_COUNT]; /**< Ticket storage. */
+    pwr_ticket_t items[PWR_TICKET_COUNT];     /**< Ticket storage. */
+    uint8_t barrier[PWR_TOUCH_STATUS_FRAME];  /**< Status barrier output, written only for the matching ticket. */
+    uint16_t barrier_ticket;                  /**< Ticket the barrier belongs to. */
+    uint32_t barrier_generation;              /**< Generation of the barrier ticket. */
 } pwr_ticket_pool_t;
 
-/** Clears the event ring. */
+/** Clears the event ring and frees every blob slot. */
 void pwr_event_ring_init(pwr_event_ring_t *r);
 /** Returns the slot limit of one event kind: ordinary events stop at PWR_EVENT_NORMAL_DEPTH, each reserved kind adds its slot. */
 unsigned pwr_event_ring_capacity(const pwr_event_t *ev);
-/** Appends one event at the tail and assigns its sequence. The kind decides how many slots it may use. */
-bool pwr_event_ring_push(pwr_event_ring_t *r, pwr_event_t *ev);
+/**
+ * Appends one event at the tail and assigns its sequence. A Touch receive or HTTP frame takes one blob slot under
+ * the same lock and copies at most blob_len zero-padded bytes into it; other events pass NULL and 0. A full pool
+ * refuses admission like a full ring, and the emergency path never needs a slot. Returns false when no slot is free.
+ */
+bool pwr_event_ring_push(pwr_event_ring_t *r, pwr_event_t *ev, const uint8_t *blob, uint16_t blob_len);
 /**
  * Puts one event at the head, so the owner applies it before the next queued event. An EMERGENCY may use the reserved
- * head slot; any other kind uses its own capacity. Returns false when no slot is free for that kind.
+ * head slot; any other kind uses its own capacity. Blob events take a slot as in the tail push.
+ * Returns false when no slot is free for that kind.
  */
-bool pwr_event_ring_push_front(pwr_event_ring_t *r, pwr_event_t *ev);
-/** Copies the oldest event out. Returns false when the ring is empty. */
-bool pwr_event_ring_pop(pwr_event_ring_t *r, pwr_event_t *out);
+bool pwr_event_ring_push_front(pwr_event_ring_t *r, pwr_event_t *ev, const uint8_t *blob, uint16_t blob_len);
+/**
+ * Copies the oldest event out and frees its blob slot. A blob event copies the slot into blob_out, which holds
+ * PWR_EVENT_BYTES; other events leave it alone. Returns false when the ring is empty.
+ */
+bool pwr_event_ring_pop(pwr_event_ring_t *r, pwr_event_t *out, uint8_t *blob_out);
 /** Returns the number of pending events. */
 unsigned pwr_event_ring_count(const pwr_event_ring_t *r);
 
@@ -190,6 +223,7 @@ void pwr_ticket_complete_status(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t 
 /**
  * Reads a ticket without releasing it. Returns PWR_TICKET_APPLIED once and copies the result, or
  * PWR_TICKET_QUEUED while the owner still owes it. A stale id or generation returns PWR_TICKET_FREE.
+ * A status read copies the one barrier frame only for the matching ticket generation, else zeros.
  */
 pwr_ticket_state_t pwr_ticket_peek(pwr_ticket_pool_t *p, uint16_t ticket, uint32_t generation,
                                    pwr_result_t *result, uint8_t *status_out);

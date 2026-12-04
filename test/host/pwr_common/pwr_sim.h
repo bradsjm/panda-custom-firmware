@@ -255,13 +255,15 @@ static bool sim_push_cmd(sim_t *s, pwr_cmd_kind_t kind, pwr_cmd_source_t src, bo
     ev.payload.command.seconds = seconds;
     ev.payload.command.have_seconds = have_seconds;
     ev.payload.command.observed_trip_generation = s->l.admission_epoch;
-    return pwr_event_ring_push(&s->events, &ev);
+    return pwr_event_ring_push(&s->events, &ev, NULL, 0);
 }
 
-/* Pops the oldest event. */
+/* Pops the oldest event. Blob events are command-free in the simulator, so the scratch is discarded. */
 static bool sim_next(sim_t *s, pwr_event_t *ev)
 {
-    return pwr_event_ring_pop(&s->events, ev);
+    static uint8_t scratch[PWR_EVENT_BYTES]; /* Popped blob scratch. */
+
+    return pwr_event_ring_pop(&s->events, ev, scratch);
 }
 
 /* Applies one event the way the owner does: commands and settings in ring order. Returns the result. */

@@ -27,6 +27,10 @@
 
 /** Envelope length in bytes. */
 #define PWR_TOUCH_ENV_LEN 12
+/** Largest encoded PWR transmission: the envelope plus the 77-byte advertisement body. Every message the
+ * adapter enqueues or encodes fits it: the advertisement is the longest body, and a status frame encodes to
+ * PWR_TOUCH_ENV_LEN + PWR_TOUCH_STATUS_FRAME bytes. */
+#define PWR_TOUCH_TX_MAX (PWR_TOUCH_ENV_LEN + PWR_TOUCH_ADVERT_BODY)
 /** Largest ESP-NOW application message that this firmware accepts. */
 #define PWR_TOUCH_MAX_MSG 250
 /** Largest message body after the envelope. */
@@ -501,6 +505,78 @@ int pwr_touch_decode_dispatch(const uint8_t *frame, size_t available, uint8_t fr
 size_t pwr_touch_encode_frame(uint8_t cmd, const uint8_t *body, size_t n, uint8_t *out, size_t capacity);
 /** Validates a 103-byte credential record (both strings terminated) and copies the strings. */
 bool pwr_touch_decode_credentials(const uint8_t *rec, size_t n, pwr_touch_credentials_t *out);
+/**
+ * Returns true when the link may queue an immutable status reply: the wire state is LINKED with an installed peer,
+ * and the link is alive or the station is associated. queued is the replies already waiting, at most
+ * PWR_TOUCH_STATUS_QUEUE. The transport booking and the start state stay with the caller.
+ */
+bool pwr_touch_status_queue_ready(pwr_link_state_t wire, bool peer_ready, bool alive, bool station_up,
+                                  unsigned queued);
+/**
+ * Returns true when the status drain may send the head reply: one waits, the radio is free, and the link holds
+ * state LINKED. The service cadence and the head bookkeeping stay with the caller.
+ */
+bool pwr_touch_status_drain_ready(unsigned queued, bool transport_ready, pwr_link_state_t wire);
+/** Returns true when a bind start opens the advertisement window: the event moved the wire state to ADVERTISE. */
+bool pwr_touch_bind_accepts(pwr_link_state_t wire);
+/** Status-reply retry state: attempts since the last success, armed while one retry waits for its backoff. */
+typedef struct {
+    bool pending;     /**< A retry waits for due_us. */
+    uint8_t attempts; /**< Retries scheduled for the in-flight frame, at most PWR_TOUCH_TX_RETRIES. */
+    int64_t due_us;   /**< Earliest time of the next retry attempt. */
+} pwr_touch_retry_t;
+/** Outcome of one send completion. */
+typedef enum {
+    PWR_TOUCH_RETRY_NONE = 0, /**< Nothing to do: a success, or a failed non-retryable first attempt. */
+    PWR_TOUCH_RETRY_ARMED,    /**< The failure is retryable and attempts remain: the caller stages the frame for due_us. */
+    PWR_TOUCH_RETRY_EXHAUSTED /**< Retries ran out or a retry failed: the caller clears alive. */
+} pwr_touch_retry_done_t;
+/** Clears the retry: no attempt waits and no attempt was scheduled. */
+void pwr_touch_retry_init(pwr_touch_retry_t *r);
+/**
+ * Advances the retry on one send completion. A success clears an armed retry; a retryable failure with attempts left
+ * arms the next attempt at now_us + PWR_TOUCH_TX_RETRY_US; any other failure of a retry exhausts it. A failed
+ * non-retryable first attempt is NONE: the caller counts it and moves on.
+ */
+pwr_touch_retry_done_t pwr_touch_retry_done(pwr_touch_retry_t *r, bool ok, bool is_retry, bool retryable,
+                                            int64_t now_us);
+/**
+ * Returns true when an armed retry is due. The radio hold, the send slot, and completion idleness stay with the
+ * caller, as does the drop when the slot reports an immediate failure.
+ */
+bool pwr_touch_retry_due(const pwr_touch_retry_t *r, int64_t now_us);
+/** Drops an armed retry without an attempt. */
+void pwr_touch_retry_drop(pwr_touch_retry_t *r);
+/** NVS-side record staging of the Touch adapter: the outstanding write, the durable comparison, and the captured record. */
+typedef struct {
+    bool have_blob;                      /**< A blob waits for the NVS write. */
+    uint8_t blob[PWR_TOUCH_RECORD_LEN];  /**< Outstanding blob. */
+    bool saved_known;                    /**< saved holds the durable record. */
+    uint8_t saved[PWR_TOUCH_RECORD_LEN]; /**< Durable record. */
+    bool rec_valid;                      /**< A RECORD action was captured. */
+    pwr_touch_record_t rec;              /**< Captured record. */
+} pwr_touch_record_stage_t;
+/** Staging outcome of one record completion: at most one of write, cancel, and warn is set. */
+typedef struct {
+    bool write;   /**< The caller must request an NVS write of the staged blob. */
+    bool cancel;  /**< The caller must cancel the outstanding NVS operation. */
+    bool warn;    /**< The caller must log the invalid-record warning. */
+    bool publish; /**< The durable match changed the snapshot. */
+} pwr_touch_stage_out_t;
+/**
+ * Stages one captured raw record: the stock copies the changed record and marks it dirty before the driver apply, so
+ * a later driver failure cannot discard it; an unchanged record is not saved again, as the stock compares the 109
+ * bytes before it marks the record dirty; a record the boot decoder would reject never reaches NVS. Then completes
+ * the raw 04/04 record application through the link logic. A durable match also clears the pending and error latches
+ * and sets have_saved. The NVS set, the warning line, and the transport settle stay with the caller.
+ */
+void pwr_touch_record_stage(pwr_touch_logic_t *s, pwr_touch_record_stage_t *st, bool accepted, int64_t now_us,
+                            pwr_touch_effects_t *fx, pwr_touch_stage_out_t *out);
+/**
+ * Records one NVS write or erase outcome in the staging: a durable write becomes the comparison baseline, and a
+ * durable erase clears it. The link completion event stays with the caller.
+ */
+void pwr_touch_record_staged_done(pwr_touch_record_stage_t *st, bool ok);
 /** Encodes all 60 bytes and the AA envelope. Returns 67, or 0 for short output. */
 size_t pwr_touch_encode_status(const pwr_touch_status_t *status, uint8_t *out, size_t capacity);
 /** Encodes one PWR message. The advertisement needs its 77-byte body; the other kinds take no body. */

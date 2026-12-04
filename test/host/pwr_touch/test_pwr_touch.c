@@ -1628,24 +1628,17 @@ static void adapter_reset(void)
     s_inflight_is_retry = false;
     atomic_store(&s_tx_busy, false);
     atomic_store(&s_send_status, -1);
-    s_retry_pending = false;
+    pwr_touch_retry_init(&s_retry);
     memset(s_retry_frame, 0, sizeof(s_retry_frame));
     s_retry_len = 0;
-    s_retry_attempts = 0;
-    s_retry_due_us = 0;
     memset(s_statusq, 0, sizeof(s_statusq));
     s_status_head = 0;
     s_status_count = 0;
     s_drain_next_us = 0;
-    memset(s_nvs_blob, 0, sizeof(s_nvs_blob));
-    s_nvs_have_blob = false;
+    memset(&s_stage, 0, sizeof(s_stage));
     s_persist_record = false;
     s_persist_erase = false;
     s_persist_cancel = false;
-    memset(&s_rec, 0, sizeof(s_rec));
-    s_rec_valid = false;
-    memset(s_nvs_saved, 0, sizeof(s_nvs_saved));
-    s_nvs_saved_known = false;
 
     fake_espnow_send_err = ESP_OK;
     fake_espnow_sent = 0;
@@ -2260,6 +2253,91 @@ static void test_record_cancel_superseded_write(void)
 
 /* ---------------------------------------------------------------- main */
 
+/* Contract: the status gates admit only a linked ready peer with life or station, and a queued frame with a free
+ * radio; a bind start opens only from the advertisement state; the retry arms one 5 s attempt per failure up to
+ * three and exhausts after; the record staging writes a changed record, cancels on a durable match, warns on an
+ * undecodable one, and records the NVS outcome. Defect it catches: a gate, retry, or staging decision that the
+ * pure-logic move changed. Why no stronger test covers it: the temporary differential harness proves the move
+ * against the old shipped code; these pin the new pure API. */
+static void test_pure_gates_retry_stage(void)
+{
+    pwr_touch_logic_t logic;
+    pwr_touch_record_stage_t stage;
+    pwr_touch_effects_t fx;
+    pwr_touch_stage_out_t out;
+    pwr_touch_retry_t retry;
+    uint8_t candidate[PWR_TOUCH_RECORD_LEN];
+
+    /* Status gates. */
+    CHECK(pwr_touch_status_queue_ready(PWR_LINK_LINKED, true, true, false, 0));
+    CHECK(pwr_touch_status_queue_ready(PWR_LINK_LINKED, true, false, true, PWR_TOUCH_STATUS_QUEUE - 1));
+    CHECK(!pwr_touch_status_queue_ready(PWR_LINK_LINKED, true, false, true, PWR_TOUCH_STATUS_QUEUE));
+    CHECK(!pwr_touch_status_queue_ready(PWR_LINK_LINKED, false, true, true, 0));
+    CHECK(!pwr_touch_status_queue_ready(PWR_LINK_LINKED, true, false, false, 0));
+    CHECK(!pwr_touch_status_queue_ready(PWR_LINK_ADVERTISE, true, true, true, 0));
+    CHECK(pwr_touch_status_drain_ready(1, true, PWR_LINK_LINKED));
+    CHECK(!pwr_touch_status_drain_ready(0, true, PWR_LINK_LINKED));
+    CHECK(!pwr_touch_status_drain_ready(1, false, PWR_LINK_LINKED));
+    CHECK(!pwr_touch_status_drain_ready(1, true, PWR_LINK_ADVERTISE));
+    CHECK(pwr_touch_bind_accepts(PWR_LINK_ADVERTISE));
+    CHECK(!pwr_touch_bind_accepts(PWR_LINK_LINKED));
+    /* Retry: one success clears, three failures arm, the fourth exhausts. */
+    pwr_touch_retry_init(&retry);
+    CHECK(pwr_touch_retry_done(&retry, true, false, false, 100) == PWR_TOUCH_RETRY_NONE);
+    CHECK(!retry.pending && retry.attempts == 0);
+    CHECK(pwr_touch_retry_done(&retry, false, false, true, 100) == PWR_TOUCH_RETRY_ARMED);
+    CHECK(retry.pending && retry.attempts == 1 && retry.due_us == 100 + PWR_TOUCH_TX_RETRY_US);
+    CHECK(pwr_touch_retry_due(&retry, 100 + PWR_TOUCH_TX_RETRY_US));
+    CHECK(!pwr_touch_retry_due(&retry, 100 + PWR_TOUCH_TX_RETRY_US - 1));
+    CHECK(pwr_touch_retry_done(&retry, false, false, true, 200) == PWR_TOUCH_RETRY_ARMED);
+    CHECK(pwr_touch_retry_done(&retry, false, false, true, 300) == PWR_TOUCH_RETRY_ARMED);
+    CHECK(retry.attempts == 3);
+    CHECK(pwr_touch_retry_done(&retry, false, false, true, 400) == PWR_TOUCH_RETRY_EXHAUSTED);
+    CHECK(!retry.pending && retry.attempts == 0);
+    pwr_touch_retry_init(&retry);
+    CHECK(pwr_touch_retry_done(&retry, false, false, false, 100) == PWR_TOUCH_RETRY_NONE); /* Plain fail. */
+    CHECK(!retry.pending);
+    CHECK(pwr_touch_retry_done(&retry, false, true, false, 100) == PWR_TOUCH_RETRY_EXHAUSTED); /* Failed retry. */
+    pwr_touch_retry_init(&retry);
+    CHECK(pwr_touch_retry_done(&retry, false, true, true, 100) == PWR_TOUCH_RETRY_ARMED);
+    CHECK(pwr_touch_retry_done(&retry, true, true, false, 200) == PWR_TOUCH_RETRY_NONE);
+    CHECK(!retry.pending && retry.attempts == 0);
+    pwr_touch_retry_init(&retry);
+    CHECK(pwr_touch_retry_done(&retry, false, false, true, 100) == PWR_TOUCH_RETRY_ARMED);
+    pwr_touch_retry_drop(&retry);
+    CHECK(!retry.pending && retry.attempts == 0);
+    /* Staging: a changed record writes, the durable write baselines, a repeat cancels. */
+    memset(&logic, 0, sizeof(logic));
+    memset(&stage, 0, sizeof(stage));
+    memset(&stage.rec, 0, sizeof(stage.rec));
+    stage.rec.addr[0] = 0x02; /* Unicast. */
+    memcpy(stage.rec.ssid, "home", 5);
+    memcpy(stage.rec.password, "secret", 7);
+    stage.rec.channel = 6;
+    stage.rec_valid = true;
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_stage(&logic, &stage, true, 1000, &fx, &out);
+    CHECK(out.write && !out.cancel && !out.warn && !out.publish);
+    CHECK(stage.have_blob && logic.persist_pending);
+    pwr_touch_record_encode(&stage.rec, candidate);
+    pwr_touch_record_staged_done(&stage, true);
+    CHECK(stage.saved_known && !stage.have_blob);
+    CHECK(memcmp(stage.saved, candidate, sizeof(candidate)) == 0);
+    /* The same record again: already durable, so cancel and publish. */
+    stage.rec_valid = true;
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_stage(&logic, &stage, true, 2000, &fx, &out);
+    CHECK(out.cancel && out.publish && !out.write && !out.warn);
+    CHECK(!stage.have_blob && !logic.persist_pending && logic.have_saved);
+    /* An undecodable record warns and stages nothing. */
+    stage.rec.channel = 0;
+    stage.rec_valid = true;
+    memset(&fx, 0, sizeof(fx));
+    pwr_touch_record_stage(&logic, &stage, true, 3000, &fx, &out);
+    CHECK(out.warn && !out.write && !out.cancel);
+    CHECK(!stage.have_blob);
+}
+
 int main(void)
 {
     RUN(test_aa_codec_golden);
@@ -2290,6 +2368,7 @@ int main(void)
     RUN(test_adapter_bind_record_and_http);
     RUN(test_record_save_requires_decodable_blob);
     RUN(test_record_cancel_superseded_write);
+    RUN(test_pure_gates_retry_stage);
     RUN(test_http_presence_expires_without_peer);
     REPORT();
 }

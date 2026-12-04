@@ -11,13 +11,16 @@
  * ring carries every producer and applies in arrival order, with an OTA request in its own tail slot and an emergency
  * at the head; the OTA gate refuses every native command but the profile reset and every Touch action that changes an
  * output or a setting; the boot policy, the additive runtime checkpoint, and the snapshot projection behave as the plan
- * states.
+ * states. The Touch and HTTP payloads pass by value through four blob slots that refuse admission like a full ring;
+ * the one status barrier is written only for the matching ticket generation; HA switch commands commit to RAM for
+ * the debounced flush; the refusal key, the bind-hold choice, and the snapshot publish decision are pure.
  *
  * Defects these tests catch: a second Touch timer or a relay/link gate on the tick, a tick while auto_off or the OTA
  * gate says no, catch-up after a late wake, a duration write that restarts the countdown or leaves left_s stale, a
  * Touch ON that clears a lockout or syncs USB1 through follow, a follow save that drives USB1, a settings refresh that
  * replays the follow transition, a duration event that carries a stale value, a native result changed by a later flash
- * outcome, a runtime blob decoded from another version or with an out-of-range control, a ring that reorders or loses a
+ * outcome, an HA switch that writes flash at once, a blob slot that leaks or scrambles a payload, a barrier that
+ * answers the wrong generation, a runtime blob decoded from another version or with an out-of-range control, a ring that reorders or loses a
  * native or OTA event, an OTA request that jumps an earlier command, an emergency that waits for ordinary capacity, a
  * command kind or Touch action that slips past the OTA gate, a toggle that uses an outdated relay level, a ticket that
  * leaks a result, and a snapshot that computes the remaining time instead of publishing the stored value.
@@ -447,11 +450,15 @@ static void test_event_ring_arrival_order(void)
     static const pwr_cmd_source_t sources[] = {PWR_SRC_WEB, PWR_SRC_HA, PWR_SRC_BUTTON};
     pwr_event_ring_t r;
     pwr_event_t ev;
+    uint8_t blob[PWR_EVENT_BYTES]; /* Popped blob scratch. */
     uint64_t last = 0;
     unsigned n = 0;
 
     pwr_event_ring_init(&r);
     for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        uint8_t payload[2] = {(uint8_t)i, (uint8_t)(i + 1)}; /* Blob content of a Touch or HTTP event. */
+        const bool need_blob = kinds[i] == PWR_EVENT_TOUCH_RX || kinds[i] == PWR_EVENT_TOUCH_HTTP_FRAME;
+
         memset(&ev, 0, sizeof(ev));
         ev.kind = kinds[i];
         if (kinds[i] == PWR_EVENT_COMMAND) {
@@ -460,7 +467,7 @@ static void test_event_ring_arrival_order(void)
         } else if (kinds[i] == PWR_EVENT_OTA) {
             ev.ota_active = true;
         }
-        CHECK(pwr_event_ring_push(&r, &ev));
+        CHECK(pwr_event_ring_push(&r, &ev, need_blob ? payload : NULL, need_blob ? sizeof(payload) : 0));
         n++;
     }
     for (size_t i = 1; i < sizeof(sources) / sizeof(sources[0]); i++) {
@@ -468,21 +475,23 @@ static void test_event_ring_arrival_order(void)
         ev.kind = PWR_EVENT_COMMAND;
         ev.payload.command.kind = PWR_CMD_RELAY_SET;
         ev.payload.command.source = sources[i];
-        CHECK(pwr_event_ring_push(&r, &ev));
+        CHECK(pwr_event_ring_push(&r, &ev, NULL, 0));
         n++;
     }
     CHECK(pwr_event_ring_count(&r) == n);
     /* Pop in the same order; the sequence is one increasing admission order. */
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[0] && ev.sequence > last); last = ev.sequence;
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[1] && ev.sequence > last); last = ev.sequence;
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[2] && ev.sequence > last); last = ev.sequence;
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[3] && ev.payload.command.source == PWR_SRC_WEB &&
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == kinds[0] && ev.sequence > last); last = ev.sequence;
+    CHECK(blob[0] == 0 && blob[1] == 1); /* The receive payload passes by value through its slot. */
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == kinds[1] && ev.sequence > last); last = ev.sequence;
+    CHECK(blob[0] == 1 && blob[1] == 2); /* The HTTP payload passes by value through its slot. */
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == kinds[2] && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == kinds[3] && ev.payload.command.source == PWR_SRC_WEB &&
           ev.sequence > last); last = ev.sequence;
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[4] && ev.ota_active && ev.sequence > last); last = ev.sequence;
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == kinds[5] && ev.sequence > last); last = ev.sequence;
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND && ev.payload.command.source == PWR_SRC_HA && ev.sequence > last); last = ev.sequence;
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND && ev.payload.command.source == PWR_SRC_BUTTON && ev.sequence > last);
-    CHECK(!pwr_event_ring_pop(&r, &ev));
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == kinds[4] && ev.ota_active && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == kinds[5] && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == PWR_EVENT_COMMAND && ev.payload.command.source == PWR_SRC_HA && ev.sequence > last); last = ev.sequence;
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == PWR_EVENT_COMMAND && ev.payload.command.source == PWR_SRC_BUTTON && ev.sequence > last);
+    CHECK(!pwr_event_ring_pop(&r, &ev, blob));
 }
 
 /* Justification. Invariant: ordinary producers stop at eight events, an OTA request still enters its own reserved
@@ -498,6 +507,7 @@ static void test_event_ring_full_and_wrap(void)
     static const pwr_cmd_source_t sources[] = {PWR_SRC_WEB, PWR_SRC_HA, PWR_SRC_BUTTON, PWR_SRC_TOUCH};
     pwr_event_ring_t r;
     pwr_event_t ev;
+    uint8_t blob[PWR_EVENT_BYTES]; /* Popped blob scratch. */
     uint64_t prev = 0;
 
     pwr_event_ring_init(&r);
@@ -505,51 +515,51 @@ static void test_event_ring_full_and_wrap(void)
         memset(&ev, 0, sizeof(ev));
         ev.kind = PWR_EVENT_COMMAND;
         ev.payload.command.source = sources[i % 4];
-        CHECK(pwr_event_ring_push(&r, &ev));
+        CHECK(pwr_event_ring_push(&r, &ev, NULL, 0));
     }
     CHECK(pwr_event_ring_count(&r) == 8);
     memset(&ev, 0, sizeof(ev));
     ev.kind = PWR_EVENT_COMMAND;
-    CHECK(!pwr_event_ring_push(&r, &ev)); /* The eighth ordinary slot is the limit: a normal producer waits. */
+    CHECK(!pwr_event_ring_push(&r, &ev, NULL, 0)); /* The eighth ordinary slot is the limit: a normal producer waits. */
     memset(&ev, 0, sizeof(ev));
     ev.kind = PWR_EVENT_OTA;
     ev.ota_active = true;
-    CHECK(pwr_event_ring_push(&r, &ev)); /* A full ordinary ring still admits the OTA request at the tail. */
+    CHECK(pwr_event_ring_push(&r, &ev, NULL, 0)); /* A full ordinary ring still admits the OTA request at the tail. */
     CHECK(pwr_event_ring_count(&r) == 9);
     memset(&ev, 0, sizeof(ev));
     ev.kind = PWR_EVENT_OTA;
     ev.ota_active = true;
-    CHECK(!pwr_event_ring_push(&r, &ev)); /* One OTA request at a time: its single slot is taken. */
+    CHECK(!pwr_event_ring_push(&r, &ev, NULL, 0)); /* One OTA request at a time: its single slot is taken. */
     memset(&ev, 0, sizeof(ev));
     ev.kind = PWR_EVENT_EMERGENCY;
-    CHECK(pwr_event_ring_push_front(&r, &ev)); /* The reserved head slot still admits the emergency. */
+    CHECK(pwr_event_ring_push_front(&r, &ev, NULL, 0)); /* The reserved head slot still admits the emergency. */
     CHECK(pwr_event_ring_count(&r) == 10);
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_EMERGENCY); /* It is applied before the next event. */
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == PWR_EVENT_EMERGENCY); /* It is applied before the next event. */
     for (int i = 0; i < 8; i++) {
-        CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND);
+        CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == PWR_EVENT_COMMAND);
         CHECK(ev.payload.command.source == sources[i % 4]); /* Admission order kept across the four sources. */
     }
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_OTA && ev.ota_active); /* Arrival position kept. */
-    CHECK(!pwr_event_ring_pop(&r, &ev));
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == PWR_EVENT_OTA && ev.ota_active); /* Arrival position kept. */
+    CHECK(!pwr_event_ring_pop(&r, &ev, blob));
     for (int i = 0; i < 8; i++) {
         memset(&ev, 0, sizeof(ev));
         ev.kind = PWR_EVENT_COMMAND;
         ev.payload.command.source = PWR_SRC_BUTTON;
-        CHECK(pwr_event_ring_push(&r, &ev));
+        CHECK(pwr_event_ring_push(&r, &ev, NULL, 0));
     }
     memset(&ev, 0, sizeof(ev));
     ev.kind = PWR_EVENT_OTA;
-    CHECK(pwr_event_ring_push(&r, &ev));
+    CHECK(pwr_event_ring_push(&r, &ev, NULL, 0));
     CHECK(pwr_event_ring_count(&r) == 9);
     /* Wrap-around keeps the admission order and the payload of every slot. */
     for (int i = 0; i < 8; i++) {
-        CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_COMMAND);
+        CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == PWR_EVENT_COMMAND);
         CHECK(ev.payload.command.source == PWR_SRC_BUTTON);
         CHECK(ev.sequence > prev);
         prev = ev.sequence;
     }
-    CHECK(pwr_event_ring_pop(&r, &ev) && ev.kind == PWR_EVENT_OTA && ev.sequence > prev);
-    CHECK(!pwr_event_ring_pop(&r, &ev));
+    CHECK(pwr_event_ring_pop(&r, &ev, blob) && ev.kind == PWR_EVENT_OTA && ev.sequence > prev);
+    CHECK(!pwr_event_ring_pop(&r, &ev, blob));
 }
 
 static void test_ticket_reuse_cannot_leak_a_result(void)
@@ -707,7 +717,7 @@ static void test_pending_emergency_runs_before_command(void)
     CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_HA, true, 0, false));
     memset(&ev, 0, sizeof(ev));
     ev.kind = PWR_EVENT_EMERGENCY;
-    CHECK(pwr_event_ring_push_front(&s.events, &ev));
+    CHECK(pwr_event_ring_push_front(&s.events, &ev, NULL, 0));
     CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_EMERGENCY);
     (void)sim_event(&s, &ev);
     CHECK(s.last_fx.relay_apply && !s.last_fx.relay_on && s.last_fx.persist_trip_set &&
@@ -753,7 +763,7 @@ static void test_emergency_during_lockout_invalidates_queued_on(void)
     CHECK(sim_push_cmd(&s, PWR_CMD_RELAY_SET, PWR_SRC_WEB, true, 0, false));
     memset(&ev, 0, sizeof(ev));
     ev.kind = PWR_EVENT_EMERGENCY;
-    CHECK(pwr_event_ring_push_front(&s.events, &ev));
+    CHECK(pwr_event_ring_push_front(&s.events, &ev, NULL, 0));
     CHECK(sim_next(&s, &ev) && ev.kind == PWR_EVENT_EMERGENCY);
     (void)sim_event(&s, &ev);
     CHECK(s.last_fx.relay_apply && !s.last_fx.relay_on);
@@ -827,6 +837,189 @@ static void test_trip_checkpoints_countdown(void)
     memset(&fx, 0, sizeof(fx));
     pwr_logic_trip(&s.l, &req, s.now, &fx);
     CHECK(fx.runtime_save && s.l.countdown.control == 0 && s.l.countdown.left_s == 120);
+}
+
+/* Contract: an HA follow, auto-off, or duration switch commits to RAM (persist=false) for the debounced HA flush,
+ * while the same switch from the web, the button, or the Touch saves to flash at once. Defect it catches: a
+ * settings effect that always persists, which would write NVS on every HA toggle, or one that never persists,
+ * which would lose a web write before the flush. Why no stronger test covers it: the persist flag is set in the
+ * pure command layer; the owner path that honors it runs in test_pwr_owner.c. */
+static void test_ha_settings_commands_defer_flash(void)
+{
+    sim_t s;
+    pwr_result_t r;
+    pwr_touch_action_t act;
+    pwr_effects_t fx;
+
+    fresh(&s);
+    r = sim_cmd(&s, PWR_CMD_FOLLOW_SET, PWR_SRC_HA, true, 0);
+    CHECK(r.status == 200 && !s.last_fx.settings_persist);
+    r = sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_HA, true, 0);
+    CHECK(r.status == 200 && !s.last_fx.settings_persist);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_HA, false, 120);
+    CHECK(r.status == 200 && !s.last_fx.settings_persist);
+    r = sim_cmd_seconds(&s, PWR_CMD_COUNTDOWN_START, PWR_SRC_HA, false, 30, true);
+    CHECK(r.status == 200 && !s.last_fx.settings_persist);
+    r = sim_cmd(&s, PWR_CMD_FOLLOW_SET, PWR_SRC_WEB, false, 0);
+    CHECK(r.status == 200 && s.last_fx.settings_persist);
+    r = sim_cmd(&s, PWR_CMD_AUTO_OFF_SET, PWR_SRC_WEB, false, 0);
+    CHECK(r.status == 200 && s.last_fx.settings_persist);
+    r = sim_cmd(&s, PWR_CMD_DURATION_SET, PWR_SRC_WEB, false, 60);
+    CHECK(r.status == 200 && s.last_fx.settings_persist);
+    /* A Touch action and the expiry path save synchronously. */
+    memset(&act, 0, sizeof(act));
+    act.kind = PWR_TOUCH_ACT_AUTO_OFF;
+    act.on = true;
+    memset(&fx, 0, sizeof(fx));
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
+    CHECK(fx.settings_apply && fx.settings_persist);
+    memset(&act, 0, sizeof(act));
+    act.kind = PWR_TOUCH_ACT_DURATION;
+    act.seconds = 45;
+    memset(&fx, 0, sizeof(fx));
+    CHECK(pwr_logic_touch_action(&s.l, &act, s.l.admission_epoch, s.now, &fx) == 0);
+    CHECK(fx.settings_apply && fx.settings_persist);
+}
+
+/* Contract: the refusal key names the refused command kind and reason; the bind-hold choice unbinds a linked or
+ * lost link, ignores an active hello, and starts a bind in every other state. Defect it catches: two refusals
+ * that share a key, so one hides the other in the log, or a hold that binds during a hello. Why no stronger test
+ * covers it: the key and the choice are the whole moved decision; the owner path that logs and dispatches them
+ * runs in test_pwr_owner.c. */
+static void test_refusal_key_and_bind_hold_choice(void)
+{
+    pwr_cmd_kind_t kind;
+
+    CHECK(pwr_refusal_key(PWR_CMD_RELAY_SET, PWR_REASON_OTA) == (int)PWR_CMD_RELAY_SET * 256 + (int)PWR_REASON_OTA);
+    CHECK(pwr_refusal_key(PWR_CMD_COUNTDOWN_START, PWR_REASON_FOLLOW) !=
+          pwr_refusal_key(PWR_CMD_COUNTDOWN_START, PWR_REASON_OTA));
+    CHECK(pwr_refusal_key(PWR_CMD_RELAY_SET, PWR_REASON_OTA) !=
+          pwr_refusal_key(PWR_CMD_USB1_SET, PWR_REASON_OTA));
+    CHECK(pwr_bind_hold_choice(PWR_TOUCH_LINKED, &kind) && kind == PWR_CMD_TOUCH_UNBIND);
+    CHECK(pwr_bind_hold_choice(PWR_TOUCH_LOST, &kind) && kind == PWR_CMD_TOUCH_UNBIND);
+    CHECK(!pwr_bind_hold_choice(PWR_TOUCH_HELLO, &kind));
+    CHECK(pwr_bind_hold_choice(PWR_TOUCH_DISABLED, &kind) && kind == PWR_CMD_TOUCH_BIND_START);
+    CHECK(pwr_bind_hold_choice(PWR_TOUCH_BINDING, &kind) && kind == PWR_CMD_TOUCH_BIND_START);
+    CHECK(!pwr_bind_hold_choice(PWR_TOUCH_LINKED, NULL));
+}
+
+/* Contract: the publish decision is force, the pending flag, or a visible field change; invisible fields never
+ * publish alone. Defect it catches: a snapshot comparison that misses a visible field or that publishes on a
+ * meter value, the captured time, or the station address. Why no stronger test covers it: the field list moved
+ * here from the owner; the owner path that touches the state runs in test_pwr_owner.c. */
+static void test_snapshot_visible_changed(void)
+{
+    pwr_snapshot_t a, b;
+
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    CHECK(!pwr_snapshot_visible_changed(&a, &b, false, false));
+    CHECK(pwr_snapshot_visible_changed(&a, &b, true, false));
+    CHECK(pwr_snapshot_visible_changed(&a, &b, false, true));
+    b.relay = true;
+    CHECK(pwr_snapshot_visible_changed(&a, &b, false, false));
+    b = a;
+    b.touch.state = PWR_TOUCH_LINKED;
+    CHECK(pwr_snapshot_visible_changed(&a, &b, false, false));
+    b = a;
+    memcpy(b.touch.peer, "\x01\x02\x03\x04\x05\x06", 6);
+    b.touch.have_peer = true;
+    CHECK(pwr_snapshot_visible_changed(&a, &b, false, false));
+    b = a;
+    b.countdown_left_s = 7;
+    CHECK(pwr_snapshot_visible_changed(&a, &b, false, false));
+    b = a;
+    b.captured_at_us = 999;
+    CHECK(!pwr_snapshot_visible_changed(&a, &b, false, false));
+    memcpy(b.station_ip, "\x01\x02\x03\x04", 4);
+    CHECK(!pwr_snapshot_visible_changed(&a, &b, false, false));
+    b = a;
+    b.power_w = 3.5;
+    b.profile.peak_w = 9.0;
+    CHECK(!pwr_snapshot_visible_changed(&a, &b, false, false));
+}
+
+/* Contract: a full blob pool refuses admission like a full ring; popped bytes match the admitted ones; a freed
+ * slot admits again; an emergency still admits with a full pool and a full ring. Defect it catches: a pool that
+ * overflows into another slot, a pop that leaks a slot, bytes that change on the way through, or an emergency
+ * that waits for pool capacity. Why no stronger test covers it: the differential harness in the slice report
+ * proves equivalence with the old inline-bytes ring; this test pins the new contract on the shipped API. */
+static void test_event_ring_blob_pool(void)
+{
+    pwr_event_ring_t r;
+    pwr_event_t ev, out;
+    uint8_t payload[PWR_EVENT_BYTES];
+    uint8_t blob[PWR_EVENT_BYTES];
+    unsigned i;
+
+    pwr_event_ring_init(&r);
+    for (i = 0; i < PWR_EVENT_BYTES; i++) payload[i] = (uint8_t)i;
+    /* Four blob events fill the pool; the fifth is refused while the ring still has room. */
+    for (i = 0; i < PWR_EVENT_BLOB_COUNT; i++) {
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = PWR_EVENT_TOUCH_RX;
+        CHECK(pwr_event_ring_push(&r, &ev, payload, (uint16_t)(i + 1)));
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_TOUCH_RX;
+    CHECK(!pwr_event_ring_push(&r, &ev, payload, 1));
+    CHECK(pwr_event_ring_count(&r) == PWR_EVENT_BLOB_COUNT);
+    /* An emergency still admits: its path never needs a slot. */
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_EMERGENCY;
+    CHECK(pwr_event_ring_push_front(&r, &ev, NULL, 0));
+    CHECK(pwr_event_ring_pop(&r, &out, blob) && out.kind == PWR_EVENT_EMERGENCY);
+    /* Bytes survive the slot by value, zero-padded past the admitted length. */
+    CHECK(pwr_event_ring_pop(&r, &out, blob) && out.kind == PWR_EVENT_TOUCH_RX);
+    CHECK(memcmp(blob, payload, 1) == 0 && blob[1] == 0);
+    CHECK(out.payload.blob == PWR_BLOB_NONE); /* The popped copy carries no slot. */
+    /* A freed slot admits again, and the pool drains clean. */
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_TOUCH_HTTP_FRAME;
+    CHECK(pwr_event_ring_push(&r, &ev, payload, PWR_EVENT_BYTES));
+    for (i = 0; i < PWR_EVENT_BLOB_COUNT; i++) {
+        CHECK(pwr_event_ring_pop(&r, &out, blob));
+    }
+    CHECK(pwr_event_ring_count(&r) == 0);
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = PWR_EVENT_TOUCH_RX;
+    CHECK(pwr_event_ring_push(&r, &ev, payload, PWR_EVENT_BYTES));
+    CHECK(!pwr_event_ring_push(&r, &ev, payload, PWR_EVENT_BYTES + 1)); /* Oversize never admits. */
+}
+
+/* Contract: the one status barrier is written only for the matching ticket generation; a stale completion writes
+ * nothing, and a peek with a mismatched generation reads zeros. Defect it catches: a barrier that leaks one
+ * waiter's frame into another, or a stale completion that overwrites the live barrier. Why no stronger test
+ * covers it: the harness proves the interleaving; this test pins the generation rule on the shipped API. */
+static void test_ticket_barrier_matches_generation(void)
+{
+    pwr_ticket_pool_t pool;
+    uint16_t t;
+    uint32_t g;
+    pwr_result_t res;
+    uint8_t frame[PWR_TOUCH_STATUS_FRAME];
+    uint8_t got[PWR_TOUCH_STATUS_FRAME];
+    uint8_t zero[PWR_TOUCH_STATUS_FRAME];
+    unsigned i;
+
+    memset(zero, 0, sizeof(zero));
+    for (i = 0; i < sizeof(frame); i++) frame[i] = (uint8_t)(i + 1);
+    pwr_ticket_pool_init(&pool);
+    CHECK(pwr_ticket_reserve(&pool, &t, &g));
+    /* A stale generation completes nothing and writes no barrier. */
+    pwr_ticket_complete_status(&pool, t, g + 1, frame);
+    CHECK(pwr_ticket_peek(&pool, t, g, &res, got) == PWR_TICKET_QUEUED);
+    CHECK(memcmp(got, zero, sizeof(got)) == 0);
+    /* The matching completion writes the barrier. */
+    pwr_ticket_complete_status(&pool, t, g, frame);
+    CHECK(pwr_ticket_peek(&pool, t, g, &res, got) == PWR_TICKET_APPLIED);
+    CHECK(res.status == 200 && memcmp(got, frame, sizeof(frame)) == 0);
+    /* A recycled generation reads zeros even before its own completion. */
+    pwr_ticket_release(&pool, t, g);
+    CHECK(pwr_ticket_reserve(&pool, &t, &g));
+    CHECK(pwr_ticket_peek(&pool, t, g, &res, got) == PWR_TICKET_QUEUED);
+    CHECK(memcmp(got, zero, sizeof(got)) == 0);
+    pwr_ticket_release(&pool, t, g);
 }
 
 /* Justification. Invariant: the bind and unbind commands pass the logic without any power effect, so the owner runs the
@@ -1361,7 +1554,12 @@ int main(void)
     RUN(test_safe_mode_and_init_failure);
     RUN(test_event_ring_arrival_order);
     RUN(test_event_ring_full_and_wrap);
+    RUN(test_event_ring_blob_pool);
     RUN(test_ticket_reuse_cannot_leak_a_result);
+    RUN(test_ticket_barrier_matches_generation);
+    RUN(test_ha_settings_commands_defer_flash);
+    RUN(test_refusal_key_and_bind_hold_choice);
+    RUN(test_snapshot_visible_changed);
     RUN(test_atomic_countdown_start_with_seconds);
     RUN(test_only_profile_reset_passes_the_native_ota_gate);
     RUN(test_source_labels_in_effects);
