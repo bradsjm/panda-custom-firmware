@@ -31,5 +31,10 @@ typedef enum {
 
 /** Clears the back buffer and the push state for a new stream. */
 void pd_ddp_rx_reset(pd_ddp_rx_t *rx);
-/** Applies one UDP payload of len bytes to the back buffer. */
-pd_ddp_result_t pd_ddp_rx_packet(pd_ddp_rx_t *rx, const uint8_t *buf, size_t len);
+/**
+ * Applies one UDP payload of len bytes to the back buffer, clipped to led_count pixels.
+ * A packet whose first pixel is at or past led_count is ignored and changes nothing; data past
+ * led_count is dropped. led_count is the configured LED count, 1..PD_LED_MAX; 0 or a value past
+ * PD_LED_MAX falls back to PD_LED_MAX.
+ */
+pd_ddp_result_t pd_ddp_rx_packet(pd_ddp_rx_t *rx, const uint8_t *buf, size_t len, size_t led_count);

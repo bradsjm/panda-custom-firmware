@@ -26,10 +26,14 @@
  * - test_partial_pixel: offset and pixel count. The count is length / channels, and a partial
  *   last pixel is ignored. Defect caught: a read past the payload, or a garbage pixel from the
  *   partial bytes.
- * - test_offsets: offset and pixel count, plus the LED count limit. The first pixel index is
- *   offset / channels, and pixels at or above the configured LED count are ignored. Defect
- *   caught: a 32-bit divide that wraps a huge offset into the bar, or a clip that writes one
- *   pixel past the bar. The last-pixel case pins the boundary.
+ * - test_offsets: offset and pixel count, plus the back-buffer bound. The first pixel index is
+ *   offset / channels, and pixels at or above PD_LED_MAX are ignored. Defect caught: a 32-bit
+ *   divide that wraps a huge offset into the bar, or a clip that writes one pixel past the bar.
+ *   The last-pixel case pins the boundary.
+ * - test_configured_count: the configured LED count clip in docs/API.md, section "DDP receiver".
+ *   A packet whose first pixel is at or past the configured count is ignored and changes nothing,
+ *   and data past the count is dropped. Defect caught: a packet for pixels past a 25-pixel bar
+ *   commits a black frame and takes over the light. No other case passes a count below PD_LED_MAX.
  * - test_length_guard: accepted packets. A payload shorter than the header, timecode bytes, and
  *   data length is ignored with no change; this includes the truncated timecode packet from
  *   test_timecode. Defect caught: trust in the length field that reads or writes past the payload.
@@ -126,7 +130,7 @@ static pd_ddp_result_t send_payload(pd_ddp_rx_t *rx, uint8_t *pkt, uint8_t flags
     for (size_t i = 0; i < length; i++) {
         pkt[h + i] = (uint8_t)(i + 1u);
     }
-    return pd_ddp_rx_packet(rx, pkt, h + length);
+    return pd_ddp_rx_packet(rx, pkt, h + length, PD_LED_MAX);
 }
 
 /* A valid RGB24 push frame writes its pixels and commits. */
@@ -161,19 +165,19 @@ static void test_split_commit(void)
     /* First packet: push, pixels 0..2. */
     h = put_hdr(pkt, 0x41, 0x0B, 1, 0, (uint16_t)sizeof(frag0));
     memcpy(pkt + h, frag0, sizeof(frag0));
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag0)) == PD_DDP_COMMIT);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag0), PD_LED_MAX) == PD_DDP_COMMIT);
     /* Second packet: no push, pixels 3..5. */
     h = put_hdr(pkt, 0x40, 0x0B, 1, 9, (uint16_t)sizeof(frag1));
     memcpy(pkt + h, frag1, sizeof(frag1));
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag1)) == PD_DDP_STORED);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag1), PD_LED_MAX) == PD_DDP_STORED);
     /* Third packet: no push, pixel 6. */
     h = put_hdr(pkt, 0x40, 0x0B, 1, 18, (uint16_t)sizeof(frag2));
     memcpy(pkt + h, frag2, sizeof(frag2));
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag2)) == PD_DDP_STORED);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag2), PD_LED_MAX) == PD_DDP_STORED);
     /* Fourth packet: push, pixel 7. Its commit must publish the whole frame, not only its own pixel. */
     h = put_hdr(pkt, 0x41, 0x0B, 1, 21, (uint16_t)sizeof(frag3));
     memcpy(pkt + h, frag3, sizeof(frag3));
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag3)) == PD_DDP_COMMIT);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(frag3), PD_LED_MAX) == PD_DDP_COMMIT);
     CHECK(px_is(&rx, 0, 0x11, 0x12, 0x13));
     CHECK(px_is(&rx, 1, 0x14, 0x15, 0x16));
     CHECK(px_is(&rx, 2, 0x17, 0x18, 0x19));
@@ -223,7 +227,7 @@ static void test_rgbw_fold(void)
     /* Header length of this packet. */
     size_t h = put_hdr(pkt, 0x41, 0x1B, 1, 0, (uint16_t)sizeof(data));
     memcpy(pkt + h, data, sizeof(data));
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(data)) == PD_DDP_COMMIT);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(data), PD_LED_MAX) == PD_DDP_COMMIT);
     CHECK(px_is(&rx, 0, 255, 110, 120));
     CHECK(px_is(&rx, 1, 5, 6, 7));
 }
@@ -239,7 +243,7 @@ static void test_partial_pixel(void)
     /* Header length of this packet. */
     size_t h = put_hdr(pkt, 0x41, 0x0B, 1, 0, (uint16_t)sizeof(data));
     memcpy(pkt + h, data, sizeof(data));
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(data)) == PD_DDP_COMMIT);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(data), PD_LED_MAX) == PD_DDP_COMMIT);
     CHECK(px_is(&rx, 0, 10, 11, 12));
     CHECK(px_is(&rx, 1, 13, 14, 15));
     CHECK(px_is(&rx, 2, 0, 0, 0));
@@ -247,7 +251,7 @@ static void test_partial_pixel(void)
     pd_ddp_rx_reset(&rx);
     h = put_hdr(pkt, 0x41, 0x1B, 1, 0, (uint16_t)sizeof(data));
     memcpy(pkt + h, data, sizeof(data));
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(data)) == PD_DDP_COMMIT);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(data), PD_LED_MAX) == PD_DDP_COMMIT);
     CHECK(px_is(&rx, 0, 23, 24, 25));
     CHECK(px_is(&rx, 1, 0, 0, 0));
 }
@@ -266,7 +270,7 @@ static void test_offsets(void)
     pd_ddp_rx_reset(&rx);
     h = put_hdr(pkt, 0x41, 0x0B, 1, (uint32_t)(PD_LED_MAX - 1) * 3u, (uint16_t)sizeof(two));
     memcpy(pkt + h, two, sizeof(two));
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(two)) == PD_DDP_COMMIT);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(two), PD_LED_MAX) == PD_DDP_COMMIT);
     CHECK(px_is(&rx, PD_LED_MAX - 1, 9, 8, 7));
     CHECK(px_is(&rx, PD_LED_MAX - 2, 0, 0, 0));
 
@@ -289,6 +293,44 @@ static void test_offsets(void)
     CHECK(all_black(&rx));
 }
 
+/* Packets are clipped to the configured LED count: a packet at or past it changes nothing, and data past it is dropped. */
+static void test_configured_count(void)
+{
+    /* Packet buffer and stream state of this test. */
+    uint8_t pkt[PKT_MAX];
+    pd_ddp_rx_t rx;
+    /* Two pixels that straddle the configured count of 25. */
+    static const uint8_t straddle[6] = {0x11, 0x12, 0x13, 0x14, 0x15, 0x16};
+    /* Header length of one packet of this test. */
+    size_t h;
+
+    /* A packet whose first pixel is the configured count is ignored: nothing changes, no commit, no push. */
+    pd_ddp_rx_reset(&rx);
+    h = put_hdr(pkt, 0x41, 0x0B, 1, 25u * 3u, (uint16_t)sizeof(straddle));
+    memcpy(pkt + h, straddle, sizeof(straddle));
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(straddle), 25) == PD_DDP_IGNORED);
+    CHECK(!rx.push_seen);
+    CHECK(all_black(&rx));
+
+    /* A packet past the configured count is ignored even though it lands inside the PD_LED_MAX buffer. */
+    pd_ddp_rx_reset(&rx);
+    h = put_hdr(pkt, 0x41, 0x0B, 1, 50u * 3u, (uint16_t)sizeof(straddle));
+    memcpy(pkt + h, straddle, sizeof(straddle));
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(straddle), 25) == PD_DDP_IGNORED);
+    CHECK(!rx.push_seen);
+    CHECK(all_black(&rx));
+
+    /* Data past the configured count is dropped: only pixel 24 lands. */
+    pd_ddp_rx_reset(&rx);
+    h = put_hdr(pkt, 0x41, 0x0B, 1, 24u * 3u, (uint16_t)sizeof(straddle));
+    memcpy(pkt + h, straddle, sizeof(straddle));
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + sizeof(straddle), 25) == PD_DDP_COMMIT);
+    CHECK(rx.push_seen);
+    CHECK(px_is(&rx, 24, 0x11, 0x12, 0x13));
+    CHECK(px_is(&rx, 25, 0, 0, 0));
+    CHECK(px_is(&rx, 26, 0, 0, 0));
+}
+
 /* A length field larger than the datagram is rejected. */
 static void test_length_guard(void)
 {
@@ -302,13 +344,13 @@ static void test_length_guard(void)
     pd_ddp_rx_reset(&rx);
     h = put_hdr(pkt, 0x41, 0x0B, 1, 0, 6);
     memset(pkt + h, 1, 3);
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + 3) == PD_DDP_IGNORED);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + 3, PD_LED_MAX) == PD_DDP_IGNORED);
     CHECK(all_black(&rx) && !rx.push_seen);
 
     /* Length field at its maximum with header only. */
     pd_ddp_rx_reset(&rx);
     h = put_hdr(pkt, 0x41, 0x0B, 1, 0, 65535);
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h) == PD_DDP_IGNORED);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h, PD_LED_MAX) == PD_DDP_IGNORED);
     CHECK(all_black(&rx) && !rx.push_seen);
 
     /* Timecode packet that claims six data bytes and holds five. This is the only truncated-timecode case:
@@ -317,7 +359,7 @@ static void test_length_guard(void)
     pd_ddp_rx_reset(&rx);
     h = put_hdr(pkt, 0x51, 0x0B, 1, 0, 6);
     memset(pkt + h, 1, 5);
-    CHECK(pd_ddp_rx_packet(&rx, pkt, h + 5) == PD_DDP_IGNORED);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, h + 5, PD_LED_MAX) == PD_DDP_IGNORED);
     CHECK(all_black(&rx) && !rx.push_seen);
 }
 
@@ -331,7 +373,7 @@ static void test_header_rules(void)
 
     /* Shorter than the fixed header. */
     memset(pkt, 0x41, 9);
-    CHECK(pd_ddp_rx_packet(&rx, pkt, 9) == PD_DDP_IGNORED);
+    CHECK(pd_ddp_rx_packet(&rx, pkt, 9, PD_LED_MAX) == PD_DDP_IGNORED);
 
     /* Version 0, 2, and 3. */
     CHECK(send_payload(&rx, pkt, 0x01, 0x0B, 1, 0, 3) == PD_DDP_IGNORED);
@@ -457,7 +499,7 @@ static void test_generated_input(void)
         pd_ddp_rx_reset(&g.rx);
 
         /* Result of this payload. */
-        pd_ddp_result_t r = pd_ddp_rx_packet(&g.rx, buf, len);
+        pd_ddp_result_t r = pd_ddp_rx_packet(&g.rx, buf, len, PD_LED_MAX);
 
         CHECK(guards_intact(&g));
 
@@ -498,7 +540,7 @@ static void test_generated_input(void)
         }
         memset(&g, GUARD_FILL, sizeof(g));
         pd_ddp_rx_reset(&g.rx);
-        CHECK(pd_ddp_rx_packet(&g.rx, pkt, h + len) == PD_DDP_COMMIT);
+        CHECK(pd_ddp_rx_packet(&g.rx, pkt, h + len, PD_LED_MAX) == PD_DDP_COMMIT);
         CHECK(frame_is(&g.rx, pkt + h, first, end, push));
         CHECK(guards_intact(&g));
         free(pkt);
@@ -530,7 +572,7 @@ static void test_generated_input(void)
         memset(&g, GUARD_FILL, sizeof(g));
         pd_ddp_rx_reset(&g.rx);
         /* The datagram is shorter than its length field, so the packet is ignored and nothing is read past it. */
-        CHECK(pd_ddp_rx_packet(&g.rx, pkt, h + held) == PD_DDP_IGNORED);
+        CHECK(pd_ddp_rx_packet(&g.rx, pkt, h + held, PD_LED_MAX) == PD_DDP_IGNORED);
         CHECK(!g.rx.push_seen);
         CHECK(all_black(&g.rx));
         CHECK(guards_intact(&g));
@@ -547,6 +589,7 @@ int main(void)
     test_rgbw_fold();
     test_partial_pixel();
     test_offsets();
+    test_configured_count();
     test_length_guard();
     test_header_rules();
     test_reset();
