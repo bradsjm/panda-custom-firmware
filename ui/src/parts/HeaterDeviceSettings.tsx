@@ -19,7 +19,7 @@ import { Msg, NumField } from './Protection';
 import { SaveLine } from './SaveLine';
 import { Section } from './Section';
 import { toast } from './Toast';
-import { clsLabel, faultSeen, faultTitle, fmtC, modeName } from './HeaterBits';
+import { clsLabel, faultFix, faultSeen, faultTitle, fmtC, modeName } from './HeaterBits';
 
 /* One numeric settings field: member, range, fraction, label and hint keys. */
 type Fld = [keyof HeaterCfg, number, number, boolean, string, string];
@@ -161,7 +161,6 @@ export function HeaterDeviceSettings({ open, onToggle, onPending }: {
               </span>
             </div>
           ))}
-          <p class="hint" style={{ padding: '8px 16px' }}>{t('hm_table_h')}</p>
           <SaveLine id="hmat" changed={mat.dirty} moved={mat.moved} disabled={!reach.value} onSave={() => void saveMat()} onDiscard={mat.reset}>
             <button class="btn sm" type="button" onClick={() => void defaults()}><Icon i={rotateCcw} /><span>{t('hm_defaults')}</span></button>
           </SaveLine>
@@ -194,7 +193,7 @@ export function HeaterDeviceSettings({ open, onToggle, onPending }: {
           ? (
             <div class="panel" style={{ 'margin-bottom': '16px' }}>
               <div class="row"><div class="grow"><b>{faultTitle(F.code)}</b><small>{faultSeen(F, hist && hist !== 'fail' ? hist : null)}</small></div></div>
-              <p class="hint" style={{ padding: '0 16px 8px' }}>{t('hx_off_rule')}</p>
+              <p class="hint" style={{ padding: '0 16px 8px' }}>{faultFix(F.code)}</p>
               <div class="btns">
                 <button class="btn danger" type="button" aria-disabled={h.mode === 'off' || R.busy.off ? 'true' : undefined}
                   onClick={() => { if (h.mode !== 'off' && !R.busy.off) void R.run('off', 'heater_enable', { on: false }); }}>{t('hx_turn_off')}</button>
@@ -215,7 +214,7 @@ export function HeaterDeviceSettings({ open, onToggle, onPending }: {
                     {hist.faults.map(f => (
                       <li key={f.seq}>
                         <b>{faultTitle(f.code)}</b>
-                        <small class="hint">{f.boot === h.boot_id ? t('hx_when_this', fmtAgo(Math.max(0, S.uptime_s - f.up_s))) : t('hx_when_boot', f.boot, fmtDur(f.up_s))}</small>
+                        <small class="hint">{f.boot === h.boot_id ? fmtAgo(Math.max(0, S.uptime_s - f.up_s)) : t('hx_when_boot', f.boot, fmtDur(f.up_s))}</small>
                         <small class="hint">{t('hx_vals', modeName(f.mode), f.target_c === null ? t('unavail') : `${f.target_c} °C`, f.ch_ok ? fmtC(f.ch_c) : t('unavail'), f.el_ok ? fmtC(f.el_c) : t('unavail'), t(f.heat ? 'on' : 'off'), t(f.air ? 'on' : 'off'))}</small>
                                     </li>
                     ))}

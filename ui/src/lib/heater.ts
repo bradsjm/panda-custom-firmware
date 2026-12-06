@@ -10,16 +10,15 @@ export interface StatusKeys {
   line: string | null;
   /* The second line after the first one, for a cooldown that names why it cools. */
   line2: string | null;
-  act: 'connect' | 'material' | 'relay' | 'rearm' | 'dry' | null;
+  act: 'connect' | 'rearm' | 'dry' | null;
 }
 
-/* The line key and the action of each auto_wait, filter, heating, and hold reason. */
+/* The line key and the action of each auto_wait, filter, heating, and hold reason. The bed and material reasons (idle, bed_low,
+ * below_heat, material_off, material_unknown, old_relay, unconfirmed, job_lock) have no line: the Auto chain shows the bed scale
+ * and what Auto does with the material, and the old relay has its own notice. */
 const LINES: Record<string, [string, StatusKeys['act']]> = {
   no_printer: ['ht_r_no_printer', 'connect'], link: ['ht_r_link', null], reconnect: ['ht_r_reconnect', null],
-  idle: ['ht_r_idle', null], bed_low: ['ht_r_bed_low', null], rearm: ['ht_r_rearm', 'rearm'],
-  below_heat: ['ht_r_below_heat', null], material_off: ['ht_r_material_off', 'material'], material_unknown: ['ht_r_material_unknown', null],
-  old_relay: ['ht_r_old_relay', 'relay'], unconfirmed: ['ht_r_unconfirmed', null], job_lock: ['ht_r_job_lock', null],
-  target_zero: ['ht_r_target_zero', null], pause: ['ht_r_pause', null],
+  rearm: ['ht_r_rearm', 'rearm'], target_zero: ['ht_r_target_zero', null], pause: ['ht_r_pause', null],
 };
 /* The hold reasons whose display differs from the waiting line of the same reason. A null line leaves the line to the title. */
 const HOLD: Record<string, [string | null, StatusKeys['act']]> = {
@@ -45,7 +44,8 @@ export function statusKeys(op: string, reason: string): StatusKeys {
       if (reason === 'dry_done') return { ...pick(HOLD[reason]), title: 'ht_op_dry_done' };
       return pick(HOLD[reason] ?? LINES[reason]);
     case 'purge':
-      return reason === 'purge' ? { ...k, line: 'ht_r_purge' } : k;
+      /* The purge and the cooldown both end with the filter fan stop. */
+      return reason === 'purge' ? { ...k, line: 'ht_r_cool' } : k;
     case 'cooldown':
       if (reason === 'dry_done') return { ...k, line: 'ht_r_dry_done', line2: 'ht_r_cool' };
       return reason === 'cooldown' ? { ...k, line: 'ht_r_cool' } : k;
@@ -53,7 +53,8 @@ export function statusKeys(op: string, reason: string): StatusKeys {
       /* The fault notice carries the fault text and the header carries Turn off, so the status shows the title only. */
       return k;
     case 'update':
-      return { ...k, line: 'ht_r_update' };
+      /* The update notice states that heating is off and the mode resumes. */
+      return k;
     case 'auto_wait': case 'filter': case 'heating':
       return pick(LINES[reason]);
     default:

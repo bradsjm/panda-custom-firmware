@@ -9,7 +9,7 @@ import { useEffect } from 'preact/hooks';
 import { t, type Key } from '../i18n';
 import { saveCfg } from '../api/http';
 import { circleAlert, info as infoIc, loaderCircle, printer as printerIc, triangleAlert } from '../icons';
-import { fmtAgo, modelName } from '../lib/format';
+import { fmtAgo, lastUpdate, modelName } from '../lib/format';
 import { heaterCfg, heaterState } from '../store';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
@@ -52,8 +52,8 @@ export function HeaterPrinter(): JSX.Element | null {
   /* note: the link notice of a bound printer. */
   const note = none ? null
     : P.link === 'auth_failed' ? <Note tone="bad" icon={circleAlert} title={t('n_code_t')} body={t('n_code_p')} />
-    : P.link === 'offline' ? <Note tone="warn" icon={triangleAlert} title={t('n_off_t', P.name)} body={t('n_off_p', fmtAgo(P.age_s))} />
-    : P.link === 'stale' ? <Note tone="warn" icon={triangleAlert} title={t('hp_n_stale_t')} body={t('hp_n_stale_p', fmtAgo(P.age_s))} />
+    : P.link === 'offline' ? <Note tone="warn" icon={triangleAlert} title={t('n_off_t', P.name)} body={t('n_off_p', lastUpdate(P.age_s, true))} />
+    : P.link === 'stale' ? <Note tone="warn" icon={triangleAlert} title={t('hp_n_stale_t')} body={t('hp_n_stale_p', lastUpdate(P.age_s, true))} />
     : P.link === 'connecting' || P.link === 'waiting' ? <Note tone="info" icon={loaderCircle} title={t('n_conn', P.name)} />
     : P.phase === 'paused' ? <Note tone="info" icon={infoIc} title={t('hp_n_pause_t')} />
     : P.error ? <Note tone="warn" icon={triangleAlert} title={t('hp_n_err_t')} body={t('hp_n_err_p', P.print_error)} />
@@ -104,7 +104,7 @@ export function HeaterPrinter(): JSX.Element | null {
                   <div class="row" key={f}>
                     <div class="grow">{t(k)}</div>
                     <span class={`val${v.state === 'stale' ? ' warnt' : v.state === 'missing' ? ' hdim' : ''}`}>
-                      {v.state === 'fresh' ? t('hp_fresh', fmtAgo(v.age_s)) : v.state === 'stale' ? t('hp_stale', fmtAgo(v.age_s)) : v.state === 'missing' ? t('hp_missing') : <><Icon i={loaderCircle} spin /> {t('hm_unconfirmed')}</>}
+                      {v.state === 'fresh' ? fmtAgo(v.age_s) : v.state === 'stale' ? t('hp_stale', fmtAgo(v.age_s)) : v.state === 'missing' ? t('hp_missing') : <><Icon i={loaderCircle} spin /> {t('hm_unconfirmed')}</>}
                     </span>
                   </div>
                 );

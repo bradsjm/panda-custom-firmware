@@ -30,7 +30,7 @@ const FAULTS: Record<string, [Key, Key, Key[]]> = {
   sensor_open: ['hx_open_t', 'hx_open_p', ['hx_c_wiring']],
   sensor_short: ['hx_short_t', 'hx_short_p', ['hx_c_wiring']],
   sensor_adc: ['hx_adc_t', 'hx_adc_p', []],
-  stale: ['hx_stale_t', 'hx_stale_p', []],
+  stale: ['hx_stale_t', 'hx_lease_p', []],
   lease: ['hx_lease_t', 'hx_lease_p', []],
   driver: ['hx_driver_t', 'hx_driver_p', []],
   owner: ['hx_owner_t', 'hx_lease_p', []],
@@ -71,8 +71,8 @@ export function PrinterDataRow({ S, cls }: { S: HeaterState; cls?: string }): JS
   const P = S.printer, C = heaterCfg.value;
   const bound = !!C && C.source === 'bambu' && !!(C.printer.serial || C.printer.ip);
   const c = connText(P, bound, C?.printer.ip ?? '', 'status');
-  /* rev: the revision phrase of a followed device. */
-  const rev = P.relay === 'follow' && P.relay_ip && P.relay_rev !== null ? t(P.relay_rev >= 4 ? 'hp_rev_ok' : 'hp_rev_old') : '';
+  /* rev: the revision phrase of a followed device on older firmware; current firmware is the normal state and shows nothing. */
+  const rev = P.relay === 'follow' && P.relay_ip && P.relay_rev !== null && P.relay_rev < 4 ? t('hp_rev_old') : '';
   return (
     <div class={`row ${cls ?? ''}`}>
       <Icon i={c.icon} spin={c.spin} />

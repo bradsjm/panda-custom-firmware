@@ -9,13 +9,13 @@ import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { lang, t, type Key } from '../i18n';
 import { get, saveCfg } from '../api/http';
-import type { FaultHistory, HeaterSettings, HeaterSnap, HeaterState, MatCls } from '../api/types';
+import type { FaultHistory, HeaterSnap, HeaterState, MatCls } from '../api/types';
 import { chevronRight, circleAlert, disc3, fan, flame, info as infoIc, loaderCircle, play, printer as printerIc, rotateCcw, square, thermometer, triangleAlert } from '../icons';
 import { linkTone, linkWord } from '../lib/conn';
 import { useDraft } from '../lib/draft';
 import { notices, statusKeys, type NoticeId } from '../lib/heater';
 import { fmtDur, num, useCommands } from '../lib/power';
-import { fmtAgo } from '../lib/format';
+import { lastUpdate } from '../lib/format';
 import { heaterCfg, heaterState, linkDevSection, otaRun, prefs, reach } from '../store';
 import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
@@ -37,23 +37,19 @@ const bedPct = (c: number): number => Math.max(0, Math.min(100, (c * 100) / BED_
 /* Returns the class that keeps a marker label of the Auto bed temperature scale inside the scale near either end. */
 const edge = (c: number): string => (bedPct(c) < 12 ? ' e0' : bedPct(c) > 88 ? ' e1' : '');
 /* The printer inhibits that block heating in Auto: the printer step of the Auto chain turns amber with the reason. */
-const PRINTER_BLOCKS = ['no_printer', 'link', 'stale', 'reconnect', 'pause', 'error', 'rearm', 'old_relay', 'unconfirmed'];
+const PRINTER_BLOCKS = ['no_printer', 'link', 'stale', 'reconnect', 'pause', 'error', 'rearm'];
+/* The printer inhibits whose reason the card or the Auto chain states, so the Heater page shows no notice for them. */
+const STATED = ['link', 'stale', 'reconnect', 'pause', 'error', 'rearm'];
 
 /* Returns the placeholders of a status line key. */
-function lineArgs(k: string, S: HeaterState, C: HeaterSettings): (string | number)[] {
+function lineArgs(k: string, S: HeaterState): (string | number)[] {
   /* h: the heater state; P: the printer state. */
   const h = S.heater, P = S.printer;
-  /* bed: the bed reading. */
-  const bed = P.bed === null ? '?' : P.bed.toFixed(0);
   switch (k) {
-    case 'ht_r_idle': return [C.heater.filter_trig_c];
-    case 'ht_r_bed_low': return [bed, C.heater.filter_trig_c];
-    case 'ht_r_below_heat': return [bed, C.heater.heat_trig_c];
-    case 'ht_r_material_off': case 'ht_r_job_lock': return [clsLabel(h.material.cls)];
-    case 'ht_r_old_relay': return [P.relay_ip];
-    case 'ht_r_hold_stale': return [fmtAgo(P.age_s)];
-    case 'ht_r_purge': return [fmtDur(h.purge_left_s ?? 0)];
-    case 'ht_r_cool': return [fmtDur(h.cool_left_s ?? 0)];
+    case 'ht_r_hold_stale': return [lastUpdate(P.age_s, true)];
+    case 'ht_r_hold_error': return [P.print_error];
+    /* The purge and the cooldown share the filter fan stop line. */
+    case 'ht_r_cool': return [fmtDur((h.op === 'purge' ? h.purge_left_s : h.cool_left_s) ?? 0)];
     default: return [];
   }
 }
@@ -100,7 +96,7 @@ export function Heater(): JSX.Element | null {
     if (!S || !C) return;
     /* k: the status keys; id: the delay. */
     const k = statusKeys(S.heater.op, S.heater.reason);
-    const id = setTimeout(() => setAnn(t('ht_announce', t(k.title as Key), k.line ? t(k.line as Key, ...lineArgs(k.line, S, C)) : '')), 2000);
+    const id = setTimeout(() => setAnn(t('ht_announce', t(k.title as Key), k.line ? t(k.line as Key, ...lineArgs(k.line, S)) : '')), 2000);
     return () => clearTimeout(id);
   }, [S?.heater.op, S?.heater.reason]);
   /* Loads the fault history when a fault starts, for the uptime of the fault. */
@@ -120,13 +116,15 @@ export function Heater(): JSX.Element | null {
   /* drying: the drying timer runs; dryLeft: its seconds left, or null. */
   const drying = h.mode === 'dry' && h.dry.running;
   const dryLeft = drying ? h.dry.left_s : null;
-  /* pBlock: the printer blocks heating in Auto, so the printer step of the Auto chain carries the reason. */
+  /* pBlock: the printer blocks heating, so its reason shows: in the printer step of the Auto chain, else in the card line. */
   const pBlock = noPrinter || (!!h.inhibit && PRINTER_BLOCKS.includes(h.inhibit));
-  /* line: the status line text. A running drying timer shows its time instead, and the Auto chain carries a printer reason. */
-  const line = dryLeft !== null || (h.mode === 'auto' && pBlock) ? ''
-    : [k.line, k.line2].filter(Boolean).map(x => t(x as Key, ...lineArgs(x as string, S, C))).join(' ');
-  /* tline: the target line while heating outside On, where the stepper shows the target. */
-  const tline = h.op === 'heating' && h.mode !== 'on' && !drying && h.target.eff_c !== null ? t('ht_tgt_v', h.target.eff_c) : '';
+  /* pKey: the line key of the printer reason. During the cooldown after a printer stop the operating state names the cooldown,
+   * so the reason comes from the inhibit, read as a hold. */
+  const pKey = h.mode === 'off' ? null : h.op === 'cooldown' && pBlock ? statusKeys('hold', h.inhibit ?? '').line : pBlock ? k.line : null;
+  /* line: the status line text: the printer reason outside Auto, then the state line. In Auto the chain carries the printer
+   * reason, so the card keeps only the cooldown line. */
+  const line = [h.mode === 'auto' || pKey === k.line ? null : pKey, h.mode === 'auto' && pBlock && h.op !== 'cooldown' ? null : k.line, k.line2]
+    .filter(Boolean).map(x => t(x as Key, ...lineArgs(x as string, S))).join(' ');
   /* Re-arms a job-specific Auto block. */
   const rearm = (): void => void R.run('act', 'heater_mode', { mode: h.selected, rearm: true });
   /* Dismisses a notice and stores the time. */
@@ -136,11 +134,12 @@ export function Heater(): JSX.Element | null {
   };
   /* bound: a printer is bound; N: the notices. */
   const bound = C.source === 'bambu' && !!(C.printer.serial || C.printer.ip);
-  /* In Auto the printer step of the chain carries the printer error, pause, and reconnect reasons, so their notices stay out. */
+  /* The card line or the Auto chain states the printer link, pause, and error reasons, so only a refused access code, which needs
+   * a new code on the Printer page, shows as a notice. */
   const N = notices({
-    fault: h.fault.code, inhibit: h.mode === 'auto' && ['error', 'rearm', 'pause', 'reconnect'].includes(h.inhibit ?? '') ? null : h.inhibit,
+    fault: h.fault.code, inhibit: STATED.includes(h.inhibit ?? '') ? null : h.inhibit,
     reach: reach.value, ota,
-    link: bound ? P.link : null, oldRelay: P.relay === 'follow' && P.relay_rev !== null && P.relay_rev < 4, filterPersist: h.filter.persist_ok,
+    link: bound && P.link === 'auth_failed' ? P.link : null, oldRelay: P.relay === 'follow' && P.relay_rev !== null && P.relay_rev < 4, filterPersist: h.filter.persist_ok,
     filterDue: h.filter.due, dismissed: dis,
   });
   /* fb: the fault body and checks. */
@@ -171,21 +170,11 @@ export function Heater(): JSX.Element | null {
         return <OfflineNote key={id} />;
       case 'update':
         return <Note key={id} tone="info" icon={infoIc} title={t('ht_ota_t')} />;
-      case 'error':
-        return h.inhibit === 'rearm'
-          ? <Note key={id} tone="warn" icon={triangleAlert} title={t('hp_n_rearm_t')} body={t('ht_r_rearm')} />
-          : <Note key={id} tone="warn" icon={triangleAlert} title={t('hp_n_err_t')} body={t('hp_n_err_p', P.print_error)} />;
       case 'link':
-        return P.link === 'auth_failed'
-          ? <Note key={id} tone="bad" icon={circleAlert} title={t('n_code_t')} body={t('n_code_p')}><div class="btns"><a class="btn sm" href="#printer">{t('change')}</a></div></Note>
-          : P.link === 'offline'
-            ? <Note key={id} tone="warn" icon={triangleAlert} title={t('n_off_t', P.name)} body={t('n_off_p', fmtAgo(P.age_s))} />
-            : <Note key={id} tone="warn" icon={triangleAlert} title={t('hp_n_stale_t')} body={t('hp_n_stale_p', fmtAgo(P.age_s))} />;
-      case 'info':
-        return <Note key={id} tone="info" icon={infoIc} title={t(h.inhibit === 'pause' ? 'hp_n_pause_t' : 'ht_op_hold')} body={h.inhibit === 'reconnect' ? t('ht_r_hold_reconnect') : undefined} />;
+        return <Note key={id} tone="bad" icon={circleAlert} title={t('n_code_t')} body={t('n_code_p')}><div class="btns"><a class="btn sm" href="#printer">{t('change')}</a></div></Note>;
       case 'old_relay':
         return (
-          <Note key={id} tone="info" icon={infoIc} title={t('hm_old_relay_t')} body={t('hm_old_relay_p', P.relay_ip)}>
+          <Note key={id} tone="info" icon={infoIc} title={t('hm_old_relay_t', P.relay_ip)} body={t('hm_old_relay_p')}>
             <div class="btns">
               <a class="btn sm" href={`http://${P.relay_ip}/`} target="_blank" rel="noopener">{t('hp_open_relay', P.relay_ip)}</a>
               <button class="btn sm" type="button" onClick={() => dismiss(id)}>{t('dismiss')}</button>
@@ -207,12 +196,10 @@ export function Heater(): JSX.Element | null {
         return null;
     }
   };
-  /* act: the one action of the state: connect a printer, edit the material temperatures, open the relay, or re-arm. */
+  /* act: the one action of the state: connect a printer or resume heating. */
   const act = (): JSX.Element | null => {
     switch (k.act) {
       case 'connect': return <a class="btn sm" href="#printer">{t('hp_connect')}</a>;
-      case 'material': return <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHMat')}>{t('hm_edit')}</a>;
-      case 'relay': return <a class="btn sm" href={`http://${P.relay_ip}/`} target="_blank" rel="noopener">{t('hp_open_relay', P.relay_ip)}</a>;
       case 'rearm': return <button class="btn sm" type="button" aria-disabled={off || R.busy.act ? 'true' : undefined} onClick={() => { if (!off && !R.busy.act) rearm(); }}><Icon i={rotateCcw} /><span>{t('ht_rearm')}</span></button>;
       default: return null;
     }
@@ -234,13 +221,13 @@ export function Heater(): JSX.Element | null {
   /* heatC: the temperature that Auto heats to: the live target while Auto has one from the materials of the job (the lowest of
    * them), else the configured temperature of the active material. */
   const heatC = h.target.src === 'class' && h.target.eff_c !== null ? h.target.eff_c : C.heater.classes[M.cls as MatCls]?.target_c ?? M.cls_target_c;
+  /* lock: the filter-only material of this print that keeps Auto from heating, or undefined. */
+  const lock = M.job_lock && M.heat ? M.job.find(c => !C.heater.classes[c]?.heat) : undefined;
   /* heats: Auto heats for the active material. */
   const heats = M.heat && !M.job_lock && M.meta !== 'old_relay' && M.meta !== 'missing' && !!M.name;
-  /* pLine: the printer step line: the reason while the printer blocks heating, with the error code of a printer error, else the
-   * print state and progress. */
+  /* pLine: the printer step line: the reason while the printer blocks heating, else the print state and progress. */
   const pLine = noPrinter ? t('ht_r_no_printer')
-    : h.inhibit === 'error' ? t('hp_n_err_p', P.print_error)
-    : pBlock && k.line ? t(k.line as Key, ...lineArgs(k.line, S, C))
+    : pKey ? t(pKey as Key, ...lineArgs(pKey, S))
       : P.link !== 'live' ? linkWord(P, P.link, true)
         : P.error ? t('ph_attention')
           : P.phase === 'printing' && P.progress !== null ? t('hp_printing_v', P.progress) : t(`ph_${P.phase}` as Key);
@@ -289,7 +276,6 @@ export function Heater(): JSX.Element | null {
       {N.more ? <p class="hint" style={{ 'margin-bottom': '16px' }}>{t('ht_more', N.more)}</p> : null}
       <div class="console">
         <HeaterDial h={h} C={C} title={title} tone={toneOf(h)} off={off} fault={!!h.fault.code} busy={!!R.busy.mode} onMode={m => void setMode(m)}>
-          {tline ? <p class="hln">{tline}</p> : null}
           {line ? <p class="hln" id="htLine">{line}</p> : null}
           {dryLeft !== null
             ? (
@@ -386,8 +372,8 @@ export function Heater(): JSX.Element | null {
                     {M.meta === 'unconfirmed'
                       ? <><b class="hdim"><Icon i={loaderCircle} spin /> {M.name || t('hm_unknown')}</b><small>{t('hm_unconfirmed')}</small></>
                       : M.meta === 'old_relay' || M.meta === 'missing'
-                        ? <><b>{t('hm_unknown')}</b><small>{t('hm_old_relay')}</small></>
-                        : <><b>{M.name || (spool ? t('hm_unknown') : t('hp_spool_none'))}</b><small>{M.job_lock ? t('hm_job_off') : spool}</small></>}
+                        ? <><b>{t('hm_unknown')}</b><small>{spool}</small></>
+                        : <><b>{M.name || (spool ? t('hm_unknown') : t('hp_spool_none'))}</b><small>{lock ? t('hm_job_off', clsLabel(lock)) : spool}</small></>}
                   </div>
                   <span class="hdec" data-k={heats ? 'heat' : 'air'}><Icon i={heats ? flame : fan} />{heats ? `${heatC} °C` : t('hm_filter_only')}</span>
                   <a class="hgo" href="#device" aria-label={t('hm_edit')} onClick={e => linkDevSection(e, 'grpHMat')}><Icon i={chevronRight} /></a>

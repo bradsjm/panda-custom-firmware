@@ -8,7 +8,7 @@
  * with no fault-persistence notice for RAM-only faults; addPoint and mergeHist keep a contiguous, gap-marked history of at most 600
  * points per boot (section 4.5); yAxis keeps the 20 to 60 °C floor (4.4); duty reports each output's share of the
  * sampled seconds, with heater flag bit 0 and blower flag bit 1; CLASS_DEFAULTS equals system contract 2.2.
- * Defect: a hold reason that shows the waiting line or no Re-arm action; a fault status line or action that repeats the fault
+ * Defect: a hold reason that shows the waiting line or no Re-arm action; a bed or material reason line that repeats the Auto chain; a fault status line or action that repeats the fault
  * notice or the header Turn off; a rising or ready-to-dry line that repeats the visible
  * title or target; a removed session-cap line still shown; a driver fault
  * folded below lower notices; a RAM-only fault shown as a persistence failure; a missed second drawn as a joined line, a backfill
@@ -28,7 +28,9 @@ test('status keys follow table 3.3', () => {
   expect(statusKeys('hold', 'rearm')).toEqual({ title: 'ht_op_hold', line: 'ht_r_rearm', line2: null, act: 'rearm' });
   expect(statusKeys('hold', 'dry_ready')).toEqual({ title: 'ht_op_dry_ready', line: null, line2: null, act: 'dry' });
   expect(statusKeys('auto_wait', 'no_printer')).toEqual({ title: 'ht_op_wait', line: 'ht_r_no_printer', line2: null, act: 'connect' });
-  expect(statusKeys('filter', 'old_relay').act).toBe('relay');
+  expect(statusKeys('filter', 'old_relay')).toEqual({ title: 'ht_op_filter', line: null, line2: null, act: null });
+  expect(statusKeys('auto_wait', 'idle')).toEqual({ title: 'ht_op_wait', line: null, line2: null, act: null });
+  expect(statusKeys('purge', 'purge')).toEqual({ title: 'ht_op_purge', line: 'ht_r_cool', line2: null, act: null });
   expect(statusKeys('cooldown', 'dry_done')).toEqual({ title: 'ht_op_cool', line: 'ht_r_dry_done', line2: 'ht_r_cool', act: null });
   expect(statusKeys('fault', 'driver')).toEqual({ title: 'ht_op_fault', line: null, line2: null, act: null });
   expect(statusKeys('heating', 'rising')).toEqual({ title: 'ht_op_heat', line: null, line2: null, act: null });

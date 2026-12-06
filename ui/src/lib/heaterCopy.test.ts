@@ -97,6 +97,7 @@ const SHARED_KEYS = [
   'ip_bad',
   'ip_need',
   'last_known',
+  'last_status',
   'min',
   'n_code_p',
   'n_code_t',
