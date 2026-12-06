@@ -2276,10 +2276,10 @@ HEATER_SCENARIOS = {
     "relay-rev3": ("filter", "old_relay", "old_relay", "auto", "rev3"), "relay-direct": ("heating", "rising", None, "auto", "direct"),
     "relay-listen": ("auto_wait", "link", "link", "auto", "listen"), "relay-claim": ("auto_wait", "link", "link", "auto", "claim"),
     "relay-follow-wait": ("auto_wait", "link", "link", "auto", "fwait"),
-    "target-zero": ("filter", "target_zero", "target_zero", "auto", "zero"),
+    "target-zero": ("hold", "target_zero", "target_zero", "on", "zero"),
     "hold-pause": ("hold", "pause", "pause", "auto", "pause"), "hold-link": ("hold", "link", "link", "auto", "offline"),
     "hold-stale": ("hold", "stale", "stale", "auto", "stale"), "hold-reconnect": ("hold", "reconnect", "reconnect", "auto", ""),
-    "hold-error": ("hold", "error", "error", "auto", "err"), "rearm": ("auto_wait", "rearm", "rearm", "auto", ""),
+    "hold-error": ("hold", "error", "error", "auto", "err"), "rearm": ("hold", "rearm", "rearm", "auto", ""),
     "link-offline": ("hold", "link", "link", "auto", "offline"), "link-auth": ("hold", "link", "link", "auto", "auth"),
     "link-connecting": ("auto_wait", "link", "link", "auto", "conn"),
     "on-heating": ("heating", "rising", None, "on", ""), "on-standalone": ("heating", "rising", None, "on", "unbind"),
@@ -2444,14 +2444,15 @@ class HeaterMock(CoreMock):
     def eff_target(self):
         """Returns the effective target of the fixture, or None."""
         H = self.cfg["heater"]
-        if self.h["op"] in ("off", "fault", "update", "auto_wait") or H["target_c"] == 0:
+        if self.h["op"] in ("off", "fault", "update", "auto_wait"):
             return None
         if self.h["mode"] == "dry":
             return self.dry_c()
         if self.h["mode"] == "on":
-            return H["target_c"]
+            return H["target_c"] or None
+        # Auto heats to the material temperature only; the On target does not limit it (breath_policy.c class_target).
         cl = H["classes"][self.p["cls"]]
-        return min(H["target_c"], cl["target_c"]) if cl["heat"] and self.h["op"] != "filter" else None
+        return cl["target_c"] if cl["heat"] and self.h["op"] != "filter" else None
 
     def tick_family(self, now: float) -> None:
         """Advances the history ring at one point per second and the reboot fixture."""
@@ -2491,7 +2492,7 @@ class HeaterMock(CoreMock):
             "dry": {"preset": H["dry"]["preset"], "target_c": self.dry_c(), "hours": self.dry_h(), "running": dry_run, "left_s": 27000 if dry_run else None,
                     "total_s": 43200 if dry_run else None},
             "purge_left_s": 214 if h["op"] == "purge" else None,
-            "cool_s": 42 if h["op"] == "cooldown" else None,
+            "cool_left_s": 18 if h["op"] == "cooldown" else None,
             "material": {"name": self.p["material"], "cls": self.p["cls"], "heat": cl["heat"], "cls_target_c": cl["target_c"], "job": self.p["job"],
                          "job_lock": x == "joblock", "meta": self.p["meta"]},
             "filter": {"used_h": used, "left_h": None if used is None else max(0.0, life - used), "life_h": life, "due": used is not None and used >= life,

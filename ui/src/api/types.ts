@@ -389,7 +389,8 @@ export interface HeaterSnap {
   blower_on: boolean;
   dry: { preset: 'pla' | 'petg' | 'custom'; target_c: number; hours: number; running: boolean; left_s: number | null; total_s: number | null };
   purge_left_s: number | null;
-  cool_s: number | null;
+  /* Whole seconds left of the fixed 60 s filter fan run after the heater stops, or null when no cooldown runs. */
+  cool_left_s: number | null;
   material: { name: string; cls: MatCls; heat: boolean; cls_target_c: number; job: MatCls[]; job_lock: boolean; meta: string };
   filter: { used_h: number | null; left_h: number | null; life_h: number; due: boolean; persist_ok: boolean };
   fault: { code: HeaterFault | null; seq: number | null };

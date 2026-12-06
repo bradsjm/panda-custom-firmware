@@ -10,15 +10,6 @@
 .led[data-l=blink1]{animation:hblink 1s steps(1) infinite}.led[data-l=blink2]{animation:hblink .5s steps(1) infinite}
 @keyframes hblink{50%{background:#4A4E55;box-shadow:none}}
 @media (prefers-reduced-motion:reduce){.led[data-l=blink1],.led[data-l=blink2]{animation:none;background:#4A4E55;box-shadow:none;border:2px solid var(--c)}}
-/* The mode result line at the top of the hero, right under the docked dial. It takes no space while empty; a result appears only
-   after a mode press, so the hero moves only in answer to the reader. */
-.hmsg{margin:0 0 8px}
-.hmsg:empty{display:none}
-.hline{font-size:15px;color:var(--text-2);margin-top:6px}
-/* Without a status line the facts start at the top of the hero. */
-.hline:empty{display:none}
-.hline:empty+.facts{margin-top:0}
-.hline .btn{margin-top:10px}
 .hgrp{margin-top:24px}
 .hgrp>h2{font-size:13px;font-weight:600;color:var(--text-3);margin:0 4px 8px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .hgrp>h2 .seg{margin-left:auto;font-size:14px}
@@ -42,7 +33,6 @@
 @media (max-width:399px){.hgtab{font-size:13px}}
 .hgtab th,.hgtab td{padding:6px 0 6px 4px;text-align:right;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .hgtab th:first-child{text-align:left;font-weight:500;color:var(--text-2)}.hgtab thead th{font-size:12px;color:var(--text-3);font-weight:500;border-top:0}
-.hbig{font:600 26px/1.2 var(--face);font-variant-numeric:tabular-nums}
 .meter.warn span{background:var(--warn-text)}
 .hflt{list-style:none;margin:0;padding:0}
 .hflt li{padding:12px 16px}.hflt li+li{border-top:1px solid var(--line)}
@@ -55,63 +45,126 @@
 .hsec{font-size:13px;font-weight:600;color:var(--text-3);margin:24px 4px 8px}
 .val.bad{color:var(--bad-text)}
 .warnt{color:var(--warn-text)}
-/* The output dot of the Blower fact: --data while the blower runs, else a neutral dot.
-   It eases once on a change; it never animates on its own. */
-.fdot{display:inline-block;width:10px;height:10px;margin-right:8px;border-radius:50%;vertical-align:1px;background:var(--text-4);transition:background-color .2s ease-out}
-.fdot[data-k=air][data-on]{background:var(--data)}
-/* The thermostat (HeaterDial.tsx): a dark stage in both themes, like the drawn Beacon and the power flow map, docked on the hero
-   (.console). A 270° ring from 15 to 60 °C fills to the chamber reading (--data dark value, --heat dark value while the unit heats),
-   a knob marks the effective target, and an inner blue ring shows the elapsed drying time. The center holds the readout, the
-   operation word, and the effective target. The controls (.hctl), the mode control and the stepper block, stack under the dial;
-   from 640px they take the column beside it, so the stage fills its width. */
-.hstage{display:grid;justify-items:center;gap:16px;padding:16px 16px 18px;background:linear-gradient(#2B2E33,#121316 60%);color:#ECEDEF}
-.hctl{display:grid;gap:14px;width:100%;max-width:440px}
-@media (min-width:640px){
-  .hstage{grid-template-columns:260px minmax(0,1fr);align-items:center;justify-items:stretch;gap:32px;padding:24px 28px}
-  .hctl{max-width:none}
-}
-.hdial{position:relative;width:min(100%,260px);aspect-ratio:1}
-.hdial svg{position:absolute;inset:0;width:100%;height:100%}
+/* The thermostat card (HeaterDial.tsx): a dark stage in both themes, like the drawn Beacon and the power flow map. The ring, a
+   chamber thermometer from 15 to 60 °C, holds only the chamber reading; the state column sits beside it; the four round mode keys
+   take a row under both, and a 2 by 2 block at the right from 720px. --s is the state color (data-tone): it fills the ring, colors
+   the state word, and tints a glow behind the ring. */
+.hstage{--s:#9EA3AA;display:grid;grid-template-columns:132px minmax(0,1fr);align-items:center;gap:16px;padding:16px;
+  background:radial-gradient(70% 90% at 18% 30%,color-mix(in srgb,var(--s) 22%,transparent),transparent 70%),linear-gradient(#2B2E33,#121316 60%);color:#ECEDEF}
+.hstage[data-tone=heat]{--s:#FF8A4C}.hstage[data-tone=filt]{--s:#4CC3E0}.hstage[data-tone=auto]{--s:#4ADE80}
+.hstage[data-tone=hold]{--s:#F5B940}.hstage[data-tone=bad]{--s:#F87171}.hstage[data-tone=dry]{--s:#4DABF7}
+.hdial{position:relative;width:132px;height:124px}
+.hdial svg{position:absolute;inset:0;width:132px;height:132px;overflow:visible}
 .hdial circle{fill:none}
-.hdial .dt{stroke:rgb(255 255 255/.1);stroke-width:14;stroke-linecap:round}
-.hdial .df{stroke:#4CC3E0;stroke-width:14;stroke-linecap:round}
-.hdial .df[data-heat]{stroke:#FF8A4C}
-.hdial .dr{stroke:rgb(255 255 255/.08);stroke-width:4}
-.hdial .drf{stroke:#4DABF7;stroke-width:4;stroke-linecap:round}
-.hdial .dk{fill:#F1F3F5;stroke:#0B0C0E;stroke-width:3}
-.hdmid{position:absolute;inset:20% 14%;display:grid;align-content:center;justify-items:center;gap:4px;text-align:center}
-.hdmid .pct{font-size:44px}
-.hdmid .pct small{color:#9EA3AA}
-.hdmid h2{font:600 15px/1.25 var(--face);color:#B9BDC4}
-.hdlbl{font-size:12px;line-height:1.3;color:#9EA3AA}
-.hdends{position:absolute;left:14%;right:14%;bottom:6%;display:flex;justify-content:space-between;font-size:12px;color:#9EA3AA}
-/* The stepper block under the mode control: the label with the save status, the stepper at the right, and the hint under both, on
-   a faint frame. */
-.hset{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;padding:12px 14px;border-radius:var(--r-md);background:rgb(255 255 255/.04);box-shadow:inset 0 0 0 1px rgb(255 255 255/.1)}
-.hsetl{display:grid;gap:2px;font:600 15px/1.3 var(--face)}
-.hsetl .msg{font-size:12px;font-weight:400;color:#B9BDC4}
-.hdhint{grid-column:1/-1;margin:0;font-size:13px;line-height:1.4;color:#9EA3AA}
+.hdial .dt{stroke:rgb(255 255 255/.1);stroke-width:11;stroke-linecap:round}
+.hdial .df{stroke:var(--s);stroke-width:11;stroke-linecap:round;filter:drop-shadow(0 0 4px color-mix(in srgb,var(--s) 60%,transparent))}
+.hdial .dk{fill:#1B1D21;stroke:#F1F3F5;stroke-width:3}
+.hdial .pct{position:absolute;inset:0 0 10px;display:grid;place-items:center;font-size:31px}
+.hdial .pct small{font-size:13px;margin-left:1px;color:#9EA3AA}
+/* The card is the only part of the console, so it keeps all four corners. */
+.console>.hstage:only-child{border-radius:var(--r-lg)}
+.hdcap{position:absolute;left:0;right:0;bottom:0;text-align:center;font-size:12px;color:#9EA3AA}
+.hstat{display:grid;gap:8px;justify-items:start;min-width:0}
+.hst{font:600 20px/1.2 var(--face);color:color-mix(in srgb,var(--s) 70%,#ECEDEF)}
+.hln{margin:0;font-size:14px;line-height:1.35;color:#B9BDC4}
+.hstat .msg{font-size:13px}
+.hstat .btn{color:#ECEDEF;background:rgb(255 255 255/.06);border-color:rgb(255 255 255/.16);box-shadow:none}
+/* The drying time left in large type, its progress bar, and the end time. */
+.hdry{display:grid;gap:6px;width:100%}
+.hdry b{font:600 24px/1.1 var(--face);font-variant-numeric:tabular-nums}
+.hdry .meter{margin:0;background:rgb(255 255 255/.1)}
+.hdry .meter span{background:var(--s)}
+/* The On target stepper and its save status. */
+.hset{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.hset .msg{color:#B9BDC4}
 /* The stepper on the dark stage: a faint frame and light text in both themes. */
 .hstage .stepper{background:rgb(255 255 255/.06);border-color:rgb(255 255 255/.14);box-shadow:none;color:#ECEDEF}
 @media (hover:hover){.hstage .stepper button:hover:not(:disabled){background:rgb(255 255 255/.08)}}
 .hstage .stepper button:active:not(:disabled){background:rgb(255 255 255/.14)}
-/* The mode control on the dark stage: four equal segments with 44px targets on a faint track, light labels; the pressed segment keeps
-   the --accent pill. */
-.hstage .seg{background:rgb(255 255 255/.08)}
-.hstage .seg>button{min-height:44px;font-size:15px}
-/* Only the segments that are not pressed take the light label color, so the pressed one keeps --on-accent on the pill. */
-.hstage .seg>button:not([aria-pressed=true]){color:#B9BDC4}
-@media (hover:hover){.hstage .seg>button:not([aria-pressed=true]):hover{color:#ECEDEF}}
-.hstage .seg>button[aria-disabled=true]{cursor:not-allowed}
-/* While a fault is latched the firmware keeps heat off until the Off path, so the disabled segments dim; Off stays available. */
-.hstage .seg[data-fault]>button[aria-disabled=true]:not([aria-pressed=true]){opacity:.55}
+/* The Heater and Filter fan chips: dim while the output is off, lit in its color while it runs. The flame flickers and the fan
+   turns; reduced motion stops both. */
+.hchips{display:flex;flex-wrap:wrap;gap:6px}
+.hout{--c:#FF8A4C;display:inline-flex;align-items:center;gap:5px;padding:3px 9px 3px 7px;border-radius:999px;font-size:12px;font-weight:600;color:#9EA3AA;box-shadow:inset 0 0 0 1px rgb(255 255 255/.14);white-space:nowrap}
+.hout[data-k=air]{--c:#4CC3E0}
+.hout .ic{width:15px;height:15px}
+.hout b{font-weight:400}
+.hout[data-on]{color:#ECEDEF;background:color-mix(in srgb,var(--c) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c) 55%,transparent)}
+.hout[data-on] .ic{color:var(--c)}
+.hout[data-k=heat][data-on] .ic{animation:hflick 1.1s ease-in-out infinite alternate;transform-origin:50% 90%}
+.hout[data-k=air][data-on] .ic{animation:hspin 1.6s linear infinite}
+@keyframes hflick{to{opacity:.7;transform:scale(.9)}}
+@keyframes hspin{to{transform:rotate(360deg)}}
+/* The mode keys: round 48px keys in the colors of the panel keys (Auto green, On orange, Dry blue), Off neutral. The pressed key
+   fills with its color and glows. */
+.hkeys{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.hkey{--k:#C9CDD2;display:grid;justify-items:center;gap:5px;padding:4px 0;border:0;background:none;color:#9EA3AA;font:600 13px/1.2 var(--face);cursor:pointer}
+.hkey[data-m=auto]{--k:#4ADE80}.hkey[data-m=on]{--k:#FF8A4C}.hkey[data-m=dry]{--k:#4DABF7}
+.hkey i{position:relative;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:rgb(255 255 255/.05);box-shadow:inset 0 0 0 1px rgb(255 255 255/.14);font-style:normal;transition:background-color .2s ease-out,box-shadow .2s ease-out}
+.hkey .ic{width:21px;height:21px;color:color-mix(in srgb,var(--k) 65%,#9EA3AA)}
+.hkey[aria-pressed=true]{color:#ECEDEF}
+.hkey[aria-pressed=true] i{background:color-mix(in srgb,var(--k) 22%,transparent);box-shadow:inset 0 0 0 2px var(--k),0 0 16px color-mix(in srgb,var(--k) 45%,transparent)}
+.hkey[aria-pressed=true] .ic{color:var(--k)}
+@media (hover:hover){.hkey:not([aria-pressed=true]):not([aria-disabled=true]):hover i{background:rgb(255 255 255/.1)}}
+.hkey:focus-visible{outline:none}.hkey:focus-visible i{outline:2px solid #ECEDEF;outline-offset:3px}
+.hkey[aria-disabled=true]{cursor:not-allowed}
+/* While a fault is latched the firmware keeps heat off until the Off path, so the other keys dim; Off stays available. */
+.hstage[data-tone=bad] .hkey[aria-disabled=true]:not([aria-pressed=true]){opacity:.55}
+/* Off accepted while the filter fan cools the heater: the pressed Off key breathes, and a teal ring around it drains with the
+   cooldown time left. Reduced motion keeps only the ring. */
+.hkey .cd{position:absolute;inset:-6px;width:60px;height:60px;transform:rotate(-90deg);overflow:visible}
+.hkey .cd circle{fill:none;stroke:#4CC3E0;stroke-width:3;stroke-linecap:round;transition:stroke-dasharray 1s linear}
+.hkey[data-cool] i{animation:hbreathe 2.4s ease-in-out infinite}
+@keyframes hbreathe{50%{box-shadow:inset 0 0 0 2px var(--k),0 0 0 7px rgb(76 195 224/.22),0 0 18px rgb(76 195 224/.3)}}
+@media (prefers-reduced-motion:reduce){.hout[data-on] .ic,.hkey[data-cool] i{animation:none}.hkey .cd circle{transition:none}}
+@media (min-width:720px){
+  .hstage{grid-template-columns:170px minmax(0,1fr) 200px;gap:28px;padding:20px 24px}
+  .hdial{width:170px;height:160px}
+  .hdial svg{width:170px;height:170px}
+  .hdial .pct{font-size:40px}
+  .hst{font-size:24px}
+  .hkeys{grid-column:auto;grid-template-columns:repeat(2,1fr);gap:14px 8px}
+}
+/* The Auto chain (Heater.tsx): the printer, the bed, and the material as steps joined by a line. A printer that blocks heating
+   turns its step amber, and the later steps dim. */
+.hchain{list-style:none;margin:0;padding:4px 0}
+.hchain>li{position:relative;display:flex;align-items:center;gap:12px;padding:10px 12px 10px 16px}
+.hchain>li:not(:last-child)::after{content:"";position:absolute;left:31px;top:46px;bottom:-12px;width:2px;border-radius:1px;background:var(--line)}
+.hchain>li .grow{flex:1;min-width:0}
+.hchain>li small{display:block;color:var(--text-3);font-size:13px;overflow-wrap:anywhere}
+.hchain>li b{display:block;font-weight:600}
+.hchain>li[data-warn]{margin:0 8px;padding-left:8px;border-radius:var(--r-md);background:color-mix(in srgb,#F5B940 16%,transparent)}
+.hchain>li[data-warn]::after{left:23px}
+.hchain[data-block]>li:not([data-warn]){opacity:.5}
+.hnd{--c:var(--text-3);flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:color-mix(in srgb,var(--c) 16%,transparent);color:var(--c)}
+.hnd[data-k=heat]{--c:var(--heat)}.hnd[data-k=air]{--c:var(--data)}
+li[data-warn] .hnd{--c:var(--warn-text)}
+.hnd .ic{width:17px;height:17px}
+.hgo{flex:none;display:grid;place-items:center;width:36px;height:44px;margin-right:-6px;color:var(--text-3)}
+.hgo:hover{color:var(--text)}
+/* What Auto does with the material: its temperature with a flame, or Filter only with a fan. */
+.hdec{--c:var(--heat);flex:none;display:inline-flex;align-items:center;gap:5px;padding:4px 9px 4px 7px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap;
+  background:color-mix(in srgb,var(--c) 15%,transparent);color:color-mix(in srgb,var(--c) 70%,var(--text))}
+.hdec[data-k=air]{--c:var(--data)}
+.hdec .ic{width:15px;height:15px}
+.hstep .hrule{margin:22px 0 26px}
+/* The Dry presets as three tiles; the pressed tile takes the drying blue. A running timer locks them. */
+.htiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:12px 16px 4px}
+.htile{display:grid;justify-items:center;gap:2px;padding:10px 4px;border-radius:var(--r-md);border:1px solid var(--line-strong);background:var(--panel);color:var(--text);font:inherit;text-align:center;cursor:pointer}
+.htile .ic{width:22px;height:22px;color:var(--text-3)}
+.htile small{font-size:12px;color:var(--text-3)}
+.htile[aria-pressed=true]{border:2px solid #4DABF7;background:color-mix(in srgb,#4DABF7 14%,var(--panel))}
+.htile[aria-pressed=true] .ic{color:#4DABF7}
+.htile:disabled{cursor:not-allowed}
+.htile:disabled:not([aria-pressed=true]){opacity:.45}
+/* The filter row: the hours left over the gauge, linked to the filter settings. */
+.hfrow{color:inherit;text-decoration:none}
+.hfrow .meter{margin:8px 0 2px}
+.hfrow>.ic{color:var(--text-3)}
 /* The Auto bed temperature scale (Heater.tsx): the printer bed temperature, 0 to 120 °C, in three labeled ranges. Below the lower
    activation temperature the range is the well (Waiting); from the filter fan activation it mixes in --data (Filtering); from the
    heating activation it mixes in --heat (Heating). A range too narrow for its name cuts the name with an ellipsis. Each activation
    temperature is a tick with its value over the bar; the bed reading is a pointer under the bar with its value under it. A label near
-   either end aligns to that end (e0, e1), so it stays inside the panel. The heading row with the settings link sits over the bar. */
-.hrulebox{padding:12px 16px 34px}
-.hrulehd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin-bottom:26px}
+   either end aligns to that end (e0, e1), so it stays inside the panel. */
 .hrule{position:relative;height:28px;border-radius:var(--r-sm);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
 .hrule>span{position:absolute;top:0;bottom:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;font-weight:600;line-height:28px;text-align:center;color:var(--text-2)}
 .hrule>span:first-child{border-radius:var(--r-sm) 0 0 var(--r-sm)}

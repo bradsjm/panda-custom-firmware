@@ -1,65 +1,76 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The thermostat of the Heater page, the dark stage of its console: the dial and the controls. The dial is a 270° ring from 15 to
- * 60 °C that fills to the chamber reading, a knob at the effective target, an inner ring for the drying time, and the chamber
- * reading, the operation word, and the effective target in the center. The controls are the Off | Auto | On | Dry mode control and,
- * in Auto and On, the temperature stepper. From 640px the controls sit beside the dial; below it they stack under the dial.
- * Heater build only.
- * Contract: the stepper edits the shared target (heater.target_c), the chamber temperature limit in Auto and the target in On, and
- * saves 800 ms after the last press; in Dry the preset sets the target, and Off has no target. A mode segment sends heater_mode:
- * auto, on, and dry select the mode and switch it on, off is the Off path that also clears a latched fault (products/breath/API.md).
- * The segments show only the reported mode. */
-import type { JSX } from 'preact';
+/* The thermostat card of the Heater page, a dark stage with three parts. The ring is a chamber thermometer from 15 to 60 °C: the
+ * fill is the chamber reading in the color of the state, the knob is the target, and the ring holds only the chamber reading. The
+ * state column beside the ring holds the state word, the page content for the state (detail line, action, drying time), the On
+ * target stepper, and the Heater and Filter fan chips. The four round mode keys, Off, Auto, On, and Dry, take a row under both on a
+ * phone and a 2 by 2 block at the right from 720px. Heater build only.
+ * Contract: the stepper shows only in On and edits the On target (heater.target_c), saved 800 ms after the last press. Auto heats to
+ * the material temperatures and has no stepper. A mode key sends heater_mode: auto, on, and dry select the mode and switch the unit
+ * on; off is the Off path, which also clears a latched fault (products/breath/API.md). The keys show only the reported mode. While
+ * the filter fan cools the heater after Off, the pressed Off key breathes and a ring around it drains with cool_left_s. */
+import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { t, type Key } from '../i18n';
+import { t } from '../i18n';
 import { saveCfg } from '../api/http';
 import type { HeaterSettings, HeaterSnap } from '../api/types';
+import { disc3, fan, flame, gauge, power } from '../icons';
 import { reach } from '../store';
 import { modeName } from './HeaterBits';
-import { Seg } from './Seg';
+import { Icon } from './Icon';
 import { toast } from './Toast';
 
 /* The ring radius and its circumference in viewBox units, and the 270° length of the scale arc. */
-const R = 86, C0 = 2 * Math.PI * R, ARC = C0 * 0.75;
-/* The inner drying ring radius and its circumference. */
-const RD = 70, CD = 2 * Math.PI * RD;
+const R = 54, C0 = 2 * Math.PI * R, ARC = C0 * 0.75;
+/* The radius and circumference of the cooldown ring around the Off key. */
+const RK = 27, CK = 2 * Math.PI * RK;
 /* The dial scale in °C: the lowest shown value, and the highest target (breath_board.h BREATH_TARGET_MAX_C). */
 const LO = 15, HI = 60;
-/* The modes of the mode control: Off, then the panel keys of the unit in their order. */
+/* The lowest On target of the stepper in °C. The firmware accepts 0, but On with 0 °C does nothing, so the stepper stops at the
+ * lowest material temperature (breath_board.h BREATH_CLASS_TARGET_MIN_C). */
+const TMIN = 30;
+/* The fixed filter fan run after the heater stops, in seconds (breath_board.h BREATH_BLOWER_POSTRUN_US). */
+const COOL_S = 60;
+/* The modes of the mode keys: Off, then the panel keys of the unit in their order. */
 const MODES = ['off', 'auto', 'on', 'dry'] as const;
-/* One mode of the mode control. */
+/* One mode of the mode keys. */
 type DialMode = typeof MODES[number];
-/* The label and hint keys of the stepper in the modes that have one. */
-const SET: Partial<Record<string, [Key, Key]>> = { auto: ['ht_lim_l', 'ht_lim_h'], on: ['ht_target_l', 'ht_target_h'] };
+/* The icon of each mode key. */
+const KEY_ICON: Record<DialMode, string> = { off: power, auto: gauge, on: flame, dry: disc3 };
 /* Returns the position of a temperature on the dial scale, 0 to 1, clamped. */
 const frac = (c: number): number => Math.max(0, Math.min(1, (c - LO) / (HI - LO)));
 
-/* The thermostat. h, C: the heater state and settings; title: the operation word, with the last-known prefix while the device does
- * not answer; off: true while the controls are unavailable (no answer or an update); fault: true while a fault is latched, so the
- * firmware keeps heat off until the Off path and only Off stays available; busy: true while a mode command runs; onMode: sends a
- * mode. */
-export function HeaterDial({ h, C, title, off, fault, busy, onMode }: {
+/* The state color of the card: heating, filtering, waiting in Auto, a hold, a fault, drying, or idle. */
+export type DialTone = 'heat' | 'filt' | 'auto' | 'hold' | 'bad' | 'dry' | 'idle';
+
+/* The thermostat card. h, C: the heater state and settings; title: the state word, with the last-known prefix while the device does
+ * not answer; tone: the state color; off: true while the controls are unavailable (no answer or an update); fault: true while a
+ * fault is latched, so only Off stays available; busy: true while a mode command runs; onMode: sends a mode; children: the state
+ * content under the state word. */
+export function HeaterDial({ h, C, title, tone, off, fault, busy, onMode, children }: {
   h: HeaterSnap;
   C: HeaterSettings;
   title: string;
+  tone: DialTone;
   off: boolean;
   fault: boolean;
   busy: boolean;
   onMode: (m: DialMode) => void;
+  children?: ComponentChildren;
 }): JSX.Element {
-  /* tgt: the shown target; st: the target save status; timer: the save delay, or 0. */
+  /* tgt: the shown On target; st: the target save status; timer: the save delay, or 0. */
   const [tgt, setTgt] = useState(C.heater.target_c);
   const [st, setSt] = useState<'' | 'saving' | 'saved' | 'bad'>('');
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
-  /* Follows a target saved elsewhere, unless a save runs or waits. */
+  /* Follows a target saved elsewhere, such as Home Assistant, unless a save runs or waits. */
   useEffect(() => {
     if (st !== 'saving' && !timer.current) setTgt(C.heater.target_c);
   }, [C.heater.target_c]);
-  /* Changes the target by d, from 0 to 60 °C, and saves it 800 ms after the last press. */
+  /* Changes the On target by d, from TMIN to 60 °C, and saves it 800 ms after the last press. */
   const step = (d: number): void => {
     /* n: the new target. */
-    const n = Math.max(0, Math.min(60, tgt + d));
+    const n = Math.max(TMIN, Math.min(HI, tgt + d));
     setTgt(n);
     clearTimeout(timer.current);
     timer.current = window.setTimeout(async () => {
@@ -75,73 +86,74 @@ export function HeaterDial({ h, C, title, off, fault, busy, onMode }: {
       }
     }, 800);
   };
-  /* chOk: the chamber reading is valid; fc: its dial position; ft: the effective target position, or null without a target; fd: the
-   * elapsed share of a running drying timer, or null; set: the stepper label and hint keys of the mode, or undefined. */
+  /* chOk: the chamber reading is valid; fc: its dial position; ft: the target position, or null without a target; a: the knob
+   * angle in radians, clockwise from the positive x axis (Off has no target, so no knob); cool: the share of the cooldown left after Off, or null. */
   const chOk = h.chamber.valid && h.chamber.c !== null;
   const fc = chOk ? frac(h.chamber.c!) : 0;
-  const ft = h.target.eff_c === null ? null : frac(h.target.eff_c);
-  const fd = h.dry.running && h.dry.total_s ? (h.dry.total_s - (h.dry.left_s ?? 0)) / h.dry.total_s : null;
-  const set = SET[h.mode];
-  /* a: the knob angle in radians, clockwise from the positive x axis. */
+  const ft = h.mode === 'off' || h.target.eff_c === null ? null : frac(h.target.eff_c);
   const a = ft === null ? 0 : ((135 + 270 * ft) * Math.PI) / 180;
+  const cool = h.mode === 'off' && h.op === 'cooldown' && h.cool_left_s !== null ? Math.max(0, Math.min(1, h.cool_left_s / COOL_S)) : null;
   return (
-    <div class="hstage" data-stale={reach.value ? undefined : ''}>
+    <div class="hstage" data-tone={tone} data-stale={reach.value ? undefined : ''}>
       <div class="hdial">
-        {/* The rings repeat the readout and the target for the eye only: the fill in --heat while the unit heats, else in --data. */}
-        <svg viewBox="0 0 200 200" aria-hidden="true">
-          <circle class="dt" cx="100" cy="100" r={R} stroke-dasharray={`${ARC.toFixed(2)} ${C0.toFixed(2)}`} transform="rotate(135 100 100)" />
+        {/* The ring repeats the reading and the target for the eye only. */}
+        <svg viewBox="0 0 132 132" aria-hidden="true">
+          <circle class="dt" cx="66" cy="66" r={R} stroke-dasharray={`${ARC.toFixed(2)} ${C0.toFixed(2)}`} transform="rotate(135 66 66)" />
           {chOk && fc > 0
-            ? <circle class="df" data-heat={h.op === 'heating' ? '' : undefined} cx="100" cy="100" r={R} stroke-dasharray={`${(ARC * fc).toFixed(2)} ${C0.toFixed(2)}`} transform="rotate(135 100 100)" />
+            ? <circle class="df" cx="66" cy="66" r={R} stroke-dasharray={`${(ARC * fc).toFixed(2)} ${C0.toFixed(2)}`} transform="rotate(135 66 66)" />
             : null}
-          {fd === null
-            ? null
-            : (
-              <>
-                <circle class="dr" cx="100" cy="100" r={RD} />
-                <circle class="drf" cx="100" cy="100" r={RD} stroke-dasharray={`${(CD * fd).toFixed(2)} ${CD.toFixed(2)}`} transform="rotate(-90 100 100)" />
-              </>
-            )}
-          {ft === null ? null : <circle class="dk" cx={(100 + R * Math.cos(a)).toFixed(2)} cy={(100 + R * Math.sin(a)).toFixed(2)} r="9" />}
+          {ft === null ? null : <circle class="dk" cx={(66 + R * Math.cos(a)).toFixed(2)} cy={(66 + R * Math.sin(a)).toFixed(2)} r="6.5" />}
         </svg>
-        <div class="hdmid">
-          <span class="pct" aria-describedby="htLine">{chOk ? <>{h.chamber.c!.toFixed(1)}<small>°C</small></> : '--'}</span>
-          <h2>{title}</h2>
-          {/* The effective target names the knob: the material temperature up to the limit in Auto, the target in On, the preset in Dry. */}
-          {h.target.eff_c === null ? null : <span class="hdlbl">{t('ht_tgt_v', h.target.eff_c)}</span>}
-        </div>
-        <div class="hdends" aria-hidden="true"><span>{`${LO} °C`}</span><span>{`${HI} °C`}</span></div>
+        <span class="pct"><span>{chOk ? <>{h.chamber.c!.toFixed(1)}<small>°C</small></> : '--'}</span></span>
+        <span class="hdcap">{t('hg_ch')}</span>
       </div>
-      <div class="hctl">
-        <Seg class="wide" role="group" aria-label={t('hm_group')} data-fault={fault ? '' : undefined}>
-          {MODES.map(m => {
-            /* no: a press does nothing: the controls are unavailable, a mode command runs, or a fault blocks every mode but Off;
-             * go: the press changes the state: another mode, or Off while a fault is latched, which the Off path clears. */
-            const no = off || busy || (fault && m !== 'off');
-            const go = h.mode !== m || (fault && m === 'off');
-            return (
-              <button key={m} type="button" aria-pressed={h.mode === m} aria-disabled={no ? 'true' : undefined} aria-busy={busy ? 'true' : undefined}
-                onClick={() => { if (!no && go) onMode(m); }}>
-                {modeName(m)}
-              </button>
-            );
-          })}
-        </Seg>
-        {set
+      <div class="hstat">
+        <h2 class="hst">{title}</h2>
+        {children}
+        {h.mode === 'on'
           ? (
             <div class="hset">
-              <div class="hsetl">
-                <span id="htSetL">{t(set[0])}</span>
-                <span class="msg" role="status">{st === 'saving' ? t('saving') : st === 'saved' ? t('saved') : st === 'bad' ? t('ht_not_saved') : ''}</span>
-              </div>
-              <span class="stepper" role="group" aria-labelledby="htSetL" aria-describedby="htSetH">
-                <button type="button" aria-label={t('ht_dec')} disabled={off || tgt <= 0} onClick={() => step(-1)}>−</button>
+              <span class="stepper" role="group" aria-label={t('ht_target_l')}>
+                <button type="button" aria-label={t('ht_dec')} disabled={off || tgt <= TMIN} onClick={() => step(-1)}>−</button>
                 <output>{`${tgt} °C`}</output>
-                <button type="button" aria-label={t('ht_inc')} disabled={off || tgt >= 60} onClick={() => step(1)}>+</button>
+                <button type="button" aria-label={t('ht_inc')} disabled={off || tgt >= HI} onClick={() => step(1)}>+</button>
               </span>
-              <p class="hdhint" id="htSetH">{t(set[1])}</p>
+              <span class="msg" role="status">{st === 'saving' ? t('saving') : st === 'saved' ? t('saved') : st === 'bad' ? t('ht_not_saved') : ''}</span>
             </div>
           )
           : null}
+        {/* The outputs light up only while they run; the heater shows its own temperature. */}
+        <div class="hchips">
+          <span class="hout" data-k="heat" data-on={h.heater_on ? '' : undefined}>
+            <Icon i={flame} />{t('ht_f_heater')}{h.element.valid && h.element.c !== null ? <b>{`${h.element.c.toFixed(0)} °C`}</b> : null}
+            <span class="vh">{t(h.heater_on ? 'on' : 'off')}</span>
+          </span>
+          <span class="hout" data-k="air" data-on={h.blower_on ? '' : undefined}>
+            <Icon i={fan} />{t('ht_f_air')}<span class="vh">{t(h.blower_on ? 'on' : 'off')}</span>
+          </span>
+        </div>
+      </div>
+      <div class="hkeys" role="group" aria-label={t('hm_group')}>
+        {MODES.map(m => {
+          /* no: a press does nothing: the controls are unavailable, a mode command runs, or a fault blocks every mode but Off;
+           * go: the press changes the state: another mode, or Off while a fault is latched, which the Off path clears; cd: the
+           * cooldown ring of the Off key. */
+          const no = off || busy || (fault && m !== 'off');
+          const go = h.mode !== m || (fault && m === 'off');
+          const cd = m === 'off' && cool !== null;
+          return (
+            <button key={m} type="button" class="hkey" data-m={m} data-cool={cd ? '' : undefined} aria-pressed={h.mode === m}
+              aria-disabled={no ? 'true' : undefined} aria-busy={busy ? 'true' : undefined} onClick={() => { if (!no && go) onMode(m); }}>
+              <i>
+                <Icon i={KEY_ICON[m]} />
+                {cd
+                  ? <svg class="cd" viewBox="0 0 60 60" aria-hidden="true"><circle cx="30" cy="30" r={RK} stroke-dasharray={`${(CK * cool!).toFixed(2)} ${CK.toFixed(2)}`} /></svg>
+                  : null}
+              </i>
+              <span>{modeName(m)}</span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
