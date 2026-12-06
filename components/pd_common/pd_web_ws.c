@@ -350,22 +350,22 @@ static bool ws_send_legacy(httpd_handle_t server, int fd, const char *json)
     return true;
 }
 
-/** Sends the current legacy settings snapshot to every legacy socket. */
+/**
+ * Sends the current legacy settings snapshot to every socket. Stock firmware pushes it to every client, so a silent
+ * stock reader with no subprotocol gets warehouse_temper too. The native UI ignores frames without a type.
+ */
 static void ws_push_legacy(httpd_handle_t server)
 {
-    int fds[PD_WEB_WS_MAX]; /* Legacy client copy. */
-    size_t count = 0;       /* Number of legacy clients. */
+    int fds[PD_WEB_WS_MAX]; /* Client copy. */
+    size_t count = 0;       /* Number of clients. */
     size_t i;               /* Client index. */
     char *json;             /* Settings snapshot. */
 
     if (s_ws_lock == NULL || xSemaphoreTake(s_ws_lock, portMAX_DELAY) != pdTRUE) {
         return;
     }
-    for (i = 0; i < s_ws_count; i++) {
-        if (s_ws_legacy[i]) {
-            fds[count++] = s_ws_fds[i];
-        }
-    }
+    count = s_ws_count;
+    memcpy(fds, s_ws_fds, sizeof(fds[0]) * count);
     xSemaphoreGive(s_ws_lock);
     if (count == 0) {
         return;
@@ -575,14 +575,19 @@ static void ws_scan_clients(httpd_handle_t server)
             continue;
         }
 #ifdef PD_FAMILY_HEATER
-        if (ws_is_legacy(fresh[i])) {
-            char *hello = pd_ext_legacy_ws_hello(); /* Legacy settings snapshot. */
+        {
+            /* Stock settings snapshot. Every new socket gets it, as on stock firmware, because a stock reader may never send a frame. */
+            char *hello = pd_ext_legacy_ws_hello();
+            /* True when the snapshot send succeeded or had nothing to send. */
+            bool sent = true;
 
             if (hello != NULL) {
-                (void)ws_send_legacy(server, fresh[i], hello);
+                sent = ws_send_legacy(server, fresh[i], hello);
                 cJSON_free(hello);
             }
-            continue;
+            if (!sent || ws_is_legacy(fresh[i])) {
+                continue;
+            }
         }
 #endif
         if (state_json != NULL && !ws_send_text(server, fresh[i], state_json)) {

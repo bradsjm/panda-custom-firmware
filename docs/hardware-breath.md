@@ -192,6 +192,12 @@ The stock decode confirms the parts marked (decoded).
 Routes in V1.0.4 (decoded from the `httpd_uri_t` table): `GET /`, `POST /ota`, `GET /generate_204`, and the WebSocket
 `GET /ws` with subprotocol `chat`.
 
+Stock `/ws` push without a client frame (observed 2026-12-06, V1.0.4 on `panda-breath-blue.iot`). Method: a raw
+WebSocket handshake with no `Sec-WebSocket-Protocol` header; the client sent no frame for 6 s. The server accepted
+the handshake, sent one snapshot with the `wifi`, `sta`, `ap`, and `settings` roots at once, then sent
+`{"settings":{"warehouse_temper":<number>}}` about every 0.5 s. Stock firmware therefore needs neither the `chat`
+subprotocol nor a client frame to push readings.
+
 | Release | UI storage | Decoded size (bytes) |
 |---|---|---|
 | V1.0.1 | gzip, served with `Content-Encoding: gzip`. Gzip time 2025-12-15 08:33:51 UTC. | 124980 |

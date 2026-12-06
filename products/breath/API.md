@@ -291,11 +291,13 @@ state is unavailable, the route answers 503 with the JSON error document.
 
 ## Stock `/ws` scope
 
-A socket with no subprotocol starts native. A client that requests the `chat` subprotocol during the handshake is a
-legacy client from connect: it receives the stock settings snapshot on connect and no native state or log document.
-The first valid stock root also switches a native socket to the legacy format permanently.
+Every socket receives the stock `settings` snapshot on connect and a 1 Hz stock settings push, as on stock firmware.
+A stock reader that sends no frame and no subprotocol therefore still receives `settings.warehouse_temper`.
 
-Legacy sockets receive the `settings` snapshot on connect and a 1 Hz settings push. Stock settings writes map to the
+A socket with no subprotocol starts native: it also receives the native state and log documents. The native UI
+ignores frames without a `type` member. A client that requests the `chat` subprotocol during the handshake is a
+legacy client from connect: it receives no native state or log document. The first valid stock root also switches a
+native socket to the legacy format permanently. Stock settings writes map to the
 same settings record and the same owner requests:
 
 | Key | Mapping |
