@@ -48,7 +48,8 @@ export function Confirm(): JSX.Element {
     cur?.resolve(v);
   };
   return (
-    <dialog id="dlg" ref={ref} aria-labelledby="dlgT" aria-describedby="dlgP" onClose={() => done(false)}>
+    // A question whose title states the whole action has no body, so the dialog has no description.
+    <dialog id="dlg" ref={ref} aria-labelledby="dlgT" aria-describedby={a?.body.length ? 'dlgP' : undefined} onClose={() => done(false)}>
       <h2 id="dlgT">{a?.title}</h2>
       <div id="dlgP">{a?.body.map(x => (typeof x === 'string' ? <p>{x}</p> : x))}</div>
       <div class="btns">

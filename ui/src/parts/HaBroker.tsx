@@ -5,7 +5,7 @@
  * Contract: the fields edit one BrokerVals draft (lib/draft.ts); each form checks it with checkHa (lib/haCheck.ts) and sends its
  * own patch. */
 import type { JSX } from 'preact';
-import { t } from '../i18n';
+import { t, type Key } from '../i18n';
 import type { CoreSettings } from '../api/types';
 import { loaderCircle } from '../icons';
 import { haErrText } from '../lib/fwError';
@@ -40,6 +40,9 @@ export const brokerVals = (c: CoreSettings | null): BrokerVals => ({ host: c?.ha
 /* Returns the failed-connection text: the broker error that the device reports, in the UI words when they are known, or the
  * generic text when the device reports none. */
 export const brokerFail = (err: string | null | undefined): string => (err ? t('ha_line_bad', haErrText(err)) : t('ha_cant'));
+
+/* The checks of a broker failure, one list for the setup wizards and the Home Assistant page. */
+export const HA_CHECKS: Key[] = ['chk_ha_addr', 'chk_ha_run', 'chk_ha_user', 'chk_ha_lan'];
 
 /* Waits once a second, up to `of` seconds, until done returns true, and reports each elapsed second, then null at the end. The
  * first check follows the first second, because the old broker state can show for a moment after a save. Returns done(). */
@@ -152,7 +155,7 @@ export function ConnectRow({ idp, busy, primary, line, wait }: {
         </span>
         {wait ? <span class="msg secs" aria-hidden="true">{t('wait_secs', wait.n, wait.of)}</span> : null}
       </div>
-      {line.tone === 'bad' ? <Checks items={[t('chk_ha_addr'), t('chk_ha_run'), t('chk_ha_user'), t('chk_ha_lan')]} /> : null}
+      {line.tone === 'bad' ? <Checks items={HA_CHECKS.map(k => t(k))} /> : null}
     </>
   );
 }

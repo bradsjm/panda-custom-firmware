@@ -14,9 +14,11 @@ export function alertName(a: string): string {
   return a === 'welded_relay' || a === 'meter_fail' ? t(`al_${a}`) : t('al_other', a);
 }
 
-/* Returns the tooltip and accessible name of the header status light for an indicator word. An alert names the first alert. */
-export function indLabel(k: PwrIndicator, alerts: string[]): string {
-  return k === 'alert' ? t('ind_alert', alertName(alerts[0] ?? '')) : t(`ind_${k}`);
+/* Returns the words of the status light for an indicator word, or '' when the Power page states the light elsewhere: the AC
+ * output node states on and off, the trip and alert notices name a trip and an alert, and the Panda Touch row states pairing and a
+ * lost link. Only a firmware update and the hotspot have no other text on the page. */
+export function indLabel(k: PwrIndicator): string {
+  return k === 'ota' || k === 'hotspot' ? t(`ind_${k}`) : '';
 }
 
 /* Returns the status light that the page shows: the reported light, or the firmware update pulse while this page runs an update. The

@@ -51,15 +51,9 @@ export function TouchLink({ onPending }: { onPending: (on: boolean) => void }): 
   const s = touchSummary(T);
   return (
     <>
-      {/* A conflict states its cause and its fix: the Touch link works only on the Wi-Fi channel. It shows only while HTTP
-        * does not reach the Touch either. */}
-      {T.channel_conflict && !T.reachable
-        ? (
-          <Note tone="warn" icon={triangleAlert} title={t('tc_conflict')} body={t('tc_conflict_why')}>
-            <Checks items={[t('chk_tc_ap')]} />
-          </Note>
-        )
-        : null}
+      {/* A conflict states its cause in the title and its fix in the body. It shows only while HTTP does not reach the Touch
+        * either. */}
+      {T.channel_conflict && !T.reachable ? <Note tone="warn" icon={triangleAlert} title={t('tc_conflict')} body={t('tc_conflict_why')} /> : null}
       {T.persist_ok ? null : <Note tone="warn" icon={triangleAlert} title={t('tc_persist')} />}
       <div class="panel">
         <div class="row">
@@ -67,9 +61,6 @@ export function TouchLink({ onPending }: { onPending: (on: boolean) => void }): 
           <div class="grow"><b>{s.word}</b>{s.meta ? <small>{s.meta}</small> : null}{T.error ? <small class="msg bad">{T.error}</small> : null}</div>
           <span class={`dot ${s.tone}`} />
         </div>
-        {/* A lost link names its fix, which is the Pair action that follows: no frame came for 10 s, or the Touch moved. HTTP contact
-          * hides it, because the Touch still works. */}
-        {T.state === 'lost' && !T.reachable ? <p class="hint pad">{t('tc_lost_h')}</p> : null}
         <div class="btns topline">
           <button class="btn sm primary" type="button" disabled={C.busy.bind} onClick={() => { void C.run('bind', 'touch_bind_start', undefined, false, t('tc_bind_ok')); }}>
             <Icon i={tablet} /><span>{t('tc_bind')}</span>
@@ -79,14 +70,14 @@ export function TouchLink({ onPending }: { onPending: (on: boolean) => void }): 
             type="button"
             disabled={C.busy.unbind}
             onClick={async () => {
-              if (await ask(t('tc_unbind_t'), [t('tc_unbind_p')], t('tc_unbind'), true)) await C.run('unbind', 'touch_unbind');
+              if (await ask(t('tc_unbind_t'), [], t('tc_unbind'), true)) await C.run('unbind', 'touch_unbind');
             }}
           >
             <Icon i={unplug} /><span>{t('tc_unbind')}</span>
           </button>
         </div>
         {/* The documented causes of a lost link follow its action: the Touch is off, or no access point is on its channel. HTTP
-          * contact hides them, as it hides the hint. */}
+          * contact hides them, because the Touch still works. */}
         {T.state === 'lost' && !T.reachable ? <Checks items={[t('chk_tc_on'), t('chk_tc_ap')]} /> : null}
         {/* The bind result shows while the window is open, or as an error; the link state then speaks for itself. */}
         {T.state === 'binding' || C.line.bind?.tone ? <Msg l={C.line.bind} /> : null}

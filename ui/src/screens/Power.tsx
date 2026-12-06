@@ -59,7 +59,7 @@ export function Power(): JSX.Element | null {
       <h1 id="h-pw" class="vh">{t('nav_power')}</h1>
       {P.lockout
         ? (
-          <Note tone="bad" icon={circleAlert} title={t('pw_trip_t')} body={(trip + ' ' + t('pw_trip_h')).trim()}>
+          <Note tone="bad" icon={circleAlert} title={t('pw_trip_t')} body={trip || undefined}>
             {/* Switch on takes the AC output path of the flow map, so the confirmation that clears the trip shows first. */}
             <div class="btns">
               <button class="btn sm" type="button" disabled={!!C.busy.relay} onClick={() => void relay(true)}>
@@ -79,7 +79,8 @@ export function Power(): JSX.Element | null {
         <div class="panel hero pwhero" data-stale={on ? undefined : ''}>
           <Msg l={C.line.relay} />
           <Msg l={C.line.usb} />
-          <p class="file">{t(M.valid ? 'm_valid' : 'm_invalid')} · {t('m_age', fmtAgo(M.age_s))}</p>
+          {/* The freshness line shows only while a reading is stale; fresh readings are the normal state. */}
+          {M.valid ? null : <p class="file">{t('m_invalid', fmtAgo(M.age_s))}</p>}
           <div class="hero-row">
             <h2>{on ? '' : `${t('last_known')} · `}{t(P.lockout ? 'pw_trip_t' : p.relay ? 'pw_hero_on' : 'pw_hero_off')}</h2>
             <p class="pct">{M.power_w === null ? '--' : <>{wattsText(M.power_w)}<small>W</small></>}</p>
@@ -112,7 +113,7 @@ export function Power(): JSX.Element | null {
                 type="button"
                 disabled={C.busy.en}
                 onClick={async () => {
-                  if (await ask(t('en_reset_t'), [t('en_reset_p')], t('en_reset'), true)) await C.run('en', 'energy_reset');
+                  if (await ask(t('en_reset_t'), [], t('en_reset'), true)) await C.run('en', 'energy_reset');
                 }}
               >
                 <Icon i={rotateCcw} /><span>{t('en_reset')}</span>

@@ -76,7 +76,7 @@ export function AutoOff(): JSX.Element | null {
       <div class="panel">
         <div class="row">
           <Icon i={timer} />
-          <div class="grow"><b id="pwAoL">{t('pw_auto')}</b><small>{t('ao_h')}</small></div>
+          <div class="grow"><b id="pwAoL">{t('pw_auto')}</b></div>
           <input type="checkbox" role="switch" id="pwAo" aria-labelledby="pwAoL" checked={p.auto_off} disabled={C.busy.ao} onChange={e => { e.currentTarget.checked = p.auto_off; void C.run('ao', 'auto_off_set', { on: !p.auto_off }, true); }} />
         </div>
         <Msg l={C.line.ao} />

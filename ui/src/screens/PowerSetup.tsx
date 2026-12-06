@@ -59,7 +59,7 @@ async function connectHa(v: BrokerVals, done: () => void): Promise<void> {
   const ok = await waitUntil(15, () => !!deviceState.value?.ha.connected, w => (haWait.value = w));
   const herr = deviceState.value?.ha.error;
   haBusy.value = false;
-  haMsg.value = ok ? { text: () => t('ps_ha_ok'), tone: 'ok' } : { text: () => `${brokerFail(herr)} ${t('ps_ha_later')}`, tone: 'bad' };
+  haMsg.value = ok ? { text: () => t('ps_ha_ok'), tone: 'ok' } : { text: () => brokerFail(herr), tone: 'bad' };
   refocus(ok ? 'psNext' : 'psGo');
 }
 

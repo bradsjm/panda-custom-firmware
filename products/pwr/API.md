@@ -876,13 +876,14 @@ two columns.
   again**, a bar drains along its edge, and a screen reader hears the prompt. A second press within 3 s sends `protect_trip`. Blur,
   Escape, or the timeout disarms it. It is disabled while a lockout holds the AC output off. A pending or failed command shows in
   a toast.
-- **Energy flow.** **Mains** with the voltage and frequency, the hub with the product name and the status light in words, and
+- **Energy flow.** **Mains** with the voltage and frequency, the hub with the product name and the status light (with words only for a firmware update and the hotspot without
+  Wi-Fi, because the page states the other lights elsewhere), and
   three outputs: **AC output** and **USB1** are switches that show only the reported state; a running command shows a spinner,
   and the node does not change before the next state. Switching the AC output on during a lockout asks first. USB1 reads
   **Follows AC output** and refuses a press while **USB1 follows AC output** is on. **USB2** reads **Always on**. A wire is lit
   while its output is energized; the wires of the AC output flow while it reports a valid load of 1 W or more, because only the
   AC output is metered. The status lines of a pending or failed command sit at the top of the hero.
-- **Hero.** The freshness of the meter and the age of the oldest reading, **AC output on** or **AC output off** (**Protection
+- **Hero.** A line with the age of the oldest reading while a reading is stale or missing, **AC output on** or **AC output off** (**Protection
   tripped** during a lockout) beside the live power in W, and a load bar against the lowest configured limit when the overpower
   or the sustained-load limit is on. While the device does not answer, the state word reads Last known and the values dim.
 - **Auto power-off.** The switch, which saves at once. The countdown shows the state word (Idle, Running, or Paused), the time
@@ -910,7 +911,7 @@ while it shows, so a change from Home Assistant or the Touch appears without a r
 - **Protection.** A scale of the live power with a tick for each enabled limit and the recorded peak, and a line that states
   the power now, the peak, and the 1-minute average. Then **Overpower limit** with the limit in W and the **Overpower time** in
   s, **Sustained-load limit** with the limit in W and the **Sustained-load time** in min, and **Shut off on meter failure**,
-  which cuts power after 30 s without valid meter readings. Each row has a hint; the time hints name the longest time above the
+  which switches the AC output off after 30 s without valid meter readings. Each row has a hint; the time hints name the longest time above the
   limit. One save line covers the group, with the Changed elsewhere and Reload behavior. Below it sits a small **Reset profile**
   button with its status line.
 - **Output behavior.** The **USB1 follows AC output** switch and the **AC output after restart** select with Off, On, and

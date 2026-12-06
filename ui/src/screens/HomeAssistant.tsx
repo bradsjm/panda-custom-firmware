@@ -12,7 +12,7 @@ import { lastUpdate } from '../lib/format';
 import { haErrText } from '../lib/fwError';
 import { checkHa } from '../lib/haCheck';
 import { Automation, Topic } from '../parts/Automation';
-import { BrokerFields, brokerFail, brokerVals, type BrokerErr } from '../parts/HaBroker';
+import { BrokerFields, brokerFail, brokerVals, HA_CHECKS, type BrokerErr } from '../parts/HaBroker';
 import { HeaterEnts, LightEnts, PowerEnts, heaterEntN, lightEnts, powerEntN } from '../parts/HaEntities';
 import { Icon } from '../parts/Icon';
 import { Checks, Note } from '../parts/Note';
@@ -141,7 +141,7 @@ export function HomeAssistant(): JSX.Element | null {
             </div>
           )
           : s.ha.connected
-            ? <Note tone="ok" icon={circleCheck} title={t('ha_n_ok_t', broker)} body={c.ha.discovery ? t(pc ? 'ha_n_ok_pp' : 'ha_n_ok_p', n) : t('ha_n_ok_nodisc')} />
+            ? <Note tone="ok" icon={circleCheck} title={t('ha_n_ok_t', broker)} body={c.ha.discovery ? t(pc ? 'ha_n_ok_pp' : 'ha_n_ok_p', n) : undefined} />
             : s.ha.error
               ? (
                 /* An unreachable broker or a refused login shows the broker error in the UI words and a collapsed list of checks. The error is a
@@ -150,9 +150,7 @@ export function HomeAssistant(): JSX.Element | null {
                   <details class="how" id="haHelp">
                     <summary>{t('chk_t')}</summary>
                     <ul>
-                      <li>{t('ha_help_1')}</li>
-                      <li>{t('ha_help_2')}</li>
-                      <li>{t('ha_help_3')}</li>
+                      {HA_CHECKS.map(k => <li key={k}>{t(k)}</li>)}
                     </ul>
                   </details>
                 </Note>
@@ -177,7 +175,7 @@ export function HomeAssistant(): JSX.Element | null {
         >
           <div class="row">
             <Icon i={house} />
-            <div class="grow"><b id="haEnL">{t('ha_enable')}</b><small>{t('ha_enable_hint')}</small></div>
+            <div class="grow"><b id="haEnL">{t('ha_enable')}</b></div>
             {/* The switch reads the input event, which fires before the form's handler: with the change event alone, the form's
               * render between the two events reset the checked state, so the first click after a save did nothing. It reads the
               * change event too, for a web view that fires no input event on a checkbox. */}
@@ -195,7 +193,7 @@ export function HomeAssistant(): JSX.Element | null {
             * because Save and Discard then hide. */}
           <BrokerFields idp="ha" v={d} set={dr.set} err={err} clearErr={f => setErr(x => ({ ...x, [f]: '' }))} passSet={c.ha.password_set} top />
           <div class="row">
-            <div class="grow"><b id="haDiscL">{t('ha_disc')}</b><small>{t('ha_disc_hint')}</small></div>
+            <div class="grow"><b id="haDiscL">{t('ha_disc')}</b></div>
             {/* The switch reads the input event for the same reason as the enable switch. */}
             <input
               type="checkbox"
@@ -237,7 +235,7 @@ export function HomeAssistant(): JSX.Element | null {
           </SaveLine>
           {/* A broker error after a save repeats the checks of the top note under the save line, where the cause shows. The list
             * starts collapsed, so the page never opens two lists at once. */}
-          {brokerBad ? <Checks items={[t('ha_help_1'), t('ha_help_2'), t('ha_help_3')]} /> : null}
+          {brokerBad ? <Checks items={HA_CHECKS.map(k => t(k))} /> : null}
         </form>
       </div>
       {__PD_FAMILY__ === 'light'

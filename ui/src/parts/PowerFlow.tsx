@@ -32,6 +32,8 @@ export function PowerFlow({ p, busy, onRelay, onUsb }: {
   /* w: the wire states; ind: the shown status light; M: the meter; usbOff: true while USB1 refuses a press. */
   const w = flowWires(p.relay, p.usb1, p.meter.valid, p.meter.power_w);
   const ind = indShown(p.indicator, otaRun.value);
+  /* indText: the words of the shown light, or '' when the page states the light elsewhere. */
+  const indText = ind === undefined ? '' : indLabel(ind);
   const M = p.meter;
   const usbOff = p.usb1_follow || !!busy.usb;
   /* mains: the voltage and frequency of the Mains node, or the unavailable word without both readings. */
@@ -40,13 +42,14 @@ export function PowerFlow({ p, busy, onRelay, onUsb }: {
     <div class="pflow" role="group" aria-label={t('pw_outputs')} data-stale={reach.value ? undefined : ''}>
       <div class="fnode fin"><Icon i={zap} /><b>{t('pw_mains')}</b><small>{mains}</small></div>
       <i class="wire" data-w={w.mains} aria-hidden="true" />
-      {/* The hub names the device and states its status light in words, so color is never the only channel (the header dot repeats
-        * the light without words). A firmware without power.indicator reports no light. */}
+      {/* The hub names the device and shows its status light. The words name only a light that the page states nowhere else, so
+        * color is never the only channel (lib/power.ts indLabel); the offline notice states a lost device. A firmware without
+        * power.indicator reports no light. */}
       <div class="fnode fhub">
         <b>{productName.value}</b>
         {!reach.value
-          ? <><i class="bdot" data-off="" aria-hidden="true" /><small>{t('ind_unknown')}</small></>
-          : ind === undefined ? null : <><i class="bdot" data-ind={ind} aria-hidden="true" /><small>{indLabel(ind, p.protect.alerts)}</small></>}
+          ? <i class="bdot" data-off="" aria-hidden="true" />
+          : ind === undefined ? null : <><i class="bdot" data-ind={ind} aria-hidden="true" />{indText ? <small>{indText}</small> : null}</>}
       </div>
       <i class="wire" data-w={w.mains} aria-hidden="true" />
       <div class="fouts">
