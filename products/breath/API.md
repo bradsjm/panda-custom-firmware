@@ -59,7 +59,7 @@ Safe mode keeps the shared restricted route table ([safe mode](../../docs/API.md
 
 ## `GET /api/info`
 
-The document holds the usual core members (`product`, `version`, `project`, `build`, `idf`, `mac`, `chip`, `running`,
+The document holds the usual core members (`product`, `version`, `project`, `build`, `idf`, `elf_sha256`, `mac`, `chip`, `running`,
 `safe_mode`, `inactive`, and `web`) and the heater additions.
 
 ```json

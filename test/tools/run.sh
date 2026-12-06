@@ -190,6 +190,7 @@ payload = bytearray(191)
 struct.pack_into("<I", payload, 0, 0xABCD5432)
 for off, val in ((0x10, version), (0x30, project), (0x50, "19:00:00"), (0x60, "Nov 3 2026")):
     payload[off:off + len(val)] = val.encode()
+payload[0x90:0xB0] = bytes(range(1, 33))  # app_elf_sha256, file offset 0xB0: ELF_SHA in hex.
 head = bytearray(24)
 head[0], head[1], head[2], head[3] = 0xE9, 1, 0x02, 0x2F
 struct.pack_into("<H", head, 12, 5)
@@ -204,8 +205,17 @@ body += bytes(224 - 1 - len(body)) + bytes([chk])
 open(path, "wb").write(body + hashlib.sha256(body).digest())
 PY
 }
-# Prints an /api/info answer: info_json <project> <version>.
-info_json() { printf '{"project":"%s","version":"%s","build":"%s","running":"app0"}' "$1" "$2" "$BUILD"; }
+# ELF SHA-256 that mkimage writes into every fake image, as /api/info elf_sha256 reports it.
+ELF_SHA=$(python3 -c 'print(bytes(range(1, 33)).hex())')
+# Prints an /api/info answer: info_json <project> <version> [elf_sha256] [build]. Without a hash, the answer is that of
+# firmware older than the elf_sha256 member.
+info_json() {
+    if [ -n "${3:-}" ]; then
+        printf '{"project":"%s","version":"%s","build":"%s","elf_sha256":"%s","running":"app0"}' "$1" "$2" "${4:-$BUILD}" "$3"
+    else
+        printf '{"project":"%s","version":"%s","build":"%s","running":"app0"}' "$1" "$2" "$BUILD"
+    fi
+}
 # Writes an ESP32 app image with a valid header, one segment, checksum, and appended SHA-256, plus the
 # esp_app_desc_t fields the Jetpack install script checks.
 # jetimage <file> <project> <version> <chip id> <minimum revision> <size in bytes>
@@ -428,6 +438,13 @@ t_lacks "ota does not upload to that device" "$LOG" "-X POST"
 reset; export STUB_INFO_BEFORE="$(info_json beta_fw 1.0.0)" STUB_INFO_AFTER="$(info_json beta_fw 2.0.0)" STUB_OTA_CODE=500
 run / "$S/tools/ota.sh" beta; t_rc "ota reports an upload error" 1
 t_eq "ota sends one upload before the error" "$(grep -c -- '-X POST' "$STUB_LOG")" "1"
+# Contract: when the device reports elf_sha256, ota.sh confirms the install by that hash alone. Defect: a confirmation by
+# version and build only, which reports success while the old image still runs, because a rebuild without a reconfigure
+# keeps the build time (observed 2026-12 on the owner's PWR). Gap: the firmware side of elf_sha256 needs a device.
+reset; export STUB_INFO_BEFORE="$(info_json beta_fw 2.0.0 aa"${ELF_SHA:2}")" STUB_INFO_AFTER="$(info_json beta_fw 2.0.0 aa"${ELF_SHA:2}")"
+run / "$S/tools/ota.sh" beta; t_rc "ota refuses an install whose ELF hash differs at the same version and build" 1
+reset; export STUB_INFO_BEFORE="$(info_json beta_fw 1.0.0 aa"${ELF_SHA:2}")" STUB_INFO_AFTER="$(info_json beta_fw 2.0.0 "$ELF_SHA" "Dec 1 2026 08:00:00")"
+run / "$S/tools/ota.sh" beta; t_rc "ota confirms an install by its ELF hash, not its build time" 0
 
 # ---- 7. root dispatchers --------------------------------------------------------------------------------------------------
 # Contract: each root dispatcher runs <repo>/products/<slug>/tools/<script>.sh, forwards the default or explicit host,

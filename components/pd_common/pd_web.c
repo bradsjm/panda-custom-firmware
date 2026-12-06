@@ -685,6 +685,8 @@ static esp_err_t handle_info(httpd_req_t *req)
     char build[34] = "";
     /* Running ESP-IDF version, terminated. */
     char idf[33] = "";
+    /* SHA-256 of the running app ELF as 64 hex digits, terminated. It changes with every code change, unlike build. */
+    char elf_sha256[65] = "";
     /* Inactive project name, terminated. */
     char inactive_project[33] = "";
     /* Inactive version, terminated. */
@@ -702,6 +704,10 @@ static esp_err_t handle_info(httpd_req_t *req)
         snprintf(project, sizeof(project), "%.32s", desc->project_name);
         snprintf(build, sizeof(build), "%.16s %.16s", desc->date, desc->time);
         snprintf(idf, sizeof(idf), "%.32s", desc->idf_ver);
+        /* All 32 bytes; esp_app_get_elf_sha256() stops at CONFIG_APP_RETRIEVE_LEN_ELF_SHA, 9 digits by default. */
+        for (size_t i = 0; i < sizeof(desc->app_elf_sha256); i++) {
+            snprintf(elf_sha256 + 2 * i, 3, "%02x", desc->app_elf_sha256[i]);
+        }
     }
     inactive_valid = inactive_app(&inactive, &inactive_desc);
     if (inactive_valid) {
@@ -719,6 +725,7 @@ static esp_err_t handle_info(httpd_req_t *req)
     add_string(root, "project", project);
     add_string(root, "build", build);
     add_string(root, "idf", idf);
+    add_string(root, "elf_sha256", elf_sha256);
     add_string(root, "mac", pd_net_mac_id());
 #ifdef CONFIG_IDF_TARGET
     add_string(root, "chip", CONFIG_IDF_TARGET);

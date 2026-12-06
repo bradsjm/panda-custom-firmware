@@ -1884,7 +1884,7 @@ class PowerMock(CoreMock):
     def info(self) -> dict:
         """Returns the /api/info document: the core members, no light members, and the power features."""
         return {"product": PRODUCTS["pwr"]["name"], "version": self.version, "project": PRODUCTS["pwr"]["project"], "build": self.build,
-                "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C2 rev 2.0", "running": "app0", "safe_mode": self.safe_mode,
+                "idf": "v5.5.5", "elf_sha256": "0" * 64, "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C2 rev 2.0", "running": "app0", "safe_mode": self.safe_mode,
                 "inactive": {"label": "app1", "project": "panda_pwr", "version": "V1.0.0", "valid": True, "is_stock": True},
                 "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "features": dict(PRODUCTS["pwr"]["features"])}
 
@@ -2534,7 +2534,7 @@ class HeaterMock(CoreMock):
     def info(self) -> dict:
         """Returns the /api/info document of the heater firmware."""
         return {"product": PRODUCTS["breath"]["name"], "version": self.version, "project": PRODUCTS["breath"]["project"],
-                "build": self.build, "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4", "running": "app1",
+                "build": self.build, "idf": "v5.5.5", "elf_sha256": "0" * 64, "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4", "running": "app1",
                 "safe_mode": False,
                 "inactive": {"label": "app0", "project": "panda_breath", "version": "V1.0.4", "valid": True, "is_stock": True},
                 "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "features": dict(PRODUCTS["breath"]["features"]),
@@ -2915,7 +2915,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"product": PRODUCT["name"], "version": MOCK.version, "project": PRODUCT["project"],
                                             "features": PRODUCT["features"], "effects": PRODUCT["effects"],
                                             "logo_effects": PRODUCT["logo_effects"], "logo_count": PRODUCT["logo_count"],
-                                            "build": MOCK.build, "idf": "v5.5.5", "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4",
+                                            "build": MOCK.build, "idf": "v5.5.5", "elf_sha256": "0" * 64, "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4",
                                             "running": "app0", "safe_mode": False, "inactive": {"label": "app1", "project": "panda_status", "version": "V2.0.0",
                                                                             "valid": True, "is_stock": True},
                                             "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}})

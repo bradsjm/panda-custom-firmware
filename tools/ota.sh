@@ -25,6 +25,8 @@ IMAGE="$HERE/dist/$PRODUCT/$PROJECT.bin"
 # before any network request. The fields are tab-separated because the build date contains spaces.
 HEADER=$(python3 "$HERE/tools/image_check.py" "$IMAGE" "$PRODUCT") || { echo "$HEADER"; exit 1; }
 IFS=$'\t' read -r IMG_SIZE IMG_PROJECT IMG_VERSION IMG_BUILD <<<"$HEADER"
+# ELF SHA-256 of the image as /api/info elf_sha256 reports it: esp_app_desc_t app_elf_sha256 at file offset 0xB0.
+IMG_SHA=$(python3 -c 'import sys; print(open(sys.argv[1], "rb").read(0xD0)[0xB0:].hex())' "$IMAGE")
 echo "image:  $IMG_PROJECT $IMG_VERSION, built $IMG_BUILD ($IMG_SIZE bytes)"
 # The image must belong to the selected product. The image version need not equal the CMake version.
 if [ "$IMG_PROJECT" != "$PROJECT" ]; then
@@ -52,17 +54,23 @@ if [ "$(tail -n1 <<<"$RESPONSE")" != "200" ]; then
 fi
 echo "upload accepted, waiting for the restart ..."
 
-# HTTP 200 does not prove the install: wait until /api/info reports the uploaded version and build.
+# HTTP 200 does not prove the install: wait until /api/info reports the uploaded image. The ELF SHA-256 identifies it
+# exactly; the build time stays the same across rebuilds without a reconfigure. Firmware that does not report
+# elf_sha256 yet is confirmed by version and build.
 # Last /api/info answer, kept for the failure message.
 LAST="no answer"
 for _ in $(seq 1 30); do
     sleep 3
     INFO=$(curl -fsS -m 5 "http://$HOST/api/info" 2>/dev/null) || continue
     LAST="$(json_field version <<<"$INFO") built $(json_field build <<<"$INFO") on $(json_field running <<<"$INFO")"
-    if [ "$(json_field version <<<"$INFO")" = "$IMG_VERSION" ] && [ "$(json_field build <<<"$INFO")" = "$IMG_BUILD" ]; then
+    # ELF SHA-256 that the device reports, empty on older firmware.
+    DEV_SHA=$(json_field elf_sha256 <<<"$INFO")
+    if { [ -n "$DEV_SHA" ] && [ "$DEV_SHA" = "$IMG_SHA" ]; } ||
+       { [ -z "$DEV_SHA" ] && [ "$(json_field version <<<"$INFO")" = "$IMG_VERSION" ] &&
+         [ "$(json_field build <<<"$INFO")" = "$IMG_BUILD" ]; }; then
         echo "running: $IMG_PROJECT $LAST"
         exit 0
     fi
 done
-echo "ERROR: the device did not report $IMG_VERSION ($IMG_BUILD) within 90 s. Last answer: $LAST"
+echo "ERROR: the device did not report $IMG_VERSION ($IMG_BUILD, ELF ${IMG_SHA:0:12}) within 90 s. Last answer: $LAST"
 exit 1
