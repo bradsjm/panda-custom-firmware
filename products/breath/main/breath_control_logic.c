@@ -488,6 +488,53 @@ void breath_owner_drying_stop(breath_owner_state_t *state)
     }
 }
 
+void breath_owner_state_record(const breath_owner_state_t *state, uint64_t now_us, breath_state_record_t *out)
+{
+    uint64_t left_us; /* Drying time left in microseconds. */
+
+    if (state == NULL || out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->selected = state->selected;
+    out->enabled = state->enabled;
+    if (!state->policy.dry_running || state->selected != BREATH_MODE_DRY || !state->enabled ||
+        state->policy.dry_end_us <= now_us) {
+        return;
+    }
+    left_us = state->policy.dry_end_us - now_us;
+    if (left_us < 1000000u) {
+        return; /* The policy ends the timer on the next pass. */
+    }
+    out->dry_running = true;
+    out->dry_left_s = (uint32_t)(left_us / 1000000u);
+    out->dry_total_s = (uint32_t)((state->policy.dry_end_us - state->policy.dry_start_us) / 1000000u);
+}
+
+void breath_owner_restore(breath_owner_state_t *state, const breath_state_record_t *record, uint64_t now_us)
+{
+    uint64_t done_us; /* Drying time that ran before the restart. */
+
+    if (state == NULL || record == NULL) {
+        return;
+    }
+    state->selected = record->selected;
+    state->enabled = record->enabled;
+    if (!record->enabled) {
+        state->op = BREATH_OP_OFF;
+        state->reason = BREATH_REASON_USER;
+        return;
+    }
+    if (record->dry_running && record->selected == BREATH_MODE_DRY) {
+        done_us = (uint64_t)(record->dry_total_s - record->dry_left_s) * 1000000ull;
+        state->policy.dry_running = true;
+        state->policy.dry_end_us = now_us + (uint64_t)record->dry_left_s * 1000000ull;
+        /* The start can lie before the boot. Only dry_end_us - dry_start_us is read, and the unsigned difference stays
+         * the saved duration across the wrap. */
+        state->policy.dry_start_us = now_us - done_us;
+    }
+}
+
 breath_result_t breath_owner_batch_check(breath_owner_state_t *state, breath_owner_state_t *scratch,
                                          const breath_request_t *requests, size_t count,
                                          const breath_settings_t *settings, uint64_t now_us)
@@ -862,8 +909,11 @@ void breath_owner_project(const breath_owner_state_t *state, const breath_projec
         out->purge_left_s = (uint32_t)((state->policy.purge_end_us - now_us) / 1000000u);
     }
     if (state->postrun_active) {
+        uint64_t elapsed_us = now_us - state->postrun_start_us; /* Postrun time that already ran. */
+        uint64_t left_us = elapsed_us < BREATH_BLOWER_POSTRUN_US ? BREATH_BLOWER_POSTRUN_US - elapsed_us : 0u; /* Rest. */
+
         out->have_cool = true;
-        out->cool_s = (uint32_t)((now_us - state->postrun_start_us) / 1000000u);
+        out->cool_left_s = (uint32_t)((left_us + 999999u) / 1000000u); /* Rounded up: 0 only at the end. */
     }
     snprintf(out->material.name, sizeof(out->material.name), "%s", state->inputs.printer.material);
     out->material.cls = state->policy_out.cls_valid ? state->policy_out.cls : BREATH_CLASS_OTHER;

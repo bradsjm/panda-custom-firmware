@@ -179,7 +179,7 @@ bool breath_native_heater_json(cJSON *root, const breath_settings_t *settings, c
     ok = ok && add_int_or_null(dry, "total_s", snap->dry.have_total, snap->dry.total_s);
 
     ok = ok && add_int_or_null(node, "purge_left_s", snap->have_purge_left, snap->purge_left_s);
-    ok = ok && add_int_or_null(node, "cool_s", snap->have_cool, snap->cool_s);
+    ok = ok && add_int_or_null(node, "cool_left_s", snap->have_cool, snap->cool_left_s);
 
     material = ok ? cJSON_AddObjectToObject(node, "material") : NULL;
     if (material == NULL) {

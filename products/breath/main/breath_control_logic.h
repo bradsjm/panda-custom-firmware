@@ -16,6 +16,7 @@
 #include "breath_types.h"
 #include "breath_policy.h"
 #include "breath_panel_logic.h"
+#include "breath_persist.h"
 #include "breath_safety.h"
 #include "breath_thermostat.h"
 
@@ -193,7 +194,7 @@ bool breath_lease_renew(breath_heater_lease_t *lease, uint64_t now_us, uint64_t 
 bool breath_lease_expired(const breath_heater_lease_t *lease, uint64_t now_us);
 /** Clears a lease without changing its renewal count. */
 void breath_lease_cancel(breath_heater_lease_t *lease);
-/** Initializes the owner in Auto, enabled, with no latch and no heat. */
+/** Initializes the owner in Auto, enabled, with no latch and no heat. breath_owner_restore then applies a saved state. */
 void breath_owner_init(breath_owner_state_t *state, uint64_t now_us);
 /**
  * Selects a mode and enabled state. The enable value of the request is honored: a request with enabled false
@@ -217,6 +218,17 @@ void breath_owner_set_enabled(breath_owner_state_t *state, bool enabled, bool re
 bool breath_owner_drying_start(breath_owner_state_t *state, uint8_t hours, uint64_t now_us);
 /** Stops the drying timer without touching the selected mode. */
 void breath_owner_drying_stop(breath_owner_state_t *state);
+/**
+ * Fills the operating state that a restart keeps: the selected mode, the on or off state, and a running drying timer
+ * with whole seconds left and its duration. A timer with less than one second left is reported as not running.
+ */
+void breath_owner_state_record(const breath_owner_state_t *state, uint64_t now_us, breath_state_record_t *out);
+/**
+ * Applies a saved operating state after breath_owner_init at boot. It sets the selected mode and the on or off state,
+ * and resumes a running drying timer with its saved time left and duration. It never latches or clears a fault: the
+ * safety checks of the first pass decide again. The caller passes only a record that breath_state_decode accepted.
+ */
+void breath_owner_restore(breath_owner_state_t *state, const breath_state_record_t *record, uint64_t now_us);
 /**
  * Checks a whole change against a copy of the owner state. scratch receives *state with settings copied into
  * inputs.settings, and then every request applies to scratch in order. A refused request returns its status and

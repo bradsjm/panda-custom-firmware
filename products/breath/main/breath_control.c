@@ -6,7 +6,8 @@
  * Panda Breath output owner. The task owns the pure state machine, the request queue, the completion slots, the
  * 20 ms sample loop, the snapshot view, and the task-watchdog subscription. It applies effects GPIO first and
  * publishes only after the GPIO calls. The OTA hook bumps the kill generation and drives the heater and LEDs low
- * before it waits for the owner.
+ * before it waits for the owner. At start it restores the saved operating state; a low-priority saver task writes
+ * each new operating state, so the owner never waits for flash.
  * Owner: Breath product. Contract: contract.md sections 6.1, 6.4, 6.5, 6.6, 7.2, and 10 slice 3.
  */
 #include "breath_control.h"
@@ -55,6 +56,10 @@ static const char *TAG = "breath_ctl";
 #define START_WAIT_MS 1000
 /** Largest number of queued requests that the owner executes in one pass. */
 #define REQUESTS_PER_PASS 4
+/** State saver stack in bytes: one NVS blob write of the 15-byte record and one warning log line. */
+#define SAVER_STACK 3072
+/** State saver priority: below the owner, so the owner preempts the NVS work outside the flash calls. */
+#define SAVER_PRIORITY 2
 
 /** Snapshot of the owner data that the HTTP task copies. */
 typedef struct {
@@ -127,6 +132,14 @@ static uint64_t s_last_sample_us;
 static uint64_t s_sample_valid_until_us;
 /** Hotspot state: true while the hotspot runs, refreshed once per second. Owner task only. */
 static bool s_ap_on;
+/** Operating state that the owner last handed to the saver, or restored at boot. Owner task only. */
+static breath_state_record_t s_state_saved;
+/** Uptime second of the latest hand-off to the saver. Owner task only. */
+static uint64_t s_state_attempt_s;
+/** Operating state that waits for the saver. Guarded by s_view_lock. */
+static breath_state_record_t s_state_pending;
+/** State saver task, or NULL when it could not start. Set once by breath_control_start(). */
+static TaskHandle_t s_saver_task;
 
 /** Appends one newest-first RAM entry when the owner fault sequence advanced. Owner task only. */
 static void update_fault_history(uint64_t now_us)
@@ -247,7 +260,47 @@ static void filter_checkpoint(uint32_t second)
     }
 }
 
-/** Pushes one graph point and commits the due filter record. Owner task only. */
+/**
+ * Hands the operating state to the saver when breath_state_save_due() says so. The owner never waits for flash: the
+ * saver writes the latest record, and a newer hand-off before the write replaces it. Owner task only.
+ */
+static void state_checkpoint(uint64_t now_us, uint32_t second)
+{
+    breath_state_record_t current; /* Operating state after this pass. */
+
+    breath_owner_state_record(&s_owner, now_us, &current);
+    if (s_saver_task == NULL ||
+        !breath_state_save_due(&s_state_saved, &current, s_inputs.ota_active, second, s_state_attempt_s)) {
+        return;
+    }
+    (void)xSemaphoreTake(s_view_lock, portMAX_DELAY);
+    s_state_pending = current;
+    (void)xSemaphoreGive(s_view_lock);
+    s_state_saved = current;
+    s_state_attempt_s = second;
+    (void)xTaskNotifyGive(s_saver_task);
+}
+
+/** Writes the pending operating state after each hand-off. A failed write waits for the next hand-off. */
+static void saver_task(void *argument)
+{
+    breath_state_record_t record; /* Copy of the pending record. */
+    esp_err_t err;                /* Save outcome. */
+
+    (void)argument;
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        (void)xSemaphoreTake(s_view_lock, portMAX_DELAY);
+        record = s_state_pending;
+        (void)xSemaphoreGive(s_view_lock);
+        err = breath_store_save_state(&record);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "operating state not saved: %s", esp_err_to_name(err));
+        }
+    }
+}
+
+/** Pushes one graph point, commits the due filter record, and hands off the due operating state. Owner task only. */
 static void history_and_store(uint64_t now_us)
 {
     uint32_t second = (uint32_t)(now_us / 1000000u); /* Whole seconds of uptime. */
@@ -271,6 +324,7 @@ static void history_and_store(uint64_t now_us)
     s_last_point = point;
     breath_filter_tracker_account(&s_filter, s_owner.blower_cmd, elapsed);
     filter_checkpoint(second);
+    state_checkpoint(now_us, second);
     /* The hotspot state is a once-per-second input for the Dry LED. */
     pd_net_status(&net);
     s_ap_on = net.ap_on;
@@ -630,12 +684,29 @@ esp_err_t breath_control_start(void)
             ESP_LOGW(TAG, "filter usage unknown: %s", esp_err_to_name(store_error));
         }
         breath_filter_tracker_init(&s_filter, status, &record);
+        {
+            breath_state_record_t saved; /* Operating state of the previous boot. */
+
+            store_error = breath_store_load_state(&saved);
+            if (store_error == ESP_OK) {
+                breath_owner_restore(&s_owner, &saved, now);
+            } else if (store_error != ESP_ERR_NVS_NOT_FOUND) {
+                ESP_LOGW(TAG, "saved operating state not readable, starting in Auto: %s", esp_err_to_name(store_error));
+            }
+            breath_owner_state_record(&s_owner, now, &s_state_saved);
+            s_state_attempt_s = now / 1000000u;
+        }
         /* Faults are RAM only: the history of this boot starts empty and no latch key is read or written. */
         memset(&s_faults, 0, sizeof(s_faults));
         s_faults.version = BREATH_RECORD_VERSION;
     }
     breath_hub_init(&s_hub);
     breath_hub_set_kill_generation(&s_hub, breath_outputs_kill_generation());
+    if (xTaskCreate(saver_task, "breath_save", SAVER_STACK, NULL, SAVER_PRIORITY, &s_saver_task) != pdPASS) {
+        /* The heater still runs; only the restart keeps no new state. */
+        ESP_LOGE(TAG, "cannot create the state saver task: state changes are not saved");
+        s_saver_task = NULL;
+    }
     if (xTaskCreate(owner_task, "breath_ctl", OWNER_STACK, NULL, OWNER_PRIORITY, &s_task) != pdPASS) {
         ESP_LOGE(TAG, "cannot create the output owner task");
         s_task = NULL;

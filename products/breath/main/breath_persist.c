@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure record codec and filter accounting rules of the Breath heater. The filter record has an explicit
- * little-endian layout with a schema version and a CRC-32, never a padded C struct. The fault list is RAM only and
- * is not encoded here. The checkpoint and reset rules decide when the owner may write; the synchronous adapter in
- * breath_store.c performs the NVS call.
+ * Pure record codecs, filter accounting rules, and the operating-state save rule of the Breath heater. The filter and
+ * operating-state records have an explicit little-endian layout with a schema version and a CRC-32, never a padded C
+ * struct. The fault list is RAM only and is not encoded here. The checkpoint, reset, and save rules decide when the
+ * owner may write; the synchronous adapter in breath_store.c performs the NVS call.
  * Owner: Breath product, Slice D. Contract: system contract 7.2 and 10.2.
  */
 #include <string.h>
@@ -15,6 +15,12 @@
 
 /** Bytes of the filter record: version, generation, lifetime, baseline, checksum. */
 #define FILTER_LEN 25
+/** Bytes of the operating-state record: version, mode, flags, drying left, drying total, checksum. */
+#define STATE_LEN 15
+/** Flag bit of the operating-state record: the unit is on. */
+#define STATE_FLAG_ENABLED 0x01u
+/** Flag bit of the operating-state record: the drying timer runs. */
+#define STATE_FLAG_DRY 0x02u
 /** Bytes of the checksum that ends the record. */
 #define CRC_LEN 4
 
@@ -123,6 +129,77 @@ breath_decode_t breath_filter_decode(const uint8_t *buf, size_t len, breath_filt
     out.used_s = used_seconds(&out);
     *record = out;
     return BREATH_DECODE_OK;
+}
+
+size_t breath_state_encode(const breath_state_record_t *record, uint8_t *buf, size_t cap)
+{
+    if (record == NULL || buf == NULL || cap < STATE_LEN) {
+        return 0;
+    }
+    buf[0] = BREATH_STATE_RECORD_VERSION;
+    buf[1] = (uint8_t)record->selected;
+    buf[2] = (uint8_t)((record->enabled ? STATE_FLAG_ENABLED : 0u) | (record->dry_running ? STATE_FLAG_DRY : 0u));
+    put_u32(buf + 3, record->dry_left_s);
+    put_u32(buf + 7, record->dry_total_s);
+    put_crc(buf, STATE_LEN - CRC_LEN);
+    return STATE_LEN;
+}
+
+breath_decode_t breath_state_decode(const uint8_t *buf, size_t len, breath_state_record_t *record)
+{
+    breath_state_record_t out; /**< Record under construction. */
+    uint8_t flags;             /**< Flag byte. */
+
+    if (buf == NULL || record == NULL || len == 0) {
+        return BREATH_DECODE_ABSENT;
+    }
+    if (len != STATE_LEN) {
+        return BREATH_DECODE_BAD_LENGTH;
+    }
+    if (buf[0] != BREATH_STATE_RECORD_VERSION) {
+        return BREATH_DECODE_BAD_VERSION;
+    }
+    if (get_u32(buf + STATE_LEN - CRC_LEN) != crc32_bytes(buf, STATE_LEN - CRC_LEN)) {
+        return BREATH_DECODE_BAD_CHECKSUM;
+    }
+    flags = buf[2];
+    if (buf[1] != BREATH_MODE_AUTO && buf[1] != BREATH_MODE_ON && buf[1] != BREATH_MODE_DRY) {
+        return BREATH_DECODE_BAD_VALUE;
+    }
+    if ((flags & (uint8_t)~(STATE_FLAG_ENABLED | STATE_FLAG_DRY)) != 0u) {
+        return BREATH_DECODE_BAD_VALUE;
+    }
+    memset(&out, 0, sizeof(out));
+    out.selected = (breath_mode_t)buf[1];
+    out.enabled = (flags & STATE_FLAG_ENABLED) != 0u;
+    out.dry_running = (flags & STATE_FLAG_DRY) != 0u;
+    out.dry_left_s = get_u32(buf + 3);
+    out.dry_total_s = get_u32(buf + 7);
+    if (out.dry_running) {
+        /* A running timer exists only in Dry with the unit on, and its time left fits in its duration. */
+        if (out.selected != BREATH_MODE_DRY || !out.enabled || out.dry_left_s == 0u ||
+            out.dry_left_s > out.dry_total_s || out.dry_total_s > (uint32_t)BREATH_DRY_CUSTOM_MAX_H * 3600u) {
+            return BREATH_DECODE_BAD_VALUE;
+        }
+    } else if (out.dry_left_s != 0u || out.dry_total_s != 0u) {
+        return BREATH_DECODE_BAD_VALUE;
+    }
+    *record = out;
+    return BREATH_DECODE_OK;
+}
+
+bool breath_state_save_due(const breath_state_record_t *saved, const breath_state_record_t *current, bool ota_active,
+                           uint64_t now_s, uint64_t last_attempt_s)
+{
+    if (saved == NULL || current == NULL || ota_active) {
+        return false;
+    }
+    if (saved->selected != current->selected || saved->enabled != current->enabled ||
+        saved->dry_running != current->dry_running || saved->dry_total_s != current->dry_total_s) {
+        return true;
+    }
+    /* Unsigned subtraction gives the elapsed seconds across a 64-bit wrap without overflow. */
+    return current->dry_running && (uint64_t)(now_s - last_attempt_s) >= BREATH_STATE_DRY_SAVE_S;
 }
 
 bool breath_filter_commit_due(uint64_t now_s, uint64_t last_commit_s)

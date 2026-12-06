@@ -143,15 +143,17 @@ static void test_material_policy(void)
     CHECK(out.cls == BREATH_CLASS_ABS);
     CHECK(out.cls_valid);
     CHECK(out.cls_target_c == 45);
-    s.target_c = 35; /* The shared target caps the class target. */
+    /* Contract: Auto heats to the configured material target only; the On target does not limit it. Defect: a lower
+     * On target silently lowered Auto heat, or an On target of 0 stopped Auto heat. Why no stronger test: the
+     * policy is the only place that chooses the Auto target. */
+    s.target_c = 35;
     breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
-    CHECK(out.target_c == 35);
-    CHECK(out.cls_target_c == 35);
-    s.target_c = 0; /* Zero disables heat but keeps filtration. */
+    CHECK(out.demand == BREATH_DEMAND_HEAT && out.target_c == 45);
+    CHECK(out.cls_target_c == 45);
+    s.target_c = 0;
     p.job_gen++;
     breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
-    CHECK(out.demand == BREATH_DEMAND_FILTER);
-    CHECK(out.reason == BREATH_REASON_TARGET_ZERO);
+    CHECK(out.demand == BREATH_DEMAND_HEAT && out.target_c == 45);
     p.meta = BREATH_META_MISSING;
     s.target_c = 55;
     breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);

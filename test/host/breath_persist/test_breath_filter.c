@@ -6,8 +6,8 @@
  * Host tests for the synchronous filter store (products/breath/main/breath_store.c) and the filter rules of
  * products/breath/main/breath_persist.c, over the in-memory NVS stub.
  *
- * Contract under test: system contract 7.2 and section 11 Slice D. The filter record is the only persisted heater
- * record: namespace "breath", key "filter", 25 bytes. A missing key is zero usage; any other read or decode error
+ * Contract under test: system contract 7.2 and section 11 Slice D. The filter record is namespace "breath", key
+ * "filter", 25 bytes; the operating-state record has its own key and suite (test_breath_state.c). A missing key is zero usage; any other read or decode error
  * is unknown usage with persist_ok false. Usage is counted in owner RAM and checkpointed only while the blower and
  * the heater are off and the postrun finished, at most once per 900 s. A failed save keeps the record dirty and
  * waits another interval. Filter reset is admitted only when the outputs are idle, and a reset whose save fails

@@ -38,6 +38,11 @@ mains cut-off described in [`install/INSTALL.md`](install/INSTALL.md) when you w
 - Unknown and duplicate members, and wrong member types, are refused before any side effect.
 - The settings codec is the only range validator. A command parser checks only the type and the enum word.
 - Faults are RAM only. A restart clears the latch and the fault list.
+- A restart keeps the operating state: `selected`, `enabled`, and a running drying timer. The owner saves it in NVS
+  namespace `breath`, key `state`, within 1 s of a change from any source (web, Home Assistant, stock `/ws`, panel
+  keys), and saves the drying time left every 600 s. It saves nothing while an update runs, so the restart after an
+  update restores the state from before it. A failed update leaves the unit Off, as before, and that Off is saved like
+  any other state, so a later restart does not turn the unit on. A missing or unreadable record starts in Auto, enabled.
 
 ## HTTP endpoints
 
@@ -98,7 +103,7 @@ record; every runtime value comes from the one applied owner snapshot.
     "element": {"c": 66.0, "raw_c": 66.4, "valid": true, "age_ms": 40, "fault": null},
     "heater_on": true, "blower_on": true,
     "dry": {"preset": "pla", "target_c": 55, "hours": 12, "running": false, "left_s": null, "total_s": null},
-    "purge_left_s": null, "cool_s": null,
+    "purge_left_s": null, "cool_left_s": null,
     "material": {"name": "ABS", "cls": "abs", "heat": true, "cls_target_c": 45,
                  "job": ["abs"], "job_lock": false, "meta": "ok"},
     "filter": {"used_h": 12.4, "left_h": 287.6, "life_h": 300, "due": false, "persist_ok": true},
@@ -132,15 +137,15 @@ record; every runtime value comes from the one applied owner snapshot.
 | Member | Type | Rule |
 |---|---|---|
 | `mode` | string | `auto`, `on`, `dry`, `off`. `off` while disabled. |
-| `selected` | string | `auto`, `on`, or `dry`, kept in RAM while off. |
-| `enabled` | boolean | Operator enabled state. Not persisted. |
+| `selected` | string | `auto`, `on`, or `dry`, kept while off and across a restart. |
+| `enabled` | boolean | Operator enabled state, kept across a restart. |
 | `op` | string | One operating state code, table below. |
 | `reason` | string | One reason code, table below. |
 | `inhibit` | string or null | First inhibit code, table below. |
 | `target.eff_c` | number or null | Effective target in °C. |
 | `target.src` | string | `shared`, `class`, `dry`, or `none`. |
-| `target.shared_c` | number | The shared target from settings. |
-| `target.class_c` | number or null | Class target from the policy. |
+| `target.shared_c` | number | The On target from settings (`heater.target_c`). Auto does not use it. |
+| `target.class_c` | number or null | The configured target of the active material class. |
 | `chamber`, `element` | object | `c` calibrated °C, `raw_c` unadjusted °C, `valid`, `age_ms`, `fault` (`open`, `short`, `adc`, `bound`, or null). |
 | `heater_on`, `blower_on` | boolean | Applied output, not requested output. |
 | `dry.preset` | string | `pla`, `petg`, or `custom` from settings. |
@@ -149,10 +154,10 @@ record; every runtime value comes from the one applied owner snapshot.
 | `dry.running` | boolean | The drying timer runs. |
 | `dry.left_s`, `dry.total_s` | number or null | Seconds left and total duration. |
 | `purge_left_s` | number or null | Purge seconds left. |
-| `cool_s` | number or null | Cooldown seconds elapsed. |
+| `cool_left_s` | number or null | Seconds until the fixed 60 s cooldown fan run after a heater stop ends. Null when no cooldown runs. |
 | `material.name` | string | Resolved material, empty when unknown. |
 | `material.cls` | string | One material class code, table below. |
-| `material.heat`, `material.cls_target_c` | boolean, number | Class policy. |
+| `material.heat`, `material.cls_target_c` | boolean, number | Heat switch and configured target of the active class. Auto heats to the lowest class target seen in the job. |
 | `material.job` | array of strings | Classes observed in this job. |
 | `material.job_lock` | boolean | A filter-only class was seen in this job. |
 | `material.meta` | string | `ok`, `missing`, `unconfirmed`, `old_relay`, or `unknown`. |
@@ -238,7 +243,7 @@ deadline.
 
 | Member | Type and range | Default |
 |---|---|---|
-| `heater.target_c` | integer 0-60 °C | 55 |
+| `heater.target_c` | integer 0-60 °C, the On target. Auto does not use it. | 55 |
 | `heater.filter_trig_c` | integer 0-120 °C | 30 |
 | `heater.heat_trig_c` | integer 0-120 °C | 70 |
 | `heater.dry.preset` | `pla`, `petg`, `custom` | `pla` |
@@ -255,8 +260,9 @@ without an error. A native patch that contains it is an unknown member and is re
 does not contain it.
 
 The shared `printer` section accepts the source `bambu` or `none` only. A patch with `source` `ha` or `ddp` is
-rejected. The heater record limit is 3072 bytes; the HTTP body limit stays 4096 bytes. Active mode, enable state,
-levels, timers, graph samples, and the material cache are never persisted.
+rejected. The heater record limit is 3072 bytes; the HTTP body limit stays 4096 bytes. The settings record does not
+hold the operating state (see Conventions). Output levels, the purge and cooldown timers, graph samples, and the
+material cache are never persisted.
 
 ## Graph history
 

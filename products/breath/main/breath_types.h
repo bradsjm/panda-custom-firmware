@@ -160,7 +160,7 @@ typedef struct {
 /** Public heater mode. Kept separate from the current operating state. */
 typedef enum {
     BREATH_MODE_AUTO = 0, /**< Auto mode: measured-bed triggers and material policy. */
-    BREATH_MODE_ON = 1,   /**< Forced On: regulates to the shared target. */
+    BREATH_MODE_ON = 1,   /**< Forced On: regulates to the On target. */
     BREATH_MODE_DRY = 2,  /**< Timed filament drying; the timer starts only with an explicit start. */
     BREATH_MODE_OFF = 3   /**< Operator off. The selected mode stays in RAM. */
 } breath_mode_t;
@@ -270,7 +270,7 @@ typedef enum {
     BREATH_REASON_OLD_RELAY,       /**< "old_relay": revision-3 sender has no material data. */
     BREATH_REASON_UNCONFIRMED,     /**< "unconfirmed": active material not confirmed. */
     BREATH_REASON_JOB_LOCK,        /**< "job_lock": filter-only class was seen in this job. */
-    BREATH_REASON_TARGET_ZERO,     /**< "target_zero": shared or effective target is zero. */
+    BREATH_REASON_TARGET_ZERO,     /**< "target_zero": the On target is zero. */
     BREATH_REASON_RISING,          /**< "rising": heating to target. */
     BREATH_REASON_PAUSE,           /**< "pause": printer paused. */
     BREATH_REASON_STALE,           /**< "stale": heater-critical data is stale. */
@@ -324,8 +324,8 @@ typedef enum {
 /** Source of the effective target. */
 typedef enum {
     BREATH_TARGET_NONE = 0, /**< "none": no target. */
-    BREATH_TARGET_SHARED,   /**< "shared": On uses the shared target. */
-    BREATH_TARGET_CLASS,    /**< "class": Auto caps the class target. */
+    BREATH_TARGET_SHARED,   /**< "shared": On uses the On target. */
+    BREATH_TARGET_CLASS,    /**< "class": Auto uses the lowest class target of the job. */
     BREATH_TARGET_DRY       /**< "dry": Dry preset or custom target. */
 } breath_target_source_t;
 
@@ -519,7 +519,7 @@ typedef struct {
 /** Heater settings, persisted in the core settings record (system contract 7.1). */
 typedef struct {
     uint16_t version;            /**< Heater settings schema version, 1. */
-    int8_t target_c;             /**< Shared target in degrees C, 0-60. */
+    int8_t target_c;             /**< On target in degrees C, 0-60. Auto does not use it. */
     int8_t filter_trig_c;        /**< Measured-bed filter trigger, 0-120. */
     int8_t heat_trig_c;          /**< Measured-bed heater trigger, 0-120. */
     breath_dry_settings_t dry;   /**< Drying preset and custom values. */
@@ -621,8 +621,8 @@ typedef struct {
     breath_dry_view_t dry;       /**< Drying state. */
     bool have_purge_left;        /**< purge_left_s holds a value. */
     uint32_t purge_left_s;       /**< Purge seconds left. */
-    bool have_cool;              /**< cool_s holds a value. */
-    uint32_t cool_s;             /**< Cooldown seconds elapsed. */
+    bool have_cool;              /**< cool_left_s holds a value. */
+    uint32_t cool_left_s;        /**< Seconds until the cooldown fan run ends, rounded up. */
     breath_material_view_t material; /**< Material and policy. */
     breath_filter_view_t filter; /**< Filter usage. */
     breath_fault_view_t fault;   /**< Fault latch. */

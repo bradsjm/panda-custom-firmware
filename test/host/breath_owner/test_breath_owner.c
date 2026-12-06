@@ -650,6 +650,69 @@ static void test_boot_auto_enabled_waits_for_print(void)
     CHECK(st.policy_out.target_c == 45);
 }
 
+/*
+ * Contract: a restart keeps the last operating state. breath_owner_state_record of the old owner, applied with
+ * breath_owner_restore to a freshly initialized owner, gives the same mode, the same on or off state, and the same
+ * drying time left and duration. A restored Off stays off through a live ABS print. Defect: a boot that always starts
+ * in Auto and on (an Off unit heats during the next print), a restore that loses the drying time or the duration, or a
+ * record that reports a timer with less than one second left. Why no stronger test: the persist suite checks only the
+ * bytes; this is the only test of the owner side of the restart.
+ */
+static void test_restart_keeps_state(void)
+{
+    breath_owner_state_t st;
+    breath_owner_state_t boot;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_state_record_t rec;
+    breath_effects_t fx;
+    breath_project_extra_t extra;
+    breath_snapshot_t snap;
+    bool heater = false;
+    bool blower = false;
+    uint64_t now = 1000000u;
+    unsigned i;
+
+    /* Off with On selected survives the restart and stays off through a live ABS print. */
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_ON, true, false, now);
+    breath_owner_set_enabled(&st, false, false, now);
+    breath_owner_state_record(&st, now, &rec);
+    CHECK(rec.selected == BREATH_MODE_ON && !rec.enabled && !rec.dry_running);
+    breath_owner_init(&boot, 300000u);
+    breath_owner_restore(&boot, &rec, 300000u);
+    add_abs_print(&in);
+    now = 300000u;
+    for (i = 0; i < 600u; i++) {
+        breath_owner_step(&boot, &in, now, &fx);
+        apply(&fx, &heater, &blower);
+        CHECK(!heater && !blower);
+        now += 20000u;
+    }
+    CHECK(boot.selected == BREATH_MODE_ON && !boot.enabled);
+
+    /* A 12 h drying run, one hour in, resumes with 11 h left of 12 h. */
+    now = 1000000u;
+    breath_owner_init(&st, now);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, now);
+    CHECK(breath_owner_drying_start(&st, 12u, now));
+    breath_owner_state_record(&st, now + 3600000000ull, &rec);
+    CHECK(rec.selected == BREATH_MODE_DRY && rec.enabled && rec.dry_running);
+    CHECK(rec.dry_left_s == 39600u && rec.dry_total_s == 43200u);
+    breath_owner_init(&boot, 300000u);
+    breath_owner_restore(&boot, &rec, 300000u);
+    memset(&extra, 0, sizeof(extra));
+    breath_owner_project(&boot, &extra, 300000u, &snap);
+    CHECK(snap.mode == BREATH_MODE_DRY && snap.dry.running);
+    CHECK(snap.dry.have_left && snap.dry.left_s == 39600u);
+    CHECK(snap.dry.have_total && snap.dry.total_s == 43200u);
+
+    /* Less than one second left is not a running timer; exactly one second is. */
+    breath_owner_state_record(&st, st.policy.dry_end_us - 999999u, &rec);
+    CHECK(!rec.dry_running && rec.dry_left_s == 0u && rec.dry_total_s == 0u);
+    breath_owner_state_record(&st, st.policy.dry_end_us - 1000000u, &rec);
+    CHECK(rec.dry_running && rec.dry_left_s == 1u);
+}
+
 /** The heater off at 2 s anchors a fixed 60 s postrun; temperatures never shorten it. */
 static void test_postrun_fixed_60s(void)
 {
@@ -1175,11 +1238,11 @@ static void test_owner_project(void)
     breath_owner_project(&st, &extra, now, &snap);
     CHECK(snap.have_purge_left && snap.purge_left_s == 214u);
 
-    /* An active postrun reports the elapsed cooldown. */
+    /* An active postrun reports the whole seconds left of the fixed 60 s fan run, rounded up: 17.5 s left is 18. */
     st.postrun_active = true;
-    st.postrun_start_us = now - 42000000u;
+    st.postrun_start_us = now - 42500000u;
     breath_owner_project(&st, &extra, now, &snap);
-    CHECK(snap.have_cool && snap.cool_s == 42u);
+    CHECK(snap.have_cool && snap.cool_left_s == 18u);
 }
 
 /*
@@ -1561,6 +1624,7 @@ int main(void)
     RUN(test_dry_start_idempotent);
     RUN(test_enable_keeps_mode);
     RUN(test_boot_auto_enabled_waits_for_print);
+    RUN(test_restart_keeps_state);
     RUN(test_postrun_fixed_60s);
     RUN(test_off_clears_ram_fault);
     RUN(test_new_enable_requires_new_prerun);

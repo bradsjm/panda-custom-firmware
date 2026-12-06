@@ -130,11 +130,11 @@
  * Thermostat and policy values (system contract 2, 3, and 7.1)
  * ---------------------------------------------------------------------------------------------- */
 
-/** Default shared target in degrees C. In On it is the chamber target; in Auto it caps the class target. Assumption. */
+/** Default On target in degrees C. Auto uses the class targets only. Assumption. */
 #define BREATH_TARGET_DEFAULT_C 55
-/** Lowest shared target in degrees C. Zero disables heating but permits filtration. Design value. */
+/** Lowest On target in degrees C. Zero runs On as filtration without heat. Design value. */
 #define BREATH_TARGET_MIN_C 0
-/** Highest shared target in degrees C. Design value. */
+/** Highest On target in degrees C. Design value. */
 #define BREATH_TARGET_MAX_C 60
 /** Default measured-bed filter trigger in degrees C. Design assumption, vendor default is not decoded. */
 #define BREATH_FILTER_TRIGGER_C 30

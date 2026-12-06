@@ -181,16 +181,15 @@ static bool trigger_held(float bed_c, int8_t trigger_c, bool was_on)
     return was_on && bed_c > (float)(trigger_c - BREATH_TRIGGER_HYSTERESIS_C);
 }
 
-/** Returns the effective class target: the smaller of the shared and class targets. */
-static int16_t class_cap(const breath_settings_t *settings, breath_material_class_t cls)
+/**
+ * Returns the Auto target of one class: the configured class target, or 0 when it is not positive. The On target
+ * (settings->target_c) does not limit Auto.
+ */
+static int16_t class_target(const breath_settings_t *settings, breath_material_class_t cls)
 {
-    int16_t shared = settings->target_c; /* Shared chamber target. */
     int16_t cls_target = settings->classes[cls].target_c; /* Selected class target. */
 
-    if (shared <= 0 || cls_target <= 0) {
-        return 0;
-    }
-    return shared < cls_target ? shared : cls_target;
+    return cls_target > 0 ? cls_target : 0;
 }
 
 /** Resets the job-scoped policy fields when the printer reports a new job. */
@@ -240,10 +239,10 @@ static int16_t job_target(const breath_settings_t *settings, const breath_policy
         return 0;
     }
     for (i = 0; i < state->job_class_count; i++) {
-        int16_t cap = class_cap(settings, state->job_classes[i]); /* Shared-and-class cap. */
+        int16_t cls_target = class_target(settings, state->job_classes[i]); /* Class target of this job class. */
 
-        if (cap > 0 && (target == 0 || cap < target)) {
-            target = cap;
+        if (cls_target > 0 && (target == 0 || cls_target < target)) {
+            target = cls_target;
         }
     }
     return target;
@@ -472,7 +471,7 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
         out->inhibit = BREATH_INHIBIT_CODE_NO_PRINTER;
         return out->op;
     }
-    /* The Auto target is the lowest class target observed in this job, capped by the shared target. */
+    /* The Auto target is the lowest class target observed in this job. */
     target = job_target(settings, state);
     hold = printer_hold(printer, state, out);
     if (hold) {
@@ -483,7 +482,7 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
     class_known = cls != BREATH_CLASS_OTHER;
     out->cls = cls;
     out->cls_valid = class_known;
-    out->cls_target_c = class_known ? class_cap(settings, cls) : 0;
+    out->cls_target_c = class_known ? class_target(settings, cls) : 0;
     if (!printer->job_active) {
         if (state->purge_armed && !state->purge_running && settings->purge_s > 0u) {
             state->purge_running = true;

@@ -28,6 +28,8 @@ The firmware:
 - Reads both thermistors, the reference-resistor strap, and the four panel buttons.
 - Runs Auto, On, and Dry modes with per-material temperatures, measured-bed activation temperatures, purge, and cooldown.
 - Tracks filter use, remaining life, and the replacement due flag. The filter baseline survives a restart.
+- Keeps the operating state across a restart: the selected mode, Off, and a running drying timer (saved every
+  10 minutes while it runs).
 - Follows a Bambu Lab printer directly or through a Panda relay, with the 60 s stale rule and heater-critical field
   checks.
 - Publishes the native state, the heater history, and the fault list. It controls the same state from the web UI,
@@ -59,7 +61,7 @@ across a restart. Faults are RAM only, and the Off path clears the latch.
 | `main/breath_panel_logic.c/.h` | Pure | Debounce, gestures, and the four LED states. |
 | `main/breath_history.c/.h` | Pure | One-second graph ring. |
 | `main/breath_native_json.c/.h` | Pure + cJSON | Native heater, printer, history, and fault documents. |
-| `main/breath_persist.c/.h` | Pure + NVS glue | Filter record, checksums, and retention. |
+| `main/breath_persist.c/.h` | Pure | Filter and operating-state records, checksums, and the save rules. |
 | `main/breath_store.c/.h` | ESP only | NVS record load and save. |
 | `main/breath_printer.c/.h` | Pure | Shared printer snapshot to the Breath view, and `breath_printer_bound`. |
 | `main/breath_settings.c/.h` | Pure + cJSON | Heater settings defaults, ranges, migration, patch, and document. |
@@ -114,7 +116,7 @@ bash test/host/breath_policy/run.sh     # mode, material, trigger, purge and dry
 bash test/host/breath_safety/run.sh     # sensor faults, detectors, and fault decisions
 bash test/host/breath_thermostat/run.sh # predicted switch-off, dwell and trend
 bash test/host/breath_panel/run.sh      # debounce, gestures, LED state priorities
-bash test/host/breath_persist/run.sh    # record codecs, checksums and retention rules
+bash test/host/breath_persist/run.sh    # record codecs, checksums, filter retention, and the operating-state save rule
 bash test/host/breath_settings/run.sh   # heater settings defaults, ranges, migration and diff
 bash test/host/heater_settings/run.sh   # third family, core-only settings, foreign-family rejection
 bash test/host/ota/run.sh               # OTA image head, C3 acceptance and wrong-chip rejection

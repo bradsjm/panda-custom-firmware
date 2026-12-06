@@ -123,7 +123,7 @@ static void fill_snapshot(void)
     g_snap.dry.target_c = 60;
     g_snap.dry.running = false;
     g_snap.have_cool = true;
-    g_snap.cool_s = 42;
+    g_snap.cool_left_s = 42;
     memcpy(g_snap.material.name, "PETG", 5);
     g_snap.material.cls = BREATH_CLASS_PETG;
     g_snap.material.heat = true;
@@ -216,7 +216,7 @@ static void test_heater_state_field_set(void)
 {
     static const char *const k_heater[] = {
         "mode", "selected", "enabled", "op", "reason", "inhibit", "target", "chamber", "element", "heater_on",
-        "blower_on", "dry", "purge_left_s", "cool_s", "material", "filter", "fault",
+        "blower_on", "dry", "purge_left_s", "cool_left_s", "material", "filter", "fault",
         "leds", "boot_id", "seq", "point",
     };
     static const char *const k_target[] = {"eff_c", "src", "shared_c", "class_c"};

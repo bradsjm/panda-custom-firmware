@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure record codec and filter accounting rules of the Breath heater (system contract 7.2). It encodes fields
- * explicitly, never a padded C struct, and never writes flash. The filter record is the only record this module
- * persists; the fault list is a RAM-only view of the current boot. The synchronous NVS adapter lives in breath_store.c.
+ * Pure record codecs, filter accounting rules, and the save rule of the operating state of the Breath heater (system
+ * contract 7.2). It encodes fields explicitly, never a padded C struct, and never writes flash. It defines two
+ * records: the filter usage and the operating state (mode, on or off, drying time). The fault list is a RAM-only view
+ * of the current boot. The synchronous NVS adapter lives in breath_store.c.
  * Owner: Breath product, Slice D. Contract: system contract 7.2 and 10.2.
  */
 #pragma once
@@ -50,6 +51,38 @@ typedef enum {
     BREATH_DECODE_BAD_VALUE    /**< A field is outside its range. */
 } breath_decode_t;
 
+/** Schema version of the operating-state record. */
+#define BREATH_STATE_RECORD_VERSION 1
+/** Largest encoded operating-state record in bytes. */
+#define BREATH_RECORD_STATE_MAX 32
+/** Shortest gap between two saves of the drying time left, in seconds. */
+#define BREATH_STATE_DRY_SAVE_S 600
+
+/**
+ * Operating state that a restart keeps: the selected mode, the on or off state, and a running drying timer. Faults,
+ * holds, the purge, and the cooldown are not part of it.
+ */
+typedef struct {
+    breath_mode_t selected; /**< Selected mode: BREATH_MODE_AUTO, BREATH_MODE_ON, or BREATH_MODE_DRY. */
+    bool enabled;           /**< The unit is on. False is Off. */
+    bool dry_running;       /**< The drying timer runs. Only with Dry selected and the unit on. */
+    uint32_t dry_left_s;    /**< Drying seconds left, 1 to dry_total_s while the timer runs, else 0. */
+    uint32_t dry_total_s;   /**< Drying duration in seconds, at most 99 h while the timer runs, else 0. */
+} breath_state_record_t;
+
+/** Encodes the operating-state record into buf. Returns the length, or 0 when cap is too small. */
+size_t breath_state_encode(const breath_state_record_t *record, uint8_t *buf, size_t cap);
+/** Decodes the operating-state record. A field outside its range or a combination the owner cannot reach is BAD_VALUE. */
+breath_decode_t breath_state_decode(const uint8_t *buf, size_t len, breath_state_record_t *record);
+/**
+ * Returns true when the owner must save the operating state at now_s. A change of the mode, the on or off state, the
+ * drying flag, or the drying duration is due at once. A running drying timer is due again BREATH_STATE_DRY_SAVE_S after the last attempt, so a
+ * power loss repeats at most that much drying. Nothing is due while an update runs: the update stop is not an operator
+ * change, and the restart after the update restores the state from before it.
+ */
+bool breath_state_save_due(const breath_state_record_t *saved, const breath_state_record_t *current, bool ota_active,
+                           uint64_t now_s, uint64_t last_attempt_s);
+
 /** Encodes the filter record into buf. Returns the length, or 0 when cap is too small. */
 size_t breath_filter_encode(const breath_filter_record_t *record, uint8_t *buf, size_t cap);
 /** Decodes the filter record. */
@@ -87,7 +120,7 @@ void breath_filter_tracker_account(breath_filter_tracker_t *tracker, bool blower
 /**
  * Returns true when a routine checkpoint must run: usage is known and dirty, the blower and the heater are off, the
  * postrun is finished, and BREATH_FILTER_COMMIT_MIN_S passed since the last attempt. The enabled state does not
- * matter, because the owner boots enabled in Auto. It also records the attempt time, so a failed save waits another
+ * matter, because a unit in Auto stays enabled between prints. It also records the attempt time, so a failed save waits another
  * interval.
  */
 bool breath_filter_checkpoint_due(breath_filter_tracker_t *tracker, bool blower_on, bool heater_on,
