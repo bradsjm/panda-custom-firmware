@@ -370,7 +370,7 @@ discovery on.
 | `printer_bind` | sensor | Printer Bind Status | `printer_bind` | none |
 | `printer_ip` | sensor | Printer IP | `printer_ip` | none |
 | `printer_name` | sensor | Printer Name | `printer_name` | none |
-| `element_temp` | sensor | Element temperature | `heater.element.c` | none |
+| `element_temp` | sensor | Heater temperature | `heater.element.c` | none |
 | `effective_target` | sensor | Effective chamber target | `heater.target.eff_c` | none |
 | `operating_state` | sensor | Operating state | `heater.op` | none |
 | `inhibit_reason` | sensor | Inhibit reason | `heater.inhibit or 'none'` | none |
@@ -381,7 +381,7 @@ discovery on.
 | `purge_left` | sensor | Purge time remaining | `heater.purge_left_s`, s | none |
 | `latest_fault` | sensor | Latest fault | `heater.fault.code or 'none'` | none |
 | `heater_active` | binary_sensor | Heater active | `heater.heater_on` | none |
-| `blower_active` | binary_sensor | Blower active | `heater.blower_on` | none |
+| `blower_active` | binary_sensor | Filter fan active | `heater.blower_on` | none |
 | `filter_due` | binary_sensor | Filter replacement due | `heater.filter.due` | none |
 | `heater_fault` | binary_sensor | Heater fault | `heater.fault.code is not none` | none |
 | `printer_link_problem` | binary_sensor | Printer link problem | `printer.link != 'live'` | none |
