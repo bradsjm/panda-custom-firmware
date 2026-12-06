@@ -20,6 +20,10 @@ export const fmtC = (v: number | null | undefined): string => (v === null || v =
 export const modeName = (m: string): string => t(m === 'on' ? 'hm_on' : m === 'dry' ? 'hm_dry' : m === 'off' ? 'off' : 'hm_auto');
 /* Returns the shown name of a material class: the code in upper case, or the translated Other. */
 export const clsLabel = (c: string): string => clsName(c) ?? t('hm_other');
+/* Returns the shown name of the active spool of the printer: the AMS unit and slot, numbered from 1, or the external spool; empty
+ * while no filament is loaded. */
+export const spoolName = (s: HeaterState['printer']['tray']): string =>
+  s.kind === 'ams' ? t('hp_spool_ams', (s.ams ?? 0) + 1, (s.slot ?? 0) + 1) : s.kind === 'ext' ? t('hp_spool_ext') : '';
 
 /* The text of one fault code: title, body keys, the What to check keys, and whether a restart comes first (UI contract 7.2). */
 const FAULTS: Record<string, [Key, Key, Key[]]> = {

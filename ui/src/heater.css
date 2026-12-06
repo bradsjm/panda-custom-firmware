@@ -15,6 +15,9 @@
 .hmsg{margin:0 0 8px}
 .hmsg:empty{display:none}
 .hline{font-size:15px;color:var(--text-2);margin-top:6px}
+/* Without a status line the facts start at the top of the hero. */
+.hline:empty{display:none}
+.hline:empty+.facts{margin-top:0}
 .hline .btn{margin-top:10px}
 .hgrp{margin-top:24px}
 .hgrp>h2{font-size:13px;font-weight:600;color:var(--text-3);margin:0 4px 8px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -56,11 +59,17 @@
    It eases once on a change; it never animates on its own. */
 .fdot{display:inline-block;width:10px;height:10px;margin-right:8px;border-radius:50%;vertical-align:1px;background:var(--text-4);transition:background-color .2s ease-out}
 .fdot[data-k=air][data-on]{background:var(--data)}
-/* The thermostat dial (HeaterDial.tsx): a dark stage in both themes, like the drawn Beacon and the power flow map, docked on the hero
+/* The thermostat (HeaterDial.tsx): a dark stage in both themes, like the drawn Beacon and the power flow map, docked on the hero
    (.console). A 270° ring from 15 to 60 °C fills to the chamber reading (--data dark value, --heat dark value while the unit heats),
    a knob marks the effective target, and an inner blue ring shows the elapsed drying time. The center holds the readout, the
-   operation word, and the target stepper; the hint and the mode control sit under the dial. */
-.hstage{display:grid;justify-items:center;gap:12px;padding:16px 16px 14px;background:linear-gradient(#2B2E33,#121316 60%);color:#ECEDEF}
+   operation word, and the effective target. The controls (.hctl), the mode control and the stepper block, stack under the dial;
+   from 640px they take the column beside it, so the stage fills its width. */
+.hstage{display:grid;justify-items:center;gap:16px;padding:16px 16px 18px;background:linear-gradient(#2B2E33,#121316 60%);color:#ECEDEF}
+.hctl{display:grid;gap:14px;width:100%;max-width:440px}
+@media (min-width:640px){
+  .hstage{grid-template-columns:260px minmax(0,1fr);align-items:center;justify-items:stretch;gap:32px;padding:24px 28px}
+  .hctl{max-width:none}
+}
 .hdial{position:relative;width:min(100%,260px);aspect-ratio:1}
 .hdial svg{position:absolute;inset:0;width:100%;height:100%}
 .hdial circle{fill:none}
@@ -75,31 +84,43 @@
 .hdmid .pct small{color:#9EA3AA}
 .hdmid h2{font:600 15px/1.25 var(--face);color:#B9BDC4}
 .hdlbl{font-size:12px;line-height:1.3;color:#9EA3AA}
-.hdmid .msg{font-size:12px;color:#B9BDC4}
-/* The stepper on the dark stage: a faint frame and light text in both themes. */
-.hdmid .stepper{background:rgb(255 255 255/.06);border-color:rgb(255 255 255/.14);box-shadow:none;color:#ECEDEF}
-@media (hover:hover){.hdmid .stepper button:hover:not(:disabled){background:rgb(255 255 255/.08)}}
-.hdmid .stepper button:active:not(:disabled){background:rgb(255 255 255/.14)}
 .hdends{position:absolute;left:14%;right:14%;bottom:6%;display:flex;justify-content:space-between;font-size:12px;color:#9EA3AA}
-.hdhint{max-width:320px;margin:0;font-size:12px;line-height:1.4;color:#9EA3AA;text-align:center}
-/* The mode control on the dark stage: a faint track and light labels; the pressed segment keeps the --accent pill. */
+/* The stepper block under the mode control: the label with the save status, the stepper at the right, and the hint under both, on
+   a faint frame. */
+.hset{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;padding:12px 14px;border-radius:var(--r-md);background:rgb(255 255 255/.04);box-shadow:inset 0 0 0 1px rgb(255 255 255/.1)}
+.hsetl{display:grid;gap:2px;font:600 15px/1.3 var(--face)}
+.hsetl .msg{font-size:12px;font-weight:400;color:#B9BDC4}
+.hdhint{grid-column:1/-1;margin:0;font-size:13px;line-height:1.4;color:#9EA3AA}
+/* The stepper on the dark stage: a faint frame and light text in both themes. */
+.hstage .stepper{background:rgb(255 255 255/.06);border-color:rgb(255 255 255/.14);box-shadow:none;color:#ECEDEF}
+@media (hover:hover){.hstage .stepper button:hover:not(:disabled){background:rgb(255 255 255/.08)}}
+.hstage .stepper button:active:not(:disabled){background:rgb(255 255 255/.14)}
+/* The mode control on the dark stage: four equal segments with 44px targets on a faint track, light labels; the pressed segment keeps
+   the --accent pill. */
 .hstage .seg{background:rgb(255 255 255/.08)}
+.hstage .seg>button{min-height:44px;font-size:15px}
 /* Only the segments that are not pressed take the light label color, so the pressed one keeps --on-accent on the pill. */
 .hstage .seg>button:not([aria-pressed=true]){color:#B9BDC4}
 @media (hover:hover){.hstage .seg>button:not([aria-pressed=true]):hover{color:#ECEDEF}}
 .hstage .seg>button[aria-disabled=true]{cursor:not-allowed}
-/* While a fault is latched the firmware keeps heat off until the fault clears, so the segments that are not pressed dim as disabled segments do. */
-.hstage .seg[data-fault]>button:not([aria-pressed=true]){opacity:.55}
-/* The Auto rule scale (Heater.tsx): the printer bed temperature, 0 to 120 °C, against the filter and heat triggers. Below the filter
-   trigger the track is the well; from it the track mixes in --data (filtering); from the heat trigger it mixes in --heat (heating).
-   Each trigger is a tick with its value over the bar; the bed reading is a ring marker with its value under the bar. A label near
-   either end aligns to that end (e0, e1), so it stays inside the panel. The scale sits in a padded box (.hrulebox), because a top
-   margin on the first child of a panel collapses through the panel and moved the labels over its top edge. */
-.hrulebox{padding:28px 16px 30px}
-.hrule{position:relative;height:10px;border-radius:var(--r-sm);box-shadow:inset 0 0 0 1px var(--line);background:linear-gradient(90deg,var(--well) var(--f),color-mix(in srgb,var(--data) 35%,var(--well)) var(--f) var(--h),color-mix(in srgb,var(--heat) 45%,var(--well)) var(--h))}
+/* While a fault is latched the firmware keeps heat off until the Off path, so the disabled segments dim; Off stays available. */
+.hstage .seg[data-fault]>button[aria-disabled=true]:not([aria-pressed=true]){opacity:.55}
+/* The Auto bed temperature scale (Heater.tsx): the printer bed temperature, 0 to 120 °C, in three labeled ranges. Below the lower
+   activation temperature the range is the well (Waiting); from the filter fan activation it mixes in --data (Filtering); from the
+   heating activation it mixes in --heat (Heating). A range too narrow for its name cuts the name with an ellipsis. Each activation
+   temperature is a tick with its value over the bar; the bed reading is a pointer under the bar with its value under it. A label near
+   either end aligns to that end (e0, e1), so it stays inside the panel. The heading row with the settings link sits over the bar. */
+.hrulebox{padding:12px 16px 34px}
+.hrulehd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin-bottom:26px}
+.hrule{position:relative;height:28px;border-radius:var(--r-sm);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
+.hrule>span{position:absolute;top:0;bottom:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;font-weight:600;line-height:28px;text-align:center;color:var(--text-2)}
+.hrule>span:first-child{border-radius:var(--r-sm) 0 0 var(--r-sm)}
+.hrule>.sf{background:color-mix(in srgb,var(--data) 35%,var(--well));color:var(--text)}
+.hrule>.sh{border-radius:0 var(--r-sm) var(--r-sm) 0;background:color-mix(in srgb,var(--heat) 45%,var(--well));color:var(--text)}
 .hrule i{position:absolute;top:-5px;bottom:-5px;left:var(--p);width:2px;margin-left:-1px;background:var(--text-3);font-style:normal}
 .hrule i b{position:absolute;bottom:calc(100% + 2px);left:50%;transform:translateX(-50%);font-size:12px;font-weight:400;line-height:16px;color:var(--text-3);white-space:nowrap}
 .hrule i.e0 b{left:0;transform:none}
 .hrule i.e1 b{left:auto;right:0;transform:none}
-.hrule .bed{top:50%;bottom:auto;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:var(--panel);box-shadow:0 0 0 3px var(--text)}
-.hrule .bed b{top:calc(100% + 6px);bottom:auto;font-weight:600;color:var(--text)}
+/* The bed pointer: an upward triangle under the bar, drawn with borders, with the bed reading under it. */
+.hrule .bed{top:calc(100% + 3px);bottom:auto;width:0;height:0;margin-left:-6px;border:solid transparent;border-width:0 6px 8px;border-bottom-color:var(--text);background:none}
+.hrule .bed b{top:10px;bottom:auto;font-weight:600;color:var(--text)}

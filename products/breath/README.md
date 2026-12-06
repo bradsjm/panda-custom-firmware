@@ -26,7 +26,7 @@ The firmware:
 
 - Starts with every output off, before any request, and enforces every heater deadline in a 1 ms ISR.
 - Reads both thermistors, the reference-resistor strap, and the four panel buttons.
-- Runs Auto, On, and Dry modes with the material class policy, measured-bed triggers, purge, and cooldown.
+- Runs Auto, On, and Dry modes with per-material temperatures, measured-bed activation temperatures, purge, and cooldown.
 - Tracks filter use, remaining life, and the replacement due flag. The filter baseline survives a restart.
 - Follows a Bambu Lab printer directly or through a Panda relay, with the 60 s stale rule and heater-critical field
   checks.

@@ -40,8 +40,6 @@ export function statusKeys(op: string, reason: string): StatusKeys {
   /* pick: the line and action from a table. */
   const pick = (r: [string | null, StatusKeys['act']] | undefined): StatusKeys => (r ? { ...k, line: r[0], act: r[1] } : k);
   switch (op) {
-    case 'off':
-      return reason === 'user' ? { ...k, line: 'ht_r_off' } : k;
     case 'hold':
       if (reason === 'dry_ready') return { ...pick(HOLD[reason]), title: 'ht_op_dry_ready' };
       if (reason === 'dry_done') return { ...pick(HOLD[reason]), title: 'ht_op_dry_done' };
@@ -194,7 +192,7 @@ export function bandPath(pts: HeaterPoint[], bit: number, x0: number): string {
 
 /* The material classes in table order. */
 export const CLASSES: MatCls[] = ['pla', 'petg', 'tpu', 'abs', 'asa', 'pc', 'pa', 'other'];
-/* The default policy of each class (system contract 2.2). */
+/* The default heat setting and temperature of each material class (system contract 2.2). */
 export const CLASS_DEFAULTS: Record<MatCls, { heat: boolean; target_c: number }> = {
   pla: { heat: false, target_c: 35 }, petg: { heat: false, target_c: 40 }, tpu: { heat: false, target_c: 35 }, abs: { heat: true, target_c: 45 },
   asa: { heat: true, target_c: 45 }, pc: { heat: true, target_c: 55 }, pa: { heat: true, target_c: 50 }, other: { heat: false, target_c: 40 },

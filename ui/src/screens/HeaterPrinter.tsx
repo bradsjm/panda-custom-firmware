@@ -15,11 +15,11 @@ import { ask } from '../parts/Confirm';
 import { Icon } from '../parts/Icon';
 import { Note } from '../parts/Note';
 import { toast } from '../parts/Toast';
-import { clsLabel, PrinterDataRow } from '../parts/HeaterBits';
+import { clsLabel, PrinterDataRow, spoolName } from '../parts/HeaterBits';
 import { PrinterBind, resetBind } from '../parts/PrinterBind';
 
 /* The validity rows: field member and name key. */
-const FIELDS = [['phase', 'hp_v_phase'], ['bed', 'hp_v_bed'], ['tray', 'hp_v_tray'], ['material', 'hp_v_mat']] as const;
+const FIELDS = [['phase', 'hp_v_phase'], ['bed', 'hp_v_bed'], ['tray', 'hp_v_spool'], ['material', 'hp_v_mat']] as const;
 
 /* True while the bind form is open: always while no printer is bound, and after Change printer. A live link closes it. It lives in
  * the module, so an open form survives a page change. */
@@ -87,10 +87,10 @@ export function HeaterPrinter(): JSX.Element | null {
               {P.chamber === null ? null : <p class="hint" style={{ 'margin-top': '12px' }}>{t('hp_cmp_h')}</p>}
             </div>
             <div class="panel" style={{ 'margin-top': '16px' }}>
-              <div class="row"><div class="grow">{t('hp_v_tray')}</div><span class="val">{P.tray.kind === 'ams' ? t('hp_tray_ams', (P.tray.ams ?? 0) + 1, (P.tray.slot ?? 0) + 1) : P.tray.kind === 'ext' ? t('hp_tray_ext') : t('hp_tray_none')}</span></div>
+              <div class="row"><div class="grow">{t('hp_v_spool')}</div><span class="val">{spoolName(P.tray) || t('hp_spool_none')}</span></div>
               <div class="row"><div class="grow">{t('hm_mat_l')}</div><span class="val">{P.material || t('unknown')}</span></div>
               <div class="row"><div class="grow">{t('hm_cls_l')}</div><span class="val">{h.material.heat ? t('hm_cls_heat', clsLabel(h.material.cls), h.material.cls_target_c) : t('hm_cls_filter', clsLabel(h.material.cls))}</span></div>
-              {/* A job with two or more material classes uses the lowest target; the Heater page shows the material policy result only. */}
+              {/* A job with two or more material classes uses the lowest temperature; the Heater page shows the result only. */}
               {h.material.job.length >= 2
                 ? <div class="row"><div class="grow">{t('hm_job_l')}<small>{t('hm_job_h')}</small></div><span class="val">{h.material.job.map(clsLabel).join(', ')}</span></div>
                 : null}
