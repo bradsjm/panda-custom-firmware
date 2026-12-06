@@ -79,10 +79,15 @@ static bool add_int_or_null(cJSON *obj, const char *name, bool have, double valu
     return (have ? cJSON_AddNumberToObject(obj, name, value) : cJSON_AddNullToObject(obj, name)) != NULL;
 }
 
-/** Adds a double member when have is true, else null. Returns false on failure. */
+/**
+ * Adds a temperature or hour member rounded to 0.1 when have is true, else null. Returns false on failure. The sensor
+ * and filter values have 0.1 resolution; the rounding removes the extra digits of the ADC estimate and the float to
+ * double noise.
+ */
 static bool add_float_or_null(cJSON *obj, const char *name, bool have, double value)
 {
-    return (have ? cJSON_AddNumberToObject(obj, name, value) : cJSON_AddNullToObject(obj, name)) != NULL;
+    return (have ? cJSON_AddNumberToObject(obj, name, round(value * 10.0) / 10.0)
+                 : cJSON_AddNullToObject(obj, name)) != NULL;
 }
 
 /** Adds one sensor channel object (UI contract 2.0). Returns false on failure. */

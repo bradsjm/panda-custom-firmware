@@ -15,7 +15,7 @@
  * Defect it detects: a missing, duplicated, or re-keyed discovery component, a component that keeps a per-entity
  * availability topic or device block, a migration that repeats, is never recorded, or reports a failed publish as
  * complete, a command template that does not parse, a flat printer field that ignores the settings, a heater object
- * that reads the live owner snapshot instead of the captured one, a flush for a refused command, or a printer-bind
+ * that reads the live owner snapshot instead of the captured one, a state number with more than 0.1 precision, a flush for a refused command, or a printer-bind
  * flag that disagrees with breath_printer_bound or reports a binding that the Bambu client cannot connect (a serial
  * without an IP).
  *
@@ -560,6 +560,57 @@ static void test_state_document(void)
     cJSON_Delete(root);
 }
 
+/* Contract: the HA state document sends the heater temperatures, the filter hours, and the printer temperatures
+ * rounded to 0.1. Defect: a raw ADC estimate or a float widened to double reaches Home Assistant, for example
+ * 0.3338888883590698 h. Why no stronger test: the other state tests use values that are exact in binary (12.5, 38.4
+ * as a double), so they cannot see a missing rounding. */
+static void test_state_precision(void)
+{
+    pd_settings_t settings;       /* Settings. */
+    breath_snapshot_t snapshot;   /* Applied state. */
+    pd_ext_ha_capture_t capture;  /* Capture. */
+    cJSON *root;                  /* State document. */
+    cJSON *node;                  /* Nested member. */
+
+    base_state(&settings, &snapshot);
+    snapshot.chamber.calibrated_valid = true;
+    snapshot.chamber.c = 38.46;
+    snapshot.chamber.raw_valid = true;
+    snapshot.chamber.raw_c = 39.0349;
+    snapshot.element.calibrated_valid = true;
+    snapshot.element.c = 71.94;
+    snapshot.filter.used_h = 0.33388889f;
+    snapshot.filter.left_h = 299.66611f;
+    test_set_snapshot(&snapshot);
+    memset(&capture, 0, sizeof(capture));
+    capture.snapshot = snapshot;
+    capture.printer.nozzle = 220.4f;
+    capture.printer.nozzle_target = 220.0f;
+    capture.printer.bed = 59.96f;
+    capture.printer.bed_target = NAN;
+    capture.printer.chamber_valid = true;
+    capture.printer.chamber_c = 35.04f;
+    root = cJSON_CreateObject();
+    CHECK(root != NULL);
+    CHECK(pd_ext_ha_state_json(root, &settings, &capture, ""));
+    CHECK(cJSON_GetObjectItemCaseSensitive(root, "chamber_temp")->valuedouble == 38.5);
+    node = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "heater"), "chamber");
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "c")->valuedouble == 38.5);
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "raw_c")->valuedouble == 39.0);
+    node = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "heater"), "element");
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "c")->valuedouble == 71.9);
+    node = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "heater"), "filter");
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "used_h")->valuedouble == 0.3);
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "left_h")->valuedouble == 299.7);
+    node = cJSON_GetObjectItemCaseSensitive(root, "printer");
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "nozzle")->valuedouble == 220.4);
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "nozzle_target")->valuedouble == 220.0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "bed")->valuedouble == 60.0);
+    CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(node, "bed_target")));
+    CHECK(cJSON_GetObjectItemCaseSensitive(node, "chamber")->valuedouble == 35.0);
+    cJSON_Delete(root);
+}
+
 /* Contract: the printer object of the HA state document is the printer snapshot of the captured owner pass, and not
  * a second live read. Defect: an empty placeholder instead of the shared printer snapshot, or a live printer read
  * that describes a different moment than the snapshot beside it. The live printer differs from the capture in every
@@ -702,6 +753,7 @@ int main(void)
     RUN(test_discovery_migration);
     RUN(test_command_templates);
     RUN(test_state_document);
+    RUN(test_state_precision);
     RUN(test_printer_object);
     RUN(test_command_adapter);
     RUN(test_topics);

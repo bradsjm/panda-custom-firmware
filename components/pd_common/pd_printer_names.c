@@ -199,11 +199,14 @@ static void state_add_rssi_or_null(cJSON *object, const char *name, int8_t dbm)
     }
 }
 
-/** Adds a float member, or null when the value is not finite. */
+/**
+ * Adds a temperature member rounded to 0.1, or null when the value is not finite. The rounding removes the float to
+ * double noise (220.4f prints as 220.39999389648438) from the web and Home Assistant documents.
+ */
 static void state_add_float_or_null(cJSON *object, const char *name, float value)
 {
     if (isfinite(value)) {
-        cJSON_AddNumberToObject(object, name, (double)value);
+        cJSON_AddNumberToObject(object, name, round((double)value * 10.0) / 10.0);
     } else {
         cJSON_AddNullToObject(object, name);
     }

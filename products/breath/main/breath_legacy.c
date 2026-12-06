@@ -171,7 +171,8 @@ bool breath_legacy_ha_state_json(cJSON *root, const pd_settings_t *settings, con
         return false;
     }
     if (snapshot->chamber.valid) {
-        return cJSON_AddNumberToObject(root, "chamber_temp", snapshot->chamber.c) != NULL;
+        /* The sensor resolution is 0.1 °C, so more digits are noise. */
+        return cJSON_AddNumberToObject(root, "chamber_temp", round(snapshot->chamber.c * 10.0) / 10.0) != NULL;
     }
     return cJSON_AddNullToObject(root, "chamber_temp") != NULL;
 }

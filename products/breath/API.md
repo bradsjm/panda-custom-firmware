@@ -146,7 +146,7 @@ record; every runtime value comes from the one applied owner snapshot.
 | `target.src` | string | `shared`, `class`, `dry`, or `none`. |
 | `target.shared_c` | number | The On target from settings (`heater.target_c`). Auto does not use it. |
 | `target.class_c` | number or null | The configured target of the active material class. |
-| `chamber`, `element` | object | `c` calibrated °C, `raw_c` unadjusted °C, `valid`, `age_ms`, `fault` (`open`, `short`, `adc`, `bound`, or null). |
+| `chamber`, `element` | object | `c` calibrated °C, `raw_c` unadjusted °C, both rounded to 0.1, `valid`, `age_ms`, `fault` (`open`, `short`, `adc`, `bound`, or null). |
 | `heater_on`, `blower_on` | boolean | Applied output, not requested output. |
 | `dry.preset` | string | `pla`, `petg`, or `custom` from settings. |
 | `dry.target_c` | number | Drying target in °C. |
@@ -161,7 +161,7 @@ record; every runtime value comes from the one applied owner snapshot.
 | `material.job` | array of strings | Classes observed in this job. |
 | `material.job_lock` | boolean | A filter-only class was seen in this job. |
 | `material.meta` | string | `ok`, `missing`, `unconfirmed`, `old_relay`, or `unknown`. |
-| `filter.used_h`, `filter.left_h` | number or null | Used and remaining hours. |
+| `filter.used_h`, `filter.left_h` | number or null | Used and remaining hours, rounded to 0.1. |
 | `filter.life_h` | number | Filter life from settings. |
 | `filter.due` | boolean | Used at or above the life. |
 | `filter.persist_ok` | boolean | The latest filter record load or save succeeded. |
@@ -184,7 +184,7 @@ clears the RAM latch, and the forced-heating session limit no longer exists.
 |---|---|---|
 | `tray` | object | `kind` `ams`, `ext`, or `none`; `ams` and `slot` numbers or null. |
 | `material` | string | Resolved active material, empty when unknown. |
-| `chamber` | number or null | Printer-reported chamber temperature. Comparison only; never a safety input. |
+| `chamber` | number or null | Printer-reported chamber temperature in °C, rounded to 0.1. Comparison only; never a safety input. |
 | `relay_rev` | number or null | Peer protocol revision; null when this device is direct. |
 | `fields` | object | `phase`, `bed`, `tray`, `material`; each `state` (`fresh`, `stale`, `missing`, `unconfirmed`) and `age_s`. |
 
@@ -361,7 +361,7 @@ discovery on.
 
 | Key | Component | Name | Value | Command |
 |---|---|---|---|---|
-| `chamber_temp` | sensor | Chamber Temperature | `chamber_temp`, °C | none |
+| `chamber_temp` | sensor | Chamber Temperature | `chamber_temp`, °C, rounded to 0.1 | none |
 | `work_on` | switch | Work On | `work_on` | `{"work_on":"{{ value }}"}`, ON/OFF |
 | `mode` | select | Working Mode | `mode` | `{"mode":"{{ value }}"}`: `auto mode`, `power on`, `filament drying` |
 | `filament_drying_mode` | select | Filament Drying Mode | `filament_drying_mode` | `{"filament_drying_mode":"{{ value }}"}`: `pla`, `petg`, `custom` |

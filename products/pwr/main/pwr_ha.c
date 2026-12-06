@@ -77,7 +77,7 @@ static const ha_component_t s_components[] = {
      "\"dev_cla\":\"frequency\",\"unit_of_meas\":\"Hz\",\"stat_cla\":\"measurement\"",
      "value_json.power.meter.frequency_hz is not none"},
     {"energy", "sensor", "Energy", "{{ value_json.power.meter.energy_kwh }}", NULL,
-     "\"dev_cla\":\"energy\",\"unit_of_meas\":\"kWh\",\"stat_cla\":\"total_increasing\"",
+     "\"dev_cla\":\"energy\",\"unit_of_meas\":\"kWh\",\"stat_cla\":\"total_increasing\",\"sug_dsp_prc\":3",
      "value_json.power.meter.energy_kwh is not none"},
     {"countdown_s", "number", "Countdown duration", "{{ value_json.config.countdown_s }}", "/countdown_s/set",
      "\"min\":0,\"max\":4294967295,\"step\":1,\"mode\":\"box\",\"dev_cla\":\"duration\","

@@ -249,6 +249,8 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   full-report requests are limited to one per 5 minutes.
 - `printer.phase`: `unknown`, `idle`, `preparing`, `printing`, `paused`, `finished`, `failed`.
   With the Bambu source, `preparing` also covers `RUNNING` at `layer_num` 0, the start G-code before layer 1.
+- `printer.nozzle`, `printer.nozzle_target`, `printer.bed`, `printer.bed_target`: °C rounded to 0.1, or `null`
+  when unknown.
 - `light.state`: `idle`, `preparing`, `heating`, `printing`, `paused`, `finished`, `error`. A stream, the boot check, and the printer problem light report `idle`. `heating` is a light state only. `printer.phase` stays `preparing`.
 - `light.preview`: `null` or `{"state":"error","left_s":12}`.
 - `light.stream`: `true` while a received DDP frame drives the bar, else `false`. The field is always present.

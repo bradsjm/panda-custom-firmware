@@ -470,7 +470,7 @@ The power extension publishes 22 components, in this discovery order:
 | `current` | sensor, measurement | Current | `power.meter.current_a`, A | Unavailable while the value is null |
 | `power` | sensor, measurement | Power | `power.meter.power_w`, W | Unavailable while the value is null |
 | `frequency` | sensor, measurement | Frequency | `power.meter.frequency_hz`, Hz | Unavailable while the value is null |
-| `energy` | sensor, `total_increasing` | Energy | `power.meter.energy_kwh`, kWh | Unavailable while the value is null (an unreadable record, see "Energy") |
+| `energy` | sensor, `total_increasing` | Energy | `power.meter.energy_kwh`, kWh, display precision 3 | Unavailable while the value is null (an unreadable record, see "Energy") |
 | `countdown_s` | number, config | Countdown duration | `config.countdown_s`, s | `<base>/countdown_s/set`, 0..4294967295 |
 | `countdown_left` | sensor | Countdown remaining | `power.countdown_left_s`, s | None |
 | `start_countdown` | button | Start countdown | None | `<base>/start_countdown/press` (control 1, no duration write) |
