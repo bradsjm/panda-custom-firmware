@@ -169,7 +169,7 @@ typedef struct {
 /** Complete stock status source, projected from the one snapshot at a poll/barrier. */
 typedef struct {
     uint16_t meter_word;          /**< Swapped low-16-bit stock 0x42 word. */
-    uint8_t station_ip[16];       /**< Station IPv4 text, NUL padded, from the builder's stale-IP field. */
+    uint8_t station_ip[16];       /**< Current station IPv4 text, NUL padded; all zero while the station is not connected. */
     float meter[5];               /**< V, A, W, live kWh, Hz. */
     uint8_t relay;                /**< Commanded relay level from the snapshot. */
     uint8_t auto_off;             /**< Auto power-off gate. */
@@ -184,11 +184,10 @@ typedef struct {
 
 /**
  * Builds the stock status source from the one snapshot, so the Touch reads the same relay, USB1, limits, energy,
- * and countdown values as every other client. ip_cache is the persistent stale-IP field of one stock builder:
- * a snapshot with a station IP replaces it, and a snapshot without one reuses it.
+ * and countdown values as every other client. The station IP is the current one, so a disconnected PWR never reports
+ * an address it no longer holds.
  */
-void pwr_touch_status_build(const pwr_snapshot_t *s, uint16_t meter_word, uint8_t ip_cache[16],
-                            pwr_touch_status_t *out);
+void pwr_touch_status_build(const pwr_snapshot_t *s, uint16_t meter_word, pwr_touch_status_t *out);
 
 /** Decoded AA command. The payload view lives only during the call. */
 typedef struct {

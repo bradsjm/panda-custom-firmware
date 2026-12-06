@@ -1411,7 +1411,7 @@ static void expect_f32(uint8_t *p, float v)
     CHECK(p[3] == (uint8_t)((bits >> 24) & 0xFFu));
 }
 
-/* Contract: status bytes 0 to 59 are exactly the stock assembly: the 0x42 word bits, the 16-byte stale IP cache,
+/* Contract: status bytes 0 to 59 are exactly the stock assembly: the 0x42 word bits, the 16-byte station IP,
  * zero gaps, five bit-exact float32 values, the live GPIO bytes, the raw control byte, the raw limits, and the
  * stored duration and time left. The frame is exactly 67 bytes.
  * Defect it catches: the old relay byte 0, a mapped countdown byte, a recomputed time left, a finite-value
@@ -1477,43 +1477,6 @@ static void test_status_encoder(void)
 }
 
 /* ---------------------------------------------------------------- record codec */
-
-/* Contract: the status builder writes only the cache it is given. A connected build (current IP set) stores the IP
- * in that cache, a disconnected build (current IP all zero) reproduces that cache's previous text, and a cache that
- * never held an address reports zero bytes.
- * Defect it catches: a builder that reports a zero IP after a disconnect, that overwrites the cache with anything but
- * the current or the cached text, or that drops the current IP while connected.
- * Why the owner-side cache selection is not covered here: keeping one cache per transport and passing the right one is
- * in pwr_control.c, which this suite does not link, and two caller arrays cannot show that selection. That selection is
- * covered by test/host/pwr_control/test_pwr_owner.c (test_owner_status_builders_keep_one_station_ip_cache_each); this
- * case proves the builder's use of its own argument. */
-static void test_status_builder_ip_history(void)
-{
-    pwr_snapshot_t s;
-    pwr_touch_status_t st;
-    uint8_t enow[16];
-    uint8_t http[16];
-    static const uint8_t zero[16] = {0};
-
-    memset(&s, 0, sizeof(s));
-    memset(enow, 0, sizeof(enow));
-    memset(http, 0, sizeof(http));
-    memcpy(s.station_ip, "10.0.0.5", 8); /* Connected: only the HTTP builder runs. */
-    pwr_touch_status_build(&s, 0, http, &st);
-    CHECK(memcmp(st.station_ip, "10.0.0.5", 9) == 0);
-    memset(s.station_ip, 0, sizeof(s.station_ip)); /* Disconnected. */
-    pwr_touch_status_build(&s, 0, enow, &st);
-    CHECK(memcmp(st.station_ip, zero, 16) == 0); /* ESP-NOW never built while connected. */
-    pwr_touch_status_build(&s, 0, http, &st);
-    CHECK(memcmp(st.station_ip, "10.0.0.5", 9) == 0); /* HTTP keeps its own stale IP. */
-    memcpy(s.station_ip, "10.0.0.9", 8); /* Reconnect with a new IP: only ESP-NOW builds. */
-    pwr_touch_status_build(&s, 0, enow, &st);
-    memset(s.station_ip, 0, sizeof(s.station_ip));
-    pwr_touch_status_build(&s, 0, http, &st);
-    CHECK(memcmp(st.station_ip, "10.0.0.5", 9) == 0); /* HTTP did not build during the new connection. */
-    pwr_touch_status_build(&s, 0, enow, &st);
-    CHECK(memcmp(st.station_ip, "10.0.0.9", 9) == 0);
-}
 
 /* Contract: the stored blob is version 2 plus the 109-byte record. A legacy 8-byte version 1 blob decodes with its
  * MAC and channel, zero credentials, and a legacy flag. A malformed blob is refused without erasure.
@@ -2361,7 +2324,6 @@ int main(void)
     RUN(test_http_mapping_failure_learns_nothing);
     RUN(test_record_wait_holds_hello_timeout);
     RUN(test_status_encoder);
-    RUN(test_status_builder_ip_history);
     RUN(test_record_codec);
     RUN(test_adapter_queue_and_retry);
     RUN(test_adapter_bind_drops_retry);

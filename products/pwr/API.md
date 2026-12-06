@@ -691,9 +691,9 @@ and ignored.
 
 The 60-byte payload is `AA 01 3C`, these bytes, the CRC low byte first, and `5A A5`: exactly 67 bytes.
 Byte 0 is the meter status word projection `((m >> 8) & 6) | ((m >> 7) & 1)`; it is not the relay bit.
-Bytes 1 to 16 are the station IPv4 text in a NUL-padded field. The builder keeps its own stale cache: it
-is written only while the station is connected and keeps its prior bytes after a disconnect; the initial
-field is zero, not `0.0.0.0`. Bytes 20 to 39 are voltage, current, active power, live energy in kWh, and
+Bytes 1 to 16 are the current station IPv4 text in a NUL-padded field. While the station is not
+connected the field is all zero, not `0.0.0.0` and not the last address. The stock builders kept the last
+address after a disconnect, so the Touch showed an address the PWR no longer held; this firmware does not. Bytes 20 to 39 are voltage, current, active power, live energy in kWh, and
 mains frequency as little-endian float32. The stock gate zeros voltage, current, power, and energy unless
 frequency is 45 to 65 Hz and voltage is at least 10 V; a current below 0.01 A zeros current and power.
 A field that is 3 s or older reads 0, the same as a field that was never read. Byte 40 is the live relay GPIO7 level (1 when the level is not 1). Byte 41 is the auto power-off gate.

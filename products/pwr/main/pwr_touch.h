@@ -54,10 +54,9 @@ esp_err_t pwr_touch_start(void);
 bool pwr_touch_running(void);
 /**
  * Captures and queues one immutable cmd-1 status reply. The 67 frame bytes are built now, so a later owner state
- * change cannot alter a queued reply. status->station_ip is the live 16-byte field: when its first byte is nonzero it
- * replaces the ESP-NOW builder's stale-IP cache; when it is zero the cache keeps its previous contents. The reply is
- * queued only in state 5 when the link is alive or the station is associated. Returns 0 when it was queued, -1 when
- * the gate is closed or the ten-slot queue is full.
+ * change cannot alter a queued reply. status->station_ip is the current station IP, all zero while the station is not
+ * connected. The reply is queued only in state 5 when the link is alive or the station is associated. Returns 0 when
+ * it was queued, -1 when the gate is closed or the ten-slot queue is full.
  */
 int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us);
 /** Completes raw-record application before the link state can emit S3. A refusal keeps state 4 running. */

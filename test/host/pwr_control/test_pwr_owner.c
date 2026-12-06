@@ -13,14 +13,14 @@
  * write; the command epoch is the one captured at admission; an output read-back mismatch latches the alert without
  * forcing the output off; a failed OTA checkpoint does not block the gate; a decoded Touch energy reset zeroes and
  * publishes the live total before the next poll; the status and snapshot builders read the published meter cycle and
- * keep one station-IP cache per transport; the reply fallback with no owner status is the stock zero frame; and every
+ * send the current station IP on both transports, zero while disconnected; the reply fallback with no owner status is the stock zero frame; and every
  * refusal reason has its own text.
  *
  * Defects these tests catch: a drain loop that is unbounded or stops early (protection and publication starve), an OTA
  * gate applied before the commands queued before it, a second settings copy in the owner, an event that expires in the
  * ring, a record write after the reply, a dequeue-time epoch, a mismatch that forces the output off, an OTA gate that
  * fails when the checkpoint writes fail, a Touch reset that publishes the old total, a projection wired to the working
- * meter buffers, one shared station-IP cache, a parsed error page where the stock frame belongs, two refusal
+ * meter buffers, a status reply that keeps an address after a disconnect, a parsed error page where the stock frame belongs, two refusal
  * reasons that answer the same text, an emergency signalled before its lockout and relay-off records land, a duration
  * event during OTA that resets the running countdown and writes the runtime record to flash, and a settings write that
  * flips usb1_follow on without syncing USB1 to the relay.
@@ -419,14 +419,15 @@ static void test_owner_projection_reads_the_published_meter_cycle(void)
     CHECK(s_snap.energy_kwh == 1.5);
 }
 
-/* Contract: the owner keeps one station-IP cache per status builder, so each transport reports its own last address
- * after a disconnect instead of zeros or the other transport's address. Defect it catches: one shared cache (both
- * replies then carry the newest address) and a disconnected build that overwrites its cache with zeros. Why no
- * stronger test covers it: test/host/pwr_touch proves the builder uses its own argument; only the owner chooses which
- * cache each reply gets, and this case drives both owner callers. */
-static void test_owner_status_builders_keep_one_station_ip_cache_each(void)
+/* Contract: both Touch status replies (ESP-NOW and HTTP) carry the current station IP: the address while connected,
+ * all zero after a disconnect, and the new address after a reconnect. Defect it catches: a reply that keeps the last
+ * address after a disconnect, so the Touch shows an IP the PWR no longer holds (observed 2026-11 on the owner's unit),
+ * or a reply that misses a new address. Why no stronger test covers it: only the owner feeds the network state into
+ * both reply paths, and this case drives both owner callers. */
+static void test_owner_status_replies_carry_only_the_current_station_ip(void)
 {
     uint8_t frame[PWR_TOUCH_STATUS_FRAME]; /* cmd-1 status frame of the HTTP builder. */
+    static const uint8_t zero[16] = {0};   /* Station IP field while disconnected. */
 
     owner_fresh();
     stub_owner_pump = owner_drain;
@@ -434,23 +435,25 @@ static void test_owner_status_builders_keep_one_station_ip_cache_each(void)
     stub_net_sta_connected = true;
     memcpy(stub_net_sta_ip, "10.0.0.5", 9);
     owner_iteration(); /* The owner record takes the current station IP. */
-    /* Both transports build while connected: each cache takes the address. */
     owner_touch_rx();
     CHECK(stub_touch_status_count == 1 && memcmp(stub_touch_status.station_ip, "10.0.0.5", 9) == 0);
     pwr_control_touch_status(frame, 0x0A000001);
     CHECK(memcmp(frame + 4, "10.0.0.5", 9) == 0);
-    /* Reconnect with another address; only the HTTP builder runs while connected. */
+    /* Disconnect: neither reply keeps the old address. */
+    stub_net_sta_connected = false;
+    owner_iteration();
+    pwr_control_touch_status(frame, 0x0A000001);
+    CHECK(memcmp(frame + 4, zero, 16) == 0);
+    owner_touch_rx();
+    CHECK(stub_touch_status_count == 2 && memcmp(stub_touch_status.station_ip, zero, 16) == 0);
+    /* Reconnect with another address: both replies carry it. */
+    stub_net_sta_connected = true;
     memcpy(stub_net_sta_ip, "10.0.0.9", 9);
     owner_iteration();
     pwr_control_touch_status(frame, 0x0A000001);
     CHECK(memcmp(frame + 4, "10.0.0.9", 9) == 0);
-    /* Disconnect: each builder emits its own cached address. */
-    stub_net_sta_connected = false;
-    owner_iteration();
-    pwr_control_touch_status(frame, 0x0A000001);
-    CHECK(memcmp(frame + 4, "10.0.0.9", 9) == 0); /* HTTP kept the address of its own last build. */
     owner_touch_rx();
-    CHECK(stub_touch_status_count == 2 && memcmp(stub_touch_status.station_ip, "10.0.0.5", 9) == 0);
+    CHECK(stub_touch_status_count == 3 && memcmp(stub_touch_status.station_ip, "10.0.0.9", 9) == 0);
 }
 
 /* Contract: with no owner status available the stock reply is the zero frame: 0xAA 0x01 0x3C, 60 zero payload bytes,
@@ -636,7 +639,7 @@ int main(void)
     RUN(test_owner_ota_gate_survives_checkpoint_failure);
     RUN(test_owner_touch_energy_reset_publishes_zero);
     RUN(test_owner_projection_reads_the_published_meter_cycle);
-    RUN(test_owner_status_builders_keep_one_station_ip_cache_each);
+    RUN(test_owner_status_replies_carry_only_the_current_station_ip);
     RUN(test_owner_touch_status_zero_frame_before_the_owner_runs);
     RUN(test_owner_result_text_is_distinct_per_refusal_reason);
     RUN(test_owner_emergency_persists_before_signal);

@@ -508,15 +508,11 @@ static void put_f32(uint8_t *p, float f)
 }
 
 /** Builds the stock status source from the one snapshot. */
-void pwr_touch_status_build(const pwr_snapshot_t *s, uint16_t meter_word, uint8_t ip_cache[16],
-                            pwr_touch_status_t *out)
+void pwr_touch_status_build(const pwr_snapshot_t *s, uint16_t meter_word, pwr_touch_status_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->meter_word = meter_word;
-    if (s->station_ip[0] != '\0') {
-        memcpy(ip_cache, s->station_ip, sizeof(s->station_ip)); /* Only a connected build updates its own field. */
-    }
-    memcpy(out->station_ip, ip_cache, sizeof(out->station_ip));
+    memcpy(out->station_ip, s->station_ip, sizeof(out->station_ip)); /* Current IP; all zero while disconnected. */
     memcpy(out->meter, s->touch_meter, sizeof(out->meter));
     out->relay = s->relay ? 1u : 0u;
     out->auto_off = s->auto_off ? 1u : 0u;

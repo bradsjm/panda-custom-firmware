@@ -2049,7 +2049,7 @@ class PowerMock(CoreMock):
         p = self.cfg["pwr"]
         m = self.meter(self.now())
         payload = bytearray(60)
-        ip = b"192.168.1.57" if self.wifi["connected"] else b""  # The stale-IP cache is not modelled beyond this value.
+        ip = b"192.168.1.57" if self.wifi["connected"] else b""  # Current IP only; all zero while disconnected.
         payload[1:1 + len(ip)] = ip
         struct.pack_into("<5f", payload, 20, m["voltage_v"] or 0.0, m["current_a"] or 0.0, m["power_w"] or 0.0,
                          m["energy_kwh"] or 0.0, m["frequency_hz"] or 0.0)

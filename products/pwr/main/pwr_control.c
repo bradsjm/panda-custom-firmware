@@ -169,10 +169,6 @@ static pwr_touch_owner_fx_t s_tfx;
 static pd_net_status_t s_tnet;
 /** Touch network status scratch of the record completion (owner task only). */
 static pd_net_touch_status_t s_record_net;
-/** Station-IP projection state of the ESP-NOW status builder, NUL padded to 16 bytes (owner task only). */
-static uint8_t s_ip_enow[16];
-/** Station-IP projection state of the HTTP status builder, separate as in the stock's two builders (owner task only). */
-static uint8_t s_ip_http[16];
 /** Rx drop count as last logged (owner task only). */
 static unsigned s_rx_dropped_logged;
 /** Time of the last drop notice (owner task only). */
@@ -1055,12 +1051,6 @@ static int ticket_wait(uint16_t ticket, uint32_t generation, int64_t deadline_us
     }
 }
 
-/** Status builder identity: the stock keeps one station-IP cache per builder. */
-typedef enum {
-    PWR_STATUS_ENOW = 0, /**< The cmd-1 ESP-NOW reply builder. */
-    PWR_STATUS_HTTP      /**< The GET /get_power builder. */
-} pwr_status_builder_t;
-
 /** Applies the adapter's own owner effects: the publish flag and the diagnostic. Owner task only. */
 static void touch_adapter_fx(pwr_touch_owner_fx_t *fx, int64_t now)
 {
@@ -1159,20 +1149,18 @@ static void touch_record_poll(void)
 
 /**
  * Builds the complete stock status source from one fresh projection. The Touch reads the same relay, USB1, limits,
- * energy, and countdown values as /api/state and Home Assistant. Owner task only.
+ * energy, countdown, and current station IP values as /api/state and Home Assistant. Owner task only.
  */
-static void touch_build_status(pwr_status_builder_t builder, pwr_touch_status_t *out)
+static void touch_build_status(pwr_touch_status_t *out)
 {
-    uint8_t *cache = builder == PWR_STATUS_ENOW ? s_ip_enow : s_ip_http; /* Builder stale-IP projection state. */
-
     pwr_snapshot_build(&s_l, &s_p, &s_ps, &s_m.published_energy, &s_m.published, esp_timer_get_time(), &s_proj);
-    pwr_touch_status_build(&s_proj, s_m.touch_word, cache, out);
+    pwr_touch_status_build(&s_proj, s_m.touch_word, out);
 }
 
 /**
  * Copies the current station IP into the one owner record: the IP while the station is connected, all zero while it is
- * not. The stale IP that the stock builders keep after a disconnect is projection state of each builder, not owner
- * state. Owner task only.
+ * not. Every Touch status reply sends this value, so the Touch never receives an address the PWR no longer holds.
+ * Owner task only.
  */
 static void refresh_station_ip(void)
 {
@@ -1191,13 +1179,13 @@ static void refresh_station_ip(void)
     memcpy(s_l.station_ip, s_tnet.sta_ip, n);
 }
 
-/** Snapshots the status of one builder and queues the poll reply. Owner task only. */
-static void touch_queue_status(pwr_status_builder_t builder)
+/** Snapshots the status and queues the ESP-NOW poll reply. Owner task only. */
+static void touch_queue_status(void)
 {
     static pwr_touch_status_t status; /* The source is large; the owner is its only user. */
     int queued;                       /* Adapter send-gate result. */
 
-    touch_build_status(builder, &status);
+    touch_build_status(&status);
     queued = pwr_touch_queue_status(&status, esp_timer_get_time());
     if (queued != 0) {
         ESP_LOGW(TAG, "Touch status reply not queued (%d)", queued);
@@ -1278,7 +1266,7 @@ static void apply_event(const pwr_event_t *ev, const uint8_t *blob)
         pwr_touch_handle_rx(&s_rx_view, now, &tfx);
         touch_adapter_fx(&tfx, now);
         if (tfx.poll_status) {
-            touch_queue_status(PWR_STATUS_ENOW); /* The status is captured at dispatch, before any later command. */
+            touch_queue_status(); /* The status is captured at dispatch, before any later command. */
         }
         touch_apply_action(&tfx, ev->epoch, now);
         break;
@@ -1298,7 +1286,7 @@ static void apply_event(const pwr_event_t *ev, const uint8_t *blob)
     case PWR_EVENT_TOUCH_HTTP_STATUS:
         pwr_touch_handle_http_contact(ev->client_ip, ev->arrival_us, now, &tfx); /* Counts only from the learned address. */
         touch_adapter_fx(&tfx, now);
-        touch_build_status(PWR_STATUS_HTTP, &status);
+        touch_build_status(&status);
         memset(frame, 0, sizeof(frame));
         if (pwr_touch_encode_status(&status, frame, sizeof(frame)) != PWR_TOUCH_STATUS_FRAME) {
             memset(frame, 0, sizeof(frame)); /* The encoder writes 67 bytes for this capacity; keep the response binary. */

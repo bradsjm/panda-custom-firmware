@@ -655,7 +655,6 @@ static void test_golden_projection(void)
     pwr_meter_view_t mv;                  /* Fresh meter view. */
     pwr_snapshot_t snap;                  /* Projection. */
     pwr_touch_status_t st;                /* Touch status source. */
-    uint8_t cache[16] = {0};              /* ESP-NOW builder stale-IP field. */
     uint8_t frame[PWR_TOUCH_STATUS_FRAME];/* Encoded 67-byte frame. */
     const int64_t now = 1000000;          /* Capture time. */
     float f;                              /* Decoded float32. */
@@ -698,7 +697,7 @@ static void test_golden_projection(void)
     CHECK(snap.energy_kwh_valid && snap.energy_counting && snap.energy_kwh == 2.5);
     CHECK(snap.touch_meter[3] == 2.5f);
 
-    pwr_touch_status_build(&snap, 0x0080, cache, &st);
+    pwr_touch_status_build(&snap, 0x0080, &st);
     CHECK(pwr_touch_encode_status(&st, frame, sizeof(frame)) == 67); /* Stock wire length, not the header constant. */
     CHECK(frame[0] == 0xAA && frame[1] == 1 && frame[2] == 60);     /* Stock payload length. */
     CHECK(frame[3 + 40] == 1 && frame[3 + 43] == 0 && frame[3 + 41] == 1);
