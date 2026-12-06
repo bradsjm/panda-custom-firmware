@@ -81,6 +81,16 @@ static bool s_tx_hold;
 static bool s_start_failed;
 /** True after esp_now_init() succeeded (owner task only). */
 static bool s_now_ready;
+/** True while the broadcast peer is installed in ESP-NOW (owner task only). */
+static bool s_bcast_installed;
+/** True while the encrypted Touch peer in s_peer_installed_addr is installed in ESP-NOW (owner task only). */
+static bool s_peer_installed;
+/** Address of the installed encrypted Touch peer (owner task only). */
+static uint8_t s_peer_installed_addr[6];
+/** Wi-Fi driver restart count that the installed peers belong to (owner task only). */
+static uint32_t s_driver_gen_seen;
+/** True after an ESP-NOW restart failed and was logged, so a retry on every owner step logs once (owner task only). */
+static bool s_now_restart_failing;
 /** Last network status fed to the logic (owner task only). */
 static pwr_touch_net_t s_net;
 /** True when s_net holds a status (owner task only). */
@@ -297,7 +307,14 @@ static esp_err_t peer_add(const uint8_t addr[6], bool encrypt)
     err = esp_now_add_peer(&info);
     ESP_LOGI(TAG, "peer add ..:%02x:%02x encrypted=%s: %s", (unsigned)addr[4], (unsigned)addr[5],
              encrypt ? "yes" : "no", err == ESP_ERR_ESPNOW_EXIST ? "exists" : esp_err_to_name(err));
-    return err == ESP_ERR_ESPNOW_EXIST ? ESP_OK : err;
+    err = err == ESP_ERR_ESPNOW_EXIST ? ESP_OK : err;
+    if (err == ESP_OK && encrypt) {
+        s_peer_installed = true;
+        memcpy(s_peer_installed_addr, addr, sizeof(s_peer_installed_addr));
+    } else if (err == ESP_OK) {
+        s_bcast_installed = true;
+    }
+    return err;
 }
 
 /** Removes one peer. A missing entry is not an error. */
@@ -310,6 +327,48 @@ static void peer_remove(const uint8_t addr[6])
         ESP_LOGI(TAG, "peer remove ..:%02x:%02x: %s", (unsigned)addr[4], (unsigned)addr[5],
                  err == ESP_ERR_ESPNOW_NOT_FOUND ? "not present" : esp_err_to_name(err));
     }
+    if (memcmp(addr, k_broadcast, sizeof(k_broadcast)) == 0) {
+        s_bcast_installed = false;
+    } else if (s_peer_installed && memcmp(addr, s_peer_installed_addr, sizeof(s_peer_installed_addr)) == 0) {
+        s_peer_installed = false;
+    }
+}
+
+/**
+ * Starts ESP-NOW again after a Wi-Fi driver restart and installs the same peers. The driver stop clears the encryption
+ * keys of the peers, so the Touch frames stop arriving until the peers are installed again (observed 2026-12 on a
+ * PWR). Returns true when ESP-NOW runs with every wanted peer. On a failure the peer flags keep the wanted set, so the
+ * caller tries again on the next owner step.
+ */
+static bool now_restart(void)
+{
+    bool bcast = s_bcast_installed; /* The broadcast peer is wanted. */
+    bool peer = s_peer_installed;   /* The encrypted Touch peer is wanted. */
+    uint8_t addr[6];                /* Address of that peer. */
+    esp_err_t err;                  /* Result of the driver calls. */
+
+    memcpy(addr, s_peer_installed_addr, sizeof(addr));
+    if (s_now_ready) {
+        (void)esp_now_deinit();
+        s_now_ready = false;
+    }
+    err = now_ensure();
+    if (err == ESP_OK && bcast) {
+        err = peer_add(k_broadcast, false);
+    }
+    if (err == ESP_OK && peer) {
+        err = peer_add(addr, true);
+    }
+    if (err != ESP_OK) {
+        if (!s_now_restart_failing) {
+            ESP_LOGE(TAG, "ESP-NOW restart after the Wi-Fi restart failed: %s; retrying", esp_err_to_name(err));
+        }
+        s_now_restart_failing = true;
+        return false;
+    }
+    s_now_restart_failing = false;
+    ESP_LOGI(TAG, "ESP-NOW restarted after the Wi-Fi restart");
+    return true;
 }
 
 /** Returns true when a new send may start now: idle slot, no completion to consume, no retry wait, no OTA hold. */
@@ -594,6 +653,10 @@ static void net_poll(int64_t now_us, pwr_touch_owner_fx_t *out)
     pwr_touch_net_t net;      /* Status in the logic form. */
 
     pd_net_touch_status(&st);
+    /* The Wi-Fi driver restarted: its stop removed the ESP-NOW peer keys. A failed reinstall repeats on the next step. */
+    if (st.driver_generation != s_driver_gen_seen && now_restart()) {
+        s_driver_gen_seen = st.driver_generation;
+    }
     memset(&net, 0, sizeof(net));
     net.generation = st.generation;
     net.ready = st.ready;

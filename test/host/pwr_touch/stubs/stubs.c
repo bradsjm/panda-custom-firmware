@@ -21,6 +21,12 @@ int fake_espnow_send_err = ESP_OK;
 int fake_espnow_sent;
 int fake_espnow_deleted;
 int fake_espnow_added;
+/** Number of esp_now_deinit calls. */
+int fake_espnow_deinits;
+/** Last peer passed to esp_now_add_peer. */
+esp_now_peer_info_t fake_espnow_peer_last;
+/** Error that esp_now_add_peer returns: ESP_OK to install the peer, any other value to refuse it. */
+int fake_espnow_add_err = ESP_OK;
 int64_t fake_now_us;
 int fake_nvs_erased;
 int fake_nvs_fail; /* Nonzero makes the next blob set fail, as a full or failing flash. */
@@ -74,6 +80,7 @@ esp_err_t esp_now_init(void)
 
 esp_err_t esp_now_deinit(void)
 {
+    fake_espnow_deinits++;
     return ESP_OK;
 }
 
@@ -97,7 +104,10 @@ esp_err_t esp_now_set_pmk(const uint8_t *pmk)
 
 esp_err_t esp_now_add_peer(const esp_now_peer_info_t *peer)
 {
-    (void)peer;
+    if (fake_espnow_add_err != ESP_OK) {
+        return fake_espnow_add_err;
+    }
+    fake_espnow_peer_last = *peer;
     fake_espnow_added++;
     return ESP_OK;
 }

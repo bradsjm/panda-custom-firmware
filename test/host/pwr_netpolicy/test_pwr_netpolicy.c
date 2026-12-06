@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /* Host tests for pd_net_policy.c: legal channels, the bind manager timelines (quiesce, dwell acknowledgement, set
- * failure, release), the release that keeps a station where it is, the background-join gate, and the failure
- * generation that the status publishes.
+ * failure, release), the release that keeps a station where it is, the background-join gate, the Wi-Fi driver restart
+ * rule, and the failure generation that the status publishes.
  *
  * Contract: products/pwr/API.md and pd_net_policy.h define the bind lease and the background-join gate. A bound Touch
  * never changes the station, so the policy has no selection, pin, scan, or reconciliation path. The manager quiesces
@@ -12,7 +12,7 @@
  * generation and channel. A release makes no driver call at all, whatever the station and the radio do.
  * Defect that makes these tests fail: a release that disconnects or sets the channel, a bind that sets the channel
  * while the station is joined or a scan runs, an early acknowledgement, a retry storm, or a background-join gate that
- * stays closed while the hotspot is idle.
+ * stays closed while the hotspot is idle, or a driver restart that drops a working link or repeats within its wait.
  * Why no stronger test covers it: pd_net.c needs the ESP-IDF driver, so the pure policy is the whole reachable
  * decision layer on the host. A device check is the only way to see the radio. */
 #include <stdint.h>
@@ -327,6 +327,39 @@ static void test_join_due(void)
     }
 }
 
+/* Contract: a pass restarts the Wi-Fi driver only when a saved network has had no address for the full wait, the last
+ * join failed in the key handshake, no join runs, nothing else uses the radio, and no restart ran within the wait. The
+ * wait starts at the later of the address loss and the last restart, so a router that stays broken gets at most one
+ * restart per wait. Defect caught: a restart while the station is up or a join runs (it drops a working link), a restart
+ * for other failures, a restart one microsecond early, a restart that ignores the hotspot client or Touch bind lease,
+ * a restart storm that measures from the address loss only, or no restart at all for the stuck handshake.
+ * Why no stronger test exists: pd_net.c passes its state to this function and acts on the result; the driver restart
+ * itself needs the device. Each row flips one input of a restarting base row; the wait is 600 s. */
+static void test_driver_restart_due(void)
+{
+    static const struct {
+        pd_netpol_restart_in_t in; /**< Decision inputs. */
+        bool restart;              /**< Expected decision. */
+    } rows[] = {
+        /* has_ssid sta_up connecting handshake busy now down_since last_restart */
+        {{true, false, false, true, false, 700000000, 100000000, 0}, true},          /* Stuck for exactly 600 s. */
+        {{true, false, false, true, false, 699999999, 100000000, 0}, false},         /* One microsecond early. */
+        {{false, false, false, true, false, 700000000, 100000000, 0}, false},        /* No saved network. */
+        {{true, true, false, true, false, 700000000, 100000000, 0}, false},          /* Station up. */
+        {{true, false, true, true, false, 700000000, 100000000, 0}, false},          /* A join runs. */
+        {{true, false, false, false, false, 700000000, 100000000, 0}, false},        /* Other failure, such as no router. */
+        {{true, false, false, true, true, 700000000, 100000000, 0}, false},          /* Scan, hotspot client, or bind. */
+        {{true, false, false, true, false, 700000000, 0, 0}, false},                 /* Address held: no loss time. */
+        {{true, false, false, true, false, 900000000, 100000000, 400000000}, false}, /* Restarted 500 s ago. */
+        {{true, false, false, true, false, 1000000000, 100000000, 400000000}, true}, /* Restarted 600 s ago. */
+    };
+    size_t i; /* Row index. */
+
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        CHECK(pd_netpol_driver_restart_due(&rows[i].in, 600000000) == rows[i].restart);
+    }
+}
+
 int main(void)
 {
     RUN(test_legal_channels);
@@ -337,6 +370,7 @@ int main(void)
     RUN(test_release);
     RUN(test_background_join_gate);
     RUN(test_join_due);
+    RUN(test_driver_restart_due);
     RUN(test_status_generation_publishes_failure);
     REPORT();
 }

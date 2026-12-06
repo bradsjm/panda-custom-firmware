@@ -48,6 +48,9 @@ extern int fake_espnow_send_err;
 extern int fake_espnow_sent;
 extern int fake_espnow_deleted;
 extern int fake_espnow_added;
+extern int fake_espnow_deinits;
+extern esp_now_peer_info_t fake_espnow_peer_last;
+extern int fake_espnow_add_err;
 extern int fake_espnow_calls;
 extern int fake_espnow_status_calls;
 extern int64_t fake_now_us;
@@ -1570,6 +1573,11 @@ static void adapter_reset(void)
     s_tx_hold = false;
     s_start_failed = false;
     s_now_ready = false;
+    s_bcast_installed = false;
+    s_peer_installed = false;
+    memset(s_peer_installed_addr, 0, sizeof(s_peer_installed_addr));
+    s_driver_gen_seen = 0;
+    s_now_restart_failing = false;
     memset(&s_net, 0, sizeof(s_net));
     s_have_net = false;
     atomic_store(&s_cb_gen, 0u);
@@ -1607,6 +1615,9 @@ static void adapter_reset(void)
     fake_espnow_sent = 0;
     fake_espnow_deleted = 0;
     fake_espnow_added = 0;
+    fake_espnow_deinits = 0;
+    fake_espnow_add_err = ESP_OK;
+    memset(&fake_espnow_peer_last, 0, sizeof(fake_espnow_peer_last));
     fake_espnow_calls = 0;
     fake_espnow_status_calls = 0;
     fake_now_us = 0;
@@ -1634,6 +1645,39 @@ static void stub_legal_channels(uint8_t first, uint8_t count)
     for (i = 0; i < count; i++) {
         fake_net_status.legal[i] = (uint8_t)(first + i);
     }
+}
+
+/* Contract: when the network manager reports a Wi-Fi driver restart, the adapter starts ESP-NOW again once and installs
+ * exactly the peers it had (the broadcast peer and the encrypted Touch peer), because the driver stop removed their
+ * keys; an unchanged restart count installs nothing; a failed reinstall keeps the wanted peers and repeats on the next
+ * step until it succeeds.
+ * Defect it catches: a link that stays lost after the restart (observed 2026-12 on the owner's PWR before this fix), a
+ * Touch peer installed again without encryption or with another address, a reinstall on every pass, a dropped
+ * broadcast peer, or one failed reinstall that marks the restart as handled and leaves the link down until reboot. Why no stronger test: the adapter is the real product file; only the device shows the keys. */
+static void test_adapter_reinstalls_peers_after_driver_restart(void)
+{
+    pwr_touch_owner_fx_t fx;
+
+    adapter_reset();
+    seed_v1();
+    fake_now_us = 1000;
+    CHECK(pwr_touch_start() == ESP_OK);
+    CHECK(fake_espnow_added == 2 && fake_espnow_deinits == 0);
+    fake_espnow_complete(ESP_NOW_SEND_SUCCESS);
+    fake_net_status.driver_generation = 1; /* The manager restarted the driver. */
+    fake_espnow_add_err = ESP_FAIL;        /* The first reinstall fails. */
+    memset(&fx, 0, sizeof(fx));
+    step_at(2000, &fx);
+    CHECK(fake_espnow_deinits == 1 && fake_espnow_added == 2);
+    fake_espnow_add_err = ESP_OK;
+    memset(&fx, 0, sizeof(fx));
+    step_at(2500, &fx); /* The next step tries again. */
+    CHECK(fake_espnow_deinits == 2);
+    CHECK(fake_espnow_added == 4); /* Broadcast and the Touch peer again, nothing else. */
+    CHECK(memcmp(fake_espnow_peer_last.peer_addr, TOUCH, 6) == 0 && fake_espnow_peer_last.encrypt);
+    memset(&fx, 0, sizeof(fx));
+    step_at(3000, &fx);
+    CHECK(fake_espnow_deinits == 2 && fake_espnow_added == 4); /* Same count: no further reinstall. */
 }
 
 /* Contract: the adapter installs the broadcast peer also without a stored peer, restores state 5 from a legacy
@@ -2326,6 +2370,7 @@ int main(void)
     RUN(test_status_encoder);
     RUN(test_record_codec);
     RUN(test_adapter_queue_and_retry);
+    RUN(test_adapter_reinstalls_peers_after_driver_restart);
     RUN(test_adapter_bind_drops_retry);
     RUN(test_adapter_bind_record_and_http);
     RUN(test_record_save_requires_decodable_blob);

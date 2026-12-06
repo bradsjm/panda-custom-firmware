@@ -443,6 +443,7 @@ typedef struct {
     uint32_t record_generation; /**< Record request whose driver apply completed. */
     bool record_done;           /**< The record request reached a terminal driver result. */
     bool record_ok;             /**< Driver credential/channel application succeeded. */
+    uint32_t driver_generation; /**< Wi-Fi driver restarts since start. A change means the ESP-NOW peers must be installed again. */
 } pd_net_touch_status_t;
 
 /**

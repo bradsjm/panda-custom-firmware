@@ -15,6 +15,12 @@
  * waits only while a hotspot client is connected or the hotspot was busy within the last 30 s, so a
  * saved network rejoins after a restart before the setup is done.
  *
+ * Recovery rules: when a saved network has had no address for 10 minutes and the last join failed in the key
+ * handshake, the manager restarts the Wi-Fi driver (stop and start), at most once per 10 minutes, and never while a
+ * hotspot client, a scan, or a Touch bind lease uses the radio. A restart clears a station that the router keeps
+ * rejecting until the chip restarts. The loss of a working connection is saved in NVS (reason, signal, router, time
+ * since start, firmware version) and logged at the next start, so the reason survives a restart.
+ *
  * One task ("pd_net") evaluates the rules once per second and runs all Wi-Fi mode changes.
  * Event handlers only record facts and wake the task. Public functions never block on Wi-Fi.
  *
@@ -32,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_app_desc.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -43,6 +50,7 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "mdns.h"
+#include "nvs.h"
 
 #include "pd.h"
 /* The private DNS server interface and the pure background-join rule: every family calls pd_netpol_background_join_ok(). */
@@ -73,6 +81,28 @@ static const char *TAG = "ps_net";
 /** Longest wait of a radio hold for a running manager pass, in milliseconds. One pass can sleep 500 ms before a
  * settings apply. */
 #define RADIO_HOLD_WAIT_MS 2000
+/** Time with no address and failing key handshakes before the manager restarts the Wi-Fi driver, in microseconds. */
+#define DRIVER_RESTART_AFTER_US (10LL * 60LL * 1000000LL)
+/** NVS namespace shared with the settings module; it holds the saved Wi-Fi loss record. */
+#define NET_LOSS_NS "psfw"
+/** NVS key of the saved Wi-Fi loss record. */
+#define NET_LOSS_KEY "netloss"
+/** Layout version of the saved Wi-Fi loss record. */
+#define NET_LOSS_VERSION 1
+
+/** Last loss of a working station connection, saved raw in NVS so it survives a restart. */
+typedef struct {
+    uint8_t version;   /**< Layout version, NET_LOSS_VERSION. */
+    uint8_t reason;    /**< Driver disconnect reason code. */
+    int8_t rssi;       /**< Router signal at the loss in dBm. */
+    uint8_t bssid[6];  /**< Address of the router access point. */
+    uint8_t pad[3];    /**< Zero padding up to the next 4-byte field. */
+    uint32_t uptime_s; /**< Seconds since the start of the firmware that lost the connection. */
+    char fw[16];       /**< Version of that firmware, NUL terminated. */
+} net_loss_t;
+
+/** The record is stored raw, so it must not gain padding. */
+_Static_assert(sizeof(net_loss_t) == 32, "net_loss_t must not have padding");
 
 /** Lock for every shared variable below. Held only for short copies. */
 static SemaphoreHandle_t s_lock;
@@ -90,8 +120,10 @@ static esp_netif_t *s_ap_netif;
 static TaskHandle_t s_task;
 /** True once pd_net_start() finished. */
 static bool s_started;
-/** True once the Wi-Fi driver started. The captive DNS needs it. Written by pd_net_start() only. */
+/** True while the Wi-Fi driver runs. The captive DNS needs it. Written by pd_net_start() and the manager task only. */
 static bool s_driver_started;
+/** True when a driver restart stopped the driver and its start has not succeeded yet (manager task only). */
+static bool s_driver_start_due;
 
 /** Settings fields that the network module reads. Every other member never reaches this module. */
 typedef struct {
@@ -136,6 +168,18 @@ static bool s_sta_reconfig;
 static int64_t s_down_since_us;
 /** esp_timer time when the station last got an IP address. */
 static int64_t s_ip_since_us;
+/** True when the last join failed in the key handshake after the router accepted the association. Under s_lock. */
+static bool s_handshake_fail;
+/** esp_timer time of the last Wi-Fi driver restart, 0 when none ran. Under s_lock. */
+static int64_t s_driver_restart_us;
+#ifdef PD_FAMILY_POWER
+/** Wi-Fi driver restarts since start, published to the Touch link so it installs its ESP-NOW peers again. Under s_lock. */
+static uint32_t s_driver_gen;
+#endif
+/** Loss record that waits for the manager task to save it. Under s_lock. */
+static net_loss_t s_loss;
+/** True while s_loss waits to be saved. Under s_lock. */
+static bool s_loss_save;
 
 /** True while the hotspot runs. Read without the lock by the DNS task. */
 static volatile bool s_ap_on;
@@ -658,6 +702,23 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
 #ifdef PD_FAMILY_POWER
         s_sta_channel = 0;
 #endif
+        if (!self) {
+            /* A key handshake that times out after an accepted association marks the state a driver restart clears. */
+            s_handshake_fail = d->reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                               d->reason == WIFI_REASON_HANDSHAKE_TIMEOUT ||
+                               d->reason == WIFI_REASON_GROUP_KEY_UPDATE_TIMEOUT;
+        }
+        if (!self && was_up) {
+            /* A working connection ended: the manager task saves why, so the reason survives a restart. */
+            memset(&s_loss, 0, sizeof(s_loss));
+            s_loss.version = NET_LOSS_VERSION;
+            s_loss.reason = (uint8_t)d->reason;
+            s_loss.rssi = d->rssi;
+            memcpy(s_loss.bssid, d->bssid, sizeof(s_loss.bssid));
+            s_loss.uptime_s = (uint32_t)(now / 1000000);
+            snprintf(s_loss.fw, sizeof(s_loss.fw), "%.15s", esp_app_get_description()->version);
+            s_loss_save = true;
+        }
         if (s_down_since_us == 0) {
             s_down_since_us = now;
         }
@@ -738,6 +799,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
         s_connecting = false;
         s_backoff_ms = BACKOFF_MIN_MS;
         s_sta_error[0] = '\0';
+        s_handshake_fail = false;
         s_down_since_us = 0;
         s_ip_since_us = esp_timer_get_time();
         xSemaphoreGive(s_lock);
@@ -1066,7 +1128,141 @@ static void handle_apply(uint32_t mask)
     pd_state_touch();
 }
 
-/** One pass of the manager: settings, join retry, join timeout, scan, and hotspot rules. */
+/** Saves the waiting Wi-Fi loss record to NVS. Manager task only. A failure is logged and drops the record. */
+static void loss_save(void)
+{
+    net_loss_t loss; /* Copy of the waiting record. */
+    bool due;        /* True when a record waits. */
+    nvs_handle_t h;  /* NVS handle of the namespace. */
+    esp_err_t err;   /* Result of the NVS calls. */
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    due = s_loss_save;
+    loss = s_loss;
+    s_loss_save = false;
+    xSemaphoreGive(s_lock);
+    if (!due) {
+        return;
+    }
+    err = nvs_open(NET_LOSS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, NET_LOSS_KEY, &loss, sizeof(loss));
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi loss record not saved: %s", esp_err_to_name(err));
+    }
+}
+
+/** Logs the saved Wi-Fi loss record at start. A missing record, or one of the wrong size or version, logs nothing. */
+static void loss_log(void)
+{
+    net_loss_t loss;             /* Saved record. */
+    size_t size = sizeof(loss);  /* Size of the blob read. */
+    nvs_handle_t h;              /* NVS handle of the namespace. */
+    esp_err_t err;               /* Result of the NVS calls. */
+    char text[48];               /* Plain words for the reason. */
+    char span[16];               /* Time from the start to the loss. */
+    uint32_t s;                  /* Seconds from the start to the loss. */
+
+    err = nvs_open(NET_LOSS_NS, NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        return;
+    }
+    err = nvs_get_blob(h, NET_LOSS_KEY, &loss, &size);
+    nvs_close(h);
+    if (err != ESP_OK || size != sizeof(loss) || loss.version != NET_LOSS_VERSION) {
+        return;
+    }
+    loss.fw[sizeof(loss.fw) - 1] = '\0';
+    reason_text(loss.reason, text, sizeof(text));
+    s = loss.uptime_s;
+    if (s >= 2u * 86400u) {
+        snprintf(span, sizeof(span), "%u d", (unsigned)(s / 86400u));
+    } else if (s >= 2u * 3600u) {
+        snprintf(span, sizeof(span), "%u h", (unsigned)(s / 3600u));
+    } else {
+        snprintf(span, sizeof(span), "%u min", (unsigned)(s / 60u));
+    }
+    pd_log_event(PD_LOG_WARN, "Last Wi-Fi loss: %s (code %u), signal %d dBm", text[0] != '\0' ? text : "Disconnected",
+                 (unsigned)loss.reason, (int)loss.rssi);
+    pd_log_event(PD_LOG_INFO, "Last Wi-Fi loss was at router %02x:%02x:%02x:%02x:%02x:%02x, %s after the start of %s",
+                 loss.bssid[0], loss.bssid[1], loss.bssid[2], loss.bssid[3], loss.bssid[4], loss.bssid[5], span,
+                 loss.fw);
+}
+
+/**
+ * Starts the Wi-Fi driver after a restart stopped it, and requests a join at once. The mode, both configurations, and
+ * power save stay in the driver; the radio channel does not, so the power family reads it again. Returns false when
+ * the start failed; the manager tries again on its next pass. Manager task only.
+ */
+static bool driver_start(void)
+{
+    esp_err_t err = esp_wifi_start(); /* Result of the start. */
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi driver start failed: %s", esp_err_to_name(err));
+        return false;
+    }
+#ifdef PD_FAMILY_POWER
+    {
+        uint8_t primary = 0;       /* Primary channel of the radio. */
+        wifi_second_chan_t second; /* Secondary channel, unused. */
+
+        if (esp_wifi_get_channel(&primary, &second) != ESP_OK) {
+            primary = 0;
+        }
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_radio_channel = primary;
+        s_driver_gen++; /* The stop removed the ESP-NOW peer keys: the Touch link installs its peers again. */
+        xSemaphoreGive(s_lock);
+    }
+#endif
+    s_driver_started = true;
+    s_driver_start_due = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_retry_at_us = 0;
+    s_backoff_ms = BACKOFF_MIN_MS;
+    s_join_now = true;
+    s_join_cause = "driver restart";
+    xSemaphoreGive(s_lock);
+#ifdef PD_FAMILY_POWER
+    touch_notify();
+#endif
+    pd_state_touch();
+    return true;
+}
+
+/**
+ * Restarts the Wi-Fi driver of a station whose joins keep failing in the key handshake. The captive DNS stops first,
+ * because its socket belongs to the hotspot interface; the manager starts it again once the hotspot runs. Manager task
+ * only.
+ */
+static void driver_restart(int64_t now)
+{
+    esp_err_t err; /* Result of the stop. */
+
+    pd_net_dns_stop();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_driver_restart_us = now;
+    s_handshake_fail = false; /* A new restart needs new handshake failures. */
+    s_self_disc = true;       /* A disconnect event from the stop is our own: no error text, no backoff. */
+    xSemaphoreGive(s_lock);
+    s_driver_started = false;
+    s_driver_start_due = true;
+    err = esp_wifi_stop();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi driver stop failed: %s", esp_err_to_name(err));
+    }
+    pd_log_event(PD_LOG_WARN, "Wi-Fi restarted after %d minutes of failed sign-ins",
+                 (int)(DRIVER_RESTART_AFTER_US / 60000000LL));
+    (void)driver_start();
+}
+
+/** One pass of the manager: settings, join retry, join timeout, driver restart, scan, and hotspot rules. */
 static void net_tick(void)
 {
     static net_cfg_t c; /**< Cached network settings copy. Static: off the 4096-byte ps_net task stack, the only caller task. */
@@ -1084,7 +1280,14 @@ static void net_tick(void)
     bool gate_log = false;  /* True when the hotspot gate log is written after the release. */
     int gate_clients = 0;   /* Client count for the gate log. */
     int gate_quiet_s = 0;   /* Seconds since the hotspot went quiet, for the gate log. */
+    bool busy;              /* True when a scan, a hotspot client, or a Touch bind lease uses the radio. */
+    bool restart;           /* True when the Wi-Fi driver restarts now. */
     esp_err_t err;          /* Result of the driver calls. */
+
+    if (s_driver_start_due && !driver_start()) {
+        return; /* No Wi-Fi call works until the driver runs again. */
+    }
+    loss_save();
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     mask = s_pending_mask;
@@ -1141,6 +1344,32 @@ static void net_tick(void)
         s_ap_quiet_us = now;
     }
     xSemaphoreGive(s_lock);
+
+    /* Driver restart of a station whose joins keep failing in the key handshake. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    busy = clients > 0 || s_scan_busy || s_scan_want;
+#ifdef PD_FAMILY_POWER
+    busy = busy || s_treq.mode == PD_NET_TOUCH_BIND;
+#endif
+    {
+        pd_netpol_restart_in_t rin = {
+            .has_ssid = c.sta_ssid[0] != '\0',
+            .sta_up = s_sta_up,
+            .connecting = s_connecting,
+            .handshake_failing = s_handshake_fail,
+            .busy = busy,
+            .now_us = now,
+            .down_since_us = s_down_since_us,
+            .last_restart_us = s_driver_restart_us,
+        }; /* Inputs of the driver restart decision of this pass. */
+
+        restart = pd_netpol_driver_restart_due(&rin, DRIVER_RESTART_AFTER_US);
+    }
+    xSemaphoreGive(s_lock);
+    if (restart) {
+        driver_restart(now);
+        return; /* The next pass joins with the fresh driver. */
+    }
 
     /* Join retry and join timeout. A join attempt can move the hotspot to the router's channel and drop
      * the phone on it. A saved network rejoins after a restart before the setup is done, and the gate
@@ -1386,6 +1615,7 @@ esp_err_t pd_net_start(void)
         ESP_LOGE(TAG, "cannot create the network tasks");
         return ESP_ERR_NO_MEM;
     }
+    loss_log();
     ESP_LOGI(TAG, "network started, host name %s", s_cfg.hostname);
     return ESP_OK;
 }
@@ -1498,6 +1728,7 @@ void pd_net_touch_status(pd_net_touch_status_t *out)
     out->record_generation = s_trec_done_gen;
     out->record_done = s_trec_done;
     out->record_ok = s_trec_ok;
+    out->driver_generation = s_driver_gen;
     xSemaphoreGive(s_lock);
 }
 #endif

@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure network policy: Touch channels on the power family, the background-join rule on every family. Contract: pd_net_policy.h.
+ * Pure network policy: Touch channels on the power family, the background-join and driver-restart rules on every
+ * family. Contract: pd_net_policy.h.
  * Standard C headers only. No driver call, allocation, logging, or locking.
  */
 #include "pd_net_policy.h"
@@ -62,6 +63,15 @@ bool pd_netpol_join_due(const pd_netpol_join_in_t *in)
 {
     return in->has_ssid && !in->sta_up && !in->connecting && in->retry_due && (in->join_now || in->background) &&
            !in->bind_lease; /* The bind lease owns the radio: no station join during the window. */
+}
+
+bool pd_netpol_driver_restart_due(const pd_netpol_restart_in_t *in, int64_t after_us)
+{
+    /* Start of the current wait: the later of the address loss and the last restart. */
+    int64_t since = in->down_since_us > in->last_restart_us ? in->down_since_us : in->last_restart_us;
+
+    return in->has_ssid && !in->sta_up && !in->connecting && in->handshake_failing && !in->busy &&
+           in->down_since_us != 0 && in->now_us - since >= after_us;
 }
 
 void pd_netpol_mgr_init(pd_netpol_mgr_t *m)

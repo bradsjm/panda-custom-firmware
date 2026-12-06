@@ -3,12 +3,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Pure Touch channel policy. Owner: core (pd_net.c calls it).
+ * Pure network policy: Touch channels, joins, and Wi-Fi driver restarts. Owner: core (pd_net.c calls it).
  *
  * This unit includes only standard C headers. It performs no driver call, allocation, logging, or locking.
- * It decides what the network manager must do for a bind request, and when a saved network may join in the background.
- * Every family builds this file and calls pd_netpol_background_join_ok() and pd_netpol_join_due(); only the power
- * family calls the Touch functions.
+ * It decides what the network manager must do for a bind request, when a saved network may join in the background,
+ * and when a stuck station needs a Wi-Fi driver restart. Every family builds this file and calls
+ * pd_netpol_background_join_ok(), pd_netpol_join_due(), and pd_netpol_driver_restart_due(); only the power family calls
+ * the Touch functions.
  */
 #pragma once
 
@@ -111,6 +112,27 @@ typedef struct {
  * a saved network rejoins after a restart before the setup is done.
  */
 bool pd_netpol_join_due(const pd_netpol_join_in_t *in);
+
+/** Inputs of the Wi-Fi driver restart decision of one network-manager pass. */
+typedef struct {
+    bool has_ssid;           /**< A station network is saved. */
+    bool sta_up;             /**< The station has an address. */
+    bool connecting;         /**< A join attempt runs. */
+    bool handshake_failing;  /**< The last join failed in the key handshake after the router accepted the association. */
+    bool busy;               /**< A scan, a hotspot client, or a Touch bind lease uses the radio now. */
+    int64_t now_us;          /**< Time of the pass. */
+    int64_t down_since_us;   /**< Time the station lost its address; zero while it has one. */
+    int64_t last_restart_us; /**< Time of the last driver restart; zero when none ran. */
+} pd_netpol_restart_in_t;
+
+/**
+ * Decides whether the manager restarts the Wi-Fi driver in this pass. A station whose joins fail in the key handshake
+ * can stay in that state until the chip restarts, while a fresh driver joins the same router at once (observed
+ * 2026-12 on a PWR). The rule asks for a restart when a saved network has had no address for after_us, the last join
+ * failed in the handshake, nothing else uses the radio, and no restart ran within after_us. It never restarts while
+ * the station is up or a join runs.
+ */
+bool pd_netpol_driver_restart_due(const pd_netpol_restart_in_t *in, int64_t after_us);
 /** Resets the manager to the released state. */
 void pd_netpol_mgr_init(pd_netpol_mgr_t *m);
 /** Runs one manager pass. The caller applies the actions in out and reports a channel change with pd_netpol_mgr_channel_result(). */
