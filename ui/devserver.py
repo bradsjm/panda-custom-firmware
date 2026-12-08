@@ -1886,7 +1886,7 @@ class PowerMock(CoreMock):
         return {"product": PRODUCTS["pwr"]["name"], "version": self.version, "project": PRODUCTS["pwr"]["project"], "build": self.build,
                 "idf": "v5.5.5", "elf_sha256": "0" * 64, "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C2 rev 2.0", "running": "app0", "safe_mode": self.safe_mode,
                 "inactive": {"label": "app1", "project": "panda_pwr", "version": "V1.0.0", "valid": True, "is_stock": True},
-                "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "features": dict(PRODUCTS["pwr"]["features"])}
+                "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "heap": {"free": 46000, "min": 18000, "largest": 38000}, "features": dict(PRODUCTS["pwr"]["features"])}
 
     # ----- timers -----
 
@@ -2538,7 +2538,7 @@ class HeaterMock(CoreMock):
                 "build": self.build, "idf": "v5.5.5", "elf_sha256": "0" * 64, "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4", "running": "app1",
                 "safe_mode": False,
                 "inactive": {"label": "app0", "project": "panda_breath", "version": "V1.0.4", "valid": True, "is_stock": True},
-                "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "features": dict(PRODUCTS["breath"]["features"]),
+                "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "heap": {"free": 46000, "min": 18000, "largest": 38000}, "features": dict(PRODUCTS["breath"]["features"]),
                 "family": "heater"}
 
     def set_fixture(self, **kw) -> None:
@@ -2919,7 +2919,7 @@ class Handler(BaseHTTPRequestHandler):
                                             "build": MOCK.build, "idf": "v5.5.5", "elf_sha256": "0" * 64, "mac": "18:8b:0e:af:da:f0", "chip": "ESP32-C3 rev 0.4",
                                             "running": "app0", "safe_mode": False, "inactive": {"label": "app1", "project": "panda_status", "version": "V2.0.0",
                                                                             "valid": True, "is_stock": True},
-                                            "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}})
+                                            "web": {"ws_clients": 1, "ws_send_fails": 0, "work_max_ms": 12}, "heap": {"free": 46000, "min": 18000, "largest": 38000}})
             if u.path == "/api/log":
                 return self.send_json(200, {"seq": MOCK.seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in MOCK.log]})
             if u.path == "/api/audio" and not PRODUCT["features"]["audio"]:

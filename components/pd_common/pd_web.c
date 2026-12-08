@@ -25,6 +25,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_flash.h"
+#include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -760,6 +761,13 @@ static esp_err_t handle_info(httpd_req_t *req)
         cJSON_AddNumberToObject(node, "ws_clients", (double)ws_clients);
         cJSON_AddNumberToObject(node, "ws_send_fails", ws_send_fails);
         cJSON_AddNumberToObject(node, "work_max_ms", work_max_ms);
+    }
+    /* Heap health: a falling minimum or largest block shows a leak or fragmentation before Wi-Fi buffers fail. */
+    node = cJSON_AddObjectToObject(root, "heap");
+    if (node != NULL) {
+        cJSON_AddNumberToObject(node, "free", (double)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+        cJSON_AddNumberToObject(node, "min", (double)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+        cJSON_AddNumberToObject(node, "largest", (double)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     }
     features = cJSON_AddObjectToObject(root, "features");
     if (features != NULL) {
