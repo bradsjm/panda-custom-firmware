@@ -5,7 +5,10 @@
 /*
  * Host tests of pd_settings.c and of the name tables and event log that pd_state.c and the light and printer name
  * units provide. Owner: core settings.
- * Contract: pd.h "Settings" and docs/API.md "Settings document".
+ * Contract: pd.h "Settings" and docs/API.md "Settings document". A restart must not lose a pending HA change.
+ * An OTA reservation must block a restart and vice versa. Checking only before the save races admission;
+ * scheduling a timer after a failed save loses the retry. Only this suite drives the real HA
+ * restart handler with the real store and reloads its record from the fake flash.
  *
  * Contract: one settings store for every family. A patch is validated as a whole before any change, so a refused patch
  * leaves the record, the version counter, the flash, and the change callbacks untouched. The stored record is sparse and
@@ -643,6 +646,56 @@ static void test_persist_flags(void) {
     reboot();
     pd_settings_get(&after);
     CHECK(after.light.brightness == 40 && after.light.manual.speed == 12);
+}
+
+// Competes for the restart slot from inside the NVS write, before the timer can start.
+static void try_upload(void) {
+    CHECK(!pd_restart_reserve());
+}
+
+// An upload blocks the entire restart. A failed save keeps the retry and releases the reservation.
+static void test_restart_save(void) {
+    extern bool host_restart_press(void);
+    extern void host_flush_due(void);
+    extern uint64_t fake_restart_us;
+    extern int64_t fake_now_us;
+    extern void (*fake_nvs_on_write)(void);
+    pd_settings_t settings;
+    uint32_t mask;
+    char err[96];
+
+    fresh_settings();
+    CHECK(apply("{\"light\":{\"brightness\":33}}", false, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(pd_restart_reserve()); // An upload owns the slot.
+    CHECK(!host_restart_press());
+    CHECK(fake_restart_us == 0 && fake_nvs_text("psfw") == NULL);
+    pd_restart_cancel(); // The upload failed.
+
+    fake_nvs_on_write = try_upload;
+    fake_nvs_fail_write = 1;
+    CHECK(!host_restart_press());
+    CHECK(fake_restart_us == 0);
+    fake_nvs_fail_write = 0;
+    fake_nvs_on_write = NULL;
+    fake_now_us += 2000000;
+    host_flush_due();
+    reboot();
+    pd_settings_get(&settings);
+    CHECK(settings.light.brightness == 33);
+
+    CHECK(apply("{\"light\":{\"brightness\":42}}", false, &mask, err, sizeof(err)) == ESP_OK);
+    fake_nvs_on_write = try_upload;
+    CHECK(host_restart_press());
+    fake_nvs_on_write = NULL;
+    CHECK(fake_restart_us == 1000000);
+    CHECK(!pd_restart_reserve()); // No upload during the delay before restart.
+    pd_restart_cancel(); // Simulated reboot clears the reservation and the timer.
+    fake_restart_us = 0;
+    reboot();
+    pd_settings_get(&settings);
+    CHECK(settings.light.brightness == 42);
+    fake_now_us += 2000000;
+    host_flush_due();
 }
 
 // Justification (changed document). The contract is the settings record limit of docs/API.md: the worst-case record
@@ -2083,6 +2136,7 @@ int main(void) {
     test_music_invalid();
     test_secrets();
     test_persist_flags();
+    test_restart_save();
     test_speed_fan();
     test_size_limit();
     test_typed_update_size_limit();

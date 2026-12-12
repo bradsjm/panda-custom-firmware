@@ -593,9 +593,14 @@ esp_err_t pd_settings_init(void)
     if (s_lock != NULL) {
         return ESP_OK;
     }
-    s_lock = xSemaphoreCreateMutex();
-    s_wr = xSemaphoreCreateMutex();
-    if (s_lock == NULL || s_wr == NULL) {
+    /* Every public writer treats s_lock as the ready flag. Keep it NULL if either allocation fails. */
+    if (s_wr == NULL) {
+        s_wr = xSemaphoreCreateMutex();
+    }
+    if (s_wr != NULL) {
+        s_lock = xSemaphoreCreateMutex();
+    }
+    if (s_lock == NULL) {
         ESP_LOGE(TAG, "cannot create the settings locks");
         return ESP_ERR_NO_MEM;
     }
@@ -655,6 +660,11 @@ void pd_settings_get(pd_settings_t *out)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_cur;
     xSemaphoreGive(s_lock);
+}
+
+bool pd_settings_ready(void)
+{
+    return s_lock != NULL;
 }
 
 uint32_t pd_settings_version(void)

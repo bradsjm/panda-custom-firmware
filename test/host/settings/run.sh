@@ -33,7 +33,11 @@ if [ "$(printf '%s\n' "$LIMITS" | wc -l)" -ne 1 ]; then
     echo "settings suite: the products disagree on CJSON_NESTING_LIMIT: $(echo $LIMITS)" >&2
     exit 1
 fi
-"$CC" $HOST_CFLAGS -Wno-unused-function \
+# Use the broker headers only for the HA handler. Drop its uncalled network and task code.
+"$CC" $HOST_CFLAGS -Wno-unused-function -ffunction-sections -DPD_FAMILY_LIGHT=1 \
+    -I"$HERE/../pwr_ha/stubs" -I"$CJSON" -I"$MAIN" -I"$COMMON/stubs" \
+    -c "$HERE/ha_restart.c" -o "$OUT/ha_restart.o"
+"$CC" $HOST_CFLAGS -Wno-unused-function -Wl,--gc-sections "$OUT/ha_restart.o" \
     -DPD_FAMILY_LIGHT=1 "-DCJSON_NESTING_LIMIT=$LIMITS" -I"$HERE/stubs" -I"$CJSON" -I"$MAIN" -I"$COMMON/stubs" \
     "$HERE/test_settings.c" "$MAIN/pd_state.c" "$MAIN/pd_settings_codec.c" "$MAIN/pd_light_settings.c" "$MAIN/pd_light_names.c" "$MAIN/pd_printer_names.c" "$MAIN/pd_printer_settings.c" "$HERE/stubs/stubs.c" "$CJSON/cJSON.c" \
     -lm -o "$OUT/test_settings"
