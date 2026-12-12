@@ -800,8 +800,8 @@ static void advertise_hop(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_
     tx_add(out, PWR_TOUCH_TX_ADVERT, k_broadcast);
 }
 
-/** Enters state 6: no peer, broadcast restored, list cleared, and the network manager released. */
-static void give_up(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
+/** Ends a sweep or hello round. Only a sweep timeout can restore the previous peer. */
+static void end_round(pwr_touch_logic_t *s, pwr_touch_effects_t *out, bool restore_previous)
 {
     if (s->have_peer) {
         memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
@@ -809,9 +809,8 @@ static void give_up(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
     s->generation++;
     out->peer.generation = s->generation;
     out->peer.add_broadcast = true;
-    memset(s->peer.addr, 0xFF, sizeof(s->peer.addr));
     memset(s->discovery, 0xFF, sizeof(s->discovery));
-    s->have_peer = false;
+    s->have_peer = restore_previous;
     s->peer_ready = false;
     s->alive = false;
     s->rec_pending = false;
@@ -820,7 +819,18 @@ static void give_up(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
     s->hop_ok = false;
     s->bind_deadline_us = 0;
     advert_clear(s);
-    set_wire_state(s, out, PWR_LINK_GAVE_UP);
+    if (restore_previous) {
+        s->peer = s->previous;
+        out->peer.add_peer = true;
+        out->peer.peer = s->peer;
+        /* The sweep outlasted supervision. Probe as soon as the encrypted peer is ready. */
+        s->probe_due_us = 0;
+        set_wire_state(s, out, PWR_LINK_LINKED);
+    } else {
+        memset(s->peer.addr, 0xFF, sizeof(s->peer.addr));
+        set_wire_state(s, out, PWR_LINK_GAVE_UP);
+    }
+    s->have_previous = false;
     net_request(s, out, PWR_TOUCH_NET_RELEASE, 0);
     publish(out);
 }
@@ -836,6 +846,7 @@ static void drop_peer(pwr_touch_logic_t *s, pwr_touch_effects_t *out)
     s->have_peer = false;
     s->peer_ready = false;
     s->alive = false;
+    s->have_previous = false;
     s->have_saved = false;
     memset(s->peer.addr, 0xFF, sizeof(s->peer.addr));
     memset(s->discovery, 0xFF, sizeof(s->discovery));
@@ -885,7 +896,7 @@ static void diag_command(pwr_touch_effects_t *out, const pwr_touch_command_t *c,
     out->diag.state = 5;
     out->diag.cmd = c->cmd;
     out->diag.declared_len = c->n;
-    if (c->n != 0 && c->payload != NULL) {
+    if (c->kind != PWR_TOUCH_CMD_CREDENTIALS && c->n != 0 && c->payload != NULL) {
         out->diag.data_len = c->n < PWR_TOUCH_DIAG_DATA ? c->n : PWR_TOUCH_DIAG_DATA;
         memcpy(out->diag.data, c->payload, out->diag.data_len);
     }
@@ -1161,6 +1172,7 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
             memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
         }
         s->generation++;
+        s->have_previous = false; /* The reply ends the sweep. Hello has its own failure path. */
         s->have_peer = true;
         memcpy(s->peer.addr, rx->source, 6);
         s->peer.channel = rx->channel;
@@ -1315,7 +1327,7 @@ static void handle_done(pwr_touch_logic_t *s, const pwr_touch_input_t *ev, int64
             s->transport_error = true;
             s->peer_ready = false;
             s->alive = false;
-            give_up(s, out);
+            end_round(s, out, false);
             publish(out);
             return;
         }
@@ -1339,7 +1351,7 @@ static void handle_done(pwr_touch_logic_t *s, const pwr_touch_input_t *ev, int64
         } else {
             s->transport_error = true;
             if (s->wire_state == PWR_LINK_ADVERTISE) {
-                give_up(s, out);
+                end_round(s, out, false);
             }
         }
         break;
@@ -1360,6 +1372,8 @@ static void bind_start(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t n
         return; /* Event 0 is not accepted during a hello round. */
     }
     if (s->have_peer) {
+        s->previous = s->peer;
+        s->have_previous = true;
         memcpy(out->peer.remove[out->peer.remove_count++], s->peer.addr, 6);
     }
     s->generation++;
@@ -1369,7 +1383,9 @@ static void bind_start(pwr_touch_logic_t *s, pwr_touch_effects_t *out, int64_t n
     s->have_peer = false;
     s->peer_ready = false;
     s->alive = false;
-    s->have_rx = false;
+    if (!s->have_previous) {
+        s->have_rx = false;
+    }
     s->keepalive_sent = false;
     s->probe_strikes = 0;
     s->lost_reported = false;
@@ -1436,7 +1452,7 @@ static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t
     }
     if (s->wire_state == PWR_LINK_ADVERTISE) {
         if (now_us >= s->bind_deadline_us) {
-            give_up(s, out);
+            end_round(s, out, s->have_previous);
             return;
         }
         if (!s->hop_wait_ack && now_us >= s->hop_due_us) {
@@ -1455,7 +1471,7 @@ static void run_timers(pwr_touch_logic_t *s, int64_t now_us, pwr_touch_effects_t
         if (now_us >= s->bind_deadline_us && !s->rec_pending) {
             /* An accepted record that waits for the network (for example held during a firmware upload) keeps the
              * round: its completion sends the link-up or, on failure, lets this timeout run. */
-            give_up(s, out);
+            end_round(s, out, false);
             return;
         }
         if (s->peer_ready && now_us >= s->hello_due_us) {
@@ -1711,8 +1727,11 @@ void pwr_touch_logic_snapshot(const pwr_touch_logic_t *s, int64_t now_us, pwr_to
         out->state = PWR_TOUCH_DISABLED;
         break;
     }
-    out->have_peer = s->have_peer;
-    if (s->have_peer) {
+    out->have_peer = s->have_peer || s->have_previous;
+    if (s->have_previous) {
+        memcpy(out->peer, s->previous.addr, 6);
+        out->channel = s->previous.channel;
+    } else if (s->have_peer) {
         memcpy(out->peer, s->peer.addr, 6);
         out->channel = s->channel != 0 ? s->channel : s->peer.channel;
     }

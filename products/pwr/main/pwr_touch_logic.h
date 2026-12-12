@@ -425,6 +425,8 @@ typedef struct {
     bool alive;                    /**< Stock link-alive flag, cleared by ten seconds without admitted traffic. */
     bool have_peer;                /**< A runtime peer exists. */
     pwr_touch_peer_t peer;         /**< Runtime peer. */
+    bool have_previous;            /**< A replacement sweep can restore the selected peer. */
+    pwr_touch_peer_t previous;     /**< Selected peer removed from the radio during the sweep. */
     bool peer_ready;               /**< The encrypted peer is installed. */
     bool have_saved;               /**< A durable peer association is known (loaded or written). */
     uint8_t discovery[6];          /**< Connect sender that the hello addresses, or FF when linked. */

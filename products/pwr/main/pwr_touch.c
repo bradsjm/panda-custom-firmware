@@ -152,8 +152,6 @@ static int64_t s_drain_next_us;
 static pwr_touch_record_stage_t s_stage;
 /** True when the owner must request a write of the staged blob (owner task only). */
 static bool s_persist_record;
-/** True when the owner must request an erase of the stored record (owner task only). */
-static bool s_persist_erase;
 /** True when the owner must cancel the pending record operation (owner task only). */
 static bool s_persist_cancel;
 
@@ -443,10 +441,6 @@ static void status_retries_exhausted(int64_t now_us, pwr_touch_owner_fx_t *out)
         out->persist_record = true;
         s_persist_record = false;
     }
-    if (s_persist_erase) {
-        out->persist_erase = true;
-        s_persist_erase = false;
-    }
     if (s_persist_cancel) {
         out->persist_cancel = true;
         s_persist_cancel = false;
@@ -519,14 +513,6 @@ static void emit_tx(const pwr_touch_tx_t *tx)
     }
 }
 
-/** Schedules the record erase and marks the snapshot as pending. */
-static void schedule_erase(void)
-{
-    s_persist_erase = true;
-    s_stage.have_blob = false;
-    s_logic.persist_pending = true;
-}
-
 /** Applies the transport effects of s_fx in contract order and queues the completions. */
 static void apply_transport(followup_t *fu, int *nfu, int64_t now_us)
 {
@@ -559,9 +545,6 @@ static void apply_transport(followup_t *fu, int *nfu, int64_t now_us)
         if (*nfu < FOLLOWUP_MAX) {
             fu[(*nfu)++] = (followup_t){PWR_TOUCH_DONE_PEER_ADD, err == ESP_OK, s_fx.peer.generation};
         }
-    }
-    if (s_fx.erase_record) {
-        schedule_erase();
     }
     if (s_fx.net_valid) {
         pd_net_touch_request_t req; /* Request to the network manager. */
@@ -600,9 +583,13 @@ static void collect_owner(pwr_touch_owner_fx_t *out)
         out->persist_record = true;
         s_persist_record = false;
     }
-    if (s_persist_erase) {
+    if (s_fx.erase_record || (s_fx.peer.add_peer && s_logic.wire_state == PWR_LINK_HELLO)) {
+        s_stage.rec_valid = false; /* A late network result must not stage the previous peer. */
+    }
+    if (s_fx.erase_record) {
+        s_stage.have_blob = false;
+        s_logic.persist_pending = true;
         out->persist_erase = true;
-        s_persist_erase = false;
     }
     if (s_persist_cancel) {
         out->persist_cancel = true;
@@ -959,7 +946,7 @@ pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *ou
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_UNBIND;
     feed(now_us, out);
-    return s_logic.persist_pending ? PWR_TOUCH_CMD_ERASE_PENDING : PWR_TOUCH_CMD_OK;
+    return s_logic.persist_pending || s_logic.persist_error ? PWR_TOUCH_CMD_ERASE_PENDING : PWR_TOUCH_CMD_OK;
 }
 
 int64_t pwr_touch_deadline(int64_t now_us)
