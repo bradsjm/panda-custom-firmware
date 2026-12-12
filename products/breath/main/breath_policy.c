@@ -554,6 +554,13 @@ breath_op_state_t breath_policy_step(const breath_settings_t *settings, const br
             out->reason = BREATH_REASON_TARGET_ZERO;
             out->has_inhibit = true;
             out->inhibit = BREATH_INHIBIT_CODE_TARGET_ZERO;
+        } else if (printer->bed.state != BREATH_FIELD_FRESH || printer->bed.age_s >= BREATH_PRINTER_STALE_S) {
+            state->heat_demand = false;
+            out->demand = want_filter ? BREATH_DEMAND_FILTER : BREATH_DEMAND_NONE;
+            out->op = want_filter ? BREATH_OP_FILTER : BREATH_OP_HOLD;
+            out->reason = BREATH_REASON_STALE;
+            out->has_inhibit = true;
+            out->inhibit = BREATH_INHIBIT_CODE_STALE;
         } else {
             out->demand = BREATH_DEMAND_HEAT;
             out->op = BREATH_OP_HEATING;

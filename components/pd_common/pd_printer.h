@@ -113,6 +113,8 @@ typedef struct {
     char job[64];            /**< Job or file name, empty when unknown. */
     uint32_t job_gen;        /**< Increments on each new job. Lets the light reset its hold. */
     int64_t last_report_us;  /**< esp_timer time of the last valid report, 0 when none. */
+    int64_t bed_received_us; /**< Local receipt of the last confirmed bed measurement, 0 when unknown. */
+    uint32_t bed_lag_s;      /**< Age at receipt, including the relay's report lag, 0 when direct. */
     pd_tray_kind_t tray_kind; /**< Active spool kind. */
     int16_t tray_ams;        /**< AMS unit id, -1 when not an AMS tray. */
     int16_t tray_slot;       /**< Tray id inside the AMS unit, -1 when not an AMS tray. */

@@ -10,7 +10,9 @@
  *
  * Defect it detects: a policy that heats in off, heats without a printer or an active job in Auto, loses the 2 C
  * hysteresis, heats a filter-only or unknown material, restarts a purge on a repeated pass, extends the drying
- * timer, heats through pause/link/error, or drops the re-arm hold after a second error of a re-armed job.
+ * timer, heats through pause/link/error or a stale measured bed, drops a material lock while the bed is stale,
+ * or drops the re-arm hold after a second error of a re-armed job. Only this suite follows the same policy state
+ * across bed expiry and a material change.
  *
  * Why no stronger test covers it: the policy reads copied values and cannot observe the actual SSR, admittance of
  * the output owner, relay handover, or a real printer. Those remain integration and hardware checks.
@@ -114,6 +116,33 @@ static void test_auto_trigger_and_hysteresis(void)
     p.bed_c = 27.9f;
     breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 0, &st, &out);
     CHECK(out.demand == BREATH_DEMAND_NONE && out.op == BREATH_OP_AUTO_WAIT);
+}
+
+/** Bed expiry inhibits only Auto heat, not filtration, material observation or manual heating. */
+static void test_bed_expiry(void)
+{
+    breath_policy_state_t st;
+    breath_policy_out_t out;
+    breath_settings_t s = default_settings();
+    breath_printer_view_t p = abs_print();
+
+    breath_policy_init(&st, &out);
+    p.bed.age_s = 59;
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 59000000, &st, &out);
+    CHECK(out.demand == BREATH_DEMAND_HEAT);
+    p.bed.age_s = 60;
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 60000000, &st, &out);
+    CHECK(out.demand == BREATH_DEMAND_FILTER && out.reason == BREATH_REASON_STALE);
+    CHECK(out.has_inhibit && out.inhibit == BREATH_INHIBIT_CODE_STALE);
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_ON, true, 60000000, &st, &out);
+    CHECK(out.demand == BREATH_DEMAND_HEAT);
+    strcpy(p.material, "PLA");
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 61000000, &st, &out);
+    CHECK(out.demand == BREATH_DEMAND_FILTER && out.reason == BREATH_REASON_MATERIAL_OFF);
+    strcpy(p.material, "ABS");
+    p.bed.age_s = 0;
+    breath_policy_step(&s, &p, NULL, BREATH_MODE_AUTO, true, 62000000, &st, &out);
+    CHECK(out.demand == BREATH_DEMAND_FILTER && out.reason == BREATH_REASON_JOB_LOCK);
 }
 
 static void test_material_policy(void)
@@ -344,6 +373,7 @@ int main(void)
 {
     RUN(test_off_and_no_printer);
     RUN(test_auto_trigger_and_hysteresis);
+    RUN(test_bed_expiry);
     RUN(test_material_policy);
     RUN(test_holds);
     RUN(test_hold_drops_demand);

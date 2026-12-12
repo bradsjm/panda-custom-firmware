@@ -191,6 +191,10 @@ clears the RAM latch, and the forced-heating session limit no longer exists.
 `stage` is `null` when the stage is unknown (never `-1`). `full_wait_s` is the seconds until another
 full report may be requested, `0` when allowed now.
 
+Auto heat requires a confirmed bed measurement less than 60 s old, including relay lag. A report that omits the
+bed sets `fields.bed.state` to `missing` and keeps the displayed temperature without renewing that time. An equal
+measurement renews it. A null clears the measurement. A new session requires a new confirmation.
+
 ## Commands
 
 `POST /api/command` takes one JSON object with `cmd`. The native parser rejects an unknown or duplicate member and a

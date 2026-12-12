@@ -681,6 +681,12 @@ void pd_bp_session_start(pd_bp_state_t *st, int64_t now_us)
                   now_us - st->snap.last_report_us < (int64_t)PD_STALE_S * 1000000;
 
     st->phase_fresh = recent;
+    st->snap.bed_received_us = 0;
+    st->snap.bed_lag_s = 0;
+    if (st->snap.bed_field.state == PD_FIELD_FRESH) {
+        st->snap.bed_field.state = PD_FIELD_UNCONFIRMED;
+        st->snap.bed_field.age_s = 0;
+    }
     /* A reconnect invalidates heat authorization until a report confirms the active tray and its material. */
     if (st->snap.tray_field.state == PD_FIELD_FRESH) {
         st->snap.tray_field.state = PD_FIELD_UNCONFIRMED;
@@ -719,6 +725,7 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
     pd_phase_t reported = old_reported;
     /* A new job starts with this report. */
     bool new_job = false;
+    bool named = false; /**< This report supplies a job name or file, including an explicit empty value. */
     /* Text of gcode_state. */
     char gs[24];
     /* Text of gcode_file and subtask_name. */
@@ -742,12 +749,14 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
         if (w->gcode_file[0] && name[0] && strcmp(w->gcode_file, name) != 0) {
             new_job = true;
         }
+        named = true;
         copy_trunc(w->gcode_file, sizeof(w->gcode_file), name, strlen(name));
     }
     if (get_str(j, "subtask_name", name, sizeof(name)) == V_VALUE) {
         if (w->subtask[0] && name[0] && strcmp(w->subtask, name) != 0) {
             new_job = true;
         }
+        named = true;
         copy_trunc(w->subtask, sizeof(w->subtask), name, strlen(name));
     }
     if (pd_bp_phase_starts_job(old_phase, new_phase)) {
@@ -778,17 +787,18 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
         /* Read result. */
         vget_t br = get_num(j, "bed_temper", &bed);
 
-        if (br == V_NULL) {
-            set_f(&s->bed, NAN, &chg);
-            s->bed_field.state = PD_FIELD_MISSING;
-            s->bed_field.age_s = 0;
-        } else if (br == V_VALUE && bed > -300.0 && bed < 3000.0) {
+        s->bed_field.age_s = 0;
+        if (br == V_VALUE && bed > -300.0 && bed < 3000.0) {
             set_f(&s->bed, (float)bed, &chg);
             s->bed_field.state = PD_FIELD_FRESH;
-            s->bed_field.age_s = 0;
-        } else if (br == V_ABSENT && s->bed_field.state == PD_FIELD_FRESH) {
-            /* A delta without bed_temper keeps the value but not its freshness. */
+        } else {
+            /* Only null clears the retained value. Omitted and invalid readings do not renew it. */
             s->bed_field.state = PD_FIELD_MISSING;
+            if (br == V_NULL) {
+                set_f(&s->bed, NAN, &chg);
+                s->bed_received_us = 0;
+                s->bed_lag_s = 0;
+            }
         }
     }
     merge_float(j, "bed_target_temper", &s->bed_target, &chg);
@@ -832,13 +842,15 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
         chg = true;
     }
 
-    /* Job name: subtask_name when set, else the file part of gcode_file. */
-    const char *job = w->subtask;
-    if (!job[0]) {
-        job = strrchr(w->gcode_file, '/');
-        job = job ? job + 1 : w->gcode_file;
+    /* A nameless delta after takeover keeps the peer name until this session supplies one or a new job starts. */
+    if (named || new_job) {
+        const char *job = w->subtask; /**< Prefer the subtask name over the file name. */
+        if (!job[0]) {
+            job = strrchr(w->gcode_file, '/');
+            job = job ? job + 1 : w->gcode_file;
+        }
+        set_s(s->job, sizeof(s->job), job, &chg);
     }
-    set_s(s->job, sizeof(s->job), job, &chg);
     return chg;
 }
 
@@ -1022,6 +1034,10 @@ bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool n
      * its names without counting a new job. */
     st->gcode_file[0] = 0;
     st->subtask[0] = 0;
+    /* Tray contents may change while following. A later direct tray id cannot confirm a pre-follow material. */
+    memset(st->trays, 0, sizeof(st->trays));
+    st->ext_present = false;
+    st->ext_material[0] = 0;
     /* The peer warning replaces the stored HMS warning, so a warning that cleared during the follow stays cleared. */
     st->hms_warning = in->warning;
     /* The peer error combines print_error and HMS. Only an error without print_error comes from HMS, so copying

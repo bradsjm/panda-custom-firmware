@@ -8,12 +8,14 @@
  * Contract: UI contract 2.0 (the heater and printer state members), 4.2 (one history page: degrees, null for an
  * invalid second, next is the last included sequence), 7.4 (boot_id plus the faults list, with one FaultEntry per
  * recorded fault), system contract 5 (the printer view copies the shared snapshot, and Auto needs a live print with
- * confirmed material), 7 and 8, and ui/src/api/types.ts (HeaterSnap, HeaterPrinter, HeaterHistory, FaultEntry).
+ * confirmed material and a bed measurement under 60 seconds old), 7 and 8, and ui/src/api/types.ts (HeaterSnap,
+ * HeaterPrinter, HeaterHistory, FaultEntry).
  * Defect: before this fix the extension state hook added nothing, so GET /api/state had no
  * heater or printer member and the UI resolved the device as unsupported (U-1). The fault route reported a
  * fault-free boot as a load failure instead of a valid empty list (U-2). The history route sent deci-degrees with the
  * -32768 sentinel (U-3) and next one past the last included point (U-4). The printer adapter dropped the shared tray,
- * material, chamber, and field records, so Auto could not see a confirmed material and never heated.
+ * material, chamber, and field records, so Auto could not see a confirmed material and never heated. Other reports
+ * could also keep a stale hot bed eligible indefinitely, or relay lag could count twice.
  * Why no stronger test exists: this suite compiles the real products/breath/main/breath_ext.c, the real printer
  * adapter, the real policy, and the real pure serializers with the ESP-IDF stubs of test/host/heater_settings, so
  * it drives the production functions from the shared snapshot type through the policy decision. No device runs
@@ -465,6 +467,7 @@ static void fill_auto_printer(const char *material, pd_field_state_t material_st
     g_printer.job_gen = 9;
     snprintf(g_printer.job, sizeof(g_printer.job), "bracket.3mf");
     g_printer.last_report_us = 99000000;
+    g_printer.bed_received_us = 98000000;
     g_printer.tray_kind = PD_TRAY_AMS;
     g_printer.tray_ams = 0;
     g_printer.tray_slot = 2;
@@ -531,7 +534,16 @@ static void test_auto_adapter_direct_rev4_rev3(void)
     CHECK(view.meta == BREATH_META_OK);
     CHECK(auto_heat_eligible(now));
 
+    /* Non-bed reports keep the link live but do not renew a retained measurement. */
+    g_printer.bed_field = (pd_printer_field_t){.state = PD_FIELD_MISSING};
+    g_printer.last_report_us = 157000000;
+    CHECK(auto_heat_eligible(157999999));
+    CHECK(!auto_heat_eligible(158000000));
+    g_printer.bed_received_us = 0;
+    CHECK(!auto_heat_eligible(157999999));
+
     /* A rev-4 follower supplies the same confirmed material. */
+    fill_auto_printer("ABS", PD_FIELD_FRESH);
     g_relay.role = PD_RELAY_FOLLOW;
     g_relay.rev_valid = true;
     g_relay.rev = 4;
@@ -540,7 +552,20 @@ static void test_auto_adapter_direct_rev4_rev3(void)
     CHECK(view.meta == BREATH_META_OK);
     CHECK(auto_heat_eligible(now));
 
+    /* Relay age at receipt includes ten seconds since the report. A later delta omits the bed. */
+    g_printer.bed_received_us = 61000000;
+    g_printer.last_report_us = 51000000;
+    g_printer.bed_field.age_s = 13;
+    g_printer.bed_lag_s = 13;
+    CHECK(auto_heat_eligible(107999999));
+    CHECK(!auto_heat_eligible(108000000));
+    g_printer.last_report_us = 107000000;
+    g_printer.bed_field = (pd_printer_field_t){.state = PD_FIELD_MISSING};
+    CHECK(auto_heat_eligible(107999999));
+    CHECK(!auto_heat_eligible(108000000));
+
     /* A rev-3 follower has no material data. */
+    fill_auto_printer("ABS", PD_FIELD_FRESH);
     g_relay.rev = 3;
     breath_printer_view_update(&view, &g_printer, &g_relay, now);
     CHECK(view.meta == BREATH_META_OLD_RELAY);
@@ -564,6 +589,7 @@ static void test_auto_adapter_direct_rev4_rev3(void)
     /* The 60 s report age: 59999999 us is live, 60000000 us is held. */
     fill_auto_printer("ABS", PD_FIELD_FRESH);
     g_printer.last_report_us = now - 59999999;
+    g_printer.bed_received_us = now - 59999999;
     breath_printer_view_update(&view, &g_printer, &g_relay, now);
     CHECK(view.live);
     CHECK(auto_heat_eligible(now));
