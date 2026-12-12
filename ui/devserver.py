@@ -1618,7 +1618,7 @@ class PowerMock(CoreMock):
         self.above = {"limit": None, "sustained": None}  # Start times of the current runs above each limit: the safety timers of P1 and P1b.
         self.prof_above = {"limit": None, "sustained": None}  # Start times of the runs that the RAM profile measures, apart from the safety timers.
         self.energy_ram_mwh = 0.0  # The RAM energy total in mWh, which the fake meter counts while power flows.
-        self.energy_mwh = 0.0  # The committed energy record in mWh: the only value that the API reports.
+        self.energy_mwh = 0.0  # Persisted energy in mWh, restored on restart.
         self.energy_valid = True  # False when the stored energy record is unreadable; energy_kwh is null until an explicit reset.
         self.energy_at = clock()  # Time of the last energy integration.
         self.epoch = 0  # Trip generation: a trip advances it, and an ON command admitted before the trip is discarded.
@@ -1808,7 +1808,7 @@ class PowerMock(CoreMock):
 
     def meter(self, now: float) -> dict:
         """Returns the meter object of the fixture, rounded like the wire: scale 10 V, 1000 A, 10 W, 10 Hz, 10 age. Energy is the
-        committed total in kWh (0 on a new record), or null while the stored record is unreadable."""
+        live total in kWh, or null while the stored record is unreadable."""
         mode = self.meter_mode
         if mode == "unavailable":
             vals = dict(valid=False, age_s=None, voltage_v=None, current_a=None, power_w=None, frequency_hz=None)
@@ -1824,7 +1824,7 @@ class PowerMock(CoreMock):
             vals = dict(valid=True, age_s=0.4, voltage_v=230.2, current_a=watts / 230.2, power_w=watts, frequency_hz=50.01)
         return {"valid": vals["valid"], "age_s": pwr_num(vals["age_s"], 10), "voltage_v": pwr_num(vals["voltage_v"], 10),
                 "current_a": pwr_num(vals["current_a"], 1000), "power_w": pwr_num(vals["power_w"], 10),
-                "energy_kwh": pwr_num(self.energy_mwh / 1e6, 1e6) if self.energy_valid else None,
+                "energy_kwh": pwr_num(self.energy_ram_mwh / 1e6, 1e6) if self.energy_valid else None,
                 "frequency_hz": pwr_num(vals["frequency_hz"], 10)}
 
     def touch_doc(self, now: float) -> dict:
@@ -1913,7 +1913,7 @@ class PowerMock(CoreMock):
 
     def tick_energy(self, now: float) -> None:
         """Integrates the RAM energy total and commits it like the persistence rule: when it is 10 Wh above the committed total and the
-        write works. The 60 s and 30 min intervals of the firmware are not modeled. A failed write keeps the old reported value."""
+        write works. The 60 s and 30 min intervals of the firmware are not modeled. A failed write keeps the old boot value."""
         dt = max(0.0, now - self.energy_at)
         self.energy_at = now
         self.energy_ram_mwh += self.true_power_w(now) * dt / 3.6
@@ -2122,7 +2122,7 @@ class PowerMock(CoreMock):
                 raise MockHttpError(503, "busy, nothing changed")
             if fault == "expired":
                 raise MockHttpError(503, "busy, the command expired before it started, nothing changed")
-            if fault == "trip-first" and name == "relay_set" and on:
+            if fault == "trip-first" and name in ("relay_set", "usb1_set") and on:
                 raise MockHttpError(503, "a protection trip came first, nothing changed")
             if fault == "pending":
                 self.owner_check(name)  # A conflict is known at once; only an accepted command stays pending.
@@ -2143,10 +2143,10 @@ class PowerMock(CoreMock):
 
     def owner_run(self, name: str, on: bool, seconds: int | None, epoch: int | None = None) -> None:
         """Executes an admitted owner command. epoch is the trip generation at admission (None for a command that runs at once).
-        Raises MockHttpError for a 409, for a 503 when a trip came first (a relay on admitted before a trip is discarded), or for a 503 after
+        Raises MockHttpError for a 409, for a 503 when a trip came first (an output ON admitted before a trip is discarded), or for a 503 after
         the output has already changed."""
         now = self.now()
-        if name == "relay_set" and on and epoch is not None and epoch != self.epoch:
+        if name in ("relay_set", "usb1_set") and on and epoch is not None and epoch != self.epoch:
             raise MockHttpError(503, "a protection trip came first, nothing changed")
         self.owner_check(name)
         p = self.cfg["pwr"]
@@ -2657,6 +2657,8 @@ class HeaterMock(CoreMock):
                 return self.heater_command("heater_enable", {"on": False})  # Mode off only disables (breath_change.c).
             if h["fault"]:
                 raise MockHttpError(409, "a fault is latched: turn the heater off first")
+            if m == "dry" and h["x"] == "dryrun":
+                return 200, {"ok": True}  # Repeating the mode keeps the running timer.
             h.update(mode=m, selected=m, inhibit=None, x="")
             h.update({"auto": {"op": "heating", "reason": "rising"}, "on": {"op": "heating", "reason": "rising"},
                       "dry": {"op": "hold", "reason": "dry_ready"}}[m] if self.cfg["source"] == "bambu" or m != "auto" else {"op": "auto_wait", "reason": "no_printer"})
@@ -2773,15 +2775,19 @@ class Handler(BaseHTTPRequestHandler):
                 if u.path == "/api/settings":
                     return self.send_json(200, m.settings(parse_qs(u.query).get("credentials") == ["1"]))
                 if m.FAMILY == "heater":
-                    q = parse_qs(u.query)  # The query members.
                     if u.path == "/api/heater/history":
+                        q = parse_qs(u.query, keep_blank_values=True)  # Empty values are not defaults.
                         try:
                             after = int(q["after"][0]) if "after" in q else None
                             limit = int(q.get("limit", ["120"])[0])
                         except ValueError:
                             return self.send_json(400, {"ok": False, "error": "after and limit must be whole numbers"})
+                        if after is not None and not 0 <= after <= 0xFFFFFFFF:
+                            return self.send_json(400, {"ok": False, "error": "invalid history cursor"})
                         if not 1 <= limit <= 120:
                             return self.send_json(400, {"ok": False, "error": "limit must be from 1 to 120"})
+                        if m.h["x"] == "owner":
+                            return self.send_json(503, {"ok": False, "error": "heater control is not running"})
                         return self.send_json(200, m.hist_page(after, limit))
                     if u.path == "/api/heater/faults":
                         if m.faults_fail:
@@ -2964,6 +2970,8 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(MOCK, CoreMock) and len(data) > MOCK.APP_MAX:
                 return self.send_json(400, {"ok": False, "error": "The image is larger than the app slot"})
             with LOCK:
+                if mock_now() < MOCK.down_until:
+                    return self.send_json(409, {"ok": False, "error": "restart pending"})
                 MOCK.version, MOCK.build = "1.0.1", f"20261101-{random.randint(2, 99)}"
                 MOCK.event("info", f"Firmware update written, {len(data)} bytes")
                 MOCK.down_until = mock_now() + 5
