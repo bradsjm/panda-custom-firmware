@@ -5,9 +5,8 @@ import { log, logAdd, reach } from '../store';
 import type { DeviceState, LogEvent } from './types';
 import { commitState, loadCfg, loadInfo, loadLog, loadState } from './http';
 
-/* Connection state: socket, open flag, retry count, poll timer, first-log flag, last message time, watchdog started, and the time
- * the last socket opened. */
-const LIVE = { ws: null as WebSocket | null, up: false, tries: 0, poll: 0, fresh: false, seen: 0, watching: false, openAt: 0 };
+/* Tracks the socket, retry count, poll timer and pending state read, first log, last activity and watchdog. */
+const LIVE = { ws: null as WebSocket | null, tries: 0, poll: 0, reading: false, fresh: false, seen: 0, watching: false };
 
 /* One WebSocket message (docs/API.md): a state document or a log message, told apart by type. The device is trusted, and
  * resolveFamily checks the members of a state document before a family view reads them. */
@@ -50,16 +49,19 @@ function wsOpen(): void {
     wsRetry();
     return;
   }
+  let opened: number | undefined; /**< Only this socket's open session can reset the retry delay. */
   LIVE.ws = ws;
+  LIVE.seen = Date.now();
   ws.onopen = () => {
-    LIVE.up = true;
-    LIVE.openAt = Date.now();
+    if (LIVE.ws !== ws) return;
+    opened = Date.now();
     LIVE.fresh = true;
-    LIVE.seen = Date.now();
+    LIVE.seen = opened;
     pollStop();
     setReach(true);
   };
   ws.onmessage = e => {
+    if (LIVE.ws !== ws) return;
     /* m: the parsed message. */
     let m: WsMessage;
     LIVE.seen = Date.now();
@@ -76,18 +78,18 @@ function wsOpen(): void {
   };
   ws.onclose = () => {
     if (LIVE.ws !== ws) return;
-    LIVE.ws = null;
-    LIVE.up = false;
-    pollStart();
-    /* A socket that stayed open for 10 s resets the backoff; one that closes sooner keeps it growing. */
-    if (Date.now() - LIVE.openAt >= 10000) LIVE.tries = 0;
+    if (opened !== undefined && Date.now() - opened >= 10000) LIVE.tries = 0;
     wsRetry();
   };
-  ws.onerror = () => ws.close();
+  ws.onerror = () => {
+    if (LIVE.ws === ws) ws.close();
+  };
 }
 
-/* Schedules the next WebSocket attempt with backoff from 1 s to 30 s. */
+/* Detaches the socket before close can fire, starts polling and retries with backoff from 1 s to 30 s. */
 function wsRetry(): void {
+  LIVE.ws = null;
+  pollStart();
   setTimeout(wsOpen, Math.min(30000, 1000 * 2 ** LIVE.tries++) * (0.8 + Math.random() * 0.4));
 }
 
@@ -108,17 +110,22 @@ function pollStop(): void {
 /* Reads the state once while the WebSocket is down, through the read-order guard of loadState: a slow reply does not replace newer
  * state from a WebSocket that opened meanwhile. Without the socket no log message arrives, so a new log sequence reloads the log. */
 async function pollState(): Promise<void> {
+  if (LIVE.reading) return; /* A slow read must finish before another tick can supersede it. */
+  LIVE.reading = true;
+  const poll = LIVE.poll; /**< A reconnect retires this poll timer and its failures. */
   try {
     /* s: the committed state document, or null when it was stale. */
     const s = await loadState();
-    if (s && !LIVE.up && s.log_seq !== log.value.seq) {
+    if (s && poll === LIVE.poll && s.log_seq !== log.value.seq) {
       loadLog().catch(() => {
         /* retried with the next poll */
       });
     }
     setReach(true);
   } catch {
-    setReach(false);
+    if (poll === LIVE.poll) setReach(false);
+  } finally {
+    LIVE.reading = false;
   }
 }
 
@@ -128,14 +135,10 @@ export function startLive(): void {
     LIVE.watching = true;
     /* The server sends state at least every 5 s, so a 12 s silence means the socket is dead. */
     setInterval(() => {
-      if (LIVE.up && Date.now() - LIVE.seen > 12000) {
-        /* dead: the silent socket. It is detached first, because close() on a dead link can take minutes to call onclose. */
-        const dead = LIVE.ws;
-        LIVE.ws = null;
-        LIVE.up = false;
-        pollStart();
+      if (LIVE.ws && Date.now() - LIVE.seen > 12000) {
+        const dead = LIVE.ws; /**< Includes a handshake that never finished. */
         wsRetry();
-        dead?.close();
+        dead.close();
       }
     }, 4000);
   }

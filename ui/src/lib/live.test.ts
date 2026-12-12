@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-nocheck -- Bun test file; bun:test types are not installed for tsc.
-/* Contract: a silent WebSocket starts polling at once without waiting for onclose (F-12), and a slow poll reply never replaces
- * state that a newer WebSocket delivered (L-20).
- * Defects that fail these tests: the watchdog only calls close() and waits for onclose, so no poll starts; pollState writes
- * its reply after the socket opened, so the poll marker overwrites the WebSocket marker.
- * Why no stronger test exists: no other test imports ui/src/api/, so neither path has any coverage. */
+/* Contract: failed or silent sockets fall back to serial polls with socket retry backoff. New live state and logs win.
+ * Defects: a stuck handshake disables fallback, overlapping reads starve updates, or old callbacks undo recovery or log clears.
+ * No other suite drives WebSocket events alongside delayed HTTP responses. */
 import { afterAll, afterEach, beforeEach, expect, jest, test } from 'bun:test';
 /* live.ts reaches the store, which reads matchMedia at load; a stub replaces the browser API. */
 const realMatchMedia = globalThis.matchMedia;
@@ -61,6 +59,56 @@ afterEach(() => {
 afterAll(() => {
   if (realMatchMedia === undefined) delete globalThis.matchMedia;
   else globalThis.matchMedia = realMatchMedia;
+});
+
+test('constructor failure starts polling and a slow state reply survives the next tick', async () => {
+  globalThis.WebSocket = class { constructor() { throw new Error(); } };
+  const reply = Promise.withResolvers();
+  let reads = 0;
+  globalThis.fetch = path => {
+    if (path === '/api/state') reads++;
+    return reply.promise;
+  };
+  const { startLive } = await import('../api/live?constructor');
+  startLive();
+  expect(reads).toBe(1);
+  jest.advanceTimersByTime(6100);
+  expect(reads).toBe(1);
+  reply.resolve(new Response('{"marker":"slow","log_seq":0}'));
+  await until(deviceState, v => v?.marker === 'slow');
+});
+
+test('a stalled handshake starts polling and its callbacks cannot take over the next connection', async () => {
+  globalThis.fetch = async () => new Response('{"marker":"fallback","log_seq":0}');
+  const { startLive } = await import('../api/live?connecting');
+  startLive();
+  jest.advanceTimersByTime(17300);
+  expect(socks.length).toBe(2);
+  await until(deviceState, v => v?.marker === 'fallback');
+  socks[1].onopen();
+  socks[1].onmessage({ data: '{"type":"state","marker":"new"}' });
+  socks[0].onopen();
+  socks[0].onmessage({ data: '{"type":"state","marker":"old"}' });
+  expect(deviceState.value.marker).toBe('new');
+});
+
+test('consecutive failed handshakes back off even after a long previous session', async () => {
+  let reads = 0;
+  globalThis.fetch = async () => new Response(JSON.stringify({ log_seq: 0, marker: ++reads }));
+  const { startLive } = await import('../api/live?backoff');
+  startLive();
+  socks[0].onopen();
+  jest.advanceTimersByTime(10500);
+  socks[0].onclose();
+  await until(deviceState, v => v?.log_seq === 0);
+  jest.advanceTimersByTime(1300);
+  socks[1].onclose();
+  /* The first retry takes 800 to 1200 ms, the second 1600 to 2400 ms. */
+  jest.advanceTimersByTime(1300);
+  expect(socks.length).toBe(2);
+  jest.advanceTimersByTime(1100);
+  expect(socks.length).toBe(3);
+  await until(deviceState, v => v?.marker === 2);
 });
 
 test('a silent socket starts polling without onclose', async () => {
@@ -138,6 +186,26 @@ test('a slow poll reply does not replace WebSocket state', async () => {
   releasePoll();
   await reloaded;
   expect(deviceState.value.marker).toBe('ws-new');
+});
+
+test('a failed poll and stale log read cannot undo a live reconnect and log clear', async () => {
+  const state = Promise.withResolvers();
+  const history = Promise.withResolvers();
+  globalThis.fetch = path => path === '/api/state' ? state.promise : history.promise;
+  const { startLive } = await import('../api/live?recovered');
+  const { loadLog } = await import('../api/http');
+  const pending = loadLog();
+  startLive();
+  socks[0].onclose();
+  jest.advanceTimersByTime(1300);
+  socks[1].onopen();
+  socks[1].onmessage({ data: '{"type":"log","seq":8,"events":[{}]}' });
+  socks[1].onmessage({ data: '{"type":"log","seq":0,"events":[]}' });
+  state.reject(new Error());
+  history.resolve(new Response('{"seq":7,"events":[{}]}'));
+  await pending;
+  expect(reach.value).toBe(true);
+  expect(log.value).toEqual({ seq: 0, ev: [] });
 });
 
 /* Contract: a log message with a lower sequence number replaces the log (L-08). Defect: the events of a cleared log stay in a
