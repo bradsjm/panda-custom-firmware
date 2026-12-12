@@ -61,6 +61,8 @@ from urllib.parse import urlparse, parse_qs
 WWW = Path(__file__).resolve().parent.parent / "components" / "pd_common" / "www"
 # Lock for all mock data.
 LOCK = threading.RLock()
+# Commands that cannot overlap a pending restart or firmware upload.
+RESTART_COMMANDS = ("restart", "boot_inactive", "factory_reset")
 # Start time for up time.
 T0 = time.monotonic()
 # Default light profiles from API.md.
@@ -1530,7 +1532,7 @@ class CoreMock:
         now = self.now()
         if self.safe_mode and name not in ("restart", "boot_inactive"):
             raise MockHttpError(400, "not available in safe mode")
-        if name in ("restart", "boot_inactive", "factory_reset") and (self.ota or now < self.down_until):
+        if name in RESTART_COMMANDS and (self.ota or now < self.down_until):
             raise MockHttpError(409, "a firmware update or restart is in progress")
         if name in ("restart", "boot_inactive"):
             self.event("info", "Restart" if name == "restart" else "Boot slot set to app1")
@@ -1632,7 +1634,7 @@ class PowerMock(CoreMock):
         self.energy_at = clock()  # Time of the last energy integration.
         self.epoch = 0  # Trip generation: a trip advances it, and an ON command admitted before the trip is discarded.
         self.touch = {"state": "disabled", "peer": None, "stored_peer": None, "channel": None, "wifi_channel": 6, "conflict": False,
-                      "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "lost_age": None,
+                      "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "last_rx_at": None,
                       "http_at": None, "http_ip": None}  # Touch link; http_at and http_ip are the last HTTP contact and the learned client address, or None.
         self.touch_limits = {}  # Each limit stays unknown until its own cmd 3 arrives.
         self.touch_http_poll = False  # True makes the fake Touch send its HTTP poll every PWR_TOUCH_HTTP_EVERY s (touch-http fixture).
@@ -1682,13 +1684,13 @@ class PowerMock(CoreMock):
             t.update(state="binding", bind_at=now, bind_until=now + PWR_TOUCH_BIND_WINDOW)
         elif name in ("touch-lost", "channel-conflict"):
             self.link_peer(now)
-            t.update(state="lost", lost_age=31.4, error=PWR_TOUCH_LOST_ERROR)
+            t.update(state="lost", last_rx_at=now - 31.4, error=PWR_TOUCH_LOST_ERROR)
             if name == "channel-conflict":
                 t.update(wifi_channel=11, conflict=True, error=PWR_TOUCH_CONFLICT_ERROR)
         elif name == "touch-http":
             # ESP-NOW is lost on a conflicting channel, and the fake Touch reaches the device over HTTP only.
             self.link_peer(now)
-            t.update(state="lost", lost_age=31.4, wifi_channel=11, conflict=True, error=PWR_TOUCH_CONFLICT_ERROR)
+            t.update(state="lost", last_rx_at=now - 31.4, wifi_channel=11, conflict=True, error=PWR_TOUCH_CONFLICT_ERROR)
             self.touch_http_poll = True
             t["http_ip"] = PWR_TOUCH_HTTP_FIXTURE_IP  # The fixture Touch is the learned client of this scenario.
             self.touch_http(now, PWR_TOUCH_HTTP_FIXTURE_IP)
@@ -1724,7 +1726,7 @@ class PowerMock(CoreMock):
         """Installs the peer now. A failed save leaves the previous boot record intact."""
         t = self.touch
         t.update(peer=PWR_PEER, channel=6, wifi_channel=6 if self.wifi["connected"] else None, state="hello",
-                 link_at=now + 1.0, conflict=False, error="Touch peer not saved" if self.persist_fail else "",
+                 link_at=now + 1.0, last_rx_at=None, conflict=False, error="Touch peer not saved" if self.persist_fail else "",
                  persist_ok=not self.persist_fail)
         if not self.persist_fail:
             t["stored_peer"] = PWR_PEER
@@ -1842,7 +1844,9 @@ class PowerMock(CoreMock):
         """Returns the power.touch object. The age of the last frame cycles while the link is up. reachable is true while ESP-NOW is
         linked or the last HTTP contact is under PWR_TOUCH_HTTP_PRESENT s old; while it is true, error holds no lost or conflict text."""
         t = self.touch
-        age = round(now % 1.0, 1) if t["state"] == "linked" else (t["lost_age"] if t["state"] == "lost" else None)
+        age = None if t["last_rx_at"] is None else round(now - t["last_rx_at"], 1)  # A replacement keeps the previous receive time.
+        if t["state"] == "linked":
+            age = round(now % 1.0, 1)
         wifi_ch = t["wifi_channel"] if self.wifi["connected"] else None
         http_age = None if t["http_at"] is None else max(0.0, now - t["http_at"])  # Seconds since the last HTTP contact, or None.
         reachable = t["state"] == "linked" or (http_age is not None and http_age < PWR_TOUCH_HTTP_PRESENT)  # A path to the Touch works.
@@ -1988,13 +1992,16 @@ class PowerMock(CoreMock):
         if self.touch_http_poll and (t["http_at"] is None or now - t["http_at"] >= PWR_TOUCH_HTTP_EVERY):
             self.touch_http(now, PWR_TOUCH_HTTP_FIXTURE_IP)
         if t["state"] == "binding":
-            if self.pair_after and now >= t["bind_at"] + self.pair_after:
+            if 0 < self.pair_after < PWR_TOUCH_BIND_WINDOW and now >= t["bind_at"] + self.pair_after:
                 self.link_peer(now)
                 t["channel"] = t["wifi_channel"] if self.wifi["connected"] and t["wifi_channel"] else 6
                 self.event("info", "Touch bound")
             elif now >= t["bind_until"]:
-                t.update(state="hello" if t["peer"] else "disabled")
-                t["link_at"] = now + 1.0 if t["peer"] else 0.0
+                if t["peer"]:
+                    # The sweep outlasted supervision. Installing the previous peer does not establish contact.
+                    t.update(state="lost", error=PWR_TOUCH_LOST_ERROR if t["persist_ok"] else "Touch peer not saved")
+                else:
+                    t["state"] = "disabled"
                 self.event("info", "Touch bind window ended without a reply")
         if t["state"] == "hello" and now >= t["link_at"]:
             t["state"] = "linked"
@@ -2199,17 +2206,19 @@ class PowerMock(CoreMock):
             self.touch_unbind()
 
     def touch_bind(self, now: float) -> None:
-        """Opens the 20 s stock bind window. An open window stays as it is."""
+        """Opens or renews the 20 s stock bind window, except during a hello round."""
         t = self.touch
-        if t["state"] == "binding":
+        if t["state"] == "hello":
             return
+        if t["state"] == "linked":
+            t["last_rx_at"] = math.floor(now)  # The fixture last received a poll on the whole second.
         t.update(state="binding", bind_at=now, bind_until=now + PWR_TOUCH_BIND_WINDOW, error="")
         self.event("info", f"Touch bind window open for {int(PWR_TOUCH_BIND_WINDOW)} s")
 
     def touch_unbind(self) -> None:
         """Unbinds the Touch at runtime. A failed record erase keeps the stored peer, so a restart brings it back; it answers 503."""
         t = self.touch
-        t.update(state="disabled", peer=None, channel=None, conflict=False, lost_age=None, bind_until=0.0, error="")
+        t.update(state="disabled", peer=None, channel=None, conflict=False, last_rx_at=None, bind_until=0.0, error="")
         if (self.unbind_persist_fail or self.persist_fail) and t["stored_peer"]:
             t.update(persist_ok=False, error=PWR_TOUCH_ERASE_ERROR)
             self.event("warn", "Touch unbound; the stored record was not erased")
@@ -2239,7 +2248,7 @@ class PowerMock(CoreMock):
         self.relay = False if self.lockout else (boot == "on" or (boot == "last" and self.relay_last))
         self.usb1 = self.relay if p["usb1_follow"] else False
         t = self.touch
-        t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0,
+        t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, last_rx_at=None, bind_until=0.0,
                  http_at=None, http_ip=None)  # The learned HTTP address is boot-local, like the firmware state.
         self.touch_limits.clear()  # The limits are RAM only; the Touch sends them again after it links.
         self.history = []  # The history ring is RAM only: it starts empty with the boot after the restart.
@@ -2714,10 +2723,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def down(self) -> bool:
-        """Answers 503 while the fake device restarts. Returns True when it did."""
+    def down(self, command=None) -> bool:
+        """Rejects competing restarts with 409 and other requests with 503 during the restart interval."""
         if mock_now() < MOCK.down_until:
-            self.send_json(503, {"ok": False, "error": "restarting"})
+            conflict = isinstance(command, dict) and command.get("cmd") in RESTART_COMMANDS  # Another restart request.
+            self.send_json(409 if conflict else 503, {"ok": False, "error": "restarting"})
             return True
         return False
 
@@ -2876,7 +2886,7 @@ class Handler(BaseHTTPRequestHandler):
             # The test clock route answers during a restart, so a test can pass the restart delay. Without --manual-clock
             # the path is an ordinary unknown path.
             return self.advance_clock(raw)
-        if self.down():
+        if u.path != "/api/command" and self.down():
             return
         if not m.safe_mode and m.FAMILY == "power" and u.path == "/get_power":
             # The stock 405 bytes for the wrong method on the GET-only Touch status route.
@@ -2895,6 +2905,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.send_json(400, {"ok": False, "error": "Settings are not valid JSON" if settings else "invalid JSON"})
             with LOCK:
+                if self.down(None if settings else doc):
+                    return
                 try:
                     if settings:
                         return self.send_json(200, {"ok": True, "changed": m.apply(doc)})
@@ -2998,13 +3010,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "restart_ms": 1500})
         if isinstance(MOCK, CoreMock):
             return self.power_post(u)
-        if self.down():
-            return
         try:
             doc = json.loads(self.body() or b"{}")
         except ValueError:
             return self.send_json(400, {"ok": False, "error": "Not JSON"})
         with LOCK:
+            if self.down(doc if u.path == "/api/command" else None):
+                return
             try:
                 if u.path == "/api/settings":
                     changed = MOCK.apply(doc)
