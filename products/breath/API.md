@@ -275,7 +275,9 @@ material cache are never persisted.
 ## Graph history
 
 `GET /api/heater/history?after=<seq>&limit=<n>` returns one complete document or an error, never partial JSON.
-`after` defaults to 0 and `limit` is 1 to 120 (default 120). The interval is one second.
+`after` is 0 to 4294967295 (default 0). `limit` is 1 to 120 (default 120). The interval is one second.
+Use each parameter at most once, in either order, with 1 to 10 decimal digits. Invalid values, empty fields,
+duplicate parameters, and unknown parameters return 400.
 
 ```json
 {"boot_id":17,"interval_s":1,"next":1234,"lost":false,

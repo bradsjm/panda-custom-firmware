@@ -2784,12 +2784,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, m.settings(parse_qs(u.query).get("credentials") == ["1"]))
                 if m.FAMILY == "heater":
                     if u.path == "/api/heater/history":
-                        q = parse_qs(u.query, keep_blank_values=True)  # Empty values are not defaults.
-                        cursor = q.get("after", ["0"])[0]  # Unsigned sequence, starting at zero.
-                        size = q.get("limit", ["120"])[0]  # The maximum page size is the default.
-                        if not all(s.isascii() and s.isdecimal() and len(s) <= 10 for s in (cursor, size)):
-                            return self.send_json(400, {"ok": False, "error": "after and limit must be whole numbers"})
-                        after, limit = int(cursor), int(size)  # Validated decimal parameters.
+                        q = {}  # Firmware accepts only unsigned decimal fields in the raw query.
+                        for field in u.query.split("&") if u.query else ():
+                            key, _, value = field.partition("=")  # One name and its digits.
+                            if (key not in ("after", "limit") or key in q or len(value) > 10
+                                    or not value.isascii() or not value.isdecimal()):
+                                return self.send_json(400, {"ok": False, "error": "invalid history query"})
+                            q[key] = int(value)
+                        after, limit = q.get("after", 0), q.get("limit", 120)  # Defaults apply only to absent fields.
                         if after > 0xFFFFFFFF:
                             return self.send_json(400, {"ok": False, "error": "invalid history cursor"})
                         if not 1 <= limit <= 120:
