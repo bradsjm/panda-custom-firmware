@@ -261,16 +261,11 @@ void pd_printer_relay_input(const char *serial, const pd_printer_snapshot_t *in,
         xSemaphoreGive(s_lock);
         return;
     }
-    /* The decoder already included report lag. Only an unchanged, omitted bed can keep the previous clock. */
-    if (in->bed_field.state == PD_FIELD_FRESH && in->last_report_us > 0 && in->bed > -300 && in->bed < 3000) {
-        s_bp.snap.bed_received_us = esp_timer_get_time();
-        s_bp.snap.bed_lag_s = in->bed_field.age_s;
-    } else if (in->bed_field.state != PD_FIELD_MISSING || in->bed != s_bp.snap.bed || in->last_report_us <= 0) {
-        s_bp.snap.bed_received_us = 0;
-        s_bp.snap.bed_lag_s = 0;
-    }
     changed = pd_bp_apply_peer(&s_bp, in, new_job);
+    /* Each decoded snapshot replaces both clocks. A matching temperature cannot confirm a new session. */
     s_bp.snap.last_report_us = in->last_report_us;
+    s_bp.snap.bed_received_us = in->bed_received_us;
+    s_bp.snap.bed_lag_s = in->bed_lag_s;
     link_changed = set_link_locked(in->link, &old);
     xSemaphoreGive(s_lock);
     if (changed || link_changed) {

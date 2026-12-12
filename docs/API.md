@@ -726,6 +726,12 @@ device skips an unknown id by its length.
 | 17 | AGE_S | 2 | Seconds since the last valid report, `0xFFFF` when none. Always the last field. |
 | 20 | MATERIAL | 14 + string | Heater metadata, revision 4 only, written after JOB and before RSSI: flags byte, tray kind, AMS unit and slot, chamber temperature in deci-degrees, four age fields, and the resolved material string. An older receiver skips it as an unknown id. |
 
+MATERIAL flag bits 0 through 3 mark the chamber, tray, material, and external spool. Bit 4 (`0x10`) marks a
+retained bed measurement: the latest report omitted the reading, but the sender confirmed it in this session.
+The four uint16 ages are phase, bed, tray, and material in seconds, capped at 65534. The bed slot carries the
+measurement age in whole seconds minus `AGE_S`. The receiver adds `AGE_S` once. A retained bed still displays
+as `missing` with age 0. A bed age of `0xFFFF`, an unknown `AGE_S`, or an invalid BED gives no confirmation.
+
 A device rejects the whole packet when a field runs past the end, a known fixed-length field has
 another length (RSSI included), JOB is longer than 63 bytes, LINK or PHASE is above 6, or LINK is absent.
 

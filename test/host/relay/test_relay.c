@@ -11,19 +11,19 @@
  *   layers, temperatures, job name, generation, report age, RSSI, and material), decodes them back, skips
  *   an unknown field from a newer relay, treats a missing optional field as unknown, and refuses a short
  *   buffer, a bad magic, another major version, an unknown type, a bad TLV length, an unterminated
- *   serial, and an out-of-range enum value.
+ *   serial, and an out-of-range enum value. A retained bed needs an observation age, report and valid reading.
  * - A device hears only packets for its own printer serial, ranks peers by revision then MAC, and
  *   follows the documented role rules: one DIRECT device per serial, takeover after the peer timeout, a
  *   working relay keeps the connection against a higher revision, RSSI thresholds and hysteresis, yield,
  *   auth-failed stand-down, and the health flags.
  *
- * Defect that makes it fail: a codec that accepts a malformed packet or loses a field, a serial filter
- * that admits another printer or drops its own, an election that leaves two DIRECT relays or none, a
+ * Defect that makes it fail: a codec that confirms an unknown bed, accepts a malformed packet or loses a field,
+ * a serial filter that admits another printer or drops its own, an election that leaves two DIRECT relays or none, a
  * lower-MAC device that steals a working connection, a relay that claims again after an auth failure, or
  * a takeover that fires before the timeout. The simulated multi-device bus catches defects that need
  * several nodes and many ticks, such as two relays that never converge or a flapping takeover.
  *
- * Why no stronger test covers it: no other host suite builds pd_relay_logic.c, and the firmware radio
+ * Why no stronger test covers it: the printer suite sends only intact packets, and the firmware radio
  * cannot run on the host. The simulation runs the real role logic and the real codec between nodes; only
  * the radio delivery, the clock, and the RSSI values are simulated.
  */
@@ -1525,6 +1525,8 @@ static void test_material_tlv(void)
     s.chamber_valid = true;
     s.chamber_c = 45.6f;
     s.phase_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 2};
+    s.bed = 80;
+    s.bed_received_us = now - 13000000LL;
     s.bed_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 3};
     s.tray_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 4};
     s.material_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 5};
@@ -1547,6 +1549,21 @@ static void test_material_tlv(void)
     CHECK(out.bed_field.state == PD_FIELD_FRESH && out.bed_field.age_s == 13);
     CHECK(out.tray_field.state == PD_FIELD_FRESH && out.tray_field.age_s == 14);
     CHECK(out.material_field.state == PD_FIELD_FRESH && out.material_field.age_s == 15);
+    CHECK(out.bed_received_us == now && out.bed_lag_s == 13);
+
+    /* A retained bed keeps the same age slot and length but no longer appears in the latest report. */
+    s.bed_field = (pd_printer_field_t){.state = PD_FIELD_MISSING};
+    CHECK(pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now) == len);
+    CHECK(pkt[mat_at + 2] == 0x17 && pkt[mat_at + 10] == 3 && pkt[mat_at + 11] == 0);
+    CHECK(pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
+    CHECK(out.bed_field.state == PD_FIELD_MISSING && out.bed_field.age_s == 0);
+    CHECK(out.bed_received_us == now && out.bed_lag_s == 13);
+    /* A partial packet cannot confirm the bed without AGE_S or BED. */
+    CHECK(pd_relay_decode_snapshot(pkt, age_at, now, &out, &gen));
+    CHECK(out.bed_received_us == 0 && out.bed_lag_s == 0);
+    pkt[find_tlv(pkt, len, 10)] = 99;
+    CHECK(pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
+    CHECK(isnan(out.bed) && out.bed_received_us == 0 && out.bed_lag_s == 0);
 
     /* A revision-3 sender omits field 20: metadata is unknown, not a default material. */
     self.rev = 3;
@@ -1555,6 +1572,7 @@ static void test_material_tlv(void)
     CHECK(pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
     CHECK(out.tray_kind == PD_TRAY_NONE && !out.external_spool && out.material[0] == 0);
     CHECK(!out.chamber_valid && out.tray_ams == -1 && out.tray_slot == -1);
+    CHECK(out.bed == 80 && out.bed_received_us == 0 && out.bed_lag_s == 0);
     CHECK(out.material_field.state == PD_FIELD_MISSING && out.tray_field.state == PD_FIELD_MISSING);
 
     /* A truncated field 20 rejects the packet. */

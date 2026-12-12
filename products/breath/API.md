@@ -198,6 +198,11 @@ Auto heat requires a confirmed bed measurement less than 60 s old, including rel
 bed sets `fields.bed.state` to `missing` and keeps the displayed temperature without renewing that time. An equal
 measurement renews it. A null clears the measurement. A new session requires a new confirmation.
 
+Revision 4 relay field 20 (`MATERIAL`) uses flag `0x10` for a retained measurement. Its bed age plus the
+report age gives the measurement age at receipt. The follower keeps `fields.bed.state` as `missing` for a
+retained measurement. A peer that sends `0xFFFF` for a missing bed supplies no confirmation, even if the
+displayed temperature matches the previous packet.
+
 ## Commands
 
 `POST /api/command` takes one JSON object with `cmd`. The native parser rejects an unknown or duplicate member and a
