@@ -12,6 +12,8 @@ export const zh: Partial<Record<Key, string>> = {
   to_dark: '切换到深色外观',
   setup_leave: '退出设置向导',
   loading: '正在连接设备…',
+  /* The first request failed and the device data is still missing. */
+  boot_retry: '无法加载设备数据，正在重试…',
   step_of: '第 {0} 步，共 {1} 步',
   now: '当前',
   change: '更改',

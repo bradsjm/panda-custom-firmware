@@ -103,9 +103,10 @@ export const scheme = signal<Scheme>(savedScheme === 'light' || savedScheme === 
 const sysDark = matchMedia('(prefers-color-scheme: dark)');
 /* The current system theme preference. */
 export const sysDarkMode = signal(sysDark.matches);
-sysDark.addEventListener('change', () => {
-  sysDarkMode.value = sysDark.matches;
-});
+/* Follow system theme changes even in web views that only support addListener. */
+const onDark = (e: MediaQueryListEvent): void => { sysDarkMode.value = e.matches; };
+if (typeof sysDark.addEventListener === 'function') sysDark.addEventListener('change', onDark);
+else sysDark.addListener(onDark);
 /* True when the page shows the dark theme. */
 export const isDark = computed(() => (scheme.value === 'system' ? sysDarkMode.value : scheme.value === 'dark'));
 /* Sets the theme mode. */

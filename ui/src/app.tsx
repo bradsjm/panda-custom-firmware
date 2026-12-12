@@ -5,13 +5,13 @@
  * __PD_FAMILY__ drops the others at build time. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import consoleCss from './console.css?inline';
 import heaterCss from './heater.css?inline';
 import lightCss from './light.css?inline';
 import powerCss from './power.css?inline';
 import { lang, t, type Key } from './i18n';
-import { cfg, devSection, deviceCfg, family, features, isDark, printerSet, productName, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
+import { cfg, devSection, deviceCfg, family, features, isDark, printerSet, productName, reach, ready, scheme, screen, toggleScheme, trackHeight, type Screen } from './store';
 import {
   activity, circleAlert, flame, house, loaderCircle, lightbulb, power, printer, settings, x,
 } from './icons';
@@ -74,8 +74,9 @@ const RING_ICON = `data:image/svg+xml,${encodeURIComponent(
 )}`;
 
 /* Shows one screen by id. An id that the family does not permit goes to the family home, and the URL follows.
- * Printer lights without a configured printer goes to Lights. While the family is loading, the id waits for the next call. */
-export function go(id: string): void {
+ * Printer lights without a configured printer goes to Lights. While the family is loading, the id waits for the next call.
+ * Only a hash change requests focus, never startup or a family update. Group links move focus themselves. */
+export function go(id: string, focusMain = false): void {
   /* fam: the resolved family; to: the permitted screen id. */
   const fam = family.value;
   if (fam === 'loading') return;
@@ -83,6 +84,7 @@ export function go(id: string): void {
   if (__PD_FAMILY__ === 'heater' && fam === 'heater' && HLINKS[id]) {
     /* g: the group heading id; pg: the page of the link. */
     const g = HLINKS[id], pg = id.split('/')[0];
+    focusMain = false;
     if (pg === 'device') devSection.value = g;
     else setTimeout(() => document.getElementById(g)?.focus(), 50);
     id = pg;
@@ -90,10 +92,11 @@ export function go(id: string): void {
   let to = allowedScreen(id, fam) as Screen;
   if (to === 'plights' && cfg.value && !printerSet.value) to = 'lights';
   if (to !== id) history.replaceState(null, '', '#' + to);
+  if (focusMain && to !== screen.value && !devSection.value) document.getElementById('main')?.focus({ preventScroll: true });
   screen.value = to;
   scrollTo(0, 0);
 }
-addEventListener('hashchange', () => go(location.hash.slice(1)));
+addEventListener('hashchange', () => go(location.hash.slice(1), true));
 
 /* The whole page. */
 export function App(): JSX.Element {
@@ -122,7 +125,9 @@ export function App(): JSX.Element {
   }, [scheme.value]);
   /* fam: the resolved family, which picks the tabs and the mounted screens. */
   const fam = family.value;
-  useEffect(() => {
+  const retrying = ready.value ? fam === 'loading' : !reach.value; /**< After state and settings arrive, only a missing identity can delay startup. */
+  /* Hide the boot status before the first paint of the device page. */
+  useLayoutEffect(() => {
     document.documentElement.dataset.family = fam;
     if (ready.value && fam !== 'loading') document.documentElement.dataset.ready = '';
   }, [fam, ready.value]);
@@ -213,7 +218,10 @@ export function App(): JSX.Element {
       {/* The heater sheet loads once for every heater page; the light and power builds drop it. */}
       {__PD_FAMILY__ === 'heater' && fam === 'heater' ? <style>{heaterCss}</style> : null}
       <main id="main" tabIndex={-1}>
-        <div class="loading" id="boot"><Icon i={loaderCircle} spin /><span>{t('loading')}</span></div>
+        <div class="loading" id="boot" role="status">
+          <Icon i={retrying ? circleAlert : loaderCircle} spin={!retrying} />
+          <span>{t(retrying ? 'boot_retry' : 'loading')}</span>
+        </div>
         {fam === 'bad' ? <Note tone="bad" icon={circleAlert} title={t('fam_bad_t')} body={t('fam_bad_p')} /> : null}
         {/* A page without the Beacon band shows the offline notice, because the band holds the connection pill: every power page, the
           * heater pages (the Heater page places it in its own notice order), and the light pages outside BAND. */}
