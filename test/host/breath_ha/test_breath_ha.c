@@ -10,14 +10,14 @@
  * parses back through breath_change_stock_ha into the member it names. The retired per-entity topics migrate once. The
  * state document carries the stock flat keys plus the nested heater object and the printer object, and every
  * configuration value comes from the settings record while every runtime value comes from the applied snapshot. The
- * command adapter applies one write path with persist false and defers a flush only for an accepted settings member.
+ * command adapter rejects a false filter reset before any write and defers a flush only for an accepted setting.
  *
  * Defect it detects: a missing, duplicated, or re-keyed discovery component, a component that keeps a per-entity
  * availability topic or device block, a migration that repeats, is never recorded, or reports a failed publish as
- * complete, a command template that does not parse, a flat printer field that ignores the settings, a heater object
- * that reads the live owner snapshot instead of the captured one, a state number with more than 0.1 precision, a flush for a refused command, or a printer-bind
- * flag that disagrees with breath_printer_bound or reports a binding that the Bambu client cannot connect (a serial
- * without an IP).
+ * complete, a false reset that still enables the heater, a command template that does not parse, a flat printer
+ * field that ignores the settings, a heater object that reads the live owner snapshot instead of the captured one,
+ * a state number with more than 0.1 precision, a flush for a refused command, or a printer-bind flag that disagrees
+ * with breath_printer_bound or reports a binding that the Bambu client cannot connect (a serial without an IP).
  *
  * Why no stronger test covers it: the entity table and the command templates are static data in breath_ha.c. This
  * suite reads the shipped raw publish payloads and walks the shipped table; a device run cannot show the discovery
@@ -711,12 +711,20 @@ static void test_command_adapter(void)
     CHECK(!persist);
     CHECK(test_defer_flush_count() == 0u);
 
-    /* An unknown mode never reaches the owner. */
-    test_reset();
-    frame = "{\"mode\":\"turbo\"}";
-    CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
-    CHECK(!test_last_change(&change, &persist));
-    CHECK(test_defer_flush_count() == 0u);
+    /* Invalid members reject the whole frame, even after a valid setting or before a runtime action. */
+    static const char *const invalid[] = {
+        "{\"mode\":\"turbo\"}",
+        "{\"filter_reset\":false}",
+        "{\"filter_reset\":false,\"work_on\":true}",
+        "{\"target_temp\":45,\"filter_reset\":false}",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        test_reset();
+        frame = invalid[i];
+        CHECK(pd_ext_ha_command("/command", frame, strlen(frame)));
+        CHECK(!test_last_change(&change, &persist));
+        CHECK(test_defer_flush_count() == 0u);
+    }
 
     /* An owner refusal of an accepted settings change changed nothing, so it must not schedule a flash write. */
     test_reset();

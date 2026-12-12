@@ -475,11 +475,11 @@ bool breath_change_stock_ha(const cJSON *root, breath_change_t *out, char *err, 
                 out->purge_s = value;
             }
         } else if (strcmp(item->string, "filter_reset") == 0) {
-            if (!cJSON_IsBool(item)) {
-                snprintf(error, sizeof(error), "%s", "filter_reset must be a boolean");
+            if (!cJSON_IsTrue(item)) {
+                snprintf(error, sizeof(error), "%s", "filter_reset must be true");
                 goto bad;
             }
-            out->filter_reset = cJSON_IsTrue(item);
+            out->filter_reset = true;
         } else {
             memset(out, 0, sizeof(*out));
             return false;

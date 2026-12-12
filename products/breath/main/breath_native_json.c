@@ -4,11 +4,13 @@
  */
 /**
  * Pure serializers of the Breath native state, history, and fault documents (UI contract 2.0, 4.2, and 7.4).
- * The functions read copied snapshots only and add members to caller-owned cJSON trees.
+ * The functions read copied snapshots and write to caller-owned trees or a fixed history buffer.
  * Owner: Breath product. Contract: system contract 7 and 8; UI contract 2.0, 4.2, 7.4; amendments U8 and U9.
  */
 #include <math.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "cJSON.h"
 
@@ -304,45 +306,54 @@ bool breath_native_printer_json(cJSON *root, const pd_settings_t *settings, cons
     return ok;
 }
 
-bool breath_native_history_json(cJSON *root, const breath_history_page_t *page)
+/** Formats a signed deci-degree value without floating point. The longest value is -3276.7. */
+static const char *history_temp(char out[8], int16_t deci)
 {
-    cJSON *points; /* Point array. */
-    uint32_t i;    /* Point index. */
-    bool ok = true; /* Result. */
+    int magnitude = deci < 0 ? -deci : deci; /**< Absolute temperature in tenths, including values below 1 degree. */
 
-    if (root == NULL || page == NULL) {
-        return false;
+    if (deci == BREATH_DECI_INVALID) {
+        return "null";
     }
-    ok = cJSON_AddNumberToObject(root, "boot_id", (double)page->boot_id) != NULL;
-    ok = ok && cJSON_AddNumberToObject(root, "interval_s", 1) != NULL;
-    ok = ok && cJSON_AddNumberToObject(root, "next", (double)page->next) != NULL;
-    ok = ok && cJSON_AddBoolToObject(root, "lost", page->lost) != NULL;
-    points = ok ? cJSON_AddArrayToObject(root, "points") : NULL;
-    if (points == NULL) {
-        return false;
+    if (deci % 10 == 0) {
+        snprintf(out, 8, "%d", deci / 10);
+    } else {
+        snprintf(out, 8, "%s%d.%d", deci < 0 ? "-" : "", magnitude / 10, magnitude % 10);
     }
-    for (i = 0; i < page->count && i < sizeof(page->points) / sizeof(page->points[0]); i++) {
-        cJSON *point = cJSON_CreateObject(); /* One point. */
-        const breath_point_t *p = &page->points[i]; /* Source point. */
+    return out;
+}
 
-        if (point == NULL) {
-            return false;
-        }
-        ok = cJSON_AddNumberToObject(point, "s", (double)p->s) != NULL;
-        ok = ok && add_deci(point, "c", p->c);
-        ok = ok && add_deci(point, "e", p->e);
-        ok = ok && add_deci(point, "t", p->t);
-        ok = ok && cJSON_AddNumberToObject(point, "f", (double)p->f) != NULL;
-        if (!ok) {
-            cJSON_Delete(point);
-            return false;
-        }
-        if (!cJSON_AddItemToArray(points, point)) {
-            cJSON_Delete(point);
-            return false;
-        }
+size_t breath_native_history_json(char *json, size_t capacity, const breath_history_page_t *page)
+{
+    size_t used; /**< Bytes written before the NUL. */
+    int n; /**< Required bytes for this append, excluding the NUL. */
+    uint32_t i; /**< Index of the next point. */
+
+    if (json == NULL || page == NULL || page->count > sizeof(page->points) / sizeof(page->points[0])) {
+        return 0;
     }
-    return true;
+    n = snprintf(json, capacity, "{\"boot_id\":%lu,\"interval_s\":1,\"next\":%lu,\"lost\":%s,\"points\":[",
+                 (unsigned long)page->boot_id, (unsigned long)page->next, page->lost ? "true" : "false");
+    if (n < 0 || (size_t)n >= capacity) {
+        return 0;
+    }
+    used = (size_t)n;
+    for (i = 0; i < page->count; i++) {
+        const breath_point_t *p = &page->points[i]; /**< Next point in sequence order. */
+        char c[8], e[8], t[8]; /**< Chamber, element and target temperatures in degrees. */
+
+        n = snprintf(json + used, capacity - used, "%s{\"s\":%lu,\"c\":%s,\"e\":%s,\"t\":%s,\"f\":%u}",
+                     i ? "," : "", (unsigned long)p->s, history_temp(c, p->c), history_temp(e, p->e),
+                     history_temp(t, p->t), (unsigned)p->f);
+        if (n < 0 || (size_t)n >= capacity - used) {
+            return 0;
+        }
+        used += (size_t)n;
+    }
+    if (capacity - used < sizeof("]}")) {
+        return 0;
+    }
+    memcpy(json + used, "]}", sizeof("]}"));
+    return used + 2;
 }
 
 bool breath_native_faults_json(cJSON *root, const breath_faults_record_t *record, const breath_snapshot_t *snap)
