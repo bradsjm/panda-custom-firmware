@@ -457,6 +457,26 @@ static void test_audio_demand(void) {
     CHECK(g_out.plan.kind == PD_PLAN_OTA && g_out.want_audio == false);
 }
 
+// Changing effects must discard dormant flow pixels and sparks, but tuning the current effect
+// must keep its history. Only the policy sees both the previous and current music selection.
+static void test_music_history(void) {
+    prec_reset();
+    g_cfg.light.mode = PD_MODE_MUSIC;
+    g_cfg.light.music.fx = PD_MFX_FLOW;
+    run_step(k_now);
+    CHECK(g_out.music_reset);
+    g_cfg.light.music.speed++;
+    g_cfg.light.music.color.r++;
+    run_step(k_now + 33000);
+    CHECK(!g_out.music_reset);
+    g_cfg.light.music.fx = PD_MFX_PULSE;
+    run_step(k_now + 66000);
+    CHECK(g_out.music_reset);
+    g_cfg.light.music.fx = PD_MFX_FLOW;
+    run_step(k_now + 3000000);
+    CHECK(g_out.music_reset);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Status coherence: the status follows the same command snapshot as the plan.
 // ---------------------------------------------------------------------------------------------
@@ -501,6 +521,7 @@ int main(void) {
     test_stale_progress();
     printf("ok   stale progress (%d checks)\n", g_checks);
     test_audio_demand();
+    test_music_history();
     printf("ok   audio demand (%d checks)\n", g_checks);
     test_status_coherence();
     printf("ok   status coherence (%d checks)\n", g_checks);

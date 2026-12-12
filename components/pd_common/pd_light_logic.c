@@ -493,8 +493,9 @@ void pd_light_step(pd_light_model_t *m, const pd_light_inputs_t *in, int64_t now
                                ? PD_FADE_CUT
                                : PD_FADE_START;
 
-    /* The music renderer starts a new stream when the plan enters music mode. */
-    out->music_reset = plan.kind == PD_PLAN_MUSIC && m->prev.kind != PD_PLAN_MUSIC;
+    /* Inactive effects do not age their pixel histories. Never replay them on return. */
+    out->music_reset = plan.kind == PD_PLAN_MUSIC &&
+                       (m->prev.kind != PD_PLAN_MUSIC || in->cfg->light.music.fx != m->prev.music_value.fx);
 
     m->prev.kind = plan.kind;
     m->prev.state = plan.state;

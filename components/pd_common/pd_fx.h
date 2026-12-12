@@ -88,7 +88,7 @@ typedef struct {
     bool active;       /**< True when the slot has held a ring since the reset. */
 } pd_fx_music_ring_t;
 
-/** Caller-owned state of the music renderer. Zero it on entry to music mode. */
+/** Caller-owned state of the music renderer. Zero it when starting a music effect. */
 typedef struct {
     uint16_t env_q8;       /**< Envelope after sensitivity, 0..255 in 1/256 steps. */
     uint16_t flash_q8;     /**< Beat flash level, 0..255 in 1/256 steps. */
@@ -110,7 +110,7 @@ typedef struct {
 
 /**
  * Renders one music frame from the latest sound features. The caller owns the state and zeroes it
- * on entry to music mode. The renderer applies the sensitivity scale, then an envelope with an
+ * on music entry or an effect change. The renderer applies the sensitivity scale, then an envelope with an
  * immediate attack and a release of about 1.5 s at speed 1 and 80 ms at speed 100. The palette
  * rotates the profile hue: fixed keeps it, beat adds 40 wheel steps on each new beat, and rainbow
  * turns once in about 16 s and adds 16 steps on each new beat. Without a live input the whole bar

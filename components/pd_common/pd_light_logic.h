@@ -84,7 +84,7 @@ typedef struct {
     bool standby;              /**< True while standby is active. */
     int progress;              /**< Eased job progress 0..100, or -1 when unknown or the link is dead. */
     pd_light_fade_t fade;      /**< Crossfade decision of this step. */
-    bool music_reset;          /**< True on entry to music mode: the shell zeroes the music renderer state. */
+    bool music_reset;          /**< Start a music effect with empty renderer history. */
     bool want_audio;           /**< True while the plan shows music: the shell runs microphone capture. */
     pd_light_status_t status;  /**< Light status of this step, for the shell to publish. */
 } pd_light_out_t;
@@ -146,7 +146,7 @@ void pd_light_cmd_expire(pd_light_model_t *m, const pd_settings_t *cfg, const pd
  * live, else -1, so a preview on a dead link never shows a stale value. fade compares the new plan
  * against the previous crossfade signature: only a plan, profile, music, brightness, or reverse
  * change starts or cuts a fade, so a logo, Wi-Fi, HA, hostname, setup_done, or inactive-profile
- * edit keeps the frame. music_reset is true on entry to music mode. want_audio is true exactly
- * while the plan shows music. status carries the standby, hold, command, and stream state.
+ * edit keeps the frame. music_reset is true on music entry and effect switches. want_audio is
+ * true exactly while the plan shows music. status carries the standby, hold, command, and stream state.
  */
 void pd_light_step(pd_light_model_t *m, const pd_light_inputs_t *in, int64_t now_us, pd_light_out_t *out);

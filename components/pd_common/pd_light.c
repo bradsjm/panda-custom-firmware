@@ -87,7 +87,7 @@ static pd_fx_clock_t s_anim_clock;
 /** Profile that the animation clock followed on the previous frame, NULL when none. */
 static const pd_profile_t *s_anim_profile;
 #ifdef PD_HAS_AUDIO
-/** Music renderer state. Reset when the plan enters music mode. */
+/** Music renderer state for the active effect. */
 static pd_fx_music_state_t s_music_state;
 /** Sound features read once at the start of each frame. */
 static pd_audio_level_t s_audio;
@@ -575,7 +575,7 @@ static void render_once(int64_t now_us)
     pd_light_step(&s_model, &in, now_us, &out);
 
 #ifdef PD_HAS_AUDIO
-    /* The music renderer starts a new stream when the plan enters music mode. */
+    /* Reset history on music entry or a change of effect. */
     if (out.music_reset) {
         memset(&s_music_state, 0, sizeof(s_music_state));
     }
