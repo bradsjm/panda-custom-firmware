@@ -13,8 +13,8 @@
 
 #include "breath_printer.h"
 
-/** Report age above which the view is not live, in microseconds (60 s). */
-#define BREATH_PRINTER_LIVE_US 60000000ll
+/** Report age at which the view stops being live, in microseconds. */
+#define BREATH_PRINTER_LIVE_US (BREATH_PRINTER_STALE_S * 1000000ll)
 
 bool breath_printer_bound(const pd_settings_t *settings)
 {
@@ -132,7 +132,12 @@ void breath_printer_view_update(breath_printer_view_t *out, const pd_printer_sna
     out->chamber_valid = snapshot->chamber_valid;
     out->chamber_c = snapshot->chamber_c;
     copy_field(&out->phase, &snapshot->phase_field);
-    copy_field(&out->bed, &snapshot->bed_field);
+    /* The public field describes the latest report. Auto needs the age of the last confirmed measurement. */
+    if (snapshot->bed_received_us > 0 && now_us >= snapshot->bed_received_us) {
+        int64_t age_s = (now_us - snapshot->bed_received_us) / 1000000 + snapshot->bed_lag_s; /**< Age with relay lag. */
+        out->bed.state = age_s < BREATH_PRINTER_STALE_S ? BREATH_FIELD_FRESH : BREATH_FIELD_STALE;
+        out->bed.age_s = age_s > UINT32_MAX ? UINT32_MAX : (uint32_t)age_s;
+    }
     copy_field(&out->tray, &snapshot->tray_field);
     copy_field(&out->material_field, &snapshot->material_field);
     if (relay != NULL) {

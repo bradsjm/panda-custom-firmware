@@ -20,13 +20,15 @@
  * without a report; a new session trusts a known phase only when its report is younger than 60 s; an AMS tray takes
  * its material from the report cache and is unknown, never the previous material, after a malformed id or a binding
  * change; a delta that blanks the active tray clears the material; the source selects one adapter, and ddp has no
- * printer link.
+ * printer link. Only a valid measured bed renews its timestamp. A takeover keeps the peer job name but discards
+ * pre-follow tray and external spool caches.
  * Defect that makes the tests fail: a merge that clears absent fields, a delta that drops the phase or a live error,
  * a phase token mapped to the wrong phase or an unknown token accepted as a phase, a HA document with a wrong version,
  * missing member, or out-of-range number accepted with partial data, an SSDP byebye or M-SEARCH that adds a printer,
  * or an announcement with a bad address or no USN that is accepted, a fan level or an AMS tray resolved from the wrong
  * slot, a link that goes live without a phase or never goes stale,
- * a takeover that restores a stale error or counts a job, and an adapter that runs while another source is selected.
+ * a takeover that restores a stale error or material, drops a name, or counts a job, an unrelated delta that renews
+ * bed freshness, and an adapter that runs while another source is selected.
  * Why no stronger test exists: the parser and the merge are pure and consume the recorded report fixtures, HA
  * documents, and SSDP datagrams; the real link tasks need MQTT and a printer on a network. This suite drives the real
  * pd_printer.c through stubs of the clock,
@@ -510,13 +512,42 @@ static void test_peer_takeover_state(void)
     peer.print_error = 0;
     peer.link = PD_LINK_LIVE;
     peer.phase = PD_PHASE_PRINTING;
+    strcpy(peer.job, "bracket");
     pd_bp_apply_peer(&st, &peer, false);
+    pd_bp_session_start(&st, 1000000);
     uint32_t gen = st.snap.job_gen;
     merged(&st, "delta_temps.json");
     CHECK(!st.snap.error);
     CHECK(!st.snap.warning);
+    CHECK_STR(st.snap.job, "bracket");
+    CHECK(st.snap.job_gen == gen);
     merged_json(&st, "{\"print\":{\"gcode_file\":\"/data/Metadata/plate_9.gcode\",\"subtask_name\":\"other\"}}");
     CHECK(st.snap.job_gen == gen);
+    CHECK_STR(st.snap.job, "other");
+}
+
+/** Tray-only reports must not recover a direct cache from before a follow, even for the same active slot. */
+static void test_peer_takeover_material(void)
+{
+    pd_bp_state_t st;
+    const char *tray[] = {"{\"print\":{\"ams\":{\"tray_now\":2}}}", "{\"print\":{\"ams\":{\"tray_now\":254}}}"};
+    for (unsigned i = 0; i < 2; ++i) {
+        pd_bp_reset(&st);
+        merged(&st, "ams_full.json");
+        merged_json(&st, tray[i]);
+        CHECK_STR(st.snap.material, "ABS");
+        pd_printer_snapshot_t peer = st.snap;
+        strcpy(peer.material, "PLA");
+        peer.link = PD_LINK_LIVE;
+        pd_bp_apply_peer(&st, &peer, false);
+        pd_bp_session_start(&st, 1000000);
+        merged_json(&st, tray[i]);
+        CHECK(st.snap.material[0] == 0 && st.snap.material_field.state == PD_FIELD_MISSING);
+        merged(&st, "ams_full.json");
+        merged_json(&st, tray[i]);
+        CHECK_STR(st.snap.material, "ABS");
+        CHECK(st.snap.material_field.state == PD_FIELD_FRESH);
+    }
 }
 
 static void test_ha(void)
@@ -710,6 +741,65 @@ static void test_link_goes_stale(void)
     test_clock_set(1000000);
     pd_printer_get(&snap);
     CHECK(snap.link == PD_LINK_STALE);
+    test_clock_set(0);
+    link_reset();
+}
+
+/** Direct and relay confirmations age independently of the report clock. Only this suite runs the shared owner. */
+static void test_bed_confirmation(void)
+{
+    pd_settings_t cfg;
+    pd_printer_snapshot_t snap, peer;
+    const char *hot = "{\"print\":{\"gcode_state\":\"RUNNING\",\"bed_temper\":80}}";
+    const char *invalid = "{\"print\":{\"bed_temper\":3000}}";
+    const char *delta = "{\"print\":{\"bed_target_temper\":95}}";
+    const char *clear = "{\"print\":{\"bed_temper\":null}}";
+
+    link_reset();
+    link_settings(&cfg, PD_SRC_BAMBU);
+    test_settings_set(&cfg);
+    pd_printer_relay_direct(true);
+    pd_printer_apply(PD_CHG_SOURCE | PD_CHG_PRINTER);
+    test_printer_ticks(1);
+    uint32_t epoch = pd_printer_bambu_epoch();
+    test_clock_set(1000000);
+    CHECK(pd_printer_bambu_feed(epoch, hot, strlen(hot)));
+    test_clock_set(59000000);
+    CHECK(pd_printer_bambu_feed(epoch, invalid, strlen(invalid)));
+    test_clock_set(60000000);
+    CHECK(pd_printer_bambu_feed(epoch, delta, strlen(delta)));
+    pd_printer_get(&snap);
+    CHECK(snap.bed == 80 && snap.bed_field.state == PD_FIELD_MISSING);
+    CHECK(snap.last_report_us == 60000000 && snap.bed_received_us == 1000000);
+    test_clock_set(61000000);
+    CHECK(pd_printer_bambu_feed(epoch, hot, strlen(hot)));
+    pd_printer_get(&snap);
+    CHECK(snap.bed_received_us == 61000000 && snap.bed_lag_s == 0);
+    CHECK(pd_printer_bambu_feed(epoch, clear, strlen(clear)));
+    pd_printer_get(&snap);
+    CHECK(isnan(snap.bed) && snap.bed_received_us == 0);
+    CHECK(pd_printer_bambu_feed(epoch, hot, strlen(hot)));
+    pd_printer_bambu_session_start(epoch);
+    pd_printer_get(&snap);
+    CHECK(snap.bed == 80 && snap.bed_received_us == 0);
+
+    pd_printer_relay_direct(false);
+    test_printer_ticks(1);
+    peer = snap;
+    peer.link = PD_LINK_LIVE;
+    peer.last_report_us = 51000000;
+    peer.bed_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 13};
+    pd_printer_relay_input(cfg.printer.pr_serial, &peer, false);
+    test_clock_set(107000000);
+    peer.last_report_us = 107000000;
+    peer.bed_field = (pd_printer_field_t){.state = PD_FIELD_MISSING};
+    pd_printer_relay_input(cfg.printer.pr_serial, &peer, false);
+    pd_printer_get(&snap);
+    CHECK(snap.bed_received_us == 61000000 && snap.bed_lag_s == 13);
+    peer.bed = 90; /* No confirmation of this different value. */
+    pd_printer_relay_input(cfg.printer.pr_serial, &peer, false);
+    pd_printer_get(&snap);
+    CHECK(snap.bed_received_us == 0);
     test_clock_set(0);
     link_reset();
 }
@@ -1199,9 +1289,11 @@ int main(void)
     test_reject_ignore();
     test_session_phase();
     test_peer_takeover_state();
+    test_peer_takeover_material();
     test_ha();
     test_link_transitions();
     test_link_goes_stale();
+    test_bed_confirmation();
     test_ha_link();
     test_ddp_source();
     test_relay_gate();

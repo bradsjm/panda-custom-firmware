@@ -191,6 +191,10 @@ clears the RAM latch, and the forced-heating session limit no longer exists.
 `stage` is `null` when the stage is unknown (never `-1`). `full_wait_s` is the seconds until another
 full report may be requested, `0` when allowed now.
 
+Auto heat requires a confirmed bed measurement less than 60 s old, including relay lag. A report that omits the
+bed sets `fields.bed.state` to `missing` and keeps the displayed temperature without renewing that time. An equal
+measurement renews it. A null clears the measurement. A new session requires a new confirmation.
+
 ## Commands
 
 `POST /api/command` takes one JSON object with `cmd`. The native parser rejects an unknown or duplicate member and a
@@ -231,7 +235,8 @@ again.
 cannot be part of a change that the owner might refuse.
 
 A Dry preset or custom value changed during a run applies at once. The running end time stays. There is no 409 for a
-settings change during drying.
+settings change during drying. Switching from Dry to On or Auto cancels the timer. Returning to Dry requires a new
+`drying_start`.
 
 The blower keeps running for a fixed 60 s after the actual heater-off time, then stops unless filter demand keeps it
 on longer. A sensor, staleness, lease, OTA, or readiness stop starts the same postrun. Temperatures do not change the

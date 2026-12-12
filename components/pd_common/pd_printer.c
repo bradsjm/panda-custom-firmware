@@ -163,7 +163,7 @@ void pd_printer_bambu_session_start(uint32_t epoch)
         xSemaphoreGive(s_lock);
         return;
     }
-    /* The last-known values stay in the snapshot. Only the phase freshness resets. */
+    /* The display keeps the last values, but heat needs confirmation in this session. */
     pd_bp_session_start(&s_bp, esp_timer_get_time());
     xSemaphoreGive(s_lock);
     change_link(epoch, true, PD_LINK_CONNECTING);
@@ -206,6 +206,11 @@ bool pd_printer_bambu_feed(uint32_t epoch, const char *json, size_t len)
     s_bp = w;
     s_bp.snap.link = link;
     s_bp.snap.last_report_us = esp_timer_get_time();
+    if (s_bp.snap.bed_field.state == PD_FIELD_FRESH) {
+        /* Equal readings still confirm the measurement, even when the snapshot did not change. */
+        s_bp.snap.bed_received_us = s_bp.snap.last_report_us;
+        s_bp.snap.bed_lag_s = 0;
+    }
     /* A report without a fresh phase keeps CONNECTING, WAITING, or STALE until the session reports one. */
     want = pd_bp_link_after_report(&s_bp, link);
     link_changed = set_link_locked(want, &old);
@@ -255,6 +260,14 @@ void pd_printer_relay_input(const char *serial, const pd_printer_snapshot_t *in,
     if (s_bp.snap.source != PD_SRC_BAMBU || s_cur.direct || strcasecmp(serial, s_cur.serial) != 0) {
         xSemaphoreGive(s_lock);
         return;
+    }
+    /* The decoder already included report lag. Only an unchanged, omitted bed can keep the previous clock. */
+    if (in->bed_field.state == PD_FIELD_FRESH && in->last_report_us > 0 && in->bed > -300 && in->bed < 3000) {
+        s_bp.snap.bed_received_us = esp_timer_get_time();
+        s_bp.snap.bed_lag_s = in->bed_field.age_s;
+    } else if (in->bed_field.state != PD_FIELD_MISSING || in->bed != s_bp.snap.bed || in->last_report_us <= 0) {
+        s_bp.snap.bed_received_us = 0;
+        s_bp.snap.bed_lag_s = 0;
     }
     changed = pd_bp_apply_peer(&s_bp, in, new_job);
     s_bp.snap.last_report_us = in->last_report_us;
@@ -400,6 +413,10 @@ static void reconfigure(bool retry)
             /* The follower link state does not describe the new direct session. */
             s_bp.snap.link = bound ? PD_LINK_CONNECTING : PD_LINK_OFF;
             pd_bp_session_start(&s_bp, esp_timer_get_time());
+        } else {
+            /* A follower must receive its own bed confirmation, even if the displayed value matches. */
+            s_bp.snap.bed_received_us = 0;
+            s_bp.snap.bed_lag_s = 0;
         }
     }
     s_cur.source = cfg->printer.source;
