@@ -33,7 +33,10 @@ mains cut-off described in [`install/INSTALL.md`](install/INSTALL.md) when you w
 
 - Responses are `application/json` with `Cache-Control: no-store`, except the WebSocket and OTA routes.
 - Status codes: 200 complete, 202 pending, 400 invalid, 404 unknown command, 409 inhibited, conflicting, or during
-  OTA, 503 unavailable.
+  OTA, 500 internal error, 503 unavailable.
+- An upload or pending restart blocks `restart`, `boot_inactive`, and `factory_reset` with 409. A pending restart
+  also blocks `POST /ota` with 409. If `restart` or `boot_inactive` cannot save pending settings, it returns 500
+  without changing the boot slot or restarting.
 - A failure body is `{"ok":false,"error":"..."}`. A success command body is `{"ok":true}`.
 - Unknown and duplicate members, and wrong member types, are refused before any side effect.
 - The settings codec is the only range validator. A command parser checks only the type and the enum word.

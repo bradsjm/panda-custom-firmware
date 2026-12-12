@@ -426,8 +426,8 @@ contract:
 The shared commands `restart`, `boot_inactive`, `wifi_scan`, `wifi_retry`, `log_clear`, and
 `factory_reset` keep their core behavior. `factory_reset` deletes only the settings record. The
 `relay_last`, `energy`, `protect_trip`, and `touch_peer` records survive, so it does not clear a
-lockout or the energy total, and the Panda Touch bind stays after a factory reset. A factory reset
-during an OTA answers `409`.
+lockout or the energy total, and the Panda Touch bind stays after a factory reset. An upload or pending restart
+blocks `restart`, `boot_inactive`, and `factory_reset` with `409`.
 
 ### Statuses
 
@@ -436,7 +436,8 @@ during an OTA answers `409`.
 | `200` | `{"ok":true}` | The command completed. |
 | `400` | `{"ok":false,"error":"..."}` | Bad input: malformed JSON, a missing `cmd`, a wrong payload type, or a value out of range. Safe mode also answers `400 {"ok":false,"error":"not available in safe mode"}` for a command other than `restart` or `boot_inactive`. |
 | `404` | `{"ok":false,"error":"unknown command"}` | Unknown or deferred command name. |
-| `409` | `{"ok":false,"error":"..."}` | A conflict: `USB1 follows the relay (usb1_follow is on)` or `a firmware update is running`. A countdown start has no relay or auto power-off refusal. |
+| `409` | `{"ok":false,"error":"..."}` | USB1 follows the relay, an update is running, or a restart conflicts with another restart. A countdown start has no relay or auto power-off refusal. |
+| `500` | `{"ok":false,"error":"..."}` | `restart` or `boot_inactive` could not save pending settings. No slot change or restart occurs. |
 | `503` | `{"ok":false,"error":"..."}` | The command was not applied, or its durability is not known. The text is one of `the command is queued but the reply wait ended; it still applies`, `a protection trip came first, nothing changed`, `power control is not running`, or `persist_failed: the output changed but the record was not saved, retrying`. |
 
 A `503` with the timeout text does not mean nothing changed: the queued event may still apply, and a
@@ -820,7 +821,7 @@ write, leaves no record. Do not claim that a lockout survives every abrupt power
 `panda_pwr_open`, or to the stock project `panda_pwr` or `espnow_example`. The `inactive.is_stock`
 member of `/api/info` uses the same two stock names. The image must be for
 ESP32-C2, a compatible chip revision, and at most `0x140000` bytes. A refused image answers `400`
-before anything is written. A successful write answers `200 {"ok":true,"restart_ms":1500}` and
+before anything is written. A pending restart rejects an upload with `409`. A successful write answers `200 {"ok":true,"restart_ms":1500}` and
 restarts into the other slot.
 
 While an upload runs:
