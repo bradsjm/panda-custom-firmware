@@ -280,6 +280,7 @@ bool breath_lease_renew(breath_heater_lease_t *lease, uint64_t now_us, uint64_t 
     lease->valid = true;
     lease->granted_us = now_us;
     lease->expires_us = expires;
+    lease->dry_cap = cap_us != 0u && cap_us == expires;
     lease->renewals++;
     return true;
 }
@@ -293,6 +294,7 @@ void breath_lease_cancel(breath_heater_lease_t *lease)
 {
     if (lease != NULL) {
         lease->valid = false;
+        lease->dry_cap = false;
         lease->expires_us = 0u;
     }
 }
@@ -332,17 +334,8 @@ static void owner_postrun_start(breath_owner_state_t *state, uint64_t now_us)
  */
 static bool dry_deadline_stop(const breath_owner_state_t *state, uint64_t off_us, uint64_t sample_valid_until_us)
 {
-    return state->policy.dry_running && state->policy.dry_end_us != 0u &&
-           state->lease.expires_us == state->policy.dry_end_us &&
-           sample_valid_until_us > state->policy.dry_end_us &&
-           off_us >= state->policy.dry_end_us;
-}
-
-/** Returns true when the owner reached the Dry deadline with a lease capped at that deadline. */
-static bool dry_deadline_due(const breath_owner_state_t *state, uint64_t now_us)
-{
-    return state->policy.dry_running && state->policy.dry_end_us != 0u &&
-           state->lease.expires_us == state->policy.dry_end_us && now_us >= state->policy.dry_end_us;
+    return state->lease.dry_cap && sample_valid_until_us > state->lease.expires_us &&
+           breath_lease_expired(&state->lease, off_us);
 }
 
 /**
@@ -722,7 +715,7 @@ void breath_owner_step(breath_owner_state_t *state, const breath_owner_inputs_t 
     }
     /* 2. An expired lease is a fault, except at the normal Dry deadline. */
     if (state->heater_cmd && breath_lease_expired(&state->lease, now_us)) {
-        if (dry_deadline_due(state, now_us)) {
+        if (state->lease.dry_cap) {
             state->heater_cmd = false;
             breath_lease_cancel(&state->lease);
             breath_thermostat_stop(&state->thermostat, now_us);

@@ -1029,8 +1029,7 @@ static void test_dry_deadline_is_normal_stop(void)
     now += 500000u;
     breath_owner_step(&st, &in, now, &fx);
     CHECK(st.heater_cmd);
-    st.lease.valid = true;
-    st.lease.expires_us = st.policy.dry_end_us;
+    CHECK(breath_lease_renew(&st.lease, st.policy.dry_end_us - 50000u, st.policy.dry_end_us));
     in.sample_valid_until_us = st.policy.dry_end_us + 1u;
     in.isr_off_seq = 1u;
     in.isr_off_us = st.policy.dry_end_us;
@@ -1052,8 +1051,7 @@ static void test_dry_deadline_is_normal_stop(void)
     in.isr_off_seq = 0u;
     breath_owner_step(&st, &in, now, &fx);
     CHECK(st.heater_cmd);
-    st.lease.valid = true;
-    st.lease.expires_us = st.policy.dry_end_us;
+    CHECK(breath_lease_renew(&st.lease, st.policy.dry_end_us - 50000u, st.policy.dry_end_us));
     in.sample_valid_until_us = st.policy.dry_end_us + 1u;
     in.isr_off_seq = 1u;
     in.isr_off_us = 2000000u;
@@ -1062,6 +1060,33 @@ static void test_dry_deadline_is_normal_stop(void)
     CHECK(!st.heater_cmd);
     CHECK(st.postrun_active);
     CHECK(st.postrun_start_us == 1997000u);
+}
+
+/* A mode command between timer expiry and reconciliation cannot turn the armed Dry stop into a fault.
+ * Only this test drives both timer paths after the command has cancelled future drying. */
+static void test_dry_expiry_before_mode_change(void)
+{
+    for (unsigned isr = 0; isr < 2; isr++) {
+        breath_owner_state_t st;
+        breath_owner_inputs_t in = inputs(25.0, 30.0);
+        breath_effects_t fx;
+        const uint64_t end = 1550000u;
+
+        breath_owner_init(&st, 1000000u);
+        breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, 1000000u);
+        CHECK(breath_owner_drying_start(&st, 1u, 1000000u));
+        st.policy.dry_end_us = end;
+        breath_owner_step(&st, &in, 1000000u, &fx);
+        breath_owner_step(&st, &in, 1500000u, &fx);
+        CHECK(fx.heater_on && fx.heater_deadline_us == end);
+        in.isr_off_seq = isr;
+        in.isr_off_us = end;
+        in.sample_valid_until_us = end + 1000u;
+        breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, end + 1u);
+        breath_owner_step(&st, &in, end + 2u, &fx);
+        CHECK(!st.safety.latched && !fx.heater_on);
+        CHECK(!st.policy.dry_running && st.lease.expires_us == end + 2u + BREATH_HEATER_LEASE_US);
+    }
 }
 
 /* Contract: an ISR stop at the Dry time is normal only when the lease was capped at that deadline and the sample
@@ -1101,8 +1126,7 @@ static void test_dry_deadline_rejects_unexpected_stop(void)
     now += 500000u;
     breath_owner_step(&st, &in, now, &fx);
     CHECK(st.heater_cmd);
-    st.lease.valid = true;
-    st.lease.expires_us = st.policy.dry_end_us;
+    CHECK(breath_lease_renew(&st.lease, st.policy.dry_end_us - 50000u, st.policy.dry_end_us));
     in.sample_valid_until_us = st.policy.dry_end_us; /* Not past the deadline. */
     in.isr_off_seq = 1u; /* The driver resets its count per consume, so a later record is 1 again. */
     in.isr_off_us = st.policy.dry_end_us;
@@ -1676,6 +1700,7 @@ int main(void)
     RUN(test_printer_hold_ten_passes);
     RUN(test_mode_off_keeps_selected);
     RUN(test_dry_deadline_is_normal_stop);
+    RUN(test_dry_expiry_before_mode_change);
     RUN(test_dry_deadline_rejects_unexpected_stop);
     RUN(test_repeated_failure_keeps_postrun_finished);
     RUN(test_panel_hotspot_and_leds);

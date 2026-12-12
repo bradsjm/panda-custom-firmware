@@ -109,6 +109,7 @@ unsigned breath_hub_slots_used(const breath_hub_t *hub);
 /** A renewable heater lease. It extends only across a complete valid owner pass. */
 typedef struct {
     bool valid;          /**< The lease is granted. */
+    bool dry_cap;        /**< The armed expiry is the Dry deadline, even if a later command cancelled drying. */
     uint64_t granted_us; /**< Time of the latest renewal. */
     uint64_t expires_us; /**< Absolute expiry. */
     uint32_t renewals;   /**< Number of renewals since boot. */
