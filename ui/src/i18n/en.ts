@@ -1028,6 +1028,7 @@ export const en = {
       ht_r_target_zero: 'Set a target temperature to heat.',
       ht_r_pause: 'Printer paused. Heating resumes 5 s after printing continues.',
       ht_r_hold_link: 'Printer connection lost. Heating resumes 5 s after it returns.',
+      ht_r_bed_stale: 'Heating paused. Waiting for a new bed temperature reading.',
       ht_r_hold_stale: '{0}. Heating resumes 5 s after updates return.',
       ht_r_hold_reconnect: 'Printer reconnected. Heating resumes after the printer confirms the material.',
       ht_r_hold_error: 'Printer error {0}. Check the printer screen.',

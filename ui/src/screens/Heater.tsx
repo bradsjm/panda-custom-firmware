@@ -95,10 +95,10 @@ export function Heater(): JSX.Element | null {
   useEffect(() => {
     if (!S || !C) return;
     /* k: the status keys; id: the delay. */
-    const k = statusKeys(S.heater.op, S.heater.reason);
+    const k = statusKeys(S.heater.op, S.heater.reason, S.printer.link === 'live');
     const id = setTimeout(() => setAnn(t('ht_announce', t(k.title as Key), k.line ? t(k.line as Key, ...lineArgs(k.line, S)) : '')), 2000);
     return () => clearTimeout(id);
-  }, [S?.heater.op, S?.heater.reason]);
+  }, [S?.heater.op, S?.heater.reason, S?.printer.link]);
   /* Loads the fault history when a fault starts, for the uptime of the fault. */
   useEffect(() => {
     /* Fault numbers restart with each boot, so a history from an earlier boot must not answer for the new fault. */
@@ -111,7 +111,7 @@ export function Heater(): JSX.Element | null {
   const h = S.heater, P = S.printer;
   const ota = otaRun.value || h.op === 'update';
   const off = !reach.value || ota;
-  const k = statusKeys(h.op, h.reason);
+  const k = statusKeys(h.op, h.reason, P.link === 'live');
   const noPrinter = C.source === 'none';
   /* drying: the drying timer runs; dryLeft: its seconds left, or null. */
   const drying = h.mode === 'dry' && h.dry.running;
@@ -120,7 +120,7 @@ export function Heater(): JSX.Element | null {
   const pBlock = noPrinter || (!!h.inhibit && PRINTER_BLOCKS.includes(h.inhibit));
   /* pKey: the line key of the printer reason. During the cooldown after a printer stop the operating state names the cooldown,
    * so the reason comes from the inhibit, read as a hold. */
-  const pKey = h.mode === 'off' ? null : h.op === 'cooldown' && pBlock ? statusKeys('hold', h.inhibit ?? '').line : pBlock ? k.line : null;
+  const pKey = h.mode === 'off' ? null : h.op === 'cooldown' && pBlock ? statusKeys('hold', h.inhibit ?? '', P.link === 'live').line : pBlock ? k.line : null;
   /* line: the status line text: the printer reason outside Auto, then the state line. In Auto the chain carries the printer
    * reason, so the card keeps only the cooldown line. */
   const line = [h.mode === 'auto' || pKey === k.line ? null : pKey, h.mode === 'auto' && pBlock && h.op !== 'cooldown' ? null : k.line, k.line2]

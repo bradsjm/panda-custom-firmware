@@ -24,6 +24,10 @@ const pt = (s, c = 40) => ({ s, c, e: 60, t: 45, f: 3 });
 const gp = s => ({ s, c: null, e: null, t: null, f: 0 });
 
 test('status keys follow table 3.3', () => {
+  /* A live printer can omit bed updates while still sending other reports. */
+  expect(statusKeys('filter', 'stale', true).line).toBe('ht_r_bed_stale');
+  expect(statusKeys('hold', 'stale', true).line).toBe('ht_r_bed_stale');
+  expect(statusKeys('hold', 'stale', false).line).toBe('ht_r_hold_stale');
   expect(statusKeys('hold', 'link')).toEqual({ title: 'ht_op_hold', line: 'ht_r_hold_link', line2: null, act: null });
   expect(statusKeys('hold', 'rearm')).toEqual({ title: 'ht_op_hold', line: 'ht_r_rearm', line2: null, act: 'rearm' });
   expect(statusKeys('hold', 'dry_ready')).toEqual({ title: 'ht_op_dry_ready', line: null, line2: null, act: 'dry' });

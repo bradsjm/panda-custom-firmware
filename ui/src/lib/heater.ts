@@ -33,9 +33,11 @@ const TITLES: Record<string, string> = {
 
 /* Returns the status keys of an operating state and reason. An unknown reason gives the title and no line; an unknown state gives
  * the unknown title. */
-export function statusKeys(op: string, reason: string): StatusKeys {
+export function statusKeys(op: string, reason: string, printerLive = false): StatusKeys {
   /* k: the result without a line. */
   const k: StatusKeys = { title: TITLES[op] ?? 'unknown', line: null, line2: null, act: null };
+  /* A live printer can still leave Auto without a current bed measurement. */
+  if (printerLive && reason === 'stale' && (op === 'hold' || op === 'filter')) return { ...k, line: 'ht_r_bed_stale' };
   /* pick: the line and action from a table. */
   const pick = (r: [string | null, StatusKeys['act']] | undefined): StatusKeys => (r ? { ...k, line: r[0], act: r[1] } : k);
   switch (op) {

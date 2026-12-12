@@ -993,6 +993,7 @@ export const zh: Partial<Record<Key, string>> = {
       ht_r_target_zero: '设置目标温度后才会加热。',
       ht_r_pause: '打印机已暂停。继续打印 5 秒后恢复加热。',
       ht_r_hold_link: '打印机连接已断开。连接恢复 5 秒后继续加热。',
+      ht_r_bed_stale: '已暂停加热。正在等待新的热床温度读数。',
       ht_r_hold_stale: '{0}。更新恢复 5 秒后继续加热。',
       ht_r_hold_reconnect: '打印机已重新连接。打印机确认材料后继续加热。',
       ht_r_hold_error: '打印机错误 {0}。请查看打印机屏幕。',
