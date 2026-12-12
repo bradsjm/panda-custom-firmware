@@ -464,9 +464,7 @@ static void ws_scan_clients(httpd_handle_t server, bool had_native)
     size_t next_count = 0;
     /* Legacy flags of the clients in next. */
     bool next_legacy[PD_WEB_WS_MAX] = {false};
-    /* Clients that appeared in this scan. */
-    int fresh[PD_WEB_WS_MAX];
-    /* Number of entries in fresh. */
+    /* Number of new clients at the end of next, after any evictions. */
     size_t fresh_count = 0;
     /* Client sockets closed for overflow in this scan. */
     int victims[PD_WEB_HTTPD_SOCKETS];
@@ -515,7 +513,8 @@ static void ws_scan_clients(httpd_handle_t server, bool had_native)
     /* Add the clients that connected since the previous scan. */
     for (i = 0; i < present_count; i++) {
         fd = present[i];
-        if (fd_in_list(next, next_count, fd)) {
+        /* An evicted client can appear later in the scan. Do not admit it again. */
+        if (fd_in_list(s_ws_fds, s_ws_count, fd)) {
             continue;
         }
         if (next_count == PD_WEB_WS_MAX) {
@@ -532,14 +531,11 @@ static void ws_scan_clients(httpd_handle_t server, bool had_native)
         next_legacy[next_count] = ws_chat_pending_take_locked(fd);
 #endif
         next[next_count++] = fd;
-    }
-    /* Record which clients are new. */
-    for (i = 0; i < present_count && fresh_count < PD_WEB_WS_MAX; i++) {
-        fd = present[i];
-        if (fd_in_list(next, next_count, fd) && !fd_in_list(s_ws_fds, s_ws_count, fd)) {
-            fresh[fresh_count++] = fd;
+        if (fresh_count < PD_WEB_WS_MAX) {
+            fresh_count++;
         }
     }
+    const int *fresh = next + (next_count - fresh_count); /**< New clients in admission order. */
     memcpy(s_ws_fds, next, sizeof(next[0]) * next_count);
     memcpy(s_ws_legacy, next_legacy, sizeof(next_legacy[0]) * next_count);
     s_ws_count = next_count;
@@ -588,14 +584,14 @@ static void ws_scan_clients(httpd_handle_t server, bool had_native)
         }
     }
     for (i = 0; i < fresh_count; i++) {
-        if (log_json == NULL && !ws_is_legacy(fresh[i])) {
-            /* Retry the greeting next scan before including this client in regular deltas. */
-            ws_remove_client(fresh[i]);
-            continue;
-        }
         /* The fd may have closed and been reused by a plain HTTP client since the scan. */
         if (httpd_ws_get_fd_info(server, fresh[i]) != HTTPD_WS_CLIENT_WEBSOCKET) {
             ws_remove_client(fresh[i]);
+            continue;
+        }
+        if (log_json == NULL && !ws_is_legacy(fresh[i])) {
+            /* Let the client reconnect with backoff instead of repeating this greeting every scan. */
+            ws_drop_failed(fresh[i]);
             continue;
         }
 #ifdef PD_FAMILY_HEATER
