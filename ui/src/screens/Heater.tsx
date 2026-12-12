@@ -54,6 +54,11 @@ function lineArgs(k: string, S: HeaterState): (string | number)[] {
   }
 }
 
+/* Formats the status lines for both the thermostat and its live region. */
+function statusLines(S: HeaterState, ...keys: (string | null)[]): string {
+  return keys.filter((k): k is string => !!k).map(k => t(k as Key, ...lineArgs(k, S))).join(' ');
+}
+
 /* Returns a duration in whole minutes as hours and minutes, or minutes alone under one hour. */
 const fmtHm = (s: number): string => {
   /* m: whole minutes, rounded up so that the last minute does not read 0 min. */
@@ -91,14 +96,18 @@ export function Heater(): JSX.Element | null {
   const [dTried, setDTried] = useState(false);
   const [dBusy, setDBusy] = useState(false);
   const [dErr, setDErr] = useState('');
+  /* The cooldown replaces the operating reason. Resolve the printer inhibit for both the card and the announcement. */
+  const cooldownReason = S && S.heater.op === 'cooldown' && S.heater.mode !== 'off' && S.heater.inhibit && PRINTER_BLOCKS.includes(S.heater.inhibit)
+    ? statusKeys('hold', S.heater.inhibit, S.printer.link === 'live').line : null;
   /* Announces an operating state and reason that holds for 2 s. */
   useEffect(() => {
     if (!S || !C) return;
     /* k: the status keys; id: the delay. */
     const k = statusKeys(S.heater.op, S.heater.reason, S.printer.link === 'live');
-    const id = setTimeout(() => setAnn(t('ht_announce', t(k.title as Key), k.line ? t(k.line as Key, ...lineArgs(k.line, S)) : '')), 2000);
+    const reason = statusLines(S, cooldownReason, k.line); /**< Announce the cause before the countdown. */
+    const id = setTimeout(() => setAnn(t('ht_announce', t(k.title as Key), reason)), 2000);
     return () => clearTimeout(id);
-  }, [S?.heater.op, S?.heater.reason, S?.printer.link]);
+  }, [S?.heater.op, S?.heater.reason, S?.printer.link, cooldownReason]);
   /* Loads the fault history when a fault starts, for the uptime of the fault. */
   useEffect(() => {
     /* Fault numbers restart with each boot, so a history from an earlier boot must not answer for the new fault. */
@@ -118,13 +127,12 @@ export function Heater(): JSX.Element | null {
   const dryLeft = drying ? h.dry.left_s : null;
   /* pBlock: the printer blocks heating, so its reason shows: in the printer step of the Auto chain, else in the card line. */
   const pBlock = noPrinter || (!!h.inhibit && PRINTER_BLOCKS.includes(h.inhibit));
-  /* pKey: the line key of the printer reason. During the cooldown after a printer stop the operating state names the cooldown,
-   * so the reason comes from the inhibit, read as a hold. */
-  const pKey = h.mode === 'off' ? null : h.op === 'cooldown' && pBlock ? statusKeys('hold', h.inhibit ?? '', P.link === 'live').line : pBlock ? k.line : null;
+  /* The printer reason belongs in the Auto chain, not the fan countdown. */
+  const pKey = h.op === 'cooldown' ? cooldownReason : h.mode !== 'off' && pBlock ? k.line : null;
   /* line: the status line text: the printer reason outside Auto, then the state line. In Auto the chain carries the printer
    * reason, so the card keeps only the cooldown line. */
-  const line = [h.mode === 'auto' || pKey === k.line ? null : pKey, h.mode === 'auto' && pBlock && h.op !== 'cooldown' ? null : k.line, k.line2]
-    .filter(Boolean).map(x => t(x as Key, ...lineArgs(x as string, S))).join(' ');
+  const line = statusLines(S, h.mode === 'auto' || pKey === k.line ? null : pKey,
+    h.mode === 'auto' && pBlock && h.op !== 'cooldown' ? null : k.line, k.line2);
   /* Re-arms a job-specific Auto block. */
   const rearm = (): void => void R.run('act', 'heater_mode', { mode: h.selected, rearm: true });
   /* Dismisses a notice and stores the time. */

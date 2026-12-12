@@ -6,8 +6,8 @@ import { Fragment, type JSX, type TargetedSubmitEvent } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
-import { devSection, deviceCfg, deviceState, family, info, log, scheme, setScheme, setupStep, sysDarkMode } from '../store';
-import { cmd, commitLog, loadCfg, saveCfg } from '../api/http';
+import { devSection, deviceCfg, deviceState, family, info, log, logAdd, scheme, setScheme, setupStep, sysDarkMode } from '../store';
+import { cmd, commitLog, loadCfg, loadLog, saveCfg } from '../api/http';
 import {
   chevronRight, globe, history, lightbulb, palette, pencil, rotateCcw, router, sun, tag, trash2, triangleAlert, wifi, wifiOff,
 } from '../icons';
@@ -209,10 +209,12 @@ export function Device(): JSX.Element | null {
   };
   /* Clears the event log. */
   const clearLog = async (): Promise<void> => {
-    const before = log.peek(); /**< A clear and new events can arrive before the command reply. */
+    const before = log.peek(); /**< A poll can finish while the device clears the log. */
+    const push = logAdd.peek(); /**< A socket clear can already have newer events behind it. */
     try {
       await cmd('log_clear');
       if (log.peek() === before) commitLog({ seq: 0, ev: [] });
+      else if (logAdd.peek() === push) await loadLog(); /* Only HTTP changed the log. Check which events survived. */
     } catch (e) {
       toast((e as Error).message);
     }
