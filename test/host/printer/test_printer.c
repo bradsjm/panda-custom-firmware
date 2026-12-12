@@ -28,11 +28,12 @@
  * or an announcement with a bad address or no USN that is accepted, a fan level or an AMS tray resolved from the wrong
  * slot, a link that goes live without a phase or never goes stale,
  * a takeover that restores a stale error or material, drops a name, or counts a job, an unrelated delta that renews
- * bed freshness, and an adapter that runs while another source is selected.
+ * bed freshness, a follower that loses a measurement or trusts one from another session, and an adapter that runs
+ * while another source is selected.
  * Why no stronger test exists: the parser and the merge are pure and consume the recorded report fixtures, HA
  * documents, and SSDP datagrams; the real link tasks need MQTT and a printer on a network. This suite drives the real
- * pd_printer.c through stubs of the clock,
- * the task, and the printer clients, so it reaches every link transition without hardware. The clock stub is a fake
+ * pd_printer.c and the relay codec together, so an omitted bed crosses the wire before the follower applies it.
+ * Only the clock, task and printer clients use stubs. The clock stub is a fake
  * clock that the stale test moves, so both stale paths (the snapshot read and the housekeeping task) are reached.
  */
 #include <math.h>
@@ -40,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pd_bambu_parse.h"
+#include "pd_relay.h"
 #include "test_hooks.h"
 
 #include "test.h"
@@ -745,14 +747,30 @@ static void test_link_goes_stale(void)
     link_reset();
 }
 
-/** Direct and relay confirmations age independently of the report clock. Only this suite runs the shared owner. */
+/** Send a direct snapshot through the real codec to the follower, without a socket. */
+static pd_printer_snapshot_t follow(const char *serial, const pd_printer_snapshot_t *direct, int64_t now)
+{
+    uint8_t pkt[PD_RELAY_MAX_PKT];
+    pd_relay_rank_t sender = {.rev = 4};
+    pd_printer_snapshot_t peer = {0}, snap;
+    uint32_t gen;
+    test_clock_set(now);
+    size_t len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, serial, &sender, direct, NULL, now);
+    CHECK(len > 0);
+    CHECK(pd_relay_decode_snapshot(pkt, len, now, &peer, &gen));
+    pd_printer_relay_input(serial, &peer, false);
+    pd_printer_get(&snap);
+    return snap;
+}
+
+/** Only a current-session reading confirms the bed, even if a delta precedes the first relay packet. */
 static void test_bed_confirmation(void)
 {
     pd_settings_t cfg;
-    pd_printer_snapshot_t snap, peer;
+    pd_printer_snapshot_t snap, retained, measured, cleared, reconnected;
     const char *hot = "{\"print\":{\"gcode_state\":\"RUNNING\",\"bed_temper\":80}}";
     const char *invalid = "{\"print\":{\"bed_temper\":3000}}";
-    const char *delta = "{\"print\":{\"bed_target_temper\":95}}";
+    const char *delta = "{\"print\":{\"ams\":{\"tray_now\":254},\"vt_tray\":{\"id\":254,\"tray_type\":\"ABS\"}}}";
     const char *clear = "{\"print\":{\"bed_temper\":null}}";
 
     link_reset();
@@ -764,42 +782,46 @@ static void test_bed_confirmation(void)
     uint32_t epoch = pd_printer_bambu_epoch();
     test_clock_set(1000000);
     CHECK(pd_printer_bambu_feed(epoch, hot, strlen(hot)));
-    test_clock_set(59000000);
+    test_clock_set(49000000);
     CHECK(pd_printer_bambu_feed(epoch, invalid, strlen(invalid)));
-    test_clock_set(60000000);
+    test_clock_set(50500000);
     CHECK(pd_printer_bambu_feed(epoch, delta, strlen(delta)));
-    pd_printer_get(&snap);
-    CHECK(snap.bed == 80 && snap.bed_field.state == PD_FIELD_MISSING);
-    CHECK(snap.last_report_us == 60000000 && snap.bed_received_us == 1000000);
-    test_clock_set(61000000);
+    pd_printer_get(&retained);
+    CHECK(retained.bed == 80 && retained.bed_field.state == PD_FIELD_MISSING);
+    CHECK(retained.last_report_us == 50500000 && retained.bed_received_us == 1000000 && retained.bed_lag_s == 0);
+    test_clock_set(62000000);
     CHECK(pd_printer_bambu_feed(epoch, hot, strlen(hot)));
-    pd_printer_get(&snap);
-    CHECK(snap.bed_received_us == 61000000 && snap.bed_lag_s == 0);
+    pd_printer_get(&measured);
+    CHECK(measured.bed_received_us == 62000000 && measured.bed_lag_s == 0);
     CHECK(pd_printer_bambu_feed(epoch, clear, strlen(clear)));
-    pd_printer_get(&snap);
-    CHECK(isnan(snap.bed) && snap.bed_received_us == 0);
+    pd_printer_get(&cleared);
+    CHECK(isnan(cleared.bed) && cleared.bed_received_us == 0);
     CHECK(pd_printer_bambu_feed(epoch, hot, strlen(hot)));
     pd_printer_bambu_session_start(epoch);
-    pd_printer_get(&snap);
-    CHECK(snap.bed == 80 && snap.bed_received_us == 0);
+    CHECK(pd_printer_bambu_feed(epoch, delta, strlen(delta)));
+    pd_printer_get(&reconnected);
+    CHECK(reconnected.bed == 80 && reconnected.bed_received_us == 0);
 
     pd_printer_relay_direct(false);
     test_printer_ticks(1);
-    peer = snap;
-    peer.link = PD_LINK_LIVE;
-    peer.last_report_us = 51000000;
-    peer.bed_field = (pd_printer_field_t){.state = PD_FIELD_FRESH, .age_s = 13};
-    pd_printer_relay_input(cfg.printer.pr_serial, &peer, false);
-    test_clock_set(107000000);
-    peer.last_report_us = 107000000;
-    peer.bed_field = (pd_printer_field_t){.state = PD_FIELD_MISSING};
-    pd_printer_relay_input(cfg.printer.pr_serial, &peer, false);
-    pd_printer_get(&snap);
-    CHECK(snap.bed_received_us == 61000000 && snap.bed_lag_s == 13);
-    peer.bed = 90; /* No confirmation of this different value. */
-    pd_printer_relay_input(cfg.printer.pr_serial, &peer, false);
-    pd_printer_get(&snap);
-    CHECK(snap.bed_received_us == 0);
+    const char *serial = cfg.printer.pr_serial;
+    /* Half seconds on each side of the last report must not lose one second at expiry. */
+    snap = follow(serial, &retained, 60000000);
+    CHECK(snap.bed == 80 && snap.bed_field.state == PD_FIELD_MISSING && snap.bed_field.age_s == 0);
+    CHECK(snap.bed_received_us == 60000000 && snap.bed_lag_s == 59);
+    snap = follow(serial, &retained, 61000000);
+    CHECK(snap.bed_received_us == 61000000 && snap.bed_lag_s == 60);
+    snap = follow(serial, &measured, 63000000);
+    CHECK(snap.bed_received_us == 63000000 && snap.bed_lag_s == 1);
+    snap = follow(serial, &cleared, 64000000);
+    CHECK(isnan(snap.bed) && snap.bed_received_us == 0 && snap.bed_lag_s == 0);
+    snap = follow(serial, &measured, 65000000);
+    CHECK(snap.bed == 80 && snap.bed_lag_s == 3);
+    snap = follow(serial, &reconnected, 66000000);
+    CHECK(snap.link == PD_LINK_LIVE && snap.material_field.state == PD_FIELD_FRESH);
+    CHECK_STR(snap.material, "ABS");
+    CHECK(snap.bed == 80 && snap.bed_field.state == PD_FIELD_MISSING);
+    CHECK(snap.bed_received_us == 0 && snap.bed_lag_s == 0);
     test_clock_set(0);
     link_reset();
 }

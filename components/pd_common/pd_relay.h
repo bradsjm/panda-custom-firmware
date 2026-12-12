@@ -63,6 +63,8 @@
 #define PD_RELAY_MAT_MATERIAL 0x04
 /** Bit of the heater metadata flags byte that marks the external spool. */
 #define PD_RELAY_MAT_EXTERNAL 0x08
+/** The bed age describes a confirmed measurement omitted from the latest report. */
+#define PD_RELAY_MAT_BED_RETAINED 0x10
 /** Bit of the ELECT flags byte that marks an incumbent. */
 #define PD_RELAY_ELECT_INCUMBENT 0x01
 /** RSSI value that means unknown. It ranks below every real value. */
@@ -208,6 +210,7 @@ bool pd_relay_decode_hdr(const uint8_t *buf, size_t len, pd_relay_hdr_t *out);
  * Decodes the SNAPSHOT body into a snapshot that starts as "nothing known" and takes *peer_job_gen
  * from the JOB_GEN field. Returns false when a TLV, a length, or a LINK or PHASE value is invalid.
  * An RSSI field that is not one byte long is invalid here, but it never rejects a CLAIM.
+ * A valid bed measurement and both wire ages set bed_received_us and bed_lag_s, even for a retained bed.
  */
 bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd_printer_snapshot_t *out,
                               uint32_t *peer_job_gen);

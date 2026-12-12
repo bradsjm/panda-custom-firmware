@@ -63,6 +63,36 @@ static void put_f32(uint8_t *p, float f)
     put_u32(p, bits);
 }
 
+/** Clamp a known age below the 0xFFFF marker for an unknown age. */
+static uint16_t wire_seconds(int64_t age_s)
+{
+    return age_s > 65534 ? 65534 : (uint16_t)age_s;
+}
+
+/** Encode a field whose age follows its presence in the latest report. */
+static uint16_t field_age(const pd_printer_field_t *field)
+{
+    return field->state == PD_FIELD_FRESH ? wire_seconds(field->age_s) : 0xFFFF;
+}
+
+/** Match the Bambu parser's measured temperature range, excluding NaN and infinities. */
+static bool valid_bed(float bed)
+{
+    return bed > -300 && bed < 3000;
+}
+
+/** Encode the observation separately from whether the latest report contained it. */
+static uint16_t bed_age_at_report(const pd_printer_snapshot_t *snap, int64_t now_us, uint16_t report_age)
+{
+    if (report_age == 0xFFFF || snap->bed_received_us <= 0 || snap->bed_received_us > now_us ||
+        !valid_bed(snap->bed) || (snap->bed_field.state != PD_FIELD_FRESH && snap->bed_field.state != PD_FIELD_MISSING)) {
+        return 0xFFFF;
+    }
+    /* Subtract encoded lag after rounding so two partial seconds cannot postpone expiry. */
+    int64_t observed = (now_us - snap->bed_received_us) / 1000000 + snap->bed_lag_s; /**< Total age in seconds. */
+    return observed < report_age ? 0xFFFF : wire_seconds(observed - report_age);
+}
+
 /** Decodes one wire age into a presence field: 0xFFFF means missing, else fresh with the wire age. */
 static void set_wire_age(pd_printer_field_t *field, uint16_t wire)
 {
@@ -206,6 +236,10 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
     buf[o++] = (uint8_t)job_len;
     memcpy(buf + o, snap->job, job_len);
     o += job_len;
+    uint16_t age = 0xFFFF; /**< Seconds since the last report, or unknown. */
+    if (snap->last_report_us > 0) {
+        age = now_us > snap->last_report_us ? wire_seconds((now_us - snap->last_report_us) / 1000000) : 0;
+    }
     if (with_meta) {
         /* Flags, tray kind, AMS unit and slot, chamber temperature, and the four field ages. */
         uint8_t flags = 0;
@@ -220,6 +254,10 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
         }
         if (snap->external_spool) {
             flags |= PD_RELAY_MAT_EXTERNAL;
+        }
+        uint16_t bed_age = bed_age_at_report(snap, now_us, age); /**< Observation age for the second slot. */
+        if (bed_age != 0xFFFF && snap->bed_field.state == PD_FIELD_MISSING) {
+            flags |= PD_RELAY_MAT_BED_RETAINED;
         }
         int acht = snap->tray_ams;
         int sc = snap->tray_slot;
@@ -243,17 +281,8 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
         }
         put_u16(buf + o, (uint16_t)(int16_t)dc);
         o += 2;
-        /* Field ages; 0xFFFF marks a field that the sender does not hold as fresh. A fresh age clamps to 65534. */
-        uint16_t ages[4];
-        const pd_printer_field_t *fields[4] = {&snap->phase_field, &snap->bed_field, &snap->tray_field,
-                                               &snap->material_field}; /**< Source fields in wire order. */
-        for (int i = 0; i < 4; i++) {
-            if (fields[i]->state != PD_FIELD_FRESH) {
-                ages[i] = 0xFFFF;
-            } else {
-                ages[i] = fields[i]->age_s > 65534 ? 65534 : (uint16_t)fields[i]->age_s;
-            }
-        }
+        const uint16_t ages[4] = {field_age(&snap->phase_field), bed_age, field_age(&snap->tray_field),
+                                  field_age(&snap->material_field)}; /**< Report-relative ages in wire order. */
         for (int i = 0; i < 4; i++) {
             put_u16(buf + o, ages[i]);
             o += 2;
@@ -262,17 +291,6 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
         o += mat_len;
     }
     put_tlv_u8(buf, &o, PD_RELAY_TLV_RSSI, (uint8_t)self->rssi);
-    /* Age of the last valid report, 0xFFFF when the sender has none. */
-    uint16_t age = 0xFFFF;
-    if (snap->last_report_us != 0) {
-        /* Age in seconds, clamped to the field range. */
-        int64_t age_s = now_us - snap->last_report_us;
-        if (age_s < 0) {
-            age_s = 0;
-        }
-        age_s /= 1000000;
-        age = age_s > 65534 ? 65534 : (uint16_t)age_s;
-    }
     put_tlv_u16(buf, &o, 17, age);
     return o;
 }
@@ -368,6 +386,7 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
     /* Read cursor, the LINK flag, the AGE_S value, and the sender's job counter. */
     size_t o = PD_RELAY_HDR_LEN;
     bool have_link = false;
+    bool retained_bed = false; /**< The bed age belongs to an earlier report in the same session. */
     uint16_t age_s = 0xFFFF;
     uint32_t job_gen = 0;
     while (o < len) {
@@ -538,6 +557,7 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
                 }
                 set_wire_age(&s.phase_field, ages[0]);
                 set_wire_age(&s.bed_field, ages[1]);
+                retained_bed = (flags & PD_RELAY_MAT_BED_RETAINED) != 0;
             }
             break;
         case PD_RELAY_TLV_RSSI:
@@ -576,6 +596,14 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
                 fields[i]->age_s += age_s;
             }
         }
+        if (s.bed_field.state == PD_FIELD_FRESH && valid_bed(s.bed)) {
+            s.bed_received_us = now_us;
+            s.bed_lag_s = s.bed_field.age_s;
+        }
+    }
+    /* The public field describes the latest report, not the observation used by Auto. */
+    if (retained_bed) {
+        set_wire_age(&s.bed_field, 0xFFFF);
     }
     *out = s;
     *peer_job_gen = job_gen;
