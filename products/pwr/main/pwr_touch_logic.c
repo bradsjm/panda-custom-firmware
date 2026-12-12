@@ -421,6 +421,13 @@ void pwr_touch_record_stage(pwr_touch_logic_t *s, pwr_touch_record_stage_t *st, 
             s->persist_pending = false;
             durable_match = true;
         }
+        /* A linked 03/05 refresh has no hello completion. A sweep can start while the driver applies it. */
+        if (accepted && !out->warn && !s->rec_pending) {
+            pwr_touch_peer_t *peer = s->have_previous ? &s->previous : &s->peer; /**< Peer retained across the sweep. */
+            if ((s->have_previous || s->wire_state == PWR_LINK_LINKED) && addr_eq(peer->addr, st->rec.addr)) {
+                peer->channel = st->rec.channel;
+            }
+        }
         st->rec_valid = false; /* The record is copied; another RECORD action captures the next one. */
     }
     pwr_touch_logic_record_applied(s, accepted, now_us, fx);

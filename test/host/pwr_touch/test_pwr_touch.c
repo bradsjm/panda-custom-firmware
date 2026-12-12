@@ -1244,6 +1244,38 @@ static void test_bind_sweep(void)
     CHECK(h.s.wire_state == 4);
 }
 
+/* A timed-out sweep must restore the last successfully applied 03/05 channel, not the original bind channel.
+ * Only this test interleaves the record completion with the start of a replacement sweep. */
+static void test_sweep_after_refresh(void)
+{
+    for (unsigned order = 0; order < 2; ++order) {
+        for (unsigned accepted = 0; accepted < 2; ++accepted) {
+            H h;
+            pwr_touch_rx_t rx;
+            pwr_touch_record_stage_t stage = {0};
+            pwr_touch_stage_out_t out;
+            uint8_t body[103];
+            h_boot_linked(&h, 1000);
+            record_body(body, "home", "pw", 11);
+            rx_record(&rx, TOUCH, 3, 5, -40, body);
+            h_rx(&h, &rx);
+            CHECK(h.fx.action.kind == PWR_TOUCH_ACT_RECORD);
+            pwr_touch_record_from_body(&stage.rec, h.fx.action.source, h.fx.action.record);
+            stage.rec_valid = true;
+            if (order == 0) {
+                h_simple(&h, PWR_TOUCH_EV_BIND_START);
+            }
+            pwr_touch_record_stage(&h.s, &stage, accepted, h.now, &h.fx, &out);
+            if (order == 1) {
+                h_simple(&h, PWR_TOUCH_EV_BIND_START);
+            }
+            h_tick(&h, 20001000);
+            CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE);
+            CHECK(h.fx.net.channel == (accepted ? 11 : 6));
+        }
+    }
+}
+
 /* Only a sweep without a reply restores the previous peer. A failed hello still removes the candidate. */
 static void test_replacement_sweep(void)
 {
@@ -2567,6 +2599,7 @@ int main(void)
     RUN(test_local_unbind);
     RUN(test_bind_sweep);
     RUN(test_replacement_sweep);
+    RUN(test_sweep_after_refresh);
     RUN(test_deadline_skips_gated_hop);
     RUN(test_hello_round);
     RUN(test_http_contact_only_from_learned_ip);

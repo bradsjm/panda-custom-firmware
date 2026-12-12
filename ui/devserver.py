@@ -2026,8 +2026,8 @@ class PowerMock(CoreMock):
         if result != 0:
             return result
         buf = pwr_aa_http_buffer(raw)  # Body plus the zeroed stock backing bytes.
-        if self.ota and (cmd != 2 or buf[3] <= 4):
-            return -1  # Ignore unknown selectors, but refuse every mutation during an update.
+        if self.ota and cmd != 8 and (cmd != 2 or buf[3] <= 4):
+            return -1  # Command 8 maps to an action only if both fields terminate.
         if cmd == 2:
             sel, val = buf[3], buf[4]
             if sel == 0:
@@ -2054,6 +2054,8 @@ class PowerMock(CoreMock):
             record = buf[3:3 + 103]  # SSID 33 bytes, password 65 bytes, five ignored bytes.
             ssid = record[:33].split(b"\0", 1)[0]
             password = record[33:98].split(b"\0", 1)[0]
+            if self.ota and len(ssid) < 33 and len(password) < 65:
+                return -1
             if not self.cfg["wifi"]["ssid"] and 0 < len(ssid) < 33 and 0 < len(password) < 65:
                 self.cfg["wifi"]["ssid"] = ssid.decode("utf-8", "replace")
                 self.cfg["wifi"]["password"] = password.decode("utf-8", "replace")
@@ -2209,7 +2211,7 @@ class PowerMock(CoreMock):
         """Opens or renews the 20 s stock bind window, except during a hello round."""
         t = self.touch
         if t["state"] == "hello":
-            return
+            raise MockHttpError(503, "the Touch link is not available")
         if t["state"] == "linked":
             t["last_rx_at"] = math.floor(now)  # The fixture last received a poll on the whole second.
         t.update(state="binding", bind_at=now, bind_until=now + PWR_TOUCH_BIND_WINDOW, error="")
