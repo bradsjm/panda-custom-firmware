@@ -839,6 +839,7 @@ void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_own
     }
     memset(&s_in, 0, sizeof(s_in));
     s_in.kind = PWR_TOUCH_EV_RX;
+    s_in.ota = s_tx_hold; /* The owner applies its OTA gate in event order. */
     s_in.rx = *rx;
     feed(now_us, out);
 }

@@ -641,7 +641,9 @@ the next admitted frame. `state` and `channel_conflict` describe the ESP-NOW lin
   rules. The initial advertisement body is zero; later advertisements carry the
   deduplicated ten-MAC list. A second physical hold in the linked state is a local unbind. No encrypted peer is
   installed during the window, so the reply of an already paired Touch is not dropped; a window that ends without
-  a reply installs the previous peer again. A local unbind during a replacement window sends no unbind message.
+  a reply installs the previous peer again. Before Wi-Fi resumes, the manager tries once to restore that peer's
+  channel if it is legal and the radio is idle. A failed attempt does not delay Wi-Fi or pin the channel.
+  A local unbind during a replacement window sends no unbind message.
   The first plaintext bind reply from a unicast peer on a legal channel is accepted. The peer address comes
   from the receive metadata. The stored channel is the channel of the reply.
 - After the reply the firmware installs the encrypted peer, sends the hello (`04/04`), then the link-up
@@ -664,7 +666,9 @@ the next admitted frame. `state` and `channel_conflict` describe the ESP-NOW lin
   are ignored) as raw `04/04`, raw `03/05`, or a framed command 8. It arrives only on the first bind. The
   firmware saves the network only when no station SSID is stored, in one settings transaction, so it
   never overwrites a network saved by the API. It never sets `setup_done`. The credentials are never
-  logged. A stored network gives an event-log notice and nothing else.
+  logged. A stored network gives an event-log notice and nothing else. During OTA, the owner refuses
+  credential changes from command 8 without learning an HTTP address. Raw records count for link supervision but cannot
+  start or replace a network request. The Touch can retry after the upload.
 
 ### Messages and commands
 

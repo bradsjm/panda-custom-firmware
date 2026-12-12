@@ -62,6 +62,8 @@ bool stub_fail_peer_erase;
 pd_net_touch_status_t stub_record_net;
 /** Network results forwarded by the owner. */
 int stub_record_results;
+/** Attempts by the owner to save Wi-Fi credentials. */
+int stub_wifi_attempts;
 pwr_touch_action_t stub_touch_rx_action;
 bool stub_touch_rx_poll_status;
 pwr_touch_status_t stub_touch_status;
@@ -147,6 +149,7 @@ void stub_reset(void)
     stub_fail_peer_erase = false;
     memset(&stub_record_net, 0, sizeof(stub_record_net));
     stub_record_results = 0;
+    stub_wifi_attempts = 0;
     stub_touch_rx_poll_status = false;
     memset(&stub_touch_status, 0, sizeof(stub_touch_status));
     stub_touch_status_count = 0;
@@ -684,6 +687,7 @@ esp_err_t pd_settings_flush(void)
 
 esp_err_t pd_settings_apply_wifi_if_unset(const char *ssid, const char *password, bool *applied)
 {
+    stub_wifi_attempts++;
     (void)ssid;
     (void)password;
     if (applied != NULL) {

@@ -421,7 +421,7 @@ typedef enum {
 typedef struct {
     uint32_t generation;       /**< Request generation, echoed in pd_net_touch_status_t.generation. */
     pd_net_touch_mode_t mode;  /**< Requested channel ownership. */
-    uint8_t channel;           /**< Requested dwell channel. Ignored for release. */
+    uint8_t channel;           /**< Bind channel, or a one-time restoration on release (zero skips it). */
 } pd_net_touch_request_t;
 
 /** Phase of the channel manager. */
@@ -449,8 +449,8 @@ typedef struct {
 } pd_net_touch_status_t;
 
 /**
- * Stores the latest Touch request and wakes the network manager. Never blocks on Wi-Fi. A release removes only the
- * Touch constraints. Entering bound, or changing its channel or priority, reconciles the access point at once.
+ * Stores the latest Touch request and wakes the network manager. Never blocks on Wi-Fi. On release the idle radio can return
+ * to a previous peer channel once. Normal Wi-Fi resumes even if the channel change fails.
  */
 void pd_net_touch_request(const pd_net_touch_request_t *request);
 /** Copies the Touch channel manager status. Zeroed before the network started. */

@@ -96,7 +96,8 @@ void pwr_touch_handle_http_contact(uint32_t client_ip, int64_t arrival_us, int64
 void pwr_touch_step(int64_t now_us, pwr_touch_owner_fx_t *out);
 /**
  * Holds or releases every ESP-NOW transmission for a firmware upload. While held, no frame leaves, including
- * keepalives and status replies; queued frames stay queued and leave on the step after the release. Owner task only.
+ * keepalives and status replies; queued frames stay queued and leave on the step after the release. The same hold
+ * prevents new raw records from replacing a pending record before the owner checks the action. Owner task only.
  */
 void pwr_touch_tx_hold(bool hold);
 /**

@@ -93,7 +93,14 @@ void pd_netpol_mgr_step(pd_netpol_mgr_t *m, const pd_netpol_request_t *req, cons
     bool idle; /* Station and scans are all stopped. */
 
     memset(out, 0, sizeof(*out));
+    idle = !in->sta_up && !in->sta_connecting && !in->scan_running && !in->ap_on;
     if (req->mode == PD_NETPOL_MODE_RELEASE) {
+        /* Only the transition out of a sweep may restore a peer. Never wait for a busy radio or pin it later. */
+        if (m->phase != PD_NETPOL_PHASE_NONE && idle && in->sta_channel == 0 && in->radio_channel != req->channel &&
+            pd_netpol_channel_legal(legal, legal_n, req->channel)) {
+            out->set_channel = true;
+            out->channel = req->channel;
+        }
         mgr_accept(m, req);
         m->phase = PD_NETPOL_PHASE_NONE;
         m->ack_channel = 0;
@@ -112,7 +119,6 @@ void pd_netpol_mgr_step(pd_netpol_mgr_t *m, const pd_netpol_request_t *req, cons
         out->disconnect = in->sta_up || in->sta_connecting;
         return;
     }
-    idle = !in->sta_up && !in->sta_connecting && !in->scan_running && !in->ap_on;
     if (!idle) {
         m->phase = PD_NETPOL_PHASE_QUIESCE;
         m->ready = false;
@@ -139,6 +145,9 @@ void pd_netpol_mgr_step(pd_netpol_mgr_t *m, const pd_netpol_request_t *req, cons
 
 void pd_netpol_mgr_channel_result(pd_netpol_mgr_t *m, uint32_t generation, uint8_t channel, bool ok)
 {
+    if (m->phase == PD_NETPOL_PHASE_NONE) {
+        return; /* Restoration is best effort. Neither result may reopen a released lease. */
+    }
     if (ok) {
         m->ack_generation = generation;
         m->ack_channel = channel;

@@ -45,7 +45,7 @@ typedef enum {
 typedef struct {
     uint32_t generation;    /**< Request generation, echoed in the status. */
     pd_netpol_mode_t mode;  /**< Requested channel ownership. */
-    uint8_t channel;        /**< Requested dwell channel. */
+    uint8_t channel;        /**< Bind channel, or a one-time restoration on release (zero skips it). */
 } pd_netpol_request_t;
 
 /** Facts that the manager step reads. */
