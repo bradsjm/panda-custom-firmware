@@ -231,7 +231,8 @@ again.
 cannot be part of a change that the owner might refuse.
 
 A Dry preset or custom value changed during a run applies at once. The running end time stays. There is no 409 for a
-settings change during drying.
+settings change during drying. Switching from Dry to On or Auto cancels the timer. Returning to Dry requires a new
+`drying_start`.
 
 The blower keeps running for a fixed 60 s after the actual heater-off time, then stops unless filter demand keeps it
 on longer. A sensor, staleness, lease, OTA, or readiness stop starts the same postrun. Temperatures do not change the

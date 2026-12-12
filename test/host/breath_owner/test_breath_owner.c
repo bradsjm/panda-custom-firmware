@@ -12,7 +12,8 @@
  * test_breath_apply.c, test_prerun_500ms_real_apply). The blower runs for heat, for
  * filter demand, and for a fixed 60 s after the actual heater-off time. Faults are RAM only, hold their first
  * cause, and need Off before the next operation; Off clears them and keeps the selected mode and the running
- * postrun. There is no software thermal limit, no session cap, and no fault persistence.
+ * postrun. Leaving Dry cancels its timer: a retained deadline can cut off the next mode's lease. Only the owner
+ * combines mode changes with lease renewal. There is no software thermal limit, no session cap, and no fault persistence.
  *
  * Defect it detects: a postrun that changes with temperature or does not
  * anchor at the real heater-off time, an Off that loses the selected mode or fails to clear the latch, a mode
@@ -564,9 +565,51 @@ static void test_dry_start_idempotent(void)
     CHECK(!breath_owner_drying_start(&st, 0u, now));
     CHECK(breath_owner_drying_start(&st, 12u, now));
     CHECK(st.policy.dry_end_us == 43201000000ull);
+    breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, 11000000u);
     CHECK(breath_owner_drying_start(&st, 12u, 11000000u));
     CHECK(st.policy.dry_start_us == 1000000u);
     CHECK(st.policy.dry_end_us == 43201000000ull);
+}
+
+/** Leaving Dry cancels its deadline for the next mode and for a later return to Dry. */
+static void test_leave_dry(void)
+{
+    const breath_mode_t modes[] = {BREATH_MODE_ON, BREATH_MODE_AUTO};
+    const uint64_t end = 3601000000ull;
+    breath_owner_inputs_t in = inputs(25.0, 30.0);
+    breath_owner_state_t st;
+    breath_state_record_t record;
+    breath_effects_t fx;
+
+    add_abs_print(&in);
+    for (unsigned i = 0; i < 2; ++i) {
+        breath_owner_init(&st, 1000000u);
+        breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, 1000000u);
+        CHECK(breath_owner_drying_start(&st, 1u, 1000000u));
+        breath_owner_step(&st, &in, end - 5600000u, &fx);
+        breath_owner_step(&st, &in, end - 600000u, &fx);
+        breath_owner_step(&st, &in, end - 50000u, &fx);
+        CHECK(fx.heater_on && fx.heater_deadline_us == end);
+
+        breath_owner_set_mode(&st, modes[i], true, false, end - 25000u);
+        breath_owner_step(&st, &in, end - 25000u, &fx);
+        CHECK(fx.heater_on && fx.heater_deadline_us == end + 75000u);
+        breath_owner_step(&st, &in, end + 25000u, &fx);
+        CHECK(fx.heater_on && fx.heater_deadline_us == end + 125000u);
+        CHECK(!st.safety.latched);
+
+        /* Re-enter before another cycle would end. Neither RAM nor the restart record may resume it. */
+        breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, end + 30000u);
+        CHECK(breath_owner_drying_start(&st, 1u, end + 30000u));
+        breath_owner_set_mode(&st, modes[i], true, false, end + 35000u);
+        breath_owner_state_record(&st, end + 35000u, &record);
+        CHECK(record.selected == modes[i] && record.enabled && !record.dry_running);
+        breath_owner_set_mode(&st, BREATH_MODE_DRY, true, false, end + 40000u);
+        breath_owner_state_record(&st, end + 40000u, &record);
+        CHECK(!record.dry_running && record.dry_left_s == 0 && record.dry_total_s == 0);
+        breath_owner_step(&st, &in, end + 40000u, &fx);
+        CHECK(!fx.heater_on && fx.cooling && st.policy_out.reason == BREATH_REASON_DRY_READY);
+    }
 }
 
 /** Finding F14: disabling keeps the selected mode; the next enable starts that mode again. */
@@ -1622,6 +1665,7 @@ int main(void)
     RUN(test_printer_error_fold);
     RUN(test_ota_failure_stays_off);
     RUN(test_dry_start_idempotent);
+    RUN(test_leave_dry);
     RUN(test_enable_keeps_mode);
     RUN(test_boot_auto_enabled_waits_for_print);
     RUN(test_restart_keeps_state);

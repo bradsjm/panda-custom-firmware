@@ -428,6 +428,9 @@ void breath_owner_set_mode(breath_owner_state_t *state, breath_mode_t mode, bool
         owner_off(state, now_us);
         return;
     }
+    if (state->selected == BREATH_MODE_DRY && mode != BREATH_MODE_DRY) {
+        breath_owner_drying_stop(state);
+    }
     state->selected = mode;
     state->enabled = enabled;
     if (enabled && mode != BREATH_MODE_OFF) {
