@@ -651,7 +651,8 @@ nearest minute, so the value is stable between state publishes.
 Light command rules: with source `none`, an `effect` or a `color` selects manual mode and sets the
 manual profile. `state` and `brightness` alone do not change the mode. Brightness 0..255 maps to
 master brightness 0..100. An empty command is ignored and wakes nothing.
-HA changes apply at once without writing flash, then save after 2 s with no further change.
+HA changes apply at once in RAM. The first change schedules a flash save 2 s later. Further changes
+before that save share the same deadline.
 
 `<base>/restart` is ignored during an upload or a pending restart. Otherwise it first saves pending
 HA changes. If the save fails, the bar does not restart and the scheduled HA save can still run.
