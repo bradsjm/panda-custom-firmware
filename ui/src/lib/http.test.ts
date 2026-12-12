@@ -4,10 +4,10 @@
 /* Contract: api() rejects a 2xx reply that is not a JSON object (L-19), saveCfg schedules one settings retry 3 s after a
  * failed reload so the UI shows the saved values (F-11), and a committed state document reloads the settings exactly when its
  * cfg_seq differs from the one the shown settings follow, also when it drops to 0 after a restart, and never without cfg_seq.
- * Defects that fail these tests: api() resolves null for an HTML 200 reply; saveCfg ignores the failed reload and deviceCfg
+ * Defects that fail these tests: api() accepts HTML or arrays as device objects; saveCfg ignores the failed reload and deviceCfg
  * keeps the old value; commitState reloads on every state document, never reloads, compares with "greater than" so a restart
  * keeps stale settings, or reloads for an older firmware that sends no cfg_seq.
- * Why no stronger test exists: no other test imports ui/src/api/, so none of these paths has any coverage. */
+ * Why no stronger test exists: the live transport tests do not exercise malformed HTTP bodies, save retries or cfg_seq. */
 import { afterAll, afterEach, beforeEach, expect, jest, test } from 'bun:test';
 /* http.ts reaches the store, which reads matchMedia at load; a stub replaces the browser API. */
 const realMatchMedia = globalThis.matchMedia;
@@ -41,13 +41,11 @@ afterAll(() => {
   else globalThis.matchMedia = realMatchMedia;
 });
 
-test('a 2xx reply that is not JSON rejects', async () => {
-  globalThis.fetch = async () => new Response('<html></html>', { status: 200 });
-  let failed = false;
-  await get('/api/state').catch(() => {
-    failed = true;
-  });
-  expect(failed).toBe(true);
+test('a 2xx reply that is not a JSON object rejects', async () => {
+  for (const body of ['<html></html>', '[]']) {
+    globalThis.fetch = async () => new Response(body, { status: 200 });
+    await expect(get('/api/state')).rejects.toBeInstanceOf(Error);
+  }
 });
 
 test('a failed reload after a save retries once after 3 s', async () => {

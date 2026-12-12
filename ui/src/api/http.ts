@@ -28,7 +28,7 @@ async function api<T>(path: string, opt: RequestInit = {}): Promise<T> {
     const body = j as { ok?: boolean; error?: string } | null;
     if (!r.ok || (body && body.ok === false)) throw new Error((body && body.error) || t('err_http', r.status));
     /* A 2xx reply that is not a JSON object, such as a captive portal page, is not a device answer. */
-    if (typeof j !== 'object' || j === null) throw new Error(t('err_http', r.status));
+    if (typeof j !== 'object' || j === null || Array.isArray(j)) throw new Error(t('err_http', r.status));
     return j as T;
   } finally {
     clearTimeout(timer);
@@ -121,7 +121,8 @@ export async function loadInfo(): Promise<void> {
 }
 /* Loads the whole event log. */
 export async function loadLog(): Promise<void> {
-  /* j: the log document. */
-  const j = await get<LogDocument>('/api/log');
+  const before = log.peek(); /**< Pushes and clears replace the object even when the sequence repeats. */
+  const j = await get<LogDocument>('/api/log'); /**< Full log at the time of the request. */
+  if (log.peek() !== before) return;
   log.value = { seq: j.seq, ev: j.events || [] };
 }
