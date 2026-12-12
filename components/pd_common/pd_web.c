@@ -438,28 +438,47 @@ char *pd_web_state_json(bool with_type)
     return json;
 }
 
+/** Renders one log document from the caller's snapshot. */
+static char *render_log(bool with_type, const pd_event_t *events, size_t count, uint32_t seq)
+{
+    /* Root of the log document. */
+    cJSON *root = cJSON_CreateObject();
+    /* Serialized log document. */
+    char *json;
+
+    if (root == NULL) {
+        return NULL;
+    }
+    if (with_type) {
+        cJSON_AddStringToObject(root, "type", "log");
+    }
+    cJSON_AddNumberToObject(root, "seq", (double)seq);
+    add_events(root, events, count);
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return json;
+}
+
 /**
- * Builds the log document used by GET /api/log and the log WebSocket message. The caller frees it.
- * A full document holds the newest events.
- * A delta document holds only the events after since_seq. seq is the newest
- * sequence number used for the count, so the caller can keep its own cursor.
+ * Builds the log document for HTTP or WebSocket clients. On a join, render the pending delta
+ * from the same event copy as the greeting so an append cannot split their common cursor.
  */
-char *pd_web_log_json(bool with_type, bool full, uint32_t since_seq, uint32_t *seq_out)
+char *pd_web_log_json(bool with_type, bool full, uint32_t since_seq, uint32_t *seq_out, char **delta_out)
 {
     /* Newest events copied from the log. */
-    pd_event_t *events;
+    pd_event_t *events = malloc(sizeof(*events) * PD_WEB_LOG_MAX);
     /* Number of events copied. */
     size_t count;
     /* Newest sequence number in the same snapshot as the events. */
     uint32_t seq = 0;
-    /* First event copied into the document. */
+    /* First event newer than the cursor, bounded by the retained history. */
     size_t start = 0;
-    /* Root of the log document. */
-    cJSON *root;
-    /* Serialized log document. */
+    /* Serialized full or delta document. */
     char *json;
 
-    events = malloc(sizeof(*events) * PD_WEB_LOG_MAX);
+    if (delta_out != NULL) {
+        *delta_out = NULL;
+    }
     if (events == NULL) {
         return NULL;
     }
@@ -467,30 +486,27 @@ char *pd_web_log_json(bool with_type, bool full, uint32_t since_seq, uint32_t *s
     if (seq_out != NULL) {
         *seq_out = seq;
     }
-    if (!full) {
-        if (seq <= since_seq) {
-            free(events);
-            return NULL;
-        }
-        /* Number of events newer than the last sent document. */
-        size_t new_count = seq - since_seq;
+    if (seq > since_seq) {
+        /* Number of events added since the previous document. */
+        size_t n = seq - since_seq;
 
-        if (new_count < count) {
-            start = count - new_count;
+        if (n < count) {
+            start = count - n;
         }
-    }
-    root = cJSON_CreateObject();
-    if (root == NULL) {
+    } else if (!full) {
         free(events);
         return NULL;
     }
-    if (with_type) {
-        cJSON_AddStringToObject(root, "type", "log");
+    json = full ? render_log(with_type, events, count, seq)
+                : render_log(with_type, events + start, count - start, seq);
+    if (delta_out != NULL && json != NULL && seq > since_seq) {
+        *delta_out = render_log(with_type, events + start, count - start, seq);
+        if (*delta_out == NULL) {
+            /* Retry both documents together rather than advance just the new clients. */
+            free(json);
+            json = NULL;
+        }
     }
-    cJSON_AddNumberToObject(root, "seq", (double)seq);
-    add_events(root, events + start, count - start);
-    json = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
     free(events);
     return json;
 }
@@ -1110,7 +1126,7 @@ static esp_err_t handle_wifi_scan(httpd_req_t *req)
 /** Serves GET /api/log. */
 static esp_err_t handle_log(httpd_req_t *req)
 {
-    return pd_web_send_json_owned(req, "200 OK", pd_web_log_json(false, true, 0, NULL));
+    return pd_web_send_json_owned(req, "200 OK", pd_web_log_json(false, true, 0, NULL, NULL));
 }
 
 /** Sends a 302 redirect to the given location. */
