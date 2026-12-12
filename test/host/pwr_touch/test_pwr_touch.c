@@ -12,6 +12,8 @@
  * ten-second loss with 200 ms probes, the 5 s fresh-only keepalive, the 200 ms hello, the deferred immutable status
  * queue of ten frames, the one attempt plus three 5 s status retries, the 60-byte status payload, the 180 s HTTP
  * presence, and the version 2 record with legacy version 1 read are all covered by golden bytes or literal timelines.
+ * A replacement sweep preserves the selected peer without installing it. Unbind cancels pending records and
+ * reports an erase failure until retry succeeds. Command 8 diagnostics carry no credential bytes.
  * Every expected value and every timing offset is a number written here from products/pwr/API.md and the
  * pwr_touch_logic.h comments, so a changed production constant fails a test. Each adapter test resets the adapter's
  * file-scope state and the driver stubs first, so it passes alone and in any run order.
@@ -21,7 +23,7 @@
  * admits a command the stock has no handler for, a reply sent before the driver accepts a record, a loss that leaves
  * state 5 or stops probing, a keepalive after loss, a bind hop on the wrong channel or outside 200 ms, a status reply
  * that changes after dispatch, a retry that blocks the owner or loses the frame, or a record migration that erases a
- * legacy blob.
+ * legacy blob. A lost previous peer, a late write after unbind, false erase success, or a copied SSID also fails.
  *
  * Why no stronger test covers it: the adapter and the link logic drive the real ESP-NOW, NVS, and Wi-Fi drivers, which
  * need ESP-IDF or a device. The pure logic is the whole reachable decision layer; the adapter test drives the real
@@ -919,6 +921,33 @@ static void test_command_mapping(void)
     }
 }
 
+/* The owner logs this diagnostic on both transports, even for admitted frames with unusable fields. */
+static void test_credential_diagnostics(void)
+{
+    H h;
+    pwr_touch_rx_t rx;
+    uint8_t body[103], frame[110];
+    const uint8_t empty[16] = {0};
+
+    h_boot_linked(&h, 1000);
+    for (int malformed = 0; malformed < 3; malformed++) {
+        record_body(body, "private-network", "password", 6);
+        if (malformed == 1) {
+            memset(body, 's', 33);
+        } else if (malformed == 2) {
+            memset(body + 33, 'p', 65);
+        }
+        rx_frame_rx(&rx, 8, body, 103, 0);
+        h_rx(&h, &rx);
+        CHECK(h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED && h.fx.diag.cmd == 8 && h.fx.diag.declared_len == 103);
+        CHECK(h.fx.diag.data_len == 0 && memcmp(h.fx.diag.data, empty, 16) == 0);
+        aa_build(frame, 8, body, 103, 0);
+        pwr_touch_logic_http_frame(&h.s, frame, 110, 110, 0, h.now, &h.fx);
+        CHECK(h.fx.handler_result == 0 && h.fx.diag.reason == PWR_TOUCH_REASON_ADMITTED && h.fx.diag.cmd == 8);
+        CHECK(h.fx.diag.data_len == 0 && memcmp(h.fx.diag.data, empty, 16) == 0);
+    }
+}
+
 /* ---------------------------------------------------------------- P3 supervision */
 
 /* Contract: boot with a stored peer is stock state 5 with alive true, no hello, a fresh receive baseline, and a
@@ -1145,10 +1174,10 @@ static void test_local_unbind(void)
 
 /* Contract: event 0 is accepted in states 0, 1, 5, and 6 and ignored in state 4. A repeated start in state 1 clears
  * the list and restarts the 20 s timer. State 1 walks the country list in ascending cyclic order, one 200 ms hop per
- * channel, sends no frame on a failed hop, and ends in state 6 with the broadcast peer restored. The advertisement
+ * channel, sends no frame on a failed hop, and ends in state 6 if there was no previous peer. The advertisement
  * body is count plus up to ten deduplicated MACs and a zero tail.
  * Defect it catches: the old 1/6/11-first dwell, a 15 s dwell, a 120 s window, a hop on an unacknowledged channel, a
- * window that restores an old peer, or a state 4 restart.
+ * window that installs a peer without a previous bind, or a state 4 restart.
  * Why no stronger test: the stock event 0 and state 1 branches are decoded; the host steps the exact timeline. */
 static void test_bind_sweep(void)
 {
@@ -1212,6 +1241,54 @@ static void test_bind_sweep(void)
     CHECK(h.s.wire_state == 4);
     h_simple(&h, PWR_TOUCH_EV_BIND_START);
     CHECK(h.s.wire_state == 4);
+}
+
+/* Only a sweep without a reply restores the previous peer. A failed hello still removes the candidate. */
+static void test_replacement_sweep(void)
+{
+    H h;
+    pwr_touch_rx_t rx;
+    pwr_touch_snapshot_t s;
+
+    h_boot_linked(&h, 1000);
+    h_simple(&h, PWR_TOUCH_EV_BIND_START);
+    s = snap(&h);
+    CHECK(s.state == PWR_TOUCH_BINDING && s.have_peer && memcmp(s.peer, TOUCH, 6) == 0);
+    CHECK(h.fx.peer.remove_count == 1 && memcmp(h.fx.peer.remove[0], TOUCH, 6) == 0 && !h.fx.peer.add_peer);
+    h.now += 500000;
+    h_simple(&h, PWR_TOUCH_EV_BIND_START);
+    h_tick(&h, 20500999);
+    CHECK(snap(&h).state == PWR_TOUCH_BINDING && !h.fx.peer.add_peer);
+    h_tick(&h, 20501000);
+    CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE && !h.fx.erase_record);
+    CHECK(h.fx.peer.add_peer && memcmp(h.fx.peer.peer.addr, TOUCH, 6) == 0 && h.fx.peer.peer.channel == 6);
+    h_done(&h, PWR_TOUCH_DONE_PEER_ADD, true, h.s.generation);
+    CHECK(snap(&h).state == PWR_TOUCH_LOST && fx_tx(&h.fx, PWR_TOUCH_TX_PROBE));
+    rx_frame_rx(&rx, 1, NULL, 0, 0);
+    h_rx(&h, &rx);
+    CHECK(snap(&h).state == PWR_TOUCH_LINKED && h.fx.poll_status);
+
+    h_simple(&h, PWR_TOUCH_EV_BIND_START);
+    h_connect(&h, TOUCH2, 21000000);
+    h_record(&h, TOUCH2, 11, -40, 21500000, true);
+    s = snap(&h);
+    CHECK(s.state == PWR_TOUCH_LINKED && s.have_peer && memcmp(s.peer, TOUCH2, 6) == 0);
+    h_simple(&h, PWR_TOUCH_EV_BIND_START);
+    h_tick(&h, 41500000);
+    CHECK(h.fx.peer.add_peer && memcmp(h.fx.peer.peer.addr, TOUCH2, 6) == 0 && h.fx.peer.peer.channel == 11);
+    h_done(&h, PWR_TOUCH_DONE_PEER_ADD, true, h.s.generation);
+    h_simple(&h, PWR_TOUCH_EV_BIND_START);
+    h_simple(&h, PWR_TOUCH_EV_UNBIND);
+    CHECK(h.fx.erase_record && h.fx.tx_count == 0 && !snap(&h).have_peer);
+    h_simple(&h, PWR_TOUCH_EV_BIND_START);
+    h_tick(&h, 61500000);
+    CHECK(snap(&h).state == PWR_TOUCH_DISABLED && !h.fx.peer.add_peer);
+
+    h_boot_linked(&h, 1000);
+    h_simple(&h, PWR_TOUCH_EV_BIND_START);
+    h_connect(&h, TOUCH2, 2000);
+    h_tick(&h, 20002000);
+    CHECK(snap(&h).state == PWR_TOUCH_DISABLED && !snap(&h).have_peer && !h.fx.peer.add_peer);
 }
 
 /* Contract: an unacknowledged bind hop adds no deadline; the hop waits for the network manager, not the clock.
@@ -1608,7 +1685,6 @@ static void adapter_reset(void)
     s_drain_next_us = 0;
     memset(&s_stage, 0, sizeof(s_stage));
     s_persist_record = false;
-    s_persist_erase = false;
     s_persist_cancel = false;
 
     fake_espnow_send_err = ESP_OK;
@@ -1645,6 +1721,86 @@ static void stub_legal_channels(uint8_t first, uint8_t count)
     for (i = 0; i < count; i++) {
         fake_net_status.legal[i] = (uint8_t)(first + i);
     }
+}
+
+/* A delayed network result cannot stage the old peer after a local or remote erase. */
+static void test_adapter_unbind_discards_record(void)
+{
+    pwr_touch_rx_t rx;
+    pwr_touch_owner_fx_t fx;
+    pwr_touch_snapshot_t s;
+    uint8_t body[103];
+
+    for (int remote = 0; remote <= 1; remote++) {
+        for (int accepted = 0; accepted <= 1; accepted++) {
+            adapter_reset();
+            seed_v1();
+            CHECK(pwr_touch_start() == ESP_OK);
+            record_body(body, "new", "pw", 11);
+            rx_record(&rx, TOUCH, 3, 5, -40, body);
+            pwr_touch_handle_rx(&rx, 1000, &fx);
+            CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+            if (remote) {
+                rx_base(&rx, TOUCH, OWN, 6, -40, 4, 5, PWR_TOUCH_CLASS_TOUCH, PWR_TOUCH_FLAGS_TOUCH,
+                        (const uint8_t[]){0x5A, 0xA5}, 2, 0);
+                pwr_touch_handle_rx(&rx, 1001, &fx);
+            } else {
+                CHECK(pwr_touch_unbind(1001, &fx) == PWR_TOUCH_CMD_ERASE_PENDING);
+            }
+            CHECK(fx.persist_erase && !fx.persist_record);
+            pwr_touch_record_persisted(true, 1002, &fx);
+            memset(&fx, 0, sizeof(fx));
+            pwr_touch_record_applied(accepted, 1003, &fx);
+            CHECK(!fx.persist_record && !fx.persist_cancel && pwr_touch_record_blob() == NULL);
+            pwr_touch_snapshot(&s, 1004);
+            CHECK(s.persist_ok && !s.have_peer && s.state == PWR_TOUCH_DISABLED);
+        }
+    }
+}
+
+/* A new candidate supersedes a captured record even if the first network result arrives during hello. */
+static void test_adapter_replacement_discards_record(void)
+{
+    pwr_touch_rx_t rx;
+    pwr_touch_owner_fx_t fx;
+    uint8_t body[103];
+
+    adapter_reset();
+    seed_v1();
+    CHECK(pwr_touch_start() == ESP_OK);
+    record_body(body, "updated", "pw", 11);
+    rx_record(&rx, TOUCH, 3, 5, -40, body);
+    pwr_touch_handle_rx(&rx, 1000, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    CHECK(pwr_touch_bind_start(1001, &fx) == PWR_TOUCH_CMD_OK);
+    rx_connect(&rx, TOUCH2);
+    pwr_touch_handle_rx(&rx, 1002, &fx);
+    CHECK(fake_espnow_peer_last.encrypt && memcmp(fake_espnow_peer_last.peer_addr, TOUCH2, 6) == 0);
+    pwr_touch_record_applied(true, 1003, &fx);
+    CHECK(!fx.persist_record && !fx.persist_cancel && pwr_touch_record_blob() == NULL);
+}
+
+/* The adapter must not report durable removal while the owner still has a failed erase to retry. */
+static void test_adapter_unbind_retry(void)
+{
+    pwr_touch_owner_fx_t fx;
+    pwr_touch_snapshot_t s;
+
+    adapter_reset();
+    CHECK(pwr_touch_start() == ESP_OK);
+    CHECK(pwr_touch_unbind(1000, &fx) == PWR_TOUCH_CMD_OK && !fx.persist_erase);
+    adapter_reset();
+    seed_v1();
+    CHECK(pwr_touch_start() == ESP_OK);
+    CHECK(pwr_touch_unbind(1000, &fx) == PWR_TOUCH_CMD_ERASE_PENDING && fx.persist_erase);
+    pwr_touch_record_persisted(false, 1001, &fx);
+    CHECK(pwr_touch_unbind(1002, &fx) == PWR_TOUCH_CMD_ERASE_PENDING && !fx.persist_erase);
+    pwr_touch_snapshot(&s, 1003);
+    CHECK(!s.persist_ok && s.error == PWR_TOUCH_ERR_ERASE && !s.have_peer);
+    pwr_touch_record_persisted(true, 5001001, &fx);
+    CHECK(pwr_touch_unbind(5001002, &fx) == PWR_TOUCH_CMD_OK && !fx.persist_erase);
+    pwr_touch_snapshot(&s, 5001003);
+    CHECK(s.persist_ok && !s.have_peer && s.state == PWR_TOUCH_DISABLED);
 }
 
 /* Contract: when the network manager reports a Wi-Fi driver restart, the adapter starts ESP-NOW again once and installs
@@ -2356,10 +2512,12 @@ int main(void)
     RUN(test_record_matrix);
     RUN(test_unbind_refresh_and_shapes);
     RUN(test_command_mapping);
+    RUN(test_credential_diagnostics);
     RUN(test_supervision);
     RUN(test_link_projection_table);
     RUN(test_local_unbind);
     RUN(test_bind_sweep);
+    RUN(test_replacement_sweep);
     RUN(test_deadline_skips_gated_hop);
     RUN(test_hello_round);
     RUN(test_http_contact_only_from_learned_ip);
@@ -2369,6 +2527,9 @@ int main(void)
     RUN(test_record_wait_holds_hello_timeout);
     RUN(test_status_encoder);
     RUN(test_record_codec);
+    RUN(test_adapter_unbind_discards_record);
+    RUN(test_adapter_unbind_retry);
+    RUN(test_adapter_replacement_discards_record);
     RUN(test_adapter_queue_and_retry);
     RUN(test_adapter_reinstalls_peers_after_driver_restart);
     RUN(test_adapter_bind_drops_retry);
