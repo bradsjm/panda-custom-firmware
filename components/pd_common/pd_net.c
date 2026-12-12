@@ -908,12 +908,18 @@ static pd_netpol_request_t touch_req_locked(void)
     return r;
 }
 
+/** Keeps joins, scans and the hotspot out until the manager consumes a release. Caller holds s_lock. */
+static bool touch_bind_locked(void)
+{
+    return s_treq.mode == PD_NET_TOUCH_BIND || s_tmgr.phase != PD_NETPOL_PHASE_NONE;
+}
+
 static bool touch_bind_active(void)
 {
     bool bind; /* Exclusive binding is active. */
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bind = s_treq.mode == PD_NET_TOUCH_BIND;
+    bind = touch_bind_locked();
     xSemaphoreGive(s_lock);
     return bind;
 }
@@ -1042,16 +1048,13 @@ static void touch_tick(const net_cfg_t *c, int64_t now)
     xSemaphoreGive(s_lock);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     before = s_tmgr;
-    pd_netpol_mgr_step(&s_tmgr, &req, &in, legal, req.mode == PD_NETPOL_MODE_RELEASE ? 0 : legal_n, &out);
+    pd_netpol_mgr_step(&s_tmgr, &req, &in, legal, legal_n, &out);
     changed = s_tmgr.ready != before.ready || s_tmgr.error != before.error ||
               s_tmgr.ack_generation != before.ack_generation || s_tmgr.ack_channel != before.ack_channel ||
               s_tmgr.fail_valid != before.fail_valid;
     xSemaphoreGive(s_lock);
     if (changed) {
         touch_notify(); /* The Touch owner re-reads the manager status instead of waking on a timer. */
-    }
-    if (req.mode == PD_NETPOL_MODE_RELEASE) {
-        return;
     }
     if (out.cancel_scan) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1349,7 +1352,7 @@ static void net_tick(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     busy = clients > 0 || s_scan_busy || s_scan_want;
 #ifdef PD_FAMILY_POWER
-    busy = busy || s_treq.mode == PD_NET_TOUCH_BIND;
+    busy = busy || touch_bind_locked();
 #endif
     {
         pd_netpol_restart_in_t rin = {
@@ -1393,7 +1396,7 @@ static void net_tick(void)
             .join_now = s_join_now,
             .background = background,
 #ifdef PD_FAMILY_POWER
-            .bind_lease = s_treq.mode == PD_NET_TOUCH_BIND,
+            .bind_lease = touch_bind_locked(),
 #endif
         }; /* Inputs of the join decision of this pass. */
 
@@ -1722,7 +1725,7 @@ void pd_net_touch_status(pd_net_touch_status_t *out)
     out->ready = s_tmgr.ready;
     out->error = s_tmgr.error;
     out->phase = s_tmgr.phase;
-    out->binding = s_treq.mode == PD_NET_TOUCH_BIND;
+    out->binding = touch_bind_locked();
     out->station_up = s_sta_up;
     out->station_channel = s_sta_channel;
     out->record_generation = s_trec_done_gen;

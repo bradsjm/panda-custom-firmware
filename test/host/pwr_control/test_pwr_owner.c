@@ -15,7 +15,8 @@
  * publishes the live total before the next poll; invalid energy reads zero on the Touch. The status and snapshot
  * builders read the published meter cycle and send the current station IP on both transports, zero while disconnected.
  * The reply fallback with no owner status is the stock zero frame. Every refusal reason has its own text.
- * Unbind retires network work and reports the scheduler's erase result.
+ * Unbind retires network work and reports the scheduler's erase result. OTA refuses Touch credentials without
+ * network or settings calls and without learning a client. An unconditional adapter call bypasses that refusal.
  * Both Touch paths publish first and changed limits without flooding state updates on repeated frames.
  *
  * Defects these tests catch: a drain loop that is unbounded or stops early (protection and publication starve), an OTA
@@ -354,6 +355,38 @@ static void owner_touch_rx(void)
 {
     CHECK(pwr_control_touch_rx(k_rx_source, k_rx_destination, 1, -40, k_rx_message, sizeof(k_rx_message), 0) == ESP_OK);
     owner_drain();
+}
+
+/* The pure OTA gate cannot detect a settings call after rejection or an HTTP client learned on failure. */
+static void test_owner_touch_credentials_ota(void)
+{
+    uint8_t record[103] = {'x', [33] = 'y', [102] = 6};
+    uint8_t frame[110];
+    size_t n = pwr_touch_encode_frame(8, record, sizeof(record), frame, sizeof(frame));
+
+    owner_fresh();
+    stub_owner_pump = owner_drain;
+    pwr_control_ota(true);
+    CHECK(pwr_control_touch_http_frame(frame, n, 23) == -1);
+    owner_iteration();
+    CHECK(!stub_link.http_ip_known && !s_snap.touch.have_http);
+    CHECK(stub_wifi_attempts == 0);
+    memcpy(stub_touch_rx_action.record, record, sizeof(record));
+    stub_touch_rx_action.kind = PWR_TOUCH_ACT_CREDENTIALS;
+    owner_touch_rx();
+    stub_touch_rx_action.kind = PWR_TOUCH_ACT_RECORD;
+    owner_touch_rx();
+    CHECK(stub_wifi_attempts == 0 && stub_record_net.record_generation == 0);
+
+    pwr_control_ota(false);
+    CHECK(pwr_control_touch_http_frame(frame, n, 23) == 0);
+    CHECK(stub_link.http_ip_known && stub_link.http_ip == 23 && stub_wifi_attempts == 1);
+    owner_touch_rx();
+    CHECK(stub_wifi_attempts == 2 && stub_record_net.record_generation != 0);
+    stub_record_net.record_done = true;
+    stub_record_net.record_ok = true;
+    owner_iteration();
+    CHECK(stub_record_results == 1);
 }
 
 /* Admit P7 ahead of the command that just entered the ring, even with an existing latch. */
@@ -804,6 +837,7 @@ int main(void)
     RUN(test_owner_usb1_trip_epoch);
     RUN(test_owner_limit_publication);
     RUN(test_owner_unbind);
+    RUN(test_owner_touch_credentials_ota);
     RUN(test_owner_output_mismatch_latches_alert);
     RUN(test_owner_ota_gate_survives_checkpoint_failure);
     RUN(test_owner_touch_energy_reset_publishes_zero);

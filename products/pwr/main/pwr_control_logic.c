@@ -533,15 +533,12 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
 
     (void)now_us;
     memset(fx, 0, sizeof(*fx));
-    if (!l->ready || action == NULL) {
+    /* Every mapped action can change outputs or settings. Polls and link supervision are not actions. */
+    if (!l->ready || l->ota || action == NULL) {
         return -1;
     }
     switch (action->kind) {
     case PWR_TOUCH_ACT_RELAY:
-        if (l->ota) {
-            result = -1; /* Authorized deviation: an output change cannot pass the OTA gate. */
-            break;
-        }
         if (action->on && (l->lockout || observed_trip_epoch != l->admission_epoch)) {
             result = -1; /* Authorized deviation: a Touch ON never clears a protection trip, also not one that came first. */
             break;
@@ -552,10 +549,6 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         fx->runtime_save = true; /* Stock selector 0 saves pwr_config on every accepted value. */
         break;
     case PWR_TOUCH_ACT_AUTO_OFF:
-        if (l->ota) {
-            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
-            break;
-        }
         if (l->settings.auto_off != action->on) {
             l->settings.auto_off = action->on;
             fx->settings_apply = true;
@@ -567,7 +560,7 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         }
         break;
     case PWR_TOUCH_ACT_USB1:
-        if (l->ota || (action->on && observed_trip_epoch != l->admission_epoch)) {
+        if (action->on && observed_trip_epoch != l->admission_epoch) {
             result = -1;
             break;
         }
@@ -579,10 +572,6 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         }
         break;
     case PWR_TOUCH_ACT_FOLLOW:
-        if (l->ota) {
-            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
-            break;
-        }
         if (l->settings.usb1_follow != action->on) {
             l->settings.usb1_follow = action->on; /* Stored and echoed only; no USB1 write now or on a later relay write. */
             fx->settings_apply = true;
@@ -594,10 +583,6 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         }
         break;
     case PWR_TOUCH_ACT_DURATION:
-        if (l->ota) {
-            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
-            break;
-        }
         pwr_logic_countdown_duration(l, action->seconds, fx); /* Also when the same duration arrives again. */
         fx->settings_apply = true;
         fx->settings_persist = true;
@@ -606,20 +591,12 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         fx->runtime_save = true;
         break;
     case PWR_TOUCH_ACT_CD_CONTROL:
-        if (l->ota) {
-            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
-            break;
-        }
         if (action->value <= 3) {
             pwr_logic_countdown_set(l, action->value, fx);
             fx->runtime_save = true; /* Stock selector 2 saves for every accepted value, also an unchanged one. */
         }
         break;
     case PWR_TOUCH_ACT_LIMIT:
-        if (l->ota) {
-            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
-            break;
-        }
         if (action->selector == 0) {
             fx->publish = !l->bed_seen || l->bed_raw != action->value;
             fx->runtime_save = l->bed_raw != action->value; /* Only changed bed values trigger a checkpoint. */
@@ -634,10 +611,6 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         }
         break;
     case PWR_TOUCH_ACT_ENERGY_RESET:
-        if (l->ota) {
-            result = -1; /* Authorized deviation: an upload closes every settings-changing action. */
-            break;
-        }
         /* Stock cmd 5: the RAM result and the published value are zero before the record write. No flash result
          * changes the stock handler result. */
         fx->energy_reset_touch = true;

@@ -80,6 +80,8 @@ extern pwr_touch_logic_t stub_link;
 extern pd_net_touch_status_t stub_record_net;
 /** Network application results delivered to the Touch adapter. */
 extern int stub_record_results;
+/** Attempts to save Wi-Fi credentials from the owner. */
+extern int stub_wifi_attempts;
 
 /** Action that the stubbed ESP-NOW adapter reports for one receive; PWR_TOUCH_ACT_NONE reports none. */
 extern pwr_touch_action_t stub_touch_rx_action;

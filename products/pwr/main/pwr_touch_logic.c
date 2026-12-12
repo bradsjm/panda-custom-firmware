@@ -831,7 +831,7 @@ static void end_round(pwr_touch_logic_t *s, pwr_touch_effects_t *out, bool resto
         set_wire_state(s, out, PWR_LINK_GAVE_UP);
     }
     s->have_previous = false;
-    net_request(s, out, PWR_TOUCH_NET_RELEASE, 0);
+    net_request(s, out, PWR_TOUCH_NET_RELEASE, restore_previous ? s->peer.channel : 0);
     publish(out);
 }
 
@@ -1137,8 +1137,8 @@ static rx_class_t admit(const pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, pw
     }
 }
 
-/** Handles an admitted outer message. */
-static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_effects_t *out)
+/** Handles an admitted outer message, keeping link supervision active when OTA blocks credentials. */
+static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, bool ota, int64_t now_us, pwr_touch_effects_t *out)
 {
     pwr_touch_envelope_t env; /* Decoded envelope. */
     pwr_touch_diag_t diag;    /* Diagnostic of the admission. */
@@ -1200,6 +1200,9 @@ static void handle_rx(pwr_touch_logic_t *s, const pwr_touch_rx_t *rx, int64_t no
         refresh_rx(s, out, at);
     }
     out->diag = diag;
+    if (ota && (kind == RX_RECORD_FAST || kind == RX_RECORD_BIND)) {
+        return; /* Preserve any earlier pending record and leave the retry gate open for this one. */
+    }
     switch (kind) {
     case RX_LIST:
         if (s->wire_state == PWR_LINK_LINKED && list_has(env.body, s->own)) {
@@ -1617,7 +1620,7 @@ void pwr_touch_logic_event(pwr_touch_logic_t *s, const pwr_touch_input_t *event,
     flush_boot(s, out);
     switch (event->kind) {
     case PWR_TOUCH_EV_RX:
-        handle_rx(s, &event->rx, now_us, out);
+        handle_rx(s, &event->rx, event->ota, now_us, out);
         break;
     case PWR_TOUCH_EV_NET:
         handle_net(s, &event->net, now_us, out);

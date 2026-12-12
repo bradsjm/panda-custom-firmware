@@ -292,6 +292,7 @@ typedef enum {
 typedef struct {
     pwr_touch_event_kind_t kind;   /**< Event kind. */
     pwr_touch_rx_t rx;             /**< PWR_TOUCH_EV_RX. */
+    bool ota;                      /**< PWR_TOUCH_EV_RX: refuse raw records before staging during an upload. */
     pwr_touch_net_t net;           /**< PWR_TOUCH_EV_NET. */
     pwr_touch_done_kind_t done;    /**< PWR_TOUCH_EV_DONE: effect kind. */
     bool ok;                       /**< PWR_TOUCH_EV_DONE: success. */
@@ -357,7 +358,7 @@ typedef enum {
 typedef struct {
     uint32_t generation;           /**< Request generation, answered in pwr_touch_net_t. */
     pwr_touch_net_mode_t mode;     /**< Mode. */
-    uint8_t channel;               /**< Bind hop channel, 0 while the legal list is unknown. */
+    uint8_t channel;               /**< Bind hop or previous peer channel on timeout, otherwise zero. */
 } pwr_touch_net_request_t;
 
 /** Owner action kinds decoded from a Touch command. */

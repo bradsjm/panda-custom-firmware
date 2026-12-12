@@ -1216,9 +1216,9 @@ static int touch_apply_action(pwr_touch_owner_fx_t *fx, uint32_t epoch, int64_t 
         s_publish = true;
     }
     apply_fx(&efx, esp_timer_get_time());
-    if (fx->action.kind == PWR_TOUCH_ACT_RECORD) {
+    if (res == 0 && fx->action.kind == PWR_TOUCH_ACT_RECORD) {
         touch_record_apply(&fx->action);
-    } else if (fx->action.kind == PWR_TOUCH_ACT_CREDENTIALS) {
+    } else if (res == 0 && fx->action.kind == PWR_TOUCH_ACT_CREDENTIALS) {
         touch_credentials_cmd8(&fx->action);
     }
     fx->has_action = false;

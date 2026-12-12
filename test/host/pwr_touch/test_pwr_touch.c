@@ -12,8 +12,9 @@
  * ten-second loss with 200 ms probes, the 5 s fresh-only keepalive, the 200 ms hello, the deferred immutable status
  * queue of ten frames, the one attempt plus three 5 s status retries, the 60-byte status payload, the 180 s HTTP
  * presence, and the version 2 record with legacy version 1 read are all covered by golden bytes or literal timelines.
- * A replacement sweep preserves the selected peer without installing it. Unbind cancels pending records and
+ * A replacement sweep restores the selected peer and requests its channel only on timeout. Unbind cancels pending records and
  * reports an erase failure until retry succeeds. Command 8 diagnostics carry no credential bytes.
+ * OTA blocks raw records before staging. Otherwise a refused record can replace one awaiting completion.
  * Every expected value and every timing offset is a number written here from products/pwr/API.md and the
  * pwr_touch_logic.h comments, so a changed production constant fails a test. Each adapter test resets the adapter's
  * file-scope state and the driver stubs first, so it passes alone and in any run order.
@@ -23,7 +24,7 @@
  * admits a command the stock has no handler for, a reply sent before the driver accepts a record, a loss that leaves
  * state 5 or stops probing, a keepalive after loss, a bind hop on the wrong channel or outside 200 ms, a status reply
  * that changes after dispatch, a retry that blocks the owner or loses the frame, or a record migration that erases a
- * legacy blob. A lost previous peer, a late write after unbind, false erase success, or a copied SSID also fails.
+ * legacy blob. A missing channel on peer recovery, a late write after unbind, false erase success, or a copied SSID also fails.
  *
  * Why no stronger test covers it: the adapter and the link logic drive the real ESP-NOW, NVS, and Wi-Fi drivers, which
  * need ESP-IDF or a device. The pure logic is the whole reachable decision layer; the adapter test drives the real
@@ -1232,7 +1233,7 @@ static void test_bind_sweep(void)
     CHECK(h.s.wire_state == 1);
     h_tick(&h, start + 1000000 + 20000000);
     CHECK(h.s.wire_state == 6 && h.s.have_peer == false && h.fx.peer.add_broadcast);
-    CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE);
+    CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE && h.fx.net.channel == 0);
     CHECK(snap(&h).state == PWR_TOUCH_DISABLED);
     /* Event 0 is ignored during hello. */
     h_bind(&h, 30000, 1, 11);
@@ -1261,6 +1262,7 @@ static void test_replacement_sweep(void)
     CHECK(snap(&h).state == PWR_TOUCH_BINDING && !h.fx.peer.add_peer);
     h_tick(&h, 20501000);
     CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE && !h.fx.erase_record);
+    CHECK(h.fx.net.channel == 6);
     CHECK(h.fx.peer.add_peer && memcmp(h.fx.peer.peer.addr, TOUCH, 6) == 0 && h.fx.peer.peer.channel == 6);
     h_done(&h, PWR_TOUCH_DONE_PEER_ADD, true, h.s.generation);
     CHECK(snap(&h).state == PWR_TOUCH_LOST && fx_tx(&h.fx, PWR_TOUCH_TX_PROBE));
@@ -1275,6 +1277,7 @@ static void test_replacement_sweep(void)
     CHECK(s.state == PWR_TOUCH_LINKED && s.have_peer && memcmp(s.peer, TOUCH2, 6) == 0);
     h_simple(&h, PWR_TOUCH_EV_BIND_START);
     h_tick(&h, 41500000);
+    CHECK(h.fx.net_valid && h.fx.net.mode == PWR_TOUCH_NET_RELEASE && h.fx.net.channel == 11);
     CHECK(h.fx.peer.add_peer && memcmp(h.fx.peer.peer.addr, TOUCH2, 6) == 0 && h.fx.peer.peer.channel == 11);
     h_done(&h, PWR_TOUCH_DONE_PEER_ADD, true, h.s.generation);
     h_simple(&h, PWR_TOUCH_EV_BIND_START);
@@ -1756,6 +1759,52 @@ static void test_adapter_unbind_discards_record(void)
             CHECK(s.persist_ok && !s.have_peer && s.state == PWR_TOUCH_DISABLED);
         }
     }
+}
+
+/* Only the adapter captures the pending raw record. OTA must preserve it and allow an immediate retry. */
+static void test_adapter_record_ota(void)
+{
+    pwr_touch_rx_t rx;
+    pwr_touch_owner_fx_t fx;
+    pwr_touch_snapshot_t snap;
+    uint8_t body[103];
+
+    adapter_reset();
+    seed_v1();
+    CHECK(pwr_touch_start() == ESP_OK);
+    record_body(body, "first", "pw", 6);
+    rx_record(&rx, TOUCH, 3, 5, -40, body);
+    pwr_touch_handle_rx(&rx, 1000, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    pwr_touch_tx_hold(true);
+    record_body(body, "second", "pw", 11);
+    rx_record(&rx, TOUCH, 3, 5, -40, body);
+    rx.arrival_us = 1000000;
+    pwr_touch_handle_rx(&rx, 1000000, &fx);
+    CHECK(!fx.has_action && !fx.persist_record);
+    pwr_touch_snapshot(&snap, 1000000);
+    CHECK(snap.have_rx && snap.last_rx_age_ds == 0 && snap.state == PWR_TOUCH_LINKED);
+    pwr_touch_tx_hold(false);
+    pwr_touch_record_applied(true, 1000001, &fx);
+    CHECK(fx.persist_record && pwr_touch_record_blob() && memcmp(pwr_touch_record_blob() + 7, "first", 6) == 0);
+    pwr_touch_handle_rx(&rx, 1000002, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+
+    adapter_reset();
+    CHECK(pwr_touch_start() == ESP_OK);
+    CHECK(pwr_touch_bind_start(1000, &fx) == PWR_TOUCH_CMD_OK);
+    rx_connect(&rx, TOUCH);
+    pwr_touch_handle_rx(&rx, 1001, &fx);
+    pwr_touch_tx_hold(true);
+    rx_record(&rx, TOUCH, 4, 4, -40, body);
+    pwr_touch_handle_rx(&rx, 1002, &fx);
+    CHECK(!fx.has_action && !fx.persist_record);
+    pwr_touch_tx_hold(false);
+    pwr_touch_handle_rx(&rx, 1003, &fx);
+    CHECK(fx.has_action && fx.action.kind == PWR_TOUCH_ACT_RECORD);
+    pwr_touch_record_applied(true, 1004, &fx);
+    pwr_touch_snapshot(&snap, 1004);
+    CHECK(snap.state == PWR_TOUCH_LINKED && snap.channel == 11);
 }
 
 /* A new candidate supersedes a captured record even if the first network result arrives during hello. */
@@ -2528,6 +2577,7 @@ int main(void)
     RUN(test_status_encoder);
     RUN(test_record_codec);
     RUN(test_adapter_unbind_discards_record);
+    RUN(test_adapter_record_ota);
     RUN(test_adapter_unbind_retry);
     RUN(test_adapter_replacement_discards_record);
     RUN(test_adapter_queue_and_retry);

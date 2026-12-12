@@ -9,8 +9,8 @@
  * Contract: products/pwr/API.md and pd_net_policy.h define the bind lease and the background-join gate. A bound Touch
  * never changes the station, so the policy has no selection, pin, scan, or reconciliation path. The manager quiesces
  * the station and scans, sets the bind channel, acknowledges only a successful set, and reports one failure per
- * generation and channel. A release makes no driver call at all, whatever the station and the radio do.
- * Defect that makes these tests fail: a release that disconnects or sets the channel, a bind that sets the channel
+ * generation and channel. Only a replacement timeout requests one legal channel restoration on an idle radio.
+ * Defect that makes these tests fail: a missed or repeated restoration, a release that disconnects, a bind that sets the channel
  * while the station is joined or a scan runs, an early acknowledgement, a retry storm, or a background-join gate that
  * stays closed while the hotspot is idle, or a driver restart that drops a working link or repeats within its wait.
  * Why no stronger test covers it: pd_net.c needs the ESP-IDF driver, so the pure policy is the whole reachable
@@ -202,8 +202,46 @@ static void test_bind_waits_for_hotspot_off(void)
     CHECK(o.set_channel && o.channel == 3 && s.m.ready);
 }
 
-/* Invariant: release removes only the Touch constraint. It makes no driver call and is idempotent, and it leaves a
- * station that is up, joining, or scanning where it is, whatever channel the radio moved to and however often the
+/* A replacement timeout restores the old channel once, before normal Wi-Fi resumes. A skipped or failed
+ * restoration must not retry, disconnect a station, or block release. The link tests stop at the request. */
+static void test_replacement_release(void)
+{
+    const struct {
+        pd_netpol_in_t in;
+        uint8_t channel;
+        bool refuse;
+        int calls;
+    } cases[] = {
+        {{0}, 6, false, 2}, {{0}, 6, true, 2}, {{0}, 14, false, 1}, {{0}, 7, false, 1},
+        {{.sta_up = true}, 6, false, 1}, {{.sta_channel = 7}, 6, false, 1},
+        {{.sta_connecting = true}, 6, false, 1}, {{.scan_running = true}, 6, false, 1},
+        {{.ap_on = true}, 6, false, 1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        sim_t s;
+        sim_init(&s);
+        s.req = (pd_netpol_request_t){1, PD_NETPOL_MODE_BIND, 7};
+        sim_step(&s);
+        CHECK(s.in.radio_channel == 7);
+        s.in = cases[i].in;
+        s.in.radio_channel = 7;
+        s.set_fails = cases[i].refuse;
+        s.req = (pd_netpol_request_t){2, PD_NETPOL_MODE_RELEASE, cases[i].channel};
+        sim_step(&s);
+        CHECK(s.set_calls == cases[i].calls && s.disc_calls == 0 && s.cancel_calls == 0);
+        if (cases[i].calls == 2) {
+            CHECK(s.set_log[1] == 6);
+        }
+        CHECK(s.m.phase == PD_NETPOL_PHASE_NONE && s.m.ready && s.m.ack_generation == 2);
+        CHECK(s.m.error == PD_NETPOL_ERR_NONE && s.m.ack_channel == 0);
+        s.in = (pd_netpol_in_t){.radio_channel = 11};
+        sim_step(&s);
+        CHECK(s.set_calls == cases[i].calls && s.in.radio_channel == 11);
+    }
+}
+
+/* Invariant: release without a previous peer makes no driver call and is idempotent. It leaves a station that is
+ * up, joining, or scanning where it is, whatever channel the radio moved to and however often the
  * request repeats: a release request is what the keep window and the explicit release both send.
  * Defect caught: a release that disconnects, re-sets the channel, or quiesces the station like the stepping bind;
  * or one that leaves joins blocked. */
@@ -368,6 +406,7 @@ int main(void)
     RUN(test_bind_set_failure_and_illegal_channel);
     RUN(test_bind_waits_for_hotspot_off);
     RUN(test_release);
+    RUN(test_replacement_release);
     RUN(test_background_join_gate);
     RUN(test_join_due);
     RUN(test_driver_restart_due);
