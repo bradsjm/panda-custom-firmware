@@ -245,6 +245,8 @@ typedef struct {
 esp_err_t pd_settings_init(void);
 /** Copies the current settings into out under the settings lock. */
 void pd_settings_get(pd_settings_t *out);
+/** Returns true when the settings store can accept changes and has a writer lock. */
+bool pd_settings_ready(void);
 /** Returns a counter that increments on every applied settings change. */
 uint32_t pd_settings_version(void);
 /** Fills s with factory defaults. The MAC-based hotspot SSID is included. */
@@ -511,8 +513,6 @@ esp_err_t pd_web_start(void);
  * Also starts the liveness check and the 10 minute safe-mode timeout.
  */
 esp_err_t pd_web_start_safe(void);
-/** Returns true while an OTA upload runs. Other modules may pause heavy work. */
-bool pd_web_ota_active(void);
 /** Returns true when the HTTP server task ran its liveness check within the last 20 s. */
 bool pd_web_alive(void);
 
@@ -538,7 +538,11 @@ bool pd_diag_region(const char *name, uint32_t *offset, uint32_t *size);
  * System helpers (pd_state.c, owner: core)
  * ---------------------------------------------------------------------------------------- */
 
-/** Restarts the chip after delay_ms, so an HTTP response can finish first. */
+/** Claims the only restart slot before an upload, boot switch, reset, or restart. False means busy. */
+bool pd_restart_reserve(void);
+/** Releases the caller's reservation if preparation fails before the timer starts. */
+void pd_restart_cancel(void);
+/** Arms the reserved restart after delay_ms. The reservation stays held until reboot. */
 void pd_restart_later(uint32_t delay_ms);
 
 /* ------------------------------------------------------------------------------------------

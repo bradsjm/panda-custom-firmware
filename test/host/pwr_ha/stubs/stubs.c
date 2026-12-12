@@ -165,10 +165,12 @@ int64_t esp_timer_get_time(void)
     return FAKE_NOW_US;
 }
 
-bool pd_web_ota_active(void)
+bool pd_restart_reserve(void)
 {
-    return false; /* No upload runs in a host test. */
+    return true; /* No upload runs in this dispatcher suite. */
 }
+
+void pd_restart_cancel(void) {}
 
 esp_err_t pd_settings_flush(void)
 {

@@ -59,8 +59,8 @@ static uint32_t s_next_seq = 1;
 /** esp_timer time of the last user activity in microseconds. Guarded by s_lock. */
 static int64_t s_activity_us;
 
-/** True once a delayed restart is scheduled. Claimed with an atomic exchange. */
-static bool s_restart_pending;
+/** One atomic claim covers preparation, an OTA transfer if any, and the delay until reboot. */
+static bool s_restart_reserved;
 
 void pd_state_init(void)
 {
@@ -196,6 +196,16 @@ static void restart_cb(void *arg)
     esp_restart();
 }
 
+bool pd_restart_reserve(void)
+{
+    return !__atomic_exchange_n(&s_restart_reserved, true, __ATOMIC_SEQ_CST);
+}
+
+void pd_restart_cancel(void)
+{
+    __atomic_store_n(&s_restart_reserved, false, __ATOMIC_SEQ_CST);
+}
+
 void pd_restart_later(uint32_t delay_ms)
 {
     esp_timer_create_args_t args = {
@@ -205,9 +215,6 @@ void pd_restart_later(uint32_t delay_ms)
     esp_err_t err;              /* Result of the timer calls. */
     esp_timer_handle_t timer;   /* Timer created by this call. */
 
-    if (__atomic_exchange_n(&s_restart_pending, true, __ATOMIC_SEQ_CST)) {
-        return; /* A restart is already pending. */
-    }
     err = esp_timer_create(&args, &timer);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "restart timer create failed: %s", esp_err_to_name(err));

@@ -388,7 +388,9 @@ product and its stock projects, which each product contract lists.
 Unknown `/api/...` paths answer JSON `404`. Errors use `{"ok":false,"error":"plain words"}`.
 
 `POST /ota` answers `200 {"ok":true,"restart_ms":1500}` only after `esp_ota_end` and
-`esp_ota_set_boot_partition` succeed, then restarts. Failures answer `400` or `500` with an error.
+`esp_ota_set_boot_partition` succeed, then restarts. A pending restart rejects a new upload with `409`
+before it writes to flash. A second upload answers `400`. A Wi-Fi change that prevents the radio hold
+answers `503`. Other failures answer `400` or `500`.
 A missing or different `OTA-Type` answers `400`.
 The first 112 bytes of the image must belong to this device's ESP-IDF project (`panda_status_open`) or to its V1 stock
 project (`panda_status`), so the device also accepts a stock image. Other images answer `400` before anything is
@@ -439,6 +441,11 @@ Every other `/api/...` path, such as `/api/state` and `/api/settings`, answers J
 
 `POST /api/command` with one JSON object. Answers `{"ok":true}` or `{"ok":false,"error":"..."}`.
 Every command counts as user activity and wakes the light from standby.
+
+An upload or pending restart blocks `restart`, `boot_inactive`, and `factory_reset` with `409` until the
+operation fails or the device restarts. In normal mode, `restart` and `boot_inactive` first save pending
+settings. If the save fails, the command returns `500` and keeps the changes in memory. It does not
+switch slots or restart. Safe mode skips the save and does not support `factory_reset`.
 
 | Body | Effect |
 |---|---|
@@ -646,8 +653,9 @@ manual profile. `state` and `brightness` alone do not change the mode. Brightnes
 master brightness 0..100. An empty command is ignored and wakes nothing.
 HA changes apply at once without writing flash, then save after 2 s with no further change.
 
-`<base>/restart` first saves HA changes that still wait for the 2 s save delay. It logs one info
-event, `Restart requested from Home Assistant`, then restarts the bar after 1 s. `<base>/identify`
+`<base>/restart` is ignored during an upload or a pending restart. Otherwise it first saves pending
+HA changes. If the save fails, the bar does not restart and the scheduled HA save can still run.
+On success it logs `Restart requested from Home Assistant` and restarts the bar after 1 s. `<base>/identify`
 counts as activity and runs the low-brightness color test for
 15 s. It shows nothing while the light power is off. Retained command deliveries and other
 payloads are ignored.

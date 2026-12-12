@@ -329,18 +329,17 @@ static bool ha_cmd_restart(const ha_msg_t *message)
         ESP_LOGD(TAG, "Restart command ignored: invalid value");
         return false;
     }
-    if (pd_web_ota_active()) {
-        ESP_LOGW(TAG, "Restart ignored: firmware upload in progress");
+    if (!pd_restart_reserve()) {
+        ESP_LOGW(TAG, "Restart ignored: an update or restart is pending");
         return false;
     }
-    if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        s_flush_pending = false;
-        xSemaphoreGive(s_lock);
-    }
+    /* Leave the deferred save in place. It retries a failed write and skips a clean record. */
     err = pd_settings_flush();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Settings flush before restart failed: %s", esp_err_to_name(err));
-        pd_log_event(PD_LOG_ERROR, "Home Assistant change not saved");
+        pd_restart_cancel();
+        ESP_LOGE(TAG, "Settings save failed: %s. Restart cancelled", esp_err_to_name(err));
+        pd_log_event(PD_LOG_ERROR, "Settings not saved. Request the restart again");
+        return false;
     }
     pd_log_event(PD_LOG_INFO, "Restart requested from Home Assistant");
     pd_restart_later(1000);

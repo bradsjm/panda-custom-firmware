@@ -31,7 +31,6 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "pd.h"
@@ -91,8 +90,6 @@ static const char *TAG = "ps_web";
 
 /** Running HTTP server handle, NULL before pd_web_start(). */
 static httpd_handle_t s_server;
-/** Lock for the OTA flag and the module start. NULL before pd_web_start(). */
-static SemaphoreHandle_t s_lock;
 /** True while an OTA upload runs or a successful upload waits for the restart. Atomic: the push timer reads it without a lock. */
 static atomic_bool s_ota_active;
 /** Millisecond time (low 32 bits) when the liveness work item last ran in the HTTP server task. */
@@ -270,6 +267,8 @@ static const char *failure_status_line(unsigned status)
         return "404 Not Found";
     case 409u:
         return "409 Conflict";
+    case 500u:
+        return "500 Internal Server Error";
     case 503u:
         return "503 Service Unavailable";
     default:
@@ -534,6 +533,7 @@ static void web_close_socket(httpd_handle_t hd, int fd)
 typedef enum {
     OTA_BEGIN_OK,      /**< The upload runs and the radio is held. */
     OTA_BEGIN_RUNNING, /**< Another upload runs. */
+    OTA_BEGIN_RESTART, /**< A restart already owns the slot. */
     OTA_BEGIN_RADIO,   /**< A Wi-Fi join, scan, or settings apply runs; the upload can start once it ends. */
 } ota_begin_t;
 
@@ -543,37 +543,24 @@ typedef enum {
  */
 static ota_begin_t ota_flag_begin(void)
 {
-    /* True when this caller started the upload. */
-    bool started = false;
-
-    if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        if (!atomic_load(&s_ota_active)) {
-            atomic_store(&s_ota_active, true);
-            started = true;
-        }
-        xSemaphoreGive(s_lock);
+    if (!pd_restart_reserve()) {
+        return atomic_load(&s_ota_active) ? OTA_BEGIN_RUNNING : OTA_BEGIN_RESTART;
     }
-    if (!started) {
-        return OTA_BEGIN_RUNNING;
-    }
-    if (!pd_net_radio_hold(true)) { /* Outside s_lock: the hold waits for a running manager pass. */
-        if (xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-            atomic_store(&s_ota_active, false);
-            xSemaphoreGive(s_lock);
-        }
+    atomic_store(&s_ota_active, true);
+    if (!pd_net_radio_hold(true)) {
+        atomic_store(&s_ota_active, false);
+        pd_restart_cancel();
         return OTA_BEGIN_RADIO;
     }
     return OTA_BEGIN_OK;
 }
 
-/** Clears the OTA flag after a failed upload and releases the radio hold, so held network work runs. */
+/** Releases the radio before admitting another upload or restart after a failed upload. */
 static void ota_flag_clear(void)
 {
-    if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        atomic_store(&s_ota_active, false);
-        xSemaphoreGive(s_lock);
-    }
     pd_net_radio_hold(false);
+    atomic_store(&s_ota_active, false);
+    pd_restart_cancel();
 }
 
 /**
@@ -916,9 +903,9 @@ static bool command_read(httpd_req_t *req, cJSON **root, const char **name, esp_
 
 /**
  * Sets the other application slot as the next boot slot. Returns false with a reason in message when the
- * slot holds no valid app or the boot data cannot be written. On success sets *restart_ms.
+ * slot holds no valid app or the boot data cannot be written.
  */
-static bool command_boot_inactive(char *message, size_t message_size, uint32_t *restart_ms)
+static bool command_boot_inactive(char *message, size_t message_size)
 {
     /* Inactive application partition, the next update target. */
     const esp_partition_t *inactive;
@@ -937,7 +924,6 @@ static bool command_boot_inactive(char *message, size_t message_size, uint32_t *
         return false;
     }
     pd_log_event(PD_LOG_INFO, "Boot slot set to %s", inactive->label);
-    *restart_ms = PD_WEB_RESTART_MS;
     return true;
 }
 
@@ -946,7 +932,7 @@ static bool command_boot_inactive(char *message, size_t message_size, uint32_t *
  * the result, and schedules the restart after a successful response.
  */
 static esp_err_t command_finish(httpd_req_t *req, cJSON *root, const pd_ext_command_result_t *result,
-                                uint32_t restart_ms)
+                                bool restart)
 {
     /* Result of the send call. */
     esp_err_t err;
@@ -957,30 +943,21 @@ static esp_err_t command_finish(httpd_req_t *req, cJSON *root, const pd_ext_comm
                                  result->error[0] != '\0' ? result->error : "command failed");
     }
     err = send_ok(req, result->status);
-    if (restart_ms > 0) {
-        pd_restart_later(restart_ms);
+    if (restart) {
+        pd_restart_later(PD_WEB_RESTART_MS);
     }
     return err;
 }
 
 /**
- * Runs the commands that work in every mode: restart, boot_inactive, wifi_scan, and wifi_retry.
- * In safe mode it refuses every other name, because safe mode runs no light, printer, or settings module.
- * Returns true when it handled the name. It sets *ok false and a reason in message when the command failed.
+ * Runs the shared network and printer commands in normal mode. Returns true for a recognized command.
  */
-static bool command_shared(const char *name, bool *ok, char *message, size_t message_size, uint32_t *restart_ms)
+static bool command_shared(const char *name, bool *ok, char *message, size_t message_size)
 {
     /* Result of the called function. */
     esp_err_t err;
 
-    if (pd_bootguard_safe_mode() && strcmp(name, "restart") != 0 && strcmp(name, "boot_inactive") != 0) {
-        *ok = false;
-        snprintf(message, message_size, "not available in safe mode");
-    } else if (strcmp(name, "restart") == 0) {
-        *restart_ms = PD_WEB_RESTART_MS;
-    } else if (strcmp(name, "boot_inactive") == 0) {
-        *ok = command_boot_inactive(message, message_size, restart_ms);
-    } else if (strcmp(name, "wifi_scan") == 0) {
+    if (strcmp(name, "wifi_scan") == 0) {
         err = pd_net_scan_start();
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             *ok = false;
@@ -1029,8 +1006,10 @@ static esp_err_t handle_command(httpd_req_t *req)
     const char *name;
     /* Outcome of the command: success until a branch fails it. */
     pd_ext_command_result_t result = {.ok = true, .status = 200u, .error = ""};
-    /* Restart delay requested by the command, zero for none. */
-    uint32_t restart_ms = 0;
+    bool safe = pd_bootguard_safe_mode(); /**< Recovery mode accepts only restart and boot_inactive. */
+    bool boot;    /**< The command selects the other slot. */
+    bool reset;   /**< The command erases the settings record. */
+    bool restart; /**< The command requires a delayed restart on success. */
     /* Result of the called function. */
     esp_err_t err;
 
@@ -1039,25 +1018,45 @@ static esp_err_t handle_command(httpd_req_t *req)
     }
     pd_activity();
 
-    if (command_shared(name, &result.ok, result.error, sizeof(result.error), &restart_ms)) {
+    boot = strcmp(name, "boot_inactive") == 0;
+    reset = !safe && strcmp(name, "factory_reset") == 0;
+    restart = boot || reset || strcmp(name, "restart") == 0;
+    if (safe && !restart) {
+        result.ok = false;
+        snprintf(result.error, sizeof(result.error), "not available in safe mode");
+    } else if (restart && !pd_restart_reserve()) {
+        result.ok = false;
+        result.status = 409u;
+        snprintf(result.error, sizeof(result.error), "Update or restart in progress. Try again later");
+    } else if (restart) {
+        /* Keep the reservation through the response and timer delay unless preparation fails. */
+        if (reset) {
+            err = pd_settings_factory_reset();
+            if (err != ESP_OK) {
+                result.ok = false;
+#ifdef PD_FAMILY_POWER
+                if (err == ESP_ERR_NOT_ALLOWED) {
+                    result.status = 409u; /* The owner gate refused output settings during an update. */
+                }
+#endif
+                snprintf(result.error, sizeof(result.error), "cannot erase the settings: %s", esp_err_to_name(err));
+            } else {
+                pd_log_event(PD_LOG_INFO, "Factory reset requested");
+            }
+        } else if (!safe && pd_settings_ready() && (err = pd_settings_flush()) != ESP_OK) {
+            result.ok = false;
+            result.status = 500u;
+            snprintf(result.error, sizeof(result.error), "Settings not saved (%s). Try again", esp_err_to_name(err));
+        } else if (boot) {
+            result.ok = command_boot_inactive(result.error, sizeof(result.error));
+        }
+        if (!result.ok) {
+            pd_restart_cancel();
+        }
+    } else if (command_shared(name, &result.ok, result.error, sizeof(result.error))) {
         /* Handled by the shared commands. */
     } else if (pd_ext_command(name, root, &result)) {
         /* Handled by the extension commands. */
-    } else if (strcmp(name, "factory_reset") == 0) {
-        err = pd_settings_factory_reset();
-        if (err != ESP_OK) {
-            result.ok = false;
-#ifdef PD_FAMILY_POWER
-            if (err == ESP_ERR_NOT_ALLOWED) {
-                result.status = 409u; /* The owner gate refused output settings during an update. */
-            }
-#endif
-            snprintf(result.error, sizeof(result.error), "cannot erase the settings: %s",
-                     esp_err_to_name(err));
-        } else {
-            pd_log_event(PD_LOG_INFO, "Factory reset requested");
-            restart_ms = PD_WEB_RESTART_MS;
-        }
     } else if (strcmp(name, "log_clear") == 0) {
         pd_log_clear();
         pd_web_ws_log_cleared();
@@ -1070,7 +1069,7 @@ static esp_err_t handle_command(httpd_req_t *req)
     if (!result.ok && result.status < 400u) {
         result.status = 400u;
     }
-    return command_finish(req, root, &result, restart_ms);
+    return command_finish(req, root, &result, restart);
 }
 
 /** Serves GET /api/wifi/scan. */
@@ -1401,6 +1400,9 @@ static esp_err_t handle_ota(httpd_req_t *req)
     case OTA_BEGIN_RUNNING:
         close_connection(req);
         return pd_web_send_error(req, "400 Bad Request", "an update is already running");
+    case OTA_BEGIN_RESTART:
+        close_connection(req);
+        return pd_web_send_error(req, "409 Conflict", "Restart in progress. Try again after restart");
     case OTA_BEGIN_RADIO:
         close_connection(req);
         return pd_web_send_error(req, "503 Service Unavailable", "Wi-Fi is changing. Try again in a few seconds");
@@ -1597,7 +1599,7 @@ static const httpd_uri_t s_routes[] = {
 
 /**
  * Every fallback route. They register last, so the extension routes and the specific core routes always win.
- * The API catch-all answers JSON 404; the wildcard GET serves the embedded page.
+ * The API catch-all answers JSON 404. Other GET requests redirect to the root while the hotspot runs.
  */
 static const httpd_uri_t s_tail_routes[] = {
     {.uri = "/api/*", .method = HTTP_ANY, .handler = handle_api_not_found},
@@ -1656,7 +1658,7 @@ static void live_tick(void *arg)
         s_live_ran_ms = now_ms;
         return;
     }
-    if (s_live_safe && (uint32_t)(now_ms - s_live_start_ms) >= PD_WEB_SAFE_LIMIT_MS) {
+    if (s_live_safe && (uint32_t)(now_ms - s_live_start_ms) >= PD_WEB_SAFE_LIMIT_MS && pd_restart_reserve()) {
         ESP_LOGW(TAG, "safe mode ended after 10 minutes without an upload, restarting");
         pd_log_event(PD_LOG_WARN, "Safe mode ended after 10 minutes. Restarting");
         esp_restart();
@@ -1742,12 +1744,6 @@ static esp_err_t start_server(const httpd_uri_t *routes, size_t count, const htt
     /* Result of the start and registration calls. */
     esp_err_t err;
 
-    if (s_lock == NULL) {
-        s_lock = xSemaphoreCreateMutex();
-        if (s_lock == NULL) {
-            return ESP_ERR_NO_MEM;
-        }
-    }
     config.server_port = 80;
     config.stack_size = 6144;
     config.max_open_sockets = PD_WEB_HTTPD_SOCKETS;
@@ -1831,8 +1827,8 @@ esp_err_t pd_web_start_safe(void)
         return ESP_OK;
     }
     err = start_server(s_safe_routes, sizeof(s_safe_routes) / sizeof(s_safe_routes[0]), NULL, 0,
-                       s_portal_routes, sizeof(s_portal_routes) / sizeof(s_portal_routes[0]), NULL, 0,
-                       &registered);
+                       s_portal_routes, sizeof(s_portal_routes) / sizeof(s_portal_routes[0]), s_tail_routes,
+                       sizeof(s_tail_routes) / sizeof(s_tail_routes[0]), &registered);
     if (err != ESP_OK) {
         return err;
     }
@@ -1845,17 +1841,4 @@ esp_err_t pd_web_start_safe(void)
 bool pd_web_ota_flag(void)
 {
     return atomic_load(&s_ota_active);
-}
-
-/** Reports whether an OTA upload is running. */
-bool pd_web_ota_active(void)
-{
-    /* True while the upload flag is set. */
-    bool active = false;
-
-    if (s_lock != NULL && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE) {
-        active = atomic_load(&s_ota_active);
-        xSemaphoreGive(s_lock);
-    }
-    return active;
 }

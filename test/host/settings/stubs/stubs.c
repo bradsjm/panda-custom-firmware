@@ -13,6 +13,8 @@
 #define STORE_KEY_MAX 4 // Key slots of one namespace.
 
 int fake_nvs_fail_write, fake_nvs_writes, fake_nvs_opened_n;
+/** Runs the competing upload admission during an NVS write, if set. */
+void (*fake_nvs_on_write)(void);
 char fake_nvs_opened[8][16];
 static char *s_store[STORE_NS_MAX][STORE_KEY_MAX]; // One value per (namespace, key) slot.
 static char s_key[STORE_NS_MAX][STORE_KEY_MAX][16]; // Key name of each slot, empty when unused.
@@ -65,6 +67,7 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
 }
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *val) {
     int i;
+    if (fake_nvs_on_write) fake_nvs_on_write();
     if (fake_nvs_fail_write) return ESP_FAIL;
     i = key_claim((int)h - 1, key);
     if (i < 0) return ESP_FAIL;
@@ -111,9 +114,12 @@ const char *fake_nvs_key_text(const char *ns, const char *key) {
 }
 void nvs_close(nvs_handle_t h) { (void)h; }
 
-static int64_t s_now_us;
-int64_t esp_timer_get_time(void) { return s_now_us += 1000000; }
+/** Simulated time for the deferred save deadline. */
+int64_t fake_now_us;
+int64_t esp_timer_get_time(void) { return fake_now_us += 1000000; }
 esp_err_t esp_timer_create(const esp_timer_create_args_t *a, esp_timer_handle_t *h) { (void)a; *h = (esp_timer_handle_t)1; return ESP_OK; }
-esp_err_t esp_timer_start_once(esp_timer_handle_t h, uint64_t us) { (void)h; (void)us; return ESP_OK; }
+/** Restart delay passed to the timer, zero before scheduling. */
+uint64_t fake_restart_us;
+esp_err_t esp_timer_start_once(esp_timer_handle_t h, uint64_t us) { (void)h; fake_restart_us = us; return ESP_OK; }
 int fake_restarts;
 void esp_restart(void) { fake_restarts++; }
