@@ -13,6 +13,8 @@
 
 /** Host clock that esp_timer_get_time returns. Written by the driver-cycle test. */
 extern int64_t fake_meter_now_us;
+/** Reject the UART driver installation. */
+extern bool fake_uart_install_fail;
 
 /** Clears every scripted reply, read counter, hold, transaction count, recorded frame, and the host clock, so each
  * driver case starts from the same device state and in any run order. */

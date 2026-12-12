@@ -12,12 +12,12 @@
  * layout on the real part. Conversion vectors come from the formulas in docs/hardware-pwr.md, computed independently
  * with exact fractions (Python fractions module) at authoring time. The driver group runs the shipped
  * one-transaction-per-step machine against a scripted UART device and checks the 0x42 word, the six-poll cycle, and
- * the stock-facing telemetry cache.
+ * the stock-facing telemetry cache. Counting needs successful initialization and a new baseline after recovery.
  *
  * Defects these tests catch: a wrong frame header, checksum scope, address bit, byte order, or accepted short reply;
  * a wrong conversion scale or sign; a fabricated value for a stale, failed, or nonfinite reading; a lost energy scale
  * or remainder; a driver that blocks on a reply, accepts a late one, or publishes a half-finished or half-reset
- * cycle.
+ * cycle; or a stored energy total reported as live while initialization fails.
  *
  * Why no stronger test covers it: the real HLW8110 and the owner task need a device, so the pure codec, conversion,
  * and energy arithmetic plus the shipped pwr_meter.c step machine against a scripted UART are the whole host-reachable
@@ -774,6 +774,62 @@ static bool meter_cycle(pwr_meter_t *m, pwr_sample_t *sample)
     return false;
 }
 
+/* The pure counter tests do not cover driver failure, publication at initialization, or a silent UART. */
+static void test_energy_availability_during_recovery(void)
+{
+    pwr_meter_t m;
+    pwr_sample_t sample;
+
+    meter_defaults();
+    fake_uart_install_fail = true;
+    CHECK(pwr_meter_open(&m) == ESP_FAIL);
+    m.energy.total_mwh = 12345;
+    pwr_meter_publish_energy(&m);
+    CHECK(!pwr_energy_counting(&m.published_energy));
+
+    meter_defaults();
+    CHECK(pwr_meter_open(&m) == ESP_OK);
+    m.energy.total_mwh = 12345;
+    pwr_meter_publish_energy(&m);
+    CHECK(!pwr_energy_counting(&m.published_energy));
+    fake_uart_reply(0x76, (const uint8_t[]){0, 0}, 2, 0);
+    for (int i = 0; i < 400 && !m.init.failures; i++) {
+        fake_meter_now_us += 5000;
+        (void)pwr_meter_step(&m, fake_meter_now_us, &sample);
+    }
+    CHECK(m.init.failures == 1);
+    pwr_meter_publish_energy(&m); /* The owner can publish between retries. */
+    CHECK(!pwr_energy_counting(&m.published_energy));
+    fake_uart_reply(0x76, (const uint8_t[]){0x5E, 0x31}, 2, 0);
+    fake_uart_reply(0x24, (const uint8_t[]){0, 0x40, 0}, 3, 0);
+    fake_uart_reply(0x2C, (const uint8_t[]){0, 0x10, 0, 0}, 4, 0);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        for (int i = 0; i < 400 && !m.init.ok; i++) {
+            fake_meter_now_us += 5000;
+            (void)pwr_meter_step(&m, fake_meter_now_us, &sample);
+        }
+        CHECK(m.init.ok && pwr_energy_counting(&m.published_energy));
+        /* The first reading of each new counter is a baseline, even if larger than the old counter. */
+        fake_uart_reply(0x28, (const uint8_t[]){0, 0, 1 + attempt * 10}, 3, 0);
+        CHECK(meter_cycle(&m, &sample));
+        CHECK(m.published_energy.total_mwh == 12345);
+        if (attempt == 0) {
+            fake_uart_hold(true);
+            for (int i = 0; i < 1500 && m.init.ok; i++) {
+                fake_meter_now_us += 5000;
+                (void)pwr_meter_step(&m, fake_meter_now_us, &sample);
+            }
+            fake_uart_hold(false);
+            CHECK(!m.init.ok && !pwr_energy_counting(&m.published_energy));
+            CHECK(m.published_energy.total_mwh == 12345);
+        }
+    }
+    fake_meter_now_us = m.next_us;
+    fake_uart_reply(0x28, (const uint8_t[]){0, 0, 12}, 3, 0);
+    CHECK(meter_cycle(&m, &sample));
+    CHECK(m.published_energy.total_mwh == 12433); /* One pulse at EnergyAC 0x5E31 contributes 88 whole mWh. */
+}
+
 /* Contract: the driver's init sequence sends the literal stock frames in order: reset, write enable, channel A, the
  * five register writes, and write protect.
  * Defect it catches: a skipped, reordered, or wrong command byte or init register value in the shipped init sequence,
@@ -1112,6 +1168,7 @@ int main(void)
     RUN(test_write_frames_of_every_init_register);
     RUN(test_write_frame_bad_length);
     RUN(test_init_sequence_frames_confirmed);
+    RUN(test_energy_availability_during_recovery);
     RUN(test_reply_rejects_malformed);
     RUN(test_golden_vectors);
     RUN(test_rms_flag_is_measured_zero);

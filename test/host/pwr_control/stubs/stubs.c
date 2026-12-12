@@ -54,6 +54,14 @@ bool stub_nvs_runtime_present;
 
 bool stub_net_sta_connected;
 char stub_net_sta_ip[16];
+/** Real link logic shared by HTTP dispatch and Touch snapshots. */
+pwr_touch_logic_t stub_link;
+/** Injected peer erase failure. */
+bool stub_fail_peer_erase;
+/** Network completion to release to the owner. */
+pd_net_touch_status_t stub_record_net;
+/** Network results forwarded by the owner. */
+int stub_record_results;
 pwr_touch_action_t stub_touch_rx_action;
 bool stub_touch_rx_poll_status;
 pwr_touch_status_t stub_touch_status;
@@ -104,8 +112,11 @@ void stub_enter_owner(bool in_owner)
     s_in_owner = in_owner;
 }
 
+static void reset_blobs(void);
+
 void stub_reset(void)
 {
+    reset_blobs();
     stub_flush_calls = 0;
     stub_flush_probe = NULL;
     s_sem_next = 0;
@@ -132,6 +143,10 @@ void stub_reset(void)
     stub_net_sta_connected = false;
     memset(stub_net_sta_ip, 0, sizeof(stub_net_sta_ip));
     memset(&stub_touch_rx_action, 0, sizeof(stub_touch_rx_action));
+    pwr_touch_logic_init(&stub_link, NULL, 0);
+    stub_fail_peer_erase = false;
+    memset(&stub_record_net, 0, sizeof(stub_record_net));
+    stub_record_results = 0;
     stub_touch_rx_poll_status = false;
     memset(&stub_touch_status, 0, sizeof(stub_touch_status));
     stub_touch_status_count = 0;
@@ -406,6 +421,12 @@ static stub_nvs_rec_t s_nvs[] = {
     {"", {0}, 0, false, false},
 };
 
+/** A fresh device has no records left by another test. */
+static void reset_blobs(void)
+{
+    memset(s_nvs, 0, sizeof(s_nvs));
+}
+
 /** Returns the record of one key, or NULL. */
 static stub_nvs_rec_t *nvs_rec(const char *key)
 {
@@ -576,6 +597,7 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *val, size_t 
     memcpy(r->bytes, val, len);
     r->len = len;
     r->blob = true;
+    r->present = true;
     return ESP_OK;
 }
 
@@ -586,6 +608,9 @@ esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
     (void)h;
     if (r == NULL) {
         return ESP_ERR_NVS_NOT_FOUND;
+    }
+    if (stub_fail_peer_erase && strcmp(key, "touch_peer") == 0) {
+        return ESP_FAIL;
     }
     if (strcmp(key, "protect_trip") == 0) {
         record(STUB_EV_NVS_TRIP, 0, 0);
@@ -698,14 +723,13 @@ void pd_net_status(pd_net_status_t *out)
 
 void pd_net_touch_status(pd_net_touch_status_t *out)
 {
-    if (out != NULL) {
-        memset(out, 0, sizeof(*out));
-    }
+    *out = stub_record_net;
 }
 
 void pd_net_touch_record_apply(uint32_t generation, uint8_t channel)
 {
-    (void)generation;
+    stub_record_net.record_generation = generation;
+    stub_record_net.record_done = false;
     (void)channel;
 }
 
@@ -803,6 +827,7 @@ int pwr_touch_queue_status(const pwr_touch_status_t *status, int64_t now_us)
 
 void pwr_touch_record_applied(bool accepted, int64_t now_us, pwr_touch_owner_fx_t *out)
 {
+    stub_record_results++;
     (void)accepted;
     (void)now_us;
     if (out != NULL) {
@@ -817,11 +842,12 @@ const uint8_t *pwr_touch_record_blob(void)
 
 void pwr_touch_record_persisted(bool ok, int64_t now_us, pwr_touch_owner_fx_t *out)
 {
-    (void)ok;
-    (void)now_us;
-    if (out != NULL) {
-        memset(out, 0, sizeof(*out));
-    }
+    pwr_touch_input_t done = {.kind = PWR_TOUCH_EV_DONE, .done = PWR_TOUCH_DONE_RECORD, .ok = ok,
+                              .generation = stub_link.generation};
+    pwr_touch_effects_t fx;
+
+    pwr_touch_logic_event(&stub_link, &done, now_us, &fx);
+    *out = (pwr_touch_owner_fx_t){.publish = fx.publish};
 }
 
 void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_owner_fx_t *out)
@@ -841,15 +867,13 @@ void pwr_touch_handle_rx(const pwr_touch_rx_t *rx, int64_t now_us, pwr_touch_own
 void pwr_touch_handle_http_frame(const uint8_t *frame, size_t available, uint8_t frame_len, uint32_t client_ip,
                                  int64_t arrival_us, int64_t now_us, pwr_touch_owner_fx_t *out)
 {
-    (void)frame;
-    (void)available;
-    (void)frame_len;
-    (void)client_ip;
-    (void)arrival_us;
+    pwr_touch_effects_t fx;
+
     (void)now_us;
-    if (out != NULL) {
-        memset(out, 0, sizeof(*out));
-    }
+    pwr_touch_logic_http_frame(&stub_link, frame, available, frame_len, client_ip, arrival_us, &fx);
+    *out = (pwr_touch_owner_fx_t){.action = fx.action, .has_action = fx.action.kind != PWR_TOUCH_ACT_NONE,
+                                 .handler_result = fx.handler_result, .handler_result_valid = fx.handler_result_valid,
+                                 .publish = fx.publish};
 }
 
 void pwr_touch_handle_http_contact(uint32_t client_ip, int64_t arrival_us, int64_t now_us, pwr_touch_owner_fx_t *out)
@@ -877,10 +901,10 @@ void pwr_touch_tx_hold(bool hold)
 
 void pwr_touch_action_done(bool accepted, pwr_touch_owner_fx_t *out)
 {
-    (void)accepted;
-    if (out != NULL) {
-        memset(out, 0, sizeof(*out));
-    }
+    pwr_touch_effects_t fx = {0};
+
+    pwr_touch_logic_action_commit(&stub_link, accepted, &fx);
+    out->publish |= fx.publish;
 }
 
 pwr_touch_cmd_result_t pwr_touch_bind_start(int64_t now_us, pwr_touch_owner_fx_t *out)
@@ -894,11 +918,13 @@ pwr_touch_cmd_result_t pwr_touch_bind_start(int64_t now_us, pwr_touch_owner_fx_t
 
 pwr_touch_cmd_result_t pwr_touch_unbind(int64_t now_us, pwr_touch_owner_fx_t *out)
 {
-    (void)now_us;
-    if (out != NULL) {
-        memset(out, 0, sizeof(*out));
-    }
-    return PWR_TOUCH_CMD_OK;
+    pwr_touch_input_t event = {.kind = PWR_TOUCH_EV_UNBIND};
+    pwr_touch_effects_t fx;
+
+    pwr_touch_logic_event(&stub_link, &event, now_us, &fx);
+    *out = (pwr_touch_owner_fx_t){.persist_erase = fx.erase_record, .publish = fx.publish};
+    stub_link.persist_pending |= fx.erase_record;
+    return stub_link.persist_pending ? PWR_TOUCH_CMD_ERASE_PENDING : PWR_TOUCH_CMD_OK;
 }
 
 int64_t pwr_touch_deadline(int64_t now_us)
@@ -909,10 +935,7 @@ int64_t pwr_touch_deadline(int64_t now_us)
 
 void pwr_touch_snapshot(pwr_touch_snapshot_t *out, int64_t now_us)
 {
-    (void)now_us;
-    if (out != NULL) {
-        memset(out, 0, sizeof(*out));
-    }
+    pwr_touch_logic_snapshot(&stub_link, now_us, out);
 }
 
 void pwr_touch_log_diag(const pwr_touch_diag_t *diag, int64_t now_us)

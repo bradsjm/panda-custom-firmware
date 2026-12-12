@@ -34,8 +34,8 @@ typedef struct {
     pwr_coefficients_t coef;    /**< Factory coefficients, valid after a verified init. */
     pwr_meter_view_t view;      /**< Per-field values and timestamps, written during a poll cycle. */
     pwr_meter_view_t published; /**< Copy of view taken when a poll cycle ends: every client reads fields of one cycle. */
-    pwr_energy_t published_energy; /**< Copy of energy taken when a poll cycle ends, with published: one cycle for every client. */
-    pwr_energy_t energy;        /**< Energy accumulator. Running (free-running 24-bit) unless HFConst differs from the assumed value. */
+    pwr_energy_t published_energy; /**< Last completed cycle, updated on initialization, recovery, boot seed and reset. */
+    pwr_energy_t energy;        /**< Counts only after initialization with the expected HFConst. */
     pwr_meter_phase_t phase;    /**< Step machine phase. */
     uint8_t step;               /**< Step inside the init sequence or the poll cycle. */
     int64_t next_us;            /**< Earliest time of the next transaction. */

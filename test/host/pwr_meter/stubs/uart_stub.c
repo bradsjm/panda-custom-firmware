@@ -11,6 +11,8 @@
 #include "uart_stub.h"
 
 int64_t fake_meter_now_us;
+/** Inject a startup failure before any chip transaction. */
+bool fake_uart_install_fail;
 /** Latest read register selected by a two-byte request. */
 static uint8_t s_read_reg;
 /** Latest read register valid. */
@@ -71,6 +73,7 @@ void fake_uart_reset(void)
     s_write_log_count = 0;
     fake_uart_max_timeout = 0;
     fake_meter_now_us = 0;
+    fake_uart_install_fail = false;
 }
 
 void fake_uart_reply(uint8_t reg, const uint8_t *data, size_t len, int fail)
@@ -134,7 +137,7 @@ esp_err_t uart_driver_install(uart_port_t port, int rx_buf, int tx_buf, int queu
     (void)queue;
     (void)handle;
     (void)flags;
-    return ESP_OK;
+    return fake_uart_install_fail ? ESP_FAIL : ESP_OK;
 }
 
 esp_err_t uart_param_config(uart_port_t port, const uart_config_t *config)

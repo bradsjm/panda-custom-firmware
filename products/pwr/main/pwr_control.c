@@ -1055,6 +1055,10 @@ static int ticket_wait(uint16_t ticket, uint32_t generation, int64_t deadline_us
 static void touch_adapter_fx(pwr_touch_owner_fx_t *fx, int64_t now)
 {
     if (fx->persist_record || fx->persist_erase) {
+        if (fx->persist_erase) {
+            /* Local and remote unbind retire the network wait, not the generation counter. */
+            (void)pwr_retry_next(&s_rec.retry, PWR_RETRY_EV_CLEAR, true, now);
+        }
         pwr_persist_slot_request(&s_ps, PWR_SLOT_TOUCH_PEER, fx->persist_erase, now);
         fx->persist_record = false;
         fx->persist_erase = false;
@@ -1281,7 +1285,6 @@ static void apply_event(const pwr_event_t *ev, const uint8_t *blob)
             pwr_touch_action_done(result == 0, &tfx); /* A frame without an action still learns its address. */
         }
         touch_adapter_fx(&tfx, now);
-        s_publish = true;
         break;
     case PWR_EVENT_TOUCH_HTTP_STATUS:
         pwr_touch_handle_http_contact(ev->client_ip, ev->arrival_us, now, &tfx); /* Counts only from the learned address. */
@@ -1392,6 +1395,7 @@ static pwr_result_t touch_exec_bind(void)
 /** Executes an unbind after the logic admitted it. Returns the command result. Owner task only. */
 static pwr_result_t touch_exec_unbind(void)
 {
+    pwr_touch_snapshot_t touch; /**< Durability after the scheduler attempts the erase. */
     pwr_touch_cmd_result_t r = pwr_touch_unbind(esp_timer_get_time(), &s_tfx); /* Adapter result. */
 
     touch_adapter_fx(&s_tfx, esp_timer_get_time());
@@ -1400,7 +1404,9 @@ static pwr_result_t touch_exec_unbind(void)
     if (r == PWR_TOUCH_CMD_UNAVAILABLE) {
         return pwr_result_make(503, PWR_REASON_TOUCH_UNAVAILABLE);
     }
-    if (r == PWR_TOUCH_CMD_ERASE_PENDING) {
+    flush_persist();
+    pwr_touch_snapshot(&touch, esp_timer_get_time());
+    if (!touch.persist_ok || !pwr_persist_slot_ok(&s_ps, PWR_SLOT_TOUCH_PEER)) {
         pd_log_event(PD_LOG_WARN, "Touch unbound, removing the stored record is pending");
         return pwr_result_make(503, PWR_REASON_TOUCH_ERASE_PENDING);
     }

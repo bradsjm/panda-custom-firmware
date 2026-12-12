@@ -72,6 +72,15 @@ extern bool stub_net_sta_connected;
 /** Simulated station IPv4 text, read while stub_net_sta_connected is true. */
 extern char stub_net_sta_ip[16];
 
+/** True when NVS refuses to erase touch_peer. */
+extern bool stub_fail_peer_erase;
+/** Link state used by the simulated transport. */
+extern pwr_touch_logic_t stub_link;
+/** Delayed completion from the network owner. */
+extern pd_net_touch_status_t stub_record_net;
+/** Network application results delivered to the Touch adapter. */
+extern int stub_record_results;
+
 /** Action that the stubbed ESP-NOW adapter reports for one receive; PWR_TOUCH_ACT_NONE reports none. */
 extern pwr_touch_action_t stub_touch_rx_action;
 /** True when the stubbed adapter asks the owner to queue a status reply for one receive. */
