@@ -90,8 +90,8 @@ static const char *TAG = "ps_web";
 
 /** Running HTTP server handle, NULL before pd_web_start(). */
 static httpd_handle_t s_server;
-/** True while an OTA upload runs or a successful upload waits for the restart. Atomic: the push timer reads it without a lock. */
-static atomic_bool s_ota_active;
+/** The upload and a forced hang restart exclude each other. Either also pauses WebSocket pushes. */
+static atomic_bool s_ota_busy;
 /** Millisecond time (low 32 bits) when the liveness work item last ran in the HTTP server task. */
 static _Atomic uint32_t s_live_ran_ms;
 /** True after the first liveness work item ran in the HTTP server task. */
@@ -543,12 +543,15 @@ typedef enum {
  */
 static ota_begin_t ota_flag_begin(void)
 {
-    if (!pd_restart_reserve()) {
-        return atomic_load(&s_ota_active) ? OTA_BEGIN_RUNNING : OTA_BEGIN_RESTART;
+    if (atomic_exchange(&s_ota_busy, true)) {
+        return OTA_BEGIN_RUNNING;
     }
-    atomic_store(&s_ota_active, true);
+    if (!pd_restart_reserve()) {
+        atomic_store(&s_ota_busy, false);
+        return OTA_BEGIN_RESTART;
+    }
     if (!pd_net_radio_hold(true)) {
-        atomic_store(&s_ota_active, false);
+        atomic_store(&s_ota_busy, false);
         pd_restart_cancel();
         return OTA_BEGIN_RADIO;
     }
@@ -559,7 +562,7 @@ static ota_begin_t ota_flag_begin(void)
 static void ota_flag_clear(void)
 {
     pd_net_radio_hold(false);
-    atomic_store(&s_ota_active, false);
+    atomic_store(&s_ota_busy, false);
     pd_restart_cancel();
 }
 
@@ -1657,7 +1660,7 @@ static void live_tick(void *arg)
     esp_err_t err;
 
     (void)arg;
-    if (atomic_load(&s_ota_active)) {
+    if (atomic_load(&s_ota_busy)) {
         /* An upload keeps the HTTP server task busy, so the work item cannot run. Count the task as alive. */
         s_live_ran_ms = now_ms;
         return;
@@ -1673,8 +1676,9 @@ static void live_tick(void *arg)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "liveness work was not queued: %s", esp_err_to_name(err));
     }
-    /* Queueing may let the HTTP task run a probe or start an upload before this check. */
-    if (live_age_ms() > PD_WEB_LIVE_LIMIT_MS && pd_restart_reserve()) {
+    /* Queueing can run a probe or start an upload. Exclude only uploads: a stuck restart request
+     * can hold the ordinary restart slot indefinitely without ever arming its timer. */
+    if (live_age_ms() > PD_WEB_LIVE_LIMIT_MS && !atomic_exchange(&s_ota_busy, true)) {
         ESP_LOGE(TAG, "web server task did not run for %u s, restarting", (unsigned)(PD_WEB_LIVE_LIMIT_MS / 1000));
         pd_log_event(PD_LOG_ERROR, "Web server hang detected. Restarting");
         pd_bootguard_mark_hang();
@@ -1842,8 +1846,8 @@ esp_err_t pd_web_start_safe(void)
     return ESP_OK;
 }
 
-/** Returns true while an OTA upload runs. Atomic read of the upload flag for the push timer. */
+/** Pauses pushes during an upload or a forced hang restart. */
 bool pd_web_ota_flag(void)
 {
-    return atomic_load(&s_ota_active);
+    return atomic_load(&s_ota_busy);
 }
