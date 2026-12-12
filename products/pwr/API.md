@@ -394,7 +394,7 @@ limits the reply only: when it expires the command is still queued and may apply
 | `energy_reset` | none | Commits zero as the energy total. Answers `409` during an OTA and `503` with `persist_failed` when the zero write fails. |
 | `protect_trip` | none | Emergency off. Latches P7 like an automatic trip. It is an emergency event at the head of the ring, so the owner applies it before the next queued event; it works during an OTA and with a full ring. |
 | `protect_profile_reset` | none | Clears the RAM profile. It works during an OTA. |
-| `touch_bind_start` | none | Opens the Touch bind window (20 s; the radio visits the legal channels in ascending cyclic order, one channel and one advertisement every 200 ms) and answers `200` when the owner accepts it, not when pairing succeeds. A window that is already open stays as it is and answers `200` without a longer deadline. Answers `409` during an OTA and `503` when the Touch link is not running or a peer install is in flight. |
+| `touch_bind_start` | none | Opens a 20 s Touch bind window. During `binding`, another start restarts the channel sweep and the 20 s timer. `200` means the owner accepted the start, not that pairing succeeded. Answers `409` during an OTA and `503` when the Touch link is not running or is in `hello`. |
 | `touch_unbind` | none | Sends one best-effort unbind message to the peer, removes the peers, erases the stored peer record, and releases the radio channel. Answers `200` when the Touch is unbound and no record remains, including when nothing was bound. Answers `503` when the runtime is unbound but the record removal failed, with the text that a restart can restore the old peer. Answers `409` during an OTA. |
 
 `on` must be a boolean. Otherwise the command answers `400` with `on must be true or false`.
@@ -633,27 +633,29 @@ the next admitted frame. `state` and `channel_conflict` describe the ESP-NOW lin
 
 - `touch_bind_start`, or the physical two-second hold, opens one bind window of 20 s. The radio visits the
   legal country channels in ascending cyclic order, sets one channel, and sends one advertisement every
-  200 ms. The window ends 20 s after the bind event and the state becomes `hello` or `disabled`; it does
-  not reopen automatically. The station does not stay pinned during the sweep; a repeated start in the
-  bind state restarts the 20 s timer, and a start during an active hello round is ignored. Stepping stops
-  joins and scans and turns the setup hotspot off for the window, so a browser or Home Assistant on the
-  hotspot disconnects and Wi-Fi scans answer busy. The hotspot returns after the window under its normal
-  rules. The initial advertisement body is zero; later advertisements carry the
-  deduplicated ten-MAC list. A second physical hold in the linked state is a local unbind. No encrypted peer is
-  installed during the window, so the reply of an already paired Touch is not dropped; a window that ends without
-  a reply installs the previous peer again. Before Wi-Fi resumes, the manager tries once to restore that peer's
-  channel if it is legal and the radio is idle. A failed attempt does not delay Wi-Fi or pin the channel.
-  A local unbind during a replacement window sends no unbind message.
-  The first plaintext bind reply from a unicast peer on a legal channel is accepted. The peer address comes
-  from the receive metadata. The stored channel is the channel of the reply.
-- After the reply the firmware installs the encrypted peer, sends the hello (`04/04`), then the link-up
-  pair (`05/05`, `08/05`) after the credentials or after 1 s, and persists the record. The Touch then polls
-  about once per second and the firmware answers each poll with the 67-byte status frame. A window that
-  ends without a reply restores the previous peer, or `disabled` without one. No automatic rediscovery
-  follows. When an admitted frame from the bound peer arrives on another legal channel, which happens
-  when the router moves both devices, the firmware stores the new channel and writes the peer record
-  once. It does not move, pin, or drop the station for the Touch link. Moving the Touch to another
-  channel needs no new bind window while its frames still arrive.
+  200 ms. Another `touch_bind_start` during `binding` restarts the sweep and the 20 s timer. During
+  `hello`, the command returns `503` and leaves the round in progress. The sweep does not pin the station
+  to a channel. It stops joins and scans and turns off the setup hotspot, so a browser or Home Assistant
+  on the hotspot disconnects and Wi-Fi scans answer busy. The hotspot returns after the window under its
+  normal rules. The initial advertisement body is zero; later advertisements carry the deduplicated
+  ten-MAC list. A second physical hold in the linked state is a local unbind. No encrypted peer is
+  installed during the window, so the reply of an already paired Touch is not dropped. A local unbind
+  during a replacement window sends no unbind message.
+- If no bind reply arrives within 20 s of the last start, the window closes without automatic rediscovery.
+  Without a previous peer, the state becomes `disabled`. Otherwise, the firmware reinstalls the previous
+  encrypted peer and reports `lost` because the 10 s supervision timer has expired. It probes the peer
+  as soon as it is ready and every 200 ms until the next admitted peer frame restores `linked`.
+  Before Wi-Fi resumes, the manager tries once to restore that peer's channel if it is legal and the
+  radio is idle. A failed attempt does not delay Wi-Fi or pin the channel.
+- An accepted plaintext bind reply ends the sweep and starts a separate 20 s `hello` round. The firmware
+  takes the peer address and initial channel from the receive metadata, installs the encrypted peer, and
+  sends the hello (`04/04`). If the network driver is still applying the peer record at the deadline, the
+  firmware waits for the result. A `hello` timeout disables the link without restoring the previous peer.
+  On success, the firmware sends the link-up (`05/05`) and keepalive (`08/05`). The Touch then polls
+  about once per second and the firmware answers each poll with the 67-byte status frame.
+- The stored channel comes from the peer record. A successful `03/05` refresh updates the channel used
+  to restore that peer after a replacement sweep. No new bind window is needed. The firmware does not
+  move, pin, or drop the station for the Touch link.
 - The peer record is the 110-byte versioned blob `psfw/touch_peer` (a version byte plus the 109-byte record; a legacy 8-byte version 1 blob still decodes). A missing record means unbound. A
   malformed or unreadable record disables the link with a notice and is never erased at boot. If the write
   fails, the candidate stays live in this boot with `persist_ok` false and the write retries every 5 s. If
