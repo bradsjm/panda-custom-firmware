@@ -54,7 +54,7 @@ void pd_web_ws_closed(int fd);
 esp_err_t pd_web_push_start(httpd_handle_t server);
 /** Stops the push timer and keeps it stopped. */
 void pd_web_push_disable(void);
-/** Builds the full log after a clear, broadcasts it, and moves the push cursor to it. */
+/** Broadcasts the empty log and resets the cursor before the next delta. */
 void pd_web_ws_log_cleared(void);
 /** Copies the push statistics: tracked clients, failed sends, and the longest push pass in milliseconds. */
 void pd_web_ws_stats(size_t *clients, uint32_t *fails, uint32_t *work_max_ms);

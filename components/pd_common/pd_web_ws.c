@@ -866,22 +866,11 @@ void pd_web_push_disable(void)
     }
 }
 
-/** Builds the full log after a clear, broadcasts it, and moves the push cursor to it. */
+/** Marks the clear itself. The HTTP task sends any concurrent append in the next delta. */
 void pd_web_ws_log_cleared(void)
 {
-    /* Sequence number of the cleared log, taken from the same snapshot as the document. */
-    uint32_t cleared_seq = 0;
-    /* Full log after the clear. Its lower sequence number tells every open client to drop its old events. */
-    char *cleared = pd_web_log_json(true, true, 0, &cleared_seq, NULL);
-
-    if (cleared != NULL) {
-        ws_broadcast(cleared);
-        free(cleared);
-    }
-    if (s_ws_lock != NULL && xSemaphoreTake(s_ws_lock, portMAX_DELAY) == pdTRUE) {
-        s_last_log_seq = cleared_seq;
-        xSemaphoreGive(s_ws_lock);
-    }
+    ws_broadcast("{\"type\":\"log\",\"seq\":0,\"events\":[]}");
+    s_last_log_seq = 0;
 }
 
 /** Copies the push statistics: tracked clients, failed sends, and the longest push pass in milliseconds. */

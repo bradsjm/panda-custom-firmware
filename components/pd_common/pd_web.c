@@ -125,8 +125,8 @@ static void add_string(cJSON *object, const char *name, const char *value)
     cJSON_AddStringToObject(object, name, value != NULL ? value : "");
 }
 
-/** Adds the "events" array of the event log to a JSON object. */
-static void add_events(cJSON *root, const pd_event_t *events, size_t count)
+/** Returns false on an incomplete array so the caller can retry without losing events. */
+static bool add_events(cJSON *root, const pd_event_t *events, size_t count)
 {
     /* Array that receives the event records. */
     cJSON *array = cJSON_AddArrayToObject(root, "events");
@@ -134,20 +134,20 @@ static void add_events(cJSON *root, const pd_event_t *events, size_t count)
     size_t i;
 
     if (array == NULL) {
-        return;
+        return false;
     }
     for (i = 0; i < count; i++) {
         /* One event record. */
         cJSON *item = cJSON_CreateObject();
 
-        if (item == NULL) {
-            return;
+        if (item == NULL || !cJSON_AddNumberToObject(item, "t", (double)events[i].uptime_s) ||
+            !cJSON_AddStringToObject(item, "level", log_level_name(events[i].level)) ||
+            !cJSON_AddStringToObject(item, "msg", events[i].msg) || !cJSON_AddItemToArray(array, item)) {
+            cJSON_Delete(item);
+            return false;
         }
-        cJSON_AddNumberToObject(item, "t", (double)events[i].uptime_s);
-        cJSON_AddStringToObject(item, "level", log_level_name(events[i].level));
-        add_string(item, "msg", events[i].msg);
-        cJSON_AddItemToArray(array, item);
     }
+    return true;
 }
 
 /** Adds the changed settings groups of a change mask to a JSON object. */
@@ -448,12 +448,12 @@ static char *render_log(bool with_type, const pd_event_t *events, size_t count, 
     if (root == NULL) {
         return NULL;
     }
-    if (with_type) {
-        cJSON_AddStringToObject(root, "type", "log");
+    if ((!with_type || cJSON_AddStringToObject(root, "type", "log")) &&
+        cJSON_AddNumberToObject(root, "seq", (double)seq) && add_events(root, events, count)) {
+        json = cJSON_PrintUnformatted(root);
+    } else {
+        json = NULL;
     }
-    cJSON_AddNumberToObject(root, "seq", (double)seq);
-    add_events(root, events, count);
-    json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return json;
 }
