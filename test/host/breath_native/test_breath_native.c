@@ -16,18 +16,20 @@
  * -32768 sentinel (U-3) and next one past the last included point (U-4). The printer adapter dropped the shared tray,
  * material, chamber, and field records, so Auto could not see a confirmed material and never heated. Other reports
  * could also keep a stale hot bed eligible indefinitely, or relay lag could count twice.
- * Why no stronger test exists: this suite compiles the real products/breath/main/breath_ext.c, the real printer
- * adapter, the real policy, and the real pure serializers with the ESP-IDF stubs of test/host/heater_settings, so
- * it drives the production functions from the shared snapshot type through the policy decision. No device runs
- * here, so the HTTP layer and the WebSocket push are not exercised; the route handlers only order the same calls.
+ * An unavailable owner must not return empty history. Invalid queries must not silently select the default page.
+ * Why no stronger test exists: only this suite drives the real extension hooks, printer adapter and policy, and
+ * the registered history handler through the ring and serializer. Ring tests cannot catch incorrect HTTP status,
+ * query defaults or a truncated response. The server and owner task do not run here.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
 
 #include "pd.h"
 #include "pd_ext.h"
+#include "pd_web_internal.h"
 
 #include "breath_control.h"
 #include "breath_history.h"
@@ -64,10 +66,31 @@ void breath_control_capture(breath_snapshot_t *snapshot, pd_printer_snapshot_t *
 }
 /* Stub of the owner start. */
 esp_err_t breath_control_start(void) { return ESP_OK; }
-/* Stub of one history page. */
+/* The owner has no ring before startup. */
+static breath_history_t *g_history;
+
 uint32_t breath_control_history_page(uint32_t after, uint32_t limit, breath_history_page_t *page)
 {
-    (void)after; (void)limit; (void)page; return 0;
+    return breath_history_get(g_history, after, limit, page);
+}
+
+/* Record calls to the shared JSON error sender separately from successful HTTP replies. */
+esp_err_t pd_web_send_error(httpd_req_t *req, const char *status, const char *message)
+{
+    (void)message;
+    req->error_status = status;
+    return ESP_OK;
+}
+
+/* The shared JSON sender owns its input. */
+esp_err_t pd_web_send_json_owned(httpd_req_t *req, const char *status, char *json)
+{
+    (void)status;
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, json, strlen(json));
+    free(json);
+    return err;
 }
 /* Stub of the fault list copy: returns the known list when set. */
 bool breath_control_faults(breath_faults_record_t *out) { if (g_have_faults) *out = g_faults; return g_have_faults; }
@@ -79,7 +102,7 @@ breath_result_t breath_control_request(const breath_request_t *request)
 /* Stub of the OTA admission change. */
 void breath_control_ota(bool active) { (void)active; }
 /* Stub of the owner running flag. */
-bool breath_control_ready(void) { return true; }
+bool breath_control_ready(void) { return g_history != NULL; }
 /* Stub of the result text. */
 const char *breath_result_text(breath_result_t result) { (void)result; return ""; }
 /* Stub of the printer start. */
@@ -397,60 +420,77 @@ static void test_faults_list(void)
     cJSON_Delete(root);
 }
 
-/* U-3 and U-4: the serializer writes each point in degrees or null, and next is the page cursor it was given. Defect:
- * a point sent as deci-degrees, the -32768 sentinel sent as a number, or a next cursor that is not the last included
- * sequence. Why no stronger test: breath_history owns the ring traversal and page faces (test_gaps_and_cursor and
- * test_capacity_and_lost), and this test gives the serializer a fixed page. */
+/* Exercise the registered route and check the response at the HTTP boundary. */
+static void history_get(httpd_req_t *req, const char *query, const char *error_status)
+{
+    size_t count;
+    const httpd_uri_t *routes = pd_ext_web_routes(&count);
+
+    *req = (httpd_req_t){.query = query};
+    for (size_t i = 0; i < count; i++) {
+        if (routes[i].method == HTTP_GET && strcmp(routes[i].uri, "/api/heater/history") == 0) {
+            CHECK(routes[i].handler(req) == ESP_OK);
+            if (error_status) {
+                CHECK(req->error_status && strcmp(req->error_status, error_status) == 0);
+                CHECK(req->body[0] == '\0');
+            } else {
+                CHECK(!req->error_status && req->type && strcmp(req->type, "application/json") == 0);
+                CHECK(req->no_store);
+            }
+            return;
+        }
+    }
+    CHECK(false);
+}
+
+/* An omitted cursor or limit selects its default. A malformed value must not select a default. */
 static void test_history_wire_values(void)
 {
-    breath_history_page_t page; /* Fixed page. */
-    cJSON *root;                /* Document. */
-    cJSON *points;              /* Point array. */
-    cJSON *p0;                  /* First point. */
-    cJSON *p1;                  /* Second point. */
-    bool serialized;            /* Serializer result. */
+    static const char *const invalid[] = {
+        "limit=0", "limit=121", "limit=", "after=", "after=-1", "limit=-1", "after=+1", "limit= 1",
+        "after=4294967296", "after=18446744073709551616", "limit=00000000001", "after=1x", "limit",
+        "after=1&after=2", "limit=1&limit=2", "unknown=1", "after=0&", "limit=1&&after=1",
+        "after=0000000000&limit=00000001200",
+    };
+    breath_history_t ring = {0};
+    httpd_req_t req;
 
-    memset(&page, 0, sizeof(page));
-    page.boot_id = 17u;
-    page.next = 101u;
-    page.lost = true;
-    page.count = 2u;
-    page.points[0].s = 100u;
-    page.points[0].c = 415;
-    page.points[0].e = BREATH_DECI_INVALID;
-    page.points[0].t = 450;
-    page.points[0].f = 1u;
-    page.points[1].s = 101u;
-    page.points[1].c = 0;
-    page.points[1].e = 720;
-    page.points[1].t = 550;
-    page.points[1].f = 3u;
-
-    root = cJSON_CreateObject();
-    CHECK(root != NULL);
-    serialized = breath_native_history_json(root, &page);
-    CHECK(serialized);
-    if (serialized) {
-        CHECK(cJSON_GetObjectItemCaseSensitive(root, "boot_id")->valuedouble == 17);
-        CHECK(cJSON_GetObjectItemCaseSensitive(root, "interval_s")->valuedouble == 1);
-        CHECK(cJSON_GetObjectItemCaseSensitive(root, "next")->valuedouble == 101);
-        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "lost")));
-        points = cJSON_GetObjectItemCaseSensitive(root, "points");
-        CHECK(cJSON_IsArray(points) && cJSON_GetArraySize(points) == 2);
-        p0 = cJSON_GetArrayItem(points, 0);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "s")->valuedouble == 100);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "c")->valuedouble == 41.5);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "e")->type == cJSON_NULL);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "t")->valuedouble == 45);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p0, "f")->valuedouble == 1);
-        p1 = cJSON_GetArrayItem(points, 1);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "s")->valuedouble == 101);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "c")->valuedouble == 0);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "e")->valuedouble == 72);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "t")->valuedouble == 55);
-        CHECK(cJSON_GetObjectItemCaseSensitive(p1, "f")->valuedouble == 3);
+    history_get(&req, "", "503 Service Unavailable");
+    g_history = &ring;
+    breath_history_set_boot_id(&ring, 17);
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        history_get(&req, invalid[i], "400 Bad Request");
     }
+    history_get(&req, "after=4294967295&limit=0000000120", NULL);
+    CHECK(strcmp(req.body, "{\"boot_id\":17,\"interval_s\":1,\"next\":4294967295,\"lost\":false,\"points\":[]}") == 0);
+
+    breath_history_push(&ring, &(breath_point_t){100, 415, -1, 450, 1});
+    breath_history_push(&ring, &(breath_point_t){102, 0, 720, 550, 3});
+    history_get(&req, "limit=2&after=1", NULL);
+    CHECK(strcmp(req.body, "{\"boot_id\":17,\"interval_s\":1,\"next\":101,\"lost\":true,\"points\":["
+                           "{\"s\":100,\"c\":41.5,\"e\":-0.1,\"t\":45,\"f\":1},"
+                           "{\"s\":101,\"c\":null,\"e\":null,\"t\":null,\"f\":0}]}") == 0);
+    history_get(&req, "after=101", NULL);
+    CHECK(strcmp(req.body, "{\"boot_id\":17,\"interval_s\":1,\"next\":102,\"lost\":false,\"points\":["
+                           "{\"s\":102,\"c\":0,\"e\":72,\"t\":55,\"f\":3}]}") == 0);
+
+    /* The default page must fit 120 widest points, with no truncation or extra point. */
+    breath_history_init(&ring);
+    breath_history_set_boot_id(&ring, UINT32_MAX);
+    for (uint32_t i = 0; i <= 120; i++) {
+        breath_history_push(&ring, &(breath_point_t){4294967175u + i, -32767, -32767, -32767, 255});
+    }
+    history_get(&req, "", NULL);
+    cJSON *root = cJSON_ParseWithOpts(req.body, NULL, true);
+    cJSON *points = cJSON_GetObjectItemCaseSensitive(root, "points");
+    CHECK(cJSON_GetArraySize(points) == 120);
+    CHECK(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(root, "next")) == 4294967294.0);
+    cJSON *last = cJSON_GetArrayItem(points, 119);
+    CHECK(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(last, "s")) == 4294967294.0);
+    CHECK(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(last, "t")) == -3276.7);
+    CHECK(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(last, "f")) == 255);
     cJSON_Delete(root);
+    g_history = NULL;
 }
 
 /* Fills the shared printer snapshot of a live ABS print with bed 80 °C and the chosen material field state. */

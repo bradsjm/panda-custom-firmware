@@ -11,6 +11,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "cJSON.h"
@@ -33,11 +34,9 @@ bool breath_native_printer_json(cJSON *root, const pd_settings_t *settings, cons
                                 const pd_printer_snapshot_t *printer, const pd_relay_status_t *relay,
                                 int64_t now_us);
 
-/**
- * Appends one graph history page (UI contract 4.2). Temperatures become degrees, and the invalid sentinel becomes
- * JSON null. next is the last included sequence. Returns false on allocation failure.
- */
-bool breath_native_history_json(cJSON *root, const breath_history_page_t *page);
+/** Writes one complete graph page with temperatures in degrees or null for gaps. Returns its byte length,
+ * excluding the NUL, or zero on failure. The caller must not send an incomplete page. */
+size_t breath_native_history_json(char *json, size_t capacity, const breath_history_page_t *page);
 
 /**
  * Appends the fault list document of GET /api/heater/faults (UI contract 7.4). boot_id comes from the live

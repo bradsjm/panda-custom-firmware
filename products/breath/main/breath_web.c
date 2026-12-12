@@ -11,7 +11,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
@@ -66,37 +65,53 @@ static esp_err_t send_json_root(httpd_req_t *req, cJSON *root)
     return err;
 }
 
-/** Reads one unsigned query parameter. */
-static bool query_uint(httpd_req_t *req, const char *name, uint32_t lo, uint32_t hi, uint32_t *out)
+/** Reads each optional history parameter once. The caller supplies defaults for omitted parameters. */
+static bool history_query(httpd_req_t *req, uint32_t *after, uint32_t *limit)
 {
-    char raw[16]; /* Raw value. */
-    size_t len = httpd_req_get_url_query_len(req) + 1; /* Query length. */
-    char *query;  /* Decoded query. */
-    bool ok = false; /* Result. */
-    char *end = NULL; /* Parse end. */
-    unsigned long parsed; /* Parsed number. */
+    char query[sizeof("after=4294967295&limit=0000000120")]; /**< Both keys and ten digits per value. */
+    const char *p = query; /**< Start of the next parameter. */
+    bool have_after = false; /**< Cursor already supplied. */
+    bool have_limit = false; /**< Page size already supplied. */
 
-    if (len <= 1 || len > 256) {
-        *out = lo;
-        return len == 1;
+    if (httpd_req_get_url_query_len(req) == 0) {
+        return true;
     }
-    query = malloc(len);
-    if (query == NULL) {
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
         return false;
     }
-    if (httpd_req_get_url_query_str(req, query, len) == ESP_OK &&
-        httpd_query_key_value(query, name, raw, sizeof(raw)) == ESP_OK) {
-        parsed = strtoul(raw, &end, 10);
-        ok = end != raw && *end == '\0' && parsed >= lo && parsed <= hi;
-        if (ok) {
-            *out = (uint32_t)parsed;
+    for (;;) {
+        bool cursor = strncmp(p, "after=", 6) == 0; /**< Both keys including the equals sign are six bytes. */
+        uint64_t value = 0; /**< Ten decimal digits fit before the uint32_t range check. */
+        unsigned digits = 0; /**< Number of digits in this value. */
+
+        if (!cursor && strncmp(p, "limit=", 6) != 0) {
+            return false;
         }
-    } else {
-        *out = lo;
-        ok = true;
+        p += 6;
+        while (*p >= '0' && *p <= '9' && digits < 10) {
+            value = value * 10 + (*p++ - '0');
+            digits++;
+        }
+        if (!digits || value > UINT32_MAX || (cursor ? have_after : have_limit)) {
+            return false;
+        }
+        if (cursor) {
+            *after = (uint32_t)value;
+            have_after = true;
+        } else {
+            if (value == 0 || value > BREATH_WEB_PAGE_MAX) {
+                return false;
+            }
+            *limit = (uint32_t)value;
+            have_limit = true;
+        }
+        if (*p == '\0') {
+            return true;
+        }
+        if (*p++ != '&') {
+            return false;
+        }
     }
-    free(query);
-    return ok;
 }
 
 /** Heater route handlers, defined below. Static: the core reaches them only through pd_ext_web_routes(). */
@@ -120,26 +135,26 @@ const httpd_uri_t *pd_ext_web_routes(size_t *count)
 /** Serves GET /api/heater/history. Static: the core reaches it only through pd_ext_web_routes(). */
 static esp_err_t heater_history(httpd_req_t *req)
 {
-    static breath_history_page_t page; /* Copied page; the HTTP server runs one handler at a time. */
-    cJSON *root;                       /* Document root. */
-    uint32_t after = 0;                /* Cursor. */
-    uint32_t limit = BREATH_WEB_PAGE_MAX; /* Page bound. */
+    static breath_history_page_t page; /**< The HTTP task owns the page and response until the send returns. */
+    static char json[81 + 61 * BREATH_WEB_PAGE_MAX]; /**< 80 bytes of framing, NUL and 61 per widest point with comma. */
+    uint32_t after = 0; /**< Default cursor. */
+    uint32_t limit = BREATH_WEB_PAGE_MAX; /**< Default page size. */
+    size_t len; /**< Complete JSON length. */
 
-    if (!query_uint(req, "after", 0u, UINT32_MAX, &after) || !query_uint(req, "limit", 0u, BREATH_WEB_PAGE_MAX,
-                                                                         &limit)) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "after or limit is invalid");
+    if (!history_query(req, &after, &limit)) {
+        return pd_web_send_error(req, "400 Bad Request", "after or limit is invalid");
     }
-    if (limit == 0u) {
-        limit = BREATH_WEB_PAGE_MAX;
-    }
-    memset(&page, 0, sizeof(page));
-    (void)breath_control_history_page(after, limit, &page);
-    root = cJSON_CreateObject();
-    if (root == NULL || !breath_native_history_json(root, &page)) {
-        cJSON_Delete(root);
+    if (!breath_control_ready()) {
         return send_json(req, NULL);
     }
-    return send_json_root(req, root);
+    (void)breath_control_history_page(after, limit, &page);
+    len = breath_native_history_json(json, sizeof(json), &page);
+    if (!len) {
+        return pd_web_send_error(req, "500 Internal Server Error", "cannot encode heater history");
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, json, len);
 }
 
 /** Serves GET /api/heater/faults. Static: the core reaches it only through pd_ext_web_routes(). */
