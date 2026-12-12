@@ -1085,7 +1085,7 @@ static void test_dry_expiry_before_mode_change(void)
         breath_owner_set_mode(&st, BREATH_MODE_AUTO, true, false, end + 1u);
         breath_owner_step(&st, &in, end + 2u, &fx);
         CHECK(!st.safety.latched && !fx.heater_on);
-        CHECK(!st.policy.dry_running && st.lease.expires_us == end + 2u + BREATH_HEATER_LEASE_US);
+        CHECK(!st.policy.dry_running && st.lease.expires_us == end + 2u + 100000u);
     }
 }
 

@@ -394,6 +394,7 @@ static void relay_task(void *arg)
         pd_relay_send_t send;
         if (rl.role == PD_RELAY_DIRECT) {
             pd_printer_get(&snap);
+            now = esp_timer_get_time(); /* A measurement can arrive while the task waits for the snapshot. */
             cur_len = pd_relay_encode(cur, sizeof(cur), PD_RELAY_T_SNAPSHOT, serial, &rl.self, &snap, NULL, now);
             changed = cur_len > SNAP_VOLATILE_TAIL &&
                       (cur_len != last_len || memcmp(cur, last, cur_len - SNAP_VOLATILE_TAIL) != 0);
