@@ -209,9 +209,10 @@ export function Device(): JSX.Element | null {
   };
   /* Clears the event log. */
   const clearLog = async (): Promise<void> => {
+    const before = log.peek(); /**< A clear and new events can arrive before the command reply. */
     try {
       await cmd('log_clear');
-      log.value = { seq: log.value.seq, ev: [] };
+      if (log.peek() === before) log.value = { seq: 0, ev: [] };
     } catch (e) {
       toast((e as Error).message);
     }

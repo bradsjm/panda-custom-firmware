@@ -360,6 +360,13 @@ def grad_rgb(k: float) -> list:
     return [v * 255 for v in colorsys.hsv_to_rgb(172 / 256 * (1 - max(0, min(1, k))), 1, 1)]
 
 
+def clear_log(m) -> None:
+    """Keep the counter for the next append and send a zero cursor to clients with old events."""
+    if m.seq:
+        m.cleared_seq, m.seq = m.seq, 0
+        m.log.clear()
+
+
 def reset_cfg_seq(m) -> None:
     """Starts the settings sequence of a mock at 0 for its current settings, as a firmware boot does."""
     m.cfg_seq = 0  # The state member cfg_seq.
@@ -427,6 +434,7 @@ class Mock:
         self.fixed_phase = phase  # Phase to hold, or None to cycle.
         self.log = []  # Event log entries.
         self.seq = 0  # Newest log sequence number.
+        self.cleared_seq = 0  # Highest sequence removed by log_clear.
         self.preview = None  # (state, end time) or None.
         self.color_test_until = 0.0  # End time of the color test.
         self.wifi = {"connected": not setup, "error": "", "join_at": 0.0, "drop_at": 0.0, "since": time.monotonic()}  # Station state.
@@ -451,7 +459,7 @@ class Mock:
 
     def event(self, level: str, msg: str) -> None:
         """Adds one event to the log."""
-        self.seq += 1
+        self.seq = max(self.seq, self.cleared_seq) + 1
         self.log.append({"t": int(time.monotonic() - T0), "level": level, "msg": msg, "seq": self.seq})
         del self.log[:-32]
 
@@ -998,7 +1006,7 @@ class Mock:
             self.down_until = now + 5
             reset_cfg_seq(self)
         elif name == "log_clear":
-            self.log.clear()
+            clear_log(self)
         else:
             raise ValueError("Unknown command")
 
@@ -1371,6 +1379,7 @@ class CoreMock:
         reset_cfg_seq(self)
         self.log = []  # Event log entries.
         self.seq = 0  # Newest log sequence number.
+        self.cleared_seq = 0  # Highest sequence removed by log_clear.
         self.version = "1.0.0"  # Running firmware version.
         self.build = "20261101-1"  # Running build id.
         self.down_until = 0.0  # The fake device is "restarting" until this time.
@@ -1404,7 +1413,7 @@ class CoreMock:
 
     def event(self, level: str, msg: str) -> None:
         """Adds one event to the log."""
-        self.seq += 1
+        self.seq = max(self.seq, self.cleared_seq) + 1
         self.log.append({"t": self.uptime(), "level": level, "msg": msg, "seq": self.seq})
         del self.log[:-32]
 
@@ -1544,7 +1553,7 @@ class CoreMock:
             self.restart()
             return 200, {"ok": True}
         if name == "log_clear":
-            self.log.clear()
+            clear_log(self)
             return 200, {"ok": True}
         raise MockHttpError(404, "unknown command")
 
@@ -3041,9 +3050,13 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     st = MOCK.state()
                     new = [e for e in MOCK.log if e["seq"] > sent_seq]
-                    seq = MOCK.seq
+                    seq = MOCK.seq  # Newest retained event, or zero while empty.
+                    cleared = 0 < sent_seq <= MOCK.cleared_seq  # A clear can precede an append in the same tick.
                 sock.sendall(ws_frame(json.dumps({"type": "state", **st})))
-                if new or seq < sent_seq:
+                if cleared:
+                    sock.sendall(ws_frame(json.dumps({"type": "log", "seq": 0, "events": []})))
+                    sent_seq = 0
+                if new:
                     sock.sendall(ws_frame(json.dumps({"type": "log", "seq": seq, "events": [{k: e[k] for k in ("t", "level", "msg")} for e in new]})))
                     sent_seq = seq
         except OSError:
