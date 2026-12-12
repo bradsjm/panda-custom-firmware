@@ -1610,9 +1610,9 @@ class PowerMock(CoreMock):
         self.pair_after = pair_after  # Seconds until the fake Touch answers a bind window, or 0.
         self.fault = None  # An owner fault that every owner command meets: pending, busy, expired, owner-unavailable, or trip-first.
         self.persist_fail = False  # True makes every record write fail, so the persistence flags stay false.
-        self.unbind_persist_fail = False  # True makes the next Touch unbind leave the stored peer record in place.
+        self.unbind_persist_fail = False  # True keeps the stored peer record until an erase retry succeeds.
         self.meter_mode = "normal"  # The meter fixture: normal, unavailable, stale, zero, or welded.
-        self.deferred = []  # Pending owner commands as [due time, name, on, seconds]; a 202 answer left them running.
+        self.deferred = []  # Pending owner commands as [due time, name, on, seconds, trip generation]; a 202 answer left them running.
         self.relay = False  # The relay level.
         self.usb1 = False  # The USB1 level.
         self.relay_last = False  # The stored relay_last record.
@@ -1674,7 +1674,7 @@ class PowerMock(CoreMock):
                 self.protect_persist_ok = False
                 self.trip_record = None
                 self.link_peer(now)
-                t.update(state="linked", persist_ok=False, error="Touch peer not saved")
+                t.update(state="linked")
         elif name == "alerts":
             self.meter_mode = "welded"
             self.alerts = ["welded_relay"]
@@ -1721,10 +1721,13 @@ class PowerMock(CoreMock):
             setattr(self, k, v)
 
     def link_peer(self, now: float) -> None:
-        """Gives the fake Touch link a peer, a channel, and a stored record."""
+        """Installs the peer now. A failed save leaves the previous boot record intact."""
         t = self.touch
-        t.update(peer=PWR_PEER, stored_peer=PWR_PEER, channel=6, wifi_channel=6 if self.wifi["connected"] else None, state="hello",
-                 link_at=now + 1.0, conflict=False, error="", persist_ok=True)
+        t.update(peer=PWR_PEER, channel=6, wifi_channel=6 if self.wifi["connected"] else None, state="hello",
+                 link_at=now + 1.0, conflict=False, error="Touch peer not saved" if self.persist_fail else "",
+                 persist_ok=not self.persist_fail)
+        if not self.persist_fail:
+            t["stored_peer"] = PWR_PEER
 
     # ----- outputs, countdown, protection -----
 
@@ -1816,7 +1819,7 @@ class PowerMock(CoreMock):
 
     def meter(self, now: float) -> dict:
         """Returns the meter object of the fixture, rounded like the wire: scale 10 V, 1000 A, 10 W, 10 Hz, 10 age. Energy is the
-        live total in kWh, or null while the stored record is unreadable."""
+        live total in kWh, or null while the meter is unavailable or the stored record is unreadable."""
         mode = self.meter_mode
         if mode == "unavailable":
             vals = dict(valid=False, age_s=None, voltage_v=None, current_a=None, power_w=None, frequency_hz=None)
@@ -1832,7 +1835,7 @@ class PowerMock(CoreMock):
             vals = dict(valid=True, age_s=0.4, voltage_v=230.2, current_a=watts / 230.2, power_w=watts, frequency_hz=50.01)
         return {"valid": vals["valid"], "age_s": pwr_num(vals["age_s"], 10), "voltage_v": pwr_num(vals["voltage_v"], 10),
                 "current_a": pwr_num(vals["current_a"], 1000), "power_w": pwr_num(vals["power_w"], 10),
-                "energy_kwh": pwr_num(self.energy_ram_mwh / 1e6, 1e6) if self.energy_valid else None,
+                "energy_kwh": pwr_num(self.energy_ram_mwh / 1e6, 1e6) if self.energy_valid and mode != "unavailable" else None,
                 "frequency_hz": pwr_num(vals["frequency_hz"], 10)}
 
     def touch_doc(self, now: float) -> dict:
@@ -1910,8 +1913,9 @@ class PowerMock(CoreMock):
             if not self.protect_persist_ok:
                 self.trip_record = dict(self.trip_info) if self.lockout else None  # The lockout record follows the lockout.
                 self.protect_persist_ok = True
-            if self.touch["error"] == "Touch peer not saved":
-                self.touch.update(persist_ok=True, error="")
+            t = self.touch  # Retry the current record or erase, never a superseded peer.
+            if not t["persist_ok"] and (t["peer"] or not self.unbind_persist_fail):
+                t.update(stored_peer=t["peer"], persist_ok=True, error="")
 
     def true_power_w(self, now: float) -> float:
         """Returns the power that the fake chip pulses count in watts: the fixture load, even when the UART readings are unavailable."""
@@ -1924,6 +1928,8 @@ class PowerMock(CoreMock):
         write works. The 60 s and 30 min intervals of the firmware are not modeled. A failed write keeps the old boot value."""
         dt = max(0.0, now - self.energy_at)
         self.energy_at = now
+        if self.meter_mode == "unavailable":
+            return  # Recovery starts at a new counter baseline.
         self.energy_ram_mwh += self.true_power_w(now) * dt / 3.6
         if self.energy_valid and not self.persist_fail and self.energy_ram_mwh - self.energy_mwh >= 10000.0:
             self.energy_mwh = self.energy_ram_mwh
@@ -1985,8 +1991,6 @@ class PowerMock(CoreMock):
             if self.pair_after and now >= t["bind_at"] + self.pair_after:
                 self.link_peer(now)
                 t["channel"] = t["wifi_channel"] if self.wifi["connected"] and t["wifi_channel"] else 6
-                if self.persist_fail:
-                    t.update(persist_ok=False, error="Touch peer not saved")
                 self.event("info", "Touch bound")
             elif now >= t["bind_until"]:
                 t.update(state="hello" if t["peer"] else "disabled")
@@ -2206,7 +2210,7 @@ class PowerMock(CoreMock):
         """Unbinds the Touch at runtime. A failed record erase keeps the stored peer, so a restart brings it back; it answers 503."""
         t = self.touch
         t.update(state="disabled", peer=None, channel=None, conflict=False, lost_age=None, bind_until=0.0, error="")
-        if self.unbind_persist_fail and t["stored_peer"]:
+        if (self.unbind_persist_fail or self.persist_fail) and t["stored_peer"]:
             t.update(persist_ok=False, error=PWR_TOUCH_ERASE_ERROR)
             self.event("warn", "Touch unbound; the stored record was not erased")
             raise MockHttpError(503, PWR_ERASE_TEXT)

@@ -772,6 +772,7 @@ The energy value follows one rule: every client reports the one live total.
   confirmation still open, gap G16). The first read after every meter init, including a recovery after a
   silent chip, only sets a new baseline and adds nothing. A step of the counter backward by 2^23 or more
   (the chip subtracts reverse or noise pulses with Pmode 00) adds nothing and moves the baseline.
+- During startup or recovery, the value is null until the meter initializes and enables counting.
 - The energy formula assumes HFConst 0x1000, the chip default. The meter reads register 0x02 at each init.
   Another value turns energy counting off and logs an error; the meter and protection stay in service and
   `energy_kwh` is null.
@@ -782,8 +783,8 @@ The energy value follows one rule: every client reports the one live total.
   write happens before an OTA reboot.
 - An explicit reset zeroes the live value at once. A failed reset keeps reporting `persist_failed` and
   retries the zero record.
-- A failed write keeps the old reported value and retries on a later check. Flash attempts are
-  limited to at most one per minute.
+- A failed checkpoint write keeps the previous stored value and retries on a later check. Clients still
+  see the live total. Flash attempts are limited to at most one per minute.
 
 ## Relay persistence
 
