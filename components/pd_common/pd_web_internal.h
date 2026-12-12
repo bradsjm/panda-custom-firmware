@@ -37,8 +37,9 @@ esp_err_t pd_web_send_error(httpd_req_t *req, const char *status, const char *me
 esp_err_t pd_web_send_json_owned(httpd_req_t *req, const char *status, char *json);
 /** Builds the state document used by GET /api/state and the state WebSocket message. The caller frees it. */
 char *pd_web_state_json(bool with_type);
-/** Builds the log document used by GET /api/log and the log WebSocket message. The caller frees it. */
-char *pd_web_log_json(bool with_type, bool full, uint32_t since, uint32_t *seq);
+/** Builds a full log or delta. With a full log, delta_out optionally receives the pending delta
+ * from the same snapshot, or NULL if none. The caller frees both documents. */
+char *pd_web_log_json(bool with_type, bool full, uint32_t since, uint32_t *seq, char **delta_out);
 /** Returns true while an OTA upload runs. Atomic read of the upload flag for the push timer. */
 bool pd_web_ota_flag(void);
 /** Handles a frame sent by a WebSocket client. The protocol is server to client only. */

@@ -405,22 +405,11 @@ static void ws_drop_failed(int fd)
     shutdown(fd, SHUT_RDWR);
 }
 
-/** Sends one document to every tracked client and drops clients with send errors. */
-static void ws_broadcast(const char *json)
+/** Sends a document to native sockets in a client list copied by the HTTP server task. */
+static void ws_send_native(const int *fds, size_t count, const char *json)
 {
-    /* Copy of the client list used without the lock. */
-    int fds[PD_WEB_WS_MAX];
-    /* Number of clients in the copy. */
-    size_t count = 0;
     /* Loop index over the copy. */
     size_t i;
-
-    if (s_ws_lock == NULL || xSemaphoreTake(s_ws_lock, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
-    count = s_ws_count;
-    memcpy(fds, s_ws_fds, sizeof(fds[0]) * count);
-    xSemaphoreGive(s_ws_lock);
 
     for (i = 0; i < count; i++) {
         if (ws_is_legacy(fds[i])) {
@@ -437,11 +426,29 @@ static void ws_broadcast(const char *json)
     }
 }
 
+/** Sends one document to every tracked client and drops clients with send errors. */
+static void ws_broadcast(const char *json)
+{
+    /* Copy of the client list used without the lock. */
+    int fds[PD_WEB_WS_MAX];
+    /* Number of clients in the copy. */
+    size_t count = 0;
+
+    if (s_ws_lock == NULL || xSemaphoreTake(s_ws_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    count = s_ws_count;
+    memcpy(fds, s_ws_fds, sizeof(fds[0]) * count);
+    xSemaphoreGive(s_ws_lock);
+
+    ws_send_native(fds, count, json);
+}
+
 /**
  * Reconciles the tracked clients with the sockets the server reports as WebSocket.
  * Sends the first state and the full log to a newly connected client.
  */
-static void ws_scan_clients(httpd_handle_t server)
+static void ws_scan_clients(httpd_handle_t server, bool had_native)
 {
     /* Socket numbers of every client the server holds. */
     int clients[PD_WEB_HTTPD_SOCKETS];
@@ -559,16 +566,33 @@ static void ws_scan_clients(httpd_handle_t server)
         }
     }
     if (need_native) {
+        /* Shared snapshot boundary for the greeting and any pending events. */
+        uint32_t seq = 0;
+        /* Pending events for the native clients retained by the scan. */
+        char *delta = NULL;
+
         state_json = pd_web_state_json(true);
-        log_json = pd_web_log_json(true, true, 0, NULL);
+        log_json = pd_web_log_json(true, true, s_last_log_seq, &seq, had_native ? &delta : NULL);
         if (state_json == NULL) {
             ESP_LOGW(TAG, "cannot build the first state message");
         }
         if (log_json == NULL) {
             ESP_LOGW(TAG, "cannot build the first log message");
+        } else {
+            if (delta != NULL) {
+                /* New clients occupy the tail of next, even after overflow eviction. */
+                ws_send_native(next, next_count - fresh_count, delta);
+                free(delta);
+            }
+            s_last_log_seq = seq;
         }
     }
     for (i = 0; i < fresh_count; i++) {
+        if (log_json == NULL && !ws_is_legacy(fresh[i])) {
+            /* Retry the greeting next scan before including this client in regular deltas. */
+            ws_remove_client(fresh[i]);
+            continue;
+        }
         /* The fd may have closed and been reused by a plain HTTP client since the scan. */
         if (httpd_ws_get_fd_info(server, fresh[i]) != HTTPD_WS_CLIENT_WEBSOCKET) {
             ws_remove_client(fresh[i]);
@@ -706,7 +730,7 @@ static void web_push_work(void *arg)
     version = pd_state_version();
     had_clients = ws_has_clients();
     has_native = ws_has_native();
-    ws_scan_clients(s_ws_server);
+    ws_scan_clients(s_ws_server, has_native);
 #ifdef PD_FAMILY_HEATER
     if (now_us - s_legacy_push_us >= 1000000) {
         ws_push_legacy(s_ws_server);
@@ -716,7 +740,6 @@ static void web_push_work(void *arg)
     if (!had_clients || !has_native) {
         s_push_version = version;
         s_push_last_periodic_us = now_us;
-        s_last_log_seq = pd_log_seq();
     } else {
         periodic = (now_us - s_push_last_periodic_us) >= PD_WEB_STATE_REFRESH_US;
         changed = (version != s_push_version);
@@ -739,7 +762,7 @@ static void web_push_work(void *arg)
             uint32_t sent_seq = 0;
 
             /* Log document with only the new events. */
-            json = pd_web_log_json(true, false, s_last_log_seq, &sent_seq);
+            json = pd_web_log_json(true, false, s_last_log_seq, &sent_seq, NULL);
             if (json != NULL) {
                 ws_broadcast(json);
                 free(json);
@@ -849,7 +872,7 @@ void pd_web_ws_log_cleared(void)
     /* Sequence number of the cleared log, taken from the same snapshot as the document. */
     uint32_t cleared_seq = 0;
     /* Full log after the clear. Its lower sequence number tells every open client to drop its old events. */
-    char *cleared = pd_web_log_json(true, true, 0, &cleared_seq);
+    char *cleared = pd_web_log_json(true, true, 0, &cleared_seq, NULL);
 
     if (cleared != NULL) {
         ws_broadcast(cleared);
