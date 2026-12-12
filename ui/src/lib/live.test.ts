@@ -188,6 +188,22 @@ test('a slow poll reply does not replace WebSocket state', async () => {
   expect(deviceState.value.marker).toBe('ws-new');
 });
 
+test('the newest successful log read wins in either response order, including after a clear', async () => {
+  const { loadLog } = await import('../api/http');
+  for (const order of [[0, 1], [1, 0]]) {
+    const responses = [Promise.withResolvers(), Promise.withResolvers()];
+    let next = 0;
+    globalThis.fetch = () => responses[next++].promise;
+    const pending = [loadLog(), loadLog()];
+    const docs = [{ seq: 8, events: [{}] }, { seq: 0, events: [] }];
+    for (const i of order) {
+      responses[i].resolve(Response.json(docs[i]));
+      await pending[i];
+    }
+    expect(log.value).toEqual({ seq: 0, ev: [] });
+  }
+});
+
 test('a failed poll and stale log read cannot undo a live reconnect and log clear', async () => {
   const state = Promise.withResolvers();
   const history = Promise.withResolvers();

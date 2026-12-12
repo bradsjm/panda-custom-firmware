@@ -7,7 +7,7 @@ import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lang, setLang, t } from '../i18n';
 import { devSection, deviceCfg, deviceState, family, info, log, scheme, setScheme, setupStep, sysDarkMode } from '../store';
-import { cmd, loadCfg, saveCfg } from '../api/http';
+import { cmd, commitLog, loadCfg, saveCfg } from '../api/http';
 import {
   chevronRight, globe, history, lightbulb, palette, pencil, rotateCcw, router, sun, tag, trash2, triangleAlert, wifi, wifiOff,
 } from '../icons';
@@ -212,7 +212,7 @@ export function Device(): JSX.Element | null {
     const before = log.peek(); /**< A clear and new events can arrive before the command reply. */
     try {
       await cmd('log_clear');
-      if (log.peek() === before) log.value = { seq: 0, ev: [] };
+      if (log.peek() === before) commitLog({ seq: 0, ev: [] });
     } catch (e) {
       toast((e as Error).message);
     }

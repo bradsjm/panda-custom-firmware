@@ -119,10 +119,21 @@ export async function saveCfg(patch: SettingsPatch): Promise<SaveAnswer> {
 export async function loadInfo(): Promise<void> {
   info.value = await get<Info>('/api/info');
 }
+/* Orders HTTP requests at start and socket messages and local clears on arrival. */
+let logOrder = 0;
+/* Last successful update. A failed or slow request does not block earlier results. */
+let logShown = 0;
+
+/* Commits a log update only if nothing newer won, even when a clear reused the sequence. */
+export function commitLog(next: typeof log.value, order = ++logOrder): void {
+  if (order <= logShown) return;
+  logShown = order;
+  log.value = next;
+}
+
 /* Loads the whole event log. */
 export async function loadLog(): Promise<void> {
-  const before = log.peek(); /**< Pushes and clears replace the object even when the sequence repeats. */
+  const order = ++logOrder; /**< Position of this request among all log updates. */
   const j = await get<LogDocument>('/api/log'); /**< Full log at the time of the request. */
-  if (log.peek() !== before) return;
-  log.value = { seq: j.seq, ev: j.events || [] };
+  commitLog({ seq: j.seq, ev: j.events || [] }, order);
 }

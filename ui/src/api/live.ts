@@ -3,7 +3,7 @@
 /* Live connection: WebSocket with backoff, polling while it is down. */
 import { log, logAdd, reach } from '../store';
 import type { DeviceState, LogEvent } from './types';
-import { commitState, loadCfg, loadInfo, loadLog, loadState } from './http';
+import { commitLog, commitState, loadCfg, loadInfo, loadLog, loadState } from './http';
 
 /* Tracks the socket, retry count, poll timer and pending state read, first log, last activity and watchdog. */
 const LIVE = { ws: null as WebSocket | null, tries: 0, poll: 0, reading: false, fresh: false, seen: 0, watching: false };
@@ -24,7 +24,7 @@ function takeLog(m: { seq: number; events?: LogEvent[] }): void {
     LIVE.fresh = false;
   } else ev = [...log.value.ev, ...add!];
   if (ev.length > 64) ev = ev.slice(ev.length - 64);
-  log.value = { seq: m.seq, ev };
+  commitLog({ seq: m.seq, ev });
   logAdd.value = { n: (logAdd.value?.n ?? 0) + 1, add };
 }
 
