@@ -1521,6 +1521,8 @@ class CoreMock:
         now = self.now()
         if self.safe_mode and name not in ("restart", "boot_inactive"):
             raise MockHttpError(400, "not available in safe mode")
+        if name in ("restart", "boot_inactive", "factory_reset") and (self.ota or now < self.down_until):
+            raise MockHttpError(409, "a firmware update or restart is in progress")
         if name in ("restart", "boot_inactive"):
             self.event("info", "Restart" if name == "restart" else "Boot slot set to app1")
             self.restart()
@@ -1536,8 +1538,6 @@ class CoreMock:
                 self.event("info", f"Joining {self.cfg['wifi']['ssid']} (retry)")
             return 200, {"ok": True}
         if name == "factory_reset":
-            if self.ota:
-                raise MockHttpError(409, "cannot erase the settings: ESP_ERR_NOT_ALLOWED")
             self.cfg = self.defaults(True)
             self.ap_clients = 1
             self.event("info", "Factory reset requested")
@@ -1625,8 +1625,7 @@ class PowerMock(CoreMock):
         self.touch = {"state": "disabled", "peer": None, "stored_peer": None, "channel": None, "wifi_channel": 6, "conflict": False,
                       "persist_ok": True, "error": "", "bind_at": 0.0, "bind_until": 0.0, "link_at": 0.0, "lost_age": None,
                       "http_at": None, "http_ip": None}  # Touch link; http_at and http_ip are the last HTTP contact and the learned client address, or None.
-        self.touch_limits_seen = False  # True once the fake Touch has linked since boot and sent its cmd 3 limits; RAM only, like the firmware.
-        self.touch_limits = copy.deepcopy(PWR_TOUCH_LIMITS)  # The RAM cmd 3 limits of this fake device, changed by Touch cmd 3.
+        self.touch_limits = {}  # Each limit stays unknown until its own cmd 3 arrives.
         self.touch_http_poll = False  # True makes the fake Touch send its HTTP poll every PWR_TOUCH_HTTP_EVERY s (touch-http fixture).
         self.history = []  # The power history ring, oldest first: power_w of a valid meter reading, else None. RAM only, like the firmware.
         self.history_at = self.t0 + 1.0  # The time of the next history entry: one entry per second after the boot.
@@ -1870,7 +1869,7 @@ class PowerMock(CoreMock):
                 "countdown": self.countdown_name(), "countdown_ctl": self.cd["control"],
                 "countdown_ticking": self.countdown_ticking(), "countdown_left_s": self.cd["left"],
                 "meter": self.meter(now), "touch": touch,
-                "touch_limits": {k: dict(v) if self.touch_limits_seen else None for k, v in self.touch_limits.items()},
+                "touch_limits": {k: self.touch_limits.get(k) for k in PWR_TOUCH_LIMITS},
                 "protect": {"lockout": self.lockout, "trip": trip, "alerts": list(self.alerts), "persist_ok": self.protect_persist_ok,
                             "profile": {"peak_w": pwr_num(pr["peak_w"], 10), "above_limit_s": pwr_num(pr["above_limit_s"], 10),
                                         "above_sustained_min": pwr_num(pr["above_sustained_min"], 100),
@@ -1987,7 +1986,8 @@ class PowerMock(CoreMock):
         if t["state"] == "hello" and now >= t["link_at"]:
             t["state"] = "linked"
         if t["peer"] and t["state"] in ("linked", "lost"):
-            self.touch_limits_seen = True  # A linked Touch sends its cmd 3 limits within seconds; a lost link was linked before.
+            for key, limit in PWR_TOUCH_LIMITS.items():  # A paired fixture sends both limits unless already supplied.
+                self.touch_limits.setdefault(key, limit)
 
     def touch_http(self, now: float, ip: str) -> None:
         """Records one HTTP contact of the Touch from the learned client address. It changes no ESP-NOW state, no last_rx_s,
@@ -2006,26 +2006,25 @@ class PowerMock(CoreMock):
         if result != 0:
             return result
         buf = pwr_aa_http_buffer(raw)  # Body plus the zeroed stock backing bytes.
+        if self.ota and (cmd != 2 or buf[3] <= 4):
+            return -1  # Ignore unknown selectors, but refuse every mutation during an update.
         if cmd == 2:
             sel, val = buf[3], buf[4]
             if sel == 0:
-                if self.ota or (self.lockout and val == 1):
-                    return -1  # The OTA gate and the trip lockout are the only refusals.
+                if self.lockout and val == 1:
+                    return -1
                 self.set_relay(bool(val), follow=False)  # A Touch relay write never mirrors to USB1.
             elif sel == 1:
                 self.cfg["pwr"]["auto_off"] = bool(val)
             elif sel == 2:
                 self.set_countdown(val)
             elif sel == 3:
-                if self.ota:
-                    return -1
                 self.usb1 = bool(val)
             elif sel == 4:
                 self.cfg["pwr"]["usb1_follow"] = bool(val)
         elif cmd == 3:
             key = "bed" if buf[3] == 0 else "nozzle"  # Limit index 0 or 1.
             self.touch_limits[key] = {"c": buf[4] >> 1, "on": bool(buf[4] & 1)}
-            self.touch_limits_seen = True
         elif cmd == 4:
             self.set_duration(int.from_bytes(buf[3:7], "little"))
         elif cmd == 5:
@@ -2035,10 +2034,10 @@ class PowerMock(CoreMock):
             record = buf[3:3 + 103]  # SSID 33 bytes, password 65 bytes, five ignored bytes.
             ssid = record[:33].split(b"\0", 1)[0]
             password = record[33:98].split(b"\0", 1)[0]
-            if ssid and password:
+            if not self.cfg["wifi"]["ssid"] and 0 < len(ssid) < 33 and 0 < len(password) < 65:
                 self.cfg["wifi"]["ssid"] = ssid.decode("utf-8", "replace")
                 self.cfg["wifi"]["password"] = password.decode("utf-8", "replace")
-                self.event("info", "Touch replaced the station credentials (not saved)")
+                self.event("info", "Touch supplied the station credentials")
         self.touch["http_ip"] = ip  # The owner accepted the action: the address is learned now.
         self.touch_http(self.now(), ip)
         return 0
@@ -2058,8 +2057,8 @@ class PowerMock(CoreMock):
         payload[42] = self.cd["control"]
         payload[43] = 1 if self.usb1 else 0
         payload[44] = 1 if p["usb1_follow"] else 0
-        bed = self.touch_limits["bed"] if self.touch_limits_seen else {"c": 0, "on": False}  # RAM limits, zero before cmd 3.
-        nozzle = self.touch_limits["nozzle"] if self.touch_limits_seen else {"c": 0, "on": False}
+        bed = self.touch_limits.get("bed", {"c": 0, "on": False})  # Unseen limits encode as zero.
+        nozzle = self.touch_limits.get("nozzle", {"c": 0, "on": False})
         payload[48] = ((bed["c"] & 0x7F) << 1) | (1 if bed["on"] else 0)
         payload[49] = ((nozzle["c"] & 0x7F) << 1) | (1 if nozzle["on"] else 0)
         struct.pack_into("<I", payload, 52, int(p["countdown_s"]))
@@ -2229,8 +2228,7 @@ class PowerMock(CoreMock):
         t = self.touch
         t.update(peer=t["stored_peer"], conflict=False, error="", persist_ok=True, lost_age=None, bind_until=0.0,
                  http_at=None, http_ip=None)  # The learned HTTP address is boot-local, like the firmware state.
-        self.touch_limits_seen = False  # The limits are RAM only; the Touch sends them again after it links.
-        self.touch_limits = copy.deepcopy(PWR_TOUCH_LIMITS)  # The RAM limit bytes return to the fake fixture values.
+        self.touch_limits.clear()  # The limits are RAM only; the Touch sends them again after it links.
         self.history = []  # The history ring is RAM only: it starts empty with the boot after the restart.
         self.history_at = self.down_until + 1.0
         if t["peer"]:
@@ -2360,6 +2358,7 @@ class HeaterMock(CoreMock):
     def apply_breath(self, name: str) -> None:
         """Puts the device into one --breath-scenario fixture."""
         op, reason, inhibit, mode, x = HEATER_SCENARIOS[name]
+        self.ota = op == "update"
         self.h = {"op": op, "reason": reason, "inhibit": inhibit, "mode": mode, "selected": "auto" if mode == "off" else mode,
                   "fault": reason if op == "fault" else None, "x": x}
         self.p = {"link": "live", "relay": "follow", "relay_ip": "192.168.1.50", "relay_rev": 4, "phase": "printing", "bed": 71.5,
@@ -2529,8 +2528,8 @@ class HeaterMock(CoreMock):
         """Returns one GET /api/heater/history page: points after the cursor, at most limit (1 to 120)."""
         pts = [p for p in self.ring if after is None or p["s"] > after][:limit]
         first = self.ring[0]["s"] if self.ring else 0
-        return {"boot_id": self.boot_id, "interval_s": 1, "next": pts[-1]["s"] if pts else (after or self.hseq),
-                "lost": self.lost or (after is not None and after < first - 1), "points": pts}
+        return {"boot_id": self.boot_id, "interval_s": 1, "next": pts[-1]["s"] if pts else (after or 0),
+                "lost": self.lost or (after is not None and 0 < after < first - 1), "points": pts}
 
     def info(self) -> dict:
         """Returns the /api/info document of the heater firmware."""
@@ -2777,12 +2776,12 @@ class Handler(BaseHTTPRequestHandler):
                 if m.FAMILY == "heater":
                     if u.path == "/api/heater/history":
                         q = parse_qs(u.query, keep_blank_values=True)  # Empty values are not defaults.
-                        try:
-                            after = int(q["after"][0]) if "after" in q else None
-                            limit = int(q.get("limit", ["120"])[0])
-                        except ValueError:
+                        cursor = q.get("after", ["0"])[0]  # Unsigned sequence, starting at zero.
+                        size = q.get("limit", ["120"])[0]  # The maximum page size is the default.
+                        if not all(s.isascii() and s.isdecimal() and len(s) <= 10 for s in (cursor, size)):
                             return self.send_json(400, {"ok": False, "error": "after and limit must be whole numbers"})
-                        if after is not None and not 0 <= after <= 0xFFFFFFFF:
+                        after, limit = int(cursor), int(size)  # Validated decimal parameters.
+                        if after > 0xFFFFFFFF:
                             return self.send_json(400, {"ok": False, "error": "invalid history cursor"})
                         if not 1 <= limit <= 120:
                             return self.send_json(400, {"ok": False, "error": "limit must be from 1 to 120"})
@@ -2972,6 +2971,8 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 if mock_now() < MOCK.down_until:
                     return self.send_json(409, {"ok": False, "error": "restart pending"})
+                if isinstance(MOCK, CoreMock) and MOCK.ota:
+                    return self.send_json(400, {"ok": False, "error": "a firmware update is running"})
                 MOCK.version, MOCK.build = "1.0.1", f"20261101-{random.randint(2, 99)}"
                 MOCK.event("info", f"Firmware update written, {len(data)} bytes")
                 MOCK.down_until = mock_now() + 5
