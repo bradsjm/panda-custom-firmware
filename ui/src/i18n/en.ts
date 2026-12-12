@@ -11,6 +11,8 @@ export const en = {
   to_dark: 'Switch to dark appearance',
   setup_leave: 'Leave the setup wizard',
   loading: 'Connecting to the device…',
+  /* The first request failed and the device data is still missing. */
+  boot_retry: 'Can\'t load device data. Retrying…',
   step_of: 'Step {0} of {1}',
   now: 'Now',
   change: 'Change',

@@ -386,7 +386,7 @@ export function Heater(): JSX.Element | null {
       {/* The filter gauge; Settings holds the filter life and the usage reset. */}
       <section class="hgrp">
         <div class="panel">
-          <a class="row hfrow" href="#device" onClick={e => linkDevSection(e, 'grpHFil')}>
+          <a class="row hfrow" id="hfT" href="#device" onClick={e => linkDevSection(e, 'grpHFil')}>
             <div class="grow">
               <small>{t('hf_title')}</small>
               <b>{F.used_h === null ? t('hf_unknown') : F.due ? t('hf_due_s') : t('hf_left_v', (F.left_h ?? 0).toFixed(0), F.life_h)}</b>
