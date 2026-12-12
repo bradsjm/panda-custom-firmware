@@ -93,9 +93,9 @@ static httpd_handle_t s_server;
 /** True while an OTA upload runs or a successful upload waits for the restart. Atomic: the push timer reads it without a lock. */
 static atomic_bool s_ota_active;
 /** Millisecond time (low 32 bits) when the liveness work item last ran in the HTTP server task. */
-static volatile uint32_t s_live_ran_ms;
+static _Atomic uint32_t s_live_ran_ms;
 /** True after the first liveness work item ran in the HTTP server task. */
-static volatile bool s_live_seen;
+static atomic_bool s_live_seen;
 /** Millisecond time (low 32 bits) when the liveness check started. */
 static uint32_t s_live_start_ms;
 /** True when the liveness check also enforces the 10 minute safe-mode limit. */
@@ -1632,12 +1632,16 @@ static void live_work_fn(void *arg)
     s_live_seen = true;
 }
 
+/** Sample the clock after the heartbeat. A newer heartbeat would otherwise look almost 2^32 ms old. */
+static uint32_t live_age_ms(void)
+{
+    uint32_t last = atomic_load(&s_live_ran_ms); /**< Last probe completion, possibly during the queue call. */
+    return uptime_ms() - last;
+}
+
 bool pd_web_alive(void)
 {
-    /* Age of the last liveness run in milliseconds. */
-    uint32_t age_ms = uptime_ms() - s_live_ran_ms;
-
-    return s_live_seen && age_ms <= 20000u;
+    return atomic_load(&s_live_seen) && live_age_ms() <= 20000u;
 }
 
 /**
@@ -1669,7 +1673,8 @@ static void live_tick(void *arg)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "liveness work was not queued: %s", esp_err_to_name(err));
     }
-    if ((uint32_t)(now_ms - s_live_ran_ms) > PD_WEB_LIVE_LIMIT_MS) {
+    /* Queueing may let the HTTP task run a probe or start an upload before this check. */
+    if (live_age_ms() > PD_WEB_LIVE_LIMIT_MS && pd_restart_reserve()) {
         ESP_LOGE(TAG, "web server task did not run for %u s, restarting", (unsigned)(PD_WEB_LIVE_LIMIT_MS / 1000));
         pd_log_event(PD_LOG_ERROR, "Web server hang detected. Restarting");
         pd_bootguard_mark_hang();
