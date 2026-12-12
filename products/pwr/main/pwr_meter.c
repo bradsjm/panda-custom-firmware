@@ -68,7 +68,7 @@ esp_err_t pwr_meter_open(pwr_meter_t *m)
     memset(m, 0, sizeof(*m));
     pwr_meter_view_init(&m->view);
     pwr_meter_view_init(&m->published);
-    pwr_energy_init(&m->energy, PWR_ENERGY_RUNNING24); /* Stock EMUCON2 0x046D sets EPA_CA: free-running (datasheet EMUCON2 bit 10). */
+    pwr_energy_init(&m->energy, PWR_ENERGY_UNKNOWN); /* The boot total is not live until the chip is verified. */
     pwr_meter_init_reset(&m->init);
     m->phase = PWR_METER_PHASE_IDLE;
     err = uart_driver_install(PWR_METER_UART, METER_RX_BUF, 0, 0, NULL, 0);
@@ -189,12 +189,14 @@ static void log_failure(pwr_meter_t *m, const char *what)
     }
 }
 
-/** Ends a failed init attempt: the meter stays invalid and the retry gets its backoff. */
+/** Stops counting until the chip passes initialization again, keeping the accumulated total. */
 static void init_fail(pwr_meter_t *m, const char *what)
 {
     int64_t now = esp_timer_get_time(); /* Time of the failure. */
 
     log_failure(m, what);
+    m->energy.mode = PWR_ENERGY_UNKNOWN;
+    pwr_meter_publish_energy(m);
     pwr_meter_init_failed(&m->init, now);
     m->phase = PWR_METER_PHASE_IDLE;
     m->step = 0;
@@ -264,6 +266,10 @@ static void init_step(pwr_meter_t *m)
             init_fail(m, "HFConst read");
             return;
         }
+        if (!pwr_coef_valid(&m->coef)) {
+            init_fail(m, "coefficient check (zero value)");
+            return;
+        }
         m->energy.mode = pwr_hfconst_energy_mode(value); /* The energy formula assumes the reset default. */
         if (m->energy.mode != PWR_ENERGY_RUNNING24) {
             ESP_LOGE(TAG, "HFConst is 0x%04x, not 0x%04x: energy counting is off, the meter stays in service", (unsigned)value,
@@ -285,12 +291,9 @@ static void init_step(pwr_meter_t *m)
     }
     m->step = (uint8_t)(s + 1);
     if (m->step >= total) {
-        if (!pwr_coef_valid(&m->coef)) {
-            init_fail(m, "coefficient check (zero value)");
-            return;
-        }
         pwr_meter_init_succeeded(&m->init);
         pwr_energy_rebase(&m->energy); /* The chip reset zeroed the counter: the first read after init is a new baseline. */
+        pwr_meter_publish_energy(m);
         m->fail_log = 0;
         m->phase = PWR_METER_PHASE_POLL;
         m->step = 0;
@@ -308,10 +311,7 @@ static bool finish_cycle(pwr_meter_t *m, int64_t now_us, pwr_sample_t *sample)
     m->published_energy = m->energy; /* The energy total of the same cycle. */
     if (m->cycle_reads == 0) {
         if (++m->dead_cycles >= METER_DEAD_CYCLES) {
-            log_failure(m, "polling (no reply)");
-            pwr_meter_init_failed(&m->init, now_us);
-            m->phase = PWR_METER_PHASE_IDLE;
-            m->step = 0;
+            init_fail(m, "polling (no reply)");
             m->dead_cycles = 0;
             return false;
         }

@@ -404,6 +404,8 @@ pwr_result_t pwr_logic_command(pwr_logic_t *l, const pwr_command_t *cmd, int64_t
     case PWR_CMD_USB1_SET:
         if (l->settings.usb1_follow) {
             res = pwr_result_make(409, PWR_REASON_FOLLOW);
+        } else if (cmd->on && cmd->observed_trip_generation != l->admission_epoch) {
+            res = pwr_result_make(503, PWR_REASON_PRETRIP);
         } else if (l->usb1 != cmd->on) {
             l->usb1 = cmd->on;
             fx->usb1_apply = true;
@@ -565,7 +567,7 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
         }
         break;
     case PWR_TOUCH_ACT_USB1:
-        if (l->ota) {
+        if (l->ota || (action->on && observed_trip_epoch != l->admission_epoch)) {
             result = -1;
             break;
         }
@@ -619,16 +621,14 @@ int pwr_logic_touch_action(pwr_logic_t *l, const pwr_touch_action_t *action, uin
             break;
         }
         if (action->selector == 0) {
+            fx->publish = !l->bed_seen || l->bed_raw != action->value;
+            fx->runtime_save = l->bed_raw != action->value; /* Only changed bed values trigger a checkpoint. */
+            l->bed_raw = action->value;
             l->bed_seen = true;
-            if (l->bed_raw != action->value) {
-                l->bed_raw = action->value;
-                fx->runtime_save = true; /* Bed index 0 saves when the value changed. */
-                fx->publish = true;
-            }
         } else if (action->selector == 1) {
+            fx->publish = !l->nozzle_seen || l->nozzle_raw != action->value;
             l->nozzle_raw = action->value; /* RAM only: the next full checkpoint captures it. */
             l->nozzle_seen = true;
-            fx->publish = true;
         } else {
             result = -1;
         }
@@ -708,10 +708,10 @@ bool pwr_snapshot_visible_changed(const pwr_snapshot_t *prev, const pwr_snapshot
            prev->touch.have_http != next->touch.have_http || prev->persist_ok != next->persist_ok ||
            prev->relay_persist_ok != next->relay_persist_ok || prev->countdown != next->countdown ||
            prev->countdown_left_s != next->countdown_left_s || prev->ota != next->ota ||
-           prev->energy_kwh_valid != next->energy_kwh_valid || prev->voltage_ok != next->voltage_ok ||
-           prev->current_ok != next->current_ok || prev->power_ok != next->power_ok ||
-           prev->frequency_ok != next->frequency_ok || prev->touch.state != next->touch.state ||
-           prev->touch.have_peer != next->touch.have_peer ||
+           prev->energy_counting != next->energy_counting || prev->energy_kwh_valid != next->energy_kwh_valid ||
+           prev->voltage_ok != next->voltage_ok || prev->current_ok != next->current_ok ||
+           prev->power_ok != next->power_ok || prev->frequency_ok != next->frequency_ok ||
+           prev->touch.state != next->touch.state || prev->touch.have_peer != next->touch.have_peer ||
            memcmp(prev->touch.peer, next->touch.peer, sizeof(prev->touch.peer)) != 0 ||
            prev->touch.have_rx != next->touch.have_rx || prev->touch.channel != next->touch.channel ||
            prev->touch.wifi_channel != next->touch.wifi_channel ||
@@ -1022,7 +1022,7 @@ void pwr_snapshot_build(const pwr_logic_t *l, const pwr_protect_t *p, const pwr_
     out->energy_counting = pwr_energy_counting(e);
     out->energy_degraded = e->degraded;
     /* One stock gating rule on the one meter view: the Touch frame and every other client read this projection. */
-    pwr_meter_touch_values(mv, pwr_energy_kwh(e), now_us, out->touch_meter);
+    pwr_meter_touch_values(mv, out->energy_counting ? out->energy_kwh : 0, now_us, out->touch_meter);
 
     out->lockout = l->lockout;
     out->trip_present = l->lockout;

@@ -10,20 +10,24 @@
  * request applies after an earlier command; the owner copies the one settings store before each event and the
  * payload-free duration event reloads the stored duration; a producer waits at most PWR_TRANSPORT_WAIT_MS and the
  * queued command then still applies; an off change writes relay_last before the result is formed and after the GPIO
- * write; the command epoch is the one captured at admission; an output read-back mismatch latches the alert without
+ * write; P7 invalidates earlier native and Touch ON commands; an output read-back mismatch latches the alert without
  * forcing the output off; a failed OTA checkpoint does not block the gate; a decoded Touch energy reset zeroes and
- * publishes the live total before the next poll; the status and snapshot builders read the published meter cycle and
- * send the current station IP on both transports, zero while disconnected; the reply fallback with no owner status is the stock zero frame; and every
- * refusal reason has its own text.
+ * publishes the live total before the next poll; invalid energy reads zero on the Touch. The status and snapshot
+ * builders read the published meter cycle and send the current station IP on both transports, zero while disconnected.
+ * The reply fallback with no owner status is the stock zero frame. Every refusal reason has its own text.
+ * Unbind retires network work and reports the scheduler's erase result.
+ * Both Touch paths publish first and changed limits without flooding state updates on repeated frames.
  *
  * Defects these tests catch: a drain loop that is unbounded or stops early (protection and publication starve), an OTA
  * gate applied before the commands queued before it, a second settings copy in the owner, an event that expires in the
- * ring, a record write after the reply, a dequeue-time epoch, a mismatch that forces the output off, an OTA gate that
- * fails when the checkpoint writes fail, a Touch reset that publishes the old total, a projection wired to the working
- * meter buffers, a status reply that keeps an address after a disconnect, a parsed error page where the stock frame belongs, two refusal
- * reasons that answer the same text, an emergency signalled before its lockout and relay-off records land, a duration
+ * ring, a record write after the reply, a stale USB1 ON after a repeated P7, a mismatch that forces the output off,
+ * an OTA gate that fails when the checkpoint writes fail, a Touch reset that publishes the old total, a projection
+ * wired to the working meter buffers or a disabled accumulator, a status reply that keeps an address after a disconnect,
+ * a parsed error page where the stock frame belongs, two refusal reasons that answer the same text, an emergency
+ * signalled before its lockout and relay-off records land, a duration
  * event during OTA that resets the running countdown and writes the runtime record to flash, and a settings write that
- * flips usb1_follow on without syncing USB1 to the relay.
+ * flips usb1_follow on without syncing USB1 to the relay. Late network results and premature unbind replies can
+ * restore a peer after the caller was told that the erase succeeded.
  *
  * Why no stronger test covers it: the device-only modules (meter, indicator, button, Touch radio) are the only stubs
  * here; every line under test is shipped owner code. This is the deepest host oracle for the owner path. */
@@ -352,6 +356,145 @@ static void owner_touch_rx(void)
     owner_drain();
 }
 
+/* Admit P7 ahead of the command that just entered the ring, even with an existing latch. */
+static void trip_then_drain(void)
+{
+    pwr_event_t ev;
+
+    event_init(&ev, PWR_EVENT_EMERGENCY);
+    CHECK(event_push_emergency(&ev) != 0);
+    owner_drain();
+}
+
+/* Only the owner exercises the priority ring and the USB1 GPIO together. A relay-only epoch gate leaves USB1 on. */
+static void test_owner_usb1_trip_epoch(void)
+{
+    uint8_t frame[16];
+    size_t len = pwr_touch_encode_frame(2, (const uint8_t[]){3, 1}, 2, frame, sizeof(frame));
+
+    for (int touch = 0; touch <= 1; touch++) {
+        owner_fresh();
+        stub_owner_pump = trip_then_drain;
+        for (int trip = 0; trip < 2; trip++) {
+            if (touch) {
+                CHECK(pwr_control_touch_http_frame(frame, len, 1) == -1);
+            } else {
+                pwr_result_t r = pwr_control_command(PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, false);
+                CHECK(r.status == 503 && r.reason == PWR_REASON_PRETRIP);
+            }
+            CHECK(s_l.lockout && stub_pin_level[PWR_PIN_USB1] == USB1_OFF);
+        }
+        stub_owner_pump = owner_drain;
+        if (touch) {
+            CHECK(pwr_control_touch_http_frame(frame, len, 1) == 0);
+        } else {
+            CHECK(pwr_control_command(PWR_CMD_USB1_SET, PWR_SRC_WEB, true, 0, false).status == 200);
+        }
+        CHECK(s_l.lockout && stub_pin_level[PWR_PIN_USB1] == USB1_ON);
+        stub_owner_pump = trip_then_drain;
+        if (touch) {
+            len = pwr_touch_encode_frame(2, (const uint8_t[]){3, 0}, 2, frame, sizeof(frame));
+            CHECK(pwr_control_touch_http_frame(frame, len, 1) == 0);
+        } else {
+            CHECK(pwr_control_command(PWR_CMD_USB1_SET, PWR_SRC_WEB, false, 0, false).status == 200);
+        }
+        CHECK(stub_pin_level[PWR_PIN_USB1] == USB1_OFF);
+    }
+}
+
+/* Only the owner handles both transport effects and the state notification. A zero first value is not a repeat. */
+static void test_owner_limit_publication(void)
+{
+    static const uint8_t values[] = {0, 0, 0x81, 0x81};
+    static const int changes[] = {1, 0, 1, 0};
+    uint8_t frame[16];
+
+    for (int http = 0; http <= 1; http++) {
+        owner_fresh();
+        stub_owner_pump = owner_drain;
+        if (http) {
+            /* A no-op selector learns the address independently of either limit. */
+            size_t len = pwr_touch_encode_frame(2, (const uint8_t[]){5, 1}, 2, frame, sizeof(frame));
+            int before = stub_state_touches;
+            CHECK(pwr_control_touch_http_frame(frame, len, 1) == 0);
+            owner_iteration();
+            CHECK(s_snap.touch.have_http && s_snap.touch.reachable && stub_state_touches == before + 1);
+        }
+        for (int index = 0; index < 2; index++) {
+            for (size_t i = 0; i < sizeof(values); i++) {
+                int before = stub_state_touches;
+                if (http) {
+                    size_t len = pwr_touch_encode_frame(3, (const uint8_t[]){index, values[i]}, 2, frame, sizeof(frame));
+                    CHECK(pwr_control_touch_http_frame(frame, len, 1) == 0);
+                } else {
+                    stub_touch_rx_action.kind = PWR_TOUCH_ACT_LIMIT;
+                    stub_touch_rx_action.selector = index;
+                    stub_touch_rx_action.value = values[i];
+                    owner_touch_rx();
+                }
+                owner_iteration();
+                CHECK(stub_state_touches == before + changes[i]);
+                CHECK(index ? s_snap.nozzle_seen && s_snap.nozzle_raw == values[i]
+                            : s_snap.bed_seen && s_snap.bed_raw == values[i]);
+            }
+        }
+    }
+}
+
+/* Only the owner connects the network completion to the adapter and the peer erase to the command ticket. */
+static void test_owner_unbind(void)
+{
+    size_t len;
+    pwr_result_t res;
+
+    for (int success = 0; success <= 1; success++) {
+        owner_fresh();
+        stub_owner_pump = owner_drain;
+        stub_touch_rx_action.kind = PWR_TOUCH_ACT_RECORD;
+        stub_touch_rx_action.record[0] = 'x';
+        stub_touch_rx_action.record[102] = 1;
+        owner_touch_rx();
+        uint32_t old = stub_record_net.record_generation;
+        CHECK(old != 0);
+        stub_link.have_saved = true;
+        if (success) {
+            CHECK(nvs_set_blob(0, "touch_peer", "old", 3) == ESP_OK);
+        }
+        /* A missing key and a successful erase both retire before the reply. */
+        res = pwr_control_command(PWR_CMD_TOUCH_UNBIND, PWR_SRC_WEB, false, 0, false);
+        CHECK(res.status == 200 && res.reason == PWR_REASON_OK);
+        CHECK(nvs_get_blob(0, "touch_peer", NULL, &len) == ESP_ERR_NVS_NOT_FOUND);
+        stub_record_net.record_done = true;
+        stub_record_net.record_ok = success;
+        owner_iteration();
+        CHECK(stub_record_results == 0);
+        owner_touch_rx();
+        CHECK(stub_record_net.record_generation != old);
+        stub_record_net.record_done = true;
+        owner_iteration();
+        CHECK(stub_record_results == 1);
+    }
+
+    owner_fresh();
+    stub_owner_pump = owner_drain;
+    stub_link.have_saved = true;
+    CHECK(nvs_set_blob(0, "touch_peer", "old", 3) == ESP_OK);
+    stub_fail_peer_erase = true;
+    res = pwr_control_command(PWR_CMD_TOUCH_UNBIND, PWR_SRC_WEB, false, 0, false);
+    CHECK(res.status == 503 && res.reason == PWR_REASON_TOUCH_ERASE_PENDING);
+    owner_iteration();
+    CHECK(!s_snap.touch.persist_ok);
+    stub_fail_peer_erase = false;
+    stub_now_us += US(5) - 1;
+    res = pwr_control_command(PWR_CMD_TOUCH_UNBIND, PWR_SRC_WEB, false, 0, false);
+    CHECK(res.status == 503 && res.reason == PWR_REASON_TOUCH_ERASE_PENDING);
+    CHECK(nvs_get_blob(0, "touch_peer", NULL, &len) == ESP_OK && len == 3);
+    stub_now_us++;
+    owner_iteration();
+    CHECK(s_snap.touch.persist_ok && nvs_get_blob(0, "touch_peer", NULL, &len) == ESP_ERR_NVS_NOT_FOUND);
+    CHECK(pwr_control_command(PWR_CMD_TOUCH_UNBIND, PWR_SRC_WEB, false, 0, false).status == 200);
+}
+
 /* Contract: a decoded Touch energy-reset action zeroes the one live total, publishes it at once, and arms the zero
  * record in the scheduler, so the next cmd-1 status frame reads zero with no poll cycle in between. Defect it catches:
  * a reset that clears only the accumulator (the status keeps the old published total), a publication deferred to a poll
@@ -364,6 +507,7 @@ static void test_owner_touch_energy_reset_publishes_zero(void)
     owner_fresh();
     stub_owner_pump = owner_drain;
     /* A live total of 2.5 kWh and mains readings inside the stock gate, whose last successful poll ended before now. */
+    s_m.energy.mode = PWR_ENERGY_RUNNING24;
     s_m.energy.total_mwh = 2500000;
     s_m.published_energy = s_m.energy;
     pwr_meter_view_store(&s_m.published, PWR_FIELD_VOLTAGE, 230.0, stub_now_us);
@@ -403,7 +547,17 @@ static void test_owner_projection_reads_the_published_meter_cycle(void)
     pwr_meter_view_store(&s_m.published, PWR_FIELD_CURRENT, 2.0, stub_now_us);
     pwr_meter_view_store(&s_m.published, PWR_FIELD_POWER, 460.0, stub_now_us);
     pwr_meter_view_store(&s_m.published, PWR_FIELD_FREQUENCY, 50.0, stub_now_us);
-    s_m.published_energy = s_m.energy; /* The boot total of the record. */
+    /* With valid mains the stored 1.5 kWh still needs a working meter and a readable record. */
+    s_m.energy.mode = pwr_hfconst_energy_mode(0x1001);
+    pwr_meter_publish_energy(&s_m);
+    pwr_control_touch_status(frame, 0x0A000001);
+    CHECK(frame_float(frame, 35) == 0.0f);
+    owner_iteration();
+    int before = stub_state_touches;
+    s_m.energy.mode = pwr_hfconst_energy_mode(0x1000);
+    pwr_meter_publish_energy(&s_m);
+    owner_iteration();
+    CHECK(stub_state_touches == before + 1); /* Counting starts without a new sample. */
     /* The next poll already stored other readings and counted its own energy in the working buffers. */
     pwr_meter_view_store(&s_m.view, PWR_FIELD_VOLTAGE, 100.0, stub_now_us);
     pwr_meter_view_store(&s_m.view, PWR_FIELD_CURRENT, 5.0, stub_now_us);
@@ -417,6 +571,18 @@ static void test_owner_projection_reads_the_published_meter_cycle(void)
     CHECK(s_snap.voltage_v == 230.0 && s_snap.current_a == 2.0 && s_snap.power_w == 460.0 &&
           s_snap.frequency_hz == 50.0);
     CHECK(s_snap.energy_kwh == 1.5);
+
+    /* An unreadable boot record hides even new pulses until a durable reset. */
+    pwr_boot_records_t records = {.energy_state = PWR_REC_ERROR};
+    pwr_persist_init(&s_ps, &records, stub_now_us);
+    pwr_meter_publish_energy(&s_m);
+    pwr_control_touch_status(frame, 0x0A000001);
+    CHECK(frame_float(frame, 35) == 0.0f);
+    CHECK(pwr_control_command(PWR_CMD_ENERGY_RESET, PWR_SRC_WEB, false, 0, false).status == 200);
+    s_m.energy.total_mwh = 500000;
+    pwr_meter_publish_energy(&s_m);
+    pwr_control_touch_status(frame, 0x0A000001);
+    CHECK(frame_float(frame, 35) == 0.5f);
 }
 
 /* Contract: both Touch status replies (ESP-NOW and HTTP) carry the current station IP: the address while connected,
@@ -635,6 +801,9 @@ int main(void)
     RUN(test_owner_command_wait_budget_and_no_expiry);
     RUN(test_owner_off_write_before_result);
     RUN(test_owner_command_keeps_admission_epoch);
+    RUN(test_owner_usb1_trip_epoch);
+    RUN(test_owner_limit_publication);
+    RUN(test_owner_unbind);
     RUN(test_owner_output_mismatch_latches_alert);
     RUN(test_owner_ota_gate_survives_checkpoint_failure);
     RUN(test_owner_touch_energy_reset_publishes_zero);
