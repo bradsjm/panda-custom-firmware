@@ -318,6 +318,8 @@ static void main_output(const pd_light_plan_t *plan, const pd_fx_frame_t *frame,
     uint32_t mul = pct * 255u / 10000u;
     /* True when the frame keeps the physical order. */
     bool direct = plan->kind == PD_PLAN_COLOR_TEST && !pd_product()->ring;
+    /* The bed and nozzle always occupy the same physical sides. */
+    bool reverse = s_cfg.light.reverse && !(plan->profile && plan->profile->fx == PD_FX_DUAL_HEAT);
 
     mul = mul * plan->gain / 255u;
     /* A corrupt profile brightness must not wrap the 8-bit channel math. */
@@ -341,7 +343,7 @@ static void main_output(const pd_light_plan_t *plan, const pd_fx_frame_t *frame,
         /* The index walks the frame for the gamma and brightness pass. */
         for (size_t i = 0; i < lit->count; i++) {
             /* The source pixel of this output position after the reverse flag and the ring wiring. */
-            const pd_rgb_t *in = &frame->px[direct ? i : source_pixel(i, lit->count, s_cfg.light.reverse)];
+            const pd_rgb_t *in = &frame->px[direct ? i : source_pixel(i, lit->count, reverse)];
 
             lit->px[i].r = (uint8_t)(((uint32_t)pd_fx_gamma(in->r) * mul + 127u) / 255u);
             lit->px[i].g = (uint8_t)(((uint32_t)pd_fx_gamma(in->g) * mul + 127u) / 255u);
@@ -356,12 +358,12 @@ static void main_output(const pd_light_plan_t *plan, const pd_fx_frame_t *frame,
 }
 
 /**
- * Renders the logo of this frame from the logo settings into lit. The logo ignores the master
- * power, standby, printer state, and DDP. It is dark while the OTA pattern or the color test runs.
+ * Renders the logo of this frame from the logo settings into lit. Match theme follows the displayed
+ * state. The logo has its own power switch. It is dark while the OTA pattern or the color test runs.
  * It publishes the effect frame for the UI, before gamma and the channel order. The caller applies
  * the shared current limit and writes the strip.
  */
-static void logo_output(const pd_light_cmd_t *cmd, int64_t now_us, pd_fx_frame_t *lit)
+static void logo_output(const pd_light_plan_t *plan, const pd_light_cmd_t *cmd, int64_t now_us, pd_fx_frame_t *lit)
 {
     /* The logo pixel count. */
     size_t n = logo_count();
@@ -389,6 +391,10 @@ static void logo_output(const pd_light_cmd_t *cmd, int64_t now_us, pd_fx_frame_t
         prof.color = s_cfg.light.logo.color;
         prof.brightness = 100;
         prof.speed = pd_fx_effective_speed(s_cfg.light.logo.speed, false, -1);
+        params.ring = false;
+        params.state = plan->state;
+        params.elapsed_ms = plan->elapsed_ms;
+        params.theme = s_cfg.light.state[PD_ST_PRINTING].fx;
         params.count = n;
         params.time_ms = pd_fx_clock_tick(&s_logo_clock, (uint32_t)(now_us / 1000), prof.fx, prof.speed);
         params.progress = -1;
@@ -522,7 +528,7 @@ static void output_frames(const pd_light_plan_t *plan, const pd_fx_frame_t *fram
     pd_fx_frame_t *frames[2] = {&s_main_lit, &s_logo_lit};
 
     main_output(plan, frame, fade_t, &s_main_lit);
-    logo_output(cmd, now_us, &s_logo_lit);
+    logo_output(plan, cmd, now_us, &s_logo_lit);
     pd_fx_limit_many(frames, s_logo_strip != NULL ? 2 : 1, s_cfg.light.current_ma);
     strip_write(s_strip, &s_main_lit, s_tx, &s_tx_count, &s_clear_tail);
     if (s_logo_strip != NULL) {
@@ -592,6 +598,10 @@ static void render_once(int64_t now_us)
         s_fade_active = false;
     }
 
+    params.ring = pd_product()->ring;
+    params.state = out.plan.profile == &s_cfg.light.manual ? PD_ST_PRINTING : out.plan.state;
+    params.elapsed_ms = out.plan.elapsed_ms;
+    params.theme = s_cfg.light.state[PD_ST_PRINTING].fx;
     params.count = s_cfg.light.led_count;
     params.time_ms = (uint32_t)(now_us / 1000);
     params.progress = out.progress;

@@ -136,19 +136,12 @@ static bool live_error(const pd_printer_snapshot_t *snap)
 }
 
 /**
- * Returns true when one heater is heating: its actual temperature and target are known, the target
- * is above the cold point, and the heater is more than the margin below the target.
+ * Dual heat keeps active heaters visible at target. Other profiles return to preparing
+ * inside the control margin to avoid flicker near the set point.
  */
-static bool heater_heating(float actual, float target, float cold)
+static bool show_heater(float actual, float target, float cold, bool dual)
 {
-    return !isnan(actual) && !isnan(target) && target > cold && target - actual > k_heating_margin_c;
-}
-
-/** Returns true when the nozzle or the bed of the snapshot is heating. */
-static bool printer_heating(const pd_printer_snapshot_t *snap)
-{
-    return heater_heating(snap->nozzle, snap->nozzle_target, PD_FX_NOZZLE_COLD_C) ||
-           heater_heating(snap->bed, snap->bed_target, PD_FX_BED_COLD_C);
+    return isfinite(actual) && isfinite(target) && target > cold && (dual || target - actual > k_heating_margin_c);
 }
 
 /**
@@ -168,7 +161,12 @@ static pd_state_id_t resolve_state(const pd_settings_t *cfg, const pd_printer_sn
         return PD_ST_FINISHED;
     }
     if (snap->phase == PD_PHASE_PREPARING) {
-        return printer_heating(snap) ? PD_ST_HEATING : PD_ST_PREPARING;
+        bool dual = cfg->light.state[PD_ST_HEATING].fx == PD_FX_DUAL_HEAT; /**< Keep the ready marker visible. */
+        if (show_heater(snap->nozzle, snap->nozzle_target, PD_FX_NOZZLE_COLD_C, dual) ||
+            show_heater(snap->bed, snap->bed_target, PD_FX_BED_COLD_C, dual)) {
+            return PD_ST_HEATING;
+        }
+        return PD_ST_PREPARING;
     }
     if (snap->phase == PD_PHASE_PRINTING) {
         return PD_ST_PRINTING;
@@ -502,6 +500,11 @@ void pd_light_step(pd_light_model_t *m, const pd_light_inputs_t *in, int64_t now
     out->music_reset = plan.kind == PD_PLAN_MUSIC &&
                        (m->prev.kind != PD_PLAN_MUSIC || in->cfg->light.music.fx != m->prev.music_value.fx);
 
+    if (plan.state != m->prev.state || m->prev.kind == PD_PLAN_NONE) {
+        m->state_start_us = now_us;
+    }
+    int64_t age = (now_us - m->state_start_us) / 1000; /**< State age, independent of brightness and speed edits. */
+    plan.elapsed_ms = age > UINT32_MAX ? UINT32_MAX : (uint32_t)age;
     m->prev.kind = plan.kind;
     m->prev.state = plan.state;
     m->prev.profile = plan.profile;

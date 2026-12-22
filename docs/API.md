@@ -15,7 +15,7 @@ The two products use these values:
 | Item | `status` | `jetpack_v2` |
 |---|---|---|
 | Main string | 25-pixel bar on GPIO5 | 12-pixel ring on GPIO4 |
-| Effects | `static` to `cylon` | `static` to `rainbow_chase`, without `cylon` |
+| Effects | Common effects plus `cylon` | Common effects plus `chase`, `twin_chase`, `rainbow_chase` |
 | Logo light | none | 4 pixels on GPIO5 |
 | Audio | microphone and music | none |
 | Fan input for `speed_fan` | printer report | local PWM on GPIO0 |
@@ -28,7 +28,7 @@ All JSON is UTF-8. Colors are `"#rrggbb"` lowercase. Unknown numbers are `null`.
 ## Settings document
 
 `GET /api/settings`, `POST /api/settings`, and export use this shape. The NVS record uses the same shape but keeps
-only `version` and the fields that differ from the defaults. Loading applies the record onto the defaults.
+only `version` and fields that differ from the storage base. Loading applies the record to that base, not to the current factory preset.
 A `POST` body may contain any subset. Absent fields keep their value.
 An empty string or absent value for `password`, `ap_password`, `access_code`, or `ha.password` keeps the stored value. The exception is `wifi.password`: when `wifi.ssid` changes and `wifi.password` is absent or empty, the stored Wi-Fi password is cleared.
 
@@ -48,13 +48,13 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
     "music":  { "effect": "pulse", "color": "#00b0ff", "palette": "fixed", "brightness": 100, "speed": 50, "sensitivity": 50 },
     "idle_music": false,
     "states": {
-      "idle":      { "effect": "breathing", "color": "#ffffff", "brightness": 25,  "speed": 30, "speed_fan": false, "fill": false, "rest": "#000000" },
-      "preparing": { "effect": "wave",      "color": "#ffb000", "brightness": 70,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
-      "heating":   { "effect": "thermometer", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
-      "printing":  { "effect": "static",    "color": "#ffffff", "brightness": 80,  "speed": 50, "speed_fan": false, "fill": true,  "rest": "#101010" },
-      "paused":    { "effect": "breathing", "color": "#00e5ff", "brightness": 70,  "speed": 40, "speed_fan": false, "fill": false, "rest": "#000000" },
-      "finished":  { "effect": "static",    "color": "#00c853", "brightness": 80,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
-      "error":     { "effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "speed_fan": false, "fill": false, "rest": "#000000" }
+      "idle": {"effect": "lagoon", "color": "#126cef", "brightness": 35, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000"},
+      "preparing": {"effect": "lagoon", "color": "#126cef", "brightness": 70, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000"},
+      "heating": {"effect": "dual_heat", "color": "#35b5ff", "brightness": 70, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000"},
+      "printing": {"effect": "lagoon", "color": "#126cef", "brightness": 80, "speed": 50, "speed_fan": false, "fill": true, "rest": "#000000"},
+      "paused": {"effect": "lagoon", "color": "#126cef", "brightness": 70, "speed": 50, "speed_fan": false, "fill": true, "rest": "#000000"},
+      "finished": {"effect": "lagoon", "color": "#126cef", "brightness": 80, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000"},
+      "error": {"effect": "lagoon", "color": "#126cef", "brightness": 100, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000"}
     }
   }
 }
@@ -66,7 +66,7 @@ The example is the `status` document. A `jetpack_v2` document uses 12 as the def
 A product with a logo light writes this group:
 
 ```json
-"logo": { "power": true, "effect": "static", "color": "#ffffff", "brightness": 50, "speed": 50 }
+"logo": { "power": true, "effect": "match_theme", "color": "#ffffff", "brightness": 50, "speed": 50 }
 ```
 
 `light.logo` is present only when `features.logo` is true. A `logo` group on a product without a logo
@@ -97,7 +97,7 @@ Values and ranges:
 | `source` | `"bambu"`, `"ha"`, `"ddp"`, `"none"` |
 | `light.mode` | `"printer"` while a printer source (`bambu` or `ha`) is set. `"manual"` (UI name Custom color) while `source` is `ddp`. `"manual"` or `"music"` while `source` is `none`. See "Source and mode rules". |
 | `light.brightness` | 0..100 |
-| profile `effect` | A name from `/api/info.effects`. The names are `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `cylon`, `chase`, `twin_chase`, and `rainbow_chase`. Each product accepts only its own list. |
+| profile `effect` | A name from `/api/info.effects`. Both products offer `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `lagoon`, `sunset`, `arcade`, `prism`, and `dual_heat`. See the product table for additional effects. |
 | profile `brightness` | 0..100 |
 | profile `speed` | 1..100. With `speed_fan` true, this is the slowest speed. |
 | profile `speed_fan` | `true`, `false` (default). True: the speed rises with the part-cooling fan. Every profile stores it. The UI shows it for `preparing`, `printing`, and `paused`. `status` uses the printer report. `jetpack_v2` uses the local PWM measurement on GPIO0. |
@@ -108,7 +108,7 @@ Values and ranges:
 | `light.music.speed` | 1..100. How fast the light falls after a sound: about 1.5 s at 1, about 80 ms at 100. |
 | `light.music.sensitivity` | 1..100. Scales the level after automatic gain: ×0.25 at 1, ×1 at 50, ×4 at 100. |
 | `light.logo.power` | `true` (default), `false` |
-| `light.logo.effect` | A name from `/api/info.logo_effects`: `static`, `breathing`, `strobe`, `color_cycle`, `rainbow` |
+| `light.logo.effect` | A name from `/api/info.logo_effects`: `static`, `breathing`, `strobe`, `color_cycle`, `rainbow`, `match_theme`, `sweep`, `reveal` |
 | `light.logo.brightness` | 0..100 |
 | `light.logo.speed` | 1..100 |
 | `light.standby_min` | 0 (off) or 5..240 |
@@ -125,10 +125,24 @@ is `true` or `finish_hold_min` is above 0. The time limit counts from that start
 once, but never starts one. The next job, a live printer error, another light mode, or a restart ends it. While it runs, the
 light does not go to standby. Older firmware ignores `finish_until_next` and uses `finish_hold_min`.
 
-Paused color: the default is cyan `#00e5ff`. Older firmware had amber `#ffb000`. The stored record omits values that equal its
-base, and the base keeps amber for this color. A device that updates with an omitted Paused color thus keeps amber, and
-a new device, `lighting_reset`, and a factory reset use cyan. The UI theme Classic has the new color, so printer lights with
-the older Classic theme show as Custom, and a theme pick asks before it replaces them.
+New devices and lighting resets use Lagoon. Each preset sets seven profiles. Loading an older record keeps
+its profiles, including omitted fields. Before downgrading, change all main and logo effects to names the
+older firmware accepts. An unknown effect can cause older firmware to reject the entire settings record.
+
+`lagoon`, `sunset`, `arcade` and `prism` use fixed palettes. With `fill` enabled, printing and paused show
+job progress when known. Paused uses amber. Finished settles to green after one sweep. Errors pulse red.
+The manual profile uses the printing pattern without progress.
+
+`dual_heat` shows bed progress in blue on the left and nozzle progress in orange on the right, regardless
+of `reverse`. The bar fills from the ends toward the center. The ring fills from the bottom toward the top.
+Each side uses `clamp((actual - 25) / (target - 25), 0, 1)`. A missing reading or a target at or below
+25 °C (bed) or 40 °C (nozzle) leaves that side dark. The center or top lights white only when both
+heaters reach their targets. During preparation, this effect stays visible while either heater has a valid
+reading and active target. Other heating profiles require a gap of more than 5 °C below target.
+
+The logo lights B, I, Q and U in order. `sweep` moves a highlight across the letters. `reveal` lights them
+in sequence. `match_theme` follows the displayed state and uses the printing palette, or Lagoon if the
+printing profile has no theme. Selecting a preset does not change the logo settings.
 
 Music effects: `pulse` makes the whole bar follow the sound. `level` is a level bar with a falling peak pixel.
 `beat` flashes on each beat. `bloom` is a level bar from the center to both ends. `rings` sends a ring from the
@@ -369,7 +383,7 @@ and length equal to the configured LED count. WLED sends frames on UDP port 4048
 | Method and path | Purpose |
 |---|---|
 | `GET /` | The UI, `Content-Encoding: gzip`, served from flash. |
-| `GET /api/info` | `{"product","version","project","build","idf","elf_sha256","mac","chip","running":"app0","safe_mode":false,"inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12},"heap":{"free":46000,"min":18000,"largest":38000},"features":{"audio":true,"logo":false,"ring":false,"diagnostics":false,"light":true,"power":false,"touch":false},"effects":["static","breathing","strobe","wave","marquee","color_cycle","rainbow","temperature","thermometer","cylon"],"logo_effects":[],"logo_count":0}`. `safe_mode` is `true` when the firmware booted into safe mode, see below. `elf_sha256` is the SHA-256 of the running app ELF as 64 lowercase hex digits, the `app_elf_sha256` field of the image app description; it changes with every code change, so `tools/ota.sh` confirms an install with it. `inactive` is `null` when empty or invalid. `heap` reports the free 8-bit heap, its lowest value since boot, and the largest free block, in bytes. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest WebSocket push pass in ms. A pass runs in the HTTP server task and includes the state and log document builds. |
+| `GET /api/info` | `{"product","version","project","build","idf","elf_sha256","mac","chip","running":"app0","safe_mode":false,"inactive":{"label":"app1","project":"panda_status","version":"V2.0.0","valid":true,"is_stock":true},"web":{"ws_clients":1,"ws_send_fails":0,"work_max_ms":12},"heap":{"free":46000,"min":18000,"largest":38000},"features":{"audio":true,"logo":false,"ring":false,"diagnostics":false,"light":true,"power":false,"touch":false},"effects":["static","breathing","strobe","wave","marquee","color_cycle","rainbow","temperature","thermometer","cylon","lagoon","sunset","arcade","prism","dual_heat"],"logo_effects":[],"logo_count":0}`. `safe_mode` is `true` when the firmware booted into safe mode, see below. `elf_sha256` is the SHA-256 of the running app ELF as 64 lowercase hex digits, the `app_elf_sha256` field of the image app description; it changes with every code change, so `tools/ota.sh` confirms an install with it. `inactive` is `null` when empty or invalid. `heap` reports the free 8-bit heap, its lowest value since boot, and the largest free block, in bytes. `web` reports tracked WebSocket clients, failed WebSocket sends since boot, and the longest WebSocket push pass in ms. A pass runs in the HTTP server task and includes the state and log document builds. |
 | `GET /api/state` | State document. |
 | `GET /api/settings` | Settings document without credentials. `?credentials=1` includes them. |
 | `POST /api/settings` | Partial settings document. |

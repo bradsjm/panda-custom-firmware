@@ -72,13 +72,13 @@ DEFAULT_LIGHT = {
     "manual": {"effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
     "music": {"effect": "pulse", "palette": "fixed", "color": "#00b0ff", "brightness": 100, "speed": 50, "sensitivity": 50},
     "states": {
-        "idle": {"effect": "breathing", "color": "#ffffff", "brightness": 25, "speed": 30, "speed_fan": False, "fill": False, "rest": "#000000"},
-        "preparing": {"effect": "wave", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
-        "heating": {"effect": "thermometer", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
-        "printing": {"effect": "static", "color": "#ffffff", "brightness": 80, "speed": 50, "speed_fan": False, "fill": True, "rest": "#101010"},
-        "paused": {"effect": "breathing", "color": "#00e5ff", "brightness": 70, "speed": 40, "speed_fan": False, "fill": False, "rest": "#000000"},
-        "finished": {"effect": "static", "color": "#00c853", "brightness": 80, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
-        "error": {"effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "idle": {"effect": "lagoon", "color": "#126cef", "brightness": 35, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "preparing": {"effect": "lagoon", "color": "#126cef", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "heating": {"effect": "dual_heat", "color": "#35b5ff", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "printing": {"effect": "lagoon", "color": "#126cef", "brightness": 80, "speed": 50, "speed_fan": False, "fill": True, "rest": "#000000"},
+        "paused": {"effect": "lagoon", "color": "#126cef", "brightness": 70, "speed": 50, "speed_fan": False, "fill": True, "rest": "#000000"},
+        "finished": {"effect": "lagoon", "color": "#126cef", "brightness": 80, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "error": {"effect": "lagoon", "color": "#126cef", "brightness": 100, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
     },
 }
 # Light modes from API.md.
@@ -101,7 +101,16 @@ MUSIC_PALS = ("fixed", "beat", "rainbow")
 MUSIC_RANGES = {"brightness": (0, 100), "speed": (1, 100), "sensitivity": (1, 100)}
 # Secret fields per group, replaced by *_set booleans without credentials.
 SECRETS = {"wifi": ["password", "ap_password"], "printer": ["access_code"], "ha": ["password"]}
-# Main-string effects of Panda Status, in wire order.
+# Theme palettes in firmware order.
+PALETTES = {
+    "lagoon": [(18, 108, 239), (0, 230, 221), (135, 255, 206)],
+    "sunset": [(190, 52, 137), (255, 113, 80), (255, 218, 141)],
+    "arcade": [(170, 80, 255), (80, 100, 255), (0, 238, 255)],
+    "prism": [(252, 84, 137), (255, 204, 57), (64, 255, 199), (33, 136, 255), (193, 103, 255)],
+}
+# New effects available on both products.
+THEME_FXS = [*PALETTES, "dual_heat"]
+# Original main-string effects of Panda Status.
 STATUS_FXS = ["static", "breathing", "strobe", "wave", "marquee", "color_cycle", "rainbow", "temperature", "thermometer", "cylon"]
 # The chase effects that only the ring product offers, in wire order after cylon.
 CHASE_FXS = ("chase", "twin_chase", "rainbow_chase")
@@ -110,12 +119,12 @@ PRODUCTS = {
     "status": {"name": "Panda Status", "project": "panda_status_open", "hostname": "pandastatus", "ap_ssid": "PandaStatus-DAF0",
                "ha_id": "panda_status", "led_count": 25,
                "features": {"audio": True, "logo": False, "ring": False, "diagnostics": False, "light": True, "power": False, "touch": False},
-               "effects": STATUS_FXS, "logo_effects": [], "logo_count": 0},
+               "effects": STATUS_FXS + THEME_FXS, "logo_effects": [], "logo_count": 0},
     "jetpack": {"name": "Panda Jetpack", "project": "panda_jetpack_open", "hostname": "pandajetpack", "ap_ssid": "PandaJetpack-DAF0",
                 "ha_id": "panda_jetpack", "led_count": 12,
                 "features": {"audio": False, "logo": True, "ring": True, "diagnostics": True, "light": True, "power": False, "touch": False},
-                "effects": [fx for fx in STATUS_FXS if fx != "cylon"] + list(CHASE_FXS),
-                "logo_effects": ["static", "breathing", "strobe", "color_cycle", "rainbow"], "logo_count": 4},
+                "effects": [fx for fx in STATUS_FXS if fx != "cylon"] + list(CHASE_FXS) + THEME_FXS,
+                "logo_effects": ["static", "breathing", "strobe", "color_cycle", "rainbow", "match_theme", "sweep", "reveal"], "logo_count": 4},
     # The power family has no light members: /api/info carries the core identity and the family flags only (see PowerMock.info()).
     "pwr": {"name": "Panda PWR", "project": "panda_pwr_open", "hostname": "pandapwr", "ap_ssid": "PandaPWR-DAF0",
             "ha_id": "panda_pwr", "led_count": 0,
@@ -138,7 +147,7 @@ def page_path(family: str) -> Path:
 
 
 # Default logo light settings of a product with a logo.
-DEFAULT_LOGO = {"power": True, "effect": "static", "color": "#ffffff", "brightness": 50, "speed": 50}
+DEFAULT_LOGO = {"power": True, "effect": "match_theme", "color": "#ffffff", "brightness": 50, "speed": 50}
 # Logo number fields and their ranges, as the firmware checks them.
 LOGO_RANGES = {"brightness": (0, 100), "speed": (1, 100)}
 # Top-level light number fields and their ranges, as docs/API.md lists them. standby_min also refuses 1 to 4 (see Mock.merge).
@@ -350,11 +359,59 @@ def fx_rate(effect: str, speed: int) -> float:
     return 1000 / period_ms(speed) if effect in CHASE_FXS else rate(speed)
 
 
-def heater_heating(actual, target, cold: float) -> bool:
-    """Returns True when a heater has known readings and is more than 5 deg C under a target above its cold point."""
-    return (actual is not None and target is not None
-            and math.isfinite(actual) and math.isfinite(target)
-            and target > cold and target - actual > 5)
+def heat_fraction(pr: dict, key: str) -> float | None:
+    """Return progress for one live heater with an active target."""
+    actual, target = pr[key], pr[key + "_target"]  # Current and requested temperatures.
+    if (pr["link"] != "live" or actual is None or target is None or not math.isfinite(actual)
+            or not math.isfinite(target) or target <= (25 if key == "bed" else 40)):
+        return None
+    return max(0, min(1, (actual - 25) / (target - 25)))
+
+
+def dual_heat(pr: dict, n: int, ring: bool, x: float) -> list:
+    """Fill from the ends or bottom toward the white ready marker."""
+    sides = (heat_fraction(pr, "bed"), heat_fraction(pr, "nozzle"))  # Independent heater ratios.
+    width = (n - 1) // 2  # Pixels per heater.
+    pixels = [(0, 0, 0)] * n  # Missing channels stay dark.
+    for side, color in enumerate(((53, 181, 255), (255, 135, 51))):
+        if sides[side] is None:
+            continue
+        for i in range(width):
+            remaining = sides[side] * width - i  # Fill at the current pixel.
+            level = max(.25 if not i else 0, min(1, remaining))  # Keep a cold heater visible.
+            edge = 0 if sides[side] == 1 else max(0, 1 - abs(remaining - 1)) * (.54 - .24 * math.cos(x * math.tau))  # Moving tip.
+            pos = (width - i if side else n - width + i) if ring else (n - 1 - i if side else i)  # Logical LED.
+            pixels[pos] = [level * (v + (255 - v) * edge) for v in color]
+    if ring and n % 2 == 0:
+        pixels[n // 2] = (69, 83, 105)
+    if sides == (1, 1):
+        for i in ([0] if ring else range(width, n - width)):
+            pixels[i] = (244, 255, 254)
+    return pixels
+
+
+def theme_pixel(effect: str, state: str, i: int, n: int, x: float, age: float) -> list:
+    """Approximate the palette and state animation on the mock device."""
+    palette = PALETTES[effect]  # Gradient stops.
+    u = i / max(1, n - 1)  # Position on the bar or ring.
+    wave = .5 - .5 * math.cos(math.tau * (x - u * (2 if effect == "arcade" else 1)))  # Moving highlight.
+    if state == "paused":
+        return [v * (.74 - .26 * math.cos(math.tau * x)) for v in (255, 167, 33)]
+    if state == "error":
+        return [v * (.675 + .325 * math.cos(math.tau * x)) for v in (255, 35, 35)]
+    if state == "finished":
+        d = u if PRODUCT["features"]["ring"] else abs(2 * u - 1)  # Distance from the sweep origin.
+        return [v + (w - v) * max(0, 1 - abs(age * 1.1 - d - .15) * 4) for v, w in zip((24, 212, 117), palette[-1])]
+    if state == "idle":
+        u = .5 + .44 * math.sin(x + (0 if PRODUCT["features"]["ring"] else u * 3))
+    stop = (u - x / 7) % 1 * len(palette) if effect == "prism" else u * (len(palette) - 1)  # Gradient position.
+    if effect == "arcade" and state == "printing":
+        stop = i % 3
+    a, b = palette[int(stop)], palette[(int(stop) + 1) % len(palette)]  # Adjacent colors.
+    level = .12 + .88 * wave ** 3 if state in ("preparing", "heating") else .8 + .2 * wave  # Animation intensity.
+    if state == "idle":
+        level = .365 - .145 * math.cos(math.tau * x / 2.5)
+    return [(v + (w - v) * (stop % 1)) * level for v, w in zip(a, b)]
 
 
 def grad_rgb(k: float) -> list:
@@ -455,6 +512,8 @@ class Mock:
         self.build = "20261101-1"  # Running build id.
         self.fx_pos = 0.0  # Effect position: the time integral of the speed rate, so speed changes do not jump.
         self.fx_at = time.monotonic()  # Time of the last effect position update.
+        self.display_state = None  # Last displayed state, including previews.
+        self.state_at = self.fx_at  # Start of the finish animation.
         self.beat_seq = 0  # Fake beat counter for GET /api/audio. It only grows.
         self.logo_pos = 0.0  # Logo effect position: the time integral of the logo speed rate.
         self.logo_at = time.monotonic()  # Time of the last logo effect position update.
@@ -652,7 +711,7 @@ class Mock:
         if self.fixed_phase and phase in ("preparing", "printing", "paused"):
             bed, bed_target = 60.0, 60.0
         elif phase == "preparing":
-            bed, bed_target = 28 + 32 * min(1, ct / 12), 60.0
+            bed, bed_target = 28 + 32 * min(1, ct / 9), 60.0
         elif phase in ("printing", "paused"):
             bed, bed_target = 60.0, 60.0
         else:
@@ -734,15 +793,17 @@ class Mock:
         self.hold_prev = phase
 
     def light_state(self, pr: dict) -> str:
-        """Returns the light state like the firmware: idle with a link that is not live, finished during a finished hold, heating while
-        a preparing heater is more than 5 deg C under its target, else the profile name of the printer phase."""
+        """Keep dual heat visible through readiness."""
         if pr["link"] != "live":
             return "idle"
         if self.hold_at is not None:
             return "finished"
         state = {"preparing": "preparing", "printing": "printing", "paused": "paused", "failed": "error"}.get(pr["phase"], "idle")
-        if state == "preparing" and (heater_heating(pr["nozzle"], pr["nozzle_target"], 40) or heater_heating(pr["bed"], pr["bed_target"], 25)):
-            return "heating"
+        if state == "preparing":
+            dual = self.cfg["light"]["states"]["heating"]["effect"] == "dual_heat"  # Show readiness at target.
+            for key in ("bed", "nozzle"):
+                if heat_fraction(pr, key) is not None and (dual or pr[key + "_target"] - pr[key] > 5):
+                    return "heating"
         return state
 
     def frame(self, pr: dict) -> str:
@@ -781,9 +842,12 @@ class Mock:
         self.fx_pos += (t - self.fx_at) * fx_rate(prof["effect"], eff_speed(prof, pr["fan"] if pr["link"] == "live" else None))
         self.fx_at = t
         x = self.fx_pos
-        pct = pr["progress"] if state == "printing" and pr["progress"] is not None else -1
+        pct = pr["progress"] if pr["link"] == "live" and state in ("printing", "paused") and pr["progress"] is not None else -1
         # The temperature effects draw the same bar from their own heater and ignore the progress fill.
         e = prof["effect"]  # Effect of the selected profile.
+        heat = dual_heat(pr, n, PRODUCT["features"]["ring"], x) if e == "dual_heat" else None  # Both heater readings.
+        if e in PALETTES and prof is L["manual"]:
+            state = "printing"
         bed = e == "thermometer"  # True for the bed source, False for the nozzle source.
         cold, fallback = (25.0, 120.0) if bed else (40.0, 300.0)  # The cold point and fallback top of that heater.
         actual = pr["bed"] if bed else pr["nozzle"]  # The actual temperature of that heater.
@@ -798,7 +862,11 @@ class Mock:
         chase = chase_frame(e, base, x % 1, n) if e in CHASE_FXS else None  # The chase colors, only for a chase effect.
         out = []
         for i in range(n):
-            if chase:
+            if heat:
+                c = heat[i]
+            elif e in PALETTES:
+                c = theme_pixel(e, state, i, n, x, t - self.state_at)
+            elif chase:
                 c = chase[i]
             elif e in ("temperature", "thermometer"):
                 level = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(2 * math.pi * (i / n - x)))  # The wave level of this pixel, 0.25 to 1.
@@ -834,17 +902,17 @@ class Mock:
                 c = [v * max(1 - abs(h - i), math.exp(-3 * d / w)) ** (1 / 2.2) for v in base]
             else:
                 c = base
-            if prof["fill"] and pct >= 0 and e not in ("temperature", "thermometer") and i >= round(n * pct / 100):
-                c = rest
+            if prof["fill"] and pct >= 0 and e not in ("temperature", "thermometer", "dual_heat"):
+                fraction = max(0, min(1, n * pct / 100 - i))  # Partial boundary pixel.
+                c = [v * fraction + w * (1 - fraction) for v, w in zip(c, rest)]
             out.append("".join(f"{max(0, min(255, int(v * k))):02x}" for v in c))
         # The firmware publishes the logical frame before reverse; the status mock keeps its old reversed frame.
-        if L["reverse"] and not PRODUCT["features"]["ring"]:
+        if e != "dual_heat" and L["reverse"] and not PRODUCT["features"]["ring"]:
             out.reverse()
         return "".join(out)
 
     def logo_frame(self) -> str:
-        """Renders the logo frame as hex rrggbb per logo pixel from light.logo, independent of the master power, standby, and the printer.
-        It is dark during the color test. The effects follow the main frame approximations; brightness is the logo brightness alone."""
+        """Render the four letters, including the current printer state in Match theme."""
         g = self.cfg["light"]["logo"]  # The logo settings.
         n = PRODUCT["logo_count"]  # The logo pixel count.
         t = time.monotonic()
@@ -859,7 +927,16 @@ class Mock:
         e = g["effect"]  # The logo effect.
         out = []
         for i in range(n):
-            if e == "breathing":
+            if e == "match_theme":
+                theme = self.cfg["light"]["states"]["printing"]["effect"]  # Custom profiles fall back to Lagoon.
+                c = theme_pixel(theme if theme in PALETTES else "lagoon", self.display_state, i, n, x, t - self.state_at)
+            elif e in ("sweep", "reveal"):
+                pos = x % 1 * 4  # Position in the letter sequence.
+                level = .55 + .45 * max(0, 1 - abs(pos * 1.55 - 1 - i))  # Moving highlight.
+                if e == "reveal":
+                    level = .24 + .76 * max(0, min(1, (pos - .31 * i) * 6)) * min(1, (4 - pos) * 2)
+                c = [v * level for v in base]
+            elif e == "breathing":
                 c = [v * (0.15 + 0.85 * (0.5 - 0.5 * math.cos(2 * math.pi * x))) for v in base]
             elif e == "strobe":
                 c = base if (x * 3) % 1 < 0.5 else [0, 0, 0]
@@ -974,7 +1051,10 @@ class Mock:
         L = self.cfg["light"]
         w = self.cfg["wifi"]
         self.update_hold(pr, now)
-        light = {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": self.hold_at is not None,
+        state = self.preview[0] if self.preview else self.light_state(pr)  # Displayed printer profile.
+        if state != self.display_state:
+            self.display_state, self.state_at = state, now
+        light = {"power": L["power"], "standby": False, "state": state, "finish_hold": self.hold_at is not None,
                  "preview": {"state": self.preview[0], "left_s": math.ceil(self.preview[1] - now)} if self.preview else None,
                  "color_test": now < self.color_test_until, "mic": self.mic(), "stream": self.stream_on(), "frame": self.frame(pr)}  # The light part.
         if not PRODUCT["features"]["audio"]:

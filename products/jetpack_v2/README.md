@@ -22,8 +22,8 @@ Install and return-to-stock steps are in [`install/INSTALL.md`](install/INSTALL.
 | Fan input | GPIO0, input with pull-up, any-edge interrupt. The line is a 200 Hz PWM signal, not inverted, with 3.3 V logic. |
 | Button | GPIO9 BOOT, active low. It is not reachable while the unit is installed. |
 | Audio | None. The firmware has no music mode or music settings. `GET /api/audio` answers 404. |
-| Effects | Main string: `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `chase`, `twin_chase`, and `rainbow_chase`. No `cylon`. |
-| Logo effects | `static`, `breathing`, `strobe`, `color_cycle`, and `rainbow`. |
+| Effects | Main string: `static`, `breathing`, `strobe`, `wave`, `marquee`, `color_cycle`, `rainbow`, `temperature`, `thermometer`, `chase`, `twin_chase`, `rainbow_chase`, `lagoon`, `sunset`, `arcade`, `prism`, and `dual_heat`. No `cylon`. |
+| Logo effects | `static`, `breathing`, `strobe`, `color_cycle`, `rainbow`, `match_theme`, `sweep`, and `reveal`. |
 | Home Assistant | Base topic `panda_jetpack/<id>`. A main light, printer sensors, a `Logo` light, and a `Logo effect speed` number. |
 | Hostname | `pandajetpack`, so `pandajetpack.local`. |
 | Setup hotspot | `PandaJetpack-XXXX`, password `987654321`, address `192.168.254.1`. |

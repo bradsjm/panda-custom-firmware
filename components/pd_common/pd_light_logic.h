@@ -49,6 +49,7 @@ typedef struct {
     pd_state_id_t state;             /**< State reported in the light status. */
     uint8_t brightness;              /**< Profile brightness 0..100. */
     uint8_t gain;                    /**< Extra intensity 0..255 applied after gamma. */
+    uint32_t elapsed_ms;            /**< Time in the displayed state, saturated for one-shot animations. */
     int64_t boot_us;                 /**< Time in microseconds since the boot check started; BOOT only. */
 } pd_light_plan_t;
 
@@ -110,6 +111,7 @@ typedef struct {
     uint32_t prog_gen;             /**< Job generation that the shown progress value belongs to. */
     bool boot_started;             /**< True after the first step, when the boot check clock started. */
     bool boot_skip;                /**< True when the boot check is skipped because the bar booted powered off. */
+    int64_t state_start_us;        /**< Start of the displayed state, including previews. */
     int64_t boot_start_us;         /**< Monotonic time in microseconds of the first step. */
     struct {
         pd_plan_kind_t kind;       /**< Plan kind of the previous step. */

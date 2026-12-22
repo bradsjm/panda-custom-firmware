@@ -557,7 +557,35 @@ static void test_status_coherence(void) {
     CHECK(g_out.plan.state == PD_ST_PRINTING);
 }
 
+// Only the policy can keep the renderer selected through readiness or restart a finish sweep by mistake.
+static void test_theme_states(void) {
+    prec_reset();
+    g_snap.phase = PD_PHASE_PREPARING;
+    g_snap.bed = 59;
+    g_snap.bed_target = 60;
+    run_step(k_now);
+    CHECK(g_out.plan.state == PD_ST_PREPARING);
+    g_cfg.light.state[PD_ST_HEATING].fx = PD_FX_DUAL_HEAT;
+    run_step(k_now + 1);
+    CHECK(g_out.plan.state == PD_ST_HEATING);
+    g_snap.bed = 60;
+    g_snap.nozzle = g_snap.nozzle_target = 220;
+    run_step(k_now + 2);
+    CHECK(g_out.plan.state == PD_ST_HEATING);
+    g_snap.bed_target = 0;
+    g_snap.nozzle = NAN;
+    run_step(k_now + 3);
+    CHECK(g_out.plan.state == PD_ST_PREPARING);
+    prec_reset();
+    start_hold();
+    CHECK(g_out.plan.elapsed_ms == 0);
+    g_cfg.light.brightness--;
+    run_step(21500000);
+    CHECK(g_out.plan.elapsed_ms == 1500);
+}
+
 int main(void) {
+    test_theme_states();
     test_precedence_pairs();
     printf("ok   precedence pairs (%d checks)\n", g_checks);
     test_precedence_extra();

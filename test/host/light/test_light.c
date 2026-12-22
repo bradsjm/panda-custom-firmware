@@ -213,6 +213,14 @@ static void test_output_mapping(void) {
         CHECK(strip.px[i][1] == (i == 10 ? 255 : 0));
     }
 
+    // Dual heat must keep the bed and nozzle on the same sides, even when motion is reversed.
+    pd_profile_t heat = { .fx = PD_FX_DUAL_HEAT };
+    plan.profile = &heat;
+    s_cfg.light.reverse = true;
+    main_output(&plan, &f, 255, &s_main_lit);
+    CHECK(s_main_lit.px[11].r == 255 && s_main_lit.px[10].g == 255);
+    plan.profile = NULL;
+
     // A reversed bar at 25 pixels: logical 2 and 22 land on physical 22 and 2.
     pd_product_set(&k_bar);
     base_settings(&s_cfg, 25);
@@ -229,6 +237,10 @@ static void test_output_mapping(void) {
         CHECK(strip.px[i][0] == (i == 22 ? 255 : 0));
         CHECK(strip.px[i][2] == (i == 2 ? 255 : 0));
     }
+
+    plan.profile = &heat;
+    main_output(&plan, &f, 255, &s_main_lit);
+    CHECK(s_main_lit.px[2].r == 255 && s_main_lit.px[22].b == 255);
 
     // The same reversed bar on a stream plan: logical 2 and 22 land on physical 22 and 2 there too.
     s_strip = &strip;
