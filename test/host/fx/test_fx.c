@@ -18,6 +18,16 @@
  *   unknown actual temperature shows the profile color, and both effects ignore `fill`;
  * - cylon, chase, twin_chase, and rainbow_chase: the head path, the tail length max(2, n / 3), the level
  *   through inv_gamma, the second head half a ring away, and the shared hue of rainbow_chase;
+ * - theme effects (lagoon, sunset, arcade, prism): fixed palettes, explicit ring flag and state, idle
+ *   ambient, preparing orbit, printing gradient with stable progress edge and track, paused amber with
+ *   progress, finished one-shot green, error pulsing red, manual/no-state printing look with whole
+ *   gradient, speed-scaled animation time, and safe nonstandard counts;
+ * - dual heat: bed blue on channel 0 and nozzle orange on channel 1 from 25 deg C, finite valid actual
+ *   and target with bed target > 25 and nozzle target > 40, missing/off channels dark, center marker
+ *   white only when both channels reach their targets, ring marker 0, even ring divider at n / 2, odd
+ *   bar marker (n - 1) / 2, and two center bar markers for even counts;
+ * - logo match_theme, sweep, and reveal: match_theme uses fixed theme palettes and state visuals,
+ *   sweep and reveal scale the logo color directly with state dimming, and finished uses elapsed time;
  * - the music effects: the base glow, the envelope and sensitivity, the peak, the palette, bloom, rings,
  *   flow, and spark, with their documented beats;
  * - the strip capacity of 100 LEDs for an oversized count.
@@ -25,7 +35,10 @@
  * Defect that makes it fail: a wrong formula for any of those effects, the temperature effects swapped or
  * reading the other heater, an off-by-one boundary, an unblended boundary, a missing wave or floor, a
  * tail of the wrong length, a per-pixel rainbow spread, a music beat that does not fire or fires twice,
- * a spark generator seeded from the clock, or a clock that jumps on a speed change.
+ * a spark generator seeded from the clock, a clock that jumps on a speed change, a theme that ignores
+ * the explicit ring flag or uses the wrong state, a wrong palette or progress mask, a dual-heat marker
+ * or channel that lights without valid ready temperatures, or a logo effect that ignores the palette
+ * or logo color contract.
  *
  * Why no stronger test covers it: test/host/light builds pd_fx.c inside pd_light.c, but it checks only the
  * plan choice, the pixel mapping, the gamma and brightness scaling, and the current budget, never a
@@ -142,6 +155,51 @@ static void check_red(const pd_fx_frame_t *frame, const uint8_t *expect, size_t 
 }
 
 #define CHECK_RED(frame, expect, count) check_red((frame), (expect), (count), __LINE__)
+
+/* Compares two frames exactly. */
+static int frame_equal(const pd_fx_frame_t *a, const pd_fx_frame_t *b)
+{
+    if (a->count != b->count) {
+        return 0;
+    }
+    for (size_t i = 0; i < a->count; i++) {
+        if (!px_is(a, i, b->px[i].r, b->px[i].g, b->px[i].b)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Builds parameters for a new-effect test with every field set explicitly. */
+static pd_fx_params_t new_effect_params(size_t count, uint32_t time_ms, int progress, bool ring,
+                                        pd_state_id_t state, pd_fx_t theme, uint32_t elapsed_ms)
+{
+    pd_fx_params_t in;
+
+    memset(&in, 0, sizeof(in));
+    in.count = count;
+    in.time_ms = time_ms;
+    in.progress = progress;
+    in.nozzle = NAN;
+    in.nozzle_target = NAN;
+    in.bed = NAN;
+    in.bed_target = NAN;
+    in.ring = ring;
+    in.state = state;
+    in.theme = theme;
+    in.elapsed_ms = elapsed_ms;
+    return in;
+}
+
+/* Renders one four-pixel logo frame for the new logo effects. */
+static void render_logo_frame(pd_fx_frame_t *out, pd_fx_t fx, pd_fx_t theme, pd_state_id_t state,
+                              uint32_t time_ms, uint32_t elapsed_ms, pd_rgb_t color, uint8_t speed)
+{
+    pd_profile_t profile = solid_profile(fx, color, speed);
+    pd_fx_params_t in = new_effect_params(4, time_ms, -1, false, state, theme, elapsed_ms);
+
+    pd_fx_render(out, &profile, &in);
+}
 
 /* Counts rendered pixels above the (51,51,51) base glow of a white music profile. */
 static size_t lit_above_glow(const pd_fx_frame_t *frame)
@@ -2758,6 +2816,437 @@ static void test_music_spark(void)
 }
 
 
+/*
+ * Contract: the four theme effects use fixed palettes per theme and read the explicit ring flag, not the
+ * LED count. Defect caught: a wrong stop color or order, a color input leaking into a theme, treating
+ * count 12 as a ring while the flag says bar, or dropping the ring offset on idle. No existing test
+ * renders a theme effect.
+ */
+static void test_theme_idle_and_ring_flag(void)
+{
+    static const pd_fx_t themes[4] = {PD_FX_LAGOON, PD_FX_SUNSET, PD_FX_ARCADE, PD_FX_PRISM};
+    static const uint8_t expect[4][3] = {{0, 50, 48}, {56, 25, 18}, {18, 22, 56}, {11, 43, 50}};
+    pd_fx_frame_t frame;
+
+    for (size_t k = 0; k < 4; k++) {
+        pd_profile_t profile = solid_profile(themes[k], (pd_rgb_t){200, 10, 10}, 50);
+        pd_fx_params_t in = new_effect_params(12, 0, -1, true, PD_ST_IDLE, PD_FX_LAGOON, 0);
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(frame.count == 12);
+        for (size_t i = 0; i < 12; i++) {
+            CHECK(px_is(&frame, i, expect[k][0], expect[k][1], expect[k][2]));
+        }
+    }
+    {
+        pd_profile_t profile = solid_profile(PD_FX_LAGOON, (pd_rgb_t){200, 10, 10}, 50);
+        pd_fx_params_t in = new_effect_params(12, 0, -1, false, PD_ST_IDLE, PD_FX_LAGOON, 0);
+
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(px_is(&frame, 6, 26, 55, 46));
+        CHECK(px_is(&frame, 11, 10, 52, 47));
+        in = new_effect_params(25, 0, -1, true, PD_ST_IDLE, PD_FX_LAGOON, 0);
+        pd_fx_render(&frame, &profile, &in);
+        CHECK(frame.count == 25);
+        for (size_t i = 0; i < 25; i++) {
+            CHECK(px_is(&frame, i, 0, 50, 48));
+        }
+    }
+    printf("theme idle and ring flag ok\n");
+}
+
+/*
+ * Contract: theme states render fixed looks with the profile fill semantics, the finished one-shot uses
+ * elapsed_ms, speed scales the animation time, and manual/no-state uses printing without progress.
+ * Defect caught: wrong state look or precedence, a generic fill that paints profile rest, missing track,
+ * a progress edge that moves without progress, finished ignoring elapsed, or unlocked speed timing.
+ * No existing test covers the theme effects; the literals are from the agreed prototype at speed 50.
+ */
+static void test_theme_states_and_fill(void)
+{
+    pd_fx_frame_t frame;
+    pd_fx_frame_t other;
+    pd_profile_t profile = solid_profile(PD_FX_LAGOON, (pd_rgb_t){200, 10, 10}, 50);
+    pd_fx_params_t in;
+
+    profile.rest = (pd_rgb_t){99, 88, 77};
+    /* Preparing first pixel at time 0 and the Heating state using the preparing look. */
+    in = new_effect_params(25, 0, -1, false, PD_ST_PREPARING, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 0, 2, 13, 29));
+    in = new_effect_params(25, 1234, -1, false, PD_ST_PREPARING, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    in.state = PD_ST_HEATING;
+    pd_fx_render(&other, &profile, &in);
+    CHECK(frame_equal(&frame, &other));
+
+    /* Printing fill: lit gradient, bright partial edge, and primary track instead of profile rest. */
+    profile.fill = true;
+    in = new_effect_params(25, 0, 40, false, PD_ST_PRINTING, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 0, 13, 76, 167));
+    CHECK(px_is(&frame, 8, 5, 173, 207));
+    CHECK(px_is(&frame, 9, 110, 233, 198));
+    for (size_t i = 10; i < 25; i++) {
+        CHECK(px_is(&frame, i, 3, 21, 46));
+    }
+    /* Fill off or unknown progress shows the whole gradient with no track and no bright edge. */
+    profile.fill = false;
+    pd_fx_render(&other, &profile, &in);
+    CHECK(!px_is(&other, 10, 3, 21, 46));
+    in.progress = -1;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(frame_equal(&frame, &other));
+    profile.fill = true;
+    in.progress = 40;
+
+    /* Paused amber retains progress; whole amber when fill is off or progress unknown. */
+    in.state = PD_ST_PAUSED;
+    pd_fx_render(&frame, &profile, &in);
+    for (size_t i = 0; i < 10; i++) {
+        CHECK(px_is(&frame, i, 123, 80, 16));
+    }
+    for (size_t i = 10; i < 25; i++) {
+        CHECK(px_is(&frame, i, 39, 29, 18));
+    }
+    profile.fill = false;
+    pd_fx_render(&other, &profile, &in);
+    for (size_t i = 0; i < 25; i++) {
+        CHECK(px_is(&other, i, 123, 80, 16));
+    }
+
+    /* Finished: solid green at zero or late elapsed; the band moves symmetrically out from center. */
+    profile.fill = true;
+    in = new_effect_params(25, 0, -1, false, PD_ST_FINISHED, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    for (size_t i = 0; i < 25; i++) {
+        CHECK(px_is(&frame, i, 24, 212, 117));
+    }
+    in.elapsed_ms = 135;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 0, 24, 212, 117));
+    CHECK(px_is(&frame, 10, 55, 225, 148));
+    CHECK(px_is(&frame, 12, 114, 251, 208));
+    CHECK(px_is(&frame, 24, 24, 212, 117));
+    CHECK(frame.px[10].r == frame.px[14].r && frame.px[10].g == frame.px[14].g &&
+          frame.px[10].b == frame.px[14].b);
+    in.elapsed_ms = 10000;
+    pd_fx_render(&frame, &profile, &in);
+    for (size_t i = 0; i < 25; i++) {
+        CHECK(px_is(&frame, i, 24, 212, 117));
+    }
+
+    /* Error pulses the whole bar red; at time 0 it is full red. */
+    in = new_effect_params(25, 0, -1, false, PD_ST_ERROR, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    for (size_t i = 0; i < 25; i++) {
+        CHECK(px_is(&frame, i, 255, 35, 35));
+    }
+
+    /* A missing/manual state is the printing look with unknown progress. */
+    profile.fill = true;
+    in = new_effect_params(25, 0, 40, false, (pd_state_id_t)PD_ST_COUNT, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(!px_is(&frame, 10, 3, 21, 46));
+    profile.fill = false;
+    in = new_effect_params(25, 0, -1, false, PD_ST_PRINTING, PD_FX_LAGOON, 0);
+    pd_fx_render(&other, &profile, &in);
+    CHECK(frame_equal(&frame, &other));
+
+    /* Speed scales the animation time: one period is the same frame at speed 50 and 100. */
+    profile = solid_profile(PD_FX_LAGOON, (pd_rgb_t){200, 10, 10}, 50);
+    in = new_effect_params(12, 2028, -1, true, PD_ST_IDLE, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    profile.speed = 100;
+    in = new_effect_params(12, 500, -1, true, PD_ST_IDLE, PD_FX_LAGOON, 0);
+    pd_fx_render(&other, &profile, &in);
+    CHECK(frame_equal(&frame, &other));
+    printf("theme states and fill ok\n");
+}
+
+/*
+ * Contract: every new main and logo effect handles count 0, 1, 2, 3, or more than 100 without a bad
+ * divisor, a bad index or a write past PD_LED_MAX, and clamps the frame count to 100.
+ * Defect caught: division by n - 1 or n, indexing a side with zero length, or a loop bound from the
+ * unclamped input. The sanitizers make an out-of-range read or zero divide fatal; no existing test
+ * exercises the added effects at these counts.
+ */
+static void test_new_effects_safe_counts(void)
+{
+    static const pd_fx_t themes[4] = {PD_FX_LAGOON, PD_FX_SUNSET, PD_FX_ARCADE, PD_FX_PRISM};
+    static const pd_fx_t logos[3] = {PD_FX_MATCH_THEME, PD_FX_SWEEP, PD_FX_REVEAL};
+    static const pd_state_id_t states[] = {PD_ST_IDLE,   PD_ST_PREPARING, PD_ST_HEATING, PD_ST_PRINTING,
+                                           PD_ST_PAUSED, PD_ST_FINISHED,  PD_ST_ERROR};
+    static const size_t counts[] = {0, 1, 2, 3, 200};
+    pd_fx_frame_t frame;
+
+    for (size_t k = 0; k < 4; k++) {
+        for (size_t s = 0; s < sizeof(states) / sizeof(states[0]); s++) {
+            for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
+                pd_profile_t profile = solid_profile(themes[k], (pd_rgb_t){200, 10, 10}, 50);
+                pd_fx_params_t in = new_effect_params(counts[c], 777, 40, false, states[s], PD_FX_LAGOON, 333);
+                size_t want = counts[c] > PD_LED_MAX ? PD_LED_MAX : counts[c];
+
+                profile.fill = true;
+                memset(&frame, 0xAA, sizeof(frame));
+                pd_fx_render(&frame, &profile, &in);
+                CHECK(frame.count == want);
+                for (size_t i = want; i < PD_LED_MAX; i++) {
+                    CHECK(px_is(&frame, i, 0xAA, 0xAA, 0xAA));
+                }
+            }
+        }
+    }
+    for (size_t k = 0; k < 3; k++) {
+        for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
+            pd_profile_t profile = solid_profile(logos[k], (pd_rgb_t){10, 20, 30}, 50);
+            pd_fx_params_t in = new_effect_params(counts[c], 777, -1, false, PD_ST_IDLE, PD_FX_PRISM, 0);
+            size_t want = counts[c] > PD_LED_MAX ? PD_LED_MAX : counts[c];
+
+            memset(&frame, 0xAA, sizeof(frame));
+            pd_fx_render(&frame, &profile, &in);
+            CHECK(frame.count == want);
+            for (size_t i = want; i < PD_LED_MAX; i++) {
+                CHECK(px_is(&frame, i, 0xAA, 0xAA, 0xAA));
+            }
+        }
+    }
+    printf("new effects safe counts ok\n");
+}
+
+/*
+ * Contract: dual heat lights bed channel 0 on the left bar half and ring side n-side..n-1, nozzle
+ * channel 1 on the right half and ring side 1..side, both from 25 deg C, requires finite actual and
+ * target with bed target > 25 and nozzle target > 40, renders invalid/off sides dark, and lights the
+ * center marker (bar center pixel(s), ring pixel 0) bright only when both channels are valid and at or
+ * above target. Even rings put the divider at n/2 [69,83,105].
+ * Defect caught: a wrong side or color channel, nozzle using a 40 deg C start or 25 deg C threshold,
+ * a marker lit by one channel or by missing data, wrong nonstandard marker placement, or a missing
+ * channel that is not dark. No existing test covers dual heat; literals follow the approved prototype.
+ */
+static void test_dual_heat(void)
+{
+    pd_profile_t profile = solid_profile(PD_FX_DUAL_HEAT, (pd_rgb_t){255, 255, 255}, 50);
+    pd_fx_params_t in;
+    pd_fx_frame_t frame;
+
+    /* Missing both: sides dark, center marker dark, ring divider fixed. */
+    in = new_effect_params(25, 0, -1, false, PD_ST_HEATING, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    for (size_t i = 0; i < 25; i++) {
+        if (i == 12) {
+            CHECK(px_is(&frame, i, 21, 28, 36));
+        } else {
+            CHECK(px_is(&frame, i, 18, 25, 33));
+        }
+    }
+    in = new_effect_params(12, 0, -1, true, PD_ST_HEATING, PD_FX_LAGOON, 0);
+    pd_fx_render(&frame, &profile, &in);
+    for (size_t i = 0; i < 12; i++) {
+        if (i == 0) {
+            CHECK(px_is(&frame, i, 21, 28, 36));
+        } else if (i == 6) {
+            CHECK(px_is(&frame, i, 69, 83, 105));
+        } else {
+            CHECK(px_is(&frame, i, 18, 25, 33));
+        }
+    }
+
+    /* Bed ready only: left half blue, right half dark, marker dark. */
+    in = new_effect_params(25, 0, -1, false, PD_ST_HEATING, PD_FX_LAGOON, 0);
+    in.bed = 60.0f;
+    in.bed_target = 60.0f;
+    pd_fx_render(&frame, &profile, &in);
+    for (size_t i = 0; i < 11; i++) {
+        CHECK(px_is(&frame, i, 53, 181, 255));
+    }
+    CHECK(px_is(&frame, 12, 21, 28, 36));
+    for (size_t i = 13; i < 25; i++) {
+        CHECK(px_is(&frame, i, 18, 25, 33));
+    }
+
+    /* Both ready bar and ring: channels stay on fixed sides and the marker is bright white. */
+    in.nozzle = 220.0f;
+    in.nozzle_target = 220.0f;
+    pd_fx_render(&frame, &profile, &in);
+    for (size_t i = 0; i < 11; i++) {
+        CHECK(px_is(&frame, i, 53, 181, 255));
+    }
+    CHECK(px_is(&frame, 12, 244, 255, 254));
+    for (size_t i = 13; i < 25; i++) {
+        CHECK(px_is(&frame, i, 255, 135, 51));
+    }
+    in = new_effect_params(12, 0, -1, true, PD_ST_HEATING, PD_FX_LAGOON, 0);
+    in.bed = 60.0f;
+    in.bed_target = 60.0f;
+    in.nozzle = 220.0f;
+    in.nozzle_target = 220.0f;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 0, 244, 255, 254));
+    for (size_t i = 1; i <= 5; i++) {
+        CHECK(px_is(&frame, i, 255, 135, 51));
+    }
+    CHECK(px_is(&frame, 6, 69, 83, 105));
+    for (size_t i = 7; i < 12; i++) {
+        CHECK(px_is(&frame, i, 53, 181, 255));
+    }
+
+    /* Targets at the cold thresholds are off; one degree above both is ready. */
+    in = new_effect_params(25, 0, -1, false, PD_ST_HEATING, PD_FX_LAGOON, 0);
+    in.bed = 25.0f;
+    in.bed_target = 25.0f;
+    in.nozzle = 40.0f;
+    in.nozzle_target = 40.0f;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 0, 18, 25, 33));
+    CHECK(px_is(&frame, 12, 21, 28, 36));
+    in.bed = 26.0f;
+    in.bed_target = 26.0f;
+    in.nozzle = 41.0f;
+    in.nozzle_target = 41.0f;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 0, 53, 181, 255));
+    CHECK(px_is(&frame, 12, 244, 255, 254));
+    CHECK(px_is(&frame, 24, 255, 135, 51));
+
+    /* Nozzle starts at 25 too: 40/50 fills more than one side pixel of the orange channel. */
+    in = new_effect_params(25, 0, -1, false, PD_ST_HEATING, PD_FX_LAGOON, 0);
+    in.nozzle = 40.0f;
+    in.nozzle_target = 50.0f;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 20, 255, 135, 51));
+    CHECK(px_is(&frame, 24, 255, 135, 51));
+    CHECK(px_is(&frame, 13, 18, 25, 33));
+    CHECK(px_is(&frame, 12, 21, 28, 36));
+
+    /* A valid channel at 25 deg C keeps the 25 percent floor on its outer pixel only. */
+    in = new_effect_params(25, 0, -1, false, PD_ST_HEATING, PD_FX_LAGOON, 0);
+    in.bed = 25.0f;
+    in.bed_target = 60.0f;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 0, 27, 64, 89));
+    CHECK(px_is(&frame, 1, 18, 25, 33));
+    CHECK(px_is(&frame, 12, 21, 28, 36));
+
+    /* Non-finite inputs are never ready. */
+    in = new_effect_params(25, 0, -1, false, PD_ST_HEATING, PD_FX_LAGOON, 0);
+    in.bed = NAN;
+    in.bed_target = 60.0f;
+    in.nozzle = INFINITY;
+    in.nozzle_target = 200.0f;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 0, 18, 25, 33));
+    CHECK(px_is(&frame, 12, 21, 28, 36));
+
+    /* Nonstandard counts: odd/even marker placement and side length. */
+    profile = solid_profile(PD_FX_DUAL_HEAT, (pd_rgb_t){255, 255, 255}, 50);
+    {
+        static const struct {
+            size_t count;
+            bool ring;
+            uint8_t expect[6][3];
+        } cases[] = {
+            {1, false, {{244, 255, 254}}},
+            {2, false, {{244, 255, 254}, {244, 255, 254}}},
+            {3, false, {{53, 181, 255}, {244, 255, 254}, {255, 135, 51}}},
+            {4, false,
+             {{53, 181, 255}, {244, 255, 254}, {244, 255, 254}, {255, 135, 51}}},
+            {1, true, {{244, 255, 254}}},
+            {2, true, {{244, 255, 254}, {69, 83, 105}}},
+            {3, true, {{244, 255, 254}, {255, 135, 51}, {53, 181, 255}}},
+            {4, true,
+             {{244, 255, 254}, {255, 135, 51}, {69, 83, 105}, {53, 181, 255}}},
+            {5, true,
+             {{244, 255, 254}, {255, 135, 51}, {255, 135, 51}, {53, 181, 255}, {53, 181, 255}}},
+        };
+
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            in = new_effect_params(cases[c].count, 0, -1, cases[c].ring, PD_ST_HEATING, PD_FX_LAGOON, 0);
+            in.bed = 60.0f;
+            in.bed_target = 60.0f;
+            in.nozzle = 220.0f;
+            in.nozzle_target = 220.0f;
+            pd_fx_render(&frame, &profile, &in);
+            CHECK(frame.count == cases[c].count);
+            for (size_t i = 0; i < cases[c].count; i++) {
+                CHECK(px_is(&frame, i, cases[c].expect[i][0], cases[c].expect[i][1], cases[c].expect[i][2]));
+            }
+        }
+    }
+    printf("dual heat ok\n");
+}
+
+/*
+ * Contract: logo match_theme uses fixed theme palettes and state visuals, while sweep and reveal use
+ * the logo color directly with state dimming; match_theme finished uses elapsed time. Defect caught:
+ * match_theme reading the logo color instead of a palette, wrong theme-to-logo mapping, wrong special
+ * state look, sweep/reveal using palette colors or wrong factors, or logo timing not scaled by speed.
+ * No existing test covers the new logo effects.
+ */
+static void test_logo_new_effects(void)
+{
+    static const pd_rgb_t input = {10, 20, 30};
+    static const uint8_t lagoon_idle[4][3] = {{43, 238, 216}, {24, 131, 119}, {24, 131, 119}, {24, 131, 119}};
+    static const uint8_t arcade_idle[4][3] = {{54, 144, 255}, {54, 144, 255}, {20, 54, 96}, {13, 34, 61}};
+    static const uint8_t prism_idle[4][3] = {{255, 0, 0}, {128, 0, 255}, {0, 255, 255}, {128, 255, 0}};
+    static const uint8_t sweep_idle[4][3] = {{10, 20, 30}, {6, 11, 17}, {6, 11, 17}, {6, 11, 17}};
+    static const uint8_t reveal_idle[4][3] = {{10, 20, 30}, {10, 20, 30}, {4, 8, 11}, {2, 5, 7}};
+    pd_fx_frame_t frame;
+    pd_fx_frame_t other;
+
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_LAGOON, PD_ST_IDLE, 0, 0, input, 50);
+    CHECK_FRAME(&frame, lagoon_idle, 4);
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_SUNSET, PD_ST_IDLE, 0, 0, input, 50);
+    for (size_t i = 0; i < 4; i++) {
+        CHECK(px_is(&frame, i, 255, 113, 80));
+    }
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_ARCADE, PD_ST_IDLE, 0, 0, input, 50);
+    CHECK_FRAME(&frame, arcade_idle, 4);
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_PRISM, PD_ST_IDLE, 0, 0, input, 50);
+    CHECK_FRAME(&frame, prism_idle, 4);
+
+    /* Special match_theme state looks. */
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_LAGOON, PD_ST_ERROR, 0, 0, input, 50);
+    for (size_t i = 0; i < 4; i++) {
+        CHECK(px_is(&frame, i, 142, 28, 28));
+    }
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_LAGOON, PD_ST_PAUSED, 0, 0, input, 50);
+    for (size_t i = 0; i < 4; i++) {
+        CHECK(px_is(&frame, i, 102, 70, 20));
+    }
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_LAGOON, PD_ST_HEATING, 0, 0, input, 50);
+    for (size_t i = 0; i < 4; i++) {
+        CHECK(px_is(&frame, i, 6, 93, 87));
+    }
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_LAGOON, PD_ST_FINISHED, 0, 0, input, 50);
+    for (size_t i = 0; i < 4; i++) {
+        CHECK(px_is(&frame, i, 76, 255, 170));
+    }
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_LAGOON, PD_ST_FINISHED, 0, 100, input, 50);
+    for (size_t i = 0; i < 4; i++) {
+        CHECK(px_is(&frame, i, 9, 31, 21));
+    }
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_LAGOON, PD_ST_FINISHED, 0, 400, input, 50);
+    CHECK(px_is(&frame, 0, 76, 255, 170));
+    CHECK(px_is(&frame, 1, 76, 255, 170));
+    CHECK(px_is(&frame, 2, 9, 31, 21));
+    CHECK(px_is(&frame, 3, 9, 31, 21));
+
+    /* Sweep and reveal use the logo color directly; a non-idle state dims to 0.78. */
+    render_logo_frame(&frame, PD_FX_SWEEP, PD_FX_LAGOON, PD_ST_IDLE, 0, 0, input, 50);
+    CHECK_FRAME(&frame, sweep_idle, 4);
+    render_logo_frame(&frame, PD_FX_REVEAL, PD_FX_LAGOON, PD_ST_IDLE, 0, 0, input, 50);
+    CHECK_FRAME(&frame, reveal_idle, 4);
+    render_logo_frame(&frame, PD_FX_SWEEP, PD_FX_LAGOON, PD_ST_PAUSED, 0, 0, input, 50);
+    CHECK(px_is(&frame, 0, 8, 16, 23));
+
+    /* Logo timing scales with speed the same way as the main effects. */
+    render_logo_frame(&frame, PD_FX_MATCH_THEME, PD_FX_PRISM, PD_ST_IDLE, 2028, 0, input, 50);
+    render_logo_frame(&other, PD_FX_MATCH_THEME, PD_FX_PRISM, PD_ST_IDLE, 500, 0, input, 100);
+    CHECK(frame_equal(&frame, &other));
+    printf("logo new effects ok\n");
+}
+
 int main(void)
 {
     test_effective_speed();
@@ -2773,6 +3262,11 @@ int main(void)
     test_strobe();
     test_strobe_speed_change();
     test_effects();
+    test_theme_idle_and_ring_flag();
+    test_theme_states_and_fill();
+    test_new_effects_safe_counts();
+    test_dual_heat();
+    test_logo_new_effects();
     test_temperature_sources();
     test_temperature_fill();
     test_temperature_gradient();
