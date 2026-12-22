@@ -3,7 +3,7 @@
 # Panda Status V1 firmware. ESP-IDF v5.5.5, target esp32c3. Shared code lives in ../../components.
 cmake_minimum_required(VERSION 3.16)
 # App version stored in the image header. It is the only firmware version source.
-set(PROJECT_VER "0.7.9")
+set(PROJECT_VER "0.8.0")
 # Product family: light selects the light extension, power selects the power extension.
 set(PD_FAMILY light)
 # Audio capture: the Status has the microphone codec, so the audio modules are linked.
