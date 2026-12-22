@@ -3065,9 +3065,18 @@ static void test_dual_heat(void)
         CHECK(px_is(&frame, i, 18, 25, 33));
     }
 
-    /* Both ready bar and ring: channels stay on fixed sides and the marker is bright white. */
-    in.nozzle = 220.0f;
+    /* Nearly full Q8 bars must not signal readiness before the measured temperature reaches target. */
     in.nozzle_target = 220.0f;
+    in.nozzle = 219.99f;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 12, 21, 28, 36));
+    in.nozzle = 220.0f;
+    in.bed = 59.99f;
+    pd_fx_render(&frame, &profile, &in);
+    CHECK(px_is(&frame, 12, 21, 28, 36));
+
+    /* Both ready bar and ring: channels stay on fixed sides and the marker is bright white. */
+    in.bed = 60.0f;
     pd_fx_render(&frame, &profile, &in);
     for (size_t i = 0; i < 11; i++) {
         CHECK(px_is(&frame, i, 53, 181, 255));

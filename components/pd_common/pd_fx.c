@@ -513,24 +513,6 @@ static int theme_index(pd_fx_t fx)
     }
 }
 
-/** Returns true for the added effects, which handle their own progress fill. */
-static bool fx_is_added(pd_fx_t fx)
-{
-    switch (fx) {
-    case PD_FX_LAGOON:
-    case PD_FX_SUNSET:
-    case PD_FX_ARCADE:
-    case PD_FX_PRISM:
-    case PD_FX_DUAL_HEAT:
-    case PD_FX_MATCH_THEME:
-    case PD_FX_SWEEP:
-    case PD_FX_REVEAL:
-        return true;
-    default:
-        return false;
-    }
-}
-
 /** Multiplies two Q8 factors, where 256 is one. */
 static uint32_t fx_mul_q8(uint32_t a, uint32_t b)
 {
@@ -558,7 +540,7 @@ static uint32_t fx_clip_q8(int32_t value)
 /** Blends two colors: frac 0 gives a, frac 256 gives b. */
 static pd_rgb_t fx_mix_q8(pd_rgb_t a, pd_rgb_t b, uint32_t frac)
 {
-    pd_rgb_t out;
+    pd_rgb_t out; /**< Computed result. */
 
     out.r = (uint8_t)(((uint32_t)a.r * (256u - frac) + (uint32_t)b.r * frac + 128u) >> 8);
     out.g = (uint8_t)(((uint32_t)a.g * (256u - frac) + (uint32_t)b.g * frac + 128u) >> 8);
@@ -569,7 +551,7 @@ static pd_rgb_t fx_mix_q8(pd_rgb_t a, pd_rgb_t b, uint32_t frac)
 /** Scales a color by a Q8 factor, where 256 is one. */
 static pd_rgb_t fx_scale_color_q8(pd_rgb_t color, uint32_t factor)
 {
-    pd_rgb_t out;
+    pd_rgb_t out; /**< Computed result. */
 
     out.r = fx_scale_q8(color.r, factor);
     out.g = fx_scale_q8(color.g, factor);
@@ -580,7 +562,7 @@ static pd_rgb_t fx_scale_color_q8(pd_rgb_t color, uint32_t factor)
 /** Returns wave(x) = 0.5 - 0.5 * cos(2*pi*x) in Q8, 0..256, for a Q8 phase. */
 static uint32_t fx_wave_q8(uint32_t phase_q8)
 {
-    uint32_t v = 255u - (uint32_t)k_sine[(phase_q8 + 64u) & 255u];
+    uint32_t v = 255u - (uint32_t)k_sine[(phase_q8 + 64u) & 255u]; /**< Inverted cosine level. */
 
     return (v * 256u + 127u) / 255u;
 }
@@ -591,17 +573,17 @@ static int32_t fx_sin_q8(uint32_t phase_q8)
     return ((int32_t)k_sine[phase_q8 & 255u] - 128) * 2;
 }
 
-/** Returns the prototype milliseconds of an animation time at the profile period. */
+/** Returns the milliseconds at the default speed of an animation time at the profile period. */
 static uint64_t fx_scaled_ms(uint32_t anim_ms, uint32_t period_ms)
 {
-    return ((uint64_t)anim_ms * 2028u) / period_ms;
+    return ((uint64_t)anim_ms * pd_fx_period_ms(50)) / period_ms;
 }
 
 /** Returns the Q8 cycle position of t_ms / period_ms + offset_q8. */
 static uint32_t fx_cycle_q8(uint64_t t_ms, uint32_t period_ms, int32_t offset_q8)
 {
-    uint32_t rem = (uint32_t)(t_ms % period_ms);
-    uint32_t q = (rem * 256u) / period_ms;
+    uint32_t rem = (uint32_t)(t_ms % period_ms); /**< Milliseconds into the cycle. */
+    uint32_t q = (rem * 256u) / period_ms; /**< Cycle fraction before the offset. */
 
     return (q + (uint32_t)offset_q8) & 255u;
 }
@@ -609,27 +591,24 @@ static uint32_t fx_cycle_q8(uint64_t t_ms, uint32_t period_ms, int32_t offset_q8
 /** Returns the palette color of a theme at position x (Q8 0..1); Prism rotates over time. */
 static pd_rgb_t theme_hue(int theme, int32_t x_q8, uint64_t t_ms)
 {
-    const pd_rgb_t *stops;
-    uint8_t count;
+    const pd_rgb_t *stops; /**< Palette colors. */
+    uint8_t count; /**< Palette size. */
 
-    if (theme < 0 || theme > 3) {
-        theme = 0;
-    }
     stops = k_theme_colors[theme];
     count = k_theme_stops[theme];
     if (theme == 3) {
-        uint32_t shift = (uint32_t)((t_ms % 14000u) * 256u / 14000u);
-        uint32_t x = ((uint32_t)x_q8 - shift) & 255u;
-        uint32_t pos = x * count;
-        uint32_t idx = pos >> 8;
-        uint32_t next = (idx + 1u) % count;
+        uint32_t shift = (uint32_t)((t_ms % 14000u) * 256u / 14000u); /**< Prism rotation. */
+        uint32_t x = ((uint32_t)x_q8 - shift) & 255u; /**< Position across the palette. */
+        uint32_t pos = x * count; /**< Fractional palette index. */
+        uint32_t idx = pos >> 8; /**< First stop. */
+        uint32_t next = (idx + 1u) % count; /**< Second stop after wrapping. */
 
         return fx_mix_q8(stops[idx], stops[next], pos & 255u);
     }
     {
-        uint32_t x = fx_clip_q8(x_q8);
-        uint32_t pos = x * (uint32_t)(count - 1u);
-        uint32_t seg = pos >> 8;
+        uint32_t x = fx_clip_q8(x_q8); /**< Position across the palette. */
+        uint32_t pos = x * (uint32_t)(count - 1u); /**< Fractional palette index. */
+        uint32_t seg = pos >> 8; /**< Start of the blend. */
 
         if (seg >= (uint32_t)(count - 1u)) {
             return stops[count - 1u];
@@ -641,8 +620,8 @@ static pd_rgb_t theme_hue(int theme, int32_t x_q8, uint64_t t_ms)
 /** Returns one channel of the logo rainbow at a Q8 cycle offset. */
 static uint8_t logo_rainbow_channel(uint32_t u, uint32_t offset)
 {
-    uint32_t v = (u + offset) % 1536u;
-    int32_t diff = (int32_t)v - 768;
+    uint32_t v = (u + offset) % 1536u; /**< Channel phase. */
+    int32_t diff = (int32_t)v - 768; /**< Distance from the reference point. */
 
     if (diff < 0) {
         diff = -diff;
@@ -659,9 +638,9 @@ static uint8_t logo_rainbow_channel(uint32_t u, uint32_t offset)
 /** Returns the logo rainbow color for pixel i at an animation time. */
 static pd_rgb_t logo_rainbow_color(size_t i, uint64_t t_ms)
 {
-    uint32_t t_part = (uint32_t)(((t_ms % 13000u) * 1536u) / 13000u);
-    uint32_t u = (t_part + (uint32_t)i * 384u) % 1536u;
-    pd_rgb_t out;
+    uint32_t t_part = (uint32_t)(((t_ms % 13000u) * 1536u) / 13000u); /**< Rainbow rotation. */
+    uint32_t u = (t_part + (uint32_t)i * 384u) % 1536u; /**< Hue for this letter. */
+    pd_rgb_t out; /**< Computed result. */
 
     out.r = logo_rainbow_channel(u, 0u);
     out.g = logo_rainbow_channel(u, 512u);
@@ -672,9 +651,9 @@ static pd_rgb_t logo_rainbow_color(size_t i, uint64_t t_ms)
 /** Returns the local sweep factor in Q8 for a logo pixel. */
 static uint32_t logo_sweep_q8(uint32_t x_ms, size_t i)
 {
-    uint32_t x155 = (x_ms * 155u * 256u) / 100000u;
-    int32_t term = (int32_t)x155 - 256 - (int32_t)(i * 256u);
-    uint32_t val;
+    uint32_t x155 = (x_ms * 155u * 256u) / 100000u; /**< Travel at 1.55 letters per second. */
+    int32_t term = (int32_t)x155 - 256 - (int32_t)(i * 256u); /**< Distance from the highlight. */
+    uint32_t val; /**< Highlight strength. */
 
     if (term < 0) {
         term = -term;
@@ -686,9 +665,9 @@ static uint32_t logo_sweep_q8(uint32_t x_ms, size_t i)
 /** Returns the local reveal factor in Q8 for a logo pixel. */
 static uint32_t logo_reveal_q8(uint32_t x_ms, size_t i)
 {
-    int32_t t1 = (((int32_t)x_ms * 6) - ((int32_t)i * 1860)) * 256 / 1000;
-    uint32_t term1 = fx_clip_q8(t1);
-    uint32_t term2 = fx_clip_q8(((4000 - (int32_t)x_ms) * 2 * 256) / 1000);
+    int32_t t1 = (((int32_t)x_ms * 6) - ((int32_t)i * 1860)) * 256 / 1000; /**< Letter fade after its delay. */
+    uint32_t term1 = fx_clip_q8(t1); /**< Fade in. */
+    uint32_t term2 = fx_clip_q8(((4000 - (int32_t)x_ms) * 2 * 256) / 1000); /**< Shared fade out. */
 
     return 61u + fx_mul_q8(195u, fx_mul_q8(term1, term2));
 }
@@ -702,23 +681,22 @@ typedef struct {
 /** Resolves one heater channel from its actual and target temperatures. */
 static fx_heat_channel_t heat_channel(float actual, float target, float cold)
 {
-    fx_heat_channel_t out = {false, 0u};
-    float frac;
+    fx_heat_channel_t out = {false, 0u}; /**< Computed result. */
+    float frac; /**< Fraction from 25 C to the target. */
 
     if (!isfinite(actual) || !isfinite(target) || !(target > cold)) {
         return out;
     }
-    frac = (actual - 25.0f) / (target - 25.0f);
-    if (!(frac > 0.0f)) {
-        frac = 0.0f;
-    }
-    if (frac > 1.0f) {
-        frac = 1.0f;
-    }
     out.valid = true;
-    out.ratio_q8 = (uint32_t)(frac * 256.0f + 0.5f);
-    if (out.ratio_q8 > 256u) {
+    /* Reserve full scale for an actual reading at or above target. */
+    if (actual >= target) {
         out.ratio_q8 = 256u;
+    } else if (actual > 25.0f) {
+        frac = (actual - 25.0f) / (target - 25.0f);
+        out.ratio_q8 = (uint32_t)(frac * 256.0f + 0.5f);
+        if (out.ratio_q8 >= 256u) {
+            out.ratio_q8 = 255u;
+        }
     }
     return out;
 }
@@ -727,14 +705,14 @@ static fx_heat_channel_t heat_channel(float actual, float target, float cold)
 static pd_rgb_t heat_side_pixel(const fx_heat_channel_t *ch, pd_rgb_t hue, uint32_t pos, uint32_t side,
                                 uint32_t white_amt)
 {
-    const pd_rgb_t dark = {18, 25, 33};
-    int32_t filled;
-    uint32_t fill;
-    int32_t diff;
-    uint32_t edge;
-    uint32_t white;
-    pd_rgb_t color;
-    uint32_t floor;
+    const pd_rgb_t dark = {18, 25, 33}; /**< Unlit track. */
+    int32_t filled; /**< Length remaining at this pixel. */
+    uint32_t fill; /**< Lit fraction of this pixel. */
+    int32_t diff; /**< Distance from the reference point. */
+    uint32_t edge; /**< Proximity to the fill boundary. */
+    uint32_t white; /**< Highlight level. */
+    pd_rgb_t color; /**< Highlighted heater color. */
+    uint32_t floor; /**< Minimum visible start level. */
 
     if (!ch->valid) {
         return dark;
@@ -758,19 +736,19 @@ static pd_rgb_t heat_side_pixel(const fx_heat_channel_t *ch, pd_rgb_t hue, uint3
 /** Renders the dual-heat bars from the bed and nozzle inputs. */
 static void render_dual_heat(pd_fx_frame_t *out, const pd_fx_params_t *params, uint32_t period)
 {
-    size_t n = out->count;
-    uint64_t t_ms = fx_scaled_ms(params->time_ms, period);
-    fx_heat_channel_t bed = heat_channel(params->bed, params->bed_target, PD_FX_BED_COLD_C);
-    fx_heat_channel_t nozzle = heat_channel(params->nozzle, params->nozzle_target, PD_FX_NOZZLE_COLD_C);
-    bool both_ready = bed.valid && nozzle.valid && bed.ratio_q8 == 256u && nozzle.ratio_q8 == 256u;
-    pd_rgb_t marker = both_ready ? (pd_rgb_t){244, 255, 254} : (pd_rgb_t){21, 28, 36};
-    uint32_t white_amt = 77u + fx_mul_q8(123u, fx_wave_q8(fx_cycle_q8(t_ms, 1900u, 0)));
-    const pd_rgb_t bed_hue = {53, 181, 255};
-    const pd_rgb_t nozzle_hue = {255, 135, 51};
+    size_t n = out->count; /**< Frame length. */
+    uint64_t t_ms = fx_scaled_ms(params->time_ms, period); /**< Speed-adjusted animation time. */
+    fx_heat_channel_t bed = heat_channel(params->bed, params->bed_target, PD_FX_BED_COLD_C); /**< Left heater. */
+    fx_heat_channel_t nozzle = heat_channel(params->nozzle, params->nozzle_target, PD_FX_NOZZLE_COLD_C); /**< Right heater. */
+    bool both_ready = bed.valid && nozzle.valid && bed.ratio_q8 == 256u && nozzle.ratio_q8 == 256u; /**< Both active heaters reached target. */
+    pd_rgb_t marker = both_ready ? (pd_rgb_t){244, 255, 254} : (pd_rgb_t){21, 28, 36}; /**< Shared readiness indicator. */
+    uint32_t white_amt = 77u + fx_mul_q8(123u, fx_wave_q8(fx_cycle_q8(t_ms, 1900u, 0))); /**< Peak edge glow. */
+    size_t side = (n - 1u) / 2u; /**< Pixels per heater. */
+    const pd_rgb_t bed_hue = {53, 181, 255}; /**< Bed blue. */
+    const pd_rgb_t nozzle_hue = {255, 135, 51}; /**< Nozzle orange. */
 
     for (size_t i = 0; i < n; i++) {
         if (params->ring) {
-            size_t side = (n % 2u == 0u) ? (n - 2u) / 2u : (n - 1u) / 2u;
             if (i == 0u) {
                 out->px[i] = marker;
             } else if (n % 2u == 0u && i == n / 2u) {
@@ -782,9 +760,8 @@ static void render_dual_heat(pd_fx_frame_t *out, const pd_fx_params_t *params, u
                                              white_amt);
             }
         } else {
-            size_t side = (n % 2u == 0u) ? (n - 2u) / 2u : (n - 1u) / 2u;
-            size_t marker_lo = side;
-            size_t marker_hi = (n % 2u == 0u) ? side + 1u : side;
+            size_t marker_lo = side; /**< First center pixel. */
+            size_t marker_hi = (n % 2u == 0u) ? side + 1u : side; /**< Last center pixel. */
             if (i == marker_lo || i == marker_hi) {
                 out->px[i] = marker;
             } else if (i < marker_lo) {
@@ -801,14 +778,14 @@ static void render_dual_heat(pd_fx_frame_t *out, const pd_fx_params_t *params, u
 static void render_theme_effect(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params,
                                 uint32_t period, int theme)
 {
-    size_t n = out->count;
-    uint64_t t_ms = fx_scaled_ms(params->time_ms, period);
-    pd_state_id_t st = params->state;
-    bool manual = (unsigned)st >= (unsigned)PD_ST_COUNT;
-    bool fill_on = false;
-    uint32_t progress = 0u;
-    uint32_t count_q8 = 0u;
-    uint64_t fin_ms = params->elapsed_ms != 0u ? fx_scaled_ms(params->elapsed_ms, period) : 0u;
+    size_t n = out->count; /**< Frame length. */
+    uint64_t t_ms = fx_scaled_ms(params->time_ms, period); /**< Speed-adjusted animation time. */
+    pd_state_id_t st = params->state; /**< Displayed state. */
+    bool manual = (unsigned)st >= (unsigned)PD_ST_COUNT; /**< No printer state supplied. */
+    bool fill_on = false; /**< Progress limits the lit length. */
+    uint32_t progress = 0u; /**< Clamped print percentage. */
+    uint32_t count_q8 = 0u; /**< Lit length in fractional pixels. */
+    uint64_t fin_ms = fx_scaled_ms(params->elapsed_ms, period); /**< Speed-adjusted state age. */
 
     if (manual) {
         st = PD_ST_PRINTING;
@@ -822,16 +799,16 @@ static void render_theme_effect(pd_fx_frame_t *out, const pd_profile_t *profile,
     }
 
     for (size_t i = 0; i < n; i++) {
-        uint32_t x_q8 = (uint32_t)((i * 256u + n / 2u) / n);
-        uint32_t u_q8 = n > 1u ? (uint32_t)((i * 256u + (n - 1u) / 2u) / (n - 1u)) : 128u;
-        pd_rgb_t c;
+        uint32_t x_q8 = (uint32_t)((i * 256u + n / 2u) / n); /**< Fraction around the lap. */
+        uint32_t u_q8 = n > 1u ? (uint32_t)((i * 256u + (n - 1u) / 2u) / (n - 1u)) : 128u; /**< Position between the endpoints. */
+        pd_rgb_t c; /**< Output pixel. */
 
         switch (st) {
         case PD_ST_IDLE: {
-            uint32_t phase = fx_cycle_q8(t_ms, 18850u, 0);
-            int32_t s;
-            int32_t hx;
-            uint32_t lvl;
+            uint32_t phase = fx_cycle_q8(t_ms, 18850u, 0); /**< Color drift phase. */
+            int32_t s; /**< Signed color drift. */
+            int32_t hx; /**< Palette position. */
+            uint32_t lvl; /**< Brightness factor. */
 
             if (!params->ring) {
                 phase = (phase + (x_q8 * 3u * 1000u) / 6283u) & 255u;
@@ -843,25 +820,25 @@ static void render_theme_effect(pd_fx_frame_t *out, const pd_profile_t *profile,
             break;
         }
         case PD_ST_PREPARING: {
-            uint32_t p = params->ring ? 3000u : 2300u;
-            int32_t offset = -(int32_t)(x_q8 * (theme == 2 ? 2u : 1u));
-            uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, p, offset));
-            uint32_t w3 = (w * w * w) >> 16;
-            uint32_t lvl = 31u + fx_mul_q8(225u, w3);
+            uint32_t p = params->ring ? 3000u : 2300u; /**< Wave period in milliseconds. */
+            int32_t offset = -(int32_t)(x_q8 * (theme == 2 ? 2u : 1u)); /**< Spatial phase shift. */
+            uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, p, offset)); /**< Wave level. */
+            uint32_t w3 = (w * w * w) >> 16; /**< Cubed wave for a narrower crest. */
+            uint32_t lvl = 31u + fx_mul_q8(225u, w3); /**< Brightness factor. */
 
             c = fx_scale_color_q8(theme_hue(theme, (int32_t)u_q8, t_ms), lvl);
             break;
         }
         case PD_ST_PRINTING: {
-            uint32_t f_q8 = 256u;
-            uint32_t edge_q8 = 0u;
-            pd_rgb_t track = fx_scale_color_q8(k_theme_colors[theme][0], 49u);
-            pd_rgb_t base = theme_hue(theme, (int32_t)u_q8, t_ms);
-            uint32_t strength;
+            uint32_t f_q8 = 256u; /**< Lit fraction of this pixel. */
+            uint32_t edge_q8 = 0u; /**< Progress tip strength. */
+            pd_rgb_t track = fx_scale_color_q8(k_theme_colors[theme][0], 49u); /**< Unfilled progress color. */
+            pd_rgb_t base = theme_hue(theme, (int32_t)u_q8, t_ms); /**< Palette color before modulation. */
+            uint32_t strength; /**< Brightness multiplier. */
 
             if (fill_on) {
-                int32_t filled = (int32_t)count_q8 - (int32_t)(i * 256u);
-                int32_t diff = filled - 256;
+                int32_t filled = (int32_t)count_q8 - (int32_t)(i * 256u); /**< Length remaining at this pixel. */
+                int32_t diff = filled - 256; /**< Distance from the reference point. */
 
                 f_q8 = fx_clip_q8(filled);
                 if (diff < 0) {
@@ -870,26 +847,26 @@ static void render_theme_effect(pd_fx_frame_t *out, const pd_profile_t *profile,
                 edge_q8 = diff >= 256 ? 0u : (uint32_t)(256 - diff);
             }
             if (theme == 2) {
-                uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, 2000u, -(int32_t)x_q8));
-                uint32_t cube = (w * w * w) >> 16;
+                uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, 2000u, -(int32_t)x_q8)); /**< Wave level. */
+                uint32_t cube = (w * w * w) >> 16; /**< Cubed wave level. */
 
                 base = k_theme_colors[2][i % 3u];
                 strength = 187u + fx_mul_q8(69u, cube);
             } else if (theme == 1) {
-                uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, 6000u, 0));
+                uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, 6000u, 0)); /**< Wave level. */
 
                 strength = 225u + fx_mul_q8(31u, w);
             } else if (params->ring) {
-                uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, 4000u, 0));
+                uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, 4000u, 0)); /**< Wave level. */
 
                 strength = 230u + fx_mul_q8(26u, w);
             } else {
-                uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, 5000u, -(int32_t)x_q8));
+                uint32_t w = fx_wave_q8(fx_cycle_q8(t_ms, 5000u, -(int32_t)x_q8)); /**< Wave level. */
 
                 strength = 179u + fx_mul_q8(77u, w);
             }
             if (theme != 3 && edge_q8 > 0u) {
-                pd_rgb_t edge_color = theme == 1 ? (pd_rgb_t){255, 241, 191} : theme_hue(theme, 256, t_ms);
+                pd_rgb_t edge_color = theme == 1 ? (pd_rgb_t){255, 241, 191} : theme_hue(theme, 256, t_ms); /**< Progress tip color. */
 
                 base = fx_mix_q8(base, edge_color, fx_mul_q8(edge_q8, 218u));
             }
@@ -897,9 +874,9 @@ static void render_theme_effect(pd_fx_frame_t *out, const pd_profile_t *profile,
             break;
         }
         case PD_ST_PAUSED: {
-            uint32_t f_q8 = 256u;
-            uint32_t lvl = 123u + fx_mul_q8(133u, fx_wave_q8(fx_cycle_q8(t_ms, 2800u, 0)));
-            pd_rgb_t amber = fx_scale_color_q8((pd_rgb_t){255, 167, 33}, lvl);
+            uint32_t f_q8 = 256u; /**< Lit fraction of this pixel. */
+            uint32_t lvl = 123u + fx_mul_q8(133u, fx_wave_q8(fx_cycle_q8(t_ms, 2800u, 0))); /**< Brightness factor. */
+            pd_rgb_t amber = fx_scale_color_q8((pd_rgb_t){255, 167, 33}, lvl); /**< Pause indicator. */
 
             if (fill_on) {
                 f_q8 = fx_clip_q8((int32_t)count_q8 - (int32_t)(i * 256u));
@@ -911,15 +888,15 @@ static void render_theme_effect(pd_fx_frame_t *out, const pd_profile_t *profile,
             if (params->elapsed_ms == 0u) {
                 c = (pd_rgb_t){24, 212, 117};
             } else {
-                uint32_t d_q8;
-                uint64_t t11_q8 = (fin_ms * 2816u) / 10000u;
-                int64_t term;
-                uint32_t z_q8;
+                uint32_t d_q8; /**< Distance along the finish sweep. */
+                uint64_t t11_q8 = (fin_ms * 2816u) / 10000u; /**< Sweep travel at 1.1 lengths per second. */
+                int64_t term; /**< Distance from the highlight. */
+                uint32_t z_q8; /**< Finish highlight strength. */
 
                 if (params->ring) {
                     d_q8 = x_q8;
                 } else {
-                    int32_t du = (int32_t)u_q8 - 128;
+                    int32_t du = (int32_t)u_q8 - 128; /**< Distance from the center. */
 
                     if (du < 0) {
                         du = -du;
@@ -935,7 +912,7 @@ static void render_theme_effect(pd_fx_frame_t *out, const pd_profile_t *profile,
             }
             break;
         case PD_ST_ERROR: {
-            uint32_t lvl = 90u + fx_mul_q8(166u, fx_wave_q8(fx_cycle_q8(t_ms, 1600u, 128)));
+            uint32_t lvl = 90u + fx_mul_q8(166u, fx_wave_q8(fx_cycle_q8(t_ms, 1600u, 128))); /**< Brightness factor. */
 
             c = fx_scale_color_q8((pd_rgb_t){255, 35, 35}, lvl);
             break;
@@ -952,52 +929,52 @@ static void render_theme_effect(pd_fx_frame_t *out, const pd_profile_t *profile,
 static void render_logo_effect(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params,
                                uint32_t period, pd_fx_t fx)
 {
-    size_t n = out->count;
-    uint64_t t_ms = fx_scaled_ms(params->time_ms, period);
-    uint64_t fin_ms = params->elapsed_ms != 0u ? fx_scaled_ms(params->elapsed_ms, period) : 0u;
-    uint32_t bright = (params->state == PD_ST_IDLE || params->state == PD_ST_FINISHED) ? 256u : 200u;
-    uint32_t x_ms = (uint32_t)((t_ms + 650u) % 4000u);
+    size_t n = out->count; /**< Frame length. */
+    uint64_t t_ms = fx_scaled_ms(params->time_ms, period); /**< Speed-adjusted animation time. */
+    uint64_t fin_ms = fx_scaled_ms(params->elapsed_ms, period); /**< Speed-adjusted state age. */
+    uint32_t bright = (params->state == PD_ST_IDLE || params->state == PD_ST_FINISHED) ? 256u : 200u; /**< State brightness multiplier. */
+    uint32_t x_ms = (uint32_t)((t_ms + 650u) % 4000u); /**< Position in the letter cycle. */
 
     if (fx == PD_FX_SWEEP || fx == PD_FX_REVEAL) {
         for (size_t i = 0; i < n; i++) {
-            uint32_t local = fx == PD_FX_SWEEP ? logo_sweep_q8(x_ms, i) : logo_reveal_q8(x_ms, i);
-            uint32_t factor = fx_mul_q8(bright, local);
+            uint32_t local = fx == PD_FX_SWEEP ? logo_sweep_q8(x_ms, i) : logo_reveal_q8(x_ms, i); /**< Per-letter brightness. */
+            uint32_t factor = fx_mul_q8(bright, local); /**< Final letter level. */
 
             out->px[i] = fx_scale_color_q8(profile->color, factor);
         }
         return;
     }
     {
-        int theme = theme_index(params->theme);
+        int theme = theme_index(params->theme); /**< Palette index from the printing profile. */
         bool simple_state = params->state != PD_ST_HEATING && params->state != PD_ST_PAUSED &&
-                            params->state != PD_ST_ERROR && params->state != PD_ST_FINISHED;
+                            params->state != PD_ST_ERROR && params->state != PD_ST_FINISHED; /**< Use the theme instead of a state signal. */
 
         for (size_t i = 0; i < n; i++) {
-            pd_rgb_t c;
+            pd_rgb_t c; /**< Output pixel. */
 
             if (simple_state) {
-                int m = theme == 0 ? 2 : (theme == 1 ? 6 : (theme == 2 ? 3 : 4));
-                uint32_t local = 256u;
-                pd_rgb_t base;
 
-                if (m == 4) {
+                uint32_t local = 256u; /**< Per-letter brightness. */
+                pd_rgb_t base; /**< Palette color before modulation. */
+
+                if (theme == 3) {
                     base = logo_rainbow_color(i, t_ms);
-                } else if (m == 6) {
-                    uint32_t phase = fx_cycle_q8(t_ms, 12566u, 0);
-                    int32_t hx = 128 + (fx_sin_q8(phase) * 48) / 100;
+                } else if (theme == 1) {
+                    uint32_t phase = fx_cycle_q8(t_ms, 12566u, 0); /**< Color drift phase. */
+                    int32_t hx = 128 + (fx_sin_q8(phase) * 48) / 100; /**< Palette position. */
 
                     base = theme_hue(theme, hx, t_ms);
                 } else {
                     base = theme_hue(theme, 169, t_ms);
-                    local = m == 2 ? logo_sweep_q8(x_ms, i) : logo_reveal_q8(x_ms, i);
+                    local = theme == 0 ? logo_sweep_q8(x_ms, i) : logo_reveal_q8(x_ms, i);
                 }
                 c = fx_scale_color_q8(base, fx_mul_q8(bright, local));
             } else if (params->state == PD_ST_HEATING) {
-                uint32_t lvl = 102u + fx_mul_q8(23u, fx_wave_q8(fx_cycle_q8(t_ms, 4000u, 0)));
+                uint32_t lvl = 102u + fx_mul_q8(23u, fx_wave_q8(fx_cycle_q8(t_ms, 4000u, 0))); /**< Brightness factor. */
 
                 c = fx_scale_color_q8(theme_hue(theme, 141, t_ms), lvl);
             } else if (params->state == PD_ST_PAUSED) {
-                uint32_t lvl = 102u + fx_mul_q8(61u, fx_wave_q8(fx_cycle_q8(t_ms, 3000u, 0)));
+                uint32_t lvl = 102u + fx_mul_q8(61u, fx_wave_q8(fx_cycle_q8(t_ms, 3000u, 0))); /**< Brightness factor. */
 
                 c = fx_scale_color_q8((pd_rgb_t){255, 175, 50}, lvl);
             } else if (params->state == PD_ST_ERROR) {
@@ -1005,7 +982,7 @@ static void render_logo_effect(pd_fx_frame_t *out, const pd_profile_t *profile, 
             } else {
                 uint32_t factor = params->elapsed_ms == 0u
                                       ? 256u
-                                      : (fin_ms > (uint64_t)(i + 1u) * 180u ? 256u : 31u);
+                                      : (fin_ms > (uint64_t)(i + 1u) * 180u ? 256u : 31u); /**< Final letter level. */
 
                 c = fx_scale_color_q8((pd_rgb_t){76, 255, 170}, factor);
             }
@@ -1197,15 +1174,15 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
     case PD_FX_ARCADE:
     case PD_FX_PRISM:
         render_theme_effect(out, profile, params, period, theme_index(profile->fx));
-        break;
+        return;
     case PD_FX_DUAL_HEAT:
         render_dual_heat(out, params, period);
-        break;
+        return;
     case PD_FX_MATCH_THEME:
     case PD_FX_SWEEP:
     case PD_FX_REVEAL:
         render_logo_effect(out, profile, params, period, profile->fx);
-        break;
+        return;
     default:
         /* An out-of-range effect value falls back to the plain color. */
         fill_color(out, profile->color);
@@ -1214,7 +1191,7 @@ void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_p
 
     /* A fill profile shows the effect only on the done part of the bar, except for the temperature effects, which
      * ignore fill. */
-    if (profile->fill && params->progress >= 0 && !fx_is_added(profile->fx) &&
+    if (profile->fill && params->progress >= 0 &&
         profile->fx != PD_FX_TEMPERATURE && profile->fx != PD_FX_THERMOMETER) {
         fill_mask(out, profile->rest, params->progress);
     }
