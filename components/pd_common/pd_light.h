@@ -96,9 +96,9 @@ typedef enum {
     PD_FX_SUNSET, /**< Theme Sunset: fixed per-state palette with a warm gradient and glow. */
     PD_FX_ARCADE, /**< Theme Arcade: fixed per-state palette with stepped violet and cyan accents. */
     PD_FX_PRISM, /**< Theme Prism: fixed per-state palette with a shifting rainbow. */
-    PD_FX_DUAL_HEAT, /**< Bed and nozzle heating bars with a one-time ready marker when both are at target. */
-    PD_FX_MATCH_THEME, /**< Logo matches the selected printing theme with white lettering. Logo only. */
-    PD_FX_SWEEP, /**< Logo sweep: one letter lights at a time in sequence. Logo only. */
+    PD_FX_DUAL_HEAT, /**< Bed and nozzle heating bars with a white marker while both are at target. */
+    PD_FX_MATCH_THEME, /**< Logo follows the printing theme and displayed state. Logo only. */
+    PD_FX_SWEEP, /**< A highlight moves across the letters. Logo only. */
     PD_FX_REVEAL, /**< Logo reveal: letters light in turn and stay lit for the cycle. Logo only. */
     PD_FX_COUNT,
 } pd_fx_t;
@@ -169,7 +169,7 @@ typedef struct {
     pd_music_t music;                 /**< Music-mode profile. */
     struct {
         bool power;                   /**< Logo on/off, independent of the master power. Default true. */
-        pd_fx_t fx;                   /**< Logo effect, one of the product logo fx_mask. Default static. */
+        pd_fx_t fx;                   /**< Logo effect from the product logo fx_mask. Default match_theme. */
         pd_rgb_t color;               /**< Logo color. Default #ffffff. */
         uint8_t brightness;           /**< Logo brightness 0..100 of full scale. Default 50. */
         uint8_t speed;                /**< Logo animation speed 1..100. Default 50. */
