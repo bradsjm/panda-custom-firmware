@@ -8,7 +8,7 @@
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { fixedColors, isThemeFx, type LightMode, type LightSettings, type LogoSettings, type Profile } from '../api/types';
-import { lang, t } from '../i18n';
+import { t } from '../i18n';
 import { audioLines, chevronRight, eye, lightbulb, power } from '../icons';
 import { useAutoLight, type LightPatch } from '../lib/autoLight';
 import { lift, parseFrame } from '../lib/fx';
@@ -229,7 +229,7 @@ export function Lights(): JSX.Element | null {
               {lim < 100 ? <i style={{ '--l': lim / 100 }} aria-hidden="true" /> : null}
               <Range min={0} max={100} id="bri" value={v.brightness} aria-labelledby="briL" aria-describedby={lim < 100 ? 'briLimH' : undefined} aria-valuetext={`${v.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
             </span>
-            {lim < 100 ? <small class="hint" id="briLimH">{t('bri_lim', lim)}{f.logo ? `${lang.value === 'zh' ? '' : ' '}${t('bri_lim_logo')}` : null}</small> : null}
+            {lim < 100 ? <small class="hint" id="briLimH">{t(f.logo ? 'bri_lim_logo' : 'bri_lim', lim)}</small> : null}
           </label>
           <NowRow />
         </div>

@@ -132,7 +132,7 @@ export function useLightDrawing(ref: RefObject<HTMLDivElement | null>, logoRef: 
        * whose firmware uses its local fan input; pct: the print progress, or -1. */
       const pr = s.printer;
       const fan = pr.link === 'live' ? pr.fan : null;
-      const pct = (state === 'printing' || state === 'paused') && pr.progress !== null ? pr.progress : -1;
+      const pct = pr.link === 'live' && (state === 'printing' || state === 'paused') && pr.progress !== null ? pr.progress : -1;
       /* rev: the ring direction, unset on a bar; raw: the frame at full profile brightness, like the device frame that this replaces.
        * Without live temperatures a heater effect shows no sample, because the drawing stands for the device. */
       const rev = { reverse: !!c.light.reverse };
