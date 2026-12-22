@@ -35,6 +35,10 @@
  *
  * Defect that makes the empty-object case fail: the light command accepts {} and calls pd_activity(), waking the
  * light from standby. The logo command already refused empty objects, so no existing case covers the light command.
+ *
+ * Theme-effect contract: the HA main light list exposes the four theme effects and dual heat in enum order, refuses
+ * the logo-only effects on the bar, and reports the display names of the menu and logo-only effects. Defect that
+ * makes it fail: a missing, misplaced, or misspelled display entry, or a logo-only effect exposed on the main light.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -270,6 +274,120 @@ static void test_empty_object_changes_nothing(void)
     CHECK(memcmp(&before, &after, sizeof(before)) == 0);
 }
 
+// Contract: every new main-light effect command is accepted and reported with its HA display name; the three
+// logo-only effects are refused on the main light; the main effect list exposes the new effects in enum order and
+// omits logo-only effects; the logo state document maps every logo-only effect to its display name. Defect: a new
+// enum value without an HA name entry, a swapped name, or a logo-only effect offered on the bar.
+static void test_theme_effect_exposure(void)
+{
+    static const struct {
+        pd_fx_t fx;
+        const char *display;
+    } main_effects[] = {
+        {PD_FX_LAGOON, "Lagoon"},
+        {PD_FX_SUNSET, "Sunset"},
+        {PD_FX_ARCADE, "Arcade"},
+        {PD_FX_PRISM, "Prism"},
+        {PD_FX_DUAL_HEAT, "Dual heat"},
+    };
+    static const struct {
+        pd_fx_t fx;
+        const char *display;
+    } logo_effects[] = {
+        {PD_FX_MATCH_THEME, "Match theme"},
+        {PD_FX_SWEEP, "Sweep"},
+        {PD_FX_REVEAL, "Reveal"},
+    };
+    static const char *const expected_main[] = {
+        "Static", "Breathing", "Strobe", "Wave", "Marquee", "Color cycle", "Rainbow",
+        "Temperature (Hotend)", "Thermometer (Bed)", "Cylon", "Lagoon", "Sunset", "Arcade",
+        "Prism", "Dual heat",
+    };
+    static const char *const expected_music[] = {
+        "Music pulse", "Music level", "Music beat", "Music bloom", "Music rings", "Music flow", "Music spark",
+    };
+    pd_settings_t base = music_record(50, 80);
+    char payload[64];
+
+    base.printer.source = PD_SRC_NONE;
+    base.light.mode = PD_MODE_MANUAL;
+    base.light.manual.fx = PD_FX_STATIC;
+    for (size_t i = 0; i < sizeof(main_effects) / sizeof(main_effects[0]); i++) {
+        pd_settings_t after;
+        cJSON *root;
+        pd_ext_ha_capture_t capture;
+
+        test_settings_set(&base);
+        snprintf(payload, sizeof(payload), "{\"effect\":\"%s\"}", main_effects[i].display);
+        after = send_command("/light/set", payload);
+        CHECK(test_update_ran() && test_update_accepted());
+        CHECK(after.light.mode == PD_MODE_MANUAL && after.light.manual.fx == main_effects[i].fx);
+        root = cJSON_CreateObject();
+        CHECK(root != NULL);
+        memset(&capture, 0, sizeof(capture));
+        pd_ext_ha_capture(&capture, &after);
+        CHECK(pd_ext_ha_state_json(root, &after, &capture, ""));
+        CHECK(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "effect")));
+        CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(root, "effect")->valuestring, main_effects[i].display) == 0);
+        cJSON_Delete(root);
+    }
+
+    for (size_t i = 0; i < sizeof(logo_effects) / sizeof(logo_effects[0]); i++) {
+        pd_settings_t before = base;
+        pd_settings_t after;
+
+        test_settings_set(&before);
+        snprintf(payload, sizeof(payload), "{\"effect\":\"%s\"}", logo_effects[i].display);
+        after = send_command("/light/set", payload);
+        CHECK(!test_update_ran());
+        CHECK(after.light.manual.fx == PD_FX_STATIC);
+    }
+
+    {
+        pd_settings_t settings = base;
+        cJSON *root = cJSON_CreateObject();
+        cJSON *list;
+        cJSON *item;
+        size_t index = 0;
+
+        CHECK(root != NULL);
+        test_settings_set(&settings);
+        CHECK(pd_ext_ha_components(root, &settings, false));
+        list = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "light"), "effect_list");
+        CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) ==
+                                         (int)(sizeof(expected_main) / sizeof(expected_main[0]) +
+                                               sizeof(expected_music) / sizeof(expected_music[0])));
+        for (size_t i = 0; i < sizeof(expected_main) / sizeof(expected_main[0]); i++, index++) {
+            item = cJSON_GetArrayItem(list, (int)index);
+            CHECK(cJSON_IsString(item) && strcmp(item->valuestring, expected_main[i]) == 0);
+        }
+        for (size_t i = 0; i < sizeof(expected_music) / sizeof(expected_music[0]); i++, index++) {
+            item = cJSON_GetArrayItem(list, (int)index);
+            CHECK(cJSON_IsString(item) && strcmp(item->valuestring, expected_music[i]) == 0);
+        }
+        cJSON_Delete(root);
+    }
+
+    for (size_t i = 0; i < sizeof(logo_effects) / sizeof(logo_effects[0]); i++) {
+        pd_settings_t settings;
+        char *json;
+        cJSON *root;
+        cJSON *effect;
+
+        memset(&settings, 0, sizeof(settings));
+        settings.light.logo.fx = logo_effects[i].fx;
+        test_settings_set(&settings);
+        json = pd_ext_ha_logo_state();
+        CHECK(json != NULL);
+        root = cJSON_Parse(json);
+        free(json);
+        CHECK(root != NULL);
+        effect = cJSON_GetObjectItemCaseSensitive(root, "effect");
+        CHECK(cJSON_IsString(effect) && strcmp(effect->valuestring, logo_effects[i].display) == 0);
+        cJSON_Delete(root);
+    }
+}
+
 int main(void)
 {
     test_empty_object_changes_nothing();
@@ -277,6 +395,7 @@ int main(void)
     test_mode_refused_keeps_record();
     test_color_refused_keeps_record();
     test_availability_publishes_only_online_transitions();
+    test_theme_effect_exposure();
     printf("all light HA tests passed (%d checks)\n", g_checks);
     return 0;
 }

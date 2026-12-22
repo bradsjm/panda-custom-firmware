@@ -42,8 +42,10 @@
 
 // Panda Status V1 descriptor, so the factory defaults can be checked against the stock values.
 static const pd_audio_hw_t k_test_audio = {.i2c_sda = 2, .i2c_scl = 3, .i2s_mclk = 0, .i2s_bclk = 1, .i2s_ws = 4, .i2s_din = 10};
-/** Effects of the Panda Status V1 bar: static through cylon. Test-local copy of the product mask. */
-#define PD_FX_MASK_STATUS ((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u)
+/** Effects of the Panda Status V1 bar: static through cylon plus the four themes and dual heat. Test-local copy
+ * of the product mask. */
+#define PD_FX_MASK_STATUS (((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u) | PD_FX_BIT(PD_FX_LAGOON) | PD_FX_BIT(PD_FX_SUNSET) | \
+                               PD_FX_BIT(PD_FX_ARCADE) | PD_FX_BIT(PD_FX_PRISM) | PD_FX_BIT(PD_FX_DUAL_HEAT))
 static const pd_product_t k_test_product = {
     .name = "Panda Status", .model = "Panda Status V1", .stock_project = "panda_status",
     .hostname_default = "pandastatus", .ap_ssid_prefix = "PandaStatus-", .ha_id = "panda_status",
@@ -52,11 +54,12 @@ static const pd_product_t k_test_product = {
     .fx_mask = PD_FX_MASK_STATUS, .ring = false, .audio = &k_test_audio, .logo = NULL, .fan_gpio = -1,
 };
 
-// Logo string of the Jetpack-like descriptor: static, breathing, strobe, color_cycle, rainbow.
+// Logo string of the Jetpack-like descriptor: static, breathing, strobe, color_cycle, rainbow, and the logo effects.
 static const pd_logo_hw_t k_test_logo = {
     .gpio = 5, .count = 4,
     .fx_mask = PD_FX_BIT(PD_FX_STATIC) | PD_FX_BIT(PD_FX_BREATHING) | PD_FX_BIT(PD_FX_STROBE) |
-               PD_FX_BIT(PD_FX_COLOR_CYCLE) | PD_FX_BIT(PD_FX_RAINBOW),
+               PD_FX_BIT(PD_FX_COLOR_CYCLE) | PD_FX_BIT(PD_FX_RAINBOW) | PD_FX_BIT(PD_FX_MATCH_THEME) |
+               PD_FX_BIT(PD_FX_SWEEP) | PD_FX_BIT(PD_FX_REVEAL),
 };
 
 // Panda Jetpack v2 descriptor: chase effects but no cylon, a logo, and no audio.
@@ -68,7 +71,9 @@ static const pd_product_t k_jet_product = {
     .fx_mask = PD_FX_BIT(PD_FX_STATIC) | PD_FX_BIT(PD_FX_BREATHING) | PD_FX_BIT(PD_FX_STROBE) |
                PD_FX_BIT(PD_FX_WAVE) | PD_FX_BIT(PD_FX_MARQUEE) | PD_FX_BIT(PD_FX_COLOR_CYCLE) |
                PD_FX_BIT(PD_FX_RAINBOW) | PD_FX_BIT(PD_FX_TEMPERATURE) | PD_FX_BIT(PD_FX_THERMOMETER) |
-               PD_FX_BIT(PD_FX_CHASE) | PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE),
+               PD_FX_BIT(PD_FX_CHASE) | PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE) |
+               PD_FX_BIT(PD_FX_LAGOON) | PD_FX_BIT(PD_FX_SUNSET) | PD_FX_BIT(PD_FX_ARCADE) |
+               PD_FX_BIT(PD_FX_PRISM) | PD_FX_BIT(PD_FX_DUAL_HEAT),
     .ring = true, .audio = NULL, .logo = &k_test_logo, .fan_gpio = 0,
 };
 
@@ -326,10 +331,10 @@ static void rnd_storable_settings(pd_settings_t *s) {
 }
 
 // API.md default document, with the fake MAC suffix DAF0.
-// Justification (changed document). The contract is docs/API.md: the default export lists seven states, with
-// `heating` between `preparing` and `printing` as a thermometer profile. The plausible defects are a missing
-// or misplaced default, or a wrong default value. test_heating_state checks the fields and the order too, but
-// only this comparison covers the whole document.
+// Justification (changed document). The contract is docs/API.md: the default export lists seven states with the
+// Lagoon theme and dual heat, and `heating` between `preparing` and `printing`. The plausible defects are a missing
+// or misplaced default, or a wrong default value. test_heating_state checks the legacy stored-record defaults, but
+// only this comparison covers the whole default document.
 static const char *API_DEFAULTS =
 "{\"version\":1,\"device\":{\"hostname\":\"pandastatus\",\"lang\":\"en\",\"setup_done\":false},"
 "\"wifi\":{\"ssid\":\"\",\"password\":\"\",\"ap_mode\":\"auto\",\"ap_ssid\":\"PandaStatus-DAF0\","
@@ -342,13 +347,13 @@ static const char *API_DEFAULTS =
 "\"music\":{\"effect\":\"pulse\",\"color\":\"#00b0ff\",\"palette\":\"fixed\",\"brightness\":100,\"speed\":50,\"sensitivity\":50},"
 "\"idle_music\":false,"
 "\"states\":{"
-"\"idle\":{\"effect\":\"breathing\",\"color\":\"#ffffff\",\"brightness\":25,\"speed\":30,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
-"\"preparing\":{\"effect\":\"wave\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
-"\"heating\":{\"effect\":\"thermometer\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
-"\"printing\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":80,\"speed\":50,\"fill\":true,\"speed_fan\":false,\"rest\":\"#101010\"},"
-"\"paused\":{\"effect\":\"breathing\",\"color\":\"#00e5ff\",\"brightness\":70,\"speed\":40,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
-"\"finished\":{\"effect\":\"static\",\"color\":\"#00c853\",\"brightness\":80,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
-"\"error\":{\"effect\":\"breathing\",\"color\":\"#ff1a1a\",\"brightness\":100,\"speed\":35,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"}}}}";
+"\"idle\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"brightness\":35,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"preparing\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"heating\":{\"effect\":\"dual_heat\",\"color\":\"#35b5ff\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"printing\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"brightness\":80,\"speed\":50,\"fill\":true,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"paused\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"brightness\":70,\"speed\":50,\"fill\":true,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"finished\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"brightness\":80,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"error\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"brightness\":100,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"}}}}";
 
 // Test justification (order-independent setup). Contract: docs/API.md default document. Defect that fails the test: a
 // load that writes flash, or a default value that differs from the document. No stronger test: only this comparison
@@ -1087,42 +1092,45 @@ static void max_strings_doc(char *doc, size_t cap) {
              host, ssid, pass, ap_ssid, ap_pass, name, serial, code, model, broker, user, ha_pass);
 }
 
+/** The seven state profiles of the Lagoon defaults against the legacy record base, in serializer order. */
+#define LAGOON_STATE_RECORD \
+"\"states\":{\"idle\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"brightness\":35,\"speed\":50},\"preparing\":{\"effect\":\"lagoon\",\"color\":\"#126cef\"},\"heating\":{\"effect\":\"dual_heat\",\"color\":\"#35b5ff\"},\"printing\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"rest\":\"#000000\"},\"paused\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"speed\":50,\"fill\":true},\"finished\":{\"effect\":\"lagoon\",\"color\":\"#126cef\"},\"error\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"speed\":50}}"
+
 static void test_sparse_record(void) {
     pd_settings_t defs, s;
     char err[96]; uint32_t mask = 0; char *rec;
     // Start from an empty flash and the default settings.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     reboot();
-    // The default settings store the version and the one default that differs from the record base: the Paused color.
+    // Every Lagoon default state profile differs from the legacy record base, so the default record stores them.
     pd_settings_defaults(&defs);
     rec = serialize_record(&defs);
-    CHECK(rec != NULL && !strcmp(rec, "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
-    printf("default stored record: %zu bytes: %s\n", strlen(rec), rec);
+    CHECK(rec != NULL && !strcmp(rec, "{\"version\":1,\"light\":{" LAGOON_STATE_RECORD "}}"));
     free(rec);
     // One change stores one member, with no other sections and no empty objects.
     CHECK(apply("{\"light\":{\"brightness\":51}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"brightness\":51,\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"brightness\":51," LAGOON_STATE_RECORD "}}"));
     // Back to the default value: the record shrinks to the default record again.
     CHECK(apply("{\"light\":{\"brightness\":50}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{" LAGOON_STATE_RECORD "}}"));
     // That record loads the defaults, including the MAC-based hotspot name.
     reboot();
     pd_settings_get(&s);
     CHECK(same_settings(&s, &defs));
     // Saving an unchanged default record keeps the short text.
     CHECK(pd_settings_flush() == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{" LAGOON_STATE_RECORD "}}"));
     // Nested objects keep only the changed member, and the other sections disappear.
     CHECK(apply("{\"light\":{\"states\":{\"paused\":{\"speed\":41}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(!strcmp(fake_nvs_text("psfw"),
-                  "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\",\"speed\":41}}}}"));
-    CHECK(apply("{\"light\":{\"states\":{\"paused\":{\"speed\":40}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+                  "{\"version\":1,\"light\":{\"states\":{\"idle\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"brightness\":35,\"speed\":50},\"preparing\":{\"effect\":\"lagoon\",\"color\":\"#126cef\"},\"heating\":{\"effect\":\"dual_heat\",\"color\":\"#35b5ff\"},\"printing\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"rest\":\"#000000\"},\"paused\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"speed\":41,\"fill\":true},\"finished\":{\"effect\":\"lagoon\",\"color\":\"#126cef\"},\"error\":{\"effect\":\"lagoon\",\"color\":\"#126cef\",\"speed\":50}}}}"));
+    CHECK(apply("{\"light\":{\"states\":{\"paused\":{\"speed\":50}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{" LAGOON_STATE_RECORD "}}"));
     // The palette alone is enough to store the music object.
     CHECK(apply("{\"light\":{\"music\":{\"palette\":\"beat\"}}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"music\":{\"palette\":\"beat\"},\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"music\":{\"palette\":\"beat\"}," LAGOON_STATE_RECORD "}}"));
     CHECK(apply("{\"light\":{\"music\":{\"palette\":\"fixed\"}}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{" LAGOON_STATE_RECORD "}}"));
 }
 
 // Returns the live Paused color as 0xrrggbb.
@@ -1133,54 +1141,62 @@ static uint32_t paused_rgb(void) {
            s.light.state[PD_ST_PAUSED].color.b;
 }
 
-// Hue of a color in degrees, 0 to 360.
-static double hue_of(uint32_t rgb) {
-    double r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
-    double hi = r > g ? (r > b ? r : b) : (g > b ? g : b), lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
-    double h = hi == r ? (g - b) / (hi - lo) : hi == g ? 2 + (b - r) / (hi - lo) : 4 + (r - g) / (hi - lo);
-    return h < 0 ? h * 60 + 360 : h * 60;
-}
-
-// Test justification. Contract: docs/API.md: the Paused default is cyan, and a record of older firmware, which omits
-// the former amber default, keeps amber through the load, later saves, and restarts. A fresh device, an unusable
-// record, and a lighting reset give cyan. Defect that fails the test: a load or a save that uses the new default as
-// the meaning of an omitted color, which silently recolors a saved profile, or a boot that rewrites the record. The
-// records are frozen literals. No stronger test: test_sparse_record starts from the current defaults only.
+// Test justification. Contract: docs/API.md: the fresh Lagoon default for Paused uses #126cef, and a record of older
+// firmware, which omits the amber default and the legacy state profiles, keeps those values through the load, later
+// saves, and restarts. A fresh device, an unusable record, and a lighting reset give Lagoon. Defect that fails the
+// test: a load or a save that uses the new defaults as the meaning of an omitted field, which silently recolors or
+// reconfigures a saved profile, or a boot that rewrites the record. The records are frozen literals.
 static void test_paused_default_upgrade(void) {
-    static const uint32_t others[] = {0xffb000, 0xff1a1a, 0x00c853, 0xff00c0, 0x2870ff}; // Preparing, Error, Finished, lost link, no data.
-    char err[96]; uint32_t mask = 0; int writes; size_t i; pd_settings_t s;
+    char err[96]; uint32_t mask = 0; int writes; pd_settings_t s, legacy;
 
     CHECK(pd_settings_factory_reset() == ESP_OK);
     reboot();
-    CHECK(paused_rgb() == 0x00e5ff);
-    for (i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
-        double d = fabs(hue_of(0x00e5ff) - hue_of(others[i])); // Hue distance on the circle.
-        CHECK((d > 180 ? 360 - d : d) >= 30);
-    }
-    // An old record with a customized sibling keeps amber, and the boot does not write.
+    CHECK(paused_rgb() == 0x126cef);
+    // An old record with a customized sibling keeps amber and the legacy state profiles, and the boot does not write.
     store_raw("{\"version\":1,\"light\":{\"states\":{\"paused\":{\"speed\":41}}}}");
     writes = fake_nvs_writes;
     reboot();
     CHECK(paused_rgb() == 0xffb000 && fake_nvs_writes == writes);
     pd_settings_get(&s);
-    CHECK(s.light.state[PD_ST_PAUSED].speed == 41 && s.light.state[PD_ST_PAUSED].brightness == 70);
+    CHECK(s.light.state[PD_ST_PAUSED].speed == 41 && s.light.state[PD_ST_PAUSED].brightness == 70 &&
+          s.light.state[PD_ST_PAUSED].fx == PD_FX_BREATHING);
+    CHECK(s.light.state[PD_ST_IDLE].fx == PD_FX_BREATHING && s.light.state[PD_ST_IDLE].color.r == 0xff &&
+          s.light.state[PD_ST_IDLE].brightness == 25 && s.light.state[PD_ST_IDLE].speed == 30);
     // A later unrelated save and a restart keep it.
     CHECK(apply("{\"light\":{\"brightness\":51}}", true, &mask, err, sizeof(err)) == ESP_OK);
     reboot();
     CHECK(paused_rgb() == 0xffb000);
-    // The shortest old record means amber too.
+    pd_settings_get(&s);
+    CHECK(s.light.brightness == 51 && s.light.state[PD_ST_IDLE].fx == PD_FX_BREATHING);
+    // The shortest old record loads every legacy state profile, so a sparse saved record keeps its old behavior.
     store_raw("{\"version\":1}");
     reboot();
-    CHECK(paused_rgb() == 0xffb000);
-    // A lighting reset picks cyan, and it survives the restart.
+    pd_settings_get(&s);
+    pd_settings_defaults(&legacy);
+    pd_ext_settings_record_base(&legacy);
+    CHECK(same_settings(&s, &legacy));
+    CHECK(paused_rgb() == 0xffb000 && s.light.state[PD_ST_HEATING].fx == PD_FX_THERMOMETER &&
+          s.light.state[PD_ST_HEATING].color.r == 0xff && s.light.state[PD_ST_HEATING].color.g == 0xb0);
+    CHECK(s.light.state[PD_ST_PRINTING].fx == PD_FX_STATIC && s.light.state[PD_ST_PRINTING].fill &&
+          s.light.state[PD_ST_PRINTING].rest.r == 0x10 && s.light.state[PD_ST_PRINTING].rest.g == 0x10 &&
+          s.light.state[PD_ST_PRINTING].rest.b == 0x10);
+    CHECK(s.light.state[PD_ST_ERROR].fx == PD_FX_BREATHING && s.light.state[PD_ST_ERROR].speed == 35);
+    // A lighting reset picks Lagoon, and it survives the restart.
     CHECK(pd_settings_reset_lighting() == ESP_OK);
-    CHECK(paused_rgb() == 0x00e5ff);
+    CHECK(paused_rgb() == 0x126cef);
     reboot();
-    CHECK(paused_rgb() == 0x00e5ff);
+    pd_settings_get(&s);
+    CHECK(paused_rgb() == 0x126cef && s.light.state[PD_ST_IDLE].fx == PD_FX_LAGOON &&
+          s.light.state[PD_ST_HEATING].fx == PD_FX_DUAL_HEAT && s.light.state[PD_ST_PRINTING].fill &&
+          s.light.state[PD_ST_PAUSED].fill && s.light.state[PD_ST_FINISHED].fill == false);
     // Amber picked on this firmware survives a restart as well.
     CHECK(apply("{\"light\":{\"states\":{\"paused\":{\"color\":\"#ffb000\"}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     reboot();
     CHECK(paused_rgb() == 0xffb000);
+    // An explicit stored cyan color from the previous default survives too.
+    store_raw("{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}");
+    reboot();
+    CHECK(paused_rgb() == 0x00e5ff);
     // An explicit stored color wins.
     store_raw("{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#123456\"}}}}");
     reboot();
@@ -1188,7 +1204,9 @@ static void test_paused_default_upgrade(void) {
     // A refused record falls back to the current defaults.
     store_raw("{\"version\":1,\"light\":{\"brightness\":101}}");
     reboot();
-    CHECK(paused_rgb() == 0x00e5ff);
+    CHECK(paused_rgb() == 0x126cef);
+    pd_settings_get(&s);
+    CHECK(s.light.state[PD_ST_IDLE].fx == PD_FX_LAGOON);
 }
 
 // Test justification. Contract: docs/API.md light.finish_until_next: an older record loads it as false, a patch that
@@ -1446,7 +1464,7 @@ static void test_old_record_without_new_fields(void) {
     CHECK(s.light.brightness == 63);
     CHECK(s.light.music.fx == PD_MFX_FLOW && s.light.music.color.r == 0x12 && s.light.music.color.g == 0x34 &&
           s.light.music.color.b == 0x56 && s.light.music.brightness == 40);
-    // The absent members take their documented defaults.
+    // The absent members take their legacy stored-record defaults.
     CHECK(s.light.music.palette == PD_MPAL_FIXED && !s.light.idle_music);
     CHECK(s.light.music.speed == 50 && s.light.music.sensitivity == 50);
     CHECK(s.light.manual.fx == PD_FX_STATIC && s.light.led_count == 25 && s.light.brightness == 63);
@@ -1460,8 +1478,8 @@ static const char *FROZEN_NO_HEATING_RECORD =
 // Light state `heating` (firmware 0.7.0).
 //
 // Justification. The contract is docs/API.md: the light states are idle, preparing, heating, printing,
-// paused, finished, error in that wire order, and `light.states.heating` defaults to a thermometer
-// profile (#ffb000, brightness 70, speed 50, no fill, rest #000000). The plausible defects are a state
+// paused, finished, error in that wire order, and a pre-Lagoon stored record without `heating` loads the legacy
+// thermometer profile (#ffb000, brightness 70, speed 50, no fill, rest #000000). The plausible defects are a state
 // inserted at the wrong enum slot (every later profile shifts on the wire), a name table that is one
 // entry short, a frozen stored record from before 0.7.0 that fails to load or loses the other profiles because
 // "heating" is absent, and a patch of the new state that is not validated or not persisted. The fixture is a literal
@@ -1475,7 +1493,7 @@ static void test_heating_state(void) {
     CHECK(PD_ST_HEATING == PD_ST_PREPARING + 1 && PD_ST_PRINTING == PD_ST_HEATING + 1 && PD_ST_COUNT == 7);
     CHECK(!strcmp(pd_state_name(PD_ST_HEATING), "heating"));
     CHECK(pd_state_parse("heating", &id) && id == PD_ST_HEATING);
-    // A stored record without "heating" loads the default heating profile and keeps every other profile.
+    // A stored record without "heating" loads the legacy heating profile and keeps every other profile.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     store_raw(FROZEN_NO_HEATING_RECORD);
     reboot();
@@ -1488,7 +1506,7 @@ static void test_heating_state(void) {
           s.light.state[PD_ST_HEATING].brightness == 70 && s.light.state[PD_ST_HEATING].speed == 50 &&
           !s.light.state[PD_ST_HEATING].fill && s.light.state[PD_ST_HEATING].rest.r == 0x00 &&
           s.light.state[PD_ST_HEATING].rest.g == 0x00 && s.light.state[PD_ST_HEATING].rest.b == 0x00);
-    // The unstored profiles keep their documented defaults.
+    // The unstored profiles keep their legacy stored-record defaults.
     CHECK(s.light.state[PD_ST_FINISHED].fx == PD_FX_STATIC && s.light.state[PD_ST_FINISHED].brightness == 80 &&
           s.light.state[PD_ST_ERROR].fx == PD_FX_BREATHING && s.light.state[PD_ST_ERROR].brightness == 100);
     // A patch of the new state is validated, applied, and survives a reboot.
@@ -1864,9 +1882,10 @@ static void test_sparse_property(void) {
 }
 
 /* Wire names of the effects in the contract order of docs/API.md "profile effect". The index is the wire value. */
-static const char *const k_fx_wire[13] = {
+static const char *const k_fx_wire[21] = {
     "static", "breathing", "strobe", "wave", "marquee", "color_cycle", "rainbow", "temperature",
-    "thermometer", "cylon", "chase", "twin_chase", "rainbow_chase",
+    "thermometer", "cylon", "chase", "twin_chase", "rainbow_chase", "lagoon", "sunset", "arcade",
+    "prism", "dual_heat", "match_theme", "sweep", "reveal",
 };
 
 /* Wire names of the music effects in the contract order of docs/API.md "light.music.effect". */
@@ -1979,50 +1998,70 @@ static bool rejected(const char *patch) {
 }
 
 // Justification. Contract: jetpack-light-contract.md "Settings": every profile effect must be in pd_product()->fx_mask.
-// Defect caught: a status unit that accepts chase, twin_chase or rainbow_chase in the manual or a state profile would
-// store an effect that its UI and Home Assistant list never offer, and the light module would render it, and a
-// regression of the mask check back to "any known effect" would pass every older test, which only use effects
-// that exist on status. No stronger test covers it: the render and the HA list are other modules, and only this
-// layer can reject the value before it reaches NVS.
+// Defect caught: a status unit that accepts chase, twin_chase, rainbow_chase, or a logo-only effect in the manual or a
+// state profile would store an effect that its UI and Home Assistant list never offer, and the light module would
+// render it, and a regression of the mask check back to "any known effect" would pass every older test, which only
+// use effects that exist on status. No stronger test covers it: the render and the HA list are other modules, and
+// only this layer can reject the value before it reaches NVS.
 static void test_status_effect_mask(void) {
     char err[128]; uint32_t mask = 0; pd_settings_t s;
     use_product(&k_test_product);
     CHECK(rejected("{\"light\":{\"manual\":{\"effect\":\"chase\"}}}"));
     CHECK(rejected("{\"light\":{\"manual\":{\"effect\":\"twin_chase\"}}}"));
     CHECK(rejected("{\"light\":{\"states\":{\"printing\":{\"effect\":\"rainbow_chase\"}}}}"));
-    CHECK(apply("{\"light\":{\"manual\":{\"effect\":\"cylon\"},\"states\":{\"paused\":{\"effect\":\"cylon\"}}}}", true,
+    CHECK(rejected("{\"light\":{\"manual\":{\"effect\":\"match_theme\"}}}"));
+    CHECK(rejected("{\"light\":{\"states\":{\"idle\":{\"effect\":\"sweep\"}}}}"));
+    CHECK(rejected("{\"light\":{\"states\":{\"error\":{\"effect\":\"reveal\"}}}}"));
+    CHECK(apply("{\"light\":{\"manual\":{\"effect\":\"sunset\"},\"states\":{\"idle\":{\"effect\":\"lagoon\"},"
+                "\"preparing\":{\"effect\":\"arcade\"},\"heating\":{\"effect\":\"dual_heat\"},"
+                "\"printing\":{\"effect\":\"prism\"},\"paused\":{\"effect\":\"cylon\"}}}}", true,
                 &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
-    CHECK(s.light.manual.fx == PD_FX_CYLON && s.light.state[PD_ST_PAUSED].fx == PD_FX_CYLON);
+    CHECK(s.light.manual.fx == PD_FX_SUNSET && s.light.state[PD_ST_IDLE].fx == PD_FX_LAGOON &&
+          s.light.state[PD_ST_PREPARING].fx == PD_FX_ARCADE && s.light.state[PD_ST_HEATING].fx == PD_FX_DUAL_HEAT &&
+          s.light.state[PD_ST_PRINTING].fx == PD_FX_PRISM && s.light.state[PD_ST_PAUSED].fx == PD_FX_CYLON);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.light.manual.fx == PD_FX_SUNSET && s.light.state[PD_ST_IDLE].fx == PD_FX_LAGOON &&
+          s.light.state[PD_ST_HEATING].fx == PD_FX_DUAL_HEAT && s.light.state[PD_ST_PRINTING].fx == PD_FX_PRISM);
 }
 
-// Justification. Contract: jetpack-light-contract.md "Settings": the Jetpack mask has the chase effects and no cylon,
-// and every profile effect must be in it. Defect caught: a mask check that is applied only to the manual profile
-// or only to one state, which accepts cylon on the Jetpack through the other profiles, or a mask that is
-// hard-coded to the status set and refuses chase. No stronger test covers it: the mask is a product value, so
-// only a test that changes the descriptor can show that the check reads it instead of a constant.
+// Justification. Contract: jetpack-light-contract.md "Settings": the Jetpack mask has the chase effects, the four
+// themes, and dual heat, but no cylon or logo-only effect, and every profile effect must be in it. Defect caught: a
+// mask check that is applied only to the manual profile or only to one state, which accepts cylon on the Jetpack
+// through the other profiles, a main profile that accepts the logo-only effects, or a mask that is hard-coded to the
+// status set and refuses chase. No stronger test covers it: the mask is a product value, so only a test that changes
+// the descriptor can show that the check reads it instead of a constant.
 static void test_jetpack_effect_mask(void) {
     char err[128]; uint32_t mask = 0; pd_settings_t s;
     use_product(&k_jet_product);
     CHECK(rejected("{\"light\":{\"manual\":{\"effect\":\"cylon\"}}}"));
     CHECK(rejected("{\"light\":{\"states\":{\"idle\":{\"effect\":\"cylon\"}}}}"));
     CHECK(rejected("{\"light\":{\"states\":{\"error\":{\"effect\":\"cylon\"}}}}"));
+    CHECK(rejected("{\"light\":{\"manual\":{\"effect\":\"match_theme\"}}}"));
+    CHECK(rejected("{\"light\":{\"states\":{\"idle\":{\"effect\":\"sweep\"}}}}"));
+    CHECK(rejected("{\"light\":{\"states\":{\"printing\":{\"effect\":\"reveal\"}}}}"));
     CHECK(apply("{\"light\":{\"manual\":{\"effect\":\"chase\"},\"states\":{\"printing\":{\"effect\":\"twin_chase\"},"
-                "\"idle\":{\"effect\":\"rainbow_chase\"}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+                "\"idle\":{\"effect\":\"rainbow_chase\"},\"preparing\":{\"effect\":\"sunset\"},"
+                "\"heating\":{\"effect\":\"dual_heat\"},\"paused\":{\"effect\":\"arcade\"},"
+                "\"error\":{\"effect\":\"prism\"}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
     pd_settings_get(&s);
     CHECK(s.light.manual.fx == PD_FX_CHASE && s.light.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE &&
-          s.light.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE);
+          s.light.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE && s.light.state[PD_ST_PREPARING].fx == PD_FX_SUNSET &&
+          s.light.state[PD_ST_HEATING].fx == PD_FX_DUAL_HEAT && s.light.state[PD_ST_PAUSED].fx == PD_FX_ARCADE &&
+          s.light.state[PD_ST_ERROR].fx == PD_FX_PRISM);
     // The new effects survive a reboot through the sparse record, including rainbow_chase on the idle profile.
     reboot();
     pd_settings_get(&s);
     CHECK(s.light.manual.fx == PD_FX_CHASE && s.light.state[PD_ST_PRINTING].fx == PD_FX_TWIN_CHASE &&
-          s.light.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE);
+          s.light.state[PD_ST_IDLE].fx == PD_FX_RAINBOW_CHASE && s.light.state[PD_ST_PREPARING].fx == PD_FX_SUNSET &&
+          s.light.state[PD_ST_HEATING].fx == PD_FX_DUAL_HEAT && s.light.state[PD_ST_ERROR].fx == PD_FX_PRISM);
 }
 
 // Justification. Contract: jetpack-light-contract.md "Settings": light.logo is {power, effect, color, brightness,
-// speed}, defaults on, static, #ffffff, 50, 50, a logo change is PD_CHG_LIGHT, and the logo effect must be in
+// speed}, defaults on, match_theme, #ffffff, 50, 50, a logo change is PD_CHG_LIGHT, and the logo effect must be in
 // logo->fx_mask. Defects caught: a logo field that is read but not written (or the reverse), so it is lost on
 // reboot; a missing diff entry, so a logo-only edit reports no change and the light never updates; a default that
 // differs from the contract; and a logo effect check that uses the main-string mask, which would accept wave on
@@ -2032,28 +2071,29 @@ static void test_jetpack_logo(void) {
     char err[128]; uint32_t mask = 0; pd_settings_t s, got; char *doc, *rec;
     use_product(&k_jet_product);
     pd_settings_get(&s);
-    CHECK(s.light.logo.power && s.light.logo.fx == PD_FX_STATIC && s.light.logo.color.r == 0xff && s.light.logo.color.g == 0xff &&
+    CHECK(s.light.logo.power && s.light.logo.fx == PD_FX_MATCH_THEME && s.light.logo.color.r == 0xff && s.light.logo.color.g == 0xff &&
           s.light.logo.color.b == 0xff && s.light.logo.brightness == 50 && s.light.logo.speed == 50);
     doc = json_now(true);
-    CHECK(strstr(doc, "\"logo\":{\"power\":true,\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":50,"
+    CHECK(strstr(doc, "\"logo\":{\"power\":true,\"effect\":\"match_theme\",\"color\":\"#ffffff\",\"brightness\":50,"
                       "\"speed\":50}") != NULL);
     free(doc);
-    // Defaults are not stored, so a fresh record has no logo member.
+    // The default logo effect differs from the legacy record base, so a fresh record stores that effect only.
     rec = serialize_record(&s);
-    CHECK(rec != NULL && strstr(rec, "logo") == NULL);
+    CHECK(rec != NULL && !strcmp(rec, "{\"version\":1,\"light\":{\"logo\":{\"effect\":\"match_theme\"}," LAGOON_STATE_RECORD "}}"));
     free(rec);
     // A single field reports one light change and stores only that field.
     CHECK(apply("{\"light\":{\"logo\":{\"power\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"logo\":{\"power\":false},\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"),
+                  "{\"version\":1,\"light\":{\"logo\":{\"power\":false,\"effect\":\"match_theme\"}," LAGOON_STATE_RECORD "}}"));
     pd_settings_get(&s);
-    CHECK(!s.light.logo.power && s.light.logo.fx == PD_FX_STATIC);
+    CHECK(!s.light.logo.power && s.light.logo.fx == PD_FX_MATCH_THEME);
     // An unchanged patch reports nothing.
     CHECK(apply("{\"light\":{\"logo\":{\"power\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK && mask == 0);
     // The stored power value off survives a reboot, so the field is read from the record and not from the defaults.
     reboot();
     pd_settings_get(&got);
-    CHECK(!got.light.logo.power && got.light.logo.fx == PD_FX_STATIC);
+    CHECK(!got.light.logo.power && got.light.logo.fx == PD_FX_MATCH_THEME);
     // The whole group round-trips through the NVS record.
     CHECK(apply("{\"light\":{\"logo\":{\"power\":true,\"effect\":\"rainbow\",\"color\":\"#12ab56\","
                 "\"brightness\":77,\"speed\":13}}}", true, &mask, err, sizeof(err)) == ESP_OK);
@@ -2065,9 +2105,20 @@ static void test_jetpack_logo(void) {
     pd_settings_get(&got);
     CHECK(got.light.logo.power && got.light.logo.fx == PD_FX_RAINBOW && got.light.logo.color.r == 0x12 && got.light.logo.color.g == 0xab &&
           got.light.logo.color.b == 0x56 && got.light.logo.brightness == 77 && got.light.logo.speed == 13);
+    // The three logo-only effects are offered by the logo, selected independently of the theme, and persist.
+    CHECK(apply("{\"light\":{\"logo\":{\"effect\":\"sweep\"}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    reboot();
+    pd_settings_get(&got);
+    CHECK(got.light.logo.fx == PD_FX_SWEEP && got.light.state[PD_ST_PRINTING].fx == PD_FX_LAGOON);
+    CHECK(apply("{\"light\":{\"logo\":{\"effect\":\"reveal\"}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    pd_settings_get(&got);
+    CHECK(got.light.logo.fx == PD_FX_REVEAL && got.light.state[PD_ST_PRINTING].fx == PD_FX_LAGOON);
+    CHECK(apply("{\"light\":{\"logo\":{\"effect\":\"match_theme\"}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     // A logo effect outside the logo mask fails, including main-string effects, and leaves the settings unchanged.
     CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"wave\"}}}"));
     CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"chase\"}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"lagoon\"}}}"));
+    CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"dual_heat\"}}}"));
     CHECK(rejected("{\"light\":{\"logo\":{\"effect\":\"cylon\"}}}"));
     CHECK(rejected("{\"light\":{\"logo\":{\"brightness\":101}}}"));
     CHECK(rejected("{\"light\":{\"logo\":{\"speed\":0}}}"));
