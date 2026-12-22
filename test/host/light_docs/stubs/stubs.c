@@ -38,8 +38,10 @@
 
 /** Status V1 product descriptor, the same identity as products/status/main/app_main.c. */
 static const pd_audio_hw_t k_audio = {.i2c_sda = 2, .i2c_scl = 3, .i2s_mclk = 0, .i2s_bclk = 1, .i2s_ws = 4, .i2s_din = 10};
-/** Effects of the Panda Status V1 bar: static through cylon. Test-local copy of the product mask. */
-#define PD_FX_MASK_STATUS ((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u)
+/** Effects of the Panda Status V1 bar: static through cylon plus the four themes and dual heat. Test-local copy
+ * of the product mask. */
+#define PD_FX_MASK_STATUS (((PD_FX_BIT(PD_FX_CYLON) << 1) - 1u) | PD_FX_BIT(PD_FX_LAGOON) | PD_FX_BIT(PD_FX_SUNSET) | \
+                           PD_FX_BIT(PD_FX_ARCADE) | PD_FX_BIT(PD_FX_PRISM) | PD_FX_BIT(PD_FX_DUAL_HEAT))
 static const pd_product_t s_product = {
     .family = PD_FAMILY_ID_LIGHT,
     .name = "Panda Status",

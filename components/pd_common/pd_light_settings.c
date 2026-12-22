@@ -52,13 +52,13 @@ static void light_defaults(pd_settings_t *s)
     s->light.mode = PD_MODE_PRINTER;
     s->light.brightness = 50;
     set_profile(&s->light.manual, PD_FX_STATIC, 0xffffff, 100, 50, false, 0x000000);
-    set_profile(&s->light.state[PD_ST_IDLE], PD_FX_BREATHING, 0xffffff, 25, 30, false, 0x000000);
-    set_profile(&s->light.state[PD_ST_PREPARING], PD_FX_WAVE, 0xffb000, 70, 50, false, 0x000000);
-    set_profile(&s->light.state[PD_ST_HEATING], PD_FX_THERMOMETER, 0xffb000, 70, 50, false, 0x000000);
-    set_profile(&s->light.state[PD_ST_PRINTING], PD_FX_STATIC, 0xffffff, 80, 50, true, 0x101010);
-    set_profile(&s->light.state[PD_ST_PAUSED], PD_FX_BREATHING, 0x00e5ff, 70, 40, false, 0x000000);
-    set_profile(&s->light.state[PD_ST_FINISHED], PD_FX_STATIC, 0x00c853, 80, 50, false, 0x000000);
-    set_profile(&s->light.state[PD_ST_ERROR], PD_FX_BREATHING, 0xff1a1a, 100, 35, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_IDLE], PD_FX_LAGOON, 0x126cef, 35, 50, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_PREPARING], PD_FX_LAGOON, 0x126cef, 70, 50, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_HEATING], PD_FX_DUAL_HEAT, 0x35b5ff, 70, 50, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_PRINTING], PD_FX_LAGOON, 0x126cef, 80, 50, true, 0x000000);
+    set_profile(&s->light.state[PD_ST_PAUSED], PD_FX_LAGOON, 0x126cef, 70, 50, true, 0x000000);
+    set_profile(&s->light.state[PD_ST_FINISHED], PD_FX_LAGOON, 0x126cef, 80, 50, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_ERROR], PD_FX_LAGOON, 0x126cef, 100, 50, false, 0x000000);
     s->light.music.fx = PD_MFX_PULSE;
     s->light.music.color.r = 0x00;
     s->light.music.color.g = 0xb0;
@@ -68,7 +68,7 @@ static void light_defaults(pd_settings_t *s)
     s->light.music.speed = 50;
     s->light.music.sensitivity = 50;
     s->light.logo.power = true;
-    s->light.logo.fx = PD_FX_STATIC;
+    s->light.logo.fx = PD_FX_MATCH_THEME;
     s->light.logo.color.r = 0xff;
     s->light.logo.color.g = 0xff;
     s->light.logo.color.b = 0xff;
@@ -94,11 +94,21 @@ void pd_ext_settings_defaults(pd_settings_t *s)
 
 /**
  * Sets the values that a stored record means when it omits them, where they differ from the defaults. Records of
- * firmware with the amber Paused default omit that color, so it stays the base of every stored record.
+ * firmware before the Lagoon theme omit the seven legacy state profiles and the static logo effect, so those
+ * values stay the base of every stored record.
  */
 void pd_ext_settings_record_base(pd_settings_t *s)
 {
-    s->light.state[PD_ST_PAUSED].color = (pd_rgb_t){.r = 0xff, .g = 0xb0, .b = 0x00};
+    set_profile(&s->light.state[PD_ST_IDLE], PD_FX_BREATHING, 0xffffff, 25, 30, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_PREPARING], PD_FX_WAVE, 0xffb000, 70, 50, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_HEATING], PD_FX_THERMOMETER, 0xffb000, 70, 50, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_PRINTING], PD_FX_STATIC, 0xffffff, 80, 50, true, 0x101010);
+    set_profile(&s->light.state[PD_ST_PAUSED], PD_FX_BREATHING, 0xffb000, 70, 40, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_FINISHED], PD_FX_STATIC, 0x00c853, 80, 50, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_ERROR], PD_FX_BREATHING, 0xff1a1a, 100, 35, false, 0x000000);
+    if (pd_product()->logo != NULL) {
+        s->light.logo.fx = PD_FX_STATIC;
+    }
 }
 
 bool pd_ext_settings_root(const char *name)

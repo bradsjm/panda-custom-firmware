@@ -17,7 +17,8 @@
 /** Wire names of the effects, indexed by pd_fx_t. */
 static const char *const s_fx_names[PD_FX_COUNT] = {
     "static", "breathing", "strobe", "wave", "marquee", "color_cycle", "rainbow", "temperature",
-    "thermometer", "cylon", "chase", "twin_chase", "rainbow_chase",
+    "thermometer", "cylon", "chase", "twin_chase", "rainbow_chase", "lagoon", "sunset", "arcade",
+    "prism", "dual_heat", "match_theme", "sweep", "reveal",
 };
 
 /** Wire names of the light states, indexed by pd_state_id_t. */

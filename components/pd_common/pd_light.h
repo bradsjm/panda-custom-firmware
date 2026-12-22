@@ -75,7 +75,8 @@ typedef enum {
 
 /**
  * Light effects. The first seven match the stock firmware; the next two are temperature bars
- * (hotend and bed); the last is the Cylon scanner. Order is the wire order.
+ * (hotend and bed); then the Cylon scanner and three chase effects; then four theme effects,
+ * dual heat, and three logo-only effects. Order is the wire order.
  */
 typedef enum {
     PD_FX_STATIC = 0,
@@ -91,6 +92,14 @@ typedef enum {
     PD_FX_CHASE, /**< One head with a fading tail runs from pixel 0 to the last pixel and wraps, once per period. */
     PD_FX_TWIN_CHASE, /**< Two chase heads half a strip apart. */
     PD_FX_RAINBOW_CHASE, /**< A chase whose color turns once through the hue wheel per period. */
+    PD_FX_LAGOON, /**< Theme Lagoon: fixed per-state palette with aqua waves and smooth flow. */
+    PD_FX_SUNSET, /**< Theme Sunset: fixed per-state palette with a warm gradient and glow. */
+    PD_FX_ARCADE, /**< Theme Arcade: fixed per-state palette with stepped violet and cyan accents. */
+    PD_FX_PRISM, /**< Theme Prism: fixed per-state palette with a shifting rainbow. */
+    PD_FX_DUAL_HEAT, /**< Bed and nozzle heating bars with a one-time ready marker when both are at target. */
+    PD_FX_MATCH_THEME, /**< Logo matches the selected printing theme with white lettering. Logo only. */
+    PD_FX_SWEEP, /**< Logo sweep: one letter lights at a time in sequence. Logo only. */
+    PD_FX_REVEAL, /**< Logo reveal: letters light in turn and stay lit for the cycle. Logo only. */
     PD_FX_COUNT,
 } pd_fx_t;
 

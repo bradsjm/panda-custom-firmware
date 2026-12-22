@@ -7,12 +7,14 @@
  */
 #include "pd.h"
 
-/** Logo string of the Jetpack: 4 WS2812 pixels on GPIO5, offering the effects that suit a four-pixel light. */
+/** Logo string of the Jetpack: 4 WS2812 pixels on GPIO5, offering the effects that suit a four-pixel light and
+ * the three logo-only effects. */
 static const pd_logo_hw_t k_logo = {
     .gpio = 5,
     .count = 4,
     .fx_mask = PD_FX_BIT(PD_FX_STATIC) | PD_FX_BIT(PD_FX_BREATHING) | PD_FX_BIT(PD_FX_STROBE) |
-               PD_FX_BIT(PD_FX_COLOR_CYCLE) | PD_FX_BIT(PD_FX_RAINBOW),
+               PD_FX_BIT(PD_FX_COLOR_CYCLE) | PD_FX_BIT(PD_FX_RAINBOW) | PD_FX_BIT(PD_FX_MATCH_THEME) |
+               PD_FX_BIT(PD_FX_SWEEP) | PD_FX_BIT(PD_FX_REVEAL),
 };
 
 /**
@@ -36,7 +38,9 @@ static const pd_product_t k_product = {
     .fx_mask = PD_FX_BIT(PD_FX_STATIC) | PD_FX_BIT(PD_FX_BREATHING) | PD_FX_BIT(PD_FX_STROBE) | PD_FX_BIT(PD_FX_WAVE) |
                PD_FX_BIT(PD_FX_MARQUEE) | PD_FX_BIT(PD_FX_COLOR_CYCLE) | PD_FX_BIT(PD_FX_RAINBOW) |
                PD_FX_BIT(PD_FX_TEMPERATURE) | PD_FX_BIT(PD_FX_THERMOMETER) | PD_FX_BIT(PD_FX_CHASE) |
-               PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE),
+               PD_FX_BIT(PD_FX_TWIN_CHASE) | PD_FX_BIT(PD_FX_RAINBOW_CHASE) | PD_FX_BIT(PD_FX_LAGOON) |
+               PD_FX_BIT(PD_FX_SUNSET) | PD_FX_BIT(PD_FX_ARCADE) | PD_FX_BIT(PD_FX_PRISM) |
+               PD_FX_BIT(PD_FX_DUAL_HEAT),
     .ring = true,
     .audio = NULL,
     .logo = &k_logo,
