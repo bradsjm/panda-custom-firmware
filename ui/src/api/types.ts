@@ -95,6 +95,8 @@ export interface LightSettings {
   reverse: boolean;
   standby_min: number;
   finish_hold_min: number;
+  /* True holds the Finished light until the next print; finish_hold_min then has no effect. */
+  finish_until_next: boolean;
   led_count: number;
   color_order: ColorOrder;
   current_ma: number;
@@ -222,6 +224,8 @@ export interface PrinterCore {
   stage_text: string;
   error: boolean;
   warning: boolean;
+  /* The HMS code of the live warning, such as 0C00-0100-0003-0001, or null without one. Only a light build reports it. */
+  warning_code?: string | null;
   print_error: number;
   job: string;
   age_s: number | null;

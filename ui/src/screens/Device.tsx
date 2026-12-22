@@ -238,12 +238,22 @@ export function Device(): JSX.Element | null {
     <section class="screen" data-screen="device" aria-labelledby="h-dev">
       <h1 id="h-dev">{t('dev_title')}</h1>
       {/* Each group is a collapsed disclosure whose summary names the group and its current value, so the list of summaries is
-        * the page index. A heater product has more groups, so headings split them, and its own groups come first. */}
+        * the page index. Headings split the groups of a light or heater product, and the product's own groups come first. */}
       {__PD_FAMILY__ === 'heater' && ht
         ? (
           <>
             <h2 class="hsec">{t('nav_heater')}</h2>
             <HeaterDeviceSettings open={openIds} onToggle={toggle} onPending={report} />
+            <h2 class="hsec">{t('hs_g_conn')}</h2>
+          </>
+        )
+        : null}
+      {/* Each family part reports the pending work of its groups, so the page opens them when it shows again. */}
+      {__PD_FAMILY__ === 'light' && light
+        ? (
+          <>
+            <h2 class="hsec">{t('nav_lights')}</h2>
+            <LightDeviceSettings open={openIds} onToggle={toggle} onPending={report} />
             <h2 class="hsec">{t('hs_g_conn')}</h2>
           </>
         )
@@ -265,8 +275,6 @@ export function Device(): JSX.Element | null {
           {wifiOpen.value ? <WifiPicker id="dev" /> : null}
         </div>
       </Section>
-      {/* The family groups. Each family part reports the pending work of its groups, so the page opens them when it shows again. */}
-      {__PD_FAMILY__ === 'light' && light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={report} /> : null}
       {__PD_FAMILY__ === 'power' && pw ? <PowerDeviceSettings open={openIds} onToggle={toggle} onPending={report} /> : null}
       <Section id="grpAp" icon={router} title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
         <form
@@ -363,7 +371,7 @@ export function Device(): JSX.Element | null {
           />
         </form>
       </Section>
-      {__PD_FAMILY__ === 'heater' && ht ? <h2 class="hsec">{t('hs_g_sys')}</h2> : null}
+      {(__PD_FAMILY__ === 'heater' && ht) || (__PD_FAMILY__ === 'light' && light) ? <h2 class="hsec">{t('hs_g_sys')}</h2> : null}
       <Section id="grpLook" icon={palette} title={t('look')} value={sumLook} open={openIds.has('grpLook')} onToggle={toggle}>
         <div class="panel">
           <div class="row">

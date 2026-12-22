@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The words for how this device gets printer data, shared by the Status and Settings screens. */
-import { lang, t, type Key } from '../i18n';
+import { t, type Key } from '../i18n';
 import { arrowLeftRight, cable, loaderCircle, search, unplug, wifiOff } from '../icons';
 import type { Link, PrinterState, Relay } from '../api/types';
 import { lastUpdate } from './format';
@@ -25,8 +25,10 @@ export interface ConnText {
   post: string;
   /* True when the title is a technical line in monospace. */
   mono: boolean;
-  /* The detail line under the title. */
+  /* The detail line under the title. The Settings view leaves the signal out and draws it as bars. */
   detail: string;
+  /* The signal sentence of the Settings view with the exact values, or "". */
+  sig: string;
 }
 
 /* Splits a title template with one {0} around the relay address. */
@@ -56,14 +58,12 @@ export function connText(P: PrinterState, bound: boolean, ip: string, view: 'sta
   const role = P.relay, rip = P.relay_ip, age = lastUpdate(P.age_s);
   /* sig: the signal phrase of a direct or following role, or "". */
   const sig = signal(P, role, view);
-  /* gap: the space between two sentences, which Chinese text does not use. */
-  const gap = lang.value === 'zh' ? '' : ' ';
   /* base: the fields that most roles share. */
-  const base = { role, spin: false, ip: '', post: '', mono: false };
+  const base = { role, spin: false, ip: '', post: '', mono: false, sig };
   switch (role) {
     case 'direct':
       return view === 'settings'
-        ? { ...base, icon: cable, pre: t('conn_bambu', ip || t('unknown').toLowerCase()), mono: true, detail: [t('cn_set_direct'), sig].filter(Boolean).join(gap) }
+        ? { ...base, icon: cable, pre: t('conn_bambu', ip || t('unknown').toLowerCase()), mono: true, detail: t('cn_set_direct') }
         : { ...base, icon: cable, pre: t('cn_direct_t'), detail: [ip ? t('cn_port', ip) : '', t('cn_share'), sig, age].filter(Boolean).join(' · ') };
     case 'follow':
       if (!rip) {
@@ -71,7 +71,7 @@ export function connText(P: PrinterState, bound: boolean, ip: string, view: 'sta
       }
       return {
         ...base, ...around('cn_follow_t', rip), icon: arrowLeftRight,
-        detail: view === 'settings' ? [t('cn_set_follow', ip), sig].filter(Boolean).join(gap) : [t('cn_follow_p'), sig, age].filter(Boolean).join(' · '),
+        detail: view === 'settings' ? t('cn_set_follow', ip) : [t('cn_follow_p'), sig, age].filter(Boolean).join(' · '),
       };
     case 'listen':
       return { ...base, icon: search, pre: t('cn_listen_t'), detail: t('cn_listen_p') };

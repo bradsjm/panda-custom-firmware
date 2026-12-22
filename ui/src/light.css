@@ -27,16 +27,21 @@
 /* Stop is 21.5px high, so the pill fits the 28px caption line and the band keeps its height when the pill shows. The ::after gives the hit area. */
 .pinpill button{position:relative;border:0;background:var(--text);color:var(--on-text);border-radius:999px;padding:1px 10px;cursor:pointer;font-size:13px;font-weight:600}
 /* The Stop hit area: 44px high and at least 44px wide around the small pill. It overflows the caption, so the band keeps its height. */
+/* Stop is off while its command runs or the device does not answer. */
+.pinpill button:disabled{opacity:.45;cursor:not-allowed}
 .pinpill button::after{content:"";position:absolute;left:50%;top:50%;width:100%;min-width:44px;height:44px;transform:translate(-50%,-50%)}
 /* The Status console stage (LightStage in Status.tsx): the drawn device on a dark stage in both themes, docked on the state panel
    (.console), like the power flow map and the heater dial. */
 .lstage{display:grid;justify-items:center;gap:10px;padding:16px;background:#0B0C0E}
 .lstage>.housing{width:100%}
-/* The progress ruler under the drawn bar: one tick per LED from --n, a marker at the print progress --p, and the lit LED count under
-   the marker while Printing fills with progress. The label keeps 48px from either end, so it stays on the stage. */
-.ruler{position:relative;justify-self:stretch;height:22px;margin:0 16px;background:repeating-linear-gradient(90deg,rgb(255 255 255/.25) 0 1px,transparent 1px calc(100% / var(--n))) 0 0/100% 6px no-repeat}
+/* The progress ruler under the drawn bar: one tick per LED from --n and a marker at the print progress --p. */
+.ruler{position:relative;justify-self:stretch;height:10px;margin:0 16px;background:repeating-linear-gradient(90deg,rgb(255 255 255/.25) 0 1px,transparent 1px calc(100% / var(--n))) 0 0/100% 6px no-repeat}
 .ruler i{position:absolute;top:-2px;left:var(--p);width:2px;height:12px;margin-left:-1px;border-radius:1px;background:#ECEDEF}
-.ruler span{position:absolute;top:10px;left:clamp(48px,var(--p),calc(100% - 48px));transform:translateX(-50%);font-size:12px;color:#B9BDC4;white-space:nowrap}
+/* The row between the stage and the state panel while standby, a preview, or a color test replaces the printer light. */
+.console>.outrow{display:flex;align-items:center;gap:12px;min-height:44px;margin:0;padding:10px 20px;border-radius:0;border-bottom:1px solid var(--line);color:var(--text-2);font-size:14px}
+.outrow>.ic{flex:none;color:var(--text-3)}
+.outrow b{display:block;color:var(--text)}
+.outrow .pinpill{margin:0;font-size:13px;white-space:normal}
 /* The large ring of the Status console with the print progress as an outer arc that starts at the top. */
 .ringbig{position:relative;display:grid;place-items:center;width:184px;height:184px}
 .parc{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke-width:2.5;stroke-linecap:round}
@@ -49,6 +54,14 @@
 /* Range (Range.tsx): a custom track and thumb in a 44px hit area that takes 34px of layout space. It rises only 2px into the 6px gap under its label, so the focus ring
    (outline-offset 0 below) ends 2px under the label text instead of covering it. */
 input[type=range]{appearance:none;-webkit-appearance:none;width:100%;height:44px;margin:-2px 0 -8px;background:transparent;cursor:pointer;--tr:linear-gradient(90deg,var(--accent) var(--p,0%),var(--well) var(--p,0%))}
+/* The words under the two ends of a slider whose numbers mean little. */
+.ends{display:flex;justify-content:space-between;margin-top:2px;font-size:12px;font-weight:400;color:var(--text-3)}
+/* The main brightness slider with the full white limit: a tick at --l of the thumb travel, which stays 12px inside both ends. The
+   tick sits under the native input, so it takes no taps and the thumb covers it. */
+.brirange{position:relative;display:block}
+.brirange>i{position:absolute;top:12px;height:16px;left:calc(12px + (100% - 24px) * var(--l));width:2px;margin-left:-1px;background:var(--text)}
+.brirange>input{position:relative}
+.brirange+.hint{display:block;margin-top:6px;font-weight:400}
 /* The slider track: a 6px well with the accent fill up to the value (--p from Range.tsx). */
 input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:999px;background:var(--tr);box-shadow:inset 0 0 0 1px var(--line)}
 input[type=range]::-moz-range-track{height:6px;border-radius:999px;background:var(--tr);box-shadow:inset 0 0 0 1px var(--line)}
@@ -94,10 +107,13 @@ input[type=range]:disabled{opacity:.45;cursor:not-allowed}
    10-LED preview and the effect name. The radio covers the tile and stays invisible; the tile after it draws the picked look (an
    accent border and the accent fill) and the focus ring, so no :has() is needed (Firefox 120 is a target). */
 .fxt{border:0;margin:0;padding:0;min-width:0}
-.fxgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:6px}
+.fxgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,6.93em),1fr));gap:6px}
 .fxtile{position:relative;display:block}
 .fxtile input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 .fxbox{display:grid;gap:6px;min-height:44px;padding:8px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);font-size:13px;color:var(--text-2);transition:border-color .15s ease-out,background-color .15s ease-out}
+/* The printer note of a temperature effect without live temperatures. */
+.fxbox small{font-size:12px;line-height:1.3;color:var(--text-3)}
+.fxtile input:checked+.fxbox small{color:var(--text-2)}
 .fxbox .mini{height:10px;padding:2px 3px;gap:1px}
 @media (hover:hover){.fxtile:hover .fxbox{border-color:var(--text-3)}}
 .fxtile input:checked+.fxbox{border-color:var(--accent);background:var(--accent-fill);color:var(--text);box-shadow:inset 0 0 0 .5px var(--accent)}
@@ -138,7 +154,7 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 /* Connection pill: shows a lost live link next to the caption. */
 .connpill{margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;background:var(--warn-soft);color:var(--warn-text);font-weight:600;white-space:nowrap}
 .connpill .ic{width:16px;height:16px}
-.warnchip{display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:600;color:var(--warn-text)}
+.warnchip{display:flex;align-items:center;gap:4px;margin-top:12px;font-size:13px;font-weight:600;color:var(--warn-text)}
 .warnchip .ic{width:16px;height:16px}
 /* Now showing: a row with a small label, the source and effect, the reason, and an optional Stop button. */
 .nowrow{align-items:flex-start;flex-wrap:wrap}
@@ -159,6 +175,19 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 @media (max-width:359px){.caplive{min-width:16px}.savepill>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
 /* A hint that carries a state, in secondary text. */
 .hint.strong{color:var(--text-2)}
+/* The sticky row of the printer state editor (EdBar in PrinterLights.tsx): the drawn sample and Preview on device under the Beacon
+   band, on the opaque panel color. Without data-stick it scrolls with the page. */
+.edbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 -16px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.edbar[data-stick]{position:sticky;top:var(--beacon-h,89px);z-index:5}
+.edbar .btn{gap:6px;padding:10px 12px;font-size:14px}
+.edsample{flex:1 1 64px;min-width:0;display:grid;gap:4px}
+.edsample small{font-size:12px;line-height:16px;color:var(--text-2);font-weight:600}
+.edsample .mini.edstrip{margin:0}
+/* On a ring product the sample is a 44px ring before its label. */
+.edsample:has(.ring.ringmini){grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
+.edsample .ring.ringmini{order:-1;width:44px;height:44px;margin:0;--r:16px;--circ:100px}
+.edsample .ring.ringmini i{height:8px}
+.pvhint{margin:8px 0 16px}
 /* The mini preview strip at the top of an editor. */
 .mini.edstrip{margin-bottom:12px}
 /* An editor that starts its panel needs no top hairline. */
@@ -184,8 +213,6 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .row:has(>.ctlpair){flex-wrap:wrap}.row:has(>.ctlpair) .grow{min-width:55%}
 /* A value in an editor row, such as the reason a control is missing. */
 .inrow .val{flex:none;color:var(--text-2);font-size:14px;text-align:right}
-/* An editor row whose items wrap, such as the preview button and its hint. */
-.inrow.wrap{flex-wrap:wrap;gap:4px 12px}
 /* The details of the saved light data source, under the source picker. */
 .srcdetail{border-top:1px solid var(--line)}
 /* The back link above a sub-page title: a chevron and the parent page name in accent text, 44px high for touch. */
@@ -209,7 +236,7 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 /* The state grid of Customize printer lights (StateChips in Lifecycle.tsx): seven tiles in the lifecycle order that wrap to the
    panel width, four over three at 390px and three per row at 320px, with no sideways scroll. */
 .chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px;padding:16px 16px 4px}
-/* A state tile: a 44px or taller secondary control with the LED swatch over the state name, like a picker button. */
+/* A state tile: a 44px or taller secondary control with the LED sample over the state name, like a picker button. */
 .chip{position:relative;display:grid;gap:6px;justify-items:start;align-content:start;min-height:44px;padding:8px 6px 8px 8px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--panel);box-shadow:var(--shadow-1);font:inherit;font-size:13px;color:var(--text-2);text-align:left;cursor:pointer;transition:border-color .15s ease-out,background-color .15s ease-out}
 /* The state name in the tile, at 12px so the longest English name (Preparing) fits the 76px tile of a 390px phone; a name with a
    space wraps between its words, and only a word wider than the tile breaks. */
@@ -221,8 +248,8 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .chip[data-chip=paused],.chip[data-chip=error]{border-style:dashed;border-color:var(--text-4)}
 /* The picked tile: an accent border and the accent fill, with dashes kept on a branch tile. */
 .chip[aria-pressed=true]{border-width:1.5px;border-color:var(--accent);background:var(--accent-fill);color:var(--text)}
-/* The LED swatch: the still state light as a bar in the dark housing ring of the drawn device, in both themes. */
-.chip .sw{width:100%;height:6px;border-radius:3px;background:var(--c,#050505);box-shadow:0 0 0 2px #121316}
+/* The moving sample of the state light: a mini strip across the tile, or a 28px ring. */
+.chip .mini{width:100%;height:10px;padding:2px 3px;gap:1px}
 /* The Now tag in a tile sits under the name. */
 .chip .nowtag{margin-left:0}
 /* Ring products (features.ring): the drawn ring and logo sit beside the caption in the Beacon. */
@@ -260,10 +287,10 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .mini.logostrip{max-width:128px;height:16px}
 /* Tabs that switch the views of a page (Ring and Logo): a segmented control (Seg.tsx) with one tab per segment, above the open view. */
 .seg.ltabs{display:flex;width:fit-content;margin:0 0 16px}
-/* The light dot of the header brand: an unlit lens with a ring, then the Beacon glow over it, the average LED color at the master
-   brightness. A dim or dark light keeps the lens, and the hollow ring stays the sign of a device that does not answer. */
+/* The light dot of the header brand: an unlit lens with a ring, then the average LED color at full value (--lit) over it, so
+   the hue reads at any brightness, with the Beacon glow around it. A dark light keeps the lens, and the hollow ring stays the sign of a device that does not answer. */
 .bdot.glow{background:#4A4E55;box-shadow:inset 0 0 0 1px var(--line-strong)}
-.bdot.glow::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--glow);box-shadow:0 0 10px var(--glow),inset 0 0 0 1px var(--line-strong)}
+.bdot.glow::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--lit);box-shadow:0 0 10px var(--glow),inset 0 0 0 1px var(--line-strong)}
 /* The 12-segment level meter of the music block: --text segments on a --well track, 8px high. */
 .vu{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:2px;height:8px}
 .vu i{border-radius:1px;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
@@ -277,10 +304,31 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .stt[data-tone=bad]{background:var(--bad-soft)}.stt[data-tone=bad] h2 .ic{color:var(--bad-text)}
 .stt[data-tone=warn]{background:var(--warn-soft)}.stt[data-tone=warn] h2 .ic{color:var(--warn-text)}
 .stt[data-tone] :is(.file,.pct small){color:var(--text-2)}
-/* The state line under a live hotend or bed reading with a target: the heat-up bar, or the check at the target. */
-.facts dd .tst{display:flex;align-items:center;gap:4px;min-height:20px;color:var(--ok-text)}
-.tst .ic{width:14px;height:14px}
+/* The facts keep two columns, or four from 640px, and use fewer when larger text needs the width. */
+.hero .facts{grid-template-columns:repeat(auto-fit,minmax(max(7em,50% - 12px),1fr))}
+@media (min-width:640px){.hero .facts{grid-template-columns:repeat(auto-fit,minmax(max(7em,25% - 18px),1fr))}}
+/* A live hotend or bed at its target: the check and the target in one line. */
+.facts dd .tat{white-space:nowrap;display:flex;align-items:center;gap:4px;color:var(--ok-text)}
+.tat .ic{width:14px;height:14px}
+/* The slot of the heat-up or cooling bar. It keeps its height without a bar. */
+.tslot{display:block;height:8px;padding-top:4px}
+/* A printer code to look up: a small label over the code in 18px monospace, and its Copy button. The code can break at a hyphen. */
+.coderow{display:flex;align-items:center;gap:8px;margin-top:12px}
+.coderow>div{flex:1;min-width:0}
+.coderow small{display:block;font-size:13px;color:var(--text-3)}
+.coderow code{font:600 18px/1.35 var(--mono);overflow-wrap:anywhere}
+.coderow .iconbtn{flex:none}
+/* On the narrowest phones a full HMS code still fits one line. */
+@media (max-width:359px){.coderow{gap:4px}.coderow .iconbtn{margin-right:-8px}}
+/* One switch of the light footer: its name and the switch. Two of them share the row and wrap when they do not fit. */
+.hsw{flex:1 1 112px;display:flex;align-items:center;gap:8px}
+.hsw>b{flex:1;min-width:0}
+.hero .herofoot{flex-wrap:wrap}
+/* Without its icon, the row holds both switches on the narrowest phones. */
+@media (max-width:359px){.herofoot:has(.hsw+.hsw)>.ic{display:none}}
 /* The heat-up bar: the share of the target in --heat on a --well track. It shows only during heat-up. In light
    it darkens --heat, which stays under 3:1 on --well. */
 .tbar{--heat:light-dark(#C85420,#FF8A4C);display:block;flex:1;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--heat) var(--p),var(--well) var(--p))}
-@supports not (color:light-dark(#000,#fff)){.tbar{--heat:#C85420}}
+/* The cooling bar of a finished bed: the reading as a share of its start. Light darkens --data, which stays under 3:1 on --well. */
+.tbar.cool{--heat:light-dark(#157E9C,var(--data))}
+@supports not (color:light-dark(#000,#fff)){.tbar{--heat:#C85420}.tbar.cool{--heat:#157E9C}}

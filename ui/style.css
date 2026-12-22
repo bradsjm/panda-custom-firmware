@@ -30,7 +30,7 @@
  --ok-soft:light-dark(rgb(47 163 90/.10),rgb(47 163 90/.16));--warn-soft:light-dark(rgb(229 154 11/.10),rgb(229 154 11/.16));--bad-soft:light-dark(rgb(224 69 58/.10),rgb(224 69 58/.16));
  --shadow-1:0 1px 2px light-dark(rgb(17 24 39/.05),transparent);--shadow-pop:0 12px 32px light-dark(rgb(17 24 39/.16),rgb(0 0 0/.5));
  --r-sm:4px;--r-md:6px;--r-lg:8px;--r-xl:12px;
- --glow:transparent;
+ --glow:transparent;--lit:transparent;
  --face:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",system-ui,Roboto,"Noto Sans","PingFang SC","Microsoft YaHei",sans-serif;
  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
  font:15px/1.5 var(--face);accent-color:var(--accent)}
@@ -67,7 +67,7 @@ main:focus{outline:none}
 /* Scroll padding: focus moves and scrollIntoView keep a control clear of the sticky Beacon and, on a phone, the fixed tab bar.
    trackHeight in src/store.ts measures --beacon-h and --tabs-h at run time, because the caption and the tab labels can wrap.
    The fallbacks are the heights at 375px: the Beacon band 89px, the tab bar 85px with two-line labels. 8px keeps the focus ring clear. */
-html{scroll-padding-top:calc(var(--beacon-h,89px) + 8px)}
+html{scroll-padding-top:calc(var(--beacon-h,89px) + var(--ed-h,0px) + 8px)}
 @media (max-width:899px){html{scroll-padding-bottom:calc(var(--tabs-h,calc(85px + env(safe-area-inset-bottom))) + 8px)}}
 
 /* Header: brand, navigation, and the theme button. */
@@ -424,6 +424,8 @@ html[data-ready] .loading{display:none}
 .joinbox{margin-top:12px}
 .joinbox a,.lead a,.hint a{color:var(--text);text-decoration-color:var(--accent);text-underline-offset:3px}
 /* The relay address link in a Connection row: primary text with an accent underline, like the hint links. */
+/* A signal line of the connection details: the label, then the bars. */
+.connrow .sigline{display:flex;align-items:center;gap:8px;margin-top:4px}
 .connrow .grow a{color:var(--text);text-decoration-color:var(--accent);text-underline-offset:3px}
 .chk{list-style:none;margin:8px 0;padding:0}
 .chk li{padding:4px 0;border-top:1px solid var(--line)}
@@ -441,6 +443,8 @@ html[data-ready] .loading{display:none}
 .segrow{padding:12px 16px}
 /* A hint under a field or a control, with a small gap. */
 .fieldhint{margin-top:6px}
+/* A long address in a hint breaks instead of leaving the page. */
+.fieldhint a{overflow-wrap:anywhere}
 /* A hint paragraph with row padding inside a panel. */
 .hint.pad{padding:12px 16px;border-top:1px solid var(--line)}
 /* The link under the theme cards to the Printer lights tab. */
@@ -454,6 +458,8 @@ html[data-ready] .loading{display:none}
 /* A Device settings group: a native disclosure. Collapsed groups sit 8px apart, so the summaries read as one list; an open group
    keeps 24px below its content, so the next summary separates from it. The gap above a summary never changes, so a summary does
    not move under the pointer when it opens. */
+/* A group heading over the collapsed groups of a light or heater Settings page. */
+.hsec{font-size:13px;font-weight:600;color:var(--text-3);margin:24px 4px 8px}
 .sect{margin:0 0 8px}
 .sect[open]{margin-bottom:24px}
 /* The restart and reset group, 24px apart from the settings above it. */
@@ -474,6 +480,8 @@ html[data-ready] .loading{display:none}
    ellipsis; the open group shows it whole. */
 .sumval{grid-column:2;font-size:13px;line-height:1.4;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* The status dot of a summary value: before the value text, on its line. */
+/* The light data source value holds the link state and the source, so it wraps instead of losing its end. */
+#grpSrc~.sumval{white-space:normal}
 .sumval .dot{display:inline-block;margin-right:8px;vertical-align:1px}
 /* The chevron points right while the group is closed and turns down while it is open. */
 .sect>summary>.ic{grid-column:3;grid-row:1/span 2;color:var(--text-3);transition:transform .15s ease-out}

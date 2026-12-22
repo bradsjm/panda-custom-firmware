@@ -34,7 +34,7 @@ export function HomeAssistant(): JSX.Element | null {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<BrokerErr>({ host: '', port: '' });
   const [m, setM] = useState<Msg>({ text: '', tone: '' });
-  /* entsOpen: the collapsed entity list of a power or heater product is open. */
+  /* entsOpen: the collapsed entity list is open. */
   const [entsOpen, setEntsOpen] = useState(false);
   /* track: the broker state after the last successful save, or null when the line has nothing to follow. */
   const [track, setTrack] = useState<Track | null>(null);
@@ -253,12 +253,13 @@ export function HomeAssistant(): JSX.Element | null {
           </div>
         )
         : null}
-      {(__PD_FAMILY__ === 'power' || __PD_FAMILY__ === 'heater') && c.ha.discovery
+      {c.ha.discovery
         ? (
           <Section id="grpEnts" icon={house} title={t('ha_sees')} value={t('ha_ents_n', n)} open={entsOpen} onToggle={(_, o) => setEntsOpen(o)}>
             <div class="panel" id="haEnts">
               {__PD_FAMILY__ === 'power' ? <PowerEnts live={s.ha.connected} /> : null}
               {__PD_FAMILY__ === 'heater' ? <HeaterEnts live={s.ha.connected} /> : null}
+              {__PD_FAMILY__ === 'light' && ls && lc ? <LightEnts live={s.ha.connected} /> : null}
             </div>
           </Section>
         )
@@ -266,15 +267,11 @@ export function HomeAssistant(): JSX.Element | null {
           <div class="group">
             <h2>{t('ha_sees')}</h2>
             <div class="panel" id="haEnts">
-              {__PD_FAMILY__ === 'light' && c.ha.discovery && ls && lc
-                ? <LightEnts live={s.ha.connected} />
-                : (
-                  <div class="empty" style={{ 'padding': '24px' }}>
-                    <Icon i={eyeOff} />
-                    <h2 style={{ 'font-size': '18px' }}>{t('disc_off_t')}</h2>
-                    <p style={{ 'margin-bottom': '0' }}>{t('disc_off_p')}</p>
-                  </div>
-                )}
+              <div class="empty" style={{ 'padding': '24px' }}>
+                <Icon i={eyeOff} />
+                <h2 style={{ 'font-size': '18px' }}>{t('disc_off_t')}</h2>
+                <p style={{ 'margin-bottom': '0' }}>{t('disc_off_p')}</p>
+              </div>
             </div>
           </div>
         )}

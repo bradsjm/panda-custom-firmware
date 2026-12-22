@@ -16,6 +16,7 @@ import { Icon } from './Icon';
 import { PrinterAddress, ipError } from './PrinterAddress';
 import { SaveLine } from './SaveLine';
 import { Section } from './Section';
+import { SigBars } from './SigBars';
 import { SourcePicker } from './SourcePicker';
 import { StripSettings } from './StripSettings';
 import { haTopic } from './Automation';
@@ -227,22 +228,31 @@ export function LightDeviceSettings({ open, onToggle, onPending }: {
                   {(() => {
                     /* cn: the connection text of the sharing role, in the same words as the Status screen. */
                     const cn = connText(s.printer, bound.value, s.printer.ip || c.printer.ip, 'settings');
+                    /* sigs: the known signals with their labels: the followed relay, then this device. */
+                    const sigs: [string, number | null | undefined][] = cn.role === 'follow'
+                      ? [[t('sig_relay'), s.printer.relay_rssi], [t('sig_self'), s.printer.rssi_smooth]]
+                      : cn.role === 'direct' ? [[t('sig_self'), s.printer.rssi_smooth]] : [];
                     return (
+                      <>
                       <div class="row topline connrow" id="devConn">
                         <div class="grow">
                           <b>{t('connection')}</b>
                           <small class={cn.mono ? 'mono' : undefined}>{cn.pre}{cn.ip ? <a href={`http://${cn.ip}/`}>{cn.ip}</a> : null}{cn.post}</small>
                           <small>{cn.detail}</small>
+                          {sigs.map(([label, v]) => (typeof v === 'number' ? <small key={label} class="sigline">{label}<SigBars rssi={v} /></small> : null))}
                         </div>
                         <span class="val">{lastUpdate(s.printer.age_s)}</span>
                       </div>
+                      {/* The leader rule explains why this device or another one holds the printer connection. It stays collapsed and
+                        * starts with the exact signals that the rule compares. */}
+                      <details class="how" id="devConnHint">
+                        <summary>{t('cn_lead_more')}</summary>
+                        {cn.sig ? <p class="hint strong">{cn.sig}</p> : null}
+                        <p class="hint">{t('cn_lead_hint')}</p>
+                      </details>
+                      </>
                     );
                   })()}
-                  {/* The leader rule explains why this device or another one holds the printer connection. It stays collapsed. */}
-                  <details class="how" id="devConnHint">
-                    <summary>{t('cn_lead_more')}</summary>
-                    <p class="hint">{t('cn_lead_hint')}</p>
-                  </details>
                   <div class="btns topline">
                     <a class="btn sm" href="#setup" data-setup-step="3" onClick={() => (setupStep.value = 3)}><Icon i={search} />{t('pr_change')}</a>
                   </div>

@@ -11,14 +11,13 @@ import { computed } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { LightState, Profile, Settings, State } from '../api/types';
 import { t } from '../i18n';
-import { cfg, features, info, pv, pvLeft, reach, screen, st, trackHeight, type Screen } from '../store';
-import { cmd } from '../api/http';
+import { cfg, features, info, pv, reach, screen, st, trackHeight, type Screen } from '../store';
 import { check, circleAlert, loaderCircle } from '../icons';
 import { autoState } from '../lib/autoLight';
 import { addPainter, effSpeed, fxFrame, lift, liveTemp, mkClock, paint, paintRing, parseFrame, rgb, sc, visible, type RGB } from '../lib/fx';
 import { nowShowing, type NowShowing } from '../lib/now';
 import { Icon } from './Icon';
-import { toast } from './Toast';
+import { OverridePill } from './Override';
 
 /* The pages that show the sticky band: the light is the subject of their edits. Status draws the device in its console instead, and
  * the other pages show no drawing. */
@@ -39,8 +38,8 @@ function localProfile(n: NowShowing | null, s: State | null, c: Settings | null)
   switch (n.kind) {
     case 'preview': return s.light.preview ? c.light.states[s.light.preview.state] : null;
     case 'state':
-    case 'hold':
-    case 'error': return c.light.states[s.light.state];
+    case 'hold': return c.light.states[s.light.state];
+    case 'error': return c.light.states.error;
     case 'manual': return c.light.manual;
     default: return null;
   }
@@ -55,14 +54,18 @@ function glowK(s: State | null, c: Settings | null): number {
   return c && on ? Math.max(0.25, c.light.brightness / 100) : 1;
 }
 
-/* Sets the page glow from the average main color of a frame, at strength alpha. The frame excludes the master
- * brightness, and the drawn LEDs stay lifted, so the glow alpha is what shows the master brightness. */
+/* Sets the page glow and the header dot color from the average main color of a frame. The glow has strength alpha: the frame
+ * excludes the master brightness, and the drawn LEDs stay lifted, so the glow alpha is what shows the master brightness. The dot
+ * takes the opaque hue at full value, so a dim light keeps a readable color there, and a dark frame leaves the unlit lens. */
 function setGlow(f: RGB[], alpha: number): void {
   /* a: the average color; m: the brightest channel of the average; g: the average at full value. */
   const a = [0, 1, 2].map(k => f.reduce((sum, col) => sum + col[k], 0) / f.length) as RGB;
   const m = Math.max(...a, 1);
+  /* root: the inline style of the page root, which holds both colors. */
+  const root = document.documentElement.style;
   const g = sc(a, Math.min(1, 255 / m));
-  document.documentElement.style.setProperty('--glow', m < 6 ? 'transparent' : alpha < 1 ? `rgb(${g[0]} ${g[1]} ${g[2]} / ${alpha.toFixed(2)})` : rgb(g));
+  root.setProperty('--lit', Math.max(...a) < 1 ? 'transparent' : rgb(sc(a, 255 / m)));
+  root.setProperty('--glow', m < 6 ? 'transparent' : alpha < 1 ? `rgb(${g[0]} ${g[1]} ${g[2]} / ${alpha.toFixed(2)})` : rgb(g));
 }
 
 /* Draws the logo light from the device logo frame, with dark pixels until the first logo frame arrives. */
@@ -156,10 +159,10 @@ export function Beacon(): JSX.Element {
    * change is announced. */
   const [stSay, setStSay] = useState('');
   const stWas = useRef<{ title: string; kind: string }>({ title: '', kind: '' });
-  /* cap: the caption texts; p: the running preview; sv: the state of the last at-once save; ring: true when the product draws a ring;
+  /* cap: the caption texts; p: the preview that the light shows, not one behind a live error; sv: the state of the last at-once save; ring: true when the product draws a ring;
    * logo: true when it also draws a logo light; on: true when the band animates a profile locally; band: the band shows. */
   const cap = caption.value;
-  const p = pv.value;
+  const p = nowShowing.value?.kind === 'preview' ? pv.value : null;
   const sv = autoState.value;
   const ring = features.value.ring;
   const logo = features.value.logo;
@@ -181,14 +184,14 @@ export function Beacon(): JSX.Element {
   const nTitle = nowShowing.value?.title ?? '';
   const nKind = nowShowing.value?.kind ?? '';
   /* Announces a new Now showing title, without the effect, only on Status and Lights, where the light is the subject of the page.
-   * The first title, a preview start or end (the preview announcement covers it), and changes on other pages stay silent. A silent
+   * The first title, a preview start or end (the preview announcement covers it, except when an error takes over), and changes on other pages stay silent. A silent
    * change clears the text, so the next announcement is new text even when it repeats an earlier title. */
   useEffect(() => {
     /* was: the title and kind of the last update; here: true on a page that announces the light. */
     const was = stWas.current;
     const here = screen.peek() === 'status' || screen.peek() === 'lights';
-    if (nTitle && was.title && nTitle !== was.title) {
-      setStSay(here && nKind !== 'preview' && was.kind !== 'preview' ? `${t('cap_now')} ${nTitle}` : '');
+    if (nTitle && was.title && (nTitle !== was.title || (nKind === 'error' && was.kind === 'preview'))) {
+      setStSay(here && nKind !== 'preview' && (was.kind !== 'preview' || nKind === 'error') ? `${t('cap_now')} ${nTitle}` : '');
     }
     stWas.current = { title: nTitle, kind: nKind };
   }, [nTitle, nKind]);
@@ -213,12 +216,7 @@ export function Beacon(): JSX.Element {
           </span>
         </div>
       </div>
-      <span class="pinpill" id="pinPill" hidden={!p || screen.value === 'setup'}>
-        <span id="pinTxt">{p ? t('cap_preview', t(`st_${p.state}`), pvLeft.value) : ''}</span>
-        <button type="button" id="pinStop" onClick={() => cmd('preview_stop').catch(e => toast((e as Error).message))}>
-          {t('stop')}
-        </button>
-      </span>
+      {p && screen.value !== 'setup' ? <OverridePill id="pin" /> : null}
     </div>
   );
   /* say: the one-shot preview and state announcements, outside the band, so they speak also while the band hides (on Status). */

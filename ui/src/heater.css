@@ -79,7 +79,6 @@
 .hdim{color:var(--text-3)}
 .hph{font:600 22px/1.3 var(--face);margin:0 0 16px}
 .hph2,.hero .hph2{font:600 17px/1.3 var(--face)}
-.hsec{font-size:13px;font-weight:600;color:var(--text-3);margin:24px 4px 8px}
 .val.bad{color:var(--bad-text)}
 .warnt{color:var(--warn-text)}
 /* The thermostat card (HeaterDial.tsx): a dark stage in both themes, like the drawn Beacon and the power flow map. The ring, a

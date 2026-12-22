@@ -8,9 +8,8 @@
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
 import type { LightMode, LightSettings, LogoSettings, Profile } from '../api/types';
-import { cmd } from '../api/http';
-import { t } from '../i18n';
-import { audioLines, chevronRight, eye, lightbulb, power, square } from '../icons';
+import { lang, t } from '../i18n';
+import { audioLines, chevronRight, eye, lightbulb, power } from '../icons';
 import { useAutoLight, type LightPatch } from '../lib/autoLight';
 import { lift, parseFrame } from '../lib/fx';
 import { nowShowing } from '../lib/now';
@@ -20,6 +19,7 @@ import { Icon } from '../parts/Icon';
 import { LedStrip, LightPreview } from '../parts/LedStrip';
 import { previewFrame } from '../parts/Lifecycle';
 import { MusicBlock } from '../parts/MusicBlock';
+import { StopButton } from '../parts/Override';
 import { PowerSwitch } from '../parts/PowerSwitch';
 import { FxTiles, ProfileFields, usesSpeed } from '../parts/ProfileFields';
 import { focusThemeCard, ThemeCards } from '../parts/ThemeCards';
@@ -41,11 +41,11 @@ const CHOICES: { k: 'manual' | 'music'; icon: string }[] = [
 const SLOW_KEYS: readonly (keyof Profile)[] = ['color', 'brightness', 'speed', 'rest'];
 
 /* The Now showing row: the reason for what the Beacon shows, and Stop for a preview or the color test. The Beacon names the source
- * and its effect. */
+ * and its effect, so a light that only follows its setting has no reason and no row. */
 function NowRow(): JSX.Element | null {
   /* n: the current answer. */
   const n = nowShowing.value;
-  if (!n) return null;
+  if (!n || !n.why) return null;
   return (
     <div class="row nowrow" id="nowRow" data-kind={n.kind}>
       <Icon i={eye} />
@@ -53,13 +53,7 @@ function NowRow(): JSX.Element | null {
         <span class="nowlbl">{t('now_showing')}</span>
         <small id="nowWhy">{n.why}</small>
       </div>
-      {n.stop
-        ? (
-          <button type="button" class="btn sm" id="nowStop" onClick={() => cmd('preview_stop').catch(e => toast((e as Error).message))}>
-            <Icon i={square} /><span>{t('stop')}</span>
-          </button>
-        )
-        : null}
+      {n.stop ? <StopButton id="nowStop" row /> : null}
     </div>
   );
 }
@@ -137,7 +131,7 @@ function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: bo
               ? (
                 <label>
                   <span class="lbl"><span id="logoSpdL">{t('speed')}</span> <output aria-hidden="true">{lg.speed}</output></span>
-                  <Range min={1} max={100} value={lg.speed} data-lk="speed" aria-labelledby="logoSpdL" onInput={e => set({ logo: { speed: +e.currentTarget.value } }, true)} />
+                  <Range min={1} max={100} value={lg.speed} data-lk="speed" aria-labelledby="logoSpdL" ends={[t('slow'), t('fast')]} onInput={e => set({ logo: { speed: +e.currentTarget.value } }, true)} />
                 </label>
               )
               : null}
@@ -169,6 +163,9 @@ export function Lights(): JSX.Element | null {
   /* im: true when Between prints is Music; meter: true when the music block shows on this screen. */
   const im = audio && con && !!v.idle_music;
   const meter = (choice === 'music' || im) && (!f.logo || tab.value === 'ring');
+  /* lim: the main brightness in percent at which full white on every LED reaches the current limit (60 mA per LED), a reference for
+   * the slider and not a clamp. */
+  const lim = Math.round((100 * v.current_ma) / (60 * v.led_count));
   /* setManual: saves the changed fields of the custom color, after the debounce when only sliders or colors changed. */
   const setManual = (np: Profile): void => {
     /* keys: the changed fields. */
@@ -224,7 +221,11 @@ export function Lights(): JSX.Element | null {
           <label class="field" id="briField">
             {/* The slider takes its name from the label word and its spoken value from aria-valuetext, so the visible output stays silent. */}
             <span><span id="briL">{t('brightness')}</span> <output id="briOut" aria-hidden="true">{v.brightness}%</output></span>
-            <Range min={0} max={100} id="bri" value={v.brightness} aria-labelledby="briL" aria-valuetext={`${v.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
+            <span class="brirange">
+              {lim < 100 ? <i style={{ '--l': lim / 100 }} aria-hidden="true" /> : null}
+              <Range min={0} max={100} id="bri" value={v.brightness} aria-labelledby="briL" aria-describedby={lim < 100 ? 'briLimH' : undefined} aria-valuetext={`${v.brightness}%`} onInput={e => set({ brightness: +e.currentTarget.value }, true)} />
+            </span>
+            {lim < 100 ? <small class="hint" id="briLimH">{t('bri_lim', lim)}{f.logo ? `${lang.value === 'zh' ? '' : ' '}${t('bri_lim_logo')}` : null}</small> : null}
           </label>
           <NowRow />
         </div>

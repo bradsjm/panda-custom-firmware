@@ -165,14 +165,14 @@ export function MusicBlock({ m, set, meter, micState, power }: {
           <div>
             <label>
               <span class="lbl"><span id="msnL">{t('sensitivity')}</span> <output aria-hidden="true">{m.sensitivity}</output></span>
-              <Range min={1} max={100} value={m.sensitivity} data-mk="sensitivity" aria-labelledby="msnL" aria-describedby="msnH" onInput={e => set({ sensitivity: +e.currentTarget.value }, true)} />
+              <Range min={1} max={100} value={m.sensitivity} data-mk="sensitivity" aria-labelledby="msnL" ends={[t('low'), t('high')]} aria-describedby="msnH" onInput={e => set({ sensitivity: +e.currentTarget.value }, true)} />
             </label>
             <small class="hint fieldhint" id="msnH">{t('sensitivity_h')}</small>
           </div>
           <div>
             <label>
               <span class="lbl"><span id="mspL">{t('music_speed')}</span> <output aria-hidden="true">{m.speed}</output></span>
-              <Range min={1} max={100} value={m.speed} data-mk="speed" aria-labelledby="mspL" aria-describedby="mspH" onInput={e => set({ speed: +e.currentTarget.value }, true)} />
+              <Range min={1} max={100} value={m.speed} data-mk="speed" aria-labelledby="mspL" ends={[t('slow'), t('fast')]} aria-describedby="mspH" onInput={e => set({ speed: +e.currentTarget.value }, true)} />
             </label>
             <small class="hint fieldhint" id="mspH">{t('music_speed_h')}</small>
           </div>

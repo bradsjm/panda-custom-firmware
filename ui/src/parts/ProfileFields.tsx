@@ -6,7 +6,7 @@ import { useId } from 'preact/hooks';
 import { TEMP_FXS, type Fx, type Profile } from '../api/types';
 import { t, type Key } from '../i18n';
 import { fxName } from '../lib/format';
-import { cfg, mainFxs } from '../store';
+import { cfg, mainFxs, reach, st } from '../store';
 import { LedStrip } from './LedStrip';
 import { previewFrame } from './Lifecycle';
 import { Range } from './Range';
@@ -24,6 +24,8 @@ export const usesSpeed = (fx: Fx): boolean => fx !== 'static';
 export function FxTiles({ value, fxs, base, onPick }: { value: Fx; fxs: readonly Fx[]; base: Profile; onPick: (k: Fx) => void }): JSX.Element {
   /* name: the radio group name, unique when two editors are mounted at once. */
   const name = useId();
+  /* direct: a reachable device with a live Bambu printer, the only source of the temperatures that the temperature effects draw. */
+  const direct = cfg.value?.source === 'bambu' && reach.value && st.value?.printer.link === 'live';
   return (
     <fieldset class="fxt full">
       <legend class="lbl">{t('effect')}</legend>
@@ -31,10 +33,12 @@ export function FxTiles({ value, fxs, base, onPick }: { value: Fx; fxs: readonly
         {fxs.map(k => {
           /* f: the preview of this effect without the progress fill, so the tile shows the effect itself. */
           const f = previewFrame({ ...base, effect: k, fill: false }, -1);
+          /* note: the id of the printer note of a temperature effect without live temperatures, else undefined. */
+          const note = !direct && TEMP_FXS.includes(k) ? `${name}-${k}` : undefined;
           return (
             <label key={k} class="fxtile">
-              <input type="radio" name={name} value={k} checked={value === k} onChange={() => onPick(k)} />
-              <span class="fxbox"><LedStrip n={10} class="mini" frame={(tm, pos) => f(tm, pos, 10)} /><span>{fxName(k)}</span></span>
+              <input type="radio" name={name} value={k} checked={value === k} aria-label={fxName(k)} aria-describedby={note} onChange={() => onPick(k)} />
+              <span class="fxbox"><LedStrip n={10} class="mini" frame={(tm, pos) => f(tm, pos, 10)} /><span>{fxName(k)}</span>{note ? <small id={note}>{t('temp_direct')}</small> : null}</span>
             </label>
           );
         })}
@@ -79,7 +83,7 @@ export function ProfileFields({ p, onChange, minSpeed, children }: {
         ? (
           <label>
             <span class="lbl"><span id={`${uid}-spd`}>{t(minSpeed ? 'speed_min' : 'speed')}</span> <output data-out="speed" aria-hidden="true">{p.speed}</output></span>
-            <Range min={1} max={100} value={p.speed} data-k="speed" aria-labelledby={`${uid}-spd`} onInput={e => set({ speed: +e.currentTarget.value })} />
+            <Range min={1} max={100} value={p.speed} data-k="speed" aria-labelledby={`${uid}-spd`} ends={[t('slow'), t('fast')]} onInput={e => set({ speed: +e.currentTarget.value })} />
           </label>
         )
         : null}

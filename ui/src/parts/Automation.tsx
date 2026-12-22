@@ -7,7 +7,7 @@ import { t } from '../i18n';
 import { info, productName, st } from '../store';
 import { copy } from '../icons';
 import { Icon } from './Icon';
-import { toast } from './Toast';
+import { copyShown } from '../lib/copy';
 
 /* Returns the HA input topic for printer status. */
 export function haTopic(): string {
@@ -42,25 +42,13 @@ actions:
 export function Automation(): JSX.Element {
   /* pre: the YAML block that the Copy fallback selects. */
   const pre = useRef<HTMLPreElement>(null);
-  /* Copies the automation, or selects it when the clipboard is blocked. */
-  async function copyText(): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(automation());
-      toast(t('copied'));
-    } catch {
-      /* sel: the page selection. */
-      const sel = getSelection();
-      if (sel && pre.current) sel.selectAllChildren(pre.current);
-      toast(t('copy_select'));
-    }
-  }
   return (
     <details class="how">
       <summary>{t('auto_show')}</summary>
       <p class="hint" style={{ 'margin-bottom': '8px' }}>{t('auto_help')}</p>
       <pre ref={pre} class="code" tabIndex={0} aria-label={t('auto_label')}>{automation()}</pre>
       <div class="btns">
-        <button class="btn sm" type="button" data-copy="" onClick={copyText}><Icon i={copy} />{t('copy')}</button>
+        <button class="btn sm" type="button" data-copy="" onClick={() => { void copyShown(automation(), pre.current, 'copied'); }}><Icon i={copy} />{t('copy')}</button>
       </div>
     </details>
   );

@@ -5,14 +5,16 @@
  * Light data source settings. Editing the light of each printer state is a Lights task (Customize printer lights). */
 import type { JSX } from 'preact';
 import { effect, signal } from '@preact/signals';
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { lang, t } from '../i18n';
 import { bound, cfg, linkDevSection, features, logAdd, manualMode, musicMode, reach, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
-  check, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, palette, power, printer, radioReceiver,
-  refreshCw, search, thermometer, triangleAlert, wifiOff, x,
+  check, circleAlert, circleCheck, clock, copy, flame, house, layers, lightbulb, loaderCircle, lock, palette, power, printer, radioReceiver,
+  moon, refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
+import { autoState, useAutoLight } from '../lib/autoLight';
+import { copyShown } from '../lib/copy';
 import { useDraft } from '../lib/draft';
 import { lastUpdate, fmtLeft, modelName } from '../lib/format';
 import { linkTone, linkWord } from '../lib/conn';
@@ -21,10 +23,11 @@ import { themeOf } from '../lib/themes';
 import { useLightDrawing } from '../parts/Beacon';
 import { Icon } from '../parts/Icon';
 import { Checks, Note } from '../parts/Note';
+import { OverridePill } from '../parts/Override';
 import { PowerSwitch } from '../parts/PowerSwitch';
 import { StatusRow } from '../parts/StatusRow';
 import { toast } from '../parts/Toast';
-import { isPrinterSource, TEMP_FXS, type Link, type Phase, type PrinterState, type Source } from '../api/types';
+import { isPrinterSource, type Link, type Phase, type PrinterState, type Source } from '../api/types';
 
 /* Text of the last "Printer moved" event. */
 const moved = signal('');
@@ -43,10 +46,39 @@ effect(() => {
 /* Opens the Light data source group of Device settings: a link calls it on click before it navigates to #device. */
 const toSrc = (e: MouseEvent): void => linkDevSection(e, 'grpSrc');
 
+/* Minutes without a lower reading after which a bed no longer counts as cooling. */
+const FLAT_MIN = 10;
+
+/* The state line of a finished print's bed without a target: Cooling with the start temperature and a bar that shrinks from it, once
+ * the reading fell by at least 1 °C, else Heater off. A rise, or 10 minutes without a lower reading, starts again from the current
+ * reading. It names no safe temperature. The caller keys it by the print, so another print starts without history. r: the reading. */
+function BedCooling({ r }: { r: number }): JSX.Element {
+  /* b: the highest reading of this cooling and the lowest one since. */
+  const [b, setB] = useState({ from: r, last: r });
+  useEffect(() => {
+    if (r > b.last) setB({ from: r, last: r });
+    else if (r < b.last) setB({ from: b.from, last: r });
+  }, [r]);
+  useEffect(() => {
+    /* id: the timer that ends a cooling without a lower reading. */
+    const id = setTimeout(() => setB({ from: b.last, last: b.last }), FLAT_MIN * 60000);
+    return () => clearTimeout(id);
+  }, [b.last]);
+  /* on: the bed cools; the check of r hides the line at once on a rise. */
+  const on = r < b.from && r <= b.last;
+  return (
+    <>
+      <span>{on ? t('temp_cool', b.from) : t('temp_off')}</span>
+      <i class="tslot">{on ? <i class="tbar cool" aria-hidden="true" style={{ '--p': `${Math.max(0, (r * 100) / b.from)}%` }} /> : null}</i>
+    </>
+  );
+}
+
 /* One temperature fact, or nothing when the value is unknown. live: the reading is current. Only a live reading states what the
  * heater does: off without a target, a bar with the share of the target during heat-up, and a check within 2 °C of the target. A
- * reading above that range shows its numbers only, because the heater cools down or overshoots. */
-function Temp({ icon, label, v, tg, live }: { icon: string; label: string; v: number | null; tg: number | null; live: boolean }): JSX.Element | null {
+ * reading above that range shows its numbers only, because the heater cools down or overshoots. cool: the key of the finished print
+ * whose bed cooling shows, or absent. */
+function Temp({ icon, label, v, tg, live, cool }: { icon: string; label: string; v: number | null; tg: number | null; live: boolean; cool?: string }): JSX.Element | null {
   if (v === null) return null;
   /* r, g: the reading and the target as shown, so the state always agrees with the two numbers. */
   const r = Math.round(v), g = tg === null ? null : Math.round(tg);
@@ -57,36 +89,73 @@ function Temp({ icon, label, v, tg, live }: { icon: string; label: string; v: nu
     <div>
       <dt><Icon i={icon} />{label}</dt>
       <dd>
-        {r} °C{g !== null ? <span>{live && g <= 0 ? t('temp_off') : t('target', g)}</span> : null}
-        {/* The line keeps its height in every state with a target, so the facts do not move. */}
-        {on
-          ? (
-            <span class="tst">
-              {heat ? <i class="tbar" aria-hidden="true" style={{ '--p': `${Math.max(0, Math.min(100, (r * 100) / g))}%` }} /> : null}
-              {at ? <><Icon i={check} />{t('temp_at')}</> : null}
-            </span>
-          )
-          : null}
+        {r} °C
+        {g === null
+          ? null
+          : live && g <= 0
+            ? cool !== undefined ? <BedCooling key={cool} r={r} /> : <span>{t('temp_off')}</span>
+            : at ? <span class="tat"><Icon i={check} />{t('temp_at', g)}</span> : <span>{t('target', g)}</span>}
+        {/* The bar slot keeps its height in every state with a target, so the facts do not move. */}
+        {on ? <i class="tslot">{heat ? <i class="tbar" aria-hidden="true" style={{ '--p': `${Math.max(0, Math.min(100, (r * 100) / g))}%` }} /> : null}</i> : null}
       </dd>
     </div>
   );
 }
 
-/* The light switch as the footer row of the Status hero: the light named by the product, with the logo hint on a ring with a logo.
+/* The light switches as the footer row of the Status hero: the light named by the product, and the logo light on a product with one,
+ * which stays usable while the ring is off. The logo switch saves at once like the Logo tab of Lights, and a refused save reverts it.
  * The row keeps the id of the former power group, so links to it still land here. */
 function HeroPower(): JSX.Element {
+  /* v: the light settings with a logo change in flight; set: saves one change. */
+  const { v, set } = useAutoLight();
+  /* logo: the logo settings, absent on a product without a logo light. */
+  const logo = features.value.logo ? v?.logo : undefined;
   return (
     <div class="row herofoot" id="powerGroup">
       <Icon i={power} />
-      <div class="grow"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b>{features.value.logo ? <small>{t('ring_power_hint')}</small> : null}</div>
-      <PowerSwitch label={features.value.ring ? t('ring_on') : undefined} />
+      <div class="hsw"><b>{t(features.value.ring ? 'ring' : 'light_bar')}</b><PowerSwitch label={features.value.ring ? t('ring_on') : undefined} /></div>
+      {logo
+        ? (
+          <div class="hsw">
+            <b>{t('logo')}</b>
+            {autoState.value === 'saving' ? <Icon i={loaderCircle} spin /> : null}
+            <input type="checkbox" role="switch" id="stLogo" aria-label={t('logo_on')} checked={logo.power} onChange={e => set({ logo: { power: e.currentTarget.checked } })} />
+          </div>
+        )
+        : null}
+    </div>
+  );
+}
+
+/* One printer code to look up: its label, the code in large monospace, and a Copy button that names the code. */
+function CodeRow({ id, label, code, copyLabel }: { id: string; label: string; code: string; copyLabel: string }): JSX.Element {
+  /* ref: the code element, which a refused copy selects. */
+  const ref = useRef<HTMLElement>(null);
+  return (
+    <div class="coderow" id={id}>
+      <div><small>{label}</small><code ref={ref}>{code}</code></div>
+      <button type="button" class="iconbtn" aria-label={copyLabel} title={copyLabel} onClick={() => { void copyShown(code, ref.current, 'copied_code'); }}><Icon i={copy} /></button>
+    </div>
+  );
+}
+
+/* The row between the drawn light and the state panel while another light replaces the printer light: standby with what ends it, or
+ * a device preview or color test with its Stop. */
+function OutputRow(): JSX.Element | null {
+  /* n: what the light shows now. */
+  const n = nowShowing.value;
+  if (n?.kind !== 'standby' && n?.kind !== 'preview' && n?.kind !== 'test') return null;
+  return (
+    <div class="panel outrow" id="outRow" data-kind={n.kind} data-stale={reach.value ? undefined : ''}>
+      {n.kind === 'standby'
+        ? <><Icon i={moon} /><p><b>{n.title}</b> <span>{n.why}</span></p></>
+        : <OverridePill id="out" />}
     </div>
   );
 }
 
 /* The dark stage of the Status console: the drawn device from the live frame, like the Beacon band. A bar product adds a ruler under
- * the bar with one tick per LED and a marker at the print progress, labelled with the lit LED count while Printing fills with
- * progress, so the fill lines up with the percentage. A ring product draws a large ring with the print progress as an outer arc, and
+ * the bar with one tick per LED and a marker at the print progress. A ring product draws a large ring with the print progress as an outer arc, and
  * the logo light under it. pct: the print progress of the state the light follows, or -1. The stage repeats the state panel for the
  * eye only, so it is hidden from screen readers. */
 function LightStage({ pct }: { pct: number }): JSX.Element {
@@ -94,12 +163,9 @@ function LightStage({ pct }: { pct: number }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   const logoRef = useRef<HTMLDivElement>(null);
   const local = useLightDrawing(ref, logoRef, false);
-  /* f: the product features; c: the settings; n: the LED count; pp: the Printing profile; fill: the bar fills with print progress
-   * now: it shows the Printing light of a fill profile, not Paused, a preview, the color test, or an off bar. */
+  /* f: the product features; c: the settings; n: the LED count. */
   const f = features.value, c = cfg.value;
   const n = c?.light.led_count || 25;
-  const pp = c?.light.states.printing;
-  const fill = !!pp && pp.fill && !TEMP_FXS.includes(pp.effect) && nowShowing.value?.kind === 'state' && st.value?.light.state === 'printing';
   /* stale: the device does not answer, so the drawing shows the last frame. */
   const stale = reach.value ? undefined : '';
   if (f.ring) {
@@ -124,7 +190,7 @@ function LightStage({ pct }: { pct: number }): JSX.Element {
     <div class="lstage" key="bar" aria-hidden="true" data-stale={stale}>
       <div class="housing"><div class="strip" ref={ref} data-local={local ? 'true' : undefined} /></div>
       {pct >= 0
-        ? <div class="ruler" style={{ '--n': String(n), '--p': `${pct}%` }}><i />{fill ? <span>{t('st_leds', Math.round((n * pct) / 100), n)}</span> : null}</div>
+        ? <div class="ruler" style={{ '--n': String(n), '--p': `${pct}%` }}><i /></div>
         : null}
     </div>
   );
@@ -138,15 +204,17 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   const ph: Phase = P.phase;
   const pct = P.progress;
   if (src === 'none' || src === 'ddp') {
-    /* rx: true with the DDP receiver; file: the source line; why: the stream explanation of the DDP receiver, or null. */
+    /* rx: true with the DDP receiver; file: the source line; why: what the light of the DDP receiver shows, or empty while
+     * the switch is off or another light replaces it. */
     const rx = src === 'ddp';
     const file = rx ? 'h_ddp_file' : musicMode.value ? 'h_music_file' : 'h_manual_file';
-    const why = rx ? (s.light.stream ? 'now_stream_w' : 'now_between_streams_w') : null;
+    const n = nowShowing.value;
+    const why = rx && (n?.kind === 'stream' || n?.kind === 'manual') ? n.why : '';
     return (
       <div id="hero" class="panel hero" data-stale={reach.value ? undefined : ''}>
         <p class="file">{t(file)}</p>
         <div class="hero-row"><h2>{t(s.light.power ? 'h_manual_on' : 'h_manual_off')}</h2></div>
-        {why === null ? null : <p style={{ color: 'var(--text-2)' }}>{t(why)}</p>}
+        {why ? <p style={{ color: 'var(--text-2)' }}>{why}</p> : null}
         <div class="btns" style={{ padding: '16px 0 0' }}>
           <a class="btn primary" href="#lights"><Icon i={lightbulb} />{t('h_change_light')}</a>
           <a class="btn" href="#setup" onClick={() => (setupStep.value = 3)}><Icon i={printer} />{t('h_connect')}</a>
@@ -175,7 +243,7 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
     printing: P.job || '',
     preparing: [P.stage_text || t('sub_prep'), P.job || ''].filter(Boolean).join(' · '),
     paused: [P.layer !== null ? t('sub_paused_at', P.layer) : t('ph_paused'), P.job || ''].filter(Boolean).join(' · '),
-    finished: t('sub_finished'),
+    finished: P.job || '',
     idle: t('sub_idle'),
     failed: t('sub_failed'),
     /* A live link waits for its first report; a problem link has its printer note, which names the magenta problem light (pd_light.c),
@@ -184,7 +252,7 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   };
   /* line: the plain text under the state word. */
   const line = P.error
-    ? old + (P.print_error ? t('sub_err_code', P.print_error.toString(16).toUpperCase().padStart(8, '0')) : t('sub_err'))
+    ? old + t('sub_err')
     : old + (sub[ph] || '');
   /* stale: the values are last known, because the printer link is not live (the readings can stay without a known phase) or the
    * device does not answer. */
@@ -210,7 +278,7 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
     );
   }
   if (P.nozzle !== null) facts.push(<Temp key="nozzle" icon={flame} label={t('nozzle')} v={P.nozzle} tg={P.nozzle_target} live={!stale} />);
-  if (P.bed !== null) facts.push(<Temp key="bed" icon={thermometer} label={t('bed')} v={P.bed} tg={P.bed_target} live={!stale} />);
+  if (P.bed !== null) facts.push(<Temp key="bed" icon={thermometer} label={t('bed')} v={P.bed} tg={P.bed_target} live={!stale} cool={ph === 'finished' ? `${src}:${P.job}` : undefined} />);
   /* tone: the color of a live state that waits for the user: an error first, then a pause. A stopped print without an error and a
    * last-known state stay neutral. */
   const tone = stale ? undefined : P.error ? 'bad' : ph === 'paused' ? 'warn' : undefined;
@@ -230,7 +298,12 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
             : ph === 'finished' ? <p class="pct">100<small>%</small></p> : null}
         </div>
       </div>
-      {P.warning && !P.error ? <p class="warnchip" style={{ 'margin-top': '12px' }}><Icon i={triangleAlert} />{t('warning')}</p> : null}
+      {P.error && P.print_error
+        ? <CodeRow id="errCode" label={t('err_code')} code={P.print_error.toString(16).toUpperCase().padStart(8, '0')} copyLabel={t('copy_err')} />
+        : null}
+      {/* A warning beside an error shows only with its code: the error line already points to the printer screen. */}
+      {P.warning && (!P.error || P.warning_code) ? <p class="warnchip"><Icon i={triangleAlert} />{t('warning')}</p> : null}
+      {P.warning && P.warning_code ? <CodeRow id="hmsCode" label={t('hms_code')} code={P.warning_code} copyLabel={t('copy_hms')} /> : null}
       {facts.length ? <dl class="facts">{facts}</dl> : null}
       <HeroPower />
     </div>
@@ -291,7 +364,7 @@ export function Status(): JSX.Element | null {
   const th = themeOf(c.light.states);
   /* pVal: the printer row value: what the light shows without a printer source, the setup prompt without a bound printer, or the
    * link with the model. The Light data source settings hold the data path, the addresses, and the signal. */
-  const pVal = src === 'ddp' ? t('pm_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual')
+  const pVal = src === 'ddp' ? t('src_ddp') : src === 'none' ? t(musicMode.value ? 'pm_music' : 'pm_manual')
     : viaHA ? `${t('pm_ha')} · ${link === 'offline' ? t('lh_offline') : linkWord(P, link, false)}`
       : !bound.value ? t('pm_setup') : [model, linkWord(P, link, true)].filter(Boolean).join(' · ');
   return (
@@ -393,6 +466,7 @@ export function Status(): JSX.Element | null {
       {/* The console: the drawn light docked on the state panel, which ends with the light switch as its footer row (HeroPower). */}
       <div class="console">
         <LightStage pct={pct} />
+        <OutputRow />
         <Hero src={src} link={link} />
       </div>
       {/* The status rows: the theme of the printer lights opens Lights, and the printer opens the Light data source settings. */}

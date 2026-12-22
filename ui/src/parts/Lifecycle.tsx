@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The printer state previews and the state grid of Customize Printer lights (StateChips): the small-preview frames that the editor
- * previews, the effect tiles, the theme cards, and the custom color editor share, and the still LED swatch of each state. With
+ * previews, the effect tiles, the theme cards, and the custom color editor share, and the small moving sample of each state. With
  * Between prints Music, the Idle state reads Music mode and previews the music color. */
 import type { JSX } from 'preact';
 import { TEMP_FXS, type Fx, type LightState, type MusicProfile, type Profile } from '../api/types';
 import { t } from '../i18n';
-import { effSpeed, fxFrame, hex, lift, liveTemp, rgb, RM, sc, type RGB } from '../lib/fx';
-import { st } from '../store';
+import { effSpeed, fxFrame, hex, liveTemp, RM, type RGB } from '../lib/fx';
+import { features, st } from '../store';
+import { LedStrip, LightPreview } from './LedStrip';
 
 /* The state order of the grid, which is the focus and reading order: the print lifecycle, with the Paused and Error branches right
  * after Printing. */
@@ -17,10 +18,8 @@ const NODE_ORDER: readonly LightState[] = ['idle', 'preparing', 'heating', 'prin
 const DARK_FXS: readonly Fx[] = ['breathing', 'strobe'];
 /* The preview brightness floor of a dark-phase effect, as a share of the profile color. */
 const FLOOR = 0.25;
-/* The effects whose hue does not come from the profile color. Their chip swatch shows a hue wheel. */
-const HUE_FXS: readonly Fx[] = ['color_cycle', 'rainbow', 'rainbow_chase'];
-/* The swatch of an effect in HUE_FXS: a fixed hue wheel. */
-const HUE_WHEEL = 'conic-gradient(#f33,#fd3,#3f6,#3df,#36f,#f3f,#f33)';
+/* The LED count of the sample on a state tile of a bar product, as on the theme cards. */
+const CHIP_LEDS = 10;
 
 /* Returns the profile that a state previews: the state profile, or for the Idle node in Music mode a pulse in the
  * music color that stands for the sound. The Customize printer lights editor previews the same profile. */
@@ -65,16 +64,18 @@ export function nodeFrame(id: LightState, c: Profile): (tm: number, pos: (speed:
   return previewFrame(c, id === 'printing' ? 60 : -1);
 }
 
-/* Returns the CSS background of the still LED swatch of a profile: the main color at the device brightness, lifted as the drawn
- * device lifts it, a hue wheel for an effect that ignores the color, or an off LED at brightness 0. */
-export function swatch(c: Profile): string {
-  if (c.brightness <= 0) return '#050505';
-  if (HUE_FXS.includes(c.effect)) return HUE_WHEEL;
-  return rgb(lift([sc(hex(c.color || '#ffffff'), 0.3 + 0.7 * c.brightness / 100)])[0]);
+/* The moving sample of a state light on its tile: a 10-LED strip, or a 28px ring on a ring product. Seven tiles show at once, so
+ * Strobe stays in its on phase here. */
+function ChipSample({ id, p }: { id: LightState; p: Profile }): JSX.Element {
+  /* f: the animation of the state light. */
+  const f = nodeFrame(id, p.effect === 'strobe' ? { ...p, effect: 'static' } : p);
+  return features.value.ring
+    ? <LightPreview class="ringst" frame={f} />
+    : <LedStrip n={CHIP_LEDS} class="mini" frame={(tm, pos) => f(tm, pos, CHIP_LEDS)} />;
 }
 
 /* The state grid of Customize printer lights at every width: seven tiles in NODE_ORDER that wrap to the panel width, each with a
- * still LED swatch of the state light and the state name. A tile is a pressed button that only picks the shown editor; it saves
+ * sample of the state light and the state name. A tile is a pressed button that only picks the shown editor; it saves
  * nothing. music turns the Idle tile into Music mode; now marks the current state with the Now tag. */
 export function StateChips({ prof, music, now, sel, onPick }: {
   prof: Record<LightState, Profile>;
@@ -90,7 +91,7 @@ export function StateChips({ prof, music, now, sel, onPick }: {
         const name = id === 'idle' && music ? t('life_music') : t(`st_${id}`);
         return (
           <button key={id} type="button" class="chip" data-chip={id} aria-pressed={sel === id} onClick={() => onPick(id)}>
-            <i class="sw" style={{ '--c': swatch(nodeProfile(id, prof, music)) }} aria-hidden="true" />
+            <ChipSample id={id} p={nodeProfile(id, prof, music)} />
             <b>{name}</b>
             {/* The hidden branch note, so a branch tile reads "Paused (can happen while printing)". */}
             {id === 'paused' || id === 'error' ? <span class="vh">{t('life_branch')}</span> : null}
