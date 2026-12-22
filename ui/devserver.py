@@ -941,6 +941,8 @@ class Mock:
                 e, base = "finished", (76, 255, 170)
             elif self.display_state != "idle":
                 k *= .78
+        elif e in ("sweep", "reveal") and self.display_state not in ("idle", "finished"):
+            k *= .78
         out = []
         for i in range(n):
             if e == "finished":

@@ -141,7 +141,8 @@ heaters reach their targets. During preparation, this effect stays visible while
 reading and active target. Other heating profiles require a gap of more than 5 °C below target.
 
 The logo lights B, I, Q and U in order. `sweep` moves a highlight across the letters. `reveal` lights them
-in sequence. `match_theme` follows the displayed state and uses the printing palette, or Lagoon if the
+in sequence. Both effects use 78% of the selected brightness except during Idle and Finished, when they
+use the full setting. `match_theme` follows the displayed state and uses the printing palette, or Lagoon if the
 printing profile has no theme. Selecting a preset does not change the logo settings.
 
 Music effects: `pulse` makes the whole bar follow the sound. `level` is a level bar with a falling peak pixel.
