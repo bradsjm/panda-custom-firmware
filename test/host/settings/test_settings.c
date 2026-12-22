@@ -1106,7 +1106,6 @@ static void test_sparse_record(void) {
     pd_settings_defaults(&defs);
     rec = serialize_record(&defs);
     CHECK(rec != NULL && !strcmp(rec, "{\"version\":1,\"light\":{" LAGOON_STATE_RECORD "}}"));
-    printf("default stored record: %zu bytes: %s\n", strlen(rec), rec);
     free(rec);
     // One change stores one member, with no other sections and no empty objects.
     CHECK(apply("{\"light\":{\"brightness\":51}}", true, &mask, err, sizeof(err)) == ESP_OK);
