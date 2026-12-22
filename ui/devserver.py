@@ -859,6 +859,8 @@ class Mock:
         full = lit >> 8  # The fully lit pixel count.
         boundary = (lit & 0xff) / 256  # The lit fraction of the boundary pixel.
         rest = [int(prof["rest"][j:j + 2], 16) for j in (1, 3, 5)]  # Color above the fill boundary and of the progress fill.
+        if e in PALETTES:
+            rest = (39, 29, 18) if state == "paused" else [v * .19 for v in PALETTES[e][0]]
         chase = chase_frame(e, base, x % 1, n) if e in CHASE_FXS else None  # The chase colors, only for a chase effect.
         out = []
         for i in range(n):
@@ -925,11 +927,26 @@ class Mock:
         base = [int(g["color"][i:i + 2], 16) for i in (1, 3, 5)]  # The logo color.
         k = g["brightness"] / 100  # The logo brightness factor.
         e = g["effect"]  # The logo effect.
+        if e == "match_theme":
+            theme = self.cfg["light"]["states"]["printing"]["effect"]  # Custom profiles fall back to Lagoon.
+            base = PALETTES.get(theme, PALETTES["lagoon"])[1]
+            e = {"sunset": "sunset", "arcade": "reveal", "prism": "rainbow"}.get(theme, "sweep")
+            if self.display_state == "heating":
+                e, k = "static", k * (.445 - .045 * math.cos(math.tau * x))
+            elif self.display_state == "paused":
+                e, base, k = "static", (255, 175, 50), k * (.52 - .12 * math.cos(math.tau * x))
+            elif self.display_state == "error":
+                e, base = "static", (142, 28, 28)
+            elif self.display_state == "finished":
+                e, base = "finished", (76, 255, 170)
+            elif self.display_state != "idle":
+                k *= .78
         out = []
         for i in range(n):
-            if e == "match_theme":
-                theme = self.cfg["light"]["states"]["printing"]["effect"]  # Custom profiles fall back to Lagoon.
-                c = theme_pixel(theme if theme in PALETTES else "lagoon", self.display_state, i, n, x, t - self.state_at)
+            if e == "finished":
+                c = [v * (1 if t - self.state_at > (i + 1) * .18 else .12) for v in base]
+            elif e == "sunset":
+                c = theme_pixel("sunset", "idle", 0, 1, x, 0)
             elif e in ("sweep", "reveal"):
                 pos = x % 1 * 4  # Position in the letter sequence.
                 level = .55 + .45 * max(0, 1 - abs(pos * 1.55 - 1 - i))  # Moving highlight.
