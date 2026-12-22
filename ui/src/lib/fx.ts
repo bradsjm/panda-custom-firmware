@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* LED preview engine for the drawn bar, theme cards, and lifecycle nodes. */
-import { TEMP_FXS, type Fx, type Profile, type PrinterState } from '../api/types';
+import { TEMP_FXS, isThemeFx, type Fx, type LightState, type Profile, type PrinterState, type ThemeFx } from '../api/types';
 
 /* One color as red, green, and blue, 0 to 255. */
 export type RGB = [number, number, number];
@@ -35,6 +35,9 @@ export const rgb = (c: RGB): string => `rgb(${c[0]} ${c[1]} ${c[2]})`;
 /* The temperatures of both heaters that the temperature effects preview with; a value is null when unknown. */
 export type Temp = { nozzle: number | null; nozzle_target: number | null; bed: number | null; bed_target: number | null };
 
+/* The readings without a live printer link. */
+export const NO_TEMP: Temp = { nozzle: null, nozzle_target: null, bed: null, bed_target: null };
+
 /* Returns the live temperatures of both heaters, or undefined without a live printer link. */
 export function liveTemp(pr: PrinterState | undefined): Temp | undefined {
   return pr?.link === 'live'
@@ -64,6 +67,151 @@ const demoTemp = (t: number): Temp => {
   const k = (t / 12) % 1;
   return { nozzle: 40 + 180 * k, nozzle_target: 220, bed: 25 + 35 * k, bed_target: 60 };
 };
+
+/* The palette of each theme effect, from the start of the light to its end. */
+const PALETTES: Record<ThemeFx, RGB[]> = {
+  lagoon: ['#126cef', '#00e6dd', '#87ffce'].map(hex),
+  sunset: ['#be3489', '#ff7150', '#ffda8d'].map(hex),
+  arcade: ['#aa50ff', '#5064ff', '#00eeff'].map(hex),
+  prism: ['#fc5489', '#ffcc39', '#40ffc7', '#2188ff', '#c167ff'].map(hex),
+};
+/* The travel time of the printing light of each theme effect, in effect seconds per lap. */
+const LAP: Record<ThemeFx, number> = { lagoon: 5, sunset: 7, arcade: 3, prism: 5 };
+/* The effect seconds in one firmware period. It is the period at speed 50, so the theme effects run in real seconds at speed 50. */
+const PERIOD_S = 2.028;
+
+/* Limits a value to 0 to 1. */
+const clip = (x: number): number => Math.min(1, Math.max(0, x));
+/* Returns a raised cosine of the cycle position x: 0 at whole cycles and 1 between them. */
+const swell = (x: number): number => 0.5 - 0.5 * Math.cos(2 * Math.PI * x);
+/* Mixes color a toward color b by x, without rounding. */
+const mix = (a: RGB, b: RGB, x: number): RGB => a.map((v, k) => v + (b[k] - v) * clip(x)) as RGB;
+/* Scales a color without rounding. */
+const dim = (c: RGB, k: number): RGB => c.map(v => v * k) as RGB;
+
+/* Returns the palette color of a theme at position x, 0 to 1. The Prism palette is a closed wheel that turns once in 14 effect seconds t. */
+function themeHue(k: ThemeFx, x: number, t: number): RGB {
+  /* p: the palette; wheel: the palette closes on itself; s: the position in palette steps; i: the step below it. */
+  const p = PALETTES[k];
+  const wheel = k === 'prism';
+  const s = wheel ? ((((x - t / 14) % 1) + 1) % 1) * p.length : clip(x) * 2;
+  const i = wheel ? Math.floor(s) % p.length : s < 1 ? 0 : 1;
+  return mix(p[i], p[(i + 1) % p.length], wheel ? s % 1 : s - i);
+}
+
+/* Where and when an effect shows. The theme effects and the logo effects need it. */
+export interface FxCtx {
+  /* The printer state that the profile belongs to. Without one, a theme effect shows its Printing look. */
+  state?: LightState;
+  /* Set when the light is a closed ring, with its reverse setting. */
+  ring?: { reverse: boolean };
+  /* The seconds since the state began, for the one-shot Finished light. Without it, the light shows the look after the one-shot part. */
+  age?: number;
+  /* The theme that match_theme follows. */
+  theme?: ThemeFx;
+}
+
+/* Renders a theme effect: n colors at effect second t, before brightness. pct is the print progress that Printing and Paused draw, or
+ * -1 for the whole light. age is the effect time since the state began. */
+function themeFrame(k: ThemeFx, t: number, n: number, pct: number, age: number, { state, ring }: FxCtx): RGB[] {
+  /* p: the palette; count: the lit length in LEDs. */
+  const p = PALETTES[k];
+  const count = pct < 0 ? n : n * Math.min(100, pct) / 100;
+  return Array.from({ length: n }, (_, i) => {
+    /* x: the place on the lap; u: the place from the first LED to the last; f: the lit share of this LED. */
+    const x = i / n;
+    const u = n > 1 ? i / (n - 1) : 0;
+    const f = clip(count - i);
+    switch (state) {
+      case 'idle': return dim(themeHue(k, 0.5 + 0.44 * Math.sin(t / 3 + (ring ? 0 : x * 3)), t), 0.22 + 0.29 * swell(t / 5));
+      case 'preparing':
+      case 'heating': return dim(themeHue(k, u, t), 0.12 + 0.88 * swell(t / (ring ? 3 : 2.3) - x * (k === 'arcade' ? 2 : 1)) ** 3);
+      case 'paused': return mix([39, 29, 18], dim([255, 167, 33], 0.48 + 0.52 * swell(t / 2.8)), f);
+      case 'finished': {
+        /* since: the effect time of the palette flash, held at its end; d: the distance that it travels: along the ring, or from the
+         * center of the bar to its ends. */
+        const since = Math.min(age, 2);
+        const d = ring ? x : Math.abs(u - 0.5) * 2;
+        return mix([24, 212, 117], themeHue(k, 0.92, since), 1 - Math.abs(since * 1.1 - d - 0.15) * 4);
+      }
+      case 'error': return dim([255, 35, 35], 0.35 + 0.65 * swell(t / 1.6 + 0.5));
+      default: {
+        /* edge: how close this LED is to the end of the known progress; lit: the palette color with the bright edge; level: its brightness. */
+        const edge = pct < 0 ? 0 : clip(1 - Math.abs(count - i - 1));
+        const lit = mix(k === 'arcade' ? p[i % 3] : themeHue(k, u, t), k === 'sunset' ? [255, 241, 191] : themeHue(k, 1, t), edge * (k === 'prism' ? 0 : 0.85));
+        const level = k === 'arcade' ? 0.73 + 0.27 * swell(t / 2 - x) ** 3
+          : k === 'sunset' ? 0.88 + 0.12 * swell(t / 6)
+            : ring ? 0.9 + 0.1 * swell(t / 4) : 0.7 + 0.3 * swell(t / LAP[k] - x);
+        return mix(dim(p[0], 0.19), dim(lit, level), f);
+      }
+    }
+  });
+}
+
+/* Returns the share of the way from 25 deg C to its target that a heater has reached, or null for a heater without a reading or an
+ * active target. min is the target at which the heater counts as off. */
+const heatShare = (actual: number | null, target: number | null, min: number): number | null =>
+  (knownTemp(actual) && knownTemp(target) && target > min ? clip((actual - 25) / (target - 25)) : null);
+
+/* Renders both heaters at effect second t: the bed on the left and the nozzle on the right. On a bar both grow from the ends to the
+ * center; on a ring both rise from the bottom to the top. The LED where they meet is white only while both are at target. The sides do
+ * not follow the reverse setting of a ring, so the frame runs backward there and the reversed drawing puts them back. */
+function dualHeat(temp: Temp, t: number, n: number, ring: FxCtx['ring']): RGB[] {
+  /* heat: the share and the color of the bed and the nozzle; ready: both heaters are at target; len: the LEDs of one side. */
+  const heat: [number | null, RGB][] = [
+    [heatShare(temp.bed, temp.bed_target, 25), [53, 181, 255]],
+    [heatShare(temp.nozzle, temp.nozzle_target, 40), [255, 135, 51]],
+  ];
+  const ready = heat.every(([r]) => r === 1);
+  const len = Math.floor((n - 1) / 2);
+  const off: RGB = [18, 25, 33]; /**< An unlit heater LED. */
+  return Array.from({ length: n }, (_, px) => {
+    /* i: the LED in the front view, clockwise from the top on a ring. */
+    const i = ring?.reverse ? (n - px) % n : px;
+    if (ring ? i === 0 : i >= len && i < n - len) return ready ? [244, 255, 254] : [21, 28, 36];
+    if (ring && i * 2 === n) return [69, 83, 105];
+    /* right: the LED is on the nozzle side; pos: its place from the start of its side; share, col: the heater of the side. */
+    const right = ring ? i <= len : i > len;
+    const pos = ring ? (right ? len - i : i - (n - len)) : right ? n - 1 - i : i;
+    const [share, col] = heat[+right];
+    if (share === null) return off;
+    /* filled: the lit length from this LED on; edge: how close the LED is to the end of the lit part, which glows while it heats. */
+    const filled = share * len - pos;
+    const edge = share === 1 ? 0 : clip(1 - Math.abs(filled - 1));
+    return mix(off, mix(col, [255, 255, 255], edge * (0.3 + 0.48 * swell(t / 1.9))), Math.max(pos ? 0 : 0.25, clip(filled)));
+  });
+}
+
+/* Returns the sample warm-up of the dual_heat illustrations at t seconds: the bed reaches its target first. One loop takes 16 s. */
+export const sampleHeat = (t: number): Temp =>
+  ({ bed: 25 + 35 * clip((t % 16) / 6), bed_target: 60, nozzle: 25 + 195 * clip((t % 16) / 14), nozzle_target: 220 });
+
+/* Renders the letters of a logo-only effect at effect second t, before brightness: sweep and reveal in the logo color, and
+ * match_theme in the Printing look of its theme. The device frame draws the other states of match_theme. */
+function logoFrame(p: Profile, t: number, n: number, theme: ThemeFx): RGB[] {
+  /* match: the letters follow the theme; s: the place in the 4 s loop of sweep and reveal. */
+  const match = p.effect === 'match_theme';
+  const s = (t + 0.65) % 4;
+  return Array.from({ length: n }, (_, i) => {
+    if (match && theme === 'prism') return dim(hsv(1 - ((i / 4 + t / 13) % 1)), 0.78);
+    if (match && theme === 'sunset') return dim(themeHue(theme, 0.5 + 0.48 * Math.sin(t / 2), t), 0.78);
+    /* level: the sweep or reveal level of this letter. */
+    const level = p.effect === 'reveal' || (match && theme === 'arcade')
+      ? 0.24 + 0.76 * clip((s - 0.31 * i) * 6) * clip((4 - s) * 2)
+      : 0.55 + 0.45 * clip(1 - Math.abs(s * 1.55 - 1 - i));
+    return match ? dim(themeHue(theme, 0.66, t), 0.78 * level) : dim(hex(p.color), level);
+  });
+}
+
+/* Renders an effect that draws its own colors and progress at effect second t, before brightness, or returns null for the other effects.
+ * pct is the shown print progress, or -1. */
+function ownFrame(p: Profile, t: number, n: number, pct: number, temp: Temp | undefined, ctx: FxCtx): RGB[] | null {
+  /* k: the effect. */
+  const k = p.effect;
+  if (isThemeFx(k)) return themeFrame(k, t, n, pct, (ctx.age ?? Infinity) * fxRate(k, p.speed) * PERIOD_S, ctx);
+  if (k === 'dual_heat') return dualHeat(temp ?? NO_TEMP, t, n, ctx.ring);
+  return k === 'match_theme' || k === 'sweep' || k === 'reveal' ? logoFrame(p, t, n, ctx.theme ?? 'lagoon') : null;
+}
 
 /* Renders the shared temperature bar from its own heater source: a position gradient with a wave, a Q8 boundary, and rest above. */
 function tempBar(p: Profile, temp: Temp, x: number, n: number): RGB[] {
@@ -182,16 +330,19 @@ export function mkClock(): Clock {
   };
 }
 
-/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile effect and speed. x counts firmware periods for every effect. temp holds the live heater temperatures; without them the temperature effects show a 12 s demo warm-up. */
-export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number, temp?: Temp): RGB[] {
+/* Renders one approximate frame of a profile: n colors at time t, with progress pct (or -1). pos is the effect position from a speed clock; without it, the position is t times the rate of the profile effect and speed. x counts firmware periods for every effect. temp holds the live heater temperatures; without them the temperature effects show a 12 s demo warm-up and dual_heat stays dark. ctx tells the theme and logo effects where they show. */
+export function fxFrame(p: Profile, t: number, n: number, pct = -1, pos?: number, temp?: Temp, ctx: FxCtx = {}): RGB[] {
   /* out: the frame; base: the main color; b: brightness factor; x: the effect position; fill: progress fill on; lit: lit LED count. */
   const out: RGB[] = [];
   const base = hex(p.color || '#ffffff');
   const b = p.brightness <= 0 ? 0 : 0.3 + 0.7 * p.brightness / 100;
   const x = pos ?? t * fxRate(p.effect, p.speed);
+  const fill = p.fill && pct >= 0 && !TEMP_FXS.includes(p.effect);
+  /* own: the frame of an effect that draws its own colors and progress, or null for the other effects. */
+  const own = ownFrame(p, x * PERIOD_S, n, fill ? pct : -1, temp, ctx);
+  if (own) return own.map(c => sc(c, b));
   /* u: the position inside one firmware period, 0 to 1. */
   const u = ((x % 1) + 1) % 1;
-  const fill = p.fill && pct >= 0 && !TEMP_FXS.includes(p.effect);
   /* rest: the unlit color; litQ8: the lit length in 1/256 pixel units; full: fully lit pixels; frac: the boundary fraction. */
   const rest = hex(p.rest || '#000000');
   const litQ8 = fill ? Math.floor((n * Math.min(100, Math.max(0, pct)) * 256) / 100) : 0;

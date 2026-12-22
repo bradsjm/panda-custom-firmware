@@ -4,8 +4,10 @@
 /* Tests of the preview effect engine in fx.ts.
  * Contract: the preview uses the firmware animation period for every effect, so x counts firmware periods. Breathing, strobe, wave,
  * marquee, color_cycle, and rainbow follow the pd_fx.c formulas, and the progress fill uses the firmware Q8 boundary: fully lit
- * pixels, one blended boundary pixel, then the rest color.
- * Defect: the preview runs breathing, wave, marquee, color_cycle, and rainbow at a separate capped rate, so the drawn bar moves at a
+ * pixels, one blended boundary pixel, then the rest color. dual_heat shows ready only while both heaters have a reading and an active
+ * target that they reached, and keeps the bed on the left. A theme effect follows its state and its known progress.
+ * Defect: a missing or switched-off heater reads as ready, reverse swaps the heater sides, a print without progress looks empty, or the
+ * one-shot Finished light repeats; the preview runs breathing, wave, marquee, color_cycle, and rainbow at a separate capped rate, so the drawn bar moves at a
  * different speed from the strip; the fill shows a hard edge one pixel early or late instead of the firmware boundary.
  * Why no stronger test: no host suite renders the browser preview, and the C effect tests use the firmware implementation, so only
  * this file can compare the TS preview against the firmware's documented formulas. */
@@ -69,4 +71,59 @@ test('fill blends the Q8 boundary pixel with the rest color', () => {
     [255, 0, 0], [255, 0, 0], [128, 0, 0], [0, 0, 0], [0, 0, 0],
     [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0],
   ]);
+});
+
+/* The unlit heater LED, the unlit and lit ready marker, and the bottom divider of the ring, from the approved design. */
+const OFF = [18, 25, 33], WAIT = [21, 28, 36], READY = [244, 255, 254], DIVIDER = [69, 83, 105];
+/* The heater colors at target. */
+const BED = [53, 181, 255], NOZZLE = [255, 135, 51];
+
+test('dual_heat is ready only with both heaters at an active target', () => {
+  /* center: the center marker of a 25-LED bar for four readings. */
+  const center = (bed: number | null, bed_target: number | null, nozzle: number | null, nozzle_target: number | null) =>
+    fxFrame(prof('dual_heat'), 0, 25, -1, 0, { bed, bed_target, nozzle, nozzle_target })[12];
+  expect(center(60, 60, 220, 220)).toEqual(READY);
+  expect(center(61, 60, 225, 220)).toEqual(READY);
+  expect(center(59.9, 60, 220, 220)).toEqual(WAIT);
+  expect(center(60, 60, 219, 220)).toEqual(WAIT);
+  expect(center(60, 60, null, 220)).toEqual(WAIT);
+  expect(center(60, 60, 220, null)).toEqual(WAIT);
+  /* A target at the off point is a heater that is off: 25 deg C for the bed and 40 deg C for the nozzle. */
+  expect(center(60, 25, 220, 220)).toEqual(WAIT);
+  expect(center(60, 60, 220, 40)).toEqual(WAIT);
+  /* No reading at all is a dark light, without a sample warm-up. */
+  expect(fxFrame(prof('dual_heat'), 0, 3, -1, 0)).toEqual([OFF, WAIT, OFF]);
+});
+
+test('dual_heat keeps the bed left and the nozzle right on a reversed ring', () => {
+  /* Only the bed is on, at target. The ring LED i of a reversed ring sits at position (12 - i) % 12 clockwise from the top. */
+  const temp = { bed: 60, bed_target: 60, nozzle: 200, nozzle_target: 0 };
+  const cw = fxFrame(prof('dual_heat'), 0, 12, -1, 0, temp, { ring: { reverse: false } });
+  const ccw = fxFrame(prof('dual_heat'), 0, 12, -1, 0, temp, { ring: { reverse: true } });
+  const front = [WAIT, OFF, OFF, OFF, OFF, OFF, DIVIDER, BED, BED, BED, BED, BED];
+  expect(cw).toEqual(front);
+  expect(front.map((_, i) => ccw[(12 - i) % 12])).toEqual(front);
+  /* Both at target on a bar: the bed from the left end, the marker, the nozzle to the right end. */
+  expect(fxFrame(prof('dual_heat'), 0, 5, -1, 0, { ...temp, nozzle: 220, nozzle_target: 220 })).toEqual([BED, BED, READY, NOZZLE, NOZZLE]);
+});
+
+test('a theme effect masks known progress and shows the whole light without it', () => {
+  const p = prof('sunset', { fill: true });
+  /* 19 percent of the magenta start color marks the part not done yet. */
+  const track = [36, 10, 26];
+  expect(fxFrame(p, 0, 4, 50, 0, undefined, { state: 'printing' }).slice(2)).toEqual([track, track]);
+  /* Unknown progress, and the custom color without a state, show the plain gradient at its 88 percent low point: magenta to gold. */
+  for (const f of [fxFrame(p, 0, 2, -1, 0, undefined, { state: 'printing' }), fxFrame(prof('sunset'), 0, 2, 50, 0)]) {
+    expect(f).toEqual([[167, 46, 121], [224, 192, 124]]);
+  }
+  /* Paused keeps the progress in amber: 48 percent amber on the done part, dark amber on the rest. */
+  expect(fxFrame(p, 0, 4, 50, 0, undefined, { state: 'paused' })).toEqual([[122, 80, 16], [122, 80, 16], [39, 29, 18], [39, 29, 18]]);
+});
+
+test('the Finished theme light flashes the palette once, then stays green', () => {
+  /* at: the first LED of a ring s seconds after the state began. The flash center reaches it at 0.15 / 1.1 s. */
+  const at = (s: number | undefined) => fxFrame(prof('lagoon'), 0, 12, -1, 0, undefined, { state: 'finished', ring: { reverse: false }, age: s })[0];
+  const green = [24, 212, 117];
+  expect(at(0.15 / 1.1)).not.toEqual(green);
+  for (const s of [2, 4, 60, undefined]) expect(at(s)).toEqual(green);
 });

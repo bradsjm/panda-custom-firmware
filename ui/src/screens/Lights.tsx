@@ -7,7 +7,7 @@
  * Every change saves at once with a partial POST /api/settings, so the page has no Save bar. */
 import type { JSX } from 'preact';
 import { signal } from '@preact/signals';
-import type { LightMode, LightSettings, LogoSettings, Profile } from '../api/types';
+import { fixedColors, isThemeFx, type LightMode, type LightSettings, type LogoSettings, type Profile } from '../api/types';
 import { lang, t } from '../i18n';
 import { audioLines, chevronRight, eye, lightbulb, power } from '../icons';
 import { useAutoLight, type LightPatch } from '../lib/autoLight';
@@ -101,10 +101,12 @@ function LightTabs({ ringLabel }: { ringLabel: string }): JSX.Element {
   );
 }
 
-/* The Logo view: power, brightness, the live logo frame, and the effect, color, and speed of light.logo. */
-function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: boolean) => void }): JSX.Element {
-  /* n: the logo pixel count. */
+/* The Logo view: power, brightness, the live logo frame, and the effect, color, and speed of light.logo. printing: the Printing profile,
+ * whose theme effect the Match theme effect follows. */
+function LogoTab({ lg, printing, set }: { lg: LogoSettings; printing: Profile; set: (p: LightPatch, slow?: boolean) => void }): JSX.Element {
+  /* n: the logo pixel count; theme: the followed theme, Lagoon when Printing has another effect. */
   const n = info.value?.logo_count || 4;
+  const theme = isThemeFx(printing.effect) ? printing.effect : 'lagoon';
   return (
     <div class="group">
       <div class="panel">
@@ -119,13 +121,15 @@ function LogoTab({ lg, set }: { lg: LogoSettings; set: (p: LightPatch, slow?: bo
           <Range min={0} max={100} id="logoBri" value={lg.brightness} aria-labelledby="logoBriL" aria-valuetext={`${lg.brightness}%`} onInput={e => set({ logo: { brightness: +e.currentTarget.value } }, true)} />
         </label>
         <div class="editor" id="logoEd">
-          {/* The preview shows the live logo frame from the device, pixel 0 on the left, with dim values lifted like the drawn light. */}
-          <LedStrip n={n} class="mini edstrip logostrip" frame={() => lift(parseFrame(st.value?.light.logo_frame))} />
+          {/* The preview shows the live logo frame from the device as the letters, pixel 0 on the left, with dim values lifted like the
+            * drawn light. */}
+          <LedStrip n={n} class="biqu logostrip" frame={() => lift(parseFrame(st.value?.light.logo_frame))} />
           <div class="form2">
             {/* The logo effect tiles preview each effect in the logo color at the logo speed. */}
-            <FxTiles value={lg.effect} fxs={logoFxs.value} base={{ effect: lg.effect, color: lg.color, brightness: 100, speed: lg.speed, speed_fan: false, fill: false, rest: '#000000' }} onPick={k => set({ logo: { effect: k } })} />
-            {/* The logo color: six quick colors and the native picker. */}
-            <ColorPick value={lg.color} onPick={c => set({ logo: { color: c } }, true)} />
+            <FxTiles value={lg.effect} fxs={logoFxs.value} base={{ effect: lg.effect, color: lg.color, brightness: 100, speed: lg.speed, speed_fan: false, fill: false, rest: '#000000' }} logo={{ theme }} onPick={k => set({ logo: { effect: k } })} />
+            {lg.effect === 'match_theme' ? <p class="hint full">{t('fx_match_theme_hint')}</p> : null}
+            {/* The logo color: six quick colors and the native picker. Match theme ignores it, so the field hides. */}
+            {fixedColors(lg.effect) ? null : <ColorPick value={lg.color} onPick={c => set({ logo: { color: c } }, true)} />}
             {/* The logo speed hides for an effect without motion, as in the profile fields. */}
             {usesSpeed(lg.effect)
               ? (
@@ -321,7 +325,7 @@ export function Lights(): JSX.Element | null {
           <>
             <LightTabs ringLabel={ringLabel} />
             <div role="tabpanel" id="lp-ring" aria-labelledby="lt-ring" hidden={tab.value !== 'ring'}>{ring}</div>
-            <div role="tabpanel" id="lp-logo" aria-labelledby="lt-logo" hidden={tab.value !== 'logo'}><LogoTab lg={v.logo} set={set} /></div>
+            <div role="tabpanel" id="lp-logo" aria-labelledby="lt-logo" hidden={tab.value !== 'logo'}><LogoTab lg={v.logo} printing={v.states.printing} set={set} /></div>
           </>
         )
         : ring}

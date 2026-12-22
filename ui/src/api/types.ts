@@ -6,14 +6,23 @@
 export const STATES = ['idle', 'preparing', 'heating', 'printing', 'paused', 'finished', 'error'] as const;
 /* The printer state that one light profile belongs to. */
 export type LightState = typeof STATES[number];
-/* Effect names from API.md, in wire order, with the chase effects of the ring product at the end. */
-export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'temperature', 'thermometer', 'cylon', 'chase', 'twin_chase', 'rainbow_chase'] as const;
+/* Effect names from API.md, in wire order: the chase effects are for the ring product, and the last three are for the logo only. */
+export const FXS = ['static', 'breathing', 'strobe', 'wave', 'marquee', 'color_cycle', 'rainbow', 'temperature', 'thermometer', 'cylon', 'chase', 'twin_chase', 'rainbow_chase',
+  'lagoon', 'sunset', 'arcade', 'prism', 'dual_heat', 'match_theme', 'sweep', 'reveal'] as const;
 /* One light effect. */
 export type Fx = typeof FXS[number];
 /* The main-string effects of a device whose /api/info has no effects list: the Panda Status set, static to cylon. */
 export const STATUS_FXS: readonly Fx[] = FXS.slice(0, FXS.indexOf('cylon') + 1);
-/* The effects that draw a temperature bar from a heater reading and ignore the progress fill. */
-export const TEMP_FXS: readonly Fx[] = ['temperature', 'thermometer'];
+/* The effects that draw heater readings and ignore the progress fill. */
+export const TEMP_FXS: readonly Fx[] = ['temperature', 'thermometer', 'dual_heat'];
+/* The theme effects. Each one has a fixed palette and its own look per printer state, so it ignores the profile colors. */
+export const THEME_FXS = ['lagoon', 'sunset', 'arcade', 'prism'] as const;
+/* One theme effect. */
+export type ThemeFx = typeof THEME_FXS[number];
+/* Returns true for a theme effect. */
+export const isThemeFx = (fx: Fx): fx is ThemeFx => (THEME_FXS as readonly Fx[]).includes(fx);
+/* Returns true for an effect with fixed colors that ignores the profile color and the rest color. */
+export const fixedColors = (fx: Fx): boolean => isThemeFx(fx) || fx === 'dual_heat' || fx === 'match_theme';
 /* Music effect names from API.md, in wire order. */
 export const MUSIC_FXS = ['pulse', 'level', 'beat', 'bloom', 'rings', 'flow', 'spark'] as const;
 /* One music effect. */
@@ -110,11 +119,11 @@ export interface LightSettings {
 
 /* The logo light settings: its own power, effect, color, brightness, and speed. */
 export interface LogoSettings {
-  /* True when the logo is on. It does not follow the master power, standby, or the printer state. */
+  /* True when the logo is on. It does not follow the master power or standby. */
   power: boolean;
   /* The logo effect, one of the logo_effects in /api/info. */
   effect: Fx;
-  /* The logo color as #rrggbb. */
+  /* The logo color as #rrggbb. match_theme ignores it. */
   color: string;
   /* The logo brightness, 0 to 100 percent of full scale. */
   brightness: number;

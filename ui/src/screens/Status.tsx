@@ -182,7 +182,7 @@ function LightStage({ pct }: { pct: number }): JSX.Element {
             : null}
           <div class="ringhouse big"><div class="ring" ref={ref} data-local={local ? 'true' : undefined} /></div>
         </div>
-        {f.logo ? <div class="logohouse"><div class="strip" ref={logoRef} /></div> : null}
+        {f.logo ? <div class="logohouse"><div class="strip biqu" ref={logoRef} /></div> : null}
       </div>
     );
   }

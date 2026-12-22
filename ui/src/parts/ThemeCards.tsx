@@ -13,8 +13,8 @@ import { ask } from './Confirm';
 import { LedStrip, LightPreview } from './LedStrip';
 import { nodeFrame } from './Lifecycle';
 
-/* The printer states that each card previews, in order: the light between prints, during a print, and on an error. */
-const CARD_STATES: readonly LightState[] = ['idle', 'printing', 'error'];
+/* The printer states that each card previews, in order: the three states whose colors differ between the themes. */
+const CARD_STATES: readonly LightState[] = ['idle', 'preparing', 'printing'];
 /* The LED count of a card preview strip on a bar product, so the strip fits a two-column phone card. */
 const CARD_LEDS = 10;
 
@@ -32,7 +32,8 @@ function afterDialog(back: () => void): void {
   else back();
 }
 
-/* The three state previews of one theme card: a mini strip or a small ring per state, each with the state name. The names repeat
+/* The three state previews of one theme card: a mini strip or a small ring per state, each with the state name. They show at full
+ * brightness, so the dim Idle light keeps its colors at this size. The names repeat
  * what the card name and description already tell a screen reader, so the block is hidden from it. */
 function CardStates({ tid }: { tid: ThemeId }): JSX.Element {
   /* ring: true on a ring product, which previews a small ring per state. */
@@ -41,12 +42,12 @@ function CardStates({ tid }: { tid: ThemeId }): JSX.Element {
     <span class={ring ? 'thst ringst' : 'thst'} aria-hidden="true">
       {CARD_STATES.map(sid => {
         /* frame: the node preview animation of this state in the theme (nodeFrame). */
-        const frame = nodeFrame(sid, THEMES[tid].states[sid]);
+        const frame = nodeFrame(sid, { ...THEMES[tid].states[sid], brightness: 100 });
         return (
           <Fragment key={sid}>
             {ring
               ? <LightPreview class="ringst" frame={frame} />
-              : <LedStrip n={CARD_LEDS} class="mini" frame={(tm, pos) => frame(tm, pos, CARD_LEDS)} />}
+              : <LedStrip n={CARD_LEDS} class="mini" frame={(tm, pos, age) => frame(tm, pos, CARD_LEDS, age)} />}
             <small>{t(`st_${sid}`)}</small>
           </Fragment>
         );

@@ -76,7 +76,7 @@ input[type=range]:focus-visible{outline-offset:0}
 input[type=range]:disabled{opacity:.45;cursor:not-allowed}
 /* The Now tag of the current state in the state grid: an accent tag over the panel color. */
 .nowtag{margin-left:auto;font-size:12px;line-height:18px;font-weight:600;padding:0 8px;border-radius:999px;background:var(--accent-fill);color:var(--accent-text);flex:none}
-/* Lights: theme cards with live previews of three states (Idle, Printing, Error). Selected: a 1.5px accent ring and the soft accent fill. */
+/* Lights: theme cards with live previews of three states (Idle, Preparing, Printing). Selected: a 1.5px accent ring and the soft accent fill. */
 /* Phone: two columns of the four theme cards. From 640px: one row of four cards. */
 .themes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media (min-width:640px){.themes{grid-template-columns:repeat(4,1fr)}}
@@ -91,7 +91,7 @@ input[type=range]:disabled{opacity:.45;cursor:not-allowed}
 /* Mini strip: a small dark copy of the bar. */
 .mini{display:flex;gap:2px;height:12px;padding:3px 5px;border-radius:var(--r-sm);background:#121316}
 .mini i{flex:1;border-radius:2px;background:var(--c,#050505)}
-/* Theme card state previews: three rows of a preview and its state name (Idle, Printing, Error). */
+/* Theme card state previews: three rows of a preview and its state name (Idle, Preparing, Printing). */
 .thst{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 8px}
 /* A theme card mini strip: 10 LEDs with tighter gaps, so it fits a 2-column phone card at 320px. */
 .thst .mini{height:10px;padding:2px 3px;gap:1px}
@@ -284,10 +284,17 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .ring.ringst{position:relative;width:28px;height:28px;border-radius:50%;background:#121316;--r:10px;--circ:63px}
 /* The theme card ring LEDs are short and have no glow, so they stay apart at 28px. */
 .ring.ringst i{height:6px;box-shadow:none}
-/* The drawn logo light: a small dark pill with its LEDs in a row, pixel 0 on the left. */
-.logohouse{width:52px;height:20px;padding:5px 7px;border-radius:10px;background:linear-gradient(#2B2E33,#121316 60%);box-shadow:0 0 0 1px rgb(0 0 0/.5)}
-/* The live logo preview in the Logo editor. */
-.mini.logostrip{max-width:128px;height:16px}
+/* The four logo LEDs drawn as the letters that they light, pixel 0 on the left. The thin outline keeps an unlit letter visible. */
+.biqu{display:flex;justify-content:center;align-items:center;gap:.16em;height:24px;border-radius:var(--r-sm);background:#121316;font:800 15px/1 var(--face)}
+.biqu i{flex:none;border-radius:0;background:none;box-shadow:none;font-style:normal;color:var(--c,#050505);-webkit-text-stroke:.5px rgb(255 255 255/.16);text-shadow:0 0 .5em var(--c,transparent)}
+.biqu i:nth-child(1)::before{content:"B"}.biqu i:nth-child(2)::before{content:"I"}.biqu i:nth-child(3)::before{content:"Q"}.biqu i:nth-child(4)::before{content:"U"}
+/* The drawings of the live device frame ease between two frames, like the bar. */
+.strip.biqu i,.logostrip i{transition:color .45s linear,text-shadow .45s linear}
+/* The drawn logo light: a small dark pill with the letters. */
+.strip.biqu{height:100%;background:none;font-size:13px}
+.logohouse{width:60px;height:22px;padding:0 7px;border-radius:10px;background:linear-gradient(#2B2E33,#121316 60%);box-shadow:0 0 0 1px rgb(0 0 0/.5)}
+/* The live logo preview at the top of the Logo editor. */
+.biqu.logostrip{height:64px;margin-bottom:12px;font-size:36px}
 /* Tabs that switch the views of a page (Ring and Logo): a segmented control (Seg.tsx) with one tab per segment, above the open view. */
 .seg.ltabs{display:flex;width:fit-content;margin:0 0 16px}
 /* The light dot of the header brand: an unlit lens with a ring, then the average LED color at full value (--lit) over it, so

@@ -3,7 +3,7 @@
 /* The effect, color, brightness, and speed fields of one light profile, and the effect tiles that pick an effect with a preview. */
 import type { ComponentChildren, JSX } from 'preact';
 import { useId } from 'preact/hooks';
-import { TEMP_FXS, type Fx, type Profile } from '../api/types';
+import { fixedColors, TEMP_FXS, type Fx, type Profile, type ThemeFx } from '../api/types';
 import { t, type Key } from '../i18n';
 import { fxName } from '../lib/format';
 import { cfg, mainFxs, reach, st } from '../store';
@@ -20,8 +20,17 @@ export const usesSpeed = (fx: Fx): boolean => fx !== 'static';
  * profile color and its name. The previews animate like the other small previews (previewFrame), and reduced motion stills them at a
  * lit position. The radios keep the keyboard of a radio group; the tile after each radio draws the picked and focused looks, so no
  * :has() is needed (Firefox 120). value: the picked effect; fxs: the effects in wire order; base: the profile whose color, brightness,
- * and speed the previews use; onPick: saves a new effect. */
-export function FxTiles({ value, fxs, base, onPick }: { value: Fx; fxs: readonly Fx[]; base: Profile; onPick: (k: Fx) => void }): JSX.Element {
+ * and speed the previews use; logo: set for the logo light, whose previews are the four letters, with the theme that match_theme
+ * follows; onPick: saves a new effect. */
+export function FxTiles({ value, fxs, base, logo, onPick }: {
+  value: Fx;
+  fxs: readonly Fx[];
+  base: Profile;
+  logo?: { theme: ThemeFx };
+  onPick: (k: Fx) => void;
+}): JSX.Element {
+  /* n: the LED count of a tile preview. */
+  const n = logo ? 4 : 10;
   /* name: the radio group name, unique when two editors are mounted at once. */
   const name = useId();
   /* direct: a reachable device with a live Bambu printer, the only source of the temperatures that the temperature effects draw. */
@@ -31,14 +40,14 @@ export function FxTiles({ value, fxs, base, onPick }: { value: Fx; fxs: readonly
       <legend class="lbl">{t('effect')}</legend>
       <div class="fxgrid">
         {fxs.map(k => {
-          /* f: the preview of this effect without the progress fill, so the tile shows the effect itself. */
-          const f = previewFrame({ ...base, effect: k, fill: false }, -1);
+          /* f: the preview of this effect without the progress fill or a printer state, so the tile shows the effect itself. */
+          const f = previewFrame({ ...base, effect: k, fill: false }, -1, logo);
           /* note: the id of the printer note of a temperature effect without live temperatures, else undefined. */
           const note = !direct && TEMP_FXS.includes(k) ? `${name}-${k}` : undefined;
           return (
             <label key={k} class="fxtile">
               <input type="radio" name={name} value={k} checked={value === k} aria-label={fxName(k)} aria-describedby={note} onChange={() => onPick(k)} />
-              <span class="fxbox"><LedStrip n={10} class="mini" frame={(tm, pos) => f(tm, pos, 10)} /><span>{fxName(k)}</span>{note ? <small id={note}>{t('temp_direct')}</small> : null}</span>
+              <span class="fxbox"><LedStrip n={n} class={logo ? 'biqu' : 'mini'} frame={(tm, pos) => f(tm, pos, n)} /><span>{fxName(k)}</span>{note ? <small id={note}>{t('temp_direct')}</small> : null}</span>
             </label>
           );
         })}
@@ -56,23 +65,25 @@ export function ProfileFields({ p, onChange, minSpeed, children }: {
 }): JSX.Element {
   /* set: sends one changed part of the profile to the caller. */
   const set = (patch: Partial<Profile>): void => onChange({ ...p, ...patch });
-  /* tempFx: true when the effect draws a temperature bar, which ignores the progress fill. */
+  /* tempFx: true when the effect draws heater readings, which ignore the progress fill; dual: it draws both heaters. */
   const tempFx = TEMP_FXS.includes(p.effect);
+  const dual = p.effect === 'dual_heat';
   /* hint: the explanation of the temperature effect, which depends on the effect and on the printer source. */
   const hint: Key = cfg.value?.source !== 'bambu'
-    ? 'fx_temp_off'
-    : p.effect === 'thermometer' ? 'fx_thermometer_hint' : 'fx_temperature_hint';
+    ? dual ? 'fx_dual_heat_off' : 'fx_temp_off'
+    : dual ? 'fx_dual_heat_hint' : p.effect === 'thermometer' ? 'fx_thermometer_hint' : 'fx_temperature_hint';
   /* uid: a prefix that keeps the label ids unique when two profile editors are mounted at once. */
   const uid = useId();
   return (
     <>
       <FxTiles value={p.effect} fxs={mainFxs.value} base={p} onPick={k => set({ effect: k })} />
-      {/* A temperature effect needs the direct printer connection for a live reading; until then it shows the profile color with the wave. */}
+      {/* A temperature effect needs the direct printer connection for a live reading; until then it shows the profile color with the
+        * wave, and dual_heat stays dark. */}
       {tempFx
         ? <p class="hint full">{t(hint)}</p>
         : null}
-      {/* The main color: six quick colors and the native picker. */}
-      <ColorPick value={p.color} onPick={c => set({ color: c })} />
+      {/* The main color: six quick colors and the native picker. An effect with fixed colors ignores it, so the field hides. */}
+      {fixedColors(p.effect) ? null : <ColorPick value={p.color} onPick={c => set({ color: c })} />}
       {/* Each slider takes its name from the label word and its spoken value from aria-valuetext, so the visible output stays silent. */}
       <label>
         <span class="lbl"><span id={`${uid}-bri`}>{t('brightness')}</span> <output data-out="brightness" aria-hidden="true">{p.brightness}%</output></span>
@@ -87,7 +98,7 @@ export function ProfileFields({ p, onChange, minSpeed, children }: {
           </label>
         )
         : null}
-      {tempFx
+      {tempFx && !dual
         ? (
           <label>
             <span class="lbl">{t('rest')}</span>
