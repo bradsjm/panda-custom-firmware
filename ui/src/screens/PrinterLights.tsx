@@ -7,7 +7,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { STATES, TEMP_FXS, type LightSettings, type LightState, type Profile } from '../api/types';
+import { isThemeFx, STATES, TEMP_FXS, type LightSettings, type LightState, type Profile } from '../api/types';
 import { cmd } from '../api/http';
 import { t, type Key } from '../i18n';
 import { chevronLeft, hourglass, info, loaderCircle, play, timer, undo2 } from '../icons';
@@ -136,10 +136,12 @@ export function PrinterLights(): JSX.Element | null {
     : null;
   /* now: the state the bar follows now, with fresh printer data. The tab exists only with a printer source, so the bar shows printer status. */
   const now: LightState | '' = s && s.printer.link === 'live' ? s.light.state : '';
-  /* id: the state that the editor shows; p: its shown profile; tempFx: it draws a temperature bar, which ignores fill. */
+  /* id: the state that the editor shows; p: its shown profile; tempFx: it draws heater readings, which ignore fill;
+   * themeFx: it is a theme effect, which also keeps the progress on a pause and has its own color for the unfilled part. */
   const id = sel.value;
   const p = v.states[id];
   const tempFx = TEMP_FXS.includes(p.effect);
+  const themeFx = isThemeFx(p.effect);
   /* putState: saves the changed fields of the shown profile, after the debounce when only sliders or colors changed. */
   const putState = (np: Profile): void => {
     /* keys: the changed fields. */
@@ -155,8 +157,9 @@ export function PrinterLights(): JSX.Element | null {
   /* edPreview: the preview at the top of the editor, under its heading. It draws the shown profile of the picked state on the product
    * form, a ring of the product LED count or a 20-LED strip, with the inputs of its lifecycle node: the live fan speed for the effect
    * speed, the live temperatures, and the progress fill of Printing. For the Idle item in Music mode it draws the music color pulse of
-   * that node. It follows every edit at once, also during a slider debounce, because each edit renders a new frame function. */
-  const edPreview = <LightPreview class="ringmini edstrip" frame={nodeFrame(id, nodeProfile(id, v.states, im ? v.music : undefined))} />;
+   * that node. It follows every edit at once, also during a slider debounce, because each edit renders a new frame function. The key
+   * restarts it for another state or effect, so the one-shot part of a Finished theme light plays again. */
+  const edPreview = <LightPreview key={`${id}-${p.effect}`} class="ringmini edstrip" frame={nodeFrame(id, nodeProfile(id, v.states, im ? v.music : undefined))} />;
   /* editor: the editor of the picked state, under the state grid. With Between prints Music the Idle item is Music mode: one line
    * and a link to Lights replace the Idle editor. */
   /* desc: the description key of the picked state, or undefined when its name is enough. */
@@ -226,15 +229,15 @@ export function PrinterLights(): JSX.Element | null {
                 </div>
               )
               : null}
-            {id === 'printing' && !tempFx
+            {(id === 'printing' || (id === 'paused' && themeFx)) && !tempFx
               ? (
                 <>
                   <div class="full inrow">
                     <div class="grow"><b id="fillL">{t('fill')}</b><small class="hint">{t('fill_hint')}</small></div>
                     <input type="checkbox" role="switch" data-k="fill" aria-labelledby="fillL" checked={p.fill} onChange={e => putState({ ...p, fill: e.currentTarget.checked })} />
                   </div>
-                  {/* The color of the part not done yet only matters while the fill is on. */}
-                  {p.fill
+                  {/* The color of the part not done yet only matters while the fill is on and the effect uses it. */}
+                  {p.fill && !themeFx
                     ? (
                       <label>
                         <span class="lbl">{t('rest')}</span>

@@ -6,9 +6,9 @@
 import type { JSX } from 'preact';
 import { TEMP_FXS, type Fx, type LightState, type MusicProfile, type Profile } from '../api/types';
 import { t } from '../i18n';
-import { effSpeed, fxFrame, hex, liveTemp, RM, type RGB } from '../lib/fx';
+import { effSpeed, fxFrame, hex, liveTemp, RM, sampleHeat, type FxCtx, type RGB } from '../lib/fx';
 import { features, st } from '../store';
-import { LedStrip, LightPreview } from './LedStrip';
+import { LedStrip, LightPreview, type PreviewFrame } from './LedStrip';
 
 /* The state order of the grid, which is the focus and reading order: the print lifecycle, with the Paused and Error branches right
  * after Printing. */
@@ -31,17 +31,19 @@ export function nodeProfile(id: LightState, prof: Record<LightState, Profile>, m
 
 /* Returns the small-preview animation of a profile for a LED count, at the speed the bar would use with the live part-cooling fan
  * and the live temperatures, with progress pct (or -1). The effect tiles, the theme cards, and the editor previews share it.
+ * at names the printer state of a theme effect and the theme of the logo. dual_heat always shows a sample warm-up here, because idle
+ * heaters draw a dark light; the Beacon drawing shows the live readings.
  * With reduced motion, Breathing stills at its peak (position 0.5) and Strobe in its on phase (position 0), so neither light reads
  * as off. While it moves, Breathing and Strobe keep a floor of 25% of the profile color on their lit LEDs, so the dark part of
  * the cycle does not read as off in a small preview. The Beacon drawing does not use it and stays faithful to the device. */
-export function previewFrame(c: Profile, pct: number): (tm: number, pos: (speed: number, fx?: Fx) => number, n: number) => RGB[] {
+export function previewFrame(c: Profile, pct: number, at?: Pick<FxCtx, 'state' | 'theme'>): PreviewFrame {
   /* base: the profile color; fl: the floor color, or null for a profile without a dark phase or at brightness 0, which is off on
    * purpose. */
   const base = hex(c.color || '#ffffff');
   const fl: RGB | null = DARK_FXS.includes(c.effect) && c.brightness > 0
     ? [base[0] * FLOOR, base[1] * FLOOR, base[2] * FLOOR].map(Math.round) as RGB
     : null;
-  return (tm, pos, n) => {
+  return (tm, pos, n, age, ring) => {
     /* pr: the printer state, read on each tick. */
     const pr = st.peek()?.printer;
     /* fan: the part-cooling fan percent, which only a live link reports. */
@@ -51,7 +53,7 @@ export function previewFrame(c: Profile, pct: number): (tm: number, pos: (speed:
     /* x: the effect position: the still position, or the speed clock position. */
     const x = still ?? pos(effSpeed(c, fan), c.effect);
     /* f: the frame as the device renders it. */
-    const f = fxFrame(c, tm, n, pct, x, liveTemp(pr));
+    const f = fxFrame(c, tm, n, pct, x, c.effect === 'dual_heat' ? sampleHeat(RM.matches ? 8 : tm) : liveTemp(pr), { ...at, age, ring });
     if (!fl) return f;
     /* lit: the LED count before the progress rest color, which keeps its own color. */
     const lit = c.fill && pct >= 0 && !TEMP_FXS.includes(c.effect) ? Math.round(n * pct / 100) : n;
@@ -59,9 +61,9 @@ export function previewFrame(c: Profile, pct: number): (tm: number, pos: (speed:
   };
 }
 
-/* Returns the small-preview animation of a state profile (previewFrame). Printing shows a 60% progress fill. */
-export function nodeFrame(id: LightState, c: Profile): (tm: number, pos: (speed: number, fx?: Fx) => number, n: number) => RGB[] {
-  return previewFrame(c, id === 'printing' ? 60 : -1);
+/* Returns the small-preview animation of a state profile (previewFrame). Printing and Paused show 60% progress when their fill is on. */
+export function nodeFrame(id: LightState, c: Profile): PreviewFrame {
+  return previewFrame(c, id === 'printing' || id === 'paused' ? 60 : -1, { state: id });
 }
 
 /* The moving sample of a state light on its tile: a 10-LED strip, or a 28px ring on a ring product. Seven tiles show at once, so
@@ -71,7 +73,7 @@ function ChipSample({ id, p }: { id: LightState; p: Profile }): JSX.Element {
   const f = nodeFrame(id, p.effect === 'strobe' ? { ...p, effect: 'static' } : p);
   return features.value.ring
     ? <LightPreview class="ringst" frame={f} />
-    : <LedStrip n={CHIP_LEDS} class="mini" frame={(tm, pos) => f(tm, pos, CHIP_LEDS)} />;
+    : <LedStrip n={CHIP_LEDS} class="mini" frame={(tm, pos, age) => f(tm, pos, CHIP_LEDS, age)} />;
 }
 
 /* The state grid of Customize printer lights at every width: seven tiles in NODE_ORDER that wrap to the panel width, each with a

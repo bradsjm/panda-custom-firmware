@@ -9,12 +9,12 @@
 import type { JSX, RefObject } from 'preact';
 import { computed } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { LightState, Profile, Settings, State } from '../api/types';
+import { isThemeFx, type LightState, type Profile, type Settings, type State } from '../api/types';
 import { t } from '../i18n';
 import { cfg, features, info, pv, reach, screen, st, trackHeight, type Screen } from '../store';
 import { check, circleAlert, loaderCircle } from '../icons';
 import { autoState } from '../lib/autoLight';
-import { addPainter, effSpeed, fxFrame, lift, liveTemp, mkClock, paint, paintRing, parseFrame, rgb, sc, visible, type RGB } from '../lib/fx';
+import { addPainter, effSpeed, fxFrame, lift, liveTemp, mkClock, NO_TEMP, paint, paintRing, parseFrame, rgb, RM, sc, visible, type RGB } from '../lib/fx';
 import { nowShowing, type NowShowing } from '../lib/now';
 import { Icon } from './Icon';
 import { OverridePill } from './Override';
@@ -32,17 +32,16 @@ const caption = computed((): { a: string; b: string } | null => {
   return n ? { a: n.title, b: n.detail } : null;
 });
 
-/* Returns the profile that the Beacon animates locally, or null when the device frame is the source. */
-function localProfile(n: NowShowing | null, s: State | null, c: Settings | null): Profile | null {
+/* Returns the profile that the Beacon animates locally with its printer state, or null when the device frame is the source. The custom
+ * color has no state. */
+function localProfile(n: NowShowing | null, s: State | null, c: Settings | null): { prof: Profile; state?: LightState } | null {
   if (!n || !s || !c) return null;
-  switch (n.kind) {
-    case 'preview': return s.light.preview ? c.light.states[s.light.preview.state] : null;
-    case 'state':
-    case 'hold': return c.light.states[s.light.state];
-    case 'error': return c.light.states.error;
-    case 'manual': return c.light.manual;
-    default: return null;
-  }
+  if (n.kind === 'manual') return { prof: c.light.manual };
+  /* state: the printer state whose light shows, or undefined for another light. */
+  const state = n.kind === 'preview' ? s.light.preview?.state
+    : n.kind === 'state' || n.kind === 'hold' ? s.light.state
+      : n.kind === 'error' ? 'error' : undefined;
+  return state ? { prof: c.light.states[state], state } : null;
 }
 
 /* Returns the glow strength for the master brightness: brightness / 100 with a 0.25 floor while the power is on, so the glow stays
@@ -94,6 +93,9 @@ export function useLightDrawing(ref: RefObject<HTMLDivElement | null>, logoRef: 
   /* clock: the local animation speed clock, kept across renders; glowT: the wall time in milliseconds of the last local glow update. */
   const [clock] = useState(mkClock);
   const glowT = useRef(0);
+  /* shown: the state light that the drawing showed last, and the animation time when it began. A light that already showed when the
+   * page opened began before it, so its one-shot part does not play. */
+  const shown = useRef({ key: '', at: -Infinity });
   /* ring, logo: the product draws a ring and a logo light; on: the drawing animates a profile locally. */
   const ring = features.value.ring;
   const logo = features.value.logo;
@@ -109,13 +111,18 @@ export function useLightDrawing(ref: RefObject<HTMLDivElement | null>, logoRef: 
     if (!on) return;
     /* off: unregisters the painter when the kind leaves the profile set or the component unmounts. */
     const off = addPainter(tm => {
-      /* el: the drawn element; s, c: the documents read without subscribing; prof: the profile to animate; wall: the wall time in
-       * milliseconds; vis: the drawing shows; due: a glow update is due, at most four times per second to avoid style churn. */
+      /* el: the drawn element; s, c: the documents read without subscribing; now: what the light shows; prof, state: the profile to
+       * animate and its printer state; wall: the wall time in milliseconds; vis: the drawing shows; due: a glow update is due, at most four times per second to avoid style churn. */
       const el = ref.current;
       const s = st.peek(), c = cfg.peek();
-      const prof = localProfile(nowShowing.peek(), s, c);
+      const now = nowShowing.peek();
+      const local = localProfile(now, s, c);
       const wall = Date.now();
-      if (!el || !s || !c || !prof) return;
+      if (!el || !s || !c || !local) return;
+      const { prof, state } = local;
+      /* key: the shown state light. A device preview of a state counts as another light than the state itself. */
+      const key = `${now?.kind === 'preview'}-${state}`;
+      if (key !== shown.current.key) shown.current = { key, at: shown.current.key && !RM.matches ? tm : -Infinity };
       const vis = visible(el);
       const due = glow && wall - glowT.current >= 250;
       if (!vis && !due) return;
@@ -125,13 +132,16 @@ export function useLightDrawing(ref: RefObject<HTMLDivElement | null>, logoRef: 
        * whose firmware uses its local fan input; pct: the print progress, or -1. */
       const pr = s.printer;
       const fan = pr.link === 'live' ? pr.fan : null;
-      const pct = s.light.state === 'printing' && pr.progress !== null ? pr.progress : -1;
-      /* raw: the frame at full profile brightness, like the device frame that this replaces. */
-      const raw = fxFrame({ ...prof, brightness: 100 }, tm, n, pct, clock(tm, effSpeed(prof, fan), prof.effect), liveTemp(pr));
+      const pct = (state === 'printing' || state === 'paused') && pr.progress !== null ? pr.progress : -1;
+      /* rev: the ring direction, unset on a bar; raw: the frame at full profile brightness, like the device frame that this replaces.
+       * Without live temperatures a heater effect shows no sample, because the drawing stands for the device. */
+      const rev = { reverse: !!c.light.reverse };
+      const raw = fxFrame({ ...prof, brightness: 100 }, tm, n, pct, clock(tm, effSpeed(prof, fan), prof.effect), liveTemp(pr) ?? NO_TEMP,
+        { state, ring: ring ? rev : undefined, age: tm - shown.current.at });
       if (vis) {
-        /* f: the drawn colors with dim values lifted. */
-        const f = lift(raw);
-        if (ring) paintRing(el, f, !!c.light.reverse);
+        /* f: the drawn colors with dim values lifted. The theme effects and dual_heat keep their dark unfilled part dark. */
+        const f = isThemeFx(prof.effect) || prof.effect === 'dual_heat' ? raw : lift(raw);
+        if (ring) paintRing(el, f, rev.reverse);
         else paint(el, f);
       }
       if (due) {
@@ -231,7 +241,7 @@ export function Beacon(): JSX.Element {
           <div class="ringrow">
             <div class="ringdev" aria-hidden="true">
               <div class="ringhouse"><div class="ring" id="live" ref={ref} data-local={on ? 'true' : undefined} /></div>
-              {logo ? <div class="logohouse"><div class="strip" id="liveLogo" ref={logoRef} /></div> : null}
+              {logo ? <div class="logohouse"><div class="strip biqu" id="liveLogo" ref={logoRef} /></div> : null}
             </div>
             {capEl}
           </div>
