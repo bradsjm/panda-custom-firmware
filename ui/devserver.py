@@ -372,7 +372,8 @@ def dual_heat(pr: dict, n: int, ring: bool, x: float) -> list:
     """Fill from the ends or bottom toward the white ready marker."""
     sides = (heat_fraction(pr, "bed"), heat_fraction(pr, "nozzle"))  # Independent heater ratios.
     width = (n - 1) // 2  # Pixels per heater.
-    pixels = [(0, 0, 0)] * n  # Missing channels stay dark.
+    off = (18, 25, 33)  # Dim track behind the heater progress.
+    pixels = [off] * n  # Missing channels show only the track.
     for side, color in enumerate(((53, 181, 255), (255, 135, 51))):
         if sides[side] is None:
             continue
@@ -381,12 +382,11 @@ def dual_heat(pr: dict, n: int, ring: bool, x: float) -> list:
             level = max(.25 if not i else 0, min(1, remaining))  # Keep a cold heater visible.
             edge = 0 if sides[side] == 1 else max(0, 1 - abs(remaining - 1)) * (.54 - .24 * math.cos(x * math.tau))  # Moving tip.
             pos = (width - i if side else n - width + i) if ring else (n - 1 - i if side else i)  # Logical LED.
-            pixels[pos] = [level * (v + (255 - v) * edge) for v in color]
+            pixels[pos] = [bg + level * (v + (255 - v) * edge - bg) for bg, v in zip(off, color)]
     if ring and n % 2 == 0:
         pixels[n // 2] = (69, 83, 105)
-    if sides == (1, 1):
-        for i in ([0] if ring else range(width, n - width)):
-            pixels[i] = (244, 255, 254)
+    for i in ([0] if ring else range(width, n - width)):
+        pixels[i] = (244, 255, 254) if sides == (1, 1) else (21, 28, 36)
     return pixels
 
 
