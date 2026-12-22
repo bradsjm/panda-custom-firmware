@@ -641,15 +641,15 @@ Components. The document depends on the source:
 
 Unique IDs are `<ha_id>_<id>_<key>`. With source `none`, the light has `supported_color_modes` `["rgb"]` and lists its
 product effects. `status` lists `Static`, `Breathing`, `Strobe`, `Wave`, `Marquee`, `Color cycle`, `Rainbow`,
-`Temperature (Hotend)`, `Thermometer (Bed)`, `Cylon`, `Music pulse`, `Music level`, `Music beat`, `Music bloom`,
+`Temperature (Hotend)`, `Thermometer (Bed)`, `Cylon`, `Lagoon`, `Sunset`, `Arcade`, `Prism`, `Dual heat`, `Music pulse`, `Music level`, `Music beat`, `Music bloom`,
 `Music rings`, `Music flow`, and `Music spark`. `jetpack_v2` lists `Static`, `Breathing`, `Strobe`, `Wave`,
-`Marquee`, `Color cycle`, `Rainbow`, `Temperature (Hotend)`, `Thermometer (Bed)`, `Chase`, `Twin chase`, and
-`Rainbow chase`. It has no `Cylon` and no music effects, so it has no `Music pulse` to `Music spark` entries.
+`Marquee`, `Color cycle`, `Rainbow`, `Temperature (Hotend)`, `Thermometer (Bed)`, `Chase`, `Twin chase`,
+`Rainbow chase`, `Lagoon`, `Sunset`, `Arcade`, `Prism`, and `Dual heat`. It has no `Cylon` and no music effects, so it has no `Music pulse` to `Music spark` entries.
 Firmware older than 0.7.0 names the two temperature effects `Temperature` and `Thermometer`. An HA automation
 that sends the old names must change to the new names.
 
 A product with a logo adds a second `light` named `Logo`. Its effect list is the product `logo_effects`:
-`Static`, `Breathing`, `Strobe`, `Color cycle`, and `Rainbow` on `jetpack_v2`. It also adds the number
+`Static`, `Breathing`, `Strobe`, `Color cycle`, `Rainbow`, `Match theme`, `Sweep`, and `Reveal` on `jetpack_v2`. It also adds the number
 `Logo effect speed` with range 1..100. Both entities exist for every source. The logo light is independent
 of the main light.
 With a printer source, the light has `supported_color_modes` `["brightness"]` and no effect list.
