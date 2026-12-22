@@ -5,6 +5,11 @@
 /* Heater-only styles (UI contract 3.1, 4.3, 5, 7.3; amendment U15). The app shell injects this sheet in the heater build, so the
  * light and power builds do not carry it. The dial stage and the key LED colors are fixed in both themes, like the Beacon housing.
  * The LED (.led) is the header dot, which mirrors the light of the active mode key. */
+/* The chamber color, on light and dark panels. The always-dark thermostat card fixes the dark value. It marks the chamber temperature
+   only, in the ring and in the graph, so --data keeps the filter fan and --heat the heater. A browser without light-dark() gets the
+   light value. */
+:root{--chamber:light-dark(#6845B8,#BCA4FF)}
+@supports not (color:light-dark(#000,#fff)){:root{--chamber:#6845B8}}
 .led{flex:none;width:10px;height:10px;border-radius:50%;background:#4A4E55;box-sizing:border-box}
 .led[data-l=on],.led[data-l=blink1],.led[data-l=blink2]{background:var(--c);box-shadow:0 0 8px var(--c)}
 .led[data-l=blink1]{animation:hblink 1s steps(1) infinite}.led[data-l=blink2]{animation:hblink .5s steps(1) infinite}
@@ -14,22 +19,54 @@
 .hgrp>h2{font-size:13px;font-weight:600;color:var(--text-3);margin:0 4px 8px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .hgrp>h2 .seg{margin-left:auto;font-size:14px}
 .hgrp>h2:focus{outline:none}
-.hleg{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 8px;padding:0;list-style:none;font-size:13px;color:var(--text-2)}
-.hleg li{display:flex;align-items:center;gap:6px}.hleg svg{width:24px;height:8px}
-.hg{padding:12px 16px}
+/* The graph panel (HeaterGraph.tsx). On the light well the shared --heat and --data stay under 3:1, so the graph darkens both. */
+.hg{--heat:light-dark(#C85420,#FF8A4C);--data:light-dark(#157E9C,#4CC3E0);padding:12px 16px}
+@supports not (color:light-dark(#000,#fff)){.hg{--heat:#C85420;--data:#157E9C}}
+/* The plot, both bands, and the time axis share the left column, so one x is one moment in all of them. The line names take the right
+   column beside the plot. */
+.hgp{display:grid;grid-template-columns:minmax(0,1fr) minmax(56px,max-content)}
+.hgp>*{grid-column:1;min-width:0}
 .hg .plot{position:relative}
+.hgp>.hlab{grid-column:2;grid-row:2;position:relative;display:grid;font-size:12px;line-height:16px;color:var(--text-2)}
+.hlab svg{position:absolute;left:0;top:0;width:16px;height:100%;overflow:visible}
+.hlab span{grid-area:1/1;position:relative;height:0;padding-left:20px;white-space:nowrap}
+.hlab span::before{content:"";display:block;margin-top:-8px}
+/* The seconds that the page never received, on the plot and on both bands, and their mark in the time axis. */
+.hmiss{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,var(--text-3) 0 1px,transparent 1px 5px)}
+.hmk{display:inline-flex;align-items:center;gap:5px}
+.hmk .hmiss{position:relative;width:14px;height:10px;box-shadow:inset 0 0 0 1px var(--text-3)}
 .hg svg.p{display:block;width:100%;height:160px;overflow:visible}
 @media (min-width:900px){.hg svg.p{height:200px}}
 .hg path{fill:none;vector-effect:non-scaling-stroke;stroke-linejoin:round;stroke-linecap:round}
-/* Graph colors: the chamber in --data, the element and the heater band in --heat, the target dashed in primary text. */
-.hg .lc,.hleg .lc{stroke:var(--data);stroke-width:2.5}
-.hg .le,.hleg .le{stroke:var(--heat);stroke-width:1.5}
-.hg .lt,.hleg .lt{stroke:var(--text);stroke-width:1;stroke-dasharray:6 4}
+/* Graph colors: the chamber in --chamber with a faint fill to the target, the element and the heater band in --heat, the filter fan
+   band in --data, and the target dashed in primary text. */
+.hg .lc{stroke:var(--chamber);stroke-width:2.5}
+.hg .le{stroke:var(--heat);stroke-width:1.5}
+.hg .lt{stroke:var(--text);stroke-width:1;stroke-dasharray:6 4}
+.hg .lg{fill:color-mix(in srgb,var(--chamber) 12%,transparent);fill-rule:evenodd}
 .hg .gl{stroke:var(--line);stroke-width:1}
-.hband{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:12px;color:var(--text-3)}
-.hband span{flex:none;width:56px}.hband svg{flex:1;height:8px;display:block;background:var(--well)}
-.hband .bh{fill:var(--heat)}.hband .bb{fill:var(--text-3)}
-.hgtab{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:12px;font-size:14px;font-variant-numeric:tabular-nums}
+/* An output band: its name and its share of the window over a track on the time scale of the plot. */
+.hband{margin-top:8px;font-size:12px;line-height:16px;color:var(--text-3)}
+.hband p{display:flex;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums}
+.htrk{position:relative;margin-top:2px}
+.htrk svg{position:relative;display:block;width:100%;height:8px}
+.htrk::before{content:"";position:absolute;inset:0;background:var(--well)}
+.hband .bh path{fill:var(--heat)}.hband .bb path{fill:var(--data)}
+/* The table of the graph, closed until the user opens it. */
+.hgd{margin-top:4px}
+.hgd summary{display:flex;align-items:center;min-height:44px;cursor:pointer;font-size:14px;font-weight:600;color:var(--text-2)}
+.hgd summary::before{content:"";flex:none;width:0;height:0;margin-right:8px;border:solid transparent;border-width:4px 0 4px 6px;border-left-color:currentColor;transition:transform .15s ease-out}
+.hgd summary::-webkit-details-marker{display:none}
+.hgd[open] summary::before{transform:rotate(90deg)}
+/* The validity rows of current printer data, closed until the user opens them, and a long file name, which wraps anywhere. */
+.hvd{margin:0;padding:0 16px}
+.hvd>.row{margin:0 -16px;border-top:1px solid var(--line)}
+.hjob{overflow-wrap:anywhere}
+/* The mode card and the graph side by side from 900px (.hcols): both may shrink, and both headings take the height of the zoom
+   choice, so the panels start on one line. */
+.hwork>*{min-width:0}
+@media (min-width:900px){.hwork>.hgrp>h2{min-height:44px}}
+.hgtab{width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
 @media (max-width:399px){.hgtab{font-size:13px}}
 .hgtab th,.hgtab td{padding:6px 0 6px 4px;text-align:right;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .hgtab th:first-child{text-align:left;font-weight:500;color:var(--text-2)}.hgtab thead th{font-size:12px;color:var(--text-3);font-weight:500;border-top:0}
@@ -47,24 +84,35 @@
 .warnt{color:var(--warn-text)}
 /* The thermostat card (HeaterDial.tsx): a dark stage in both themes, like the drawn Beacon and the power flow map. The ring, a
    chamber thermometer from 15 to 60 °C, holds only the chamber reading; the state column sits beside it; the four round mode keys
-   take a row under both, and a 2 by 2 block at the right from 720px. --s is the state color (data-tone): it fills the ring, colors
-   the state word, and tints a glow behind the ring. */
-.hstage{--s:#9EA3AA;display:grid;grid-template-columns:132px minmax(0,1fr);align-items:center;gap:16px;padding:16px;
+   take a row under both, and a 2 by 2 block at the right from 720px. --s is the state color (data-tone): it colors the state word
+   and tints a glow behind the ring. The ring itself keeps the chamber color in every state. */
+.hstage{--s:#9EA3AA;--chamber:#BCA4FF;display:grid;grid-template-columns:132px minmax(0,1fr);gap:8px 16px;padding:16px;
   background:radial-gradient(70% 90% at 18% 30%,color-mix(in srgb,var(--s) 22%,transparent),transparent 70%),linear-gradient(#2B2E33,#121316 60%);color:#ECEDEF}
 .hstage[data-tone=heat]{--s:#FF8A4C}.hstage[data-tone=filt]{--s:#4CC3E0}.hstage[data-tone=auto]{--s:#4ADE80}
 .hstage[data-tone=hold]{--s:#F5B940}.hstage[data-tone=bad]{--s:#F87171}.hstage[data-tone=dry]{--s:#4DABF7}
-.hdial{position:relative;width:132px;height:124px}
+.hdial{position:relative;grid-row:1/span 2;align-self:center;width:132px;height:124px}
 .hdial svg{position:absolute;inset:0;width:132px;height:132px;overflow:visible}
 .hdial circle{fill:none}
 .hdial .dt{stroke:rgb(255 255 255/.1);stroke-width:11;stroke-linecap:round}
-.hdial .df{stroke:var(--s);stroke-width:11;stroke-linecap:round;filter:drop-shadow(0 0 4px color-mix(in srgb,var(--s) 60%,transparent))}
+.hdial .df{stroke:var(--chamber);stroke-width:11;stroke-linecap:round}
 .hdial .dk{fill:#1B1D21;stroke:#F1F3F5;stroke-width:3}
 .hdial .pct{position:absolute;inset:0 0 10px;display:grid;place-items:center;font-size:31px}
 .hdial .pct small{font-size:13px;margin-left:1px;color:#9EA3AA}
 /* The card is the only part of the console, so it keeps all four corners. */
 .console>.hstage:only-child{border-radius:var(--r-lg)}
 .hdcap{position:absolute;left:0;right:0;bottom:0;text-align:center;font-size:12px;color:#9EA3AA}
-.hstat{display:grid;gap:8px;justify-items:start;min-width:0}
+/* The two ends of the scale, under the ends of the arc (17% and 83% of the ring width), and the direction arrow over the reading. */
+.hend{position:absolute;left:0;right:0;bottom:0;height:18px;font-size:12px;color:#9EA3AA}
+.hend i{position:absolute;left:17%;transform:translateX(-50%);font-style:normal}
+.hend i+i{left:83%}
+.htr{position:absolute;left:0;right:0;top:17%;text-align:center;font-size:16px;line-height:16px;color:#ECEDEF}
+.hstat,.hctl{display:grid;gap:8px;justify-items:start;min-width:0}
+.hstat{align-self:end}
+.hctl{align-self:start}
+/* Below 360px the state column is narrower than the stepper and the longest chip, so both take a row of their own. */
+@media (max-width:359px){.hdial{grid-row:auto}.hstat{align-self:center}.hctl{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}}
+.htgt{margin:0;font-size:14px;line-height:1.35;color:#B9BDC4}
+.htgt b{font-weight:600;color:#ECEDEF}
 .hst{font:600 20px/1.2 var(--face);color:color-mix(in srgb,var(--s) 70%,#ECEDEF)}
 .hln{margin:0;font-size:14px;line-height:1.35;color:#B9BDC4}
 .hstat .msg{font-size:13px}
@@ -94,11 +142,11 @@
 .hout[data-k=air][data-on] .ic{animation:hspin 1.6s linear infinite}
 @keyframes hflick{to{opacity:.7;transform:scale(.9)}}
 @keyframes hspin{to{transform:rotate(360deg)}}
-/* The mode keys: round 48px keys in the colors of the panel keys (Auto green, On orange, Dry blue), Off neutral. The pressed key
+/* The mode keys: round 48px keys in the colors of the panel keys (Auto green, On yellow, Dry blue), Off neutral. The pressed key
    fills with its color and glows. */
-.hkeys{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.hkeys{grid-column:1/-1;margin-top:8px;display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
 .hkey{--k:#C9CDD2;display:grid;justify-items:center;gap:5px;padding:4px 0;border:0;background:none;color:#9EA3AA;font:600 13px/1.2 var(--face);cursor:pointer}
-.hkey[data-m=auto]{--k:#4ADE80}.hkey[data-m=on]{--k:#FF8A4C}.hkey[data-m=dry]{--k:#4DABF7}
+.hkey[data-m=auto]{--k:#4ADE80}.hkey[data-m=on]{--k:#FFD43B}.hkey[data-m=dry]{--k:#4DABF7}
 .hkey i{position:relative;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:rgb(255 255 255/.05);box-shadow:inset 0 0 0 1px rgb(255 255 255/.14);font-style:normal;transition:background-color .2s ease-out,box-shadow .2s ease-out}
 .hkey .ic{width:21px;height:21px;color:color-mix(in srgb,var(--k) 65%,#9EA3AA)}
 .hkey[aria-pressed=true]{color:#ECEDEF}
@@ -117,15 +165,16 @@
 @keyframes hbreathe{50%{box-shadow:inset 0 0 0 2px var(--k),0 0 0 7px rgb(76 195 224/.22),0 0 18px rgb(76 195 224/.3)}}
 @media (prefers-reduced-motion:reduce){.hout[data-on] .ic,.hkey[data-cool] i{animation:none}.hkey .cd circle{transition:none}}
 @media (min-width:720px){
-  .hstage{grid-template-columns:170px minmax(0,1fr) 200px;gap:28px;padding:20px 24px}
+  .hstage{grid-template-columns:170px minmax(0,1fr) 200px;gap:8px 28px;padding:20px 24px}
   .hdial{width:170px;height:160px}
   .hdial svg{width:170px;height:170px}
   .hdial .pct{font-size:40px}
   .hst{font-size:24px}
-  .hkeys{grid-column:auto;grid-template-columns:repeat(2,1fr);gap:14px 8px}
+  .hkeys{grid-column:3;grid-row:1/span 2;align-self:center;margin-top:0;grid-template-columns:repeat(2,1fr);gap:14px 8px}
 }
 /* The Auto chain (Heater.tsx): the printer, the bed, and the material as steps joined by a line. A printer that blocks heating
-   turns its step amber, and the later steps dim. */
+   turns its step amber, and the icons and the material chip of the later steps lose their color. Their text stays at full contrast,
+   because the values and the links stay live. */
 .hchain{list-style:none;margin:0;padding:4px 0}
 .hchain>li{position:relative;display:flex;align-items:center;gap:12px;padding:10px 12px 10px 16px}
 .hchain>li:not(:last-child)::after{content:"";position:absolute;left:31px;top:46px;bottom:-12px;width:2px;border-radius:1px;background:var(--line)}
@@ -134,10 +183,12 @@
 .hchain>li b{display:block;font-weight:600}
 .hchain>li[data-warn]{margin:0 8px;padding-left:8px;border-radius:var(--r-md);background:color-mix(in srgb,#F5B940 16%,transparent)}
 .hchain>li[data-warn]::after{left:23px}
-.hchain[data-block]>li:not([data-warn]){opacity:.5}
+/* On the amber step and on a red or amber note, --text-3 falls under 4.5:1. */
+.hchain>li[data-warn] small,.note:is(.bad,.warn) .hint{color:var(--text-2)}
 .hnd{--c:var(--text-3);flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:color-mix(in srgb,var(--c) 16%,transparent);color:var(--c)}
 .hnd[data-k=heat]{--c:var(--heat)}.hnd[data-k=air]{--c:var(--data)}
 li[data-warn] .hnd{--c:var(--warn-text)}
+.hchain[data-block]>li:not([data-warn]) .hnd{--c:var(--text-3)}
 .hnd .ic{width:17px;height:17px}
 .hgo{flex:none;display:grid;place-items:center;width:36px;height:44px;margin-right:-6px;color:var(--text-3)}
 .hgo:hover{color:var(--text)}
@@ -145,6 +196,7 @@ li[data-warn] .hnd{--c:var(--warn-text)}
 .hdec{--c:var(--heat);flex:none;display:inline-flex;align-items:center;gap:5px;padding:4px 9px 4px 7px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap;
   background:color-mix(in srgb,var(--c) 15%,transparent);color:color-mix(in srgb,var(--c) 70%,var(--text))}
 .hdec[data-k=air]{--c:var(--data)}
+.hchain[data-block] .hdec{--c:var(--text-3)}
 .hdec .ic{width:15px;height:15px}
 .hstep .hrule{margin:22px 0 26px}
 /* The Dry presets as three tiles; the pressed tile takes the drying blue. A running timer locks them. */
@@ -160,9 +212,12 @@ li[data-warn] .hnd{--c:var(--warn-text)}
 .hfrow{color:inherit;text-decoration:none}
 .hfrow .meter{margin:8px 0 2px}
 .hfrow>.ic{color:var(--text-3)}
+.hfdue{display:flex;align-items:center;gap:6px;color:var(--warn-text)}
+.hfdue .ic{width:18px;height:18px}
 /* The Auto bed temperature scale (Heater.tsx): the printer bed temperature, 0 to 120 °C, in three labeled ranges. Below the lower
    activation temperature the range is the well (Waiting); from the filter fan activation it mixes in --data (Filtering); from the
-   heating activation it mixes in --heat (Heating). A range too narrow for its name cuts the name with an ellipsis. Each activation
+   heating activation it mixes in --heat (Heating). A range too narrow for its name cuts the name with an ellipsis; below 360px the
+   key under the scale (.hzone) holds the names instead. Each activation
    temperature is a tick with its value over the bar; the bed reading is a pointer under the bar with its value under it. A label near
    either end aligns to that end (e0, e1), so it stays inside the panel. */
 .hrule{position:relative;height:28px;border-radius:var(--r-sm);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
@@ -177,3 +232,10 @@ li[data-warn] .hnd{--c:var(--warn-text)}
 /* The bed pointer: an upward triangle under the bar, drawn with borders, with the bed reading under it. */
 .hrule .bed{top:calc(100% + 3px);bottom:auto;width:0;height:0;margin-left:-6px;border:solid transparent;border-width:0 6px 8px;border-bottom-color:var(--text);background:none}
 .hrule .bed b{top:10px;bottom:auto;font-weight:600;color:var(--text)}
+/* The names of the ranges below 360px, in the order of the scale. */
+.hzone{display:none;flex-wrap:wrap;gap:4px 12px;font-size:12px;line-height:16px;color:var(--text-2)}
+.hzone span{display:inline-flex;align-items:center;gap:5px}
+.hzone i{width:10px;height:10px;border-radius:2px;background:var(--well);box-shadow:inset 0 0 0 1px var(--text-3)}
+.hzone .sf{background:color-mix(in srgb,var(--data) 35%,var(--well))}
+.hzone .sh{background:color-mix(in srgb,var(--heat) 45%,var(--well))}
+@media (max-width:359px){.hzone{display:flex}.hrule>span{font-size:0}.hstep .hrule{margin-bottom:36px}}

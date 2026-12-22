@@ -10,14 +10,17 @@
  * the gate, and dims the paused and idle controls; flowWires() lights an energized output, flows only a valid AC load of 1 W or more,
  * and never darkens the mains wire, because USB2 is always on; scaleTop() tops the protection scale above the highest enabled limit
  * and the peak, or at a round value above the peak without a limit; wattsText() shows one decimal below 100 W after rounding and whole watts from
- * there; loadLevel() draws no bar without a reading or without a positive limit, measures against the lowest limit, and turns warn
- * at 80% and bad at 100% of it.
+ * there; loadLevel() draws no bar without a reading or without a positive limit, measures against the lowest limit, which is the end
+ * of the bar, keeps the percentage of an overload, and turns warn at 80% and bad at 100% of it; freshWatts() gives a load only while
+ * the reading age plus the time since the document arrived is under 3 s; durParts() splits a duration into its nonzero units.
  * Defect: a field that silently accepts a blank, an out-of-range value, Infinity, or a fraction on an integer field, so a save
  * sends a value the device refuses; a duration that drops the hours or misplaces the seconds; a frozen control-1 countdown
  * that visually counts down with auto power-off off, or an active display clamped up to 1; a gated countdown drawn as ticking, a
  * frozen countdown with an end time, or a last-minute warning at 60 s or on a paused countdown; a flowing wire on an unmetered or
  * switched-off output, or a dark mains wire; a scale top below an enabled limit or the peak; a readout of 100.0 W; a load bar without a
- * configured limit, against the higher limit, or with its warning tone at the wrong threshold.
+ * configured limit, against the higher limit, with a fill that disagrees with the percentage, or with its warning tone at the wrong
+ * threshold; an old zero reading of a silent connection that lets the AC output switch off without the second press; a duration that
+ * drops its seconds or shows no text for zero.
  * Why no stronger test: these helpers have no other test, and there is no component runner for the power screens that call
  * them, so these literal inputs and outputs are the written contract of the helpers. */
 import { afterAll, expect, test } from 'bun:test';
@@ -25,7 +28,7 @@ import { afterAll, expect, test } from 'bun:test';
 const realMatchMedia = globalThis.matchMedia;
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
 /* A static import would load the store, which reads matchMedia at load, before the stub above exists. */
-const { cdLeft, cdView, flowWires, fmtDur, loadLevel, num, scaleTop, wattsText } = await import('./power');
+const { cdLeft, cdView, durParts, flowWires, fmtDur, freshWatts, loadLevel, num, scaleTop, wattsText } = await import('./power');
 
 afterAll(() => {
   if (realMatchMedia === undefined) delete globalThis.matchMedia;
@@ -134,6 +137,27 @@ test('the load bar needs a reading and a limit, uses the lowest limit, and warns
   expect(loadLevel(800, [1000, null])!.tone).toBe('warn');
   expect(loadLevel(999, [1000, null])!.tone).toBe('warn');
   expect(loadLevel(1000, [1000, null])!.tone).toBe('bad');
-  expect(loadLevel(500, [2000, 1000])).toEqual({ ref: 1000, pct: 50, fill: 40, tone: '' });
-  expect(loadLevel(3000, [null, 1000])!.fill).toBe(100);
+  expect(loadLevel(500, [2000, 1000])).toEqual({ ref: 1000, pct: 50, fill: 50, tone: '' });
+  expect(loadLevel(360, [300, null])).toEqual({ ref: 300, pct: 120, fill: 100, tone: 'bad' });
+});
+
+test('a load is fresh only while the reading and its document are together under 3 s old', () => {
+  /* m: a valid zero reading that was 1 s old when its document arrived at 10000 ms. */
+  const m = { valid: true, power_w: 0, age_s: 1 };
+  expect(freshWatts(m, 10000, 11999)).toBe(0);
+  expect(freshWatts(m, 10000, 12000)).toBeNull();
+  expect(freshWatts({ ...m, power_w: 0.04 }, 10000, 10000)).toBe(0.04);
+  expect(freshWatts({ ...m, valid: false }, 10000, 10000)).toBeNull();
+  expect(freshWatts({ ...m, power_w: null }, 10000, 10000)).toBeNull();
+  expect(freshWatts({ ...m, age_s: null }, 10000, 10000)).toBeNull();
+  expect(freshWatts({ ...m, age_s: -1 }, 10000, 10000)).toBeNull();
+  expect(freshWatts(m, 0, 1000)).toBeNull();
+  expect(freshWatts(m, 10000, 9999)).toBeNull();
+});
+
+test('a duration keeps its nonzero units', () => {
+  expect(durParts(0)).toHaveLength(1);
+  expect(durParts(60)).toHaveLength(1);
+  expect(durParts(5400)).toHaveLength(2);
+  expect(durParts(4294967295).map(x => parseInt(x, 10))).toEqual([1193046, 28, 15]);
 });

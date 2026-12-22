@@ -260,13 +260,27 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .mini.logostrip{max-width:128px;height:16px}
 /* Tabs that switch the views of a page (Ring and Logo): a segmented control (Seg.tsx) with one tab per segment, above the open view. */
 .seg.ltabs{display:flex;width:fit-content;margin:0 0 16px}
-/* The light dot of the header brand: the Beacon glow, the average LED color at the master brightness. */
-.bdot.glow{background:var(--glow);box-shadow:0 0 10px var(--glow)}
+/* The light dot of the header brand: an unlit lens with a ring, then the Beacon glow over it, the average LED color at the master
+   brightness. A dim or dark light keeps the lens, and the hollow ring stays the sign of a device that does not answer. */
+.bdot.glow{background:#4A4E55;box-shadow:inset 0 0 0 1px var(--line-strong)}
+.bdot.glow::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--glow);box-shadow:0 0 10px var(--glow),inset 0 0 0 1px var(--line-strong)}
 /* The 12-segment level meter of the music block: --text segments on a --well track, 8px high. */
 .vu{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:2px;height:8px}
 .vu i{border-radius:1px;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
 .vu i[data-on]{background:var(--text);box-shadow:none}
 /* The light switch footer of a Status hero without a printer (.empty): the empty state has 40px bottom padding and centered text. */
 .empty>.herofoot{margin:24px -20px -40px;text-align:left}
-/* The heat-up bar under a hotend or bed reading: the share of the target in --heat on a --well track. It shows only during heat-up. */
-.tbar{display:block;height:4px;margin-top:6px;border-radius:2px;background:linear-gradient(90deg,var(--heat) var(--p),var(--well) var(--p))}
+/* The state part of the Status hero: the line, the state word, and the percentage. A live error tints it red and a live pause amber,
+   edge to edge, with an icon before the state word. On a tint the small text takes --text-2, because --text-3 stays under 4.5:1. */
+.stt{margin:-20px -20px 0;padding:20px 20px .1px}
+.stt h2 .ic{width:24px;height:24px;margin-right:8px;vertical-align:-3px}
+.stt[data-tone=bad]{background:var(--bad-soft)}.stt[data-tone=bad] h2 .ic{color:var(--bad-text)}
+.stt[data-tone=warn]{background:var(--warn-soft)}.stt[data-tone=warn] h2 .ic{color:var(--warn-text)}
+.stt[data-tone] :is(.file,.pct small){color:var(--text-2)}
+/* The state line under a live hotend or bed reading with a target: the heat-up bar, or the check at the target. */
+.facts dd .tst{display:flex;align-items:center;gap:4px;min-height:20px;color:var(--ok-text)}
+.tst .ic{width:14px;height:14px}
+/* The heat-up bar: the share of the target in --heat on a --well track. It shows only during heat-up. In light
+   it darkens --heat, which stays under 3:1 on --well. */
+.tbar{--heat:light-dark(#C85420,#FF8A4C);display:block;flex:1;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--heat) var(--p),var(--well) var(--p))}
+@supports not (color:light-dark(#000,#fff)){.tbar{--heat:#C85420}}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The Heater page of a heater product, in task order: the notice stack, then the thermostat card (HeaterDial: the chamber ring, the
  * state with its one action, the output chips, and the Off, Auto, On, and Dry keys), then the card of the reported mode (the Auto
- * chain of printer, bed, and material, or Filament drying), the temperature graph, the filter gauge, and, outside Auto, the printer
+ * chain of printer, bed, and material, or Filament drying) and the temperature graph, side by side from 900px, the filter gauge, and, outside Auto, the printer
  * row that opens the Printer page. Turn off is also the header stop (HeaterStop in HeaterBits.tsx). The mode keys change only from
  * the next state document, never from an HTTP answer. Heater build only. */
 import type { JSX } from 'preact';
@@ -13,7 +13,7 @@ import type { FaultHistory, HeaterSnap, HeaterState, MatCls } from '../api/types
 import { chevronRight, circleAlert, disc3, fan, flame, info as infoIc, loaderCircle, play, printer as printerIc, rotateCcw, square, thermometer, triangleAlert } from '../icons';
 import { linkTone, linkWord } from '../lib/conn';
 import { useDraft } from '../lib/draft';
-import { notices, statusKeys, type NoticeId } from '../lib/heater';
+import { chamberTrend, notices, statusKeys, type NoticeId } from '../lib/heater';
 import { fmtDur, num, useCommands } from '../lib/power';
 import { lastUpdate } from '../lib/format';
 import { heaterCfg, heaterState, linkDevSection, otaRun, prefs, reach } from '../store';
@@ -25,9 +25,9 @@ import { OfflineNote } from '../parts/OfflineNote';
 import { SaveLine } from '../parts/SaveLine';
 import { StatusRow } from '../parts/StatusRow';
 import { toast } from '../parts/Toast';
-import { clsLabel, faultBody, faultFix, faultSeen, faultTitle, spoolName } from '../parts/HeaterBits';
+import { clsLabel, faultBody, faultFix, faultSeen, FaultRestart, faultTitle, spoolName } from '../parts/HeaterBits';
 import { HeaterDial, type DialTone } from '../parts/HeaterDial';
-import { HeaterGraph } from '../parts/HeaterGraph';
+import { HeaterGraph, useHeaterHistory } from '../parts/HeaterGraph';
 
 /* The highest bed temperature of the Auto bed temperature scale in °C, the top of the activation range (filter_trig_c and
  * heat_trig_c, 0 to 120). */
@@ -83,6 +83,8 @@ export function Heater(): JSX.Element | null {
   /* S, C: the heater state and settings; R: the command runner. */
   const S = heaterState.value, C = heaterCfg.value;
   const R = useCommands(JSON.stringify(S?.heater.mode ?? null) + (S?.heater.op ?? ''));
+  /* hist: the temperature history, shared by the thermostat card and the graph. */
+  const hist = useHeaterHistory();
   /* dis: the dismissed notices; ann: the announced status. */
   const [dis, setDis] = useState<ReadonlySet<NoticeId>>(() => {
     /* d: the dismissal times. */
@@ -160,8 +162,10 @@ export function Heater(): JSX.Element | null {
           <div class="note-wrap" key={id}>
             <Note tone="bad" icon={circleAlert} title={faultTitle(h.fault.code ?? '')} body={[fb.body, faultFix(h.fault.code ?? '')].filter(Boolean).join(' ')}>
               <p class="hint">{faultSeen(h.fault, fh)}</p>
-              {/* Turn off is the header stop on every screen, so the notice links only to the fault details. */}
+              {/* Turn off is the header stop on every screen, so the notice holds only the restart of a fault that needs it and the
+                * link to the fault details. */}
               <div class="btns">
+                <FaultRestart />
                 <a class="btn sm" href="#device" onClick={e => linkDevSection(e, 'grpHFlt')}>{t('hx_go_clear')}</a>
               </div>
               {fb.checks.length ? <Checks items={fb.checks} /> : null}
@@ -248,9 +252,9 @@ export function Heater(): JSX.Element | null {
     if (drying && m !== 'dry' && !(await ask(t('hd_stop_t'), [t('hd_stop_p', fmtHm(h.dry.left_s ?? 0))], t('hd_stop'), true))) return;
     void R.run('mode', 'heater_mode', { mode: m });
   };
-  /* F: the filter state; used: the used share in percent, capped. */
+  /* F: the filter state; left: the hours left inside the filter life, or null while unknown. */
   const F = h.filter;
-  const used = F.used_h === null ? 0 : Math.min(100, (F.used_h * 100) / Math.max(1, F.life_h));
+  const left = F.left_h === null ? null : Math.max(0, Math.min(F.life_h, F.left_h));
   /* dDr: the draft of the custom Dry values as text; dv: the shown values; dc, dh: the parsed values, null when out of range. */
   const dDr = useDraft('hdry', { c: String(C.heater.dry.custom_c), h: String(C.heater.dry.custom_h) });
   const dv = dDr.d;
@@ -283,8 +287,10 @@ export function Heater(): JSX.Element | null {
       {N.show.map(note)}
       {N.more ? <p class="hint" style={{ 'margin-bottom': '16px' }}>{t('ht_more', N.more)}</p> : null}
       <div class="console">
-        <HeaterDial h={h} C={C} title={title} tone={toneOf(h)} off={off} fault={!!h.fault.code} busy={!!R.busy.mode} onMode={m => void setMode(m)}>
+        <HeaterDial h={h} C={C} title={title} tone={toneOf(h)} trend={reach.value ? chamberTrend(hist, h) : null} off={off} fault={!!h.fault.code} busy={!!R.busy.mode} onMode={m => void setMode(m)}>
           {line ? <p class="hln" id="htLine">{line}</p> : null}
+          {/* The target of the knob. On edits its target in the stepper, and Off has none. */}
+          {(h.mode === 'auto' || h.mode === 'dry') && h.target.eff_c !== null ? <p class="htgt">{t('hg_tg')} <b>{`${h.target.eff_c} °C`}</b></p> : null}
           {dryLeft !== null
             ? (
               <div class="hdry">
@@ -302,105 +308,114 @@ export function Heater(): JSX.Element | null {
         </HeaterDial>
       </div>
       <div class="vh" aria-live="polite">{ann}</div>
-      {h.mode === 'dry'
-        ? (
-          <section class="hgrp">
-            <h2>{t('hm_dry_h')}</h2>
-            <div class="panel">
-              <div class="htiles" role="group" aria-label={t('hm_dry_h')}>
-                {presets.map(([id, name, c, hr]) => (
-                  <button key={id} type="button" class="htile" aria-pressed={C.heater.dry.preset === id} disabled={h.dry.running || off}
-                    onClick={() => { saveCfg({ heater: { dry: { preset: id } } }).catch(e => toast((e as Error).message)); }}>
-                    <Icon i={disc3} /><b>{name}</b><small>{t('hd_preset_v', c, hr)}</small>
-                  </button>
-                ))}
-              </div>
-              {C.heater.dry.preset === 'custom' && !h.dry.running
-                ? (
-                  <>
-                    <div class="pwgrid">
-                      <NumField id="hdC" label={t('hd_c_l')} value={dv.c} on={c => dDr.set({ c })} err={dTried && dc === null ? t('err_int', 40, 60) : ''} />
-                      <NumField id="hdH" label={t('hd_h_l')} value={dv.h} on={v => dDr.set({ h: v })} err={dTried && dh === null ? t('err_int', 1, 99) : ''} />
-                    </div>
-                    <SaveLine id="hdry" changed={dDr.dirty} moved={dDr.moved} busy={dBusy} disabled={!reach.value} onSave={() => void dSave()} onDiscard={() => { dDr.reset(); setDTried(false); setDErr(''); }}>
-                      {dErr ? <span class="msg bad" role="alert">{dErr}</span> : null}
-                    </SaveLine>
-                  </>
-                )
-                : null}
-              <div class="btns">
-                {h.dry.running
-                  ? <button class="btn" type="button" disabled={off} onClick={() => void dryStop()}><Icon i={square} /><span>{t('hd_stop')}</span></button>
-                  : <button class="btn primary" type="button" disabled={off || R.busy.dry || (C.heater.dry.preset === 'custom' && dDr.dirty)} onClick={() => void R.run('dry', 'drying_start')}><Icon i={play} /><span>{t('hd_start')}</span></button>}
-                <span class="hint">{t('hd_timer_h')}</span>
-              </div>
-              <Msg l={R.line.dry} />
-            </div>
-          </section>
-        )
-        : h.mode === 'auto'
+      {/* The wrapper stays in every mode, so a mode change keeps the graph with its zoom and its open Details. */}
+      <div class={h.mode === 'auto' || h.mode === 'dry' ? 'hcols hwork' : undefined}>
+        {h.mode === 'dry'
           ? (
             <section class="hgrp">
-              <h2>{t('hm_auto_h')}</h2>
-              {/* The Auto chain: the printer, the bed, and the material, each step with what it needs for heat. The printer step
-                * turns amber with the reason while the printer blocks heating, and the later steps dim. */}
-              <ol class="panel hchain" data-block={pBlock ? '' : undefined}>
-                <li data-warn={pBlock ? '' : undefined}>
-                  <span class="hnd"><Icon i={pBlock ? triangleAlert : printerIc} /></span>
-                  <div class="grow">
-                    <small>{t('nav_printer')}</small>
-                    <b>{noPrinter ? t('hp_empty_t') : P.name || C.printer.name}</b>
-                    <small>{pLine}</small>
-                  </div>
-                  <a class="hgo" href="#printer" aria-label={t('nav_printer')}><Icon i={chevronRight} /></a>
-                </li>
-                <li class="hstep">
-                  <span class="hnd" data-k={P.bed !== null && P.bed > ht ? 'heat' : P.bed !== null && P.bed > f ? 'air' : undefined}><Icon i={thermometer} /></span>
-                  <div class="grow">
-                    <small>{t('ht_bed_l')}</small>
-                    {/* The bed temperature scale: each range names what Auto does in it, each activation temperature sits over its
-                      * boundary, and the bed reading points up from under the bar. The sentence under it states the same for
-                      * screen readers. */}
-                    <div class="hrule" aria-hidden="true">
-                      {w > 0 ? <span style={{ left: 0, width: `${bedPct(w)}%` }}>{t('ht_op_wait')}</span> : null}
-                      {ht > f ? <span class="sf" style={{ left: `${bedPct(f)}%`, width: `${bedPct(ht) - bedPct(f)}%` }}>{t('ht_op_filter')}</span> : null}
-                      {ht < BED_MAX_C ? <span class="sh" style={{ left: `${bedPct(ht)}%`, right: 0 }}>{t('ht_op_heat')}</span> : null}
-                      {f < ht ? <i class={edge(f) || (near ? ' e1' : '')} style={{ '--p': `${bedPct(f)}%` }}><b>{`${f} °C`}</b></i> : null}
-                      <i class={edge(ht) || (near ? ' e0' : '')} style={{ '--p': `${bedPct(ht)}%` }}><b>{`${ht} °C`}</b></i>
-                      {P.bed === null ? null : <i class={`bed${edge(P.bed)}`} style={{ '--p': `${bedPct(P.bed)}%` }}><b>{`${P.bed.toFixed(0)} °C`}</b></i>}
-                    </div>
-                    <p class="vh">{t('ht_trig_v', f, ht)}{P.bed === null ? '' : ` ${t('ht_bed_v', P.bed.toFixed(0))}.`}</p>
-                  </div>
-                  <a class="hgo" href="#device" aria-label={t('ht_auto_set')} onClick={e => linkDevSection(e, 'grpHTrig')}><Icon i={chevronRight} /></a>
-                </li>
-                <li>
-                  <span class="hnd" data-k={heats ? 'heat' : 'air'}><Icon i={disc3} /></span>
-                  <div class="grow">
-                    <small>{t('hm_mat_l')}</small>
-                    {M.meta === 'unconfirmed'
-                      ? <><b class="hdim"><Icon i={loaderCircle} spin /> {M.name || t('hm_unknown')}</b><small>{t('hm_unconfirmed')}</small></>
-                      : M.meta === 'old_relay' || M.meta === 'missing'
-                        ? <><b>{t('hm_unknown')}</b><small>{spool}</small></>
-                        : <><b>{M.name || (spool ? t('hm_unknown') : t('hp_spool_none'))}</b><small>{lock ? t('hm_job_off', clsLabel(lock)) : spool}</small></>}
-                  </div>
-                  <span class="hdec" data-k={heats ? 'heat' : 'air'}><Icon i={heats ? flame : fan} />{heats ? `${heatC} °C` : t('hm_filter_only')}</span>
-                  <a class="hgo" href="#device" aria-label={t('hm_edit')} onClick={e => linkDevSection(e, 'grpHMat')}><Icon i={chevronRight} /></a>
-                </li>
-              </ol>
+              <h2>{t('hm_dry_h')}</h2>
+              <div class="panel">
+                <div class="htiles" role="group" aria-label={t('hm_dry_h')}>
+                  {presets.map(([id, name, c, hr]) => (
+                    <button key={id} type="button" class="htile" aria-pressed={C.heater.dry.preset === id} disabled={h.dry.running || off}
+                      onClick={() => { saveCfg({ heater: { dry: { preset: id } } }).catch(e => toast((e as Error).message)); }}>
+                      <Icon i={disc3} /><b>{name}</b><small>{t('hd_preset_v', c, hr)}</small>
+                    </button>
+                  ))}
+                </div>
+                {C.heater.dry.preset === 'custom' && !h.dry.running
+                  ? (
+                    <>
+                      <div class="pwgrid">
+                        <NumField id="hdC" label={t('hd_c_l')} value={dv.c} on={c => dDr.set({ c })} err={dTried && dc === null ? t('err_int', 40, 60) : ''} />
+                        <NumField id="hdH" label={t('hd_h_l')} value={dv.h} on={v => dDr.set({ h: v })} err={dTried && dh === null ? t('err_int', 1, 99) : ''} />
+                      </div>
+                      <SaveLine id="hdry" changed={dDr.dirty} moved={dDr.moved} busy={dBusy} disabled={!reach.value} onSave={() => void dSave()} onDiscard={() => { dDr.reset(); setDTried(false); setDErr(''); }}>
+                        {dErr ? <span class="msg bad" role="alert">{dErr}</span> : null}
+                      </SaveLine>
+                    </>
+                  )
+                  : null}
+                <div class="btns">
+                  {h.dry.running
+                    ? <button class="btn" type="button" disabled={off} onClick={() => void dryStop()}><Icon i={square} /><span>{t('hd_stop')}</span></button>
+                    : <button class="btn primary" type="button" disabled={off || R.busy.dry || (C.heater.dry.preset === 'custom' && dDr.dirty)} onClick={() => void R.run('dry', 'drying_start')}><Icon i={play} /><span>{t('hd_start')}</span></button>}
+                  <span class="hint">{t('hd_timer_h')}</span>
+                </div>
+                <Msg l={R.line.dry} />
+              </div>
             </section>
           )
-          : null}
-      <HeaterGraph />
-      {/* The filter gauge; Settings holds the filter life and the usage reset. */}
+          : h.mode === 'auto'
+            ? (
+              <section class="hgrp">
+                <h2>{t('hm_auto_h')}</h2>
+                {/* The Auto chain: the printer, the bed, and the material, each step with what it needs for heat. The printer step
+                  * turns amber with the reason while the printer blocks heating, and the later steps lose their color. */}
+                <ol class="panel hchain" data-block={pBlock ? '' : undefined}>
+                  <li data-warn={pBlock ? '' : undefined}>
+                    <span class="hnd"><Icon i={pBlock ? triangleAlert : printerIc} /></span>
+                    <div class="grow">
+                      <small>{t('nav_printer')}</small>
+                      <b>{noPrinter ? t('hp_empty_t') : P.name || C.printer.name}</b>
+                      <small>{pLine}</small>
+                    </div>
+                    <a class="hgo" href="#printer" aria-label={t('nav_printer')}><Icon i={chevronRight} /></a>
+                  </li>
+                  <li class="hstep">
+                    <span class="hnd" data-k={P.bed !== null && P.bed > ht ? 'heat' : P.bed !== null && P.bed > f ? 'air' : undefined}><Icon i={thermometer} /></span>
+                    <div class="grow">
+                      <small>{t('ht_bed_l')}</small>
+                      {/* The bed temperature scale: each range names what Auto does in it, each activation temperature sits over its
+                        * boundary, and the bed reading points up from under the bar. The sentence under it states the same for
+                        * screen readers. */}
+                      <div class="hrule" aria-hidden="true">
+                        {w > 0 ? <span style={{ left: 0, width: `${bedPct(w)}%` }}>{t('ht_op_wait')}</span> : null}
+                        {ht > f ? <span class="sf" style={{ left: `${bedPct(f)}%`, width: `${bedPct(ht) - bedPct(f)}%` }}>{t('ht_op_filter')}</span> : null}
+                        {ht < BED_MAX_C ? <span class="sh" style={{ left: `${bedPct(ht)}%`, right: 0 }}>{t('ht_op_heat')}</span> : null}
+                        {f < ht ? <i class={edge(f) || (near ? ' e1' : '')} style={{ '--p': `${bedPct(f)}%` }}><b>{`${f} °C`}</b></i> : null}
+                        <i class={edge(ht) || (near ? ' e0' : '')} style={{ '--p': `${bedPct(ht)}%` }}><b>{`${ht} °C`}</b></i>
+                        {P.bed === null ? null : <i class={`bed${edge(P.bed)}`} style={{ '--p': `${bedPct(P.bed)}%` }}><b>{`${P.bed.toFixed(0)} °C`}</b></i>}
+                      </div>
+                      {/* Below 360px the ranges are too narrow for their names, so this key names them in the same order. */}
+                      <div class="hzone" aria-hidden="true">
+                        {w > 0 ? <span><i />{t('ht_op_wait')}</span> : null}
+                        {ht > f ? <span><i class="sf" />{t('ht_op_filter')}</span> : null}
+                        {ht < BED_MAX_C ? <span><i class="sh" />{t('ht_op_heat')}</span> : null}
+                      </div>
+                      <p class="vh">{t('ht_trig_v', f, ht)}{P.bed === null ? '' : ` ${t('ht_bed_v', P.bed.toFixed(0))}.`}</p>
+                    </div>
+                    <a class="hgo" href="#device" aria-label={t('ht_auto_set')} onClick={e => linkDevSection(e, 'grpHTrig')}><Icon i={chevronRight} /></a>
+                  </li>
+                  <li>
+                    <span class="hnd" data-k={heats ? 'heat' : 'air'}><Icon i={disc3} /></span>
+                    <div class="grow">
+                      <small>{t('hm_mat_l')}</small>
+                      {M.meta === 'unconfirmed'
+                        ? <><b class="hdim"><Icon i={loaderCircle} spin /> {M.name || t('hm_unknown')}</b><small>{t('hm_unconfirmed')}</small></>
+                        : M.meta === 'old_relay' || M.meta === 'missing'
+                          ? <><b>{t('hm_unknown')}</b><small>{spool}</small></>
+                          : <><b>{M.name || (spool ? t('hm_unknown') : t('hp_spool_none'))}</b><small>{lock ? t('hm_job_off', clsLabel(lock)) : spool}</small></>}
+                    </div>
+                    <span class="hdec" data-k={heats ? 'heat' : 'air'}><Icon i={heats ? flame : fan} />{heats ? `${heatC} °C` : t('hm_filter_only')}</span>
+                    <a class="hgo" href="#device" aria-label={t('hm_edit')} onClick={e => linkDevSection(e, 'grpHMat')}><Icon i={chevronRight} /></a>
+                  </li>
+                </ol>
+              </section>
+            )
+            : null}
+        <HeaterGraph hist={hist} />
+      </div>
+      {/* The filter gauge shows the life left; Settings holds the filter life and the usage reset. */}
       <section class="hgrp">
         <div class="panel">
           <a class="row hfrow" id="hfT" href="#device" onClick={e => linkDevSection(e, 'grpHFil')}>
             <div class="grow">
               <small>{t('hf_title')}</small>
-              <b>{F.used_h === null ? t('hf_unknown') : F.due ? t('hf_due_s') : t('hf_left_v', (F.left_h ?? 0).toFixed(0), F.life_h)}</b>
-              {F.used_h === null
+              <b class={F.due ? 'hfdue' : undefined}>{F.due ? <Icon i={triangleAlert} /> : null}{F.due ? t('hf_due_s') : left === null ? t('hf_unknown') : t('hf_left_v', left.toFixed(0), F.life_h)}</b>
+              {left === null || F.life_h <= 0
                 ? null
-                : <div class={`meter${F.due ? ' warn' : ''}`} role="meter" aria-valuemin={0} aria-valuemax={F.life_h} aria-valuenow={F.used_h} aria-label={t('hf_meter')}><span style={{ width: `${used}%` }} /></div>}
+                : <div class={`meter${F.due ? ' warn' : ''}`} role="meter" aria-valuemin={0} aria-valuemax={F.life_h} aria-valuenow={left} aria-valuetext={t('hf_left_v', left.toFixed(0), F.life_h)} aria-label={t('hf_meter')}><span style={{ width: `${(left * 100) / F.life_h}%` }} /></div>}
             </div>
             <Icon i={chevronRight} />
           </a>

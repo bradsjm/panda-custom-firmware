@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { cmd, loadState, refreshCfg } from '../api/http';
-import type { PwrIndicator } from '../api/types';
+import type { PowerSnap, PwrIndicator } from '../api/types';
 
 /* Formats a nullable reading with fixed digits and a unit. Null is unavailable, never zero. */
 export const fmtVal = (v: number | null, d: number, u: string): string => (v === null ? t('unavail') : `${v.toFixed(d)} ${u}`);
@@ -81,8 +81,20 @@ export function wattsText(w: number): string {
   return r < 100 ? r.toFixed(1) : String(Math.round(w));
 }
 
+/* The longest age of a meter reading in milliseconds that still counts as fresh (products/pwr/API.md, "power.meter"). */
+const METER_FRESH_MS = 3000;
+
+/* Returns the AC load in W while the reading is still fresh, else null. m: the meter of the newest state document; seen: its arrival
+ * time, 0 before the first document; now: the current time, both in wall milliseconds. The reading ages after the document arrives,
+ * so a silent connection cannot keep an old zero alive: the age in the document plus the time since its arrival must stay below the
+ * freshness limit. A clock that went backwards gives null. */
+export function freshWatts(m: PowerSnap['meter'], seen: number, now: number): number | null {
+  if (!m.valid || m.power_w === null || m.age_s === null || m.age_s < 0 || seen <= 0 || now < seen) return null;
+  return m.age_s * 1000 + now - seen < METER_FRESH_MS ? m.power_w : null;
+}
+
 /* The load bar of the Power hero against the lowest configured limit: the limit in W, the load in percent of it, the bar fill in
- * percent of its scale (1.25 times the limit, so the limit tick sits at 80%), and the tone (warn from 80%, bad from 100%). */
+ * percent (the bar ends at the limit, so an overload fills it), and the tone (warn from 80%, bad from 100%). */
 export interface Load {
   ref: number;
   pct: number;
@@ -90,14 +102,19 @@ export interface Load {
   tone: '' | 'warn' | 'bad';
 }
 
-/* Returns the load bar for a power reading and the configured limits, or null without a reading or without a positive limit. */
-export function loadLevel(w: number | null, limits: (number | null)[]): Load | null {
+/* Returns the lowest positive limit in W, which trips first, or null without one. */
+export function lowLimit(limits: (number | null)[]): number | null {
   /* on: the positive configured limits. */
   const on = limits.filter((l): l is number => l !== null && l > 0);
-  if (w === null || !on.length) return null;
-  /* ref: the lowest limit, which trips first. */
-  const ref = Math.min(...on);
-  return { ref, pct: Math.round((w * 100) / ref), fill: Math.min(100, (w * 100) / (ref * 1.25)), tone: w >= ref ? 'bad' : w >= ref * 0.8 ? 'warn' : '' };
+  return on.length ? Math.min(...on) : null;
+}
+
+/* Returns the load bar for a power reading and the configured limits, or null without a reading or without a positive limit. */
+export function loadLevel(w: number | null, limits: (number | null)[]): Load | null {
+  /* ref: the lowest limit. */
+  const ref = lowLimit(limits);
+  if (w === null || ref === null) return null;
+  return { ref, pct: Math.round((w * 100) / ref), fill: Math.max(0, Math.min(100, (w * 100) / ref)), tone: w >= ref ? 'bad' : w >= ref * 0.8 ? 'warn' : '' };
 }
 
 /* Formats whole seconds as h:mm:ss or m:ss. */
@@ -105,6 +122,13 @@ export function fmtDur(s: number): string {
   /* h, m: whole hours and minutes; x: the seconds with two digits. */
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, '0');
   return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
+}
+
+/* Returns whole seconds as localized parts, such as "1 h" and "30 min", without the zero parts. Zero seconds gives one part. */
+export function durParts(s: number): string[] {
+  /* h, m, x: whole hours, minutes, and seconds. */
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  return [h ? t('cd_hr', h) : '', m ? t('min', m) : '', x || !s ? t('cd_sec', x) : ''].filter(Boolean);
 }
 
 /* Returns the countdown seconds to display. Only a ticking countdown loses the whole seconds since the state was captured;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The Device Setup page: Wi-Fi, the family groups, hotspot, hostname, look, firmware, settings file, log, and resets. Each group is a
+/* The Device Setup page: Wi-Fi, the family groups, hotspot, hostname, look, firmware, settings file, log, and resets. A heater
+ * product shows the same groups under three headings: Heater, Connections, and System. Each group is a
  * collapsible section. The page mounts each time it shows, so every group starts collapsed, and a group with pending work opens. */
 import { Fragment, type JSX, type TargetedSubmitEvent } from 'preact';
 import { signal } from '@preact/signals';
@@ -15,7 +16,7 @@ import { useDraft } from '../lib/draft';
 import { bars, fmtClock, fmtUp, IPV4 } from '../lib/format';
 import { RM } from '../lib/fx';
 import type { CoreSettings } from '../api/types';
-import { ask } from '../parts/Confirm';
+import { ask, confirmRestart } from '../parts/Confirm';
 import { FirmwareUpdate } from '../parts/FirmwareUpdate';
 import { Icon } from '../parts/Icon';
 import { HeaterDeviceSettings } from '../parts/HeaterDeviceSettings';
@@ -221,7 +222,7 @@ export function Device(): JSX.Element | null {
   };
   /* Confirms and sends one restart or reset command. A power product gets its own factory reset text. */
   const runCmd = async (k: 'restart' | 'lighting_reset' | 'factory_reset'): Promise<void> => {
-    if (!await ask(t(`cf_${k}_t`), [t(pw && k === 'factory_reset' ? 'cf_freset_pwr' : `cf_${k}_p`)], t(`cf_${k}_yes`), k !== 'restart')) return;
+    if (!await (k === 'restart' ? confirmRestart() : ask(t(`cf_${k}_t`), [t(pw && k === 'factory_reset' ? 'cf_freset_pwr' : `cf_${k}_p`)], t(`cf_${k}_yes`), true))) return;
     try {
       await cmd(k);
       setResetMsg(t(`cf_${k}_done`, c.wifi.ap_ssid));
@@ -237,7 +238,16 @@ export function Device(): JSX.Element | null {
     <section class="screen" data-screen="device" aria-labelledby="h-dev">
       <h1 id="h-dev">{t('dev_title')}</h1>
       {/* Each group is a collapsed disclosure whose summary names the group and its current value, so the list of summaries is
-        * the page index. */}
+        * the page index. A heater product has more groups, so headings split them, and its own groups come first. */}
+      {__PD_FAMILY__ === 'heater' && ht
+        ? (
+          <>
+            <h2 class="hsec">{t('nav_heater')}</h2>
+            <HeaterDeviceSettings open={openIds} onToggle={toggle} onPending={report} />
+            <h2 class="hsec">{t('hs_g_conn')}</h2>
+          </>
+        )
+        : null}
       <Section id="grpWifi" icon={wifi} tone={wfTone} title={t('wifi')} value={sumWifi} open={openIds.has('grpWifi')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
@@ -257,7 +267,6 @@ export function Device(): JSX.Element | null {
       </Section>
       {/* The family groups. Each family part reports the pending work of its groups, so the page opens them when it shows again. */}
       {__PD_FAMILY__ === 'light' && light ? <LightDeviceSettings open={openIds} onToggle={toggle} onPending={report} /> : null}
-      {__PD_FAMILY__ === 'heater' && ht ? <HeaterDeviceSettings open={openIds} onToggle={toggle} onPending={report} /> : null}
       {__PD_FAMILY__ === 'power' && pw ? <PowerDeviceSettings open={openIds} onToggle={toggle} onPending={report} /> : null}
       <Section id="grpAp" icon={router} title={t('hotspot')} value={sumAp} open={openIds.has('grpAp')} onToggle={toggle}>
         <form
@@ -354,6 +363,7 @@ export function Device(): JSX.Element | null {
           />
         </form>
       </Section>
+      {__PD_FAMILY__ === 'heater' && ht ? <h2 class="hsec">{t('hs_g_sys')}</h2> : null}
       <Section id="grpLook" icon={palette} title={t('look')} value={sumLook} open={openIds.has('grpLook')} onToggle={toggle}>
         <div class="panel">
           <div class="row">
@@ -409,23 +419,26 @@ export function Device(): JSX.Element | null {
           </pre>
         </div>
       </Section>
-      <Section id="grpReset" icon={rotateCcw} title={t('reset_title')} open={openIds.has('grpReset')} onToggle={toggle}>
-        <div class="panel">
-          <div class="btns">
-            <button class="btn" type="button" data-confirm="restart" onClick={() => { void runCmd('restart'); }}><Icon i={rotateCcw} /><span>{t('restart')}</span></button>
-            {/* Reset lighting returns every light setting to its default, so it uses the danger look of Factory reset. A power
-              * product has no light settings, so it has no Reset lighting. */}
-            {__PD_FAMILY__ === 'light' ? <button class="btn danger" type="button" data-confirm="lighting_reset" onClick={() => { void runCmd('lighting_reset'); }}><Icon i={lightbulb} /><span>{t('lreset')}</span></button> : null}
-            <button class="btn danger" type="button" data-confirm="factory_reset" onClick={() => { void runCmd('factory_reset'); }}><Icon i={triangleAlert} /><span>{t('freset')}</span></button>
+      {/* The restart and reset actions stand apart from the settings. */}
+      <div class="sectend">
+        <Section id="grpReset" icon={rotateCcw} title={t('reset_title')} open={openIds.has('grpReset')} onToggle={toggle}>
+          <div class="panel">
+            <div class="btns">
+              <button class="btn" type="button" data-confirm="restart" onClick={() => { void runCmd('restart'); }}><Icon i={rotateCcw} /><span>{t('restart')}</span></button>
+              {/* Reset lighting returns every light setting to its default, so it uses the danger look of Factory reset. A power
+                * product has no light settings, so it has no Reset lighting. */}
+              {__PD_FAMILY__ === 'light' ? <button class="btn danger" type="button" data-confirm="lighting_reset" onClick={() => { void runCmd('lighting_reset'); }}><Icon i={lightbulb} /><span>{t('lreset')}</span></button> : null}
+              <button class="btn danger" type="button" data-confirm="factory_reset" onClick={() => { void runCmd('factory_reset'); }}><Icon i={triangleAlert} /><span>{t('freset')}</span></button>
+            </div>
+            <p class="hint" id="resetMsg" role="status" style={{ padding: '0 16px 12px' }}>{resetMsg}</p>
           </div>
-          <p class="hint" id="resetMsg" role="status" style={{ padding: '0 16px 12px' }}>{resetMsg}</p>
-        </div>
-        {/* The setup wizard link sits with the restart and reset actions, where a user who wants to set up again looks for it. It
-          * uses the right-aligned small link button of the Lights page. */}
-        <div class="linkrow">
-          <a class="btn sm" href="#setup" data-setup-step="1" onClick={() => (setupStep.value = 1)}><span>{t('setup_again')}</span><Icon i={chevronRight} /></a>
-        </div>
-      </Section>
+          {/* The setup wizard link sits with the restart and reset actions, where a user who wants to set up again looks for it. It
+            * uses the right-aligned small link button of the Lights page. */}
+          <div class="linkrow">
+            <a class="btn sm" href="#setup" data-setup-step="1" onClick={() => (setupStep.value = 1)}><span>{t('setup_again')}</span><Icon i={chevronRight} /></a>
+          </div>
+        </Section>
+      </div>
     </section>
   );
 }

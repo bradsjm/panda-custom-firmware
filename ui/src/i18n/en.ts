@@ -442,6 +442,9 @@ export const en = {
       sub_finished: 'Remove the print from the plate',
       sub_idle: 'Waiting for the next print',
       sub_failed: 'Print stopped before completion',
+      /* The state of a live hotend or bed: no target, or within 2 °C of the target. */
+      temp_off: 'Heater off',
+      temp_at: 'At target',
       sub_unknown: 'Connected. Waiting for the print state.',
       sub_unknown_off: 'The bar shows the Idle light until the first print state arrives.',
       sub_unknown_off_ring: 'The ring shows the Idle light until the first print state arrives.',
@@ -855,6 +858,12 @@ export const en = {
       pw_on_trip_t: 'Switch on and clear the lockout?',
       pw_on_trip_p: 'Check the load first.',
       pw_on_trip_yes: 'Switch on',
+      /* The toast when the output state or the connection changed while the question was open. */
+      pw_on_moved: 'AC output not switched on: its state changed. Try again.',
+      /* The armed AC output node, and its prompt with the load in W or without a fresh reading. */
+      pw_again: 'Press again',
+      pw_off_load: 'Load {0} W. Press again to switch off.',
+      pw_off_unknown: 'Load unknown. Press again to switch off.',
       pw_trip_t: 'Protection tripped',
       pw_trip_p: '{0} at {1}, up time {2}.',
       pw_trip_persist: 'The device has not saved the lockout yet (retrying). A restart now can clear the lockout.',
@@ -891,6 +900,9 @@ export const en = {
       cd_end_at: 'AC output off at {0}',
       cd_hr: '{0} h',
       cd_sr: 'Countdown {0}, {1} left',
+      /* The seconds of an idle duration, and the idle timer text ({0} the state word, {1} the duration). */
+      cd_sec: '{0} s',
+      cd_sr_idle: 'Countdown {0}, {1}',
       pw_auto: 'Auto power-off',
       /* The Panda Touch start row: its title, and one limit as {0} the limit name and {1} its value. */
       ao_touch: 'Panda Touch starts the countdown when',
@@ -988,8 +1000,9 @@ export const en = {
       pw_hero_off: 'AC output off',
       /* The group of the USB1 follow switch and the AC output state after a restart. */
       pw_behavior: 'Output behavior',
-      /* The load bar line: {0} is the load in percent of the lowest configured limit {1} in W. */
-      pw_load: 'Load {0}% of the {1} W limit',
+      /* The two ends of the load bar line: the load in percent of the lowest configured limit, and that limit in W. */
+      pw_load: 'Load {0}%',
+      pw_limit: 'Limit {0} W',
       /* The power graph header: the peak and the 1-minute average of the protection profile. */
       pw_peak: 'Peak {0}',
       pw_avg1m: '1 min average {0}',
@@ -1009,6 +1022,10 @@ export const en = {
       ht_announce: '{0}. {1}',
       ht_f_heater: 'Heater',
       ht_f_air: 'Filter fan',
+      /* The chamber direction for screen readers; the card shows an arrow. */
+      ht_tr_up: 'Rising',
+      ht_tr_flat: 'Steady',
+      ht_tr_down: 'Falling',
       ht_op_off: 'Off',
       ht_op_wait: 'Waiting',
       ht_op_filter: 'Filtering',
@@ -1077,16 +1094,18 @@ export const en = {
       hg_ch: 'Chamber',
       hg_el: 'Heater',
       hg_tg: 'Target',
-      hg_duty: 'Heater on {0}% · filter fan on {1}% of the time window',
+      /* The share of the time window that an output is on, the mark of the seconds without data, and the closed table. */
+      hg_on: 'On {0}%',
+      hg_none: 'No readings',
+      hg_details: 'Details',
       hg_name: 'Temperature graph, last {0}. Chamber {1}, heater {2}.',
       hg_empty: 'No readings yet',
       hf_title: 'Filter',
       hf_due_t: 'Filter replacement due',
       hf_due_p: 'Used {0} h of {1} h. Reset the usage after you install a new filter.',
-      hf_used_v: '{0} h used',
       hf_left_v: '{0} h left of {1} h',
       hf_unknown: 'Usage unknown',
-      hf_meter: 'Filter usage',
+      hf_meter: 'Filter life remaining',
       hf_reset: 'Reset filter usage',
       hf_reset_t: 'Reset filter usage?',
       /* The reason that Reset filter usage is unavailable while an output runs. */
@@ -1145,6 +1164,8 @@ export const en = {
       /* The recovery sentence of the fault notice: Turn off clears most faults; a driver or owner fault lasts until a restart. */
       hx_fix_off: '"Turn off" clears the fault.',
       hx_fix_restart: 'Restart the device to clear the fault.',
+      /* The toast when the connection or the fault changed while the restart question was open. */
+      hx_restart_moved: 'Not restarted: the device state changed. Try again.',
       hx_hist_ram: 'Fault history clears when the device restarts.',
       hx_seen: 'Fault {0}, {1} after start.',
       /* The fault line before the fault history gives the uptime of the fault. */
@@ -1185,6 +1206,8 @@ export const en = {
       chk_pr_on_heater: 'The printer is on and on the same Wi-Fi as the device.',
       hp_rev_old: 'older firmware, no material data',
       hp_data_l: 'Printer data',
+      hp_file: 'Print file',
+      hp_current: 'All data current',
       hp_cmp_l: 'Chamber (printer)',
       hp_cmp_v: 'this device {0} °C',
       hp_cmp_h: 'Heating uses this device\'s sensor.',
@@ -1205,6 +1228,9 @@ export const en = {
       hs_sen: 'Sensors',
       hs_sen_v: 'Chamber {0} · heater {1}',
       hs_flt: 'Faults',
+      /* The group headings of the Settings page; the first group takes the name of the Heater page. */
+      hs_g_conn: 'Connections',
+      hs_g_sys: 'System',
       hs_ftrig_l: 'Filter fan activation (°C)',
       hs_ftrig_h: 'Measured bed temperature that starts the filter fan in Auto.',
       hs_htrig_l: 'Heating activation (°C)',
@@ -1216,7 +1242,7 @@ export const en = {
       hs_off_h: 'Added to the sensor estimate (compare with a reference thermometer).',
       hs_read_v: '{0} (raw estimate {1})',
       fw_ask_p_heater: '{0} installs, then the device restarts in the same mode. Heating stops during the update.',
-      cf_restart_p_heater: 'Heating stops until the device restarts in the same mode.',
+      cf_restart_p_heater: 'The device restarts in the same mode, and heating can resume.',
       cf_factory_reset_p_heater: 'This erases the Wi-Fi, printer, heater, and Home Assistant settings of this firmware. Filter usage, fault history, and the stock firmware settings stay. The device then restarts its hotspot for a new setup.',
       hsu_pr_lead: 'Auto uses the bed temperature, print state, and material from a Bambu Lab printer.',
       hsu_pr_skip: 'Continue without a printer',

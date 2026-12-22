@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Pure heater-page helpers: the status text keys of each operating state and reason, the notice stack order, the graph history
- * buffer, the graph y-axis, and the material class defaults. No store, i18n, or DOM access, so bun test covers them directly. */
-import type { HeaterPoint, MatCls } from '../api/types';
+ * buffer, the chamber trend, the graph geometry, and the material class defaults. No store, i18n, or DOM access, so bun test covers
+ * them directly. */
+import type { HeaterPoint, HeaterSnap, MatCls } from '../api/types';
 
 /* The status title key, the line key or null, and the action id or null of one operating state and reason (UI contract 3.3). */
 export interface StatusKeys {
@@ -112,15 +113,20 @@ export function notices(n: NoticeIn): { show: NoticeId[]; more: number } {
 const ORDER: NoticeId[] = ['fault', 'owner', 'inhibit', 'offline', 'update', 'error', 'link', 'info', 'old_relay',
   'filter_persist', 'filter_due'];
 
+/* One held second. missing marks a second that the page never received. The device reports a failed sensor as null temperatures in a
+ * real point, so null alone does not mean missing. */
+export interface HistPoint extends HeaterPoint {
+  missing?: true;
+}
 /* The graph history held in memory: the boot id and the points by contiguous sequence, oldest first. */
 export interface Hist {
   boot: number | null;
-  pts: HeaterPoint[];
+  pts: HistPoint[];
 }
 /* The points that the graph holds at most. */
 export const HIST_MAX = 600;
 /* Returns a gap point for a sequence. */
-const gap = (s: number): HeaterPoint => ({ s, c: null, e: null, t: null, f: 0 });
+const gap = (s: number): HistPoint => ({ s, c: null, e: null, t: null, f: 0, missing: true });
 
 /* Adds the newest point of a state document. The next sequence appends; a later one appends gap points for the missing seconds,
  * then the point, and asks for a backfill; an older or equal one changes nothing. A boot id change clears the history first and asks
@@ -134,7 +140,7 @@ export function addPoint(h: Hist, boot: number, p: HeaterPoint): { h: Hist; fill
   /* miss: the missing sequences between the newest held point and this one, capped by the retention. */
   const miss = Math.min(p.s - last - 1, HIST_MAX);
   /* add: the gap points and the point. */
-  const add: HeaterPoint[] = [];
+  const add: HistPoint[] = [];
   for (let s = p.s - miss; s < p.s; s++) add.push(gap(s));
   add.push(p);
   return { h: { boot, pts: [...h.pts, ...add].slice(-HIST_MAX) }, fill: miss ? last : null };
@@ -145,7 +151,7 @@ export function addPoint(h: Hist, boot: number, p: HeaterPoint): { h: Hist; fill
  * returned points. At most HIST_MAX newest points stay. */
 export function mergeHist(h: Hist, boot: number, pts: HeaterPoint[]): Hist {
   /* by: every point by sequence, the held points first so that a returned point replaces them. */
-  const by = new Map<number, HeaterPoint>();
+  const by = new Map<number, HistPoint>();
   for (const p of h.boot === boot ? h.pts : []) by.set(p.s, p);
   for (const p of pts) by.set(p.s, p);
   if (!by.size) return { boot, pts: [] };
@@ -153,7 +159,7 @@ export function mergeHist(h: Hist, boot: number, pts: HeaterPoint[]): Hist {
   const top = Math.max(...by.keys());
   const lo = Math.max(Math.min(...by.keys()), top - HIST_MAX + 1);
   /* out: the contiguous range with gap points. */
-  const out: HeaterPoint[] = [];
+  const out: HistPoint[] = [];
   for (let s = lo; s <= top; s++) out.push(by.get(s) ?? gap(s));
   return { boot, pts: out };
 }
@@ -164,16 +170,98 @@ export function yAxis(vals: number[]): [number, number] {
   return [Math.min(20, Math.floor(Math.min(...vals) / 10) * 10), Math.max(60, Math.ceil((Math.max(...vals) + 2) / 10) * 10)];
 }
 
-/* Returns the heater and blower share of the points in whole percent. */
-export function duty(pts: HeaterPoint[]): [number, number] {
-  if (!pts.length) return [0, 0];
-  /* h, b: the seconds with the heater and the blower applied. */
-  let h = 0, b = 0;
+/* The points of the trend: 30 s between the first and the last one. */
+const TREND_PTS = 31;
+/* The smallest chamber change over the trend time that counts as a direction, in tenths of a °C. */
+const TREND_MIN = 3;
+
+/* Returns the direction of the chamber temperature over the last 30 s: 1 rising, -1 falling, 0 steady, or null when it is unknown. It
+ * needs a valid chamber reading and a history of the same boot whose newest 31 points end at the newest state sequence, follow each
+ * other second by second, and all hold a chamber reading. */
+export function chamberTrend(hist: Hist, h: Pick<HeaterSnap, 'boot_id' | 'seq' | 'chamber'>): -1 | 0 | 1 | null {
+  /* p: the newest points. */
+  const p = hist.pts.slice(-TREND_PTS);
+  if (hist.boot !== h.boot_id || !h.chamber.valid || p.length < TREND_PTS || p[TREND_PTS - 1].s !== h.seq) return null;
+  if (p.some((x, i) => x.c === null || x.s !== p[0].s + i)) return null;
+  /* d: the change in tenths of a °C, from the readings as the page shows them. */
+  const d = Math.round(p[TREND_PTS - 1].c! * 10) - Math.round(p[0].c! * 10);
+  return d >= TREND_MIN ? 1 : d <= -TREND_MIN ? -1 : 0;
+}
+
+/* Returns the heater and blower share of the received seconds in whole percent, or null when the page received none of them. */
+export function duty(pts: HistPoint[]): [number, number] | null {
+  /* n: the received seconds; h, b: the ones with the heater and the blower applied. */
+  let n = 0, h = 0, b = 0;
   for (const p of pts) {
+    if (p.missing) continue;
+    n++;
     if (p.f & 1) h++;
     if (p.f & 2) b++;
   }
-  return [Math.round((h * 100) / pts.length), Math.round((b * 100) / pts.length)];
+  return n ? [Math.round((h * 100) / n), Math.round((b * 100) / n)] : null;
+}
+
+/* Returns the runs of missing seconds as [start index, length]. */
+export function missRuns(pts: HistPoint[]): [number, number][] {
+  /* out: the runs. */
+  const out: [number, number][] = [];
+  pts.forEach((p, i) => {
+    if (!p.missing) return;
+    /* r: the newest run, which this second extends when it follows it. */
+    const r = out[out.length - 1];
+    if (r && r[0] + r[1] === i) r[1]++;
+    else out.push([i, 1]);
+  });
+  return out;
+}
+
+/* Returns the y of a value in a plot 100 high, from bottom at 100 to top at 0. */
+export const plotY = (v: number, top: number, bottom: number): number => +(100 - ((v - bottom) / (top - bottom || 1)) * 100).toFixed(2);
+
+/* Returns the SVG path of the area between two series: one closed shape per run of seconds where both have a value, along a and back
+ * along b. Lines that cross give a shape that crosses itself, so the caller fills it with the even-odd rule. Point i sits at x0 + i. */
+export function gapPath(a: (number | null)[], b: (number | null)[], x0: number, top: number, bottom: number): string {
+  /* d: the path; run: the index where the current run started, or -1 outside a run. */
+  let d = '';
+  let run = -1;
+  for (let i = 0; i <= a.length; i++) {
+    /* on: both series have a value; the index after the last point closes an open run. */
+    const on = i < a.length && a[i] !== null && b[i] !== null;
+    if (on && run < 0) run = i;
+    if (on || run < 0) continue;
+    if (i - run > 1) {
+      /* fwd, back: the points along a, and along b in reverse. */
+      const fwd: string[] = [], back: string[] = [];
+      for (let j = run; j < i; j++) {
+        fwd.push(`${x0 + j} ${plotY(a[j]!, top, bottom)}`);
+        back.unshift(`${x0 + j} ${plotY(b[j]!, top, bottom)}`);
+      }
+      d += `M${fwd.join('L')}L${back.join('L')}Z`;
+    }
+    run = -1;
+  }
+  return d;
+}
+
+/* Returns the label positions for line ends at ys in a plot 100 high, in the same order: each label stays at its line end unless a
+ * label above it is closer than min, which pushes it down; labels that pass the lower edge push back up. Every label keeps half of
+ * min to both edges. */
+export function spreadLabels(ys: number[], min: number): number[] {
+  /* at: the label indexes from top to bottom; out: the positions. */
+  const at = ys.map((_, i) => i).sort((i, j) => ys[i] - ys[j] || i - j);
+  const out = [...ys];
+  /* lim: the highest allowed position of the next label. */
+  let lim = min / 2;
+  for (const i of at) {
+    out[i] = Math.max(lim, out[i]);
+    lim = out[i] + min;
+  }
+  lim = 100 - min / 2;
+  for (const i of at.reverse()) {
+    out[i] = Math.min(lim, out[i]);
+    lim = out[i] - min;
+  }
+  return out;
 }
 
 /* Returns the SVG path of one output band: one unit-high rectangle per run of seconds with the output bit set, starting at x0. */

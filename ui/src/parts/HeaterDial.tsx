@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The thermostat card of the Heater page, a dark stage with three parts. The ring is a chamber thermometer from 15 to 60 °C: the
- * fill is the chamber reading in the color of the state, the knob is the target, and the ring holds only the chamber reading. The
- * state column beside the ring holds the state word, the page content for the state (detail line, action, drying time), the On
- * target stepper, and the Heater and Filter fan chips. The four round mode keys, Off, Auto, On, and Dry, take a row under both on a
+/* The thermostat card of the Heater page, a dark stage with three parts. The ring is a chamber thermometer from 15 to 60 °C with both
+ * ends named: the fill is the chamber reading in the chamber color, whatever the state is, and the knob is the target. The ring holds
+ * only the chamber reading and its direction. The state color marks the state word and the glow. The state column beside the ring
+ * holds the state word and the page content for the state (detail line, target, action, drying time); the On target stepper and the
+ * Heater and Filter fan chips sit under it, or in a full-width row below 360px. The four round mode keys, Off, Auto, On, and Dry, take a row under both on a
  * phone and a 2 by 2 block at the right from 720px. Heater build only.
  * Contract: the stepper shows only in On and edits the On target (heater.target_c), saved 800 ms after the last press. Auto heats to
  * the material temperatures and has no stepper. A mode key sends heater_mode: auto, on, and dry select the mode and switch the unit
@@ -40,18 +41,22 @@ const KEY_ICON: Record<DialMode, string> = { off: power, auto: gauge, on: flame,
 /* Returns the position of a temperature on the dial scale, 0 to 1, clamped. */
 const frac = (c: number): number => Math.max(0, Math.min(1, (c - LO) / (HI - LO)));
 
+/* The arrow and the name key of each chamber direction. */
+const TREND = { '1': ['↑', 'ht_tr_up'], '0': ['→', 'ht_tr_flat'], '-1': ['↓', 'ht_tr_down'] } as const;
+
 /* The state color of the card: heating, filtering, waiting in Auto, a hold, a fault, drying, or idle. */
 export type DialTone = 'heat' | 'filt' | 'auto' | 'hold' | 'bad' | 'dry' | 'idle';
 
 /* The thermostat card. h, C: the heater state and settings; title: the state word, with the last-known prefix while the device does
- * not answer; tone: the state color; off: true while the controls are unavailable (no answer or an update); fault: true while a
+ * not answer; tone: the state color; trend: the chamber direction, or null while it is unknown; off: true while the controls are unavailable (no answer or an update); fault: true while a
  * fault is latched, so only Off stays available; busy: true while a mode command runs; onMode: sends a mode; children: the state
  * content under the state word. */
-export function HeaterDial({ h, C, title, tone, off, fault, busy, onMode, children }: {
+export function HeaterDial({ h, C, title, tone, trend, off, fault, busy, onMode, children }: {
   h: HeaterSnap;
   C: HeaterSettings;
   title: string;
   tone: DialTone;
+  trend: -1 | 0 | 1 | null;
   off: boolean;
   fault: boolean;
   busy: boolean;
@@ -92,6 +97,8 @@ export function HeaterDial({ h, C, title, tone, off, fault, busy, onMode, childr
   const fc = chOk ? frac(h.chamber.c!) : 0;
   const ft = h.mode === 'off' || h.target.eff_c === null ? null : frac(h.target.eff_c);
   const a = ft === null ? 0 : ((135 + 270 * ft) * Math.PI) / 180;
+  /* tr: the arrow and the name of the direction, only beside a valid reading. */
+  const tr = chOk && trend !== null ? TREND[`${trend}`] : null;
   const cool = h.mode === 'off' && h.op === 'cooldown' && h.cool_left_s !== null ? Math.max(0, Math.min(1, h.cool_left_s / COOL_S)) : null;
   return (
     <div class="hstage" data-tone={tone} data-stale={reach.value ? undefined : ''}>
@@ -105,11 +112,15 @@ export function HeaterDial({ h, C, title, tone, off, fault, busy, onMode, childr
           {ft === null ? null : <circle class="dk" cx={(66 + R * Math.cos(a)).toFixed(2)} cy={(66 + R * Math.sin(a)).toFixed(2)} r="6.5" />}
         </svg>
         <span class="pct"><span>{chOk ? <>{h.chamber.c!.toFixed(1)}<small>°C</small></> : '--'}</span></span>
+        {tr ? <span class="htr"><span aria-hidden="true">{tr[0]}</span><span class="vh">{t(tr[1])}</span></span> : null}
         <span class="hdcap">{t('hg_ch')}</span>
+        <span class="hend" aria-hidden="true"><i>{LO}</i><i>{HI}</i></span>
       </div>
       <div class="hstat">
         <h2 class="hst">{title}</h2>
         {children}
+      </div>
+      <div class="hctl">
         {h.mode === 'on'
           ? (
             <div class="hset">

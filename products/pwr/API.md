@@ -880,24 +880,32 @@ A firmware without `indicator` shows the icon alone. The page opens with the pro
 map docked on the hero), then **Auto power-off** and **Usage**, then the status rows. From 900 px Auto power-off and Usage sit in
 two columns.
 
-- **Emergency off.** A button in the header on every screen, setup included. The first press arms it for 3 s: it reads **Press
-  again**, a bar drains along its edge, and a screen reader hears the prompt. A second press within 3 s sends `protect_trip`. Blur,
+- **Emergency off.** A button in the header on every screen, setup included. The first press arms it for 3 s: it reads **Switch
+  off AC output**, a bar drains along its edge, and a screen reader hears the prompt. A second press within 3 s sends `protect_trip`. Blur,
   Escape, or the timeout disarms it. It is disabled while a lockout holds the AC output off. A pending or failed command shows in
   a toast.
 - **Energy flow.** **Mains** with the voltage and frequency, the hub with the product name and the status light (with words only for a firmware update and the hotspot without
   Wi-Fi, because the page states the other lights elsewhere), and
   three outputs: **AC output** and **USB1** are switches that show only the reported state; a running command shows a spinner,
-  and the node does not change before the next state. Switching the AC output on during a lockout asks first. USB1 reads
+  and the node does not change before the next state. Switching the AC output off sends `relay_set` on one press only while
+  `power.meter` is valid with `power_w` exactly 0 and the reading, counted from its `age_s` and the arrival of the document, is
+  under 3 s old. Otherwise the first press arms the node for 5 s: it reads **Press again**, a line under the map states and
+  announces the load, and only a second press sends the command. The timeout, Escape, blur, a press elsewhere, a hidden page, a
+  lost connection, or a change of the relay, lockout, or trip disarms it. Unlike Emergency off, this latches no lockout.
+  Switching the AC output on during a lockout asks first, and the page sends nothing when the connection, the relay, the lockout,
+  or the trip changes while the question is open. During a lockout the AC output branch is red with a broken wire. USB1 reads
   **Follows AC output** and refuses a press while **USB1 follows AC output** is on. **USB2** reads **Always on**. A wire is lit
   while its output is energized; the wires of the AC output flow while it reports a valid load of 1 W or more, because only the
   AC output is metered. The status lines of a pending or failed command sit at the top of the hero.
 - **Hero.** A line with the age of the oldest reading while a reading is stale or missing, **AC output on** or **AC output off** (**Protection
   tripped** during a lockout) beside the live power in W, and a load bar against the lowest configured limit when the overpower
-  or the sustained-load limit is on. While the device does not answer, the state word reads Last known and the values dim.
-- **Auto power-off.** The switch, which saves at once. The countdown shows the state word (Idle, Running, or Paused), the time
+  or the sustained-load limit is on. The bar ends at the limit, with the load in percent at its left and the limit in W at its
+  right. An overload fills the bar and keeps its percentage. An invalid reading draws no bar. While the device does not answer, the state word reads Last known and the values dim.
+- **Auto power-off.** The switch, which saves at once. While it is off and the countdown is idle, only the switch and the Panda
+  Touch limits show. Otherwise the countdown shows the state word (Idle, Running, or Paused), the time
   left in tabular digits with a draining bar, the clock time when the AC output switches off while it ticks, and the hint that
   the countdown requires Auto power-off while the gate holds it. A frozen countdown keeps its stored time on screen; it never
-  counts down visually, and its digits dim. The presets **15 min**, **30 min**, **1 h**, and **2 h** save `countdown_s` and work
+  counts down visually, and its digits dim. An idle countdown shows its duration in hours, minutes, and seconds without a bar. The presets **15 min**, **30 min**, **1 h**, and **2 h** save `countdown_s` and work
   only while the countdown is idle. **Start countdown** or **Resume countdown** send `countdown_start` without `seconds`;
   **Pause countdown** and **Cancel countdown** show while one runs or pauses. With the `touch` feature, a row states the
   `power.touch_limits` that the Panda Touch checks before it starts the countdown: each limit as Below N °C, Off, or Unknown

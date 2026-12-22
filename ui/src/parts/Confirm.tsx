@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The confirm dialog that ask() opens. */
+/* The confirm dialog that ask() opens, and the restart question that every restart button shares. */
 import type { ComponentChildren, JSX } from 'preact';
 import { signal } from '@preact/signals';
 import { useEffect, useRef } from 'preact/hooks';
@@ -25,6 +25,9 @@ export function ask(title: string, body: ComponentChildren[], yes: string, dange
     pending.value = { title, body, yes, danger: !!danger, resolve: res };
   });
 }
+
+/* Asks before a device restart. Resolves true when the user confirms. */
+export const confirmRestart = (): Promise<boolean> => ask(t('cf_restart_t'), [t('cf_restart_p')], t('cf_restart_yes'));
 
 /* The confirm dialog. The title names it and the body describes it. A close, by Escape or by a button, answers false unless a button
  * already answered. */

@@ -1,18 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Jonathan Bradshaw
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Shared heater-page parts: names of modes, classes, sensors, and faults, the Printer data row, the temperature format, and the
- * header Turn off. The Heater, Printer, Settings, and Setup heater screens and the app shell import them; no light or power screen
+/* Shared heater-page parts: names of modes, classes, sensors, and faults, the restart of a fault that only a restart clears, the
+ * Printer data row, the temperature format, and the header Turn off. The Heater, Printer, Settings, and Setup heater screens and the app shell import them; no light or power screen
  * does. */
 import type { JSX } from 'preact';
+import { effect, signal } from '@preact/signals';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { t, type Key } from '../i18n';
+import { cmd } from '../api/http';
 import type { FaultHistory, HeaterSnap, HeaterState } from '../api/types';
-import { power } from '../icons';
+import { power, rotateCcw } from '../icons';
 import { connText } from '../lib/conn';
 import { clsName } from '../lib/heater';
 import { fmtDur } from '../lib/power';
 import { useStopRun } from '../lib/stopRun';
 import { heaterCfg, heaterState, otaRun, reach } from '../store';
+import { confirmRestart } from './Confirm';
 import { Icon } from './Icon';
+import { toast } from './Toast';
 
 /* Formats a nullable °C reading with one decimal, or the unavailable word. */
 export const fmtC = (v: number | null | undefined): string => (v === null || v === undefined ? t('unavail') : `${v.toFixed(1)} °C`);
@@ -37,8 +42,84 @@ const FAULTS: Record<string, [Key, Key, Key[]]> = {
 };
 /* The fault codes that stay latched until a restart: Turn off does not clear them (owner_off in breath_control_logic.c). */
 const BOOT_FAULTS = ['driver', 'owner'];
+/* Returns true for a fault code that only a restart clears. */
+export const needsRestart = (code: string | null): boolean => code !== null && BOOT_FAULTS.includes(code);
 /* Returns the recovery sentence of a fault code: a restart for a fault that lasts for the boot, else Turn off. */
-export const faultFix = (code: string): string => t(BOOT_FAULTS.includes(code) ? 'hx_fix_restart' : 'hx_fix_off');
+export const faultFix = (code: string): string => t(needsRestart(code) ? 'hx_fix_restart' : 'hx_fix_off');
+
+/* The boot that accepted a restart from FaultRestart, or null while none runs. It lives in the module, so a page change does not
+ * offer the restart again while the device goes down. */
+const restarting = signal<number | null>(null);
+/* True when the device stopped answering after it accepted the restart. */
+let wentDown = false;
+/* The restart ended when the device answers again after it went down, or when it reports another boot. */
+effect(() => {
+  /* from: the boot that restarts; up: the device answers; boot: the reported boot. */
+  const from = restarting.value, up = reach.value, boot = heaterState.value?.heater.boot_id;
+  if (from === null) wentDown = false;
+  else if (!up) wentDown = true;
+  else if (wentDown || (boot !== undefined && boot !== from)) restarting.value = null;
+});
+
+/* The Restart button of a fault that only a restart clears, with its status line, or nothing for every other fault. It asks first
+ * and sends one restart command, and it changes no mode: the device restarts in the same mode. After the answer it checks the newest
+ * state, and it sends nothing when the connection, an update, the boot, or the fault changed while the question was open. */
+export function FaultRestart(): JSX.Element | null {
+  /* err: the command error; busy: true from the press to the answer; alive: false after the button unmounted. */
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  /* h: the heater snapshot. */
+  const h = heaterState.value?.heater;
+  if (!h || !needsRestart(h.fault.code)) return null;
+  /* Returns the identity of the fault that a restart may clear now, or null while no restart is allowed. */
+  const target = (): string | null => {
+    /* n: the newest heater snapshot. */
+    const n = heaterState.peek()?.heater;
+    return n && reach.peek() && !otaRun.peek() && n.op !== 'update' && restarting.peek() === null && needsRestart(n.fault.code)
+      ? JSON.stringify([n.boot_id, n.fault.code, n.fault.seq]) : null;
+  };
+  /* Asks and restarts. */
+  const press = async (): Promise<void> => {
+    /* key: the fault at the press. */
+    const key = target();
+    if (lock.current || key === null) return;
+    lock.current = true;
+    setBusy(true);
+    setErr('');
+    try {
+      if (!await confirmRestart()) return;
+      if (!alive.current || target() !== key) {
+        toast(t('hx_restart_moved'));
+        return;
+      }
+      /* boot: the boot that restarts, read before the command, because the new boot can report before the answer arrives. */
+      const boot = heaterState.peek()!.heater.boot_id;
+      await cmd('restart');
+      if (heaterState.peek()?.heater.boot_id === boot) restarting.value = boot;
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button class="btn sm" type="button" disabled={busy || restarting.value !== null || !reach.value || otaRun.value || h.op === 'update'} onClick={() => void press()}>
+        <Icon i={rotateCcw} /><span>{t('restart')}</span>
+      </button>
+      <span class={`msg${err ? ' bad' : ''}`} role="status">{restarting.value !== null ? t('cf_restart_done') : err}</span>
+    </>
+  );
+}
 /* Returns the title of a fault code; an unknown code shows the code itself. */
 export const faultTitle = (code: string): string => (FAULTS[code] ? t(FAULTS[code][0]) : code);
 
@@ -64,9 +145,9 @@ export function faultSeen(F: { seq: number | null }, hist: FaultHistory | null):
   return e ? t('hx_seen', F.seq ?? 0, fmtDur(e.up_s)) : t('hx_seen_n', F.seq ?? 0);
 }
 
-/* The Printer data row: how this device gets printer data (UI contract 8.3), with the source revision of a followed device and a
- * Change link to the Printer page. */
-export function PrinterDataRow({ S, cls }: { S: HeaterState; cls?: string }): JSX.Element {
+/* The Printer data row: how this device gets printer data (UI contract 8.3), with the source revision of a followed device. The
+ * Printer page shows it. */
+export function PrinterDataRow({ S }: { S: HeaterState }): JSX.Element {
   /* P: the printer state; C: the heater settings; bound: a printer is bound; c: the connection text. */
   const P = S.printer, C = heaterCfg.value;
   const bound = !!C && C.source === 'bambu' && !!(C.printer.serial || C.printer.ip);
@@ -74,14 +155,13 @@ export function PrinterDataRow({ S, cls }: { S: HeaterState; cls?: string }): JS
   /* rev: the revision phrase of a followed device on older firmware; current firmware is the normal state and shows nothing. */
   const rev = P.relay === 'follow' && P.relay_ip && P.relay_rev !== null && P.relay_rev < 4 ? t('hp_rev_old') : '';
   return (
-    <div class={`row ${cls ?? ''}`}>
+    <div class="row connrow">
       <Icon i={c.icon} spin={c.spin} />
       <div class="grow">
         <small>{t('hp_data_l')}</small>
         <b class={c.mono ? 'mono' : undefined}>{c.pre}{c.ip ? <a href={`http://${c.ip}/`} target="_blank" rel="noopener">{c.ip}</a> : null}{c.post}</b>
         <small>{[c.detail, rev].filter(Boolean).join(' · ')}</small>
       </div>
-      <a class="btn sm" href="#printer">{t('change')}</a>
     </div>
   );
 }

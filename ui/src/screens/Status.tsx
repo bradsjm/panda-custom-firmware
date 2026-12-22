@@ -10,7 +10,7 @@ import { lang, t } from '../i18n';
 import { bound, cfg, linkDevSection, features, logAdd, manualMode, musicMode, reach, screen, setupStep, st } from '../store';
 import { cmd, saveCfg } from '../api/http';
 import {
-  circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, palette, power, printer, radioReceiver,
+  check, circleAlert, circleCheck, clock, flame, house, layers, lightbulb, loaderCircle, lock, palette, power, printer, radioReceiver,
   refreshCw, search, thermometer, triangleAlert, wifiOff, x,
 } from '../icons';
 import { useDraft } from '../lib/draft';
@@ -43,17 +43,30 @@ effect(() => {
 /* Opens the Light data source group of Device settings: a link calls it on click before it navigates to #device. */
 const toSrc = (e: MouseEvent): void => linkDevSection(e, 'grpSrc');
 
-/* One temperature fact, or nothing when the value is unknown. */
-function Temp({ icon, label, v, tg }: { icon: string; label: string; v: number | null; tg: number | null }): JSX.Element | null {
+/* One temperature fact, or nothing when the value is unknown. live: the reading is current. Only a live reading states what the
+ * heater does: off without a target, a bar with the share of the target during heat-up, and a check within 2 °C of the target. A
+ * reading above that range shows its numbers only, because the heater cools down or overshoots. */
+function Temp({ icon, label, v, tg, live }: { icon: string; label: string; v: number | null; tg: number | null; live: boolean }): JSX.Element | null {
   if (v === null) return null;
-  /* heat: true during heat-up: the reading is more than 2 °C below a target above 0, so a bar shows the share of the target. */
-  const heat = tg !== null && tg > 0 && v < tg - 2;
+  /* r, g: the reading and the target as shown, so the state always agrees with the two numbers. */
+  const r = Math.round(v), g = tg === null ? null : Math.round(tg);
+  /* on: a live reading with a target above 0; heat: heat-up; at: at the target. */
+  const on = live && g !== null && g > 0;
+  const heat = on && r < g - 2, at = on && !heat && r <= g + 2;
   return (
     <div>
       <dt><Icon i={icon} />{label}</dt>
       <dd>
-        {Math.round(v)} °C{tg !== null ? <span>{t('target', Math.round(tg))}</span> : null}
-        {heat ? <i class="tbar" aria-hidden="true" style={{ '--p': `${Math.max(0, Math.min(100, (v * 100) / tg!))}%` }} /> : null}
+        {r} °C{g !== null ? <span>{live && g <= 0 ? t('temp_off') : t('target', g)}</span> : null}
+        {/* The line keeps its height in every state with a target, so the facts do not move. */}
+        {on
+          ? (
+            <span class="tst">
+              {heat ? <i class="tbar" aria-hidden="true" style={{ '--p': `${Math.max(0, Math.min(100, (r * 100) / g))}%` }} /> : null}
+              {at ? <><Icon i={check} />{t('temp_at')}</> : null}
+            </span>
+          )
+          : null}
       </dd>
     </div>
   );
@@ -173,6 +186,9 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   const line = P.error
     ? old + (P.print_error ? t('sub_err_code', P.print_error.toString(16).toUpperCase().padStart(8, '0')) : t('sub_err'))
     : old + (sub[ph] || '');
+  /* stale: the values are last known, because the printer link is not live (the readings can stay without a known phase) or the
+   * device does not answer. */
+  const stale = link !== 'live' || !reach.value;
   /* facts: the fact blocks markup. */
   const facts: JSX.Element[] = [];
   if (showJob && P.layer !== null) {
@@ -193,11 +209,11 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
       </div>,
     );
   }
-  if (P.nozzle !== null) facts.push(<Temp key="nozzle" icon={flame} label={t('nozzle')} v={P.nozzle} tg={P.nozzle_target} />);
-  if (P.bed !== null) facts.push(<Temp key="bed" icon={thermometer} label={t('bed')} v={P.bed} tg={P.bed_target} />);
-  /* stale: the values are last known, because the printer link is not live (the readings can stay without a known phase) or the
-   * device does not answer. */
-  const stale = link !== 'live' || !reach.value;
+  if (P.nozzle !== null) facts.push(<Temp key="nozzle" icon={flame} label={t('nozzle')} v={P.nozzle} tg={P.nozzle_target} live={!stale} />);
+  if (P.bed !== null) facts.push(<Temp key="bed" icon={thermometer} label={t('bed')} v={P.bed} tg={P.bed_target} live={!stale} />);
+  /* tone: the color of a live state that waits for the user: an error first, then a pause. A stopped print without an error and a
+   * last-known state stay neutral. */
+  const tone = stale ? undefined : P.error ? 'bad' : ph === 'paused' ? 'warn' : undefined;
   /* word: the state word. Before the first print state of a link that is not live, it names the link state, because a large Unknown
    * tells nothing; the Home Assistant source names its offline broker link as the printer row does. */
   const word = P.error ? t('ph_attention')
@@ -205,12 +221,14 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
       : src === 'ha' && link === 'offline' ? t('lh_offline') : linkWord(P, link, src === 'bambu');
   return (
     <div id="hero" class="panel hero" data-stale={stale ? '' : undefined}>
-      <p class="file">{line}</p>
-      <div class="hero-row">
-        <h2>{word}</h2>
-        {showJob && pct !== null
-          ? <p class="pct">{pct}<small>%</small></p>
-          : ph === 'finished' ? <p class="pct">100<small>%</small></p> : null}
+      <div class="stt" data-tone={tone}>
+        <p class="file">{line}</p>
+        <div class="hero-row">
+          <h2>{tone ? <Icon i={tone === 'bad' ? circleAlert : triangleAlert} /> : null}{word}</h2>
+          {showJob && pct !== null
+            ? <p class="pct">{pct}<small>%</small></p>
+            : ph === 'finished' ? <p class="pct">100<small>%</small></p> : null}
+        </div>
       </div>
       {P.warning && !P.error ? <p class="warnchip" style={{ 'margin-top': '12px' }}><Icon i={triangleAlert} />{t('warning')}</p> : null}
       {facts.length ? <dl class="facts">{facts}</dl> : null}

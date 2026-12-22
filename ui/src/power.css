@@ -23,6 +23,8 @@
 .fouts::before{content:"";position:absolute;top:0;left:calc(100% / 6);right:calc(100% / 6);height:3px;background:#2F7F95}
 .forow{display:grid;grid-template-rows:auto 1fr;justify-items:center;min-width:0}
 .forow>.fnode{width:100%;min-height:80px}
+/* On a narrow phone the armed text wraps to two lines, so the row reserves that height and does not move. */
+@media (max-width:379px){.forow>.fnode{min-height:108px}}
 /* An output node that is a switch. Off: a 1px #4A4E55 ring, so the tile reads as a control without hover; on: a 2px ring in the
    dark accent text color (5.5:1 on the node), with a bright state word. A node that refuses a press, while USB1 follows the AC
    output or a command runs, shows the not-allowed cursor. */
@@ -40,6 +42,21 @@ button.fnode[aria-checked=true] .fsw{background:var(--accent)}
 button.fnode[aria-checked=true] .fsw::after{transform:translateX(16px);background:#FFFFFF}
 button.fnode[aria-disabled=true] .fsw{opacity:.45}
 @media (prefers-reduced-motion:reduce){.fsw,.fsw::after{transition:none}}
+/* The AC output node after the first switch-off press: an amber ring and a bar that drains in the 5 s arm time (Power.tsx OFF_ARM_MS).
+   Reduced motion hides the bar. The line under the map states the load and the second press. */
+button.fnode[data-armed]{position:relative;overflow:hidden;box-shadow:inset 0 0 0 2px #F5B940}
+button.fnode[data-armed] small{color:#F5B940}
+button.fnode[data-armed]::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:#F5B940;transform-origin:left;animation:estop 5s linear forwards}
+@media (prefers-reduced-motion:reduce){button.fnode[data-armed]::after{display:none}}
+.farm{min-height:20px;margin-top:8px;font-size:13px;line-height:20px;text-align:center}
+/* A protection lockout: the AC output branch turns red, with a broken and still wire, so the map shows where the power stops. */
+.forow[data-trip] .wire{background:repeating-linear-gradient(180deg,#F87171 0 5px,transparent 5px 9px);animation:none}
+.forow[data-trip] button.fnode{position:relative;box-shadow:inset 0 0 0 2px #F87171}
+/* A lighter red than the ring, so the word keeps 4.5:1 on the hover and press fills too. */
+.forow[data-trip] small{color:#FCA5A5}
+/* The alert icon takes the corner beside the toggle, so the state word keeps the full width of a narrow tile. */
+.ftrip{position:absolute;top:8px;right:6px;display:flex}
+.ftrip .ic{width:14px;height:14px;color:#F87171}
 button.fnode:focus-visible{outline:2px solid #7AA7F5;outline-offset:2px}
 @media (hover:hover){button.fnode:not([aria-disabled=true]):hover{background:#34383E}}
 button.fnode:not([aria-disabled=true]):active{background:#3A3E45}
@@ -59,14 +76,19 @@ button.fnode:not([aria-disabled=true]):active{background:#3A3E45}
 .cdhead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px}
 .cdnum{margin:4px 0 10px;font:600 40px/1.1 var(--face);font-variant-numeric:tabular-nums}
 .cdbox[data-dim] .cdnum{color:var(--text-3)}
+/* An idle countdown shows its duration in words of time, smaller than running digits; the parts wrap between each other only. */
+.cdnum[data-idle]{display:flex;flex-wrap:wrap;gap:0 8px;margin-bottom:0;font-size:28px}
+.cdnum[data-idle] span{white-space:nowrap}
 .cdbox[data-warn] .cdnum{color:var(--warn-text)}
-/* The load bar against the lowest configured limit: a well track, a --text fill, --warn from 80%, --bad from 100%, and a tick at
-   the limit, which sits at 80% of the bar (loadLevel in lib/power.ts). The hint under it states the values. */
+/* The load bar against the lowest configured limit: a well track, a --text fill, --warn-text from 80% (--warn is under 3:1 on the
+   light well), --bad from 100%, and a tick at the limit, which is the right end (loadLevel in lib/power.ts). The line under it
+   states the load at the left and the limit under its tick. */
 .pload{position:relative;height:8px;margin:4px 0 6px;border-radius:var(--r-sm);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
 .pload span{display:block;height:100%;width:var(--p);border-radius:var(--r-sm);background:var(--text)}
-.pload span[data-tone=warn]{background:var(--warn)}
+.pload span[data-tone=warn]{background:var(--warn-text)}
 .pload span[data-tone=bad]{background:var(--bad)}
-.pload i{position:absolute;top:-3px;bottom:-3px;left:80%;width:2px;background:var(--text)}
+.pload i{position:absolute;top:-3px;bottom:-3px;right:0;width:2px;background:var(--text)}
+.ploadv{display:flex;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums}
 /* The protection scale (Protection.tsx), 0 W to scaleTop: the live power as a --data fill on a well, each enabled limit as a tick
    with its label over the bar (overpower --bad, sustained load --warn), and the peak as a --text-3 tick with its label under the
    bar. A label near either end aligns to that end (e0, e1), so it stays inside the panel. The line under the scale states the

@@ -19,7 +19,7 @@ import { Msg, NumField } from './Protection';
 import { SaveLine } from './SaveLine';
 import { Section } from './Section';
 import { toast } from './Toast';
-import { clsLabel, faultFix, faultSeen, faultTitle, fmtC, modeName } from './HeaterBits';
+import { clsLabel, faultFix, faultSeen, FaultRestart, faultTitle, fmtC, modeName } from './HeaterBits';
 
 /* One numeric settings field: member, range, fraction, label and hint keys. */
 type Fld = [keyof HeaterCfg, number, number, boolean, string, string];
@@ -166,11 +166,11 @@ export function HeaterDeviceSettings({ open, onToggle, onPending }: {
           </SaveLine>
         </div>
       </Section>
-      <Section id="grpHFil" icon={hourglass} title={t('hf_title')} value={h.filter.due ? t('hf_due_s') : h.filter.used_h === null ? t('hf_unknown') : t('hf_used_v', h.filter.used_h.toFixed(1))} open={open.has('grpHFil')} onToggle={onToggle}>
+      <Section id="grpHFil" icon={hourglass} title={t('hf_title')} value={h.filter.due ? t('hf_due_s') : h.filter.left_h === null ? t('hf_unknown') : t('hf_left_v', h.filter.left_h.toFixed(0), h.filter.life_h)} open={open.has('grpHFil')} onToggle={onToggle}>
         <div class="panel">
           <NumForm id="hfil" flds={FIL} C={H} onPending={p => onPending('grpHFil', p)} />
           <div class="row">
-            <div class="grow">{h.filter.used_h === null ? t('hf_unknown') : t('hf_left_v', (h.filter.left_h ?? 0).toFixed(1), H.filter_life_h)}</div>
+            <div class="grow">{h.filter.used_h === null ? t('hf_unknown') : t('hf_left_v', (h.filter.left_h ?? 0).toFixed(1), h.filter.life_h)}</div>
             <button class="btn sm" type="button" aria-disabled={noReset ? 'true' : undefined} onClick={() => void fReset()}><Icon i={rotateCcw} /><span>{t('hf_reset')}</span></button>
           </div>
           {reach.value && (h.heater_on || h.blower_on) ? <p class="hint" style={{ padding: '0 16px 12px' }}>{t('hf_reset_off_h')}</p> : null}
@@ -197,13 +197,14 @@ export function HeaterDeviceSettings({ open, onToggle, onPending }: {
               <div class="btns">
                 <button class="btn danger" type="button" aria-disabled={h.mode === 'off' || R.busy.off ? 'true' : undefined}
                   onClick={() => { if (h.mode !== 'off' && !R.busy.off) void R.run('off', 'heater_enable', { on: false }); }}>{t('hx_turn_off')}</button>
+                <FaultRestart />
                 <a class="btn sm" href="#heater">{t('hx_go_heater')}</a>
               </div>
               <Msg l={R.line.off} />
             </div>
           )
           : null}
-        <h3 class="lbl" style={{ margin: '0 0 8px' }}>{t('hx_hist_t')}</h3>
+        <h4 class="lbl" style={{ margin: '0 0 8px' }}>{t('hx_hist_t')}</h4>
         <div class="panel">
           {hist === 'fail'
             ? <div class="btns"><span class="msg bad">{t('hx_load_fail')}</span><button class="btn sm" type="button" onClick={loadHist}>{t('retry')}</button></div>
