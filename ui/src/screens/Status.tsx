@@ -257,6 +257,8 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
   /* stale: the values are last known, because the printer link is not live (the readings can stay without a known phase) or the
    * device does not answer. */
   const stale = link !== 'live' || !reach.value;
+  /* past: the last-known prefix of a printer code that is not current. */
+  const past = stale ? t('last_known') + ' · ' : '';
   /* facts: the fact blocks markup. */
   const facts: JSX.Element[] = [];
   if (showJob && P.layer !== null) {
@@ -299,11 +301,11 @@ function Hero({ src, link }: { src: Source; link: Link }): JSX.Element {
         </div>
       </div>
       {P.error && P.print_error
-        ? <CodeRow id="errCode" label={t('err_code')} code={P.print_error.toString(16).toUpperCase().padStart(8, '0')} copyLabel={t('copy_err')} />
+        ? <CodeRow id="errCode" label={past + t('err_code')} code={P.print_error.toString(16).toUpperCase().padStart(8, '0')} copyLabel={t('copy_err')} />
         : null}
       {/* A warning beside an error shows only with its code: the error line already points to the printer screen. */}
       {P.warning && (!P.error || P.warning_code) ? <p class="warnchip"><Icon i={triangleAlert} />{t('warning')}</p> : null}
-      {P.warning && P.warning_code ? <CodeRow id="hmsCode" label={t('hms_code')} code={P.warning_code} copyLabel={t('copy_hms')} /> : null}
+      {P.warning && P.warning_code ? <CodeRow id="hmsCode" label={past + t('hms_code')} code={P.warning_code} copyLabel={t('copy_hms')} /> : null}
       {facts.length ? <dl class="facts">{facts}</dl> : null}
       <HeroPower />
     </div>

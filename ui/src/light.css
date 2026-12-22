@@ -41,6 +41,9 @@
 .console>.outrow{display:flex;align-items:center;gap:12px;min-height:44px;margin:0;padding:10px 20px;border-radius:0;border-bottom:1px solid var(--line);color:var(--text-2);font-size:14px}
 .outrow>.ic{flex:none;color:var(--text-3)}
 .outrow b{display:block;color:var(--text)}
+/* A row that the device no longer confirms dims like the stage and the readout beside it. */
+.outrow[data-stale],.outrow[data-stale] .pinpill{color:var(--text-3)}
+.outrow[data-stale] b{color:var(--text-2)}
 .outrow .pinpill{margin:0;font-size:13px;white-space:normal}
 /* The large ring of the Status console with the print progress as an outer arc that starts at the top. */
 .ringbig{position:relative;display:grid;place-items:center;width:184px;height:184px}
@@ -317,6 +320,7 @@ input[type=color]{width:44px;height:44px;border:1px solid var(--line-strong);bor
 .coderow>div{flex:1;min-width:0}
 .coderow small{display:block;font-size:13px;color:var(--text-3)}
 .coderow code{font:600 18px/1.35 var(--mono);overflow-wrap:anywhere}
+.hero[data-stale] .coderow code{color:var(--text-3)}
 .coderow .iconbtn{flex:none}
 /* On the narrowest phones a full HMS code still fits one line. */
 @media (max-width:359px){.coderow{gap:4px}.coderow .iconbtn{margin-right:-8px}}
