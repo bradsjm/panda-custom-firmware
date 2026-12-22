@@ -33,6 +33,10 @@ typedef struct {
     float nozzle_target; /**< Nozzle target temperature in deg C, or NAN when unknown. */
     float bed;           /**< Bed temperature in deg C, or NAN when unknown. */
     float bed_target;    /**< Bed target temperature in deg C, or NAN when unknown. */
+    bool ring;           /**< True when the frame is a ring, false for a bar. Used only by theme and dual-heat effects. */
+    pd_state_id_t state; /**< Light state of this frame. Used only by theme and logo effects. */
+    pd_fx_t theme;       /**< Palette theme for PD_FX_MATCH_THEME; one of the four theme effects. */
+    uint32_t elapsed_ms; /**< Saturated milliseconds since entering state, for the finished one-shot. */
 } pd_fx_params_t;
 
 /** Cold point of the nozzle in deg C: a target at or below it counts as heater off. */
@@ -75,8 +79,12 @@ void pd_fx_clock_break(pd_fx_clock_t *clock);
 uint32_t pd_fx_clock_tick(pd_fx_clock_t *clock, uint32_t time_ms, pd_fx_t fx, uint8_t speed);
 
 /**
- * Renders one profile. A fill profile draws the job progress when the progress is known, except for
- * the two temperature effects, which ignore fill.
+ * Renders one profile. Old effects use only time_ms, progress, and the temperatures; they never read
+ * ring, state, theme, or elapsed_ms. Theme effects read ring and state, use the profile fill flag for
+ * their own progress mask, and render via the same time scale at every speed. PD_FX_DUAL_HEAT reads
+ * the heater inputs and ring. PD_FX_MATCH_THEME reads state and theme; PD_FX_SWEEP and
+ * PD_FX_REVEAL use the profile color. A fill profile draws the job progress when the progress is
+ * known, except for the new effects and the two temperature effects, which ignore the generic fill.
  */
 void pd_fx_render(pd_fx_frame_t *out, const pd_profile_t *profile, const pd_fx_params_t *params);
 
