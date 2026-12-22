@@ -292,8 +292,32 @@ static void merge_float(jparse_ctx_t *j, const char *name, float *dst, bool *chg
     }
 }
 
-/** Reads the hms array and sets the HMS flags. A missing or non-array member keeps the flags. */
-static void merge_hms(jparse_ctx_t *j, pd_bp_state_t *w)
+/** Sets the HMS identifier of the live warning. Without one, both words are zero. */
+static void set_warning_code(pd_printer_snapshot_t *s, bool valid, uint32_t attr, uint32_t code, bool *chg)
+{
+    if (!valid) {
+        attr = 0;
+        code = 0;
+    }
+    if (s->warning_code_valid != valid || s->warning_attr != attr || s->warning_code != code) {
+        s->warning_code_valid = valid;
+        s->warning_attr = attr;
+        s->warning_code = code;
+        *chg = true;
+    }
+}
+
+/** Returns true when d is a whole number in the uint32 range. */
+static bool is_u32(double d)
+{
+    return d >= 0 && d <= 4294967295.0 && d == floor(d);
+}
+
+/**
+ * Reads the hms array and sets the HMS flags and the identifier of the first warning that has both words. A
+ * missing or non-array member keeps all of them.
+ */
+static void merge_hms(jparse_ctx_t *j, pd_bp_state_t *w, bool *chg)
 {
     /* Element count of the array. */
     int n = 0;
@@ -302,6 +326,9 @@ static void merge_hms(jparse_ctx_t *j, pd_bp_state_t *w)
     }
     /* New flags, built from the whole array. */
     bool err = false, warn = false;
+    /* Words of the first identified warning. Both come from one entry. */
+    bool id_valid = false;
+    uint32_t id_attr = 0, id_code = 0;
     if (n > MAX_HMS) {
         n = MAX_HMS;
     }
@@ -311,13 +338,20 @@ static void merge_hms(jparse_ctx_t *j, pd_bp_state_t *w)
         }
         /* Raw HMS code. */
         double code = 0;
-        if (get_num(j, "code", &code) == V_VALUE && code >= 0 && code <= 4294967295.0 && code == floor(code)) {
+        if (get_num(j, "code", &code) == V_VALUE && is_u32(code)) {
             /* Severity is code >> 16: 1 fatal, 2 serious, 3 common, 4 info. */
             uint32_t sev = (uint32_t)code >> 16;
             if (sev == 1 || sev == 2) {
                 err = true;
             } else if (sev != 4) {
                 warn = true;
+                /* Raw HMS attr of this entry. */
+                double attr = 0;
+                if (!id_valid && get_num(j, "attr", &attr) == V_VALUE && is_u32(attr)) {
+                    id_valid = true;
+                    id_attr = (uint32_t)attr;
+                    id_code = (uint32_t)code;
+                }
             }
         }
         json_arr_leave_object(j);
@@ -325,6 +359,7 @@ static void merge_hms(jparse_ctx_t *j, pd_bp_state_t *w)
     json_obj_leave_array(j);
     w->hms_error = err;
     w->hms_warning = warn;
+    set_warning_code(&w->snap, id_valid, id_attr, id_code, chg);
 }
 
 /** Returns true when the token is the JSON null literal. */
@@ -832,7 +867,7 @@ static bool merge_print(jparse_ctx_t *j, pd_bp_state_t *w)
         chg = true;
     }
 
-    merge_hms(j, w);
+    merge_hms(j, w, &chg);
     if (s->error != (s->print_error != 0 || w->hms_error)) {
         s->error = !s->error;
         chg = true;
@@ -993,6 +1028,7 @@ bool pd_bp_apply_ha(pd_bp_state_t *st, const pd_ha_input_t *in)
     /* The HA input has no fan, layer, total-layer, or temperature values, so those stay unknown. */
     copy_telemetry(s, in->phase, in->progress, -1, in->remaining_min, -1, -1, NAN, NAN, NAN, NAN, in->stage,
                    in->error, in->warning, 0, &chg);
+    set_warning_code(s, false, 0, 0, &chg); /* HA reports only the warning flag. */
     /* HA carries no AMS, external-spool, or chamber data: the metadata becomes unknown. */
     if (s->tray_kind != PD_TRAY_NONE) {
         s->tray_kind = PD_TRAY_NONE;
@@ -1052,6 +1088,7 @@ bool pd_bp_apply_peer(pd_bp_state_t *st, const pd_printer_snapshot_t *in, bool n
     copy_telemetry(s, in->phase, in->progress, in->fan, in->remaining_min, in->layer, in->total_layers, in->nozzle,
                    in->nozzle_target, in->bed, in->bed_target, in->stage, in->error, in->warning, in->print_error,
                    &chg);
+    set_warning_code(s, in->warning_code_valid, in->warning_attr, in->warning_code, &chg);
     /* Narrow tray fields go through a wide temporary. */
     int32_t tmp;
     /* Heater metadata of the relay packet (contract 5.3). Absent fields decode as unknown. */

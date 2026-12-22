@@ -237,6 +237,17 @@ bool pd_printer_state_json(struct cJSON *node, const pd_settings_t *s, const pd_
     state_add_string(node, "stage_text", pd_stage_text(p->stage, stage_text, sizeof(stage_text)));
     cJSON_AddBoolToObject(node, "error", p->error);
     cJSON_AddBoolToObject(node, "warning", p->warning);
+#ifdef PD_FAMILY_LIGHT
+    if (p->warning && p->warning_code_valid) {
+        char hms[20]; /**< Four groups of four hex digits, attr first, as Bambu Lab lists HMS codes. */
+        snprintf(hms, sizeof(hms), "%04X-%04X-%04X-%04X", (unsigned)(p->warning_attr >> 16),
+                 (unsigned)(p->warning_attr & 0xFFFFu), (unsigned)(p->warning_code >> 16),
+                 (unsigned)(p->warning_code & 0xFFFFu));
+        cJSON_AddStringToObject(node, "warning_code", hms);
+    } else {
+        cJSON_AddNullToObject(node, "warning_code");
+    }
+#endif
     cJSON_AddNumberToObject(node, "print_error", (double)p->print_error);
     state_add_string(node, "job", p->job);
     if (p->last_report_us <= 0) {

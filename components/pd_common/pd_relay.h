@@ -55,6 +55,12 @@
  * receiver skips it. Absent metadata decodes as unknown and never as a heat-capable class.
  */
 #define PD_RELAY_TLV_MATERIAL 20
+/**
+ * Id of the optional HMS warning identifier of a SNAPSHOT, 8 bytes: the attr word, then the code word, both
+ * little-endian uint32. The sender writes it before the RSSI field only for an identified live warning. An older
+ * receiver skips it and shows a warning without a code.
+ */
+#define PD_RELAY_TLV_WARNING_CODE 21
 /** Bit of the heater metadata flags byte that marks a present chamber temperature. */
 #define PD_RELAY_MAT_CHAMBER 0x01
 /** Bit of the heater metadata flags byte that marks a present active tray. */

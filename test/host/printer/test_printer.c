@@ -269,6 +269,65 @@ static void test_hms(void)
     CHECK(!st.snap.error);
 }
 
+/* Contract: docs/API.md printer.warning_code: the snapshot holds the attr and code words of the first warning entry
+ * that has both, never words of two entries. A new code counts as a change while the flag stays set, a report without
+ * hms keeps the pair, an empty array, Home Assistant, and a peer without a code clear it.
+ * Defect: half a code, a code mixed from two entries, a stale code after the warning changed, or a new code that never
+ * reaches the UI. No stronger test: test_hms checks the two flags only. */
+static void test_warning_code(void)
+{
+    pd_bp_state_t st;
+    bool chg = false;
+    const char *j;
+    pd_bp_reset(&st);
+    merged(&st, "hms_common.json");
+    CHECK(st.snap.warning_code_valid && st.snap.warning_attr == 0x0C000100u && st.snap.warning_code == 0x00030001u);
+    /* Another warning without a flag transition is a change. The same report again is not. */
+    j = "{\"print\":{\"hms\":[{\"attr\":0,\"code\":196610}]}}";
+    CHECK(pd_bp_merge(&st, j, strlen(j), &chg) == PD_BP_MERGED && chg);
+    CHECK(st.snap.warning_code_valid && st.snap.warning_attr == 0 && st.snap.warning_code == 196610);
+    CHECK(pd_bp_merge(&st, j, strlen(j), &chg) == PD_BP_MERGED && !chg);
+    /* A missing or non-array member keeps the pair. */
+    merged(&st, "delta_progress.json");
+    merged_json(&st, "{\"print\":{\"hms\":null}}");
+    CHECK(st.snap.warning && st.snap.warning_code == 196610);
+    /* The info and error entries give no identifier: the common entry in the middle does. */
+    merged(&st, "hms_mixed.json");
+    CHECK(st.snap.error && st.snap.warning_attr == 2 && st.snap.warning_code == 196609);
+    /* Incomplete entries set the flag; the next complete one supplies both words. */
+    merged_json(&st, "{\"print\":{\"hms\":[{\"code\":196609},{\"attr\":-1,\"code\":196610},{\"attr\":7,\"code\":196611}]}}");
+    CHECK(st.snap.warning_attr == 7 && st.snap.warning_code == 196611);
+    merged_json(&st, "{\"print\":{\"hms\":[{\"attr\":4294967296,\"code\":196609},{\"attr\":1.5,\"code\":196609}]}}");
+    CHECK(st.snap.warning && !st.snap.warning_code_valid && st.snap.warning_attr == 0 && st.snap.warning_code == 0);
+    merged_json(&st, "{\"print\":{\"hms\":[{\"attr\":4294967295,\"code\":4294967295}]}}");
+    CHECK(st.snap.warning_attr == 4294967295u && st.snap.warning_code == 4294967295u);
+    /* Of two complete warnings, the first one counts. */
+    merged_json(&st, "{\"print\":{\"hms\":[{\"attr\":8,\"code\":196609},{\"attr\":9,\"code\":196610}]}}");
+    CHECK(st.snap.warning_attr == 8 && st.snap.warning_code == 196609);
+    merged(&st, "hms_clear.json");
+    CHECK(!st.snap.warning && !st.snap.warning_code_valid && st.snap.warning_attr == 0 && st.snap.warning_code == 0);
+
+    /* A peer replaces the code, including with none, and a later report without hms does not restore the old one. */
+    merged(&st, "hms_common.json");
+    pd_printer_snapshot_t peer = st.snap;
+    peer.warning_attr = 5;
+    peer.warning_code = 6;
+    CHECK(pd_bp_apply_peer(&st, &peer, false));
+    CHECK(st.snap.warning_attr == 5 && st.snap.warning_code == 6 && st.snap.warning_code_valid);
+    peer.warning_code_valid = false;
+    CHECK(pd_bp_apply_peer(&st, &peer, false));
+    CHECK(st.snap.warning && !st.snap.warning_code_valid && st.snap.warning_code == 0);
+    pd_bp_session_start(&st, 1000000);
+    merged(&st, "delta_temps.json");
+    CHECK(st.snap.warning && !st.snap.warning_code_valid);
+
+    /* Home Assistant reports a warning without a code. */
+    merged(&st, "hms_common.json");
+    pd_ha_input_t in = {.online = true, .phase = PD_PHASE_IDLE, .progress = -1, .remaining_min = -1, .stage = -1, .warning = true};
+    CHECK(pd_bp_apply_ha(&st, &in));
+    CHECK(st.snap.warning && !st.snap.warning_code_valid && st.snap.warning_attr == 0);
+}
+
 static void test_finish_and_jobs(void)
 {
     pd_bp_state_t st;
@@ -1306,6 +1365,7 @@ int main(void)
     test_start_sequence();
     test_print_error();
     test_hms();
+    test_warning_code();
     test_finish_and_jobs();
     test_nulls_and_types();
     test_reject_ignore();

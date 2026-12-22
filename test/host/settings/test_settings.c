@@ -35,6 +35,7 @@
  * and fails when one omits it or the products disagree, so a firmware that loses the limit fails here.
  */
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "pd_settings.c"
@@ -122,7 +123,8 @@ static bool same_settings(const pd_settings_t *a, const pd_settings_t *b) {
         a->ha_discovery != b->ha_discovery || a->light.power != b->light.power || a->light.mode != b->light.mode ||
         a->light.brightness != b->light.brightness || a->light.idle_music != b->light.idle_music ||
         a->light.reverse != b->light.reverse || a->light.standby_min != b->light.standby_min ||
-        a->light.finish_hold_min != b->light.finish_hold_min || a->light.led_count != b->light.led_count ||
+        a->light.finish_hold_min != b->light.finish_hold_min ||
+        a->light.finish_until_next != b->light.finish_until_next || a->light.led_count != b->light.led_count ||
         a->light.color_order != b->light.color_order || a->light.current_ma != b->light.current_ma) {
         return false;
     }
@@ -293,6 +295,7 @@ static void rnd_settings(pd_settings_t *s, int scale) {
     s->light.reverse = rnd_bool();
     s->light.standby_min = rnd_bool() ? 0 : (uint16_t)(5 + rnd_below(236));
     s->light.finish_hold_min = (uint16_t)rnd_below(241);
+    s->light.finish_until_next = rnd_bool();
     s->light.led_count = (uint8_t)(1 + rnd_below(PD_LED_MAX));
     s->light.color_order = (pd_color_order_t)rnd_below(6);
     s->light.current_ma = (uint16_t)(100 + rnd_below(1101));
@@ -334,7 +337,7 @@ static const char *API_DEFAULTS =
 "\"printer\":{\"name\":\"\",\"serial\":\"\",\"ip\":\"\",\"access_code\":\"\",\"model\":\"\",\"auto_address\":true},"
 "\"ha\":{\"enabled\":false,\"host\":\"\",\"port\":1883,\"user\":\"\",\"password\":\"\",\"discovery\":true},"
 "\"light\":{\"power\":true,\"mode\":\"printer\",\"brightness\":50,\"reverse\":false,\"standby_min\":120,"
-"\"finish_hold_min\":15,\"led_count\":25,\"color_order\":\"GRB\",\"current_ma\":600,"
+"\"finish_hold_min\":15,\"finish_until_next\":false,\"led_count\":25,\"color_order\":\"GRB\",\"current_ma\":600,"
 "\"manual\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":100,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"music\":{\"effect\":\"pulse\",\"color\":\"#00b0ff\",\"palette\":\"fixed\",\"brightness\":100,\"speed\":50,\"sensitivity\":50},"
 "\"idle_music\":false,"
@@ -343,7 +346,7 @@ static const char *API_DEFAULTS =
 "\"preparing\":{\"effect\":\"wave\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"heating\":{\"effect\":\"thermometer\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"printing\":{\"effect\":\"static\",\"color\":\"#ffffff\",\"brightness\":80,\"speed\":50,\"fill\":true,\"speed_fan\":false,\"rest\":\"#101010\"},"
-"\"paused\":{\"effect\":\"breathing\",\"color\":\"#ffb000\",\"brightness\":70,\"speed\":40,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
+"\"paused\":{\"effect\":\"breathing\",\"color\":\"#00e5ff\",\"brightness\":70,\"speed\":40,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"finished\":{\"effect\":\"static\",\"color\":\"#00c853\",\"brightness\":80,\"speed\":50,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"},"
 "\"error\":{\"effect\":\"breathing\",\"color\":\"#ff1a1a\",\"brightness\":100,\"speed\":35,\"fill\":false,\"speed_fan\":false,\"rest\":\"#000000\"}}}}";
 
@@ -430,6 +433,8 @@ static void test_invalid_rejected(void) {
     static const char *bad[] = {
         "{\"light\":{\"brightness\":101}}", "{\"light\":{\"brightness\":-1}}", "{\"light\":{\"brightness\":50.5}}",
         "{\"light\":{\"brightness\":\"50\"}}", "{\"light\":{\"standby_min\":3}}", "{\"light\":{\"standby_min\":241}}",
+        "{\"light\":{\"finish_until_next\":1}}", "{\"light\":{\"finish_until_next\":\"true\"}}",
+        "{\"light\":{\"finish_until_next\":null}}", "{\"light\":{\"finish_hold_min\":30,\"finish_until_next\":0}}",
         "{\"light\":{\"finish_hold_min\":241}}", "{\"light\":{\"led_count\":0}}", "{\"light\":{\"led_count\":101}}",
         "{\"light\":{\"current_ma\":99}}", "{\"light\":{\"current_ma\":1201}}", "{\"light\":{\"color_order\":\"XYZ\"}}",
         "{\"light\":{\"mode\":\"disco\"}}", "{\"light\":{\"power\":1}}", "{\"light\":\"x\"}",
@@ -718,7 +723,7 @@ static void full_doc(char *doc, size_t cap, const char *piece) {
         "\"ap_ssid\":\"%s\",\"ap_password\":\"%s\",\"ap_ip\":\"223.255.255.254\"},"
         "\"printer\":{\"name\":\"%s\",\"serial\":\"%s\",\"ip\":\"255.255.255.255\",\"access_code\":\"%s\",\"model\":\"%s\"},"
         "\"ha\":{\"enabled\":true,\"host\":\"%s\",\"port\":65535,\"user\":\"%s\",\"password\":\"%s\"},"
-        "\"light\":{\"color_order\":\"GRB\",\"manual\":{\"effect\":\"color_cycle\",\"color\":\"#ffffff\",\"rest\":\"#ffffff\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"brightness\":100},"
+        "\"light\":{\"color_order\":\"GRB\",\"finish_hold_min\":240,\"finish_until_next\":true,\"manual\":{\"effect\":\"color_cycle\",\"color\":\"#ffffff\",\"rest\":\"#ffffff\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"brightness\":100},"
         "\"states\":{\"idle\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"preparing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
         "\"heating\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"printing\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"paused\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},"
         "\"finished\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"},\"error\":{\"effect\":\"color_cycle\",\"fill\":true,\"speed_fan\":true,\"speed\":100,\"rest\":\"#ffffff\"}}}}",
@@ -1088,36 +1093,125 @@ static void test_sparse_record(void) {
     // Start from an empty flash and the default settings.
     CHECK(pd_settings_factory_reset() == ESP_OK);
     reboot();
-    // The default settings store as the schema version alone: every member equals its default.
+    // The default settings store the version and the one default that differs from the record base: the Paused color.
     pd_settings_defaults(&defs);
     rec = serialize_record(&defs);
-    CHECK(rec != NULL && !strcmp(rec, "{\"version\":1}"));
+    CHECK(rec != NULL && !strcmp(rec, "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
     printf("default stored record: %zu bytes: %s\n", strlen(rec), rec);
     free(rec);
     // One change stores one member, with no other sections and no empty objects.
     CHECK(apply("{\"light\":{\"brightness\":51}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"brightness\":51}}"));
-    // Back to the default value: the record shrinks to the version alone again.
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"brightness\":51,\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+    // Back to the default value: the record shrinks to the default record again.
     CHECK(apply("{\"light\":{\"brightness\":50}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
     // That record loads the defaults, including the MAC-based hotspot name.
     reboot();
     pd_settings_get(&s);
     CHECK(same_settings(&s, &defs));
     // Saving an unchanged default record keeps the short text.
     CHECK(pd_settings_flush() == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
     // Nested objects keep only the changed member, and the other sections disappear.
     CHECK(apply("{\"light\":{\"states\":{\"paused\":{\"speed\":41}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(!strcmp(fake_nvs_text("psfw"),
-                  "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"speed\":41}}}}"));
+                  "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\",\"speed\":41}}}}"));
     CHECK(apply("{\"light\":{\"states\":{\"paused\":{\"speed\":40}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
     // The palette alone is enough to store the music object.
     CHECK(apply("{\"light\":{\"music\":{\"palette\":\"beat\"}}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"music\":{\"palette\":\"beat\"}}}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"music\":{\"palette\":\"beat\"},\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
     CHECK(apply("{\"light\":{\"music\":{\"palette\":\"fixed\"}}}", true, &mask, err, sizeof(err)) == ESP_OK);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
+}
+
+// Returns the live Paused color as 0xrrggbb.
+static uint32_t paused_rgb(void) {
+    pd_settings_t s;
+    pd_settings_get(&s);
+    return (uint32_t)s.light.state[PD_ST_PAUSED].color.r << 16 | (uint32_t)s.light.state[PD_ST_PAUSED].color.g << 8 |
+           s.light.state[PD_ST_PAUSED].color.b;
+}
+
+// Hue of a color in degrees, 0 to 360.
+static double hue_of(uint32_t rgb) {
+    double r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+    double hi = r > g ? (r > b ? r : b) : (g > b ? g : b), lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    double h = hi == r ? (g - b) / (hi - lo) : hi == g ? 2 + (b - r) / (hi - lo) : 4 + (r - g) / (hi - lo);
+    return h < 0 ? h * 60 + 360 : h * 60;
+}
+
+// Test justification. Contract: docs/API.md: the Paused default is cyan, and a record of older firmware, which omits
+// the former amber default, keeps amber through the load, later saves, and restarts. A fresh device, an unusable
+// record, and a lighting reset give cyan. Defect that fails the test: a load or a save that uses the new default as
+// the meaning of an omitted color, which silently recolors a saved profile, or a boot that rewrites the record. The
+// records are frozen literals. No stronger test: test_sparse_record starts from the current defaults only.
+static void test_paused_default_upgrade(void) {
+    static const uint32_t others[] = {0xffb000, 0xff1a1a, 0x00c853, 0xff00c0, 0x2870ff}; // Preparing, Error, Finished, lost link, no data.
+    char err[96]; uint32_t mask = 0; int writes; size_t i; pd_settings_t s;
+
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    reboot();
+    CHECK(paused_rgb() == 0x00e5ff);
+    for (i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+        double d = fabs(hue_of(0x00e5ff) - hue_of(others[i])); // Hue distance on the circle.
+        CHECK((d > 180 ? 360 - d : d) >= 30);
+    }
+    // An old record with a customized sibling keeps amber, and the boot does not write.
+    store_raw("{\"version\":1,\"light\":{\"states\":{\"paused\":{\"speed\":41}}}}");
+    writes = fake_nvs_writes;
+    reboot();
+    CHECK(paused_rgb() == 0xffb000 && fake_nvs_writes == writes);
+    pd_settings_get(&s);
+    CHECK(s.light.state[PD_ST_PAUSED].speed == 41 && s.light.state[PD_ST_PAUSED].brightness == 70);
+    // A later unrelated save and a restart keep it.
+    CHECK(apply("{\"light\":{\"brightness\":51}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    reboot();
+    CHECK(paused_rgb() == 0xffb000);
+    // The shortest old record means amber too.
+    store_raw("{\"version\":1}");
+    reboot();
+    CHECK(paused_rgb() == 0xffb000);
+    // A lighting reset picks cyan, and it survives the restart.
+    CHECK(pd_settings_reset_lighting() == ESP_OK);
+    CHECK(paused_rgb() == 0x00e5ff);
+    reboot();
+    CHECK(paused_rgb() == 0x00e5ff);
+    // Amber picked on this firmware survives a restart as well.
+    CHECK(apply("{\"light\":{\"states\":{\"paused\":{\"color\":\"#ffb000\"}}}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    reboot();
+    CHECK(paused_rgb() == 0xffb000);
+    // An explicit stored color wins.
+    store_raw("{\"version\":1,\"light\":{\"states\":{\"paused\":{\"color\":\"#123456\"}}}}");
+    reboot();
+    CHECK(paused_rgb() == 0x123456);
+    // A refused record falls back to the current defaults.
+    store_raw("{\"version\":1,\"light\":{\"brightness\":101}}");
+    reboot();
+    CHECK(paused_rgb() == 0x00e5ff);
+}
+
+// Test justification. Contract: docs/API.md light.finish_until_next: an older record loads it as false, a patch that
+// omits it keeps it, the minutes keep their last value beside it, and it survives a restart. Defect that fails the
+// test: a flag that the record, the patch, or the change detection drops. No stronger test: the random round trip
+// starts from complete records and never sends a patch that omits the member.
+static void test_finish_until_next(void) {
+    char err[96]; uint32_t mask = 0; pd_settings_t s;
+
+    CHECK(pd_settings_factory_reset() == ESP_OK);
+    store_raw("{\"version\":1,\"light\":{\"finish_hold_min\":30}}");
+    reboot();
+    pd_settings_get(&s);
+    CHECK(!s.light.finish_until_next && s.light.finish_hold_min == 30);
+    CHECK(apply("{\"light\":{\"finish_until_next\":true}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    CHECK(mask == PD_CHG_LIGHT);
+    CHECK(apply("{\"light\":{\"brightness\":44}}", true, &mask, err, sizeof(err)) == ESP_OK);
+    reboot();
+    pd_settings_get(&s);
+    CHECK(s.light.finish_until_next && s.light.finish_hold_min == 30 && s.light.brightness == 44);
+    CHECK(pd_settings_reset_lighting() == ESP_OK);
+    pd_settings_get(&s);
+    CHECK(!s.light.finish_until_next && s.light.finish_hold_min == 15);
 }
 
 // Test justification. Contract: pd.h "Settings" stored string lengths and the settings record limit of docs/API.md.
@@ -1192,6 +1286,7 @@ static bool mutate_oversize(pd_settings_t *cand, void *ctx, char *err, size_t er
     cand->light.reverse = true;
     cand->light.standby_min = 0;
     cand->light.finish_hold_min = 16;
+    cand->light.finish_until_next = true;
     cand->light.led_count = 40;
     cand->light.color_order = PD_ORDER_RGB;
     cand->light.current_ma = 900;
@@ -1950,7 +2045,7 @@ static void test_jetpack_logo(void) {
     // A single field reports one light change and stores only that field.
     CHECK(apply("{\"light\":{\"logo\":{\"power\":false}}}", true, &mask, err, sizeof(err)) == ESP_OK);
     CHECK(mask == PD_CHG_LIGHT);
-    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"logo\":{\"power\":false}}}"));
+    CHECK(!strcmp(fake_nvs_text("psfw"), "{\"version\":1,\"light\":{\"logo\":{\"power\":false},\"states\":{\"paused\":{\"color\":\"#00e5ff\"}}}}"));
     pd_settings_get(&s);
     CHECK(!s.light.logo.power && s.light.logo.fx == PD_FX_STATIC);
     // An unchanged patch reports nothing.
@@ -2151,6 +2246,8 @@ int main(void) {
     test_bad_stored_record();
     test_music_missing();
     test_sparse_record();
+    test_paused_default_upgrade();
+    test_finish_until_next();
     test_max_strings_record();
     test_full_record();
     test_old_record_without_new_fields();

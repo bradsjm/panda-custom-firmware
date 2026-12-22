@@ -1,1 +1,1 @@
-{"print":{"command":"push_status","msg":1,"sequence_id":"2025","gcode_state":"PAUSE","mc_percent":52,"mc_remaining_time":70,"print_error":0,"hms":[]}}
+{"print":{"command":"push_status","msg":1,"sequence_id":"2025","gcode_state":"PAUSE","mc_percent":52,"mc_remaining_time":70,"print_error":0,"hms":[{"attr":201326848,"code":196609}]}}

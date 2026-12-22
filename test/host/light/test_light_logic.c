@@ -306,6 +306,60 @@ static void test_finished_hold_new_job(void) {
     CHECK(!g_out.status.finish_hold && g_out.status.state == PD_ST_IDLE);
 }
 
+// Contract: docs/API.md light.finish_until_next: the finished light holds past the longest timed hold until the next
+// job, whatever the minutes say, and a running hold follows a settings change measured from its start. A settings
+// change alone never starts a hold. Defect: a hold that still expires, one that keeps the deadline of its start, or one
+// that appears after the fact. No stronger test: test_finished_hold keeps the settings fixed.
+static void test_hold_until_next(void) {
+    prec_reset();
+    g_cfg.light.finish_hold_min = 0;
+    g_cfg.light.finish_until_next = true;
+    start_hold();
+    run_step(20000000 + 241LL * 60000000); // One minute past the longest timed hold.
+    CHECK(g_out.status.finish_hold && g_out.status.state == PD_ST_FINISHED);
+    g_snap.phase = PD_PHASE_PREPARING;
+    g_snap.job_gen = 2;
+    run_step(20000000 + 242LL * 60000000);
+    CHECK(!g_out.status.finish_hold);
+
+    // Timed to unlimited cancels the deadline; back to timed counts from the start of the hold.
+    prec_reset();
+    start_hold();
+    g_cfg.light.finish_until_next = true;
+    run_step(140000000);
+    CHECK(g_out.status.finish_hold);
+    g_cfg.light.finish_until_next = false;
+    g_cfg.light.finish_hold_min = 3;
+    run_step(199999999);
+    CHECK(g_out.status.finish_hold);
+    run_step(200000000);
+    CHECK(!g_out.status.finish_hold);
+
+    // Zero minutes ends a running hold at once, and turning the option on later starts none.
+    prec_reset();
+    start_hold();
+    g_cfg.light.finish_hold_min = 0;
+    run_step(21000000);
+    CHECK(!g_out.status.finish_hold);
+    g_cfg.light.finish_until_next = true;
+    run_step(22000000);
+    CHECK(!g_out.status.finish_hold);
+
+    // A live error and leaving printer mode still end an unlimited hold.
+    prec_reset();
+    g_cfg.light.finish_until_next = true;
+    start_hold();
+    g_snap.error = true;
+    run_step(30000000);
+    CHECK(!g_out.status.finish_hold);
+    prec_reset();
+    g_cfg.light.finish_until_next = true;
+    start_hold();
+    g_cfg.light.mode = PD_MODE_MANUAL;
+    run_step(30000000);
+    CHECK(!g_out.status.finish_hold);
+}
+
 static void test_standby(void) {
     prec_reset();
     g_cfg.light.standby_min = 1;
@@ -514,6 +568,8 @@ int main(void) {
     printf("ok   finished hold (%d checks)\n", g_checks);
     test_finished_hold_new_job();
     printf("ok   finished hold new job (%d checks)\n", g_checks);
+    test_hold_until_next();
+    printf("ok   hold until next (%d checks)\n", g_checks);
     test_standby();
     printf("ok   standby (%d checks)\n", g_checks);
     test_crossfade_source();

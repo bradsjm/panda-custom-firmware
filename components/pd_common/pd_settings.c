@@ -5,8 +5,9 @@
 /**
  * Persistent settings: one JSON record in NVS namespace "psfw", key "cfg".
  * Owner: core. Contract: pd.h "Settings". Wire shape: docs/API.md "Settings document".
- * The stored record keeps only "version" and the fields that differ from pd_settings_defaults(),
- * and it omits empty objects; the load path starts from the defaults and applies it as a patch.
+ * The stored record keeps only "version" and the fields that differ from the record base, and it omits
+ * empty objects; the load path starts from the same base and applies it as a patch. The base is
+ * pd_settings_defaults(), on the light family with pd_ext_settings_record_base() applied.
  *
  * Locking: s_wr serializes writers and is held across validation and the flash write. s_lock
  * guards only the in-memory record and is held for a struct copy. pd_settings_changed() is
@@ -329,7 +330,8 @@ static void prune_defaults(cJSON *node, const cJSON *defs)
 
 /**
  * Builds the NVS record tree: the schema version plus every member that differs from
- * pd_settings_defaults(). The defaults are the same base that the load path starts from, so the
+ * the record base: pd_settings_defaults(), with the light family overrides of
+ * pd_ext_settings_record_base(). The load path starts from the same base, so the
  * MAC-based hotspot SSID and every other fixed default are absent from the record.
  */
 static cJSON *record_tree(const pd_settings_t *s)
@@ -338,6 +340,9 @@ static cJSON *record_tree(const pd_settings_t *s)
     cJSON *base; /* Default settings document. */
 
     pd_settings_defaults(&s_defs);
+#ifdef PD_FAMILY_LIGHT
+    pd_ext_settings_record_base(&s_defs); /* A record omits only values that equal its base. */
+#endif
     root = settings_tree(s, true);
     base = settings_tree(&s_defs, true);
     if (root == NULL || base == NULL) {
@@ -621,6 +626,9 @@ esp_err_t pd_settings_init(void)
         nvs_close(h);
     }
     if (root != NULL) {
+#ifdef PD_FAMILY_LIGHT
+        pd_ext_settings_record_base(&s_cand); /* The members that the record omits have the base values. */
+#endif
         if (!patch_settings(&s_cand, root, &s_cur, msg, sizeof(msg), true)) {
             ESP_LOGE(TAG, "stored settings are invalid (%s), using defaults", msg);
             pd_settings_defaults(&s_cand);

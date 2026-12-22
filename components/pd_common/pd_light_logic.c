@@ -186,6 +186,10 @@ static void update_hold(pd_light_model_t *m, const pd_settings_t *cfg, const pd_
     /* True while the printer reports an active job. */
     bool active = snap->phase == PD_PHASE_PREPARING || snap->phase == PD_PHASE_PRINTING ||
                   snap->phase == PD_PHASE_PAUSED;
+    /* Hold length of the current settings in microseconds. A running hold follows a settings change. */
+    int64_t limit_us = (int64_t)cfg->light.finish_hold_min * 60000000LL;
+    /* True when the hold has no time limit, whatever finish_hold_min says. */
+    bool unlimited = cfg->light.finish_until_next;
 
     /* Music and manual modes have no finished hold. */
     if (cfg->light.mode != PD_MODE_PRINTER) {
@@ -199,19 +203,20 @@ static void update_hold(pd_light_model_t *m, const pd_settings_t *cfg, const pd_
         m->hold = false;
     }
 
-    /* An error, a new job, or the deadline ends the hold. */
-    if (m->hold && (live_error(snap) || snap->job_gen != m->hold_gen || now_us >= m->hold_end_us)) {
+    /* An error, a new job, or the time limit ends the hold. */
+    if (m->hold && (live_error(snap) || snap->job_gen != m->hold_gen ||
+                    (!unlimited && now_us - m->hold_start_us >= limit_us))) {
         m->hold = false;
     }
 
     /* A hold starts only on the change to finished after the same job was seen active. */
-    if (cfg->light.mode == PD_MODE_PRINTER && !m->hold && cfg->light.finish_hold_min > 0 &&
+    if (cfg->light.mode == PD_MODE_PRINTER && !m->hold && (unlimited || limit_us > 0) &&
         m->prev_phase != PD_PHASE_FINISHED &&
         snap->phase == PD_PHASE_FINISHED && m->active_seen && snap->job_gen == m->active_gen &&
         !live_error(snap)) {
         m->hold = true;
         m->hold_gen = snap->job_gen;
-        m->hold_end_us = now_us + (int64_t)cfg->light.finish_hold_min * 60 * 1000000;
+        m->hold_start_us = now_us;
     }
     m->prev_phase = snap->phase;
 }

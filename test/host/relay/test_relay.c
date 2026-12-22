@@ -1584,6 +1584,68 @@ static void test_material_tlv(void)
     CHECK(!pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
 }
 
+/* Contract: docs/API.md field 21: a SNAPSHOT with an identified live warning carries attr then code, little-endian,
+ * directly before RSSI, for every sender revision, and the largest packet stays inside the cap. A packet without the
+ * field, or with it but without the warning flag, decodes without a code. A wrong length or a second field rejects it.
+ * Defect caught: swapped words or bytes, a field outside its place, a buffer check that ignores it, or a code without
+ * a warning. No stronger test exists: test_codec sends a warning without a code. */
+static void test_warning_code_tlv(void)
+{
+    static const uint8_t want[10] = {21, 8, 0x00, 0x01, 0x00, 0x0C, 0x01, 0x00, 0x03, 0x00}; /* 0C00-0100-0003-0001. */
+    const int64_t now = 200000000LL;
+    uint8_t pkt[PD_RELAY_MAX_PKT], bad[PD_RELAY_MAX_PKT + 16];
+    pd_relay_rank_t self = {.rev = PD_RELAY_PROTO_REV, .rssi = -60};
+    pd_printer_snapshot_t s, out;
+    uint32_t gen = 0;
+    memcpy(self.mac, MAC_A, sizeof(self.mac));
+    memset(&s, 0, sizeof s);
+    s.link = PD_LINK_LIVE;
+    s.phase = PD_PHASE_PRINTING;
+    memset(s.job, 'j', sizeof(s.job) - 1);
+    memset(s.material, 'm', sizeof(s.material) - 1);
+    s.tray_kind = PD_TRAY_EXT;
+    s.external_spool = true;
+    s.warning = true;
+    s.warning_code_valid = true;
+    s.warning_attr = 0x0C000100u;
+    s.warning_code = 0x00030001u;
+    s.last_report_us = now;
+
+    /* The largest packet: 37 header, 82 fixed, 63 job, 39 material, and 10 warning bytes. */
+    size_t len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now);
+    CHECK(len == 231);
+    CHECK(pd_relay_encode(bad, 230, PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now) == 0);
+    size_t at = find_tlv(pkt, len, 21);
+    CHECK(at != 0 && memcmp(pkt + at, want, sizeof want) == 0 && pkt[at + 10] == 18);
+    CHECK(pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
+    CHECK(out.warning && out.warning_code_valid && out.warning_attr == 0x0C000100u && out.warning_code == 0x00030001u);
+    CHECK(strlen(out.job) == 63 && strlen(out.material) == 23);
+
+    /* The field without the warning flag. */
+    memcpy(bad, pkt, len);
+    bad[find_tlv(pkt, len, 13) + 2] = 0;
+    CHECK(pd_relay_decode_snapshot(bad, len, now, &out, &gen));
+    CHECK(!out.warning && !out.warning_code_valid && out.warning_attr == 0 && out.warning_code == 0);
+    /* A second field, then a field one byte short. */
+    memcpy(bad, pkt, at + 10);
+    memcpy(bad + at + 10, pkt + at, len - at);
+    CHECK(!pd_relay_decode_snapshot(bad, len + 10, now, &out, &gen));
+    memcpy(bad, pkt, at + 9);
+    bad[at + 1] = 7;
+    memcpy(bad + at + 9, pkt + at + 10, len - at - 10);
+    CHECK(!pd_relay_decode_snapshot(bad, len - 1, now, &out, &gen));
+
+    /* No field without an identifier or without the warning. */
+    s.warning_code_valid = false;
+    len = pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now);
+    CHECK(len == 221 && find_tlv(pkt, len, 21) == 0);
+    CHECK(pd_relay_decode_snapshot(pkt, len, now, &out, &gen));
+    CHECK(out.warning && !out.warning_code_valid);
+    s.warning_code_valid = true;
+    s.warning = false;
+    CHECK(pd_relay_encode(pkt, sizeof(pkt), PD_RELAY_T_SNAPSHOT, SERIAL_A, &self, &s, NULL, now) == 221);
+}
+
 /* Contract: a fresh field age above the 16-bit range encodes as 65534, because 0xFFFF marks a field that is not
  * fresh; after decode, only a fresh field takes the transport age, and a MISSING field keeps age 0.
  * Defect caught: a cast that wraps 70000 to 4464 or to the 0xFFFF marker, or a decode that adds the report age to a
@@ -1623,6 +1685,7 @@ int main(void)
 {
     test_codec();
     test_material_tlv();
+    test_warning_code_tlv();
     test_field_age_range();
     test_codec_rejects();
     test_codec_rssi();

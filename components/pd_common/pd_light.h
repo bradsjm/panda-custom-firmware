@@ -168,7 +168,8 @@ typedef struct {
     bool idle_music;                  /**< Printer mode with a live link: shows the music profile in place of the idle light. The no-data lights keep precedence. Default false. */
     bool reverse;                     /**< Reverse the strip direction. */
     uint16_t standby_min;             /**< Idle minutes before standby. 0 disables. Default 120. */
-    uint16_t finish_hold_min;         /**< Finished-light hold in minutes. Default 15. */
+    uint16_t finish_hold_min;         /**< Finished-light hold in minutes. Default 15. Ignored while finish_until_next is set. */
+    bool finish_until_next;           /**< The finished light holds until the next job, without a time limit. Default false. */
     uint8_t led_count;                /**< LED count 1..PD_LED_MAX. Default 25. */
     pd_color_order_t color_order;     /**< LED channel order. Default GRB. */
     uint16_t current_ma;              /**< LED current budget, 100..1200 mA. Default 600. */

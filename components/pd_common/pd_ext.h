@@ -86,6 +86,12 @@ const pd_ext_change_group_t *pd_ext_change_groups(size_t *count);
 /** Fixes extension settings that the rules refuse, as the load path needs. Returns true when s changed. */
 bool pd_ext_settings_migrate(pd_settings_t *s);
 #ifdef PD_FAMILY_LIGHT
+/**
+ * Sets the values that a stored record means when it omits them, where they differ from the defaults. The core
+ * applies it over the defaults before it loads a stored record and before it prunes a new one, so a changed default
+ * never changes a stored profile.
+ */
+void pd_ext_settings_record_base(pd_settings_t *s);
 /** Resets the extension settings of s to defaults, as the lighting reset needs. */
 void pd_ext_settings_reset(pd_settings_t *s);
 #endif

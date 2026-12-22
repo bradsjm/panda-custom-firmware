@@ -43,7 +43,7 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
   "printer": { "name": "", "serial": "", "ip": "", "access_code": "", "model": "", "auto_address": true },
   "light": {
     "power": true, "mode": "printer", "brightness": 50, "reverse": false,
-    "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
+    "standby_min": 120, "finish_hold_min": 15, "finish_until_next": false, "led_count": 25, "color_order": "GRB", "current_ma": 600,
     "manual": { "effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
     "music":  { "effect": "pulse", "color": "#00b0ff", "palette": "fixed", "brightness": 100, "speed": 50, "sensitivity": 50 },
     "idle_music": false,
@@ -52,7 +52,7 @@ An empty string or absent value for `password`, `ap_password`, `access_code`, or
       "preparing": { "effect": "wave",      "color": "#ffb000", "brightness": 70,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
       "heating":   { "effect": "thermometer", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
       "printing":  { "effect": "static",    "color": "#ffffff", "brightness": 80,  "speed": 50, "speed_fan": false, "fill": true,  "rest": "#101010" },
-      "paused":    { "effect": "breathing", "color": "#ffb000", "brightness": 70,  "speed": 40, "speed_fan": false, "fill": false, "rest": "#000000" },
+      "paused":    { "effect": "breathing", "color": "#00e5ff", "brightness": 70,  "speed": 40, "speed_fan": false, "fill": false, "rest": "#000000" },
       "finished":  { "effect": "static",    "color": "#00c853", "brightness": 80,  "speed": 50, "speed_fan": false, "fill": false, "rest": "#000000" },
       "error":     { "effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "speed_fan": false, "fill": false, "rest": "#000000" }
     }
@@ -112,12 +112,23 @@ Values and ranges:
 | `light.logo.brightness` | 0..100 |
 | `light.logo.speed` | 1..100 |
 | `light.standby_min` | 0 (off) or 5..240 |
-| `light.finish_hold_min` | 0..240 |
+| `light.finish_hold_min` | 0..240. Minutes of the finished light after a print. No effect while `light.finish_until_next` is `true`. |
+| `light.finish_until_next` | `true`, `false` (default). True: the finished light shows until the next print. `finish_hold_min` keeps its value. |
 | `light.led_count` | 1..100 |
 | `light.color_order` | `GRB`, `RGB`, `BRG`, `RBG`, `GBR`, `BGR` |
 | `light.current_ma` | 100..1200. On `jetpack_v2`, one budget covers the ring and the logo. One scale factor applies to both strings. |
 | `printer.ip`, `wifi.ap_ip` | dotted IPv4 or empty |
 | `ha.port` | 1..65535 |
+
+Finished hold: it starts when a job that the device saw active changes to `finished`, in printer mode, if `finish_until_next`
+is `true` or `finish_hold_min` is above 0. The time limit counts from that start. A settings change applies to a running hold at
+once, but never starts one. The next job, a live printer error, another light mode, or a restart ends it. While it runs, the
+light does not go to standby. Older firmware ignores `finish_until_next` and uses `finish_hold_min`.
+
+Paused color: the default is cyan `#00e5ff`. Older firmware had amber `#ffb000`. The stored record omits values that equal its
+base, and the base keeps amber for this color. A device that updates with an omitted Paused color thus keeps amber, and
+a new device, `lighting_reset`, and a factory reset use cyan. The UI theme Classic has the new color, so printer lights with
+the older Classic theme show as Custom, and a theme pick asks before it replaces them.
 
 Music effects: `pulse` makes the whole bar follow the sound. `level` is a level bar with a falling peak pixel.
 `beat` flashes on each beat. `bloom` is a level bar from the center to both ends. `rings` sends a ring from the
@@ -222,7 +233,7 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
     "source": "bambu", "link": "live", "phase": "printing",
     "progress": 47, "remaining_min": 83, "layer": 112, "total_layers": 240,
     "nozzle": 220.0, "nozzle_target": 220.0, "bed": 60.0, "bed_target": 60.0, "fan": 60,
-    "stage": 0, "stage_text": "", "error": false, "warning": false, "print_error": 0,
+    "stage": 0, "stage_text": "", "error": false, "warning": false, "warning_code": null, "print_error": 0,
     "job": "gridfinity_3x2.3mf", "age_s": 1, "full_wait_s": 0,
     "name": "Workshop P1S", "model": "C12", "serial": "01P00A3B1234567", "ip": "192.168.1.42",
     "relay": "direct", "relay_ip": "", "relay_rssi": null, "rssi_smooth": -52
@@ -251,9 +262,14 @@ Change group names: `device`, `wifi`, `source`, `printer`, `ha`, `light`.
   With the Bambu source, `preparing` also covers `RUNNING` at `layer_num` 0, the start G-code before layer 1.
 - `printer.nozzle`, `printer.nozzle_target`, `printer.bed`, `printer.bed_target`: °C rounded to 0.1, or `null`
   when unknown.
+- `printer.warning_code`: the HMS code of the live warning as a string, `attr` then `code` in four groups of four uppercase hex
+  digits, for example `"0C00-0100-0003-0001"`. It is the first warning of the report that has both numbers. It is `null` without a
+  warning, for a warning without both numbers, with the HA source, and while following a Panda device whose firmware does not send
+  it. Only the light family has this field.
 - `light.state`: `idle`, `preparing`, `heating`, `printing`, `paused`, `finished`, `error`. A stream, the boot check, and the printer problem light report `idle`. `heating` is a light state only. `printer.phase` stays `preparing`.
 - `light.preview`: `null` or `{"state":"error","left_s":12}`.
-- `light.stream`: `true` while a received DDP frame drives the bar, else `false`. The field is always present.
+- `light.stream`: `true` while a received DDP frame drives the bar, else `false`. It is `false` while a sender streams but the
+  power is off, or a preview, the color test, or an update shows. It does not report reception. The field is always present.
 - `cfg_seq`: a number that changes on every committed settings change and resets on restart. The UI
   refreshes settings only when it differs from the last seen value.
 - `light.mic`: `off` (not capturing), `running`, or `failed` (the codec did not start). Present only with
@@ -341,7 +357,7 @@ order. Profile brightness does not apply.
 ### Timeout
 
 A stream ends 2.5 s after the last published frame. The next packet starts a new stream and clears the stored
-pixels. `light.stream` is `true` while a published frame is younger than 2.5 s.
+pixels. `light.stream` is `true` only while such a frame drives the bar, see "State document".
 
 ### WLED setup
 
@@ -693,7 +709,7 @@ All multi-byte values are little-endian.
 |---|---|---|
 | 0 | 4 | Magic ASCII `PDSR`. |
 | 4 | 1 | Protocol major version, `1`. A packet with another major version is dropped. |
-| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. Revision `2` adds the RSSI field. Revision `3` adds field 19 to CLAIM. Revision `4` adds field 20 to SNAPSHOT. Builds in this repository send revision `4`. |
+| 5 | 1 | Protocol revision of the sender. A higher revision ranks higher. Revision `2` adds the RSSI field. Revision `3` adds field 19 to CLAIM. Revision `4` adds field 20 to SNAPSHOT. Builds in this repository send revision `4`. The optional field 21 needs no revision. |
 | 6 | 1 | Type: `1` CLAIM, `2` SNAPSHOT, `3` REQUEST_FULL. |
 | 7 | 24 | Printer serial, zero-padded. The field must contain a zero byte and must not be empty. |
 | 31 | 6 | Station MAC of the sender. |
@@ -726,6 +742,7 @@ device skips an unknown id by its length.
 | 18 | RSSI | 1 | int8, the smoothed station RSSI of the sender in dBm, `-128` when unknown. Revision 2 and later. Written just before AGE_S. |
 | 17 | AGE_S | 2 | Seconds since the last valid report, `0xFFFF` when none. Always the last field. |
 | 20 | MATERIAL | 14 + string | Heater metadata, revision 4 only, written after JOB and before RSSI: flags byte, tray kind, AMS unit and slot, chamber temperature in deci-degrees, four age fields, and the resolved material string. An older receiver skips it as an unknown id. |
+| 21 | WARNING_CODE | 8 | The HMS warning: uint32 `attr`, then uint32 `code`. Written just before RSSI, only for a live warning with both numbers. Any revision. An older receiver skips it and shows a warning without a code. |
 
 MATERIAL flag bits 0 through 3 mark the chamber, tray, material, and external spool. Bit 4 (`0x10`) marks a
 retained bed measurement: the latest report omitted the reading, but the sender confirmed it in this session.
@@ -734,7 +751,9 @@ measurement age in whole seconds minus `AGE_S`. The receiver adds `AGE_S` once. 
 as `missing` with age 0. A bed age of `0xFFFF`, an unknown `AGE_S`, or an invalid BED gives no confirmation.
 
 A device rejects the whole packet when a field runs past the end, a known fixed-length field has
-another length (RSSI included), JOB is longer than 63 bytes, LINK or PHASE is above 6, or LINK is absent.
+another length (RSSI and WARNING_CODE included), WARNING_CODE appears twice, JOB is longer than 63 bytes, LINK or PHASE is above 6, or LINK is absent.
+
+A receiver ignores field 21 when FLAGS has no warning bit.
 
 A device reads field 18 from the body of every packet type. A missing field, a field whose length is
 not 1, or the value `-128` means the RSSI is unknown. An unknown RSSI ranks below every real value.

@@ -56,7 +56,7 @@ static void light_defaults(pd_settings_t *s)
     set_profile(&s->light.state[PD_ST_PREPARING], PD_FX_WAVE, 0xffb000, 70, 50, false, 0x000000);
     set_profile(&s->light.state[PD_ST_HEATING], PD_FX_THERMOMETER, 0xffb000, 70, 50, false, 0x000000);
     set_profile(&s->light.state[PD_ST_PRINTING], PD_FX_STATIC, 0xffffff, 80, 50, true, 0x101010);
-    set_profile(&s->light.state[PD_ST_PAUSED], PD_FX_BREATHING, 0xffb000, 70, 40, false, 0x000000);
+    set_profile(&s->light.state[PD_ST_PAUSED], PD_FX_BREATHING, 0x00e5ff, 70, 40, false, 0x000000);
     set_profile(&s->light.state[PD_ST_FINISHED], PD_FX_STATIC, 0x00c853, 80, 50, false, 0x000000);
     set_profile(&s->light.state[PD_ST_ERROR], PD_FX_BREATHING, 0xff1a1a, 100, 35, false, 0x000000);
     s->light.music.fx = PD_MFX_PULSE;
@@ -78,6 +78,7 @@ static void light_defaults(pd_settings_t *s)
     s->light.reverse = false;
     s->light.standby_min = 120;
     s->light.finish_hold_min = 15;
+    s->light.finish_until_next = false;
     s->light.led_count = pd_product()->led_count_default;
     s->light.color_order = PD_ORDER_GRB;
     s->light.current_ma = 600;
@@ -89,6 +90,15 @@ void pd_ext_settings_defaults(pd_settings_t *s)
     s->printer.source = PD_SRC_BAMBU;
     s->printer.auto_address = true;
     light_defaults(s);
+}
+
+/**
+ * Sets the values that a stored record means when it omits them, where they differ from the defaults. Records of
+ * firmware with the amber Paused default omit that color, so it stays the base of every stored record.
+ */
+void pd_ext_settings_record_base(pd_settings_t *s)
+{
+    s->light.state[PD_ST_PAUSED].color = (pd_rgb_t){.r = 0xff, .g = 0xb0, .b = 0x00};
 }
 
 bool pd_ext_settings_root(const char *name)
@@ -294,6 +304,7 @@ static bool patch_light(pd_settings_t *s, const cJSON *sec, verr_t *e)
         !pd_codec_rd_u16(sec, "light.", "standby_min", PD_STANDBY_OFF_MIN, PD_STANDBY_MAX_MIN,
                          &s->light.standby_min, e) ||
         !pd_codec_rd_u16(sec, "light.", "finish_hold_min", 0, 240, &s->light.finish_hold_min, e) ||
+        !pd_codec_rd_bool(sec, "light.", "finish_until_next", &s->light.finish_until_next, e) ||
         !pd_codec_rd_u8(sec, "light.", "led_count", 1, PD_LED_MAX, &s->light.led_count, e) ||
         !pd_codec_rd_enum(sec, "light.", "color_order", s_orders, COUNT_OF(s_orders), &order, e) ||
         !pd_codec_rd_u16(sec, "light.", "current_ma", PD_CURRENT_MIN_MA, PD_CURRENT_MAX_MA,
@@ -482,6 +493,7 @@ static bool light_json(cJSON *root, const pd_settings_t *s)
          cJSON_AddBoolToObject(light, "reverse", s->light.reverse) &&
          cJSON_AddNumberToObject(light, "standby_min", s->light.standby_min) &&
          cJSON_AddNumberToObject(light, "finish_hold_min", s->light.finish_hold_min) &&
+         cJSON_AddBoolToObject(light, "finish_until_next", s->light.finish_until_next) &&
          cJSON_AddNumberToObject(light, "led_count", s->light.led_count) &&
          cJSON_AddStringToObject(light, "color_order", s_orders[s->light.color_order]) &&
          cJSON_AddNumberToObject(light, "current_ma", s->light.current_ma);
@@ -565,7 +577,8 @@ uint32_t pd_ext_settings_diff(const pd_settings_t *a, const pd_settings_t *b)
     light_same = a->light.power == b->light.power && a->light.mode == b->light.mode && a->light.brightness == b->light.brightness &&
                  a->light.idle_music == b->light.idle_music && a->light.reverse == b->light.reverse &&
                  a->light.standby_min == b->light.standby_min &&
-                 a->light.finish_hold_min == b->light.finish_hold_min && a->light.led_count == b->light.led_count &&
+                 a->light.finish_hold_min == b->light.finish_hold_min &&
+                 a->light.finish_until_next == b->light.finish_until_next && a->light.led_count == b->light.led_count &&
                  a->light.color_order == b->light.color_order && a->light.current_ma == b->light.current_ma &&
                  profile_equal(&a->light.manual, &b->light.manual) && music_equal(&a->light.music, &b->light.music) && logo_eq(a, b);
     for (st = 0; light_same && st < PD_ST_COUNT; st++) {

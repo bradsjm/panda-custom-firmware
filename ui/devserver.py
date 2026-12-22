@@ -4,7 +4,7 @@
 """Local mock of the Panda Status device API for testing the web UI in a browser.
 
 Usage: python3 ui/devserver.py [--port 8080] [--product status|jetpack|pwr|breath] [--setup] [--no-ws] [--phase printing] [--source none]
-                               [--mode music] [--stream on] [--link offline] [--relay follow]
+                               [--mode music] [--stream on] [--link offline] [--relay follow] [--warning 0C00-0100-0003-0001]
                                [--pwr-scenario tripped] [--pwr-safe-mode] [--touch-pair-after 8] [--ap-clients 0] [--manual-clock]
 
 It serves the UI bundle of the product family (run `bun run build` in ui/ first): components/pd_common/www/light/index.html.gz
@@ -68,7 +68,7 @@ T0 = time.monotonic()
 # Default light profiles from API.md.
 DEFAULT_LIGHT = {
     "power": True, "mode": "printer", "idle_music": False, "brightness": 50, "reverse": False,
-    "standby_min": 120, "finish_hold_min": 15, "led_count": 25, "color_order": "GRB", "current_ma": 600,
+    "standby_min": 120, "finish_hold_min": 15, "finish_until_next": False, "led_count": 25, "color_order": "GRB", "current_ma": 600,
     "manual": {"effect": "static", "color": "#ffffff", "brightness": 100, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
     "music": {"effect": "pulse", "palette": "fixed", "color": "#00b0ff", "brightness": 100, "speed": 50, "sensitivity": 50},
     "states": {
@@ -76,7 +76,7 @@ DEFAULT_LIGHT = {
         "preparing": {"effect": "wave", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
         "heating": {"effect": "thermometer", "color": "#ffb000", "brightness": 70, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
         "printing": {"effect": "static", "color": "#ffffff", "brightness": 80, "speed": 50, "speed_fan": False, "fill": True, "rest": "#101010"},
-        "paused": {"effect": "breathing", "color": "#ffb000", "brightness": 70, "speed": 40, "speed_fan": False, "fill": False, "rest": "#000000"},
+        "paused": {"effect": "breathing", "color": "#00e5ff", "brightness": 70, "speed": 40, "speed_fan": False, "fill": False, "rest": "#000000"},
         "finished": {"effect": "static", "color": "#00c853", "brightness": 80, "speed": 50, "speed_fan": False, "fill": False, "rest": "#000000"},
         "error": {"effect": "breathing", "color": "#ff1a1a", "brightness": 100, "speed": 35, "speed_fan": False, "fill": False, "rest": "#000000"},
     },
@@ -421,6 +421,7 @@ class Mock:
 
     follow = False  # True serves the printer data as if another Panda device relayed it.
     stream_hold = False  # True when a fake DDP sender streams to source ddp.
+    warning_hold = None  # An HMS code to report as a live warning, "" for a warning without a code, or None for no warning.
     link_hold = None  # A printer link state to report for a printer source, or None to simulate the link.
     relay_hold = None  # A sharing role to report for a bound Bambu printer, or None for direct (or follow with --follow).
 
@@ -439,6 +440,9 @@ class Mock:
         self.cleared_seq = 0  # Highest sequence removed by log_clear.
         self.preview = None  # (state, end time) or None.
         self.color_test_until = 0.0  # End time of the color test.
+        self.hold_at = None  # Start time of the running finished hold, or None.
+        self.hold_prev = ""  # Printer phase of the previous hold update.
+        self.job_seen = False  # True after an active job, which a finished hold needs.
         self.wifi = {"connected": not setup, "error": "", "join_at": 0.0, "drop_at": 0.0, "since": time.monotonic()}  # Station state.
         self.link = "live" if not setup else "off"  # Printer link.
         self.link_at = 0.0  # Time when a pending printer connect finishes.
@@ -541,8 +545,8 @@ class Mock:
                     continue
                 if g == "light" and k == "mode" and val not in MODES:
                     raise ValueError("light.mode must be one of: " + ", ".join(MODES))
-                if g == "light" and k == "idle_music" and not isinstance(val, bool):
-                    raise ValueError("light.idle_music must be true or false")
+                if g == "light" and k in ("idle_music", "finish_until_next") and not isinstance(val, bool):
+                    raise ValueError(f"light.{k} must be true or false")
                 if isinstance(self.cfg[g][k], dict) and k != "states":
                     if k == "manual":
                         check_profile(val)
@@ -682,7 +686,8 @@ class Mock:
             "bed": bed, "bed_target": bed_target,
             "fan": fan,
             "stage": 2 if phase == "preparing" else 0, "stage_text": "Bed leveling" if phase == "preparing" else "",
-            "error": phase == "failed", "warning": False, "print_error": 0,
+            "error": phase == "failed", "warning": self.warning_hold is not None,
+            "warning_code": (self.warning_hold or None) if src == "bambu" else None, "print_error": 0x0300800A if phase == "failed" else 0,
             "job": "gridfinity_3x2.3mf" if active or phase in ("preparing", "finished") else "",
             "age_s": 1 if live else None, "full_wait_s": 0,
             "name": p["name"], "model": p["model"], "serial": p["serial"], "ip": p["ip"] or ("192.168.1.42" if p["serial"] else ""),
@@ -709,12 +714,33 @@ class Mock:
             return False
         return Mock.stream_hold
 
+    def update_hold(self, pr: dict, now: float) -> None:
+        """Tracks the finished hold like the firmware: it starts on the change to finished after an active job and ends on the next
+        job, an error, another light mode, or the time limit of the current settings. A phase held by --phase finished always holds."""
+        L = self.cfg["light"]
+        phase = pr["phase"]
+        if self.fixed_phase:
+            self.hold_at = (self.hold_at or now) if phase == "finished" else None
+            return
+        until_next, limit = L["finish_until_next"], L["finish_hold_min"] * 60
+        if phase in ("preparing", "printing", "paused"):
+            self.job_seen, self.hold_at = True, None
+        elif L["mode"] != "printer" or pr["error"]:
+            self.hold_at = None
+        elif self.hold_at is not None and not until_next and now - self.hold_at >= limit:
+            self.hold_at = None
+        elif self.hold_at is None and self.hold_prev != "finished" and phase == "finished" and self.job_seen and (until_next or limit > 0):
+            self.hold_at = now
+        self.hold_prev = phase
+
     def light_state(self, pr: dict) -> str:
-        """Returns the light state like the firmware: idle with a link that is not live, heating while a preparing heater is
-        more than 5 deg C under its target, else the profile name of the printer phase."""
+        """Returns the light state like the firmware: idle with a link that is not live, finished during a finished hold, heating while
+        a preparing heater is more than 5 deg C under its target, else the profile name of the printer phase."""
         if pr["link"] != "live":
             return "idle"
-        state = {"preparing": "preparing", "printing": "printing", "paused": "paused", "finished": "finished", "failed": "error"}.get(pr["phase"], "idle")
+        if self.hold_at is not None:
+            return "finished"
+        state = {"preparing": "preparing", "printing": "printing", "paused": "paused", "failed": "error"}.get(pr["phase"], "idle")
         if state == "preparing" and (heater_heating(pr["nozzle"], pr["nozzle_target"], 40) or heater_heating(pr["bed"], pr["bed_target"], 25)):
             return "heating"
         return state
@@ -947,7 +973,8 @@ class Mock:
         now = time.monotonic()
         L = self.cfg["light"]
         w = self.cfg["wifi"]
-        light = {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": self.light_state(pr) == "finished",
+        self.update_hold(pr, now)
+        light = {"power": L["power"], "standby": False, "state": self.light_state(pr), "finish_hold": self.hold_at is not None,
                  "preview": {"state": self.preview[0], "left_s": math.ceil(self.preview[1] - now)} if self.preview else None,
                  "color_test": now < self.color_test_until, "mic": self.mic(), "stream": self.stream_on(), "frame": self.frame(pr)}  # The light part.
         if not PRODUCT["features"]["audio"]:
@@ -3102,6 +3129,7 @@ if __name__ == "__main__":
     ap.add_argument("--follow", action="store_true", help="simulate a device that gets printer data from another Panda device")
     ap.add_argument("--stream", choices=["on"], help="hold the fake DDP stream of source ddp on; without it no sender streams")
     ap.add_argument("--relay", choices=["direct", "follow", "follow_wait", "listen", "claim", "off"], help="hold the sharing role of a bound Bambu printer")
+    ap.add_argument("--warning", nargs="?", const="", help="report a live printer warning, with an HMS code such as 0C00-0100-0003-0001 or without one")
     ap.add_argument("--link", choices=["connecting", "waiting", "stale", "offline", "auth_failed"], help="hold the printer link of a printer source")
     ap.add_argument("--pwr-scenario", choices=PWR_SCENARIOS, default="normal",
                     help="power fixture of --product pwr, for example tripped, touch-lost, or touch-http")
@@ -3139,6 +3167,7 @@ if __name__ == "__main__":
         Mock.follow = ARGS.follow
         Mock.stream_hold = ARGS.stream == "on"
         Mock.link_hold = ARGS.link
+        Mock.warning_hold = ARGS.warning
         Mock.relay_hold = ARGS.relay
         MOCK = Mock(ARGS.setup, ARGS.phase, ARGS.source, ARGS.mode)
     server = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)  # The socket listens before the address is printed.

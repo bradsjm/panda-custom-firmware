@@ -648,7 +648,11 @@ static void render_once(int64_t now_us)
 
     /* The hold log moved here from the policy: the shell owns the log, the model owns the clock. */
     if (out.status.finish_hold && !s_hold_logged) {
-        ESP_LOGI(TAG, "finished hold started for %u min", (unsigned)s_cfg.light.finish_hold_min);
+        if (s_cfg.light.finish_until_next) {
+            ESP_LOGI(TAG, "finished hold started until the next job");
+        } else {
+            ESP_LOGI(TAG, "finished hold started for %u min", (unsigned)s_cfg.light.finish_hold_min);
+        }
     }
     s_hold_logged = out.status.finish_hold;
     publish_status(&out.status);

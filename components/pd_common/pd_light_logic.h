@@ -96,7 +96,7 @@ typedef struct {
     uint32_t active_gen;           /**< Job generation of the last observed active job. */
     bool hold;                     /**< True while the finished hold runs. */
     uint32_t hold_gen;             /**< Job generation of the running finished hold. */
-    int64_t hold_end_us;           /**< Monotonic time in microseconds when the finished hold ends. */
+    int64_t hold_start_us;         /**< Monotonic time in microseconds when the finished hold started. */
     uint32_t job_gen_seen;         /**< Job generation seen on the previous step. */
     uint32_t pv_gen_seen;          /**< Job generation of the previous step, cancels a preview on a new job. */
     bool pv_error_seen;            /**< True when the previous step showed a live printer error. */

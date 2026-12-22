@@ -109,6 +109,9 @@ typedef struct {
     int16_t stage;           /**< Raw stg_cur, or -1. 0 and 255 mean no special activity. */
     bool error;              /**< Live error: print_error nonzero or HMS fatal/serious. */
     bool warning;            /**< Live warning: HMS common or unknown severity. */
+    uint32_t warning_attr;   /**< HMS attr word of the first identified warning. Meaningful only with warning_code_valid. */
+    uint32_t warning_code;   /**< HMS code word of the same entry. Meaningful only with warning_code_valid. */
+    bool warning_code_valid; /**< True when the two words identify a live warning. A warning can exist without them. */
     uint32_t print_error;    /**< Raw print_error, 0 when none. */
     char job[64];            /**< Job or file name, empty when unknown. */
     uint32_t job_gen;        /**< Increments on each new job. Lets the light reset its hold. */

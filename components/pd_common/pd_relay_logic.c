@@ -17,6 +17,8 @@
 #define RSSI_TLV_LEN 3
 /** Bytes of the ELECT TLV of a CLAIM: id, length, the flags byte, and the int8 election RSSI. */
 #define ELECT_TLV_LEN 4
+/** Bytes of the WARNING_CODE TLV: id, length, the attr word, and the code word. */
+#define WARNING_TLV_LEN 10
 /** First protocol revision whose CLAIM carries the ELECT field. */
 #define ELECT_FIRST_REV 3
 /** Bytes of a SNAPSHOT body other than the job name: the fixed TLVs (RSSI included) and the two-byte JOB header. */
@@ -178,9 +180,12 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
             mat_len++;
         }
     }
+    /* An identified live warning adds its two HMS words. */
+    bool with_warn = with_snap && snap->warning && snap->warning_code_valid;
     /* Length of the packet, and the write cursor. */
     size_t need = PD_RELAY_HDR_LEN + (with_snap ? SNAP_FIXED_LEN + job_len : RSSI_TLV_LEN) +
-                  (with_elect ? ELECT_TLV_LEN : 0) + (with_meta ? 2 + MATERIAL_FIXED_LEN + mat_len : 0);
+                  (with_elect ? ELECT_TLV_LEN : 0) + (with_meta ? 2 + MATERIAL_FIXED_LEN + mat_len : 0) +
+                  (with_warn ? WARNING_TLV_LEN : 0);
     size_t o;
     if (cap < need) {
         return 0;
@@ -289,6 +294,13 @@ size_t pd_relay_encode(uint8_t *buf, size_t cap, pd_relay_type_t type, const cha
         }
         memcpy(buf + o, snap->material, mat_len);
         o += mat_len;
+    }
+    if (with_warn) {
+        buf[o++] = PD_RELAY_TLV_WARNING_CODE;
+        buf[o++] = WARNING_TLV_LEN - 2;
+        put_u32(buf + o, snap->warning_attr);
+        put_u32(buf + o + 4, snap->warning_code);
+        o += WARNING_TLV_LEN - 2;
     }
     put_tlv_u8(buf, &o, PD_RELAY_TLV_RSSI, (uint8_t)self->rssi);
     put_tlv_u16(buf, &o, 17, age);
@@ -560,6 +572,15 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
                 retained_bed = (flags & PD_RELAY_MAT_BED_RETAINED) != 0;
             }
             break;
+        case PD_RELAY_TLV_WARNING_CODE:
+            /* A second field would leave two identifiers for one warning, so the packet is malformed. */
+            if (tl != WARNING_TLV_LEN - 2 || s.warning_code_valid) {
+                return false;
+            }
+            s.warning_attr = get_u32(v);
+            s.warning_code = get_u32(v + 4);
+            s.warning_code_valid = true;
+            break;
         case PD_RELAY_TLV_RSSI:
             /* The value reaches the logic through the header; here only the length is checked. */
             if (tl != 1) {
@@ -580,6 +601,12 @@ bool pd_relay_decode_snapshot(const uint8_t *buf, size_t len, int64_t now_us, pd
     }
     if (!have_link) {
         return false;
+    }
+    if (!s.warning) {
+        /* An identifier without the warning flag names nothing. */
+        s.warning_attr = 0;
+        s.warning_code = 0;
+        s.warning_code_valid = false;
     }
     if (age_s != 0xFFFF) {
         /* Report time from the age, kept above zero so it stays a valid time. */
