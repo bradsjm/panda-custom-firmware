@@ -547,6 +547,35 @@ static void apply_ota(bool active, uint64_t now_us)
     (void)xSemaphoreGive(s_ack);
 }
 
+/** Records the boot strap test and first uncorrected estimates without sampling the hardware again. */
+static void log_boot_sensors(void)
+{
+    static const char *const classes[] = { /**< Names for the GPIO19 test results. */
+        [BREATH_STRAP_LOW] = "low", [BREATH_STRAP_HIGH] = "high",
+        [BREATH_STRAP_FLOATING] = "floating", [BREATH_STRAP_UNSTABLE] = "unstable",
+    };
+    if (s_strap.error[0]) {
+        pd_log_event(PD_LOG_WARN, "GPIO19 strap setup failed: %s", s_strap.error);
+    } else {
+        const uint8_t *up = s_strap.pull_up_levels;     /**< Boot samples with the pull-up. */
+        const uint8_t *down = s_strap.pull_down_levels; /**< Boot samples with the pull-down. */
+        _Static_assert(BREATH_STRAP_SAMPLES == 3, "Log each strap sample");
+        pd_log_event(PD_LOG_INFO, "GPIO19 strap: %s (pull-up %d%d%d, pull-down %d%d%d)", classes[s_strap.classification],
+                     up[0], up[1], up[2], down[0], down[1], down[2]);
+    }
+    unsigned i; /**< Index of the first sample from each thermistor. */
+    for (i = 0; i < BREATH_ADC_CHANNEL_COUNT; i++) {
+        const breath_ntc_sample_t *ntc = &s_inputs.ntc[i]; /**< Estimates before user offsets. */
+        const char *name = i == BREATH_ADC_ROLE_CHAMBER ? "Chamber" : "Heater"; /**< Sensor label. */
+        if (ntc->temperature_33000_ok && ntc->temperature_82000_ok) {
+            pd_log_event(PD_LOG_INFO, "%s sensor: %lu mV (33 kOhm %.1f C, 82 kOhm %.1f C)", name,
+                         (unsigned long)ntc->mv, ntc->temperature_33000_c, ntc->temperature_82000_c);
+        } else {
+            pd_log_event(PD_LOG_WARN, "%s sensor: temperature estimates unavailable", name);
+        }
+    }
+}
+
 /** Owner task: watchdog subscription, first pass, and the sample and request loop. */
 static void owner_task(void *argument)
 {
@@ -563,6 +592,7 @@ static void owner_task(void *argument)
     s_inputs.watchdog_ready = s_watchdog_ok;
     now = (uint64_t)esp_timer_get_time();
     sample_and_step(now);
+    log_boot_sensors();
     atomic_store(&s_ready, true);
     (void)xSemaphoreGive(s_ack);
     for (;;) {
