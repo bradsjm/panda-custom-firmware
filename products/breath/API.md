@@ -216,7 +216,7 @@ wrong type with 400.
 | `heater_enable` | `on`: boolean | On enables the selected mode; a latched fault keeps heat off until the Off path. Off is the Off path: heater off, lease cancelled, `enabled` false, Dry cancelled, RAM fault cleared, and `selected` kept. A driver or owner fault stays latched until reboot. |
 | `drying_start` | none | Requires Dry mode switched on and a nonzero custom time for `custom`. A repeated start while running keeps the deadlines. |
 | `drying_stop` | none | Cancels the timer and starts cooldown. |
-| `heater_sensor_map` | `element_gpio`: 0 or 1 | Assigns the element sensor. Returns 409 unless the unit is Off, both outputs and cooldown have stopped, and no update is running. Returns 503 if the save fails. |
+| `heater_sensor_map` | `element_gpio`: 0 or 1 | [Assigns the element sensor](install/INSTALL.md#set-the-thermistor-mapping). Returns 409 unless the unit is Off, both outputs and cooldown have stopped, and no update is running. Returns 503 if the save fails. |
 | `filter_reset` | none | Commits a new replacement baseline. 503 while the blower, the heater, or the postrun runs. |
 
 The removed guarded fault-clear command, and the old printer refresh and disconnect commands, return 404. The

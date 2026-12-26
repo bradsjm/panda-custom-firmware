@@ -99,6 +99,51 @@ fault latch, and keeps the selected mode. A fault is RAM only; a restart also cl
 The device also serves the native API, the stock `/ws` format, and the heater history and fault routes. The exact
 documents are in [`../API.md`](../API.md).
 
+### Set the thermistor mapping
+
+**WARNING:** Confirm which GPIO connects to the heater element thermistor before you change the mapping.
+An incorrect assignment makes the controller use the element temperature as the chamber temperature.
+The GPIO19 strap selects the reference resistor, not the sensor roles.
+See the [measurements for Blue and Red](../../../docs/hardware-breath.md#device-observations-2026-12-26).
+
+Use the [native API](../API.md#commands) with `curl` and `jq`. The web settings page has no mapping control.
+
+| `element_gpio` | Heater element | Chamber |
+|---|---|---|
+| `0` (default) | GPIO0 | GPIO1 |
+| `1` | GPIO1 | GPIO0 |
+
+1. Set `host` to the address of the intended unit. This example uses Blue.
+
+   ```bash
+   host=panda-breath-blue.iot
+   ```
+
+2. Select Off on the heater page.
+3. Wait for cooldown and any firmware update to finish.
+4. Check the current assignment and output states.
+
+   ```bash
+   curl -fsS "http://$host/api/state" | jq '.heater | {element_gpio, enabled, heater_on, blower_on, cool_left_s}'
+   ```
+
+   `enabled`, `heater_on`, and `blower_on` must all be `false`. `cool_left_s` must be `null`.
+   If the pin is already correct, stop here.
+
+5. Send the command for the confirmed element pin. For GPIO0, replace `1` with `0`.
+
+   ```bash
+   curl -fsS -H 'Content-Type: application/json' \
+     -d '{"cmd":"heater_sensor_map","element_gpio":1}' "http://$host/api/command" -w '\nHTTP %{http_code}\n'
+   ```
+
+6. Repeat step 4 to verify the new pin. HTTP 200 means complete. HTTP 202 means pending.
+   Keep the unit Off if `element_gpio` is `null` or does not match the confirmed pin.
+
+The device saves the mapping in flash before it applies the change. No restart is necessary.
+The mapping survives restarts and factory resets. Settings exports do not include it.
+Older firmware ignores the mapping and uses GPIO0 for the element.
+
 ## Update
 
 Later builds use the shared update path:
