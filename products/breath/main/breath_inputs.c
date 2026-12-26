@@ -94,15 +94,13 @@ static void strap_test(void)
             esp_rom_delay_us(BREATH_STRAP_SAMPLE_GAP_MS * 1000u);
         }
     }
-    (void)gpio_set_pull_mode((gpio_num_t)BREATH_PIN_STRAP, GPIO_FLOATING);
-    s_strap.classification = breath_strap_classify(s_strap.pull_up_levels, s_strap.pull_down_levels);
-    if (s_strap.classification == BREATH_STRAP_LOW) {
-        s_strap.have_reference = true;
-        s_strap.inferred_reference_ohm = BREATH_NTC_REF_LOW_OHM;
-    } else if (s_strap.classification == BREATH_STRAP_HIGH) {
-        s_strap.have_reference = true;
-        s_strap.inferred_reference_ohm = BREATH_NTC_REF_HIGH_OHM;
+    err = gpio_set_pull_mode((gpio_num_t)BREATH_PIN_STRAP, GPIO_FLOATING);
+    if (err != ESP_OK) {
+        snprintf(s_strap.error, sizeof(s_strap.error), "%s", esp_err_to_name(err));
+        return;
     }
+    s_strap.classification = breath_strap_classify(s_strap.pull_up_levels, s_strap.pull_down_levels);
+    s_strap.inferred_reference_ohm = breath_strap_reference_ohm(s_strap.classification);
 }
 
 /** Initializes both ADC channels and their curve-fitting calibration. */
@@ -199,7 +197,7 @@ void breath_inputs_sample(uint64_t now_us, breath_inputs_t *out)
         input->gpio = (uint8_t)i;
         input->sample_us = now_us;
         input->calibration_ok = s_cali_ok[i];
-        input->reference_ohm = s_strap.have_reference ? s_strap.inferred_reference_ohm : 0u;
+        input->reference_ohm = s_strap.inferred_reference_ohm;
         if (s_adc != NULL) {
             if (adc_oneshot_read(s_adc, k_channels[i], &raw) == ESP_OK) {
                 raw_ok = true;

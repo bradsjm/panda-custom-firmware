@@ -62,6 +62,21 @@ breath_strap_class_t breath_strap_classify(const uint8_t up[BREATH_STRAP_SAMPLES
     return BREATH_STRAP_UNSTABLE;
 }
 
+/** Maps a completed strap test to the reference shared by conversion and heat admission. */
+uint32_t breath_strap_reference_ohm(breath_strap_class_t classification)
+{
+    switch (classification) {
+    case BREATH_STRAP_LOW:
+        return BREATH_NTC_REF_LOW_OHM;
+    case BREATH_STRAP_HIGH:
+    case BREATH_STRAP_FLOATING:
+        /* Only unanimous 111/000 floats. The 33 kOhm estimate is never cooler than the 82 kOhm one. */
+        return BREATH_NTC_REF_HIGH_OHM;
+    default:
+        return 0u;
+    }
+}
+
 breath_ntc_fault_t breath_ntc_classify_raw(uint16_t raw)
 {
     if (raw > (uint16_t)BREATH_NTC_RAW_OPEN_ABOVE) {

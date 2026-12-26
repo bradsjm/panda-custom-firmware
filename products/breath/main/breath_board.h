@@ -43,7 +43,7 @@
 #define BREATH_LED_LEVEL_ON 1
 
 
-/** GPIO of the reference-resistor strap: low selects 82 kOhm, high selects 33 kOhm. */
+/** GPIO of the reference-resistor strap: low selects 82 kOhm, high or floating selects 33 kOhm. */
 #define BREATH_PIN_STRAP 19
 /** Number of samples per pull direction of the strap test. */
 #define BREATH_STRAP_SAMPLES 3
@@ -80,7 +80,7 @@
 
 /** Divider reference of a board whose strap reads low. */
 #define BREATH_NTC_REF_LOW_OHM 82000
-/** Divider reference of a board whose strap reads high. */
+/** Divider reference for a high or consistently floating strap. */
 #define BREATH_NTC_REF_HIGH_OHM 33000
 /** Raw reading above this value means an open thermistor. DragonBreath design value. */
 #define BREATH_NTC_RAW_OPEN_ABOVE 0x0FFD

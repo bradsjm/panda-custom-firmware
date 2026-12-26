@@ -396,7 +396,7 @@ static void sample_and_step(uint64_t now_us)
     in.deadline_ready = s_inputs.deadline_ready;
     in.watchdog_ready = s_inputs.watchdog_ready;
     in.driver_ok = s_inputs.driver_ok;
-    in.strap_ok = s_strap.classification == BREATH_STRAP_LOW || s_strap.classification == BREATH_STRAP_HIGH;
+    in.strap_ok = s_strap.inferred_reference_ohm != 0u;
     in.ota_active = s_inputs.ota_active;
     in.panel_pressed_mask = panel_pressed_mask(buttons);
     in.ap_blink = s_ap_on;

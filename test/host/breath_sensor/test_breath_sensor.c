@@ -7,12 +7,12 @@
  *
  * Contract under test: contract.md sections 6.4, 7.1, and 8. The suite covers every strap class, divider
  * boundaries, table interpolation and bounds, raw open/short thresholds, calibration and conversion faults, the
- * hotter-of-two-reference element estimate, and the per-channel calibration offset of the sensor view.
+ * strap-selected estimate and hotter fallback, and the per-channel calibration offset of the sensor view.
  *
  * Defect it detects: a wrong strap verdict, a divider that divides by zero or accepts mv above the supply, a table
  * index or interpolation error, an open/short threshold shifted by one count, a conversion fault that is reported
- * as success, a cutoff estimate that follows the strap instead of the hotter 33 kOhm value, or a calibration offset
- * that is ignored or lowers the cutoff guard.
+ * as success, a wrong reference for a floating or unstable strap, or a calibration offset that is ignored
+ * or lowers the cutoff guard.
  *
  * Why no stronger test covers it: the hardware cannot be driven from the host. The ADC and the strap pull-ups need
  * the board; this suite proves the arithmetic and classification that the adapter feeds. Actual thermistor
@@ -55,6 +55,11 @@ static void test_strap_all_classes(void)
     CHECK(breath_strap_classify(impossible_up, impossible_down) == BREATH_STRAP_UNSTABLE);
     CHECK(breath_strap_classify(invalid_up, invalid_down) == BREATH_STRAP_UNSTABLE);
     CHECK(breath_strap_classify(NULL, low_down) == BREATH_STRAP_UNSTABLE);
+
+    /* An unstable test must not supply a reference, even though conversion can display estimates. */
+    CHECK(breath_strap_reference_ohm(BREATH_STRAP_LOW) == 82000u);
+    CHECK(breath_strap_reference_ohm(BREATH_STRAP_HIGH) == 33000u);
+    CHECK(breath_strap_reference_ohm(BREATH_STRAP_UNSTABLE) == 0u);
 }
 
 /* ---------------------------------------------------------------- NTC */
@@ -188,6 +193,15 @@ static void test_ntc_strap_reference(void)
     input.reference_ohm = 0u;
     breath_ntc_convert(&input, &sample);
     CHECK_NEAR(sample.conservative_temperature_c, 54.1666667, 1e-5);
+
+    /* Blue's floating strap needs a nonzero reference. The hotter fallback alone gives the
+     * same display but inhibits heat, so classification and temperature checks alone miss it. */
+    input.mv = 2519u;
+    input.reference_ohm = breath_strap_reference_ohm(BREATH_STRAP_FLOATING);
+    CHECK(input.reference_ohm == 33000u);
+    breath_ntc_convert(&input, &sample);
+    CHECK(sample.conservative_ok && sample.table_range == BREATH_TABLE_WITHIN);
+    CHECK_NEAR(sample.conservative_temperature_c, 25.6, 0.05);
 }
 
 /* Contract: ADC channel 0 is the element and channel 1 the chamber (observed 2026-11-21: channel 0 rose 4 C on a 5 s pulse,

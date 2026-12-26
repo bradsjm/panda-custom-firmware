@@ -212,7 +212,6 @@ typedef struct {
     uint8_t pull_up_levels[BREATH_STRAP_SAMPLES];   /**< Samples with the pull-up. */
     uint8_t pull_down_levels[BREATH_STRAP_SAMPLES]; /**< Samples with the pull-down. */
     breath_strap_class_t classification;            /**< Class of the sample sets. */
-    bool have_reference;                            /**< True when inferred_reference_ohm is valid. */
     uint32_t inferred_reference_ohm;                /**< 33 kOhm, 82 kOhm, or 0 when none. */
     char error[40];                                 /**< Test error, empty when none. */
 } breath_strap_report_t;

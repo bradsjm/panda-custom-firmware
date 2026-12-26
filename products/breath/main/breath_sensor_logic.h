@@ -21,6 +21,9 @@
 breath_strap_class_t breath_strap_classify(const uint8_t up[BREATH_STRAP_SAMPLES],
                                            const uint8_t down[BREATH_STRAP_SAMPLES]);
 
+/** Returns the divider reference in ohms, or zero to inhibit heating on an unknown strap. */
+uint32_t breath_strap_reference_ohm(breath_strap_class_t classification);
+
 /** Classifies one raw ADC reading as open, short, or neither. The thresholds are DragonBreath design values. */
 breath_ntc_fault_t breath_ntc_classify_raw(uint16_t raw);
 
