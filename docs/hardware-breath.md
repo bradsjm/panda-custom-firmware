@@ -577,6 +577,22 @@ thermometer. The firmware now maps GPIO0 to the element and GPIO1 to the chamber
   TRIAC and the zero-cross signal is the check. The phase firing code was not kept; the firmware runs the blower at
   full speed only, as stock and DragonBreath do.
 
+## Device observations (2026-12-26)
+
+Source: the owner's unit `panda-breath-blue.iot`, running diagnostic firmware (observed). Method: `GET /api/log`
+after an OTA restart and again after a reboot (owner report; whether that reboot was a cold power cycle is not
+established), followed by simultaneous `GET /api/state` reads on `panda-breath-blue.iot` and `panda-breath-red.iot`.
+
+- GPIO19 strap: on both boots, the pin read `111` with pull-up and `000` with pull-down (observed; floating).
+- NTC readings: on the first boot, the element channel read 2521 mV and the chamber channel read 2519 mV; on the
+  second boot, both channels read 2519 mV (observed). On the second boot, both channels read 25.6 °C with the
+  33 kΩ estimate and 12 °C (the cold table bound) with the 82 kΩ estimate (observed).
+- Simultaneous `GET /api/state` after the second boot with both heaters off: `panda-breath-blue.iot` reported
+  25.6 °C chamber and 25.5 °C element, and `panda-breath-red.iot` reported 25.7 °C chamber and 25.6 °C element
+  (observed).
+- Reference resistor: `panda-breath-blue.iot` uses a 33 kΩ reference resistor (inferred). This check included no
+  direct proof and no heating test (not established).
+
 ## Shared with Panda Status V1
 
 V1 evidence is in [`hardware-status.md`](hardware-status.md).
