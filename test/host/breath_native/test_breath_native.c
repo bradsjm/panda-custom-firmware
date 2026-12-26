@@ -237,10 +237,10 @@ static int has_keys(cJSON *obj, const char *const *keys, size_t n)
 }
 
 /* U-1: GET /api/state heater member carries every HeaterSnap field of ui/src/api/types.ts. */
-static void test_heater_state_field_set(void)
+static void test_heater_state_field_set(uint8_t gpio)
 {
     static const char *const k_heater[] = {
-        "mode", "selected", "enabled", "op", "reason", "inhibit", "target", "chamber", "element", "heater_on",
+        "mode", "selected", "enabled", "op", "reason", "inhibit", "target", "chamber", "element", "element_gpio", "heater_on",
         "blower_on", "dry", "purge_left_s", "cool_left_s", "material", "filter", "fault",
         "leds", "boot_id", "seq", "point",
     };
@@ -257,6 +257,7 @@ static void test_heater_state_field_set(void)
     cJSON *point;                   /* Graph point. */
 
     fill_snapshot();
+    g_snap.element_gpio = gpio;
     memset(&capture, 0, sizeof(capture));
     pd_ext_state_capture(&capture);
     root = cJSON_CreateObject();
@@ -268,6 +269,8 @@ static void test_heater_state_field_set(void)
     settings.heater.filter_life_h = 500;
     CHECK(pd_ext_state_json(root, &settings, &k_net, &capture, 100000000));
     heater = cJSON_GetObjectItemCaseSensitive(root, "heater");
+    const cJSON *pin = cJSON_GetObjectItemCaseSensitive(heater, "element_gpio");
+    CHECK(gpio == UINT8_MAX ? cJSON_IsNull(pin) : cJSON_IsNumber(pin) && pin->valuedouble == gpio);
     CHECK(has_keys(heater, k_heater, sizeof(k_heater) / sizeof(k_heater[0])));
     CHECK(cJSON_GetObjectItemCaseSensitive(heater, "mode")->valuestring != NULL &&
           strcmp(cJSON_GetObjectItemCaseSensitive(heater, "mode")->valuestring, "on") == 0);
@@ -694,7 +697,9 @@ static void test_material_meta_words(void)
 
 int main(void)
 {
-    test_heater_state_field_set();
+    test_heater_state_field_set(0);
+    test_heater_state_field_set(1);
+    test_heater_state_field_set(UINT8_MAX);
     test_material_meta_words();
     test_printer_state_field_set();
     test_faults_list();

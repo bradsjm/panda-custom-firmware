@@ -2471,6 +2471,7 @@ class HeaterMock(CoreMock):
         self.scenario = scenario
         self.boot_id = 17
         self.pending = False  # True answers each heater command with 202.
+        self.element_gpio = 0  # Device calibration survives fixture and settings resets.
         self.h = {}  # The heater state fields that the scenario sets.
         self.p = {}  # The printer state fields that the scenario sets.
         self.ring = []  # The history ring: points, oldest first.
@@ -2637,6 +2638,7 @@ class HeaterMock(CoreMock):
                        "shared_c": H["target_c"], "class_c": cl["target_c"]},
             "chamber": {"c": None if sensor else c, "raw_c": None if sensor else round(c + 0.6, 1), "valid": not sensor, "age_ms": 40, "fault": "open" if sensor else None},
             "element": {"c": e, "raw_c": round(e + 0.4, 1), "valid": True, "age_ms": 40, "fault": None},
+            "element_gpio": self.element_gpio,
             "heater_on": bool(f & 1), "blower_on": bool(f & 2),
             "dry": {"preset": H["dry"]["preset"], "target_c": self.dry_c(), "hours": self.dry_h(), "running": dry_run, "left_s": 27000 if dry_run else None,
                     "total_s": 43200 if dry_run else None},
@@ -2773,7 +2775,7 @@ class HeaterMock(CoreMock):
         if not isinstance(doc, dict) or not isinstance(doc.get("cmd"), str):
             raise MockHttpError(400, "missing cmd field")
         name, h = doc["cmd"], self.h
-        if name in ("heater_mode", "heater_enable", "drying_start", "drying_stop", "filter_reset"):
+        if name in ("heater_mode", "heater_enable", "drying_start", "drying_stop", "filter_reset", "heater_sensor_map"):
             if h["x"] == "owner":
                 raise MockHttpError(503, "heater control is not running")
             if name in ("heater_mode", "heater_enable") and h["op"] == "update":
@@ -2825,6 +2827,13 @@ class HeaterMock(CoreMock):
             h.update(op="heating", reason="rising", x="dryrun")
         elif name == "drying_stop":
             h.update(op="cooldown", reason="dry_done", x="")
+        elif name == "heater_sensor_map":
+            gpio = doc.get("element_gpio")  # Physical pin for the element.
+            if set(doc) != {"cmd", "element_gpio"} or not pwr_is_number(gpio) or gpio not in (0, 1):
+                raise MockHttpError(400, "element_gpio must be 0 or 1")
+            if h["mode"] != "off" or h["op"] == "update" or self.temps(self.hseq)[3]:
+                raise MockHttpError(409, "Sensor mapping blocked while active. Turn off the heater and wait for the blower to stop.")
+            self.element_gpio = int(gpio)
         elif name == "filter_reset":
             # The baseline needs the blower, the heater, and the postrun off (breath_control.c execute_filter_reset).
             if self.temps(self.hseq)[3] or h["op"] in ("purge", "cooldown"):

@@ -104,6 +104,7 @@ record; every runtime value comes from the one applied owner snapshot.
     "target": {"eff_c": 45, "src": "class", "shared_c": 55, "class_c": 45},
     "chamber": {"c": 41.2, "raw_c": 41.8, "valid": true, "age_ms": 40, "fault": null},
     "element": {"c": 66.0, "raw_c": 66.4, "valid": true, "age_ms": 40, "fault": null},
+    "element_gpio": 0,
     "heater_on": true, "blower_on": true,
     "dry": {"preset": "pla", "target_c": 55, "hours": 12, "running": false, "left_s": null, "total_s": null},
     "purge_left_s": null, "cool_left_s": null,
@@ -150,6 +151,7 @@ record; every runtime value comes from the one applied owner snapshot.
 | `target.shared_c` | number | The On target from settings (`heater.target_c`). Auto does not use it. |
 | `target.class_c` | number or null | The configured target of the active material class. |
 | `chamber`, `element` | object | `c` calibrated °C, `raw_c` unadjusted °C, both rounded to 0.1, `valid`, `age_ms`, `fault` (`open`, `short`, `adc`, `bound`, or null). |
+| `element_gpio` | number or null | Element thermistor GPIO (0 or 1). The chamber uses the other pin. A missing record defaults to 0. An unreadable or invalid record returns null and blocks heating. |
 | `heater_on`, `blower_on` | boolean | Applied output, not requested output. |
 | `dry.preset` | string | `pla`, `petg`, or `custom` from settings. |
 | `dry.target_c` | number | Drying target in °C. |
@@ -214,6 +216,7 @@ wrong type with 400.
 | `heater_enable` | `on`: boolean | On enables the selected mode; a latched fault keeps heat off until the Off path. Off is the Off path: heater off, lease cancelled, `enabled` false, Dry cancelled, RAM fault cleared, and `selected` kept. A driver or owner fault stays latched until reboot. |
 | `drying_start` | none | Requires Dry mode switched on and a nonzero custom time for `custom`. A repeated start while running keeps the deadlines. |
 | `drying_stop` | none | Cancels the timer and starts cooldown. |
+| `heater_sensor_map` | `element_gpio`: 0 or 1 | Assigns the element sensor. Returns 409 unless the unit is Off, both outputs and cooldown have stopped, and no update is running. Returns 503 if the save fails. |
 | `filter_reset` | none | Commits a new replacement baseline. 503 while the blower, the heater, or the postrun runs. |
 
 The removed guarded fault-clear command, and the old printer refresh and disconnect commands, return 404. The
@@ -241,6 +244,11 @@ again.
 
 `filter_reset` is a standalone change. It carries no settings and no other runtime action, because a filter baseline
 cannot be part of a change that the owner might refuse.
+
+`heater_sensor_map` is a standalone native command. The owner saves the pin in NVS namespace `breath`, key
+`element_gpio`, then samples both sensors before it completes the command. Offsets stay with the named roles.
+Calibration survives `factory_reset` and does not transfer with settings. Older firmware ignores it and uses GPIO0
+for the element. Do not use that firmware on a unit that needs GPIO1.
 
 A Dry preset or custom value changed during a run applies at once. The running end time stays. There is no 409 for a
 settings change during drying. Switching from Dry to On or Auto cancels the timer. Returning to Dry requires a new

@@ -159,7 +159,7 @@ static void test_ntc_convert_success(void)
     CHECK(sample.mv_valid && sample.mv == 1650u);
     CHECK(sample.calibration_ok);
     CHECK(sample.sample_us == 1000u);
-    CHECK(sample.role == BREATH_ADC_ROLE_ELEMENT);
+    CHECK(sample.channel == 0 && sample.gpio == 0);
     CHECK(sample.resistance_33000_ok && sample.resistance_82000_ok);
     CHECK_NEAR(sample.resistance_33000_ohm, 33000.0, 1e-6);
     CHECK_NEAR(sample.resistance_82000_ohm, 82000.0, 1e-6);
@@ -206,13 +206,12 @@ static void test_ntc_strap_reference(void)
 
 /* Contract: ADC channel 0 is the element and channel 1 the chamber (observed 2026-11-21: channel 0 rose 4 C on a 5 s pulse,
  * channel 1 under 0.5 C). Defect: the DragonBreath map (channel 1 element) returns. */
-static void test_ntc_convert_channel1_role(void)
+static void test_ntc_convert_channel1(void)
 {
     breath_adc_input_t input = make_input(1, 0x800u, 1650u);
     breath_ntc_sample_t sample;
 
     breath_ntc_convert(&input, &sample);
-    CHECK(sample.role == BREATH_ADC_ROLE_CHAMBER);
     CHECK(sample.channel == 1u && sample.gpio == 1u);
 }
 
@@ -297,6 +296,27 @@ static void test_sensor_view_offset(void)
     CHECK(v.raw_c == 0.0 && v.c == 0.0);
 }
 
+/** Distinct values expose a reversed role, a misplaced offset, or a fault tied to the wrong channel. */
+static void test_sensor_map(void)
+{
+    breath_ntc_sample_t samples[2] = {0};
+    breath_settings_t settings = {.off_element_c = 2, .off_chamber_c = -1};
+    breath_sensor_view_t element, chamber;
+
+    samples[0].conservative_ok = samples[1].conservative_ok = true;
+    samples[0].conservative_temperature_c = 25;
+    samples[1].conservative_temperature_c = 45;
+    breath_sensor_views(samples, 0, &settings, 0, &element, &chamber);
+    CHECK(element.valid && element.c == 27 && chamber.valid && chamber.c == 44);
+    breath_sensor_views(samples, 1, &settings, 0, &element, &chamber);
+    CHECK(element.valid && element.c == 47 && chamber.valid && chamber.c == 24);
+    samples[1].fault = BREATH_NTC_FAULT_OPEN;
+    breath_sensor_views(samples, 1, &settings, 0, &element, &chamber);
+    CHECK(!element.valid && element.fault == BREATH_NTC_FAULT_OPEN && chamber.valid);
+    breath_sensor_views(samples, UINT8_MAX, &settings, 0, &element, &chamber);
+    CHECK(!element.valid && !chamber.valid);
+}
+
 int main(void)
 {
     RUN(test_strap_all_classes);
@@ -305,7 +325,8 @@ int main(void)
     RUN(test_table_interpolation);
     RUN(test_ntc_convert_success);
     RUN(test_ntc_strap_reference);
-    RUN(test_ntc_convert_channel1_role);
+    RUN(test_ntc_convert_channel1);
+    RUN(test_sensor_map);
     RUN(test_ntc_convert_faults);
     RUN(test_sensor_view_offset);
     REPORT();

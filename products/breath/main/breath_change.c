@@ -229,6 +229,22 @@ bool breath_change_native(const char *name, const cJSON *root, breath_change_t *
         out->rearm = cJSON_IsTrue(rearm);
         return true;
     }
+    if (strcmp(name, "heater_sensor_map") == 0) {
+        static const char *const allowed[] = {"cmd", "element_gpio"}; /**< Only the hardware assignment. */
+
+        if (known != NULL) {
+            *known = true;
+        }
+        if (!keys_exact(root, allowed, sizeof(allowed) / sizeof(allowed[0]), error, sizeof(error)) ||
+            !read_whole(root, "element_gpio", 0, 1, &out->element_gpio, &out->have_element_gpio, error, sizeof(error))) {
+            goto bad;
+        }
+        if (!out->have_element_gpio) {
+            snprintf(error, sizeof(error), "element_gpio is required");
+            goto bad;
+        }
+        return true;
+    }
     if (strcmp(name, "heater_enable") == 0) {
         static const char *const allowed[] = {"cmd", "on"};
 
@@ -583,11 +599,15 @@ bool breath_change_requests(const breath_change_t *change, const breath_snapshot
         return false;
     }
     *count = 0;
-    if (change->filter_reset &&
-        (breath_change_has_settings(change) || change->have_mode || change->have_enable || change->have_running ||
-         change->rearm)) {
+    if (change->have_element_gpio && (change->element_gpio < 0 || change->element_gpio > 1)) {
+        return range_error(err, err_len, "element_gpio", 0, 1);
+    }
+    if ((change->filter_reset || change->have_element_gpio) &&
+        ((change->filter_reset && change->have_element_gpio) || breath_change_has_settings(change) ||
+         change->have_mode || change->have_enable || change->have_running || change->rearm)) {
         if (err != NULL && err_len > 0) {
-            snprintf(err, err_len, "%s", "filter_reset cannot be combined with other changes");
+            snprintf(err, err_len, "%s cannot be combined with other changes",
+                     change->have_element_gpio ? "heater_sensor_map" : "filter_reset");
         }
         return false;
     }

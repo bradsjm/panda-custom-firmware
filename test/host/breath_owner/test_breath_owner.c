@@ -1336,6 +1336,10 @@ static void test_snapshot_changed(void)
     CHECK(!breath_snapshot_changed(&a, &b));
 
     b = a;
+    b.element_gpio = 1;
+    CHECK(breath_snapshot_changed(&a, &b));
+
+    b = a;
     b.op = BREATH_OP_HEATING;
     CHECK(breath_snapshot_changed(&a, &b));
 
@@ -1676,8 +1680,30 @@ static void test_admission_refusal_is_visible_hold(void)
     CHECK(fx.heater_set && !fx.heater_on);
 }
 
+/** A disabled owner can still be cooling. Parser tests cannot see the live outputs. */
+static void test_map_admission(void)
+{
+    breath_owner_state_t st = {0};
+    CHECK(breath_owner_can_map(&st));
+    st.enabled = true;
+    CHECK(!breath_owner_can_map(&st));
+    st.enabled = false;
+    st.heater_cmd = true;
+    CHECK(!breath_owner_can_map(&st));
+    st.heater_cmd = false;
+    st.blower_cmd = true;
+    CHECK(!breath_owner_can_map(&st));
+    st.blower_cmd = false;
+    st.postrun_active = true;
+    CHECK(!breath_owner_can_map(&st));
+    st.postrun_active = false;
+    st.inputs.ota_active = true;
+    CHECK(!breath_owner_can_map(&st));
+}
+
 int main(void)
 {
+    RUN(test_map_admission);
     RUN(test_heat_envelope_causes);
     RUN(test_stalled_lease);
     RUN(test_isr_record);

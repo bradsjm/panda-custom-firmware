@@ -47,3 +47,7 @@ void breath_ntc_convert(const breath_adc_input_t *input, breath_ntc_sample_t *ou
  * Validity and the table range stay those of the raw sample. A NULL sample returns the zeroed view.
  */
 breath_sensor_view_t breath_sensor_view(const breath_ntc_sample_t *ntc, double offset_c, uint64_t now_us);
+/** Selects physical channels before applying role offsets. An unknown assignment invalidates both views. */
+void breath_sensor_views(const breath_ntc_sample_t samples[2], uint8_t element_gpio,
+                         const breath_settings_t *settings, uint64_t now_us,
+                         breath_sensor_view_t *element, breath_sensor_view_t *chamber);

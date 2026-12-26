@@ -105,6 +105,8 @@ static breath_point_t s_last_point;
 static breath_filter_tracker_t s_filter;
 /** Latest inputs. Owner task only. */
 static breath_inputs_t s_inputs;
+/** Device-local calibration loaded before the first pass and changed only by the owner. */
+static uint8_t s_element_gpio;
 /** Latest view. Guarded by s_view_lock. */
 static owner_view_t s_view;
 /** Printer snapshot captured by the latest owner pass. Owner task only. */
@@ -391,8 +393,8 @@ static void sample_and_step(uint64_t now_us)
     pd_printer_get(&s_printer);
     pd_relay_status(&s_relay);
     breath_printer_view_update(&in.printer, &s_printer, &s_relay, (int64_t)now_us);
-    in.chamber = breath_sensor_view(&s_inputs.ntc[BREATH_ADC_ROLE_CHAMBER], settings.heater.off_chamber_c, now_us);
-    in.element = breath_sensor_view(&s_inputs.ntc[BREATH_ADC_ROLE_ELEMENT], settings.heater.off_element_c, now_us);
+    in.element_gpio = s_element_gpio;
+    breath_sensor_views(s_inputs.ntc, in.element_gpio, &settings.heater, now_us, &in.element, &in.chamber);
     in.deadline_ready = s_inputs.deadline_ready;
     in.watchdog_ready = s_inputs.watchdog_ready;
     in.driver_ok = s_inputs.driver_ok;
@@ -468,6 +470,18 @@ static breath_result_t execute_change(const breath_change_t *change, uint64_t no
     if (!breath_change_requests(change, current, requests, &request_count, err, sizeof(err))) {
         return breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
     }
+    if (change->have_element_gpio) {
+        if (!breath_owner_can_map(&s_owner) || atomic_load(&s_ota_want)) {
+            return breath_result_make(BREATH_STATUS_CONFLICT, BREATH_REASON_MAP_BUSY);
+        }
+        esp_err_t err_save = breath_store_save_element_gpio((uint8_t)change->element_gpio); /**< Durable before use. */
+        if (err_save != ESP_OK) {
+            ESP_LOGE(TAG, "element pin not saved: %s", esp_err_to_name(err_save));
+            return breath_result_make(BREATH_STATUS_UNAVAILABLE, BREATH_REASON_MAP_SAVE);
+        }
+        s_element_gpio = (uint8_t)change->element_gpio;
+        return result;
+    }
     /* breath_change_requests admits a filter reset only alone: it is a filter baseline, not a runtime action. */
     if (request_count == 1u && requests[0].cmd == BREATH_CMD_FILTER_RESET) {
         return execute_filter_reset(now_us);
@@ -516,7 +530,12 @@ static void execute_request(const breath_queue_item_t *item, uint64_t now_us)
         result = breath_result_make(BREATH_STATUS_BAD_REQUEST, BREATH_REASON_BAD_ARGUMENT);
         break;
     }
-    publish_view(now_us);
+    /* Refresh both roles and safety after flash, before completing or taking the next queued action. */
+    if (item->request.change.have_element_gpio && result.status == BREATH_STATUS_OK) {
+        sample_and_step((uint64_t)esp_timer_get_time());
+    } else {
+        publish_view(now_us);
+    }
     (void)xSemaphoreTake(s_hub_lock, portMAX_DELAY);
     breath_hub_finish(&s_hub, item, result);
     (void)xSemaphoreGive(s_hub_lock);
@@ -566,12 +585,12 @@ static void log_boot_sensors(void)
     unsigned i; /**< Index of the first sample from each thermistor. */
     for (i = 0; i < BREATH_ADC_CHANNEL_COUNT; i++) {
         const breath_ntc_sample_t *ntc = &s_inputs.ntc[i]; /**< Estimates before user offsets. */
-        const char *name = i == BREATH_ADC_ROLE_CHAMBER ? "Chamber" : "Heater"; /**< Sensor label. */
+        const char *name = s_element_gpio > 1u ? "Unknown" : i == s_element_gpio ? "Heater" : "Chamber"; /**< Applied role. */
         if (ntc->temperature_33000_ok && ntc->temperature_82000_ok) {
-            pd_log_event(PD_LOG_INFO, "%s sensor: %lu mV (33 kOhm %.1f C, 82 kOhm %.1f C)", name,
+            pd_log_event(PD_LOG_INFO, "%s sensor GPIO%u: %lu mV (33 kOhm %.1f C, 82 kOhm %.1f C)", name, i,
                          (unsigned long)ntc->mv, ntc->temperature_33000_c, ntc->temperature_82000_c);
         } else {
-            pd_log_event(PD_LOG_WARN, "%s sensor: temperature estimates unavailable", name);
+            pd_log_event(PD_LOG_WARN, "%s sensor GPIO%u: temperature estimates unavailable", name, i);
         }
     }
 }
@@ -700,6 +719,7 @@ esp_err_t breath_control_start(void)
         uint64_t now = (uint64_t)esp_timer_get_time(); /* Boot time. */
 
         s_boot_id = esp_random() | 1u; /* Random per boot and never zero. */
+        s_element_gpio = breath_store_element_gpio();
         breath_owner_init(&s_owner, now);
         breath_history_init(&s_history);
         breath_history_set_boot_id(&s_history, s_boot_id);
@@ -984,6 +1004,10 @@ const char *breath_result_text(breath_result_t result)
         return "the output owner watchdog is not available";
     case BREATH_REASON_DRIVER_FAULT:
         return "an output driver reported a fault";
+    case BREATH_REASON_MAP_BUSY:
+        return "Sensor mapping blocked while active. Turn off the heater and wait for the blower to stop.";
+    case BREATH_REASON_MAP_SAVE:
+        return "Could not save sensor mapping to flash. Try again.";
     case BREATH_REASON_SETTINGS_BUSY:
         return "settings are being saved; send the change again";
     case BREATH_REASON_NOT_DRY:

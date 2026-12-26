@@ -23,12 +23,6 @@
 /** ESP-IDF project name of this firmware. */
 #define BREATH_PROJECT_NAME "panda_breath_open"
 
-/** ADC channel roles. Each value is also the channel index (observed 2026-11-21): channel 0 is the element, channel 1 the chamber. */
-typedef enum {
-    BREATH_ADC_ROLE_ELEMENT = 0, /**< PTC element thermistor, ADC1 channel 0. */
-    BREATH_ADC_ROLE_CHAMBER = 1  /**< Chamber (warehouse) thermistor, ADC1 channel 1. */
-} breath_adc_role_t;
-
 /** Fault of one thermistor sample. */
 typedef enum {
     BREATH_NTC_FAULT_NONE = 0,          /**< No fault. */
@@ -79,6 +73,8 @@ typedef enum {
     BREATH_REASON_DEADLINE_UNAVAILABLE, /**< The hardware deadline timer is not ready. */
     BREATH_REASON_WATCHDOG_UNAVAILABLE, /**< The owner task is not subscribed to the task watchdog. */
     BREATH_REASON_DRIVER_FAULT,         /**< An output driver reported a fault. */
+    BREATH_REASON_MAP_BUSY,             /**< The unit must be off with cooling complete. */
+    BREATH_REASON_MAP_SAVE,             /**< The calibration did not commit. */
     BREATH_REASON_SETTINGS_BUSY,        /**< A settings save holds the store; the change applied nothing. */
     BREATH_REASON_NOT_DRY               /**< Drying was requested while the selected mode is not Dry. */
 } breath_reason_t;
@@ -119,7 +115,6 @@ typedef struct {
 typedef struct {
     uint8_t channel;              /**< ADC1 channel 0 or 1. */
     uint8_t gpio;                 /**< GPIO 0 or 1. */
-    breath_adc_role_t role;       /**< Chamber or element. */
     bool read_ok;                 /**< True when the ADC read and the calibration conversion succeeded. */
     bool calibration_ok;          /**< True when a curve-fitting calibration handle exists. */
     bool raw_valid;               /**< True when raw holds a sample. */
@@ -385,6 +380,8 @@ typedef struct {
     bool rearm;               /**< Clear a job-specific Auto block. */
     bool have_running;        /**< running holds a requested drying state. */
     bool running;             /**< Requested drying state. */
+    bool have_element_gpio;   /**< Assign the thermistor channels as a standalone action. */
+    int element_gpio;         /**< Requested element pin, GPIO0 or GPIO1. */
     bool filter_reset;        /**< Commit a new filter baseline. */
 } breath_change_t;
 
@@ -615,6 +612,7 @@ typedef struct {
     breath_target_view_t target; /**< Effective target and source. */
     breath_sensor_view_t chamber;/**< Chamber channel. */
     breath_sensor_view_t element;/**< Element channel. */
+    uint8_t element_gpio;        /**< Applied element pin, or UINT8_MAX for unreadable calibration. */
     bool heater_on;              /**< Applied heater command. */
     bool blower_on;              /**< Applied blower command. */
     breath_dry_view_t dry;       /**< Drying state. */

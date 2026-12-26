@@ -166,8 +166,6 @@ void breath_ntc_convert(const breath_adc_input_t *input, breath_ntc_sample_t *ou
     memset(out, 0, sizeof(*out));
     out->channel = input->channel;
     out->gpio = input->gpio;
-    out->role = input->channel == (uint8_t)BREATH_ADC_CHANNEL_ELEMENT ? BREATH_ADC_ROLE_ELEMENT
-                                                                       : BREATH_ADC_ROLE_CHAMBER;
     out->read_ok = input->read_ok;
     out->calibration_ok = input->calibration_ok;
     out->raw_valid = input->raw_valid;
@@ -247,4 +245,17 @@ breath_sensor_view_t breath_sensor_view(const breath_ntc_sample_t *ntc, double o
     v.fault = ntc->fault;
     v.table_range = ntc->table_range;
     return v;
+}
+
+void breath_sensor_views(const breath_ntc_sample_t samples[2], uint8_t element_gpio,
+                         const breath_settings_t *settings, uint64_t now_us,
+                         breath_sensor_view_t *element, breath_sensor_view_t *chamber)
+{
+    if (element_gpio > 1u) {
+        /* Never guess a channel after a calibration read error. Both views must inhibit heat. */
+        *element = *chamber = (breath_sensor_view_t){.fault = BREATH_NTC_FAULT_READ_ERROR};
+        return;
+    }
+    *element = breath_sensor_view(&samples[element_gpio], settings->off_element_c, now_us);
+    *chamber = breath_sensor_view(&samples[1u - element_gpio], settings->off_chamber_c, now_us);
 }

@@ -398,6 +398,8 @@ export interface HeaterSnap {
   target: { eff_c: number | null; src: 'shared' | 'class' | 'dry' | 'none'; shared_c: number | null; class_c: number | null };
   chamber: HeaterTemp;
   element: HeaterTemp;
+  /** Physical element thermistor pin, or null if calibration could not be read. */
+  element_gpio: 0 | 1 | null;
   heater_on: boolean;
   blower_on: boolean;
   dry: { preset: 'pla' | 'petg' | 'custom'; target_c: number; hours: number; running: boolean; left_s: number | null; total_s: number | null };

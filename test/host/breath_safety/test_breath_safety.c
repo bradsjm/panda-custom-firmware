@@ -61,8 +61,8 @@ static breath_ntc_sample_t convert(uint16_t raw, uint32_t mv)
     breath_ntc_sample_t out; /* Converted sample. */
 
     memset(&in, 0, sizeof(in));
-    in.channel = (uint8_t)BREATH_ADC_CHANNEL_CHAMBER;
-    in.gpio = (uint8_t)BREATH_PIN_ADC_CHAMBER;
+    in.channel = 1;
+    in.gpio = 1;
     in.read_ok = true;
     in.calibration_ok = true;
     in.raw_valid = true;

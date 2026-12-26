@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 /**
- * Synchronous NVS adapter of the Breath filter record, the operating-state record, and the Home Assistant migration
+ * Synchronous NVS adapter of the Breath filter, sensor calibration, operating state, and Home Assistant migration
  * flag. One namespace, no task and no queue. The owner writes the filter record only outside heat and accepts the
  * short flash call in its own context; the state saver task in breath_control.c writes the operating-state record. A
  * missing key is not an error for the caller; any other read or decode defect is, so the owner keeps usage unknown
@@ -28,6 +28,45 @@ static const char *TAG = "breath_store";
 #define STORE_KEY_HA_MIGRATED "ha_mig"
 /** Key of the operating-state record. */
 #define STORE_KEY_STATE "state"
+/** Device calibration stays local across settings imports and resets. */
+#define STORE_KEY_ELEMENT "element_gpio"
+
+uint8_t breath_store_element_gpio(void)
+{
+    nvs_handle_t handle; /**< Calibration namespace. */
+    uint8_t gpio = UINT8_MAX; /**< Unknown until the read succeeds. */
+    esp_err_t err = nvs_open(STORE_NAMESPACE, NVS_READONLY, &handle); /**< Namespace or record result. */
+    if (err == ESP_OK) {
+        err = nvs_get_u8(handle, STORE_KEY_ELEMENT, &gpio);
+        nvs_close(handle);
+    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return BREATH_DEFAULT_ELEMENT_GPIO;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "element pin read failed: %s", esp_err_to_name(err));
+        return UINT8_MAX;
+    }
+    if (gpio > 1u) {
+        ESP_LOGE(TAG, "invalid stored element pin: %u", (unsigned)gpio);
+        return UINT8_MAX;
+    }
+    return gpio;
+}
+
+esp_err_t breath_store_save_element_gpio(uint8_t gpio)
+{
+    nvs_handle_t handle; /**< Calibration namespace. */
+    esp_err_t err = nvs_open(STORE_NAMESPACE, NVS_READWRITE, &handle); /**< First storage error. */
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, STORE_KEY_ELEMENT, gpio);
+        if (err == ESP_OK) {
+            err = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    return err;
+}
 
 esp_err_t breath_store_load_filter(breath_filter_record_t *out)
 {

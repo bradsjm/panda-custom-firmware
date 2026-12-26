@@ -72,8 +72,8 @@ It credits the pin map to board and schematic reverse engineering by Justin Haye
 | Heater SSR | 18 | Drives an NPN transistor and an MGR GJ-5-L DC-controlled zero-cross SSR. On and off only. Observed 2026-11-21: GPIO18 high drew about 170 to 250 W at the PWR meter and low stopped it, so high is on (bench test; [Device observations](#device-observations-2026-11-21)). | Output, no pulls (`gpio_config` table at DROM `0x3c0e6850`). Role and active level not decoded. |
 | Blower TRIAC gate | 3 | MOC3021 opto-triac and BT136-800E TRIAC. DragonBreath holds the gate level: high is on, low is off. It never uses phase control. Labeled CONFIRMED. Observed 2026-11-21: high runs the blower, low stops it (owner report). | Output (table at `0x3c0e6838`). Drive timing not decoded. |
 | Mains zero-cross input | 7 | MB6S bridge and TLP785 optocoupler. Input with pull-up and a rising-edge interrupt. DragonBreath rejects edges closer than 4000 µs. Labeled CONFIRMED. | Input with pull-up and a rising-edge interrupt. The ISR at `0x40381f0c` times the interval between edges and rejects intervals above 18180 µs. |
-| PTC element NTC | 0 (ADC1 channel 0) | ADC1 one-shot, 12-bit, 12 dB attenuation, curve-fit calibration. Observed 2026-11-21: the 82 kΩ estimate rose about 4 °C on a 5 s heater pulse, so this channel watches the element. | ADC1 channel 0, 12 dB, 12-bit. The stock code names it `WAREHOUSE_ADC_CHAN`. |
-| Chamber NTC | 1 (ADC1 channel 1) | Same configuration. Observed 2026-11-21: it rose under 0.5 °C on the same pulse, so this channel watches the chamber. | Channel 1 is configured with the same settings. Its read site was not decoded. |
+| PTC element NTC | GPIO0 by default, GPIO1 on Blue (inferred below) | ADC1 one-shot, 12-bit, 12 dB attenuation, curve-fit calibration. Observed 2026-11-21 on GPIO0: the 82 kΩ estimate rose about 4 °C on a 5 s heater pulse, so this channel watches the element. | ADC1 channel 0, 12 dB, 12-bit. The stock code names it `WAREHOUSE_ADC_CHAN`. |
+| Chamber NTC | GPIO1 by default, GPIO0 on Blue (inferred below) | Same configuration. Observed 2026-11-21 on GPIO1: it rose under 0.5 °C on the same pulse, so this channel watches the chamber. | Channel 1 is configured with the same settings. Its read site was not decoded. |
 | Reference-resistor strap | 19 | Read once at boot. Low selects 82 kΩ, high selects 33 kΩ. A floating pin falls back to 33 kΩ. Observed 2026-11-21: the owner's unit reads low with either pull, an 82 kΩ board. | Input with pull-up, read once. Low stores 82, high stores 33. |
 | Mode LEDs Auto, On, Dry | 6, 5, 4 | Plain active-high GPIO outputs. Labeled CONFIRMED. | Outputs. The pin-to-LED assignment was not decoded. Observed 2026-11-21 (bench LED test, high for 4 s each): GPIO4 Dry (blue), GPIO5 forced On (yellow), GPIO6 Auto (green). |
 | Power LED | 21 | Shares the pin with UART0 TX. | Output. Observed 2026-11-21: GPIO21 high lights the red Power LED. |
@@ -521,7 +521,7 @@ bonded thermal cutoff, and the self-limiting PTC.
 
 Source: the owner's unit `panda-breath-red.iot`, running a temporary diagnostic build installed with the stock
 `POST /ota` (observed). Method: read-only status documents, one pin test per output, the PWR meter, and an owner
-thermometer. The firmware now maps GPIO0 to the element and GPIO1 to the chamber, and drives GPIO18 high for heat.
+thermometer. The default mapping assigns GPIO0 to the element and GPIO1 to the chamber, and drives GPIO18 high for heat.
 
 - An ESP-IDF v5.5.5 app boots under the retained stock bootloader from `app1`. The stock app stays valid in `app0`.
 - Bootloader header at `0x0` (24 bytes, plain): magic `0xE9`, chip ID 5, minimum revision 3, maximum revision 199.
@@ -584,14 +584,24 @@ after an OTA restart and again after a reboot (owner report; whether that reboot
 established), followed by simultaneous `GET /api/state` reads on `panda-breath-blue.iot` and `panda-breath-red.iot`.
 
 - GPIO19 strap: on both boots, the pin read `111` with pull-up and `000` with pull-down (observed; floating).
-- NTC readings: on the first boot, the element channel read 2521 mV and the chamber channel read 2519 mV; on the
+- NTC readings: on the first boot, GPIO0 read 2521 mV and GPIO1 read 2519 mV; on the
   second boot, both channels read 2519 mV (observed). On the second boot, both channels read 25.6 °C with the
   33 kΩ estimate and 12 °C (the cold table bound) with the 82 kΩ estimate (observed).
 - Simultaneous `GET /api/state` after the second boot with both heaters off: `panda-breath-blue.iot` reported
-  25.6 °C chamber and 25.5 °C element, and `panda-breath-red.iot` reported 25.7 °C chamber and 25.6 °C element
+  25.6 °C on GPIO1 and 25.5 °C on GPIO0, and `panda-breath-red.iot` reported 25.7 °C chamber and 25.6 °C element
   (observed).
-- Reference resistor: `panda-breath-blue.iot` uses a 33 kΩ reference resistor (inferred). This check included no
-  direct proof and no heating test (not established).
+- Reference resistor: `panda-breath-blue.iot` uses a 33 kΩ reference resistor (inferred). The idle check did
+  not measure the resistor directly.
+
+Matched pulse test (2026-12-26): the two units above used the default channel labels. Method: read
+`GET /api/heater/history` and `GET /api/state` during separate brief pulses (30 °C target, about 5 s), then
+switch Off. Times below are relative to heater shutdown.
+
+- Blue (observed): GPIO1 rose from 25.6 to 28.0 °C at +12 s. GPIO0 rose from 25.6 to 26.4 °C at +40 s.
+- Red (observed): GPIO0 rose from 25.6 to 29.2 °C at +15 s. GPIO1 rose from 25.9 to 26.6 °C at +32 s.
+- Sensor roles (inferred from the faster, larger rise): Blue uses GPIO1 for the element and GPIO0 for the chamber.
+  Red uses GPIO0 for the element and GPIO1 for the chamber. These observations do not establish a rule by strap
+  level or board revision.
 
 ## Shared with Panda Status V1
 

@@ -63,14 +63,8 @@
 /** Number of button records in every report. */
 #define BREATH_BUTTON_COUNT 4
 
-/** GPIO of ADC1 channel 0: PTC element NTC. Observed 2026-11-21: it rises about 4 C on a 5 s heater pulse. */
-#define BREATH_PIN_ADC_ELEMENT 0
-/** GPIO of ADC1 channel 1: chamber NTC. Observed 2026-11-21: it rises under 0.5 C on the same pulse. */
-#define BREATH_PIN_ADC_CHAMBER 1
-/** ADC1 channel of the element NTC. */
-#define BREATH_ADC_CHANNEL_ELEMENT 0
-/** ADC1 channel of the chamber NTC. */
-#define BREATH_ADC_CHANNEL_CHAMBER 1
+/** Element pin on units without a saved calibration. ADC1 channels 0 and 1 match their GPIO numbers. */
+#define BREATH_DEFAULT_ELEMENT_GPIO 0
 /** Assumed 3.3 V divider supply in millivolts. */
 #define BREATH_ADC_SUPPLY_MV 3300
 /** Configured sample period of both ADC channels in milliseconds. */

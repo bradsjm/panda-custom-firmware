@@ -4,7 +4,7 @@
  */
 /**
  * Synchronous NVS adapter of the Breath filter record (namespace "breath", key "filter"), the operating-state record
- * (key "state"), and the Home Assistant discovery migration flag (key "ha_mig"). The owner task calls the filter
+ * (key "state"), sensor assignment (key "element_gpio"), and the Home Assistant discovery migration flag (key "ha_mig"). The owner task calls the filter
  * functions and loads the state at start; the state saver task saves the state; the Home Assistant publisher task
  * calls the migration flag. There is no worker, queue, cache, or completion ticket. The old
  * keys "latch" and "faults" are never read or erased. No other module opens the namespace, and "app_nvs" is never
@@ -17,6 +17,10 @@
 
 #include "breath_persist.h"
 
+/** Loads the element pin at boot. Missing calibration uses GPIO0; read failures return UINT8_MAX. */
+uint8_t breath_store_element_gpio(void);
+/** Commits the physical assignment while the heater and blower are off. */
+esp_err_t breath_store_save_element_gpio(uint8_t gpio);
 /**
  * Reads and decodes the filter record. Returns ESP_OK with the decoded 25-byte record, ESP_ERR_NVS_NOT_FOUND when
  * the key is absent, or the read or decode error. The namespace is closed on every path.

@@ -384,6 +384,12 @@ static void owner_fail(breath_owner_state_t *state, breath_fault_code_t fault, u
     }
 }
 
+bool breath_owner_can_map(const breath_owner_state_t *state)
+{
+    return !state->enabled && !state->heater_cmd && !state->blower_cmd && !state->postrun_active &&
+           !state->inputs.ota_active;
+}
+
 void breath_owner_init(breath_owner_state_t *state, uint64_t now_us)
 {
     (void)now_us;
@@ -934,6 +940,7 @@ void breath_owner_project(const breath_owner_state_t *state, const breath_projec
     out->relay_rev_valid = state->inputs.printer.relay_rev_valid;
     out->relay_rev = state->inputs.printer.relay_rev;
     memcpy(out->leds, state->leds, sizeof(out->leds));
+    out->element_gpio = state->inputs.element_gpio;
     out->boot_id = extra->boot_id;
     out->seq = extra->seq;
     out->point = extra->point;
@@ -951,6 +958,7 @@ bool breath_snapshot_changed(const breath_snapshot_t *a, const breath_snapshot_t
         a->target.valid != b->target.valid || a->target.eff_c != b->target.eff_c ||
         a->target.src != b->target.src || a->heater_on != b->heater_on || a->blower_on != b->blower_on ||
         a->dry.running != b->dry.running || a->chamber.valid != b->chamber.valid ||
+        a->element_gpio != b->element_gpio ||
         a->element.valid != b->element.valid || strcmp(a->material.name, b->material.name) != 0 ||
         a->material.cls != b->material.cls || a->material.meta != b->material.meta ||
         a->material.job_lock != b->material.job_lock || a->filter.used_valid != b->filter.used_valid ||

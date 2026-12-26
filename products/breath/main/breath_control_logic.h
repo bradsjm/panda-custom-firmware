@@ -124,6 +124,7 @@ typedef struct {
     bool deadline_ready;             /**< The hardware deadline timer runs. */
     bool watchdog_ready;             /**< The owner holds a task-watchdog subscription. */
     bool driver_ok;                  /**< No output-driver fault is latched. */
+    uint8_t element_gpio;            /**< Element pin used for these sensor views. */
     bool strap_ok;                   /**< The reference strap is valid. */
     bool ota_active;                 /**< OTA closed admission. */
     bool ap_blink;                   /**< The hotspot runs the Dry AP blink. */
@@ -195,6 +196,8 @@ bool breath_lease_renew(breath_heater_lease_t *lease, uint64_t now_us, uint64_t 
 bool breath_lease_expired(const breath_heater_lease_t *lease, uint64_t now_us);
 /** Clears a lease without changing its renewal count. */
 void breath_lease_cancel(breath_heater_lease_t *lease);
+/** Permits sensor reassignment only with the owner disabled and all airflow stopped. */
+bool breath_owner_can_map(const breath_owner_state_t *state);
 /** Initializes the owner in Auto, enabled, with no latch and no heat. breath_owner_restore then applies a saved state. */
 void breath_owner_init(breath_owner_state_t *state, uint64_t now_us);
 /**

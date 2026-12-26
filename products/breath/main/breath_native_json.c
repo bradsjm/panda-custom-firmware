@@ -171,6 +171,7 @@ bool breath_native_heater_json(cJSON *root, const breath_settings_t *settings, c
 
     ok = ok && add_sensor(node, "chamber", &snap->chamber);
     ok = ok && add_sensor(node, "element", &snap->element);
+    ok = ok && add_int_or_null(node, "element_gpio", snap->element_gpio <= 1u, snap->element_gpio);
     ok = ok && cJSON_AddBoolToObject(node, "heater_on", snap->heater_on) != NULL;
     ok = ok && cJSON_AddBoolToObject(node, "blower_on", snap->blower_on) != NULL;
 

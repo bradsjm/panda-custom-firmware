@@ -185,6 +185,13 @@ static void test_native_rejections(void)
         const char *name;
         const char *text;
     } cases[] = {
+        {"heater_sensor_map", "{\"cmd\":\"heater_sensor_map\"}"},
+        {"heater_sensor_map", "{\"cmd\":\"heater_sensor_map\",\"element_gpio\":true}"},
+        {"heater_sensor_map", "{\"cmd\":\"heater_sensor_map\",\"element_gpio\":1.5}"},
+        {"heater_sensor_map", "{\"cmd\":\"heater_sensor_map\",\"element_gpio\":-1}"},
+        {"heater_sensor_map", "{\"cmd\":\"heater_sensor_map\",\"element_gpio\":2}"},
+        {"heater_sensor_map", "{\"cmd\":\"heater_sensor_map\",\"element_gpio\":1,\"on\":true}"},
+        {"heater_sensor_map", "{\"cmd\":\"heater_sensor_map\",\"element_gpio\":1,\"element_gpio\":0}"},
         {"heater_mode", "{\"cmd\":\"heater_mode\",\"mode\":\"turbo\"}"},
         {"heater_mode", "{\"cmd\":\"heater_mode\",\"mode\":\"auto\",\"rearm\":1}"},
         {"heater_mode", "{\"cmd\":\"heater_mode\",\"mode\":\"auto\",\"extra\":1}"},
@@ -553,8 +560,33 @@ static void test_requests_order_and_conflict(void)
     CHECK(err[0] != '\0');
 }
 
+/** Only the native standalone command can assign the element pin. Parsing alone cannot check typed mixtures. */
+static void test_sensor_map(void)
+{
+    breath_change_t c;
+    breath_snapshot_t snapshot = {0};
+    breath_request_t requests[3];
+    bool known = false;
+    size_t count = 0;
+
+    CHECK(native("heater_sensor_map", "{\"cmd\":\"heater_sensor_map\",\"element_gpio\":0}", &c, &known));
+    CHECK(known && c.have_element_gpio && c.element_gpio == 0);
+    CHECK(native("heater_sensor_map", "{\"cmd\":\"heater_sensor_map\",\"element_gpio\":1}", &c, &known));
+    CHECK(known && c.have_element_gpio && c.element_gpio == 1);
+    CHECK(breath_change_requests(&c, &snapshot, requests, &count, NULL, 0));
+    c.have_enable = true;
+    CHECK(!breath_change_requests(&c, &snapshot, requests, &count, NULL, 0));
+    c.have_enable = false;
+    c.filter_reset = true;
+    CHECK(!breath_change_requests(&c, &snapshot, requests, &count, NULL, 0));
+    c.filter_reset = false;
+    c.have_target = true;
+    CHECK(!breath_change_requests(&c, &snapshot, requests, &count, NULL, 0));
+}
+
 int main(void)
 {
+    RUN(test_sensor_map);
     RUN(test_native_mode);
     RUN(test_native_other_commands);
     RUN(test_native_unknown_name);
