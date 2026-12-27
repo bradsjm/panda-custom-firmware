@@ -6,8 +6,7 @@ permissions:
   contents: read
 
 env:
-  # Bun 1.5.0 times out on the reconnect backoff test in ui/src/lib/live.test.ts.
-  BUN_VERSION: '1.4.5'
+  BUN_VERSION: '1.5.0'
 
 jobs:
   tests:
