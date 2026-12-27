@@ -1,0 +1,43 @@
+name: CI
+
+on: pull_request
+
+permissions:
+  contents: read
+
+env:
+  # Bun 1.5.0 times out on the reconnect backoff test in ui/src/lib/live.test.ts.
+  BUN_VERSION: '1.4.5'
+
+jobs:
+  tests:
+    name: Host, tool, and UI tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bash test/run.sh
+      - working-directory: ui
+        run: |
+          bun install --frozen-lockfile
+          bun test src/lib
+
+  firmware:
+    name: Firmware (${{ matrix.product }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [status, jetpack_v2, pwr, breath]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: ./tools/build.sh ${{ matrix.product }}
